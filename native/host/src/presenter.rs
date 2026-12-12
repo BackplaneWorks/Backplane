@@ -6,6 +6,8 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
+pub use crate::present::thread::DeferredEntries;
+
 /// Presenter reply carrying an optional shared `SnapFields` handle when the 14 sidebar fields
 /// were elided from `value["shown"]` (replaced with `Value::Null` placeholders in exact key order)
 /// to avoid deep-cloning 400 KB–4 MB of `serde_json::Value` trees on every `view.update`/`view.page`.
@@ -14,7 +16,7 @@ pub struct Presented {
     pub snap: Option<Arc<crate::present::screen::SnapFields>>,
     pub snap_bots_in_body: bool,
     pub picker_agents: Option<(u64, Arc<Value>)>,
-    pub thread_entries: Option<(u64, Arc<Value>)>,
+    pub thread_entries: Option<DeferredEntries>,
 }
 
 pub trait Presenter: Send + Sync {

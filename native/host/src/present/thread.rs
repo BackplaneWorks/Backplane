@@ -800,6 +800,7 @@ pub fn review_json(st: &State, thread: &str) -> Value { crate::agents::review_mo
 
 /// Sbox.asks: the secrets the agents asked for and the person has not answered: `(name, purpose, thread)`, oldest key first.
 pub fn secret_asks(st: &State) -> Vec<(String, String, String)> {
+    if !st.pebble.has_any_secret_ask() { return Vec::new(); }
     st.settings_prefix("secret.ask.").filter_map(|(k, v)| { let n = k.strip_prefix("secret.ask.")?; if v.is_empty() { return None } let b: Value = serde_json::from_str(v).ok()?;
         Some((n.to_string(), b["purpose"].as_str().unwrap_or("").to_string(), b["thread"].as_str().unwrap_or("").to_string())) }).collect()
 }
@@ -1059,11 +1060,54 @@ fn next_timeline_id() -> u64 {
     NEXT_TIMELINE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Deferred timeline entries payload: immutable cached base array (`base_id`, `base`) plus optional
+/// streaming/working tail entries (`tail`). Avoids deep-cloning `base` on every streaming tick and
+/// allows `delta::diff_with_snaps` to skip the shared `base` prefix in O(1) when `base_id` matches.
+#[derive(Clone, Debug)]
+pub struct DeferredEntries {
+    pub base_id: u64,
+    pub base: std::sync::Arc<Value>,
+    pub tail: Vec<Value>,
+}
+
+impl DeferredEntries {
+    #[inline]
+    pub fn base_only(base_id: u64, base: std::sync::Arc<Value>) -> Self {
+        Self { base_id, base, tail: Vec::new() }
+    }
+    #[inline]
+    pub fn with_tail(base_id: u64, base: std::sync::Arc<Value>, tail: Vec<Value>) -> Self {
+        Self { base_id, base, tail }
+    }
+    pub fn materialize(&self) -> Value {
+        if self.tail.is_empty() {
+            (*self.base).clone()
+        } else {
+            let base_slice = self.base.as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let mut out = Vec::with_capacity(base_slice.len() + self.tail.len());
+            out.extend_from_slice(base_slice);
+            out.extend_from_slice(&self.tail);
+            Value::Array(out)
+        }
+    }
+    pub fn materialize_cow(&self) -> std::borrow::Cow<'_, Value> {
+        if self.tail.is_empty() {
+            std::borrow::Cow::Borrowed(self.base.as_ref())
+        } else {
+            std::borrow::Cow::Owned(self.materialize())
+        }
+    }
+}
+
+fn working_entry_for(thread: &str) -> Value {
+    static WORKING_BLOCKS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::Array(md_blocks("Working")));
+    json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": WORKING_BLOCKS.clone(), "images": [], "stamp": ""})
+}
+
 struct CachedTimeline {
     key: TimelineCacheKey,
     entries_id: u64,
     entries: std::sync::Arc<Value>,
-    working_entries: std::sync::OnceLock<(u64, std::sync::Arc<Value>)>,
     push_summary: Option<Value>,
     why: String,
     newest_id: Option<String>,
@@ -1150,7 +1194,7 @@ pub fn thread_object_checked_with_session_and_info_defer(
     draft: &str,
     defer_picker_agents: bool,
     defer_entries: bool,
-) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<(u64, std::sync::Arc<Value>)>), &'static str> {
+) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<DeferredEntries>), &'static str> {
     thread_object_checked_with_models_defer(
         st,
         hub,
@@ -1176,7 +1220,7 @@ pub fn thread_object_checked_with_models_defer(
     draft: &str,
     defer_picker_agents: bool,
     defer_entries: bool,
-) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<(u64, std::sync::Arc<Value>)>), &'static str> {
+) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<DeferredEntries>), &'static str> {
     prof!("present.timeline");
     if let Some(reason)=metadata_refusal(st,thread) { return Err(reason) }
     let page = params.get("page").ok_or("page.missing")?;
@@ -1259,31 +1303,36 @@ pub fn thread_object_checked_with_models_defer(
     let (entries_val, deferred_entries, push_summary, why, newest_id) = if let Some(cached) = cache_key.as_ref().and_then(|k| timeline_cache_get(k, st)) {
         let (ev, de) = if !running {
             if defer_entries {
-                (Value::Null, Some((cached.entries_id, std::sync::Arc::clone(&cached.entries))))
+                (Value::Null, Some(DeferredEntries::base_only(cached.entries_id, std::sync::Arc::clone(&cached.entries))))
             } else {
                 ((*cached.entries).clone(), None)
             }
         } else {
             let live = params["liveText"].as_str().unwrap_or("");
             if live.trim().is_empty() {
-                let (wid, warc) = cached.working_entries.get_or_init(|| {
-                    let mut v = cached.entries.as_array().cloned().unwrap_or_default();
-                    v.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
-                    (next_timeline_id(), std::sync::Arc::new(Value::Array(v)))
-                });
+                let tail = vec![working_entry_for(thread)];
                 if defer_entries {
-                    (Value::Null, Some((*wid, std::sync::Arc::clone(warc))))
+                    (Value::Null, Some(DeferredEntries::with_tail(cached.entries_id, std::sync::Arc::clone(&cached.entries), tail)))
                 } else {
-                    ((**warc).clone(), None)
+                    let mut v = cached.entries.as_array().cloned().unwrap_or_default();
+                    v.extend(tail);
+                    (Value::Array(v), None)
                 }
             } else {
-                let mut v = cached.entries.as_array().cloned().unwrap_or_default();
                 let mut blocks = md_fresh(live);
                 if live.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
                 filter_blocks(&mut blocks);
-                v.push(json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}));
-                v.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
-                (Value::Array(v), None)
+                let tail = vec![
+                    json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}),
+                    working_entry_for(thread),
+                ];
+                if defer_entries {
+                    (Value::Null, Some(DeferredEntries::with_tail(cached.entries_id, std::sync::Arc::clone(&cached.entries), tail)))
+                } else {
+                    let mut v = cached.entries.as_array().cloned().unwrap_or_default();
+                    v.extend(tail);
+                    (Value::Array(v), None)
+                }
             }
         };
         (ev, de, cached.push_summary.clone(), cached.why.clone(), cached.newest_id.clone())
@@ -1385,7 +1434,6 @@ pub fn thread_object_checked_with_models_defer(
                 key,
                 entries_id,
                 entries: std::sync::Arc::clone(&entries_arc),
-                working_entries: std::sync::OnceLock::new(),
                 push_summary: push_summary.clone(),
                 why: why.clone(),
                 newest_id: newest_id.clone(),
@@ -1399,31 +1447,36 @@ pub fn thread_object_checked_with_models_defer(
             timeline_cache_put(std::sync::Arc::clone(&cached));
             let (ev, de) = if !running {
                 if defer_entries {
-                    (Value::Null, Some((entries_id, entries_arc)))
+                    (Value::Null, Some(DeferredEntries::base_only(entries_id, entries_arc)))
                 } else {
                     ((*entries_arc).clone(), None)
                 }
             } else {
                 let live = params["liveText"].as_str().unwrap_or("");
                 if live.trim().is_empty() {
-                    let (wid, warc) = cached.working_entries.get_or_init(|| {
-                        let mut v = cached.entries.as_array().cloned().unwrap_or_default();
-                        v.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
-                        (next_timeline_id(), std::sync::Arc::new(Value::Array(v)))
-                    });
+                    let tail = vec![working_entry_for(thread)];
                     if defer_entries {
-                        (Value::Null, Some((*wid, std::sync::Arc::clone(warc))))
+                        (Value::Null, Some(DeferredEntries::with_tail(entries_id, entries_arc, tail)))
                     } else {
-                        ((**warc).clone(), None)
+                        let mut v = entries_arc.as_array().cloned().unwrap_or_default();
+                        v.extend(tail);
+                        (Value::Array(v), None)
                     }
                 } else {
-                    let mut v = cached.entries.as_array().cloned().unwrap_or_default();
                     let mut blocks = md_fresh(live);
                     if live.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
                     filter_blocks(&mut blocks);
-                    v.push(json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}));
-                    v.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
-                    (Value::Array(v), None)
+                    let tail = vec![
+                        json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}),
+                        working_entry_for(thread),
+                    ];
+                    if defer_entries {
+                        (Value::Null, Some(DeferredEntries::with_tail(entries_id, entries_arc, tail)))
+                    } else {
+                        let mut v = entries_arc.as_array().cloned().unwrap_or_default();
+                        v.extend(tail);
+                        (Value::Array(v), None)
+                    }
                 }
             };
             (ev, de, push_summary, why, newest_id)
@@ -1491,12 +1544,17 @@ pub fn thread_object_checked_with_models_defer(
     // a mention being typed shows no popup — see docs/slim-thread-known-missing.md). Another interface language is the helper's (None).
     let lang = st.settings.get("lang").map(String::as_str).unwrap_or("");
     // Mob.chip: the attachments waiting in `@att:<thread>` and the file still uploading in `@att.up:<thread>`
-    let atts = crate::session::composer::att_paths(session["drafts"][format!("@att:{thread}")].as_str().unwrap_or(""));
+    let drafts_obj = session.get("drafts").and_then(Value::as_object).filter(|m| !m.is_empty());
+    let atts = if let Some(dm) = drafts_obj {
+        crate::session::composer::att_paths(dm.get(&format!("@att:{thread}")).and_then(Value::as_str).unwrap_or(""))
+    } else {
+        Vec::new()
+    };
     o.insert("attaching".into(), Value::Array(atts.iter().map(|p| chip(p)).collect()));
     // Rpl: the message being replied to, shown over the composer
-    let rid = session["drafts"][format!("@reply:{thread}")].as_str().unwrap_or("");
-    o.insert("replying".into(), if rid.is_empty() { Value::Null } else { json!({"id": rid, "text": session["drafts"][format!("@reply.q:{thread}")].as_str().unwrap_or("")}) });
-    o.insert("uploading".into(), json!(session["drafts"][format!("@att.up:{thread}")].as_str().unwrap_or("")));
+    let rid = drafts_obj.and_then(|dm| dm.get(&format!("@reply:{thread}")).and_then(Value::as_str)).unwrap_or("");
+    o.insert("replying".into(), if rid.is_empty() { Value::Null } else { json!({"id": rid, "text": drafts_obj.and_then(|dm| dm.get(&format!("@reply.q:{thread}")).and_then(Value::as_str)).unwrap_or("")}) });
+    o.insert("uploading".into(), json!(drafts_obj.and_then(|dm| dm.get(&format!("@att.up:{thread}")).and_then(Value::as_str)).unwrap_or("")));
     // the side question over the composer, the masked box, and the words a client must not draw as a message (Draft.preview)
     o.insert("btw".into(), crate::session::composer::btw_json(session, thread));
     o.insert("secretBox".into(), crate::session::composer::secret_box(session, thread, &t.title, &secret_asks(st)));
@@ -2365,7 +2423,8 @@ mod tests {
         let (_, _, de1) = thread_object_checked_with_session_and_info_defer(
             &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
         ).unwrap();
-        let (id1, arc1) = de1.expect("deferred timeline entries must be populated");
+        let de1 = de1.expect("deferred timeline entries must be populated");
+        let (id1, arc1) = (de1.base_id, de1.base);
 
         // 2. Non-ref sidebar_rev bumps must NOT invalidate TimelineCache
         let srev_before = st.sidebar_rev;
@@ -2380,7 +2439,8 @@ mod tests {
         let (_, _, de2) = thread_object_checked_with_session_and_info_defer(
             &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
         ).unwrap();
-        let (id2, arc2) = de2.expect("deferred timeline entries must hit cache");
+        let de2 = de2.expect("deferred timeline entries must hit cache");
+        let (id2, arc2) = (de2.base_id, de2.base);
         assert_eq!(id1, id2, "TimelineCache must hit across non-ref sidebar_rev bumps");
         assert!(std::sync::Arc::ptr_eq(&arc1, &arc2), "cached entries Arc must be reused with zero clones");
 
@@ -2390,7 +2450,8 @@ mod tests {
         let (_, _, de3) = thread_object_checked_with_session_and_info_defer(
             &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
         ).unwrap();
-        let (id3, arc3) = de3.expect("rebuilt timeline entries");
+        let de3 = de3.expect("rebuilt timeline entries");
+        let (id3, arc3) = (de3.base_id, de3.base);
         assert_ne!(id1, id3, "ref_rev bump must invalidate TimelineCache");
         let refs = arc3[0]["refs"].as_array().unwrap();
         assert!(refs.iter().any(|r| r["desc"] == "Updated summary"), "rebuilt pill must reflect updated summary: {refs:?}");

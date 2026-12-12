@@ -28,6 +28,7 @@ fn ident_ref(v: &Value) -> Option<(u8, &str)> {
 }
 fn same_keys(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>) -> bool { a.len() == b.len() && a.keys().zip(b.keys()).all(|(x, y)| x == y) }
 
+#[derive(Clone, Copy)]
 enum StepRef<'a> { Key(&'a str), At(usize) }
 
 fn materialize_path(at: &[StepRef<'_>]) -> Vec<Step> {
@@ -53,8 +54,8 @@ pub struct SnapDiffCtx<'a> {
     pub skip_inv: bool,
     pub old_picker_agents: Option<(u64, &'a Value)>,
     pub new_picker_agents: Option<(u64, &'a Value)>,
-    pub old_thread_entries: Option<(u64, &'a Value)>,
-    pub new_thread_entries: Option<(u64, &'a Value)>,
+    pub old_thread_entries: Option<&'a crate::presenter::DeferredEntries>,
+    pub new_thread_entries: Option<&'a crate::presenter::DeferredEntries>,
 }
 
 impl<'a> SnapDiffCtx<'a> {
@@ -91,7 +92,7 @@ fn resolve_snap_val<'a>(
 fn hydrate_thread_clone(
     m: &serde_json::Map<String, Value>,
     picker_agents: Option<(u64, &Value)>,
-    thread_entries: Option<(u64, &Value)>,
+    thread_entries: Option<&crate::presenter::DeferredEntries>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
     for (k, v) in m {
@@ -101,8 +102,8 @@ fn hydrate_thread_clone(
                 continue;
             }
         } else if k == "entries" {
-            if let Some((_, te)) = thread_entries {
-                out.insert(k.clone(), te.clone());
+            if let Some(te) = thread_entries {
+                out.insert(k.clone(), te.materialize());
                 continue;
             }
         }
@@ -116,7 +117,7 @@ fn hydrate_shown_clone(
     snap: Option<&crate::present::screen::SnapFields>,
     bots_in_body: bool,
     picker_agents: Option<(u64, &Value)>,
-    thread_entries: Option<(u64, &Value)>,
+    thread_entries: Option<&crate::presenter::DeferredEntries>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
     for (k, v) in m {
@@ -216,15 +217,45 @@ fn diff_node<'a>(
                         }
                     } else if in_thread && ka == "entries" {
                         if let Some(sc) = snap_ctx {
-                            if matches!((sc.old_thread_entries, sc.new_thread_entries), (Some((oi, _)), Some((ni, _))) if oi != 0 && oi == ni) {
-                                continue;
+                            match (sc.old_thread_entries, sc.new_thread_entries) {
+                                (Some(oe), Some(ne)) if oe.base_id != 0 && oe.base_id == ne.base_id => {
+                                    if oe.tail.is_empty() && ne.tail.is_empty() {
+                                        continue;
+                                    }
+                                    if oe.tail.len() == ne.tail.len()
+                                        && oe.tail.iter().zip(&ne.tail).all(|(a, b)| ident_ref(a) == ident_ref(b))
+                                    {
+                                        let base_len = oe.base.as_array().map_or(0, Vec::len);
+                                        at.push(StepRef::Key(ka.as_str()));
+                                        for (j, (ox, ny)) in oe.tail.iter().zip(&ne.tail).enumerate() {
+                                            at.push(StepRef::At(base_len + j));
+                                            if !diff_node(ox, ny, at, ops, fuel, &[], None) { return false }
+                                            at.pop();
+                                        }
+                                        at.pop();
+                                        continue;
+                                    }
+                                    let old_mat = oe.materialize_cow();
+                                    let new_mat = ne.materialize_cow();
+                                    let mut sub_at: Vec<StepRef<'_>> = Vec::with_capacity(at.len() + 1);
+                                    sub_at.extend_from_slice(at);
+                                    sub_at.push(StepRef::Key(ka.as_str()));
+                                    if !diff_node(old_mat.as_ref(), new_mat.as_ref(), &mut sub_at, ops, fuel, &[], None) { return false }
+                                    continue;
+                                }
+                                (oe_opt, ne_opt) if oe_opt.is_some() || ne_opt.is_some() => {
+                                    let old_mat = oe_opt.map(|e| e.materialize_cow());
+                                    let new_mat = ne_opt.map(|e| e.materialize_cow());
+                                    let rx = old_mat.as_deref().unwrap_or(x);
+                                    let ry = new_mat.as_deref().unwrap_or(y);
+                                    let mut sub_at: Vec<StepRef<'_>> = Vec::with_capacity(at.len() + 1);
+                                    sub_at.extend_from_slice(at);
+                                    sub_at.push(StepRef::Key(ka.as_str()));
+                                    if !diff_node(rx, ry, &mut sub_at, ops, fuel, &[], None) { return false }
+                                    continue;
+                                }
+                                _ => {}
                             }
-                            let rx = sc.old_thread_entries.map(|(_, v)| v).unwrap_or(x);
-                            let ry = sc.new_thread_entries.map(|(_, v)| v).unwrap_or(y);
-                            at.push(StepRef::Key(ka.as_str()));
-                            if !diff_node(rx, ry, at, ops, fuel, &[], None) { return false }
-                            at.pop();
-                            continue;
                         }
                     }
                     at.push(StepRef::Key(ka.as_str()));
@@ -581,11 +612,16 @@ mod tests {
         let old_def = json!({"shown":{"thread":{"title":"T","entries":null}}});
         let new_def = json!({"shown":{"thread":{"title":"T2","entries":null}}});
 
+        let e1_arc = std::sync::Arc::new(e1.clone());
+        let e2_arc = std::sync::Arc::new(e2.clone());
+        let de1 = crate::presenter::DeferredEntries::base_only(41, std::sync::Arc::clone(&e1_arc));
+        let de2 = crate::presenter::DeferredEntries::base_only(42, std::sync::Arc::clone(&e2_arc));
+
         // Same entries_id: O(1) skip matches full diff
         let ctx_same = SnapDiffCtx {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: None, new_picker_agents: None,
-            old_thread_entries: Some((41, &e1)), new_thread_entries: Some((41, &e1)),
+            old_thread_entries: Some(&de1), new_thread_entries: Some(&de1),
         };
         let ops_same = diff_with_snaps(&old_def, &new_def, &ctx_same).unwrap();
         assert_eq!(ops_same, diff(&old_full, &new_full_same).unwrap());
@@ -595,18 +631,35 @@ mod tests {
         let ctx_diff = SnapDiffCtx {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: None, new_picker_agents: None,
-            old_thread_entries: Some((41, &e1)), new_thread_entries: Some((42, &e2)),
+            old_thread_entries: Some(&de1), new_thread_entries: Some(&de2),
         };
         let ops_diff = diff_with_snaps(&old_def, &new_def, &ctx_diff).unwrap();
         assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
         assert_eq!(apply(&ops_diff, &old_full), new_full_diff);
 
-        // Deferred -> inline (e.g. streaming liveText arrives): resolves old from Arc and diffs against inline new
+        // Same base_id with streaming tail update: O(1) base skip + tail-only diff matches full diff
+        let stream1 = json!({"id":"@stream:t1","kind":"assistant","text":"chunk 1","blocks":[{"tag":"p","text":"chunk 1"}],"streaming":true});
+        let stream2 = json!({"id":"@stream:t1","kind":"assistant","text":"chunk 1 + 2","blocks":[{"tag":"p","text":"chunk 1 + 2"}],"streaming":true});
+        let working = json!({"id":"@working:t1","kind":"assistant","text":"Working","blocks":[{"tag":"p","text":"Working"}]});
+        let de_s1 = crate::presenter::DeferredEntries::with_tail(41, std::sync::Arc::clone(&e1_arc), vec![stream1, working.clone()]);
+        let de_s2 = crate::presenter::DeferredEntries::with_tail(41, std::sync::Arc::clone(&e1_arc), vec![stream2, working]);
+        let s1_full = json!({"shown":{"thread":{"title":"T","entries":de_s1.materialize()}}});
+        let s2_full = json!({"shown":{"thread":{"title":"T2","entries":de_s2.materialize()}}});
+        let ctx_s = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: Some(&de_s1), new_thread_entries: Some(&de_s2),
+        };
+        let ops_s = diff_with_snaps(&old_def, &new_def, &ctx_s).unwrap();
+        assert_eq!(ops_s, diff(&s1_full, &s2_full).unwrap());
+        assert_eq!(apply(&ops_s, &s1_full), s2_full);
+
+        // Deferred -> inline: resolves old from Arc and diffs against inline new
         let new_inline = json!({"shown":{"thread":{"title":"T2","entries":e2.clone()}}});
         let ctx_stream = SnapDiffCtx {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: None, new_picker_agents: None,
-            old_thread_entries: Some((41, &e1)), new_thread_entries: None,
+            old_thread_entries: Some(&de1), new_thread_entries: None,
         };
         let ops_stream = diff_with_snaps(&old_def, &new_inline, &ctx_stream).unwrap();
         assert_eq!(ops_stream, diff(&old_full, &new_full_diff).unwrap());
@@ -617,7 +670,7 @@ mod tests {
         let ctx_open = SnapDiffCtx {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: None, new_picker_agents: None,
-            old_thread_entries: None, new_thread_entries: Some((42, &e2)),
+            old_thread_entries: None, new_thread_entries: Some(&de2),
         };
         let ops_open = diff_with_snaps(&recent, &new_def, &ctx_open).unwrap();
         assert_eq!(ops_open, diff(&recent, &new_full_diff).unwrap());

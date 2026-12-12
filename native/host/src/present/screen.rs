@@ -284,9 +284,9 @@ pub fn hydrate_picker_agents_in_place(shown: &mut serde_json::Map<String, Value>
 }
 
 /// Replace the `Value::Null` placeholder in `shown["thread"]["entries"]` in-place (preserving exact key order).
-pub fn hydrate_thread_entries_in_place(shown: &mut serde_json::Map<String, Value>, entries: &Value) {
+pub fn hydrate_thread_entries_in_place(shown: &mut serde_json::Map<String, Value>, entries: &crate::presenter::DeferredEntries) {
     if let Some(slot) = shown.get_mut("thread").and_then(Value::as_object_mut).and_then(|t| t.get_mut("entries")) {
-        *slot = entries.clone();
+        *slot = entries.materialize();
     }
 }
 
@@ -1142,7 +1142,7 @@ pub fn merged_with<'a>(st: &'a State,far: &[(String,&'a State)],un: &Unified,m: 
     let rel=|id: &str| m.map(|m|m.rel(id)).filter(|r|!r.is_empty())
         .or_else(||un.far.get(id).and_then(|l|st.projects.get(l)).map(|p|crate::mirror::repo_rel_of_root(&p.root))).unwrap_or_default();
     let mut list=super::merged::merged_projects_in(st,far,&|n|un.mark(n)["away"]==json!(true),&origin,&rel,un.here,reg,&|r|crate::mirror::origin_of_root(r),&|r|crate::mirror::repo_rel_of_root(r));
-    if let Some(m)=m { for p in list.iter_mut() { crate::mirror::live_chips(m,&mut p.machines) } }
+    if let Some(m)=m { crate::mirror::live_chips_all(m, &mut list); }
     list
 }
 thread_local! {
@@ -4507,8 +4507,8 @@ mod selected_thread_tests {
                 skip_inv: true,
                 old_picker_agents: first.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 new_picker_agents: pr.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
-                old_thread_entries: first.thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
-                new_thread_entries: pr.thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                old_thread_entries: first.thread_entries.as_ref(),
+                new_thread_entries: pr.thread_entries.as_ref(),
             };
             let ops = crate::delta::diff_with_snaps(&body1, &body2, &ctx).unwrap();
             d_diff += t.elapsed();
@@ -4747,8 +4747,8 @@ mod selected_thread_tests {
                 if let Some((_, pa)) = p.picker_agents.as_ref() {
                     hydrate_picker_agents_in_place(sm, pa.as_ref());
                 }
-                if let Some((_, te)) = p.thread_entries.as_ref() {
-                    hydrate_thread_entries_in_place(sm, te.as_ref());
+                if let Some(te) = p.thread_entries.as_ref() {
+                    hydrate_thread_entries_in_place(sm, te);
                 }
             }
             v
@@ -4782,8 +4782,8 @@ mod selected_thread_tests {
             skip_inv: true,
             old_picker_agents: def_miss.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
             new_picker_agents: def_hit.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
-            old_thread_entries: def_miss.thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
-            new_thread_entries: def_hit.thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            old_thread_entries: def_miss.thread_entries.as_ref(),
+            new_thread_entries: def_hit.thread_entries.as_ref(),
         };
         let ops_snap = crate::delta::diff_with_snaps(&def_miss.value, &def_hit.value, &ctx_same).unwrap();
         let ops_full = crate::delta::diff(&full_miss, &full_draft).unwrap();
@@ -4802,8 +4802,8 @@ mod selected_thread_tests {
             skip_inv: true,
             old_picker_agents: def_miss.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
             new_picker_agents: def_page.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
-            old_thread_entries: def_miss.thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
-            new_thread_entries: def_page.thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            old_thread_entries: def_miss.thread_entries.as_ref(),
+            new_thread_entries: def_page.thread_entries.as_ref(),
         };
         let ops_page = crate::delta::diff_with_snaps(&def_miss.value, &def_page.value, &ctx_page).unwrap();
         let ops_page_full = crate::delta::diff(&full_miss, &full_page).unwrap();
@@ -4855,8 +4855,8 @@ mod selected_thread_tests {
                 skip_inv: true,
                 old_picker_agents: def_miss.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 new_picker_agents: p_def.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
-                old_thread_entries: def_miss.thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
-                new_thread_entries: p_def.thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                old_thread_entries: def_miss.thread_entries.as_ref(),
+                new_thread_entries: p_def.thread_entries.as_ref(),
             };
             let ops_s = crate::delta::diff_with_snaps(&def_miss.value, &p_def.value, &ctx).unwrap();
             let _ = crate::delta::ops_into_json(ops_s, "");
@@ -5181,8 +5181,8 @@ mod selected_thread_tests {
                 if let Some((_, pa)) = p.picker_agents.as_ref() {
                     hydrate_picker_agents_in_place(sm, pa.as_ref());
                 }
-                if let Some((_, te)) = p.thread_entries.as_ref() {
-                    hydrate_thread_entries_in_place(sm, te.as_ref());
+                if let Some(te) = p.thread_entries.as_ref() {
+                    hydrate_thread_entries_in_place(sm, te);
                 }
             }
             v
@@ -5452,8 +5452,8 @@ mod selected_thread_tests {
                 if let Some((_, pa)) = p.picker_agents.as_ref() {
                     hydrate_picker_agents_in_place(sm, pa.as_ref());
                 }
-                if let Some((_, te)) = p.thread_entries.as_ref() {
-                    hydrate_thread_entries_in_place(sm, te.as_ref());
+                if let Some(te) = p.thread_entries.as_ref() {
+                    hydrate_thread_entries_in_place(sm, te);
                 }
             }
             v
@@ -5496,9 +5496,9 @@ mod selected_thread_tests {
         let p_update = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_update, env_def).unwrap();
         assert_eq!(p_update.snap.as_ref().unwrap().id, p_open.snap.as_ref().unwrap().id,
             "view.open -> view.update with offset-0 local must HIT SidebarSnapCache");
-        assert_eq!(p_update.thread_entries.as_ref().unwrap().0, p_open.thread_entries.as_ref().unwrap().0,
+        assert_eq!(p_update.thread_entries.as_ref().unwrap().base_id, p_open.thread_entries.as_ref().unwrap().base_id,
             "TimelineCache hit must preserve exact entries_id for O(1) view.delta skip");
-        assert!(Arc::ptr_eq(&p_update.thread_entries.as_ref().unwrap().1, &p_open.thread_entries.as_ref().unwrap().1));
+        assert!(Arc::ptr_eq(&p_update.thread_entries.as_ref().unwrap().base, &p_open.thread_entries.as_ref().unwrap().base));
         let full_update = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req_update, env_full).unwrap();
         assert_eq!(serde_json::to_string(&hydrate_presented(&p_update)).unwrap(), serde_json::to_string(&full_update).unwrap());
 
@@ -5531,14 +5531,17 @@ mod selected_thread_tests {
         let p_run1 = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_update, env_r).unwrap();
         let p_run2 = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_update, env_r).unwrap();
         assert!(p_run1.thread_entries.is_some() && p_run2.thread_entries.is_some());
-        assert_eq!(p_run1.thread_entries.as_ref().unwrap().0, p_run2.thread_entries.as_ref().unwrap().0);
+        assert_eq!(p_run1.thread_entries.as_ref().unwrap().base_id, p_run2.thread_entries.as_ref().unwrap().base_id);
         let full_run = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req_update, env_full).unwrap();
         assert_eq!(serde_json::to_string(&hydrate_presented(&p_run1)).unwrap(), serde_json::to_string(&full_run).unwrap());
 
         let mut req_stream = req_update.clone();
         req_stream["liveText"] = json!("Streaming **live** chunk...");
         let p_stream = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_stream, env_r).unwrap();
-        assert!(p_stream.thread_entries.is_none(), "liveText streaming must materialize entries inline");
+        let te_stream = p_stream.thread_entries.as_ref().expect("liveText streaming must use zero-clone DeferredEntries");
+        assert_eq!(te_stream.base_id, p_run1.thread_entries.as_ref().unwrap().base_id);
+        assert_eq!(te_stream.tail.len(), 2);
+        assert!(Arc::ptr_eq(&te_stream.base, &p_run1.thread_entries.as_ref().unwrap().base));
         let full_stream = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req_stream, env_full).unwrap();
         assert_eq!(serde_json::to_string(&hydrate_presented(&p_stream)).unwrap(), serde_json::to_string(&full_stream).unwrap());
 
@@ -5577,8 +5580,8 @@ mod selected_thread_tests {
                 skip_inv: true,
                 old_picker_agents: base_def.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 new_picker_agents: def_next.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
-                old_thread_entries: base_def.thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
-                new_thread_entries: def_next.thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                old_thread_entries: base_def.thread_entries.as_ref(),
+                new_thread_entries: def_next.thread_entries.as_ref(),
             };
             let ops_s = crate::delta::diff_with_snaps(&base_def.value, &def_next.value, &ctx).unwrap();
             std::hint::black_box(ops_s);
@@ -5669,7 +5672,7 @@ mod selected_thread_tests {
                 if let Some((_, pa)) = &pr.picker_agents {
                     hydrate_picker_agents_in_place(sm, pa);
                 }
-                if let Some((_, te)) = &pr.thread_entries {
+                if let Some(te) = &pr.thread_entries {
                     hydrate_thread_entries_in_place(sm, te);
                 }
             }
@@ -5775,5 +5778,315 @@ mod selected_thread_tests {
         let mut wk_after = WorldKey::of(&st, &far_vec, &m, &reg);
         wk_after.roots_gen = 0;
         assert_eq!(wk_after, wk, "WorldKey must remain unchanged across non-sidebar settings");
+    }
+
+    /// 9k-thread / 90-project / 110k-settings scale microbenchmark for `CachedMerged::hydrate`,
+    /// `present.sections`, `present.sidebar.plan`, `present.timeline` (idle + streaming `liveText` + delta),
+    /// and `present.unified` (SidebarSnapCache miss).
+    #[test]
+    fn perf_9k_sections_sidebar_timeline_bench() {
+        super::super::thread::clear_timeline_cache_for_test();
+        let base_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        // 90 projects x 100 threads = 9,000 threads + ~108,000 settings
+        for p in 0..90usize {
+            let pid = format!("p{p}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p}"),"root":format!("/work/p{p}"),"at":base_s - 86400 * 30 - p as u64}));
+            for j in 0..100usize {
+                let idx = p * 100 + j;
+                let tid = format!("t{idx}");
+                let act = if j < 3 {
+                    base_s - 300 - (idx as u64 % 200)
+                } else if j < 10 {
+                    base_s - 86400 - (idx as u64 % 3600)
+                } else {
+                    base_s - 86400 * 20 - (idx as u64 % 86400)
+                };
+                st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {p}-{j}"),"env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":act}));
+                if j >= 5 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":act + 10}));
+                } else if j == 0 && p < 3 {
+                    st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":act + 5}));
+                } else if j == 1 && p < 2 {
+                    st.apply(&json!({"$":"AskOpened","id":format!("ask-{idx}"),"thread":tid,"kind":"question","tool":"ask_user","detail":"Choose","options":"[]","at":act + 5}));
+                }
+                for k in 0..12usize {
+                    let key = match k {
+                        0 => format!("tok.t.{tid}"),
+                        1 => format!("usage.{tid}"),
+                        2 => format!("turn.last.{tid}"),
+                        3 => format!("autosettle.output.{tid}"),
+                        4 => format!("autosettle.read.{tid}"),
+                        5 => format!("effort.{tid}"),
+                        6 => format!("summary.{tid}"),
+                        7 => format!("turn.speed.{tid}"),
+                        8 => format!("turn.dur.{tid}"),
+                        9 => format!("ckpt.{tid}"),
+                        10 => format!("told.{tid}"),
+                        _ => format!("seen.{tid}"),
+                    };
+                    st.settings.insert(key, "1".into());
+                }
+            }
+        }
+        // Add a few live & ended swarms
+        for s_i in 0..3usize {
+            let rid = format!("sw-{s_i}");
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Swarm {s_i}"),"kind":"swarm","project":format!("p{s_i}"),"state":if s_i == 0 { "active" } else { "done" },"members":format!("thread:t{}\nthread:t{}", s_i * 100 + 2, s_i * 100 + 3),"at":base_s - 100}));
+        }
+        let m = crate::mirror::Mirrors::default();
+        let far_vec: Vec<(String, &State)> = vec![];
+        let marks: HashMap<String, Value> = HashMap::new();
+        let reg: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let (j_arc, cm_arc) = {
+            let (j, mm_fresh) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+            let cm = Arc::new(super::super::merged::CachedMerged::from_merged(&mm_fresh, &st, &far_vec));
+            (Arc::new(j), cm)
+        };
+        let un = Unified { far: &j_arc.far, marks: &marks, here: "laptop", rows: &j_arc.rows };
+        let hub_info = json!({"models": r#"{"claude":["claude-sonnet-4-5","claude-opus-4-6"],"codex":["gpt-5.4"]}"#, "modelsProbedHere": true});
+        let models_val: Arc<Value> = Arc::new(serde_json::from_str(hub_info["models"].as_str().unwrap()).unwrap());
+
+        // 1. CachedMerged::hydrate
+        let iters = 20usize;
+        let t0 = std::time::Instant::now();
+        let mut last_rows = Vec::new();
+        for _ in 0..iters {
+            last_rows = cm_arc.hydrate(&st, &far_vec);
+        }
+        let hydrate_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 2. present.sections (with cached_jump vs full)
+        let open_set = std::collections::HashSet::new();
+        let c = super::super::sections::Ctx { hub: "h", now: base_s, selected: "t0", open: &open_set, query: "" };
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = super::super::sections::build_and_jump_cached_with_groups(&st, &last_rows, &Value::Null, &c, Some(Value::Null), Some(Value::Null));
+        }
+        let sections_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = super::super::sections::build_and_jump_cached_with_groups(&st, &last_rows, &Value::Null, &c, None, None);
+        }
+        let sections_jump_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 3. present.sidebar.plan
+        let sopts = crate::sidebar::Opts {
+            hub: "h",
+            selected: "t0",
+            open: &open_set,
+            query: "",
+            now: base_s,
+            older_open: false,
+        };
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = crate::sidebar::plan(&st, &sopts);
+        }
+        let plan_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 4. present.timeline (200 rich entries: idle hit vs running streaming liveText hit + delta)
+        let page_rows: Vec<Value> = (0..200usize).map(|i| {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            let text = format!(
+                "### Step {i}\n\nChecking **performance** of `present.timeline` on item {i}.\n\n\
+                 - bullet one with `code_span_{i}`\n- bullet two with *emphasis*\n\n\
+                 ```rust\nfn step_{i}(x: u64) -> u64 {{ x.wrapping_add({i}) }}\n```"
+            );
+            json!({"kind":"msg","thread":"t0","id":format!("m{i}"),"role":role,"text":text,"at":(base_s - 2000 + i as u64) * 1000})
+        }).collect();
+        let req_idle = json!({
+            "nativeSidebar": 1, "hub": "h", "generation": "g1", "epoch": "e1",
+            "viewId": "v1", "nativeKey": "00112233445566778899aabbccddeeff",
+            "target": {"kind": "thread", "id": "t0"}, "noOverlay": true,
+            "now": base_s * 1000, "local": {},
+            "session": {"sel": "t0", "open": {}, "drafts": {}},
+            "window": {"remaining": 0}, "page": {"thread": "t0", "rows": page_rows}
+        });
+        let models_txt = hub_info["models"].as_str();
+        // Warm TimelineCache
+        let _ = super::super::thread::thread_object_checked_with_models_defer(
+            &st, "h", "t0", &req_idle, &req_idle["session"], &hub_info, models_txt, "", true, true,
+        ).unwrap();
+        let tl_iters = 50usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..tl_iters {
+            let _ = super::super::thread::thread_object_checked_with_models_defer(
+                &st, "h", "t0", &req_idle, &req_idle["session"], &hub_info, models_txt, "", true, true,
+            ).unwrap();
+        }
+        let tl_idle_ms = t0.elapsed().as_secs_f64() * 1000.0 / tl_iters as f64;
+
+        // Streaming liveText (t0 is running) + delta::diff_with_snaps parity & speedup
+        let mut req_s1 = req_idle.clone();
+        req_s1["liveText"] = json!("Streaming **response** chunk 1 with `code` and #123");
+        let mut req_s2 = req_idle.clone();
+        req_s2["liveText"] = json!("Streaming **response** chunk 1 with `code` and #123 — plus chunk 2!");
+        let (s1_obj, s1_pa, s1_de) = super::super::thread::thread_object_checked_with_models_defer(
+            &st, "h", "t0", &req_s1, &req_s1["session"], &hub_info, models_txt, "", true, true,
+        ).unwrap();
+        let (s2_obj, s2_pa, s2_de) = super::super::thread::thread_object_checked_with_models_defer(
+            &st, "h", "t0", &req_s2, &req_s2["session"], &hub_info, models_txt, "", true, true,
+        ).unwrap();
+        let (s1_full_obj, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+            &st, "h", "t0", &req_s1, &req_s1["session"], &hub_info, models_txt, "", false, false,
+        ).unwrap();
+        let (s2_full_obj, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+            &st, "h", "t0", &req_s2, &req_s2["session"], &hub_info, models_txt, "", false, false,
+        ).unwrap();
+        let s1_def_wrap = json!({"shown":{"thread":s1_obj}});
+        let s2_def_wrap = json!({"shown":{"thread":s2_obj}});
+        let s1_full_wrap = json!({"shown":{"thread":s1_full_obj}});
+        let s2_full_wrap = json!({"shown":{"thread":s2_full_obj}});
+        let s_ctx = crate::delta::SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: s1_pa.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            new_picker_agents: s2_pa.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            old_thread_entries: s1_de.as_ref(),
+            new_thread_entries: s2_de.as_ref(),
+        };
+        let ops_def = crate::delta::diff_with_snaps(&s1_def_wrap, &s2_def_wrap, &s_ctx).unwrap();
+        let ops_full = crate::delta::diff(&s1_full_wrap, &s2_full_wrap).unwrap();
+        assert_eq!(ops_def, ops_full, "DeferredEntries streaming delta must match full inline delta");
+        assert_eq!(crate::delta::apply(&ops_def, &s1_full_wrap), s2_full_wrap);
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..tl_iters {
+            let (o2, pa2, de2) = super::super::thread::thread_object_checked_with_models_defer(
+                &st, "h", "t0", &req_s2, &req_s2["session"], &hub_info, models_txt, "", true, true,
+            ).unwrap();
+            let w2 = json!({"shown":{"thread":o2}});
+            let ctx = crate::delta::SnapDiffCtx {
+                old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+                old_picker_agents: s1_pa.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                new_picker_agents: pa2.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                old_thread_entries: s1_de.as_ref(),
+                new_thread_entries: de2.as_ref(),
+            };
+            let _ = crate::delta::diff_with_snaps(&s1_def_wrap, &w2, &ctx).unwrap();
+        }
+        let tl_stream_def_ms = t0.elapsed().as_secs_f64() * 1000.0 / tl_iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..tl_iters {
+            let (o2, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+                &st, "h", "t0", &req_s2, &req_s2["session"], &hub_info, models_txt, "", false, false,
+            ).unwrap();
+            let w2 = json!({"shown":{"thread":o2}});
+            let _ = crate::delta::diff(&s1_full_wrap, &w2).unwrap();
+        }
+        let tl_stream_full_ms = t0.elapsed().as_secs_f64() * 1000.0 / tl_iters as f64;
+
+        // 5. present.unified on SidebarSnapCache miss (JoinKey hit + TimelineCache hit)
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        // Warmup
+        {
+            let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
+            wk.roots_gen = 0;
+            let env = ViewEnv {
+                hub_info: Some(&hub_info), models_val: Some(models_val.as_ref()), models_probed_here: Some(true),
+                cache: Some(&cache), world_key: Some(&wk), reg_keep: Some(&reg), mirrors: Some(&m),
+                cached_merged: Some(cm_arc.as_ref()), emit_cache_tags: false, defer_snap: true, ..ViewEnv::default()
+            };
+            let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_idle, env).unwrap();
+        }
+        let t0 = std::time::Instant::now();
+        for i in 0..10usize {
+            let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
+            wk.st.sidebar_rev = wk.st.sidebar_rev.wrapping_add(i as u64 + 1);
+            wk.roots_gen = 0;
+            let env = ViewEnv {
+                hub_info: Some(&hub_info),
+                models_val: Some(models_val.as_ref()),
+                models_probed_here: Some(true),
+                cache: Some(&cache),
+                world_key: Some(&wk),
+                reg_keep: Some(&reg),
+                mirrors: Some(&m),
+                cached_merged: Some(cm_arc.as_ref()),
+                emit_cache_tags: false,
+                defer_snap: true,
+                ..ViewEnv::default()
+            };
+            let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_idle, env).unwrap();
+        }
+        let unified_miss_ms = t0.elapsed().as_secs_f64() * 1000.0 / 10.0;
+
+        eprintln!(
+            "PERF_9K_BENCH (9000 threads, 90 projects, {} settings, 200 rich entries): hydrate={:.3}ms | sections={:.3}ms | sections+jump={:.3}ms | sidebar.plan={:.3}ms | timeline.idle={:.3}ms | stream+delta: full={:.3}ms -> deferred={:.3}ms ({:.1}x) | unified.miss={:.3}ms",
+            st.settings.len(), hydrate_ms, sections_ms, sections_jump_ms, plan_ms, tl_idle_ms, tl_stream_full_ms, tl_stream_def_ms, tl_stream_full_ms / tl_stream_def_ms.max(0.001), unified_miss_ms
+        );
+    }
+
+    #[test]
+    fn sidebar_rev_skips_noops_and_run_hidden_events_with_exact_parity() {
+        let base_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/work/p1","at":base_s - 100}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Visible","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":base_s - 50}));
+        // Hidden threads: mailroom run + RunSet thread + mailcoord private thread
+        st.apply(&json!({"$":"ThreadCreated","id":"run-1","project":"p1","title":"Mail run","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 40}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-run","project":"p1","title":"Bot run","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 40}));
+        st.apply(&json!({"$":"RunSet","thread":"t-run","bot":"b1","conv":"routine:daily","mail":"m1","at":base_s - 39}));
+        st.apply(&json!({"$":"UberSet","bot":"uber1","uid":"u1","at":base_s - 38}));
+        st.apply(&json!({"$":"ThreadCreated","id":"mailcoord-uber1-1","project":"p1","title":"Private","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 37}));
+        st.apply(&json!({"$":"SettingSet","key":"mail.private.owner.mailcoord-uber1-1","value":"uber1","at":base_s - 36}));
+
+        assert!(st.run_hidden("run-1"));
+        assert!(st.run_hidden("t-run"));
+        assert!(st.run_hidden("mailcoord-uber1-1"));
+        assert!(!st.run_hidden("t1"));
+
+        // 1. No-op SettingSet (same value or removing absent key) must NOT bump sidebar_rev / join_rev / ref_rev
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.pin.p1","value":"100","at":base_s}));
+        let (sr, jr, rr) = (st.sidebar_rev, st.join_rev, st.ref_rev);
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.pin.p1","value":"100","at":base_s + 1}));
+        assert_eq!((st.sidebar_rev, st.join_rev, st.ref_rev), (sr, jr, rr), "no-op SettingSet must not bump revs");
+        st.apply(&json!({"$":"SettingSet","key":"summary.t1","value":"hello","at":base_s + 2}));
+        let (sr2, jr2, rr2) = (st.sidebar_rev, st.join_rev, st.ref_rev);
+        assert!(sr2 > sr && rr2 > rr);
+        st.apply(&json!({"$":"SettingSet","key":"summary.t1","value":"hello","at":base_s + 3}));
+        assert_eq!((st.sidebar_rev, st.join_rev, st.ref_rev), (sr2, jr2, rr2), "no-op summary SettingSet must not bump revs");
+
+        // 2. MessagePosted & TurnChanged & PendingChanged on run_hidden threads must NOT bump sidebar_rev
+        let sr = st.sidebar_rev;
+        for hidden_id in ["run-1", "t-run", "mailcoord-uber1-1"] {
+            st.apply(&json!({"$":"MessagePosted","thread":hidden_id,"msg":format!("m-{hidden_id}"),"role":"assistant","text":"internal","at":base_s + 10}));
+            st.apply(&json!({"$":"TurnChanged","thread":hidden_id,"state":"running","at":base_s + 11}));
+            st.apply(&json!({"$":"TurnChanged","thread":hidden_id,"state":"completed","at":base_s + 12}));
+            st.apply(&json!({"$":"PendingChanged","thread":hidden_id,"count":1,"at":base_s + 13}));
+        }
+        assert_eq!(st.sidebar_rev, sr, "run_hidden thread events must not bump sidebar_rev");
+
+        // 3. TurnChanged no-op (same state & activity <= current) on visible thread must NOT bump sidebar_rev
+        st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"completed","at":base_s + 20}));
+        let sr_tc = st.sidebar_rev;
+        assert!(sr_tc > sr, "real TurnChanged on visible thread must bump sidebar_rev");
+        st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"completed","at":base_s + 20}));
+        assert_eq!(st.sidebar_rev, sr_tc, "no-op TurnChanged must not bump sidebar_rev");
+        st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"completed","at":base_s + 25}));
+        assert!(st.sidebar_rev > sr_tc, "TurnChanged advancing activity must bump sidebar_rev");
+
+        // 4. PendingChanged no-op on visible thread must NOT bump sidebar_rev; change MUST
+        let sr_p = st.sidebar_rev;
+        st.apply(&json!({"$":"PendingChanged","thread":"t1","count":0,"at":base_s + 26}));
+        assert_eq!(st.sidebar_rev, sr_p, "no-op PendingChanged must not bump sidebar_rev");
+        st.apply(&json!({"$":"PendingChanged","thread":"t1","count":1,"at":base_s + 27}));
+        assert!(st.sidebar_rev > sr_p, "real PendingChanged must bump sidebar_rev");
+
+        // 5. Newly added NON_SIDEBAR_PREFIXES must not bump sidebar_rev
+        let sr_ns = st.sidebar_rev;
+        for (i, k) in [
+            "ride.t1", "effort.t1", "speed.t1", "autosettle.seed.t1", "title.person.t1",
+            "ask.sel.t1", "plan.once.t1", "plan.ask.once.t1", "limit.claude.t1",
+            "skills.agents.p1", "mcp.servers",
+        ].iter().enumerate() {
+            assert!(!crate::state::setting_affects_sidebar(k), "{k} should be skipped");
+            st.apply(&json!({"$":"SettingSet","key":k,"value":format!("val-{i}"),"at":base_s + 30}));
+        }
+        assert_eq!(st.sidebar_rev, sr_ns, "new non-sidebar prefixes must not bump sidebar_rev");
     }
 }
