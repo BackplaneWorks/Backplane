@@ -36,6 +36,8 @@ def parse(xml, pkg=None, dpi=160, size=None):
             node = {'cls': n.get('class', ''), 'pkg': n.get('package', ''), 'text': (n.get('text') or n.get('content-desc') or '').strip(), 'rid': n.get('resource-id', ''),
                     'b': b, 'click': n.get('clickable') == 'true' or n.get('checkable') == 'true' or n.get('long-clickable') == 'true', 'scroll': n.get('scrollable') == 'true' or any(k in n.get('class', '') for k in ('ScrollView', 'RecyclerView', 'ListView')),
                     'enabled': n.get('enabled') != 'false', 'i': len(win['nodes']), 'parent': parent, 'kids': 0, 'edit': 'EditText' in n.get('class', '')}
+            # Draft cleanup needs the untrimmed value, not a label or content description.
+            if node['edit']: node.update(value=n.get('text'), focused=n.get('focused') == 'true')
             win['nodes'].append(node)
             if parent is not None: win['nodes'][parent]['kids'] += 1
             walk(n, win, node['i'])

@@ -8,7 +8,8 @@
     "Welcome to Backplane",
     "Get started",
     "Try demo"
-   ]
+   ],
+   "scroll": true
   },
   {
    "name": "pair-confirm",
@@ -37,9 +38,6 @@
     },
     {
      "tap": "^Type a short code$"
-    },
-    {
-     "reveal": "^Connect$"
     }
    ],
    "text": [
@@ -290,7 +288,8 @@
     "Viewer · e2e thread 0",
     "Files",
     "readme.txt"
-   ]
+   ],
+   "scroll": true
   },
   {
    "name": "streaming",
@@ -328,6 +327,7 @@
    "scroll": false,
    "settle": true,
    "text": [
+    "e2e thread 1",
     "working",
     "Stop"
    ],
@@ -335,7 +335,8 @@
     {
      "tap": "^Stop$"
     }
-   ]
+   ],
+   "composer": "e2e thread 1"
   },
   {
    "name": "composer-keyboard",
@@ -369,7 +370,8 @@
     "e2e thread 2",
     "typing with the keyboard open",
     "Send"
-   ]
+   ],
+   "composer": "e2e thread 2"
   },
   {
    "name": "bot",
