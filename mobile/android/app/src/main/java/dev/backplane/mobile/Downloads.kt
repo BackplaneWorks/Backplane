@@ -43,14 +43,28 @@ import java.util.concurrent.TimeUnit
 // Downloads of files on the hub's machine (docs/file-links.md): a file a reply names (`/file?path=`), a share (`/s/<token>/<name>`) or a Files row
 // (`/files/get`), over HTTP on the hub the app is connected to, with the device's token. Streamed into `<name>.part` in the app's cache, never held in
 // memory; after a dropped connection it goes on from where it stopped (FileFetch: Range and If-Range, 206 appends, 200 starts over). When it is whole it
-// is copied to Downloads (MediaStore) and the row offers Open (ACTION_VIEW on its FileProvider address) and Share.
-data class DownloadRow(val key: String, val name: String, val have: Long, val total: Long, val state: State, val note: String = "", val file: File? = null, val folder: String = "") {
+// is saved to Downloads if possible. Even a cache-only row offers Open (ACTION_VIEW on its FileProvider address) and Share.
+data class DownloadRow(val key: String, val name: String, val have: Long, val total: Long, val state: State, val note: String = "", val file: File? = null, val folder: String = "", val storage: Storage = Storage.CACHE) {
     enum class State { RUN, DONE, FAIL }
-    fun detail(status: String) = when {
-        folder.isEmpty() -> status
-        status.isEmpty() -> folder
-        else -> "$folder · $status"
+    enum class Storage { CACHE, APP, PUBLIC }
+
+    internal fun completeDownload(done: File, save: (File) -> Storage): DownloadRow {
+        val storage = runCatching { save(done) }.getOrDefault(Storage.CACHE)
+        val size = done.length()
+        return copy(have = size, total = size, state = State.DONE, file = done, storage = storage)
     }
+
+    // Resolve the outcome in the current language. A folder can itself be named like a status.
+    internal val status: String get() = when (state) {
+        State.RUN -> ""
+        State.FAIL -> Tr.t(note).ifBlank { Msg.files_download_failed }
+        State.DONE -> when (storage) {
+            Storage.PUBLIC -> Msg.android_download_saved
+            Storage.APP -> Msg.android_files_saved
+            Storage.CACHE -> Msg.gpui_imp_could_not_save_the_file
+        }
+    }
+    internal val folderLabel get() = if (folder.isEmpty()) "" else Msg.gpui_c_boards_folder(folder)
     val fill: Float get() = if (total > 0) (have.toFloat() / total).coerceIn(0f, 1f) else 0f
 }
 
@@ -119,9 +133,10 @@ object Downloads {
                 is FileFetchRun.Out.Whole -> {
                     val done = File(files, name); done.delete()
                     if (!part.renameTo(done)) row.copy(have = part.length(), state = DownloadRow.State.FAIL, note = Msg.android_link_failed)
-                    else { tagFile.delete()
-                        val saved = runCatching { saveToDownloads(c, done) }.isSuccess
-                        row.copy(have = done.length(), total = done.length(), state = DownloadRow.State.DONE, note = if (saved) Msg.android_download_saved else "", file = done) }
+                    else {
+                        tagFile.delete()
+                        row.completeDownload(done) { saveToDownloads(c, it) }
+                    }
                 }
             }
         }
@@ -142,18 +157,21 @@ object Downloads {
     }
 
     /** A copy in the phone's Downloads: MediaStore from Android 10, the app's own Downloads folder before it. */
-    private fun saveToDownloads(c: Context, f: File) {
+    private fun saveToDownloads(c: Context, f: File): DownloadRow.Storage {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val cr = c.contentResolver
             val v = ContentValues().apply { put(MediaStore.Downloads.DISPLAY_NAME, f.name); put(MediaStore.Downloads.MIME_TYPE, mime(f.name)); put(MediaStore.Downloads.IS_PENDING, 1) }
             val u = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: throw IOException("no Downloads")
             try {
                 cr.openOutputStream(u)?.use { o -> f.inputStream().use { it.copyTo(o, BUF) } } ?: throw IOException("no Downloads")
-                cr.update(u, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                val published = cr.update(u, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                if (published != 1) throw IOException("no Downloads")
+                return DownloadRow.Storage.PUBLIC
             } catch (e: Exception) { cr.delete(u, null, null); throw e }
         } else {
             val d = c.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: throw IOException("no Downloads")
             f.copyTo(File(d, f.name), overwrite = true)
+            return DownloadRow.Storage.APP
         }
     }
 
@@ -238,8 +256,14 @@ fun BoxScope.DownloadStrip() {
                     }
                 }
                 if (r.state == DownloadRow.State.RUN) Box(Modifier.fillMaxWidth().padding(top = 6.dp).height(3.dp).background(dcs.outlineVariant)) { Box(Modifier.fillMaxWidth(r.fill).fillMaxHeight().background(dcs.primary).testTag("download.bar")) }
-                val detail = r.detail(Tr.t(r.note))
-                if (detail.isNotEmpty()) DMono(detail, if (r.state == DownloadRow.State.FAIL) dcs.error else dcs.onSurfaceVariant, 11, Modifier.padding(top = 4.dp), lines = 3)
+                val status = r.status
+                if (status.isNotEmpty()) {
+                    val error = r.state == DownloadRow.State.FAIL || r.storage == DownloadRow.Storage.CACHE
+                    DText(status, if (error) dcs.error else dcs.onSurface, 12, Modifier.padding(top = 4.dp),
+                        bold = true, lines = if (r.state == DownloadRow.State.FAIL) 3 else Int.MAX_VALUE)
+                }
+                val folder = r.folderLabel
+                if (folder.isNotEmpty()) DMono(folder)
             }
         }
     }
