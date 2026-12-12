@@ -2464,6 +2464,7 @@ private fun FolderScreen(ask: CloneAsk?, back: () -> Unit, added: (String) -> Un
     val can = DataClient.has("clone")
     // on Clone from git when /project named a repository, or while a clone this phone started runs
     var clone by remember { mutableStateOf(can && (ask != null || Clones.jobs[Clones.following]?.running == true)) }
+    ShareOrigin { clone }
     var err by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
         DBar(Msg.android_project_add, back)
@@ -2478,6 +2479,7 @@ private fun FolderScreen(ask: CloneAsk?, back: () -> Unit, added: (String) -> Un
 @Composable
 internal fun FolderBrowser(start: String?, label: String, tag: String, refusal: String = "", use: (String) -> Unit) {
     var path by remember { mutableStateOf(start) }
+    ShareOrigin { path }
     var cur by remember { mutableStateOf("") }
     var parent by remember { mutableStateOf<String?>(null) }
     var dirs by remember { mutableStateOf<List<String>>(emptyList()) }
