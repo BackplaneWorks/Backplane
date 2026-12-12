@@ -818,12 +818,13 @@ impl Agents {
                         extra.extend(attached);
                         let r = self.deliver_person(th, &msg, text, extra).await; if r.is_ok() { if let Some(f) = offer { self.hub.push(who.client, f); } }
                         // Bots.mentions: fan out `@bot` and `#room` mentions asynchronously once the person's message is durable so `turn.start` (and the client's WebSocket) never blocks on waking bots, swarm members or filing mail.
-                        if r.is_ok() && (text.contains('@') || text.contains('#')) {
+                        let words = refs::mention_text(text, false);
+                        if r.is_ok() && (words.contains('@') || words.contains('#')) {
                             if let Some(m) = self.mailroom() {
                                 let (bots, rooms): (Vec<String>, Vec<String>) = {
                                     let w = self.world().await;
                                     let mut bots = vec![]; let mut rooms = vec![];
-                                    for (h, _) in refs::found(&w, th, text) {
+                                    for (h, _) in refs::found(&w, th, &words, true) {
                                         if h.kind == "bot" && !h.id.contains('@') { bots.push(h.id); }
                                         else if h.kind == "room" { rooms.push(h.id); }
                                     }
@@ -1419,7 +1420,8 @@ impl Actor {
             let tail = rules::steer_tail(&self.live); self.ahead.push_str(&head); self.live_end().await;
             if !tail.is_empty() { self.live = tail.clone(); let _ = self.ag.hub.live_delta(&th, &tail).await; }
         }
-        let refs = if role == "user" && origin.is_none() && text.contains('&') { crate::settings::mentions::resolve_value(&text, &crate::settings::models::all_value()) } else { vec![] }; // `&model` mentions: shown to the agent, never change the thread's model
+        let words = refs::mention_text(&text, origin.is_some());
+        let refs = if role == "user" && origin.is_none() && words.contains('&') { crate::settings::mentions::resolve_value(&words, &crate::settings::models::all_value()) } else { vec![] }; // `&model` mentions: shown to the agent, never change the thread's model
         let mut posted = json!({"$":"MessagePosted","thread":th,"msg":msg,"role":role,"text":text,"at":now});
         if !refs.is_empty() { posted["refs"] = Value::Array(refs.iter().map(|r| r.json()).collect()); }
         ev.push(posted);
@@ -1443,7 +1445,14 @@ impl Actor {
         self.jobs_start(&cwd, &msg); if !self.settle_ends().await { return Ok(()) } // a Stop while it waited for the checkpoint: no agent is started, the Stop ends the turn
         // the person's message starts the turn: the <terminals> note follows it (and the chat's unpinned terminals stop)
         let rv_block = { let w = self.ag.world().await; let ops: Vec<_> = w.reviews.get(&th).map(|v| v.iter().filter_map(|(k, sm, at)| crate::files::kicad::review::of(crate::files::kicad::review::TONE, k, sm, *at)).collect()).unwrap_or_default(); crate::files::kicad::review::prompt(&crate::files::kicad::review::fold(&ops)) }; // Review.agent: the open comments follow every message
-        let text_ref = { let w = self.ag.world().await; let mut model_lines: Vec<String> = refs.iter().map(|r| r.line()).collect(); if role == "user" && origin.is_none() { model_lines.extend(refs::machine_lines(&crate::session::composer::mention::machines(), &text)) } format!("{text}{}", refs::block(&w, &th, &text, &model_lines)) }; // Refs.agent: the text, then what it references (@ > % # words, then the `&model` lines, one block)
+        let text_ref = {
+            let w = self.ag.world().await;
+            let mut model_lines: Vec<String> = refs.iter().map(|r| r.line()).collect();
+            if role == "user" && origin.is_none() { model_lines.extend(refs::machine_lines(&crate::session::composer::mention::machines(), &words)) }
+            // Room notes and bots.say also arrive as user messages. Resolution is never a delivery receipt.
+            let outgoing = person && role == "user" && origin.is_none();
+            format!("{text}{}", refs::block(&w, &th, &words, &model_lines, outgoing))
+        };
         let text_ref = if midturn { unanswered::wrap(&text_ref) } else { text_ref };
         let text_rv = if rv_block.is_empty() { text_ref } else { format!("{text_ref}\n\n{rv_block}") };
         let text_rv = if self.ag.in_review(&th).await { format!("{text_rv}\n\n{}", snapguard::REVIEW_NOTE) } else { text_rv }; // #1305: a review's agent is told it is read-only, and how the person lifts it

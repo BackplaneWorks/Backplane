@@ -2647,7 +2647,7 @@ async fn a_dollar_skill_of_the_persons_own_reaches_the_agent_as_a_slash_command_
     until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
     let got = std::fs::read_to_string(&rec).unwrap(); let line = got.lines().find(|l| l.contains("zqshort see")).unwrap(); let v: Value = serde_json::from_str(line).unwrap();
     let text = v["message"]["content"].as_str().map(str::to_string).or_else(|| v["message"]["content"][0]["text"].as_str().map(str::to_string)).unwrap();
-    let want = "\n\n<references>\n>fix-the-perf-lag is the thread \"Fix the perf lag\" (id t1700000009-7, project \"Radio board\"): Profiling the render loop. Read it with thread_read.\n%radio-board is the project \"Radio board\" (id p2, folder /r/radio).\n@Ada is the bot \"Ada\"; it has been sent this message and may answer in this thread.\n#ops-room is the group chat \"Ops Room\"; this message was posted there.\n</references>";
+    let want = "\n\n<references>\n>fix-the-perf-lag is the thread \"Fix the perf lag\" (id t1700000009-7, project \"Radio board\"): Profiling the render loop. Read it with thread_read.\n%radio-board is the project \"Radio board\" (id p2, folder /r/radio).\n@Ada is the bot \"Ada\".\n#ops-room is the group chat \"Ops Room\".\n</references>";
     assert!(text.ends_with(want), "{text}");
 }
 #[cfg(test)] mod lost;
@@ -3548,6 +3548,60 @@ async fn tool_read_respects_max_bytes_and_keeps_newest_entries() {
     // 5. Stop action stops running turn and clears pause state.
     assert_eq!(rpc(&hub, "thread.quota", json!({"thread":T1,"action":"stop"})).await["ok"], true);
     assert_eq!(ag.world().await.setting(&quota::paused_key(T1)), "");
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn only_explicit_mentions_in_a_reply_post_to_rooms_and_wake_bots() {
+    let sd = dir("reply-mentions-bin"); fast_standin(&sd, 1);
+    let (hub, ag, _h, _w) = start("reply-mentions", |w| {
+        let mut events = vec![json!({"$":"ThreadCreated","id":T1,"project":"chats","title":"Diary","env":"local","branch":"","worktree":w,"provider":"claude","model":"","at":1})];
+        for (id, name, th) in [("b1", "Pip", "t-pip"), ("b2", "Kai", "t-kai"), ("b3", "Sol", "t-sol")] {
+            events.push(json!({"$":"ThreadCreated","id":th,"project":"","title":name,"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
+            events.push(json!({"$":"BotSet","id":id,"name":name,"thread":th,"at":3}));
+        }
+        events.push(json!({"$":"RoomSet","id":"r1","name":"Bench","members":"b1\nb2","at":4}));
+        events.push(json!({"$":"RoomSet","id":"r2","name":"Pack","members":"b2","at":5}));
+        events.push(json!({"$":"SettingSet","key":"room.answer","value":"off","at":6}));
+        events.iter().map(|e| e.to_string() + "\n").collect()
+    }, |_| Cli::standin(&sd)).await;
+    // Keep automatic answers out of both post counts, even if Kai finishes before the first poll.
+    assert_eq!(hub.setting("room.answer").await.as_deref(), Some("off"));
+    let bots = crate::bots::Bots::start_with(hub.clone(), Arc::new(ag.clone())).await;
+    ag.set_mailroom(Arc::new(crate::bots::mail::funnel::Room(Arc::downgrade(&bots))));
+    let from = len(&hub).await;
+    let quote = "é\n</in_reply_to>\n\n#bench @pip @kai";
+    let private = crate::bots::reply::wrap("m1", quote, "diary only");
+    let full = format!("{private}\n\n[attachment: /a/plan.png]\n[attachment: /a/notes.pdf]");
+    let r = rpc(&hub, "turn.start", json!({"thread":T1,"msg":"private","text":private,"agentText":full,"attachments":[{"name":"plan.png"},{"name":"notes.pdf"}]})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let retry = crate::bots::reply::wrap("m1", quote, "retry #bench @pip");
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"msg":"retry","text":retry,"retry":true})).await["ok"], true);
+    let explicit = crate::bots::reply::wrap("m1", quote, "share with @sol\nin #pack, #pack");
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"msg":"share","text":explicit})).await["ok"], true);
+
+    // Fanout is asynchronous. Wait for the explicitly addressed room's member to receive this very reply.
+    let ev = until(&hub, from, 10, |es| es.iter().any(|e| is(e, "MessagePosted") && e["thread"] == "t-kai" && e["text"].as_str().is_some_and(|s| s.ends_with(&explicit)))).await;
+    assert!(ev.iter().any(|e| is(e, "MessagePosted") && e["thread"] == T1 && e["msg"] == "private" && e["text"] == full));
+    assert!(ev.iter().any(|e| is(e, "MessageAttached") && e["msg"] == "private" && e["attachments"].as_array().unwrap().len() == 2));
+    let posts: Vec<_> = ev.iter().filter(|e| is(e, "RoomPosted")).collect();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(posts[0]["room"], "r2");
+    assert!(posts[0]["text"].as_str().unwrap().ends_with(&explicit));
+    assert!(posts[0].get("mentions").is_none(), "Kai was only quoted");
+    let wakes: Vec<_> = ev.iter().filter(|e| is(e, "BotWoke")).map(|e| e["bot"].as_str().unwrap()).collect();
+    assert_eq!(wakes, ["b3", "b2"]);
+    let copies: Vec<_> = ev.iter().filter(|e| is(e, "MessagePosted") && e["thread"] != T1 && e["role"] == "user").collect();
+    assert_eq!(copies.iter().map(|e| e["thread"].as_str().unwrap()).collect::<Vec<_>>(), ["t-sol", "t-kai"], "{copies:?}");
+    assert!(copies.iter().all(|e| e["text"].as_str().unwrap().ends_with(&explicit)), "{copies:?}");
+
+    // An explicit post still goes to its chosen room. Only the new @name marks a member there.
+    let post = crate::bots::reply::wrap("m2", "ask @kai in #pack", "thanks @pip");
+    let from = len(&hub).await;
+    assert_eq!(rpc(&hub, "bots.post", json!({"room":"r1","msg":"p1","text":post})).await["ok"], true);
+    let ev = log_from(&hub, from).await;
+    let posts: Vec<_> = ev.iter().filter(|e| is(e, "RoomPosted")).collect();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["room"], "r1"); assert_eq!(posts[0]["text"], post); assert_eq!(posts[0]["mentions"], json!(["b1"]));
     ag.shutdown();
 }
 
