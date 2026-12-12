@@ -193,13 +193,15 @@ impl<'a> Ctx<'a> {
     /// Mail.route.parts: each participant in turn, on the state the earlier ones left
     fn route_parts(&mut self, body: &Body) -> Step {
         let mut st = Step::none();
-        for p in &body.conv.parts { let s = self.route_part(body, p); st = st.cat(s); }
+        // Keep the original body for delivery and the exact-case room policy for names outside labels.
+        let words = crate::agents::refs::mask_thread_mentions(&body.text);
+        for p in &body.conv.parts { let s = self.route_part(body, p, &words); st = st.cat(s); }
         st
     }
-    fn route_part(&mut self, body: &Body, part: &str) -> Step {
+    fn route_part(&mut self, body: &Body, part: &str, words: &str) -> Step {
         let Some((k, bot)) = of_addr(part).filter(|(k, _)| k == "bot") else { return Step::none() };
         let _ = k;
-        let act = self.runs_on(&bot) && body.mail.from != format!("bot:{bot}") && (self.triage_owner(&bot) || body.mail.want == "act" || body.text.contains(&format!("@{}", self.bot_name(&bot))));
+        let act = self.runs_on(&bot) && body.mail.from != format!("bot:{bot}") && (self.triage_owner(&bot) || body.mail.want == "act" || words.contains(&format!("@{}", self.bot_name(&bot))));
         self.route_bot_want(act, body, &bot)
     }
     /// Mail.route_bot (the mailroom on, mail to a bot)
@@ -314,6 +316,24 @@ impl<'a> Ctx<'a> {
         let text = format!("{} mailroom runs live", self.live_n(bot));
         let mut out = vec![self.run_row(bot, conv, &text)]; out.extend(self.run_told(&key, bot, &text)); out
     }
+}
+
+#[test] fn room_mail_ignores_copied_thread_labels_and_delivers_the_full_post() {
+    let mut w = World::default();
+    w.apply("BotSet", &json!({"id":"k","name":"Kai","thread":"tk"}));
+    w.apply("BotSet", &json!({"id":"s","name":"Sol","thread":"ts"}));
+    let mut f = Facts::default(); f.set.insert("mail.on".into(), "on".into());
+    let mut c = Ctx::new(&w, &f, 10, 0);
+    c.run_set("live-k", "k", "room:r", "old-k", 1);
+    c.run_set("live-s", "s", "room:r", "old-s", 1);
+    let text = crate::bots::reply::wrap("m", "OK", "Copy: [from the thread \"[WIP] Ask @Kai\" (thread id t)] ask @Sol! [now]\nmore");
+    let body = Body {
+        conv: super::Conv { id: "room:r".into(), parts: vec!["bot:k".into(), "bot:s".into()], ..Default::default() },
+        mail: Hdr { id: "p".into(), conv: "room:r".into(), from: "person".into(), to: "room:r".into(), kind: "room".into(), want: "fyi".into(), ..Default::default() },
+        text: text.clone(),
+    };
+    let step = c.route(&body);
+    assert!(matches!(step.outs.as_slice(), [RouteOut::Deliver { thread, text: delivered, .. }] if thread == "live-s" && delivered.ends_with(&text)), "{step:?}");
 }
 
 // ---- the brief (Run.brief, Triage.brief, Mem.block) ----
