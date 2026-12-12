@@ -772,14 +772,20 @@ fn sync_nav(this: &mut Backplane, rows: &[Row], cx: &mut Context<Backplane>) {
         let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
         // (popup_open: Up and Down move the results' highlight instead of the caret)
         input.update(cx, |i, _| { i.set_placeholder(&trs("Search")); i.popup_open = true; });
-        cx.observe(&input, |this, input, cx| { let q = input.read(cx).content.to_string(); if q != this.screens.settings_ui.q { searched(this, q); cx.notify(); } }).detach();
+        cx.observe(&input, |this, input, cx| { let q = input.read(cx).content.to_string(); let ui = &mut this.screens.settings_ui; if q != ui.q { searched(ui, q); cx.notify(); } }).detach();
         // Enter opens the result highlighted (the first one found unless Up or Down moved it); Up and Down move the highlight
         cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| match ev {
-            ComposerEvent::Submit => { let r = results(this); if let Some((page, _, f)) = r.get(this.screens.settings_ui.hit.min(r.len().saturating_sub(1))).cloned() { open_hit(this, &page, &f, cx); } }
+            ComposerEvent::Submit => {
+                let r = results(this);
+                if let Some(i) = search_hit(&this.screens.settings_ui, r.len(), 0) {
+                    let (page, _, f) = &r[i];
+                    open_hit(this, page, f, cx);
+                }
+            }
             ComposerEvent::PopupMove(d) => {
                 let n = results(this).len(); let ui = &mut this.screens.settings_ui;
-                if n == 0 || !results_shown(ui) { return }
-                ui.hit = (ui.hit as i32 + d).clamp(0, n as i32 - 1) as usize; ui.reveal.set(true); cx.notify();
+                let Some(i) = search_hit(ui, n, *d) else { return };
+                ui.hit = i; ui.reveal.set(true); cx.notify();
             }
             _ => {}
         }).detach();
@@ -877,9 +883,15 @@ pub fn open_permissions(this: &mut Backplane, cx: &mut Context<Backplane>) {
 fn to_top(ui: &SettingsUi) { ui.scroll.set_offset(point(px(0.), px(0.))); }
 /// Whether the page area lists the search's results: something is typed and no result or page was opened since.
 pub fn results_shown(ui: &SettingsUi) -> bool { !ui.q.trim().is_empty() && !ui.landed }
+/// Enter (0), Up (-1) and Down (1) only act on the visible list. A click can leave
+/// the search focused with its old highlight hidden behind the chosen page.
+fn search_hit(ui: &SettingsUi, count: usize, delta: i32) -> Option<usize> {
+    if !results_shown(ui) || count == 0 { return None }
+    Some(ui.hit.saturating_add_signed(delta as isize).min(count - 1))
+}
 /// The search changed to `q`: the results show (from their top, the page's place kept) while it holds something, the page again once it is empty.
-fn searched(this: &mut Backplane, q: String) {
-    let ui = &mut this.screens.settings_ui; let before = results_shown(ui);
+fn searched(ui: &mut SettingsUi, q: String) {
+    let before = results_shown(ui);
     ui.q = q; ui.landed = false; ui.hit = 0; ui.pending = None; ui.reveal.set(false);
     let now = results_shown(ui);
     if !before && now { ui.page_at = Some(ui.scroll.offset()); }
@@ -890,7 +902,7 @@ fn searched(this: &mut Backplane, q: String) {
 pub fn escape_search(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool {
     if !is_open(this) || this.screens.settings_ui.q.is_empty() { return false }
     let ui = &mut this.screens.settings_ui; ui.lit = None; ui.pending = None;
-    match this.screens.settings_ui.search.clone() { Some(input) => input.update(cx, |i, cx| i.set(String::new(), cx)), None => searched(this, String::new()) }
+    match ui.search.clone() { Some(input) => input.update(cx, |i, cx| i.set(String::new(), cx)), None => searched(ui, String::new()) }
     cx.notify(); true
 }
 /// What the search finds now, in the nav's order (`found`): the page area's results, and what Enter, Up and Down move through.
@@ -2208,6 +2220,37 @@ mod tests {
             let away = tr_lines("Cloud VM · Not answering right now · Uberbot runs here");
             assert!(!away.contains("Not answering") && !away.contains("runs here") && away.matches(" · ").count() == 2, "{away}");
         });
+    }
+    #[test] fn enter_does_not_replace_a_clicked_result_with_the_old_highlight() {
+        let board = [("general", "Board and schematic"), ("editors", "Board 3D")];
+        for (highlight, clicked) in [(0, 1), (1, 0)] {
+            let mut ui = SettingsUi::default();
+            searched(&mut ui, "board".into());
+            if highlight == 1 { ui.hit = search_hit(&ui, board.len(), 1).unwrap(); }
+            assert_eq!(search_hit(&ui, board.len(), 0), Some(highlight));
+            let (page, label) = board[clicked];
+            ui.page = page.into();
+            ui.landed = true;
+            ui.pending = Some((page.into(), label.into(), 0));
+            for delta in [0, 1, -1] { assert_eq!(search_hit(&ui, board.len(), delta), None); }
+            ui.pending = None; // the page has drawn the row
+            assert_eq!(search_hit(&ui, board.len(), 0), None);
+        }
+    }
+    #[test] fn a_category_hides_search_hits_until_the_query_changes() {
+        let mut ui = SettingsUi::default();
+        searched(&mut ui, "board".into());
+        ui.hit = search_hit(&ui, 2, 1).unwrap();
+        ui.page = "notifications".into();
+        ui.landed = true;
+        assert_eq!(search_hit(&ui, 2, 0), None);
+        searched(&mut ui, "boar".into());
+        assert_eq!(search_hit(&ui, 2, 0), Some(0));
+        ui.hit = search_hit(&ui, 2, 1).unwrap();
+        assert_eq!(search_hit(&ui, 2, 0), Some(1));
+        ui.hit = search_hit(&ui, 2, -1).unwrap();
+        assert_eq!(search_hit(&ui, 2, 0), Some(0));
+        assert_eq!(search_hit(&ui, 0, 0), None);
     }
     #[test] fn a_result_lands_on_its_row_the_nth_of_a_label() {
         // a label a page has twice (Mouse and trackpad's "Left drag", once a kind) is found as each of its rows
