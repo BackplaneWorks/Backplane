@@ -65,14 +65,19 @@ fn finish_color(f: Finish) -> Option<Rgba> {
 #[derive(Default)]
 struct M { pos: Vec<[f32; 3]>, idx: Vec<u32> }
 impl M {
-    /// A flat face set at z: facing up (+z) or down.
-    fn face(&mut self, s: &Shapes, z: f64, up: bool) {
-        if s.is_empty() { return }
-        let (pts, idx) = geom::triangulate(s);
+    /// A flat face set from pre-triangulated 2D points and indices at z: facing up (+z) or down.
+    fn face_from(&mut self, pts: &[[f64; 2]], idx: &[u32], z: f64, up: bool) {
+        if idx.is_empty() { return }
         let base = self.pos.len() as u32;
         self.pos.extend(pts.iter().map(|p| [p[0] as f32, p[1] as f32, z as f32]));
         if up { self.idx.extend(idx.iter().map(|i| i + base)) }
         else { for t in idx.chunks_exact(3) { self.idx.extend([t[0] + base, t[2] + base, t[1] + base]) } }
+    }
+    /// A flat face set at z: facing up (+z) or down.
+    fn face(&mut self, s: &Shapes, z: f64, up: bool) {
+        if s.is_empty() { return }
+        let (pts, idx) = geom::triangulate(s);
+        self.face_from(&pts, &idx, z, up);
     }
     /// Walls from z0 up to z1 along a ring whose material side is on its left (counter-clockwise outer; clockwise holes).
     fn wall(&mut self, ring: &Ring, ccw: bool, z0: f64, z1: f64) {
@@ -183,24 +188,35 @@ pub const MOST_TRIS: usize = 600_000;
 /// The details a board is meshed at, finest first (chord error mm, fewest segments a circle): the first that fits MOST_TRIS is kept.
 const DETAILS: [(f64, usize); 4] = [(geom::TOL, 8), (0.015, 6), (0.04, 6), (0.1, 4)];
 
+/// How solder mask relief is meshed: degraded inside `layers_within` before coarsening arcs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MaskRelief { Full, Tint, Flat }
+
+fn walls_tris(s: &Shapes) -> usize {
+    s.iter().flat_map(|sh| sh.iter()).filter(|r| r.len() >= 3).map(|r| 2 * r.len()).sum()
+}
+
 /// Every layer of the board, as fine as fits `MOST_TRIS` (the coarser ones run only for a board that needs them). Meshing takes turns
 /// (a lock): the detail is the process's while one board is meshed.
 pub fn layers(b: &Board) -> Vec<Layer> { layers_within(b, MOST_TRIS) }
 /// A board with many parts leaves them more room: its own model as fine as fits this many triangles (`stream::board_budget`).
 pub const MOST_TRIS_WITH_PARTS: usize = 380_000;
-/// `layers`, as fine as fits `most` triangles.
+/// `layers`, as fine as fits `most` triangles: degrades solder mask relief (full relief -> copper tint without walls -> flat mask)
+/// before coarsening arcs so small boards keep full PBR relief and dense boards stay within budget for their 3D parts.
 pub fn layers_within(b: &Board, most: usize) -> Vec<Layer> {
     static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    struct ResetDetail;
+    impl Drop for ResetDetail { fn drop(&mut self) { geom::set_detail(geom::TOL, 8); } }
+    let _reset = ResetDetail;
     let mut best = vec![];
-    for (tol, min) in DETAILS {
+    for (step, &(tol, min)) in DETAILS.iter().enumerate() {
         geom::set_detail(tol, min);
-        let ls = layers_now(b);
+        let Some(ls) = layers_at(b, most, step == 0) else { continue };
         let n: usize = ls.iter().map(Layer::tris).sum();
         best = ls;
         if n <= most { break }
     }
-    geom::set_detail(geom::TOL, 8);
     best
 }
 
@@ -214,7 +230,30 @@ pub fn heights(thickness: f64, copper: f64) -> (f64, f64) {
     (t * WIRE, cu * WIRE)
 }
 
-fn layers_now(b: &Board) -> Vec<Layer> {
+enum SideMask {
+    Flat(Layer),
+    Split {
+        z_lo: f64,
+        z_hi: f64,
+        c_fr4: u32,
+        c_cu: u32,
+        ms: Shapes,
+        mask_cu: Shapes,
+        fr4_tri: (Vec<[f64; 2]>, Vec<u32>),
+        cu_tri: (Vec<[f64; 2]>, Vec<u32>),
+        wall_tris: usize,
+    },
+}
+
+struct SideOut {
+    side: Side,
+    cu: Layer,
+    cu_face_cut: (usize, usize),
+    fin: Option<(Layer, (usize, usize))>,
+    mask: SideMask,
+}
+
+fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
     let st = &b.stack;
     let (t, cu) = heights(st.thickness, st.copper);
     let (outline, _) = outline(b);
@@ -229,96 +268,189 @@ fn layers_now(b: &Board) -> Vec<Layer> {
 
     #[derive(Clone, Copy)]
     enum K { Laminate, Holes, Outer(Side), Silk(Side) }
+    enum TaskOut { Layers(Vec<Layer>), Side(SideOut) }
     let tasks = [K::Outer(Side::Top), K::Outer(Side::Bottom), K::Laminate, K::Silk(Side::Top), K::Silk(Side::Bottom), K::Holes];
-    let mut out: Vec<Layer> = tasks.par_iter().flat_map_iter(|k| -> Vec<Layer> {
-        match *k {
-            K::Laminate => {
-                let mut m = M::default();
-                m.face(&board, t, true);
-                m.face(&board, 0.0, false);
-                m.walls(&board, 0.0, t);
-                let sub = st.substrate.unwrap_or(KICAD_FR4);
-                vec![m.into_layer("laminate", wire(Rgba { a: 1.0, ..sub }, false))]
+    let parts: Vec<TaskOut> = tasks.par_iter().map(|k| match *k {
+        K::Laminate => {
+            let mut m = M::default();
+            m.face(&board, t, true);
+            m.face(&board, 0.0, false);
+            m.walls(&board, 0.0, t);
+            let sub = st.substrate.unwrap_or(KICAD_FR4);
+            TaskOut::Layers(vec![m.into_layer("laminate", wire(Rgba { a: 1.0, ..sub }, false))])
+        }
+        K::Holes => {
+            let mut m = M::default();
+            for d in ds.iter().filter(|d| d.plated) {
+                let r = geom::drill_ring(d, 0.001);
+                m.wall(&r, false, -cu, t + cu);
             }
-            K::Holes => {
-                let mut m = M::default();
-                for d in ds.iter().filter(|d| d.plated) {
-                    let r = geom::drill_ring(d, 0.001);
-                    m.wall(&r, false, -cu, t + cu);
-                }
-                vec![m.into_layer("hole_walls", wire(barrel_rgba, false))]
-            }
-            K::Outer(side) => {
-                let top = side == Side::Top;
-                // clipped to the board, as KiCad's 3D view and kicad-cli are: a pad off the board's edge is not drawn
-                let cu_s = geom::intersect(&geom::flat(&copper_shapes(b, side, &drill_rings)), &board_rings);
-                let cu_rings = geom::flat(&cu_s);
-                let op = openings(b, side);
-                let ms = mask_shapes(b, side, &board_rings);
-                let ms_rings = geom::flat(&ms);
-                // Shallow conformal solder mask relief (~20-30 um step over copper) so clearance gaps never read as harsh dark trenches
-                let mask_base = (cu - WIRE).max(WIRE);
-                let (z_lam, z_mask_lo, z_cu, z_fin, z_mask_hi) = if top {
-                    (t, t + mask_base, t + cu, t + cu + WIRE, t + cu + 2.0 * WIRE)
-                } else {
-                    (0.0, -mask_base, -cu, -cu - WIRE, -cu - 2.0 * WIRE)
-                };
-                let (cu_fin, mask_layers) = rayon::join(
-                    || {
-                        let fs = geom::intersect(&cu_rings, &op);
-                        let mut mc = M::default();
-                        mc.face(&cu_s, z_cu, top);
-                        if fin.is_none() { mc.walls(&fs, z_lam.min(z_cu), z_lam.max(z_cu)); }
-                        let cu_layer = mc.into_layer(if top { "copper_top" } else { "copper_bottom" }, wire(copper_rgba, false));
-                        let fin_layer = fin.map(|fc| {
-                            let mut mf = M::default();
-                            mf.face(&fs, z_fin, top);
-                            mf.walls(&fs, z_lam.min(z_fin), z_lam.max(z_fin));
-                            mf.into_layer(if top { "finish_top" } else { "finish_bottom" }, wire(fc, false))
-                        });
-                        (cu_layer, fin_layer)
-                    },
-                    || {
-                        // Conformal solder mask relief: mask over copper sits higher than mask over bare FR4,
-                        // with Beer-Lambert copper-reflection tinting and outward-facing relief step walls along
-                        // every covered trace, pour and tented via.
-                        let (mask_cu, mask_fr4) = rayon::join(
-                            || geom::intersect(&ms_rings, &cu_rings),
-                            || geom::difference(&ms_rings, &cu_rings),
-                        );
-                        let c = if top { st.mask_top } else { st.mask_bottom }.unwrap_or(KICAD_MASK);
-                        let c_cu = mask_over_copper_color(c);
-                        let mut m_fr4 = M::default();
-                        m_fr4.face(&mask_fr4, z_mask_lo, top);
-                        let mut m_cu = M::default();
-                        m_cu.face(&mask_cu, z_mask_hi, top);
-                        m_cu.walls(&mask_cu, z_mask_lo.min(z_mask_hi), z_mask_lo.max(z_mask_hi));
-                        let mut ml = vec![m_fr4.into_layer(if top { "mask_top" } else { "mask_bottom" }, wire(c, true))];
-                        if !m_cu.idx.is_empty() {
-                            ml.push(m_cu.into_layer(if top { "mask_cu_top" } else { "mask_cu_bottom" }, wire(c_cu, true)));
-                        }
-                        ml
-                    },
-                );
-                let mut v = vec![cu_fin.0];
-                v.extend(cu_fin.1);
-                v.extend(mask_layers);
-                v
-            }
-            K::Silk(side) => {
-                let top = side == Side::Top;
-                // the board's shape, not the mask's openings: kicad-cli draws silk over a pad as the file has it (it has no option to subtract the mask)
-                let s = geom::intersect(&silk_rings(b, side), &board_rings);
-                let z = if top { t + cu + 3.0 * WIRE } else { -cu - 3.0 * WIRE };
-                let mut m = M::default(); m.face(&s, z, top);
-                let c = if top { st.silk_top } else { st.silk_bottom }.unwrap_or(KICAD_SILK);
-                vec![m.into_layer(if top { "silk_top" } else { "silk_bottom" }, wire(c, false))]
-            }
+            TaskOut::Layers(vec![m.into_layer("hole_walls", wire(barrel_rgba, false))])
+        }
+        K::Outer(side) => {
+            let top = side == Side::Top;
+            // clipped to the board, as KiCad's 3D view and kicad-cli are: a pad off the board's edge is not drawn
+            let cu_s = geom::intersect(&geom::flat(&copper_shapes(b, side, &drill_rings)), &board_rings);
+            let cu_rings = geom::flat(&cu_s);
+            let op = openings(b, side);
+            let ms = mask_shapes(b, side, &board_rings);
+            // Shallow conformal solder mask relief (~20-30 um step over copper) so clearance gaps never read as harsh dark trenches
+            let mask_base = (cu - WIRE).max(WIRE);
+            let (z_lam, z_mask_lo, z_cu, z_fin, z_mask_hi) = if top {
+                (t, t + mask_base, t + cu, t + cu + WIRE, t + cu + 2.0 * WIRE)
+            } else {
+                (0.0, -mask_base, -cu, -cu - WIRE, -cu - 2.0 * WIRE)
+            };
+            let c_mask = if top { st.mask_top } else { st.mask_bottom }.unwrap_or(KICAD_MASK);
+            let ((cu_layer, cu_face_cut, fin_layer), mask) = rayon::join(
+                || {
+                    let fs = if try_relief || fin.is_some() { geom::intersect(&cu_rings, &op) } else { vec![] };
+                    let mut mc = M::default();
+                    mc.face(&cu_s, z_cu, top);
+                    let cu_face_cut = (mc.pos.len(), mc.idx.len());
+                    if try_relief && fin.is_none() { mc.walls(&fs, z_lam.min(z_cu), z_lam.max(z_cu)); }
+                    let cu_layer = mc.into_layer(if top { "copper_top" } else { "copper_bottom" }, wire(copper_rgba, false));
+                    let fin_layer = fin.map(|fc| {
+                        let mut mf = M::default();
+                        mf.face(&fs, z_fin, top);
+                        let fin_face_cut = (mf.pos.len(), mf.idx.len());
+                        if try_relief { mf.walls(&fs, z_lam.min(z_fin), z_lam.max(z_fin)); }
+                        (mf.into_layer(if top { "finish_top" } else { "finish_bottom" }, wire(fc, false)), fin_face_cut)
+                    });
+                    (cu_layer, cu_face_cut, fin_layer)
+                },
+                || {
+                    let c_fr4 = wire(c_mask, true);
+                    if !try_relief {
+                        let mut m = M::default();
+                        m.face(&ms, z_mask_hi, top);
+                        return SideMask::Flat(m.into_layer(if top { "mask_top" } else { "mask_bottom" }, c_fr4));
+                    }
+                    // Conformal solder mask relief: mask over copper sits higher than mask over bare FR4,
+                    // with Beer-Lambert copper-reflection tinting and outward-facing relief step walls along
+                    // every covered trace, pour and tented via.
+                    let ms_rings = geom::flat(&ms);
+                    let (mask_cu, mask_fr4) = rayon::join(
+                        || geom::intersect(&ms_rings, &cu_rings),
+                        || geom::difference(&ms_rings, &cu_rings),
+                    );
+                    let (fr4_tri, cu_tri) = rayon::join(
+                        || if mask_fr4.is_empty() { (vec![], vec![]) } else { geom::triangulate(&mask_fr4) },
+                        || if mask_cu.is_empty() { (vec![], vec![]) } else { geom::triangulate(&mask_cu) },
+                    );
+                    let wall_tris = walls_tris(&mask_cu);
+                    SideMask::Split {
+                        z_lo: z_mask_lo,
+                        z_hi: z_mask_hi,
+                        c_fr4,
+                        c_cu: wire(mask_over_copper_color(c_mask), true),
+                        ms,
+                        mask_cu,
+                        fr4_tri,
+                        cu_tri,
+                        wall_tris,
+                    }
+                },
+            );
+            TaskOut::Side(SideOut { side, cu: cu_layer, cu_face_cut, fin: fin_layer, mask })
+        }
+        K::Silk(side) => {
+            let top = side == Side::Top;
+            // the board's shape, not the mask's openings: kicad-cli draws silk over a pad as the file has it (it has no option to subtract the mask)
+            let s = geom::intersect(&silk_rings(b, side), &board_rings);
+            let z = if top { t + cu + 3.0 * WIRE } else { -cu - 3.0 * WIRE };
+            let mut m = M::default(); m.face(&s, z, top);
+            let c = if top { st.silk_top } else { st.silk_bottom }.unwrap_or(KICAD_SILK);
+            TaskOut::Layers(vec![m.into_layer(if top { "silk_top" } else { "silk_bottom" }, wire(c, false))])
         }
     }).collect();
+
+    let mut out = vec![];
+    let mut sides = vec![];
+    for p in parts {
+        match p {
+            TaskOut::Layers(ls) => out.extend(ls),
+            TaskOut::Side(s) => sides.push(s),
+        }
+    }
+
+    let (relief, keep_pad_walls) = if !try_relief {
+        (MaskRelief::Flat, false)
+    } else {
+        let static_tris: usize = out.iter().map(Layer::tris).sum();
+        let cu_fin_tris: usize = sides.iter().map(|s| s.cu.tris() + s.fin.as_ref().map_or(0, |(f, _)| f.tris())).sum();
+        let cu_fin_flat_tris: usize = sides.iter().map(|s| s.cu_face_cut.1 / 3 + s.fin.as_ref().map_or(0, |(_, (_, i))| i / 3)).sum();
+        let split_face_tris: usize = sides.iter().map(|s| match &s.mask {
+            SideMask::Split { fr4_tri, cu_tri, .. } => (fr4_tri.1.len() + cu_tri.1.len()) / 3,
+            SideMask::Flat(l) => l.tris(),
+        }).sum();
+        let relief_wall_tris: usize = sides.iter().map(|s| match &s.mask {
+            SideMask::Split { wall_tris, .. } => *wall_tris,
+            SideMask::Flat(_) => 0,
+        }).sum();
+        if static_tris + cu_fin_tris + split_face_tris + relief_wall_tris <= most {
+            (MaskRelief::Full, true)
+        } else if static_tris + cu_fin_tris + split_face_tris <= most {
+            (MaskRelief::Tint, true)
+        } else if static_tris + cu_fin_flat_tris + split_face_tris <= most {
+            (MaskRelief::Tint, false)
+        } else {
+            // Only step 0 has `try_relief = true`, and coarser `DETAILS` always follow it, so if base layers alone exceed `most`, skip flat mask triangulation here.
+            if static_tris + cu_fin_flat_tris > most { return None }
+            (MaskRelief::Flat, false)
+        }
+    };
+
+    let side_layers: Vec<Layer> = sides.into_par_iter().flat_map_iter(|mut s| {
+        let top = s.side == Side::Top;
+        if !keep_pad_walls {
+            s.cu.pos.truncate(s.cu_face_cut.0);
+            s.cu.idx.truncate(s.cu_face_cut.1);
+            if let Some((f, (vp, vi))) = &mut s.fin {
+                f.pos.truncate(*vp);
+                f.idx.truncate(*vi);
+            }
+        }
+        let mut v = vec![s.cu];
+        if let Some((f, _)) = s.fin { v.push(f); }
+        match s.mask {
+            SideMask::Flat(l) => v.push(l),
+            SideMask::Split { z_lo, z_hi, c_fr4, c_cu, ms, mask_cu, fr4_tri, cu_tri, .. } => match relief {
+                MaskRelief::Full => {
+                    let mut m_fr4 = M::default();
+                    m_fr4.face_from(&fr4_tri.0, &fr4_tri.1, z_lo, top);
+                    let mut m_cu = M::default();
+                    m_cu.face_from(&cu_tri.0, &cu_tri.1, z_hi, top);
+                    m_cu.walls(&mask_cu, z_lo.min(z_hi), z_lo.max(z_hi));
+                    v.push(m_fr4.into_layer(if top { "mask_top" } else { "mask_bottom" }, c_fr4));
+                    if !m_cu.idx.is_empty() {
+                        v.push(m_cu.into_layer(if top { "mask_cu_top" } else { "mask_cu_bottom" }, c_cu));
+                    }
+                }
+                MaskRelief::Tint => {
+                    // Copper-reflection tinting without relief step walls: both faces sit coplanar at z_hi so there is no gap at grazing angles.
+                    let mut m_fr4 = M::default();
+                    m_fr4.face_from(&fr4_tri.0, &fr4_tri.1, z_hi, top);
+                    let mut m_cu = M::default();
+                    m_cu.face_from(&cu_tri.0, &cu_tri.1, z_hi, top);
+                    v.push(m_fr4.into_layer(if top { "mask_top" } else { "mask_bottom" }, c_fr4));
+                    if !m_cu.idx.is_empty() {
+                        v.push(m_cu.into_layer(if top { "mask_cu_top" } else { "mask_cu_bottom" }, c_cu));
+                    }
+                }
+                MaskRelief::Flat => {
+                    let mut m = M::default();
+                    m.face(&ms, z_hi, top);
+                    v.push(m.into_layer(if top { "mask_top" } else { "mask_bottom" }, c_fr4));
+                }
+            },
+        }
+        v
+    }).collect();
+    out.extend(side_layers);
     let rank = |n: &str| ["laminate", "hole_walls", "copper_top", "copper_bottom", "finish_top", "finish_bottom", "mask_top", "mask_cu_top", "mask_bottom", "mask_cu_bottom", "silk_top", "silk_bottom"].iter().position(|x| *x == n).unwrap_or(99);
     out.sort_by_key(|l| rank(l.name));
-    out
+    Some(out)
 }
 
 #[cfg(test)]
@@ -577,6 +709,106 @@ mod tests {
         let blue = Rgba { r: 14.0 / 255.0, g: 42.0 / 255.0, b: 114.0 / 255.0, a: 235.0 / 255.0 };
         let b_cu = mask_over_copper_color(blue);
         assert!(b_cu.b > b_cu.r && b_cu.b > b_cu.g && b_cu.b > blue.b, "blue mask over copper: {b_cu:?}");
+    }
+
+    #[test]
+    fn layers_within_degrades_mask_relief_before_arcs_while_small_boards_keep_full_relief() {
+        let total_tris = |ls: &[Layer]| ls.iter().map(Layer::tris).sum::<usize>();
+        let has_layer = |ls: &[Layer], n: &str| ls.iter().any(|l| l.name == n);
+
+        // Small board stays within budget and retains full conformal relief (split mask + relief walls + pad sidewalls).
+        let mut small = board(10.0, 10.0);
+        small.stack.finish = Finish::Enig;
+        small.copper.push((Side::Top, Shape::Seg { a: P2::new(2.0, 5.0), b: P2::new(8.0, 5.0), w: 0.4 }));
+        small.copper.push((Side::Bottom, Shape::Seg { a: P2::new(2.0, 5.0), b: P2::new(8.0, 5.0), w: 0.4 }));
+        small.pads.push(round_pad(5.0, 2.0, 1.0, None));
+        let ls_small = layers_within(&small, MOST_TRIS_WITH_PARTS);
+        assert!(total_tris(&ls_small) <= MOST_TRIS_WITH_PARTS);
+        assert!(wall_tris(layer(&ls_small, "mask_cu_top")) > 0, "small board keeps top relief walls");
+        assert!(wall_tris(layer(&ls_small, "mask_cu_bottom")) > 0, "small board keeps bottom relief walls");
+        assert!(wall_tris(layer(&ls_small, "finish_top")) > 0, "small board keeps exposed pad sidewalls");
+
+        // Dense synthetic board: many covered tracks, tented vias, and exposed round pads on both faces.
+        let mut dense = board(60.0, 40.0);
+        dense.stack.finish = Finish::Enig;
+        for i in 0..40 {
+            let y = 2.0 + i as f64 * 0.9;
+            dense.copper.push((Side::Top, Shape::Seg { a: P2::new(2.0, y), b: P2::new(58.0, y), w: 0.25 }));
+            dense.copper.push((Side::Bottom, Shape::Seg { a: P2::new(2.0, y), b: P2::new(58.0, y), w: 0.25 }));
+        }
+        for r in 0..5 {
+            for c in 0..8 {
+                let (x, y) = (5.0 + c as f64 * 6.5, 4.0 + r as f64 * 7.5);
+                dense.vias.push(Via { c: P2::new(x, y), d: 0.8, drill: 0.3, tented_top: true, tented_bottom: true });
+                dense.pads.push(round_pad(x + 2.5, y, 1.2, None));
+            }
+        }
+        let (t, cu) = heights(dense.stack.thickness, dense.stack.copper);
+        let z_mask_hi = (t + cu + 2.0 * WIRE) as f32;
+        let z_mask_hi_bot = (-cu - 2.0 * WIRE) as f32;
+
+        // 1. Unconstrained: full conformal relief with step walls.
+        let full = layers_within(&dense, usize::MAX);
+        let n_full = total_tris(&full);
+        assert!(wall_tris(layer(&full, "mask_cu_top")) > 0 && wall_tris(layer(&full, "mask_cu_bottom")) > 0);
+        let full_mask_area = flat_area(layer(&full, "mask_top"), (t + (cu - WIRE).max(WIRE)) as f32, true)
+            + flat_area(layer(&full, "mask_cu_top"), z_mask_hi, true);
+
+        // 2. Budget just under full relief: degrades to copper tint without relief walls, coplanar on both faces.
+        let tint_budget = n_full - 1;
+        let tint = layers_within(&dense, tint_budget);
+        let n_tint = total_tris(&tint);
+        assert!(n_tint <= tint_budget, "tint {n_tint} must fit budget {tint_budget}");
+        assert!(has_layer(&tint, "mask_cu_top") && has_layer(&tint, "mask_cu_bottom"), "tint retains copper-tinted mask layers");
+        assert_eq!(wall_tris(layer(&tint, "mask_cu_top")), 0, "tint drops top relief step walls");
+        assert_eq!(wall_tris(layer(&tint, "mask_cu_bottom")), 0, "tint drops bottom relief step walls");
+        assert!(wall_tris(layer(&tint, "finish_top")) > 0, "tint keeps pad sidewalls when they fit");
+        assert!(layer(&tint, "mask_top").pos.iter().all(|p| (p[2] - z_mask_hi).abs() < 1e-4), "tint mask_top sits coplanar at z_mask_hi");
+        assert!(layer(&tint, "mask_cu_top").pos.iter().all(|p| (p[2] - z_mask_hi).abs() < 1e-4), "tint mask_cu_top sits coplanar at z_mask_hi");
+        assert!(layer(&tint, "mask_bottom").pos.iter().all(|p| (p[2] - z_mask_hi_bot).abs() < 1e-4), "tint mask_bottom sits coplanar at -z_mask_hi");
+        assert!(layer(&tint, "mask_cu_bottom").pos.iter().all(|p| (p[2] - z_mask_hi_bot).abs() < 1e-4), "tint mask_cu_bottom sits coplanar at -z_mask_hi");
+
+        // 2b. Budget under tint-with-pad-walls: keeps copper tint by dropping exposed pad sidewalls.
+        let pad_walls = wall_tris(layer(&tint, "finish_top")) + wall_tris(layer(&tint, "finish_bottom"));
+        assert!(pad_walls > 0);
+        let tint_no_pad_walls = layers_within(&dense, n_tint - 1);
+        assert!(total_tris(&tint_no_pad_walls) <= n_tint - 1);
+        assert!(has_layer(&tint_no_pad_walls, "mask_cu_top") && has_layer(&tint_no_pad_walls, "mask_cu_bottom"), "tint without pad walls still keeps copper tint");
+        assert_eq!(wall_tris(layer(&tint_no_pad_walls, "finish_top")), 0, "pad sidewalls truncated on top finish");
+        assert_eq!(wall_tris(layer(&tint_no_pad_walls, "finish_bottom")), 0, "pad sidewalls truncated on bottom finish");
+
+        // 3. Budget under split-mask tint (even without pad sidewalls): degrades to flat unsplit mask at finest arc detail.
+        let flat_budget = n_tint - pad_walls - 1;
+        let flat = layers_within(&dense, flat_budget);
+        let n_flat = total_tris(&flat);
+        assert!(n_flat <= flat_budget, "flat {n_flat} must fit budget {flat_budget}");
+        assert!(!has_layer(&flat, "mask_cu_top") && !has_layer(&flat, "mask_cu_bottom"), "flat drops split mask_cu layers");
+        assert_eq!(wall_tris(layer(&flat, "mask_top")), 0, "flat mask has no relief walls");
+        assert_eq!(wall_tris(layer(&flat, "finish_top")), 0, "flat drops exposed pad sidewalls");
+        assert_eq!(layer(&flat, "hole_walls").tris(), layer(&full, "hole_walls").tris(), "flat stays at finest arc detail");
+        let flat_mask_area = flat_area(layer(&flat, "mask_top"), z_mask_hi, true);
+        assert!((flat_mask_area - full_mask_area).abs() < 0.05, "flat mask area {flat_mask_area} matches full {full_mask_area}");
+
+        // 4. Budget under flat mask at finest arcs: coarsens arcs to fit.
+        let coarse_budget = n_flat - 1;
+        let coarse = layers_within(&dense, coarse_budget);
+        let n_coarse = total_tris(&coarse);
+        assert!(n_coarse <= coarse_budget, "coarse {n_coarse} must fit budget {coarse_budget}");
+        assert!(!has_layer(&coarse, "mask_cu_top") && !has_layer(&coarse, "mask_cu_bottom"));
+        assert!(layer(&coarse, "hole_walls").tris() < layer(&flat, "hole_walls").tris(), "coarser step actually reduced arc segments");
+
+        // 5. Bare copper (Finish::None) puts pad sidewalls on copper_* and truncates them in flat mode.
+        let mut bare = dense.clone();
+        bare.stack.finish = Finish::None;
+        let bare_full = layers_within(&bare, usize::MAX);
+        assert!(wall_tris(layer(&bare_full, "copper_top")) > 0, "bare copper keeps pad sidewalls in full mode");
+        let bare_flat = layers_within(&bare, flat_budget);
+        assert!(total_tris(&bare_flat) <= flat_budget);
+        assert_eq!(wall_tris(layer(&bare_flat, "copper_top")), 0, "bare copper drops pad sidewalls in flat mode");
+
+        // 6. Zero budget falls through to coarsest flat mesh without panicking.
+        let zero = layers_within(&dense, 0);
+        assert!(total_tris(&zero) > 0 && !has_layer(&zero, "mask_cu_top"));
     }
 
     fn assert_round_trip(ls: &[Layer]) -> usize {
