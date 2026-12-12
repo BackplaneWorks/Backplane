@@ -899,14 +899,28 @@ mod tests {
     #[test] fn a_cli_stamp_changes_when_the_cli_is_updated() {
         let d = dir("stamp"); let a = Cli::standin(&d);
         assert_eq!(a.cli_stamp("grok"), "", "a CLI that cannot be resolved stamps nothing (the spawn fails and says so)");
-        script(&d, "claude", "exit 0");
+        let cli = script(&d, "claude", "exit 0");
+        // A temp directory can have a different spelling from the path the OS resolves (e.g. a Windows short name).
+        let resolved = crate::plat::fs::canonicalize(&cli).unwrap();
+        let expected = || {
+            let meta = cli.metadata().unwrap();
+            let mt = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            format!("{}|{mt}|{}", resolved.display(), meta.len())
+        };
         let s1 = a.cli_stamp("claude");
-        assert!(s1.contains(&d.join("claude").display().to_string()) && s1.contains('|'), "{s1}");
+        assert_eq!(s1, expected());
         assert_eq!(a.cli_stamp("claude"), s1, "an unchanged CLI stamps the same, so a live process is reused");
-        std::fs::write(d.join("claude"), "#!/bin/sh\nexit 1 # updated in place by its installer\n").unwrap(); // an update: a different size (mtime may keep its second)
+        std::fs::write(&cli, "#!/bin/sh\nexit 1 # updated in place by its installer\n").unwrap(); // an update: a different size (mtime may keep its second)
         let s2 = a.cli_stamp("claude");
         assert_ne!(s2, s1, "{s1} -> {s2}");
+        assert_eq!(s2, expected());
         assert!(path_stamp(&d.join("nothing-here")).contains("nothing-here"), "a missing file still names its path");
+    }
+    #[test] fn a_cli_stamp_is_shared_by_two_spellings_of_the_standin_folder() {
+        let d = dir("stamp-alias"); script(&d, "claude", "exit 0");
+        let stamp = Cli::standin(&d).cli_stamp("claude");
+        assert!(!stamp.is_empty());
+        assert_eq!(Cli::standin(&d.join(".")).cli_stamp("claude"), stamp);
     }
     /// Windows: a stand-in folder with `claude.exe` (or `claude.cmd`) alone runs it, as a real install would be found.
     #[cfg(windows)]

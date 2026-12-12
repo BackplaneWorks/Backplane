@@ -203,6 +203,10 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     }, |_| Cli::standin(&bin)).await;
     // Run one normal turn so the project is initialized as a git repo (Backplane-owned) with an initial snapshot.
     turn(&hub, "prepare the board").await;
+    // Snapshots supply their own identity. The save's design commit needs one in this repository even when the runner has none.
+    assert!(work.join(".git").is_dir(), "the turn made the fixture's repository");
+    git_out(&work, &["config", "--local", "user.name", "t"]);
+    git_out(&work, &["config", "--local", "user.email", "t@t"]);
     // Simulate a dirty uncommitted edit on disk before a large kicad_edit deletion on a non-person / late-guarded turn.
     let pre_edit_board = board(20);
     std::fs::write(work.join("board.kicad_pcb"), &pre_edit_board).unwrap();
@@ -268,6 +272,8 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     assert_eq!(git_out(&work, &["show", "HEAD:board.kicad_pcb"]), reduced, "HEAD holds the saved post-delete board");
     assert_eq!(git_out(&work, &["show", "HEAD~1:board.kicad_pcb"]), pre_edit_board, "HEAD~1 holds the pre-edit snapshot for one-commit rollback");
     assert!(git_out(&work, &["log", "-1", "--format=%s"]).starts_with("design:"), "post-save commit is a design commit");
+    assert_eq!(git_out(&work, &["log", "-1", "--format=%(trailers:key=Backplane-Recorded,valueonly)"]).trim(), "save", "SaveDocument made the design commit");
+    assert_eq!(git_out(&work, &["log", "-1", "--format=%an", "HEAD~1"]).trim(), "Backplane", "the pre-edit snapshot keeps its own identity");
     assert_eq!(git_out(&work, &["status", "--porcelain"]), "", "worktree is clean after pre-edit snapshot and post-save design commit");
 
     drop(_route_guard);
