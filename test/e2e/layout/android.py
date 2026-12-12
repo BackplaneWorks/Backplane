@@ -148,7 +148,9 @@ def home_list(t):
     nodes = w['nodes']
     candidates = [n for n in nodes if n['enabled'] and visible(n) and 'Horizontal' not in n['cls']
                   and n['b'][3] > hub['b'][3]]
-    lists = [n for n in candidates if n['scroll']]
+    # A nested scrollable row can enter the tree mid-swipe. Only the
+    # outer Home list shares the toolbar's parent.
+    lists = [n for n in candidates if n['scroll'] and n['parent'] == hub['parent']]
     if not lists:
         groups = set()
         for label in nodes:
@@ -173,16 +175,27 @@ def locate_project(rx, home):
     # A repeat visit is navigation only. Never swipe a popup or tap a
     # thread's project subtitle if the screen changed during a gesture.
     prev, stalls, missed = None, 0, 0
-    back = recovering = False
+    back = recovering = unwound = False
     for k in range(HOME_STEPS + 1):
         t = home if not k and home else home_snapshot()
         view = home_list(t)
         n = find(t, rx, project_row=True) if view else None
         if not view:
             missed += 1
+            if missed == 1:
+                nodes = app_nodes(t)
+                print('   Home list lost at sample %d: nodes=%d toolbar=%s back=%s scroll=%s' %
+                      (k + 1, len(nodes), bool(home_toolbar(t)), bool(find(t, '^Back$')),
+                       [a['b'] for a in nodes if a['scroll']]), flush=True)
             if missed >= 4 or k == HOME_STEPS: break
             if hub_menu(t) and foreground():
                 sh('input keyevent KEYCODE_BACK'); time.sleep(0.8)
+            elif (prev is not None and not unwound and not home_toolbar(t) and
+                  find(t, '^Back$') and foreground()):
+                # The gesture opened a row. Unwind once, then require a
+                # fresh Home snapshot before any further swipe or tap.
+                sh('input keyevent KEYCODE_BACK'); time.sleep(0.8)
+                unwound, back, prev, stalls = True, False, None, 0
             continue
         missed = 0
         if n:
@@ -207,7 +220,11 @@ def locate_project(rx, home):
             recovering, stalls = True, 0
             if not n: back = True
         if back and not n and find(t, '^(CREW|PROJECTS)$'): back = False
-        drag_list(view, down=back, seek=not (n or stalls or recovering))
+        # Follow the audited Home walk in portrait. On a short landscape
+        # list keep the longer reach needed to get past the unread rows.
+        landscape = t['win'][0] > t['win'][1]
+        drag_list(view, down=back, careful=not landscape and not n and cut_action(t, 'bottom'),
+                  seek=landscape and not (n or stalls or recovering or unwound))
         time.sleep(0.3)
     print('   Home lookup %s after %d samples: menu=%s list=%s row=%s stalls=%d' %
           (rx, k + 1, bool(hub_menu(t)), view and view['b'], n and n['b'], stalls), flush=True)

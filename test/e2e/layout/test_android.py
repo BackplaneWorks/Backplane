@@ -32,7 +32,7 @@ def home_page(*nodes):
 def folder(y=294):
     return action('', y - 12, 48, width=300, kids=node('proj', y))
 
-def drive(name, *frames, home=None):
+def drive(name, *frames, home=None, orient='landscape'):
     """Run the CLI, including scenario selection, reporting and exit status, with only fake I/O."""
     actions = []
     home = home or home_page(scroller(folder()))
@@ -46,6 +46,7 @@ def drive(name, *frames, home=None):
         if cmd == 'uiautomator':
             reply = next(dumps)
             if isinstance(reply, Exception): raise reply
+            if orient == 'portrait': reply = reply.replace('rotation="1"', 'rotation="0"')
         elif cmd == 'screencap':
             actions.append('shot')
             reply = b'\x89PNG'
@@ -58,7 +59,7 @@ def drive(name, *frames, home=None):
         out = Path(tmp)
         (out / 'fx').write_text('{"url":"http://127.0.0.1:3883","token":"test"}')
         args = ['android.py', '--out', tmp, '--fixture', str(out / 'fx'), '--sizes', 'small', '--font', '1.3',
-                '--orient', 'landscape', '--only', name, '--pages', '3', '--adb', 'fake']
+                '--orient', orient, '--only', name, '--pages', '3', '--adb', 'fake']
         with patch.object(sys, 'argv', args), patch.object(sys, 'path', sys.path[:]), patch('time.sleep'), \
              patch('subprocess.run', adb), patch('urllib.request.urlopen', return_value=io.StringIO('{"link":"test"}')), \
              patch.dict(sys.modules, PIL=None), contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
@@ -66,7 +67,7 @@ def drive(name, *frames, home=None):
             try: runpy.run_path(str(HERE / 'android.py'), run_name='__main__')
             except SystemExit as e: status = e.code
         result, = json.loads((out / 'report.json').read_text())
-        tree = out / 'small-landscape-f1.3' / 'trees' / (name + '.xml')
+        tree = out / f'small-{orient}-f1.3' / 'trees' / (name + '.xml')
         return status, [f['text'] for f in result['new']], actions, tree.read_text() if tree.exists() else None
 
 def composer(i, draft='', working=False):
@@ -235,6 +236,40 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual(seek(sliver, home_page(scroller(folder()), scroller(node('other', 150)))), [])
         self.assertEqual(seek(chips.replace('[0,130][600,330]', '[0,130][600,490]')), [184])
         self.assertEqual(seek(chips, subprocess.TimeoutExpired('dump', 10), '<displays><bad></displays>'), [160])
+
+    def test_portrait_project_after_picker(self):
+        # 360 x 640, font 1.3, Home below the star banner and above the gesture bar.
+        def listing(*rows):
+            return home_page(scroller(*rows)).replace('[0,130][600,330]', '[0,208][360,616]')
+        menu = page(node('Add a hub'), node('Terminals', 50))
+        top = listing(node('CREW', 220))
+        middle = listing(scroller(action('proj', 280)), node('UNREAD', 400))
+        end = listing(node('PROJECTS', 480), folder(578))
+        project = page(node('+ New thread in proj', 60))
+        screen = page(node('New thread · proj'), node('Start', 210))
+        status, errors, actions, saved = drive('new-thread', top, middle, end, project, screen,
+                                               home=menu, orient='portrait')
+        self.assertEqual((status, errors, saved), (0, [], screen.replace('rotation="1"', 'rotation="0"')))
+        self.assertEqual([a for a in actions if a.startswith('input ')],
+                         ['input tap 110 10', 'input keyevent KEYCODE_BACK',
+                          'input swipe 180 514 180 310 510', 'input swipe 180 514 180 310 510',
+                          'input tap 110 588', 'input tap 110 70'])
+
+    def test_project_seek_leaves_home(self):
+        top = home_page(scroller(node('CREW', 150)))
+        wrong = page(node('Back'), node('e2e thread 0', 60), scroller(folder()))
+        end = home_page(scroller(folder()))
+        project = page(node('+ New thread in proj', 60))
+        screen = page(node('New thread · proj'), node('Start', 210))
+        status, errors, actions, saved = drive('new-thread', wrong, top, end, project, screen, home=top)
+        self.assertEqual((status, errors, saved), (0, [], screen))
+        self.assertEqual([a.split()[1] for a in actions if a.startswith('input ')],
+                         ['tap', 'swipe', 'keyevent', 'swipe', 'tap', 'tap'])
+        # Don't keep pressing Back or trust a folder label on another page.
+        status, errors, actions, saved = drive('new-thread', wrong, top, *([wrong] * 4), home=top)
+        self.assertEqual((status, errors, saved), (1, ['new-thread'], None))
+        self.assertEqual([a.split()[1] for a in actions if a.startswith('input ')],
+                         ['tap', 'swipe', 'keyevent', 'swipe'])
 
     def test_missing_project(self):
         chips = home_page(scroller(action('proj', 160), node('proj', 220, 'View')))
