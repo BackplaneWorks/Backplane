@@ -180,6 +180,14 @@ impl DiskModel {
         if self.file.read_exact_at(&mut raw, s.off).is_err() { return Vec::new() }
         (0..s.len as usize).map(|i| Ent { seq: crate::ckpt::le32(&raw, i * 8), ord: crate::ckpt::le32(&raw, i * 8 + 4) }).collect()
     }
+    fn read_slice_tail(&self, s: DiskSlice, n: usize) -> Vec<Ent> {
+        let take = (s.len as usize).min(n);
+        if take == 0 { return Vec::new() }
+        let skip = (s.len as usize) - take;
+        let mut raw = vec![0u8; take * 8];
+        if self.file.read_exact_at(&mut raw, s.off + (skip as u64) * 8).is_err() { return Vec::new() }
+        (0..take).map(|i| Ent { seq: crate::ckpt::le32(&raw, i * 8), ord: crate::ckpt::le32(&raw, i * 8 + 4) }).collect()
+    }
     pub(crate) fn setting_seq(&self, key: &str) -> Option<u32> {
         if self.settings_idx.is_empty() { return None }
         let bi = match self.settings_idx.binary_search_by(|(k, _)| k.as_ref().cmp(key)) {
@@ -306,11 +314,13 @@ impl DiskModel {
     }
 }
 
+#[derive(Clone, Copy)]
 enum SeqAt {
     Known(u64),
     Disk(usize),
 }
 
+#[derive(Clone)]
 pub(crate) struct ThreadEntsSnap {
     disk: Option<std::sync::Arc<DiskModel>>,
     seq_at: SeqAt,
@@ -378,15 +388,20 @@ pub(crate) struct TailEntsSnap {
 
 impl TailEntsSnap {
     pub(crate) fn resolve(self) -> Vec<Ent> {
+        if self.n == 0 {
+            return Vec::new();
+        }
         if self.own_tail.len() >= self.n {
             return self.own_tail.iter().rev().take(self.n).copied().collect();
         }
-        let mut own = match (&self.disk, self.own_disk) {
-            (Some(d), Some(s)) => d.read_slice(s),
-            _ => Vec::new(),
-        };
-        own.extend_from_slice(&self.own_tail);
-        own.iter().rev().take(self.n).copied().collect()
+        let need = self.n - self.own_tail.len();
+        let mut out = Vec::with_capacity(self.n.min(self.own_tail.len() + self.own_disk.map_or(0, |s| s.len as usize)));
+        out.extend(self.own_tail.iter().rev().copied());
+        if let (Some(d), Some(s)) = (&self.disk, self.own_disk) {
+            let disk_tail = d.read_slice_tail(s, need);
+            out.extend(disk_tail.into_iter().rev());
+        }
+        out
     }
 }
 
@@ -926,6 +941,17 @@ impl Model {
         }
     }
 
+    /// Pure in-memory snapshot for `has_recent_message` so `DiskModel` preads run outside `model.read()`.
+    /// Returns `None` when `msg` already matched `last_user_msg` in O(1), or `Some(snap)` to resolve outside the lock.
+    pub(crate) fn recent_message_ents_snap(&self, thread: &str, msg: &str) -> Option<TailEntsSnap> {
+        if msg.is_empty() {
+            return Some(TailEntsSnap { disk: None, own_disk: None, own_tail: Vec::new(), n: 0 });
+        }
+        if self.threads.get(thread).is_some_and(|t| t.last_user_msg == msg) {
+            return None;
+        }
+        Some(self.tail_ents_snap(thread, 128))
+    }
     /// Pure in-memory snapshot of a thread's `own` slice for `own_ents` outside `model.read()`.
     pub(crate) fn own_ents_snap(&self, thread: &str) -> OwnEntsSnap {
         let own_disk = if self.own_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.own.get(thread).copied()) };

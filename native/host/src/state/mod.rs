@@ -97,7 +97,7 @@ impl Thread {
     }
 }
 
-#[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pub projects: HashMap<String, Project>,
     pub threads: HashMap<String, Thread>,
@@ -243,27 +243,23 @@ fn setting_affects_sidebar(k: &str) -> bool {
     !NON_SIDEBAR_PREFIXES.iter().any(|p| k.starts_with(p))
 }
 
-/// Events that can mutate fields read by `merged_projects_in` / `join_full_with_merged_reg`.
+/// Events that can mutate project/thread membership or topology read by `merged_projects_in` / `join_full_with_merged_reg`.
+/// High-frequency per-thread field updates (`TurnChanged`, `MessagePosted`, `ThreadRenamed`, `ThreadPinned`,
+/// `ThreadArchived`, `ThreadSettled`, `ThreadUnsettled`) do NOT invalidate `JoinKey` because `CachedMerged::hydrate`
+/// reads live `title`, `activity`, `pinned`, and `archived` directly from `State::threads` and re-sorts only the
+/// affected project if needed.
 #[inline]
-fn event_affects_join(kind: &str, e: &Value) -> bool {
-    match kind {
+fn event_affects_join(kind: &str) -> bool {
+    matches!(
+        kind,
         "ProjectCreated"
-        | "ProjectRemoved"
-        | "ThreadCreated"
-        | "ThreadRenamed"
-        | "ThreadProjectSet"
-        | "ThreadPinned"
-        | "ThreadDeleted"
-        | "ThreadArchived"
-        | "ThreadSettled"
-        | "ThreadMerged"
-        | "ThreadUnsettled"
-        | "TurnChanged"
-        | "RunSet" => true,
-        "MessagePosted" => e.get("role").and_then(Value::as_str) == Some("user"),
-        // SettingSet / UberSet handled in `State::set`
-        _ => false,
-    }
+            | "ProjectRemoved"
+            | "ThreadCreated"
+            | "ThreadProjectSet"
+            | "ThreadDeleted"
+            | "ThreadMerged"
+            | "RunSet"
+    )
 }
 
 /// Conservative skip-list of events proven never to mutate fields read by `SidebarSnap` or `InvariantEntry`
@@ -390,48 +386,13 @@ impl State {
     pub fn apply(&mut self, e: &Value) -> bool {
         let Some(kind) = s(e, "$") else { return false };
         if !KNOWN.contains(&kind) { return false }
-        let prev_turn_act = if kind == "TurnChanged" {
-            s(e, "thread").and_then(|th| self.threads.get(th)).map(|t| t.activity)
-        } else {
-            None
-        };
-        let prev_settled_pinned = if kind == "ThreadSettled" {
-            s(e, "id").and_then(|id| self.threads.get(id)).map(|t| t.pinned)
-        } else {
-            None
-        };
         // Change.decode is lenient: a missing or mistyped field takes its default and the event still counts; only an unknown `$` is dropped
         match self.fold(kind, e) {
             Some(()) => {
                 self.seq += 1;
                 self.rev = self.rev.wrapping_add(1);
-                if event_affects_join(kind, e) {
-                    let skip = match kind {
-                        "TurnChanged" => s(e, "thread").is_some_and(|th| {
-                            self.threads.get(th).is_some_and(|t| {
-                                prev_turn_act == Some(t.activity)
-                                    || t.deleted
-                                    || self.run_hidden(th)
-                                    || t.project == "scratch"
-                                    || t.project == "chats"
-                                    || t.project.ends_with("~chats")
-                            })
-                        }),
-                        "MessagePosted" => s(e, "thread").is_some_and(|th| {
-                            self.threads.get(th).is_some_and(|t| {
-                                t.deleted
-                                    || self.run_hidden(th)
-                                    || t.project == "scratch"
-                                    || t.project == "chats"
-                                    || t.project.ends_with("~chats")
-                            })
-                        }),
-                        "ThreadSettled" => prev_settled_pinned == Some(false),
-                        _ => false,
-                    };
-                    if !skip {
-                        self.join_rev = self.join_rev.wrapping_add(1);
-                    }
+                if event_affects_join(kind) {
+                    self.join_rev = self.join_rev.wrapping_add(1);
                 }
                 if event_affects_sidebar(kind) {
                     self.sidebar_rev = self.sidebar_rev.wrapping_add(1);

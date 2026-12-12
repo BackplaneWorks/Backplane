@@ -310,13 +310,14 @@ impl FarStore {
         let Some(m) = self.get(&far::link(thread)) else { return false };
         let mut warmed = false;
         for cap in [32usize, 8usize] {
-            let (tip, picks) = {
+            let (tip, snap) = {
                 let model = m.model.read().unwrap();
                 if !model.threads.contains_key(thread) { return false }
                 let tip = model.tip(thread);
                 if m.pages.lock().unwrap().has_fresh(thread, cap, tip) { continue }
-                (tip, model.page_picks(thread, 0, cap))
+                (tip, model.thread_ents_snap(thread, 0))
             };
+            let picks = snap.resolve().page_picks(0, cap);
             if let Ok(page) = Model::hydrate_page(&m.events, picks) {
                 m.pages.lock().unwrap().put(thread, cap, tip, page);
                 warmed = true;
@@ -358,7 +359,7 @@ impl FarView for FarStore {
         let m = self.get(&far::link(thread))?;
         if before == 0 {
             let cap = limit.clamp(1, 32);
-            let (tip, picks) = {
+            let (tip, snap) = {
                 let model = m.model.read().unwrap();
                 if !model.threads.contains_key(thread) { return None }
                 let tip = model.tip(thread);
@@ -366,26 +367,29 @@ impl FarView for FarStore {
                     self.stats.hits.fetch_add(1, Ordering::Relaxed);
                     return Some(hit);
                 }
-                (tip, model.page_picks(thread, 0, cap))
+                (tip, model.thread_ents_snap(thread, 0))
             };
+            let picks = snap.resolve().page_picks(0, cap);
             let page = Model::hydrate_page(&m.events, picks).ok()?;
             m.pages.lock().unwrap().put(thread, cap, tip, page.clone());
             self.stats.misses.fetch_add(1, Ordering::Relaxed);
             return Some(page);
         }
-        let picks = {
+        let snap = {
             let model = m.model.read().unwrap();
             if !model.threads.contains_key(thread) { return None }
-            model.page_picks(thread, before, limit)
+            model.thread_ents_snap(thread, before)
         };
+        let picks = snap.resolve().page_picks(before, limit);
         Model::hydrate_page(&m.events, picks).ok()
     }
     fn latest_context(&self, thread: &str) -> Vec<Row> {
         let Some(m) = self.get(&far::link(thread)) else { return vec![] };
-        let ents = {
+        let snap = {
             let model = m.model.read().unwrap();
-            model.latest_context_ents(thread, 128)
+            model.thread_ents_snap(thread, 0)
         };
+        let ents = snap.resolve().latest_context_ents(128);
         Model::hydrate_latest_context(&m.events, &ents).unwrap_or_default()
     }
     fn bots(&self, link: &str, f: &mut dyn FnMut(&crate::bots::world::World)) -> bool {

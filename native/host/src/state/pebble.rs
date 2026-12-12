@@ -92,7 +92,7 @@ pub struct ThreadSigilHit<'a> {
     pub duplicate_slug: bool,
 }
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct PebbleIndex {
     // --- O(1) secondary indexes for tasks, asks, bots, projects ---
     /// parent_thread -> (total_tasks, active_non_terminal_tasks)

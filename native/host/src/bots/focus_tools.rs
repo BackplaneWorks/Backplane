@@ -441,35 +441,37 @@ impl Bots {
         if crate::copy::on() || crate::guard::safe() {
             return;
         }
-        let w = self.world_read().await;
-        let settings = {
-            let e = w.setting(SETTING_ENABLED, "off");
-            let s = w.setting(SETTING_SOLO_CALENDAR, "off");
-            let r = w.setting(SETTING_RHYTHM, "adaptive");
-            FocusSettings::from_lookup(|k| match k {
-                SETTING_ENABLED => Some(e.as_str()),
-                SETTING_SOLO_CALENDAR => Some(s.as_str()),
-                SETTING_RHYTHM => Some(r.as_str()),
-                _ => None,
-            })
+        let (settings, uber_thread, focus_snap) = {
+            let w = self.world_read().await;
+            let settings = {
+                let e = w.setting(SETTING_ENABLED, "off");
+                let s = w.setting(SETTING_SOLO_CALENDAR, "off");
+                let r = w.setting(SETTING_RHYTHM, "adaptive");
+                FocusSettings::from_lookup(|k| match k {
+                    SETTING_ENABLED => Some(e.as_str()),
+                    SETTING_SOLO_CALENDAR => Some(s.as_str()),
+                    SETTING_RHYTHM => Some(r.as_str()),
+                    _ => None,
+                })
+            };
+            if !settings.is_adaptive() || !w.holder_me() {
+                return;
+            }
+            (settings, w.triage_thread(), w.focus.clone())
         };
-        if !settings.is_adaptive() || !w.holder_me() {
-            return;
-        }
-        let uber_thread = w.triage_thread();
-        let (urgent_d, stale_c) = decay_candidates(&w.focus, now);
+        let (urgent_d, stale_c) = decay_candidates(&focus_snap, now);
         let (rhythm, tb_decay_n, morning_ev, eod_ev) = with_state(&self.hub, |st| {
             let tz = tz_offset_for_state(st, now);
             let tb_decay = focus::task_board_decay_ids(st, now, tz);
             let has_decay = !urgent_d.is_empty() || !stale_c.is_empty() || !tb_decay.is_empty();
-            let r = analyze_rhythm(&w.focus, &settings, now, tz, has_decay);
+            let r = analyze_rhythm(&focus_snap, &settings, now, tz, has_decay);
             let m = if r.morning_brief_due {
-                Some(synthesize_brief_event(self.id("fb", now), "morning", &w.focus, st, now, tz))
+                Some(synthesize_brief_event(self.id("fb", now), "morning", &focus_snap, st, now, tz))
             } else {
                 None
             };
             let e = if !r.morning_brief_due && r.eod_sweep_due {
-                Some(synthesize_brief_event(self.id("fb", now), "eod", &w.focus, st, now, tz))
+                Some(synthesize_brief_event(self.id("fb", now), "eod", &focus_snap, st, now, tz))
             } else {
                 None
             };
@@ -477,7 +479,6 @@ impl Bots {
         });
 
         if let Some(ev) = morning_ev {
-            drop(w);
             if self.hub.commit(&ev).await.is_ok() && !uber_thread.is_empty() {
                 let msg_id = self.id("m", now);
                 let _ = self.inbox.deliver_system_idle(
@@ -490,7 +491,6 @@ impl Bots {
         }
 
         if let Some(ev) = eod_ev {
-            drop(w);
             if self.hub.commit(&ev).await.is_ok() && !uber_thread.is_empty() {
                 let msg_id = self.id("m", now);
                 let _ = self.inbox.deliver_system_idle(
@@ -517,7 +517,6 @@ impl Bots {
                 ),
                 "at": now,
             });
-            drop(w);
             let _ = self.hub.commit(&ev).await;
         }
     }

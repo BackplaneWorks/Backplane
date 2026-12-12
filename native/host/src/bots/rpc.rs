@@ -177,7 +177,13 @@ impl Bots {
         let init_seen = w.lines_seen();
         let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         { let g = b.world.read().await; b.refresh_threads(&g); }
-        { let me = b.clone(); crate::ckpt::register(move |store| me.world.blocking_read().save(store)); }
+        { let me = b.clone(); crate::ckpt::register(move |store| {
+            let snap = {
+                let g = me.world.blocking_read();
+                if crate::ckpt::due("bots", g.lines_seen()) { Some(g.clone()) } else { None }
+            };
+            if let Some(w) = snap { w.save(store); }
+        }); }
         { let me = b.clone(); tokio::spawn(async move { loop { tokio::time::sleep(std::time::Duration::from_secs(20)).await; me.owner_outbox().await } }); } // OwnerJob: the outbox is walked again
         { let me = Arc::downgrade(&b); tokio::spawn(async move { loop { let Some(b) = me.upgrade() else { break }; b.agenda_refresh().await; drop(b); tokio::time::sleep(std::time::Duration::from_secs(20)).await } }); } // the Inbox's Reminders & tasks (present/home.rs)
         let _ = b.router.set(Arc::new(super::mail::run::MailRouter(Arc::downgrade(&b))));
@@ -225,7 +231,15 @@ impl Bots {
     /// Serializes mutating bot transactions from decision through `commit_many` without blocking `world_read()` during IO/commits.
     /// Lock ordering invariant: always acquire `tx_lock()` before `world` (never the reverse).
     pub(crate) async fn tx_lock(&self) -> MutexGuard<'_, ()> { self.tx.lock().await }
-    async fn sync_world_locked(&self, g: &mut World) {
+    async fn sync_world_locked(&self, g: &mut World, preloaded: Option<(usize, Vec<String>)>) {
+        if let Some((from, lines)) = preloaded {
+            if g.lines_seen() >= from && g.lines_seen() < from + lines.len() {
+                prof!("bots.world.sync");
+                g.apply_preloaded(&self.hub.store, from, &lines);
+                self.refresh_threads(g);
+                self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
+            }
+        }
         let behind = self.hub.store.len().saturating_sub(g.lines_seen());
         if behind > 4096 { // a long catch-up runs off the workers
             let store = self.hub.store.clone(); let mut w = std::mem::take(&mut *g);
@@ -239,6 +253,16 @@ impl Bots {
             self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
         }
     }
+    fn preload_tail(&self) -> Option<(usize, Vec<String>)> {
+        let cur = self.world_seen.load(std::sync::atomic::Ordering::Acquire);
+        let total = self.hub.store.len();
+        let behind = total.saturating_sub(cur);
+        if behind > 0 && behind <= 4096 {
+            self.hub.store.range(cur, total).ok().map(|lines| (cur, lines))
+        } else {
+            None
+        }
+    }
     /// Read-only view of the world caught up with the log. Shared across concurrent readers and never blocked by writers' `commit_many` IO.
     pub async fn world_read(&self) -> impl std::ops::Deref<Target = World> + Send + '_ {
         #[cfg(test)]
@@ -249,9 +273,10 @@ impl Bots {
                 return g;
             }
         }
+        let pre = self.preload_tail();
         {
             let mut g = prof_lock!("bots.world", self.world.write().await);
-            self.sync_world_locked(&mut g).await;
+            self.sync_world_locked(&mut g, pre).await;
         }
         prof_lock!("bots.world", self.world.read().await)
     }
@@ -260,8 +285,9 @@ impl Bots {
         #[cfg(test)]
         self.world_acquires.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _tx = self.tx.lock().await;
+        let pre = self.preload_tail();
         let mut g = prof_lock!("bots.world", self.world.write().await);
-        self.sync_world_locked(&mut g).await;
+        self.sync_world_locked(&mut g, pre).await;
         WorldGuard { guard: g, _tx }
     }
     /// B.Hub.id(prefix, now, seq): seq is the log's length; one request at a time makes it unique within a prefix
@@ -447,8 +473,9 @@ impl Bots {
             _tx = self.tx_lock().await;
         }
         let (th, text, mid, evs, offer) = {
+            let pre = self.preload_tail();
             let mut w = prof_lock!("bots.world", self.world.write().await);
-            self.sync_world_locked(&mut w).await;
+            self.sync_world_locked(&mut w, pre).await;
             if !w.live(bot) { return vec![err(id, "no such bot")] }
             let th = if check.is_empty() { w.bot(bot).map(|b| b.thread.clone()).unwrap_or_default() } else { check };
             if !msg.is_empty() && (w.has_msg(&th, msg) || w.inflight.contains(&(th.clone(), msg.to_string()))) { return vec![ok(id)] }

@@ -70,7 +70,7 @@ impl Bots {
             }
         }
         for k in keys { if let Some(v) = self.hub.setting(&k).await { set.insert(k, v); } }
-        let (names, threads, roots, th_picks, report_picks, live_report) = {
+        let (names, threads, roots, th_snap, report_snaps, live_report) = {
             let m = self.hub.model().await;
             let mut thread_titles = std::collections::HashMap::with_capacity(m.threads.len());
             let mut threads = std::collections::HashMap::with_capacity(m.threads.len());
@@ -80,24 +80,28 @@ impl Bots {
             }
             let names = super::file::Names { bots: input.bot_names, threads: thread_titles };
             let roots = m.projects.iter().map(|(k, p)| (k.clone(), p.root.clone())).collect();
-            let th_picks = (!th.is_empty()).then(|| m.page_picks(&th, 0, 32));
-            let mut report_picks = Vec::with_capacity(report.len());
+            let th_snap = (!th.is_empty()).then(|| m.thread_ents_snap(&th, 0));
+            let mut report_snaps = Vec::with_capacity(report.len());
             let mut live_report = std::collections::HashSet::new();
             for t in report {
-                report_picks.push((t.clone(), m.page_picks(t, 0, 32)));
+                report_snaps.push((t.clone(), m.thread_ents_snap(t, 0)));
                 if m.threads.get(t).is_some_and(|x| !x.deleted) { live_report.insert(t.clone()); }
             }
-            (names, threads, roots, th_picks, report_picks, live_report)
+            (names, threads, roots, th_snap, report_snaps, live_report)
         };
-        let recent = match th_picks {
-            Some(picks) => crate::model::Model::hydrate_page(&self.hub.store, picks).map(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.thread == th).map(|r| r.text).collect()).unwrap_or_default(),
+        let recent = match th_snap {
+            Some(snap) => {
+                let picks = snap.resolve().page_picks(0, 32);
+                crate::model::Model::hydrate_page(&self.hub.store, picks).map(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.thread == th).map(|r| r.text).collect()).unwrap_or_default()
+            }
             None => vec![],
         };
         let mut last = std::collections::HashMap::new();
         let mut last_output = std::collections::HashMap::new();
         let mut status = std::collections::HashMap::new();
         let mut need_local_state: Vec<String> = vec![];
-        for (t, picks) in report_picks {
+        for (t, snap) in report_snaps {
+            let picks = snap.resolve().page_picks(0, 32);
             let rows = crate::model::Model::hydrate_page(&self.hub.store, picks).map(|p| p.rows).unwrap_or_default();
             let reply_row = rows.iter().find(|r| r.kind == "msg" && r.role == "assistant");
             let reply = reply_row.map(|r| r.text.clone()).unwrap_or_default();

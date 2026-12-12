@@ -600,23 +600,31 @@ impl Hub {
     pub fn close_clients(&self, ids: &[u64]) { let o = self.outboxes.lock().unwrap(); for id in ids { if let Some(t) = o.get(id) { let _ = t.tx.send((Out::Close, 0)); } } }
     /// Read access to the model: threads, projects, entry indexes, pages.
     pub async fn model(&self) -> impl std::ops::Deref<Target = Model> + Send + Sync + '_ { prof_lock!("model.read", self.model.read().await) }
-    /// Lock-free hydrated page: snapshots index picks under a brief `model.read` guard, then hydrates from `store` without holding the lock.
+    /// Lock-free hydrated page: snapshots disk handle + in-memory delta under a brief `model.read` guard,
+    /// then resolves `DiskModel` preads and hydrates rows from `store` without holding the lock.
     pub async fn page(&self, thread: &str, before: u64, limit: usize) -> Result<crate::model::Page> {
-        let picks = { let m = self.model().await; m.page_picks(thread, before, limit) };
+        let snap = { let m = self.model().await; m.thread_ents_snap(thread, before) };
+        let picks = snap.resolve().page_picks(before, limit);
         Model::hydrate_page(&self.store, picks)
     }
-    /// Lock-free hydrated tail: snapshots newest `n` entry indices under a brief `model.read` guard, then hydrates from `store` without holding the lock.
+    /// Lock-free hydrated tail: snapshots disk handle + in-memory delta under a brief `model.read` guard,
+    /// then resolves `DiskModel` preads and hydrates rows from `store` without holding the lock.
     pub async fn tail(&self, thread: &str, n: usize) -> Vec<crate::model::Row> {
-        let ents = { let m = self.model().await; m.tail_ents(thread, n) };
+        let snap = { let m = self.model().await; m.tail_ents_snap(thread, n) };
+        let ents = snap.resolve();
         Model::hydrate_tail(&self.store, &ents)
     }
-    /// Lock-free idempotency check for recent messages: snapshots under a brief `model.read` guard, then checks `store` without holding the lock.
+    /// Lock-free idempotency check for recent messages: snapshots under a brief `model.read` guard,
+    /// then resolves `DiskModel` preads and checks `store` without holding the lock.
     pub async fn has_recent_message(&self, thread: &str, msg: &str) -> bool {
         if msg.is_empty() { return false; }
-        let check = { let m = self.model().await; m.recent_message_ents(thread, msg) };
+        let check = { let m = self.model().await; m.recent_message_ents_snap(thread, msg) };
         match check {
             None => true,
-            Some(ents) => Model::hydrate_has_recent_message(&self.store, &ents, msg),
+            Some(snap) => {
+                let ents = snap.resolve();
+                Model::hydrate_has_recent_message(&self.store, &ents, msg)
+            }
         }
     }
     /// A setting's current value (None when it has none or was removed); read from the log line the model points at.
@@ -1467,5 +1475,92 @@ mod write_tests {
         let b2 = hub.settings_with_prefix("board.").await;
         assert_eq!(b2.len(), 1);
         assert_eq!(b2.get("board.b1").map(String::as_str), Some("{\"title\":\"A2\"}"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn disk_model_page_tail_recent_msg_never_blocks_model_write() {
+        let dir = crate::plat::tmp::dir("hub-disk-model-lockfree");
+        let cfg = || Cfg {
+            home: dir.to_path_buf(),
+            version: "0.17.1".into(),
+            commit: "c".into(),
+            listen: "127.0.0.1:0".into(),
+            os: "linux".into(),
+            arch: "x64".into(),
+        };
+        {
+            let hub = Hub::start(cfg(), Arc::new(Canned { reply: json!({}) })).await.unwrap();
+            let mut evs = vec![
+                json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/p","at":1}),
+                json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+            ];
+            for i in 0..500u64 {
+                evs.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i}"),"role":if i % 2 == 0 { "user" } else { "assistant" },"text":format!("message body {i}"),"at":10 + i}));
+            }
+            hub.commit_many(&evs).await.unwrap();
+            let snap = { hub.model.read().await.prepare_save(hub.store.len()).unwrap().unwrap() };
+            assert!(snap.write(&hub.store).unwrap());
+        }
+        // Reload Hub so Model is backed by DiskModel (ckpt/model.bin).
+        let hub = Hub::start(cfg(), Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        // Append a small in-memory delta on top of DiskModel.
+        hub.commit_many(&[
+            json!({"$":"MessagePosted","thread":"t1","msg":"m-delta","role":"user","text":"delta msg","at":600}),
+        ]).await.unwrap();
+
+        // 1. Exact parity between lock-free Hub::{page,tail,has_recent_message} and direct Model methods.
+        let p_hub = hub.page("t1", 0, 32).await.unwrap();
+        let p_dir = { let m = hub.model().await; m.page(&hub.store, "t1", 0, 32).unwrap() };
+        assert_eq!(p_hub.ids, p_dir.ids);
+        assert_eq!(p_hub.below, p_dir.below);
+        assert_eq!(p_hub.above, p_dir.above);
+        assert_eq!(p_hub.rows.len(), p_dir.rows.len());
+
+        let t_hub = hub.tail("t1", 40).await;
+        let t_dir = { let m = hub.model().await; m.tail(&hub.store, "t1", 40) };
+        assert_eq!(t_hub.len(), t_dir.len());
+        for (a, b) in t_hub.iter().zip(t_dir.iter()) {
+            assert_eq!(a.seq, b.seq);
+            assert_eq!(a.id, b.id);
+        }
+
+        assert!(hub.has_recent_message("t1", "m-delta").await);
+        assert!(hub.has_recent_message("t1", "m490").await);
+        assert!(!hub.has_recent_message("t1", "m-nonexistent").await);
+
+        // 2. Measure concurrent model.write() wait latency while page/tail/has_recent_message resolve DiskModel preads.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_r = stop.clone();
+        let hub_r = hub.clone();
+        let reader = tokio::spawn(async move {
+            let mut ops = 0u64;
+            while !stop_r.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = hub_r.page("t1", 0, 32).await.unwrap();
+                let _ = hub_r.tail("t1", 40).await;
+                let _ = hub_r.has_recent_message("t1", "m490").await;
+                ops += 1;
+            }
+            ops
+        });
+        let mut max_write_wait = std::time::Duration::ZERO;
+        let mut total_write_wait = std::time::Duration::ZERO;
+        let writes = 60u32;
+        for _ in 0..writes {
+            let t0 = std::time::Instant::now();
+            let _w = hub.model.write().await;
+            let d = t0.elapsed();
+            if d > max_write_wait { max_write_wait = d; }
+            total_write_wait += d;
+            drop(_w);
+            tokio::task::yield_now().await;
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let ops = reader.await.unwrap();
+        let max_ms = max_write_wait.as_secs_f64() * 1000.0;
+        let avg_ms = total_write_wait.as_secs_f64() * 1000.0 / writes as f64;
+        eprintln!(
+            "MODEL_DISK_LOCKFREE_BENCH: reader_cycles={ops} model_write_avg={avg_ms:.3}ms model_write_max={max_ms:.3}ms"
+        );
+        assert!(max_ms < 25.0, "model.write() wait spiked to {max_ms:.2}ms during DiskModel page/tail/has_recent_message");
     }
 }

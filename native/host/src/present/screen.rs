@@ -615,15 +615,20 @@ impl Recent {
             let join_key = JoinKey::of(st, far, m, &reg);
             let world_key = WorldKey::of(st, far, m, &reg);
             let cached_join = self.cache.lock().ok()
-                .and_then(|c| c.join.as_ref().filter(|(k, _, _, _)| *k == join_key).map(|(_, j, cm, _)| (Arc::clone(j), Arc::clone(cm))));
+                .and_then(|c| c.join.as_ref().filter(|(k, _, cm, _)| {
+                    *k == join_key && (!cm.has_multi_far_only || (cm.far_revs.len() == far.len() && cm.far_revs.iter().zip(far.iter()).all(|(&r, (_, f))| r == f.sidebar_rev)))
+                }).map(|(_, j, cm, _)| (Arc::clone(j), Arc::clone(cm))));
             let (j_arc, cached_merged_arc, pre_merged_opt): (Arc<super::merged::Join>, Option<Arc<super::merged::CachedMerged>>, Option<Vec<super::merged::MergedProject>>) = match cached_join {
                 Some((j, cm)) => (j, Some(cm), None),
                 None => {
                     let (j, merged) = join_full_with_merged_reg(st, far, m, &reg);
                     let j_arc = Arc::new(j);
                     let cm_arc = Arc::new(super::merged::CachedMerged::from_merged(&merged, st, far));
+                    // Re-read JoinKey after `join_full_with_merged_reg` so any cold `ORIGIN_CACHE`/`REPO_REL_CACHE`
+                    // population that bumped `roots_gen` is reflected in the cached key (preventing an immediate second miss).
+                    let fresh_join_key = JoinKey::of(st, far, m, &reg);
                     let _old_join = self.cache.lock().ok().and_then(|mut c| {
-                        c.join.replace((join_key, Arc::clone(&j_arc), Arc::clone(&cm_arc), Arc::clone(&reg)))
+                        c.join.replace((fresh_join_key, Arc::clone(&j_arc), Arc::clone(&cm_arc), Arc::clone(&reg)))
                     });
                     if let Some(old) = _old_join { drop_off_thread(old); }
                     (j_arc, Some(cm_arc), Some(merged))
@@ -1783,7 +1788,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         let mut kbuf = String::with_capacity(48);
         let mut projects: Vec<Value>=selected.into_iter().filter_map(|owner| {
             // the plan (and state) that holds this project: this hub's, else the linked machine's it came from
-            let (pst,pplan,machine)=match fplans.iter().find(|(_,f,_)|f.projects.contains_key(owner)) { Some((m,f,fp)) if !st.projects.contains_key(owner) => (*f,fp,*m), _ => (st,&plan,"") };
+            let (pst,pplan,machine)=if st.projects.contains_key(owner) { (st,&plan,"") } else { match fplans.iter().find(|(_,f,_)|f.projects.contains_key(owner)) { Some((m,f,fp)) => (*f,fp,*m), None => (st,&plan,"") } };
             let mut project=pplan.project(owner,&mut |kind,ids| {
                 let (mut indices,pager)=ns.slice_ids(ids,kind,owner,row_limit,side_sel);
                 indices.sort_unstable(); // Mob.native.tree_rows filters in tree order.
@@ -2022,10 +2027,11 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         // Conversation history: the Scratch chats. 0.14 stopped new ones and kept these; a search opens the group by itself, and the palette jumps to any of them
         { let open=flag(&session,"conversation-history") || !query.is_empty(); let (rows,history)=plan.legacy(open);
           // the group's row stays while any chat is in it, the open one too (it has its row under the group, never under a project)
-          let hist_ids: HashSet<&str> = history.iter().filter_map(|h| h["id"].as_str()).collect();
-          let live=rows.iter().filter(|r| r["id"].as_str().map_or(true, |id| !hist_ids.contains(id))).count();
+          let live = if rows.is_empty() { 0 } else if history.is_empty() { rows.len() } else {
+              let hist_ids: HashSet<&str> = history.iter().filter_map(|h| h["id"].as_str()).collect();
+              rows.iter().filter(|r| r["id"].as_str().map_or(true, |id| !hist_ids.contains(id))).count()
+          };
           let hist_len = history.len();
-          drop(hist_ids);
           shown["legacy"] = Value::Array(rows);
           if hist_len > 0 || live > 0 {
               let mut ch_map = serde_json::Map::with_capacity(4);
@@ -4549,13 +4555,20 @@ mod selected_thread_tests {
         assert!(!s_hit, "SidebarSnap must rebuild on assistant MessagePosted");
         assert_eq!(out_asst, render_uncached(&st), "assistant MessagePosted parity");
 
-        // 4. Topology / sidebar mutations: both invalidate cleanly and match uncached
+        // 4. Per-thread field updates (`ThreadRenamed`) hit JoinKey (hydrated live from State::threads) while rebuilding SidebarSnap;
+        //    true topology mutations (`ThreadCreated`) invalidate both caches cleanly and match uncached.
         let jr1 = st.join_rev;
         st.apply(&json!({"$":"ThreadRenamed","id":"t0","title":"Renamed Thread 0","at":base_s}));
-        assert_ne!(st.join_rev, jr1, "ThreadRenamed must bump join_rev");
+        assert_eq!(st.join_rev, jr1, "ThreadRenamed must not bump join_rev (hydrated live)");
         let (out_ren, j_hit, s_hit) = render_cached(&st);
-        assert!(!j_hit && !s_hit, "ThreadRenamed must invalidate both caches");
+        assert!(j_hit && !s_hit, "ThreadRenamed must hit JoinKey and rebuild SidebarSnap");
         assert_eq!(out_ren, render_uncached(&st), "ThreadRenamed parity");
+
+        st.apply(&json!({"$":"ThreadCreated","id":"t-new-topo","project":"p0","title":"New Topo Thread","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":base_s}));
+        assert_ne!(st.join_rev, jr1, "ThreadCreated must bump join_rev");
+        let (out_topo, j_hit, s_hit) = render_cached(&st);
+        assert!(!j_hit && !s_hit, "ThreadCreated must invalidate both caches");
+        assert_eq!(out_topo, render_uncached(&st), "ThreadCreated parity");
 
         let sr2 = st.sidebar_rev;
         st.apply(&json!({"$":"SettingSet","key":"sidebar.pin.p0","value":"1","at":base_s}));
@@ -4800,6 +4813,95 @@ mod selected_thread_tests {
             ms(d_merged_full), ms(d_merged_hydrate),
             d_merged_full.as_secs_f64() / d_merged_hydrate.as_secs_f64().max(1e-9),
             ms(d_lru_hit),
+        );
+    }
+
+    /// Proves that steady-state per-thread activity (`TurnChanged`, `MessagePosted`, `ThreadRenamed`,
+    /// `ThreadPinned`, `ThreadArchived`, `ThreadSettled`, `ThreadUnsettled`) does NOT invalidate `JoinKey`
+    /// while `CachedMerged::hydrate` produces exact parity (including project/thread re-sorting and live fields)
+    /// against a fresh `join_full_with_merged_reg` rebuild at 8,664-thread scale.
+    #[test]
+    fn join_key_survives_steady_state_thread_activity_and_hydrates_exact_parity_8k() {
+        let base_s = 1_800_000_000u64;
+        let mut st = State::new();
+        st.lean = true;
+        for p in 0..84usize {
+            st.apply(&json!({"$":"ProjectCreated","id":format!("p{p}"),"title":format!("Project {p}"),"root":format!("/home/user/proj-{p}"),"at":base_s - 500_000 + p as u64}));
+        }
+        for i in 0..8664usize {
+            let p = i % 84;
+            let at = base_s - 7200 - (i as u64) * 13;
+            st.apply(&json!({"$":"ThreadCreated","id":format!("t{i}"),"project":format!("p{p}"),"title":format!("Thread {i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":at}));
+        }
+        st.rebuild_pebble_index();
+
+        let m = crate::mirror::Mirrors::default();
+        m.set_here("laptop");
+        let reg = crate::net::registry::cached_arc();
+        let far_vec: Vec<(String, &State)> = vec![];
+
+        let (_j0, merged0) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+        let cm = crate::present::merged::CachedMerged::from_merged(&merged0, &st, &far_vec);
+        let jk0 = JoinKey::of(&st, &far_vec, &m, &reg);
+
+        // Apply steady-state per-thread updates on an older thread in p42 so it bubbles to the top of p42 AND p42 bubbles to the top of projects.
+        let target = "t420"; // 420 % 84 == 0 -> p0; use t462 -> 462 % 84 == 42 -> p42
+        let target_p42 = "t462";
+        st.apply(&json!({"$":"ThreadPinned","id":target,"pinned":true,"at":base_s + 62}));
+        st.apply(&json!({"$":"ThreadArchived","id":"t100","archived":true,"at":base_s + 63}));
+        st.apply(&json!({"$":"ThreadSettled","id":"t101","manual":true,"at":base_s + 64}));
+        st.apply(&json!({"$":"ThreadUnsettled","id":"t101","at":base_s + 65}));
+        st.apply(&json!({"$":"TurnChanged","thread":target_p42,"state":"running","at":base_s + 90}));
+        st.apply(&json!({"$":"MessagePosted","thread":target_p42,"msg":"m-new","role":"user","text":"hello","at":base_s + 100}));
+        st.apply(&json!({"$":"ThreadRenamed","id":target_p42,"title":"Renamed Hot Thread","at":base_s + 101}));
+
+        // JoinKey MUST still match (zero join_rev invalidation on steady-state thread activity)!
+        let jk1 = JoinKey::of(&st, &far_vec, &m, &reg);
+        assert_eq!(jk0, jk1, "steady-state per-thread updates must not invalidate JoinKey");
+
+        // Hydrated CachedMerged MUST match a fresh merged_list_with_reg on every project & thread.
+        let hydrated = cm.hydrate(&st, &far_vec);
+        let fresh = merged_list_with_reg(&st, &far_vec, &m, &reg);
+        assert_eq!(hydrated.len(), fresh.len());
+        assert_eq!(hydrated[0].here.as_deref(), Some("p42"), "p42 must bubble to index 0 after activity bump");
+        assert_eq!(hydrated[0].threads[0].id.as_ref(), target_p42, "t462 must bubble to index 0 of p42");
+        assert_eq!(hydrated[0].threads[0].title.as_ref(), "Renamed Hot Thread");
+        for (hp, fp) in hydrated.iter().zip(fresh.iter()) {
+            assert_eq!(hp.key, fp.key);
+            assert_eq!(hp.last_activity, fp.last_activity);
+            assert_eq!(hp.threads.len(), fp.threads.len());
+            for (ht, ft) in hp.threads.iter().zip(fp.threads.iter()) {
+                assert_eq!(ht.id, ft.id);
+                assert_eq!(ht.title, ft.title);
+                assert_eq!(ht.activity, ft.activity);
+                assert_eq!(ht.pinned, ft.pinned);
+                assert_eq!(ht.archived, ft.archived);
+            }
+        }
+
+        // Benchmark: old JoinKey-miss path (join_full_with_merged_reg + CachedMerged::from_merged)
+        // vs new JoinKey-hit path (CachedMerged::hydrate).
+        let iters = 10u32;
+        let t_old = std::time::Instant::now();
+        for _ in 0..iters {
+            let (j, mm) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+            let c = crate::present::merged::CachedMerged::from_merged(&mm, &st, &far_vec);
+            std::hint::black_box((j, c));
+        }
+        let d_old = t_old.elapsed();
+
+        let t_new = std::time::Instant::now();
+        for _ in 0..iters {
+            let h = cm.hydrate(&st, &far_vec);
+            std::hint::black_box(h);
+        }
+        let d_new = t_new.elapsed();
+
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "JOIN_STEADY_STATE_BENCH_8664 (8664 threads, 84 projects): \
+             old_join_miss_rebuild={:.2}ms -> new_join_hit_hydrate={:.2}ms ({:.1}x)",
+            ms(d_old), ms(d_new), d_old.as_secs_f64() / d_new.as_secs_f64().max(1e-9),
         );
     }
 }
