@@ -303,7 +303,7 @@ struct DataThreadsView: View {
         UserDefaults.standard.set(Array(shut), forKey: "data.projects.shut")
     }
 
-    var body: some View {
+    private var sidebarContent: some View {
         VStack(spacing: 0) {
             DataHubBanner(client: client)
             DataMigrationBanner(client: client)
@@ -376,6 +376,10 @@ struct DataThreadsView: View {
                     .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
             }.dflat()
         }
+    }
+
+    private var sidebarWithRoutes: some View {
+        sidebarContent
         .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).id($0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
         .navigationDestination(for: DSubRoute.self) { DataSubView(client: client, route: $0) }
         .navigationDestination(for: DThreadAt.self) { DataThreadView(client: client, id: $0.id, at: $0.msg, onOpenProject: { path.append($0) }).id($0.id).environment(\.dataSubThread, client.has("subview") ? $0.id : "") }
@@ -395,6 +399,10 @@ struct DataThreadsView: View {
         .navigationDestination(for: DTermsRoute.self) { DataTermsView(client: client, project: $0.project) }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting))
         .navigationDestination(for: DProjectRoute.self) { DataProjectPageView(client: client, route: $0, path: $path, onNew: { id in newThread = id }) }
+    }
+
+    var body: some View {
+        sidebarWithRoutes
         .alert(Tr.t("Rename group"), isPresented: Binding(get: { renamingGroup != nil }, set: { if !$0 { renamingGroup = nil } })) {
             TextField(Tr.t("Title"), text: $groupTitle)
             Button(Tr.t("Rename")) { if let g = renamingGroup { Task { await client.sidebarAct("group-rename", g + "\u{1f}" + groupTitle) } } }
@@ -1606,7 +1614,100 @@ struct DataThreadView: View {
         }
     }
 
-    var body: some View {
+    private var threadScroll: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                // A VStack, not a LazyVStack: once a message with a picture and words was sent, the lazy stack's placement never settled
+                // (the main thread at 100% in LazySubviewPlacements, no view of ours re-run, the screen frozen). A page is 40 entries with
+                // tool runs folded, so the rows are few; older pages come only when asked, by the row below, never by a row appearing.
+                VStack(alignment: .leading, spacing: 8) {
+                    // a tap, as on Android: in a VStack every row appears at once, so an onAppear here would pull the whole history page by page
+                    if client.older[id] != nil {
+                        Button {
+                            prependAnchor = DataFold.rows(list, running: running).first?.id
+                            atEnd = false
+                            client.loadOlder(id)
+                        } label: { Text(Tr.t("load earlier")).dui(13).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, minHeight: 36) }
+                            .buttonStyle(.plain).accessibilityIdentifier("data.thread.older")
+                    }
+                    ForEach(DataFold.rows(list, running: running)) { r in
+                        switch r {
+                        // a thought: folded to its first line, opened with a tap, kept open or shut as a run of tool calls is
+                        case .entry(let e) where e.folds: DataThoughtRow(client: client, thread: id, entry: e, open: Binding(get: { openRuns.contains(e.id) }, set: { if $0 { openRuns.insert(e.id) } else { openRuns.remove(e.id) } })).id(e.id)
+                        case .entry(let e): DataEntryRow(client: client, thread: id, entry: e, goTo: { mark = $0; findGo = $0 }, reply: { client.startReply(id, $0) })
+                            // the message a find or a search hit went to
+                            .background { if mark == e.id { Rectangle().fill(BackplaneDesign.accent.opacity(0.12)).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.accent).frame(width: 2) }.padding(-4).accessibilityElement().accessibilityLabel(Tr.k("ios.thread.marked")).accessibilityIdentifier("data.thread.marked") } }
+                            .id(e.id)
+                            .onAppear {
+                                if !atEnd && !restoringAnchor {
+                                    anchorEntryId = e.id
+                                    client.updateScrollAnchor(id, entryId: e.id, atEnd: false)
+                                }
+                            }
+                        case .fold(let f): DataFoldRow(fold: f, open: Binding(get: { openRuns.contains(f.id) }, set: { if $0 { openRuns.insert(f.id) } else { openRuns.remove(f.id) } })).equatable().id("fold:" + f.id)
+                        }
+                    }
+                    if list.isEmpty && client.loadedThreads.contains(id) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
+                    if thread?.state == "working" { DWorkingRow() }
+                    Color.clear.frame(height: 1).id("end")
+                }
+                .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
+            }
+            .modifier(DStick(atEnd: $atEnd, anchorBottom: anchorEntryId == nil, suppressAtEndUpdates: restoringAnchor))
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: list.first?.id) { _, _ in
+                if let target = ThreadScrollAnchor.prependTarget(prevFirstId: prependAnchor, newIds: DataFold.rows(list, running: running).map(\.id)) {
+                    prependAnchor = nil
+                    proxy.scrollTo(target, anchor: .top)
+                }
+            }
+            .onChange(of: atEnd) { _, isAtEnd in
+                guard !restoringAnchor else { return }
+                if isAtEnd {
+                    anchorEntryId = nil
+                    client.updateScrollAnchor(id, entryId: nil, atEnd: true)
+                } else {
+                    client.markLocalAction("scroll")
+                    client.updateScrollAnchor(id, entryId: anchorEntryId ?? list.last?.id, atEnd: false)
+                }
+            }
+            .onChange(of: list.last?.id) { _, _ in if atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) } }
+            .onChange(of: list.count) { _, _ in
+                if !atEnd, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
+                    var tx = Transaction(); tx.disablesAnimations = true
+                    withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
+                } else if client.pendingAsk.isEmpty, atEnd && !restoringAnchor {
+                    proxy.scrollTo("end", anchor: .bottom)
+                }
+                toAsk(proxy)
+            }
+            .onAppear {
+                if restoringAnchor, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
+                    proxy.scrollTo(target, anchor: .top)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        proxy.scrollTo(target, anchor: .top)
+                        restoringAnchor = false
+                    }
+                } else {
+                    restoringAnchor = false
+                }
+                toAsk(proxy)
+            }
+            .onChange(of: list.last?.text.count) { _, _ in if atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) } }
+            // Search in thread: to the message, loading earlier pages until it is here (a few at most)
+            .task(id: findGo) {
+                guard let m = findGo else { return }
+                for _ in 0..<30 {
+                    if list.contains(where: { $0.id == m }) { atEnd = false; mark = m; withAnimation { proxy.scrollTo(m, anchor: .center) }; break }
+                    if client.older[id] == nil { notice = "That message is no longer in this thread."; break }
+                    client.loadOlder(id); try? await Task.sleep(for: .milliseconds(400))
+                }
+                findGo = nil
+            }
+        }
+    }
+
+    private var threadContent: some View {
         VStack(spacing: 0) {
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
@@ -1616,96 +1717,7 @@ struct DataThreadView: View {
                     .id("\(client.usingKey):\(bot.id)")
             }
             DataPushBar(client: client, thread: id, entries: list)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    // A VStack, not a LazyVStack: once a message with a picture and words was sent, the lazy stack's placement never settled
-                    // (the main thread at 100% in LazySubviewPlacements, no view of ours re-run, the screen frozen). A page is 40 entries with
-                    // tool runs folded, so the rows are few; older pages come only when asked, by the row below, never by a row appearing.
-                    VStack(alignment: .leading, spacing: 8) {
-                        // a tap, as on Android: in a VStack every row appears at once, so an onAppear here would pull the whole history page by page
-                        if client.older[id] != nil {
-                            Button {
-                                prependAnchor = DataFold.rows(list, running: running).first?.id
-                                atEnd = false
-                                client.loadOlder(id)
-                            } label: { Text(Tr.t("load earlier")).dui(13).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, minHeight: 36) }
-                                .buttonStyle(.plain).accessibilityIdentifier("data.thread.older")
-                        }
-                        ForEach(DataFold.rows(list, running: running)) { r in
-                            switch r {
-                            // a thought: folded to its first line, opened with a tap, kept open or shut as a run of tool calls is
-                            case .entry(let e) where e.folds: DataThoughtRow(client: client, thread: id, entry: e, open: Binding(get: { openRuns.contains(e.id) }, set: { if $0 { openRuns.insert(e.id) } else { openRuns.remove(e.id) } })).id(e.id)
-                            case .entry(let e): DataEntryRow(client: client, thread: id, entry: e, goTo: { mark = $0; findGo = $0 }, reply: { client.startReply(id, $0) })
-                                // the message a find or a search hit went to
-                                .background { if mark == e.id { Rectangle().fill(BackplaneDesign.accent.opacity(0.12)).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.accent).frame(width: 2) }.padding(-4).accessibilityElement().accessibilityLabel(Tr.k("ios.thread.marked")).accessibilityIdentifier("data.thread.marked") } }
-                                .id(e.id)
-                                .onAppear {
-                                    if !atEnd && !restoringAnchor {
-                                        anchorEntryId = e.id
-                                        client.updateScrollAnchor(id, entryId: e.id, atEnd: false)
-                                    }
-                                }
-                            case .fold(let f): DataFoldRow(fold: f, open: Binding(get: { openRuns.contains(f.id) }, set: { if $0 { openRuns.insert(f.id) } else { openRuns.remove(f.id) } })).equatable().id("fold:" + f.id)
-                            }
-                        }
-                        if list.isEmpty && client.loadedThreads.contains(id) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
-                        if thread?.state == "working" { DWorkingRow() }
-                        Color.clear.frame(height: 1).id("end")
-                    }
-                    .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
-                }
-                .modifier(DStick(atEnd: $atEnd, anchorBottom: anchorEntryId == nil, suppressAtEndUpdates: restoringAnchor))
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: list.first?.id) { _, _ in
-                    if let target = ThreadScrollAnchor.prependTarget(prevFirstId: prependAnchor, newIds: DataFold.rows(list, running: running).map(\.id)) {
-                        prependAnchor = nil
-                        proxy.scrollTo(target, anchor: .top)
-                    }
-                }
-                .onChange(of: atEnd) { _, isAtEnd in
-                    guard !restoringAnchor else { return }
-                    if isAtEnd {
-                        anchorEntryId = nil
-                        client.updateScrollAnchor(id, entryId: nil, atEnd: true)
-                    } else {
-                        client.markLocalAction("scroll")
-                        client.updateScrollAnchor(id, entryId: anchorEntryId ?? list.last?.id, atEnd: false)
-                    }
-                }
-                .onChange(of: list.last?.id) { _, _ in if atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) } }
-                .onChange(of: list.count) { _, _ in
-                    if !atEnd, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
-                        var tx = Transaction(); tx.disablesAnimations = true
-                        withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
-                    } else if client.pendingAsk.isEmpty, atEnd && !restoringAnchor {
-                        proxy.scrollTo("end", anchor: .bottom)
-                    }
-                    toAsk(proxy)
-                }
-                .onAppear {
-                    if restoringAnchor, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
-                        proxy.scrollTo(target, anchor: .top)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            proxy.scrollTo(target, anchor: .top)
-                            restoringAnchor = false
-                        }
-                    } else {
-                        restoringAnchor = false
-                    }
-                    toAsk(proxy)
-                }
-                .onChange(of: list.last?.text.count) { _, _ in if atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) } }
-                // Search in thread: to the message, loading earlier pages until it is here (a few at most)
-                .task(id: findGo) {
-                    guard let m = findGo else { return }
-                    for _ in 0..<30 {
-                        if list.contains(where: { $0.id == m }) { atEnd = false; mark = m; withAnimation { proxy.scrollTo(m, anchor: .center) }; break }
-                        if client.older[id] == nil { notice = "That message is no longer in this thread."; break }
-                        client.loadOlder(id); try? await Task.sleep(for: .milliseconds(400))
-                    }
-                    findGo = nil
-                }
-            }
+            threadScroll
             if !id.contains("~") { DataNoProviderBanner(client: client) }
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
             if let order { DataOrderCard(order: order) }
@@ -1785,6 +1797,10 @@ struct DataThreadView: View {
                 onCompact: { usageOpen = false; client.send(id, "/compact") }
             )
         }
+    }
+
+    private var threadChrome: some View {
+        threadContent
         .background(BackplaneDesign.background)
         .navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(true)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
@@ -1856,6 +1872,10 @@ struct DataThreadView: View {
                     .accessibilityLabel(Tr.t("Thread actions")).accessibilityIdentifier("data.thread.more")
             }.dflat()
         }
+    }
+
+    var body: some View {
+        threadChrome
         .navigationDestination(isPresented: $openViewer) {
             if let t = thread { DataViewerView(client: client, thread: t) }
             else { DLoading(text: Tr.t("Loading…")) }
