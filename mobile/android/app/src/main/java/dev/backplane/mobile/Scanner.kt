@@ -62,9 +62,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 class PairScanner(val open: Boolean, val note: String, val blocked: Boolean, val start: () -> Unit, val close: () -> Unit, val failed: () -> Unit)
 
 @Composable
-fun pairScanner(): PairScanner {
+fun pairScanner(openState: MutableState<Boolean> = remember { mutableStateOf(false) }): PairScanner {
     val ctx = LocalContext.current
-    var open by remember { mutableStateOf(false) }
+    var open by openState
     var note by remember { mutableStateOf("") }
     var blocked by remember { mutableStateOf(false) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->

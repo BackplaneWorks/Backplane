@@ -148,6 +148,57 @@ class ShareRequestsTest {
         assertEquals(0, errors)
     }
 
+    @Test fun switchingReviewPagesRetiresTheOldShareButAllowsAFreshTap() {
+        var page = "Checks"
+        for ((next, recomposed) in listOf("BOM" to false, "Comments" to true)) {
+            val origin = page
+            val leave = shares.enter { page == origin }
+            shares.send("part.raw") { "row".byteInputStream() }
+            queue.removeFirst().run()
+            page = next
+            if (recomposed) leave()
+            finish() // Handoff before the next frame, or after the old page left composition.
+            if (!recomposed) leave()
+            assertTrue(sent.isEmpty())
+            assertTrue(sessions().isEmpty())
+        }
+        shares.enter { page == "Comments" }
+        shares.send("part.raw") { "row".byteInputStream() }
+        finish()
+        assertEquals("row", sent.single().readText())
+        assertEquals(0, errors)
+    }
+
+    @Test fun addHubTracksTheSetupStepAndScannerBeforeRecomposition() {
+        val choice = OnboardingLogic.initial(repair = false, adding = true, enterpriseSignedIn = false)
+        var state = OnboardingLogic.reduce(choice, OnboardingLogic.Action.ChooseLocal)
+        var scanning = false
+        fun screen() = state.step to scanning
+        fun navigate(change: () -> Unit) {
+            val origin = screen()
+            val leave = shares.enter { screen() == origin }
+            shares.send("part.raw") { "row".byteInputStream() }
+            queue.removeFirst().run()
+            change()
+            finish()
+            leave()
+            assertTrue(sent.isEmpty())
+            assertTrue(sessions().isEmpty())
+        }
+        navigate { scanning = true }
+        navigate { scanning = false }
+        navigate { state = OnboardingLogic.reduce(state, OnboardingLogic.Action.Back) }
+
+        state = OnboardingLogic.reduce(state, OnboardingLogic.Action.ChooseEnterprise)
+        shares.enter { state.step == OnboardingLogic.Step.ENTERPRISE_SIGN_IN && !scanning }
+        shares.send("part.raw") { "row".byteInputStream() }
+        queue.removeFirst().run()
+        state = OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseWaiting)
+        finish() // A status update on the same step preserves the tap.
+        assertEquals("row", sent.single().readText())
+        assertEquals(0, errors)
+    }
+
     @Test fun dismissingARowStopsItsCopyButNotANewerShare() {
         var present = true
         val input = "row".byteInputStream()

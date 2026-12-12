@@ -60,6 +60,7 @@ internal fun OnboardingScreen(
     onDemo: (() -> Unit)? = null,
     onDone: () -> Unit = {},
     previewPreset: String? = null,
+    trackShares: Boolean = false, // Only DataRoot hosts the download strip and provides LocalShares.
 ) {
     val ctx = LocalContext.current
     val cfg = LocalConfiguration.current
@@ -123,7 +124,12 @@ internal fun OnboardingScreen(
         }
     }
 
-    val scan = pairScanner()
+    // PairScanner.open is a snapshot. Read the live flag if Back beats the next frame.
+    val scannerOpen = remember { mutableStateOf(false) }
+    if (trackShares) key(repair, adding, previewPreset) {
+        ShareOrigin { state.step to scannerOpen.value }
+    }
+    val scan = pairScanner(scannerOpen)
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             pairingFromImage(ctx, uri)?.let { DataClient.pair(it) }
