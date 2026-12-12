@@ -78,6 +78,18 @@ def modal_drop(win):
     for i in top[:idx[-1] + 1]: add(i)
     return drop
 
+def pair_boundary(nodes):
+    """AskPair paints an opaque full-screen surface. Compose flattens it and the
+    non-scrolling welcome page into one sibling list. Recognize both layers
+    before separating them, keeping checks within each layer intact."""
+    for title in nodes:
+        if title['text'] != 'Pair with this hub?': continue
+        i = title['i']
+        if not any(n['text'] == 'Welcome to Backplane' and n['parent'] == title['parent'] for n in nodes[:i]): continue
+        if {'Get started', 'Try demo'} <= {n['text'] for n in nodes[:i]} and {'Cancel', 'Pair'} <= {n['text'] for n in nodes[i+1:]}:
+            return i
+    return None
+
 def check(tree, scen):
     MIN_DP = tree.get('min_dp', 48.0)
     out = []; W, H = tree['win']; dpi = tree['dpi'] or 160; dp = lambda px: px * 160.0 / dpi; pkg = tree.get('pkg')
@@ -88,12 +100,14 @@ def check(tree, scen):
     seen = set(); alltext = []
     for w in app:
         nodes = w['nodes']; gone = modal_drop(w) if scen.get('modal') else set()
+        boundary = pair_boundary(nodes) if scen.get('modal') and scen.get('name') == 'pair-confirm' else None
         # overlap: leaves with text (a node with text and children is a merged parent: its children are inside it by design)
         big = lambda n: (n['b'][2] - n['b'][0]) * (n['b'][3] - n['b'][1]) > 0.3 * W * H   # a canvas with a description is a surface, not a label
         leaves = [n for n in nodes if n['i'] not in gone and n['text'] and not big(n) and n['b'][2] > n['b'][0] and n['b'][3] > n['b'][1]]
         alltext += [n['text'] for n in leaves]
         for k, a in enumerate(leaves):
             for b in leaves[k + 1:]:
+                if boundary is not None and a['i'] < boundary <= b['i']: continue
                 if a['i'] in _anc(w, b['i']) or b['i'] in _anc(w, a['i']): continue
                 vw, vh = _vis(a['b'], b['b'])
                 if vw <= TOL or vh <= TOL: continue
@@ -169,6 +183,16 @@ if __name__ == '__main__':
     # a modal: the page under a dialog keeps its (cut) bounds in the tree and is not judged
     dlg = root(N('', [0, 0, 1080, 2400], 'android.widget.ScrollView', scroll=True, kids=N('page', [63, 1110, 224, 1131], 'android.widget.Button', click=True)), N('Title', [60, 1000, 400, 1060]), N('Pair', [300, 1300, 440, 1430], 'android.widget.Button', click=True))
     assert R(D(dlg)) == ['touch'] and R(D(dlg), {'modal': True}) == [], (R(D(dlg)), R(D(dlg), {'modal': True}))
+    # The opaque pair confirmation above the welcome page has no ScrollView or window boundary.
+    pair = {'name': 'pair-confirm', 'modal': True}
+    welcome = [N('Welcome to Backplane', [42, 694, 561, 752]), N('Get started', [295, 1326, 426, 1368]), N('Try demo', [305, 1427, 416, 1469])]
+    prompt = [N('Pair with this hub?', [42, 691, 372, 737]), N('Cancel', [67, 895, 147, 937]), N('Pair', [211, 895, 258, 937])]
+    layers = D(root(*welcome, *prompt))
+    assert R(layers, pair) == [] and R(layers, {'modal': True}) == ['overlap']
+    assert R(D(root(*welcome, *prompt[:-1])), pair) == ['overlap']
+    assert R(D(root(*welcome, *prompt, N('url', [42, 710, 340, 752]))), pair) == ['overlap']
+    assert R(D(root(*welcome, N('subtitle', [42, 702, 300, 744]), *prompt)), pair) == ['overlap']
+    assert R(D(root(*welcome, *prompt, N('bad', [0, 0, 20, 20], click=True))), pair) == ['touch']
     # the real shape: <displays><display><window><hierarchy><node>
     real = '<displays><display id="0"><window id="1" bounds="[0,0][1080,2400]" layer="0"><hierarchy rotation="0">%s</hierarchy></window></display></displays>' % root(N('MODEL', [300, 100, 500, 160]), N('EFFORT', [400, 110, 600, 170]))
     assert R(real) == ['overlap'], R(real)

@@ -52,9 +52,30 @@ def tree():
     return x, (ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None)
 def app_nodes(t):
     return [n for w in t['windows'] if w['pkg'] == A.pkg for n in w['nodes']] if t else []
-def find(t, rx, last=True):
-    ms = [n for n in app_nodes(t) if n['text'] and re.search(rx, n['text']) or (rx == 'EditText' and n.get('edit'))]
-    return (ms[-1] if last else ms[0]) if ms else None
+def find(t, rx, project_row=False):
+    for w in reversed(t['windows'] if t else []):
+        if w['pkg'] != A.pkg: continue
+        for n in reversed(w['nodes']):
+            if n['b'][2] <= n['b'][0] or n['b'][3] <= n['b'][1]: continue
+            if rx == 'EditText':
+                if n.get('edit'): return n
+                continue
+            if not n['text'] or not re.search(rx, n['text']): continue
+            # Focus also has a project icon and a clickable project chip on each unread thread.
+            if project_row and (n['click'] or not n['cls'].endswith('.TextView') or
+                                n['parent'] is None or not w['nodes'][n['parent']]['click']): continue
+            return n
+
+def hub_picker(t):
+    # The machine name changes. Its clickable row immediately follows the Backplane logo.
+    for w in t['windows'] if t else []:
+        if w['pkg'] != A.pkg: continue
+        nodes = w['nodes']
+        for logo, row in zip(nodes, nodes[1:]):
+            if (logo['text'] == 'Backplane' and logo['cls'].endswith('.ImageView') and
+                    row['parent'] == logo['parent'] and row['click'] and row['kids']):
+                return row
+
 def tap_node(n): sh('input tap %d %d' % ((n['b'][0] + n['b'][2]) // 2, (n['b'][1] + n['b'][3]) // 2))
 def foreground():
     return A.pkg in sh('dumpsys activity activities | grep -m1 topResumedActivity')
@@ -79,36 +100,65 @@ def settle(fast=False):
         prev = k; time.sleep(0.5)
     return x
 
+def keyboard_up():
+    return 'mInputShown=true' in sh('dumpsys input_method | grep mInputShown')
+
 def to_home():
-    """paired, on the home (its Inbox | Crew | Bench tabs, whichever is on show): back out of anything, relaunch when the app left.
-    Back on the home itself leaves the app, so the home is known by its tab bar; each scenario taps the tab it needs."""
-    for _ in range(5):
-        if 'mInputShown=true' in sh('dumpsys input_method | grep -m1 mInputShown'): sh('input keyevent KEYCODE_BACK'); time.sleep(0.6)   # a keyboard left up covers the list
-        x, t = tree()
-        if t and find(t, r'^Inbox$') and find(t, r'^Bench$') and find(t, r'^Settings$'): return t
+    """Unwind the IME, dialogs, viewer, thread and project. The stacked home sections can be offscreen."""
+    for _ in range(7):
+        if keyboard_up():
+            sh('input keyevent KEYCODE_BACK'); time.sleep(0.6); continue
+        _, t = tree()
+        if hub_picker(t) and find(t, '^Settings$') and find(t, '^Search$'): return t
         if not foreground(): launch(); continue
         sh('input keyevent KEYCODE_BACK'); time.sleep(0.8)
-    launch(); return tree()[1]
+    return None
+
+def locate(st):
+    rx = st.get('tap') or st.get('reveal')
+    unfolded = False
+    for k in range(10):
+        _, t = tree()
+        n = hub_picker(t) if st.get('hub_picker') else find(t, rx, st.get('project_row'))
+        if n: return n
+        fold = st.get('unfold') and not unfolded and find(t, st['unfold'])
+        # Compose remembers an expanded Done fold across visits. If its heading is at
+        # the bottom, scroll to see what follows before toggling it. A closed fold
+        # in the fixture is immediately followed by the project's notes.
+        below = next((n['text'] for n in app_nodes(t) if n['i'] > fold['i'] and n['text']), None) if fold else None
+        if below in ('GOAL & NOTES', 'README'):
+            tap_node(fold); unfolded = True
+        elif k == 4:
+            for _ in range(3): swipe_down(); time.sleep(0.3)
+        elif st.get('unfold'): advance_threads(t)
+        else: swipe_up()
+        time.sleep(0.6)
+
+def advance_threads(t):
+    # The fixed project header can leave less than half the screen for threads.
+    # A full swipe then skips a whole row. Drag within the list with overlap.
+    for n in app_nodes(t):
+        if not n['scroll'] or 'Horizontal' in n['cls']: continue
+        l, top, r, bottom = n['b']
+        h = bottom - top
+        if 0 < h < t['win'][1] / 2:
+            x = (l + r) // 2
+            sh('input swipe %d %d %d %d 450' % (x, bottom - h // 5, x, top + h // 4))
+            return
+    swipe_up()
 
 def run_steps(steps):
     for st in steps:
-        if 'tap' in st:
-            unfolded, k = False, 0
-            while k < 7:
-                x, t = tree(); n = find(t, st['tap'])
-                if n: tap_node(n); break
-                f = st.get('unfold') and not unfolded and find(t, st['unfold'])   # a thread the hub has moved into a fold (a project page's Done): open the fold once, look under it
-                if f: tap_node(f); unfolded, k = True, 4; time.sleep(1.0); continue
-                if k == 2: [swipe_down() or time.sleep(0.3) for _ in range(3)]   # a list left scrolled by the last screen: back to its top
-                elif k >= 4: swipe_up()   # a row below the fold
-                time.sleep(0.6); k += 1
-            else: return 'control not found: ' + st['tap']
+        if 'tap' in st or 'reveal' in st or 'hub_picker' in st:
+            n = locate(st)
+            if not n: return 'control not found: ' + (st.get('tap') or st.get('reveal') or 'hub picker')
+            if 'reveal' not in st: tap_node(n)
             time.sleep(0.3)
         elif 'wait' in st: time.sleep(st['wait'] / 1000)
         elif 'type' in st: sh("input text '%s'" % st['type'].replace(' ', '%s').replace("'", '')); time.sleep(0.4)
-        elif 'hide_keyboard' in st: sh('input keyevent KEYCODE_BACK'); time.sleep(0.6)
+        elif 'hide_keyboard' in st:
+            if keyboard_up(): sh('input keyevent KEYCODE_BACK'); time.sleep(0.6)
         elif 'link' in st: open_link('pair', hub_link())
-        elif 'scroll' in st: pass
     return None
 
 def swipe_down():
@@ -133,18 +183,25 @@ def run_combo(size, orient, font):
     findings, seen, paired = [], set(), False
     for sc in scen_all:
         t0 = time.time()
+        err = None
         if sc.get('pre') == 'unpair':
             open_link('unpair'); time.sleep(0.8); paired = False
         else:
             if not paired:
-                open_link('pair', hub_link()); x, t = tree(); n = find(t, r'^Pair$'); n and tap_node(n); time.sleep(4); paired = True
-            to_home()
-        err = run_steps(sc['steps'])
+                open_link('pair', hub_link()); _, t = tree(); n = find(t, r'^Pair$')
+                if n: tap_node(n); time.sleep(4)
+                else: err = 'no Pair action'
+            if not err:
+                paired = bool(to_home())
+                if not paired: err = 'could not return to home'
+        err = err or run_steps(sc['steps'])
         x = settle(sc.get('settle', False))
         t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
         if err or not t:
             findings.append({'rule': 'no-frame', 'scenario': sc['name'], 'text': sc['name'], 'detail': err or 'no view tree'}); continue
         open(os.path.join(d, 'trees', sc['name'] + '.xml'), 'w').write(x); shot(os.path.join(d, 'shots', sc['name'] + '.png'))
+        if sc.get('keyboard') and not keyboard_up():
+            findings.append({'rule': 'missing', 'scenario': sc['name'], 'text': 'keyboard', 'detail': 'IME is not shown'})
         pages = [t]
         if sc.get('scroll'):
             key = lambda p: [(n['text'], n['b']) for n in app_nodes(p)]   # the app's own nodes: the status bar's clock changes
@@ -157,9 +214,20 @@ def run_combo(size, orient, font):
             for f in ck.check(pg, dict(sc, name=sc['name'], text=[])):
                 key = (f['rule'], f['scenario'], f['text'])
                 if key not in seen: seen.add(key); findings.append(f)
-        have = ' | '.join(n['text'].lower() for pg in pages for n in app_nodes(pg))   # a text may be on any page of a scrolling screen
+        have = {n['text'].lower() for pg in pages for n in app_nodes(pg)}   # a text may be on any page of a scrolling screen
         for want in sc.get('text', []):
             if want.lower() not in have: findings.append({'rule': 'missing', 'scenario': sc['name'], 'text': want, 'detail': 'text not in the view tree'})
+        # Drafts persist by thread id across relaunch and unpair. Erase only our
+        # exact sample after measuring it so the next combo types into an empty field.
+        if sc.get('keyboard'):
+            field = find(t, 'EditText')
+            sample = next(st['type'] for st in sc['steps'] if 'type' in st)
+            if field and field['text'] == sample and keyboard_up():
+                sh('input keyevent ' + ' '.join(['KEYCODE_DEL'] * len(sample)))
+        # A long stand-in turn outlives this scenario and would replace Send in the next combo.
+        if sc.get('after'):
+            err = run_steps(sc['after'])
+            if err: findings.append({'rule': 'missing', 'scenario': sc['name'], 'text': 'cleanup', 'detail': err})
         print('   %-22s %2d pages %4.1fs' % (sc['name'], len(pages), time.time() - t0), flush=True)
     new, old = ck.split_known(findings, KNOWN)
     json.dump({'size': size['name'], 'orient': orient, 'font': font, 'px': [pw, ph], 'dp': [size['w'], size['h']], 'new': new, 'known': old, 'screens': len(scen_all)}, open(os.path.join(d, 'findings.json'), 'w'), indent=1)
