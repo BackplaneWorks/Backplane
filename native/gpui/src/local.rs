@@ -4,13 +4,13 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
-/* i18n-ok: labels the settings page draws through tr; font names */ pub const THEMES: [(&str, &str); 3] = [("hub", "Follow the hub"), ("dark", "Dark"), ("light", "Light")];
+/* i18n-ok: labels the settings page draws through tr; font names */ pub const THEMES: [(&str, &str); 6] = [("hub", "Follow the hub"), ("dark", "Dark"), ("light", "Light"), ("night", "Night"), ("daylight", "Daylight"), ("warm", "Warm")];
 /// The 3D viewers' background (Mech and 3D board share it): follow the theme, or light, dark, or a colour of the person's own (docs/VIEWER-BACKGROUND.md).
 /* i18n-ok: labels the settings page draws through tr */ pub const VIEWER_BGS: [(&str, &str); 4] = [("auto", "Auto"), ("light", "Light"), ("dark", "Dark"), ("custom", "Custom")];
 /// Which renderer draws the 3D view: Auto keeps light models on integrated graphics and migrates heavy ones to a dedicated GPU when available.
 /* i18n-ok: labels the settings page draws through tr */ pub const SOLID_RENDERERS: [(&str, &str); 4] = [("auto", "Auto"), ("dedicated", "Dedicated GPU"), ("integrated", "Integrated GPU"), ("cpu", "CPU")];
 /* i18n-ok: labels the settings page draws through tr; colour names */ pub const VIEWER_BG_SWATCHES: [(&str, u32); 8] = [("Slate", 0x8a94a6), ("Graphite", 0x5a5f66), ("Sand", 0xd9cfb8), ("Sky", 0xa9c7e8), ("Mint", 0xa8d8c0), ("Rose", 0xe2b4bd), ("Plum", 0x6b5b7b), ("Navy", 0x2f4468)];
-/* i18n-ok: labels the settings page draws through tr; font names */ pub const FONTS: [(&str, &str); 3] = [("Noto Sans Mono CJK JP", "Noto Sans Mono"), ("JetBrains Mono", "JetBrains Mono"), (".SystemUIFont", "System UI")];
+/* i18n-ok: labels the settings page draws through tr; font names */ pub const FONTS: [(&str, &str); 3] = [("JetBrains Mono", "JetBrains Mono"), ("Noto Sans Mono CJK JP", "Noto Sans Mono"), (".SystemUIFont", "System UI")];
 /* i18n-ok: labels the settings page draws through tr; font names */ pub const VIEWS: [(&str, &str); 2] = [("last", "Where I left off"), ("list", "The thread list")];
 /// This device's app's release channels (`update::rel::channel`'s names): stable, beta, or nightly.
 pub const APP_CHANNELS: [&str; 3] = ["stable", "beta", "nightly"];
@@ -140,9 +140,9 @@ impl Local {
     pub fn viewer_backdrop(&self, light: bool) -> crate::viewers::raster::Backdrop { crate::viewers::raster::Backdrop::resolve(&self.viewer_bg, self.viewer_bg_rgb, light) }
     /// The 3D renderer choice for this device.
     pub fn renderer_mode(&self) -> crate::viewers::solid::RendererMode { crate::viewers::solid::RendererMode::parse(&self.solid_renderer) }
-    pub fn font_label(&self) -> &str { FONTS.iter().find(|(k, _)| *k == self.font).map_or("Noto Sans Mono", |(_, l)| l) }
+    pub fn font_label(&self) -> &str { FONTS.iter().find(|(k, _)| *k == self.font).map_or(FONTS[0].1, |(_, l)| l) }
     /// Whether the picture is light: this device's choice, else the hub's.
-    pub fn light(&self, hub_light: bool) -> bool { match self.theme.as_str() { "light" => true, "dark" => false, _ => hub_light } }
+    pub fn light(&self, hub_light: bool) -> bool { match self.theme.as_str() { "light" | "daylight" => true, "dark" | "night" | "warm" => false, _ => hub_light } }
 }
 pub fn next_font(now: &str) -> &'static str { cycle(&FONTS, now) }
 pub fn next_theme(now: &str) -> &'static str { cycle(&THEMES, now) }
@@ -160,6 +160,21 @@ mod tests {
         assert!(l.set("lang", "ja") && l.lang == "ja"); assert!(l.set("lang", "es") && l.lang == "es"); assert!(l.set("lang", "en") && l.lang == "en"); assert!(!l.set("lang", "fr") && l.lang == "en", "a language the client has not is refused");
         let p = tmp("lang"); std::fs::write(&p, br#"{"lang":"klingon"}"#).unwrap(); assert_eq!(Local::read(&p).lang, "auto");
         std::fs::write(&p, br#"{"lang":"ja"}"#).unwrap(); assert_eq!(Local::read(&p).lang, "ja");
+    }
+    #[test]
+    fn new_devices_use_the_bundled_font_and_existing_font_choices_survive() {
+        let p = tmp("device-colors");
+        let mut l = Local::default();
+        assert_eq!(l.font, crate::art::MONO);
+        assert!(l.set("font", "Noto Sans Mono CJK JP"));
+        for (scheme, light) in [("night",false), ("warm",false), ("daylight",true), ("dark",false), ("light",true)] {
+            assert!(l.set("theme", scheme));
+            l.save_to(&p);
+            let restored = Local::read(&p);
+            assert_eq!(restored.font, "Noto Sans Mono CJK JP");
+            assert_eq!(restored.theme, scheme);
+            assert_eq!(restored.light(!light), light);
+        }
     }
     #[test] fn a_change_survives_a_save_and_a_read_and_values_out_of_range_are_brought_in() {
         let p = tmp("rt");
@@ -206,7 +221,7 @@ mod tests {
         let mut l = Local::default(); for _ in 0..20 { l.set("text", "+"); } assert_eq!(l.text_pct, 160); for _ in 0..20 { l.set("text", "-"); } assert_eq!(l.text_pct, 80);
         for (v, want) in [("100", 100), ("123", 125), ("122", 120), ("9999", 160), ("0", 80), ("157", 155), ("158", 160)] { assert!(l.set("text", v)); assert_eq!(l.text_pct, want, "{v}"); }
         assert!(!l.set("text", "big"), "not a number, no change"); assert_eq!(l.text_pct, 160);
-        assert_eq!(next_theme("hub"), "dark"); assert_eq!(next_theme("light"), "hub"); assert_eq!(next_font(FONTS[2].0), FONTS[0].0);
+        assert_eq!(next_theme("hub"), "dark"); assert_eq!(next_theme("light"), "night"); assert_eq!(next_theme("warm"), "hub"); assert_eq!(next_font(FONTS[2].0), FONTS[0].0);
         assert!(Local { theme: "light".into(), ..Default::default() }.light(false) && !Local { theme: "dark".into(), ..Default::default() }.light(true) && Local::default().light(true));
     }
     /// Local settings stay on the device: this module builds no hub command and imports none.

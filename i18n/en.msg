@@ -6444,3 +6444,8 @@ sidebar.tabs = Tabs
 sidebar.tabs.move.top = Move to top
 sidebar.tabs.move.bottom = Move to bottom
 mobile.handoff.moved = ‹ Moved from {machine} · {title}
+
+gpui.theme.night = Night
+gpui.theme.daylight = Daylight
+gpui.theme.warm = Warm
+gpui.theme.choices = Dark and Light keep the original colors. Follow the hub uses its theme.

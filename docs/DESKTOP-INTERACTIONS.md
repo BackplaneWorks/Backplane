@@ -72,3 +72,14 @@ Click **×** to collapse a pending question or settings proposal. **Show**
 brings it back in the thread. This is a local view change. The agent may
 still be waiting for an answer. To grant or refuse a permission, use the
 explicit actions on the question.
+
+## Appearance and board controls
+
+In **Settings → Appearance**, choose Night, Daylight or Warm for a device
+palette. Dark and Light retain the original colors. Follow the hub is still
+available. JetBrains Mono is the default for new profiles. Existing saved
+font choices are preserved. Reset the Font row to use JetBrains Mono.
+
+On Board, Layers becomes a stack icon when space is tight. The board picker
+and Layers take precedence over the full schematic name. In full-screen
+KiCad or SolidCraft, use the slim exit bar to return to the workspace.

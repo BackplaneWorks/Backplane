@@ -6467,3 +6467,8 @@ sidebar.tabs = タブ
 sidebar.tabs.move.top = 先頭に移動
 sidebar.tabs.move.bottom = 末尾に移動
 mobile.handoff.moved = ‹ {machine}から移動 · {title}
+
+gpui.theme.night = ナイト
+gpui.theme.daylight = デイライト
+gpui.theme.warm = ウォーム
+gpui.theme.choices = 従来の配色はダークまたはライトで選べます。ハブに従うとハブのテーマが適用されます。

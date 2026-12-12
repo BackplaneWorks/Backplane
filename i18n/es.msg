@@ -6444,3 +6444,8 @@ sidebar.tabs = Pestañas
 sidebar.tabs.move.top = Mover al principio
 sidebar.tabs.move.bottom = Mover al final
 mobile.handoff.moved = ‹ Movido desde {machine} · {title}
+
+gpui.theme.night = Noche
+gpui.theme.daylight = Luz del día
+gpui.theme.warm = Cálido
+gpui.theme.choices = Oscuro y Claro conservan los colores originales. Si sigues al hub, se usa su tema.

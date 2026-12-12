@@ -6285,6 +6285,10 @@ sidebar.tabs	Tabs	タブ	Pestañas
 sidebar.tabs.move.top	Move to top	先頭に移動	Mover al principio
 sidebar.tabs.move.bottom	Move to bottom	末尾に移動	Mover al final
 mobile.handoff.moved	‹ Moved from {machine} · {title}	‹ {machine}から移動 · {title}	‹ Movido desde {machine} · {title}
+gpui.theme.night	Night	ナイト	Noche
+gpui.theme.daylight	Daylight	デイライト	Luz del día
+gpui.theme.warm	Warm	ウォーム	Cálido
+gpui.theme.choices	Dark and Light keep the original colors. Follow the hub uses its theme.	従来の配色はダークまたはライトで選べます。ハブに従うとハブのテーマが適用されます。	Oscuro y Claro conservan los colores originales. Si sigues al hub, se usa su tema.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

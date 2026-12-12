@@ -277,7 +277,7 @@ fn listener_key(entity: WeakEntity<Backplane>, press: Press) -> impl Fn(&KeyDown
     }
 }
 
-fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press, menu: bool, board_width: f32) -> AnyElement {
+fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press, menu: bool, board_width: f32, compact_layers: bool) -> AnyElement {
     let c = |name| theme::color(light, name);
     let d = viewer::tall(div().id(SharedString::from(tool.id.clone())))
         .px_2().gap_1().text_size(crate::scale::tpx(12.))
@@ -287,7 +287,13 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
         .when(!tool.enabled, |d| d.opacity(0.35))
         .when_some(tool.action.tip.as_ref(), |d, (text, key)| d.tooltip(crate::keys::tip(text, key, light)))
         .children(tool.icon.map(|icon| crate::art::icon(icon, 13., c("text"))));
-    let d = if tool.id.ends_with(":add-beside") || tool.id == "mech-add" {
+    let d = if tool.id == "layers-btn" && compact_layers && !menu {
+        d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center()
+            .child(crate::art::icon("layers", 15., c(if tool.active { "accent" } else { "text" })))
+            .focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
+            .on_key_down(listener_key(entity.clone(),press.clone()))
+            .cursor_pointer().on_click(listener(entity,press))
+    } else if tool.id.ends_with(":add-beside") || tool.id == "mech-add" {
         let key_press = listener_key(entity.clone(), press.clone());
         d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center()
             .focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
@@ -504,10 +510,18 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
             measure(&identity.text(&readable_source(basename)))
         } else { measure(&short).min(f32::from(crate::scale::tpx(150.))) } + picker_width;
         let room = f32::from(bounds.size.width) - grip_room;
-        // Keep the board switcher pinned, shortening the schematic name first.
-        let (board_width,title_min) = if tools.iter().any(|t| t.id == "boards-btn") {
-            board_room(room,close_width,more,gap,title_min)
-        } else { (260.,title_min) };
+        // Reserve Layers before measuring the title and board name. A narrow
+        // pane gets the same action and tooltip as a full-size Layers button.
+        let picker = tools.iter().any(|t| t.id == "boards-btn");
+        let layer_width = tools.iter().find(|t| t.id == "layers-btn").map(|t| measure(&t.label) + 32.);
+        let compact_layers = layer_width.is_some_and(|width|
+            room < width + close_width + more + gap * 4. + if picker { 230. } else { 124. });
+        let reserve = layer_width.map_or(0., |width| if compact_layers { more + gap } else { width + gap });
+        let (board_width,title_min) = if picker {
+            board_room(room - reserve,close_width,more,gap,title_min)
+        } else if layer_width.is_some() {
+            (260., title_min.min((room - reserve - close_width - more - 2. * gap).max(0.)))
+        } else { (260., title_min) };
         let address_min = f32::from(crate::scale::tpx(110.));
         let mut widths = vec![];
         let mut items = vec![];
@@ -522,7 +536,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
                 _ => None,
             };
             let inline = match tool.action.body {
-                ToolBody::Button(ref entity, ref press) => face(light, &tool, entity, press, false, board_width),
+                ToolBody::Button(ref entity, ref press) => face(light, &tool, entity, press, false, board_width, compact_layers),
                 ToolBody::Status(el) => el,
             };
             let wrapper = div().child(inline).when(id.ends_with(":add-beside"), |d| with_rect(d, || id.clone()));
@@ -701,6 +715,16 @@ mod tests {
             let identity = super::embedded_identity(frame, &board);
             assert_eq!(identity.page, page);
             assert!(identity.rel.is_empty());
+        }
+    }
+
+    #[test]
+    fn layers_and_board_picker_survive_together_before_the_schematic_name() {
+        for (room, layer_slot) in [(168.,36.),(210.,36.),(320.,36.),(445.,95.),(960.,150.)] {
+            let (board,title) = super::board_room(room-layer_slot,32.,32.,4.,240.);
+            let controls = [(priority("boards-btn",false),board+4.),(priority("layers-btn",false),layer_slot),(1,180.)];
+            let (shown,_) = header_room(room,32.,title,32.,4.,&controls);
+            assert!(shown[0] && shown[1]);
         }
     }
 
