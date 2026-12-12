@@ -72,6 +72,35 @@ impl Drag {
     }
 }
 
+/// Keep the pointer metric in the source's window coordinates. GPUI events need logical pixels.
+#[derive(Clone, Copy)]
+struct PointerTarget { x: f32, y: f32, physical: bool }
+
+impl PointerTarget {
+    fn control([x, y, w, h]: [f32; 4]) -> Option<Self> {
+        (w > 0. && h > 0.).then_some(Self { x: x + w / 2., y: y + h / 2., physical: true })
+    }
+
+    fn link(b: Bounds<Pixels>) -> Option<Self> {
+        let w = f32::from(b.size.width).min(16.);
+        let h = f32::from(b.size.height);
+        (w > 0. && h > 0.).then_some(Self {
+            x: f32::from(b.origin.x) + w / 2., y: f32::from(b.origin.y) + h / 2., physical: false,
+        })
+    }
+
+    fn events(self, scale: f32, button: MouseButton, shift: bool) -> [PlatformInput; 3] {
+        let divisor = if self.physical { scale } else { 1. };
+        let position = point(px(self.x / divisor), px(self.y / divisor));
+        let modifiers = Modifiers { shift, ..Default::default() };
+        [
+            PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }),
+            PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }),
+            PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }),
+        ]
+    }
+}
+
 /// What a click on a registered control does; the e2e harness's controls inventory and `click` step use these.
 #[derive(Clone, Debug)]
 pub enum Ctl { /** the sidebar tab of this id (screens/sidetabs.rs) */ SideTab(String), /** the composer's model chip: the model menu */ ModelChip, Header(String), /** the composer chip's account menu, and Settings' Accounts page */ AccountMenu, AccountsPage, /** the sidebar hub picker */ Hub(crate::screens::hubpick::Act), PairGo, PairYes, PairCancel, None, Pad, Dictate, OpenPalette, ToggleTerminal, Rail(String), PickFiles, /** the ▾ beside the thread's name: its menu */ ThreadMenu, ToggleSidebar, ToggleContext, Select(String), Home(String), Fold(String), Send, Skill(String), Page(String), /** a hub page of the Settings nav */ SettingsPage(String), /** a Settings page's Advanced fold (its page id) */ SettingsAdv(String), /** a Settings search result: its page and which of the page's results it is */ SettingsHit(String, usize), Node(String, String), RenameSave(String), Imp(String), FocusAct(String), FocusSearch, ClearSearch, /** a bots-page press (screens::bots::press): its kind and value */ Bot(String, String), /** a chat terminal's card: focus, expand, pop, stop; its key */ Term(String, String), /** a subagent's own view (its key; "" goes back) */ Sub(String), /** a card's button that sends the hub an action (a halt card's Resume...): `Command::Action` */ Go(String, String), /** the viewer's Edit (true: the real KiCad in the pane) and View (false) */ KicadEdit(bool), /** the editor strip: a tab (its kind), full, popout, popin */ KicadAct(String), /** the SolidCraft pane: install, retry, detach, bring_back, close */ SolidCraftAct(String), /** a management panel's press (screens/mgmt.rs `act`) */ Mgmt(String) }
@@ -902,26 +931,21 @@ impl Backplane {
                 // "back:<id>", "forward:<id>": a mouse's thumb buttons, pressed over that control
                 let thumb = [("back:", gpui::NavigationDirection::Back, "back"), ("forward:", gpui::NavigationDirection::Forward, "forward")].into_iter().find_map(|(p, d, n)| id.strip_prefix(p).map(|t| (t.to_string(), gpui::MouseButton::Navigate(d), n)));
                 let (right, target) = match (&thumb, id.strip_prefix("right:")) { (Some((t, _, _)), _) => (false, t.clone()), (None, Some(t)) => (true, t.to_string()), (None, None) => (false, id.clone()) };
-                let rect = match target.strip_prefix("link=") {
-                    Some(want) => self.link_and_copy_rects().into_iter().rev().find(|(l, href, _)| l.starts_with("link:") && href.contains(want)).map(|(_, _, b)| [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width).min(16.), f32::from(b.size.height)]),
-                    None => crate::art::ctl_rects().get(target.as_str()).copied(),
-                }.filter(|r| r[2] > 0. && r[3] > 0.);
+                let aim = match target.strip_prefix("link=") {
+                    Some(want) => self.link_and_copy_rects().into_iter().rev().find(|(l, href, _)| l.starts_with("link:") && href.contains(want)).and_then(|(_, _, b)| PointerTarget::link(b)),
+                    None => crate::art::ctl_rects().get(target.as_str()).copied().and_then(PointerTarget::control),
+                };
                 let (button, button_name) = if let Some((_, b, n)) = thumb { (b, n) } else if right { (gpui::MouseButton::Right, "right") } else if middle { (gpui::MouseButton::Middle, "middle") } else { (gpui::MouseButton::Left, "left") };
                 let win = cx.windows().into_iter().next();
                 let entity = cx.entity();
-                match (rect, win) {
-                    (Some(r), Some(win)) => {
-                        let at = gpui::point(px(r[0] + r[2] / 2.), px(r[1] + r[3] / 2.));
+                match (aim, win) {
+                    (Some(at), Some(win)) => {
                         cx.defer(move |cx| {
                             let ok = win.update(cx, |_, window, cx| {
-                                use gpui::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, Modifiers, PlatformInput};
-                                let modifiers = Modifiers { shift, ..Default::default() };
-                                window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers }), cx);
-                                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position: at, modifiers, click_count: 1, first_mouse: false }), cx);
-                                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: at, modifiers, click_count: 1 }), cx);
+                                for event in at.events(window.scale_factor(), button, shift) { window.dispatch_event(event, cx); }
                             }).is_ok();
                             entity.update(cx, |this, cx| {
-                                this.m("pointer", json!({"id": id, "modifier": modifier, "button": button_name, "error": if ok { None } else { Some("window_closed") }, "hit_rect": true, "x": r[0] + r[2] / 2., "y": r[1] + r[3] / 2., "dispatched": ok}));
+                                this.m("pointer", json!({"id": id, "modifier": modifier, "button": button_name, "error": if ok { None } else { Some("window_closed") }, "hit_rect": true, "x": at.x, "y": at.y, "dispatched": ok}));
                                 this.ui_epoch += 1;
                                 cx.notify();
                                 this.pump(cx);
@@ -929,7 +953,7 @@ impl Backplane {
                         });
                     }
                     _ => {
-                        /* i18n-ok: test-mode script diagnostic */ self.m("pointer", json!({"id": id, "modifier": modifier, "button": button_name, "x": rect.map(|r| r[0]+r[2]/2.), "y": rect.map(|r| r[1]+r[3]/2.), "hit_rect": rect.is_some(), "dispatched": false, "error": if rect.is_none() { "no drawn rect" } else { "no window" }}));
+                        /* i18n-ok: test-mode script diagnostic */ self.m("pointer", json!({"id": id, "modifier": modifier, "button": button_name, "x": aim.map(|at| at.x), "y": aim.map(|at| at.y), "hit_rect": aim.is_some(), "dispatched": false, "error": if aim.is_none() { "no drawn rect" } else { "no window" }}));
                         cx.defer(move |cx| entity.update(cx, |this, cx| this.pump(cx)));
                     }
                 }
@@ -1551,6 +1575,21 @@ mod tests {
         let steps = load(&p);
         assert!(matches!(&steps[0], Step::ClickWithin(id, 8000) if id == "ui:Edit"), "{:?}", steps[0]);
         assert!(matches!(&steps[1], Step::Click(id) if id == "ui:Edit"), "{:?}", steps[1]);
+    }
+    #[test]
+    fn pointer_dispatch_scales_only_physical_control_probes() {
+        let link = PointerTarget::link(Bounds::new(point(px(403.5), px(120.)), size(px(80.), px(19.)))).unwrap();
+        for scale in [1., 1.25, 1.5, 2.] {
+            let probe = PointerTarget::control([201., 43.5, 220., 32.].map(|v| v * scale)).unwrap();
+            assert_eq!((probe.x, probe.y), (311. * scale, 59.5 * scale));
+            for (target, expected) in [(probe, point(px(311.), px(59.5))), (link, point(px(411.5), px(129.5)))] {
+                let events = target.events(scale, MouseButton::Left, false);
+                let [PlatformInput::MouseMove(m), PlatformInput::MouseDown(d), PlatformInput::MouseUp(u)] = events else {
+                    panic!("expected pointer move, down and up");
+                };
+                assert_eq!([m.position, d.position, u.position], [expected; 3], "scale {scale}");
+            }
+        }
     }
     #[test] fn pointer_steps_keep_the_requested_button_and_modifier() {
         let path = crate::tmp::file("script", "pointer.json");
