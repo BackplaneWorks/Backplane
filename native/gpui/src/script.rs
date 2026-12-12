@@ -107,7 +107,7 @@ pub enum Ctl { /** the sidebar tab of this id (screens/sidetabs.rs) */ SideTab(S
 #[derive(Clone, Debug)]
 pub struct CtlEntry { pub id: String, pub label: String, pub ctl: Ctl }
 #[derive(Clone, Debug)]
-pub enum Goal { Frame, Changed(u64), Reconnected, Home, Thread(String), Popup, Typed(String), Sent(usize), Sleep, Shot { name: String, settle: Option<String>, dir: std::path::PathBuf, timeout_ms: u64, polling: bool }, WaitSettled { kind: String, tag: String, timeout_ms: u64, polling: bool } }
+pub enum Goal { Frame, Changed(u64), Reconnected, Home, Thread(String), Popup, Typed(String), Sent(usize), Sleep, Shot { name: String, settle: Option<String>, dir: std::path::PathBuf, timeout_ms: u64, polling: bool }, WaitSettled { kind: String, tag: String, timeout_ms: u64, polling: bool, last_box: Option<Value> } }
 pub struct Pending { pub label: String, pub started: Instant, pub goal: Goal, pub armed: bool, pub seq: u64 }
 
 thread_local! {
@@ -264,6 +264,22 @@ pub fn load(path: &Path) -> VecDeque<Step> {
     }).collect()
 }
 
+/// `wait_settled: "in_view:<id>"` (audit mode): two consecutive paints of the same visible box.
+/// A Settings hit can paint first with local rows, again with the hub rows, then at the revealed offset.
+fn stable_in_view(last: &mut Option<Value>, frame: &Value, id: &str) -> bool {
+    let current = frame["recs"].as_array().and_then(|recs| {
+        let mut hits = recs.iter().filter(|r| r["k"] == "d" && r["id"] == id);
+        let row = hits.next()?;
+        if hits.next().is_some() { return None }
+        let [x, y, w, h] = serde_json::from_value::<[f64; 4]>(row["b"].clone()).ok()?;
+        let [l, t, mw, mh] = serde_json::from_value::<[f64; 4]>(row["mask"].clone()).ok()?;
+        (w > 0. && h > 0. && x >= l && y >= t && x + w <= l + mw && y + h <= t + mh).then_some(row)
+    });
+    let stable = current.is_some() && current == last.as_ref();
+    *last = current.cloned();
+    stable
+}
+
 /// If the hub's rail array marks `want` as disabled (dimmed) or omits it (hidden), return that settled state immediately.
 fn rail_row_state(viewer: &Value, want: &str) -> Option<&'static str> {
     if want.is_empty() { return None; }
@@ -365,6 +381,17 @@ fn tile_inventory(kind: &str, picked: Option<usize>, rects: &std::collections::H
 
 impl Backplane {
     pub fn m(&self, event: &str, fields: Value) { metric(self.started, event, fields); }
+
+    /// Treat a timed-out pointer prerequisite like an absent drawn rect: report the failed
+    /// dispatch and continue to the layout audit so it can also flag the missing destination.
+    fn fail_unsettled_pointer(&mut self) {
+        let Some(Pending { goal: Goal::WaitSettled { kind, .. }, .. }) = &self.pending else { return };
+        let Some(Step::Pointer { id, .. }) = self.steps.front() else { return };
+        if kind.starts_with("in_view:") {
+            /* i18n-ok: test-mode script diagnostic */ self.m("pointer", json!({"id":id,"dispatched":false,"error":"layout timeout"}));
+            self.steps.pop_front();
+        }
+    }
 
     /// After each painted frame (check mode): the layout, the controls, the shown thread, the probes and the links, each on change.
     pub fn drawn_marks(&mut self, cx: &App) {
@@ -537,11 +564,14 @@ impl Backplane {
         };
         if !done { return; }
         if matches!(p.goal, Goal::WaitSettled { .. }) {
-            let (kind, tag, timeout_ms, polling, t0, seq) = match &p.goal {
-                Goal::WaitSettled { kind, tag, timeout_ms, polling } => (kind.clone(), tag.clone(), *timeout_ms, *polling, p.started, p.seq),
-                _ => unreachable!(),
-            };
-            let state = match self.viewer_settled(&kind, cx) {
+            let (t0, seq) = (p.started, p.seq);
+            let Some(Pending { goal: Goal::WaitSettled { kind, tag, timeout_ms, polling, last_box }, .. }) = &mut self.pending else { unreachable!() };
+            let (kind, tag, timeout_ms, polling) = (kind.clone(), tag.clone(), *timeout_ms, *polling);
+            let ready = if let Some(id) = kind.strip_prefix("in_view:") {
+                let frame = serde_json::from_str(&gpui::audit::take()).unwrap_or(Value::Null);
+                stable_in_view(last_box, &frame, id).then_some("ready")
+            } else { self.viewer_settled(&kind, cx) };
+            let state = match ready {
                 Some(st) => st,
                 None if (t0.elapsed().as_millis() as u64) < timeout_ms => {
                     if !polling {
@@ -557,7 +587,7 @@ impl Backplane {
                     }
                     return;
                 }
-                None => "timeout",
+                None => { self.fail_unsettled_pointer(); "timeout" }
             };
             let vstate = self.viewer_state_json(cx);
             self.pending.as_mut().unwrap().armed = true;
@@ -661,6 +691,7 @@ impl Backplane {
                 if let Some(p) = &t.pending { if p.seq == seq && !p.armed {
                     let (l, t0) = (p.label.clone(), p.started);
                     t.m("input", json!({"step": l, "ok": false, "latency_ms": t0.elapsed().as_secs_f64() * 1e3}));
+                    t.fail_unsettled_pointer();
                     t.pending = None; t.pump(cx);
                 } }
             });
@@ -920,7 +951,7 @@ impl Backplane {
             }
             Step::WaitSettled { kind, tag, timeout_ms } => {
                 let fail_s = (timeout_ms / 1000).max(5) + 15;
-                self.begin_for(format!("wait_settled:{tag}"), Goal::WaitSettled { kind, tag, timeout_ms, polling: false }, fail_s, cx);
+                self.begin_for(format!("wait_settled:{tag}"), Goal::WaitSettled { kind, tag, timeout_ms, polling: false, last_box: None }, fail_s, cx);
                 cx.notify();
             }
             Step::Pointer { id, shift, middle } => {
@@ -1620,6 +1651,29 @@ mod tests {
         assert!(!valid_shot_name("Board"));
         assert!(!valid_shot_name("a/b"));
         assert!(!valid_shot_name("a_b"));
+    }
+    #[test] fn layout_wait_needs_two_matching_visible_paints() {
+        let frame = |y: i32| json!({"recs":[{"k":"d","id":"row","b":[214,y,552,68],"mask":[189,53,602,519]}]});
+        let mut last = None;
+        for y in [5365, 6161, 6161, 505, 505, 504, 503] {
+            assert!(!stable_in_view(&mut last, &frame(y), "row"));
+        }
+        assert!(stable_in_view(&mut last, &frame(503), "row"));
+        assert!(!stable_in_view(&mut last, &json!({"recs":[]}), "row"));
+        assert!(!stable_in_view(&mut last, &frame(504), "row"));
+        assert!(stable_in_view(&mut last, &frame(504), "row"));
+    }
+    #[test] fn layout_wait_rejects_empty_ambiguous_or_moving_boxes() {
+        let row = json!({"k":"d","id":"set-hit-1","b":[214,155,552,88],"mask":[189,53,602,519]});
+        let mut last = None;
+        for recs in [json!([row,row]), json!([{"k":"d","id":"set-hit-1","b":[214,155,0,88],"mask":[189,53,602,519]}])] {
+            for _ in 0..2 { assert!(!stable_in_view(&mut last, &json!({"recs":recs}), "set-hit-1")); }
+        }
+        let mut frame = json!({"recs":[row]});
+        assert!(!stable_in_view(&mut last, &frame, "set-hit-1"));
+        frame["recs"][0]["mask"][3] = json!(518);
+        assert!(!stable_in_view(&mut last, &frame, "set-hit-1"));
+        assert!(stable_in_view(&mut last, &frame, "set-hit-1"));
     }
     #[test] fn wait_settled_step_loads_kind_and_tag() {
         let p = crate::tmp::file("script", "ws.json");
