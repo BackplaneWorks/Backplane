@@ -36,10 +36,18 @@ import java.util.concurrent.TimeUnit
 // (`/files/get`), over HTTP on the hub the app is connected to, with the device's token. Streamed into `<name>.part` in the app's cache, never held in
 // memory; after a dropped connection it goes on from where it stopped (FileFetch: Range and If-Range, 206 appends, 200 starts over). When it is whole it
 // is copied to Downloads (MediaStore) and the row offers Open (ACTION_VIEW on its FileProvider address) and Share.
-data class DownloadRow(val key: String, val name: String, val have: Long, val total: Long, val state: State, val note: String = "", val file: File? = null) {
+data class DownloadRow(val key: String, val name: String, val have: Long, val total: Long, val state: State, val note: String = "", val file: File? = null, val folder: String = "") {
     enum class State { RUN, DONE, FAIL }
+    fun detail(status: String) = when {
+        folder.isEmpty() -> status
+        status.isEmpty() -> folder
+        else -> "$folder · $status"
+    }
     val fill: Float get() = if (total > 0) (have.toFloat() / total).coerceIn(0f, 1f) else 0f
 }
+
+// Only the parent of a Files path. A request key can contain a share credential.
+internal fun projectDownloadFolder(path: String) = path.substringBeforeLast('/', "").substringAfterLast('/')
 
 object Downloads {
     val rows = mutableStateListOf<DownloadRow>()
@@ -55,22 +63,23 @@ object Downloads {
     fun share(ctx: Context, route: String) = start(ctx, route, "", FileFetch.shareName(route), -1)
     /** A file of the Files tab: `/files/get` (the tab's own containment). */
     fun project(ctx: Context, thread: String, path: String) =
-        start(ctx, "/files/get", "thread=" + Uri.encode(thread) + "&path=" + Uri.encode(path), path.substringAfterLast('/'), -1)
+        start(ctx, "/files/get", "thread=" + Uri.encode(thread) + "&path=" + Uri.encode(path), path.substringAfterLast('/'), -1, projectDownloadFolder(path))
 
     private val asks = HashMap<String, Pair<String, String>>()
     private fun dirOf(c: Context, key: String) = File(File(c.cacheDir, "downloads"),
         java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(16).joinToString("") { "%02x".format(it) })
 
-    fun start(c: Context, route: String, query: String, given: String, size: Long) {
+    fun start(c: Context, route: String, query: String, given: String, size: Long, folder: String = "") {
         ctx = c.applicationContext
         val name = FileFetch.safeName(given)
         val key = "$route?$query"
         if (jobs[key]?.isActive == true) return
         asks[key] = route to query
-        put(DownloadRow(key, name, 0, size, DownloadRow.State.RUN))
+        val row = DownloadRow(key, name, 0, size, DownloadRow.State.RUN, folder = folder)
+        put(row)
         // a cancelled run of the same file finishes its last write before this one measures the part
         val before = stopping.remove(key)
-        jobs[key] = DataClient.scope.launch { before?.join(); run(c.applicationContext, key, route, query, name, size) }
+        jobs[key] = DataClient.scope.launch { before?.join(); run(c.applicationContext, row, route, query) }
     }
     private val stopping = HashMap<String, Job>()
 
@@ -80,12 +89,13 @@ object Downloads {
     }
     fun dismiss(key: String) { if (jobs[key]?.isActive != true) rows.removeAll { it.key == key } }
     fun retry(key: String) { val r = rows.firstOrNull { it.key == key } ?: return; val c = ctx ?: return
-        val (route, query) = asks[key] ?: return; start(c, route, query, r.name, r.total) }
+        val (route, query) = asks[key] ?: return; start(c, route, query, r.name, r.total, r.folder) }
 
     private fun put(r: DownloadRow) { val i = rows.indexOfFirst { it.key == r.key }; if (i >= 0) rows[i] = r else rows.add(r) }
     private suspend fun show(r: DownloadRow) = withContext(Dispatchers.Main) { put(r) }
 
-    private suspend fun run(c: Context, key: String, route: String, query: String, name: String, size: Long) {
+    private suspend fun run(c: Context, row: DownloadRow, route: String, query: String) {
+        val key = row.key; val name = row.name; val size = row.total
         // the file and its part in a folder of their own, the tag beside it: no name the hub sends can be the tag's
         val dir = dirOf(c, key); val files = File(dir, "f"); val part = File(files, "$name.part"); val tagFile = File(dir, "etag")
         val out = withContext(Dispatchers.IO) {
@@ -96,14 +106,14 @@ object Downloads {
                     ?.takeIf { FileFetch.sameRoute(it.encodedPath, route, Pairing.basePath(l)) }
                     ?.let { FileFetchRun.Where(it.toString(), if (FileFetch.isShare(route) && !Pairing.isRelayHub(l)) null else Pairing.token(l)) } }
             }
-            when (val r = FileFetchRun.fetch(http, where, part, tagFile, size, Msg.android_link_offline, Msg.android_link_failed, { have, total -> show(DownloadRow(key, name, have, total, DownloadRow.State.RUN)) })) {
-                is FileFetchRun.Out.Fail -> DownloadRow(key, name, if (part.exists()) part.length() else 0, size, DownloadRow.State.FAIL, r.why)
+            when (val r = FileFetchRun.fetch(http, where, part, tagFile, size, Msg.android_link_offline, Msg.android_link_failed, { have, total -> show(row.copy(have = have, total = total)) })) {
+                is FileFetchRun.Out.Fail -> row.copy(have = if (part.exists()) part.length() else 0, state = DownloadRow.State.FAIL, note = r.why)
                 is FileFetchRun.Out.Whole -> {
                     val done = File(files, name); done.delete()
-                    if (!part.renameTo(done)) DownloadRow(key, name, part.length(), size, DownloadRow.State.FAIL, Msg.android_link_failed)
+                    if (!part.renameTo(done)) row.copy(have = part.length(), state = DownloadRow.State.FAIL, note = Msg.android_link_failed)
                     else { tagFile.delete()
                         val saved = runCatching { saveToDownloads(c, done) }.isSuccess
-                        DownloadRow(key, name, done.length(), done.length(), DownloadRow.State.DONE, if (saved) Msg.android_download_saved else "", done) }
+                        row.copy(have = done.length(), total = done.length(), state = DownloadRow.State.DONE, note = if (saved) Msg.android_download_saved else "", file = done) }
                 }
             }
         }
@@ -202,7 +212,8 @@ fun BoxScope.DownloadStrip() {
                     }
                 }
                 if (r.state == DownloadRow.State.RUN) Box(Modifier.fillMaxWidth().padding(top = 6.dp).height(3.dp).background(dcs.outlineVariant)) { Box(Modifier.fillMaxWidth(r.fill).fillMaxHeight().background(dcs.primary).testTag("download.bar")) }
-                if (r.note.isNotEmpty()) DMono(Tr.t(r.note), if (r.state == DownloadRow.State.FAIL) dcs.error else dcs.onSurfaceVariant, 11, Modifier.padding(top = 4.dp), lines = 3)
+                val detail = r.detail(Tr.t(r.note))
+                if (detail.isNotEmpty()) DMono(detail, if (r.state == DownloadRow.State.FAIL) dcs.error else dcs.onSurfaceVariant, 11, Modifier.padding(top = 4.dp), lines = 3)
             }
         }
     }
