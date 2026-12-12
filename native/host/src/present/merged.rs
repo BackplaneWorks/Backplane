@@ -12,6 +12,7 @@ use crate::state::State;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A project as the registry on the uberbot's home holds it for a machine that may be off (net/registry.rs fills it).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -38,10 +39,10 @@ pub struct MergedProject<'a> {
     /// this machine's project id when it has the project
     pub here: Option<String>,
     /// every copy: (machine name, "" for this machine; the project id as that state keys it: `<link>~<id>` for a mirror's), this machine first, then by activity
-    pub ids: Vec<(String, String)>,
+    pub ids: Arc<Vec<(String, String)>>,
     /// a chip per machine that has it, in `ids` order: `mirror::mark_of` plus `here` (this machine), `state` "here" | "on" | "away" (linked, not
     /// answering) | "off" (known only from the registry), `dim` (away or off) and `note` ("desktop is off") for a dimmed one
-    pub machines: Vec<Value>,
+    pub machines: Arc<Vec<Value>>,
     /// every machine's threads, newest first, archived ones too (`MergedThread::archived`)
     pub threads: Vec<MergedThread<'a>>,
     /// the newest activity of any copy (s)
@@ -275,7 +276,7 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
         let here_id = cs.iter().find(|c| c.machine.is_empty()).map(|c| c.id.clone());
         // the 0.16.0 key of the copy the settings are read from
         let was = settings_of.as_ref().and_then(|(_, id)| cs.iter().find(|c| &c.id == id)).map(|c| c.was.clone()).unwrap_or_default();
-        MergedProject { key, was, name, origin, folder, here: here_id, ids: cs.iter().map(|c| (c.machine.clone(), c.id.clone())).collect(), machines, threads, last_activity, icon, color, css, settings_of }
+        MergedProject { key, was, name, origin, folder, here: here_id, ids: Arc::new(cs.iter().map(|c| (c.machine.clone(), c.id.clone())).collect()), machines: Arc::new(machines), threads, last_activity, icon, color, css, settings_of }
     }).collect();
     out.sort_by(|a, b| b.last_activity.cmp(&a.last_activity).then(a.key.cmp(&b.key)));
     out
@@ -286,7 +287,7 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
 pub fn merged_of<R>(st: &State, m: &crate::mirror::Mirrors, f: impl FnOnce(Vec<MergedProject>) -> R) -> R {
     let reg = crate::net::registry::cached();
     let here = m.here();
-    m.shown(|far| { let mut list = merged_projects_in(st, far, &|n| m.mark(n)["away"] == true, &|id| m.origin(id), &|id| m.rel(id), &here, &reg, &|r| crate::mirror::origin_of_root(r), &|r| crate::mirror::repo_rel_of_root(r)); for p in list.iter_mut() { crate::mirror::live_chips(m, &mut p.machines) } f(list) })
+    m.shown(|far| { let mut list = merged_projects_in(st, far, &|n| m.mark(n)["away"] == true, &|id| m.origin(id), &|id| m.rel(id), &here, &reg, &|r| crate::mirror::origin_of_root(r), &|r| crate::mirror::repo_rel_of_root(r)); crate::mirror::live_chips_all(m, &mut list); f(list) })
 }
 
 /// Owned, compact cache of `Vec<MergedProject>` keyed by `JoinKey` so `JoinKey` hits can hydrate
@@ -315,8 +316,8 @@ pub struct CachedMergedProject {
     pub origin: String,
     pub folder: String,
     pub here: Option<String>,
-    pub ids: Vec<(String, String)>,
-    pub machines: Vec<Value>,
+    pub ids: Arc<Vec<(String, String)>>,
+    pub machines: Arc<Vec<Value>>,
     pub threads: Vec<CachedMergedThread>,
     pub base_activity: u64,
     pub last_activity: u64,
@@ -397,8 +398,8 @@ impl CachedMerged {
                 origin: p.origin.clone(),
                 folder: p.folder.clone(),
                 here: p.here.clone(),
-                ids: p.ids.clone(),
-                machines: p.machines.clone(),
+                ids: Arc::clone(&p.ids),
+                machines: Arc::clone(&p.machines),
                 threads,
                 base_activity,
                 last_activity: p.last_activity,
@@ -480,8 +481,8 @@ impl CachedMerged {
                 origin: p.origin.clone(),
                 folder: p.folder.clone(),
                 here: p.here.clone(),
-                ids: p.ids.clone(),
-                machines: p.machines.clone(),
+                ids: Arc::clone(&p.ids),
+                machines: Arc::clone(&p.machines),
                 threads,
                 last_activity,
                 icon: p.icon,
@@ -513,7 +514,7 @@ pub fn join_of(list: &[MergedProject], far_order: &[String]) -> Join {
         let off_threads: Vec<Value> = if off_ids.is_empty() { vec![] } else { p.threads.iter().filter(|t| t.src.is_none()).map(|t| json!({"machine":t.machine,"id":t.id,"title":t.title,"status":t.status,"activity":t.activity,"pinned":t.pinned})).collect() };
         // where new work on it runs by default (D6): this machine's copy, else the most recently active live machine's (`ids` is in that order)
         let default = live.first().map(|(m, i)| json!({"machine":m,"id":i})).unwrap_or(Value::Null);
-        rows.insert(owner, json!({"key":p.key,"name":p.name,"origin":p.origin,"machineChips":p.machines,"default":default,"ids":live.iter().map(|(m, i)| json!({"machine":m,"id":i})).collect::<Vec<_>>(),"off":{"copies":off_ids,"threads":off_threads}}));
+        rows.insert(owner, json!({"key":p.key,"name":p.name,"origin":p.origin,"machineChips":&*p.machines,"default":default,"ids":live.iter().map(|(m, i)| json!({"machine":m,"id":i})).collect::<Vec<_>>(),"off":{"copies":off_ids,"threads":off_threads}}));
     }
     Join { far, rows }
 }
@@ -524,7 +525,7 @@ pub fn all_off<'a, 'b>(list: &'b [MergedProject<'a>]) -> Vec<&'b MergedProject<'
 /// lastActivity, icon, color, css, threadCount`. Threads are not in it (they page separately).
 pub fn row_json(p: &MergedProject) -> Value {
     json!({"key":p.key,"name":p.name,"origin":p.origin,"folder":p.folder,"here":p.here,"ids":p.ids.iter().map(|(m, i)| json!({"machine":m,"id":i})).collect::<Vec<_>>(),
-        "machines":p.machines,"lastActivity":p.last_activity,"icon":p.icon,"color":p.color,"css":p.css,"threadCount":p.threads.iter().filter(|t| !t.archived).count()})
+        "machines":&*p.machines,"lastActivity":p.last_activity,"icon":p.icon,"color":p.color,"css":p.css,"threadCount":p.threads.iter().filter(|t| !t.archived).count()})
 }
 
 #[cfg(test)]
@@ -588,7 +589,7 @@ mod tests {
         let far = vec![("framework".to_string(), &fw)];
         let v = merged_projects(&here, &far, &|_| false, &|_| String::new(), "laptop", &[]);
         assert_eq!(v.len(), 1, "{v:?}"); assert_eq!(v[0].key, "framework/p8"); assert_eq!(v[0].name, "My name"); assert_eq!(v[0].here.as_deref(), Some("p1"));
-        assert_eq!(v[0].ids, [("".to_string(), "p1".to_string()), ("framework".to_string(), "L~p8".to_string())]);
+        assert_eq!(v[0].ids.as_slice(), [("".to_string(), "p1".to_string()), ("framework".to_string(), "L~p8".to_string())]);
         assert_eq!(v[0].settings_of.as_ref().map(|(_, i)| i.as_str()), Some("p1"), "pins and icons carry from this machine's copy");
         assert_eq!(v[0].last_activity, 50);
         let mut fw2 = st(&[pc("L~p8", "Their name", "/fw/n", 2), tc("L~t8", "L~p8", 50), tc("L~t9", "L~p8", 60)]); fw2.apply(&json!({"$":"ThreadArchived","id":"L~t9","archived":true,"at":61}));
@@ -619,12 +620,12 @@ mod tests {
         let fr = |id: &str| match id { "L~q2" | "L~q4" => "boards/a".to_string(), "L~q3" => "boards/c".to_string(), _ => String::new() };
         let v = merged_projects_in(&here, &far, &|_| false, &fo, &fr, "desk", &[], &lo, &lr);
         let row = |k: &str| v.iter().find(|p| p.key == k).unwrap_or_else(|| panic!("{k}: {v:?}"));
-        assert_eq!(row("example.org/acme/repo").ids, [("".to_string(), "p1".to_string()), ("laptop".to_string(), "L~q1".to_string())]);
+        assert_eq!(row("example.org/acme/repo").ids.as_slice(), [("".to_string(), "p1".to_string()), ("laptop".to_string(), "L~q1".to_string())]);
         let a = row("example.org/acme/repo/boards/a");
-        assert_eq!(a.ids, [("".to_string(), "p2".to_string()), ("laptop".to_string(), "L~q2".to_string())]);
+        assert_eq!(a.ids.as_slice(), [("".to_string(), "p2".to_string()), ("laptop".to_string(), "L~q2".to_string())]);
         assert_eq!((a.name.as_str(), a.threads.len()), ("Board A", 2), "this machine names it; both machines' threads");
-        assert_eq!(row("example.org/acme/repo/boards/c").ids, [("laptop".to_string(), "L~q3".to_string())]);
-        assert_eq!(row("laptop/q4").ids, [("laptop".to_string(), "L~q4".to_string())], "one machine's clones never merge");
+        assert_eq!(row("example.org/acme/repo/boards/c").ids.as_slice(), [("laptop".to_string(), "L~q3".to_string())]);
+        assert_eq!(row("laptop/q4").ids.as_slice(), [("laptop".to_string(), "L~q4".to_string())], "one machine's clones never merge");
         assert_eq!(v.len(), 6);
         // a laptop of 0.16.0 says no folder: its copies key by the origin alone, so only its top's merge as before
         let v = merged_projects_in(&here, &far, &|_| false, &fo, &|_| String::new(), "desk", &[], &lo, &lr);

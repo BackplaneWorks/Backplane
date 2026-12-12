@@ -320,6 +320,17 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "device.",
         "peer.ver.",
         "presence.",
+        "ride.",
+        "effort.",
+        "speed.",
+        "autosettle.seed.",
+        "title.person.",
+        "ask.sel.",
+        "plan.once.",
+        "plan.ask.once.",
+        "limit.claude.",
+        "skills.",
+        "mcp.",
     ];
     !NON_SIDEBAR_PREFIXES.iter().any(|p| k.starts_with(p))
 }
@@ -412,7 +423,7 @@ impl State {
     }
     /// Run.is: an internal mailroom run or private coordination lane (never shown in user-facing project lists, sidebar, or search).
     pub fn run_hidden(&self, thread: &str) -> bool {
-        is_mail_run_id(thread) || self.runs.contains_key(thread) || self.private_thread(thread)
+        is_mail_run_id(thread) || (!self.runs.is_empty() && self.runs.contains_key(thread)) || self.private_thread(thread)
     }
     /// BotSet's thread: a task delegated by a bot's thread is not hidden under it (O(1) via PebbleIndex)
     pub fn bot_threads_has(&self, thread: &str) -> bool { self.pebble.is_bot_thread(thread) }
@@ -437,7 +448,23 @@ impl State {
     fn set(&mut self, k: &str, v: &str) {
         if self.lean && !fam::policy::lean_keeps(k) { return }
         let kept; let v = if self.lean { kept = fam::policy::lean_value(k, v); kept.as_str() } else { v };
-        if v.is_empty() && (blank_gone(k) || self.lean && fam::policy::gate_presence(k)) { self.settings.remove(k); } else { self.settings.insert(k.to_string(), v.to_string()); }
+        let changed = if v.is_empty() && (blank_gone(k) || self.lean && fam::policy::gate_presence(k)) {
+            self.settings.remove(k).is_some()
+        } else {
+            match self.settings.get_mut(k) {
+                Some(existing) if existing == v => false,
+                Some(existing) => {
+                    existing.clear();
+                    existing.push_str(v);
+                    true
+                }
+                None => {
+                    self.settings.insert(k.to_string(), v.to_string());
+                    true
+                }
+            }
+        };
+        if !changed { return }
         self.pebble.on_setting(k, v);
         if let Some(th) = k.strip_prefix("mail.private.owner.") {
             self.sync_pebble_thread(th);
@@ -473,13 +500,13 @@ impl State {
         if !KNOWN.contains(&kind) { return false }
         // Change.decode is lenient: a missing or mistyped field takes its default and the event still counts; only an unknown `$` is dropped
         match self.fold(kind, e) {
-            Some(()) => {
+            Some(sidebar_skip) => {
                 self.seq += 1;
                 self.rev = self.rev.wrapping_add(1);
                 if event_affects_join(kind) {
                     self.join_rev = self.join_rev.wrapping_add(1);
                 }
-                if event_affects_sidebar(kind) {
+                if !sidebar_skip && event_affects_sidebar(kind) {
                     self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
                 }
                 if event_affects_ref(kind) {
@@ -491,7 +518,8 @@ impl State {
         }
     }
 
-    fn fold(&mut self, kind: &str, e: &Value) -> Option<()> {
+    fn fold(&mut self, kind: &str, e: &Value) -> Option<bool> {
+        let mut sidebar_skip = false;
         match kind {
             "ProjectCreated" => { let id = s(e, "id")?; let proj = Project { title: s(e, "title")?.into(), root: s(e, "root")?.into(), created: n(e, "at")?, removed: false }; self.pebble.upsert_project(id, &proj); self.projects.insert(id.into(), proj); }
             "ProjectRemoved" => { let id = s(e, "id")?; let p = self.projects.entry(id.into()).or_insert(Project { title: String::new(), root: String::new(), created: 0, removed: true }); p.removed = true; self.pebble.remove_project(id); }
@@ -512,19 +540,32 @@ impl State {
             }
             "MessagePosted" => {
                 let th = s(e, "thread")?; let id = s(e, "msg")?; let role = s(e, "role")?; let at = n(e, "at")?; let text = s(e, "text")?;
+                let from = link_from(id);
+                if self.run_hidden(th) && (from.is_empty() || from == th || self.run_hidden(from)) {
+                    sidebar_skip = true;
+                }
                 if role == "user" { let t = self.thread_mut(th); t.activity = at; t.unsettled_at = at; self.sync_pebble_thread(th); }
                 self.post(th, id); fam::on_post(self, th, id, at, Some((role, text)));
             }
             "TurnChanged" => {
                 let th = s(e, "thread")?; let st = Turn::parse(s(e, "state")?).unwrap_or(Turn::Idle); let at = n(e, "at")?;
+                let hidden = self.run_hidden(th);
+                let prev = self.threads.get(th).map(|t| (t.turn, t.activity));
                 self.todos_turn(st, th, at);
                 self.settings.remove(&format!("turn.live.{th}")); // a turn's running numbers are its own: one that began or ended has none yet
                 if st == Turn::Running && at > 0 { self.ext.turn_start.insert(th.into(), at); }
-                if st != Turn::Running { self.settings.remove(&format!("plan.executing.{th}")); }
+                let plan_removed = st != Turn::Running && self.settings.remove(&format!("plan.executing.{th}")).is_some();
                 let t = self.thread_mut(th); t.activity = t.activity.max(at); t.turn = st;
+                let noop = !plan_removed && matches!(prev, Some((pt, pa)) if pt == st && at <= pa);
+                if hidden || noop { sidebar_skip = true; }
                 self.sync_pebble_thread(th);
             }
-            "PendingChanged" => { let th = s(e, "thread")?; let c = n(e, "count")?; self.thread_mut(th).pending = c; self.pebble.on_pending(th, c); }
+            "PendingChanged" => {
+                let th = s(e, "thread")?; let c = n(e, "count")?;
+                let prev = self.threads.get(th).map(|t| t.pending);
+                if self.run_hidden(th) || prev == Some(c) { sidebar_skip = true; }
+                self.thread_mut(th).pending = c; self.pebble.on_pending(th, c);
+            }
             "ActivityLogged" => { let th = s(e, "thread")?; let id = s(e, "act")?; s(e, "tone")?; s(e, "kind")?; s(e, "summary")?; let at = n(e, "at")?; self.post(th, id); fam::on_post(self, th, id, at, None); }
             "ThreadSettled" => {
                 let id = s(e, "id")?; let manual = fam::json::gbool(e, "manual", false); let at = n(e, "at")?;
@@ -659,7 +700,7 @@ impl State {
                     let g = |k: &str, d: &str| p.get(k).and_then(|v| v.as_str()).unwrap_or(d).to_string();
                     let (c, b, v) = (g("current", ""), g("base", ""), g("visible", "0"));
                     self.todos_put(th, &c, &b, &v);
-                } else { return fam::fold(self, kind, e); }
+                } else { return fam::fold(self, kind, e).map(|()| false); }
             }
             "UsageSet" => {
                 // State.usage: a new reading over the old one; 0 keeps the old part
@@ -674,10 +715,10 @@ impl State {
             "ProviderSet" => { self.switch(s(e, "id")?, s(e, "provider")?, s(e, "model")?); }
             _ => {
                 if kind == "UberOp" { self.enrich_rev = self.enrich_rev.wrapping_add(1); }
-                return fam::fold(self, kind, e);
+                return fam::fold(self, kind, e).map(|()| false);
             }
         }
-        Some(())
+        Some(sidebar_skip)
     }
 
     /// State.post -> Idx.post: an entry is filed under its thread, and a message another thread sent ("t:<from>:<n>") under the sender too.

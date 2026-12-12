@@ -717,7 +717,7 @@ impl Hub {
         snap_bots_in_body: bool,
         inv_id: u64,
         picker_agents: Option<(u64, std::sync::Arc<Value>)>,
-        thread_entries: Option<(u64, std::sync::Arc<Value>)>,
+        thread_entries: Option<crate::presenter::DeferredEntries>,
     ) -> Value {
         prof!("view.delta");
         let offered = p["viewDelta"]["version"] == json!(1);
@@ -730,8 +730,8 @@ impl Hub {
                 if let Some((_, pa)) = picker_agents.as_ref() {
                     crate::present::screen::hydrate_picker_agents_in_place(sm, pa.as_ref());
                 }
-                if let Some((_, te)) = thread_entries.as_ref() {
-                    crate::present::screen::hydrate_thread_entries_in_place(sm, te.as_ref());
+                if let Some(te) = thread_entries.as_ref() {
+                    crate::present::screen::hydrate_thread_entries_in_place(sm, te);
                 }
             }
             return result;
@@ -757,8 +757,8 @@ impl Hub {
                 skip_inv: old_s.inv_id != 0 && old_s.inv_id == inv_id,
                 old_picker_agents: old_s.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 new_picker_agents: picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
-                old_thread_entries: old_s.thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
-                new_thread_entries: thread_entries.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                old_thread_entries: old_s.thread_entries.as_ref(),
+                new_thread_entries: thread_entries.as_ref(),
             };
             crate::delta::diff_with_snaps(&old_s.body, &body, &ctx)
         }) {
@@ -778,8 +778,8 @@ impl Hub {
                         if let Some((_, pa)) = picker_agents.as_ref() {
                             crate::present::screen::hydrate_picker_agents_in_place(sm, pa.as_ref());
                         }
-                        if let Some((_, te)) = thread_entries.as_ref() {
-                            crate::present::screen::hydrate_thread_entries_in_place(sm, te.as_ref());
+                        if let Some(te) = thread_entries.as_ref() {
+                            crate::present::screen::hydrate_thread_entries_in_place(sm, te);
                         }
                     }
                     hydrated = b;
@@ -801,8 +801,8 @@ impl Hub {
                         if let Some((_, pa)) = picker_agents.as_ref() {
                             crate::present::screen::hydrate_picker_agents_in_place(sm, pa.as_ref());
                         }
-                        if let Some((_, te)) = thread_entries.as_ref() {
-                            crate::present::screen::hydrate_thread_entries_in_place(sm, te.as_ref());
+                        if let Some(te) = thread_entries.as_ref() {
+                            crate::present::screen::hydrate_thread_entries_in_place(sm, te);
                         }
                     }
                     meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token));

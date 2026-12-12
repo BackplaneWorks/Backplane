@@ -71,7 +71,12 @@ fn compose(hub: &str, sel: &str, text: &str) -> Vec<Value> { vec![json!({"type":
 pub const WORDS: [(&str, &str, &str); 7] = [("/btw", "Ask", super::slash::OWN[0].1), ("/give", "Give", super::slash::OWN[1].1), ("/secret", "Send", super::slash::OWN[2].1), ("/intent", "Save", "Save this project's intent"), ("/settle", "Settle", super::slash::OWN[3].1),
     ("/project", "Create", super::slash::OWN[5].1), ("/new-project", "Create", super::slash::OWN[6].1)];
 /// The same table as data, for the phones (`hello.commands`) and the desktop (`thread.commands`).
-pub fn words() -> Value { Value::Array(WORDS.iter().map(|(w, l, d)| json!({"word": w, "label": l, "desc": d})).collect()) }
+pub fn words() -> Value {
+    static WORDS_JSON: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        Value::Array(WORDS.iter().map(|(w, l, d)| json!({"word": w, "label": l, "desc": d})).collect())
+    });
+    WORDS_JSON.clone()
+}
 /// A draft read as one of the composer's commands, and what follows the word.
 #[derive(Debug, PartialEq)] pub enum Word { Btw(String), Give, Secret(String), Intent(String), Settle, Project(String) }
 pub fn word_of(draft: &str) -> Option<Word> {

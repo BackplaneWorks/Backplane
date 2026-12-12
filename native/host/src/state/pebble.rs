@@ -847,6 +847,11 @@ impl PebbleIndex {
         !self.secret_asks_by_thread.is_empty() && self.secret_asks_by_thread.contains_key(thread)
     }
 
+    #[inline]
+    pub fn has_any_secret_ask(&self) -> bool {
+        !self.secret_asks_by_thread.is_empty()
+    }
+
     pub fn secret_ask_threads(&self) -> impl Iterator<Item = &str> {
         self.secret_asks_by_thread.keys().map(String::as_str)
     }

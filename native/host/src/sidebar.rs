@@ -318,6 +318,7 @@ fn shelves_of<'a>(st: &'a State, project: &str, now: u64, kids: &HashSet<&str>) 
 }
 /// Every project's listed conversations (a hidden child and a bot's run are not): one pass over the threads for all the projects of a plan,
 /// carrying `&Thread` directly to eliminate repeated `st.threads[id]` lookups during shelf sorting and `latest` computation.
+#[cfg(test)]
 fn listed_by_project<'a>(st: &'a State, kids: &HashSet<&str>) -> HashMap<&'a str, Vec<(&'a str, &'a Thread)>> {
     let mut m: HashMap<&str, Vec<(&str, &Thread)>> = HashMap::with_capacity(st.projects.len());
     let has_kids = !kids.is_empty();
@@ -445,25 +446,89 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
         }
     }
     let kids = kids_hidden(st);
-    let listed = listed_by_project(st, &kids);
-    let mut ps: Vec<Planned> = Vec::with_capacity(st.projects.len());
+    let has_kids = !kids.is_empty();
+    let has_snooze = !st.snooze_until.is_empty();
     // a removed project keeps its row while its thread is the one open (the row goes when another is chosen)
     let open_project = st.threads.get(o.selected).map(|t| t.project.as_str()).unwrap_or("");
     let has_order_keys = !st.order_keys.is_empty();
-    let mut kbuf = String::with_capacity(48);
+    struct Bucket<'a> {
+        id: &'a str,
+        created: u64,
+        latest: u64,
+        proj_has_kid: bool,
+        need_settled_sort: bool,
+        pinned: Vec<(&'a str, &'a Thread)>,
+        active: Vec<(&'a str, &'a Thread)>,
+        settled_pairs: Vec<(&'a str, &'a Thread)>,
+        settled_raw: Vec<&'a str>,
+        hidden: Vec<&'a str>,
+        snoozed: Vec<(&'a str, u64)>,
+    }
+    let mut buckets: Vec<Bucket<'a>> = Vec::with_capacity(st.projects.len());
+    let mut proj_idx: HashMap<&'a str, usize> = HashMap::with_capacity(st.projects.len());
     for (id, p) in &st.projects {
         if p.removed && id != open_project { continue }
         // Side.projs.keep: the Scratch project and Quick Chats sentinel are not listed among projects
         if (id.rsplit('~').next() == Some("scratch") && !id.contains('~')) || id.split_once('~').map_or(false, |(_, l)| l == "scratch") || is_chats(id) { continue }
-        let mine: &[(&str, &Thread)] = listed.get(id.as_str()).map_or(&[], Vec::as_slice);
         let proj_has_kid = projects_with_kids.contains(id.as_str());
         let need_settled_sort = proj_has_kid && (o.open.contains(id.as_str()) || !o.query.is_empty());
-        let raw = shelves_from_opt(st, mine, o.now, need_settled_sort, false, true);
+        let idx = buckets.len();
+        proj_idx.insert(id.as_str(), idx);
+        let cap_settled = if need_settled_sort { 0 } else { st.pebble.project_threads(id.as_str()).map_or(0, |s| s.len()) };
+        buckets.push(Bucket {
+            id: id.as_str(),
+            created: p.created,
+            latest: p.created,
+            proj_has_kid,
+            need_settled_sort,
+            pinned: Vec::new(),
+            active: Vec::new(),
+            settled_pairs: Vec::new(),
+            settled_raw: Vec::with_capacity(cap_settled),
+            hidden: Vec::new(),
+            snoozed: Vec::new(),
+        });
+    }
+    // Single pass over `st.threads`: bucket directly into shelves + compute `latest`, avoiding intermediate
+    // per-project `Vec<(&str, &Thread)>` allocations and skipping `kids`/`run_hidden` for unlisted projects.
+    for (id, t) in &st.threads {
+        let Some(&idx) = proj_idx.get(t.project.as_str()) else { continue };
+        if (has_kids && kids.contains(id.as_str())) || st.run_hidden(id) { continue }
+        let b = &mut buckets[idx];
         // Side.latest: a thread's last move for its project's place; settling by hand counts
-        let mut latest = p.created;
-        for &(_, t) in mine { let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity }; latest = latest.max(touched); }
-        let key = if has_order_keys { kbuf.clear(); kbuf.push_str("project:"); kbuf.push_str(id); order_key(st, &kbuf, "active") } else { Vec::new() };
-        ps.push(Planned { id: id.as_str(), created: p.created, latest, key, sh: tree_shelves_owned(st, raw, proj_has_kid), settled_sorted: need_settled_sort });
+        let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };
+        if touched > b.latest { b.latest = touched; }
+        if t.deleted { continue }
+        let until = if has_snooze { st.snooze_until.get(id.as_str()).copied().unwrap_or(0) } else { 0 };
+        match shelf_at(t, until, o.now) {
+            Shelf::Pinned => b.pinned.push((id.as_str(), t)),
+            Shelf::Active => b.active.push((id.as_str(), t)),
+            Shelf::Settled => if b.need_settled_sort { b.settled_pairs.push((id.as_str(), t)) } else { b.settled_raw.push(id.as_str()) },
+            Shelf::Hidden => b.hidden.push(id.as_str()),
+            Shelf::Snoozed => b.snoozed.push((id.as_str(), until)),
+        }
+    }
+    let mut ps: Vec<Planned> = Vec::with_capacity(buckets.len());
+    let mut kbuf = String::with_capacity(48);
+    for mut b in buckets {
+        if b.pinned.len() > 1 { b.pinned.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "pinned", ia, ta, ib, tb).then_with(|| ia.cmp(ib))); }
+        if b.active.len() > 1 { b.active.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "active", ia, ta, ib, tb).then_with(|| ia.cmp(ib))); }
+        let settled = if b.need_settled_sort {
+            if b.settled_pairs.len() > 1 { b.settled_pairs.sort_unstable_by(|(ia, ta), (ib, tb)| tb.settled_at.cmp(&ta.settled_at).then_with(|| ia.cmp(ib))); }
+            b.settled_pairs.into_iter().map(|(id, _)| id).collect()
+        } else {
+            b.settled_raw
+        };
+        if b.snoozed.len() > 1 { b.snoozed.sort_unstable_by(|(ia, ua), (ib, ub)| ua.cmp(ub).then_with(|| ia.cmp(ib))); }
+        let raw = Shelves {
+            pinned: b.pinned.into_iter().map(|(id, _)| id).collect(),
+            active: b.active.into_iter().map(|(id, _)| id).collect(),
+            settled,
+            hidden: b.hidden,
+            snoozed: b.snoozed.into_iter().map(|(id, _)| id).collect(),
+        };
+        let key = if has_order_keys { kbuf.clear(); kbuf.push_str("project:"); kbuf.push_str(b.id); order_key(st, &kbuf, "active") } else { Vec::new() };
+        ps.push(Planned { id: b.id, created: b.created, latest: b.latest, key, sh: tree_shelves_owned(st, raw, b.proj_has_kid), settled_sorted: b.need_settled_sort });
     }
     // PSlot.before: keyed projects first, by key; then SRow.before. (`latest` is the group rank: live, quiet or older)
     ps.sort_by(|a, b| {

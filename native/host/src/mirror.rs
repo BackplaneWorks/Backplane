@@ -412,7 +412,9 @@ pub fn live_chips_all(m: &Mirrors, list: &mut [crate::present::merged::MergedPro
     }
     let names = m.names(); let away = m.away.read().unwrap();
     for p in list.iter_mut() {
-        live_chips_with(&names, &away, &mut p.machines);
+        if p.machines.iter().any(|c| c["state"] == "off") {
+            live_chips_with(&names, &away, std::sync::Arc::make_mut(&mut p.machines).as_mut_slice());
+        }
     }
 }
 fn live_chips_with(names: &[(String, String)], away: &std::collections::HashSet<String>, chips: &mut [Value]) {
