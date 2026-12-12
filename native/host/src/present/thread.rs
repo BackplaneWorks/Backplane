@@ -948,66 +948,75 @@ struct RowsFingerprint {
 }
 
 fn fingerprint_rows(rows: &[Value], backend_before: bool) -> RowsFingerprint {
-    use std::hash::{Hash, Hasher};
-    let mut h1 = std::collections::hash_map::DefaultHasher::new();
+    // Single-pass word-at-a-time 128-bit fingerprint (two independent 64-bit lanes).
+    // Avoids SipHash + byte-by-byte FNV-1a double-hashing over megabytes of row text.
+    let mut h1: u64 = 0x243f_6a88_85a3_08d3;
     let mut h2: u64 = 0xcbf2_9ce4_8422_2325;
     let mut bytes: usize = 0;
-    #[inline]
-    fn mix_u64(h2: &mut u64, v: u64) {
-        for b in v.to_le_bytes() {
-            *h2 ^= b as u64;
-            *h2 = h2.wrapping_mul(0x0100_0000_01b3);
-        }
+    #[inline(always)]
+    fn mix_u64(h1: &mut u64, h2: &mut u64, v: u64) {
+        const K1: u64 = 0x517c_c1b7_2722_0a95;
+        const K2: u64 = 0x9e37_79b9_7f4a_7c15;
+        const K3: u64 = 0xbf58_476d_1ce4_e5b9;
+        *h1 = (h1.rotate_left(5) ^ v).wrapping_mul(K1);
+        *h2 = (h2.rotate_left(7) ^ v.wrapping_add(K2)).wrapping_mul(K3);
     }
     #[inline]
-    fn mix_bytes(h2: &mut u64, s: &[u8]) {
-        for &b in s {
-            *h2 ^= b as u64;
-            *h2 = h2.wrapping_mul(0x0100_0000_01b3);
+    fn mix_bytes(h1: &mut u64, h2: &mut u64, s: &[u8]) {
+        let mut chunks = s.chunks_exact(8);
+        for c in &mut chunks {
+            let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+            mix_u64(h1, h2, w);
         }
-        *h2 ^= 0xff;
-        *h2 = h2.wrapping_mul(0x0100_0000_01b3);
+        let rem = chunks.remainder();
+        if !rem.is_empty() {
+            let mut buf = [0u8; 8];
+            buf[..rem.len()].copy_from_slice(rem);
+            mix_u64(h1, h2, u64::from_le_bytes(buf));
+        }
+        // Domain-separate length so `["ab", "c"]` != `["a", "bc"]` and trailing zeros differ.
+        mix_u64(h1, h2, (s.len() as u64) ^ 0xff00_0000_0000_00ff);
     }
-    backend_before.hash(&mut h1);
-    mix_u64(&mut h2, u64::from(backend_before));
-    rows.len().hash(&mut h1);
-    mix_u64(&mut h2, rows.len() as u64);
+    #[inline]
+    fn finalize(mut x: u64) -> u64 {
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+    mix_u64(&mut h1, &mut h2, u64::from(backend_before));
+    mix_u64(&mut h1, &mut h2, rows.len() as u64);
     for r in rows {
         if let Some(arr) = r.as_array() {
-            arr.len().hash(&mut h1);
-            mix_u64(&mut h2, arr.len() as u64);
+            mix_u64(&mut h1, &mut h2, arr.len() as u64);
             for cell in arr {
                 match cell {
                     Value::String(s) => {
-                        1u8.hash(&mut h1);
-                        s.hash(&mut h1);
-                        mix_bytes(&mut h2, s.as_bytes());
+                        mix_u64(&mut h1, &mut h2, 1);
+                        mix_bytes(&mut h1, &mut h2, s.as_bytes());
                         bytes += s.len();
                     }
                     Value::Number(n) => {
-                        2u8.hash(&mut h1);
+                        mix_u64(&mut h1, &mut h2, 2);
                         if let Some(u) = n.as_u64() {
-                            u.hash(&mut h1);
-                            mix_u64(&mut h2, u);
+                            mix_u64(&mut h1, &mut h2, u);
                         } else if let Some(i) = n.as_i64() {
-                            i.hash(&mut h1);
-                            mix_u64(&mut h2, i as u64);
+                            mix_u64(&mut h1, &mut h2, i as u64);
                         } else {
                             let s = n.to_string();
-                            s.hash(&mut h1);
-                            mix_bytes(&mut h2, s.as_bytes());
+                            mix_bytes(&mut h1, &mut h2, s.as_bytes());
                             bytes += s.len();
                         }
                     }
                     _ => {
-                        0u8.hash(&mut h1);
-                        mix_u64(&mut h2, 0);
+                        mix_u64(&mut h1, &mut h2, 0);
                     }
                 }
             }
         }
     }
-    RowsFingerprint { len: rows.len(), bytes, h1: h1.finish(), h2 }
+    RowsFingerprint { len: rows.len(), bytes, h1: finalize(h1), h2: finalize(h2) }
 }
 
 fn collect_fold_opens(session: &Value) -> Vec<String> {
@@ -1061,13 +1070,13 @@ struct CachedTimeline {
     watched_settings: Vec<(String, String)>,
     watched_titles: Vec<(String, String)>,
     has_refs_or_skills: bool,
-    ref_sidebar_rev: u64,
+    ref_rev: u64,
     has_timed_io: bool,
     built_at: std::time::Instant,
 }
 
 const TIMELINE_CACHE_CAP: usize = 16;
-const TIMELINE_IO_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+const TIMELINE_IO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 static TIMELINE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<std::sync::Arc<CachedTimeline>>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::with_capacity(TIMELINE_CACHE_CAP)));
@@ -1077,7 +1086,7 @@ fn timeline_cache_get(key: &TimelineCacheKey, st: &State) -> Option<std::sync::A
     let idx = guard.iter().position(|e| {
         if e.key != *key { return false; }
         if e.has_timed_io && e.built_at.elapsed() >= TIMELINE_IO_TTL { return false; }
-        if e.has_refs_or_skills && (e.ref_sidebar_rev != st.sidebar_rev || e.built_at.elapsed() >= TIMELINE_IO_TTL) { return false; }
+        if e.has_refs_or_skills && (e.ref_rev != st.ref_rev || e.built_at.elapsed() >= TIMELINE_IO_TTL) { return false; }
         for (sk, sv) in &e.watched_settings {
             if st.settings.get(sk).map(String::as_str).unwrap_or("") != sv.as_str() {
                 return false;
@@ -1383,7 +1392,7 @@ pub fn thread_object_checked_with_models_defer(
                 watched_settings: ws,
                 watched_titles,
                 has_refs_or_skills,
-                ref_sidebar_rev: st.sidebar_rev,
+                ref_rev: st.ref_rev,
                 has_timed_io,
                 built_at: std::time::Instant::now(),
             });
@@ -2313,5 +2322,160 @@ mod tests {
         }
         let warm_ms = t_warm0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
         eprintln!("TIMELINE_CACHE_BENCH (32-row md page, streaming): cold={cold_ms:.2}ms warm={warm_ms:.2}ms ({:.2}x)", cold_ms / warm_ms.max(0.001));
+    }
+
+    #[test]
+    fn timeline_cache_ref_rev_stability_and_fingerprint_rows_bench() {
+        use super::{
+            fingerprint_rows, thread_object_checked_with_session_and_info_defer,
+        };
+        use crate::state::State;
+        use serde_json::{json, Value};
+
+        let mut st = State::new();
+        st.lean = true;
+        let base_at: u64 = 1_780_000_000;
+        let now_ms: u64 = (base_at + 120) * 1000;
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"App","root":"/home/user/app","at":base_at})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1-ref-rev-stability","project":"p1","title":"Main","provider":"claude","model":"opus","at":base_at})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-ref","project":"p1","title":"AlphaTask","provider":"claude","model":"opus","at":base_at})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-other","project":"p1","title":"Other","provider":"claude","model":"opus","at":base_at})));
+        assert!(st.apply(&json!({"$":"BotSet","id":"b1","name":"Alex","thread":"t-other","look":1,"color":"blue","about":"helper","at":base_at})));
+
+        let rows = vec![
+            json!(["2", "2", "a-1", "t1-ref-rev-stability", "", "msg", "assistant", "", "Checked both references.", (base_at + 2).to_string()]),
+            json!(["1", "1", "u-1", "t1-ref-rev-stability", "", "msg", "user", "", "Check @Alex and >alphatask please", (base_at + 1).to_string()]),
+        ];
+        let params = json!({
+            "now": now_ms,
+            "page": {"thread": "t1-ref-rev-stability", "rows": rows},
+            "window": {"remaining": 0},
+            "session": {"info": {}, "drafts": {}},
+            "hubInfo": {},
+        });
+        let session = json!({"info": {}, "drafts": {}});
+        let hub_info = json!({});
+
+        // 1. Populate TimelineCache with defer_entries = true
+        let (_, _, de1) = thread_object_checked_with_session_and_info_defer(
+            &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
+        ).unwrap();
+        let (id1, arc1) = de1.expect("deferred timeline entries must be populated");
+
+        // 2. Non-ref sidebar_rev bumps must NOT invalidate TimelineCache
+        let srev_before = st.sidebar_rev;
+        let rrev_before = st.ref_rev;
+        assert!(st.apply(&json!({"$":"ThreadPinned","id":"t-other","pinned":true,"at":base_at + 10})));
+        assert!(st.apply(&json!({"$":"ThreadSettled","id":"t-other","manual":true,"at":base_at + 11})));
+        assert!(st.apply(&json!({"$":"SettingSet","key":"sidebar.pin.p1","value":"100","at":base_at + 12})));
+        assert!(st.apply(&json!({"$":"TurnChanged","thread":"t-other","state":"completed","at":base_at + 13})));
+        assert!(st.sidebar_rev > srev_before, "sidebar_rev must have bumped");
+        assert_eq!(st.ref_rev, rrev_before, "non-ref mutations must NOT bump ref_rev");
+
+        let (_, _, de2) = thread_object_checked_with_session_and_info_defer(
+            &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
+        ).unwrap();
+        let (id2, arc2) = de2.expect("deferred timeline entries must hit cache");
+        assert_eq!(id1, id2, "TimelineCache must hit across non-ref sidebar_rev bumps");
+        assert!(std::sync::Arc::ptr_eq(&arc1, &arc2), "cached entries Arc must be reused with zero clones");
+
+        // 3. Ref-mutating event (summary.* or ThreadRenamed) MUST bump ref_rev and invalidate TimelineCache
+        assert!(st.apply(&json!({"$":"SettingSet","key":"summary.t-ref","value":"Updated summary","at":base_at + 14})));
+        assert!(st.ref_rev > rrev_before, "summary.* must bump ref_rev");
+        let (_, _, de3) = thread_object_checked_with_session_and_info_defer(
+            &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
+        ).unwrap();
+        let (id3, arc3) = de3.expect("rebuilt timeline entries");
+        assert_ne!(id1, id3, "ref_rev bump must invalidate TimelineCache");
+        let refs = arc3[0]["refs"].as_array().unwrap();
+        assert!(refs.iter().any(|r| r["desc"] == "Updated summary"), "rebuilt pill must reflect updated summary: {refs:?}");
+
+        // 4. fingerprint_rows correctness & speedup micro-benchmark vs legacy SipHash + byte-by-byte FNV-1a
+        fn legacy_fingerprint_rows(rows: &[Value], backend_before: bool) -> (usize, usize, u64, u64) {
+            use std::hash::{Hash, Hasher};
+            let mut h1 = std::collections::hash_map::DefaultHasher::new();
+            let mut h2: u64 = 0xcbf2_9ce4_8422_2325;
+            let mut bytes: usize = 0;
+            let mix_u64 = |h2: &mut u64, v: u64| {
+                for b in v.to_le_bytes() {
+                    *h2 ^= b as u64;
+                    *h2 = h2.wrapping_mul(0x0100_0000_01b3);
+                }
+            };
+            let mix_bytes = |h2: &mut u64, s: &[u8]| {
+                for &b in s {
+                    *h2 ^= b as u64;
+                    *h2 = h2.wrapping_mul(0x0100_0000_01b3);
+                }
+                *h2 ^= 0xff;
+                *h2 = h2.wrapping_mul(0x0100_0000_01b3);
+            };
+            backend_before.hash(&mut h1);
+            mix_u64(&mut h2, u64::from(backend_before));
+            rows.len().hash(&mut h1);
+            mix_u64(&mut h2, rows.len() as u64);
+            for r in rows {
+                if let Some(arr) = r.as_array() {
+                    arr.len().hash(&mut h1);
+                    mix_u64(&mut h2, arr.len() as u64);
+                    for cell in arr {
+                        match cell {
+                            Value::String(s) => {
+                                1u8.hash(&mut h1);
+                                s.hash(&mut h1);
+                                mix_bytes(&mut h2, s.as_bytes());
+                                bytes += s.len();
+                            }
+                            Value::Number(n) => {
+                                2u8.hash(&mut h1);
+                                if let Some(u) = n.as_u64() {
+                                    u.hash(&mut h1);
+                                    mix_u64(&mut h2, u);
+                                } else if let Some(i) = n.as_i64() {
+                                    i.hash(&mut h1);
+                                    mix_u64(&mut h2, i as u64);
+                                }
+                            }
+                            _ => {
+                                0u8.hash(&mut h1);
+                                mix_u64(&mut h2, 0);
+                            }
+                        }
+                    }
+                }
+            }
+            (rows.len(), bytes, h1.finish(), h2)
+        }
+
+        // Collision / boundary checks
+        let a = vec![json!(["ab", "c"])];
+        let b = vec![json!(["a", "bc"])];
+        assert_ne!(fingerprint_rows(&a, false), fingerprint_rows(&b, false), "cell boundary must differ");
+        assert_ne!(fingerprint_rows(&a, false), fingerprint_rows(&a, true), "backend_before must differ");
+
+        // Build ~256 KB realistic 64-row timeline
+        let chunk = "Analysis of power rail impedance, decoupling network, and trace geometry across layers 1-4. ".repeat(44);
+        let big_rows: Vec<Value> = (0..64)
+            .map(|i| json!([format!("m-{i}"), "m", if i % 2 == 0 { "user" } else { "assistant" }, "", format!("Row {i}: {chunk}"), base_at + i as u64]))
+            .collect();
+        let mut big_rows_mut = big_rows.clone();
+        big_rows_mut[63][4] = json!(format!("Row 63: {chunk}!"));
+        assert_ne!(fingerprint_rows(&big_rows, false), fingerprint_rows(&big_rows_mut, false), "1-byte tail edit must change fingerprint");
+
+        let iters = 100u32;
+        let t_old = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(legacy_fingerprint_rows(&big_rows, false));
+        }
+        let old_us = t_old.elapsed().as_secs_f64() * 1e6 / f64::from(iters);
+        let t_new = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(fingerprint_rows(&big_rows, false));
+        }
+        let new_us = t_new.elapsed().as_secs_f64() * 1e6 / f64::from(iters);
+        eprintln!(
+            "FINGERPRINT_ROWS_BENCH (64 rows, ~256 KB): legacy={old_us:.1}us -> fast={new_us:.1}us ({:.1}x)",
+            old_us / new_us.max(0.01)
+        );
     }
 }

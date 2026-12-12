@@ -106,11 +106,12 @@ pub fn check(models: &Value, inventory: &str) -> Option<Notice> {
             url: ACCOUNTS_URL,
         });
     }
-    let inv: Value = serde_json::from_str(inventory).unwrap_or(Value::Null);
+    let inv_arc = crate::present::keys::accounts_inventory_cached(inventory);
+    let inv = inv_arc.as_deref().unwrap_or(&Value::Null);
     if !inv["error"].as_str().unwrap_or("").is_empty() {
         return None;
     }
-    if (claude_cli && provider_usable(&inv, "claude")) || (codex_cli && provider_usable(&inv, "codex")) {
+    if (claude_cli && provider_usable(inv, "claude")) || (codex_cli && provider_usable(inv, "codex")) {
         return None;
     }
     Some(Notice {

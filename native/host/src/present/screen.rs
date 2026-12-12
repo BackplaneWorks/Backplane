@@ -510,9 +510,7 @@ fn cap_rendered_ago(shown: &Value, st: &State, far: &[(String, &State)], hub: &s
 /// inside `SidebarSnap` (`ago`, bot talking/resting, snooze, wait, swarm stale, recent/active/quiet cutoffs)
 /// could change without a state mutation. Capped at `now + 60`.
 fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown: &Value, hub: &str, now: u64) -> u64 {
-    if crate::net::homemove::moving_note(setting(st, "home.moving"), now).is_some()
-        || st.pebble.has_any_order_signal()
-    {
+    if crate::net::homemove::moving_note(setting(st, "home.moving"), now).is_some() {
         return now.saturating_add(1);
     }
     let mut until = now.saturating_add(60);
@@ -534,6 +532,30 @@ fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown
     for (_, v) in st.settings_prefix(super::sections::WAIT) {
         if let Some(w) = super::sections::wait_parse(v) {
             cap_wait(now, &mut until, &w);
+        }
+    }
+    // `order.state.*` and `order.wait.*`: exact fab wait due / day boundaries instead of capping to `now + 1`.
+    for s in std::iter::once(st).chain(far.iter().map(|(_, f)| *f)) {
+        if !s.pebble.has_any_order_signal() { continue; }
+        for (_, v) in s.pebble.order_states() {
+            if let Some((state, at)) = v.split_once('|') {
+                if let Ok(at) = at.parse::<u64>() {
+                    if let Some(w) = super::sections::order_wait(state, at) {
+                        cap_wait(now, &mut until, &w);
+                    }
+                }
+            }
+        }
+        for tid in s.pebble.order_waits() {
+            if let Some(t) = s.threads.get(tid) {
+                if !t.archived && !t.deleted && t.activity > 0 {
+                    cap_wait(now, &mut until, &super::sections::Wait {
+                        on: "fab",
+                        since: t.activity,
+                        until: t.activity.saturating_add(super::sections::ORDER_MADE),
+                    });
+                }
+            }
         }
     }
     // Rendered `ago` labels & project `age` labels only (avoids birthday-paradox `now + 1` churn from ~8k unrendered threads).
@@ -5584,5 +5606,174 @@ mod selected_thread_tests {
             ms(d_old_tl_delta), ms(d_new_tl_delta), d_old_tl_delta.as_secs_f64() / d_new_tl_delta.as_secs_f64().max(1e-9),
             ms(d_old_gen_miss), ms(d_new_core_hit), d_old_gen_miss.as_secs_f64() / d_new_core_hit.as_secs_f64().max(1e-9),
         );
+    }
+
+    #[test]
+    fn defer_snap_zero_clone_invariant_order_valid_until_and_setting_affects_sidebar() {
+        let mut st = State::new();
+        st.lean = true;
+        let base_s: u64 = 1_780_000_000;
+        let base_ms: u64 = base_s * 1000;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Board","root":"/home/user/board","at":base_s - 7200}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Main thread","provider":"claude","model":"opus","at":base_s - 3600}));
+        st.apply(&json!({"$":"ThreadCreated","id":"tb","project":"p1","title":"Bot chat","provider":"claude","model":"opus","at":base_s - 3600}));
+        st.apply(&json!({"$":"BotSet","id":"b1","name":"Alex","thread":"tb","look":1,"color":"blue","about":"helper","at":base_s - 3600}));
+        st.apply(&json!({"$":"RoomSet","id":"r1","name":"lab","members":["b1"],"at":base_s - 3600}));
+        // Historical delivered order + active order far from any day/due boundary: must NOT force valid_until = now + 1
+        st.apply(&json!({"$":"SettingSet","key":"order.state.t1","value":format!("delivered|{}", base_s - 10 * 86400 - 500),"at":base_s - 500}));
+        st.apply(&json!({"$":"SettingSet","key":"order.wait.t1","value":"1","at":base_s - 500}));
+
+        let far_vec: Vec<(String, &State)> = vec![];
+        let marks: HashMap<String, Value> = HashMap::new();
+        let m = crate::mirror::Mirrors::default();
+        let reg: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let (j, cm_arc) = {
+            let (j, mm_fresh) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+            let cm = Arc::new(super::super::merged::CachedMerged::from_merged(&mm_fresh, &st, &far_vec));
+            (j, cm)
+        };
+        let un = Unified { far: &j.far, marks: &marks, here: "laptop", rows: &j.rows };
+        let hub_info = json!({"models":"{}","modelsProbedHere":true});
+        let models_val = Arc::new(json!({}));
+        let cache = std::sync::Mutex::new(RecentCache::default());
+
+        let make_req = |view_id: &str, gen_s: &str, bot_page: Value| {
+            let mut r = json!({
+                "target": {"kind": if bot_page.is_object() { "bot" } else { "thread" }, "id": if bot_page.is_object() { "b1" } else { "t1" }},
+                "nativeSidebar": 1,
+                "nativeKey": "00112233445566778899aabbccddeeff",
+                "hub": "h",
+                "generation": gen_s,
+                "epoch": "e1",
+                "viewId": view_id,
+                "revision": st.seq,
+                "now": base_ms,
+                "noOverlay": true,
+                "viewDelta": {"version": 1},
+                "session": {"rid": 1, "open": {}, "drafts": {}},
+                "local": {},
+                "window": {"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0},
+                "page": {"thread": if bot_page.is_object() { "tb" } else { "t1" }, "rows": []},
+            });
+            if bot_page.is_object() {
+                r["botPage"] = bot_page;
+            }
+            r
+        };
+        let hydrate = |pr: &crate::presenter::Presented| -> Value {
+            let mut v = pr.value.clone();
+            if let Some(sm) = v.get_mut("shown").and_then(Value::as_object_mut) {
+                if let Some(sf) = &pr.snap {
+                    hydrate_shown_in_place(sm, sf, pr.snap_bots_in_body);
+                }
+                if let Some((_, pa)) = &pr.picker_agents {
+                    hydrate_picker_agents_in_place(sm, pa);
+                }
+                if let Some((_, te)) = &pr.thread_entries {
+                    hydrate_thread_entries_in_place(sm, te);
+                }
+            }
+            v
+        };
+        let assert_all_deferred_null = |pr: &crate::presenter::Presented, allow_bots: bool, ctx: &str| {
+            assert!(pr.snap.is_some(), "{ctx}: snap must be populated");
+            let sm = pr.value["shown"].as_object().unwrap();
+            for &k in SNAP_SHOWN_KEYS {
+                if allow_bots && k == "bots" {
+                    assert!(sm.get("bots").is_some_and(Value::is_array), "{ctx}: bots must be inline for bot_page");
+                    continue;
+                }
+                if let Some(val) = sm.get(k) {
+                    assert!(val.is_null(), "{ctx}: shown[{k}] must be Value::Null under defer_snap, got {val}");
+                }
+            }
+        };
+
+        let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
+        wk.roots_gen = 0;
+        let env_def = ViewEnv {
+            hub_info: Some(&hub_info),
+            models_val: Some(models_val.as_ref()),
+            models_probed_here: Some(true),
+            cache: Some(&cache),
+            world_key: Some(&wk),
+            reg_keep: Some(&reg),
+            cached_merged: Some(cm_arc.as_ref()),
+            defer_snap: true,
+            ..ViewEnv::default()
+        };
+        let env_full = ViewEnv { cache: None, world_key: None, defer_snap: false, ..env_def };
+
+        // 1. SidebarSnapCache MISS + SidebarCoreCache population (zero-clone invariant + exact parity)
+        let req1 = make_req("v1", "g1", Value::Null);
+        let p_miss = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req1, env_def).unwrap();
+        assert_all_deferred_null(&p_miss, false, "snap miss + core populate");
+        let full1 = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req1, env_full).unwrap();
+        assert_eq!(serde_json::to_string(&hydrate(&p_miss)).unwrap(), serde_json::to_string(&full1).unwrap(), "snap miss parity");
+
+        // Verify valid_until was NOT capped to now + 1 despite order.state.* and order.wait.*
+        {
+            let guard = cache.lock().unwrap();
+            let snap = guard.sidebar.last().unwrap();
+            assert!(
+                snap.valid_until > base_s + 1,
+                "historical order.state.*/order.wait.* must not cap valid_until to now+1 (got {} vs now={})",
+                snap.valid_until,
+                base_s
+            );
+        }
+
+        // 2. SidebarSnapCache MISS + SidebarCoreCache HIT (new generation)
+        let req2 = make_req("v2", "g2", Value::Null);
+        let p_core_hit = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req2, env_def).unwrap();
+        assert_all_deferred_null(&p_core_hit, false, "snap miss + core hit");
+        let full2 = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req2, env_full).unwrap();
+        assert_eq!(serde_json::to_string(&hydrate(&p_core_hit)).unwrap(), serde_json::to_string(&full2).unwrap(), "core hit parity");
+
+        // 3. SidebarSnapCache HIT
+        let p_snap_hit = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req1, env_def).unwrap();
+        assert_all_deferred_null(&p_snap_hit, false, "snap hit");
+        assert_eq!(serde_json::to_string(&hydrate(&p_snap_hit)).unwrap(), serde_json::to_string(&full1).unwrap(), "snap hit parity");
+
+        // 4. bot_page.is_object() keeps bots inline while deferring all other SNAP_SHOWN_KEYS
+        let req_bot = make_req("v3", "g3", json!({"id": "b1", "chat": "tb", "tab": "chat"}));
+        let p_bot = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_bot, env_def).unwrap();
+        assert!(p_bot.snap_bots_in_body);
+        assert_all_deferred_null(&p_bot, true, "bot_page defer_snap");
+        let full_bot = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req_bot, env_full).unwrap();
+        assert_eq!(serde_json::to_string(&hydrate(&p_bot)).unwrap(), serde_json::to_string(&full_bot).unwrap(), "bot_page parity");
+
+        // 5. setting_affects_sidebar correctness: all sidebar-read settings MUST return true
+        for k in [
+            "sidebar.pin.p1", "sidebar.visit.p1", "sidebar.wait.p1", "sidebar.swept",
+            "sidebar.hide.t1", "sidebar.group.of.p1", "sidebar.folder.of.t1", "sidebar.cut.t1",
+            "sidebar.pagehost.t1", "sidebar.looked.t1", "sidebar.read.t1", "sidebar.view",
+            "project.link.p1", "project.pick.p1", "project.color.p1", "project.icon.p1",
+            "home.at", "home.moving", "alwayson.boat", "uber.bot",
+            "bg.t1", "watch.t1", "liveness.t1", "carry.wait.t1", "auth.wait.t1",
+            "order.wait.t1", "order.state.t1", "secret.ask.k1", "provider.resume.t1",
+            "launch.t1", "thread.parent.t1", "thread.tree.t1", "summary.t1",
+            "mail.private.owner.t1", "room.member.r1.thread:t1", "swarm.need.r1",
+            "autosettle.output.t1",
+        ] {
+            assert!(crate::state::setting_affects_sidebar(k), "sidebar-read setting {k} must NOT be skipped");
+        }
+
+        // 6. Newly added non-sidebar prefixes must NOT bump sidebar_rev or invalidate SidebarSnapCache
+        let rev_before = st.sidebar_rev;
+        for (i, k) in [
+            "turn.last.t1", "turn.speed.t1", "turn.tier.t1", "turn.models.t1", "turn.dur.t1",
+            "ckpt.t1", "allowance.claude", "bot.space.b1", "bot.recall.b1", "bot.routine.b1",
+            "mail.done.m1", "mail.seen.m1", "viewer.mech", "kicad.main.t1", "fab.quote.p1",
+            "diff.base.t1", "git.head.p1", "preview.url.t1", "terminal.cwd.t1",
+            "quota.paused.t1", "budget.paused.t1", "device.d1", "peer.ver.p1", "presence.m1",
+        ].iter().enumerate() {
+            assert!(!crate::state::setting_affects_sidebar(k), "non-sidebar setting {k} should be skipped");
+            st.apply(&json!({"$":"SettingSet","key":k,"value":format!("v{i}"),"at":base_s + 1}));
+        }
+        assert_eq!(st.sidebar_rev, rev_before, "non-sidebar settings must not bump sidebar_rev");
+        let mut wk_after = WorldKey::of(&st, &far_vec, &m, &reg);
+        wk_after.roots_gen = 0;
+        assert_eq!(wk_after, wk, "WorldKey must remain unchanged across non-sidebar settings");
     }
 }
