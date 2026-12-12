@@ -1744,14 +1744,25 @@ fn install_action(id: &'static str) -> Stateful<Div> {
     div().id(id).max_w_full().text_center().px_3().py_1().border_1().cursor_pointer()
 }
 
-// In a centered column the flex row can take its full 380 px even in a narrower pane.
-// Give it a definite width to shrink within, so the label wraps beside the fixed tick.
+// Grow the row within the padded offer, then give the label the space beside the
+// tick. An auto basis can reuse a zero-width text measurement from the viewer.
+// Keep the full wrapped height in the scroll range.
 fn native_always_slot() -> Div {
-    div().w_full().flex().justify_center()
+    div().w_full().flex_none().flex().justify_center()
 }
 
 fn native_always_row() -> Stateful<Div> {
-    div().id("solidcraft-native-always").min_w_0().max_w(px(380.)).flex().items_center().gap_2()
+    div().id("solidcraft-native-always")
+        .flex_1()
+        .min_w_0()
+        .max_w(px(380.))
+        .flex()
+        .items_center()
+        .gap_2()
+}
+
+fn native_always_label() -> Div {
+    div().flex_1().min_w_0()
 }
 
 impl Render for SolidCraftPane {
@@ -1863,10 +1874,10 @@ impl Render for SolidCraftPane {
                                 .border_color(if on { c("accent") } else { c("line") })
                                 .bg(if on { c("accent") } else { c("raise") })
                                 .text_color(c("on-accent"))
-                                .text_size(crate::scale::tpx(10.))
+                                .text_size(crate::scale::tpx_max(10., 14.))
                                 .child(if on { "✓" } else { "" }),
                         )
-                        .child(div().min_w_0().child(trs("Always view parts in Backplane (change it in Settings › CAD)")))
+                        .child(native_always_label().child(trs("Always view parts in Backplane (change it in Settings › CAD)")))
                         .on_click(cx.listener(|this, _, _, cx| { this.native_always = !this.native_always; cx.notify(); }));
                         native_always_slot().child(row)
                     })
@@ -3048,22 +3059,33 @@ mod tests {
             style.refine(el.style());
             TestLayoutNode::Container { tag: Some(tag.into()), style, children }
         }
-        let text = |tag: &str, width: f32| TestLayoutNode::Leaf {
-            tag: Some(tag.into()),
-            style: Style::default(),
-            measure: Box::new(move |known, avail| {
-                let natural = px(width * scale);
-                let wrap = known.width.unwrap_or(match avail.width {
-                    AvailableSpace::Definite(w) => w,
-                    _ => natural,
-                });
-                let used = natural.min(wrap).max(px(1.));
-                size(used.ceil(), px(20. * scale * (natural / used).ceil()))
-            }),
+        let text = |tag: &str, width: f32| {
+            let natural = px(width * scale);
+            let line = 20. * scale;
+            let mut last = size(natural.ceil(), px(line));
+            TestLayoutNode::Leaf {
+                tag: Some(tag.into()),
+                style: Style::default(),
+                measure: Box::new(move |known, avail| {
+                    // Like GPUI TextLayout, reuse the last measurement for an indefinite
+                    // width. The viewer can measure at zero before its final layout.
+                    let wrap = known.width.or(match avail.width {
+                        AvailableSpace::Definite(w) => Some(w),
+                        _ => None,
+                    });
+                    if let Some(w) = wrap {
+                        let used = natural.min(w);
+                        // At zero width GPUI still paints one glyph per line.
+                        let lines = (natural / used.max(px(6. * scale))).ceil();
+                        last = size(used.ceil(), px(line * lines));
+                    }
+                    last
+                }),
+            }
         };
         let row = node("row", native_always_row(), vec![
             node("tick", div().size(px(14.)).flex_none(), vec![]),
-            node("words", div().min_w_0(), vec![text("label", label_width)]),
+            node("words", native_always_label(), vec![text("label", label_width)]),
         ]);
         let mut offer = install_offer();
         assert_eq!(offer.style().overflow.y, Some(Overflow::Scroll));
@@ -3077,8 +3099,17 @@ mod tests {
             node("slot", native_always_slot(), vec![row]),
             node("bottom", div().flex_1(), vec![]),
         ]);
-        let pane = node("pane", div().relative().w(px(w)).h(px(h)).border_2(), vec![offer]);
-        compute_test_layout(pane, size(px(w), px(h)).into(), px(16.)).1
+        // Keep the Mech page's flex body and the pane's percentage width. A fixed
+        // width on the pane skips the intrinsic measurement that collapsed the row.
+        let pane = node("pane", div().flex_1().min_h_0().w_full().relative().border_2(), vec![offer]);
+        let editor = node("editor", div().size_full().flex().flex_col(), vec![
+            node("banner", div().h(px(30.)).flex_shrink_0(), vec![]),
+            pane,
+        ]);
+        let page = node("page", div().size_full().flex().flex_col(), vec![
+            node("body", div().flex_1().min_h_0(), vec![editor]),
+        ]);
+        compute_test_layout(page, size(px(w), px(h + 30.)).into(), px(16.)).1
     }
 
     #[test]
@@ -3096,6 +3127,27 @@ mod tests {
             assert_eq!(label.size.height, row.size.height);
             assert!(row.bottom() <= m["offer"].bounds.bottom());
             assert!((m["top"].bounds.size.height - m["bottom"].bounds.size.height).abs() <= px(1.));
+        }
+    }
+
+    #[test]
+    fn mech_preference_reserves_the_space_beside_the_tick() {
+        // Docked viewer at 800×600 and 1280×720, including text shorter than the row.
+        for (w, h, scale, width, height) in [
+            (323., 461., 1., 249., 40.),
+            (583., 581., 1., 358., 20.),
+            (583., 581., 0.8, 358., 16.),
+        ] {
+            let m = install_offer_layout(w, h, scale, 358.);
+            let b = |name: &str| m[name].bounds;
+            assert_eq!(b("pane").size, size(px(w), px(h)));
+            assert_eq!(b("words").size, size(px(width), px(height)));
+            assert!(b("label").size.width > px(0.));
+            assert_eq!(b("label").left(), b("tick").right() + px(8.));
+            assert_eq!(b("label").top(), b("row").top());
+            assert_eq!(b("label").bottom(), b("row").bottom());
+            assert!(b("label").top() >= b("view").bottom() + px(8.));
+            assert!(b("label").bottom() <= b("offer").bottom());
         }
     }
 
