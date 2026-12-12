@@ -200,10 +200,10 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
             assert_eq!(e["replyTo"], json!({"id":to,"quote":line}));
         }
     }
-    // Find still matches both the original and the quote kept for the agent.
+    // The quote kept for the agent belongs only to the original in Find.
     let found = ask(&mut ws, 4, "find", json!({"thread":"t2","q":"orchard"})).await;
     let hits = &found["result"]["matches"];
-    assert_eq!(hits[0]["msg"], "d20"); assert_eq!(hits[1]["msg"], "reply-find");
+    assert_eq!(found["result"]["total"], 1); assert_eq!(hits[0]["msg"], "d20");
     // A block already in the text, even with no body. A later image update replaces the same entry.
     let block = crate::session::composer::reply_block("d20", rider);
     let r = ask(&mut ws, 5, "message.send", json!({"thread":"t2","clientId":"reply-block","text":block})).await;
@@ -217,6 +217,40 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
         assert_eq!(e["text"], ""); assert_eq!(e["replyTo"], json!({"id":"d20","quote":rider}));
     }
     assert_eq!(ask(&mut ws, 6, "message.send", json!({"thread":"t2","text":"","replyTo":{"id":"d20","text":rider}})).await["ok"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn search_and_find_credit_only_the_words_of_each_message() {
+    let (hub, port) = up("search-reply").await;
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let quote = "Orchard rider: FINCH-6 approved.";
+    let body = "FINCH-6. One visit.";
+    hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"d20","role":"assistant","text":quote,"at":1700000041})).await.unwrap();
+    let before = ask(&mut ws, 1, "search", json!({"q":"second"})).await;
+    assert_eq!(before["result"]["threads"][0]["preview"], quote);
+    let reply = crate::bots::reply::wrap("d20", quote, body);
+    hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"answer","role":"user","text":reply,"at":1700000042})).await.unwrap();
+    let after = ask(&mut ws, 2, "search", json!({"q":"second"})).await;
+    assert_eq!(after["result"]["threads"][0]["preview"], body);
+    let source = json!({"msg":"d20","role":"assistant","text":quote,"at":1700000041000u64});
+    let answer = json!({"msg":"answer","role":"user","text":body,"at":1700000042000u64});
+    for (q, newest) in [
+        ("orchard", vec![&source]), ("chars", vec![]), ("in_reply_to", vec![]), ("orchard visit", vec![]),
+        ("f", vec![]), ("fi", vec![&answer, &source]), ("visit", vec![&answer]),
+    ] {
+        let home = ask(&mut ws, 3, "search", json!({"q":q})).await;
+        let find = ask(&mut ws, 4, "find", json!({"thread":"t2","q":q})).await;
+        let hits = home["result"]["messages"].as_array().unwrap();
+        let matches = find["result"]["matches"].as_array().unwrap();
+        assert_eq!(hits.len(), newest.len(), "search {q}: {home}");
+        assert_eq!(matches.len(), newest.len(), "find {q}: {find}");
+        for ((h, m), want) in hits.iter().zip(matches.iter().rev()).zip(newest) {
+            assert_eq!(h["thread"], "t2");
+            for k in ["msg", "role", "text", "at"] {
+                assert_eq!(h[k], want[k], "search {q}: {h}");
+                assert_eq!(m[k], want[k], "find {q}: {m}");
+            }
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_client_id_retries_only_in_its_thread() {

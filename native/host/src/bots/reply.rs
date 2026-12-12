@@ -10,16 +10,19 @@ fn take_chars(s: &str, n: usize) -> &str { match s.char_indices().nth(n) { Some(
 fn body(s: &str) -> &str { let one = |s: &'_ str| s.strip_prefix('\n').unwrap_or(s).to_string(); let _ = one; let s1 = s.strip_prefix('\n').unwrap_or(s); s1.strip_prefix('\n').unwrap_or(s1) }
 /// Rto.of: (message replied to, quote, body) when the text starts with a whole block
 pub fn of(text: &str) -> Option<(String, String, String)> {
-    if !text.starts_with(OPEN) { return None }
-    let (id, rest) = cut(drop_chars(text, OPEN.chars().count()), ' ');
+    parts(text).map(|(id, quote, body)| (id.into(), quote.into(), body.into()))
+}
+/// Borrow the same split for indexing and previews without copying the quote or body.
+pub(crate) fn parts(text: &str) -> Option<(&str, &str, &str)> {
+    let (id, rest) = cut(text.strip_prefix(OPEN)?, ' ');
     if id.is_empty() || !rest.starts_with("chars=") { return None }
     let (num, rest2) = cut(drop_chars(rest, 6), '>');
     if num.is_empty() || !num.bytes().all(|c| c.is_ascii_digit()) || !rest2.starts_with('\n') { return None }
     let n = num.bytes().fold(0usize, |a, c| a.saturating_mul(10).saturating_add((c - b'0') as usize));
     let r = &rest2[1..];
     let after = drop_chars(r, n);
-    if !after.starts_with(CLOSE) { return None }
-    Some((id.into(), take_chars(r, n).into(), body(drop_chars(after, CLOSE.chars().count())).into()))
+    let rest = after.strip_prefix(CLOSE)?;
+    Some((id, &r[..r.len() - after.len()], body(rest)))
 }
 /// Rto.text: what the person wrote (the text with no reply block)
 pub fn text(t: &str) -> String { of(t).map_or_else(|| t.to_string(), |(_, _, b)| b) }

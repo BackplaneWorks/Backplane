@@ -17,7 +17,7 @@ use crate::wire;
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex}, time::Duration};
+use std::{borrow::Cow, collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex}, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
@@ -198,12 +198,17 @@ impl ThreadSnap {
         out
     }
 }
+/// Search also returns thread rows. A reply there previews the same words as its message hit.
+fn message_preview(r: &crate::model::Row) -> String {
+    let text = shown_reply(r.role == "user", &r.text).unwrap_or_else(|| shown_text(&r.text));
+    clip(&text, PREVIEW)
+}
 fn preview_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap) -> String {
     if let Some(p) = &snap.preview { return p.clone() }
     let p = snap.preview_snap.as_ref()
         .map(|s| s.clone().resolve().page_picks(0, 8))
         .and_then(|picks| crate::model::Model::hydrate_page(&hub.store, picks).ok())
-        .and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(|r| clip(&shown_text(&r.text), PREVIEW)))
+        .and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(message_preview))
         .unwrap_or_default();
     let key = (hub.store.path().to_path_buf(), id.to_string());
     let mut c = PREVIEWS.lock().unwrap();
@@ -218,7 +223,7 @@ fn preview_of(hub: &Hub, m: &crate::model::Model, id: &str) -> String {
     if let Some((t, p)) = PREVIEWS.lock().unwrap().get(&key) { if *t == tip { return p.clone() } }
     let picks = m.page_picks(id, 0, 8);
     let p = crate::model::Model::hydrate_page(&hub.store, picks).ok()
-        .and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(|r| clip(&shown_text(&r.text), PREVIEW)))
+        .and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(message_preview))
         .unwrap_or_default();
     let mut c = PREVIEWS.lock().unwrap(); if c.len() > 20_000 { c.clear() } c.insert(key, (tip, p.clone())); p
 }
@@ -477,7 +482,7 @@ pub(super) fn thread_rows_batch_from_snaps(hub: &Hub, snaps: &HashMap<String, Th
         let far = hub.far();
         let previews: HashMap<String, String> = far_ids.iter().map(|id| {
             let p = far.as_ref().and_then(|f| f.page(id, 0, 8))
-                .and_then(|pg| pg.rows.iter().filter(|r| r.thread == *id).find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(|r| clip(&shown_text(&r.text), PREVIEW)))
+                .and_then(|pg| pg.rows.iter().filter(|r| r.thread == *id).find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(message_preview))
                 .unwrap_or_default();
             (id.clone(), p)
         }).collect();
@@ -501,7 +506,7 @@ pub(super) fn thread_row_from_snap(hub: &Hub, snap: Option<&ThreadSnap>, id: &st
     if let Some(s) = snap { return Some(thread_json_from_snap(hub, id, s, asks)) }
     if !id.contains('~') { return None }
     let far = hub.far();
-    let preview = far.as_ref().and_then(|f| f.page(id, 0, 8)).and_then(|pg| pg.rows.iter().filter(|r| r.thread == id).find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(|r| clip(&shown_text(&r.text), PREVIEW))).unwrap_or_default();
+    let preview = far.as_ref().and_then(|f| f.page(id, 0, 8)).and_then(|pg| pg.rows.iter().filter(|r| r.thread == id).find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(message_preview)).unwrap_or_default();
     hub.mirrors().shown(|fars| { let (mname, st) = machines::holder(fars, id)?; let t = st.threads.get(id)?;
         machines::thread_json(id, st, &machines::project_shown(&t.project, join), &hub.mirrors().mark(mname), &preview) })
 }
@@ -806,7 +811,16 @@ pub(crate) fn attached_files(t: &str) -> Vec<Value> {
     }).collect()
 }
 fn with_attached(en: &mut Value, raw: &str) { let a = attached_files(raw); if !a.is_empty() { en["attached"] = json!(a) } }
-fn shown_text(t: &str) -> String { if !t.contains("[attachment: ") && !t.contains("[Attached image: ") { return t.to_string() } t.lines().filter(|l| !is_attachment_line(l)).collect::<Vec<_>>().join("\n").trim_end().to_string() }
+fn shown_text(t: &str) -> Cow<'_, str> {
+    if !t.contains("[attachment: ") && !t.contains("[Attached image: ") { return Cow::Borrowed(t) }
+    Cow::Owned(t.lines().filter(|l| !is_attachment_line(l)).collect::<Vec<_>>().join("\n").trim_end().to_string())
+}
+/// Only a person's whole leading reply block is transport. Split it before hiding attachment lines, as in user_entry.
+pub(crate) fn shown_reply(user: bool, text: &str) -> Option<Cow<'_, str>> {
+    if !user { return None }
+    let (_, _, body) = crate::bots::reply::parts(text)?;
+    Some(shown_text(body))
+}
 fn live_entry(thread: &str, text: &str) -> Value { json!({"id":format!("live:{thread}"),"kind":"assistant","text":text,"at":now_ms(),"live":true}) }
 
 async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
