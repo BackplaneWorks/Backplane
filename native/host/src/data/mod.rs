@@ -198,10 +198,10 @@ impl ThreadSnap {
         out
     }
 }
-/// Search also returns thread rows. A reply there previews the same words as its message hit.
+/// Search also returns thread rows. A reply there previews its own body.
 fn message_preview(r: &crate::model::Row) -> String {
-    let text = shown_reply(r.role == "user", &r.text).unwrap_or_else(|| shown_text(&r.text));
-    clip(&text, PREVIEW)
+    let body = reply_body(r.role == "user", &r.text).unwrap_or(&r.text);
+    clip(&shown_text(body), PREVIEW)
 }
 fn preview_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap) -> String {
     if let Some(p) = &snap.preview { return p.clone() }
@@ -799,27 +799,33 @@ pub(crate) fn with_copy(en: &mut Value) {
 /// The paths of attached images are told to the agent in the message's text (`[attachment: <path>]` lines, the ones agents/inputs.rs reads as image
 /// blocks; messages from before said `[Attached image: <path>]`, which the agent got as words only); the phone shows the pictures instead.
 fn is_attachment_line(l: &str) -> bool { (l.starts_with("[attachment: ") || l.starts_with("[Attached image: ")) && l.ends_with(']') }
+/// File chips in display order. Search needs just the names, without constructing the wire objects.
+pub(crate) fn file_chips(t: &str) -> impl Iterator<Item = (&str, &str)> {
+    let text = if t.contains("[attachment: ") { t } else { "" };
+    text.lines().filter_map(|line| {
+        let path = line.trim().strip_prefix("[attachment: ")?.strip_suffix(']')?;
+        if path.is_empty() || !crate::agents::inputs::mime(path).is_empty() { return None }
+        let mut parts = path.rsplit(['/', '\\']);
+        let base = parts.next().unwrap_or(path);
+        let name = if parts.any(|part| part == "attachments") { base.split_once('-').map_or(base, |(_, n)| n) } else { base };
+        Some((if name.is_empty() { base } else { name }, path))
+    })
+}
 /// The files (not pictures: those come as `attachments`) a person's message carries as `[attachment: <path>]` lines (a phone's or the desktop's
 /// `POST /attach`, then the line in the text), as `attached: [{name, path}]`: the text a phone shows drops the lines, so it draws these as chips.
 /// `name` is the file's own name: an upload is stored as `<key>-<name>` in the hub's attachments folder, the key is dropped.
 pub(crate) fn attached_files(t: &str) -> Vec<Value> {
-    if !t.contains("[attachment: ") { return Vec::new() }
-    t.lines().filter_map(|l| l.trim().strip_prefix("[attachment: ").and_then(|r| r.strip_suffix(']'))).filter(|p| !p.is_empty() && crate::agents::inputs::mime(p).is_empty()).map(|p| {
-        let base = p.rsplit('/').next().unwrap_or(p);
-        let name = if p.contains("/attachments/") { base.split_once('-').map_or(base, |(_, n)| n) } else { base };
-        json!({"name": if name.is_empty() { base } else { name }, "path": p})
-    }).collect()
+    file_chips(t).map(|(name, path)| json!({"name":name,"path":path})).collect()
 }
 fn with_attached(en: &mut Value, raw: &str) { let a = attached_files(raw); if !a.is_empty() { en["attached"] = json!(a) } }
-fn shown_text(t: &str) -> Cow<'_, str> {
+pub(crate) fn shown_text(t: &str) -> Cow<'_, str> {
     if !t.contains("[attachment: ") && !t.contains("[Attached image: ") { return Cow::Borrowed(t) }
-    Cow::Owned(t.lines().filter(|l| !is_attachment_line(l)).collect::<Vec<_>>().join("\n").trim_end().to_string())
+    Cow::Owned(t.lines().filter(|l| !is_attachment_line(l.trim())).collect::<Vec<_>>().join("\n").trim_end().to_string())
 }
 /// Only a person's whole leading reply block is transport. Split it before hiding attachment lines, as in user_entry.
-pub(crate) fn shown_reply(user: bool, text: &str) -> Option<Cow<'_, str>> {
+pub(crate) fn reply_body(user: bool, text: &str) -> Option<&str> {
     if !user { return None }
-    let (_, _, body) = crate::bots::reply::parts(text)?;
-    Some(shown_text(body))
+    crate::bots::reply::parts(text).map(|(_, _, body)| body)
 }
 fn live_entry(thread: &str, text: &str) -> Value { json!({"id":format!("live:{thread}"),"kind":"assistant","text":text,"at":now_ms(),"live":true}) }
 

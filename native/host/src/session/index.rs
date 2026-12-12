@@ -185,17 +185,32 @@ pub struct CandidateDoc {
     pub user: bool,
 }
 
-/// Use the same body for tokens, verification and snippets. Older search.bin files include
-/// all the body tokens plus quote and markup tokens. Verify before counting a hit against any cap.
-fn said(v: &Value, user: bool) -> Cow<'_, str> {
+/// Index the reply's body and its own file chips. For a hit, keep the body alone
+/// when it already matches, so its snippet stays the same.
+fn reply_text<'a>(user: bool, text: &'a str, words: &[String]) -> Option<Cow<'a, str>> {
+    let body = crate::data::reply_body(user, text)?;
+    let mut shown = crate::data::shown_text(body);
+    let mut files = crate::data::file_chips(body).peekable();
+    if files.peek().is_some() && (words.is_empty() || !has_all(&shown.to_lowercase(), words)) {
+        let text = shown.to_mut();
+        for (name, _) in files {
+            if !text.is_empty() { text.push('\n') }
+            text.push_str(name);
+        }
+    }
+    Some(shown)
+}
+
+/// Older search.bin files also have quote and path tokens. Verify before counting a hit against any cap.
+fn said<'a>(v: &'a Value, user: bool, words: &[String]) -> Cow<'a, str> {
     use crate::model::voice_mark;
     let text = v["text"].as_str().unwrap_or("");
     // Dictation wraps the reply itself. Unwrap in the same order as a page (model.rs, then data).
     if user && text.starts_with(voice_mark::OPEN) {
-        let (words, _) = voice_mark::split(text);
-        if let Some(body) = crate::data::shown_reply(user, &words) { return Cow::Owned(body.into_owned()) }
+        let (spoken, _) = voice_mark::split(text);
+        if let Some(body) = reply_text(user, &spoken, words) { return Cow::Owned(body.into_owned()) }
     }
-    crate::data::shown_reply(user, text).unwrap_or(Cow::Borrowed(text))
+    reply_text(user, text, words).unwrap_or(Cow::Borrowed(text))
 }
 
 /// Verify pre-collected candidates against the log (`store.get`) completely lock-free (no `Index` or `Policy` lock held during disk I/O).
@@ -217,7 +232,7 @@ pub fn verify_candidates(
         }
         let Ok(line) = store.get(c.line as usize) else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-        let text = said(&v, c.user);
+        let text = said(&v, c.user, words);
         if !has_all(&text.to_lowercase(), words) { continue }
         if out.len() >= limit { return (out, true) }
         *count.entry(c.thread.as_str()).or_default() += 1;
@@ -704,7 +719,7 @@ impl Index {
         self.docs.push(Doc { thread: t, line: at as u32, at: v["at"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32, user: role == "user", live: true });
         self.by_thread[t as usize].push(d);
         self.delta_docs += 1;
-        let mut ts: Vec<String> = tokens(&said(&v, role == "user")).collect();
+        let mut ts: Vec<String> = tokens(&said(&v, role == "user", &[])).collect();
         ts.sort_unstable();
         ts.dedup();
         for tok in ts {
@@ -885,7 +900,7 @@ impl Index {
             if !keep(name) { return None }
             let Ok(line) = store.get(doc.line as usize) else { return None };
             let Ok(v) = serde_json::from_str::<Value>(&line) else { return None };
-            let text = said(&v, doc.user);
+            let text = said(&v, doc.user, words);
             if !has_all(&text.to_lowercase(), words) { return None }
             if out.len() >= limit { return Some(true) }
             *count.entry(doc.thread).or_default() += 1;
@@ -1045,6 +1060,29 @@ mod tests {
         let mut cold = Index::default(); cold.sync(&s);
         assert!(cold.has_disk_base());
         check(&cold);
+    }
+
+    #[test] fn a_reply_indexes_its_own_file_names_and_verifies_old_path_and_quote_candidates() {
+        let quote = "Send the drawing\n[attachment: /old/amber.pdf]";
+        let body = "Latest revision\n[attachment: /private/attachments/t/k9f-data sheet.pdf]\n[attachment: /private/rev-b.csv]\n[Attached image: /old/photo.jpg]";
+        let reply = crate::bots::reply::wrap("m", quote, body);
+        let (_d, s) = rig("reply-files", &[line("t", "answer", "user", &reply, 1)]);
+        let mut i = Index::default(); i.sync(&s);
+        assert!(i.flush_to_disk(&s));
+        let mut cold = Index::default(); cold.sync(&s);
+        assert!(cold.has_disk_base());
+        let all = cold.candidate_docs(&w("</"), None, true);
+        for (q, want) in [
+            ("sheet.pdf rev-b", Some("Latest revision\ndata sheet.pdf\nrev-b.csv")),
+            ("latest", Some("Latest revision")), ("amber", None), ("drawing", None),
+            ("private", None), ("k9f", None), ("photo", None), ("attachment", None),
+        ] {
+            let words = w(q);
+            assert_eq!(cold.candidate_docs(&words, None, true).len(), usize::from(want.is_some()), "{q}");
+            let found = cold.query(&s, &words, Some("t"), &|_| true, None, 1, true);
+            assert_eq!(verify_candidates(&s, &all, &words, None, 1), found, "{q}");
+            assert_eq!(found.0.first().map(|h| h.text.as_str()), want, "{q}");
+        }
     }
 
     #[test] fn a_dictated_reply_has_the_same_searchable_body() {
