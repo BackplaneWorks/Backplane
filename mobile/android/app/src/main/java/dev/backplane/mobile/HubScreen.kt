@@ -136,15 +136,18 @@ internal fun TelemetryBanner(settings: () -> Unit) {
     Column(Modifier.testTag("telemetry.banner")) {
         Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             val hub = DataClient.usingKey
-            key(hub, n) {
+            val revision = DataClient.noticeRevision
+            // Replace the click targets too. A press begun on an older offer must end there.
+            key(hub, n, revision) {
                 val text = remember { TelemetryText() }
-                Text(Tr.t(n.text), Modifier.weight(1f).observeNotice(text, hub, n), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp,
+                val check = rememberNoticeDraw(text, hub, n, revision)
+                Text(Tr.t(n.text), Modifier.weight(1f).observeNotice(text, check), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp,
                     lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, onTextLayout = text::measured)
+                Spacer(Modifier.width(8.dp))
+                DText(Tr.t(n.off.ifEmpty { "Turn off" }), dcs.primary, 13, Modifier.testTag("telemetry.off").noticeClick(check) { DataClient.telemetryAct("off") }.padding(horizontal = 4.dp, vertical = 4.dp), bold = true, lines = 1)
+                DText(Tr.t(n.settings.ifEmpty { "Settings" }), dcs.onSurfaceVariant, 13, Modifier.testTag("telemetry.settings").noticeClick(check, onClick = settings).padding(horizontal = 4.dp, vertical = 4.dp), lines = 1)
+                Box(Modifier.size(28.dp).noticeClick(check, close = true) { DataClient.telemetryAct("close") }.testTag("telemetry.close"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, Msg.common_close, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
             }
-            Spacer(Modifier.width(8.dp))
-            DText(Tr.t(n.off.ifEmpty { "Turn off" }), dcs.primary, 13, Modifier.testTag("telemetry.off").clickable { DataClient.telemetryAct("off") }.padding(horizontal = 4.dp, vertical = 4.dp), bold = true, lines = 1)
-            DText(Tr.t(n.settings.ifEmpty { "Settings" }), dcs.onSurfaceVariant, 13, Modifier.testTag("telemetry.settings").clickable(onClick = settings).padding(horizontal = 4.dp, vertical = 4.dp), lines = 1)
-            Box(Modifier.size(28.dp).clickable { DataClient.telemetryAct("close") }.testTag("telemetry.close"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, Msg.common_close, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
         }
         DLine()
     }

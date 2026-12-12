@@ -108,7 +108,7 @@ class TelemetryVisibilityTest {
         link.placed(card)
         val queue = mutableListOf<Runnable>()
         var shown = 0
-        val check = NoticeDraw({ !link.covers(line) }) { shown++ }
+        val check = NoticeDraw({ !link.covers { it.overlaps(line) } }) { shown++ }
         check.drawn(queue::add)
         card.bounds = Rect(16f, 50f, 344f, 88f) // live coordinates before the next placement callback
         queue.removeAt(0).run()
@@ -137,6 +137,58 @@ class TelemetryVisibilityTest {
         check.drawn(queue::add)
         queue.single().run()
         assertEquals(1, shown)
+    }
+
+    @Test fun closeRequiresTheCurrentExposedDrawButOffAndSettingsDoNot() {
+        var current = true
+        var visible = false
+        var shown = 0
+        val queue = mutableListOf<Runnable>()
+        val check = NoticeDraw({ visible }, { current }) { shown++ }
+        check.drawn(queue::add)
+        assertFalse(check.allows(requiresExposure = true))
+        assertTrue(check.allows(requiresExposure = false))
+        visible = true
+        assertFalse(check.allows(requiresExposure = true)) // removal is not a draw
+        check.drawn(queue::add)
+        assertTrue(check.allows(requiresExposure = true))
+        queue.removeAt(0).run()
+        assertEquals(1, shown)
+        assertTrue(check.allows(requiresExposure = true)) // still closable after shown
+        visible = false
+        assertFalse(check.allows(requiresExposure = true))
+        check.drawn(queue::add)
+        visible = true
+        assertFalse(check.allows(requiresExposure = true))
+        check.drawn(queue::add)
+        assertTrue(check.allows(requiresExposure = true))
+        assertTrue(queue.isEmpty())
+        current = false // replacement before recomposition
+        assertFalse(check.allows(requiresExposure = true))
+        assertFalse(check.allows(requiresExposure = false))
+        check.dispose()
+        current = true
+        assertFalse(check.allows(requiresExposure = true))
+        assertFalse(check.allows(requiresExposure = false))
+    }
+
+    @Test fun downloadGapAndButtonAreCoveredIndependentlyOfTheMessage() {
+        val downloads = NoticeOverlay { false }
+        val overlays = NoticeOverlays(NoticeOverlay { false }, downloads, NoticeOverlay { false })
+        val clip = Rect(0f, 0f, 360f, 278f)
+        val card = Card(Rect(12f, 22f, 348f, 160f))
+        val close = Offset(334f, 82f)
+        downloads.placed(card)
+        assertFalse(overlays.exposesButton(Offset(326f, 82f), clip)) // between the two Cancels
+        assertFalse(overlays.exposesButton(close, clip))
+        card.bounds = Rect(300f, 22f, 348f, 160f)
+        downloads.placed(card)
+        assertTrue(overlays.exposes(listOf(Rect(12f, 55f, 140f, 73f)), clip, Offset.Zero))
+        assertFalse(overlays.exposesButton(close, clip))
+        assertTrue(overlays.exposesButton(Offset(190f, 82f), clip)) // Turn off
+        downloads.dispose()
+        assertTrue(overlays.exposesButton(close, clip))
+        assertFalse(overlays.exposesButton(close, Rect(0f, 0f, 360f, 48f)))
     }
 
     @Test fun drawnAndStillVisible() {

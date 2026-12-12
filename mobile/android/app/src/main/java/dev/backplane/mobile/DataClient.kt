@@ -500,6 +500,7 @@ object DataClient {
                 val wsMs = if (wakeStartMs > 0L) android.os.SystemClock.elapsedRealtime() - wakeStartMs else 0L
                 wakeLog("ws_connected", "ms=$wsMs epoch=$hubEpoch hello_seq=${o.optLong("seq", 0L)} shell_seq=$shellSeq open=${open ?: ""}")
                 scope.launch { synchronise(g) }
+                loadTelemetryNotice(g)   // independent of shell, lists and the open thread catching up
                 scope.launch { Clones.reconcile() }   // a clone followed across the reconnect: its pushes meanwhile were missed
                 heardOffer(o.optString("hubOffer"))
                 noProvider = DNoProvider.of(o.opt("noProvider"))
@@ -674,7 +675,6 @@ object DataClient {
                         launch { runCatching { if (has("bots")) loadBots() } }
                         launch { runCatching { loadLocks() } }
                         launch { runCatching { loadStar() } }
-                        launch { runCatching { loadTelemetryNotice(g) } }
                         launch { loadHistory() }
                         launch { Swarms.load() }
                         launch { syncPush() }
@@ -698,7 +698,6 @@ object DataClient {
                         launch { runCatching { if (has("bots")) loadBots() } }
                         launch { runCatching { loadLocks() } }
                         launch { runCatching { loadStar() } }
-                        launch { runCatching { loadTelemetryNotice(g) } }
                         launch { loadHistory() }
                         launch { Swarms.load() }
                         launch { loadSections() }
@@ -890,11 +889,17 @@ object DataClient {
         telemetryNotice = next
         noticeRevision++
     }
-    private suspend fun loadTelemetryNotice(g: Int) {
+    private fun loadTelemetryNotice(g: Int) {
         if (g != gen || !has("telemetryNotice")) return
         val read = ++noticeRead
-        val next = DTelemetryNotice.of(call("telemetry.notice").optJSONObject("notice"))
-        if (g == gen && read == noticeRead) updateTelemetryNotice(next)
+        scope.launch {
+            DTelemetryNotice.refresh(
+                current = { g == gen && read == noticeRead && conn == Conn.ONLINE && has("telemetryNotice") },
+                request = { call("telemetry.notice") },
+                accept = ::updateTelemetryNotice,
+                pause = ::delay,
+            )
+        }
     }
     private val noticeShown = mutableSetOf<String>()   // tokens whose "shown" went this app session
     /** The strip is on screen: "shown" once per token per app session (it lets the hub start sending). */
@@ -2338,6 +2343,27 @@ data class DTelemetryNotice(val token: String, val text: String, val off: String
             if (o == null) return null
             val n = DTelemetryNotice(o.optString("token"), o.optString("text"), o.optString("off"), o.optString("settings"))
             return if (n.token.isNotEmpty() && n.text.isNotEmpty()) n else null
+        }
+        // Retry only failed reads. A successful null is final, and a push or dismissal
+        // during the wait or the request owns the strip from then on.
+        internal suspend fun refresh(
+            current: () -> Boolean,
+            request: suspend () -> JSONObject,
+            accept: (DTelemetryNotice?) -> Unit,
+            pause: suspend (Long) -> Unit,
+        ) {
+            for (wait in longArrayOf(0, 1_000, 4_000)) {
+                if (wait > 0) pause(wait)
+                if (!current()) return
+                val reply = try { request() } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (!current()) return
+                    continue
+                }
+                if (current()) accept(of(reply.optJSONObject("notice")))
+                return
+            }
         }
         /** telemetry.notice.act's params: shown, close or off */
         fun act(token: String, action: String): JSONObject = JSONObject().put("token", token).put("action", action)
