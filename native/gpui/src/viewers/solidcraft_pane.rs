@@ -1727,6 +1727,33 @@ impl Drop for SolidCraftPane {
     }
 }
 
+fn install_offer() -> Stateful<Div> {
+    div().id("solidcraft-offer")
+        .absolute()
+        .inset_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap_2()
+        .px_6()
+        .overflow_y_scroll()
+        .whitespace_normal()
+}
+
+fn install_action(id: &'static str) -> Stateful<Div> {
+    div().id(id).max_w_full().text_center().px_3().py_1().border_1().cursor_pointer()
+}
+
+// In a centered column the flex row can take its full 380 px even in a narrower pane.
+// Give it a definite width to shrink within, so the label wraps beside the fixed tick.
+fn native_always_slot() -> Div {
+    div().w_full().flex().justify_center()
+}
+
+fn native_always_row() -> Stateful<Div> {
+    div().id("solidcraft-native-always").min_w_0().max_w(px(380.)).flex().items_center().gap_2()
+}
+
 impl Render for SolidCraftPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         prof!("ui.viewer.solidcraft");
@@ -1773,19 +1800,15 @@ impl Render for SolidCraftPane {
                     .into_any_element(),
             ),
             PaneStatus::NotInstalled => Some(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .items_center()
-                    .justify_center()
-                    .px_6()
+                install_offer()
                     .bg(c("view"))
                     .text_color(c("dim"))
+                    // Center while there is room. When the copy wraps past the pane height,
+                    // both spacers collapse so scrolling starts at the top of the offer.
+                    .child(div().flex_1())
                     .child(
                         div()
+                            .text_center()
                             .text_color(c("text"))
                             .child(trs("SolidCraft is not installed.")),
                     )
@@ -1798,16 +1821,12 @@ impl Render for SolidCraftPane {
                     )
                     .child(
                         crate::ui::with_rect(
-                            div().id("solidcraft-install"),
+                            install_action("solidcraft-install"),
                             || "solidcraft:install".to_string(),
                         )
-                        .px_3()
-                        .py_1()
-                        .border_1()
                         .border_color(c("accent"))
                         .bg(c("accent"))
                         .text_color(c("on-accent"))
-                        .cursor_pointer()
                         .child(trs("Install SolidCraft"))
                         .on_click(cx.listener(|this, _, _, cx| this.install(cx))),
                     )
@@ -1815,31 +1834,22 @@ impl Render for SolidCraftPane {
                     .child(div().text_size(crate::scale::tpx(12.)).child(trs("or")))
                     .child(
                         crate::ui::with_rect(
-                            div().id("solidcraft-view-native"),
+                            install_action("solidcraft-view-native"),
                             || "solidcraft:view_native".to_string(),
                         )
-                        .px_3()
-                        .py_1()
-                        .border_1()
                         .border_color(c("line"))
                         .bg(c("raise"))
                         .text_color(c("text"))
-                        .cursor_pointer()
                         .hover(|s| s.bg(c("panel")))
                         .child(trs("View directly in Backplane instead"))
                         .on_click(cx.listener(|this, _, _, cx| cx.emit(SolidCraftEvent::ViewNative(this.native_always)))),
                     )
                     .child({
                         let on = self.native_always;
-                        crate::ui::with_rect(
-                            div().id("solidcraft-native-always"),
+                        let row = crate::ui::with_rect(
+                            native_always_row(),
                             || "solidcraft:native_always".to_string(),
                         )
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        // one column with the words above it: in a narrow pane the line wraps instead of running past the pane's edge
-                        .max_w(px(380.))
                         .text_size(crate::scale::tpx(12.))
                         .cursor_pointer()
                         .child(
@@ -1857,8 +1867,10 @@ impl Render for SolidCraftPane {
                                 .child(if on { "✓" } else { "" }),
                         )
                         .child(div().min_w_0().child(trs("Always view parts in Backplane (change it in Settings › CAD)")))
-                        .on_click(cx.listener(|this, _, _, cx| { this.native_always = !this.native_always; cx.notify(); }))
+                        .on_click(cx.listener(|this, _, _, cx| { this.native_always = !this.native_always; cx.notify(); }));
+                        native_always_slot().child(row)
                     })
+                    .child(div().flex_1())
                     .into_any_element(),
             ),
             PaneStatus::Installing { done, total } => {
@@ -3026,6 +3038,86 @@ mod tests {
         for st in [PaneStatus::NotInstalled, PaneStatus::Stopped, PaneStatus::Failed("x".into()), PaneStatus::Starting("x".into()), PaneStatus::Unresponsive("x".into()), PaneStatus::Installing { done: 1, total: 2 }] {
             assert!(!window_tools(&st), "{st:?}");
         }
+    }
+
+    // Exercise the same GPUI styles without a window. Text leaves take the available
+    // wrap width and a whole number of scaled lines, as in the timeline layout tests.
+    fn install_offer_layout(w: f32, h: f32, scale: f32, label_width: f32) -> std::collections::HashMap<String, TestNodeLayout> {
+        fn node(tag: &str, mut el: impl Styled, children: Vec<TestLayoutNode>) -> TestLayoutNode {
+            let mut style = Style::default();
+            style.refine(el.style());
+            TestLayoutNode::Container { tag: Some(tag.into()), style, children }
+        }
+        let text = |tag: &str, width: f32| TestLayoutNode::Leaf {
+            tag: Some(tag.into()),
+            style: Style::default(),
+            measure: Box::new(move |known, avail| {
+                let natural = px(width * scale);
+                let wrap = known.width.unwrap_or(match avail.width {
+                    AvailableSpace::Definite(w) => w,
+                    _ => natural,
+                });
+                let used = natural.min(wrap).max(px(1.));
+                size(used.ceil(), px(20. * scale * (natural / used).ceil()))
+            }),
+        };
+        let row = node("row", native_always_row(), vec![
+            node("tick", div().size(px(14.)).flex_none(), vec![]),
+            node("words", div().min_w_0(), vec![text("label", label_width)]),
+        ]);
+        let mut offer = install_offer();
+        assert_eq!(offer.style().overflow.y, Some(Overflow::Scroll));
+        let offer = node("offer", offer, vec![
+            node("top", div().flex_1(), vec![]),
+            node("heading", div(), vec![text("title", 167.)]),
+            node("description", div().max_w(px(380.)), vec![text("details", 570.)]),
+            node("install", install_action("solidcraft-install"), vec![text("primary", 107.)]),
+            node("or", div(), vec![text("separator", 13.)]),
+            node("view", install_action("solidcraft-view-native"), vec![text("secondary", 224.)]),
+            node("slot", native_always_slot(), vec![row]),
+            node("bottom", div().flex_1(), vec![]),
+        ]);
+        let pane = node("pane", div().relative().w(px(w)).h(px(h)).border_2(), vec![offer]);
+        compute_test_layout(pane, size(px(w), px(h)).into(), px(16.)).1
+    }
+
+    #[test]
+    fn always_label_wraps_inside_the_mech_pane() {
+        // 800x600 and 1280x720 viewer-mech panes. The tick and gap take 22 px.
+        for (w, h, expected) in [(323., 442., 271.), (583., 562., 380.)] {
+            let m = install_offer_layout(w, h, 1., 370.);
+            let row = m["row"].bounds;
+            let label = m["label"].bounds;
+            assert_eq!(row.size.width, px(expected));
+            assert!(row.left() >= px(26.) && row.right() <= px(w - 26.));
+            assert_eq!(label.left(), m["tick"].bounds.right() + px(8.));
+            assert_eq!(label.right(), row.right());
+            assert_eq!(label.size.height, px(40.));
+            assert_eq!(label.size.height, row.size.height);
+            assert!(row.bottom() <= m["offer"].bounds.bottom());
+            assert!((m["top"].bounds.size.height - m["bottom"].bounds.size.height).abs() <= px(1.));
+        }
+    }
+
+    #[test]
+    fn large_text_and_longer_copy_keep_both_actions_in_the_scroll_range() {
+        let m = install_offer_layout(220., 240., 1.6, 510.);
+        let b = |name: &str| m[name].bounds;
+        assert!(b("title").top() >= b("offer").top());
+        assert!(b("install").top() >= b("details").bottom());
+        assert!(b("view").top() >= b("install").bottom());
+        assert!(b("row").top() >= b("view").bottom());
+        for (parent, child) in [("install", "primary"), ("view", "secondary"), ("row", "label")] {
+            let (action, text) = (b(parent), b(child));
+            assert!(action.left() >= b("slot").left() && action.right() <= b("slot").right());
+            assert!(text.size.height > px(32.));
+            assert!(text.left() >= action.left() && text.right() <= action.right());
+            assert!(text.top() >= action.top() && text.bottom() <= action.bottom());
+        }
+        // GPUI scrolls by the extent of the direct children less the viewport.
+        let travel = b("bottom").bottom() - b("top").top() - b("offer").size.height;
+        assert!(b("row").bottom() > b("offer").bottom());
+        assert!(b("row").bottom() - travel <= b("offer").bottom());
     }
 
     #[test]
