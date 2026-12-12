@@ -11,6 +11,7 @@ import os, sys, re, json, time, shutil, subprocess, argparse, glob, urllib.reque
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 sys.path.insert(0, HERE)
 import android_check as ck
+from xml.etree.ElementTree import ParseError
 
 ap = argparse.ArgumentParser()
 ap.add_argument('--out', required=True); ap.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL', 'emulator-5554')); ap.add_argument('--apk', default='')
@@ -36,27 +37,32 @@ def adb(*a, t=60, text=True):
     r = subprocess.run([A.adb, '-s', A.serial, *a], capture_output=True, text=text, timeout=t)
     return r.stdout if text else r.stdout
 def sh(c, t=60): return adb('shell', c, t=t)
-def dump():
-    for _ in range(4):
-        x = adb('exec-out', 'uiautomator', 'dump', '--windows', '/dev/tty', t=60)
-        if x and '<displays' in x: return x[x.index('<?xml'):x.rindex('</displays>') + len('</displays>')] if '<?xml' in x else x[x.index('<displays'):x.rindex('</displays>') + 11]
-        time.sleep(0.8)
+def dump(attempts=4, timeout=60):
+    for k in range(attempts):
+        x = adb('exec-out', 'uiautomator', 'dump', '--windows', '/dev/tty', t=timeout)
+        if x and '<displays' in x and '</displays>' in x: return x[x.index('<?xml'):x.rindex('</displays>') + len('</displays>')] if '<?xml' in x else x[x.index('<displays'):x.rindex('</displays>') + 11]
+        if k + 1 < attempts: time.sleep(0.8)
     return ''
 def shot(path):
     b = subprocess.run([A.adb, '-s', A.serial, 'exec-out', 'screencap', '-p'], capture_output=True, timeout=60).stdout
-    if b[:4] == b'\x89PNG': open(path, 'wb').write(b)
+    if b[:4] != b'\x89PNG': raise OSError('no PNG from screencap')
+    with open(path, 'wb') as f: f.write(b)
 
 STATE = {'size': None, 'dpi': 160}
-def tree():
-    x = dump()
+def tree(**opts):
+    x = dump(**opts)
     return x, (ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None)
 def app_nodes(t):
     return [n for w in t['windows'] if w['pkg'] == A.pkg for n in w['nodes']] if t else []
+def visible(n):
+    l, top, r, bottom = n['b']
+    return r > l and bottom > top
+
 def find(t, rx, project_row=False):
     for w in reversed(t['windows'] if t else []):
         if w['pkg'] != A.pkg: continue
         for n in reversed(w['nodes']):
-            if n['b'][2] <= n['b'][0] or n['b'][3] <= n['b'][1]: continue
+            if not visible(n): continue
             if rx == 'EditText':
                 if n.get('edit'): return n
                 continue
@@ -76,7 +82,7 @@ def hub_picker(t):
                     row['parent'] == logo['parent'] and row['click'] and row['kids']):
                 return row
 
-def tap_node(n): sh('input tap %d %d' % ((n['b'][0] + n['b'][2]) // 2, (n['b'][1] + n['b'][3]) // 2))
+def tap_node(n, t=60): sh('input tap %d %d' % ((n['b'][0] + n['b'][2]) // 2, (n['b'][1] + n['b'][3]) // 2), t=t)
 def foreground():
     return A.pkg in sh('dumpsys activity activities | grep -m1 topResumedActivity')
 def launch():
@@ -147,24 +153,176 @@ def advance_threads(t):
             return
     swipe_up()
 
-def run_steps(steps):
-    for st in steps:
+def on_thread(t, title):
+    # The first TextView is the toolbar title. A matching message lower down is not enough.
+    if not t or sum(w['pkg'] == A.pkg for w in t['windows']) != 1: return False
+    header = next((n for n in app_nodes(t) if n['cls'].endswith('.TextView')), None)
+    return header is not None and header['text'] == title and visible(header)
+
+def run_steps(sc, attempt):
+    for st in sc['steps']:
         if 'tap' in st or 'reveal' in st or 'hub_picker' in st:
-            n = locate(st)
+            if sc.get('composer') and st.get('tap') in ('EditText', '^Send$'):
+                # Check the same snapshot we tap, before typing and again after hiding the IME.
+                _, t = tree()
+                if not on_thread(t, sc['composer']): raise ValueError('expected ' + sc['composer'])
+                field = find(t, 'EditText')
+                if not field or field['value'] != attempt.get('sample', ''): raise ValueError('unexpected draft')
+                if find(t, '^working$') or find(t, '^Stop$') or not find(t, '^Send$'): raise ValueError('composer not idle')
+                n = find(t, st['tap'])
+                if st['tap'] == '^Send$': attempt['sent'] = True
+            else:
+                n = locate(st)
             if not n: return 'control not found: ' + (st.get('tap') or st.get('reveal') or 'hub picker')
             if 'reveal' not in st: tap_node(n)
             time.sleep(0.3)
         elif 'wait' in st: time.sleep(st['wait'] / 1000)
-        elif 'type' in st: sh("input text '%s'" % st['type'].replace(' ', '%s').replace("'", '')); time.sleep(0.4)
+        elif 'type' in st:
+            attempt['sample'] = st['type']
+            sh("input text '%s'" % st['type'].replace(' ', '%s').replace("'", '')); time.sleep(0.4)
         elif 'hide_keyboard' in st:
             if keyboard_up(): sh('input keyevent KEYCODE_BACK'); time.sleep(0.6)
         elif 'link' in st: open_link('pair', hub_link())
     return None
 
+def cleanup(sc, attempt):
+    # Only act on our thread. Poll fresh snapshots even if settle or the screenshot failed.
+    # Limit both the poll count and the time ADB can spend inside this cleanup.
+    deadline = time.monotonic() + 20
+    remaining = lambda: max(0.1, deadline - time.monotonic())
+    need_stop = attempt.get('sent')
+    stop_rx = sc['after'][0]['tap'] if need_stop else '^Stop$'
+    deleted = False
+    error = 'could not verify ' + sc['composer']
+    for k in range(6):
+        if k: time.sleep(0.4)
+        if time.monotonic() >= deadline: break
+        try: _, t = tree(attempts=1, timeout=remaining())
+        except ParseError: continue
+        if not on_thread(t, sc['composer']): continue
+        stop = find(t, stop_rx)
+        if stop:
+            if need_stop:
+                tap_node(stop, t=remaining())
+                need_stop = False
+            error = 'Stop did not disappear'
+            continue
+        if find(t, '^working$') or not find(t, '^Send$'):
+            error = 'waiting for idle composer with Send'
+            continue
+        field = find(t, 'EditText')
+        if not field or field['value'] is None:
+            error = 'cannot verify empty composer'
+            continue
+        if need_stop:
+            # Send could be late or have missed. Never count the pre-send state as success.
+            error = 'Stop never appeared'
+            if k < 3 or not field['value']: continue
+        if not field['value']: return None
+        if deleted:
+            error = 'draft not cleared'
+            continue
+        if field['value'] != attempt['sample'] or not field['focused']: return 'unexpected or unfocused draft'
+        sh('input keyevent ' + ' '.join(['KEYCODE_DEL'] * len(attempt['sample'])), t=remaining())
+        deleted = True
+        error = 'draft deletion not verified'
+    return error
+
 def swipe_down():
     W, H = STATE['size']; sh('input swipe %d %d %d %d 300' % (W // 2, H * 0.55, W // 2, H * 0.95))   # inside the list: a drag that starts on the header does not scroll it
 def swipe_up():
     W, H = STATE['size']; sh('input swipe %d %d %d %d 300' % (W // 2, H * 0.8, W // 2, H * 0.4))   # from 0.9 of a 640 dp screen it starts under a page's scroller (Settings: its bottom padding and the nav bar)
+
+def page_key(t):
+    return [(n['text'], n['b']) for n in app_nodes(t)]   # ignore the status bar clock
+
+def vertical_list(t):
+    return next((n for n in app_nodes(t) if n['scroll'] and 'Horizontal' not in n['cls'] and visible(n)), None)
+
+def drag_list(node, down=False):
+    l, top, r, bottom = node['b']
+    x = (l + r) // 2
+    inset = max(1, (bottom - top) // 10)
+    start, end = bottom - inset, top + inset
+    if down: start, end = end, start
+    sh('input swipe %d %d %d %d 400' % (x, start, x, end))
+
+def pair_at_top(t):
+    title, form = find(t, '^Pair your computer$'), vertical_list(t)
+    # The form has top padding. A title clipped against the scroller is not the top.
+    return title and (not form or title['b'][1] > form['b'][1])
+
+def pair_top(x, t):
+    # Reaching the toggle on a short screen can already have scrolled the form.
+    # Rewind the expanded form, keeping this dump as page one.
+    for _ in range(3):
+        if not t or pair_at_top(t): break
+        form = vertical_list(t)
+        if form: drag_list(form, down=True)
+        else: swipe_down()
+        time.sleep(0.7)
+        prev = page_key(t)
+        x, t = tree()
+        if page_key(t) == prev: break
+    return x, t
+
+def short_code_fields(t):
+    # The link field precedes the toggle. On the last page both can be above the viewport.
+    toggle, connect = find(t, '^Type a short code$'), find(t, '^Connect$')
+    if not toggle and (find(t, '^Paste$') or not connect): return False
+    return len({tuple(n['b']) for n in app_nodes(t) if n['edit'] and n['enabled'] and visible(n)
+                and (not toggle or n['i'] > toggle['i']) and (not connect or n['i'] < connect['i'])}) >= 2
+
+def next_page(sc, t):
+    if sc['name'] in ('pair-code', 'pair-start', 'thread-viewer'):
+        node = vertical_list(t)
+        if sc['name'] == 'thread-viewer':
+            # Files is a LazyColumn below the path, sometimes exposed as a plain View.
+            nodes = app_nodes(t)
+            node = next((b for a, b in zip(nodes, nodes[1:]) if a['text'] == '/' and visible(b)), node)
+            readme = find(t, '^readme[.]txt$')
+            if not node or (not node['scroll'] and readme and readme['b'][3] < node['b'][3]): return False
+        if node: drag_list(node); return True
+        if sc['name'] == 'pair-start' and t['win'][0] < t['win'][1]: return False
+    swipe_up()
+    return True
+
+def capture(sc, d, findings, seen):
+    name = sc['name']
+    def missing(text, detail):
+        findings.append({'rule': 'missing', 'scenario': name, 'text': text, 'detail': detail})
+    x = settle(sc.get('settle', False))
+    t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
+    if name == 'pair-code': x, t = pair_top(x, t)
+    if not t: raise ValueError('no view tree')
+    with open(os.path.join(d, 'trees', name + '.xml'), 'w') as f: f.write(x)
+    try: shot(os.path.join(d, 'shots', name + '.png'))
+    except (OSError, subprocess.SubprocessError) as e: missing('screenshot', str(e))
+    if sc.get('keyboard'):
+        if not keyboard_up(): missing('keyboard', 'IME is not shown')
+        field = find(t, 'EditText')
+        sample = next(st['type'] for st in sc['steps'] if 'type' in st)
+        if not field or field['value'] != sample: missing('draft', 'expected the exact sample in the composer')
+    pages = [t]
+    while True:
+        pg = pages[-1]
+        for f in ck.check(pg, dict(sc, text=[])):
+            key = (f['rule'], f['scenario'], f['text'])
+            if key not in seen: seen.add(key); findings.append(f)
+        if not sc.get('scroll') or len(pages) >= A.pages or not next_page(sc, pg): break
+        time.sleep(0.7); _, p = tree()
+        if not p or page_key(p) == page_key(pg): break
+        pages.append(p)
+    have = {n['text'].lower() for pg in pages for n in app_nodes(pg) if visible(n)}
+    for want in sc.get('text', []):
+        if want == sc.get('composer'):
+            if not on_thread(t, want): missing(want, 'wrong thread title')
+        elif name == 'pair-code' and want == 'Pair your computer':
+            if not pair_at_top(t): missing(want, 'title not at the top of the first page')
+        elif want.lower() not in have: missing(want, 'text not in the view tree')
+    if name == 'pair-code':
+        if not any(short_code_fields(pg) for pg in pages): missing('short code inputs', 'expected address and code fields')
+    return len(pages)
 
 def run_combo(size, orient, font):
     tag = '%s-%s-f%g' % (size['name'], orient, font); d = os.path.join(OUT, tag); shutil.rmtree(d, ignore_errors=True)
@@ -194,41 +352,26 @@ def run_combo(size, orient, font):
             if not err:
                 paired = bool(to_home())
                 if not paired: err = 'could not return to home'
-        err = err or run_steps(sc['steps'])
-        x = settle(sc.get('settle', False))
-        t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
-        if err or not t:
-            findings.append({'rule': 'no-frame', 'scenario': sc['name'], 'text': sc['name'], 'detail': err or 'no view tree'}); continue
-        open(os.path.join(d, 'trees', sc['name'] + '.xml'), 'w').write(x); shot(os.path.join(d, 'shots', sc['name'] + '.png'))
-        if sc.get('keyboard') and not keyboard_up():
-            findings.append({'rule': 'missing', 'scenario': sc['name'], 'text': 'keyboard', 'detail': 'IME is not shown'})
-        pages = [t]
-        if sc.get('scroll'):
-            key = lambda p: [(n['text'], n['b']) for n in app_nodes(p)]   # the app's own nodes: the status bar's clock changes
-            last = key(t)
-            for _ in range(A.pages - 1):
-                swipe_up(); time.sleep(0.7); x2 = dump(); p2 = ck.parse(x2, A.pkg, STATE['dpi'], STATE['size']) if x2 else None
-                if not p2 or key(p2) == last: break
-                last = key(p2); pages.append(p2)
-        for k, pg in enumerate(pages):
-            for f in ck.check(pg, dict(sc, name=sc['name'], text=[])):
-                key = (f['rule'], f['scenario'], f['text'])
-                if key not in seen: seen.add(key); findings.append(f)
-        have = {n['text'].lower() for pg in pages for n in app_nodes(pg)}   # a text may be on any page of a scrolling screen
-        for want in sc.get('text', []):
-            if want.lower() not in have: findings.append({'rule': 'missing', 'scenario': sc['name'], 'text': want, 'detail': 'text not in the view tree'})
-        # Drafts persist by thread id across relaunch and unpair. Erase only our
-        # exact sample after measuring it so the next combo types into an empty field.
-        if sc.get('keyboard'):
-            field = find(t, 'EditText')
-            sample = next(st['type'] for st in sc['steps'] if 'type' in st)
-            if field and field['text'] == sample and keyboard_up():
-                sh('input keyevent ' + ' '.join(['KEYCODE_DEL'] * len(sample)))
-        # A long stand-in turn outlives this scenario and would replace Send in the next combo.
-        if sc.get('after'):
-            err = run_steps(sc['after'])
-            if err: findings.append({'rule': 'missing', 'scenario': sc['name'], 'text': 'cleanup', 'detail': err})
-        print('   %-22s %2d pages %4.1fs' % (sc['name'], len(pages), time.time() - t0), flush=True)
+        attempt = {}
+        try:
+            err = err or run_steps(sc, attempt)
+            if err:
+                findings.append({'rule': 'no-frame', 'scenario': sc['name'], 'text': sc['name'], 'detail': err})
+                continue
+            count = capture(sc, d, findings, seen)
+        except (OSError, subprocess.SubprocessError, ParseError, ValueError) as e:
+            detail = 'ADB timeout' if isinstance(e, subprocess.TimeoutExpired) else str(e)
+            findings.append({'rule': 'no-frame', 'scenario': sc['name'], 'text': sc['name'], 'detail': detail})
+            # A known keyboard navigation failure must not mask a failed draft check.
+            if sc.get('keyboard'):
+                findings.append({'rule': 'missing', 'scenario': sc['name'], 'text': 'draft', 'detail': detail})
+            continue
+        finally:
+            if attempt:
+                try: err = cleanup(sc, attempt)
+                except (OSError, subprocess.SubprocessError, ParseError, ValueError) as e: err = str(e)
+                if err: findings.append({'rule': 'missing', 'scenario': sc['name'], 'text': 'cleanup', 'detail': err})
+        print('   %-22s %2d pages %4.1fs' % (sc['name'], count, time.time() - t0), flush=True)
     new, old = ck.split_known(findings, KNOWN)
     json.dump({'size': size['name'], 'orient': orient, 'font': font, 'px': [pw, ph], 'dp': [size['w'], size['h']], 'new': new, 'known': old, 'screens': len(scen_all)}, open(os.path.join(d, 'findings.json'), 'w'), indent=1)
     print('%-8s %-9s f%-4g %dx%d dp %d new, %d known' % (size['name'], orient, font, size['w'], size['h'], len(new), len(old)), flush=True)
