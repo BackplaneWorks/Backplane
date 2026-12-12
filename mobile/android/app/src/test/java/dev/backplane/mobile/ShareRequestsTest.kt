@@ -106,6 +106,48 @@ class ShareRequestsTest {
         assertEquals(0, errors)
     }
 
+    @Test fun returningFromCloneProgressToTheFormRetiresTheOldRowShare() {
+        val row = cache.newFile("part.raw").apply { writeText("row") }
+        for (recomposed in listOf(false, true)) {
+            var displayed: String? = "c1"
+            val leave = shares.enter { displayed == "c1" }
+            shares.send(row.name) { row.inputStream() }
+            queue.removeFirst().run()
+            displayed = null // Back on a cancelled job, or a refresh lost the running job.
+            if (recomposed) leave()
+            finish() // Before the next frame, or after the old origin has left.
+            if (!recomposed) leave()
+            assertTrue(sent.isEmpty())
+            assertTrue(sessions().isEmpty())
+        }
+        shares.enter { true } // Fresh tap on the form.
+        shares.send(row.name) { row.inputStream() }
+        finish()
+        assertEquals("row", sent.single().readText())
+        assertEquals(0, errors)
+    }
+
+    @Test fun cloneRowShareTracksTheDisplayedJobAcrossProgressUpdatesAndRetry() {
+        var job = CloneJob.of(org.json.JSONObject("""{"id":"c1","state":"running","pct":10}"""))!!
+        val id = job.id
+        shares.enter { job.id == id }
+        shares.send("part.raw") { "row".byteInputStream() }
+        queue.removeFirst().run()
+        job = job.copy(pct = 50)
+        finish()
+        val granted = sent.single()
+
+        job = job.copy(state = "cancelled")
+        shares.send("part.raw") { "row".byteInputStream() }
+        queue.removeFirst().run()
+        job = job.copy(id = "c2", state = "running", pct = 0) // Try again before recomposition.
+        finish()
+        assertEquals(listOf(granted), sent)
+        assertEquals(setOf(granted.parentFile), sessions())
+        assertEquals("row", granted.readText())
+        assertEquals(0, errors)
+    }
+
     @Test fun dismissingARowStopsItsCopyButNotANewerShare() {
         var present = true
         val input = "row".byteInputStream()

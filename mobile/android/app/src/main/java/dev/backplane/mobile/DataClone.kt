@@ -107,7 +107,8 @@ internal fun CloneBody(ask: CloneAsk?, opened: (String?) -> Unit) {
     var err by remember { mutableStateOf("") }
     var signing by remember { mutableStateOf(false) }
     val repo = cloneRepoArg(picked, typed)
-    val job = Clones.following.takeIf { it.isNotEmpty() }?.let { Clones.jobs[it] }
+    fun displayedJob() = Clones.following.takeIf { it.isNotEmpty() }?.let { Clones.jobs[it] }
+    val job = displayedJob()
 
     // back on the screen, or back online: the job as the hub has it now (its pushes may have gone by meanwhile)
     LaunchedEffect(Clones.following, DataClient.conn, DataClient.foreground) { if (DataClient.foreground) Clones.reconcile() }
@@ -128,6 +129,8 @@ internal fun CloneBody(ask: CloneAsk?, opened: (String?) -> Unit) {
     ShareOrigin { browsing }
     androidx.activity.compose.BackHandler(browsing) { browsing = false }
     if (browsing) { FolderBrowser(dest?.parent?.ifEmpty { null } ?: dest?.defaultParent?.ifEmpty { null }, Msg.android_clone_folder_use, "clone.parent.use") { parent = it; browsing = false }; return }
+    // Back or a status refresh can reveal the form before the next frame. Progress updates keep the same id.
+    ShareOrigin { displayedJob()?.id }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (job != null) { CloneProgress(job, signing, { signing = it }, opened) { picked = null; typed = job.repo; Clones.following = "" }; return@Column }
         DField(typed, { typed = it; picked = null; name = null; err = "" }, Msg.android_clone_repo_hint, Modifier.testTag("clone.repo"), mono = true)
