@@ -26,6 +26,10 @@ pub struct Made {
 pub fn read_board(bytes: &[u8], models: &Path) -> Result<Board, String> {
     if crate::files::altium::is_cfb(bytes) { crate::files::altium::board3d::board(bytes, models) } else { parse::board(bytes) }
 }
+/// Footprints-only fast path for cached 3D board opens and prewarm: skips tracks, vias, zones, pads, and silkscreen for `.kicad_pcb`.
+pub fn read_board_footprints(bytes: &[u8], models: &Path) -> Result<Board, String> {
+    if crate::files::altium::is_cfb(bytes) { crate::files::altium::board3d::board(bytes, models) } else { parse::board_footprints(bytes) }
+}
 /// Where the part models a board carries are written out (the models cache's `embedded`).
 fn models_dir() -> PathBuf { super::models::Cache::standard().embedded_dir() }
 
@@ -51,7 +55,7 @@ pub fn board_budget(b: &Board) -> usize {
     if parts > 150 { mesh::MOST_TRIS_WITH_PARTS } else { mesh::MOST_TRIS }
 }
 /// `board_model`, kept by the file's content in `dir` across restarts, worktrees and saved versions: the solid and the seat are read back
-/// (Thunderscope: 1.7 s to mesh, a few ms to read 6 MB), the board parsed again (its parts are planned from it). A model read back has no
+/// (Thunderscope: 1.7 s to mesh, a few ms to read 6 MB), and only the board's footprints are parsed to plan its parts. A model read back has no
 /// `layers` (they make the board's own GLB, kept the first time: `want_layers` says one is needed and nothing is read back then).
 pub fn board_model_kept(bytes: &[u8], dir: &Path, want_layers: bool) -> Result<Made, String> { board_model_kept_in(bytes, dir, want_layers, &models_dir()) }
 /// `board_model_kept`, a board's own models written into `models`.
@@ -62,7 +66,7 @@ pub fn board_model_kept_in(bytes: &[u8], dir: &Path, want_layers: bool, models: 
     if !want_layers {
         if let Some((so, seat)) = std::fs::read(&file).ok().and_then(|b| read_kept(&b)) {
             let t = Instant::now();
-            let board = read_board(bytes, models)?;
+            let board = read_board_footprints(bytes, models)?;
             return Ok(Made { plot: solid::plot(Some(so)), board, seat, layers: vec![], ms: (t.elapsed().as_secs_f64() * 1000.0, 0.0) });
         }
     }
@@ -153,7 +157,8 @@ fn zig(d: u32) -> u32 { (d << 1) ^ 0u32.wrapping_sub(d >> 31) }
 fn num(o: &mut Vec<u8>, mut z: u32) { while z >= 128 { o.push((z & 127) as u8 | 128); z >>= 7 } o.push(z as u8) }
 /// Triangles of integers in the `mesh` format (solid.rs `of`): the colour XOR the one before, then each corner's deltas, zigzag varints.
 pub fn encode(ts: impl Iterator<Item = ([i32; 9], u32)>) -> (u32, Vec<u8>) {
-    let (mut d, mut n, mut c, mut p) = (Vec::new(), 0u32, 0u32, [0u32; 3]);
+    let cap = ts.size_hint().0.saturating_mul(14).min(64 << 20);
+    let (mut d, mut n, mut c, mut p) = (Vec::with_capacity(cap), 0u32, 0u32, [0u32; 3]);
     for (t, color) in ts {
         num(&mut d, color ^ c); c = color; n += 1;
         for k in 0..3 { for a in 0..3 { let v = t[3 * k + a] as u32; num(&mut d, zig(v.wrapping_sub(p[a]))); p[a] = v; } }
@@ -245,7 +250,7 @@ pub fn model_jobs(b: &Board, resolve: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(
 /// opened and converts them itself, with every worker (the models not started yet are let go at once).
 pub fn prewarm(bytes: &[u8], path: &str, kicad_cli: &str, tools: &[super::super::stepglb::Mesher], cache: &super::models::Cache, stop: &std::sync::atomic::AtomicBool) -> Result<(usize, usize, f64), String> {
     let t = Instant::now();
-    let b = read_board(bytes, &cache.embedded_dir())?;
+    let b = read_board_footprints(bytes, &cache.embedded_dir())?;
     let env = super::models::Env::system((!kicad_cli.is_empty()).then(|| Path::new(kicad_cli)));
     let dir = board_dir(path);
     let emb = super::models::embedded(bytes, &cache.embedded_dir());
@@ -475,6 +480,19 @@ mod tests {
         assert_eq!((a.plot.solid, a.seat), (b.plot.solid, b.seat));
         assert!(!board_model_kept(&bytes, &d, true).unwrap().layers.is_empty(), "made again when its layers are wanted");
         let mut other = bytes.clone(); other.extend(b" "); assert!(!board_model_kept(&other, &d, false).unwrap().layers.is_empty(), "another content is another model");
+    }
+    #[test] fn kept_board_cache_hit_plans_identical_parts() {
+        let d = crate::plat::tmp::uncreated("kept-plan");
+        let bytes = b"(kicad_pcb (general (thickness 1.6)) (gr_rect (start 0 0) (end 20 10) (layer \"Edge.Cuts\") (width 0.1)) (segment (start 1 1) (end 5 5) (width 0.25) (layer \"F.Cu\")) (footprint \"R_0603\" (layer \"F.Cu\") (at 10 5 90) (property \"Reference\" \"R1\" (at 0 -1) (layer \"F.SilkS\") (effects (font (size 1 1)))) (fp_rect (start -1 -0.5) (end 1 0.5) (layer \"F.CrtYd\") (width 0.05)) (model \"R.step\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))) (footprint \"U_QFN\" (layer \"B.Cu\") (at 15 5 0) (property \"Reference\" \"U1\") (fp_rect (start -2 -2) (end 2 2) (layer \"B.Fab\") (width 0.1)) (model \"missing.step\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))))".to_vec();
+        let cold = board_model_kept(&bytes, &d, false).unwrap(); assert!(!cold.layers.is_empty());
+        let warm = board_model_kept(&bytes, &d, false).unwrap(); assert!(warm.layers.is_empty());
+        let resolve = |s: &str| s.ends_with("R.step").then(|| PathBuf::from("/lib/R.step"));
+        let p_cold = plan(&cold.board, cold.seat, &resolve);
+        let p_warm = plan(&warm.board, warm.seat, &resolve);
+        assert_eq!(p_warm, p_cold);
+        assert_eq!(note(&warm.board, &p_warm), note(&cold.board, &p_cold));
+        assert_eq!(p_warm.uses.len(), 1);
+        assert_eq!(p_warm.boxes.len(), 1);
     }
     #[test] fn a_model_encodes_as_the_boards_mesh_does() {
         let t = [Tri3 { a: [0.01, 0.02, 0.03], b: [1.0, 0.0, 0.0], c: [0.0, 1.0, 0.0], color: 0xff0000 }];

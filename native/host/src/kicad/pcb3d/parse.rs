@@ -354,9 +354,7 @@ fn footprint(p: &mut Part, x: &Sx) {
                 "zone" => zone(p, c, &tf),
                 "property" | "fp_text" => {
                     let a = c.get("at");
-                    let s = if n == "property" { c.arg(1) } else { c.arg(2) };
-                    let s = if n == "fp_text" && matches!(c.arg(0), "reference" | "value") && false { s } else { s };
-                    draw(&mut acc, &expand(s, r, v), tf.at(pt(a)), nf(a, 2), c, true);
+                    draw(&mut acc, &expand(c.arg(1), r, v), tf.at(pt(a)), nf(a, 2), c, true);
                 }
                 "fp_text_box" => text_box(&mut acc, c, &tf, true),
                 _ => {}
@@ -455,6 +453,59 @@ fn form(p: &mut Part, bytes: &[u8]) {
         _ if is_gfx(n) => { let l = x.attr("layer"); if Acc::wants(l) { let mut v = vec![]; gfx(&x, &HOME, &mut v); for s in v { p.acc.put(l, s) } } }
         _ => {}
     }
+}
+
+fn is_box_layer(layer: &str) -> bool { matches!(layer, "F.CrtYd" | "B.CrtYd" | "F.Fab" | "B.Fab") }
+
+/// Footprint metadata, 3D model refs, and courtyard/fab geometry only (no pads, copper, mask, silk, or zones).
+fn footprint_only(x: &Sx) -> Footprint {
+    let (tf, at_, rot) = fp_place(x);
+    let side = if x.attr("layer") == "B.Cu" { Side::Bottom } else { Side::Top };
+    let fp_text = |kind: &str| x.args().iter().find(|c| c.name() == "fp_text" && c.arg(0) == kind).map(|c| c.arg(1)).unwrap_or("");
+    let (mut r, mut v) = (prop(x, "Reference"), prop(x, "Value"));
+    if r.is_empty() { r = fp_text("reference") }
+    if v.is_empty() { v = fp_text("value") }
+    let mut acc = Acc::default();
+    let mut models = vec![];
+    for c in x.args() {
+        let n = c.name();
+        if is_gfx(n) {
+            let l = c.attr("layer");
+            if is_box_layer(l) { let mut v = vec![]; gfx(c, &tf, &mut v); for s in v { acc.put(l, s) } }
+        } else {
+            match n {
+                "model" => models.push(model(c)),
+                "property" | "fp_text" => {
+                    if is_box_layer(c.get("layer").arg(0)) {
+                        let a = c.get("at");
+                        draw(&mut acc, &expand(c.arg(1), r, v), tf.at(pt(a)), nf(a, 2), c, true);
+                    }
+                }
+                "fp_text_box" => if is_box_layer(c.get("layer").arg(0)) { text_box(&mut acc, c, &tf, true) },
+                _ => {}
+            }
+        }
+    }
+    let dnp = flag(x, "dnp") || x.get("attr").args().iter().any(|a| a.text() == "dnp");
+    Footprint { reference: r.to_string(), value: v.to_string(), name: x.arg(0).to_string(), at: at_, rot, side, models, courtyard: acc.crtyd, fab: acc.fab, dnp }
+}
+
+fn is_form(f: &[u8], tag: &[u8]) -> bool {
+    let rest = f.strip_prefix(b"(").unwrap_or(b"");
+    let rest = match rest.iter().position(|b| *b > 32) { Some(i) => &rest[i..], None => return false };
+    let Some(after) = rest.strip_prefix(tag) else { return false };
+    after.first().map_or(true, |b| *b <= 32 || matches!(*b, b'(' | b')' | b'"'))
+}
+
+/// Only the board's footprints (placements, 3D model refs, courtyard/fab extents) without parsing tracks, vias, zones, pads, or silkscreen.
+/// Used when the bare-board solid is already cached on disk or when prewarming 3D part models.
+pub fn board_footprints(bytes: &[u8]) -> Result<Board, String> {
+    let head = bytes.iter().position(|c| *c > 32).map(|i| &bytes[i..]).unwrap_or(&[]);
+    if !head.starts_with(b"(kicad_pcb") { return Err("not a kicad_pcb file".into()) }
+    let forms = sexpr::forms(bytes).ok_or_else(|| "the board file is not finished (unbalanced)".to_string())?;
+    let fp_forms: Vec<&[u8]> = forms.into_iter().filter(|f| is_form(f, b"footprint") || is_form(f, b"module")).collect();
+    let footprints: Vec<Footprint> = fp_forms.par_chunks(64).flat_map_iter(|ch| ch.iter().map(|f| footprint_only(&sexpr::parse(f)))).collect();
+    Ok(Board { footprints, ..Board::default() })
 }
 
 /// The board a file holds; Err for a file that is not a whole board (unbalanced, still being written, not a kicad_pcb).
@@ -604,6 +655,36 @@ mod tests {
         let b = pcb("(gr_text \"AB\" (at 5 5) (layer \"F.SilkS\") (effects (font (size 1 1) (thickness 0.15))))"); assert_eq!(b.silk.len(), n);
         let b = pcb("(footprint \"F\" (at 0 0) (property \"Reference\" \"R9\" (at 0 -1 0) (layer \"F.SilkS\") (effects (font (size 1 1)))) (property \"Value\" \"v\" (at 0 1 0) (layer \"F.Fab\") (hide yes) (effects (font (size 1 1)))) (fp_text user \"${REFERENCE}\" (at 0 3 0) (layer \"F.SilkS\") (effects (font (size 1 1)))))");
         assert!(b.silk.len() > 2);
+    }
+    #[test] fn fp_text_renders_reference_value_and_user_silk() {
+        let top_only = pcb("(footprint \"F\" (at 0 0) (fp_text reference \"R7\" (at 0 -2 0) (layer \"F.SilkS\") (effects (font (size 1 1)))))");
+        assert!(!top_only.silk.is_empty(), "legacy fp_text reference must render silkscreen strokes");
+        let b = pcb("(footprint \"F\" (at 0 0) (fp_text reference \"R7\" (at 0 -2 0) (layer \"F.SilkS\") (effects (font (size 1 1)))) (fp_text value \"10k\" (at 0 2 0) (layer \"B.SilkS\") (effects (font (size 1 1)))) (fp_text user \"${REFERENCE}\" (at 0 4 0) (layer \"F.SilkS\") (effects (font (size 1 1)))))");
+        assert_eq!((b.footprints[0].reference.as_str(), b.footprints[0].value.as_str()), ("R7", "10k"));
+        let top_count = b.silk.iter().filter(|(s, _)| *s == Side::Top).count();
+        let bot_count = b.silk.iter().filter(|(s, _)| *s == Side::Bottom).count();
+        assert_eq!(top_count, top_only.silk.len() * 2, "fp_text user ${{REFERENCE}} must expand to R7 and render matching stroke count");
+        assert!(bot_count > 0, "fp_text value on B.SilkS must render bottom silkscreen strokes");
+    }
+    #[test] fn board_footprints_matches_full_board_and_legacy_modules() {
+        assert!(board_footprints(b"(kicad_pcb (version 1)").is_err());
+        assert!(board_footprints(b"(kicad_sch (version 1))").is_err());
+        let modern = b"(kicad_pcb (version 20240108) (segment (start 0 0) (end 1 1) (width 0.2) (layer \"F.Cu\")) (via (at 2 2) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\")) (footprint \"R_0603\" (layer \"F.Cu\") (at 10 20 90) (property \"Reference\" \"R1\" (at 0 -1) (layer \"F.SilkS\") (effects (font (size 1 1)))) (property \"Value\" \"10k\" (at 0 1) (layer \"F.Fab\") (effects (font (size 1 1)))) (fp_rect (start -1 -0.5) (end 1 0.5) (layer \"F.CrtYd\") (width 0.05)) (pad \"1\" smd rect (at -0.5 0 90) (size 0.8 0.8) (layers \"F.Cu\" \"F.Mask\")) (model \"${KICAD10_3DMODEL_DIR}/R.step\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))))";
+        let full = board(modern).unwrap();
+        let fast = board_footprints(modern).unwrap();
+        assert_eq!(fast.footprints, full.footprints);
+        assert!(fast.outline.is_empty() && fast.copper.is_empty() && fast.zones.is_empty() && fast.pads.is_empty() && fast.vias.is_empty() && fast.silk.is_empty() && fast.mask.is_empty());
+        let legacy = b"(kicad_pcb (version 20200101) (segment (start 0 0) (end 1 1) (width 0.2) (layer \"F.Cu\")) (module \"R_0603\" (layer \"B.Cu\") (at 5 6 90) (fp_text reference \"R1\" (at 0 0) (layer \"B.SilkS\") (effects (font (size 1 1)))) (fp_text value \"1k\" (at 0 1) (layer \"B.Fab\") (effects (font (size 1 1)))) (fp_rect (start -1 -1) (end 1 1) (layer \"B.CrtYd\") (width 0.05)) (model \"R.step\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))))";
+        assert_eq!(board_footprints(legacy).unwrap().footprints, board(legacy).unwrap().footprints);
+    }
+    #[test] fn fixture_board_footprints_matches_full_board() {
+        for name in ["ecc83-pp.kicad_pcb", "microwave.kicad_pcb"] {
+            let bytes = std::fs::read(format!("{}/../../test/files/fixtures/plot/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let full = board(&bytes).unwrap();
+            let fast = board_footprints(&bytes).unwrap();
+            assert_eq!(fast.footprints, full.footprints, "{name}: footprints must match full parse");
+            assert!(fast.outline.is_empty() && fast.copper.is_empty() && fast.zones.is_empty() && fast.pads.is_empty() && fast.vias.is_empty() && fast.silk.is_empty() && fast.mask.is_empty());
+        }
     }
     #[test] fn graphics_by_layer() {
         let b = pcb("(gr_line (start 0 0) (end 10 0) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\")) (gr_arc (start 10 0) (mid 11 1) (end 10 2) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\")) (gr_circle (center 5 5) (end 6 5) (stroke (width 0.1) (type solid)) (fill none) (layer \"Edge.Cuts\")) (gr_rect (start 0 0) (end 2 3) (stroke (width 0.1) (type solid)) (fill yes) (layer \"F.Mask\")) (gr_poly (pts (xy 0 0) (xy 1 0) (arc (start 1 0) (mid 1.5 0.5) (end 1 1)) (xy 0 1)) (width 0.2) (fill yes) (layer \"F.SilkS\")) (gr_curve (pts (xy 0 0) (xy 1 2) (xy 2 2) (xy 3 0)) (stroke (width 0.1) (type solid)) (layer \"F.Cu\")) (segment (start 0 0) (end 1 1) (width 0.25) (layer \"B.Cu\") (net 1)) (arc (start 0 0) (mid 1 1) (end 2 0) (width 0.25) (layer \"F.Cu\")) (gr_line (start 0 0) (end 1 1) (stroke (width 0.1) (type solid)) (layer \"Dwgs.User\"))");
