@@ -486,26 +486,46 @@ done
     // Start & finish turn 1 quickly so repo exists.
     let from = len(&hub).await;
     assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"hello"})).await["ok"], true);
-    until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ev = until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    assert!(ev.iter().any(|e| turn_is(e, "completed")), "setup turn did not complete: {ev:?}");
     assert!(ag.turn_guard(T1).is_none());
 
     // Hold repo_lock so the late-guard path (`None` turn_guard) times out while its detached task awaits the lock.
     let top = sn::top_of(&work.to_string_lossy()).await.unwrap();
     let lock = sn::repo_lock(&top).await;
     let b = work.join("board.kicad_pcb").to_string_lossy().into_owned();
-    let err = ag.write_guard_within(T1, &b, Duration::from_millis(120)).await.unwrap_err();
+    let (done, mut finished) = tokio::sync::mpsc::unbounded_channel();
+    let err = super::super::snapguard::DETACHED_DONE
+        .scope(done, ag.write_guard_within(T1, &b, Duration::from_millis(120))).await.unwrap_err();
     assert!(err.contains("timed out"), "{err}");
+    assert!(ag.turn_guard(T1).is_none(), "a timeout must not install a guard");
+    assert!(finished.is_empty(), "the detached snapshot must still be blocked");
 
     // Install a newer turn's guard, then release lock so the stale detached snapshot completes.
     let sentinel = super::super::snapguard::TurnGuard { top: top.clone(), turn: 99, reference: "refs/backplane/new-turn".into(), review: true, wrote: false, ..Default::default() };
     ag.turn_guards.lock().unwrap().insert(T1.into(), sentinel.clone());
     drop(lock);
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    let after = ag.turn_guard(T1).unwrap();
+    tokio::time::timeout(Duration::from_secs(30), finished.recv()).await
+        .expect("detached snapshot stalled after lock release").expect("detached task stopped");
+    assert_eq!(sn::snaps(&top, T1).await.last().map(|s| s.0), Some(2), "the late snapshot succeeded");
+    let after = ag.turn_guard(T1).expect("the next turn's guard must still be present");
     assert_eq!(after.turn, 99, "late timed-out guard must never overwrite next turn's turn number");
     assert_eq!(after.reference, "refs/backplane/new-turn");
     assert!(!after.wrote && after.review);
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn delayed_design_turn_end_leaves_the_next_turns_guard_in_place() {
+    let bin = dir("sg-end-bin");
+    let (_hub, ag, _home, _work) = start("sg-end", |w| base_log(w, 1, ""), |_| Cli::standin(&bin)).await;
+    // jobs_end already took the old guard. Its background design cleanup can run after the next turn starts.
+    let cleanup = ag.design_turn_end(T1);
+    let next = super::super::snapguard::TurnGuard { turn: 2, review: true, ..Default::default() };
+    ag.turn_guards.lock().unwrap().insert(T1.into(), next);
+    cleanup.await;
+    let after = ag.turn_guard(T1).expect("the old turn's cleanup took the next turn's guard");
+    assert_eq!(after.turn, 2);
+    assert!(after.review && !after.wrote);
     ag.shutdown();
 }
 
