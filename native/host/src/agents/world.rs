@@ -7,6 +7,73 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// Detect whether a prompt, thread title, or `.backplane/intent.md` indicates hardware, PCB,
+/// schematic, KiCad, enclosure, mechanical 3D CAD, BOM, or electronics design work.
+/// Uses ASCII word-boundary matching so pure software prompts stay lean.
+pub fn has_hardware_intent(text: &str) -> bool {
+    if text.trim().is_empty() { return false }
+    let lower = text.to_ascii_lowercase();
+
+    // Multi-word / file-extension / punctuated signals
+    const PHRASES: &[&str] = &[
+        ".kicad_pro", ".kicad_pcb", ".kicad_sch", ".kicad_mod", ".kicad_sym", ".prjpcb",
+        ".fcstd", ".step", ".stp", ".stl", ".3mf",
+        "bill of materials", "circuit board", "printed circuit", "hardware design",
+        "hardware requirements", "mechanical cad", "parametric cad", "solid model",
+        "cad model", "3d cad", "3d print", "3d-print", "3d printable", "injection mold",
+        "sheet metal", "solder mask", "via stitching", "differential pair", "impedance control",
+        "copper pour", "ground plane", "power rail", "power rails", "voltage regulator",
+        "buck converter", "boost converter", "crystal oscillator", "rf matching",
+        "esd protection", "tvs diode", "usb-c pd", "usb pd", "battery-powered",
+        "battery powered", "battery charger", "pick and place", "pick-and-place",
+        "mounting hole", "mounting holes", "snap-fit", "breakout board", "carrier board",
+        "dev board", "devboard", "sensor board", "voice console", "2-layer", "4-layer",
+        "6-layer", "8-layer", "step file", "sot-23", "li-po", "li-ion", "op-amp",
+    ];
+    if PHRASES.iter().any(|p| lower.contains(p)) {
+        return true;
+    }
+
+    // Single-token signals checked on ASCII alphanumeric word boundaries.
+    const STRONG_TOKENS: &[&str] = &[
+        "kicad", "kistack", "pcb", "pcbs", "pcba", "schematic", "schematics", "gerber", "gerbers",
+        "netlist", "footprint", "footprints", "silkscreen", "soldermask", "stackup", "altium",
+        "tscircuit", "jlcpcb", "pcbway", "oshpark", "digikey", "mouser", "lcsc", "pcbparts",
+        "solidcraft", "freecad", "cadquery", "openscad", "sendcutsend", "bom", "drc", "erc",
+        "enclosure", "enclosures", "chassis", "standoff", "standoffs", "bezel", "gasket",
+        "mcu", "microcontroller", "microcontrollers", "qfn", "bga", "lga", "lqfp", "tqfp",
+        "soic", "wlcsp", "dfn", "0402", "0603", "0805", "pinout", "pinouts", "decoupling",
+        "lipo", "pmic", "ldo", "mosfet", "mosfets", "opamp", "antenna", "antennas",
+        "breadboard", "perfboard", "mainboard", "motherboard", "daughterboard", "electronics",
+        "datasheet", "datasheets", "mpn", "mpns", "smt", "smd", "tht", "reflow", "stencil",
+        "fpga", "cpld", "asic", "stm32", "esp32", "rp2040", "rp2350", "atmega", "attiny",
+        "cnc",
+    ];
+    // Prefix-matched silicon families (e.g. nrf54lm20b, nrf9151, stm32h7, esp32s3)
+    const SILICON_PREFIXES: &[&str] = &["nrf52", "nrf53", "nrf54", "nrf91", "stm32", "esp32"];
+
+    let mut weak_hits = 0u8;
+    const WEAK_TOKENS: &[&str] = &[
+        "i2c", "spi", "uart", "i2s", "gpio", "swd", "jtag", "handheld", "housing",
+        "bracket", "hardware", "battery", "inductor", "capacitor", "resistor", "diode",
+        "transistor", "regulator", "connector", "header", "oscillator", "sensor",
+    ];
+
+    for tok in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if tok.is_empty() { continue }
+        if STRONG_TOKENS.contains(&tok) || SILICON_PREFIXES.iter().any(|p| tok.starts_with(p)) {
+            return true;
+        }
+        if WEAK_TOKENS.contains(&tok) {
+            weak_hits = weak_hits.saturating_add(1);
+            if weak_hits >= 2 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Tools that must NEVER be auto-approved by a session grant, timebox grant, mailroom charter,
 /// or `focus.enabled == off`: every invocation requires an explicit per-message human click.
 pub fn never_auto_approve(tool: &str) -> bool {
@@ -34,6 +101,8 @@ pub struct T {
     #[serde(default)] pub wt_skipped: bool,
     /// accumulated estimated spend in nano-dollars from TurnUsage events (for optional per-task budgets, agents/budget.rs)
     #[serde(default)] pub spent_nano: u64,
+    /// latched once any user message or title on this thread indicates hardware/PCB/schematic/CAD work
+    #[serde(default)] pub hardware_intent: bool,
 }
 
 /// A delegated task: its state is one of queued, running, done, failed, cancelled; a terminal state sticks (TaskState.next).
@@ -124,7 +193,7 @@ impl World {
             "TaskDelegated" => { self.tasks.insert(g("task"), Tk { parent: g("parent"), child: g("child"), depth: v.get("depth").and_then(Value::as_u64).unwrap_or(0), state: "queued".into(), provider: g("provider"), model: g("model"), ..Default::default() }); }
             "TaskStateSet" => if let Some(k) = self.tasks.get_mut(&g("task")) { if !k.terminal() { k.state = g("state") } k.summary = g("summary") }, // Task.step: a terminal state sticks; the summary is replaced
             "TaskDelivered" => if let Some(k) = self.tasks.get_mut(&g("task")) { k.delivered = true },
-            "ThreadCreated" => { self.threads.insert(g("id"), T { act: v.get("at").and_then(Value::as_u64).unwrap_or(0), project: g("project"), title: g("title"), provider: g("provider"), model: g("model"), worktree: g("worktree"), env: g("env"), branch: g("branch"), runtime: "full-access".into(), interaction: "default".into(), turn: "idle".into(), ..Default::default() }); }
+            "ThreadCreated" => { let title = g("title"); let hw = has_hardware_intent(&title); self.threads.insert(g("id"), T { act: v.get("at").and_then(Value::as_u64).unwrap_or(0), project: g("project"), title, provider: g("provider"), model: g("model"), worktree: g("worktree"), env: g("env"), branch: g("branch"), runtime: "full-access".into(), interaction: "default".into(), turn: "idle".into(), hardware_intent: hw, ..Default::default() }); }
             "WorktreeSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.worktree = g("worktree"); x.wt_skipped = false },
             "WorktreeSkipped" => if let Some(x) = self.threads.get_mut(&g("id")) { x.worktree.clear(); x.wt_skipped = true },
             "ProviderSet" => { // State.switch.n: the old provider's session is kept as `session.<th>.<old>` and the new provider's is taken
@@ -137,7 +206,7 @@ impl World {
             }
             "ModesSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.runtime = g("runtime"); x.interaction = g("interaction"); x.model = g("model") },
             "SessionSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.session = g("session") },
-            "ThreadRenamed" => if let Some(x) = self.threads.get_mut(&g("id")) { x.title = g("title") },
+            "ThreadRenamed" => if let Some(x) = self.threads.get_mut(&g("id")) { let title = g("title"); if has_hardware_intent(&title) { x.hardware_intent = true; } x.title = title },
             "ThreadProjectSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.project = g("project"); x.env = "local".into(); x.branch.clear(); x.worktree.clear(); x.wt_skipped = false; x.session.clear(); },
             "AskOpened" => { self.asks.insert(g("id"), Ask { thread: g("thread"), kind: g("kind"), tool: g("tool"), detail: g("detail"), options: g("options") }); }
             "AskClosed" => if let Some(a) = self.asks.remove(&g("id")) { if a.kind == "approval" && g("answer") == "session" && !never_auto_approve(&a.tool) { self.sessions.insert((a.thread, a.tool)); } },
@@ -157,7 +226,12 @@ impl World {
                 if g("msg").contains(":td-") { self.td_msgs.insert(g("msg")); } // Task.holds: the task results a thread already holds
                 if v.get("role").and_then(Value::as_str) == Some("assistant") { x.has_assistant = true; x.last_assistant = g("text").chars().take(2000).collect(); } // Task.last
                 x.carry_text_last = v.get("role").and_then(Value::as_str) == Some("user") && g("text").starts_with(CARRY_TEXT);
-                if v.get("role").and_then(Value::as_str) == Some("user") { x.last_user = g("msg") }
+                if v.get("role").and_then(Value::as_str) == Some("user") {
+                    x.last_user = g("msg");
+                    if !x.hardware_intent && has_hardware_intent(&g("text")) {
+                        x.hardware_intent = true;
+                    }
+                }
             },
             "ActivityLogged" => if let Some(x) = self.threads.get_mut(&g("thread")) {
                 if g("tone") == "review" { self.reviews.entry(g("thread")).or_default().push((g("kind"), g("summary"), v.get("at").and_then(Value::as_u64).unwrap_or(0))) } // Idx.review: a thread's review ops, in order

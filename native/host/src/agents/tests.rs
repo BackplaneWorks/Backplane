@@ -641,7 +641,11 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     let (_hub, ag, _h, _w) = start("m", |w| base_log(w, 2, ""), |_| Cli::standin(&sd)).await;
     std::fs::write(_w.join("board.kicad_pro"), "{}").unwrap();
     let js = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
-    assert_eq!(rpc_mcp(&ag, T1, "", "initialize", json!({"protocolVersion":"2025-06-18"})).await, (200, js(MCP_INIT)));
+    let (init_st, mut init_body) = rpc_mcp(&ag, T1, "", "initialize", json!({"protocolVersion":"2025-06-18"})).await;
+    assert_eq!(init_st, 200);
+    let init_instr = init_body["result"].as_object_mut().and_then(|o| o.remove("instructions")).and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+    assert!(init_instr.contains("kicad_edit") && init_instr.contains("solidcraft_*") && init_instr.contains("viewer_render") && init_instr.contains("harness_guide"), "initialize instructions should advertise hardware tools: {init_instr}");
+    assert_eq!(init_body, js(MCP_INIT));
     assert_eq!(rpc_mcp(&ag, T1, "", "ping", json!({})).await, (200, js(MCP_PING)));
     assert_eq!(rpc_mcp(&ag, T1, "", "tools/call", json!({"name":"no_such_tool","arguments":{}})).await, (200, js(MCP_BADTOOL)));
     assert_eq!(rpc_mcp(&ag, T1, "", "nope", json!({})).await, (200, json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found: nope"}}))); // a request is always answered (#1287); a notification is not

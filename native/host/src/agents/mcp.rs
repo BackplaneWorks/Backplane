@@ -466,16 +466,20 @@ impl Mcp {
         let mut tools = self.tools.clone();
         tools.extend(crate::settings::order::listed(ag, thread).await);
         for s in ag.tool_sets() { tools.extend(s.list(thread)) }
-        let (cwd, tier) = {
+        let (cwd, tier, is_bot, th_hw, th_title) = {
             let w = ag.world().await;
             let cwd = w.cwd(thread);
-            let (prov, raw_model) = w.threads.get(thread).map(|t| (t.provider.clone(), t.model.clone())).unwrap_or_default();
+            let t = w.threads.get(thread);
+            let (prov, raw_model, th_hw, th_title) = t
+                .map(|t| (t.provider.clone(), t.model.clone(), t.hardware_intent, t.title.clone()))
+                .unwrap_or_default();
             let model = crate::settings::models::sanitize_model_now(&prov, &raw_model);
             let tier = super::tier::ModelTier::classify(&prov, &model, &w.setting(super::tier::SETTING_TIER), &w.setting(super::tier::SETTING_FRONTIER_MODELS));
-            (cwd, tier)
+            let is_bot = !w.bot(thread).is_empty();
+            (cwd, tier, is_bot, th_hw, th_title)
         };
-        let (alt_tools, has_design, has_ki, has_alt, has_mech, alt_inst) = if cwd.is_empty() {
-            (AltiumTools::None, false, false, false, false, false)
+        let (alt_tools, has_design, has_ki, has_alt, has_mech, alt_inst, greenfield, hw_intent) = if cwd.is_empty() {
+            (AltiumTools::None, false, false, false, false, false, false, th_hw || super::prompt::has_hardware_intent(&th_title))
         } else {
             let main = crate::files::kicad::canonical::main_of(&cwd);
             let altium_override = ag.host.altium_installed;
@@ -487,7 +491,17 @@ impl Mcp {
             };
             let has_alt = cad.has_altium();
             let has_ki = cad.has_kicad();
-            let has_mech = super::prompt::has_mech_files(&main);
+            let (has_mech, greenfield, intent_hw) = {
+                let m = main.clone();
+                tokio::task::spawn_blocking(move || {
+                    (
+                        super::prompt::has_mech_files(&m),
+                        !is_bot && super::prompt::is_greenfield_project(&m),
+                        super::prompt::intent_md_has_hardware_intent(&m),
+                    )
+                }).await.unwrap_or((false, false, false))
+            };
+            let hw_intent = th_hw || intent_hw || super::prompt::has_hardware_intent(&th_title);
             let installed = if has_alt || has_ki { false } else {
                 altium_override.unwrap_or_else(crate::files::altium::live::installed)
             };
@@ -501,8 +515,10 @@ impl Mcp {
                 };
                 !c2.canonical.pcb.is_empty() || !c2.canonical.sch.is_empty()
             } else { false };
-            (at, hd, has_ki, has_alt, has_mech, installed)
+            (at, hd, has_ki, has_alt, has_mech, installed, greenfield, hw_intent)
         };
+        let hardware_active = has_ki || has_alt || has_mech || greenfield || hw_intent;
+        let kicad_active = has_ki || (!has_alt && hardware_active);
         let project = cwd.clone();
         if !project.is_empty() && tokio::task::spawn_blocking(move || crate::files::kicad::project::circuit_entry(std::path::Path::new(&project)).is_some()).await.unwrap_or(false) {
             tools.push(json!({"name":"tscircuit_export","description":"Compile a project TSX or Circuit JSON file and return its cached export path. Gerbers include fabrication and assembly files.",
@@ -513,15 +529,15 @@ impl Mcp {
             AltiumTools::WriteOnly => tools.retain(|t| { let n = sv(t, "name"); !n.starts_with("altium_") || n == "altium_write" }),
             AltiumTools::None => tools.retain(|t| !sv(t, "name").starts_with("altium_")),
         }
-        // a thread of a project with a board or schematic has `kicad_edit` from its first request (Claude defers the other tools' definitions
-        // behind a tool search, a request of its own before the first edit)
-        if has_design { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render");
+        // a thread of a project with a board/schematic, or a greenfield/hardware-intent thread, gets `kicad_edit` and `viewer_render` eagerly
+        if has_design || greenfield || hw_intent { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render"); }
+        if has_design {
             // and `kicad_sim` (kicad/ksim.rs) where the KiCad runtime simulates
             if crate::files::kicad::ksim_tool::available(ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
         // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
         if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools).await }
-        // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on non-CAD projects, and compact verbose tool descriptions
-        if tier.is_frontier() { super::harness_guide::compact_tools_for_frontier(&mut tools, has_ki, has_alt, has_mech, alt_inst); }
+        // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on pure software projects, keep full hardware tools on CAD/greenfield/hardware-intent threads
+        if tier.is_frontier() { super::harness_guide::compact_tools_for_frontier(&mut tools, kicad_active, has_alt, has_mech || hardware_active, alt_inst); }
         tools
     }
 
@@ -531,7 +547,7 @@ impl Mcp {
         let id = o.get("id").cloned().unwrap_or(Value::Null); let p = o.get("params").cloned().unwrap_or(Value::Null);
         let Some(ag) = self.ag.upgrade() else { return o.get("id").map(|_| error(&id, -32000, "the hub's agents are not running: nothing was done")) }; // a request is answered, never left empty
         match sv(&o, "method") {
-            "initialize" => { let pv = if sv(&p, "protocolVersion").is_empty() { "2025-06-18" } else { sv(&p, "protocolVersion") }; Some(result(&id, json!({"protocolVersion":pv,"capabilities":{"tools":{}},"serverInfo":{"name":"backplane","version":ag.hub.cfg.version}}))) }
+            "initialize" => { let pv = if sv(&p, "protocolVersion").is_empty() { "2025-06-18" } else { sv(&p, "protocolVersion") }; Some(result(&id, json!({"protocolVersion":pv,"capabilities":{"tools":{}},"serverInfo":{"name":"backplane","version":ag.hub.cfg.version},"instructions":"Backplane hardware & workspace tools. Required for hardware/CAD tasks: KiCad PCB/schematic editing (kicad_edit, kicad_ipc, kicad_ipc_status, kicad_select), SolidCraft 3D parametric CAD (solidcraft_*), visual rendering & viewer (viewer_render, viewer_show), domain guides (harness_guide), plus threads, terminals, secrets, and browser preview."}))) }
             "tools/list" => { let tools = self.list_tools(&ag, thread).await; Some(result(&id, json!({"tools":tools}))) }
             "tools/call" => self.call(&ag, thread, gen, &id, &p, sock).await,
             "ping" => Some(result(&id, json!({}))),
