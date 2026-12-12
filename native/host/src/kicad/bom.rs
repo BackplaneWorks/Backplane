@@ -21,17 +21,15 @@ pub struct Fnd { pub id: &'static str, pub sev: &'static str, pub reference: Str
 
 // Natural order
 /// Bom.rk: "R12a" is ("R", "12", "a"): the digits kept without leading zeros, so numbers of any size compare exactly
-fn rk(s: &str) -> (String, String, String) {
-    let (mut pre, mut num, mut post, mut ph) = (String::new(), String::new(), String::new(), 0);
-    for c in s.chars() {
-        let d = c.is_ascii_digit();
-        match ph { 0 if !d => pre.push(c), 0 | 1 if d => { num.push(c); ph = 1 } _ => { post.push(c); ph = 2 } }
-    }
-    (pre, num.trim_start_matches('0').to_string(), post)
+fn rk(s: &str) -> (&str, &str, &str) {
+    let b = s.as_bytes();
+    let d0 = b.iter().position(|c| c.is_ascii_digit()).unwrap_or(b.len());
+    let d1 = b[d0..].iter().position(|c| !c.is_ascii_digit()).map_or(b.len(), |i| d0 + i);
+    (&s[..d0], s[d0..d1].trim_start_matches('0'), &s[d1..])
 }
 fn nat(a: &str, b: &str) -> Ordering { a.len().cmp(&b.len()).then_with(|| a.cmp(b)) }
 /// Bom.cmp.ref
-pub fn cmp_ref(a: &str, b: &str) -> Ordering { let (x, y) = (rk(a), rk(b)); x.0.cmp(&y.0).then_with(|| nat(&x.1, &y.1)).then_with(|| x.2.cmp(&y.2)) }
+pub fn cmp_ref(a: &str, b: &str) -> Ordering { let (x, y) = (rk(a), rk(b)); x.0.cmp(y.0).then_with(|| nat(x.1, y.1)).then_with(|| x.2.cmp(y.2)) }
 /// Bom.before
 pub fn before(a: &str, b: &str) -> bool { cmp_ref(a, b) == Ordering::Less }
 fn cmp_part(a: &Part, b: &Part) -> Ordering { cmp_ref(&a.reference, &b.reference).then(a.unit.cmp(&b.unit)).then_with(|| a.sheet.cmp(&b.sheet)).then_with(|| a.lib.cmp(&b.lib)) }
@@ -51,15 +49,15 @@ fn fold(ps: Vec<Part>) -> Vec<Part> {
 // Reading a symbol
 /// Bom.nz: KiCad writes "~" for an empty field
 fn nz(s: &str) -> String { if s == "~" { String::new() } else { s.to_string() } }
-/// Bom.get: the value of the first field called name (lower case), "" when none
-fn get<'a>(fs: &'a [Fld], name: &str) -> &'a str { fs.iter().find(|f| f.k.to_ascii_lowercase() == name).map(|f| f.v.as_str()).unwrap_or("") }
+/// Bom.get: the value of the first field called name (case-insensitive), "" when none
+fn get<'a>(fs: &'a [Fld], name: &str) -> &'a str { fs.iter().find(|f| f.k.eq_ignore_ascii_case(name)).map(|f| f.v.as_str()).unwrap_or("") }
 /// Bom.first: the first of several names that has a value
 fn first(names: &[&str], fs: &[Fld]) -> String { let mut acc = String::new(); for n in names { if acc.is_empty() { acc = nz(get(fs, n)) } } acc }
 const MPN: [&str; 5] = ["mpn", "manufacturer_part_number", "manufacturer part number", "mfr pn", "pn"];
 const MFR: [&str; 2] = ["manufacturer", "mfr"];
-fn supplier(k: &str) -> bool { matches!(k.to_ascii_lowercase().as_str(), "lcsc" | "mouser" | "digikey") }
-/// Bom.num: a number written in digits, d when blank
-fn num(s: &str, d: u128) -> u128 { if s.is_empty() { d } else { s.chars().fold(0u128, |a, c| a.wrapping_mul(10).wrapping_add((c as u32).wrapping_sub(48) as u128)) } }
+fn supplier(k: &str) -> bool { k.eq_ignore_ascii_case("lcsc") || k.eq_ignore_ascii_case("mouser") || k.eq_ignore_ascii_case("digikey") }
+/// Bom.num: a number written in digits, d when blank or malformed
+fn num(s: &str, d: u128) -> u128 { s.trim().parse::<u128>().unwrap_or(d) }
 /// Bom.insts: every instance of a symbol; those of `project` when it has any, else all
 fn insts(x: &Sx, project: &str) -> Vec<(String, u128)> {
     let i = x.get("instances");
@@ -125,20 +123,35 @@ fn altium_sheet(sh: &Sheet) -> Vec<Part> {
     }).collect()
 }
 /// Where each placed symbol is, by reference: its KIID and the instance's sheet path (KIIDs, "/<root>/<sheet>"), for findings that
-/// name a symbol (a missing MPN) to be shown on it. The instances of `project` when a symbol has any, else all; the first place of a
-/// reference wins (another unit of the same part is the same symbol for a marker's purpose).
+/// name a symbol (a missing MPN) to be shown on it. The instances of `project` when a symbol has any, else all; symbols without an
+/// `(instances ...)` block (single-sheet / KiCad 6 schematics) fall back to `(property "Reference" ...)` on the sheet's root path.
+/// The first place of a reference wins (another unit of the same part is the same symbol for a marker's purpose).
 pub fn places(project: &str, shs: &[Sheet]) -> std::collections::HashMap<String, (String, String)> {
+    fn is_uuid(b: &[u8]) -> bool { b.len() >= 6 && &b[..5] == b"(uuid" && matches!(b[5], b' ' | b'\n' | b'\t' | b'\r') }
     let mut m = std::collections::HashMap::new();
     for sh in shs {
         let Some(fs) = forms(&sh.text) else { continue };
+        let root_path = fs.iter().find(|f| is_uuid(f))
+            .map(|f| parse(f).arg(0).to_string())
+            .filter(|u| !u.is_empty())
+            .map(|u| format!("/{u}"))
+            .unwrap_or_default();
         for f in fs.into_iter().filter(|f| is_sym(f)) {
             let x = parse(f); let uuid = x.attr("uuid").to_string();
-            if uuid.is_empty() { continue }
+            if uuid.is_empty() || x.attr("lib_id").starts_with("power:") { continue }
             let i = x.get("instances"); let all: Vec<&Sx> = i.all("project").collect();
             let mine: Vec<&Sx> = all.iter().copied().filter(|p| p.arg(0) == project).collect();
+            let mut has_inst = false;
             for q in (if mine.is_empty() { all } else { mine }).iter().flat_map(|p| p.all("path")) {
+                has_inst = true;
                 let r = q.attr("reference"); if r.is_empty() || r.starts_with('#') { continue }
                 m.entry(r.to_string()).or_insert_with(|| (uuid.clone(), q.arg(0).to_string()));
+            }
+            if !has_inst {
+                let r = x.all("property").find(|p| p.arg(0).eq_ignore_ascii_case("reference")).map(|p| p.arg(1)).unwrap_or("");
+                if !r.is_empty() && !r.starts_with('#') {
+                    m.entry(r.to_string()).or_insert_with(|| (uuid.clone(), root_path.clone()));
+                }
             }
         }
     }
@@ -176,8 +189,8 @@ pub fn qty_ok(ls: &[Line]) -> bool { ls.iter().all(|l| l.qty == l.refs.len()) }
 fn dl(out: &mut Vec<Dl>, field: &str, was: &str, now: &str) { if was != now { out.push(Dl { field: field.into(), was: was.into(), now: now.into() }) } }
 /// fields of the old part, then those only the new one has
 fn fdiff(o: &[Fld], n: &[Fld], out: &mut Vec<Dl>) {
-    for f in o { dl(out, &f.k, &f.v, get(n, &f.k.to_ascii_lowercase())) }
-    for f in n { if get(o, &f.k.to_ascii_lowercase()).is_empty() { out.push(Dl { field: f.k.clone(), was: String::new(), now: f.v.clone() }) } }
+    for f in o { dl(out, &f.k, &f.v, get(n, &f.k)) }
+    for f in n { if get(o, &f.k).is_empty() { out.push(Dl { field: f.k.clone(), was: String::new(), now: f.v.clone() }) } }
 }
 fn yes(b: bool) -> &'static str { if b { "yes" } else { "no" } }
 fn yes_if(b: bool) -> &'static str { if b { "yes" } else { "" } }
@@ -397,5 +410,20 @@ mod tests {
     }
     #[test] fn numbers_of_any_size_order_exactly() {
         assert!(before("R99999999999999999999999999999999999998", "R99999999999999999999999999999999999999")); assert_eq!(cmp_ref("R007", "R7"), Ordering::Equal); assert!(before("R1", "R1a")); assert!(before("R", "R0") == false); assert_eq!(cmp_ref("R", "R0"), Ordering::Equal);
+        assert!(before("µ2", "µ10"), "non-ASCII prefix splits on UTF-8 boundary cleanly");
+        assert!(before("R1_2", "R1_10") || before("R1_10", "R1_2")); // deterministic suffix compare
+        assert_eq!(num("", 1), 1);
+        assert_eq!(num("bad", 1), 1);
+        assert_eq!(num("2", 1), 2);
+    }
+    #[test] fn bom_places_falls_back_to_reference_property_without_instances() {
+        let s = "(kicad_sch (version 20231120) (uuid \"root-uuid\") \
+            (symbol (lib_id \"Device:R\") (at 0 0 0) (unit 1) (uuid \"u-r1\") (property \"Reference\" \"R1\" (at 0 0 0))) \
+            (symbol (lib_id \"power:GND\") (at 0 0 0) (unit 1) (uuid \"u-gnd\") (property \"Reference\" \"GND1\" (at 0 0 0))) \
+            (symbol (lib_id \"Device:R\") (at 0 0 0) (unit 1) (uuid \"u-pwr\") (property \"Reference\" \"#PWR01\" (at 0 0 0))))";
+        let m = places("proj", &[Sheet { path: "single.kicad_sch".into(), text: s.as_bytes().to_vec() }]);
+        assert_eq!(m.get("R1"), Some(&("u-r1".to_string(), "/root-uuid".to_string())));
+        assert!(m.get("GND1").is_none(), "power:* symbols without instances are excluded");
+        assert!(m.get("#PWR01").is_none(), "#* symbols without instances are excluded");
     }
 }
