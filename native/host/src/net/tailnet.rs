@@ -724,12 +724,23 @@ mod tests {
         assert_eq!(serve(j, "3787"), "https://a.ts.net:8443");
     }
 
+    // A simulated Unix PATH still goes through the host's Path::join.
+    fn has<'a>(targets: &'a [&str]) -> impl Fn(&std::path::Path) -> bool + 'a {
+        move |p| targets.iter().any(|t| std::path::Path::new(t) == p)
+    }
+    #[test] fn tailscale_finds_a_path_only_install_in_the_second_folder() {
+        for (os, path, exe) in [
+            ("linux", "/missing:/tools/bin", "/tools/bin/tailscale"),
+            ("macos", "/missing:/tools/bin", "/tools/bin/tailscale"),
+            ("windows", r#"C:\Missing;"D:\My Tools""#, r"D:\My Tools\tailscale.exe"),
+        ] {
+            let found = resolve_tailscale_in(os, Some(path), None, None, None, false, has(&[exe]));
+            assert_eq!(found.as_deref(), Some(std::path::Path::new(exe)), "{os}");
+        }
+    }
+
     #[test] fn resolve_tailscale_and_curl_across_platforms() {
         use std::path::Path;
-        let has = |targets: &[&str]| {
-            let set: Vec<String> = targets.iter().map(|s| (*s).to_string()).collect();
-            move |p: &Path| set.iter().any(|t| t == p.to_string_lossy().as_ref())
-        };
         assert_eq!(
             resolve_tailscale_in("linux", Some("/opt/bin"), None, None, None, false, has(&["/usr/bin/tailscale"])),
             Some(Path::new("/usr/bin/tailscale").to_path_buf())

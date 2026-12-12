@@ -2567,6 +2567,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::plat::fs::PermissionsExt;
     use tokio::io::AsyncReadExt;
 
@@ -2675,6 +2676,52 @@ mod tests {
         assert!(normalize_enterprise_url("https://enterprise.example.com\nX-Bad: 1").is_err());
     }
 
+    #[cfg(windows)]
+    fn file_dacl(file: &std::fs::File) -> Vec<u32> {
+        use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+        use windows_sys::Win32::Security::{GetKernelObjectSecurity, GetSecurityDescriptorDacl, DACL_SECURITY_INFORMATION};
+        let handle = file.as_raw_handle();
+        let mut bytes = 0;
+        // SAFETY: the file owns the handle throughout. The size query gives the byte
+        // count for the aligned buffer, which outlives the DACL pointer into it.
+        unsafe {
+            GetKernelObjectSecurity(handle, DACL_SECURITY_INFORMATION, null_mut(), 0, &mut bytes);
+            assert!(bytes > 0);
+            let mut sd = vec![0u32; bytes.div_ceil(4) as usize];
+            let buf = sd.as_mut_ptr().cast();
+            assert_ne!(GetKernelObjectSecurity(handle, DACL_SECURITY_INFORMATION, buf, bytes, &mut bytes), 0);
+            let (mut present, mut acl, mut defaulted) = (0, null_mut(), 0);
+            assert_ne!(GetSecurityDescriptorDacl(buf, &mut present, &mut acl, &mut defaulted), 0);
+            assert!(present != 0 && !acl.is_null(), "missing or null DACL allows unrestricted access");
+            sd
+        }
+    }
+
+    fn assert_credential_file(home: &Path) -> PathBuf {
+        let path = secret_path(home);
+        assert_eq!(path, home.join("secrets/enterprise.json"));
+        let meta = std::fs::symlink_metadata(&path).unwrap();
+        assert!(meta.is_file());
+        #[cfg(unix)]
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        #[cfg(windows)]
+        {
+            // The profile ACL governs access. An empty sibling inherits the same
+            // permissions a new file in this fixture's secrets folder should get.
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            let dir = std::fs::symlink_metadata(home.join("secrets")).unwrap();
+            assert_eq!((dir.file_attributes() | meta.file_attributes()) & FILE_ATTRIBUTE_REPARSE_POINT, 0);
+            assert_eq!(crate::plat::fs::file_nlink(&path).unwrap(), 1);
+            let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+            let control = path.with_file_name("acl-control");
+            let inherited = file_dacl(&std::fs::File::create_new(&control).unwrap());
+            std::fs::remove_file(control).unwrap();
+            assert!(file_dacl(&file) == inherited, "enterprise.json must inherit the secrets folder's DACL");
+        }
+        path
+    }
+
     #[tokio::test]
     async fn pkce_browser_login_writes_0600_enterprise_json_and_sanitizes_info() {
         let th = test_hub("pkce").await;
@@ -2768,9 +2815,7 @@ mod tests {
             challenge
         );
 
-        let cred_path = secret_path(&th.cfg.home);
-        let meta = std::fs::metadata(&cred_path).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let cred_path = assert_credential_file(&th.cfg.home);
         let cred_json: Value = serde_json::from_str(&std::fs::read_to_string(&cred_path).unwrap()).unwrap();
         assert_eq!(cred_json["token"], tok);
 
@@ -3171,6 +3216,7 @@ mod tests {
 
         // Updating token for the same URL via enterprise_hub::write_credentials preserves all 5 metadata fields.
         write_credentials(&dir, "https://enterprise.example.com/", "bpe_u_new_token").unwrap();
+        assert_credential_file(&dir);
         let after = crate::enterprise::read_secrets(&dir).unwrap();
         assert_eq!(after.url, "https://enterprise.example.com");
         assert_eq!(after.token, "bpe_u_new_token");
