@@ -165,7 +165,7 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_reply_is_the_same_on_send_push_and_reopen() {
     let (hub, port) = up("reply-live").await;
     let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
-    let mut live = open(port, "").await; next(&mut live).await;
+    let mut live = open(port, "&enc=json").await; next(&mut live).await;
     assert_eq!(ask(&mut live, 1, "subscribe", json!({"topic":"thread","thread":"t2"})).await["ok"], true);
     async fn pushed(ws: &mut Ws, id: &str) -> Value {
         loop { let v = next(ws).await; if v["k"] == "entry" && v["entry"]["id"] == id { return v["entry"].clone() } }
@@ -217,6 +217,79 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
         assert_eq!(e["text"], ""); assert_eq!(e["replyTo"], json!({"id":"d20","quote":rider}));
     }
     assert_eq!(ask(&mut ws, 6, "message.send", json!({"thread":"t2","text":"","replyTo":{"id":"d20","text":rider}})).await["ok"], false);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_client_id_retries_only_in_its_thread() {
+    let (hub, port) = up("reply-retry").await;
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let mut sent = vec![];
+    for (th, body, to, quote) in [("t1", "Blue", "first", "Sky"), ("t2", "Green", "second", "Grass")] {
+        let p = json!({"thread":th,"clientId":"same-reply","text":body,"replyTo":{"id":to,"text":quote}});
+        let r = ask(&mut ws, 1, "message.send", p.clone()).await;
+        let e = &r["result"]["entry"];
+        assert_eq!(e["text"], body, "{r}"); assert_eq!(e["replyTo"], json!({"id":to,"quote":quote}));
+        sent.push((p, e.clone()));
+    }
+    assert_eq!(ask(&mut ws, 2, "message.send", json!({"thread":"missing","clientId":"same-reply","text":"Blue"})).await["ok"], false);
+    // Both results must still be there after the second send, even on a new socket.
+    let mut again = open(port, "&enc=json").await; next(&mut again).await;
+    for (p, e) in sent {
+        assert_eq!(ask(&mut again, 2, "message.send", p.clone()).await["result"]["entry"], e);
+        let page = entries(&hub, &p).await.unwrap();
+        let rows: Vec<_> = page["entries"].as_array().unwrap().iter().filter(|x| x["id"] == "same-reply").collect();
+        assert_eq!(rows.len(), 1); assert_eq!(rows[0]["text"], e["text"]); assert_eq!(rows[0]["replyTo"], e["replyTo"]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_split_image_keeps_its_own_threads_reply() {
+    let (hub, _) = up("reply-images").await;
+    for (id, first, last) in [("same-a", "t1", "t2"), ("same-b", "t2", "t1")] {
+        let a = crate::bots::reply::wrap("a", "Sky", "Blue &demo/one\n[attachment: /a.txt]");
+        let b = crate::bots::reply::wrap("b", "Grass", "Green\n[attachment: /b.txt]");
+        let mut cached = user_entry(id, &a, 1);
+        with_attached(&mut cached, &a);
+        with_refs_with(&mut cached, Some(r#"{"demo":[{"value":"one","label":"One"}]}"#));
+        cached["voice"] = json!({"via":"hold"}); cached["clientId"] = json!(id);
+        remember(&hub, "t1", id, &cached);
+        let image = |th: &str| json!({"$":"MessageAttached","thread":th,"msg":id,"attachments":[{"id":th}],"at":1700000042});
+        let start = hub.store.len();
+        hub.commit_many(&[
+            json!({"$":"MessagePosted","thread":"t2","role":"user","msg":id,"text":b,"at":1700000040}),
+            json!({"$":"MessagePosted","thread":"t1","role":"user","msg":id,"text":a,"at":1700000041}),
+            image(first), image(last),
+        ]).await.unwrap();
+        let lines = hub.store.range(start, start + 4).unwrap();
+        for (th, text, to, quote, file) in [("t1", "Blue &demo/one", "a", "Sky", "a.txt"), ("t2", "Green", "b", "Grass", "b.txt")] {
+            let page = entries(&hub, &json!({"thread":th})).await.unwrap();
+            let e = page["entries"].as_array().unwrap().iter().find(|e| e["id"] == id).unwrap();
+            assert_eq!(e["text"], text); assert_eq!(e["replyTo"], json!({"id":to,"quote":quote}));
+            assert_eq!(e["attached"][0]["name"], file); assert_eq!(e["attachments"], image(th)["attachments"]);
+        }
+        // A subscriber catching up can be far behind the current model.
+        let later: Vec<_> = (0..48).map(|i| json!({"$":"ActivityLogged","thread":"t2","act":format!("{id}-{i}"),"tone":"tool","kind":"Read","summary":"file","at":1700000043})).collect();
+        hub.commit_many(&later).await.unwrap();
+        for cut in [0, 2] { // posts and images in one batch, then in separate batches
+            let mut subs = Subs::default();
+            subs.subs = vec![(1, Topic::Thread("t1".into())), (2, Topic::Thread("t2".into()))];
+            let mut frames = deltas(&hub, start, &lines[..cut], &mut subs).await;
+            frames.extend(deltas(&hub, start + cut, &lines[cut..], &mut subs).await);
+            let pushed = |sub: u64| frames.iter().filter(|f| f["k"] == "entry" && f["sub"] == sub).map(|f| &f["entry"]).collect::<Vec<_>>();
+            let green = pushed(2); assert_eq!(green.len(), 2);
+            for e in &green {
+                assert_eq!(e["text"], "Green"); assert_eq!(e["replyTo"], json!({"id":"b","quote":"Grass"}));
+                assert_eq!(e["attached"], json!([{"name":"b.txt","path":"/b.txt"}]));
+                for key in ["refs", "voice", "clientId"] { assert!(e.get(key).is_none(), "{key}: {e}") }
+            }
+            assert_eq!(green[1]["attachments"], image("t2")["attachments"]);
+            let blue = pushed(1); assert_eq!(blue.len(), 2);
+            assert_eq!(blue[1]["text"], "Blue &demo/one"); assert_eq!(blue[1]["attachments"], image("t1")["attachments"]);
+            if cut == 2 { assert_eq!(blue[1]["refs"][0]["label"], "One"); assert_eq!(blue[1]["voice"]["via"], "hold"); }
+        }
+        // With no matching post, even a replay of a cached id must not invent a bubble.
+        let mut subs = Subs::default(); subs.subs.push((3, Topic::Thread("t3".into())));
+        let frames = deltas(&hub, hub.store.len(), &[image("t3").to_string()], &mut subs).await;
+        assert!(frames.iter().all(|f| f["k"] != "entry"));
+    }
 }
 
 #[test] fn a_phone_reply_splits_only_one_whole_leading_block() {

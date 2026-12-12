@@ -850,7 +850,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let mut out: Vec<Value> = rows.iter().filter(|r| !quiet.contains(r.id.as_str())).filter_map(|r| { let mut e = row_entry_hid_with(r, bot, &backend, &models_cat)?;
         if !r.id.is_empty() && id_counts.get(r.id.as_str()).copied().unwrap_or(0) > 1 { e["id"] = json!(format!("{}@{}", r.id, r.seq)); }
         // a user message's images are on its log line
-        if r.kind == "msg" && e["kind"] == "user" { if let Some(a) = attachments_of(hub, r.seq as usize - 1, &r.id) { e["attachments"] = a } if let Some(p) = points.get(&r.id) { e["restore"] = p.clone() } }
+        if r.kind == "msg" && e["kind"] == "user" { if let Some(a) = attachments_of(hub, r) { e["attachments"] = a } if let Some(p) = points.get(&r.id) { e["restore"] = p.clone() } }
         Some(e) }).collect();
     // older entries exist when the page read more ordinals than it returns (its lookahead) or has rows below it
     let more = page.below > 0 || page.rows.iter().map(|r| r.ord).collect::<HashSet<_>>().len() > ids.len();
@@ -919,12 +919,13 @@ async fn restore_push(hub: &Hub, th: &str, act: &str) -> Option<Value> {
     let points = crate::present::thread::restore_points(noise_rows(&rows[..=upto]));
     let r = rows[..upto].iter().rev().find(|r| r.kind == "msg" && r.role == "user" && points.contains_key(&r.id))?;
     let mut en = row_entry_hid(r, bot_chat(th), &HashSet::new())?;
-    if let Some(a) = attachments_of(hub, r.seq as usize - 1, &r.id) { en["attachments"] = a }
+    if let Some(a) = attachments_of(hub, r) { en["attachments"] = a }
     en["restore"] = points[&r.id].clone();
     Some(en)
 }
 /// A user message's images: on its own line (the built-in turn.start) or on the MessageAttached line the agents' turn.start commits a few lines after it.
-fn attachments_of(hub: &Hub, line: usize, msg: &str) -> Option<Value> {
+fn attachments_of(hub: &Hub, r: &crate::model::Row) -> Option<Value> {
+    let line = r.seq as usize - 1;
     if let Some(cached) = hub.store.cached_attachments(line) { return cached }
     let own = hub.store.get(line).ok()?;
     if own.contains("\"attachments\"") {
@@ -936,13 +937,13 @@ fn attachments_of(hub: &Hub, line: usize, msg: &str) -> Option<Value> {
     let hi = (line + 14).min(store_len);
     let mut found = None;
     for l in hub.store.range(line + 1, hi).ok()? {
-        if l.contains("\"MessageAttached\"") && l.contains(msg) {
+        if l.contains("\"MessageAttached\"") {
             if let Ok(v) = serde_json::from_str::<Value>(&l) {
-                if s(&v, "msg") == msg { found = v.get("attachments").cloned(); break }
+                if v["$"] == "MessageAttached" && v["thread"] == r.thread && v["msg"] == r.id { found = v.get("attachments").cloned(); break }
             }
         }
     }
-    // Cache `Some` always; cache `None` once all 14 following lines exist (log is append-only).
+    // A miss is final once the whole scan window is in the append-only log.
     if found.is_some() || store_len >= line + 14 {
         hub.store.cache_attachments(line, found.clone());
     }
@@ -968,9 +969,21 @@ async fn rpc(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: Value) -> Result<Value, V
     if r["ok"] == true { Ok(r) } else { Err(err_from_rpc(&r)) }
 }
 fn safe_id(x: &str) -> bool { !x.is_empty() && x.len() <= 64 && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c)) }
-static SENT: Mutex<Option<(HashMap<String, Value>, VecDeque<String>)>> = Mutex::new(None);
-fn remember(id: &str, entry: &Value) { let mut g = SENT.lock().unwrap(); let (m, q) = g.get_or_insert_with(Default::default); if m.insert(id.into(), entry.clone()).is_none() { q.push_back(id.into()); if q.len() > 2000 { if let Some(o) = q.pop_front() { m.remove(&o); } } } }
-fn recalled(id: &str) -> Option<Value> { SENT.lock().unwrap().as_ref().and_then(|(m, _)| m.get(id).cloned()) }
+// A clientId names a retry only in its original thread. Several hubs can share this process.
+type SentKey = (std::path::PathBuf, String, String);
+static SENT: Mutex<Option<(HashMap<SentKey, Value>, VecDeque<SentKey>)>> = Mutex::new(None);
+fn sent_key(hub: &Hub, thread: &str, id: &str) -> SentKey { (hub.store.path().to_owned(), thread.into(), id.into()) }
+fn remember(hub: &Hub, thread: &str, id: &str, entry: &Value) {
+    let key = sent_key(hub, thread, id);
+    let mut g = SENT.lock().unwrap(); let (m, q) = g.get_or_insert_with(Default::default);
+    if m.insert(key.clone(), entry.clone()).is_none() {
+        q.push_back(key);
+        if q.len() > 2000 { if let Some(o) = q.pop_front() { m.remove(&o); } }
+    }
+}
+fn recalled(hub: &Hub, thread: &str, id: &str) -> Option<Value> {
+    SENT.lock().unwrap().as_ref().and_then(|(m, _)| m.get(&sent_key(hub, thread, id)).cloned())
+}
 
 const MAX_ATTACH: usize = 4;
 const MAX_ATTACH_BYTES: usize = 8 << 20;
@@ -1010,7 +1023,7 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     if text.trim().is_empty() && !has { return Err(err("empty message")) }
     // a command of the composer is never a message: an app that does not know `composer.run` would post a side question to the thread, or a secret to the log
     if crate::session::composer::word_of(text).is_some() { return Err(err("This app is too old for /btw, /give, /secret, /intent and /settle. Update it. Nothing was sent.")) }
-    if !client_id.is_empty() { if !safe_id(client_id) { return Err(err("clientId: letters, digits and - _ . : only, 64 at most")) } if let Some(e) = recalled(client_id) { return Ok(e) } }
+    if !client_id.is_empty() { if !safe_id(client_id) { return Err(err("clientId: letters, digits and - _ . : only, 64 at most")) } if let Some(e) = recalled(hub, thread, client_id) { return Ok(e) } }
     let far = machines::is_far(thread);
     if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err("Images go to threads on this machine only.")) } }
     else if !hub.model().await.threads.get(thread).map_or(false, |t| !t.deleted) { return Err(err("unknown thread")) }
@@ -1026,7 +1039,7 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     with_refs(&mut e); if !far { with_skill_refs(&mut e, thread) } with_attached(&mut e, body);
     if voice.is_object() { e["voice"] = voice.clone() }
     if !meta.is_empty() { e["attachments"] = json!(meta) }
-    if !client_id.is_empty() { e["clientId"] = json!(client_id); remember(client_id, &e) }
+    if !client_id.is_empty() { e["clientId"] = json!(client_id); remember(hub, thread, client_id, &e) }
     Ok(e)
 }
 /// Feature `replyImages`: the images a reply names (a path on a line, in backticks, a list, bold, `~/`, `![alt](path)`, a folder then its files),
@@ -1311,8 +1324,19 @@ fn d(sub: u64, k: &str, mut body: Value) -> Value { body["t"] = json!("d"); body
 pub(crate) fn is_empty_parts(b: &Value) -> bool { b.get("head").is_none() && b.get("ids").is_none() && b["entries"].as_array().map_or(true, Vec::is_empty) }
 fn turn_word(state: &str) -> &'static str { match state { "running" => "working", "failed" => "failed", _ => "idle" } }
 
+/// Recover a post split from its image at the batch boundary. Count back from the
+/// subscriber's cursor because the current model can be many turns ahead.
+async fn post_before(hub: &Hub, th: &str, id: &str, start: usize) -> Option<Value> {
+    let snap = hub.model().await.own_ents_snap(th);
+    let ents = snap.read();
+    let end = ents.partition_point(|e| e.seq as usize <= start); // seq is one-based, start is the number of lines already read
+    let rows = crate::model::Model::hydrate_tail(&hub.store, &ents[end.saturating_sub(48)..end]);
+    let r = rows.iter().rev().find(|r| r.thread == th && r.kind == "msg" && r.role == "user" && r.id == id)?;
+    row_entry(r, bot_chat(th))
+}
+
 /// The pushes for new log lines, for the lists and threads this connection subscribed to.
-async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
+async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> Vec<Value> {
     if subs.subs.is_empty() { return vec![] }
     let mut out = vec![]; let (mut upsert, mut gone, mut projects): (Vec<String>, Vec<String>, Vec<(String, bool)>) = (vec![], vec![], vec![]);
     let (mut worked, mut locks_moved, mut bots_moved): (Vec<String>, bool, bool) = (vec![], false, false); let mut swarms: Vec<String> = vec![];
@@ -1373,7 +1397,7 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
                     let push_raw = e.get("push").filter(|v| v.is_object()).map(|v| format!("push{v}")).unwrap_or_default();
                     if let Some(p) = crate::present::mailpush::card(id, &push_raw, s(&e, "text"), e["at"].as_u64().unwrap_or(0)) { en["push"] = p }
                 }
-                if kind == "user" { with_refs(&mut en); with_skill_refs(&mut en, &th); if let Some(x) = recalled(id) { if let Some(c) = x.get("clientId") { en["clientId"] = c.clone() } } }
+                if kind == "user" { with_refs(&mut en); with_skill_refs(&mut en, &th); if let Some(x) = recalled(hub, &th, id) { if let Some(c) = x.get("clientId") { en["clientId"] = c.clone() } } }
                 let replaced = if kind == "assistant" { subs.live.get_mut(&th).and_then(|l| l.finished()) } else { None };
                 if let Some(n) = replaced { en["replaces"] = json!(Streams::id(&th, n)) }
                 if replaced.is_some() || kind != "assistant" || !s(&e, "text").trim().is_empty() { entry = Some(en) }
@@ -1383,13 +1407,10 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
                 // for a subscriber that sees it before the send result is cached.
                 let id = s(&e, "msg"); let at = ms(e["at"].as_u64().unwrap_or(0));
                 let posted = out.iter().rev().find(|f| f["k"] == "entry" && f["thread"] == th && f["entry"]["kind"] == "user" && f["entry"]["id"] == id);
-                let mut en = match posted.map(|f| f["entry"].clone()).or_else(|| recalled(id)) {
-                    Some(sent) => sent,
-                    None => hub.tail(&th, 48).await.iter().find(|r| r.thread == th && r.kind == "msg" && r.role == "user" && r.id == id)
-                        .and_then(|r| row_entry(r, bot_chat(&th))).unwrap_or_else(|| user_entry(id, "", at)),
-                };
-                en["at"] = json!(at); en["attachments"] = e["attachments"].clone();
-                entry = Some(en);
+                entry = posted.map(|f| f["entry"].clone()).or_else(|| recalled(hub, &th, id));
+                if entry.is_none() { entry = post_before(hub, &th, id, start).await }
+                // Without a whole entry, an image-only replacement would erase the caption.
+                if let Some(en) = &mut entry { en["at"] = json!(at); en["attachments"] = e["attachments"].clone() }
             }
             "ActivityLogged" => entry = {
                 let (tone, kind, sum) = (s(&e, "tone"), s(&e, "kind"), s(&e, "summary"));
@@ -1813,10 +1834,11 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 let mut sent = false;
                 if len > seen {
                     let lines = hub.store.range(seen, len.min(seen + 2000)).unwrap_or_default();
+                    let pushes = deltas(&hub, seen, &lines, &mut subs).await;
                     seen += lines.len();
                     let inv_changed = lines.iter().any(|l| l.contains("\"accounts.inventory\""));
                     let home_changed = lines.iter().any(|l| l.contains("\"home.moving\"") || l.contains("\"home.at\""));
-                    for mut f in deltas(&hub, &lines, &mut subs).await {
+                    for mut f in pushes {
                         if let Some(obj) = f.as_object_mut() { obj.insert("seq".into(), json!(seen)); }
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&f, json_mode)).await? { return Ok(()) }
                         sent = true;
