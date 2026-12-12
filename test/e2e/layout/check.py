@@ -6,6 +6,7 @@ Rules (a finding is {rule, scenario, text, detail}):
   clip-x     a text run reaches past the left/right edge of the area that clips it (cut off with no ellipsis, or off the window)
   clip-y     a text run reaches past the window's bottom/top while its clipping area is the window itself (not a scroll box)
   offscreen  a named box the scenario says must be on screen is not, or is missing
+  clipped    a box required in_view is not fully within its scroll pane
   missing    a named box or text the scenario expects is not there (the model list is gone)
   min-width  a named box is narrower than the scenario's minimum
   hscroll    a named box wider than the window (horizontal overflow)
@@ -56,9 +57,13 @@ def check(frame, scen):
         elif (b[1] + b[3] > H + TOL or b[1] < -TOL) and m[1] + m[3] >= H - TOL and m[1] <= TOL:
             add('clip-y', t['s'], 'text y%.0f..%.0f, window h%.0f' % (b[1], b[1] + b[3], H))
     # named boxes
-    for name in scen.get('onscreen', []) + scen.get('present', []):
+    for name in scen.get('onscreen', []) + scen.get('present', []) + scen.get('in_view', []):
         d = divs.get(name)
         if not d: add('missing', name, 'no box with this id was painted'); continue
+        if name in scen.get('in_view', []):
+            for x in d:
+                if min(x['b'][2:]) <= 0 or not contains(x['mask'], x['b']):
+                    add('clipped', name, 'box %s, clip %s' % (x['b'], x['mask']))
         if name in scen.get('onscreen', []):
             for x in d:
                 b = x['b']
@@ -97,4 +102,10 @@ if __name__ == '__main__':
     assert not check(scroll, {}), 'a scroll box may cut a row at its bottom'
     hid = {'win': [1000, 700], 'recs': [dict(T('under', [100, 100, 300, 14]), occ=[[200, 90, 400, 100]]), T('over', [250, 100, 60, 14])]}
     assert not check(hid, {}), 'overlap hidden by a box painted over the first run'
+    hit = {'k': 'd', 'id': 'hit', 'b': [20, 550, 500, 60], 'mask': [10, 70, 800, 530]}
+    pane = {'win': [1000, 700], 'recs': [hit]}
+    assert not check(pane, {'onscreen': ['hit']})
+    assert [f['rule'] for f in check(pane, {'in_view': ['hit', 'absent']})] == ['clipped', 'missing']
+    hit['b'][1] = 540
+    assert not check(pane, {'in_view': ['hit']})
     print('check.py: self-test ok')

@@ -36,6 +36,8 @@ def parse(xml, pkg=None, dpi=160, size=None):
             node = {'cls': n.get('class', ''), 'pkg': n.get('package', ''), 'text': (n.get('text') or n.get('content-desc') or '').strip(), 'rid': n.get('resource-id', ''),
                     'b': b, 'click': n.get('clickable') == 'true' or n.get('checkable') == 'true' or n.get('long-clickable') == 'true', 'scroll': n.get('scrollable') == 'true' or any(k in n.get('class', '') for k in ('ScrollView', 'RecyclerView', 'ListView')),
                     'enabled': n.get('enabled') != 'false', 'i': len(win['nodes']), 'parent': parent, 'kids': 0, 'edit': 'EditText' in n.get('class', '')}
+            # Draft cleanup needs the untrimmed value, not a label or content description.
+            if node['edit']: node.update(value=n.get('text'), focused=n.get('focused') == 'true')
             win['nodes'].append(node)
             if parent is not None: win['nodes'][parent]['kids'] += 1
             walk(n, win, node['i'])
@@ -78,7 +80,129 @@ def modal_drop(win):
     for i in top[:idx[-1] + 1]: add(i)
     return drop
 
-def check(tree, scen):
+def pair_boundary(nodes):
+    """AskPair paints an opaque full-screen surface. Compose flattens it and the
+    non-scrolling welcome page into one sibling list. Recognize both layers
+    before separating them, keeping checks within each layer intact."""
+    for title in nodes:
+        if title['text'] != 'Pair with this hub?': continue
+        i = title['i']
+        if not any(n['text'] == 'Welcome to Backplane' and n['parent'] == title['parent'] for n in nodes[:i]): continue
+        if {'Get started', 'Try demo'} <= {n['text'] for n in nodes[:i]} and {'Cancel', 'Pair'} <= {n['text'] for n in nodes[i+1:]}:
+            return i
+    return None
+
+def touch_edge(tree, win, n):
+    """Only a named, vertically truncated action in one vertical list can be remeasured.
+    Compose can extend the reported clip by half a touch target, up to the screen edge."""
+    l, t, r, b = n['b']
+    size = MIN_DP * tree['dpi'] / 160
+    if not (n['click'] and n['enabled'] and not n['scroll'] and (n['text'] or n['rid']) and
+            r - l >= size and 0 < b - t < size): return None
+    lists = [win['nodes'][i] for i in _anc(win, n['i']) if win['nodes'][i]['scroll']]
+    if len(lists) != 1 or 'Horizontal' in lists[0]['cls']: return None
+    left, top, right, bottom = lists[0]['b']
+    if l < left or r > right: return None
+    pad = round(size / 2)
+    if t in (top, max(0, top - pad)) and b < bottom: return 'top'
+    if b in (bottom, min(tree['win'][1], bottom + pad)) and t > top: return 'bottom'
+
+def scroll_items(tree):
+    """Identify a single list and its labelled descendants. Dump window ids and
+    child indexes inside a lazy list change on every scroll."""
+    app = [w for w in tree['windows'] if w['pkg'] == tree['pkg']]
+    if len(app) != 1: return None, {}
+    w, = app
+    nodes = w['nodes']
+    lists = [n for n in nodes if n['scroll'] and 'Horizontal' not in n['cls']]
+    if len(lists) != 1: return None, {}
+    view, = lists
+    def shape(n):
+        return (n['cls'], n['rid'], n['text'], n['click'], n['enabled'], n['scroll'], n['b'][0], n['b'][2])
+    context = (tree['win'], tree['dpi'], w['pkg'], w['title'], w['b'], w['layer'],
+               view['i'], shape(view), view['b'])
+    items = {}
+    for n in nodes:
+        l, t, r, b = n['b']
+        if n['pkg'] != w['pkg'] or l >= r or t >= b or not (n['text'] or n['rid'] or n['edit']): continue
+        path = _anc(w, n['i'])
+        if view['i'] not in path: continue
+        parents = [nodes[i] for i in path[:path.index(view['i'])]]
+        if any(p['scroll'] for p in parents): continue
+        key = (shape(n), tuple(map(shape, parents)))
+        items.setdefault(key, []).append(n)
+    return context, items
+
+def matching_slot(context, here, n, edge, other):
+    """Measure translation independently of the suspect label, then match its
+    uncut edge. Ambiguous movement or a missing witness leaves the finding."""
+    there_context, there = scroll_items(other)
+    if context != there_context: return None
+    _, top, _, bottom = context[-1]
+    shifts = set()
+    for key in here.keys() & there.keys():
+        if len(here[key]) != 1 or len(there[key]) != 1: continue
+        a, b = here[key][0], there[key][0]
+        if (a['text'], a['rid']) == (n['text'], n['rid']): continue
+        # A clipped anchor still has one reliable edge (e.g. the link field).
+        if min(a['b'][1], b['b'][1]) > top: shifts.add(b['b'][1] - a['b'][1])
+        if max(a['b'][3], b['b'][3]) < bottom: shifts.add(b['b'][3] - a['b'][3])
+    # A repeated caption can enter at the opposite end as its twin leaves.
+    shifts = {dy for dy in shifts if 0 < (dy if edge == 'top' else -dy) < bottom - top}
+    if len(shifts) != 1: return None
+    dy, = shifts
+    side = 3 if edge == 'top' else 1
+    key = next((k for k, group in here.items() if n in group), None)
+    if not key: return None
+    y = n['b'][side]
+    if sum(a['b'][side] == y for a in here[key]) != 1: return None
+    matches = [a for a in there.get(key, []) if a['b'][side] == y + dy]
+    if len(matches) != 1: return None
+    # Any other labels fully in the overlap must translate with the action.
+    # This rejects a different row with the same button and status text.
+    for k, group in here.items():
+        for a in group:
+            _, t, _, b = a['b']
+            if min(t, t + dy) > top and max(b, b + dy) < bottom:
+                if not any(m['b'][1::2] == [t + dy, b + dy] for m in there.get(k, [])): return None
+    return matches[0]
+
+def row_labels(win, n):
+    # A nested link can share its label with links in other clickable rows.
+    # Retain any visible row labels even when a sibling is outside the overlap.
+    parent = win['nodes'][n['parent']]
+    if parent['scroll'] or not parent['click']: return set()
+    return {s['text'] for s in win['nodes'] if s['parent'] == parent['i'] and s['text'] and not s['click']}
+
+def exposed(tree, win, n, walks):
+    edge = touch_edge(tree, win, n)
+    if not edge: return False
+    context, here = scroll_items(tree)
+    if not context: return False
+    left, top, right, bottom = context[-1]
+    labels = row_labels(win, n)
+    # The last drag can be just a few pixels. Look through consecutive
+    # observations of the same slot, never across a gap in its visibility.
+    for walk in walks:
+        for other in walk:
+            match = matching_slot(context, here, n, edge, other)
+            if not match: break
+            if labels:
+                window = next(w for w in other['windows'] if w['pkg'] == other['pkg'])
+                if not labels <= row_labels(window, match): break
+            l, t, r, b = match['b']
+            if (0 <= left <= l and r <= right <= tree['win'][0] and 0 <= top <= t and
+                    b <= bottom <= tree['win'][1] and min(r - l, b - t) * 160 >= MIN_DP * tree['dpi']):
+                return True
+    return False
+
+def check_pages(pages, scen):
+    """Audit each settled position before the driver groups findings by label."""
+    for i, tree in enumerate(pages):
+        walks = (pages[:i][::-1], pages[i+1:]) if len(pages) > 1 else ()
+        yield from check(tree, scen, walks)
+
+def check(tree, scen, walks=()):
     MIN_DP = tree.get('min_dp', 48.0)
     out = []; W, H = tree['win']; dpi = tree['dpi'] or 160; dp = lambda px: px * 160.0 / dpi; pkg = tree.get('pkg')
     add = lambda rule, text, detail: rule not in scen.get('ignore', []) and out.append({'rule': rule, 'scenario': scen.get('name', ''), 'text': text, 'detail': detail})
@@ -88,12 +212,14 @@ def check(tree, scen):
     seen = set(); alltext = []
     for w in app:
         nodes = w['nodes']; gone = modal_drop(w) if scen.get('modal') else set()
+        boundary = pair_boundary(nodes) if scen.get('modal') and scen.get('name') == 'pair-confirm' else None
         # overlap: leaves with text (a node with text and children is a merged parent: its children are inside it by design)
         big = lambda n: (n['b'][2] - n['b'][0]) * (n['b'][3] - n['b'][1]) > 0.3 * W * H   # a canvas with a description is a surface, not a label
         leaves = [n for n in nodes if n['i'] not in gone and n['text'] and not big(n) and n['b'][2] > n['b'][0] and n['b'][3] > n['b'][1]]
         alltext += [n['text'] for n in leaves]
         for k, a in enumerate(leaves):
             for b in leaves[k + 1:]:
+                if boundary is not None and a['i'] < boundary <= b['i']: continue
                 if a['i'] in _anc(w, b['i']) or b['i'] in _anc(w, a['i']): continue
                 vw, vh = _vis(a['b'], b['b'])
                 if vw <= TOL or vh <= TOL: continue
@@ -119,6 +245,7 @@ def check(tree, scen):
                 tw, th = dp(b[2] - b[0]), dp(b[3] - b[1])
                 # a clickable whose click area is a bigger clickable's (a row with a button on it) is judged on its own size; the wrapper that holds only it is not
                 if min(tw, th) < MIN_DP - 1.0 and not (n['kids'] and not n['text'] and tw >= MIN_DP and th >= MIN_DP):
+                    if walks and exposed(tree, w, n, walks): continue
                     add('touch', n['text'] or n['rid'] or n['cls'].rsplit('.', 1)[-1], '%.0fx%.0f dp at x%.0f y%.0f dp, needs %d' % (tw, th, dp(b[0]), dp(b[1]), MIN_DP))
         # a popup or dialog window (not the activity's own full-screen one) entirely on the screen
         full = w['b'][2] - w['b'][0] >= W - TOL and w['b'][3] - w['b'][1] >= H - TOL
@@ -169,6 +296,16 @@ if __name__ == '__main__':
     # a modal: the page under a dialog keeps its (cut) bounds in the tree and is not judged
     dlg = root(N('', [0, 0, 1080, 2400], 'android.widget.ScrollView', scroll=True, kids=N('page', [63, 1110, 224, 1131], 'android.widget.Button', click=True)), N('Title', [60, 1000, 400, 1060]), N('Pair', [300, 1300, 440, 1430], 'android.widget.Button', click=True))
     assert R(D(dlg)) == ['touch'] and R(D(dlg), {'modal': True}) == [], (R(D(dlg)), R(D(dlg), {'modal': True}))
+    # The opaque pair confirmation above the welcome page has no ScrollView or window boundary.
+    pair = {'name': 'pair-confirm', 'modal': True}
+    welcome = [N('Welcome to Backplane', [42, 694, 561, 752]), N('Get started', [295, 1326, 426, 1368]), N('Try demo', [305, 1427, 416, 1469])]
+    prompt = [N('Pair with this hub?', [42, 691, 372, 737]), N('Cancel', [67, 895, 147, 937]), N('Pair', [211, 895, 258, 937])]
+    layers = D(root(*welcome, *prompt))
+    assert R(layers, pair) == [] and R(layers, {'modal': True}) == ['overlap']
+    assert R(D(root(*welcome, *prompt[:-1])), pair) == ['overlap']
+    assert R(D(root(*welcome, *prompt, N('url', [42, 710, 340, 752]))), pair) == ['overlap']
+    assert R(D(root(*welcome, N('subtitle', [42, 702, 300, 744]), *prompt)), pair) == ['overlap']
+    assert R(D(root(*welcome, *prompt, N('bad', [0, 0, 20, 20], click=True))), pair) == ['touch']
     # the real shape: <displays><display><window><hierarchy><node>
     real = '<displays><display id="0"><window id="1" bounds="[0,0][1080,2400]" layer="0"><hierarchy rotation="0">%s</hierarchy></window></display></displays>' % root(N('MODEL', [300, 100, 500, 160]), N('EFFORT', [400, 110, 600, 170]))
     assert R(real) == ['overlap'], R(real)

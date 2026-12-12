@@ -155,15 +155,58 @@
    ]
   },
   {
+   "name": "settings-board-down",
+   "steps": [
+    {"pointer": "set-search"},
+    {"wait": 300},
+    {"keys": "b o a r d"},
+    {"wait": 900},
+    {"keys": "down"}
+   ],
+   "in_view": ["set-hit-0", "set-hit-1"]
+  },
+  {
+   "name": "settings-board-scroll",
+   "steps": [
+    {"keys": "down down down down down down down down down"}
+   ],
+   "in_view": ["set-hit-10"]
+  },
+  {
+   "name": "settings-board-enter",
+   "steps": [
+    {"keys": "up up up up up up up up up"},
+    {"wait": 300},
+    {"keys": "enter"},
+    {"wait": 900}
+   ],
+   "in_view": ["set-row-board-3d"],
+   "after": [{"escape": true}, {"wait": 400}, {"click": "set-adv:editors", "within": 3000}, {"wait": 400}]
+  },
+  {
+   "name": "settings-shortcut-click",
+   "steps": [
+    {"pointer": "set-search"},
+    {"wait": 300},
+    {"keys": "s h o r t c u"},
+    {"wait_settled": "in_view:set-hit-1"},
+    {"pointer": "set-hit:general:1"},
+    {"wait_settled": "in_view:set-row-keyboard-shortcuts-this-list-outside-a-text-box-f1-anywhere-window"}
+   ],
+   "in_view": ["set-row-keyboard-shortcuts-this-list-outside-a-text-box-f1-anywhere-window"],
+   "after": [{"escape": true}, {"wait": 400}, {"click": "set-adv:general", "within": 3000}, {"wait": 400}]
+  },
+  {
    "name": "settings-appearance",
    "steps": [
     {
-     "click": "set-nav:appearance"
+     "click": "set-nav:general"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-theme"]
   },
   {
    "name": "settings-notifications",
@@ -247,46 +290,65 @@
    "name": "settings-threads",
    "steps": [
     {
-     "click": "set-nav:threads"
+     "click": "set-nav:general"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-new-threads-work-in"]
   },
   {
    "name": "settings-keyboard",
    "steps": [
     {
-     "click": "set-nav:@keys"
+     "click": "set-nav:general"
+    },
+    {
+     "wait": 900
+    },
+    {
+     "click": "set-adv:general",
+     "within": 3000
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "after": [{"click": "set-adv:general"}, {"wait": 500}],
+   "present": ["set-row-send-the-message-composer", "set-row-shortcuts-to-defaults"]
   },
   {
    "name": "settings-mouse",
    "steps": [
     {
-     "click": "set-nav:mouse"
+     "click": "set-nav:general"
+    },
+    {
+     "wait": 900
+    },
+    {
+     "click": "set-adv:general",
+     "within": 3000
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "after": [{"click": "set-adv:general"}, {"wait": 500}],
+   "present": ["set-row-zoom-direction", "set-row-board-and-schematic", "set-row-3d-and-step"]
   },
   {
    "name": "settings-mouse-adv",
    "steps": [
     {
-     "click": "set-nav:mouse"
+     "click": "set-nav:general"
     },
     {
      "wait": 900
     },
     {
-     "click": "set-adv:mouse",
+     "click": "set-adv:general",
      "within": 3000
     },
     {
@@ -295,26 +357,28 @@
    ],
    "after": [
     {
-     "click": "set-adv:mouse"
+     "click": "set-adv:general"
     },
     {
      "wait": 500
     }
    ],
    "text": [
-    "Board and schematic: each input"
-   ]
+    "BOARD AND SCHEMATIC: EACH INPUT"
+   ],
+   "present": ["set-row-board-and-schematic-each-input", "set-row-left-drag"]
   },
   {
    "name": "settings-accounts",
    "steps": [
     {
-     "click": "set-nav:@accounts"
+     "click": "set-nav:accounts"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-limits-budgets"]
   },
   {
    "name": "settings-agents",
@@ -331,34 +395,37 @@
    "name": "settings-keys",
    "steps": [
     {
-     "click": "set-nav:keys"
+     "click": "set-nav:accounts"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-api-keys"]
   },
   {
    "name": "settings-mcp",
    "steps": [
     {
-     "click": "set-nav:mcp"
+     "click": "set-nav:agents"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-mcp-servers"]
   },
   {
    "name": "settings-rules",
    "steps": [
     {
-     "click": "set-nav:rules"
+     "click": "set-nav:agents"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-standing-rules"]
   },
   {
    "name": "settings-voice",
@@ -375,56 +442,61 @@
    "name": "settings-usage",
    "steps": [
     {
-     "click": "set-nav:usage"
+     "click": "set-nav:accounts"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-usage"]
   },
   {
    "name": "settings-cad",
    "steps": [
     {
-     "click": "set-nav:cad"
+     "click": "set-nav:editors"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-kicad"]
   },
   {
    "name": "settings-browser",
    "steps": [
     {
-     "click": "set-nav:browser"
+     "click": "set-nav:general"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-start-page"]
   },
   {
    "name": "settings-ordering",
    "steps": [
     {
-     "click": "set-nav:ordering"
+     "click": "set-nav:accounts"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-ordering"]
   },
   {
    "name": "settings-devices",
    "steps": [
     {
-     "click": "set-nav:devices"
+     "click": "set-nav:machines"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-add-a-device"]
   },
   {
    "name": "settings-machines",
@@ -441,34 +513,45 @@
    "name": "settings-hubs",
    "steps": [
     {
-     "click": "set-nav:@hubs"
+     "click": "set-nav:enterprise"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "text": ["HUBS"]
   },
   {
    "name": "settings-setup",
    "steps": [
     {
-     "click": "set-nav:setup"
+     "click": "set-nav:about"
+    },
+    {
+     "wait": 900
+    },
+    {
+     "click": "set-adv:about",
+     "within": 3000
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "after": [{"click": "set-adv:about"}, {"wait": 500}],
+   "present": ["set-row-setup-migration", "set-row-replay-first-run"]
   },
   {
    "name": "settings-privacy",
    "steps": [
     {
-     "click": "set-nav:privacy"
+     "click": "set-nav:about"
     },
     {
      "wait": 900
     }
-   ]
+   ],
+   "present": ["set-row-share-anonymous-usage"]
   },
   {
    "name": "settings-about",

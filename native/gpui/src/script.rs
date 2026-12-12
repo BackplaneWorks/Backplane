@@ -72,13 +72,42 @@ impl Drag {
     }
 }
 
+/// Keep the pointer metric in the source's window coordinates. GPUI events need logical pixels.
+#[derive(Clone, Copy)]
+struct PointerTarget { x: f32, y: f32, physical: bool }
+
+impl PointerTarget {
+    fn control([x, y, w, h]: [f32; 4]) -> Option<Self> {
+        (w > 0. && h > 0.).then_some(Self { x: x + w / 2., y: y + h / 2., physical: true })
+    }
+
+    fn link(b: Bounds<Pixels>) -> Option<Self> {
+        let w = f32::from(b.size.width).min(16.);
+        let h = f32::from(b.size.height);
+        (w > 0. && h > 0.).then_some(Self {
+            x: f32::from(b.origin.x) + w / 2., y: f32::from(b.origin.y) + h / 2., physical: false,
+        })
+    }
+
+    fn events(self, scale: f32, button: MouseButton, shift: bool) -> [PlatformInput; 3] {
+        let divisor = if self.physical { scale } else { 1. };
+        let position = point(px(self.x / divisor), px(self.y / divisor));
+        let modifiers = Modifiers { shift, ..Default::default() };
+        [
+            PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }),
+            PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count: 1, first_mouse: false }),
+            PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }),
+        ]
+    }
+}
+
 /// What a click on a registered control does; the e2e harness's controls inventory and `click` step use these.
 #[derive(Clone, Debug)]
 pub enum Ctl { /** the sidebar tab of this id (screens/sidetabs.rs) */ SideTab(String), /** the composer's model chip: the model menu */ ModelChip, Header(String), /** the composer chip's account menu, and Settings' Accounts page */ AccountMenu, AccountsPage, /** the sidebar hub picker */ Hub(crate::screens::hubpick::Act), PairGo, PairYes, PairCancel, None, Pad, Dictate, OpenPalette, ToggleTerminal, Rail(String), PickFiles, /** the ▾ beside the thread's name: its menu */ ThreadMenu, ToggleSidebar, ToggleContext, Select(String), Home(String), Fold(String), Send, Skill(String), Page(String), /** a hub page of the Settings nav */ SettingsPage(String), /** a Settings page's Advanced fold (its page id) */ SettingsAdv(String), /** a Settings search result: its page and which of the page's results it is */ SettingsHit(String, usize), Node(String, String), RenameSave(String), Imp(String), FocusAct(String), FocusSearch, ClearSearch, /** a bots-page press (screens::bots::press): its kind and value */ Bot(String, String), /** a chat terminal's card: focus, expand, pop, stop; its key */ Term(String, String), /** a subagent's own view (its key; "" goes back) */ Sub(String), /** a card's button that sends the hub an action (a halt card's Resume...): `Command::Action` */ Go(String, String), /** the viewer's Edit (true: the real KiCad in the pane) and View (false) */ KicadEdit(bool), /** the editor strip: a tab (its kind), full, popout, popin */ KicadAct(String), /** the SolidCraft pane: install, retry, detach, bring_back, close */ SolidCraftAct(String), /** a management panel's press (screens/mgmt.rs `act`) */ Mgmt(String) }
 #[derive(Clone, Debug)]
 pub struct CtlEntry { pub id: String, pub label: String, pub ctl: Ctl }
 #[derive(Clone, Debug)]
-pub enum Goal { Frame, Changed(u64), Reconnected, Home, Thread(String), Popup, Typed(String), Sent(usize), Sleep, Shot { name: String, settle: Option<String>, dir: std::path::PathBuf, timeout_ms: u64, polling: bool }, WaitSettled { kind: String, tag: String, timeout_ms: u64, polling: bool } }
+pub enum Goal { Frame, Changed(u64), Reconnected, Home, Thread(String), Popup, Typed(String), Sent(usize), Sleep, Shot { name: String, settle: Option<String>, dir: std::path::PathBuf, timeout_ms: u64, polling: bool }, WaitSettled { kind: String, tag: String, timeout_ms: u64, polling: bool, last_box: Option<Value> } }
 pub struct Pending { pub label: String, pub started: Instant, pub goal: Goal, pub armed: bool, pub seq: u64 }
 
 thread_local! {
@@ -235,6 +264,22 @@ pub fn load(path: &Path) -> VecDeque<Step> {
     }).collect()
 }
 
+/// `wait_settled: "in_view:<id>"` (audit mode): two consecutive paints of the same visible box.
+/// A Settings hit can paint first with local rows, again with the hub rows, then at the revealed offset.
+fn stable_in_view(last: &mut Option<Value>, frame: &Value, id: &str) -> bool {
+    let current = frame["recs"].as_array().and_then(|recs| {
+        let mut hits = recs.iter().filter(|r| r["k"] == "d" && r["id"] == id);
+        let row = hits.next()?;
+        if hits.next().is_some() { return None }
+        let [x, y, w, h] = serde_json::from_value::<[f64; 4]>(row["b"].clone()).ok()?;
+        let [l, t, mw, mh] = serde_json::from_value::<[f64; 4]>(row["mask"].clone()).ok()?;
+        (w > 0. && h > 0. && x >= l && y >= t && x + w <= l + mw && y + h <= t + mh).then_some(row)
+    });
+    let stable = current.is_some() && current == last.as_ref();
+    *last = current.cloned();
+    stable
+}
+
 /// If the hub's rail array marks `want` as disabled (dimmed) or omits it (hidden), return that settled state immediately.
 fn rail_row_state(viewer: &Value, want: &str) -> Option<&'static str> {
     if want.is_empty() { return None; }
@@ -336,6 +381,17 @@ fn tile_inventory(kind: &str, picked: Option<usize>, rects: &std::collections::H
 
 impl Backplane {
     pub fn m(&self, event: &str, fields: Value) { metric(self.started, event, fields); }
+
+    /// Treat a timed-out pointer prerequisite like an absent drawn rect: report the failed
+    /// dispatch and continue to the layout audit so it can also flag the missing destination.
+    fn fail_unsettled_pointer(&mut self) {
+        let Some(Pending { goal: Goal::WaitSettled { kind, .. }, .. }) = &self.pending else { return };
+        let Some(Step::Pointer { id, .. }) = self.steps.front() else { return };
+        if kind.starts_with("in_view:") {
+            /* i18n-ok: test-mode script diagnostic */ self.m("pointer", json!({"id":id,"dispatched":false,"error":"layout timeout"}));
+            self.steps.pop_front();
+        }
+    }
 
     /// After each painted frame (check mode): the layout, the controls, the shown thread, the probes and the links, each on change.
     pub fn drawn_marks(&mut self, cx: &App) {
@@ -508,11 +564,14 @@ impl Backplane {
         };
         if !done { return; }
         if matches!(p.goal, Goal::WaitSettled { .. }) {
-            let (kind, tag, timeout_ms, polling, t0, seq) = match &p.goal {
-                Goal::WaitSettled { kind, tag, timeout_ms, polling } => (kind.clone(), tag.clone(), *timeout_ms, *polling, p.started, p.seq),
-                _ => unreachable!(),
-            };
-            let state = match self.viewer_settled(&kind, cx) {
+            let (t0, seq) = (p.started, p.seq);
+            let Some(Pending { goal: Goal::WaitSettled { kind, tag, timeout_ms, polling, last_box }, .. }) = &mut self.pending else { unreachable!() };
+            let (kind, tag, timeout_ms, polling) = (kind.clone(), tag.clone(), *timeout_ms, *polling);
+            let ready = if let Some(id) = kind.strip_prefix("in_view:") {
+                let frame = serde_json::from_str(&gpui::audit::take()).unwrap_or(Value::Null);
+                stable_in_view(last_box, &frame, id).then_some("ready")
+            } else { self.viewer_settled(&kind, cx) };
+            let state = match ready {
                 Some(st) => st,
                 None if (t0.elapsed().as_millis() as u64) < timeout_ms => {
                     if !polling {
@@ -528,7 +587,7 @@ impl Backplane {
                     }
                     return;
                 }
-                None => "timeout",
+                None => { self.fail_unsettled_pointer(); "timeout" }
             };
             let vstate = self.viewer_state_json(cx);
             self.pending.as_mut().unwrap().armed = true;
@@ -632,6 +691,7 @@ impl Backplane {
                 if let Some(p) = &t.pending { if p.seq == seq && !p.armed {
                     let (l, t0) = (p.label.clone(), p.started);
                     t.m("input", json!({"step": l, "ok": false, "latency_ms": t0.elapsed().as_secs_f64() * 1e3}));
+                    t.fail_unsettled_pointer();
                     t.pending = None; t.pump(cx);
                 } }
             });
@@ -891,7 +951,7 @@ impl Backplane {
             }
             Step::WaitSettled { kind, tag, timeout_ms } => {
                 let fail_s = (timeout_ms / 1000).max(5) + 15;
-                self.begin_for(format!("wait_settled:{tag}"), Goal::WaitSettled { kind, tag, timeout_ms, polling: false }, fail_s, cx);
+                self.begin_for(format!("wait_settled:{tag}"), Goal::WaitSettled { kind, tag, timeout_ms, polling: false, last_box: None }, fail_s, cx);
                 cx.notify();
             }
             Step::Pointer { id, shift, middle } => {
@@ -902,26 +962,21 @@ impl Backplane {
                 // "back:<id>", "forward:<id>": a mouse's thumb buttons, pressed over that control
                 let thumb = [("back:", gpui::NavigationDirection::Back, "back"), ("forward:", gpui::NavigationDirection::Forward, "forward")].into_iter().find_map(|(p, d, n)| id.strip_prefix(p).map(|t| (t.to_string(), gpui::MouseButton::Navigate(d), n)));
                 let (right, target) = match (&thumb, id.strip_prefix("right:")) { (Some((t, _, _)), _) => (false, t.clone()), (None, Some(t)) => (true, t.to_string()), (None, None) => (false, id.clone()) };
-                let rect = match target.strip_prefix("link=") {
-                    Some(want) => self.link_and_copy_rects().into_iter().rev().find(|(l, href, _)| l.starts_with("link:") && href.contains(want)).map(|(_, _, b)| [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width).min(16.), f32::from(b.size.height)]),
-                    None => crate::art::ctl_rects().get(target.as_str()).copied(),
-                }.filter(|r| r[2] > 0. && r[3] > 0.);
+                let aim = match target.strip_prefix("link=") {
+                    Some(want) => self.link_and_copy_rects().into_iter().rev().find(|(l, href, _)| l.starts_with("link:") && href.contains(want)).and_then(|(_, _, b)| PointerTarget::link(b)),
+                    None => crate::art::ctl_rects().get(target.as_str()).copied().and_then(PointerTarget::control),
+                };
                 let (button, button_name) = if let Some((_, b, n)) = thumb { (b, n) } else if right { (gpui::MouseButton::Right, "right") } else if middle { (gpui::MouseButton::Middle, "middle") } else { (gpui::MouseButton::Left, "left") };
                 let win = cx.windows().into_iter().next();
                 let entity = cx.entity();
-                match (rect, win) {
-                    (Some(r), Some(win)) => {
-                        let at = gpui::point(px(r[0] + r[2] / 2.), px(r[1] + r[3] / 2.));
+                match (aim, win) {
+                    (Some(at), Some(win)) => {
                         cx.defer(move |cx| {
                             let ok = win.update(cx, |_, window, cx| {
-                                use gpui::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, Modifiers, PlatformInput};
-                                let modifiers = Modifiers { shift, ..Default::default() };
-                                window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers }), cx);
-                                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position: at, modifiers, click_count: 1, first_mouse: false }), cx);
-                                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position: at, modifiers, click_count: 1 }), cx);
+                                for event in at.events(window.scale_factor(), button, shift) { window.dispatch_event(event, cx); }
                             }).is_ok();
                             entity.update(cx, |this, cx| {
-                                this.m("pointer", json!({"id": id, "modifier": modifier, "button": button_name, "error": if ok { None } else { Some("window_closed") }, "hit_rect": true, "x": r[0] + r[2] / 2., "y": r[1] + r[3] / 2., "dispatched": ok}));
+                                this.m("pointer", json!({"id": id, "modifier": modifier, "button": button_name, "error": if ok { None } else { Some("window_closed") }, "hit_rect": true, "x": at.x, "y": at.y, "dispatched": ok}));
                                 this.ui_epoch += 1;
                                 cx.notify();
                                 this.pump(cx);
@@ -929,7 +984,7 @@ impl Backplane {
                         });
                     }
                     _ => {
-                        /* i18n-ok: test-mode script diagnostic */ self.m("pointer", json!({"id": id, "modifier": modifier, "button": button_name, "x": rect.map(|r| r[0]+r[2]/2.), "y": rect.map(|r| r[1]+r[3]/2.), "hit_rect": rect.is_some(), "dispatched": false, "error": if rect.is_none() { "no drawn rect" } else { "no window" }}));
+                        /* i18n-ok: test-mode script diagnostic */ self.m("pointer", json!({"id": id, "modifier": modifier, "button": button_name, "x": aim.map(|at| at.x), "y": aim.map(|at| at.y), "hit_rect": aim.is_some(), "dispatched": false, "error": if aim.is_none() { "no drawn rect" } else { "no window" }}));
                         cx.defer(move |cx| entity.update(cx, |this, cx| this.pump(cx)));
                     }
                 }
@@ -1552,6 +1607,21 @@ mod tests {
         assert!(matches!(&steps[0], Step::ClickWithin(id, 8000) if id == "ui:Edit"), "{:?}", steps[0]);
         assert!(matches!(&steps[1], Step::Click(id) if id == "ui:Edit"), "{:?}", steps[1]);
     }
+    #[test]
+    fn pointer_dispatch_scales_only_physical_control_probes() {
+        let link = PointerTarget::link(Bounds::new(point(px(403.5), px(120.)), size(px(80.), px(19.)))).unwrap();
+        for scale in [1., 1.25, 1.5, 2.] {
+            let probe = PointerTarget::control([201., 43.5, 220., 32.].map(|v| v * scale)).unwrap();
+            assert_eq!((probe.x, probe.y), (311. * scale, 59.5 * scale));
+            for (target, expected) in [(probe, point(px(311.), px(59.5))), (link, point(px(411.5), px(129.5)))] {
+                let events = target.events(scale, MouseButton::Left, false);
+                let [PlatformInput::MouseMove(m), PlatformInput::MouseDown(d), PlatformInput::MouseUp(u)] = events else {
+                    panic!("expected pointer move, down and up");
+                };
+                assert_eq!([m.position, d.position, u.position], [expected; 3], "scale {scale}");
+            }
+        }
+    }
     #[test] fn pointer_steps_keep_the_requested_button_and_modifier() {
         let path = crate::tmp::file("script", "pointer.json");
         std::fs::write(&path, r#"[{"pointer":"rail:Board"},{"pointer":"rail:Board","modifier":"shift"},{"pointer":"rail:Board","button":"middle"},{"pointer":"rail:Board","modifier":"unknown"}]"#).unwrap();
@@ -1581,6 +1651,29 @@ mod tests {
         assert!(!valid_shot_name("Board"));
         assert!(!valid_shot_name("a/b"));
         assert!(!valid_shot_name("a_b"));
+    }
+    #[test] fn layout_wait_needs_two_matching_visible_paints() {
+        let frame = |y: i32| json!({"recs":[{"k":"d","id":"row","b":[214,y,552,68],"mask":[189,53,602,519]}]});
+        let mut last = None;
+        for y in [5365, 6161, 6161, 505, 505, 504, 503] {
+            assert!(!stable_in_view(&mut last, &frame(y), "row"));
+        }
+        assert!(stable_in_view(&mut last, &frame(503), "row"));
+        assert!(!stable_in_view(&mut last, &json!({"recs":[]}), "row"));
+        assert!(!stable_in_view(&mut last, &frame(504), "row"));
+        assert!(stable_in_view(&mut last, &frame(504), "row"));
+    }
+    #[test] fn layout_wait_rejects_empty_ambiguous_or_moving_boxes() {
+        let row = json!({"k":"d","id":"set-hit-1","b":[214,155,552,88],"mask":[189,53,602,519]});
+        let mut last = None;
+        for recs in [json!([row,row]), json!([{"k":"d","id":"set-hit-1","b":[214,155,0,88],"mask":[189,53,602,519]}])] {
+            for _ in 0..2 { assert!(!stable_in_view(&mut last, &json!({"recs":recs}), "set-hit-1")); }
+        }
+        let mut frame = json!({"recs":[row]});
+        assert!(!stable_in_view(&mut last, &frame, "set-hit-1"));
+        frame["recs"][0]["mask"][3] = json!(518);
+        assert!(!stable_in_view(&mut last, &frame, "set-hit-1"));
+        assert!(stable_in_view(&mut last, &frame, "set-hit-1"));
     }
     #[test] fn wait_settled_step_loads_kind_and_tag() {
         let p = crate::tmp::file("script", "ws.json");

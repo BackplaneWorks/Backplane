@@ -5,8 +5,11 @@
    "pre": "unpair",
    "steps": [],
    "text": [
-    "Pair with a hub"
-   ]
+    "Welcome to Backplane",
+    "Get started",
+    "Try demo"
+   ],
+   "scroll": true
   },
   {
    "name": "pair-confirm",
@@ -18,7 +21,9 @@
    ],
    "modal": true,
    "text": [
-    "Pair with this hub?"
+    "Pair with this hub?",
+    "Cancel",
+    "Pair"
    ]
   },
   {
@@ -26,18 +31,27 @@
    "pre": "unpair",
    "steps": [
     {
-     "scroll": true
+     "tap": "^Get started$"
+    },
+    {
+     "tap": "^Continue$"
+    },
+    {
+     "tap": "^Type a short code$"
     }
    ],
    "text": [
-    "Pair with code"
-   ]
+    "Pair your computer",
+    "Type a short code",
+    "Connect"
+   ],
+   "scroll": true
   },
   {
    "name": "home",
    "steps": [
     {
-     "tap": "^Inbox$"
+     "reveal": "^CREW$"
     },
     {
      "wait": 800
@@ -45,16 +59,17 @@
    ],
    "scroll": true,
    "text": [
-    "Inbox",
-    "Crew",
-    "Bench"
+    "CREW",
+    "FOCUS",
+    "PROJECTS"
    ]
   },
   {
    "name": "bench",
    "steps": [
     {
-     "tap": "^Bench$"
+     "reveal": "^proj$",
+     "project_row": true
     },
     {
      "wait": 800
@@ -62,6 +77,7 @@
    ],
    "scroll": true,
    "text": [
+    "PROJECTS",
     "proj"
    ]
   },
@@ -69,47 +85,45 @@
    "name": "project",
    "steps": [
     {
-     "tap": "^Bench$"
-    },
-    {
-     "wait": 600
-    },
-    {
-     "tap": "^proj$"
+     "tap": "^proj$",
+     "project_row": true
     },
     {
      "wait": 1000
+    },
+    {
+     "reveal": "^e2e thread 0$",
+     "unfold": "^DONE \\(\\d+\\)$"
     }
    ],
    "scroll": true,
    "text": [
     "e2e thread 0",
-    "New thread in proj"
+    "+ New thread in proj"
    ]
   },
   {
    "name": "hub-picker",
    "steps": [
     {
-     "tap": "^10\\.0\\.2\\.2:\\d+$"
+     "hub_picker": true
     },
     {
      "wait": 800
     }
    ],
-   "popup": true
+   "popup": true,
+   "text": [
+    "Add a hub",
+    "Terminals"
+   ]
   },
   {
    "name": "new-thread",
    "steps": [
     {
-     "tap": "^Bench$"
-    },
-    {
-     "wait": 600
-    },
-    {
-     "tap": "^proj$"
+     "tap": "^proj$",
+     "project_row": true
     },
     {
      "wait": 1000
@@ -120,19 +134,18 @@
     {
      "wait": 1000
     }
+   ],
+   "text": [
+    "New thread · proj",
+    "Start"
    ]
   },
   {
    "name": "thread",
    "steps": [
     {
-     "tap": "^Bench$"
-    },
-    {
-     "wait": 600
-    },
-    {
-     "tap": "^proj$"
+     "tap": "^proj$",
+     "project_row": true
     },
     {
      "wait": 1000
@@ -146,6 +159,7 @@
     }
    ],
    "text": [
+    "e2e thread 0",
     "Send"
    ],
    "scroll": true
@@ -154,13 +168,8 @@
    "name": "picker",
    "steps": [
     {
-     "tap": "^Bench$"
-    },
-    {
-     "wait": 600
-    },
-    {
-     "tap": "^proj$"
+     "tap": "^proj$",
+     "project_row": true
     },
     {
      "wait": 1000
@@ -189,13 +198,8 @@
    "name": "thread-menu",
    "steps": [
     {
-     "tap": "^Bench$"
-    },
-    {
-     "wait": 600
-    },
-    {
-     "tap": "^proj$"
+     "tap": "^proj$",
+     "project_row": true
     },
     {
      "wait": 1000
@@ -217,19 +221,15 @@
    "popup": true,
    "text": [
     "Rename"
-   ]
+   ],
+   "scroll": true
   },
   {
    "name": "delete-dialog",
    "steps": [
     {
-     "tap": "^Bench$"
-    },
-    {
-     "wait": 600
-    },
-    {
-     "tap": "^proj$"
+     "tap": "^proj$",
+     "project_row": true
     },
     {
      "wait": 1000
@@ -248,25 +248,24 @@
      "wait": 600
     },
     {
-     "tap": "^Delete"
+     "tap": "^Delete…$"
     },
     {
      "wait": 800
     }
    ],
-   "modal": true
+   "modal": true,
+   "text": [
+    "Delete thread",
+    "Keep it"
+   ]
   },
   {
    "name": "thread-viewer",
    "steps": [
     {
-     "tap": "^Bench$"
-    },
-    {
-     "wait": 600
-    },
-    {
-     "tap": "^proj$"
+     "tap": "^proj$",
+     "project_row": true
     },
     {
      "wait": 1000
@@ -284,19 +283,20 @@
     {
      "wait": 2500
     }
-   ]
+   ],
+   "text": [
+    "Viewer · e2e thread 0",
+    "Files",
+    "readme.txt"
+   ],
+   "scroll": true
   },
   {
    "name": "streaming",
    "steps": [
     {
-     "tap": "^Bench$"
-    },
-    {
-     "wait": 600
-    },
-    {
-     "tap": "^proj$"
+     "tap": "^proj$",
+     "project_row": true
     },
     {
      "wait": 1000
@@ -325,19 +325,25 @@
     }
    ],
    "scroll": false,
-   "settle": true
+   "settle": true,
+   "text": [
+    "e2e thread 1",
+    "working",
+    "Stop"
+   ],
+   "after": [
+    {
+     "tap": "^Stop$"
+    }
+   ],
+   "composer": "e2e thread 1"
   },
   {
    "name": "composer-keyboard",
    "steps": [
     {
-     "tap": "^Bench$"
-    },
-    {
-     "wait": 600
-    },
-    {
-     "tap": "^proj$"
+     "tap": "^proj$",
+     "project_row": true
     },
     {
      "wait": 1000
@@ -358,40 +364,43 @@
     {
      "wait": 800
     }
-   ]
+   ],
+   "keyboard": true,
+   "text": [
+    "e2e thread 2",
+    "typing with the keyboard open",
+    "Send"
+   ],
+   "composer": "e2e thread 2"
   },
   {
    "name": "bot",
    "steps": [
-    {
-     "tap": "^Crew$"
-    },
-    {
-     "wait": 800
-    },
     {
      "tap": "^Bub$"
     },
     {
      "wait": 1500
     }
+   ],
+   "text": [
+    "Bub",
+    "Send"
    ]
   },
   {
    "name": "room",
    "steps": [
     {
-     "tap": "^Crew$"
-    },
-    {
-     "wait": 800
-    },
-    {
      "tap": "^e2e-room$"
     },
     {
      "wait": 1500
     }
+   ],
+   "text": [
+    "#e2e-room",
+    "Post"
    ]
   },
   {
@@ -406,8 +415,10 @@
    ],
    "scroll": true,
    "text": [
-    "HUBS",
-    "UPDATES"
+    "Settings",
+    "Accounts",
+    "Enterprise",
+    "About"
    ]
   },
   {
@@ -426,7 +437,34 @@
      "wait": 1200
     }
    ],
-   "scroll": true
+   "scroll": true,
+   "text": [
+    "Accounts & Providers",
+    "Add a Claude account"
+   ]
+  },
+  {
+   "name": "settings-enterprise",
+   "steps": [
+    {
+     "tap": "^Settings$"
+    },
+    {
+     "wait": 1000
+    },
+    {
+     "tap": "^Enterprise$"
+    },
+    {
+     "wait": 1200
+    }
+   ],
+   "scroll": true,
+   "text": [
+    "Enterprise & Cloud",
+    "HUBS",
+    "Add a hub"
+   ]
   },
   {
    "name": "settings-hub",
@@ -438,13 +476,24 @@
      "wait": 1000
     },
     {
-     "tap": "^Hub$"
+     "tap": "^Enterprise$"
+    },
+    {
+     "tap": "^Advanced$"
+    },
+    {
+     "tap": "^Details$"
     },
     {
      "wait": 1200
     }
    ],
-   "scroll": true
+   "scroll": true,
+   "text": [
+    "Hub",
+    "Restart hub",
+    "Refresh"
+   ]
   },
   {
    "name": "settings-add-hub",
@@ -456,13 +505,43 @@
      "wait": 1000
     },
     {
+     "tap": "^Enterprise$"
+    },
+    {
      "tap": "^Add a hub$"
     },
     {
      "wait": 1200
     }
    ],
-   "scroll": true
+   "scroll": true,
+   "text": [
+    "How will you sign in?",
+    "Local",
+    "Continue"
+   ]
+  },
+  {
+   "name": "settings-about",
+   "steps": [
+    {
+     "tap": "^Settings$"
+    },
+    {
+     "wait": 1000
+    },
+    {
+     "tap": "^About$"
+    },
+    {
+     "wait": 1200
+    }
+   ],
+   "scroll": true,
+   "text": [
+    "About & System",
+    "UPDATES"
+   ]
   },
   {
    "name": "settings-improvements",
@@ -474,13 +553,20 @@
      "wait": 1000
     },
     {
+     "tap": "^About$"
+    },
+    {
      "tap": "^Improvements$"
     },
     {
      "wait": 1500
     }
    ],
-   "scroll": true
+   "scroll": true,
+   "text": [
+    "Improvements",
+    "What would you like to improve?"
+   ]
   }
  ]
 }

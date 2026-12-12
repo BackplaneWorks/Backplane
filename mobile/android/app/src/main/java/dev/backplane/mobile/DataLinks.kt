@@ -130,7 +130,8 @@ fun DataClient.say(note: String) {
 @Composable
 fun BoxScope.LinkNote() {
     val n = DataClient.linkNote
-    if (n.isNotEmpty()) Text(Tr.t(n), Modifier.align(Alignment.BottomCenter).padding(bottom = 70.dp, start = 16.dp, end = 16.dp).background(dcs.surfaceContainerHigh, dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 12.dp, vertical = 9.dp).testTag("link.note"),
+    if (n.isNotEmpty()) Text(Tr.t(n), Modifier.align(Alignment.BottomCenter).padding(bottom = 70.dp, start = 16.dp, end = 16.dp)
+        .noticeOverlay(LocalNoticeOverlays.current.linkNote).background(dcs.surfaceContainerHigh, dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 12.dp, vertical = 9.dp).testTag("link.note"),
         color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp)
 }
 

@@ -210,16 +210,19 @@ internal fun VideoChip(file: DAttachedFile, modifier: Modifier = Modifier, remov
             .clip(dShape)
             .background(dcs.surfaceContainerHigh)
             .border(BorderStroke(1.dp, dcs.outlineVariant), dShape)
-            .clickable(enabled = playUrl != null) { playing = true }
-            .padding(start = 8.dp, end = if (remove == null) 10.dp else 2.dp)
             .heightIn(min = 36.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Default.PlayCircle, null, tint = dcs.primary, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        DMono(file.name, dcs.onSurface, 12, Modifier.widthIn(max = 200.dp))
+        val play = if (remove == null) Modifier else Modifier.weight(1f, fill = false)
+        Row(play.clickable(enabled = playUrl != null) { playing = true }
+            .sizeIn(minWidth = if (remove == null) 0.dp else 48.dp, minHeight = if (remove == null) 36.dp else 48.dp)
+            .padding(start = 8.dp, end = if (remove == null) 10.dp else 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.PlayCircle, null, tint = dcs.primary, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            DMono(file.name, dcs.onSurface, 12, Modifier.widthIn(max = 200.dp))
+        }
         if (remove != null) {
-            Box(Modifier.size(32.dp).clickable(onClick = remove).testTag("thread.pending.file.remove"), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(48.dp).clickable(onClick = remove).testTag("thread.pending.file.remove"), contentAlignment = Alignment.Center) {
                 Icon(Icons.Default.Close, Msg.common_remove, tint = dcs.onSurfaceVariant, modifier = Modifier.size(14.dp))
             }
         }
