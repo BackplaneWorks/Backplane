@@ -122,6 +122,7 @@ pub enum Press {
     Boards { folder: String },
     Browser(crate::viewers::chrome::Act),
     MechParts,
+    MechAdd(String),
     /// a file of the hub's to this computer's Downloads (screens/dlbar.rs): hub address, name
     Download(String, String),
     Edit,
@@ -163,6 +164,7 @@ impl Press {
                     page.update(cx, |b, cx| b.header_press(action.clone(), window, cx));
                 }
             }
+            Self::MechAdd(owner) => viewer::ask_model(this, owner, cx),
             Self::MechParts => viewer::toggle_parts(this, window, cx),
             Self::Download(url, name) => this.download(url.clone(), name.clone(), super::dlbar::From::Other, cx),
             Self::Edit => { this.kicad_edit(cx); }
@@ -275,7 +277,7 @@ fn listener_key(entity: WeakEntity<Backplane>, press: Press) -> impl Fn(&KeyDown
     }
 }
 
-fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press, menu: bool) -> AnyElement {
+fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press, menu: bool, board_width: f32, compact_layers: bool) -> AnyElement {
     let c = |name| theme::color(light, name);
     let d = viewer::tall(div().id(SharedString::from(tool.id.clone())))
         .px_2().gap_1().text_size(crate::scale::tpx(12.))
@@ -285,7 +287,13 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
         .when(!tool.enabled, |d| d.opacity(0.35))
         .when_some(tool.action.tip.as_ref(), |d, (text, key)| d.tooltip(crate::keys::tip(text, key, light)))
         .children(tool.icon.map(|icon| crate::art::icon(icon, 13., c("text"))));
-    let d = if tool.id.ends_with(":add-beside") {
+    let d = if tool.id == "layers-btn" && compact_layers && !menu {
+        d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center()
+            .child(crate::art::icon("layers", 15., c(if tool.active { "accent" } else { "text" })))
+            .focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
+            .on_key_down(listener_key(entity.clone(),press.clone()))
+            .cursor_pointer().on_click(listener(entity,press))
+    } else if tool.id.ends_with(":add-beside") || tool.id == "mech-add" {
         let key_press = listener_key(entity.clone(), press.clone());
         d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center()
             .focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
@@ -297,7 +305,7 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
     } else if matches!(press, Press::ClearProbe) {
         d.cursor_pointer().child(crate::art::icon("x", 12., c("dim"))).on_click(listener(entity, press))
     } else if let Press::Boards { folder } = press {
-        d.when(!menu, |d| d.w(px(260.))).cursor_pointer().hover(|s| s.bg(c("panel")))
+        d.when(!menu, |d| d.w(px(board_width))).cursor_pointer().hover(|s| s.bg(c("panel")))
             .child(div().flex_1().min_w_0().flex().flex_col().justify_center().line_height(crate::scale::tpx(13.))
                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(tool.label.clone()))
                 .when(!folder.is_empty(), |d| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis()
@@ -373,7 +381,14 @@ fn tiled_room(room: f32, close: f32, minimum: f32, more: f32, gap: f32,
     (shown, available - used)
 }
 
+fn board_room(room:f32, close:f32, more:f32, gap:f32, title:f32) -> (f32,f32) {
+    let available = (room - close - more - 3. * gap).max(0.);
+    let board = (available - 72.).clamp(54.,260.);
+    (board,title.min((available-board).max(0.)))
+}
+
 fn priority(id: &str, pane_action: bool) -> u8 {
+    if matches!(id,"boards-btn" | "mech-add") { return 0 }
     if id == "br-hand" { return 0 }
     if id == "br-url" { return 1 }
     if id == "solidcraft-full" || id == "solidcraft-pop" { return 0 }
@@ -495,6 +510,18 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
             measure(&identity.text(&readable_source(basename)))
         } else { measure(&short).min(f32::from(crate::scale::tpx(150.))) } + picker_width;
         let room = f32::from(bounds.size.width) - grip_room;
+        // Reserve Layers before measuring the title and board name. A narrow
+        // pane gets the same action and tooltip as a full-size Layers button.
+        let picker = tools.iter().any(|t| t.id == "boards-btn");
+        let layer_width = tools.iter().find(|t| t.id == "layers-btn").map(|t| measure(&t.label) + 32.);
+        let compact_layers = layer_width.is_some_and(|width|
+            room < width + close_width + more + gap * 4. + if picker { 230. } else { 124. });
+        let reserve = layer_width.map_or(0., |width| if compact_layers { more + gap } else { width + gap });
+        let (board_width,title_min) = if picker {
+            board_room(room - reserve,close_width,more,gap,title_min)
+        } else if layer_width.is_some() {
+            (260., title_min.min((room - reserve - close_width - more - 2. * gap).max(0.)))
+        } else { (260., title_min) };
         let address_min = f32::from(crate::scale::tpx(110.));
         let mut widths = vec![];
         let mut items = vec![];
@@ -509,7 +536,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
                 _ => None,
             };
             let inline = match tool.action.body {
-                ToolBody::Button(ref entity, ref press) => face(light, &tool, entity, press, false),
+                ToolBody::Button(ref entity, ref press) => face(light, &tool, entity, press, false, board_width, compact_layers),
                 ToolBody::Status(el) => el,
             };
             let wrapper = div().child(inline).when(id.ends_with(":add-beside"), |d| with_rect(d, || id.clone()));
@@ -688,6 +715,26 @@ mod tests {
             let identity = super::embedded_identity(frame, &board);
             assert_eq!(identity.page, page);
             assert!(identity.rel.is_empty());
+        }
+    }
+
+    #[test]
+    fn layers_and_board_picker_survive_together_before_the_schematic_name() {
+        for (room, layer_slot) in [(168.,36.),(210.,36.),(320.,36.),(445.,95.),(960.,150.)] {
+            let (board,title) = super::board_room(room-layer_slot,32.,32.,4.,240.);
+            let controls = [(priority("boards-btn",false),board+4.),(priority("layers-btn",false),layer_slot),(1,180.)];
+            let (shown,_) = header_room(room,32.,title,32.,4.,&controls);
+            assert!(shown[0] && shown[1]);
+        }
+    }
+
+    #[test]
+    fn board_picker_takes_precedence_over_a_long_schematic_name() {
+        for room in [152.,210.,320.,420.,960.] {
+            let (board,title) = super::board_room(room,32.,32.,4.,240.);
+            let (shown,left) = header_room(room,32.,title,32.,4., &[(priority("boards-btn",false),board+4.),(1,135.)]);
+            assert!(shown[0] && left >= title);
+            assert!((54. ..=260.).contains(&board));
         }
     }
 

@@ -52,7 +52,12 @@ fn metadata(path: &Path, keys: &[&str], maps: &[&str]) -> Result<Map<String, Val
     let mut out = Map::new();
     for (k, x) in o {
         let scalar = |x: &Value| match x { Value::String(s) => s.chars().count() <= 8192, Value::Number(_) | Value::Bool(_) | Value::Null => true, _ => false };
-        if keys.contains(&k.as_str()) && scalar(&x) { out.insert(k, x); }
+        if k == "mechShow" && keys.contains(&k.as_str()) {
+            if let Value::Array(paths) = x {
+                out.insert(k,Value::Array(paths.into_iter().filter(|v| v.is_string() && scalar(v)).take(128).collect()));
+            }
+        }
+        else if keys.contains(&k.as_str()) && scalar(&x) { out.insert(k, x); }
         else if maps.contains(&k.as_str()) { if let Value::Object(m) = x { out.insert(k, Value::Object(m.into_iter().filter(|(_, y)| scalar(y)).take(128).collect())); } }
     }
     Ok(out)
@@ -128,7 +133,7 @@ fn read_files(root: &str, req: &Value) -> (Value, bool, PathBuf) {
         return (json!({"project_home": project, "document": doc}), false, real);
     }
     let mut config = Map::new(); let mut invalid = false;
-    if let Some(c) = h.file(".backplane.json") { match metadata(&c.path, &["project", "pcb", "schematic", "drc", "erc"], &[]) { Ok(m) => config = m, Err(_) => { invalid = true; issues.push("Project configuration could not be read.".into()) } } }
+    if let Some(c) = h.file(".backplane.json") { match metadata(&c.path, &["project", "pcb", "schematic", "drc", "erc", "mech", "mechShow"], &[]) { Ok(m) => config = m, Err(_) => { invalid = true; issues.push("Project configuration could not be read.".into()) } } }
     let cfg = |k: &str| config.get(k).and_then(Value::as_str).map(str::to_string);
     let mut stem: Option<String> = cfg("project").map(|p| p.strip_suffix(".kicad_pro").unwrap_or(&p).to_string());
     let skip = [".git", ".backplane", "node_modules", "build", "dist", "mfg", "extra", "target", ".easyeda_cache"];
@@ -169,13 +174,28 @@ fn read_files(root: &str, req: &Value) -> (Value, bool, PathBuf) {
     match h.text("docs/SPEC.md", 4096, 0) { Ok(Some((_, t, _, _))) => { add(&mut art, "spec", "docs/SPEC.md", "Specification", &t); } Err(m) => return fails(m), _ => {} }
     match h.text("README.md", 4096, 0) { Ok(Some((_, t, _, _))) => { add(&mut art, "readme", "README.md", "README", &t); } Err(m) => return fails(m), _ => {} }
     if let Some((p, _)) = &pcb { let s = p.to_string_lossy(); if let Some(b) = s.strip_suffix(".kicad_pcb") { fab_row(&h, &mut art, &mut issues, &format!("{b}.fab.json")) } }
+    // Put explicitly curated items ahead of the bounded directory walk.
+    // Apply the same root and file checks as any other project artifact.
+    let mut featured = std::collections::HashSet::new();
+    if num(req,"after") == 0 {
+        for path in config.get("mech").into_iter().chain(config.get("mechShow").and_then(Value::as_array).into_iter().flatten()).filter_map(Value::as_str) {
+            if art.len() >= 26 { break }
+            let p = Path::new(path);
+            if !crate::files::fm::is_cad(path) || !p.components().all(|c| matches!(c,std::path::Component::Normal(_))) { continue }
+            let Some(file) = h.file(path) else { continue };
+            if !featured.insert(file.path.clone()) { continue }
+            if add(&mut art, "mech", path, p.file_name().unwrap_or_default().to_string_lossy().as_ref(), "").is_some() {
+                art.last_mut().unwrap()["onShelf"] = json!(true);
+            }
+        }
+    }
     let (mut next, mut ordinal, after, mut seen) = (None::<u64>, 0u64, num(req, "after"), 0u64);
-    if let Ok(it) = std::fs::read_dir(real.join("mech")) {
+    if let Some(it) = std::fs::read_dir(real.join("mech")).ok().filter(|_| art.len() < 26) {
         for e in it.flatten() {
             ordinal += 1; if ordinal <= after { continue }
             seen += 1;
             let name = e.file_name().to_string_lossy().into_owned();
-            if e.file_type().map_or(false, |t| t.is_file()) && crate::files::fm::is_cad(&name) {
+            if !featured.contains(&e.path()) && e.file_type().map_or(false, |t| t.is_file()) && crate::files::fm::is_cad(&name) {
                 if let Some((p, _)) = add(&mut art, "mech", &format!("mech/{name}"), &name, "") { let s = p.to_string_lossy().into_owned(); if let Some(i) = s.rfind('.') { fab_row(&h, &mut art, &mut issues, &format!("{}.fab.json", &s[..i])) } }
             }
             if art.len() >= 26 || seen >= 256 { next = Some(ordinal); break }
@@ -187,7 +207,7 @@ fn read_files(root: &str, req: &Value) -> (Value, bool, PathBuf) {
                 ordinal += 1; if ordinal <= after { continue }
                 seen += 1;
                 let name = e.file_name().to_string_lossy().into_owned();
-                if !name.starts_with('.') && e.file_type().map_or(false, |t| t.is_file()) && crate::files::fm::is_cad(&name) {
+                if !featured.contains(&e.path()) && !name.starts_with('.') && e.file_type().map_or(false, |t| t.is_file()) && crate::files::fm::is_cad(&name) {
                     if let Some((p, _)) = add(&mut art, "mech", &name, &name, "") { let s = p.to_string_lossy().into_owned(); if let Some(i) = s.rfind('.') { fab_row(&h, &mut art, &mut issues, &format!("{}.fab.json", &s[..i])) } }
                 }
                 if art.len() >= 26 || seen >= 256 { next = Some(ordinal); break }
@@ -289,6 +309,20 @@ mod tests {
         assert_eq!(v["intent"], "# Goal\n\nA board\n"); assert_eq!(v["intentComplete"], true); assert_eq!(v["project_home"], "p1");
         let s: Value = serde_json::from_str(v["artifacts"][4]["summary"].as_str().unwrap()).unwrap(); assert_eq!((s["errors"].clone(), s["warnings"].clone(), s["unconnected"].clone()), (json!(2), json!(1), json!(2)));
         assert_eq!(v["intentRevision"], hash(&std::fs::read(d.join(".backplane/intent.md")).unwrap()));
+    }
+    #[test] fn curated_models_are_unique_and_confined_to_this_project() {
+        let d = proj("shelf");
+        std::fs::create_dir_all(d.join("mech/sub")).unwrap();
+        for path in ["mech/case.sc","mech/sub/top.step","lid.step"] {
+            std::fs::write(d.join(path),"fixture").unwrap();
+        }
+        let config = json!({"mech":"mech/case.sc","mechShow":["mech/sub/top.step","mech/case.sc","../other.step","missing.step"]});
+        std::fs::write(d.join(".backplane.json"),config.to_string()).unwrap();
+        let (v,_,_) = read_files(d.to_str().unwrap(),&json!({"project":"p2"}));
+        let parts:Vec<_> = v["artifacts"].as_array().unwrap().iter().filter(|a| a["kind"]=="mech").collect();
+        assert_eq!(parts.len(),3);
+        assert!(parts[0]["onShelf"]==true && parts[1]["onShelf"]==true && parts[2]["onShelf"].is_null());
+        assert_eq!(parts[1]["title"],"top.step");
     }
     #[test] fn solidcraft_cad_files_in_mech_or_root_appear_on_project_home() {
         let d = proj("cad"); std::fs::create_dir_all(d.join("mech")).unwrap();

@@ -683,11 +683,11 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Accounts, s: f32) 
     for (i, r) in menu_rows(&st.snap, now_s()).into_iter().enumerate() {
         let row = r.clone();
         let mut text = div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
-            .child(div().flex().items_center().gap_2()
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13. * s)).text_color(c(if r.usable { "text" } else { "faint" })).child(r.label))
-                .child(div().flex_shrink_0().max_w(px(150. * s)).overflow_hidden().whitespace_nowrap().text_size(px(11. * s)).text_color(c("faint")).child(r.detail)));
+            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13. * s)).text_color(c(if r.usable { "text" } else { "faint" })).child(r.label));
+        // Login and usage details need the full row width at larger text scales.
+        if !r.detail.is_empty() { text = text.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11. * s)).text_color(c("faint")).child(r.detail)); }
         if !r.left.is_empty() { text = text.child(div().overflow_hidden().whitespace_nowrap().text_size(px(11. * s)).text_color(c(if r.out { "warn" } else { "dim" })).child(r.left)); }
-        list = list.child(div().id(SharedString::from(format!("acct-m-{i}"))).flex().items_center().gap_2().px_3().py(px(5.)).mx_1().cursor_pointer().hover(|s| s.bg(c("raise")))
+        list = list.child(div().id(SharedString::from(format!("acct-m-{i}"))).flex_none().flex().items_center().gap_2().px_3().py(px(5.)).mx_1().cursor_pointer().hover(|s| s.bg(c("raise")))
             .child(div().w(px(16.)).flex_shrink_0().text_size(px(11. * s)).text_color(c(if st.menu { "accent" } else { "dim" })).child(r.key.map_or(String::new(), |k| k.to_string())))
             .child(div().w(px(14.)).flex_shrink_0().child(if r.on { crate::art::icon("circle-check", 14., c("accent")) } else { div().into_any_element() }))
             .child(text)

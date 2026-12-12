@@ -238,7 +238,8 @@ pub(crate) fn page(app: &mut Backplane, cx: &mut Context<Backplane>, light: bool
                 if !focused { let _ = this.tx.try_send(Command::Action("layout-focus".into(),json!({"tile":key}).to_string())); }
             }))
             .child(app.screens.tile_menu.bounds_probe(thread["id"].as_str().unwrap_or_default(),id))
-            .child(pane_header(light,header.identity,super::tile_pages::tools(cx,&app.screens,thread,row),header.controls)).child(body);
+            .child(if sc_tile == Some(id.as_str()) { super::viewer::exit_solidcraft(cx,light) }
+                else { pane_header(light,header.identity,super::tile_pages::tools(cx,&app.screens,thread,row),header.controls) }).child(body);
         leaves.insert(id.clone(),tile.into_any_element());
     }
     if let Some(id) = effective_max {

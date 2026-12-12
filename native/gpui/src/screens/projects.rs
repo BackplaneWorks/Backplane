@@ -57,7 +57,7 @@ pub struct Projects {
 
 /// What the hub said of the project on show (asked when its page opens; an answer for another project is dropped).
 #[derive(Default)]
-pub struct Home { pub pid: String, pub snap: Value, pub card: Value, /// the README's blocks, parsed once when the answer came
+pub struct Home { pub all_models: bool, pub pid: String, pub snap: Value, pub card: Value, /// the README's blocks, parsed once when the answer came
     pub readme: Vec<super::md::Block>, seq: u64, asks: Vec<(u64, &'static str, String)>,
     /// the page's spend chip has its panel open (`usage_chip`)
     pub cost_open: bool }
@@ -66,7 +66,7 @@ const TAG: u64 = 1 << 48;
 /// The page opened (or opened again): its two reads go out; what the last answers said stays until the new ones come.
 pub fn ask_home(this: &mut Backplane, pid: &str) {
     let h = &mut this.screens.projects.home;
-    if h.pid != pid { h.snap = Value::Null; h.card = Value::Null; h.readme.clear(); h.pid = pid.to_string(); }
+    if h.pid != pid { h.all_models = false; h.snap = Value::Null; h.card = Value::Null; h.readme.clear(); h.pid = pid.to_string(); }
     for (m, p) in [("project.home", serde_json::json!({"project": pid})), ("fab.look", serde_json::json!({"project": pid}))] {
         let h = &mut this.screens.projects.home; h.seq += 1; let tag = TAG + h.seq;
         h.asks.push((tag, m, pid.to_string())); if h.asks.len() > 16 { h.asks.remove(0); }
@@ -886,7 +886,7 @@ pub fn readme_block(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
         .child(super::timeline::block_el(cx, reg, light, b, &key, Some(super::timeline::Media::Doc(doc)))).into_any_element()
 }
 
-pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool, data: &Value, home: &Home, pid: &str, ctl: &mut Vec<crate::script::CtlEntry>, doc: &super::timeline::Doc, part: Part) -> Vec<AnyElement> {
+pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool, data: &Value, home: &Home, pid: &str, ctl: &mut Vec<crate::script::CtlEntry>, doc: &super::timeline::Doc, part: Part, local: &crate::local::Local) -> Vec<AnyElement> {
     use crate::script::CtlEntry;
     let ctl_at = ctl.len();
     let Some(p) = find(data, pid) else { return vec![] };
@@ -1020,23 +1020,60 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
     }
     let _ = doc;
     out.clear(); ctl.truncate(ctl_at);
-    // the mechanical parts: the assembly (the file with the most in it) first
-    let mech = mech_parts(&snap);
-    if !mech.is_empty() {
+    let owner = string(p,"id");
+    let models = mech_parts(&snap);
+    if loaded && !models.is_empty() {
+        let featured = snap["artifacts"].as_array().into_iter().flatten().filter(|a|a["onShelf"] == true)
+            .map(|a|string(a,"path")).collect::<std::collections::HashSet<_>>();
+        let relative = |path:&str| path.strip_prefix(&root).unwrap_or(path).trim_start_matches(['/', '\\']).replace('\\',"/");
+        let included = |path:&str| {
+            let default = if featured.is_empty() { models[0].0 == path } else { featured.contains(path) };
+            local.mech_shelf.get(&owner).and_then(|pins|pins.get(&relative(path))).copied().unwrap_or(default)
+        };
+        let mech: Vec<_> = models.iter().filter(|(path,_,_)|home.all_models || included(path)).collect();
         let open = top.clone().map(|top| {
             let t = top.clone();
             /* i18n-ok: a ctl id */ crate::ui::with_rect(div().id("home-mech-open"), || "ui:Open Mech".to_string()).px_2().py_px().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(11.)).cursor_pointer().hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Open in SolidCraft"))
                 .on_click(cx.listener(move |this, _, window, cx| { let raw = t.rsplit('|').next().unwrap_or("").to_string(); this.screens.projects.view_edit = Some((raw, "mech")); this.select(t.clone(), window, cx); })).into_any_element()
         });
-        out.push(section(light, crate::i18n::tf("gpui.projects.mech", &[("n", mech.len().into())]), open));
+        let key = owner.clone();
+        let tools = div().flex().items_center().gap_1()
+            .child(div().id("home-models").cursor_pointer().px_2().py_1().text_color(c("accent")).hover(|s|s.bg(c("raise")))
+                .child(crate::i18n::t(if home.all_models {"gpui.mech.onlyshelf"} else {"gpui.mech.allfiles"}))
+                .on_click(cx.listener(|app,_,_,cx| {
+                    let h = &mut app.screens.projects.home;
+                    h.all_models = !h.all_models;
+                    app.ui_epoch += 1;
+                    cx.notify();
+                })))
+            .child(div().id("home-model-add").cursor_pointer().p_1().hover(|s|s.bg(c("raise")))
+                .child(crate::art::icon("plus",16.,c("accent")))
+                .tooltip(crate::keys::tip(&crate::i18n::t("gpui.mech.ask"),"",light))
+                .on_click(cx.listener(move |app,_,_,cx|super::viewer::ask_model(app,&key,cx))))
+            .children(open);
+        out.push(section(light, crate::i18n::tf("gpui.projects.mech", &[("n", mech.len().into())]), Some(tools.into_any_element())));
         for (i, (path, name, size)) in mech.iter().enumerate() {
-            let rel = path.strip_prefix(&root).map(|r| r.trim_start_matches('/').to_string()).unwrap_or_else(|| path.clone());
-            let (pth, first) = (path.clone(), i == 0 && mech.len() > 1);
+            let rel = relative(path);
+            let visible = included(path);
+            let owner = owner.clone();
+            let at = rel.clone();
+            let (pth, first) = (path.clone(), models[0].0 == *path && models.len() > 1);
             out.push(div().id(SharedString::from(format!("home-mech-{i}"))).flex().gap_2().px_2().h(crate::scale::tpx(28.)).items_center().border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).cursor_pointer().hover(|s| s.bg(c("raise")))
                 .child(crate::ui::ic(light, if first { "layers" } else { "box" }, 14., if first { "accent" } else { "dim" }))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(name.clone()))
-                .children(first.then(|| div().text_color(c("accent")).child(crate::i18n::trs("Assembly"))))
                 .child(div().text_color(c("faint")).child(size_text(*size)))
+                .child(div().id(("home-shelf",i)).cursor_pointer().p_1().hover(|s|s.bg(c("panel")))
+                    .child(crate::art::icon(if visible {"minus"} else {"plus"},14.,c("accent")))
+                    .tooltip(crate::keys::tip(&crate::i18n::t(if visible {"gpui.mech.hide"} else {"gpui.mech.pin"}),"",light))
+                    .on_click(cx.listener(move |app,_,_,cx| {
+                        cx.stop_propagation();
+                        if app.project_page.as_deref().and_then(|pid|find(&app.data,pid)).is_none_or(|p|p["id"] != owner) { return }
+                        app.local.mech_shelf.entry(owner.clone()).or_default().insert(at.clone(),!visible);
+                        if app.screens.plots[0].shelf_owner == owner { app.screens.plots[0].shelf.insert(at.clone(),!visible); }
+                        app.local.save();
+                        app.ui_epoch += 1;
+                        cx.notify();
+                    })))
                 .on_click(cx.listener(move |this, _, _, cx| this.link_file(&pth, false, cx)))
                 .tooltip(crate::keys::tip_raw(&rel, "", light))
                 .into_any_element());

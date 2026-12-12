@@ -473,7 +473,7 @@ impl ListState {
             .scrollbar_drag_start_height
             .unwrap_or_else(|| state.estimated_total_height());
 
-        Size::new(Pixels::ZERO, Pixels::ZERO.max(height - bounds.size.height))
+        Size::new(Pixels::ZERO, Pixels::ZERO.max(height + state.last_padding.unwrap_or_default().top + state.last_padding.unwrap_or_default().bottom - bounds.size.height))
     }
 
     /// Returns the current scroll offset adjusted for the scrollbar
@@ -486,10 +486,12 @@ impl ListState {
             cursor.summary(&Count(logical_scroll_top.item_ix), Bias::Right);
         let avg = state.estimated_row_height();
         let content_height = state.estimated_total_height();
-        let drag_offset =
-            // if dragging the scrollbar, we want to offset the point if the height changed
-            content_height - state.scrollbar_drag_start_height.unwrap_or(content_height);
-        let offset = summary.height + avg * (summary.unestimated_count as f32) + logical_scroll_top.offset_in_item - drag_offset;
+        let viewport = state.last_layout_bounds.unwrap_or_default().size.height;
+        let padding = state.last_padding.unwrap_or_default();
+        let live = (content_height + padding.top + padding.bottom - viewport).max(px(0.));
+        let frozen = (state.scrollbar_drag_start_height.unwrap_or(content_height) + padding.top + padding.bottom - viewport).max(px(0.));
+        let offset = summary.height + avg * (summary.unestimated_count as f32) + logical_scroll_top.offset_in_item;
+        let offset = project_scroll(offset, live, frozen);
 
         Point::new(px(0.), -offset)
     }
@@ -497,6 +499,21 @@ impl ListState {
     /// Return the bounds of the viewport in pixels.
     pub fn viewport_bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().last_layout_bounds.unwrap_or_default()
+    }
+}
+
+fn project_scroll(value: Pixels, from: Pixels, to: Pixels) -> Pixels {
+    if from <= px(0.) || value <= px(0.) { return px(0.) }
+    if value >= from { return to }
+    to * (value / from)
+}
+
+#[test]
+fn dragging_through_new_measurements_preserves_both_ends() {
+    for h in [340., 9500., 1_000_000.] {
+        for fraction in [0., 0.25, 0.5, 1.] {
+            assert_eq!(project_scroll(px(2000. * fraction), px(2000.), px(h)), px(h * fraction));
+        }
     }
 }
 
@@ -927,10 +944,10 @@ impl StateInner {
         let padding = self.last_padding.unwrap_or_default();
         let content_height = self.estimated_total_height();
         let scroll_max = (content_height + padding.top + padding.bottom - height).max(px(0.));
-        let drag_offset =
-            // if dragging the scrollbar, we want to offset the point if the height changed
-            content_height - self.scrollbar_drag_start_height.unwrap_or(content_height);
-        let new_scroll_top = (point.y - drag_offset).abs().max(px(0.)).min(scroll_max);
+        // A newly measured row can double or halve the estimated height mid-drag.
+        // Map between the two ranges, keeping both ends anchored.
+        let frozen = (self.scrollbar_drag_start_height.unwrap_or(content_height) + padding.top + padding.bottom - height).max(px(0.));
+        let new_scroll_top = project_scroll(-point.y, frozen, scroll_max);
 
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max && scroll_max > px(0.) {
             self.logical_scroll_top = None;

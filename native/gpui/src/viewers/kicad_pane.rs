@@ -4179,6 +4179,12 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
     // Pop out was cut at the pane's edge
     let narrow = pane.read(cx).at_px.is_some_and(|b| f32::from(b.size.width) < 520.);
     let mut row = div().id("kicad-strip").flex().items_center().gap_1().px_2().h(crate::scale::tpx(30.)).flex_shrink_0().bg(c("panel")).text_color(c("text")).border_b_1().border_color(c("rule"));
+    if screen && !popped && pane.read(cx).conflicts.is_empty() && open_notice(&pane.read(cx).info).is_none() {
+        return row.justify_end().child(crate::ui::with_rect(div().id("kicad-screen"), || "kicad:screen".into())
+            .px_3().h_full().flex().items_center().cursor_pointer().hover(|s| s.bg(c("raise")))
+            .child(crate::i18n::trs("Exit full screen"))
+            .on_click(cx.listener(move |this, _, w, cx| act(this, "screen", w, cx)))).into_any_element();
+    }
     let shown = strip_tabs(&at, &have);
     // a library editor KiCad is opening (Ctrl+E, its libraries loading): after a short dwell, its tab is a placeholder that is never
     // selected, and the text beside the tabs says what KiCad is doing

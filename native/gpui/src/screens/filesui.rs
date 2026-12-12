@@ -12,6 +12,7 @@ use std::{collections::{HashMap, HashSet}, path::PathBuf};
 #[cfg(target_os = "linux")]
 mod xdnd;
 pub mod video;
+mod picture;
 /// The drag out of a Files row, per platform.
 mod drag {
     use gpui::{prelude::*, *};
@@ -42,9 +43,39 @@ mod drag {
             let path = path.to_path_buf();
             cx.background_executor().spawn(async move {
                 let r = super::xdnd::drag(&path, origin as u32);
-                eprintln!("GPUI_LOG {}", serde_json::json!({"files_drag": path.display().to_string(), "ok": r.is_ok(), "error": r.err().map(|e| e.to_string())}));
+                if let Err(e) = r { eprintln!("GPUI_LOG {}", serde_json::json!({"files_drag": "xdnd", "error": e.to_string()})); }
             }).detach();
         }
+    }
+}
+
+// Agent text can contain arbitrary paths. Resolve only files belonging to
+// this local checkout. In particular a symlink must not export a private file.
+fn drag_path(root: &str, path: &str) -> Option<PathBuf> {
+    let root = std::path::Path::new(root);
+    if !root.is_absolute() || path.is_empty() { return None }
+    let abs = root.join(path);
+    let rel = abs.strip_prefix(root).ok()?;
+    if rel.as_os_str().is_empty() || rel.components().any(|c| matches!(c,std::path::Component::ParentDir)) { return None }
+    abs.canonicalize().ok()?.starts_with(root.canonicalize().ok()?).then_some(abs)
+}
+
+pub(super) fn export_link(app: &Backplane, link: &super::md::Link, w: &mut Window, cx: &mut App) -> bool {
+    use super::linkroute::{route,Route};
+    if crate::streamer::active().is_some() { return false }
+    match route(&link.href,link.file) {
+        Route::File(path) if app.screens.elsewhere.is_none() && !thread_id(app).contains('~') => {
+            let Some(p) = drag_path(app.data["thread"]["dragRoot"].as_str().unwrap_or(""),&super::linkroute::bare(&path)) else { return false };
+            drag::start(&p,w,cx);
+            true
+        }
+        #[cfg(target_os = "linux")]
+        Route::Web(url) if url.starts_with("https://") || url.starts_with("http://") => {
+            let Some(origin) = super::detach::top_of(w) else { return false };
+            cx.background_executor().spawn(async move { let _ = xdnd::web(&url, origin as u32); }).detach();
+            true
+        }
+        _ => false
     }
 }
 
@@ -57,8 +88,21 @@ pub enum Mode { #[default] Browse, Rename(String), NewFolder, NewFile, Delete(St
 #[derive(Clone, Debug)]
 pub enum Text { Loading, Ready(String), Failed(String) }
 
-#[derive(Clone, Debug, Default)]
-pub struct Pdf { pub path: String, pub page: u32, pub pages: u32, pub png: String, pub err: String, pub asked: bool }
+#[derive(Default)]
+struct PdfSession {
+    hub: String,
+    generation: u64,
+    target: Option<Target>,
+}
+
+#[derive(Default)]
+pub struct Pdf {
+    pub path: String, pub page: u32, pub pages: u32, pub png: String, pub err: String, pub asked: bool,
+    session: PdfSession,
+    owner: String,
+    pending: Option<u64>,
+    cache_id: u64,
+}
 
 #[derive(Default)]
 pub struct FilesUi {
@@ -73,10 +117,7 @@ pub struct FilesUi {
     pub dir: String,
     pub texts: HashMap<String, Text>,
     pub pdf: Pdf,
-    /// Image / PDF preview zoom factor (1.0 = Fit, 0.25..=6.0).
-    pub img_zoom: f32,
-    /// Last opened image/PDF URL (resets zoom on file change).
-    pub preview_url: String,
+    preview: picture::View,
     /// The preview's scroll (a note's `#` links move it).
     pub preview_scroll: ScrollHandle,
     /// The text file open in the editor (screens/codeedit.rs).
@@ -84,6 +125,8 @@ pub struct FilesUi {
     /// The thread on show is a linked machine's (its id has `~`): no Reveal, no Open with the default app, no drag-out. Set by `sync`,
     /// so drawing never reads the app back while it renders.
     pub far: bool,
+    drag_root: String,
+    remote: bool,
     /// git's word on each path of the project (the hub's `files.git`, files/explore.rs `badges`): M changed, ? new, ! ignored, A, D, R, U,
     /// a folder holding a change •. Asked again whenever the listing on show changes (a save, a trash, the watcher).
     pub git: HashMap<String, String>,
@@ -314,6 +357,10 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         this.screens.files.filter = Some(f); this.screens.files.name = Some(n); this.screens.files.focus = Some(cx.focus_handle());
     }
     this.screens.files.far = thread_id_of(&this.data).contains('~');
+    this.screens.files.remote = this.screens.files.far || this.screens.elsewhere.is_some();
+    this.screens.files.drag_root = if !this.screens.files.remote {
+        this.data["thread"]["dragRoot"].as_str().unwrap_or("").to_owned()
+    } else { String::new() };
     video::sync(this);
     {
         let f = super::tile_pages::focused_files(&this.data["thread"]);
@@ -346,27 +393,155 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
     // a picture (or a PDF's drawn page) is asked for here, before the frame's image poll looks (ui.rs): asked only while the tile draws, it
     // came after that look, and nothing drew again when it arrived ("Loading…" for good)
-    let pic = match open.as_str() { "image" => url.clone(), "pdf" if !this.screens.files.pdf.png.is_empty() => format!("/img?path={}", super::attach::enc(&this.screens.files.pdf.png)), _ => String::new() };
-    if matches!(open.as_str(), "image" | "pdf") && !url.is_empty() && this.screens.files.preview_url != url {
-        this.screens.files.preview_url = url.clone();
-        this.screens.files.img_zoom = 1.0;
-    }
-    if !pic.is_empty() { let _ = this.screens.images.get(this.screens.attacher.target.as_ref(), &pic); }
+    let picture = if matches!(open.as_str(), "image" | "pdf") { url.as_str() } else { "" };
+    this.screens.files.preview.show(&this.data["thread"], picture);
+    this.screens.files.pdf.show(&this.data["thread"]);
+    if open == "image" && !url.is_empty() { let _ = this.screens.images.get(this.screens.attacher.target.as_ref(), &url); }
     match open.as_str() {
         "text" if !url.is_empty() && !this.screens.files.texts.contains_key(&url) => fetch_text(this, url, cx),
         "pdf" if !url.is_empty() => {
-            let path = path_of_url(&url);
-            if this.screens.files.pdf.path != path { this.screens.files.pdf = Pdf { path: path.clone(), page: 1, ..Default::default() }; }
-            if !this.screens.files.pdf.asked && !path.is_empty() { this.screens.files.pdf.asked = true; ask_pdf(this, 1); }
+            let pdf = &this.screens.files.pdf;
+            if !pdf.asked { let page = pdf.page; ask_pdf(this, page); }
+            else { pdf.prefetch(&this.screens.images); }
         }
         _ => {}
     }
 }
 
-fn ask_pdf(this: &mut Backplane, page: u32) {
-    let path = this.screens.files.pdf.path.clone(); this.screens.files.pdf.page = page; this.screens.files.pdf.err.clear();
-    let _ = this.tx.try_send(Command::Rpc("pdf.page".into(), Secret(json!({"path": path, "page": page})), "files-pdf"));
+impl Pdf {
+    fn adjacent(&self, delta: i32) -> Option<u32> {
+        let page = self.page.checked_add_signed(delta)?;
+        // pdf.page accepts at most six digits.
+        (1..=self.pages.min(999_999)).contains(&page).then_some(page)
+    }
+
+    pub(crate) fn disconnect(&mut self) { *self = Self::default(); }
+
+    fn connect(&mut self, hub: &str, generation: u64, target: Option<Target>) {
+        let (addr, tls) = crate::pairing::host_port(hub);
+        let target = target.filter(|t| t.addr == addr && t.tls == tls);
+        // A reconnect to the same hub keeps the reader's place. Even a completed
+        // PNG belongs to the old socket, so ask again on the next picture.
+        if self.session.hub != hub { self.disconnect(); }
+        self.pending = None;
+        self.asked = false;
+        self.png.clear();
+        self.err.clear();
+        self.session = PdfSession { hub: hub.into(), generation, target };
+    }
+
+    fn show(&mut self, thread: &Value) {
+        let owner = thread["id"].as_str().unwrap_or("");
+        let viewer = &thread["viewer"];
+        let path = if viewer["open"] == "pdf" { path_of_url(viewer["file"]["url"].as_str().unwrap_or("")) } else { String::new() };
+        if self.owner != owner || (viewer["open"] == "pdf" && path != self.path) {
+            let session = std::mem::take(&mut self.session);
+            *self = Self { session, owner: owner.into(), path, page: 1, ..Default::default() };
+        } else if path.is_empty() && self.pending.take().is_some() {
+            // Keep the last sheet when returning to the same file, but retire its outstanding request.
+            self.asked = false;
+        }
+    }
+
+    fn current(&self, thread: &Value) -> bool {
+        let viewer = &thread["viewer"];
+        self.session.target.is_some() && self.owner.rsplit_once('|').is_some_and(|(hub, id)| hub == self.session.hub && !id.is_empty())
+            && thread["id"] == self.owner && viewer["open"] == "pdf" && !self.path.is_empty()
+            && path_of_url(viewer["file"]["url"].as_str().unwrap_or("")) == self.path
+    }
+
+    fn request(&mut self, page: u32) -> Command {
+        let id = crate::hub::rpc_id();
+        // Share warm sheets within this document, even on a quick reversal. A new
+        // owner or socket starts with a fresh request id, even for the same PNG path.
+        if !self.asked { self.cache_id = id; }
+        self.pending = Some(id);
+        self.asked = true;
+        self.page = page;
+        self.png.clear(); // never show the previous sheet under the new page number
+        self.err.clear();
+        Command::PdfPage {
+            id, generation: self.session.generation, hub: self.session.hub.clone(),
+            params: Secret(json!({"path": self.path, "page": page})),
+        }
+    }
+
+    fn show_navigation(&self) -> bool { self.pages > 1 }
+
+    pub(super) fn image_key(&self) -> String { format!("pdf:{}:{}", self.cache_id, self.png) }
+
+    fn image(&self, images: &super::images::Images, key: &str) -> Slot {
+        images.get_as(self.session.target.as_ref(), key, &format!("/img?path={}", super::attach::enc(&self.png)))
+    }
+
+    fn prefetch(&self, images: &super::images::Images) -> bool {
+        if self.png.is_empty() || !self.err.is_empty() { return false }
+        matches!(self.image(images, &self.image_key()), Slot::Loading)
+    }
+
+    /// None for stale events. A current reply starts the fetch before the cached viewer draws.
+    fn load_reply(&mut self, x: &Value, thread: &Value, images: &super::images::Images) -> Option<bool> {
+        if self.pending? != x["id"].as_u64()? || x["generation"] != self.session.generation
+            || x["hub"] != self.session.hub || !self.current(thread) { return None }
+        if x["ok"] != true {
+            self.err = trs(&super::settings::reply_error(x));
+        } else if !self.reply(&x["result"]) { return None }
+        self.pending = None;
+        Some(self.prefetch(images))
+    }
+
+    fn reply(&mut self, v: &Value) -> bool {
+        // The hub returns both pdfPage and pdfPages as decimal strings, even for a numeric request.
+        let number = |v: &Value| match v {
+            Value::String(s) => s.parse::<u32>().ok(),
+            _ => u32::try_from(v.as_u64()?).ok(),
+        };
+        if v["pdfPath"].as_str() != Some(self.path.as_str()) || number(&v["pdfPage"]) != Some(self.page) { return false }
+        self.png = v["pdfPng"].as_str().unwrap_or("").to_string();
+        self.err = v["pdfErr"].as_str().unwrap_or("").to_string();
+        // A failed render omits the count. Keep the controls so the reader can go back.
+        if let Some(n) = number(&v["pdfPages"]).filter(|&n| n >= self.page) { self.pages = n; }
+        true
+    }
 }
+
+/// The automatic home connection leaves the main attachment target on the chosen hub.
+/// Use the matching home credential only for PDF images, including subsequent paints.
+pub fn pdf_session(this: &mut Backplane, v: &Value) {
+    let (Some(hub), Some(generation)) = (v["hub"].as_str(), v["generation"].as_u64()) else { return };
+    let target = match this.screens.offers.on_home.as_deref() {
+        Some(key) => crate::hubs::home_target().filter(|(k, ws, _)| k == key && crate::pairing::http_of(ws) == hub)
+            .and_then(|(_, ws, file)| Target::from(&ws, &file)),
+        None => this.screens.attacher.target.clone(),
+    };
+    this.screens.files.pdf.connect(hub, generation, target);
+}
+
+fn ask_pdf(this: &mut Backplane, page: u32) {
+    let pdf = &mut this.screens.files.pdf;
+    if !pdf.current(&this.data["thread"]) { return }
+    if this.tx.try_send(pdf.request(page)).is_err() {
+        pdf.pending = None;
+        pdf.asked = false;
+        pdf.err = trs("The hub is not reachable. Try again.");
+    }
+}
+
+pub fn pdf_done(this: &mut Backplane, x: &Value, cx: &mut Context<Backplane>) {
+    let Some(loading) = this.screens.files.pdf.load_reply(x, &this.data["thread"], &this.screens.images) else { return };
+    if loading && !this.screens.img_poll {
+        // A popout can paint Loading before the main window gets a frame. Arm the shared poll on the
+        // main window so docking mid-fetch cannot drop it. Both windows observe Backplane.
+        let (main, me) = (this.script_window, cx.entity());
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, cx| me.update(cx, |this, cx| {
+                if !this.screens.img_poll { this.screens.img_poll = true; super::timeline::poll(window, cx); }
+            }));
+        });
+    }
+    cx.notify();
+}
+
 fn fetch_text(this: &mut Backplane, url: String, cx: &mut Context<Backplane>) {
     this.screens.files.texts.insert(url.clone(), Text::Loading);
     /* i18n-ok: English kept, drawn through trs */ let Some(t) = this.screens.attacher.target.clone() else { this.screens.files.texts.insert(url, Text::Failed("no hub address".into())); return };
@@ -395,7 +570,7 @@ fn op(this: &mut Backplane, p: Value) {
     let _ = this.tx.try_send(Command::Rpc("files.op".into(), Secret(p), "files-op"));
 }
 
-/// A reply to one of our requests: `files-op` (ok: reload the folder; else say why), `files-pdf` (the page's png).
+/// A reply to one of our requests: `files-op` (ok: reload the folder; else say why).
 pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) {
     if super::codeedit::rpc_done(this, tag, ok, why, cx) { return }
     match tag {
@@ -418,13 +593,6 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
             if ok { let v: Value = serde_json::from_str(why).unwrap_or(Value::Null); let o = v["op"].as_str().unwrap_or("");
                 say(this, match o { "mkdir" => trs("Folder created"), "rename" => trs("Renamed"), "delete" => trs("Deleted"), "trash" => trs("Moved to the Trash"), "duplicate" => trs("Duplicated"), _ => trs("Uploaded") }, cx); refresh(this); }
             else { say(this, if why.is_empty() { trs("The hub refused") } else { trs(why) }, cx); }
-        }
-        "files-pdf" => {
-            let v: Value = serde_json::from_str(why).unwrap_or(Value::Null);
-            let p = &mut this.screens.files.pdf;
-            if ok && v["pdfPath"].as_str() == Some(p.path.as_str()) { p.png = v["pdfPng"].as_str().unwrap_or("").to_string(); p.pages = v["pdfPages"].as_u64().unwrap_or(0) as u32; p.err = v["pdfErr"].as_str().unwrap_or("").to_string(); }
-            else if !ok { p.err = trs(why); }
-            cx.notify();
         }
         _ => {}
     }
@@ -651,6 +819,15 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
     let filt = div().flex().items_center().gap_2().px_3().py_1().border_b_1().border_color(c("line")).child(crate::art::icon("search", 13., c("dim")))
         .child(div().flex_1().min_w_0().px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).children(ui.filter.clone()))
         .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(if q.trim().is_empty() { tf("gpui.b.files.items", &[("n", rows.len().into())]) } else { tf("gpui.b.files.of", &[("shown", vis.len().into()), ("n", rows.len().into())]) }));
+    let filt = filt.when(!q.is_empty(), |d| d.child(div().id("files-clear").flex().size(px(24.)).justify_center().items_center()
+        .cursor_pointer().hover(|s|s.bg(c("raise"))).tooltip(crate::keys::tip(&t("gpui.preview.clearsearch"),"",light))
+        .child(crate::art::icon("x",14.,c("dim")))
+        .on_click(cx.listener(|app,_,w,cx| {
+            if let Some(f) = app.screens.files.filter.clone() {
+                f.update(cx,|field,cx|field.set(String::new(),cx));
+                w.focus(&f.read(cx).focus_handle(cx));
+            }
+        }))));
     col = col.child(filt);
     match &ui.mode {
         Mode::Rename(_) | Mode::NewFolder | Mode::NewFile => {
@@ -682,7 +859,20 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
             .child(crate::art::icon(ic, 15., c(tok)))
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c(if has_open || r.kind == "folder" { "text" } else { "dim" })).child(r.label.clone()))
             .children(ui.git.get(r.value.trim_end_matches('/')).map(|b| { let (tok, tip) = git_badge(b); div().flex_none().w(px(14.)).text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD).text_color(c(tok)).child(if b == "?" { "U".to_string() } else { b.clone() }).id(SharedString::from(format!("git-{n}"))).tooltip(crate::keys::tip_raw(&tip, "", light)) }))
-            .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&r.detail)))
+            .when(!on || ui.remote, |d|d.child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&r.detail))))
+            .when(on && !ui.remote, |d| {
+                let rel = r.value.clone();
+                let root = ui.drag_root.clone();
+                d.child(div().id(("fm-quick-reveal",n)).px_2().flex().items_center().cursor_pointer()
+                    .tooltip(crate::keys::tip(&trs(reveal_label()),"",light)).hover(|s|s.text_color(c("accent")))
+                    .child(crate::art::icon("folder",15.,c("accent")))
+                    .on_click(cx.listener(move |app,_,_,cx| {
+                        cx.stop_propagation();
+                        if app.screens.files.remote || root != app.screens.files.drag_root { return }
+                        let p = json!({"path":rel, "how":"reveal", "thread":thread_id(app)});
+                        let _ = app.tx.try_send(Command::Rpc("files.reveal".into(), Secret(p), "files-reveal"));
+                    })))
+            })
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 // a folder: one press opens or closes it in place, two enter it; a file: one press picks it, two (or a press on the picked one) open it
                 if is_dir && !searching { if e.click_count() >= 2 { act(this, Do::Open(a_open), Some(w), cx) } else { act(this, Do::Toggle(a_open), Some(w), cx) } }
@@ -690,9 +880,22 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, w, cx| { this.screens.files.sel = Some(a_open); this.screens.files.menu = Some((a_open, e.position)); if let Some(f) = &this.screens.files.focus { w.focus(f); } cx.notify(); }));
         // drag a row out to another app as the file itself (Participant #1's verified XDND source on X11, AppKit's dragging session on
         // macOS, the Shell's IDataObject/SHDoDragDrop on Windows): only a file of this machine's project (`localRoot`), never a linked one's
-        let local = files["localRoot"].as_str().map(std::path::Path::new).filter(|root| root.is_absolute() && !r.value.is_empty()
+        let local = files["localRoot"].as_str().map(std::path::Path::new).filter(|root| !ui.remote && root.is_absolute() && !r.value.is_empty()
             && std::path::Path::new(&r.value).components().all(|p| matches!(p, std::path::Component::Normal(_))));
-        let row_el = match local { Some(root) => row_el.on_drag(root.join(&r.value), |path, _, window, cx| { drag::start(path, window, cx); let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned(); cx.new(|_| drag::Ghost(name)) }), None => row_el };
+        let row_el = match local.and_then(|root| root.to_str()) {
+            Some(root) => {
+                let root = root.to_owned();
+                row_el.on_drag(std::path::Path::new(&root).join(&r.value), move |path, _, window, cx| {
+                    // Check at the start of the drag, not on every row while scrolling.
+                    if let Some(abs) = path.to_str().and_then(|p| drag_path(&root,p)) {
+                        drag::start(&abs, window, cx);
+                    }
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    cx.new(|_| drag::Ghost(name))
+                })
+            }
+            None => row_el,
+        };
         list = list.child(row_el);
     }
     if rows.len() > MAX_ROWS { list = list.child(div().px_3().py_1().text_color(c("dim")).child(tf("gpui.b.files.more", &[("n", (rows.len() - MAX_ROWS).into())]))); }
@@ -721,85 +924,131 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
     col.into_any_element()
 }
 
+/// GPUI adds the suffix only on overflow. Keep the revision and extension, and let the tools wrap before the name disappears.
+fn preview_name(file: &Value, light: bool) -> Stateful<Div> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let name = file["name"].as_str().unwrap_or("");
+    let tip = match file["rel"].as_str().and_then(|p| p.rsplit_once('/')) {
+        Some((dir, _)) => format!("{dir}/\n{name}"),
+        None => name.to_string(),
+    };
+    // Prefer a whole trailing token (e.g. " D02.pdf") within the last eight to ten graphemes.
+    let mut tail = name;
+    for (n, (at, ch)) in name.grapheme_indices(true).rev().take(10).enumerate() {
+        tail = &name[at..];
+        if n >= 7 && matches!(ch, " " | "-" | "_") { break }
+    }
+    div().id("fm-preview-name").flex_1().min_w(crate::scale::tpx(108.)).overflow_hidden().whitespace_nowrap()
+        .text_size(crate::scale::tpx(12.)).text_overflow(TextOverflow::Truncate(format!("…{tail}").into()))
+        .tooltip(crate::keys::tip_raw(&tip, "", light)).child(name.to_string())
+}
+
 /// An image, PDF or text file the hub opened from the Files tab: a bar (Back, name, Download) over the preview.
 pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool, open: &str, viewer: &Value, ui: &FilesUi, images: &super::images::Images, target: Option<&Target>, actions: AnyElement) -> AnyElement {
     prof!("ui.viewer.preview");
     let c = |n: &str| theme::color(light, n);
-    let name = viewer["file"]["name"].as_str().unwrap_or("").to_string();
     let url = viewer["file"]["url"].as_str().unwrap_or("").to_string();
+    let rel = viewer["file"]["rel"].as_str().unwrap_or("").to_owned();
+    let far = ui.remote;
+    let preview = div().size_full().flex().flex_col().on_mouse_down(MouseButton::Right,
+        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+            use super::ctxmenu::*;
+            if rel.is_empty() || this.data["thread"]["viewer"]["file"]["rel"] != rel { return }
+            let mut items = vec![];
+            let identity = json!([this.data["thread"]["id"],rel]).to_string();
+            if !far && !thread_id(this).contains('~') {
+                items.push(item(reveal_label(), PREVIEW_REVEAL, &identity, false)); // i18n-ok: translated menu
+                items.push(item("Open with Default App", PREVIEW_OPEN, &identity, false)); // i18n-ok: translated menu
+            }
+            items.push(item("Copy Relative Path", LOCAL_COPY, &rel, false)); // i18n-ok: translated menu
+            // Preserve a text selection's Copy action when the selection
+            // also handled this right click.
+            if let Some(menu) = this.screens.ctx.as_ref().filter(|m|m.at == e.position && m.probe == "ctx") {
+                items.splice(0..0, menu.items.iter().cloned());
+            }
+            this.ctx_open(e.position, items, cx);
+            if let Some(menu) = &mut this.screens.ctx { menu.probe = "preview"; }
+            cx.stop_propagation();
+        }));
+    let mut name = preview_name(&viewer["file"], light);
+    if !ui.drag_root.is_empty() {
+        let root = ui.drag_root.clone();
+        let path = viewer["file"]["rel"].as_str().unwrap_or("").to_owned();
+        name = name.on_drag(path, move |p,_,window,cx| {
+            if let Some(abs) = drag_path(&root,p) { drag::start(&abs,window,cx); }
+            cx.new(|_| drag::Ghost(p.clone()))
+        });
+    }
     let mut bar = viewer::bar_wrap(light)
         .child(small_btn(cx, light, "fm-back", "chevron-left", &trs("Files"), Do::Back))
-        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(12.)).child(name.clone()));
-    let zoom = if ui.img_zoom > 0.0 { ui.img_zoom.clamp(0.25, 6.0) } else { 1.0 };
-    if matches!(open, "image" | "pdf") {
-        let pct = (zoom * 100.0).round() as u32;
-        bar = bar
-            .child(viewer::tall(div().id("img-zoom-out")).px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_size(crate::scale::tpx(11.)).child("−") // i18n-ok: math minus symbol
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let cur = if this.screens.files.img_zoom > 0.0 { this.screens.files.img_zoom } else { 1.0 };
-                    this.screens.files.img_zoom = clamp_zoom(cur * 0.8);
-                    cx.notify();
-                })))
-            .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(format!("{pct}%")))
-            .child(viewer::tall(div().id("img-zoom-in")).px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_size(crate::scale::tpx(11.)).child("+")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let cur = if this.screens.files.img_zoom > 0.0 { this.screens.files.img_zoom } else { 1.0 };
-                    this.screens.files.img_zoom = clamp_zoom(cur * 1.25);
-                    cx.notify();
-                })))
-            .child(viewer::tall(div().id("img-zoom-fit")).px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_size(crate::scale::tpx(11.)).child(trs("Fit"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.screens.files.img_zoom = 1.0;
-                    cx.notify();
-                })));
+        .child(name);
+    if let Some(rel) = viewer["file"]["rel"].as_str().filter(|s|!s.is_empty()) {
+        bar = bar.child(super::copyable::button(light,format!("preview-path-{rel}"),rel.to_owned(),
+            super::copyable::Opts{word:false,always:true},cx).tooltip(crate::keys::tip(&t("gpui.preview.copypath"),"",light)));
     }
-    if open == "pdf" && ui.pdf.pages > 0 {
-        let (p, n) = (ui.pdf.page, ui.pdf.pages);
-        bar = bar
-            .child(viewer::tall(div().id("pdf-prev")).px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().when(p <= 1, |d| d.opacity(0.35))
+    let pdf_key;
+    let raster = match open {
+        "image" if !url.is_empty() => Some((url.as_str(), images.get(target, &url))),
+        "pdf" if ui.pdf.err.is_empty() && !ui.pdf.png.is_empty() => {
+            pdf_key = ui.pdf.image_key();
+            Some((pdf_key.as_str(), ui.pdf.image(images, &pdf_key)))
+        }
+        _ => None,
+    };
+    if matches!(open, "image" | "pdf") {
+        bar = bar.child(ui.preview.tools(cx, light, matches!(&raster, Some((_, Slot::Ready(_))))));
+    }
+    if open == "pdf" && ui.pdf.show_navigation() {
+        let (prev, next) = (ui.pdf.adjacent(-1), ui.pdf.adjacent(1));
+        let pages = div().flex_none().flex().items_center().gap_1().whitespace_nowrap()
+            .child(viewer::tall(div().id("pdf-prev")).px(px(5.)).border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().when(prev.is_none(), |d| d.opacity(0.35))
                 .child(crate::art::icon("chevron-left", 14., c("text")))
-                .on_click(cx.listener(move |this, _, _, cx| { if p > 1 { ask_pdf(this, p - 1); cx.notify(); } })))
-            .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(format!("{p} / {n}")))
-            .child(viewer::tall(div().id("pdf-next")).px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().when(p >= n, |d| d.opacity(0.35))
+                .on_click(cx.listener(move |this, _, _, cx| { if let Some(page) = prev { ask_pdf(this, page); cx.notify(); } })))
+            .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(format!("{} / {}", ui.pdf.page, ui.pdf.pages)))
+            .child(viewer::tall(div().id("pdf-next")).px(px(5.)).border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().when(next.is_none(), |d| d.opacity(0.35))
                 .child(crate::art::icon("chevron-right", 14., c("text")))
-                .on_click(cx.listener(move |this, _, _, cx| { if p < n { ask_pdf(this, p + 1); cx.notify(); } })));
+                .on_click(cx.listener(move |this, _, _, cx| { if let Some(page) = next { ask_pdf(this, page); cx.notify(); } })));
+        bar = bar.child(pages);
     }
     let doc_ok = open == "text" && ui.doc.is_some();
     if doc_ok { if let Some(d) = ui.doc.as_ref() { for t in super::codeedit::tools(cx, light, d, ui.far) { bar = bar.child(t); } } }
     let bar = bar.child(actions);
-    let img_el = |url: &str| -> AnyElement {
-        match images.get(target, url) {
-            Slot::Ready(img) => {
-                let dims = super::images::dims(&img.bytes);
-                let (w, h) = dims.map_or((480. * zoom, 360. * zoom), |(dw, dh)| {
-                    let (fw, fh) = super::images::fit(dw, dh, 560., 4000.);
-                    (fw * zoom, fh * zoom)
-                });
-                let meta = image_meta_line(dims, img.bytes.len() as u64);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .when(!meta.is_empty(), |d| d.child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(meta)))
-                    .child(
-                        div()
-                            .w(px(w))
-                            .h(px(h))
-                            .flex_none()
-                            .child(
-                                gpui::img(images.decoded(url).map_or(ImageSource::Image(img), ImageSource::Render))
-                                    .id(SharedString::from(format!("fimg-{url}")))
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            Slot::Loading => div().p_3().text_color(c("dim")).child(trs("Loading…")).into_any_element(),
-            Slot::Failed => div().p_3().text_color(c("bad")).child(trs("Could not load the file")).into_any_element(),
-        }
+    let failure = |why:&str| {
+        let path = viewer["file"]["rel"].as_str().unwrap_or("").to_string();
+        let wanted = url.clone();
+        let file = viewer["file"]["name"].as_str().unwrap_or(&path).to_string();
+        div().flex().flex_col().items_start().p_3().gap_2().text_color(c("bad"))
+            .child(tf("gpui.preview.failed",&[("file",file.into())]))
+            .when(!why.is_empty(),|d|d.child(trs(why)))
+            .child(viewer::tall(div().id("preview-retry")).px_3().cursor_pointer()
+                .text_color(c("text")).bg(c("raise")).hover(|s|s.bg(c("panel"))).child(trs("Retry"))
+                .on_click(cx.listener(move |app,_,_,cx| {
+                    let viewer = &app.data["thread"]["viewer"];
+                    if viewer["file"]["url"].as_str().unwrap_or("") != wanted ||
+                        viewer["file"]["rel"].as_str().unwrap_or("") != path { return }
+                    if wanted.is_empty() {
+                        if !path.is_empty() { app.go("fm-open",path.clone(),cx); }
+                    } else if viewer["open"] == "pdf" {
+                        app.screens.files.pdf.asked = false;
+                        ask_pdf(app,app.screens.files.pdf.page.max(1));
+                    } else if viewer["open"] == "image" {
+                        app.screens.images.retry_failed(&wanted);
+                        let _ = app.screens.images.get(app.screens.attacher.target.as_ref(),&wanted);
+                    } else { fetch_text(app,wanted.clone(),cx); }
+                    cx.notify();
+                }))).into_any_element()
     };
+    if let Some(why) = viewer["file"]["error"].as_str().filter(|s| !s.is_empty()) {
+        return preview.child(bar).child(failure(why)).into_any_element();
+    }
+    if viewer["file"]["loading"] == true {
+        return preview.child(bar).child(trs("Loading…")).into_any_element();
+    }
+    if let Some((key, slot)) = raster {
+        if matches!(slot,Slot::Failed) { return preview.child(bar).child(failure("")).into_any_element() }
+        let body = ui.preview.body(cx, light, images, key, slot);
+        return preview.child(bar).child(body).into_any_element();
+    }
     let body: AnyElement = match open {
         "text" if doc_ok => {
             let d = ui.doc.as_ref().unwrap();
@@ -812,12 +1061,10 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
                     .on_mouse_move(cx.listener(|this, e, _, cx| this.doc_move(e, cx)))
                     .children(super::timeline::doc_blocks(cx, reg, light, &parsed, "file", &doc))).into_any_element()
             });
-            return div().size_full().flex().flex_col().child(bar).child(div().flex_1().min_h_0().child(super::codeedit::body(cx, light, d, rendered))).into_any_element();
+            return preview.child(bar).child(div().flex_1().min_h_0().child(super::codeedit::body(cx, light, d, rendered))).into_any_element();
         }
-        "image" => img_el(&url),
-        "pdf" => if !ui.pdf.err.is_empty() { div().p_3().text_color(c("bad")).child(ui.pdf.err.clone()).into_any_element() }
-            else if ui.pdf.png.is_empty() { div().p_3().text_color(c("dim")).child(trs("Drawing the page…")).into_any_element() }
-            else { img_el(&format!("/img?path={}", super::attach::enc(&ui.pdf.png))) },
+        "pdf" if !ui.pdf.err.is_empty() => failure(&ui.pdf.err),
+        "pdf" if ui.pdf.png.is_empty() => div().p_3().text_color(c("dim")).child(trs("Drawing the page…")).into_any_element(),
         _ if viewer["file"]["blocks"].as_array().map_or(false, |b| !b.is_empty()) => {
             // a Markdown note: the hub sent its nodes, drawn as the chat draws a reply
             let blocks: Vec<Value> = viewer["file"]["blocks"].as_array().cloned().unwrap_or_default();
@@ -831,11 +1078,11 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
         }
         _ => match ui.texts.get(&url) {
             Some(Text::Ready(t)) => text_block(cx, reg, light, t),
-            Some(Text::Failed(e)) => div().p_3().text_color(c("bad")).child(trs(e)).into_any_element(),
+            Some(Text::Failed(e)) => failure(e),
             _ => div().p_3().text_color(c("dim")).child(trs("Loading…")).into_any_element(),
         },
     };
-    div().size_full().flex().flex_col().child(bar).child(div().flex_1().min_h_0().relative().flex().flex_col()
+    preview.child(bar).child(div().flex_1().min_h_0().relative().flex().flex_col()
         .child(super::viewer::main_body(div().id("fm-preview")).track_scroll(&ui.preview_scroll).flex_1().min_h_0().overflow_y_scroll().child(body))
         .child(super::scrollbar::bar("fm-preview", super::scrollbar::Src::Handle(ui.preview_scroll.clone()), light))).into_any_element()
 }
@@ -887,11 +1134,6 @@ pub fn script(this: &mut Backplane, spec: &str, cx: &mut Context<Backplane>) -> 
     Ok(())
 }
 
-/// Clamp image/PDF preview zoom factor to [0.25, 6.0].
-pub fn clamp_zoom(z: f32) -> f32 {
-    if !z.is_finite() || z <= 0.0 { 1.0 } else { z.clamp(0.25, 6.0) }
-}
-
 /// Format an image's dimensions and byte size for the GPUI preview header (`420 × 260 px · 2 KB`).
 pub fn image_meta_line(dims: Option<(u32, u32)>, bytes: u64) -> String {
     let sz = if bytes == 0 {
@@ -915,6 +1157,27 @@ pub fn image_meta_line(dims: Option<(u32, u32)>, bytes: u64) -> String {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[cfg(unix)]
+    #[test]
+    fn a_drag_cannot_follow_a_project_symlink_outside_the_checkout() {
+        let root = std::env::temp_dir().join(format!("bp-drag-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let folder = root.join("project");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(root.join("private"), "outside").unwrap();
+        std::os::unix::fs::symlink("../private", folder.join("link")).unwrap();
+        assert_eq!(drag_path(folder.to_str().unwrap(), "link"), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn drag_exports_only_existing_paths_in_the_checkout() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(drag_path(dir, &super::super::linkroute::bare("Cargo.toml:23")),Some(PathBuf::from(dir).join("Cargo.toml")));
+        assert_eq!(drag_path(dir, "../host/Cargo.toml"),None);
+        assert_eq!(drag_path("", "/etc/hosts"),None);
+        assert_eq!(drag_path(dir, "/etc/hosts"),None);
+    }
+
     fn row(l: &str, k: &str) -> FileRow { FileRow { label: l.into(), action: if k == "folder" { "fm-cd".into() } else { "fm-open".into() }, value: l.into(), detail: String::new(), kind: k.into(), down: format!("/files/get?thread=t&path={l}"), } }
     #[test] fn the_filter_keeps_names_that_contain_the_text_in_any_case() {
         let rs = vec![row("Alpha.txt", "text"), row("beta", "folder"), row("gamma.kicad_pcb", "board")];
@@ -986,15 +1249,215 @@ mod tests {
     #[test] fn a_pdfs_path_comes_back_out_of_its_url() {
         assert_eq!(path_of_url("/img?path=%2Fhome%2Fh%2Fa%20b.pdf"), "/home/h/a b.pdf"); assert_eq!(path_of_url("/img?path=/x/y.pdf&z=1"), "/x/y.pdf"); assert_eq!(path_of_url("/nothing"), "");
     }
+    #[test] fn pdf_page_requests_and_hub_results_go_from_one_to_two_and_back() {
+        let mut pdf = Pdf::default();
+        let mut thread = open_pdf(&mut pdf, "http://a.invalid:80", 1);
+        thread["viewer"]["file"]["url"] = json!("/img?path=%2Fdocs%2Ftwo%20sheets.pdf");
+        pdf.show(&thread);
+        let images = crate::screens::images::Images::recording();
+        let first = json!({"pdfPath":"/docs/two sheets.pdf","pdfPage":"1","pdfPng":"/pdf/1.png","pdfPages":"2"});
+        let second = json!({"pdfPath":"/docs/two sheets.pdf","pdfPage":"2","pdfPng":"/pdf/2.png","pdfPages":"2"});
+        for (page, result, png) in [(1, &first, "/pdf/1.png"), (2, &second, "/pdf/2.png"), (1, &first, "/pdf/1.png")] {
+            let target = if !pdf.asked { 1 } else { pdf.adjacent(if page == 2 { 1 } else { -1 }).unwrap() };
+            let Command::PdfPage { id, generation, hub, params: Secret(params) } = pdf.request(target) else { panic!() };
+            assert_eq!(pdf.pending, Some(id));
+            assert_eq!(params, json!({"path":"/docs/two sheets.pdf","page":page}));
+            assert!(pdf.png.is_empty());
+            let event = json!({"hub":hub,"generation":generation,"id":id,"ok":true,"result":result});
+            assert_eq!(pdf.load_reply(&event, &thread, &images), Some(true));
+            assert_eq!((pdf.page, pdf.pages, pdf.png.as_str()), (page, 2, png));
+            assert_eq!(pdf.adjacent(-1), (page == 2).then_some(1));
+            assert_eq!(pdf.adjacent(1), (page == 1).then_some(2));
+        }
+        assert_eq!(images.queued().len(), 2);
+    }
+    fn open_pdf(pdf: &mut Pdf, hub: &str, generation: u64) -> Value {
+        let (addr, tls) = crate::pairing::host_port(hub);
+        pdf.connect(hub, generation, Some(Target { addr, tls, token: String::new() }));
+        let thread = json!({"id":format!("{hub}|t"),"viewer":{"open":"pdf","file":{"url":"/img?path=%2Fa.pdf"}}});
+        pdf.show(&thread);
+        assert!(pdf.current(&thread));
+        thread
+    }
+    fn page_event(pdf: &mut Pdf, page: u32, png: &str) -> Value {
+        let Command::PdfPage { id, generation, hub, params: Secret(params) } = pdf.request(page) else { panic!() };
+        assert_eq!(params, json!({"path":"/a.pdf","page":page}));
+        json!({"hub":hub,"generation":generation,"id":id,"ok":true,
+            "result":{"pdfPath":pdf.path,"pdfPage":page.to_string(),"pdfPng":png,"pdfPages":"2"}})
+    }
+    #[test] fn pdf_cold_reply_starts_the_matching_image_before_the_viewer_draws() {
+        let images = crate::screens::images::Images::recording();
+        let mut pdf = Pdf::default();
+        let thread = open_pdf(&mut pdf, "http://a.invalid:80", 1);
+        let first = page_event(&mut pdf, 1, "/page 1.png");
+        assert_eq!(pdf.load_reply(&first, &thread, &images), Some(true));
+        assert!(images.loading() && matches!(images.peek(&pdf.image_key()), Some(Slot::Loading)));
+        assert_eq!(images.queued()[0].1, "/img?path=%2Fpage%201.png");
+        assert!(pdf.show_navigation());
+        let mut second = page_event(&mut pdf, 2, "/page 2.png");
+        assert_eq!(pdf.load_reply(&first, &thread, &images), None);
+        second["result"]["pdfPath"] = json!("/other.pdf");
+        assert_eq!(pdf.load_reply(&second, &thread, &images), None);
+        assert_eq!(images.queued().len(), 1);
+        second["result"] = json!({"pdfPath":pdf.path,"pdfPage":"2","pdfErr":"could not draw page 2"});
+        assert_eq!(pdf.load_reply(&second, &thread, &images), Some(false));
+        assert_eq!(pdf.err, "could not draw page 2");
+        assert!(pdf.show_navigation() && images.queued().len() == 1);
+        let retry = page_event(&mut pdf, 2, "/page 2.png");
+        assert_eq!(pdf.load_reply(&retry, &thread, &images), Some(true));
+        assert!(matches!(images.peek(&pdf.image_key()), Some(Slot::Loading)));
+    }
+    #[test] fn pdf_queued_page_and_refusal_cannot_follow_a_hub_switch() {
+        let (a, b) = ("http://a.invalid:80", "https://b.invalid:443");
+        let images = crate::screens::images::Images::recording();
+        let mut pdf = Pdf::default();
+        let old_thread = open_pdf(&mut pdf, a, 1);
+        let late = page_event(&mut pdf, 1, "/only A.png");
+        let mut refused = late.clone();
+        refused["ok"] = json!(false);
+        refused["error"] = json!({"message":"refused"});
+        // Picker retargets before the socket acknowledges the switch, possibly with no new picture.
+        pdf.disconnect();
+        assert_eq!(pdf.load_reply(&late, &Value::Null, &images), None);
+        assert_eq!(pdf.load_reply(&refused, &old_thread, &images), None);
+        let thread = open_pdf(&mut pdf, b, 2);
+        let live = page_event(&mut pdf, 1, "/only B.png");
+        for stale in [&late, &refused] {
+            assert_eq!(pdf.load_reply(stale, &thread, &images), None);
+        }
+        assert!(images.queued().is_empty() && pdf.png.is_empty() && pdf.err.is_empty() && pdf.pages == 0);
+        assert_eq!(pdf.load_reply(&live, &thread, &images), Some(true));
+        assert_eq!(pdf.load_reply(&refused, &thread, &images), None);
+        assert_eq!((pdf.png.as_str(), pdf.pages, pdf.err.as_str()), ("/only B.png", 2, ""));
+        assert_eq!(images.queued(), [(b.into(), "/img?path=%2Fonly%20B.png".into())]);
+    }
+    #[test] fn pdf_same_png_path_is_cached_per_owner_and_connection() {
+        let images = crate::screens::images::Images::recording();
+        let mut pdf = Pdf::default();
+        for (generation, hub) in [(1, "http://a.invalid:80"), (2, "https://b.invalid:443")] {
+            let thread = open_pdf(&mut pdf, hub, generation);
+            let page = page_event(&mut pdf, 1, "/page.png");
+            assert_eq!(pdf.load_reply(&page, &thread, &images), Some(true));
+            assert!(pdf.prefetch(&images));
+        }
+        let other = json!({"id":"https://b.invalid:443|another","viewer":{"open":"pdf","file":{"url":"/img?path=%2Fa.pdf"}}});
+        pdf.show(&other);
+        let page = page_event(&mut pdf, 1, "/page.png");
+        assert_eq!(pdf.load_reply(&page, &other, &images), Some(true));
+        assert_eq!(images.queued(), [
+            ("http://a.invalid:80".into(), "/img?path=%2Fpage.png".into()),
+            ("https://b.invalid:443".into(), "/img?path=%2Fpage.png".into()),
+            ("https://b.invalid:443".into(), "/img?path=%2Fpage.png".into()),
+        ]);
+    }
+    #[test] fn pdf_replacement_socket_rejects_an_old_origin_or_generation() {
+        let (a, b) = ("http://a.invalid:80", "https://b.invalid:443");
+        let images = crate::screens::images::Images::recording();
+        let mut pdf = Pdf::default();
+        let thread = open_pdf(&mut pdf, a, 1);
+        let late = page_event(&mut pdf, 1, "/a.png");
+        // Failover can leave the chosen attachment target on A. It cannot serve a page from B.
+        pdf.connect(b, 2, Some(Target { addr: "a.invalid:80".into(), tls: false, token: String::new() }));
+        assert!(pdf.session.target.is_none());
+        assert_eq!(pdf.load_reply(&late, &thread, &images), None);
+        let thread = open_pdf(&mut pdf, b, 3);
+        let live = page_event(&mut pdf, 1, "/now.png");
+        let mut stale = live.clone();
+        stale["generation"] = json!(2);
+        assert_eq!(pdf.load_reply(&stale, &thread, &images), None);
+        stale["generation"] = json!(3);
+        stale["hub"] = json!(a);
+        assert_eq!(pdf.load_reply(&stale, &thread, &images), None);
+        assert!(images.queued().is_empty() && pdf.png.is_empty());
+        assert_eq!(pdf.load_reply(&live, &thread, &images), Some(true));
+        let next = page_event(&mut pdf, 2, "/next.png");
+        let thread = open_pdf(&mut pdf, b, 4);
+        assert_eq!((pdf.page, pdf.pages, pdf.asked), (2, 2, false));
+        assert_eq!(pdf.load_reply(&next, &thread, &images), None);
+        assert_eq!(images.queued(), [(b.into(), "/img?path=%2Fnow.png".into())]);
+    }
+    #[test] fn pdf_same_page_cannot_follow_an_owner_change_or_reopen() {
+        let b = "https://b.invalid:443";
+        let images = crate::screens::images::Images::recording();
+        let mut pdf = Pdf::default();
+        let mut thread = open_pdf(&mut pdf, b, 1);
+        let before = page_event(&mut pdf, 1, "/before.png");
+        thread["id"] = json!(format!("{b}|other"));
+        assert_eq!(pdf.load_reply(&before, &thread, &images), None);
+        pdf.show(&thread);
+        let again = page_event(&mut pdf, 1, "/again.png");
+        assert_eq!(pdf.load_reply(&before, &thread, &images), None);
+        thread["viewer"]["open"] = json!("files");
+        pdf.show(&thread);
+        thread["viewer"]["open"] = json!("pdf");
+        pdf.show(&thread);
+        let mut live = page_event(&mut pdf, 1, "/now.png");
+        assert_eq!(pdf.load_reply(&again, &thread, &images), None);
+        assert!(images.queued().is_empty() && pdf.png.is_empty() && pdf.err.is_empty());
+        live["ok"] = json!(false);
+        live["error"] = json!({"message":"PDF_REFUSED"});
+        assert_eq!(pdf.load_reply(&live, &thread, &images), Some(false));
+        assert_eq!(pdf.err, "PDF_REFUSED");
+        let retry = page_event(&mut pdf, 1, "/now.png");
+        assert_eq!(pdf.load_reply(&live, &thread, &images), None);
+        assert_eq!(pdf.load_reply(&retry, &thread, &images), Some(true));
+        assert_eq!(images.queued(), [(b.into(), "/img?path=%2Fnow.png".into())]);
+    }
+    #[test] fn preview_overflow_keeps_the_revision_and_extension_in_a_narrow_bar() {
+        fn style(mut el: impl Styled) -> Style {
+            let mut s = Style::default();
+            s.refine(el.style());
+            s
+        }
+        for rev in ["C02.pdf", "D02.pdf", "Δ02.pdf", "X3045.pdf"] {
+            let name = format!("KC-428 Sealed Pressure Carrier - Interface {rev}");
+            let title = style(preview_name(&json!({"name":name, "rel":format!("Released/{name}")}), false));
+            let Some(TextOverflow::Truncate(tail)) = &title.text.text_overflow else { panic!() };
+            assert!(tail.starts_with('…') && tail.ends_with(rev));
+            // Approximate the widths of Files, zoom, navigation and pane actions. The tools must wrap before the title collapses.
+            for width in [340., 532., 596.] {
+                let tool = |w| TestLayoutNode::Container { tag: None, style: style(div().w(px(w)).h(px(24.)).flex_none()), children: vec![] };
+                let root = TestLayoutNode::Container { tag: None, style: style(viewer::bar_wrap(false)), children: vec![
+                    tool(65.), TestLayoutNode::Container { tag: Some("name".into()), style: title.clone(), children: vec![] },
+                    tool(130.), tool(88.), tool(76.),
+                ] };
+                let (_, parts) = compute_test_layout(root, size(AvailableSpace::Definite(px(width)), AvailableSpace::MinContent), px(16.));
+                assert!(parts["name"].bounds.size.width >= crate::scale::tpx(108.));
+            }
+        }
+    }
+    #[test] fn pdf_late_replies_cannot_replace_the_requested_sheet() {
+        let mut pdf = Pdf { path: "/a.pdf".into(), pages: 2, ..Default::default() };
+        pdf.request(2);
+        pdf.reply(&json!({"pdfPath":"/a.pdf","pdfPage":"2","pdfErr":"could not draw page 2"}));
+        assert_eq!(pdf.err, "could not draw page 2");
+        pdf.request(pdf.adjacent(-1).unwrap());
+        assert!(pdf.err.is_empty());
+        pdf.reply(&json!({"pdfPath":"/a.pdf","pdfPage":1,"pdfPng":"/1.png","pdfPages":2}));
+        pdf.reply(&json!({"pdfPath":"/a.pdf","pdfPage":"2","pdfPng":"/2.png","pdfPages":"3"}));
+        pdf.reply(&json!({"pdfPath":"/b.pdf","pdfPage":"1","pdfErr":"no such file"}));
+        assert_eq!((pdf.page, pdf.pages, pdf.png.as_str(), pdf.err.as_str()), (1, 2, "/1.png", ""));
+    }
+    #[test] fn pdf_navigation_stays_within_the_document_and_hub_limits() {
+        let mut pdf = Pdf { path: "/a.pdf".into(), page: 1, ..Default::default() };
+        for n in [Value::Null, json!("0"), json!("-1"), json!("oops"), json!(4294967298u64), json!("4294967298")] {
+            pdf.reply(&json!({"pdfPath":"/a.pdf","pdfPage":"1","pdfPng":"/1.png","pdfPages":n}));
+            assert_eq!(pdf.pages, 0);
+        }
+        pdf.reply(&json!({"pdfPath":"/a.pdf","pdfPage":1,"pdfPng":"/1.png","pdfPages":1}));
+        assert_eq!(pdf.pages, 1);
+        assert!(!pdf.show_navigation());
+        assert_eq!((pdf.adjacent(-1), pdf.adjacent(1)), (None, None));
+        pdf.page = 999_999;
+        pdf.pages = 1_000_000;
+        assert_eq!(pdf.adjacent(1), None);
+    }
     #[test] fn downloads_never_take_a_name_that_exists_or_a_path() {
         let taken = |n: &str| ["a.txt", "a (1).txt", "b"].contains(&n);
         assert_eq!(unique("a.txt", &taken), "a (2).txt"); assert_eq!(unique("c.txt", &taken), "c.txt"); assert_eq!(unique("b", &taken), "b (1)");
         assert_eq!(save_name("../../etc/passwd"), "passwd"); assert_eq!(save_name(".bashrc"), "bashrc"); assert_eq!(save_name(""), "download"); assert_eq!(save_name("dir/"), "download");
     }
-    #[test] fn image_zoom_clamps_and_meta_formats_dims_and_size() {
-        assert_eq!(clamp_zoom(0.05), 0.25);
-        assert_eq!(clamp_zoom(12.0), 6.0);
-        assert_eq!(clamp_zoom(f32::NAN), 1.0);
+    #[test] fn image_meta_formats_dims_and_size() {
         assert_eq!(image_meta_line(Some((420, 260)), 2048), "420 × 260 px · 2 KB");
         assert_eq!(image_meta_line(Some((800, 600)), 0), "800 × 600 px");
         assert_eq!(image_meta_line(None, 512), "512 B");

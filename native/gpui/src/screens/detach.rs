@@ -351,9 +351,12 @@ impl Backplane {
         let font = crate::keys::tip_font();
         let root = div().id("viewer-window").size_full().relative().flex().flex_col().bg(c("bg")).text_color(c("text")).text_size(crate::scale::tpx(13.)).line_height(crate::scale::tpx(20.))
             .when(!font.is_empty(), |d| d.font_family(font)).track_focus(focus)
-            .child(bar).child(body).children(palette);
+            .child(bar).child(body).children(palette)
+            .children(self.screens.ctx.as_ref().filter(|m|m.probe == "preview").map(|m|super::ctxmenu::render(cx,light,m)));
         // the main window's keys, here too; and three that are this window's own (they come first: a deeper handler is asked first)
         let inner = div().size_full().key_context("ViewerWindow")
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back),cx.listener(|app,_,_,cx|app.nav_button(NavigationDirection::Back,cx)))
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward),cx.listener(|app,_,_,cx|app.nav_button(NavigationDirection::Forward,cx)))
             .on_action(cx.listener(|this, _: &crate::OpenPaletteKey, _, cx| if !this.palette_close(cx) { this.palette_open(cx); this.screens.detach.palette_here = true; }))
             .on_action(cx.listener(|this, _: &crate::keys::CloseWindow, _, cx| this.viewer_dock(cx)))
             .on_action(cx.listener(|this, _: &crate::keys::ToggleViewerWindow, _, cx| this.viewer_dock(cx)))

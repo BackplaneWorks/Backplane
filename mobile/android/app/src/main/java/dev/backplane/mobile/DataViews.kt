@@ -241,12 +241,14 @@ internal fun DBar(
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     Column(Modifier.background(dcs.surfaceVariant)) {
-        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        // The project link needs its own full line at larger font scales.
+        val barHeight = if (subtitle.isNullOrEmpty()) Modifier.height(48.dp) else Modifier.heightIn(min = 48.dp)
+        Row(Modifier.fillMaxWidth().then(barHeight).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, Msg.tour_back, tint = dcs.onSurfaceVariant) } else { Spacer(Modifier.width(10.dp)); BrandMark(DataClient.conn == DataClient.Conn.ONLINE); Spacer(Modifier.width(8.dp)) }
             if (titleMenu == null) {
                 if (!subtitle.isNullOrEmpty()) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                        Text(title.ifEmpty { Msg.thread_new }, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(Modifier.weight(1f).padding(vertical = 2.dp), verticalArrangement = Arrangement.Center) {
+                        Text(title.ifEmpty { Msg.thread_new }, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Row(
                             Modifier
                                 .let { m -> if (onSubtitleClick != null) m.clickable(onClick = onSubtitleClick) else m }
@@ -258,6 +260,7 @@ internal fun DBar(
                                 color = if (onSubtitleClick != null) dcs.primary else dcs.onSurfaceVariant,
                                 fontFamily = BpUi,
                                 fontSize = 11.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = if (onSubtitleClick != null) FontWeight.Medium else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -318,7 +321,7 @@ private fun BoxScope.ConnOverlayPill(hub: () -> Unit) {
 }
 
 @Composable
-private fun ConnBanner(hub: () -> Unit, settings: () -> Unit) {
+private fun ConnBanner(hub: () -> Unit, settings: () -> Unit, showOffers: Boolean = true) {
     MigrateBanner()
     HubBanner(hub)
     (DataClient.presence?.let { it.line() } ?: DataClient.home?.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) ->
@@ -348,8 +351,10 @@ private fun ConnBanner(hub: () -> Unit, settings: () -> Unit) {
         }
     }
     TelemetryBanner(settings)
-    StarBanner()
-    AlertsBanner()
+    if (showOffers) {
+        StarBanner()
+        AlertsBanner()
+    }
     // the hub's restart (RestartStrip.kt) says itself here in place of the usual look: while it is away, and its crash note as we join
     val online = DataClient.conn == DataClient.Conn.ONLINE
     val restart = DataClient.restartText
@@ -1506,7 +1511,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             if (thread != null && DataClient.has("actions")) IconButton(onClick = { menu = true }, modifier = Modifier.testTag("thread.more")) { Icon(Icons.Default.MoreVert, Msg.native_thread_menu, tint = dcs.onSurfaceVariant) }
             if (thread != null && DataClient.has("viewers")) IconButton(onClick = viewer, modifier = Modifier.testTag("thread.viewer")) { Icon(Icons.Default.Dashboard, Msg.thread_viewer, tint = dcs.onSurfaceVariant) }
         }
-        ConnBanner(hub, settings)
+        // Defer optional prompts while typing. With the keyboard open they can push Send off a short screen.
+        ConnBanner(hub, settings, showOffers = !imeUp)
         thread?.let { StateStrip(it, hub) }
         thread?.mark?.let { m -> DMono(Msg.android_machine_on(m.name) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).testTag("thread.machine")) }
         if (finding && DataClient.has("find")) FindBar(id, { finding = false; jumping?.cancel(); found = "" }) { if (it.isEmpty()) { jumping?.cancel(); found = "" } else jump(it, false) }
@@ -1604,7 +1610,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             thread?.ctxPct?.takeIf { it >= 0 }?.let { pct ->
                 val tone = if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.primary
                 Row(
-                    Modifier.fillMaxWidth().clickable { usageOpen = true }.testTag("thread.ctx"),
+                    // With the 8 dp gaps, the expanded Usage target stays clear of the field and the action row.
+                    Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable { usageOpen = true }.testTag("thread.ctx"),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2606,11 +2613,11 @@ private fun ImproveScreen(back: () -> Unit) {
     }
     Column(Modifier.fillMaxSize()) {
         DBar(Msg.android_improve, back)
-        Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (sent.isNotEmpty()) DMono(Tr.t(sent), dcs.primary, 12, Modifier.testTag("improve.sent"))
             DMono(Msg.android_improve_ask)
             DField(text, { text = it }, "", Modifier.testTag("improve.text"), 8)
-            Text(Msg.android_improve_note, color = dcs.onSurfaceVariant, fontSize = 12.sp)
+            DText(Msg.android_improve_note, dcs.onSurfaceVariant, 12)
             DBtn(Msg.android_improve_github, false, text.isNotBlank(), Modifier.testTag("improve.github")) {
                 val title = text.lineSequence().firstOrNull().orEmpty().take(80)
                 val u = android.net.Uri.parse("https://github.com/BackplaneWorks/Backplane/issues/new").buildUpon().appendQueryParameter("title", title)
@@ -2623,7 +2630,11 @@ private fun ImproveScreen(back: () -> Unit) {
                 if (rows.isEmpty()) DMono(Msg.android_improve_nomatch, dcs.onSurfaceVariant, 12)
                 rows.take(12).forEach { p -> val id = p.optString("id"); val short = p.optString("short")
                     DMono((if (id == project) "● " else "○ ") + p.optString("title") + (if (short.isEmpty()) "" else " · $short"), dcs.onSurface, 13,
-                        Modifier.testTag("improve.project.$id").clickable { project = id; scope.launch { runCatching { DataClient.call("improvements.project", org.json.JSONObject().put("project", id)) } } }.padding(vertical = 4.dp)) }
+                        Modifier.fillMaxWidth().testTag("improve.project.$id").clickable {
+                            project = id
+                            scope.launch { runCatching { DataClient.call("improvements.project", org.json.JSONObject().put("project", id)) } }
+                        }.heightIn(min = 48.dp).wrapContentHeight())
+                }
                 DBtn(Msg.android_improve_thread, true, text.isNotBlank() && DataClient.conn == DataClient.Conn.ONLINE && project.isNotEmpty(), Modifier.testTag("improve.thread")) {
                     scope.launch { runCatching { DataClient.createThread(project, "Improvement idea for this app:\n\n$text") }.onSuccess { sent = Msg.android_improve_sent; text = "" }.onFailure { sent = it.message ?: "" } }
                 }

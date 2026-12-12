@@ -36,6 +36,8 @@ pub const LOCAL_INTENT: &str = "local:intent";
 /// A thread's "Move under…": the window's own second menu, the threads it may go under (`parent_choices`); each sends `row-reparent`.
 pub const LOCAL_MOVE: &str = "local:move";
 /// A link's or a picture's menu (right click in a message): the window's own items, each acting on its `value`.
+pub const PREVIEW_OPEN: &str = "local:preview-open";
+pub const PREVIEW_REVEAL: &str = "local:preview-reveal";
 pub const LOCAL_FILE_OPEN: &str = "local:file-open";
 pub const LOCAL_FILE_REVEAL: &str = "local:file-reveal";
 pub const LOCAL_COPY: &str = "local:copy";
@@ -333,6 +335,17 @@ impl Backplane {
             Some((a, v)) if a == "local:thread-context" => { self.ctx_close(cx); super::thread_context::open(self, v, cx); return }
             Some((a, v)) if a == LOCAL_SEARCH => { self.ctx_close(cx); self.find_open_for(&v, cx); return }
             Some((a, v)) if a == LOCAL_INTENT => { self.ctx_close(cx); self.open_project(v, cx); return }
+            Some((a, v)) if a == PREVIEW_OPEN || a == PREVIEW_REVEAL => {
+                self.ctx_close(cx);
+                let Ok((id,rel)) = serde_json::from_str::<(String,String)>(&v) else { return };
+                let thread = &self.data["thread"];
+                if self.screens.elsewhere.is_some() || thread["id"] != id || thread["viewer"]["file"]["rel"] != rel ||
+                    raw(&id).contains('~') || self.selected != raw(&id) || self.thread_source != "hub" { return }
+                let open = a == PREVIEW_OPEN;
+                let params = serde_json::json!({"thread":raw(&id),"path":rel,"how":if open {"open"} else {"reveal"}});
+                let _ = self.tx.try_send(Command::Rpc("files.reveal".into(),super::settings::Secret(params),if open {"files-open"} else {"files-reveal"}));
+                return
+            }
             Some((a, v)) if a == LOCAL_FILE_OPEN || a == LOCAL_FILE_REVEAL => { self.ctx_close(cx); self.file_open(&v, a == LOCAL_FILE_REVEAL); return }
             Some((a, v)) if a == LOCAL_COPY => { self.ctx_close(cx); cx.write_to_clipboard(ClipboardItem::new_string(v)); return }
             Some((a, v)) if a == LOCAL_QUOTE => { self.ctx_close(cx); self.quote_into_composer(&v, window, cx); return }

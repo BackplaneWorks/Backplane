@@ -457,6 +457,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
 
 /// The typed answer of an ask: its box's text, sent as `pre + text`; the box is cleared once sent.
 pub fn submit(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
+    if this.screens.hidden_asks.contains(&(this.selected.clone(),id.to_owned())) { return }
     // Fetch live remote bot task rows whenever a bot thread is active.
     let bot_id = if this.data["bot"]["kind"] == "bot" {
         string(&this.data["bot"], "id")
@@ -539,6 +540,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
     let asks = parse(&this.data["thread"]["asks"]);
     let open_ids: HashSet<String> = asks.iter().map(|a| a.id.clone()).collect();
+    this.screens.hidden_asks.retain(|(th, id)| th == &this.selected && open_ids.contains(id));
     this.screens.proposal_modal.prune(&open_ids);
     let needs_box = |a: &Ask| ((a.needs || a.inline_input) && !a.pre.is_empty()) || (a.revise && !a.revise_pre.is_empty());
     this.screens.ask_inputs.retain(|id, _| asks.iter().any(|a| needs_box(a) && a.id == *id));
@@ -558,12 +560,18 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
 }
 
+// Only the first settings proposal owns the modal. After it is collapsed,
+// expose its Show action without rendering the proposal as an approval card.
+fn inline_asks(asks: &Value, thread: &str, hidden: &HashSet<(String, String)>) -> Vec<Ask> {
+    parse(asks).into_iter().filter(|a| !a.has_proposal || hidden.contains(&(thread.to_owned(), a.id.clone()))).collect()
+}
+
 /// The asks card stack above the composer, scrolling when tall; none when the thread has no open ask.
 /// Their text is on the timeline's surface (`timeline_down`): drag, double and triple click, Shift+click, right-click Copy; the buttons work as before.
-pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::collections::HashMap<String, Entity<Composer>>, asks: &Value, expanded: &HashSet<String>, revising: Option<&str>) -> Option<AnyElement> {
+pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::collections::HashMap<String, Entity<Composer>>, asks: &Value, hidden: &HashSet<(String,String)>, expanded: &HashSet<String>, revising: Option<&str>) -> Option<AnyElement> {
     reg.borrow_mut().begin_asks();
-    let asks: Vec<Ask> = parse(asks).into_iter().filter(|a| !a.has_proposal).collect();
     let active_thread = ACTIVE_CTX.with(|ctx| ctx.borrow().0.clone());
+    let asks = inline_asks(asks, &active_thread, hidden);
     let notice = GRANT_NOTICE.with(|gn| {
         gn.borrow()
             .as_ref()
@@ -610,7 +618,28 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
             );
         }
     }
-    cards.extend(asks.iter().enumerate().map(|(i, a)| card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str()))));
+    for (i, a) in asks.iter().enumerate() {
+        let key = (active_thread.clone(), a.id.clone());
+        let collapsed = hidden.contains(&key);
+        let label = if collapsed { crate::i18n::trs("Show") } else { crate::i18n::trs("Hide") };
+        // This is a local disclosure only. Neither choice answers or grants permission.
+        let toggle = div().id(("ask-toggle", i)).px_2().py_1().cursor_pointer()
+            .text_color(theme::color(light, "dim")).hover(|s| s.bg(theme::color(light,"raise")))
+            .tooltip(crate::keys::tip(&label, "", light))
+            .child(if collapsed { label } else { "×".to_string() })
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if key.0 != this.selected { return }
+                if !this.screens.hidden_asks.remove(&key) {
+                    this.screens.hidden_asks.insert(key.clone());
+                    w.focus(&this.screens.root_focus);
+                }
+                cx.notify();
+            }));
+        let body = if collapsed {
+            div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(if a.has_proposal {crate::i18n::trs("Suggested settings")} else {a.head.clone()}).into_any_element()
+        } else { card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str())) };
+        cards.push(div().w_full().flex().items_start().child(div().min_w_0().flex_1().child(body)).child(toggle).into_any_element());
+    }
     if let Some(msg) = notice.filter(|_| !show_stale) {
         let c = |n: &str| theme::color(light, n);
         let banner = div()
@@ -679,6 +708,22 @@ mod tests {
         assert_eq!((b[0].label.as_str(), b[0].selected, b[0].check), ("Main board", true, true));
         assert_eq!((b[1].label.as_str(), b[1].selected, b[1].check), ("Enclosure", false, true));
         assert!(!b[2].check && b[2].label == "Continue", "Continue stays a button");
+    }
+    #[test]
+    fn hiding_a_pending_proposal_keeps_its_show_action_scoped_to_the_thread() {
+        let mut asks = std_ask();
+        asks.as_array_mut().unwrap().push(serde_json::json!({
+            "id":"pref", "kind":"approval", "head":"Theme", "proposal":{"items":[{"key":"theme"}]}
+        }));
+        let original = asks.clone();
+        let hidden = HashSet::from([("one".to_owned(), "pref".to_owned())]);
+        let one = inline_asks(&asks, "one", &hidden);
+        assert_eq!(one.len(), 2);
+        assert!(one[1].has_proposal);
+        let other = inline_asks(&asks, "two", &hidden);
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].buttons[0].value, "a1|accept");
+        assert_eq!(asks, original);
     }
     #[test] fn parses_a_permission_ask() {
         let a = parse(&std_ask());

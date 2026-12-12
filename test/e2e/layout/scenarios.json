@@ -269,25 +269,34 @@
    "name": "settings-mouse",
    "steps": [
     {
-     "click": "set-nav:mouse"
+     "click": "set-nav:general"
     },
     {
-     "wait": 900
+     "wait": 600
+    },
+    {
+     "pointer": "set-search"
+    },
+    {
+     "wait": 300
+    },
+    {
+     "keys": "z o o m"
+    },
+    {
+     "wait": 700
     }
+   ],
+   "text": [
+    "Zoom direction",
+    "found"
    ]
   },
   {
    "name": "settings-mouse-adv",
    "steps": [
     {
-     "click": "set-nav:mouse"
-    },
-    {
-     "wait": 900
-    },
-    {
-     "click": "set-adv:mouse",
-     "within": 3000
+     "keys": "enter"
     },
     {
      "wait": 900
@@ -295,14 +304,17 @@
    ],
    "after": [
     {
-     "click": "set-adv:mouse"
+     "escape": true
     },
     {
-     "wait": 500
+     "wait": 400
     }
    ],
    "text": [
-    "Board and schematic: each input"
+    "BOARD AND SCHEMATIC: EACH INPUT"
+   ],
+   "onscreen": [
+    "set-row-zoom-direction"
    ]
   },
   {

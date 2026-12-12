@@ -504,7 +504,7 @@ mod cjk_font_tests {
     }
 }
 
-/// A line of accented Latin, Greek or Cyrillic in a CJK interface font (the default, Noto Sans Mono CJK JP) is drawn in one Latin font, with
+/// A line of accented Latin, Greek or Cyrillic in a CJK interface font (such as Noto Sans Mono CJK JP) is drawn in one Latin font, with
 /// its CJK characters in the CJK font; an English line keeps the CJK font (vendor/gpui linux text_system.rs, `latin_companion`). Such a
 /// font has plain Greek but no accented Greek, so Greek drew as a mix of fonts. Skipped where the CJK font is not installed.
 #[cfg(all(test, target_os = "linux"))]
