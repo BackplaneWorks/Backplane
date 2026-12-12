@@ -1903,7 +1903,7 @@ impl Actor {
     fn jobs_step(&mut self, entry: &str) { let cwd = self.cwd.clone(); self.hist(HistJob::Step(cwd, entry.to_string())) }
     fn jobs_end(&mut self) { let cwd = self.cwd.clone(); self.hist(HistJob::End(cwd)); let (ag, th) = (self.ag.clone(), self.th.clone());
         let guard = ag.turn_guards.lock().unwrap().remove(&th); // this turn's (#1163), taken now: the next turn's may be in place before the task below runs
-        tokio::spawn(async move { if let Some(g) = guard { ag.turn_guard_end_with(&th, g).await } ag.design_turn_end(&th).await }); }
+        tokio::spawn(async move { if let Some(g) = guard { ag.turn_guard_end(&th, g).await } ag.design_turn_end(&th).await }); }
     /// A thread's design-history captures run one after another, in the order they were asked for: two captures overlapping on one thread's index could see each other's
     /// changes (a step logged against the wrong entry, or an index lock clash), and a turn's end capture must not be overtaken by the next turn's start.
     /// Bounded: a burst of tool-end steps past HIST_STEPS_MAX waiting is dropped (counted), starts and ends always fit. The worker ends after HIST_IDLE with nothing to do

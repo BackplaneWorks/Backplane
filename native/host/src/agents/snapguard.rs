@@ -379,13 +379,8 @@ impl Agents {
     }
 
     /// A turn ended: its design files are compared with its snapshot. A mass loss, a board or schematic gone, or any design change a review
-    /// made opens an ask to restore to before the turn. The guard is cleared.
-    pub async fn turn_guard_end(self: &Arc<Self>, th: &str) {
-        let Some(g) = self.turn_guards.lock().unwrap().remove(th) else { return };
-        self.turn_guard_end_with(th, g).await
-    }
-    /// `turn_guard_end` for a guard already taken out.
-    pub async fn turn_guard_end_with(self: &Arc<Self>, th: &str, g: TurnGuard) {
+    /// made opens an ask to restore to before the turn. Use only the guard jobs_end took before spawning this task.
+    pub async fn turn_guard_end(self: &Arc<Self>, th: &str, g: TurnGuard) {
         if crate::copy::on() || g.top.is_empty() { return }
         let lines = design_losses(&g.top, &g.reference).await;
         let changed = if g.review { review_changes(&g.top, &g.reference).await } else { vec![] };
