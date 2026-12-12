@@ -3,8 +3,8 @@
 //! really has none of it: this very test binary is scanned for the marker.
 use std::path::Path;
 fn root() -> &'static Path { Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap() }
-/// The marker, put together at run time so this test's own binary does not hold it (`concat!` would make it one literal).
-fn marker() -> String { [std::hint::black_box("backplane-dev-profile"), "-enabled"].concat() }
+/// On Windows even two separate literals can land side by side in .rdata. Restore the hyphens only at run time.
+fn marker() -> String { std::hint::black_box("backplane_dev_profile_enabled").replace('_', "-") }
 fn read(p: &str) -> String { std::fs::read_to_string(root().join(p)).unwrap_or_else(|e| panic!("{p}: {e}")) }
 
 #[test] fn the_feature_is_off_by_default_in_both_apps() {
@@ -38,11 +38,25 @@ fn read(p: &str) -> String { std::fs::read_to_string(root().join(p)).unwrap_or_e
     assert!(read(".github/workflows/nightly.yml").contains("uses: ./.github/workflows/release.yml"), "nightly builds through release.yml, so its guard covers nightlies");
     assert!(read("scripts/check-no-dev-profile.sh").contains(&marker()));
 }
+fn has_marker(bytes: &[u8]) -> bool {
+    let marker = marker(); let marker = marker.as_bytes();
+    bytes.windows(marker.len()).any(|w| w == marker)
+}
+#[test] fn binary_scan_requires_the_exact_marker() {
+    let mut bytes = vec![0xff, 0];
+    let start = bytes.len();
+    bytes.extend_from_slice(marker().as_bytes());
+    assert!(has_marker(&bytes));
+    for i in start..bytes.len() {
+        bytes[i] ^= 1;
+        assert!(!has_marker(&bytes), "matched despite a changed byte at {i}");
+        bytes[i] ^= 1;
+    }
+}
 /// The binary these tests run in was built with the same features as the hub: without dev-profile it holds no trace of the profiler.
 #[test] fn this_build_carries_the_marker_only_with_the_feature() {
     let me = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    let marker = marker(); let marker = marker.as_bytes();
-    let has = me.windows(marker.len()).any(|w| w == marker);
+    let has = has_marker(&me);
     assert_eq!(has, cfg!(feature = "dev-profile"), "marker present: {has}");
     #[cfg(feature = "dev-profile")] assert!(bp_prof::enabled());
 }

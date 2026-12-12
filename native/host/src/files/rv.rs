@@ -607,7 +607,10 @@ mod tests {
         let md = r["report"]["md"].as_str().unwrap(); assert!(md.starts_with("# v1\n\nCommit `") && md.contains("First release.") && md.contains("- `b-bom.csv`") && md.contains("- `gerbers/gerbers.gbr`"), "{md}");
         // the drawing package: the hub's fabrication and drill drawings and KiCad's two assembly views, on the page by their paths and in the manifest
         let fin = format!("{d}/.backplane/releases/v1");
-        assert!(md.contains(&format!("**Drawings**\n\n- Fabrication drawing: `{fin}/drawings/b-fabrication.pdf`\n- Drill drawing: `{fin}/drawings/b-drill.pdf`\n- Assembly drawing, top: `{fin}/drawings/b-assembly-top.pdf`\n- Assembly drawing, bottom: `{fin}/drawings/b-assembly-bottom.pdf`\n\nOpen fabrication notes, not in the board")), "{md}");
+        // release_prep.sh reports cygpath -m paths on Windows. Readback uses the caller's folder.
+        let drawings = |fin: &str| format!("**Drawings**\n\n- Fabrication drawing: `{fin}/drawings/b-fabrication.pdf`\n- Drill drawing: `{fin}/drawings/b-drill.pdf`\n- Assembly drawing, top: `{fin}/drawings/b-assembly-top.pdf`\n- Assembly drawing, bottom: `{fin}/drawings/b-assembly-bottom.pdf`\n\nOpen fabrication notes, not in the board");
+        let shown = crate::plat::fs::script_path(std::path::Path::new(&fin));
+        assert!(md.contains(&drawings(&shown)) && md.contains(&format!("**Files** in `{shown}`")), "{md}");
         for k in ["fabrication", "drill"] { let b = std::fs::read(format!("{fin}/drawings/b-{k}.pdf")).unwrap(); assert!(b.starts_with(b"%PDF-1.4") && b.ends_with(b"%%EOF\n"), "{k}") }
         assert!(std::path::Path::new(&format!("{fin}/notes.md")).exists());
         let m: Value = serde_json::from_str(&std::fs::read_to_string(format!("{fin}/manifest.json")).unwrap()).unwrap(); assert_eq!(m["tag"], "v1"); assert_eq!(m["commit"], g(&["rev-parse", "HEAD"]).as_str());
@@ -616,7 +619,7 @@ mod tests {
         assert_eq!(m["openFabNotes"].as_array().unwrap().len(), 8, "the stand-in board says nothing: every note is open, none defaulted");
         // the page reads the release back: the same package, with nothing run
         let (back, data) = released(&d).unwrap(); assert_eq!((data["tag"].as_str(), data["rel"].as_str(), &data["manifest"]), (Some("v1"), Some(".backplane/releases/v1"), &m));
-        assert!(back.starts_with("# v1\n\nCommit `") && back.contains(&format!("- Drill drawing: `{fin}/drawings/b-drill.pdf`")) && back.contains("- `gerbers/gerbers.gbr`"), "{back}");
+        assert!(back.starts_with("# v1\n\nCommit `") && back.contains(&drawings(&fin)) && back.contains("- `gerbers/gerbers.gbr`"), "{back}");
         assert_eq!(g(&["ls-remote", "--tags", "origin"]), ""); // nothing leaves the machine unasked
         let r = release_job(&cli, "t", &d, "v1", false, false, &home).await; assert!(r["report"]["err"].as_str().unwrap().contains("already exist"), "{r}");
         // the second release: notes carry the BOM change, the tag goes out by its object, gh is the stand-in
