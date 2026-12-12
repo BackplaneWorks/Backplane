@@ -175,7 +175,7 @@ struct DataSectionHead: View {
             Button(action: { if s.fold { toggle() } }) {
                 HStack(spacing: 6) {
                     if !s.glyph.isEmpty { Image(systemName: dGlyphSymbol(s.glyph)).font(.system(size: 11, weight: .medium)).foregroundStyle(dGlyphColor(dHeadTone(s.id))).frame(width: 16).accessibilityHidden(true) }
-                    Text(Tr.t(s.title).uppercased()).dmono(11, bold: s.id == "needs").foregroundStyle(s.id == "needs" ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(1)
+                    Text(SidebarText.section(s.title, id: s.id).uppercased()).dmono(11, bold: s.id == "needs").foregroundStyle(s.id == "needs" ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(1)
                     if (s.fold || s.kind == "threads" || s.kind == "agenda" || s.kind == "waiting") && !hasCountInTitle { Text("\(s.count)").dmono(11).foregroundStyle(BackplaneDesign.faint) }
                     if !s.summary.isEmpty { Text("· " + s.summary.components(separatedBy: " · ").map { Tr.t($0) }.joined(separator: " · ")).dmono(11).foregroundStyle(summaryColor).lineLimit(1).truncationMode(.tail) }
                     Spacer(minLength: 4)

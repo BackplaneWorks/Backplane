@@ -420,7 +420,7 @@ struct DataThreadsView: View {
             Button(Tr.t("Keep it"), role: .cancel) {}
         }
         .confirmationDialog(pickNew?.title ?? "", isPresented: Binding(get: { pickNew != nil }, set: { if !$0 { pickNew = nil } }), titleVisibility: .visible) {
-            ForEach(pickNew?.newOn ?? [], id: \.value) { n in Button(dAway(Tr.t(n.label), n.away)) { newThread = n.value; pickNew = nil }.accessibilityIdentifier("data.thread.new.on." + n.value) }
+            ForEach(pickNew?.newOn ?? [], id: \.value) { n in Button(n.displayLabel) { newThread = n.value; pickNew = nil }.accessibilityIdentifier("data.thread.new.on." + n.value) }
         }
         .sheet(isPresented: $addingProject) { DataNewProjectSheet(client: client) }
         .sheet(isPresented: $crewSheet, onDismiss: { let go = crewAfter; crewAfter = nil; go?() }) { crewSwitcher }
@@ -910,9 +910,10 @@ struct DataThreadsView: View {
             case "rename": if let p = proj { Button(Tr.t(it.label), systemImage: "pencil") { projectTitle = p.title; renamingProject = p } }
             case "badge": if let p = proj { Button(Tr.t(it.label), systemImage: "paintpalette") { badgeProject = p } }
             case "move": Menu {
-                    ForEach(it.sub) { g in
-                        if g.id == "new-group" { Button(Tr.t(g.label), systemImage: "plus") { groupTitle = ""; newGroupFor = r.key } }
-                        else { Button(Tr.t(g.label)) { Task { await client.sidebarAct("group-move", g.value) } } }
+                    ForEach(it.sub, id: \.value) { g in
+                        let label = SidebarText.groupTarget(g.label, id: g.id, value: g.value)
+                        if g.id == "new-group" { Button(label, systemImage: "plus") { groupTitle = ""; newGroupFor = r.key } }
+                        else { Button(label) { Task { await client.sidebarAct("group-move", g.value) } } }
                     }
                 } label: { Label(Tr.t(it.label), systemImage: "folder") }
             case "wait", "wait-more": Menu {
@@ -1054,7 +1055,7 @@ struct DataThreadsView: View {
                     if p.icon == "backplane" { BrandMark(size: 13) } else { Image(systemName: dataBadgeSymbol(p.icon)).font(.system(size: 13)).foregroundStyle(Color(css: p.css) ?? BackplaneDesign.ok) }
                     Text(p.title.uppercased()).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
                     // another machine's project says where it is ("on desktop"); one that is also on a linked machine says so ("also on desktop")
-                    let where_ = p.mark.map { dAway(Tr.t($0.label), $0.away) } ?? Tr.t(p.also)
+                    let where_ = p.mark.map { dAway(SidebarText.machineLine($0.label), $0.away) } ?? SidebarText.machineLine(p.also)
                     if !where_.isEmpty { Text(where_).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).accessibilityIdentifier("data.project.where." + p.id) }
                     if p.waiting > 0 { Text("\(p.waiting)").dmono(11, bold: true).foregroundStyle(BackplaneDesign.bad) }
                     Spacer(minLength: 0)
@@ -1152,9 +1153,9 @@ struct DataMachineChips: View {
                 HStack(spacing: 6) {
                     ForEach(client.chips) { c in
                         Button { client.pickMachine(c.value) } label: {
-                            Text(dAway(Tr.t(c.label), c.away)).dmono(11).foregroundStyle(c.on ? BackplaneDesign.accent : BackplaneDesign.dim).padding(.horizontal, 10).frame(height: 28)
+                            Text(dAway(c.displayLabel, c.away)).dmono(11).foregroundStyle(c.on ? BackplaneDesign.accent : BackplaneDesign.dim).padding(.horizontal, 10).frame(height: 28)
                                 .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(c.on ? BackplaneDesign.accent : BackplaneDesign.faint.opacity(0.5), lineWidth: 1)).contentShape(RoundedRectangle(cornerRadius: DRadius.control)).opacity(c.away && !c.on ? 0.55 : 1)
-                        }.buttonStyle(.plain).accessibilityLabel(Tr.t(c.hint.isEmpty ? c.label : c.hint)).accessibilityIdentifier("data.machine." + (c.value.isEmpty ? "all" : c.value))
+                        }.buttonStyle(.plain).accessibilityLabel(c.displayHint).accessibilityIdentifier("data.machine." + (c.value.isEmpty ? "all" : c.value))
                     }
                 }.padding(.horizontal, 10).padding(.bottom, 8)
             }.accessibilityIdentifier("data.machines")
@@ -1295,8 +1296,10 @@ struct DataNewThreadSheet: View {
     private var whereLine: String {
         guard let o = owner else { return "" }
         let chosen = o.newOn.first(where: { $0.value == runTo })
-        if !o.runsOn.isEmpty && (chosen == nil || chosen == o.newOn.first) { return o.runsOn }
-        if let w = chosen, o.newOn.count > 1 || o.mark != nil { return w.label }
+        if !o.runsOn.isEmpty && (chosen == nil || chosen == o.newOn.first) {
+            return SidebarText.machineLine(o.runsOn, local: !(o.newOn.first?.value ?? o.id).contains("~"))
+        }
+        if let w = chosen, o.newOn.count > 1 || o.mark != nil { return w.line }
         return ""
     }
 
@@ -1307,9 +1310,9 @@ struct DataNewThreadSheet: View {
                 Button(Tr.t("Cancel")) { dismiss() }.dmono(13).foregroundStyle(BackplaneDesign.dim)
             }
             if !whereLine.isEmpty {
-                Button { if (owner?.newOn.count ?? 0) > 1 { pickRun = true } } label: { Text(Tr.t(whereLine) + ((owner?.newOn.count ?? 0) > 1 ? " ▾" : "")).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                Button { if (owner?.newOn.count ?? 0) > 1 { pickRun = true } } label: { Text(whereLine + ((owner?.newOn.count ?? 0) > 1 ? " ▾" : "")).dmono(11).foregroundStyle(BackplaneDesign.faint) }
                     .buttonStyle(.plain).accessibilityIdentifier("data.thread.new.where")
-                    .confirmationDialog(owner?.title ?? "", isPresented: $pickRun) { ForEach(owner?.newOn ?? [], id: \.value) { n in Button(dAway(Tr.t(n.label), n.away)) { target = n.value } } }
+                    .confirmationDialog(owner?.title ?? "", isPresented: $pickRun) { ForEach(owner?.newOn ?? [], id: \.value) { n in Button(n.displayLabel) { target = n.value } } }
             }
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $text).dmono(13).scrollContentBackground(.hidden).padding(6).focused($typing).onAppear { typing = true }.accessibilityIdentifier("data.thread.new.text")
@@ -1709,7 +1712,7 @@ struct DataThreadView: View {
             if !id.contains("~") { DataNoProviderBanner(client: client) }
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
             if let order { DataOrderCard(order: order) }
-            if let m = thread?.mark { Text(dAway(Tr.t(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
+            if let m = thread?.mark { Text(dAway(SidebarText.machineLine(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
             if !hintsDismissed { DataMentionBar(client: client, text: text, selection: mentionSelection, thread: id, dismiss: { hintsDismissed = true }) { new, at, m in
                 text = new; client.setDraft(id, new)
                 // a picked word of any sigil is known at once (it is a pill as it lands); the caret goes after the word (its own revs, far from dictation's)

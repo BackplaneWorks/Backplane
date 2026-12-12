@@ -34,6 +34,36 @@ class TrTest {
         assertEquals(Tr.render(Icu.parse(Msg.ja[Msg.keys.indexOf("thread.count")]), mapOf("n" to 5L), "ja"), Msg.thread_count(5))
     }
 
+    @Test fun sidebarNamesAreNotControlLabels() {
+        val here = DChip("@here", "Tabs", true, false, "This machine")
+        val linked = DChip("All", "All", false, false, "All")
+        for ((lang, tabs, none) in listOf(Triple("en", "Tabs", "No group"), Triple("es", "Pestañas", "Sin grupo"), Triple("ja", "タブ", "グループなし"))) {
+            Tr.fixed = lang
+            assertEquals(tabs, Tr.t("Tabs"))
+            for (name in listOf("Tabs", "No group", "New group…", "Quiet", "3 files changed", "Home · Cancel")) {
+                for (id in listOf("custom:lab", "owner:example.org/lab", "folder:/work/lab")) {
+                    assertEquals(name, SidebarText.section(name, "group:$id"))
+                    assertEquals(name, SidebarText.groupTarget(name, "group", "p\u001f$id"))
+                }
+            }
+            assertEquals(Tr.t("Recent"), SidebarText.section("Recent", "active"))
+            assertEquals(Msg.sidebar_sections_quiet, SidebarText.section("Quiet", "quiet"))
+            assertEquals(none, SidebarText.groupTarget("No group", "group", "p\u001f"))
+            assertEquals(Msg.sidebar_sections_new_group, SidebarText.groupTarget("New group…", "new-group", "p"))
+            assertEquals("Tabs", here.displayLabel)
+            assertEquals("All", linked.displayLabel)
+            assertEquals(Tr.t("All"), linked.copy(value = "").displayLabel)
+            assertEquals(Msg.machines_self, here.copy(label = "This machine").displayLabel)
+            assertEquals(Msg.android_mark_runs("Tabs"), SidebarText.machineLine("runs on Tabs"))
+            assertEquals(Msg.android_mark_newon("Tabs"), DNewOn("L~p", "New thread on Tabs", false).displayLabel)
+            assertEquals(Msg.teach_step_wait("Tabs") + " · " + Msg.android_away, DNewOn("L~p", "Wait for Tabs", true).displayLabel)
+            assertEquals(Msg.android_mark_runs(Msg.tz_source_machine), SidebarText.machineLine("runs on this machine", local = true))
+            assertEquals(Msg.android_mark_newon("this machine"), DNewOn("L~p", "New thread on this machine", false).displayLabel)
+            assertEquals(Msg.android_mark_newon("Tabs (away)"), DNewOn("L~p", "New thread on Tabs (away)", false).displayLabel)
+            assertEquals(Msg.ios_newon_away("Tabs"), DNewOn("L~p", "New thread on Tabs (away)", true).displayLabel)
+        }
+    }
+
     @Test fun machineWords() {
         // the hub's machine words (mirror.rs, sidebar.rs, present/screen.rs) and the find bar's count
         Tr.fixed = "ja"

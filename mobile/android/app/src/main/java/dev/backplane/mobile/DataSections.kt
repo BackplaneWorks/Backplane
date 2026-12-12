@@ -497,7 +497,7 @@ fun SectionHead(s: DSection, onLong: (() -> Unit)?) {
     Column(Modifier.fillMaxWidth().combinedClickable(onClick = { if (s.fold) DataClient.toggleSection(s.toggle) }, onLongClick = onLong).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp).testTag("home.section.${s.id}")) {
         Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
             if (s.glyph.isNotEmpty()) { Icon(glyphIcon(s.glyph), null, tint = glyphColor(headGlyphTone(s.id)), modifier = Modifier.size(14.dp).testTag("home.section.glyph.${s.id}")); Spacer(Modifier.width(8.dp)) }
-            DMono(Tr.t(s.title).uppercase(), if (s.id == "needs") dcs.error else dcs.onSurfaceVariant, 11, bold = s.id == "needs")
+            DMono(SidebarText.section(s.title, s.id).uppercase(), if (s.id == "needs") dcs.error else dcs.onSurfaceVariant, 11, bold = s.id == "needs")
             if (s.fold || s.kind == "threads" || s.kind == "agenda" || s.kind == "waiting") { Spacer(Modifier.width(6.dp)); DMono("${s.count}", dfaint, 11) }
             if (s.summary.isNotEmpty()) {
                 Spacer(Modifier.width(6.dp))
@@ -839,7 +839,9 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
     }
 
     moveSheet?.let { m ->
-        ActionSheet(Tr.t(m.label), m.sub.map { g -> g.label to { moveSheet = null; DataClient.sidebarAct(g.action.ifEmpty { DMenuItem.MOVE_PROJECT }, g.value) } }) { moveSheet = null }
+        ActionSheet(Tr.t(m.label), m.sub, { it.label }, close = { moveSheet = null }) { g ->
+            DataClient.sidebarAct(g.action.ifEmpty { DMenuItem.MOVE_PROJECT }, g.value)
+        }
     }
 
     if (snoozeSheet && r.snooze.isNotEmpty()) {
@@ -1218,7 +1220,8 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
     if (items.isEmpty()) {
         if (step == "badge" && proj != null) { BadgeSheet(proj) { done(); close() }; return }
         val moves = DataClient.groupsTo.map { (gid, label) -> val go: () -> Unit = { DataClient.sidebarAct(MOVE, p.key + "\u001f" + gid) }; Msg.gpui_sections_move_to(label) to go }
-        if (shown) ActionSheet(p.title, listOf((if (p.pinned) Msg.sidebar_sections_unpin else Msg.sidebar_sections_pin) to { DataClient.sidebarAct(PIN, p.key) }) + (if (proj != null) listOf(Msg.gpui_badge to { step = "badge" }) else emptyList()) + (if (Swarms.on()) listOf(Msg.android_swarm_new to { newSwarm(p.id) }) else emptyList()) + moves) { shown = false }
+        val actions = listOf((if (p.pinned) Msg.sidebar_sections_unpin else Msg.sidebar_sections_pin) to { DataClient.sidebarAct(PIN, p.key) }) + (if (proj != null) listOf(Msg.gpui_badge to { step = "badge" }) else emptyList()) + (if (Swarms.on()) listOf(Msg.android_swarm_new to { newSwarm(p.id) }) else emptyList()) + moves
+        if (shown) ActionSheet(p.title, actions, { it.first }, close = { shown = false }) { it.second() }
         return
     }
     fun value(id: String) = items.firstOrNull { it.id == id }?.value ?: ""
@@ -1245,7 +1248,10 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
         }
         // the other groups, then New group…; a pick shuts the sheet (`moveShown`), New group… asks its name next
         "move" -> { val sub = items.firstOrNull { it.id == "move" }?.sub.orEmpty()
-            if (moveShown) ActionSheet(Msg.sidebar_sections_move, sub.map { g -> g.label to { if (g.id == NEW_GROUP) step = NEW_GROUP else DataClient.sidebarAct(MOVE, g.value) } }) { moveShown = false }
+            if (moveShown) ActionSheet(Msg.sidebar_sections_move, sub, { it.label },
+                display = { SidebarText.groupTarget(it.label, it.id, it.value) }, close = { moveShown = false }) { g ->
+                if (g.id == NEW_GROUP) step = NEW_GROUP else DataClient.sidebarAct(MOVE, g.value)
+            }
             else LaunchedEffect(Unit) { done() } }
     }
 }

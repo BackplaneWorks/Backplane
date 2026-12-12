@@ -99,6 +99,39 @@ check(WireJSON.decode(frame(#"{"refs":[{"word":">a","kind":"thread","id":"t1","l
 let rows = WireJSON.decode(frame(#"{"items":[{"sigil":">","id":"t9","label":"Fix the lag","detail":"rocket lab","word":">fix-the-lag"},{"sigil":"@","id":"b1","label":"Bub","detail":"bot"},{"sigil":"%","id":"p1","label":"Rocket lab","detail":""}]}"#), as: DMentions.self)?.items ?? []
 check(rows.map(\.written) == [">fix-the-lag", "@Bub", "%p1"], "the word a pick writes: the hub's, else as an older hub's rows were written", rows.map(\.written))
 
+// A name can be a catalog word. Switching languages translates controls, never groups or machine names.
+let machineChips = WireJSON.decode(frame(#"{"machines":[{"value":"","label":"All","hint":"Every machine"},{"value":"@here","label":"Tabs","hint":"This machine"},{"value":"All","label":"All","hint":"All"},{"value":"Tabs","label":"Tabs","away":true,"hint":"Tabs · away"},{"value":"Home","label":"Home"}]}"#)["machines"], as: [DChip].self)
+for (lang, tabs, none) in [("en", "Tabs", "No group"), ("es", "Pestañas", "Sin grupo"), ("ja", "タブ", "グループなし")] {
+    Tr.lang = lang
+    check(Tr.t("Tabs") == tabs, "Tabs control in \(lang)", Tr.t("Tabs"))
+    for name in ["Tabs", "No group", "New group…", "Quiet", "3 files changed", "Home · Cancel"] {
+        for id in ["custom:lab", "owner:example.org/lab", "folder:/work/lab"] {
+            check(SidebarText.section(name, id: "group:" + id) == name, "group heading in \(lang)", name)
+            check(SidebarText.groupTarget(name, id: "group", value: "p\u{1f}" + id) == name, "group destination in \(lang)", name)
+        }
+    }
+    check(SidebarText.section("Recent", id: "active") == Tr.t("Recent") && SidebarText.section("Quiet", id: "quiet") == Tr.k("sidebar.sections.quiet"), "standard sections in \(lang)", "")
+    check(SidebarText.groupTarget("No group", id: "group", value: "p\u{1f}") == none, "ungroup in \(lang)", "")
+    check(SidebarText.groupTarget("New group…", id: "new-group", value: "p") == Tr.k("sidebar.sections.new.group"), "create group in \(lang)", "")
+    let unnamed = WireJSON.decode(frame(#"{"value":"@here","label":"This machine"}"#), as: DChip.self)
+    check(unnamed?.displayLabel == Tr.k("machines.self"), "unnamed local chip in \(lang)", unnamed?.displayLabel ?? "")
+    let labels = machineChips?.map(\.displayLabel)
+    let hints = machineChips?.map(\.displayHint)
+    check(labels == [Tr.t("All"), "Tabs", "All", "Tabs", "Home"], "machine labels in \(lang)", labels as Any)
+    check(hints == [Tr.t("Every machine"), Tr.t("This machine"), "All", Tr.ios_machine_away(label: "Tabs"), "Home"], "machine hints in \(lang)", hints as Any)
+    let remote = WireJSON.decode(frame(#"{"value":"L~p","label":"New thread on this machine"}"#), as: DNewOn.self)
+    let away = WireJSON.decode(frame(#"{"value":"L~p","label":"New thread on Tabs (away)","away":true}"#), as: DNewOn.self)
+    check(remote?.displayLabel == Tr.ios_newon(machine: "this machine"), "remote name in \(lang)", remote?.displayLabel ?? "")
+    var online = away
+    online?.away = false
+    check(online?.displayLabel == Tr.ios_newon(machine: "Tabs (away)"), "literal suffix in \(lang)", online?.displayLabel ?? "")
+    check(away?.displayLabel == Tr.ios_newon_away(machine: "Tabs"), "legacy away choice in \(lang)", away?.displayLabel ?? "")
+    check(SidebarText.machineLine("runs on Tabs") == Tr.ios_machine_runs(machine: "Tabs"), "runs in \(lang)", "")
+    check(SidebarText.machineLine("New thread on Tabs") == Tr.ios_newon(machine: "Tabs"), "new thread in \(lang)", "")
+    check(SidebarText.machineLine("Wait for Tabs") == Tr.teach_step_wait(target: "Tabs"), "wait in \(lang)", "")
+    check(SidebarText.machineLine("runs on this machine", local: true) == Tr.ios_machine_runs(machine: Tr.k("tz.source.machine")), "unnamed machine in \(lang)", "")
+}
+
 // what the hub hands a client to say (docs/PHONE-DATA.md): typed values, the second-machine prompt, the Cloud VM's price
 Tr.lang = "en"
 let typed = WireJSON.decode(frame(#"{"a":[{"k":"plan","v":"Small"},{"k":"hourly","v":1.8,"as":"money","currency":"USD"},{"k":"monthly","v":1314,"as":"money","currency":"USD"},{"k":"cpu","v":2},{"k":"until","v":1796655840000,"as":"datetime"},{"k":"at","v":1796655840000,"as":"time"},{"k":"lost","as":"money","currency":"USD"}]}"#)["a"], as: [DPresenceArg].self) ?? []

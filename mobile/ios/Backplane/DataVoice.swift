@@ -65,6 +65,7 @@ struct DVoiceRow: Identifiable {
     /// the price of what this row's button makes (the hub's `costCard` on the Machines page's Cloud VM rows): stated, never pressed
     var costCard: DCostCard? = nil
     var machine: MachineSetupDetails? = nil
+    var machineID = ""   // machines.page linked row: the label is the machine's name
     /// Whether any of these rows offers a press of `action` (the Machines rows' own Move back, so that the move is offered once).
     static func offers(_ rows: [DVoiceRow], action: String) -> Bool { rows.contains { $0.buttons.contains { $0.action == action } } }
     /// The mark before a checklist row's label: a check when done, an open ring when to do.
@@ -81,7 +82,7 @@ struct DVoiceRow: Identifiable {
                       buttons: (r["buttons"] as? [[String: Any]] ?? []).map { ($0["label"] as? String ?? "", $0["action"] as? String ?? "", $0["value"] as? String ?? "", $0["on"] as? Bool ?? false) },
                       fields: (r["fields"] as? [[String: Any]] ?? []).map(DVoiceField.init),
                       qr: r["qr"] as? [String] ?? [], qrnote: r["qrnote"] as? String ?? "", copy: r["copy"] as? String ?? "", adv: r["adv"] as? Bool ?? false, head: r["head"] as? Bool ?? false, intro: r["intro"] as? Bool ?? false, sub: r["sub"] as? Bool ?? false, step: r["step"] as? String ?? "",
-                      costCard: WireJSON.decode(r["costCard"], as: DCostCard.self), machine: MachineSetupDetails(r))
+                      costCard: WireJSON.decode(r["costCard"], as: DCostCard.self), machine: MachineSetupDetails(r), machineID: r["machine"] as? String ?? "")
         }
     }
 }
@@ -739,7 +740,7 @@ struct DPageRowView: View {
             // an intro row (the hub's `intro`): what this part of the page is, a size up
             if mark.isEmpty {
                 HStack(alignment: .center, spacing: 6) {
-                    Text(Tr.t(r.label)).dui(r.intro ? 17 : 15, weight: r.intro ? .semibold : .medium)
+                    Text(idPrefix == "machines" && !r.machineID.isEmpty ? r.label : Tr.t(r.label)).dui(r.intro ? 17 : 15, weight: r.intro ? .semibold : .medium)
                     Spacer(minLength: 4)
                     if r.copy.isEmpty { infoButton }
                 }

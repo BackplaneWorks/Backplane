@@ -302,6 +302,31 @@ struct DHandoffRef: Codable, Equatable {
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); kind = c.str(.kind); label = c.str(.label); url = c.str(.url); thread = c.str(.thread) }
 }
 
+/// Sidebar names can match a catalog message. Identify controls by the hub's fields, before translating.
+enum SidebarText {
+    static func section(_ title: String, id: String) -> String {
+        id.hasPrefix("group:") ? title : Tr.t(title)
+    }
+
+    /// The hub sends both real groups and No group as "group". Only the latter has an empty destination.
+    static func groupTarget(_ label: String, id: String, value: String) -> String {
+        guard id == "group", let sep = value.firstIndex(of: "\u{1f}"), value.index(after: sep) != value.endIndex else { return Tr.t(label) }
+        return label
+    }
+
+    /// present/screen.rs sends complete phrases. Pass the name as a literal argument so Tr.t can't translate it too.
+    static func machineLine(_ text: String, local: Bool = false) -> String {
+        func after(_ prefix: String) -> String? { text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : nil }
+        func name(_ s: String) -> String { local && s == "this machine" ? Tr.t(s) : s }
+        if let m = after("runs on ") { return Tr.ios_machine_runs(machine: name(m)) }
+        if let m = after("also on ") { return Tr.ios_machine_also(machines: m) }
+        if let m = after("on ") { return Tr.ios_machine_on(machine: m) }
+        if let m = after("Wait for ") { return Tr.teach_step_wait(target: m) }
+        if let m = after("New thread on ") { return Tr.ios_newon(machine: name(m)) }
+        return Tr.t(text)
+    }
+}
+
 /// Where a project or thread of another machine runs (docs/PHONE-DATA.md, Your machines): `short` on a row, `name` in the header, `label` "on desktop" after a project's name,
 /// `runs` "runs on desktop" over the composer; `away` draws it dimmer.
 struct DMark: Codable, Equatable, Hashable {
@@ -312,6 +337,13 @@ struct DMark: Codable, Equatable, Hashable {
 /// Where a new thread may start: `value` is the project's id there (this machine's, or `<link>~<id>`).
 struct DNewOn: Codable, Equatable, Hashable {
     var value: String; var label: String; var away: Bool
+    // Older hubs include the away marker in the label. An online name may itself end in " (away)".
+    private var markedAway: Bool { away && label.hasPrefix("New thread on ") && label.hasSuffix(" (away)") }
+    var line: String {
+        if markedAway { return Tr.ios_newon_away(machine: String(label.dropFirst("New thread on ".count).dropLast(" (away)".count))) }
+        return SidebarText.machineLine(label, local: !value.contains("~"))
+    }
+    var displayLabel: String { away && !markedAway ? Tr.ios_machine_away(label: line) : line }
     enum CodingKeys: String, CodingKey { case value, label, away }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); value = c.str(.value); label = c.str(.label); away = c.bool(.away) }
 }
@@ -319,6 +351,12 @@ struct DNewOn: Codable, Equatable, Hashable {
 struct DChip: Codable, Equatable, Identifiable {
     var value: String; var label: String; var on: Bool; var away: Bool; var hint: String
     var id: String { value }
+    var displayLabel: String { value.isEmpty || (value == "@here" && label == "This machine") ? Tr.t(label) : label }
+    var displayHint: String {
+        if hint.isEmpty { return displayLabel }
+        if value.isEmpty || (value == "@here" && hint == "This machine") { return Tr.t(hint) }
+        return away && hint == value + " · away" ? Tr.ios_machine_away(label: value) : hint
+    }
     enum CodingKeys: String, CodingKey { case value, label, on, away, hint }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); value = c.str(.value); label = c.str(.label); on = c.bool(.on); away = c.bool(.away); hint = c.str(.hint) }
 }
