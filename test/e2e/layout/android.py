@@ -79,7 +79,7 @@ def hub_picker(t):
         nodes = w['nodes']
         for logo, row in zip(nodes, nodes[1:]):
             if (logo['text'] == 'Backplane' and logo['cls'].endswith('.ImageView') and
-                    row['parent'] == logo['parent'] and row['click'] and row['kids']):
+                    row['parent'] == logo['parent'] and row['click'] and row['kids'] and visible(row)):
                 return row
 
 def tap_node(n, t=60): sh('input tap %d %d' % ((n['b'][0] + n['b'][2]) // 2, (n['b'][1] + n['b'][3]) // 2), t=t)
@@ -109,14 +109,29 @@ def settle(fast=False):
 def keyboard_up():
     return 'mInputShown=true' in sh('dumpsys input_method | grep mInputShown')
 
+def home_snapshot():
+    # Bound each navigation sample. A failed read is no reason to press Back
+    # or to repeat a gesture on the basis of the previous tree.
+    try: return tree(attempts=1, timeout=10)[1]
+    except (ParseError, subprocess.TimeoutExpired): return None
+
+def hub_menu(t):
+    return find(t, '^(Add a hub|Terminals)$')
+
+def home_toolbar(t):
+    # The picker has its own scroller. The toolbar can still be visible behind it.
+    if not t or sum(w['pkg'] == A.pkg for w in t['windows']) != 1: return None
+    if not hub_menu(t) and find(t, '^Settings$') and find(t, '^Search$'): return hub_picker(t)
+
 def to_home():
     """Unwind the IME, dialogs, viewer, thread and project. The stacked home sections can be offscreen."""
     for _ in range(7):
         if keyboard_up():
             sh('input keyevent KEYCODE_BACK'); time.sleep(0.6); continue
-        _, t = tree()
-        if hub_picker(t) and find(t, '^Settings$') and find(t, '^Search$'): return t
+        t = home_snapshot()
+        if home_toolbar(t): return t
         if not foreground(): launch(); continue
+        if not app_nodes(t): continue
         sh('input keyevent KEYCODE_BACK'); time.sleep(0.8)
     return None
 
@@ -124,14 +139,86 @@ def to_home():
 # Five drags can still leave the folder below the PROJECTS heading.
 HOME_STEPS = 14
 
+def home_list(t):
+    # The LazyColumn is a sibling of the hub switch. If Compose exposes
+    # only a plain View, identify it by its Home rows, never by position alone.
+    hub = home_toolbar(t)
+    if not hub: return None
+    w, = [w for w in t['windows'] if w['pkg'] == A.pkg]
+    nodes = w['nodes']
+    candidates = [n for n in nodes if n['enabled'] and visible(n) and 'Horizontal' not in n['cls']
+                  and n['b'][3] > hub['b'][3]]
+    lists = [n for n in candidates if n['scroll']]
+    if not lists:
+        groups = set()
+        for label in nodes:
+            if label['text'] not in ('CREW', 'BOTS', 'FOCUS', 'Open Projects', 'PROJECTS', 'proj'): continue
+            n = label
+            while n['parent'] is not None and n['parent'] != hub['parent']: n = nodes[n['parent']]
+            groups.add(n['i'])
+        lists = [n for n in candidates if n['parent'] == hub['parent'] and not n['click']
+                 and n['kids'] and n['i'] in groups]
+    if len(lists) != 1: return None
+    view, = lists
+    l, top, r, bottom = view['b']
+    left, y, right, base = w['b'] if visible(w) else [0, 0, *t['win']]
+    width, height = t['win']
+    l, top = max(l, left, 0), max(top, y, hub['b'][3], 0)
+    r, bottom = min(r, right, width), min(bottom, base, height)
+    # A drag in a sliver of list can register as a tap.
+    if min(r - l, bottom - top) >= ck.MIN_DP * t['dpi'] / 160:
+        return dict(view, b=[l, top, r, bottom])
+
+def locate_project(rx, home):
+    # A repeat visit is navigation only. Never swipe a popup or tap a
+    # thread's project subtitle if the screen changed during a gesture.
+    prev, stalls, missed = None, 0, 0
+    back = recovering = False
+    for k in range(HOME_STEPS + 1):
+        t = home if not k and home else home_snapshot()
+        view = home_list(t)
+        n = find(t, rx, project_row=True) if view else None
+        if not view:
+            missed += 1
+            if missed >= 4 or k == HOME_STEPS: break
+            if hub_menu(t) and foreground():
+                sh('input keyevent KEYCODE_BACK'); time.sleep(0.8)
+            continue
+        missed = 0
+        if n:
+            row = app_nodes(t)[n['parent']]
+            # The last row can end exactly at the viewport bottom. Its
+            # label is inset, so a label at either edge can be a sliver.
+            l, top, r, bottom = view['b']
+            x1, y1, x2, y2 = n['b']
+            if (row['parent'] == view['i'] and row['enabled'] and n['enabled'] and
+                    max(l, row['b'][0]) <= x1 < x2 <= min(r, row['b'][2]) and
+                    row['b'][1] <= y1 < y2 <= row['b'][3]):
+                if top < y1 and y2 < bottom: return n
+                back = y1 <= top
+        if k == HOME_STEPS: break
+        key = page_key(t)
+        stalls = stalls + 1 if key == prev else 0
+        prev = key
+        # Retry a missed swipe with overlap. At the end we may have gone
+        # past the folder. Search back until its section comes into view.
+        if stalls >= 2:
+            if recovering: break
+            recovering, stalls = True, 0
+            if not n: back = True
+        if back and not n and find(t, '^(CREW|PROJECTS)$'): back = False
+        drag_list(view, down=back, seek=not (n or stalls or recovering))
+        time.sleep(0.3)
+    print('   Home lookup %s after %d samples: menu=%s list=%s row=%s stalls=%d' %
+          (rx, k + 1, bool(hub_menu(t)), view and view['b'], n and n['b'], stalls), flush=True)
+
 def locate_home(rx, project_row, approach, home=None):
+    if approach is None: return locate_project(rx, home)
     prev, stalls = None, 0
     for k in range(HOME_STEPS + 1):
-        if approach is not None: _, t = settled_page()
-        elif not k and home: t = home
-        else: _, t = tree()
+        _, t = settled_page()
         key = page_key(t)
-        if approach is not None and key != prev: approach.append(t)
+        if key != prev: approach.append(t)
         n = find(t, rx, project_row)
         if n: return n
         view = vertical_list(t)
@@ -140,9 +227,8 @@ def locate_home(rx, project_row, approach, home=None):
         prev = key
         # The reveal itself can start midway through the list.
         if view:
-            back = not project_row or (approach is not None and not k and cut_action(t, 'top'))
-            drag_list(view, down=back, careful=approach is not None and cut_action(t, 'bottom'),
-                      seek=approach is None)
+            back = not project_row or (not k and cut_action(t, 'top'))
+            drag_list(view, down=back, careful=cut_action(t, 'bottom'))
         time.sleep(0.3)
 
 def locate(st, approach=None, home=None):

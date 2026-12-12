@@ -25,14 +25,20 @@ def action(text, top, height=48, x=10, width=48, kids=''):
 def settled(*frames):
     return [x for frame in frames for x in (frame, frame)]
 
-def drive(name, *frames, home_list=None):
+def home_page(*nodes):
+    return page(node('Backplane', cls='ImageView'), node(cls='View', kids=node('hub'), attrs='clickable="true"'),
+                node('Search'), node('Settings'), *nodes)
+
+def folder(y=294):
+    return action('', y - 12, 48, width=300, kids=node('proj', y))
+
+def drive(name, *frames, home=None):
     """Run the CLI, including scenario selection, reporting and exit status, with only fake I/O."""
     actions = []
-    home = page(node('Backplane', cls='ImageView'), node(cls='View', kids=node('hub'), attrs='clickable="true"'),
-                node('Search'), node('Settings'), home_list or node(cls='View', kids=node('proj'), attrs='clickable="true"'))
+    home = home or home_page(scroller(folder()))
     project = page(*(node('e2e thread %d' % i) for i in range(3)))
     setup = [] if name.startswith('pair-') else [page(node('Pair')), home, project]
-    if name in ('home', 'bench', 'project'): setup = setup[:2]
+    if name in ('home', 'bench', 'project', 'new-thread'): setup = setup[:2]
     if name == 'settings-improvements': setup[-1] = page(node('About'))
     dumps = iter([home, *setup, *frames])
     def adb(args, **opts):
@@ -46,6 +52,7 @@ def drive(name, *frames, home_list=None):
         else:
             actions.append(cmd)
             reply = 'mInputShown=true' if 'mInputShown' in cmd and any(a.startswith('input text') for a in actions) else ''
+            if 'topResumedActivity' in cmd: reply = PKG
         return subprocess.CompletedProcess(args, 0, stdout=reply)
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
@@ -183,6 +190,62 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual(drive(*args, *settled(top, bottom, about, about))[:2], (1, [name]))
         self.assertEqual(drive(*args, *settled(page(form), page(form)))[:2], (1, [name, 'Improvements', prompt]))
 
+    def test_project_after_picker(self):
+        menu = scroller(node('Add a hub', 140), node('Terminals', 200))
+        end = home_page(scroller(node('PROJECTS', 180), folder()))
+        project = page(node('+ New thread in proj', 60))
+        screen = page(node('New thread · proj'), node('Start', 210))
+        # The popup alone, above the activity, or in the same hierarchy.
+        for first in (page(menu), page(menu).replace('</displays>', end.split('<displays>')[1]),
+                      home_page(scroller(folder()), menu)):
+            status, errors, actions, saved = drive('new-thread', end, project, screen, home=first)
+            self.assertEqual((status, errors, saved), (0, [], screen))
+            self.assertEqual([a for a in actions if a.startswith('input ')],
+                             ['input tap 110 10', 'input keyevent KEYCODE_BACK', 'input tap 110 304', 'input tap 110 70'])
+        # No popup, folder already flush with the bottom. No Back or swipe.
+        status, errors, actions, saved = drive('new-thread', project, screen, home=end)
+        self.assertEqual((status, errors, saved), (0, [], screen))
+        self.assertEqual([a for a in actions if a.startswith('input ')],
+                         ['input tap 110 10', 'input tap 110 304', 'input tap 110 70'])
+
+    def test_project_seek(self):
+        chips = home_page(scroller(action('proj', 155), node('proj', 220, 'View'), node('PROJECTS', 270)))
+        end = home_page(scroller(folder()))
+        project = page(node('+ New thread in proj', 60))
+        screen = page(node('New thread · proj'), node('Start', 210))
+        def seek(start, *positions):
+            status, errors, actions, saved = drive('new-thread', *positions, end, project, screen, home=start)
+            self.assertEqual((status, errors, saved), (0, [], screen))
+            self.assertEqual([a for a in actions if a.startswith('input tap')],
+                             ['input tap 110 10', 'input tap 110 304', 'input tap 110 70'])
+            return [int(a.split()[3]) - int(a.split()[5]) for a in actions if a.startswith('input swipe')]
+        # A clipped label needs a drag towards the hidden part of its row.
+        self.assertEqual(seek(home_page(scroller(folder(310)))), [100])
+        self.assertEqual(seek(home_page(scroller(folder(130)))), [-100])
+        # Keep going past PROJECTS, but search back from below the folder.
+        self.assertEqual(seek(chips, chips, chips), [160, 100, 100])
+        tail = home_page(scroller(node('History', 160)))
+        self.assertEqual(seek(tail, tail, tail), [160, 100, -100])
+        plain = home_page(scroller(action('', 160, width=300, kids=node('CREW', 170)))).replace('ScrollView', 'View')
+        self.assertEqual(seek(plain, chips), [160, 160])
+        # Neither an incomplete Home nor the same label on another screen
+        # can supply a swipe or a tap. Recover only on a fresh Home.
+        self.assertEqual(seek(home_page(), chips, page(scroller(folder())), home_page()), [160])
+        sliver = chips.replace('[0,130][600,330]', '[0,130][600,135]')
+        self.assertEqual(seek(sliver, home_page(scroller(folder()), scroller(node('other', 150)))), [])
+        self.assertEqual(seek(chips.replace('[0,130][600,330]', '[0,130][600,490]')), [184])
+        self.assertEqual(seek(chips, subprocess.TimeoutExpired('dump', 10), '<displays><bad></displays>'), [160])
+
+    def test_missing_project(self):
+        chips = home_page(scroller(action('proj', 160), node('proj', 220, 'View')))
+        disabled = home_page(scroller(folder().replace('clickable', 'enabled="false" clickable')))
+        lost = page(node('Notifications')).replace(PKG, 'com.android.systemui')
+        for stale in (chips, disabled, home_page(), lost, page(scroller(folder())), home_page(scroller(folder(310)))):
+            status, errors, actions, saved = drive('new-thread', *([stale] * 15), home=chips)
+            self.assertEqual((status, errors, saved), (1, ['new-thread'], None))
+            self.assertEqual([a for a in actions if a.startswith('input tap')], ['input tap 110 10'])
+            self.assertLessEqual(sum(a.startswith('input swipe') for a in actions), 6)
+
     def test_project_tail(self):
         # A fixed header leaves a 200 dp list. The sixth thread is still
         # offscreen after the usual four half-list drags at --pages 3.
@@ -196,10 +259,10 @@ class AndroidTest(unittest.TestCase):
             if offset == 600: rows.append(node('GOAL &amp; NOTES', 300))
             return page(node('+ New thread in proj', 50), scroller(*rows))
         home = scroller(node('CREW', 150), action('proj', 220))
-        folder = page(scroller(node('PROJECTS', 150), action('', 230, width=300, kids=node('proj', 240))))
+        folder = home_page(scroller(node('PROJECTS', 150), action('', 230, width=300, kids=node('proj', 240))))
         for height, expected in ((48, (0, [])), (32, (1, ['e2e thread 5']))):
             frames = [project(y, height) for y in (0, 100, 200, 300, 400, 400, 500, 600, 600)]
-            status, errors, actions, saved = drive('project', folder, frames[0], *settled(*frames), home_list=home)
+            status, errors, actions, saved = drive('project', folder, frames[0], *settled(*frames), home=home_page(home))
             self.assertEqual((status, errors), expected)
             self.assertEqual(saved, frames[0])
             # Seek past Home chips, then use overlapping steps for the audit.
