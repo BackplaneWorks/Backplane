@@ -279,15 +279,92 @@ fn guarded_in(dir: &str, home: &str) -> bool {
     (!h.is_empty() && ["Documents", "Desktop", "Downloads"].iter().any(|n| d == format!("{h}/{n}")))
         || tcc_protected_in(std::path::Path::new(d), home)
 }
+static HUB_HOMES: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+/// Register the running hub's own home directory so paths inside it (such as `far-kicad/`
+/// and `far-solidcraft/` mirrors when the hub home lives under `~/Library/...` on macOS)
+/// are not skipped by the `~/Library` TCC guard.
+pub fn set_hub_home(home: &std::path::Path) {
+    let mut homes = vec![home.to_path_buf()];
+    if let Ok(canon) = fs::canonicalize(home) {
+        if canon != home {
+            homes.push(canon);
+        }
+    }
+    let _ = HUB_HOMES.set(homes);
+}
+
+fn path_segments(raw: &str) -> (bool, Vec<String>) {
+    let mut has_parent = false;
+    let mut out = Vec::new();
+    for seg in raw.replace('\\', "/").split('/') {
+        if seg.is_empty() || seg == "." { continue }
+        if seg == ".." {
+            has_parent = true;
+            continue;
+        }
+        out.push(seg.to_ascii_lowercase());
+    }
+    (has_parent, out)
+}
+
+fn is_backplane_app_support(segs: &[String]) -> bool {
+    segs.len() >= 3
+        && segs[0] == "library"
+        && segs[1] == "application support"
+        && segs[2] == "backplane"
+}
+
+fn is_inside_hub_home(segs: &[String], home: &str, hub_homes: &[&std::path::Path]) -> bool {
+    for hh in hub_homes {
+        let raw = hh.to_string_lossy();
+        let d = raw.trim_end_matches(['/', '\\']);
+        let Some(rest) = d.strip_prefix(home) else { continue };
+        let Some(sub) = rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\')) else { continue };
+        let sub = sub.trim_start_matches(['/', '\\']);
+        let (has_parent, hh_segs) = path_segments(sub);
+        if has_parent || hh_segs.first().map(String::as_str) != Some("library") { continue }
+        // Never allow an overly broad hub_home like ~/Library or ~/Library/Application Support.
+        let min_depth = match hh_segs.get(1).map(String::as_str) {
+            Some("application support" | "caches" | "preferences" | "containers" | "group containers") => 3,
+            _ => 2,
+        };
+        if hh_segs.len() < min_depth { continue }
+        if segs.len() >= hh_segs.len() && segs[..hh_segs.len()] == hh_segs[..] {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether `path` is a macOS TCC-protected directory or bundle (`~/Library`, `AddressBook`, `*.photoslibrary`, `*.photolibrary`,
 /// `Photo Booth Library*`, `*.tvlibrary`, `*.musiclibrary`, `~/Movies/TV`, `~/Music/Music`, `~/Music/iTunes`, `.Trash`) that recursive
 /// directory scanners and watchers must never descend into or `read_dir`.
 ///
 /// Checked unconditionally (not gated on `target_os = "macos"`) so unit tests exercise the exact same guard everywhere and copied macOS
-/// homes are skipped too. Legitimate project `library/` folders (e.g. KiCad symbol/footprint libraries) are untouched unless they are
+/// homes are skipped too. Backplane's own macOS app-support folder (`~/Library/Application Support/Backplane/...`) and the active hub
+/// home (when nested inside `~/Library/...`) are exempt from the `~/Library` prefix skip so remote mirrors (`far-kicad/`, `far-solidcraft/`)
+/// can scan project subfolders, while still guarding `~/Library`, `~/Library/Application Support`, sibling app folders, and TCC bundles
+/// anywhere in the tree. Legitimate project `library/` folders (e.g. KiCad symbol/footprint libraries) are untouched unless they are
 /// `~/Library`, `/Library`, `/System/Library`, or carry macOS `Library` subdirectories (`Application Support`, `Preferences`, `Caches`).
-pub fn tcc_protected_dir(path: &std::path::Path) -> bool { tcc_protected_in(path, &dirs::home_or_empty()) }
+pub fn tcc_protected_dir(path: &std::path::Path) -> bool {
+    let hubs: Vec<&std::path::Path> = HUB_HOMES
+        .get()
+        .map(|v| v.iter().map(std::path::PathBuf::as_path).collect())
+        .unwrap_or_default();
+    tcc_protected_in_with_hubs(path, &dirs::home_or_empty(), &hubs)
+}
 pub fn tcc_protected_in(path: &std::path::Path, home: &str) -> bool {
+    tcc_protected_in_with_hubs(path, home, &[])
+}
+#[cfg(test)]
+fn tcc_protected_in_with_hub(path: &std::path::Path, home: &str, hub_home: Option<&std::path::Path>) -> bool {
+    match hub_home {
+        Some(h) => tcc_protected_in_with_hubs(path, home, &[h]),
+        None => tcc_protected_in_with_hubs(path, home, &[]),
+    }
+}
+fn tcc_protected_in_with_hubs(path: &std::path::Path, home: &str, hub_homes: &[&std::path::Path]) -> bool {
     let raw = path.to_string_lossy();
     let d = raw.trim_end_matches(['/', '\\']);
     if d.is_empty() { return false }
@@ -296,13 +373,19 @@ pub fn tcc_protected_in(path: &std::path::Path, home: &str) -> bool {
     if !h.is_empty() {
         if let Some(rest) = d.strip_prefix(h) {
             if let Some(sub) = rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\')) {
-                let rel = sub.replace('\\', "/").to_ascii_lowercase();
-                if matches!(rel.as_str(), "library" | ".trash" | "movies/tv" | "music/music" | "music/itunes")
-                    || rel.starts_with("library/")
-                    || rel.starts_with(".trash/")
-                    || rel.starts_with("movies/tv/")
-                    || rel.starts_with("music/music/")
-                    || rel.starts_with("music/itunes/")
+                let sub = sub.trim_start_matches(['/', '\\']);
+                let (has_parent, segs) = path_segments(sub);
+                let first = segs.first().map(String::as_str);
+                let second = segs.get(1).map(String::as_str);
+                if first == Some("library") {
+                    let exempt = !has_parent
+                        && (is_backplane_app_support(&segs)
+                            || is_inside_hub_home(&segs, h, hub_homes));
+                    if !exempt {
+                        return true;
+                    }
+                } else if first == Some(".trash")
+                    || matches!((first, second), (Some("movies"), Some("tv")) | (Some("music"), Some("music" | "itunes")))
                 {
                     return true;
                 }
@@ -363,12 +446,22 @@ pub fn privacy_words(dir: &str, home: &str) -> String {
         assert!(super::privacy_words("/Volumes/stick/p", "/Users/a").contains("removable or network volumes"));
         assert!(super::guarded_in("/Users/a/Documents/", "/Users/a") && super::guarded_in("/Users/a/Desktop", "/Users/a/") && !super::guarded_in("/Users/a/Documents/x", "/Users/a") && !super::guarded_in("/Users/a/Music", "/Users/a"));
         assert!(super::guarded_in("/Users/a/Library", "/Users/a"));
+        assert!(super::guarded_in("/Users/a/Library/Application Support", "/Users/a"));
         assert!(super::guarded_in("/Users/a/Library/Application Support/AddressBook", "/Users/a"));
+        assert!(!super::guarded_in("/Users/a/Library/Application Support/Backplane", "/Users/a"));
         assert!(super::guarded_in("/Users/a/Pictures/Photos Library.photoslibrary", "/Users/a"));
-        // tcc_protected_in: home-relative roots, bundles anywhere, system Library, and copied Library dirs — but not a KiCad project's library/
+        // tcc_protected_in: home-relative roots, bundles anywhere, system Library, and copied Library dirs — but not a KiCad project's library/ or Backplane's own app-support folder
         for p in [
             "/Users/a/Library",
+            "/Users/a/Library/Application Support",
             "/Users/a/Library/Application Support/AddressBook",
+            "/Users/a/Library/Application Support/OtherApp",
+            "/Users/a/Library/Application Support/BackplaneOther",
+            "/Users/a/Library/Application Support/Backplane/../Calendars",
+            "/Users/a/Library/Application Support/Backplane/../../AddressBook",
+            "/Users/a/Library/Application Support/Backplane/hub/far-kicad/desk/p1/Photos Library.photoslibrary",
+            "/Users/a/Library/Application Support/Backplane/hub/far-kicad/desk/p1/AddressBook",
+            "/Users/a/Library/Application Support/Backplane/hub/far-kicad/desk/p1/.Trash",
             "/Users/a/Library/Calendars",
             "/Users/a/.Trash",
             "/Users/a/Movies/TV",
@@ -386,8 +479,43 @@ pub fn privacy_words(dir: &str, home: &str) -> String {
         ] {
             assert!(super::tcc_protected_in(std::path::Path::new(p), "/Users/a"), "should skip {p}");
         }
-        for p in ["/Users/a/projects/board", "/Users/a/projects/board/library", "/Users/a/Pictures", "/Users/a/Documents/pcb"] {
+        for p in [
+            "/Users/a/projects/board",
+            "/Users/a/projects/board/library",
+            "/Users/a/Pictures",
+            "/Users/a/Documents/pcb",
+            "/Users/a/Library/Application Support/Backplane",
+            "/Users/a/Library/Application Support/Backplane/hub",
+            "/Users/a/Library/Application Support/Backplane/hub/far-kicad/desk/p1/main",
+            "/Users/a/Library/Application Support/Backplane/hub/far-kicad/desk/p1/library",
+            "/Users/a/Library/Application Support/Backplane/hub/far-solidcraft/desk/p1/mech",
+        ] {
             assert!(!super::tcc_protected_in(std::path::Path::new(p), "/Users/a"), "should allow {p}");
+        }
+        // Custom hub home nested under ~/Library/Application Support/... is exempt, without weakening ~/Library or sibling dirs.
+        let custom_hub = std::path::Path::new("/Users/a/Library/Application Support/Backplane-Dev/hub");
+        assert!(!super::tcc_protected_in_with_hub(
+            std::path::Path::new("/Users/a/Library/Application Support/Backplane-Dev/hub/far-kicad/desk/p1/main"),
+            "/Users/a",
+            Some(custom_hub),
+        ));
+        for p in [
+            "/Users/a/Library",
+            "/Users/a/Library/Application Support",
+            "/Users/a/Library/Application Support/Backplane-Dev/other",
+            "/Users/a/Library/Application Support/Backplane-Dev/hub-other/main",
+            "/Users/a/Library/Application Support/Backplane-Dev/hub/../AddressBook",
+            "/Users/a/Library/Application Support/Backplane-Dev/hub/far-kicad/desk/p1/AddressBook",
+        ] {
+            assert!(super::tcc_protected_in_with_hub(std::path::Path::new(p), "/Users/a", Some(custom_hub)), "custom hub should still skip {p}");
+        }
+        // Overly broad hub_home values never weaken ~/Library protection.
+        for broad in ["/Users/a/Library", "/Users/a/Library/Application Support"] {
+            assert!(super::tcc_protected_in_with_hub(
+                std::path::Path::new("/Users/a/Library/Application Support/OtherApp"),
+                "/Users/a",
+                Some(std::path::Path::new(broad)),
+            ));
         }
         // A copied macOS Library directory outside $HOME is still skipped, while a KiCad library/ dir is not.
         let t = super::tmp::dir("tcc-lib");
