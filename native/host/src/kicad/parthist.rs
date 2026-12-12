@@ -26,7 +26,7 @@ pub fn append(home: &Path, key: &str, v: &Value) {
         let t = std::fs::read_to_string(&p).unwrap_or_default();
         let keep: Vec<&str> = t.lines().skip(n - MAX).collect();
         let tmp = p.with_extension("jsonl.tmp");
-        if std::fs::write(&tmp, keep.join("\n") + "\n").is_ok() { let _ = std::fs::rename(&tmp, &p); }
+        if std::fs::write(&tmp, keep.join("\n") + "\n").is_ok() { let _ = crate::plat::fs::rename(&tmp, &p); }
     }
 }
 /// A fresh quote of the fab's stock, with the part's last known lifecycle.

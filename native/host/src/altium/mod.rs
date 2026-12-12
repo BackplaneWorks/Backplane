@@ -39,7 +39,7 @@ pub fn kicad_board_in(cli: &str, pcbdoc: &str, dir: &std::path::Path) -> Result<
         let why = String::from_utf8_lossy(&o.stderr).trim().lines().last().unwrap_or("").to_string();
         return Err(format!("KiCad could not import this Altium board for 3D{}", if why.is_empty() { String::new() } else { format!(": {why}") }));
     }
-    std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
+    crate::plat::fs::rename(&part, &out).map_err(|e| e.to_string())?;
     // earlier conversions of the same board: only the newest is kept
     if let Ok(rd) = std::fs::read_dir(dir) { let pre = format!("{stem}-{:08x}-", crate::files::kicad::board::hash(pcbdoc.as_bytes(), 2166136261)); for e in rd.flatten() { let n = e.file_name().to_string_lossy().into_owned(); if n.starts_with(&pre) && e.path() != out { let _ = std::fs::remove_file(e.path()); } } }
     Ok(out.to_string_lossy().into_owned())

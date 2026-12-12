@@ -85,7 +85,7 @@ pub async fn apply(hub: &Arc<Hub>, root: &Path, key: &str) -> Result<Value, Stri
     let was = tokio::task::spawn_blocking(move || -> Result<f64, String> {
         let text = std::fs::read_to_string(&p2).map_err(|e| e.to_string())?;
         let (new, was) = edit_pro(&text, &k, mm)?;
-        let tmp = format!("{p2}.fab-tmp"); std::fs::write(&tmp, new).map_err(|e| e.to_string())?; std::fs::rename(&tmp, &p2).map_err(|e| e.to_string())?; Ok(was)
+        let tmp = format!("{p2}.fab-tmp"); std::fs::write(&tmp, new).map_err(|e| e.to_string())?; crate::plat::fs::rename(&tmp, &p2).map_err(|e| e.to_string())?; Ok(was)
     }).await.map_err(|_| "failed".to_string())??;
     Ok(json!({"applied": key, "was_mm": was, "now_mm": mm, "in": "project file", "saved": true, "note": format!("set in the project's board setup (it was {was} mm)")}))
 }

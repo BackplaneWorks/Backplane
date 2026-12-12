@@ -49,10 +49,12 @@ pub fn board(bytes: &[u8], models: &Path) -> Result<Board, String> {
         }
     }
     let bodies = bodies(&src);
+    let mut bodies_by_comp: HashMap<u16, Vec<&Body>> = HashMap::new();
+    for body in &bodies { bodies_by_comp.entry(body.comp).or_default().push(body); }
     let embedded = embedded_models(&mut doc, models);
     for (ci, k) in ctx.comps.iter().enumerate() {
-        let mine: Vec<&Body> = bodies.iter().filter(|x| x.comp as usize == ci).collect();
-        b.footprints.push(footprint(k, &mine, &embedded, thick, models));
+        let mine = bodies_by_comp.get(&(ci as u16)).map(Vec::as_slice).unwrap_or(&[]);
+        b.footprints.push(footprint(k, mine, &embedded, thick, models));
     }
     Ok(b)
 }
@@ -169,7 +171,7 @@ fn put(file: &Path, data: &[u8]) -> std::io::Result<()> {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     if let Some(d) = file.parent() { std::fs::create_dir_all(d)? }
     let tmp = file.with_file_name(format!(".{}.{}-{}.part", file.file_name().unwrap_or_default().to_string_lossy(), std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    let r = std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, file));
+    let r = std::fs::write(&tmp, data).and_then(|_| crate::plat::fs::rename(&tmp, file));
     if r.is_err() { let _ = std::fs::remove_file(&tmp); }
     r
 }

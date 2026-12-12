@@ -53,7 +53,7 @@ impl Mcpx {
     pub fn list(&self) -> List { self.list.lock().unwrap().clone() }
     pub fn st(&self, id: &str) -> St { self.st.lock().unwrap().get(id).cloned().unwrap_or_default() }
     pub fn checking(&self, id: &str) -> bool { self.checking.lock().unwrap().contains(id) }
-    fn save_st(&self) { let t = serde_json::to_string(&*self.st.lock().unwrap()).unwrap_or_default(); let p = self.home.join("mcp/state.json"); let _ = std::fs::create_dir_all(self.home.join("mcp")); let tmp = p.with_extension("tmp"); if std::fs::write(&tmp, t).is_ok() { let _ = std::fs::rename(tmp, p); } }
+    fn save_st(&self) { let t = serde_json::to_string(&*self.st.lock().unwrap()).unwrap_or_default(); let p = self.home.join("mcp/state.json"); let _ = std::fs::create_dir_all(self.home.join("mcp")); let tmp = p.with_extension("tmp"); if std::fs::write(&tmp, t).is_ok() { let _ = crate::plat::fs::rename(tmp, p); } }
 
     /// Changes the list: `f` edits a copy; it is kept only when every server is valid, then saved and shown.
     pub async fn change<T>(&self, f: impl FnOnce(&mut List) -> Result<T, String>) -> Result<T, String> {

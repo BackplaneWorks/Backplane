@@ -96,7 +96,7 @@ fn store(pro: &str, mut st: St) {
     if path.as_os_str().is_empty() { return }
     if let Some(d) = path.parent() { let _ = std::fs::create_dir_all(d); }
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, text).is_ok() { let _ = std::fs::rename(&tmp, &path); }
+    if std::fs::write(&tmp, text).is_ok() { let _ = crate::plat::fs::rename(&tmp, &path); }
 }
 
 /// What a panel calls to publish its data for a project (a JSON object; `project` is set here). Bounded by the hub's info (64 KiB):

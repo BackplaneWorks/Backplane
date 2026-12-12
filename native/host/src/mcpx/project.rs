@@ -168,7 +168,7 @@ pub fn act(home: &Path, cwd: &str, path: &str, hash: &str, action: &str) -> Resu
         fs::create_dir_all(file.parent().unwrap())?;
         let tmp = file.with_extension(crate::agents::proc::unique().to_string());
         fs::write(&tmp, value)?;
-        let result = fs::rename(&tmp, &file);
+        let result = crate::plat::fs::rename(&tmp, &file);
         if result.is_err() { let _ = fs::remove_file(tmp); }
         result
     };
