@@ -290,6 +290,9 @@ pub fn check_thread(
     model: &str,
     now_s: u64,
 ) -> Option<Breach> {
+    if !crate::agents::budget::enabled(&get(crate::agents::budget::ENABLED_KEY)) {
+        return None;
+    }
     let five_lim = parse_pct_stored(&get(FIVE_HOUR_KEY));
     let week_lim = parse_pct_stored(&get(WEEKLY_KEY));
     if five_lim.is_none() && week_lim.is_none() {
@@ -521,6 +524,12 @@ mod tests {
         map.insert(override_key("t1"), ov);
         let get2 = |k: &str| map.get(k).cloned().unwrap_or_default();
         assert_eq!(check_thread(&get2, "t1", "claude", "opus", 1000), None);
+
+        // Master limits.budgets = off bypasses quota stop even with no per-thread override
+        map.remove(&override_key("t1"));
+        map.insert(crate::agents::budget::ENABLED_KEY.into(), "off".into());
+        let get3 = |k: &str| map.get(k).cloned().unwrap_or_default();
+        assert_eq!(check_thread(&get3, "t1", "claude", "opus", 1000), None);
     }
 
     #[test]

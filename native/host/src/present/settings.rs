@@ -222,6 +222,11 @@ fn threads_adv(st: &State) -> Vec<Value> {
 /// Spend budgets and unattended usage limits (shown on Accounts).
 fn limits_rows(st: &State, session: &Value) -> Vec<Value> {
     use crate::agents::{budget, quota};
+    let limits_on_row = row(
+        "Budgets and limits",
+        "Enforce swarm budgets (posts, turns, tokens), room post caps, per-task spend budgets, and unattended usage stops. Off disables all of them on this hub.",
+        chips(&["on", "off"], onoff(budget::enabled(set(st, budget::ENABLED_KEY, ""))), budget::ENABLED_KEY),
+    );
     let stored_budget = set(st, budget::DEFAULT_KEY, "");
     let cur_budget = budget::parse_usd_nano(stored_budget).map(budget::canonical_usd).unwrap_or_default();
     let typed_budget = if session["drafts"]["@f.tbudget"].is_string() { draft(session, "@f.tbudget") } else { cur_budget.as_str() };
@@ -277,7 +282,7 @@ fn limits_rows(st: &State, session: &Value) -> Vec<Value> {
         "@qwk.err",
         quota::WEEKLY_ACTION,
     );
-    vec![budget_row, q5h_row, qwk_row]
+    vec![limits_on_row, budget_row, q5h_row, qwk_row]
 }
 /// Settings > Notifications' webhook (under Advanced).
 fn webhook(st: &State, session: &Value) -> Vec<Value> {
@@ -1501,7 +1506,7 @@ const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silenc
     ("Everything", "all turns"), ("Urgent asks come through", "urgent night"), ("Time zone", "timezone clock utc"), ("Webhook", "http post hook slack"),
     ("Hub default theme", "theme dark mode light mode colours colors palette appearance"), ("Thread list", "sidebar projects active"), ("Group projects", "sidebar folders owner"),
     ("Worker grace (minutes)", "settle idle archive"), ("Personal grace (minutes)", "settle archive"), ("Continue after a restart", "resume restart"),
-    ("New threads work in", "worktree branch git local"), ("Default per-task budget (USD)", "budget spend limit cost cap max cost task budget money dollars tokens unlimited"), ("Unattended 5-hour usage stop (%)", "quota usage limit 5-hour five hour reserve unattended autonomous routine swarm pause stop percent threshold allowance"), ("Unattended weekly usage stop (%)", "quota usage limit weekly 7-day seven day reserve unattended autonomous routine swarm pause stop percent threshold allowance"), ("Largest attachment (MB)", "upload file size limit"), ("Push commits to the remote automatically", "git push auto"),
+    ("New threads work in", "worktree branch git local"), ("Budgets and limits", "budget limits turns posts tokens cap unlimited disable swarm room quota spend"), ("Default per-task budget (USD)", "budget spend limit cost cap max cost task budget money dollars tokens unlimited"), ("Unattended 5-hour usage stop (%)", "quota usage limit 5-hour five hour reserve unattended autonomous routine swarm pause stop percent threshold allowance"), ("Unattended weekly usage stop (%)", "quota usage limit weekly 7-day seven day reserve unattended autonomous routine swarm pause stop percent threshold allowance"), ("Largest attachment (MB)", "upload file size limit"), ("Push commits to the remote automatically", "git push auto"),
     ("Keep Backplane's commits off my branch", "git commits refs"), ("Provider", "default agent claude codex"), ("Model", "default model opus fable sonnet effort"),
     ("Show thinking", "reasoning thoughts"), ("Failover order", "fallback usage limit accounts switch"), ("Writing: provider", "titles names commit messages small model"),
     ("API keys", "api key token secret credential vault"), ("New key", "api key token secret credential env environment variable"),
@@ -2912,6 +2917,20 @@ mod tests {
         let r = last(&[]); assert_eq!((s(&r, "label"), s(&r, "note"), r["buttons"].as_array().unwrap().len()), ("codex", "Already in the order.", 0));
         let r = last(&[("fallback.chain", "claude")]); assert_eq!((s(&r, "note"), s(&r["buttons"][0], "label")), ("", "Add to the order"));
         let r = last(&[("fallback.add.model", "gpt-6"), ("fallback.chain", "claude")]); assert_eq!(s(&r, "note"), "", "{r}");
+    }
+    #[test] fn budgets_and_limits_master_toggle_defaults_on_and_toggles_off() {
+        let rows = page_rows(&st(&[]), "accounts", json!({}));
+        let r = by(&rows, "Budgets and limits");
+        assert_eq!(r["buttons"][0]["label"], "On");
+        assert_eq!(r["buttons"][0]["on"], true, "on by default for safe guardrails");
+        assert_eq!(r["buttons"][0]["value"], "limits.budgets=on");
+        assert_eq!(r["buttons"][1]["label"], "Off");
+        assert_eq!(r["buttons"][1]["on"], false);
+        assert_eq!(r["buttons"][1]["value"], "limits.budgets=off");
+        let off_rows = page_rows(&st(&[("limits.budgets", "off")]), "accounts", json!({}));
+        let r_off = by(&off_rows, "Budgets and limits");
+        assert_eq!(r_off["buttons"][0]["on"], false);
+        assert_eq!(r_off["buttons"][1]["on"], true);
     }
     #[test] fn task_budget_setting_defaults_off_and_validates_inputs() {
         let rows = page_rows(&st(&[]), "accounts", json!({}));

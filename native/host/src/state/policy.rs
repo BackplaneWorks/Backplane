@@ -57,6 +57,7 @@ pub fn lean_keeps(k: &str) -> bool {
     if k.starts_with("layout:") { return true }
     // a halt card's facts (agents/halt.rs), one per turn that ended out of memory or out of context: the thread view draws the card from it (a few KB at most)
     if k.starts_with("halt.") { return true }
+    if k.starts_with("limits.") { return true } // master switch for hub-enforced budgets and limits (agents/budget.rs; on by default)
     if k.starts_with("task.budget.") { return true } // optional per-task / per-thread spend budget (agents/budget.rs; off by default)
     if k.starts_with("quota.stop.") { return true } // optional unattended usage-window stop threshold (agents/quota.rs; off by default)
     // setup (present/onboard.rs): the step reached, the skipped and seen lists, done, and the last checks of this machine (a few KB, replaced each time)
@@ -113,6 +114,7 @@ pub fn lean_keeps_prefix_full(prefix: &str) -> bool {
         "effort.",
         "speed.",
         "halt.",
+        "limits.",
         "task.budget.",
         "quota.stop.",
         "onboard.",
@@ -351,6 +353,7 @@ mod tests {
         assert!(lean_keeps("plan.routing"), "Settings › CAD draws the Plan before routing switch from it");
         assert!(lean_keeps("halt.t1.oom5-1"), "the thread view draws a halt card from it");
         assert!(lean_keeps("review.ro.t1"), "the thread view draws the review bar from it (#1305)");
+        assert!(lean_keeps("limits.budgets"), "limits.budgets: master budgets/limits toggle");
         for k in ["task.budget.default_usd", "task.budget.thread.t1", "task.budget.paused.t1"] { assert!(lean_keeps(k), "{k}: optional per-task budget setting and pause prompt"); }
         for k in ["quota.stop.five_hour_pct", "quota.stop.weekly_pct", "quota.stop.override.t1", "quota.stop.paused.t1"] { assert!(lean_keeps(k), "{k}: optional unattended usage-window stop setting and pause prompt"); }
         for k in ["focus.enabled", "focus.rhythm", "focus.solo_calendar"] { assert!(lean_keeps(k), "{k}: opt-in Executive Focus / Chief-of-Staff settings"); }

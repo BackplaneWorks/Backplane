@@ -6472,3 +6472,5 @@ gpui.theme.night = ナイト
 gpui.theme.daylight = デイライト
 gpui.theme.warm = ウォーム
 gpui.theme.choices = 従来の配色はダークまたはライトで選べます。ハブに従うとハブのテーマが適用されます。
+settings.limits.budgets.label = 予算と上限
+settings.limits.budgets.note = スウォーム予算（投稿・ターン・トークン）、ルーム投稿上限、タスクごとの支出予算、無人使用上限を適用します。オフにするとこのハブですべて無効になります。

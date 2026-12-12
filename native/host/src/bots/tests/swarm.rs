@@ -460,3 +460,67 @@ async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work
     assert_eq!(hub.store.len() as u64, before_ping);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test] async fn limits_budgets_off_disables_swarm_budget_and_post_caps_while_default_on_keeps_guardrails() {
+    let (hub, bots, peers) = hub_of("limits-budgets").await;
+    // 1. Default (on): new swarm gets SWARM_BUDGET, explicit 0 sets unlimited, and swarm_control budget accepts 0.
+    let (ok, r_def) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"default-cap","members":[{"provider":"claude"},{"provider":"codex"}]})).await;
+    assert!(ok, "{r_def}");
+    let r_def_id = r_def["room"].as_str().unwrap().to_string();
+    {
+        let w = bots.world().await;
+        assert_eq!(w.room(&r_def_id).unwrap().budget, crate::bots::gate::SWARM_BUDGET, "default-on preserves guardrails for other users");
+    }
+    let (ok, r_zero) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"zero-cap","members":[{"provider":"claude"},{"provider":"codex"}],"budget":{"posts":0,"turns":0,"tokens":0}})).await;
+    assert!(ok, "{r_zero}");
+    let r_zero_id = r_zero["room"].as_str().unwrap().to_string();
+    {
+        let w = bots.world().await;
+        assert_eq!(w.room(&r_zero_id).unwrap().budget, crate::bots::gate::Budget::default(), "explicit 0 sets unlimited");
+    }
+    assert_eq!(rpc(&hub, "swarm.act", json!({"room":r_def_id,"action":"budget","budget":{"posts":0}})).await["ok"], true);
+    {
+        let w = bots.world().await;
+        let b = w.room(&r_def_id).unwrap().budget;
+        assert_eq!((b.posts, b.turns, b.tokens), (0, crate::bots::gate::SWARM_BUDGET.turns, crate::bots::gate::SWARM_BUDGET.tokens));
+    }
+
+    // 2. Create a swarm with a tight budget while limits.budgets is on, then turn limits.budgets off.
+    let (ok, r_tight) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"tight","members":[{"provider":"claude"},{"provider":"codex"}],"budget":{"posts":2,"turns":1,"tokens":100}})).await;
+    assert!(ok, "{r_tight}");
+    let tight_id = r_tight["room"].as_str().unwrap().to_string();
+    let (a, _b) = {
+        let w = bots.world().await;
+        let ths = w.room(&tight_id).unwrap().threads();
+        (ths[0].clone(), ths[1].clone())
+    };
+
+    hub.hub.commit(&json!({"$":"SettingSet","key":crate::agents::budget::ENABLED_KEY,"value":"off","at":now_s()})).await.unwrap();
+
+    // New swarms created while limits.budgets=off have unlimited (0/0/0) budgets.
+    let (ok, r_off) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"unbounded","members":[{"provider":"claude"},{"provider":"codex"}],"budget":{"posts":5,"turns":5,"tokens":500}})).await;
+    assert!(ok, "{r_off}");
+    let off_id = r_off["room"].as_str().unwrap().to_string();
+    {
+        let w = bots.world().await;
+        assert_eq!(w.room(&off_id).unwrap().budget, crate::bots::gate::Budget::default(), "limits.budgets=off creates swarms unlimited");
+    }
+
+    // Existing tight-budget swarm neither refuses >6 posts/5min nor pauses on budget or chatter (>12 posts without claim/done).
+    let topics = ["pumps", "valves", "gears", "belts", "chains", "springs", "levers", "cams", "rods", "pins", "nuts", "bolts", "keys", "hubs"];
+    for (i, w) in topics.iter().enumerate() {
+        let (ok, x) = post(&bots, &a, json!({"room":tight_id,"text":format!("distinct point {i} about {w} geometry")})).await;
+        assert!(ok, "post {i} should not be rate-refused when limits.budgets=off: {x}");
+        assert!(x["paused"].is_null() && x["held"].is_null(), "post {i} should stay live: {x}");
+    }
+    // Simulate turns and tokens way past the old tight budget and tick: must not pause on budget.
+    hub.hub.commit(&json!({"$":"TurnChanged","thread":a,"state":"running","at":now_s()})).await.unwrap();
+    hub.hub.commit(&json!({"$":"TurnUsage","thread":a,"provider":"claude","model":"opus","key":"u1","input":5000,"cread":0,"cwrite":0,"output":5000,"reasoning":0,"cost":0,"at":now_s()})).await.unwrap();
+    bots.swarm_tick(now_s()).await;
+    {
+        let w = bots.world().await;
+        let rm = w.room(&tight_id).unwrap();
+        assert_eq!(rm.state, "", "existing swarm must not pause on budget tick when limits.budgets=off: {:?}", rm.reason);
+    }
+    let _ = peers;
+}

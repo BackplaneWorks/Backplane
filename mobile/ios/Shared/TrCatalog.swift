@@ -6289,6 +6289,8 @@ gpui.theme.night	Night	ナイト	Noche
 gpui.theme.daylight	Daylight	デイライト	Luz del día
 gpui.theme.warm	Warm	ウォーム	Cálido
 gpui.theme.choices	Dark and Light keep the original colors. Follow the hub uses its theme.	従来の配色はダークまたはライトで選べます。ハブに従うとハブのテーマが適用されます。	Oscuro y Claro conservan los colores originales. Si sigues al hub, se usa su tema.
+settings.limits.budgets.label	Budgets and limits	予算と上限	Presupuestos y límites
+settings.limits.budgets.note	Enforce swarm budgets (posts, turns, tokens), room post caps, per-task spend budgets, and unattended usage stops. Off disables all of them on this hub.	スウォーム予算（投稿・ターン・トークン）、ルーム投稿上限、タスクごとの支出予算、無人使用上限を適用します。オフにするとこのハブですべて無効になります。	Aplica presupuestos de swarm (publicaciones, turnos, tokens), límites de publicaciones en salas, presupuestos por tarea y paradas de uso desatendido. Desactivado los deshabilita todos en este hub.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

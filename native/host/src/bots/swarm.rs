@@ -134,6 +134,9 @@ fn with_pause(rec: &Value, to: Option<(&str, &str)>) -> Value {
     match to { Some((f, part)) => { o.insert("for".into(), json!(f)); if part.is_empty() { o.remove("part"); } else { o.insert("part".into(), json!(part)); } } None => { o.remove("for"); o.remove("part"); } }
     r
 }
+/// Whether hub-enforced budgets and limits are enabled (`limits.budgets`, default on).
+fn budgets_on(w: &World) -> bool { crate::agents::budget::enabled(&w.setting(crate::agents::budget::ENABLED_KEY, "")) }
+
 /// Whether a bot or the uberbot started the swarm (its routine pauses are the starter's, by policy: swarm_need::policy).
 fn by_bot(w: &World, r: &Room) -> bool { !r.by.is_empty() && (w.run_bot(&r.by).is_some() || w.chat_is(&r.by) || w.triage_thread() == r.by) }
 fn auto_key(room: &str) -> String { format!("room.auto.{room}") }
@@ -175,8 +178,10 @@ impl Bots {
             if let Some(r) = &rec { if r.ended() { return Err(format!("the swarm #{} is over ({}): its members are not woken any more", r.name, r.state)) } }
             let posts: Vec<PostMeta> = w.room_meta.get(&rr.id).map(|q| q.iter().cloned().collect()).unwrap_or_default();
             let meta = PostMeta { id: String::new(), member: who.meta.clone(), tags: tags.clone(), text: text.chars().take(gate::TEXT).collect(), at: now, held: false };
-            let (budget, used) = (rec.as_ref().map(|r| r.budget).unwrap_or_default(), w.room_used.get(&rr.id).copied().unwrap_or_default());
-            let v = gate::verdict(&posts, &meta, rec.as_ref().map_or(false, Room::paused), who.hop, &budget, &used, &LIMITS);
+            let on = budgets_on(&w);
+            let (budget, lim) = if on { (rec.as_ref().map(|r| r.budget).unwrap_or_default(), &LIMITS) } else { (Budget::default(), &gate::UNLIMITED_LIMITS) };
+            let used = w.room_used.get(&rr.id).copied().unwrap_or_default();
+            let v = gate::verdict(&posts, &meta, rec.as_ref().map_or(false, Room::paused), who.hop, &budget, &used, lim);
             let clear_auto = tags.iter().any(|t| t == "claim" || t == "done") && !w.setting(&auto_key(&rr.id), "").is_empty();
             (rec, budget, used, v, clear_auto)
         };
@@ -384,7 +389,7 @@ impl Bots {
                 let Some(cur) = w.room(&r.id).cloned() else { continue };
                 if cur.paused() { continue }
                 let used = w.room_used.get(&r.id).copied().unwrap_or_default();
-                let why = if cur.budget.hit(&used).is_some() { Some("budget") } else if all_idle && now.saturating_sub(cur.last) >= LIMITS.idle && self.swarm.due.lock().unwrap().keys().all(|k| k.0 != r.id) { Some("idle") } else { None };
+                let why = if budgets_on(&w) && cur.budget.hit(&used).is_some() { Some("budget") } else if all_idle && now.saturating_sub(cur.last) >= LIMITS.idle && self.swarm.due.lock().unwrap().keys().all(|k| k.0 != r.id) { Some("idle") } else { None };
                 why.map(|why| (cur, why, used))
             };
             if let Some((cur, why, used)) = pause_check {
@@ -603,7 +608,7 @@ impl Bots {
                     evs.push(json!({"$":"SettingSet","key":format!("room.member.{rid}.{key}"),"value":json!({"name":nm,"color":gate::color(i),"role":role,"provider":prov,"model":model}).to_string(),"at":now}));
                     plan.push((tid, nm, m.clone()));
                 }
-                let mut budget = gate::SWARM_BUDGET; if let Some(b) = a.get("budget") { if let Ok(x) = serde_json::from_value::<Budget>(b.clone()) { budget = Budget { posts: if x.posts > 0 { x.posts } else { budget.posts }, turns: if x.turns > 0 { x.turns } else { budget.turns }, tokens: if x.tokens > 0 { x.tokens } else { budget.tokens } } } }
+                let budget = if budgets_on(&w) { gate::SWARM_BUDGET.apply_patch(a.get("budget")) } else { Budget::default() };
                 let members: Vec<String> = plan.iter().map(|(t, _, _)| format!("{THREAD}{t}")).collect();
                 let set = json!({"$":"RoomSet","id":rid,"name":topic,"members":members.join("\n"),"ephemeral":false,"closed":false,"kind":"swarm","project":project,"goal":goal,"by":by,"state":"","reason":"","budget":budget,"at":now});
                 let mut all = vec![set]; all.extend(evs);
@@ -662,7 +667,9 @@ impl Bots {
             // (resuming into a spent budget would pause again at the next post); raise: the part that ran out half again (the person's own word has no cap)
             "resume" | "raise" => {
                 let used = w.room_used.get(&r.id).copied().unwrap_or_default();
-                let hit = r.budget.hit(&used).or_else(|| need_rec(&w, &r.id)["part"].as_str().filter(|_| act == "raise").and_then(|p| ["posts", "turns", "tokens"].into_iter().find(|x| *x == p)));
+                let hit = if budgets_on(&w) {
+                    r.budget.hit(&used).or_else(|| need_rec(&w, &r.id)["part"].as_str().filter(|_| act == "raise").and_then(|p| ["posts", "turns", "tokens"].into_iter().find(|x| *x == p)))
+                } else { None };
                 let mut budget = r.budget; let mut said = String::new();
                 if let Some(part) = hit { let (cur, dflt) = (part_of(&r.budget, part).max(part_of(&used, part)), part_of(&gate::SWARM_BUDGET, part));
                     let to = if act == "raise" { cur + (cur / 2).max(dflt / 2).max(1) } else { cur + (dflt / 4).max(1) }; set_part(&mut budget, part, to); said = format!(" Budget {part}: {to}.") }
@@ -713,8 +720,8 @@ impl Bots {
                 }
             }
             "stop" => { drop(w); self.end_unlocked(&r, "stopped", "", &who, now).await; (true, json!({"room":r.id,"state":"stopped"})) }
-            "budget" => { let x: Budget = serde_json::from_value(a.get("budget").cloned().unwrap_or(Value::Null)).unwrap_or_default();
-                let ev = w.also(now, vec![r.set_ev(now, |y| { if x.posts > 0 { y.budget.posts = x.posts } if x.turns > 0 { y.budget.turns = x.turns } if x.tokens > 0 { y.budget.tokens = x.tokens } })]);
+            "budget" => {
+                let ev = w.also(now, vec![r.set_ev(now, |y| { y.budget = y.budget.apply_patch(a.get("budget")); })]);
                 drop(w);
                 self.hub.commit_many(&ev).await.map_or_else(|e| fail(&format!("{e:#}")), |_| (true, json!({"room":r.id}))) }
             "remove" => { let th = gs(a, "thread"); let key = format!("{THREAD}{th}");
@@ -854,7 +861,7 @@ pub fn defs() -> Vec<Value> {
             "goal":{"type":"string","description":"What it is to achieve, in a line."},
             "members":{"type":"array","description":"2 to 8 members.","items":{"type":"object","properties":{"provider":{"type":"string","description":"claude, codex, antigravity, grok, opencode, pi, omp, muse"},"model":{"type":"string"},"role":{"type":"string","description":"A hint of its strength (its name on the board comes from it)."},"account":{"type":"string"}},"required":["provider"]}},
             "seed":{"type":"string","description":"The first message every member gets after the brief: the problem, its context, paths."},
-            "budget":{"type":"object","description":"Optional limits: posts, turns, tokens (defaults 300, 120, 4000000).","properties":{"posts":{"type":"number"},"turns":{"type":"number"},"tokens":{"type":"number"}}}},"required":["topic","members"]}},
+            "budget":{"type":"object","description":"Optional limits: posts, turns, tokens (defaults 300, 120, 4000000; 0 = unlimited; all unlimited when limits.budgets is off).","properties":{"posts":{"type":"number"},"turns":{"type":"number"},"tokens":{"type":"number"}}}},"required":["topic","members"]}},
         {"name":"swarm_control","description":"For the swarm's starter acting for the person: pause, resume, stop it, add or remove a member, or change its budget. Members cannot control it; they post on the board.","inputSchema":{"type":"object","properties":{
             "room":{"type":"string","description":"The swarm's room id or name."},
             "action":{"type":"string","enum":["pause","resume","raise","stop","add","remove","budget","signin","retry","move"]},

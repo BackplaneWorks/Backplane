@@ -126,7 +126,7 @@ pub enum StepEnd {
     RoomReply { thread: String, room: String, line: usize },
 }
 /// the settings the bots lane reads: the new bot's provider and model, the mail switch, the uberbot
-pub const SETTINGS: [&str; 8] = ["agent.provider", "agent.model", "mail.on", "uber.bot", "uber.uid", "person.tz", "person.tz.device", "tz.machine"];
+pub const SETTINGS: [&str; 9] = ["agent.provider", "agent.model", "mail.on", "uber.bot", "uber.uid", "person.tz", "person.tz.device", "tz.machine", "limits.budgets"];
 /// whether a setting key is held: the list above and the zone rules the hub resolved (`tz.rule.<name>`)
 /// plus the families the mailroom's routing reads (run.*, triage.*, owner.mail.id.*, mail.private.*, the task board, told.*, the text model).
 /// `owner.mail.local.*` and `owner.mail.pending.*` are read from `Hub::model()`/`Store` on demand and never held here.
@@ -331,7 +331,7 @@ impl World {
             "FocusPillarSet", "FocusDecisionSet", "FocusDecisionActed", "FocusCommitmentSet", "FocusCommitmentActed", "FocusBriefLogged", "FocusOvernightLaunched", "FocusCalendarBlockLogged"];
         if !READ.contains(&t) { return }
         // cheap tests before a parse: most lines of a big log are messages of other threads and settings nobody here reads
-        if t == "SettingSet" && !["room.", "agent.", "mail.on", "uber.", "person.tz", "tz.", "machine.id", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall.", "focus."].iter().any(|k| line.contains(k)) { return }
+        if t == "SettingSet" && !["room.", "agent.", "mail.on", "uber.", "person.tz", "tz.", "machine.id", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall.", "focus.", "limits."].iter().any(|k| line.contains(k)) { return }
         if t == "TurnChanged" || t == "QueueTaken" {
             let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
             // Triage.thread.end: any thread's end is the uberbot's news once there is one (rare lines); every other turn line only matters for bots and runs

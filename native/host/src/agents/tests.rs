@@ -3730,6 +3730,35 @@ async fn tool_read_respects_max_bytes_and_keeps_newest_entries() {
     ag.shutdown();
 }
 
+/// Master toggle `limits.budgets = off`: bypasses both per-task spend budgets and unattended usage-window stops
+/// without altering default-on guardrails for other users.
+#[tokio::test(flavor = "multi_thread")] async fn limits_budgets_off_bypasses_task_budget_and_quota_stops() {
+    let sd = dir("limits-off-bin"); script(&sd, "claude", RECORDS);
+    let (hub, ag, _h, _w) = start("limits-off", |w| base_log(w, 2, ""), |_| Cli::standin(&sd)).await;
+    let future = now_s() + 7200;
+
+    // Configure both a per-task spend budget ($1, spent $5.50) and a 5-hour usage stop (50%, used 95%).
+    hub.commit(&json!({"$":"TurnUsage","thread":T1,"provider":"claude","model":"opus","key":"u1","input":1000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":5_500_000_000u64,"known":"co","basis":"c:1","at":10})).await.unwrap();
+    hub.commit(&json!({"$":"SettingSet","key":budget::DEFAULT_KEY,"value":"1","at":11})).await.unwrap();
+    hub.commit(&json!({"$":"SettingSet","key":quota::FIVE_HOUR_KEY,"value":"50","at":12})).await.unwrap();
+    hub.commit(&json!({"$":"SettingSet","key":"allowance.claude","value":json!({
+        "provider":"claude","state":"ok","at":now_s(),"windows":[{"scope":"five_hour","used_percent":95.0,"resets_at":future}]
+    }).to_string(),"at":13})).await.unwrap();
+
+    // 1. Default (limits.budgets on): autonomous turn pauses.
+    let from1 = len(&hub).await;
+    ag.wake_ride(T1, "lb-on", "auto wake with limits on").await.unwrap();
+    assert!(!log_from(&hub, from1).await.iter().any(|e| turn_is(e, "running")), "default-on pauses at configured cap");
+
+    // 2. Flip limits.budgets = off: autonomous turn runs immediately despite configured caps.
+    hub.commit(&json!({"$":"SettingSet","key":budget::ENABLED_KEY,"value":"off","at":20})).await.unwrap();
+    let from2 = len(&hub).await;
+    ag.wake_ride(T1, "lb-off", "auto wake with limits off").await.unwrap();
+    let ev2 = until(&hub, from2, 10, |ev| ev.iter().any(|e| turn_is(e, "running"))).await;
+    assert!(ev2.iter().any(|e| turn_is(e, "running")), "limits.budgets=off must allow autonomous turns past caps");
+    ag.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread")] async fn turn_start_does_not_block_on_bot_or_room_mention_fanout() {
     struct SlowMentions { bots: StdMutex<Vec<String>>, rooms: StdMutex<Vec<String>> }
     impl mailroom::Mailroom for SlowMentions {

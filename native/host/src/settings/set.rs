@@ -28,6 +28,7 @@ impl RpcHandler for SettingSet {
             if key == crate::push::QUIET && !(value.is_empty() || value == "off" || crate::push::window(value).is_some()) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"quiet hours are HH:MM-HH:MM, or off"})] }
             if key == crate::push::QUIET_URGENT && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"urgent is on or off"})] }
             if key == "tray.enabled" && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"tray.enabled is on or off"})] }
+            if key == crate::agents::budget::ENABLED_KEY && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"limits.budgets is on or off"})] }
             if matches!(key, "update.silent.app" | "update.silent.providers" | "update.silent.peers") && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{key} is on or off")})] }
             if let Err(e) = crate::bots::focus_tools::validate_setting(key, value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":e})] }
             if key == super::browser_start::KEY && !super::browser_start::storable(value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":super::browser_start::BAD})] }
@@ -261,6 +262,22 @@ mod tests {
         assert_eq!(again.setting("tray.enabled").await.as_deref(), Some("off"), "tray.enabled=off survives hub restart");
         assert_eq!(call(&again, "setting.set", json!({"key":"tray.enabled","value":"on"})).await["ok"], true);
         assert_eq!(again.setting("tray.enabled").await.as_deref(), Some("on"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test(flavor = "multi_thread")] async fn limits_budgets_validates_and_persists_across_restart() {
+        let home = crate::plat::tmp::dir("set-limits-budgets");
+        let hub = start(&home).await;
+        assert_eq!(call(&hub, "setting.set", json!({"key":"limits.budgets","value":"maybe"})).await["ok"], false);
+        assert_eq!(call(&hub, "setting.set", json!({"key":"limits.budgets","value":"off"})).await["ok"], true);
+        assert_eq!(hub.setting("limits.budgets").await.as_deref(), Some("off"));
+        drop(hub);
+        let again = start(&home).await;
+        assert_eq!(again.setting("limits.budgets").await.as_deref(), Some("off"), "limits.budgets=off survives hub restart");
+        assert_eq!(call(&again, "setting.set", json!({"key":"limits.budgets","value":"on"})).await["ok"], true);
+        assert_eq!(again.setting("limits.budgets").await.as_deref(), Some("on"));
+        assert_eq!(call(&again, "setting.set", json!({"key":"limits.budgets","value":""})).await["ok"], true);
+        assert_eq!(again.setting("limits.budgets").await, None);
         let _ = std::fs::remove_dir_all(&home);
     }
 }
