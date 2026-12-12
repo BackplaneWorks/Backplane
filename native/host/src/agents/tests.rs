@@ -3561,8 +3561,11 @@ async fn tool_read_respects_max_bytes_and_keeps_newest_entries() {
         }
         events.push(json!({"$":"RoomSet","id":"r1","name":"Bench","members":"b1\nb2","at":4}));
         events.push(json!({"$":"RoomSet","id":"r2","name":"Pack","members":"b2","at":5}));
+        events.push(json!({"$":"SettingSet","key":"room.answer","value":"off","at":6}));
         events.iter().map(|e| e.to_string() + "\n").collect()
     }, |_| Cli::standin(&sd)).await;
+    // Keep automatic answers out of both post counts, even if Kai finishes before the first poll.
+    assert_eq!(hub.setting("room.answer").await.as_deref(), Some("off"));
     let bots = crate::bots::Bots::start_with(hub.clone(), Arc::new(ag.clone())).await;
     ag.set_mailroom(Arc::new(crate::bots::mail::funnel::Room(Arc::downgrade(&bots))));
     let from = len(&hub).await;
