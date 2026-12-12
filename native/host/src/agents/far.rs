@@ -252,6 +252,9 @@ impl Agents {
                 if crate::net::peerver::record_json(&self.hub.cfg.home, &id, b) {
                     crate::net::homemove::recheck_preflight_soon(&self.hub, &id);
                 }
+                if let Some(m) = b["models"].as_str().filter(|s| !s.is_empty()) {
+                    self.hub.mirrors().set_models(&id, m);
+                }
             }
             let mut row = machine_row(&id, &name, &url, r);
             if row.get("version").is_none() {
@@ -303,6 +306,7 @@ impl Agents {
                 "commit": self.hub.cfg.commit,
                 "features": crate::net::peerver::PEER_FEATURES,
                 "projects": self.local_projects().await,
+                "models": crate::settings::models::info(),
             })),
             "launch_report" => self.far_report(link, from, a).await,
             "lock_acquire" => {

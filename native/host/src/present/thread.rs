@@ -1142,6 +1142,32 @@ pub fn thread_object_checked_with_session_and_info_defer(
     defer_picker_agents: bool,
     defer_entries: bool,
 ) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<(u64, std::sync::Arc<Value>)>), &'static str> {
+    thread_object_checked_with_models_defer(
+        st,
+        hub,
+        thread,
+        params,
+        session,
+        hub_info,
+        hub_info["models"].as_str(),
+        draft,
+        defer_picker_agents,
+        defer_entries,
+    )
+}
+
+pub fn thread_object_checked_with_models_defer(
+    st: &State,
+    hub: &str,
+    thread: &str,
+    params: &Value,
+    session: &Value,
+    hub_info: &Value,
+    models_text: Option<&str>,
+    draft: &str,
+    defer_picker_agents: bool,
+    defer_entries: bool,
+) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<(u64, std::sync::Arc<Value>)>), &'static str> {
     prof!("present.timeline");
     if let Some(reason)=metadata_refusal(st,thread) { return Err(reason) }
     let page = params.get("page").ok_or("page.missing")?;
@@ -1407,7 +1433,7 @@ pub fn thread_object_checked_with_session_and_info_defer(
             (Value::Array(entries), None, push_summary, why, newest_id)
         }
     };
-    let (state_keys, deferred_picker_agents) = super::keys::keys_with_defer(st, thread, now_ms / 1000, &why, hub_info["models"].as_str(), zone.as_ref(), defer_picker_agents).ok_or_else(||state_keys_refusal(st,thread))?;
+    let (state_keys, deferred_picker_agents) = super::keys::keys_with_defer(st, thread, now_ms / 1000, &why, models_text, zone.as_ref(), defer_picker_agents).ok_or_else(||state_keys_refusal(st,thread))?;
     static STATIC_MAP: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(|| serde_json::from_str(STATIC).expect("thread_static.json"));
     let mut o: serde_json::Map<String, Value> = STATIC_MAP.clone();
     // the viewer panel the thread has open (Board, Schematic, 3D; other pages are not ported)

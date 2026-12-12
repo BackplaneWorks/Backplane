@@ -27,6 +27,7 @@ pub const PEER_FEATURES: &[&str] = &[
     "far_bot_turn",
     "enterprise_sync",
     "reclaim_epoch",
+    "peerModels",
 ];
 
 /// Capabilities a target hub MUST advertise before `home.move` commits any transfer,

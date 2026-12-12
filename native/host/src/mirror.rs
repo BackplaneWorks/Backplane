@@ -17,6 +17,8 @@ pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>,
     away_at: RwLock<HashMap<String, u64>>,
     /// the links that said their projects' origins (an origin of one of theirs is known, "" when it has none); `asked` wakes the watch for a new one
     known: RwLock<std::collections::HashSet<String>>, asked: tokio::sync::Notify,
+    /// each linked machine's `models` info JSON string (from `/far/ws` `hello`/`models` or `machine_list`), by link id
+    models: RwLock<HashMap<String, String>>,
     /// moves when what the merged rows are made of moves (an origin learned, a machine away or back): `publish` redraws the clients then
     gen: std::sync::atomic::AtomicU64, published: std::sync::atomic::AtomicU64 }
 
@@ -44,6 +46,24 @@ impl Mirrors {
     }
     /// A link's history was replaced.
     pub fn forget(&self, link: &str) { self.st.write().unwrap().remove(link); }
+    /// Record a linked machine's `models` info JSON string. Returns `true` when it changed.
+    pub fn set_models(&self, link: &str, models: &str) -> bool {
+        const MAX_MODELS_BYTES: usize = 512 << 10;
+        if link.is_empty() || models.trim().is_empty() || models.len() > MAX_MODELS_BYTES { return false }
+        if !serde_json::from_str::<Value>(models).is_ok_and(|v| v.is_object()) { return false }
+        let mut g = self.models.write().unwrap();
+        if g.get(link).is_some_and(|prev| prev == models) { return false }
+        g.insert(link.to_string(), models.to_string());
+        drop(g);
+        self.bump();
+        true
+    }
+    /// The last `models` info JSON string reported by `link`, if any.
+    pub fn models(&self, link: &str) -> Option<String> { self.models.read().unwrap().get(link).cloned() }
+    /// Forget cached `models` info for a removed link.
+    pub fn forget_models(&self, link: &str) {
+        if self.models.write().unwrap().remove(link).is_some() { self.bump(); }
+    }
     /// Every mirror is given again after a rebuild.
     pub fn clear(&self) { self.st.write().unwrap().clear(); }
     /// `(link, thread count, project count)` of what is folded, for tests and diagnostics.
@@ -368,6 +388,11 @@ pub async fn ask_origins(hub: &crate::hub::Hub, link: &str) {
     }
     if let Ok((true, b)) = r {
         hub.mirrors().set_origins_keyed(link, &keyed_rows(&b["projects"]));
+        if let Some(m) = b["models"].as_str().filter(|s| !s.is_empty()) {
+            if hub.mirrors().set_models(link, m) {
+                hub.bump_views();
+            }
+        }
     }
 }
 /// The shown links whose origins are not known yet (a link just made), and not away: what a list about to be drawn asks for first.
@@ -496,5 +521,31 @@ mod origin_tests {
         assert!(!warm_project_roots_inner(&[root.clone()]), "re-warming unchanged roots must not report a change or bump roots_cache_gen");
         warm_project_roots_async(vec![root]);
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test] fn peer_models_store_validates_bumps_gen_and_forgets() {
+        let m = Mirrors::default();
+        let g0 = m.generation();
+        assert_eq!(m.models("p1"), None);
+        assert!(!m.set_models("", r#"{"probed":true}"#));
+        assert!(!m.set_models("p1", ""));
+        assert!(!m.set_models("p1", "not-json"));
+        assert!(!m.set_models("p1", "[1,2]"));
+        assert_eq!(m.generation(), g0, "invalid models must not bump generation");
+
+        let v1 = r#"{"probed":true,"codex":["gpt-6"],"about":{"codex":{"cli":"codex 1"}}}"#;
+        assert!(m.set_models("p1", v1));
+        assert_eq!(m.models("p1").as_deref(), Some(v1));
+        let g1 = m.generation();
+        assert!(g1 > g0);
+        assert!(!m.set_models("p1", v1), "unchanged models must not bump generation");
+        assert_eq!(m.generation(), g1);
+
+        let v2 = r#"{"probed":true,"claude":["opus"],"about":{"claude":{"cli":"2.1"}}}"#;
+        assert!(m.set_models("p1", v2));
+        assert_eq!(m.models("p1").as_deref(), Some(v2));
+        assert!(m.generation() > g1);
+
+        m.forget_models("p1");
+        assert_eq!(m.models("p1"), None);
     }
 }

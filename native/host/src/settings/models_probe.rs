@@ -316,13 +316,16 @@ pub async fn refresh(hub: &Arc<Hub>) -> bool {
     super::models::mark_probed();
     if !changed {
         if first_scan {
+            crate::net::peerws::announce_models(&hub.cfg.home, &super::models::info());
             super::provider_notice::publish(hub).await;
             hub.bump_views();
         }
         return false;
     }
     let _ = std::fs::write(hub.cfg.home.join("models.cache.part"), cache_text(&info)).and_then(|_| std::fs::rename(hub.cfg.home.join("models.cache.part"), hub.cfg.home.join("models.cache")));
-    hub.push_all(&json!({"t":"info","info":{"models":super::models::info(),"models.all":super::models::all()}}));
+    let live_info = super::models::info();
+    hub.push_all(&json!({"t":"info","info":{"models":&live_info,"models.all":super::models::all()}}));
+    crate::net::peerws::announce_models(&hub.cfg.home, &live_info);
     super::provider_notice::publish(hub).await;
     hub.bump_views();
     // a thread made before its agent was found (onboarding's first thread, on Claude, with only Codex installed) moves to one that is here

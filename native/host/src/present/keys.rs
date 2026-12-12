@@ -518,24 +518,35 @@ pub fn as_helper(p: &Value) -> Value {
 }
 /// `picker_agents` for the models info text in force, shared via `Arc` with a monotonic generation ID
 /// so `present.keys` and `delta_reply` avoid deep-cloning and diffing hundreds of models on every `view.update`.
+/// Keeps a small LRU cache so alternating between local threads and linked machines' threads preserves stable IDs.
 pub fn picker_agents_of_arc(text: Option<&str>) -> (Option<Arc<Value>>, u64, Arc<Value>) {
+    const CAP: usize = 8;
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     static EMPTY: std::sync::OnceLock<(u64, Arc<Value>)> = std::sync::OnceLock::new();
-    static LAST: Mutex<Option<(String, Arc<Value>, u64, Arc<Value>)>> = Mutex::new(None);
+    static CACHE: Mutex<Vec<(String, Arc<Value>, u64, Arc<Value>)>> = Mutex::new(Vec::new());
     let empty = || {
         let (id, v) = EMPTY.get_or_init(|| (NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed), Arc::new(picker_agents(None))));
         (None, *id, Arc::clone(v))
     };
     let Some(t) = text else { return empty() };
-    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((k, m, id, a)) = g.as_ref() {
-        if k == t { return (Some(Arc::clone(m)), *id, Arc::clone(a)) }
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pos) = g.iter().position(|(k, _, _, _)| k == t) {
+        let last = g.len() - 1;
+        if pos != last {
+            let entry = g.remove(pos);
+            g.push(entry);
+        }
+        let (_, m, id, a) = g.last().unwrap();
+        return (Some(Arc::clone(m)), *id, Arc::clone(a));
     }
     let Ok(m) = serde_json::from_str::<Value>(t) else { return empty() };
     let a = Arc::new(picker_agents(Some(&m)));
     let m = Arc::new(m);
     let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    *g = Some((t.to_string(), Arc::clone(&m), id, Arc::clone(&a)));
+    if g.len() >= CAP {
+        g.remove(0);
+    }
+    g.push((t.to_string(), Arc::clone(&m), id, Arc::clone(&a)));
     (Some(m), id, a)
 }
 /// `picker_agents` for the models info text in force, made once per text: every thread's picture carries it, and the lists run to hundreds of models.
@@ -1148,5 +1159,24 @@ mod tests {
         assert!(p["chip"].as_str().unwrap().starts_with("claude / z-ai/glm-5"), "the model is kept, not sanitized away");
         assert_eq!(model_efforts(Some(&g), "claude", "openai/gpt-6"), ["", "low", "high"]); assert!(model_efforts(Some(&g), "claude", "z-ai/glm-5").is_empty(), "no effort chips for a model the CLI gave none");
         assert_eq!(crate::settings::models::sanitize_model("claude", "z-ai/glm-5", Some(&m)), "z-ai/glm-5", "kept at launch, where the hub's own list is read");
+    }
+    #[test] fn picker_agents_of_arc_keeps_stable_ids_across_local_and_peer_models() {
+        let local = json!({"probed":true,"claude":["opus"],"about":{"claude":{"cli":"2.1"},"codex":{"cli":""}}}).to_string();
+        let peer = json!({"probed":true,"codex":["gpt-6"],"about":{"claude":{"cli":""},"codex":{"cli":"codex 1"}}}).to_string();
+        let (_, id_local_1, a_local_1) = picker_agents_of_arc(Some(&local));
+        let (_, id_peer_1, a_peer_1) = picker_agents_of_arc(Some(&peer));
+        let (_, id_none_1, a_none_1) = picker_agents_of_arc(None);
+        assert_ne!(id_local_1, id_peer_1);
+        assert_ne!(id_local_1, id_none_1);
+        assert_ne!(id_peer_1, id_none_1);
+        let (_, id_local_2, a_local_2) = picker_agents_of_arc(Some(&local));
+        let (_, id_peer_2, a_peer_2) = picker_agents_of_arc(Some(&peer));
+        let (_, id_none_2, a_none_2) = picker_agents_of_arc(None);
+        assert_eq!(id_local_1, id_local_2, "alternating back to local keeps stable generation ID");
+        assert_eq!(id_peer_1, id_peer_2, "alternating back to peer keeps stable generation ID");
+        assert_eq!(id_none_1, id_none_2, "fallback None keeps stable generation ID");
+        assert!(Arc::ptr_eq(&a_local_1, &a_local_2));
+        assert!(Arc::ptr_eq(&a_peer_1, &a_peer_2));
+        assert!(Arc::ptr_eq(&a_none_1, &a_none_2));
     }
 }

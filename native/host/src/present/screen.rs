@@ -793,6 +793,25 @@ pub use crate::sidebar::fuzzy_hit;
 fn flag(s: &Value,k: &str) -> bool { s["open"][k].as_bool().unwrap_or(false) }
 fn refused<T>(reason: &'static str) -> Option<T> { super::refusal::report(reason); None }
 
+/// Models info text for a local or far entity (`<link>~<id>`).
+/// Local ids use this hub's `hub_info["models"]`; far ids use the owning machine's synced models info
+/// from `mirrors`, or `None` when not yet synced or from an older peer (leaving agents selectable
+/// rather than falsely marking them "not installed" from this machine's CLIs).
+fn models_text_for<'a>(
+    id: &str,
+    hub_info: &'a Value,
+    mirrors: Option<&crate::mirror::Mirrors>,
+    owned: &'a mut Option<String>,
+) -> Option<&'a str> {
+    if crate::net::far::is(id) {
+        let link = crate::net::far::link(id);
+        *owned = mirrors.and_then(|m| m.models(&link));
+        owned.as_deref()
+    } else {
+        hub_info["models"].as_str()
+    }
+}
+
 /// A target that shows a thread (a thread, or a bot, whose chat is one) needs the hub's models info for its picker.
 pub fn shows_thread(p: &Value) -> bool { matches!(text(&p["target"],"kind"),"thread"|"bot") }
 /// A swarm's page (its add picker) and the New swarm form list the composer's models: they get the hub's models info too (present/swarmform.rs)
@@ -1727,7 +1746,9 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
     let defer_snap = env.defer_snap && p["noOverlay"] == json!(true);
     let (shown_thread, out_picker_agents, out_thread_entries)=if thread.is_empty() { (Value::Null, None, None) }else{
         if !p["window"].is_object() { return refused("window.missing") }
-        match super::thread::thread_object_checked_with_session_and_info_defer(tst,hub,thread,p,&session,hub_info,text(&session["drafts"],thread),defer_snap,defer_snap) {
+        let mut peer_models = None;
+        let thread_models = models_text_for(thread, hub_info, env.mirrors, &mut peer_models);
+        match super::thread::thread_object_checked_with_models_defer(tst,hub,thread,p,&session,hub_info,thread_models,text(&session["drafts"],thread),defer_snap,defer_snap) {
             Ok((value, pa, te))=>(value, pa, te),
             // a swarm's page stands without its viewer's thread: the page is what the person opened
             Err(reason) if !room_view.is_empty() => { super::refusal::report(reason); (Value::Null, None, None) },
@@ -2425,11 +2446,17 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         if matches!(room_page["kind"].as_str(), Some("room" | "remote")) { let term=super::rail::terminal(hub_info,&format!("room:{}",text(&room_page,"id")));
             if let Some(rail)=shown.pointer_mut("/thread/viewer/rail") { super::rail::room(rail,room_page["swarm"].is_object(),&term); } }
         // a swarm's page: its add-member picker (present/swarmform.rs), from the composer's model lists
-        if room_page["swarm"].is_object() { let agents=super::keys::picker_agents_of_arc(hub_info["models"].as_str()).2;
-            if let Some(a)=super::swarmform::add_block(&session,&room_page["swarm"],agents.as_ref()) { shown["bot"]["swarm"]["add"]=a; } } }
+        if room_page["swarm"].is_object() {
+            let mut peer_models = None;
+            let models_text = models_text_for(text(&p["target"], "id"), hub_info, env.mirrors, &mut peer_models);
+            let agents = super::keys::picker_agents_of_arc(models_text).2;
+            if let Some(a)=super::swarmform::add_block(&session,&room_page["swarm"],agents.as_ref()) { shown["bot"]["swarm"]["add"]=a; }
+        } }
     // New swarm, opened from a project's menu
     if !text(&session["drafts"], "@snew").is_empty() {
-        let agents = super::keys::picker_agents_of_arc(hub_info["models"].as_str()).2;
+        let mut peer_models = None;
+        let models_text = models_text_for(text(&session["drafts"], "@snew"), hub_info, env.mirrors, &mut peer_models);
+        let agents = super::keys::picker_agents_of_arc(models_text).2;
         if let Some(f)=super::swarmform::new_swarm(st,&session,agents.as_ref()) { shown["newSwarm"]=f; }
     }
     if let Some(t)=super::onboard::view(st,&session,hub_info,&super::onboard::Client::of(p),&super::onboard::home_dir()) { shown["tour"]=t; }
@@ -3332,6 +3359,134 @@ mod selected_thread_tests {
         assert_eq!(merged["shown"]["thread"]["project"]["id"],"p1");
         let solo=recent_unified(&st,&[("desk".into(),&far_st)],&un,&req("L~t8")).unwrap();
         assert_eq!(solo["shown"]["thread"]["project"]["id"],"L~p8");
+    }
+
+    #[test] fn far_thread_picker_uses_owner_models_and_falls_back_when_unknown() {
+        let mut st = State::new();
+        st.lean = true;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Local","root":"/home/user/local","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Local thread","provider":"claude","model":"","at":2}));
+
+        // Linked machine B ("peerB"): has Codex installed, lacks Claude.
+        let mut far_b = State::new();
+        far_b.lean = true;
+        far_b.apply(&json!({"$":"ProjectCreated","id":"peerB~pb","title":"ProjB","root":"/home/user/projb","at":1}));
+        far_b.apply(&json!({"$":"ThreadCreated","id":"peerB~tb","project":"peerB~pb","title":"Remote B","provider":"codex","model":"gpt-6.1-sol","at":2}));
+
+        // Linked machine C ("peerC"): older hub / initial sync not completed (no models synced).
+        let mut far_c = State::new();
+        far_c.lean = true;
+        far_c.apply(&json!({"$":"ProjectCreated","id":"peerC~pc","title":"ProjC","root":"/home/user/projc","at":1}));
+        far_c.apply(&json!({"$":"ThreadCreated","id":"peerC~tc","project":"peerC~pc","title":"Remote C","provider":"codex","model":"gpt-6.1-sol","at":2}));
+
+        // Local machine A: Claude installed, Codex NOT installed.
+        let local_models = json!({
+            "probed": true,
+            "claude": ["opus", "sonnet"],
+            "codex": [],
+            "about": {
+                "claude": {"cli": "2.1.0", "labels": {"default": "Claude default", "opus": "Opus"}},
+                "codex": {"cli": "", "labels": {}},
+                "grok": {"cli": "", "labels": {}}
+            }
+        }).to_string();
+        // Owner machine B: Codex installed, Claude NOT installed.
+        let peer_b_models = json!({
+            "probed": true,
+            "claude": [],
+            "codex": ["gpt-6.1-sol", "gpt-6-luna"],
+            "about": {
+                "claude": {"cli": "", "labels": {}},
+                "codex": {"cli": "codex-cli 0.170.0", "labels": {"default": "Codex default", "gpt-6.1-sol": "GPT-6.1-Sol"}},
+                "grok": {"cli": "", "labels": {}}
+            }
+        }).to_string();
+
+        let mirrors = crate::mirror::Mirrors::default();
+        mirrors.set_models("peerB", &peer_b_models);
+
+        let hub_info = json!({"models": local_models});
+        let far_map: HashMap<String, String> = HashMap::new();
+        let marks: HashMap<String, Value> = [
+            ("box-b".into(), json!({"name": "box-b", "short": "box-b", "away": false})),
+            ("box-c".into(), json!({"name": "box-c", "short": "box-c", "away": false})),
+        ].into();
+        let un = Unified { far: &far_map, marks: &marks, here: "box-a", rows: &HashMap::new() };
+        let far_list: Vec<(String, &State)> = vec![("box-b".into(), &far_b), ("box-c".into(), &far_c)];
+        let env = ViewEnv { hub_info: Some(&hub_info), mirrors: Some(&mirrors), ..ViewEnv::default() };
+        let req = |tid: &str| json!({
+            "target": {"kind": "thread", "id": tid},
+            "nativeSidebar": 1,
+            "nativeKey": "00112233445566778899aabbccddeeff",
+            "hub": "h", "generation": "g", "epoch": "e", "viewId": "v",
+            "revision": st.seq, "now": 1000000,
+            "session": {"drafts": {}, "open": {}},
+            "window": {"remaining": 0},
+            "page": {"thread": tid, "rows": []}
+        });
+        let prov = |out: &Value, name: &str| -> Value {
+            out["shown"]["thread"]["picker"]["providers"]
+                .as_array().unwrap()
+                .iter().find(|r| r["label"] == name).unwrap().clone()
+        };
+
+        // 1. Far thread on peerB: local lacks Codex, owner has Codex (and lacks Claude).
+        let out_b = recent_unified_with_merged_env(&st, &far_list, &un, None, &req("peerB~tb"), env).unwrap();
+        assert_eq!(prov(&out_b, "codex")["ok"], true, "Codex is installed on owner peerB");
+        assert_eq!(prov(&out_b, "codex")["note"], "Codex CLI");
+        assert_eq!(prov(&out_b, "claude")["ok"], false, "Claude is NOT installed on owner peerB (even though local has it)");
+        assert_eq!(prov(&out_b, "claude")["note"], "not installed");
+        let agents_b = &out_b["shown"]["thread"]["pickerAgents"];
+        assert_eq!(agents_b["codex"]["ok"], true);
+        assert!(agents_b["codex"]["models"].as_array().unwrap().iter().any(|m| m["value"] == "gpt-6.1-sol"));
+        assert_eq!(agents_b["claude"]["ok"], false);
+        assert_eq!(agents_b["claude"]["models"], json!([]));
+
+        // 2. Local thread on box-a: still uses local models (Claude ok, Codex not installed).
+        let out_a = recent_unified_with_merged_env(&st, &far_list, &un, None, &req("t1"), env).unwrap();
+        assert_eq!(prov(&out_a, "claude")["ok"], true);
+        assert_eq!(prov(&out_a, "codex")["ok"], false);
+        assert_eq!(prov(&out_a, "codex")["note"], "not installed");
+
+        // 3. Reverse case: owner peerB has Claude installed and Codex NOT installed, while local box-a has Codex installed and Claude NOT installed.
+        let local_only_codex = json!({
+            "probed": true, "claude": [], "codex": ["gpt-6.1-sol"],
+            "about": {"claude": {"cli": "", "labels": {}}, "codex": {"cli": "codex 1", "labels": {}}}
+        }).to_string();
+        let peer_b_only_claude = json!({
+            "probed": true, "claude": ["opus"], "codex": [],
+            "about": {"claude": {"cli": "2.1", "labels": {}}, "codex": {"cli": "", "labels": {}}}
+        }).to_string();
+        mirrors.set_models("peerB", &peer_b_only_claude);
+        let hub_info_rev = json!({"models": local_only_codex});
+        let env_rev = ViewEnv { hub_info: Some(&hub_info_rev), mirrors: Some(&mirrors), ..ViewEnv::default() };
+        let out_b_rev = recent_unified_with_merged_env(&st, &far_list, &un, None, &req("peerB~tb"), env_rev).unwrap();
+        assert_eq!(prov(&out_b_rev, "claude")["ok"], true, "Claude installed on peerB");
+        assert_eq!(prov(&out_b_rev, "codex")["ok"], false, "Codex NOT installed on peerB despite local having it");
+        assert_eq!(prov(&out_b_rev, "codex")["note"], "not installed");
+
+        // 4. Unknown / older peer (peerC has no synced models): every agent stays selectable, never falsely "not installed".
+        let out_c = recent_unified_with_merged_env(&st, &far_list, &un, None, &req("peerC~tc"), env).unwrap();
+        for (name, subtitle) in super::super::keys::AGENTS {
+            let row = prov(&out_c, name);
+            assert_eq!(row["ok"], true, "unknown peer must leave {name} selectable");
+            assert_eq!(row["note"], *subtitle, "unknown peer must not label {name} as not installed");
+            assert_eq!(out_c["shown"]["thread"]["pickerAgents"][*name]["ok"], true);
+            assert_eq!(out_c["shown"]["thread"]["pickerAgents"][*name]["why"], "");
+        }
+
+        // 5. Once peerC's models arrive, deferred picker_agents generation ID changes so delta updates the UI.
+        let mut req_c_def = req("peerC~tc");
+        req_c_def["noOverlay"] = json!(true);
+        let env_def = ViewEnv { hub_info: Some(&hub_info), mirrors: Some(&mirrors), defer_snap: true, ..ViewEnv::default() };
+        let before = recent_unified_with_merged_env_presented(&st, &far_list, &un, None, &req_c_def, env_def).unwrap();
+        let before_id = before.picker_agents.as_ref().unwrap().0;
+        mirrors.set_models("peerC", &peer_b_models);
+        let after = recent_unified_with_merged_env_presented(&st, &far_list, &un, None, &req_c_def, env_def).unwrap();
+        let after_id = after.picker_agents.as_ref().unwrap().0;
+        assert_ne!(before_id, after_id, "synced peer models must produce a new picker_agents ID for delta diffing");
+        assert_eq!(after.picker_agents.as_ref().unwrap().1["codex"]["ok"], true);
+        assert_eq!(after.picker_agents.as_ref().unwrap().1["claude"]["ok"], false);
     }
 
     #[test] fn present_unified_scale_benchmark_and_correctness_at_7600_threads_87k_settings() {

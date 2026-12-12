@@ -20,6 +20,7 @@
 //! - `{"k":"live","thread":"<local_id>","text":"..."}` (0-RTT live streamed Bub / agent text)
 //! - `{"k":"live_end","thread":"<local_id>"}`
 //! - `{"k":"design","project":"<local_id>","kind":"kicad"|"solidcraft","sig":"..."}` (its design files changed: net/farwatch.rs)
+//! - `{"k":"models","models":"..."}` (peer's updated `models` capability JSON after CLI detection or gateway change)
 //! - `{"k":"peer_draining","reason":"build"|"restart"|"stop","build":"...","at":u64,"deadline_ms":u64}` (planned restart notice from restarting.rs)
 use super::{botnet, far, farsync::FarSync, sign};
 use crate::{auth::Req, hub::Hub};
@@ -827,6 +828,32 @@ pub fn announce_draining(home: &Path, reason: &str, build: &str, at_ms: u64, dea
     sent
 }
 
+/// Broadcast this hub's updated `models` info JSON over every active `/far/ws` peer socket for `home`.
+pub fn announce_models(home: &Path, models: &str) -> usize {
+    if models.trim().is_empty() {
+        return 0;
+    }
+    let bytes = encode_json(&json!({
+        "k": "models",
+        "models": models,
+    }));
+    let handles: Vec<Arc<PeerHandle>> = reg()
+        .lock()
+        .unwrap()
+        .peers
+        .iter()
+        .filter(|((h, _), _)| h == home)
+        .map(|(_, p)| p.clone())
+        .collect();
+    let mut sent = 0;
+    for p in handles {
+        if p.tx.try_send(bytes.clone()).is_ok() {
+            sent += 1;
+        }
+    }
+    sent
+}
+
 /// Whether `link` announced a planned restart (`peer_draining`) whose grace deadline has not yet expired.
 pub fn is_draining(home: &Path, link: &str) -> bool {
     let mut r = reg().lock().unwrap();
@@ -1029,6 +1056,7 @@ where
         "log": {"read": crate::update::log_level::LOG_READ_MAX, "write": log_write},
         "reclaim_epoch": reclaim_epoch,
         "holds_uber": holds_uber,
+        "models": crate::settings::models::info(),
     })));
 
     let writer = tokio::spawn(async move {
@@ -1087,6 +1115,11 @@ where
                     Frame::Json(v) => match v["k"].as_str().unwrap_or("") {
                         "hello" => {
                             super::peerver::record_json(&hub.cfg.home, &link, &v);
+                            if let Some(m) = v["models"].as_str().filter(|s| !s.is_empty()) {
+                                if hub.mirrors().set_models(&link, m) {
+                                    hub.mirrors().publish(&hub).await;
+                                }
+                            }
                             super::farblob_cache::invalidate_link(&hub.cfg.home, &link);
                             super::farfiles::invalidate_link(&link);
                             super::farwatch::on_peer_connected(&hub.cfg.home, &link);
@@ -1148,6 +1181,16 @@ where
                             let bot = v["bot"].as_str().unwrap_or("");
                             if !bot.is_empty() && !far::is(bot) && sync.own(&link) {
                                 hub.push_all(&json!({"t":"shot","bot": far::id(&link, bot), "n": v.get("n").cloned().unwrap_or(json!(0))}));
+                            }
+                        }
+                        "models" => {
+                            if sync.own(&link) {
+                                if let Some(m) = v["models"].as_str().filter(|s| !s.is_empty()) {
+                                    if hub.mirrors().set_models(&link, m) {
+                                        hub.mirrors().publish(&hub).await;
+                                        hub.bump_views();
+                                    }
+                                }
                             }
                         }
                         "peer_draining" => {
@@ -1529,6 +1572,30 @@ mod tests {
         assert_eq!(peer_info.log_read, crate::update::log_level::LOG_READ_MAX);
         assert_eq!(peer_info.log_write, crate::update::log_level::LOG_WRITE_DEFAULT);
         assert_eq!((peer_info.proto_min, peer_info.proto_max), (super::super::peerver::PROTO_MIN, super::super::peerver::PROTO_MAX));
+        assert!(peer_info.features.iter().any(|f| f == "peerModels"), "hello advertises peerModels");
+        assert!(a.hub.mirrors().models(&link_id).is_some(), "hello populated peer models on A");
+        assert!(b.hub.mirrors().models(&link_id).is_some(), "hello populated peer models on B");
+
+        // 4a. Live `models` push via announce_models updates the peer's cached models over /far/ws.
+        let pushed_models = json!({
+            "probed": true,
+            "claude": [],
+            "codex": ["gpt-6.1-sol"],
+            "about": {
+                "claude": {"cli": "", "labels": {}},
+                "codex": {"cli": "codex-cli 0.170.0", "labels": {"gpt-6.1-sol": "GPT-6.1-Sol"}}
+            }
+        }).to_string();
+        assert_eq!(announce_models(&b.home, &pushed_models), 1, "B announced updated models to A");
+        let mut synced = false;
+        for _ in 0..50 {
+            if a.hub.mirrors().models(&link_id).as_deref() == Some(pushed_models.as_str()) {
+                synced = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(synced, "A received live models update from B over /far/ws");
         let blob_bytes: Vec<u8> = (0..(512 << 10)).map(|i| ((i * 73 + 19) % 251) as u8).collect();
         let sha_digest: [u8; 32] = {
             use sha2::Digest;

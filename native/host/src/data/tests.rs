@@ -2471,3 +2471,73 @@ fn probed_models(installed: &[&str]) -> Value {
     assert_eq!(running_open["ok"], true, "{running_open}");
     assert!(running_open["result"]["unchanged"].is_null(), "running turn bypasses fast-path: {running_open}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn data_far_thread_picker_uses_owner_models_and_falls_back_gracefully() {
+    let (hub, port) = up("far-picker").await;
+    hub.mirrors().set_names(Arc::new(|| vec![
+        ("peerB".to_string(), "box-b".to_string()),
+        ("peerC".to_string(), "box-c".to_string()),
+    ]));
+    hub.mirrors().fold("peerB", &[
+        json!({"$":"ProjectCreated","id":"peerB~pb","title":"ProjB","root":"/home/user/projb","at":1700000001}),
+        json!({"$":"ThreadCreated","id":"peerB~tb","project":"peerB~pb","title":"Remote B","provider":"codex","model":"gpt-6.1-sol","at":1700000002}),
+    ]);
+    hub.mirrors().fold("peerC", &[
+        json!({"$":"ProjectCreated","id":"peerC~pc","title":"ProjC","root":"/home/user/projc","at":1700000001}),
+        json!({"$":"ThreadCreated","id":"peerC~tc","project":"peerC~pc","title":"Remote C","provider":"codex","model":"gpt-6.1-sol","at":1700000002}),
+    ]);
+    let peer_b_models = json!({
+        "probed": true,
+        "claude": [],
+        "codex": ["gpt-6.1-sol"],
+        "about": {
+            "claude": {"cli": "", "labels": {}},
+            "codex": {"cli": "codex-cli 0.170.0", "labels": {"default": "Codex default", "gpt-6.1-sol": "GPT-6.1-Sol"}}
+        }
+    }).to_string();
+    hub.mirrors().set_models("peerB", &peer_b_models);
+
+    let mut ws = open(port, "&enc=json").await;
+    let _hello = next(&mut ws).await;
+
+    let prov_choice = |picker: &Value, name: &str| -> Value {
+        picker["sections"].as_array().unwrap()
+            .iter().find(|s| s["action"] == "provider").unwrap()["choices"]
+            .as_array().unwrap()
+            .iter().find(|c| c["value"] == name).unwrap().clone()
+    };
+
+    // 1. Far thread with synced owner models: Codex ok + model listed, Claude not installed.
+    let rb = ask(&mut ws, 1, "thread.picker", json!({"thread": "peerB~tb"})).await;
+    assert_eq!(rb["ok"], true, "{rb}");
+    let pb = &rb["result"]["picker"];
+    assert_eq!(prov_choice(pb, "codex")["ok"], true, "{pb}");
+    assert_eq!(prov_choice(pb, "claude")["ok"], false, "{pb}");
+    assert_eq!(prov_choice(pb, "claude")["why"], "not installed", "{pb}");
+    assert_eq!(pb["agents"]["codex"]["ok"], true);
+    assert_eq!(pb["agents"]["claude"]["ok"], false);
+    let b_models = pb["sections"].as_array().unwrap().iter().find(|s| s["action"] == "model").unwrap()["choices"].as_array().unwrap();
+    assert!(b_models.iter().any(|c| c["value"] == "gpt-6.1-sol" && c["ok"] == true), "{b_models:?}");
+
+    // 2. Far thread whose owner has no synced models yet (older peer / pre-sync): all agents stay selectable.
+    let rc = ask(&mut ws, 2, "thread.picker", json!({"thread": "peerC~tc"})).await;
+    assert_eq!(rc["ok"], true, "{rc}");
+    let pc = &rc["result"]["picker"];
+    for (name, _) in crate::present::keys::AGENTS {
+        let ch = prov_choice(pc, name);
+        assert_eq!(ch["ok"], true, "unknown peer must leave {name} selectable: {pc}");
+        assert_eq!(ch["why"], "", "unknown peer must not claim {name} is not installed: {pc}");
+        assert_eq!(pc["agents"][*name]["ok"], true);
+    }
+
+    // 3. `&` mentions on a far thread use the owner's models (and never leak local models when unknown).
+    let mb = ask(&mut ws, 3, "mentions.list", json!({"kind": "&", "thread": "peerB~tb"})).await;
+    assert_eq!(mb["ok"], true, "{mb}");
+    let mb_items = mb["result"]["items"].as_array().unwrap();
+    assert!(mb_items.iter().any(|i| i["id"] == "codex/gpt-6.1-sol"), "owner codex model listed: {mb_items:?}");
+    assert!(!mb_items.iter().any(|i| i["id"].as_str().is_some_and(|s| s.starts_with("claude/"))), "uninstalled owner claude omitted: {mb_items:?}");
+    let mc = ask(&mut ws, 4, "mentions.list", json!({"kind": "&", "thread": "peerC~tc"})).await;
+    assert_eq!(mc["ok"], true, "{mc}");
+    assert!(mc["result"]["items"].as_array().unwrap().is_empty(), "unknown peer does not leak local models: {mc}");
+}

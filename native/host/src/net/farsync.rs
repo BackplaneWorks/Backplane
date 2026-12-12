@@ -42,7 +42,7 @@ pub fn shown_names(peering: &Peering) -> Vec<(String, String)> {
 /// forgets the rows it sent under `name`. Nothing is asked of that machine.
 pub async fn forget_link(hub: &Arc<Hub>, link: &str, name: &str) {
     let had = match hub.far() {
-        Some(f) => { let _g = hub.mirror_gate().await; let l = link.to_string(); let had = tokio::task::spawn_blocking(move || f.drop_link(&l)).await.unwrap_or(false); hub.mirrors().forget(link); had }
+        Some(f) => { let _g = hub.mirror_gate().await; let l = link.to_string(); let had = tokio::task::spawn_blocking(move || f.drop_link(&l)).await.unwrap_or(false); hub.mirrors().forget(link); hub.mirrors().forget_models(link); had }
         None => false,
     };
     if had { eprintln!("far: the mirror of {link} was dropped (no longer linked)"); let _ = hub.forget_mirror().await; }

@@ -54,19 +54,53 @@ pub fn picker_sections_of(info: &Value, models: &Value, provider: &str, model: &
     json!({"chip":format!("{}{}", chip(provider, model, effort), if now.is_empty() { String::new() } else { format!(" / {}", crate::agents::speed::label(now)) }),"sections":sections})
 }
 
+/// The link id if a data/1 request targets a linked machine (via a far `thread`, `project`, or `on` param).
+fn far_link_of(p: &Value) -> String {
+    let th = s(p, "thread");
+    if machines::is_far(th) { return crate::net::far::link(th) }
+    let on = s(p, "on");
+    if !on.is_empty() && !machines::is_far(on) { return on.to_string() }
+    let pr = s(p, "project");
+    if machines::is_far(pr) { return crate::net::far::link(pr) }
+    String::new()
+}
+
+/// Models info JSON for a local or far target: the owner's synced models for a far link (or `Value::Null`
+/// when unknown / older peer so agents stay selectable instead of falsely "not installed"), else this hub's.
+fn models_info_for(hub: &Hub, far_link: &str) -> Value {
+    if !far_link.is_empty() {
+        return hub
+            .mirrors()
+            .models(far_link)
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(|v| v.is_object())
+            .unwrap_or(Value::Null);
+    }
+    serde_json::from_str(&crate::settings::models::info()).unwrap_or(Value::Null)
+}
+
 async fn picker(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let th = s(p, "thread");
     let now = if th.is_empty() { Value::Null } else { thread_now(hub, th).await? };
+    let far_link = far_link_of(p);
+    let is_far = !far_link.is_empty();
     // a new thread: what the phone has chosen so far, else the hub's default agent, and approvals on (the phones' default)
     let setting = |k: &str| crate::statehost::policies().and_then(|x| x.with_state(|st| st.settings.get(k).cloned())).flatten().unwrap_or_default();
     let pick = |k: &str, dflt: String| if p.get(k).is_some() { s(p, k).to_string() } else if th.is_empty() { dflt } else { s(&now, k).to_string() };
-    let provider = pick("provider", { let d = crate::settings::models::default_now(&setting("agent.provider"), &setting("accounts.inventory")); if d.is_empty() { "claude".into() } else { d } });
+    let info = models_info_for(hub, &far_link);
+    let provider = pick("provider", {
+        let d = if is_far {
+            crate::settings::models::default_agent(&setting("agent.provider"), &info, &[])
+        } else {
+            crate::settings::models::default_now(&setting("agent.provider"), &setting("accounts.inventory"))
+        };
+        if d.is_empty() { "claude".into() } else { d }
+    });
     let raw_model = pick("model", if p.get("provider").is_some() { String::new() } else { setting("agent.model") });
-    // a thread's own account's catalog (the one the desktop's picker lists) over the hub's detected list
-    let info: Value = serde_json::from_str(&crate::settings::models::info()).unwrap_or(Value::Null);
-    let info = if !th.is_empty() && p.get("provider").is_none() { crate::statehost::policies().and_then(|x| x.with_state(|st| crate::present::keys::info_for_thread(st, th, &info))).unwrap_or(info) } else { info };
+    // a local thread's own account's catalog (the one the desktop's picker lists) over the hub's detected list
+    let info = if !is_far && !th.is_empty() && p.get("provider").is_none() { crate::statehost::policies().and_then(|x| x.with_state(|st| crate::present::keys::info_for_thread(st, th, &info))).unwrap_or(info) } else { info };
     let model = crate::settings::models::sanitize_model(&provider, &raw_model, info.is_object().then_some(&info));
-    let models: Value = serde_json::from_str(&crate::settings::models::all_of(&info)).unwrap_or(Value::Null);
+    let models = crate::settings::models::all_value_of(&info);
     let mut out = picker_sections_of(&info, &models, &provider, &model, &pick("effort", String::new()), &pick("speed", String::new()), &pick("runtime", "approval-required".into()));
     let ent_pol = crate::enterprise::policy::state_for(&hub.cfg.home);
     if ent_pol.is_enforced() {
@@ -96,8 +130,8 @@ async fn picker(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     out["favorites"] = json!(crate::settings::models::favorite_rows(&info, &raw_favs, &provider, &model));
     out["favoriteKeys"] = json!(crate::settings::models::parse_favorite_keys(&raw_favs));
     out["agents"] = crate::present::keys::picker_agents(info.is_object().then_some(&info));
-    // a thread's: its account and what that has left, the one chip's words as the desktop draws it (a new thread has no account yet)
-    if !th.is_empty() && p.get("provider").is_none() {
+    // a local thread's: its account and what that has left, the one chip's words as the desktop draws it (a new thread has no account yet)
+    if !is_far && !th.is_empty() && p.get("provider").is_none() {
         let (extra, combo) = crate::statehost::policies().and_then(|x| x.with_state(|st| { let n = crate::hub::now_ms() / 1000; (crate::present::keys::account_sections(st, th, n), crate::present::keys::combo_of(st, th, n)) })).unwrap_or_default();
         if let Some(a) = out["sections"].as_array_mut() { let at = a.iter().position(|x| x["action"] == "provider").unwrap_or(a.len()); for (i, x) in extra.into_iter().enumerate() { a.insert(at + i, x) } }
         if let Some(c) = combo["full"].as_str().filter(|c| !c.is_empty()) { out["chip"] = json!(c) }
@@ -307,7 +341,12 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "secret.asks" => { let th = s(p, "thread"); let asks = crate::statehost::policies().and_then(|x| x.with_state(crate::present::thread::secret_asks)).unwrap_or_default();
             Ok(json!({"asks": asks.iter().filter(|a| th.is_empty() || a.2 == th).map(|a| json!({"name":a.0,"purpose":a.1,"thread":a.2})).collect::<Vec<_>>()})) }
         "models.list" => {
-            let mut models = (*crate::settings::models::all_value()).clone();
+            let far_link = far_link_of(p);
+            let mut models = if !far_link.is_empty() {
+                crate::settings::models::all_value_of(&models_info_for(hub, &far_link))
+            } else {
+                (*crate::settings::models::all_value()).clone()
+            };
             let ent_pol = crate::enterprise::policy::state_for(&hub.cfg.home);
             if ent_pol.is_enforced() {
                 if let Some(obj) = models.as_object_mut() {
@@ -851,7 +890,12 @@ async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
         }
     }
     if want("&") {
-        let all = crate::settings::models::all_value();
+        let far_link = far_link_of(p);
+        let all = if !far_link.is_empty() {
+            Arc::new(crate::settings::models::all_value_of(&models_info_for(hub, &far_link)))
+        } else {
+            crate::settings::models::all_value()
+        };
         for (prov, rows) in all.as_object().into_iter().flatten() { for r in rows.as_array().into_iter().flatten() { if r["ok"] == true { push("&", &format!("{prov}/{}", s(r, "value")), &format!("{prov}/{}", s(r, "value")), s(r, "label"), format!("&{prov}/{}", s(r, "value"))) } } }
     }
     if want("~") {

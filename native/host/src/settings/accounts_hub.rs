@@ -428,7 +428,7 @@ pub fn start_cli(hub: &Arc<Hub>, agents: Option<Arc<Agents>>, cli: crate::agents
             if text != last {
                 last = text; found_seen(&h, &agents, &snap, &mut seen).await; h.set_info("accounts.live", &live_info(&snap)).await;
                 // a gateway account's models are ones a Claude thread may run (settings/models.rs `accepts`): told to every client, and every view drawn again
-                if super::models::set_accepts(gateway_models(&snap)) { h.push_all(&json!({"t":"info","info":{"models":super::models::info(),"models.all":super::models::all()}})); h.bump_views(); }
+                if super::models::set_accepts(gateway_models(&snap)) { let live_info = super::models::info(); h.push_all(&json!({"t":"info","info":{"models":&live_info,"models.all":super::models::all()}})); crate::net::peerws::announce_models(&h.cfg.home, &live_info); h.bump_views(); }
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
