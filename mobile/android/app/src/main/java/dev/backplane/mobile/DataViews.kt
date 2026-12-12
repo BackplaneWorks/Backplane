@@ -186,6 +186,7 @@ fun DataRoot() {
             OnboardingScreen(
                 repair = DataClient.needsRepair,
                 adding = DataClient.adding,
+                trackShares = true,
                 onDemo = if (!DataClient.adding) ({ demoMode = true }) else null,
                 onDone = { DataClient.adding = false },
             )
