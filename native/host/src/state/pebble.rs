@@ -901,6 +901,14 @@ impl PebbleIndex {
         !self.order_state.is_empty() || !self.order_wait.is_empty()
     }
 
+    pub fn order_states(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.order_state.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    pub fn order_waits(&self) -> impl Iterator<Item = &str> {
+        self.order_wait.iter().map(String::as_str)
+    }
+
     #[inline]
     pub fn has_nonempty_bg(&self, thread: &str) -> bool {
         self.nonempty_bg.contains(thread)

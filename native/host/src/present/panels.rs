@@ -24,6 +24,7 @@ pub fn todos(st: &State, thread: &str) -> Value {
 /// Subs.task.row: a task this thread delegated (its own thread, `delegate_task`) and not yet ended: the child's title, queued or working, what it
 /// does now and how long ago it last did anything (its liveness record: a task at work never looks frozen), and Open, which shows the child thread.
 fn task_rows(st: &State, thread: &str, now: u64) -> Vec<Value> {
+    if !st.pebble.has_active_task(thread) { return Vec::new(); }
     let mut v: Vec<(&String, &String, &crate::state::TaskSt)> = st.tasks.iter().filter(|(_, (p, _, term, _))| p == thread && !*term).map(|(k, (_, c, _, s))| (k, c, s)).collect();
     v.sort_by(|a, b| a.0.cmp(b.0));
     v.into_iter().map(|(_, child, s)| {

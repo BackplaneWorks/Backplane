@@ -155,6 +155,10 @@ pub struct State {
     /// (`sidebar::plan`, `sections::build_and_jump`, `rooms`, `bots`, `groupsTo`, `jump`) changes.
     #[serde(skip)]
     pub sidebar_rev: u64,
+    /// Fine-grained monotonic counter bumped only when entities or settings read by `RefIndex` / `skill_scope`
+    /// (`@bot`, `>thread`, `%project`, `#room`, `$skill`, `summary.*`) change.
+    #[serde(skip)]
+    pub ref_rev: u64,
 }
 
 fn is_enrich_setting(k: &str) -> bool {
@@ -210,6 +214,41 @@ pub fn is_mail_run_id(thread: &str) -> bool {
         || local.strip_prefix("run").is_some_and(|rest| rest.starts_with('-') || rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
 }
 
+/// Settings prefixes/keys read by `RefIndex` / `skill_scope` (`@bot`, `>thread`, `%project`, `#room`, `$skill`).
+#[inline]
+fn setting_affects_ref(k: &str) -> bool {
+    k == "uber.bot"
+        || k.starts_with("summary.")
+        || k.starts_with("mail.private.owner.")
+        || k.starts_with("kicad.main.")
+        || k.starts_with("account.thread.")
+}
+
+/// Events that can mutate entities/fields read by `RefIndex` / `skill_scope`.
+#[inline]
+fn event_affects_ref(kind: &str) -> bool {
+    matches!(
+        kind,
+        "ProjectCreated"
+            | "ProjectRemoved"
+            | "ThreadCreated"
+            | "ThreadRenamed"
+            | "ThreadProjectSet"
+            | "ThreadDeleted"
+            | "ThreadMerged"
+            | "RunSet"
+            | "BotSet"
+            | "BotDeleted"
+            | "RoomSet"
+            | "RoomDeleted"
+            | "WorktreeSet"
+            | "WorktreeSkipped"
+            | "WorktreeRemoved"
+            | "ProviderSet"
+            | "ModesSet"
+    )
+}
+
 /// Settings prefixes/keys read by `merged_projects_in` / `join_full_with_merged_reg`.
 #[inline]
 fn setting_affects_join(k: &str) -> bool {
@@ -225,9 +264,14 @@ fn setting_affects_join(k: &str) -> bool {
 /// `SidebarSnap` or `InvariantEntry` (`sidebar::plan`, `sections`, `rooms`, `bots`, `merged`).
 /// Any setting key NOT matching this list bumps `sidebar_rev`.
 #[inline]
-fn setting_affects_sidebar(k: &str) -> bool {
+pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
     const NON_SIDEBAR_PREFIXES: &[&str] = &[
         "turn.live.",
+        "turn.last.",
+        "turn.speed.",
+        "turn.tier.",
+        "turn.models.",
+        "turn.dur.",
         "usage.",
         "todos.",
         "told.",
@@ -240,6 +284,7 @@ fn setting_affects_sidebar(k: &str) -> bool {
         "browser.",
         "accounts.",
         "account.",
+        "allowance.",
         "owner.mail.",
         "triage.",
         "recall.",
@@ -257,6 +302,24 @@ fn setting_affects_sidebar(k: &str) -> bool {
         "locks.",
         "tok.",
         "rule.",
+        "ckpt.",
+        "bot.space.",
+        "bot.recall.",
+        "bot.routine.",
+        "mail.done.",
+        "mail.seen.",
+        "viewer.",
+        "kicad.",
+        "fab.",
+        "diff.",
+        "git.",
+        "preview.",
+        "terminal.",
+        "quota.",
+        "budget.",
+        "device.",
+        "peer.ver.",
+        "presence.",
     ];
     !NON_SIDEBAR_PREFIXES.iter().any(|p| k.starts_with(p))
 }
@@ -360,6 +423,7 @@ impl State {
         self.rev = self.rev.wrapping_add(1);
         self.join_rev = self.join_rev.wrapping_add(1);
         self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+        self.ref_rev = self.ref_rev.wrapping_add(1);
     }
     #[inline]
     fn sync_pebble_thread(&mut self, id: &str) {
@@ -383,6 +447,9 @@ impl State {
         }
         if setting_affects_sidebar(k) {
             self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+        }
+        if setting_affects_ref(k) {
+            self.ref_rev = self.ref_rev.wrapping_add(1);
         }
     }
     fn get(&self, k: &str, d: &str) -> String { self.settings.get(k).cloned().unwrap_or_else(|| d.to_string()) }
@@ -414,6 +481,9 @@ impl State {
                 }
                 if event_affects_sidebar(kind) {
                     self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+                }
+                if event_affects_ref(kind) {
+                    self.ref_rev = self.ref_rev.wrapping_add(1);
                 }
                 true
             }

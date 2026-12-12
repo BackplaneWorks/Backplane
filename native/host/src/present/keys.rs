@@ -124,7 +124,7 @@ pub fn allowance_text(snapshot: &Value, provider: &str, model: &str, now_s: u64)
     }
     left.map(|l| format!("{l}% left{}", if shared { " · shared" } else { "" })).unwrap_or_default()
 }
-fn accounts_inventory_cached(raw: &str) -> Option<Arc<Value>> {
+pub(crate) fn accounts_inventory_cached(raw: &str) -> Option<Arc<Value>> {
     if raw.is_empty() { return None }
     static LAST: Mutex<Option<(String, Arc<Value>)>> = Mutex::new(None);
     {
@@ -571,13 +571,10 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         let pre = format!("{b}\u{1f}");
         let mems = st.ext.mems.iter().filter(|(k, _)| k.starts_with(&pre)).map(|(_, m)| (m.0.clone(), m.1 as u64)).collect();
         let waiting = st.queue.get(id).into_iter().flatten().filter(|(m, _)| m.starts_with("handoff:")).map(|(m, x)| (crate::state::fam::ext::handoff_why(m).to_string(), x.clone())).collect();
-        let inv_parsed: Option<Value> = {
-            let inv = st.settings.get("accounts.inventory").map(String::as_str).unwrap_or("");
-            if inv.is_empty() { None } else { serde_json::from_str::<Value>(inv).ok() }
-        };
+        let inv_parsed = accounts_inventory_cached(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
         let lanes = ["runs", "routines", "office"].iter().map(|l| { let v = get(format!("{tok}bl.{b}|{l}")).to_string();
             let mut it = v.split('|').skip(2); let (pv, acct) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
-            (l.to_string(), v.clone(), account_name_with_inv(st, pv, acct, inv_parsed.as_ref())) }).collect();
+            (l.to_string(), v.clone(), account_name_with_inv(st, pv, acct, inv_parsed.as_deref())) }).collect();
         let role_mix = ["runs", "routines", "office"].iter()
             .map(|l| (l.to_string(), get(format!("{tok}bm.{b}|{l}")).to_string()))
             .filter(|(_, m)| !m.is_empty())
