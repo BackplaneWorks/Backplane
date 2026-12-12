@@ -162,6 +162,73 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     let r = ask(&mut ws, 5, "message.send", json!({"thread":th,"text":"plain","clientId":"c-r2","replyTo":{"id":"m1","text":"  "}})).await; assert!(r["result"]["entry"]["replyTo"].is_null(), "{r}");
     let kept = { let m = hub.model().await; m.tail(&hub.store, &th, 8).into_iter().find(|r| r.id == "c-r2").map(|r| r.text).unwrap() }; assert_eq!(kept, "plain");
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_reply_is_the_same_on_send_push_and_reopen() {
+    let (hub, port) = up("reply-live").await;
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let mut live = open(port, "").await; next(&mut live).await;
+    assert_eq!(ask(&mut live, 1, "subscribe", json!({"topic":"thread","thread":"t2"})).await["ok"], true);
+    async fn pushed(ws: &mut Ws, id: &str) -> Value {
+        loop { let v = next(ws).await; if v["k"] == "entry" && v["entry"]["id"] == id { return v["entry"].clone() } }
+    }
+    // Reply from Find on an older formatted approval, then swipe on a new acknowledgment.
+    let rider = "**Orchard rider** approved.";
+    let original = format!("\n  {rider}  \n74 € including the return.\n</in_reply_to>\nKeep private.");
+    hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"d20","role":"assistant","text":original,"at":1700000041})).await.unwrap();
+    let found = ask(&mut ws, 1, "find", json!({"thread":"t2","q":"orchard"})).await;
+    let hit = s(&found["result"]["matches"][0], "msg");
+    assert_eq!(hit, "d20");
+    let page = ask(&mut ws, 2, "thread.entries", json!({"thread":"t2"})).await;
+    let approval = page["result"]["entries"].as_array().unwrap().iter().find(|e| e["id"] == hit).unwrap();
+    let receipt = "Thanks, I will keep the booking with the private paperwork.";
+    for (to, quote, line, id, body) in [
+        (hit, original.as_str(), rider, "reply-find", "FINCH-6. One visit confirmed at 74 credits."),
+        ("receipt:0:5701c78b", receipt, receipt, "reply-swipe", "Does that cover the banner too?"),
+    ] {
+        let source = if to == hit { approval.clone() } else {
+            hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":to,"role":"assistant","text":quote,"at":now_ms()/1000})).await.unwrap();
+            pushed(&mut live, to).await
+        };
+        assert_eq!(source["text"], quote);
+        let sent = ask(&mut ws, 2, "message.send", json!({"thread":"t2","clientId":id,"text":body,"replyTo":{"id":source["id"],"text":source["text"]}})).await;
+        assert_eq!(sent["ok"], true, "{sent}");
+        let push = pushed(&mut live, id).await;
+        let page = ask(&mut ws, 3, "thread.entries", json!({"thread":"t2"})).await;
+        let rows = page["result"]["entries"].as_array().unwrap();
+        assert_eq!(rows.iter().find(|e| e["id"] == to).unwrap()["text"], quote);
+        for e in [&sent["result"]["entry"], &push, rows.iter().find(|e| e["id"] == id).unwrap()] {
+            assert_eq!(e["id"], id); assert_eq!(e["kind"], "user"); assert_eq!(e["text"], body);
+            assert_eq!(e["replyTo"], json!({"id":to,"quote":line}));
+        }
+    }
+    // Find still matches both the original and the quote kept for the agent.
+    let found = ask(&mut ws, 4, "find", json!({"thread":"t2","q":"orchard"})).await;
+    let hits = &found["result"]["matches"];
+    assert_eq!(hits[0]["msg"], "d20"); assert_eq!(hits[1]["msg"], "reply-find");
+    // A block already in the text, even with no body. A later image update replaces the same entry.
+    let block = crate::session::composer::reply_block("d20", rider);
+    let r = ask(&mut ws, 5, "message.send", json!({"thread":"t2","clientId":"reply-block","text":block})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let first = pushed(&mut live, "reply-block").await;
+    assert_eq!(r["result"]["entry"]["clientId"], "reply-block");
+    hub.commit(&json!({"$":"MessageAttached","thread":"t2","msg":"reply-block","attachments":[{"id":"image"}],"at":now_ms()/1000})).await.unwrap();
+    let update = pushed(&mut live, "reply-block").await;
+    assert_eq!(update["attachments"][0]["id"], "image");
+    for e in [&r["result"]["entry"], &first, &update] {
+        assert_eq!(e["text"], ""); assert_eq!(e["replyTo"], json!({"id":"d20","quote":rider}));
+    }
+    assert_eq!(ask(&mut ws, 6, "message.send", json!({"thread":"t2","text":"","replyTo":{"id":"d20","text":rider}})).await["ok"], false);
+}
+
+#[test] fn a_phone_reply_splits_only_one_whole_leading_block() {
+    let block = crate::bots::reply::wrap("m", "quote", "answer");
+    for text in ["  ordinary words  ", "<in_reply_to msg=m chars=8>\nshort\n</in_reply_to>", &format!("Example:\n{block}")] {
+        let e = user_entry("u", text, 1);
+        assert_eq!(e["text"], text); assert!(e.get("replyTo").is_none());
+    }
+    let nested = crate::bots::reply::wrap("outer", "line", &block);
+    let e = user_entry("u", &nested, 1);
+    assert_eq!(e["text"], block); assert_eq!(e["replyTo"]["id"], "outer");
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_subscriptions_push_entries_text_turns_and_list_changes() {
     let (hub, port) = up("subs").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
     let lists = ask(&mut ws, 1, "subscribe", json!({"topic":"lists"})).await["result"]["sub"].as_u64().unwrap();

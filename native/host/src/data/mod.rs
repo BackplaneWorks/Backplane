@@ -643,6 +643,17 @@ fn oldest_ord(rows: &[crate::model::Row]) -> u64 { rows.iter().map(|r| r.ord).mi
 pub fn bot_chat(thread: &str) -> bool { crate::statehost::policies().and_then(|p| p.with_state(|st| st.bot_threads_has(thread))).unwrap_or(false) }
 /// a linked machine's thread is a bot's conversation there (its mirror's state says)
 pub(crate) fn far_bot(hub: &Hub, th: &str) -> bool { hub.mirrors().shown(|far| machines::holder(far, th).map_or(false, |(_, st)| st.bot_threads_has(th))) }
+/// A person's message on a page, in a push and in the send result. Split one whole leading block
+/// before hiding attachment lines (the quote length counts them) and resolving references in the body.
+fn user_entry(id: &str, text: &str, at: u64) -> Value {
+    let reply = crate::bots::reply::of(text);
+    let body = reply.as_ref().map_or(text, |(_, _, body)| body.as_str());
+    let mut en = json!({"id":id,"kind":"user","text":shown_text(body),"at":at});
+    if let Some((to, quote, _)) = reply {
+        en["replyTo"] = json!({"id":to,"quote":quote.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")});
+    }
+    en
+}
 /// `bot`: the thread is a bot's conversation (`present::thread::bot_private`)
 fn row_entry(r: &crate::model::Row, bot: bool) -> Option<Value> { row_entry_hid(r, bot, &HashSet::new()) }
 /// `backend`: the replies of turns that were not the person's (`present::thread::backend_replies`), agentOnly in a bot's conversation too
@@ -660,13 +671,10 @@ fn row_entry_hid_with(r: &crate::model::Row, bot: bool, backend: &HashSet<String
         }
         let kind = match r.role.as_str() { "user" => "user", "assistant" => "assistant", _ => "note" };
         if kind == "assistant" && r.text.trim().is_empty() { return None }
-        let mut en = json!({"id":r.id,"kind":kind,"text":if kind == "user" { shown_text(&r.text) } else { crate::settings::order::pay_shown(&r.text) },"at":at});
-        // a reply (`<in_reply_to>` block, bots/reply.rs): its body as the text and the message it answers, as the desktop draws it (present/thread.rs)
+        let mut en = if kind == "user" { user_entry(&r.id, &r.text, at) }
+            else { json!({"id":r.id,"kind":kind,"text":crate::settings::order::pay_shown(&r.text),"at":at}) };
         if let Some(v) = r.akind.strip_prefix("voice").and_then(|j| serde_json::from_str::<Value>(j).ok()) { en["voice"] = v }
         if kind == "user" {
-            if let Some((to, quote, body)) = crate::bots::reply::of(&r.text) {
-                en["text"] = json!(shown_text(&body)); en["replyTo"] = json!({"id": to, "quote": quote.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")});
-            }
             with_refs_catalog(&mut en, catalog); with_skill_refs(&mut en, &r.thread);
             with_attached(&mut en, &r.text);
         }
@@ -991,13 +999,11 @@ fn store_attachments(hub: &Hub, thread: &str, list: &Value) -> Result<(Vec<Value
     Ok((meta, paths))
 }
 /// Feature `reply`: `replyTo {id, text}` on a send is the desktop's Reply (session/composer.rs): the message answered and its text as the phone shows it. The hub keeps the
-/// `<in_reply_to msg=… chars=…>` block ahead of what the person wrote (bots/reply.rs `wrap`), so the agent reads the same as from the desktop. (the block, the entry's `replyTo`)
-fn reply_of(reply: &Value, body: &str) -> Option<(String, Value)> {
+/// `<in_reply_to msg=… chars=…>` block ahead of what the person wrote (bots/reply.rs `wrap`), so the agent reads the same as from the desktop.
+fn wrapped_reply(reply: &Value, body: &str) -> Option<String> {
     let (id, quoted) = (reply["id"].as_str().unwrap_or("").trim(), reply["text"].as_str().unwrap_or(""));
     if id.is_empty() || quoted.trim().is_empty() || body.trim().is_empty() || id.contains(char::is_whitespace) || id.contains('>') { return None }
-    let full = crate::bots::reply::wrap(id, quoted, body);
-    let q = crate::bots::reply::of(&full).map(|(_, q, _)| q).unwrap_or_default();
-    Some((full, json!({"id": id, "quote": q.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("")})))
+    Some(crate::bots::reply::wrap(id, quoted, body))
 }
 async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, client_id: &str, attachments: &Value, voice: &Value, reply: &Value) -> Result<Value, Value> {
     let has = attachments.as_array().map_or(false, |a| !a.is_empty());
@@ -1009,16 +1015,15 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err("Images go to threads on this machine only.")) } }
     else if !hub.model().await.threads.get(thread).map_or(false, |t| !t.deleted) { return Err(err("unknown thread")) }
     let (meta, paths) = store_attachments(hub, thread, attachments)?;
-    let rto = reply_of(reply, text); let body = text; let text = rto.as_ref().map_or(text, |(f, _)| f.as_str());
+    let body = text; let wrapped = wrapped_reply(reply, body); let text = wrapped.as_deref().unwrap_or(body);
     let agent_text = if paths.is_empty() { String::new() } else { format!("{}{}{}", text, if text.is_empty() { "" } else { "\n\n" }, paths.iter().map(|p| format!("[attachment: {p}]")).collect::<Vec<_>>().join("\n")) };
     let msg = if client_id.is_empty() { format!("m{}-{}", now_ms(), hub.fresh_client()) } else { client_id.to_string() };
     let mut p = json!({"thread":thread,"text":text,"msg":msg});
     if !meta.is_empty() { p["attachments"] = json!(meta); p["agentText"] = json!(agent_text) }
     if voice.is_object() { p["voice"] = voice.clone() } // dictated (voice/mark.rs): the agent is told
     rpc(hub, c, "turn.start", p).await?;
-    let mut e = json!({"id":msg,"kind":"user","text":shown_text(body),"at":now_ms()});
+    let mut e = user_entry(&msg, text, now_ms());
     with_refs(&mut e); if !far { with_skill_refs(&mut e, thread) } with_attached(&mut e, body);
-    if let Some((_, r)) = &rto { e["replyTo"] = r.clone() }
     if voice.is_object() { e["voice"] = voice.clone() }
     if !meta.is_empty() { e["attachments"] = json!(meta) }
     if !client_id.is_empty() { e["clientId"] = json!(client_id); remember(client_id, &e) }
@@ -1349,11 +1354,11 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
                 let (said, voice) = crate::voice::mark::split(s(&e, "text"));
                 let incoming = crate::present::thread::incoming_info(id, role, &said);
                 let kind = if incoming.is_some() { "note" } else { match role { "user" => "user", "assistant" => "assistant", _ => "note" } };
+                let at = ms(e["at"].as_u64().unwrap_or(0));
                 let mut en = if let Some(inc) = incoming {
-                    json!({"id":id,"kind":"note","label":inc.mobile_label(),"tone":inc.tone,"text":crate::settings::order::pay_shown(&inc.body),"at":ms(e["at"].as_u64().unwrap_or(0))})
-                } else {
-                    json!({"id":id,"kind":kind,"text":if kind == "user" { shown_text(&said) } else { crate::settings::order::pay_shown(&said) },"at":ms(e["at"].as_u64().unwrap_or(0))})
-                };
+                    json!({"id":id,"kind":"note","label":inc.mobile_label(),"tone":inc.tone,"text":crate::settings::order::pay_shown(&inc.body),"at":at})
+                } else if kind == "user" { user_entry(id, &said, at) }
+                else { json!({"id":id,"kind":kind,"text":crate::settings::order::pay_shown(&said),"at":at}) };
                 if let Some(v) = voice { en["voice"] = v.json() }
                 if kind == "user" { with_attached(&mut en, &said) }
                 let bot = bot_chat(&th);
@@ -1373,7 +1378,19 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
                 if let Some(n) = replaced { en["replaces"] = json!(Streams::id(&th, n)) }
                 if replaced.is_some() || kind != "assistant" || !s(&e, "text").trim().is_empty() { entry = Some(en) }
             }
-            "MessageAttached" => { let id = s(&e, "msg"); let mut en = json!({"id":id,"kind":"user","text":"","at":ms(e["at"].as_u64().unwrap_or(0)),"attachments":e["attachments"]}); if let Some(x) = recalled(id) { en["text"] = x["text"].clone(); if let Some(c) = x.get("clientId") { en["clientId"] = c.clone() } } with_refs(&mut en); with_skill_refs(&mut en, &th); entry = Some(en) }
+            "MessageAttached" if !subs.threads(&th).is_empty() => {
+                // This replaces the whole bubble. The post normally travels in this batch, even
+                // for a subscriber that sees it before the send result is cached.
+                let id = s(&e, "msg"); let at = ms(e["at"].as_u64().unwrap_or(0));
+                let posted = out.iter().rev().find(|f| f["k"] == "entry" && f["thread"] == th && f["entry"]["kind"] == "user" && f["entry"]["id"] == id);
+                let mut en = match posted.map(|f| f["entry"].clone()).or_else(|| recalled(id)) {
+                    Some(sent) => sent,
+                    None => hub.tail(&th, 48).await.iter().find(|r| r.thread == th && r.kind == "msg" && r.role == "user" && r.id == id)
+                        .and_then(|r| row_entry(r, bot_chat(&th))).unwrap_or_else(|| user_entry(id, "", at)),
+                };
+                en["at"] = json!(at); en["attachments"] = e["attachments"].clone();
+                entry = Some(en);
+            }
             "ActivityLogged" => entry = {
                 let (tone, kind, sum) = (s(&e, "tone"), s(&e, "kind"), s(&e, "summary"));
                 if crate::present::thread::snap_line(sum).is_some() { restore_push(hub, &th, s(&e, "act")).await } // the turn's snapshot: no row; its message gains Restore to before this
