@@ -936,6 +936,17 @@ mod tests {
         assert!(cap.guide_kicad_bytes > 9000, "live harness_guide(kicad) must serve full kicad_edit ops reference (got {}B)", cap.guide_kicad_bytes);
     }
 
+    #[test]
+    fn cad_guide_preserves_altium_skill_paths_with_spaces() {
+        for path in [
+            "/Backplane Home/bundled/skills/altium/SKILL.md",
+            r"C:\Backplane Home\bundled/skills\altium\SKILL.md",
+        ] {
+            let guide = format_cad_guide("", "", None, None, Some(path));
+            assert!(guide.contains(&format!("`{path}`")), "{guide}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn greenfield_and_hardware_intent_live_hub_prompt_tools_and_resolved_kicad_runtime() {
         use crate::hub::{Cfg, Hub};
@@ -967,6 +978,7 @@ mod tests {
         ).unwrap();
 
         let kistack_dir = super::super::kistack::install(&home).expect("install pinned kistack");
+        let schematic_skill = kistack_dir.join("skills").join("schematic").join("SKILL.md");
         let _ = super::super::bundled::install_with_disabled(&home, &[]);
 
         let log = format!(
@@ -1047,14 +1059,16 @@ mod tests {
         assert!(g_ki.contains("Python S-expression"), "{g_ki}");
         assert!(g_ki.contains("jlc_search") && g_ki.contains("cse_get_kicad"), "{g_ki}");
         assert!(g_ki.contains("viewer_render") && g_ki.contains("viewer_show"), "{g_ki}");
-        assert!(g_ki.contains("skills/schematic/SKILL.md"), "{g_ki}");
+        assert!(g_ki.contains(&format!("`{}`", schematic_skill.display())), "missing pinned schematic skill path: {g_ki}");
 
         // 5. harness_guide("cad") includes bundled skill paths and visual verification rules
         let (ok_cad, val_cad) = call(&ag, "t-green", &json!({"topic": "cad"})).await;
         assert!(ok_cad, "harness_guide(cad) failed: {val_cad}");
         let g_cad = val_cad["guide"].as_str().unwrap_or("");
         assert!(g_cad.contains("viewer_render") && g_cad.contains("viewer_show"), "{g_cad}");
-        assert!(g_cad.contains("altium/SKILL.md"), "should include absolute altium skill path: {g_cad}");
+        // Match bundled_skill_path's single "bundled/skills" join, which retains the slash on Windows.
+        let altium_skill = home.join("bundled/skills").join("altium").join("SKILL.md");
+        assert!(g_cad.contains(&format!("`{}`", altium_skill.display())), "should include absolute altium skill path: {g_cad}");
         let sc_ok_cad = format_cad_guide(
             "ok",
             "/usr/bin/freecadcmd",
