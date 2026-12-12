@@ -442,6 +442,18 @@ mod boundary_tests {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         rt.block_on(async {
             let (hub, proj) = world().await;
+            // A valid project goal edit must stop before even creating .backplane on a copy.
+            crate::commands::start(hub.clone());
+            let (mut c, _) = hub.connect(true);
+            let read = hub.request(&mut c, &json!({"id":1,"m":"project.home","p":{"project":"p1"}})).await;
+            let snapshot = &read[0]["result"];
+            assert_eq!(snapshot["intentBytes"], 0);
+            assert!(snapshot["intentRevision"].is_string() && snapshot["root"].is_string());
+            let save = hub.request(&mut c, &json!({"id":2,"m":"project.home","p":{"project":"p1","op":"intent",
+                "revision":snapshot["intentRevision"],"intentRoot":snapshot["root"],"editor":0,"removeBytes":0,"text":"goal"}})).await;
+            assert_eq!(save[0]["result"]["error"], crate::copy::HOME_ONLY);
+            assert!(!proj.join(".backplane").exists());
+
             std::fs::write(proj.join("m.step"), "ISO-10303-21;").unwrap(); std::fs::create_dir_all(proj.join(".backplane")).unwrap();
             fn snap(d: &std::path::Path) -> Vec<(String, Vec<u8>)> { let mut v = vec![]; fn go(d: &std::path::Path, root: &std::path::Path, v: &mut Vec<(String, Vec<u8>)>) { for e in std::fs::read_dir(d).unwrap().flatten() { let p = e.path(); if p.is_dir() { go(&p, root, v) } else { v.push((p.strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap())) } } } go(d, d, &mut v); v.sort(); v }
             let before = snap(&proj);
