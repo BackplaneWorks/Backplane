@@ -155,6 +155,48 @@
    ]
   },
   {
+   "name": "settings-board-down",
+   "steps": [
+    {"pointer": "set-search"},
+    {"wait": 300},
+    {"keys": "b o a r d"},
+    {"wait": 900},
+    {"keys": "down"}
+   ],
+   "in_view": ["set-hit-0", "set-hit-1"]
+  },
+  {
+   "name": "settings-board-scroll",
+   "steps": [
+    {"keys": "down down down down down down down down down"}
+   ],
+   "in_view": ["set-hit-10"]
+  },
+  {
+   "name": "settings-board-enter",
+   "steps": [
+    {"keys": "up up up up up up up up up"},
+    {"wait": 300},
+    {"keys": "enter"},
+    {"wait": 900}
+   ],
+   "in_view": ["set-row-board-3d"],
+   "after": [{"escape": true}, {"wait": 400}, {"click": "set-adv:editors", "within": 3000}, {"wait": 400}]
+  },
+  {
+   "name": "settings-shortcut-click",
+   "steps": [
+    {"pointer": "set-search"},
+    {"wait": 300},
+    {"keys": "s h o r t c u"},
+    {"wait": 900},
+    {"pointer": "set-hit:general:1"},
+    {"wait": 900}
+   ],
+   "in_view": ["set-row-keyboard-shortcuts-this-list-outside-a-text-box-f1-anywhere-window"],
+   "after": [{"escape": true}, {"wait": 400}, {"click": "set-adv:general", "within": 3000}, {"wait": 400}]
+  },
+  {
    "name": "settings-appearance",
    "steps": [
     {
