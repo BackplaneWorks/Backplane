@@ -89,6 +89,13 @@ check(Tr.t("Cancel") == "キャンセル", "cached", "")
 Tr.lang = "en"
 check(Tr.t("Cancel") == "Cancel" && Tr.t("3 files changed") == "3 files changed", "a language change clears the cache", Tr.t("Cancel"))
 
+// A machine and thread named like catalog messages stay as written, even across a language change.
+for (tag, expected) in [("en", "‹ Moved from Home · Cancel"), ("ja", "‹ Homeから移動 · Cancel"), ("es", "‹ Movido desde Home · Cancel")] {
+    Tr.lang = tag
+    let moved = Tr.mobile_handoff_moved(machine: "Home", title: "Cancel")
+    check(moved == expected, "moved thread in \(tag)", moved)
+}
+
 // the fleet bar's lines (docs/PHONE-DATA.md, Fleet): every key the hub can send has words in each language with every value in place
 let fleetArgs: [String: String] = ["current": "2", "total": "3", "version": "0.18.2", "next": "Laptop", "machine": "Laptop", "until": "14:02", "this": "0.18.1", "min": "0.18.3"]
 for tag in ["en", "es", "ja"] {

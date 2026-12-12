@@ -2936,7 +2936,7 @@ struct DataHandoffCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Button { if let u = URL(string: "backplane://thread/\(handoff.from)") { client.openLink(u, thread: thread) } } label: {
-                    Text(handoff.fromMachine.isEmpty ? Tr.ios_handoff_from(title: handoff.title) : "‹ Moved from \(handoff.fromMachine) · \(handoff.title)")
+                    Text(handoff.fromMachine.isEmpty ? Tr.ios_handoff_from(title: handoff.title) : Tr.mobile_handoff_moved(machine: handoff.fromMachine, title: handoff.title))
                         .dmono(11).foregroundStyle(BackplaneDesign.accent).lineLimit(1)
                 }.accessibilityIdentifier("handoff.back")
                 Spacer(minLength: 0)

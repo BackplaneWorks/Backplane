@@ -6427,3 +6427,9 @@ gpui.files.ed.binary = Este archivo es binario: no tiene texto que mostrar aquí
 gpui.files.ed.table.empty = Esta tabla está vacía
 gpui.files.ed.unsaved = Sin guardar
 gpui.files.ed.unsaved.changes = ● Cambios sin guardar
+
+eda.tscircuit.cli = CLI de tscircuit
+sidebar.tabs = Pestañas
+sidebar.tabs.move.top = Mover al principio
+sidebar.tabs.move.bottom = Mover al final
+mobile.handoff.moved = ‹ Movido desde {machine} · {title}

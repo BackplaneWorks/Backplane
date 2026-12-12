@@ -366,7 +366,7 @@ struct DataPlanFloorplannerView: View {
                             if panel.status == "verified" { return "\(panel.total)/\(panel.total) verified" }
                             if panel.seed { return "\(panel.total) \(panel.total == 1 ? "route" : "routes")" }
                             if panel.awaiting > 0 { return "\(panel.awaiting) to review" }
-                            return "\(panel.done)/\(panel.total) routed"
+                            return "\(panel.done)/\(panel.total) " + Tr.k("gpui.mgmt.plan.routed")
                         }()
                         Text(countTxt)
                             .dmono(10)
@@ -584,7 +584,7 @@ struct DataPlanFloorplannerView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(title).dmono(11, bold: true).foregroundStyle(BackplaneDesign.text)
-                            Text("\(l.done)/\(l.total) routed").dmono(10).foregroundStyle(BackplaneDesign.dim)
+                            Text("\(l.done)/\(l.total) " + Tr.k("gpui.mgmt.plan.routed")).dmono(10).foregroundStyle(BackplaneDesign.dim)
                             Spacer(minLength: 4)
                             if hasAwait {
                                 Button(Tr.k("gpui.mgmt.plan.layer")) {
@@ -629,7 +629,7 @@ struct DataPlanFloorplannerView: View {
                                 Text(it.why).dmono(10).foregroundStyle(BackplaneDesign.dim).lineLimit(2)
                             }
                             if !it.problemText.isEmpty || it.state == "failed" {
-                                Text(it.problemText.isEmpty ? "Routing failed — adjust width/layer or add a note, then retry" : it.problemText)
+                                Text(it.problemText.isEmpty ? Tr.k("gpui.mgmt.plan.failedhint") : it.problemText)
                                     .dmono(10).foregroundStyle(BackplaneDesign.bad)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -645,12 +645,12 @@ struct DataPlanFloorplannerView: View {
                                         }
                                         .buttonStyle(DButton(compact: true))
                                     } else if it.state == "blocked" {
-                                        Button("Inspect blocker") {
+                                        Button(Tr.k("gpui.mgmt.plan.inspectblocker")) {
                                             selectedId = it.id; inspectorOpen = true
                                         }
                                         .buttonStyle(DButton(compact: true))
                                     } else if it.state == "failed" {
-                                        Button("Retry") {
+                                        Button(Tr.k("tools.retry")) {
                                             Task { try? await client.planApprove(pro, layer: "", ids: [it.id], approve: true) }
                                         }
                                         .buttonStyle(DButton(compact: true))

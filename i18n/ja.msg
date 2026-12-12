@@ -6450,3 +6450,9 @@ gpui.files.ed.binary = このファイルはバイナリです。表示できる
 gpui.files.ed.table.empty = この表は空です
 gpui.files.ed.unsaved = 未保存
 gpui.files.ed.unsaved.changes = ● 未保存の変更
+
+eda.tscircuit.cli = tscircuit の CLI
+sidebar.tabs = タブ
+sidebar.tabs.move.top = 先頭に移動
+sidebar.tabs.move.bottom = 末尾に移動
+mobile.handoff.moved = ‹ {machine}から移動 · {title}

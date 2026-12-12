@@ -6269,6 +6269,11 @@ gpui.files.ed.binary	This file is binary: it has no text to show here.	このフ
 gpui.files.ed.table.empty	This table is empty	この表は空です	Esta tabla está vacía
 gpui.files.ed.unsaved	Unsaved	未保存	Sin guardar
 gpui.files.ed.unsaved.changes	● Unsaved changes	● 未保存の変更	● Cambios sin guardar
+eda.tscircuit.cli	tscircuit CLI	tscircuit の CLI	CLI de tscircuit
+sidebar.tabs	Tabs	タブ	Pestañas
+sidebar.tabs.move.top	Move to top	先頭に移動	Mover al principio
+sidebar.tabs.move.bottom	Move to bottom	末尾に移動	Mover al final
+mobile.handoff.moved	‹ Moved from {machine} · {title}	‹ {machine}から移動 · {title}	‹ Movido desde {machine} · {title}
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -10149,4 +10154,7 @@ gpui.files.ed.unsaved.changes	● Unsaved changes	● 未保存の変更	● Cam
 
     /// gpui.b.files.csv.rows = {n, plural, one {# row} other {# rows}} · {cols} columns
     static func gpui_b_files_csv_rows(n: Int, cols: String) -> String { f("gpui.b.files.csv.rows", ["n": String(n), "cols": cols]) }
+
+    /// mobile.handoff.moved = ‹ Moved from {machine} · {title}
+    static func mobile_handoff_moved(machine: String, title: String) -> String { f("mobile.handoff.moved", ["machine": machine, "title": title]) }
 }
