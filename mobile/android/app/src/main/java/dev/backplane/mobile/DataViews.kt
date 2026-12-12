@@ -175,7 +175,9 @@ fun DataRoot() {
     val scaledDensity = remember(baseDensity, AppSettings.textSize) {
         androidx.compose.ui.unit.Density(baseDensity.density, AppSettings.textScaleFactor(AppSettings.textSize, baseDensity.fontScale))
     }
-    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides scaledDensity) {
+    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides scaledDensity, LocalShares provides rememberShares()) {
+    ShareOrigin { page }
+    ShareOrigin { DataClient.usingKey to (DataClient.needsRepair || DataClient.adding) }
     Box(Modifier.fillMaxSize().background(dcs.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (demoMode && (DataClient.link == null || DataClient.needsRepair) && !DataClient.adding) {
             DemoWorkspaceScreen { demoMode = false }
@@ -596,6 +598,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
     var searchOpen by remember { mutableStateOf(false) }
     var crewOpen by remember { mutableStateOf(false) }
     var tab by homeTab
+    ShareOrigin { tab to homeSecPage }
     var projMenu by remember { mutableStateOf<DProject?>(null) }
     var botDelete by remember { mutableStateOf<DataClient.Bot?>(null) }
     var roomDelete by remember { mutableStateOf<DataClient.Room?>(null) }

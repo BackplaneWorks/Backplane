@@ -79,6 +79,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     // a linked file opens where it belongs: a board or schematic in its tab, a model in Mech, anything else previewed in Files
     val fx = ext(file)
     var tab by remember { mutableStateOf(when { file.isEmpty() -> "Files"; fx == "kicad_pcb" || fx == "pcbdoc" -> "Board"; fx == "kicad_sch" || fx == "schdoc" -> "Schematic"; fx in cadExt -> "Mech"; else -> "Files" }) }
+    ShareOrigin { tab }
     var lastDesignTab by remember(thread.id) { mutableStateOf(if (ViewerRail.isSplitDesignTab(tab)) tab else "Board") }
     var target by remember { mutableStateOf<Target?>(when { fx == "kicad_pcb" || fx == "pcbdoc" -> Target("Board", file); fx == "kicad_sch" || fx == "schdoc" -> Target("Schematic", file); fx in cadExt -> Target("Mech", file); else -> null }) }
     var files by remember(thread.id) { mutableStateOf<DataClient.ProjectFiles?>(null) }
@@ -1519,6 +1520,7 @@ private fun FilesTab(
     var err by remember { mutableStateOf("") }
     var preview by remember { mutableStateOf<String?>(start.ifEmpty { null }) }
     var previewLine by remember { mutableStateOf(startLine) }
+    ShareOrigin { dir to preview }
     LaunchedEffect(thread.id, dir, refreshKey) {
         if (list == null) err = ""
         runCatching { DataClient.entries(thread.id, dir) }
@@ -1593,7 +1595,8 @@ private fun FilePreview(thread: DThread, path: String, line: Int = 0, close: () 
             val ctx = androidx.compose.ui.platform.LocalContext.current
             DBtn(Msg.android_download_button, false, modifier = Modifier.testTag("preview.download")) { Downloads.project(ctx, thread.id, path) }
             // the OS share sheet with the file itself (Open in / Share)
-            bytes?.let { b -> DBtn(Msg.android_files_share, false, modifier = Modifier.padding(start = 6.dp).testTag("preview.share")) { Downloads.shareFile(ctx, path.substringAfterLast('/'), b) } }
+            val shares = LocalShares.current
+            bytes?.let { b -> DBtn(Msg.android_files_share, false, modifier = Modifier.padding(start = 6.dp).testTag("preview.share")) { shares.send(path.substringAfterLast('/'), { bytes === b }) { b.inputStream() } } }
         }
         DLine()
         val b = bytes
