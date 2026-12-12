@@ -33,7 +33,7 @@ pub fn check(m: &crate::model::Model, store: &crate::store::Store, thread: &str,
     if thread.contains('~') { return Err(ELSEWHERE) }
     let Some(th) = m.threads.get(thread).filter(|t| !t.deleted) else { return Err("unknown thread") };
     if msg.is_empty() { return Err(NO_MESSAGE) }
-    let ents = m.own_ents(thread);
+    let ents = m.own_ents_snap(thread).read();
     check_ents(th, &ents, store, msg)
 }
 
@@ -61,11 +61,12 @@ fn prompt_line_ents(ents: &[crate::model::Ent], store: &crate::store::Store, bef
 pub async fn delete_message(hub: &Arc<Hub>, thread: &str, msg: &str) -> Result<(), String> {
     if thread.contains('~') { return Err(ELSEWHERE.to_string()) }
     if msg.is_empty() { return Err(NO_MESSAGE.to_string()) }
-    let (th, ents) = {
+    let (th, snap) = {
         let m = hub.model().await;
         let Some(th) = m.threads.get(thread).filter(|t| !t.deleted).cloned() else { return Err("unknown thread".to_string()) };
-        (th, m.own_ents(thread))
+        (th, m.own_ents_snap(thread))
     };
+    let ents = snap.read();
     let role = check_ents(&th, &ents, &hub.store, msg).map_err(str::to_string)?;
     hub.commit(&json!({"$":"MessageDeleted","thread":thread,"msg":msg,"role":role,"at":now_s()})).await.map_err(|_| "store write failed".to_string())?;
     Ok(())

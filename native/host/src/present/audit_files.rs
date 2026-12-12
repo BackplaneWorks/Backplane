@@ -10,10 +10,11 @@ pub mod watch_dir { pub fn touch(_root: &str, _dir: &str, _sig: u64) {} pub fn s
 /// Pure version wire encoder matching `files/rv.rs` `hist_git`.
 pub mod rv { pub fn hist_git(g: &str, c: &str, top: &str, rel: &str) -> String { format!("git\t{g}\t{c}\t{}\t{top}/{rel}", top.chars().count()) } pub struct ProbeBudget; impl ProbeBudget { pub fn new(_: std::time::Duration) -> Self { ProbeBudget } } pub const PROBE_BUDGET: std::time::Duration = std::time::Duration::from_secs(4); pub fn version_has_file_in(_: &ProbeBudget, _: &str, _: &str, _: &str) -> bool { false } }
 /// The audit reads no project folders: a thread's design is shown from the folder it names.
-pub mod kicad { pub mod checkrun { pub fn open_findings(_: &str) -> (usize, bool) { (0, false) } } pub mod canonical { pub fn design_root(root: &str) -> String { root.to_string() } } pub mod gerber { pub use super::super::gerber_names::*; } pub mod embed { pub fn resolve_pro(_: &str) -> Result<String, String> { Err(String::new()) } pub fn rail_simulation(_: &str) -> Option<&'static str> { None } pub fn runtime_picture(_: &str, _: &str) -> serde_json::Value { serde_json::Value::Null } pub fn session_state(_: &str) -> serde_json::Value { serde_json::Value::Null } } pub mod project { pub const PROJECT_SETTING_PREFIX: &str = "eda.project."; pub struct Files { pub pcb: String, pub sch: String }
-    #[derive(Default)] pub struct Backends { pub available: Vec<&'static str>, pub active: &'static str }
-    pub fn read(_: &str) -> Files { Files { pcb: String::new(), sch: String::new() } }
+pub mod kicad { pub mod checkrun { pub fn open_findings(_: &str) -> (usize, bool) { (0, false) } } pub mod canonical { pub fn design_root(root: &str) -> String { root.to_string() } } pub mod gerber { pub use super::super::gerber_names::*; } pub mod embed { pub fn resolve_pro(_: &str) -> Result<String, String> { Err(String::new()) } pub fn rail_simulation(_: &str) -> Option<&'static str> { None } pub fn runtime_picture(_: &str, _: &str) -> serde_json::Value { serde_json::Value::Null } pub fn session_state(_: &str) -> serde_json::Value { serde_json::Value::Null } } pub mod project { pub const PROJECT_SETTING_PREFIX: &str = "eda.project."; #[derive(Clone)] pub struct Files { pub pro: String, pub pcb: String, pub sch: String }
+    #[derive(Default, Clone)] pub struct Backends { pub available: Vec<&'static str>, pub active: &'static str }
+    pub fn read(_: &str) -> Files { Files { pro: String::new(), pcb: String::new(), sch: String::new() } }
     pub fn backends(_: &str) -> Backends { Backends::default() }
+    pub fn backend_gen() -> u64 { 0 }
     pub fn is_altium(_: &Files) -> bool { false } } pub use super::follow_real as follow; pub use super::watch; }
 #[path="../kicad/follow.rs"] #[allow(dead_code)] pub mod follow_real;
 /// What follow.rs's embedded-KiCad part reaches for (its `super::`): the audit has no KiCad, so no pane holds one and nothing is sent.

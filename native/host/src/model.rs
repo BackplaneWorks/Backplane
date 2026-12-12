@@ -390,6 +390,24 @@ impl TailEntsSnap {
     }
 }
 
+/// Snapshot of a thread's `own` slice taken under `model.read()` so `DiskModel` preads run outside the lock.
+pub(crate) struct OwnEntsSnap {
+    disk: Option<std::sync::Arc<DiskModel>>,
+    own_disk: Option<DiskSlice>,
+    own_ram: Vec<Ent>,
+}
+impl OwnEntsSnap {
+    /// Materialize the thread's own entries (oldest first) outside `model.read()`.
+    pub(crate) fn read(self) -> Vec<Ent> {
+        let mut own = match (&self.disk, self.own_disk) {
+            (Some(d), Some(s)) => d.read_slice(s),
+            _ => Vec::new(),
+        };
+        own.extend_from_slice(&self.own_ram);
+        own
+    }
+}
+
 fn page_picks_from_slices(own: &[Ent], sent: &[Ent], before: u64, seq_at: u64, limit: usize) -> PagePicks {
     let cap = limit.min(32);
     let lim = cap + LOOKAHEAD;
@@ -905,6 +923,16 @@ impl Model {
             own_disk,
             own_tail: self.own.get(thread).cloned().unwrap_or_default(),
             n,
+        }
+    }
+
+    /// Pure in-memory snapshot of a thread's `own` slice for `own_ents` outside `model.read()`.
+    pub(crate) fn own_ents_snap(&self, thread: &str) -> OwnEntsSnap {
+        let own_disk = if self.own_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.own.get(thread).copied()) };
+        OwnEntsSnap {
+            disk: self.disk.as_ref().map(std::sync::Arc::clone),
+            own_disk,
+            own_ram: self.own.get(thread).cloned().unwrap_or_default(),
         }
     }
 
@@ -1431,5 +1459,56 @@ mod tests {
                 assert_eq!(older_got.above, older_direct.above);
             }
         }
+    }
+
+    #[test]
+    fn own_ents_snap_matches_own_ents_and_avoids_pread_under_lock_bench() {
+        let dir = crate::plat::tmp::dir("model-own-ents-snap");
+        let s = Store::open(&dir.join("events.jsonl")).unwrap();
+        let mut lines = vec![
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":1}).to_string(),
+        ];
+        for i in 0..5000u64 {
+            lines.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i}"),"role":"user","text":"x","at":10 + i}).to_string());
+        }
+        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        s.append_many(&line_refs).unwrap();
+        let m0 = Model::build(&s).unwrap();
+        assert!(m0.save(&s).unwrap());
+        let mut loaded = Model::load(&s).expect("checkpoint loaded");
+        assert!(loaded.disk.is_some());
+        // Append 200 RAM-tail entries after checkpoint so both disk + RAM paths are exercised.
+        let mut tail_lines = Vec::new();
+        for i in 5000..5200u64 {
+            tail_lines.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i}"),"role":"user","text":"y","at":10 + i}).to_string());
+        }
+        let start_seq = s.len();
+        let tail_refs: Vec<&str> = tail_lines.iter().map(String::as_str).collect();
+        s.append_many(&tail_refs).unwrap();
+        for (i, line) in tail_lines.iter().enumerate() {
+            loaded.apply_line((start_seq + i + 1) as u32, line);
+        }
+
+        let t_direct = std::time::Instant::now();
+        let direct = loaded.own_ents("t1");
+        let direct_us = t_direct.elapsed().as_micros();
+
+        let t_snap = std::time::Instant::now();
+        let snap = loaded.own_ents_snap("t1");
+        let snap_us = t_snap.elapsed().as_micros();
+        let got = snap.read();
+        let total_us = t_snap.elapsed().as_micros();
+
+        assert_eq!(got.len(), 5200);
+        assert_eq!(got, direct);
+        eprintln!("MODEL_OWN_ENTS_SNAP_BENCH (5200 ents): direct_under_lock={direct_us}us snap_under_lock={snap_us}us total_off_lock={total_us}us");
+
+        // Also verify parity after MessageDeleted materializes `own` into RAM (`own_mat`).
+        let del = json!({"$":"MessageDeleted","thread":"t1","msg":"m10","role":"user","at":99999}).to_string();
+        let seq = s.len() + 1;
+        s.append(&del).unwrap();
+        loaded.apply_line(seq as u32, &del);
+        loaded.settle(&s);
+        assert_eq!(loaded.own_ents_snap("t1").read(), loaded.own_ents("t1"));
     }
 }

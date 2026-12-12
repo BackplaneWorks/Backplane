@@ -271,9 +271,10 @@ pub async fn latest<F>(key: String, work: F) -> Option<Value> where F: std::futu
     out
 }
 
-/// A thread's entries read off the log (the model's lock held only to copy their places).
+/// A thread's entries read off the log (the model's lock held only to snapshot disk handles + RAM tail).
 async fn entries(hub: &Arc<Hub>, thread: &str) -> Vec<Src> {
-    let ents = hub.model().await.own_ents(thread);
+    let snap = { hub.model().await.own_ents_snap(thread) };
+    let ents = snap.read();
     let mut out = Vec::with_capacity(ents.len());
     for e in ents {
         let Ok(l) = hub.store.get(e.seq as usize - 1) else { continue };

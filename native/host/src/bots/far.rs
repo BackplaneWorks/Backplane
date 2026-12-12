@@ -8,7 +8,7 @@
 //! `name@<mid>` (the machine id, `mesh.rs`: a link id is made per pair, so a third machine cannot be named by one). Every machine with members in a room is sent its changes and
 //! posts directly by the machine they happen on (a full mesh, no relay); a state a machine already holds is not applied again, so nothing loops. A post is logged on the receiving machine as from `name@<machine>` and heard by that machine's members; it is never sent back (a post from `x@y` is not forwarded).
 //! Nothing here is accepted from a link that is not the owner's own (the route refuses it first).
-use super::{post::RoomRef, rpc::{now_s, Bots}, world::World};
+use super::{post::RoomRef, rpc::{now_s, Bots}};
 use crate::api::Observer;
 use crate::hub::Hub;
 use serde_json::{json, Value};
@@ -250,9 +250,8 @@ impl Bots {
         Ok(())
     }
     /// room_join / room_leave: this bot, or (with `machine`) asked of the machine the room lives on
-    pub(super) async fn far_membership(&self, w: &World, bot_name: &str, join: bool, room: &str, machine: &str) -> Result<(), String> {
+    pub(super) async fn far_membership(&self, bot_name: &str, join: bool, room: &str, machine: &str) -> Result<(), String> {
         let Some(link) = self.machine_link(machine) else { return Err(format!("no linked machine called {machine} (see bot_list)")) };
-        let _ = w;
         match self.far_send(&link, if join { "bots.room_join" } else { "bots.room_leave" }, json!({"room":room,"bot":bot_name})).await {
             Some((200, _)) => Ok(()),
             Some((c, t)) => Err(format!("that machine did not take it ({c}): {}", t.chars().take(120).collect::<String>())),
