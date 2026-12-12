@@ -1446,6 +1446,185 @@ async fn codex_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Te
     assert!(log_from(&hub, from).await.iter().any(|e| is(e, "MessagePosted") && e["text"] == "more" && e["role"] == "user"));
     until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await; assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2, "steered: a new process"); ag.shutdown();
 }
+/// #2382: steering a running Codex turn must wait for the stopped process to exit (and release its writer lock)
+/// before spawning `codex exec resume`, so the resume succeeds on its first attempt with zero writer-lock conflicts.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")] async fn steering_a_codex_turn_waits_for_old_process_to_release_writer_lock() {
+    let mut sd = dir("cx-lock-wait");
+    let lock = sd.join("writer.lock");
+    let conflict = sd.join("conflict.log");
+    let standin = format!(
+        "#!/bin/sh\n\
+         case \"$1\" in --version) echo 'codex-cli 0.177.1'; exit 0;; esac\n\
+         prev=; res=; last=\n\
+         for a in \"$@\"; do [ \"$prev\" = resume ] && res=$a; prev=$a; last=$a; done\n\
+         if [ \"$last\" = \"-\" ]; then last=$(cat); fi\n\
+         LOCK='{}'\n\
+         CONFLICT='{}'\n\
+         if [ -n \"$res\" ]; then\n\
+           if [ -f \"$LOCK\" ]; then\n\
+             echo \"conflict pid=$$\" >> \"$CONFLICT\"\n\
+             echo \"ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread $res already has an active writer\" >&2\n\
+             exit 1\n\
+           fi\n\
+           case \"$last\" in *slow*)\n\
+             trap 'sleep 0.25; rm -f \"$LOCK\"; exit 0' TERM\n\
+             echo $$ > \"$LOCK\"\n\
+             echo '{{\"type\":\"thread.started\",\"thread_id\":\"'\"$res\"'\"}}'\n\
+             echo '{{\"type\":\"item.delta\",\"text\":\"working again\"}}'\n\
+             while :; do sleep 0.05; done\n\
+             ;;\n\
+           esac\n\
+           echo '{{\"type\":\"thread.started\",\"thread_id\":\"'\"$res\"'\"}}'\n\
+           echo '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"i2\",\"type\":\"agent_message\",\"text\":\"resumed ok\"}}}}'\n\
+           echo '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":10,\"cached_input_tokens\":0,\"output_tokens\":5}}}}'\n\
+           exit 0\n\
+         fi\n\
+         trap 'sleep 0.25; rm -f \"$LOCK\"; exit 0' TERM\n\
+         echo $$ > \"$LOCK\"\n\
+         echo '{{\"type\":\"thread.started\",\"thread_id\":\"cs-lock\"}}'\n\
+         echo '{{\"type\":\"item.delta\",\"text\":\"working\"}}'\n\
+         while :; do sleep 0.05; done\n",
+        lock.display(),
+        conflict.display()
+    );
+    script(&sd, "codex", &standin);
+    let (hub, ag, h, w) = start("cx-lock-wait", |w| codex_log(w), |_| Cli::standin(&sd)).await;
+    sd.keep(h); sd.keep(w);
+    let from = len(&hub).await;
+    let d0 = ag.stats.deltas.load(Relaxed);
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"first turn"})).await;
+    let end = Instant::now() + Duration::from_secs(30);
+    while (ag.stats.deltas.load(Relaxed) == d0 || !lock.exists()) && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(lock.exists(), "first codex turn never acquired writer lock");
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"steer while locked"})).await;
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    assert!(ev.iter().any(|e| turn_is(e, "completed")), "steered turn must complete: {ev:?}");
+    assert!(!ev.iter().any(|e| turn_is(e, "failed")), "must not fail: {ev:?}");
+    assert!(!conflict.exists(), "resume started before stopped process released its writer lock: {:?}", std::fs::read_to_string(&conflict));
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2, "must succeed on first resume spawn without needing retries");
+
+    // Also verify explicit interrupt returns immediately (non-blocking Stop button) while the next turn still waits for lock release.
+    let from2 = len(&hub).await;
+    let d1 = ag.stats.deltas.load(Relaxed);
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"slow again"})).await;
+    let end = Instant::now() + Duration::from_secs(30);
+    while (ag.stats.deltas.load(Relaxed) == d1 || !lock.exists()) && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(lock.exists(), "restarted slow turn never acquired writer lock");
+    let t_int = Instant::now();
+    rpc(&hub, "turn.interrupt", json!({"thread":T1})).await;
+    assert!(t_int.elapsed() < Duration::from_millis(200), "turn.interrupt must not stall waiting for SIGTERM cleanup: {:?}", t_int.elapsed());
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"resume right after interrupt"})).await;
+    let ev2 = until(&hub, from2, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    assert!(ev2.iter().any(|e| turn_is(e, "completed")), "resume after interrupt must complete: {ev2:?}");
+    assert!(!conflict.exists(), "resume after interrupt started before stopped process released its writer lock: {:?}", std::fs::read_to_string(&conflict));
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 4);
+    ag.shutdown();
+}
+/// #2382: safety-net bounded retry when `codex exec resume` still hits a transient `"already has an active writer"`
+/// conflict (via stderr or `turn.failed` JSON), and bounded failure without clearing the session when persistent.
+#[tokio::test(flavor = "multi_thread")] async fn codex_resume_retries_active_writer_conflict_with_bound() {
+    let run_case = |name: &'static str, mode: &'static str, fail_n: u32| async move {
+        let mut sd = dir(name);
+        let count_file = sd.join("attempts");
+        let resumes_file = sd.join("resumes");
+        let standin = format!(
+            "#!/bin/sh\n\
+             case \"$1\" in --version) echo 'codex-cli 0.177.1'; exit 0;; esac\n\
+             prev=; res=; last=\n\
+             for a in \"$@\"; do [ \"$prev\" = resume ] && res=$a; prev=$a; last=$a; done\n\
+             if [ \"$last\" = \"-\" ]; then last=$(cat); fi\n\
+             CF='{}'\n\
+             RF='{}'\n\
+             n=0; [ -f \"$CF\" ] && n=$(cat \"$CF\"); n=$((n + 1)); echo \"$n\" > \"$CF\"\n\
+             echo \"resume=$res\" >> \"$RF\"\n\
+             if [ \"$n\" -le {fail_n} ]; then\n\
+               if [ '{mode}' = 'json' ]; then\n\
+                 printf '%s\\n' '{{\"type\":\"turn.failed\",\"error\":{{\"message\":\"thread-store conflict: thread '\"$res\"' already has an active writer\"}}}}'\n\
+               else\n\
+                 echo \"ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread $res already has an active writer\" >&2\n\
+               fi\n\
+               exit 1\n\
+             fi\n\
+             echo '{{\"type\":\"thread.started\",\"thread_id\":\"'\"$res\"'\"}}'\n\
+             echo '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"i'\"$n\"'\",\"type\":\"agent_message\",\"text\":\"recovered\"}}}}'\n\
+             echo '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":10,\"cached_input_tokens\":0,\"output_tokens\":5}}}}'\n",
+            crate::plat::fs::script_path(&count_file),
+            crate::plat::fs::script_path(&resumes_file),
+        );
+        script(&sd, "codex", &standin);
+        let (hub, ag, h, w) = start(
+            name,
+            |w| codex_log(w) + &format!("{{\"$\":\"SessionSet\",\"id\":\"{T1}\",\"session\":\"S-lock\",\"at\":1700000050}}\n"),
+            |_| Cli::standin(&sd),
+        ).await;
+        sd.keep(h); sd.keep(w);
+        let from = len(&hub).await;
+        rpc(&hub, "turn.start", json!({"thread":T1,"text":"keep going"})).await;
+        let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+        let spawns = ag.stats.procs_spawned.load(Relaxed);
+        let resumes = std::fs::read_to_string(&resumes_file).unwrap_or_default();
+        let sess = ag.world().await.threads.get(T1).unwrap().session.clone();
+        ag.shutdown();
+        (ev, spawns, resumes, sess)
+    };
+
+    // 1. Transient stderr conflict (2 failures, succeeds on 3rd attempt): completes with zero error rows, session kept.
+    let (ev, spawns, resumes, sess) = run_case("cx-wl-stderr", "stderr", 2).await;
+    assert!(ev.iter().any(|e| turn_is(e, "completed")), "stderr conflict should recover: {ev:?}");
+    assert!(!ev.iter().any(|e| turn_is(e, "failed")), "must not emit failed turn: {ev:?}");
+    assert!(!ev.iter().any(|e| is(e, "ActivityLogged") && e["tone"] == "error"), "must not emit transient error row: {ev:?}");
+    assert_eq!(spawns, 3, "1 initial + 2 retries");
+    assert_eq!(resumes.lines().collect::<Vec<_>>(), vec!["resume=S-lock"; 3], "must keep resuming S-lock");
+    assert_eq!(sess, "S-lock", "session id must stay intact");
+
+    // 2. Transient JSON turn.failed conflict (1 failure, succeeds on 2nd attempt): completes with zero error rows.
+    let (ev, spawns, resumes, sess) = run_case("cx-wl-json", "json", 1).await;
+    assert!(ev.iter().any(|e| turn_is(e, "completed")), "json conflict should recover: {ev:?}");
+    assert!(!ev.iter().any(|e| is(e, "ActivityLogged") && e["tone"] == "error"), "must not emit transient error row: {ev:?}");
+    assert_eq!(spawns, 2, "1 initial + 1 retry");
+    assert_eq!(resumes.lines().collect::<Vec<_>>(), vec!["resume=S-lock"; 2]);
+    assert_eq!(sess, "S-lock");
+
+    // 3. Persistent conflict: stops after 1 + WRITER_LOCK_RETRIES attempts and fails cleanly without dropping session.
+    let (ev, spawns, resumes, sess) = run_case("cx-wl-persist", "stderr", 99).await;
+    assert!(ev.iter().any(|e| turn_is(e, "failed")), "persistent conflict must eventually fail: {ev:?}");
+    assert_eq!(spawns, u64::from(1 + WRITER_LOCK_RETRIES), "bounded at 1 + WRITER_LOCK_RETRIES");
+    assert_eq!(resumes.lines().count(), (1 + WRITER_LOCK_RETRIES) as usize);
+    assert_eq!(sess, "S-lock", "writer lock conflict must not wipe thread session");
+
+    // 4. Interrupt during pending retry backoff cancels the scheduled retry (no phantom spawn after Stop).
+    let mut sd = dir("cx-wl-cancel");
+    let standin = "#!/bin/sh\n\
+        case \"$1\" in --version) echo 'codex-cli 0.177.1'; exit 0;; esac\n\
+        echo \"ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread S-lock already has an active writer\" >&2\n\
+        exit 1\n";
+    script(&sd, "codex", standin);
+    let (hub, ag, h, w) = start(
+        "cx-wl-cancel",
+        |w| codex_log(w) + &format!("{{\"$\":\"SessionSet\",\"id\":\"{T1}\",\"session\":\"S-lock\",\"at\":1700000050}}\n"),
+        |_| Cli::standin(&sd),
+    ).await;
+    sd.keep(h); sd.keep(w);
+    let from = len(&hub).await;
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"cancel retry"})).await;
+    let end = Instant::now() + Duration::from_secs(10);
+    while ag.stats.procs_exited.load(Relaxed) < 1 && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    rpc(&hub, "turn.interrupt", json!({"thread":T1})).await;
+    let ev = until(&hub, from, 10, |ev| ev.iter().any(|e| turn_is(e, "interrupted"))).await;
+    assert!(ev.iter().any(|e| turn_is(e, "interrupted")), "turn should be interrupted: {ev:?}");
+    let after_int = ag.stats.procs_spawned.load(Relaxed);
+    assert!(after_int <= 2, "interrupt arrived while retry backoff was pending (got {after_int} spawns)");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), after_int, "pending WriterLockRetry timer must not spawn after interrupt");
+    ag.shutdown();
+}
 
 // ---- the hub is SIGKILLed with agents alive ----
 /// Not a test by itself: run as a child by the SIGKILL test. A mini hub: it starts a Codex-like agent whose shell leaves a background `sleep`, prints the pids, and waits to be killed.

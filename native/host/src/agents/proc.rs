@@ -823,13 +823,120 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     tokio::spawn(async move {
         let st = child.wait().await; // always reaped
         drop(keep); // the files it read at its start
+        if pid > 0 { crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); } // the group: anything the agent left behind (also closes inherited stderr pipes so `tail` finishes promptly)
+        unwatch_group(pid);
         let err = tail.await.unwrap_or_default();
         let e = match st { Ok(s) => Exit { code: s.code(), signal: crate::plat::proc::signal(&s), stderr: err }, Err(e) => Exit { code: None, signal: None, stderr: e.to_string() } };
-        if pid > 0 { crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); } // the group: anything the agent left behind
-        unwatch_group(pid);
         let _ = exit_tx.send(e);
     });
     Ok(Proc { pid, input: in_tx, lines: out_rx, exit: exit_rx })
+}
+
+/// Bounded wait after escalating to SIGKILL in [`Stopping::wait`] (guards against uninterruptible D-state).
+pub const KILL_WAIT_CAP: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// In-flight termination of a spawned agent process group ([`begin_terminate`] -> [`Stopping::wait_mut`]).
+/// If dropped before termination finishes, still schedules the SIGKILL fallback for the remaining grace window.
+pub struct Stopping {
+    pid: u32,
+    exit: Option<oneshot::Receiver<Exit>>,
+    grace_deadline: std::time::Instant,
+    kill_deadline: Option<std::time::Instant>,
+    watched: bool,
+    armed: bool,
+    exited: bool,
+}
+
+impl Stopping {
+    /// Cancel-safe wait (bounded by `grace`, then SIGKILL + [`KILL_WAIT_CAP`], non-blocking to the async runtime)
+    /// for the stopped child process to exit and be reaped.
+    /// Returns `true` if the child exited (or was already gone), `false` if no exit handle was available
+    /// for a live process or it was still not reaped within [`KILL_WAIT_CAP`] after SIGKILL.
+    pub async fn wait_mut(&mut self) -> bool {
+        let Some(ref mut exit) = self.exit else {
+            return self.exited;
+        };
+        if self.kill_deadline.is_none() {
+            let rem = self.grace_deadline.saturating_duration_since(std::time::Instant::now());
+            if tokio::time::timeout(rem, &mut *exit).await.is_ok() {
+                self.exit = None;
+                self.armed = false;
+                self.exited = true;
+                return true;
+            }
+            if self.watched && is_watched(self.pid) {
+                crate::plat::proc::kill_group(self.pid, crate::plat::proc::KILL);
+            }
+            self.armed = false;
+            self.kill_deadline = Some(std::time::Instant::now() + KILL_WAIT_CAP);
+        }
+        let rem = self.kill_deadline.unwrap().saturating_duration_since(std::time::Instant::now());
+        let ok = tokio::time::timeout(rem, &mut *exit).await.is_ok();
+        self.exit = None;
+        self.exited = ok;
+        ok
+    }
+
+    #[cfg(test)]
+    pub async fn wait(mut self) -> bool {
+        self.wait_mut().await
+    }
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        if !self.armed || !self.watched || self.pid == 0 { return }
+        self.armed = false;
+        let pid = self.pid;
+        let rem = self.grace_deadline.saturating_duration_since(std::time::Instant::now());
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            h.spawn(async move {
+                if !rem.is_zero() { tokio::time::sleep(rem).await; }
+                if is_watched(pid) {
+                    crate::plat::proc::kill_group(pid, crate::plat::proc::KILL);
+                }
+            });
+        } else if is_watched(pid) {
+            crate::plat::proc::kill_group(pid, crate::plat::proc::KILL);
+        }
+    }
+}
+
+/// Starts terminating `pid`'s process group (SIGTERM) without waiting, returning a [`Stopping`] handle
+/// whose [`Stopping::wait_mut`] waits cleanly for `exit` (bounded by `grace` + SIGKILL).
+/// If `exit` has already resolved (process reaped) or `pid` is no longer watched in `LIVE_GROUPS`,
+/// no signal is sent (avoiding PID-reuse kills); if `exit` is still `Some` while the waiter finishes
+/// draining stderr, `wait_mut` still awaits `exit` without signaling.
+pub fn begin_terminate(pid: u32, mut exit: Option<oneshot::Receiver<Exit>>, grace: std::time::Duration) -> Stopping {
+    let now = std::time::Instant::now();
+    if pid == 0 {
+        return Stopping { pid: 0, exit: None, grace_deadline: now, kill_deadline: None, watched: false, armed: false, exited: true };
+    }
+    if let Some(ref mut rx) = exit {
+        match rx.try_recv() {
+            Ok(_) | Err(oneshot::error::TryRecvError::Closed) => {
+                return Stopping { pid, exit: None, grace_deadline: now, kill_deadline: None, watched: false, armed: false, exited: true };
+            }
+            Err(oneshot::error::TryRecvError::Empty) => {}
+        }
+        let watched = is_watched(pid);
+        if watched {
+            crate::plat::proc::kill_group(pid, crate::plat::proc::TERM);
+        }
+        return Stopping { pid, exit, grace_deadline: now + grace, kill_deadline: None, watched, armed: watched, exited: false };
+    }
+    if is_watched(pid) {
+        terminate(pid, grace);
+        Stopping { pid, exit: None, grace_deadline: now + grace, kill_deadline: None, watched: true, armed: false, exited: false }
+    } else {
+        Stopping { pid, exit: None, grace_deadline: now, kill_deadline: None, watched: false, armed: false, exited: true }
+    }
+}
+
+/// Ask the process group to end (SIGTERM) and wait cleanly for it to exit (bounded by `grace` + SIGKILL).
+#[cfg(test)]
+pub async fn terminate_and_wait(pid: u32, exit: Option<oneshot::Receiver<Exit>>, grace: std::time::Duration) -> bool {
+    begin_terminate(pid, exit, grace).wait().await
 }
 
 /// Ask the process group to end; SIGKILL follows after `grace` if it is still there.
@@ -1216,6 +1323,65 @@ mod tests {
         assert!(e.signal.is_some() || e.code.is_some());
         for _ in 0..50 { if !alive(kid) { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
         assert!(!alive(kid), "the child's own child outlived it"); assert!(!alive(p.pid));
+    }
+    #[cfg(unix)]
+    #[tokio::test] async fn terminate_and_wait_waits_for_clean_sigterm_exit() {
+        let d = dir("wait-term");
+        let cleaned = d.join("cleaned");
+        let sh = script(
+            &d,
+            "polite",
+            &format!(
+                "trap 'sleep 0.15; echo done > \"{}\"; exit 0' TERM\necho ready\nwhile :; do sleep 0.05; done",
+                cleaned.display()
+            ),
+        );
+        let mut p = spawn(&sh, &[], &d, None, &[]).unwrap();
+        assert_eq!(p.lines.recv().await.unwrap(), "ready");
+        let t0 = std::time::Instant::now();
+        let exited = terminate_and_wait(p.pid, Some(p.exit), std::time::Duration::from_secs(2)).await;
+        assert!(exited, "expected clean exit before grace");
+        assert_eq!(std::fs::read_to_string(&cleaned).unwrap_or_default().trim(), "done", "SIGTERM cleanup must finish before terminate_and_wait returns");
+        assert!(!alive(p.pid), "process must be reaped");
+        assert!(t0.elapsed() < std::time::Duration::from_millis(1500), "must return promptly once reaped, not wait out full grace: {:?}", t0.elapsed());
+    }
+    #[cfg(unix)]
+    #[tokio::test] async fn terminate_and_wait_escalates_to_sigkill_after_grace() {
+        let d = dir("wait-kill");
+        let sh = script(&d, "stubborn", "trap '' TERM\necho ready\nwhile :; do sleep 0.05; done");
+        let mut p = spawn(&sh, &[], &d, None, &[]).unwrap();
+        assert_eq!(p.lines.recv().await.unwrap(), "ready");
+        let t0 = std::time::Instant::now();
+        let exited = terminate_and_wait(p.pid, Some(p.exit), std::time::Duration::from_millis(250)).await;
+        assert!(exited, "expected SIGKILL escalation and reap");
+        assert!(t0.elapsed() >= std::time::Duration::from_millis(200), "must observe grace window before SIGKILL: {:?}", t0.elapsed());
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "must not hang past SIGKILL: {:?}", t0.elapsed());
+        assert!(!alive(p.pid), "process must be gone");
+    }
+    #[tokio::test] async fn begin_terminate_skips_signaling_already_exited_process() {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Exit { code: Some(0), signal: None, stderr: String::new() });
+        let t0 = std::time::Instant::now();
+        let exited = begin_terminate(u32::MAX - 9, Some(rx), std::time::Duration::from_secs(2)).wait().await;
+        assert!(exited, "already-resolved exit returns true immediately");
+        assert!(t0.elapsed() < std::time::Duration::from_millis(100));
+        // Unwatched PID with no exit receiver returns immediately without signaling
+        assert!(begin_terminate(u32::MAX - 9, None, std::time::Duration::from_secs(2)).wait().await);
+    }
+    #[cfg(unix)]
+    #[tokio::test] async fn stopping_drop_still_escalates_to_sigkill_after_grace() {
+        let d = dir("wait-drop");
+        let sh = script(&d, "stubborn", "trap '' TERM\necho ready\nwhile :; do sleep 0.05; done");
+        let mut p = spawn(&sh, &[], &d, None, &[]).unwrap();
+        assert_eq!(p.lines.recv().await.unwrap(), "ready");
+        let pid = p.pid;
+        // Dropping `Stopping` without calling `wait` must still schedule the SIGKILL fallback.
+        drop(begin_terminate(pid, Some(p.exit), std::time::Duration::from_millis(200)));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while alive(pid) && std::time::Instant::now() < end {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(!alive(pid), "dropped Stopping handle failed to SIGKILL stubborn child");
     }
     /// A group whose leader prints "ready" once its TERM trap is set; a thread reaps it (in the hub the reaper is never the agents' parent, so it never holds a zombie).
     #[cfg(unix)]
