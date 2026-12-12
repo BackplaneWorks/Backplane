@@ -228,6 +228,7 @@ pub struct SettingsUi { pub accounts: bool, pub nav: Vec<(String, String)>, /** 
     /** the Keyboard page of this device */ pub keys: bool, /** the Hubs page of this device */ pub hubs: bool, /** the Permissions grants page */ pub permissions: bool, /** the pages whose Advanced fold is open (while the app runs) */ pub adv: HashSet<String>,
     /** the rows' scroll: a page opens at its top */ pub scroll: ScrollHandle, /** the hub page last shown (its title), to tell when it changes */ pub shown: String,
     /** the search's results highlighted by Up and Down (Enter opens it) */ pub hit: usize, /** a result or a page was opened since the search last changed: the page shows, not the results */ pub landed: bool,
+    /** Measure the highlighted hit or destination once, leaving manual scrolling alone on later frames. */ reveal: std::cell::Cell<bool>,
     /** a result pressed: its page, label and which row of that label it is, until the page draws it (`land`) */ pub pending: Option<(String, String, usize)>,
     /** the row a result led to, lit for `LIT_MS` */ pub lit: Option<(String, String, usize)>, lit_gen: u64, /** where the page was scrolled when the results took its place */ page_at: Option<Point<Pixels>>,
     /** the shortcut whose button was pressed, waiting for the keys typed for it (`recorded`) */ pub rec: Option<String>, /** a chord refused for a shortcut: its id and why, its row's note until the next press */ pub rec_note: Option<(String, String)>,
@@ -778,7 +779,7 @@ fn sync_nav(this: &mut Backplane, rows: &[Row], cx: &mut Context<Backplane>) {
             ComposerEvent::PopupMove(d) => {
                 let n = results(this).len(); let ui = &mut this.screens.settings_ui;
                 if n == 0 || !results_shown(ui) { return }
-                ui.hit = (ui.hit as i32 + d).clamp(0, n as i32 - 1) as usize; ui.scroll.scroll_to_item(1 + ui.hit); cx.notify();
+                ui.hit = (ui.hit as i32 + d).clamp(0, n as i32 - 1) as usize; ui.reveal.set(true); cx.notify();
             }
             _ => {}
         }).detach();
@@ -834,7 +835,7 @@ fn send_field(this: &mut Backplane, f: &Field, cx: &mut Context<Backplane>) {
 fn nav_el_id(id: &str) -> String { format!("set-nav-{id}") }
 /// Send every field's pending (coalesced) text now: called before any button action, so a fast press never overtakes the last keystrokes.
 /// A hub page of the nav, chosen (a click, or the e2e `click` on `set-nav:<page>`): what is typed goes first, then the hub is asked for the page.
-pub fn go_page(this: &mut Backplane, p: &str) { flush_fields(this); this.screens.focus_settings = true; let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = false; ui.hubs = false; ui.accounts = false; ui.permissions = false; ui.page = p.to_string(); ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui); let _ = this.tx.try_send(Command::Action("settings-page".into(), p.to_string()));
+pub fn go_page(this: &mut Backplane, p: &str) { flush_fields(this); this.screens.focus_settings = true; let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = false; ui.hubs = false; ui.accounts = false; ui.permissions = false; ui.page = p.to_string(); ui.landed = true; ui.lit = None; ui.pending = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui); let _ = this.tx.try_send(Command::Action("settings-page".into(), p.to_string()));
     if p == "usage" || p == "accounts" { super::accounts::list(this); super::accounts::refresh_usage(this); }
     if p == "agents" { let _ = this.tx.try_send(crate::approval_cards_view::fetch_grants_cmd()); }
     if p == "notifications" { super::notify_diag::request_status(&this.tx); } }
@@ -862,7 +863,7 @@ pub fn open_nav(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
         return;
     }
     flush_fields(this); this.screens.focus_settings = true;
-    let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = id == "@keys"; ui.hubs = id == "@hubs"; ui.accounts = id == "@accounts"; ui.permissions = id == "@permissions"; ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui);
+    let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = id == "@keys"; ui.hubs = id == "@hubs"; ui.accounts = id == "@accounts"; ui.permissions = id == "@permissions"; ui.landed = true; ui.lit = None; ui.pending = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui);
     if id == "@accounts" { super::accounts::open_page(this, cx); }
     if id == "@permissions" { let _ = this.tx.try_send(crate::approval_cards_view::fetch_grants_cmd()); }
     cx.notify();
@@ -879,9 +880,10 @@ pub fn results_shown(ui: &SettingsUi) -> bool { !ui.q.trim().is_empty() && !ui.l
 /// The search changed to `q`: the results show (from their top, the page's place kept) while it holds something, the page again once it is empty.
 fn searched(this: &mut Backplane, q: String) {
     let ui = &mut this.screens.settings_ui; let before = results_shown(ui);
-    ui.q = q; ui.landed = false; ui.hit = 0;
+    ui.q = q; ui.landed = false; ui.hit = 0; ui.pending = None; ui.reveal.set(false);
     let now = results_shown(ui);
-    if !before && now { ui.page_at = Some(ui.scroll.offset()); to_top(ui); }
+    if !before && now { ui.page_at = Some(ui.scroll.offset()); }
+    if now { to_top(ui); }
     if before && !now { if let Some(at) = ui.page_at.take() { ui.scroll.set_offset(at); } }
 }
 /// Esc while the search holds something empties it (the page shows again, the row a result lit no longer lit); a second Esc shuts Settings.
@@ -914,20 +916,34 @@ pub fn current(this: &Backplane) -> String {
 }
 /// Which row of `list` is the `nth` (from 0) with this label.
 pub fn nth_row(list: &[Row], label: &str, nth: usize) -> Option<usize> { list.iter().enumerate().filter(|(_, r)| r.label == label).nth(nth).map(|(i, _)| i) }
-/// The child of the rows' scroll that draws row `at` of a page's `list` (`page_rows`): the title comes first, then a page's own words (`sub`),
-/// then what is drawn over the rows (`top`: Usage's limit bars, one child), the rows above the fold, the fold line and the folded rows.
-pub fn row_child(list: &[Row], at: usize, sub: bool, top: usize) -> usize {
-    let k = if is_adv(&list[at]) { list.iter().filter(|r| !is_adv(r)).count() + 1 + list[..at].iter().filter(|r| is_adv(r)).count() } else { list[..at].iter().filter(|r| !is_adv(r)).count() };
-    1 + sub as usize + top + k
+/// Prepaint reports window coordinates, already including the scroll offset. Keep a visible row still,
+/// reveal just the clipped edge otherwise, and show the label first if the row is taller than the pane.
+fn reveal_delta(view: Bounds<Pixels>, row: Bounds<Pixels>) -> Pixels {
+    if row.top() < view.top() || row.size.height > view.size.height { view.top() - row.top() }
+    else { (view.bottom() - row.bottom()).min(px(0.)) }
+}
+
+/// Measure inside the results card or the selected setting's wrapper. The scroll handle's direct
+/// children are whole cards, headings and spacers, so a row index there would target the wrong box.
+fn reveal_child(parent: Div, scroll: &ScrollHandle, index: usize) -> Div {
+    let scroll = scroll.clone();
+    parent.on_children_prepainted(move |children, window, _| {
+        let Some(&row) = children.get(index) else { return };
+        let offset = scroll.offset();
+        let y = (offset.y + reveal_delta(scroll.bounds(), row)).clamp(-scroll.max_offset().height, px(0.));
+        if y != offset.y {
+            scroll.set_offset(point(offset.x, y));
+            window.request_animation_frame();
+        }
+    })
 }
 /// Focus Settings' search input on the next frame (Ctrl/Cmd+F while Settings is open, or after clearing via the × button).
 pub fn focus_search(this: &mut Backplane, cx: &mut Context<Backplane>) {
     this.screens.settings_ui.focus_search = true;
     cx.notify();
 }
-/// A pressed result's row, once its page draws it: the fold it is under opened, the row lit for `LIT_MS` (one timer; nothing repaints
-/// meanwhile) and, after this frame has laid the page out, scrolled to (only when it is not wholly in view: then with the row above it at the
-/// top). Until then it waits: the hub's rows arrive after the page is pressed. A row the page does not have once its rows are there is let go.
+/// Open the chosen row's fold before layout, reveal it once and light it for `LIT_MS`.
+/// Even local rows can move when the hub's page arrives and inserts rows above Advanced.
 pub fn land(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) {
     if is_open(this) {
         let on_notify_page = this.screens.settings_ui.page == "notifications"
@@ -942,26 +958,24 @@ pub fn land(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplan
             input.update(cx, |c, cx| c.select_everything(cx));
         }
     }
-    let Some((page, label, nth)) = this.screens.settings_ui.pending.clone() else { return };
+    if this.screens.settings_ui.pending.is_none() { return }
     if !is_open(this) || results_shown(&this.screens.settings_ui) { this.screens.settings_ui.pending = None; return }
     let pr = page_rows(&this.data["settings"], &this.screens.settings_ui, &this.local, &device_rows(&this.local));
-    if pr.page != page { return }
-    let Some(at) = nth_row(&pr.list, &label, nth) else { if pr.on_page || !this.data["settings"].is_object() || page.starts_with('@') { this.screens.settings_ui.pending = None; } return };
-    let ix = row_child(&pr.list, at, page == "@keys", matches!(page.as_str(), "usage" | "accounts" | "enterprise") as usize);
-    let ui = &mut this.screens.settings_ui; ui.pending = None;
-    if is_adv(&pr.list[at]) { ui.adv.insert(page.clone()); }
-    ui.lit_gen += 1; let mine = ui.lit_gen; ui.lit = Some((page, label, nth));
-    cx.on_next_frame(window, move |this, _, cx| {
-        let s = &this.screens.settings_ui.scroll;
-        let Some(b) = s.bounds_for_item(ix) else { s.scroll_to_item(ix); cx.notify(); return };
-        let (vp, y) = (s.bounds(), s.offset().y);
-        if b.top() + y >= vp.top() && b.bottom() + y <= vp.bottom() { return }
-        s.scroll_to_top_of_item(ix.saturating_sub(1)); cx.notify();
-    });
+    let Some(mine) = prepare_landing(&mut this.screens.settings_ui, &pr, this.data["settings"].is_object()) else { return };
     cx.spawn(async move |weak, cx| {
         cx.background_executor().timer(std::time::Duration::from_millis(LIT_MS)).await;
         let _ = weak.update(cx, |this, cx| { let ui = &mut this.screens.settings_ui; if ui.lit_gen == mine { ui.lit = None; cx.notify(); } });
     }).detach();
+}
+/// Wait for the complete page before consuming a hit. A row absent from that page has gone away.
+fn prepare_landing(ui: &mut SettingsUi, pr: &PageRows, hub_on: bool) -> Option<u64> {
+    let (page, _, _) = ui.pending.as_ref()?;
+    if *page != pr.page || (hub_on && !pr.on_page && ui.nav.iter().any(|(p, _)| p == page)) { return None }
+    let target = ui.pending.take()?;
+    let at = nth_row(&pr.list, &target.1, target.2)?;
+    if is_adv(&pr.list[at]) { ui.adv.insert(pr.page.clone()); }
+    ui.lit_gen += 1; ui.lit = Some(target); ui.reveal.set(true);
+    Some(ui.lit_gen)
 }
 /// A page's Advanced fold pressed: open or shut, kept while the app runs.
 pub fn toggle_adv(this: &mut Backplane, page: &str, cx: &mut Context<Backplane>) { let a = &mut this.screens.settings_ui.adv; if !a.remove(page) { a.insert(page.to_string()); } cx.notify(); }
@@ -1604,8 +1618,7 @@ fn render_sectioned(
     list: &[Row],
     indices: &[usize],
     id_base: usize,
-    lit: Option<usize>,
-    row_id: &impl Fn(usize) -> SharedString,
+    row_wrap: &impl Fn(usize) -> Stateful<Div>,
     avail: f32,
 ) -> Vec<AnyElement> {
     let c = |n: &str| theme::color(light, n);
@@ -1617,12 +1630,7 @@ fn render_sectioned(
         let len = buf.len();
         let children: Vec<AnyElement> = buf.drain(..).enumerate().map(|(pos, (k, idx))| {
             let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, &list[idx], id_base + k, card_avail, true, pos + 1 == len);
-            let d = div().id(row_id(idx));
-            if lit == Some(idx) {
-                d.border_l_2().border_color(c("accent")).bg(c("raise")).child(e).into_any_element()
-            } else {
-                d.child(e).into_any_element()
-            }
+            row_wrap(idx).child(e).into_any_element()
         }).collect();
         out.push(div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(children).into_any_element());
     };
@@ -1637,16 +1645,11 @@ fn render_sectioned(
             if let Some(n) = note {
                 hdr = hdr.child(words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), n));
             }
-            out.push(div().id(row_id(idx)).child(hdr).into_any_element());
+            out.push(row_wrap(idx).child(hdr).into_any_element());
         } else if is_standalone_row(r) {
             flush(&mut buf, &mut out, cx);
             let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, r, id_base + k, avail, false, false);
-            let d = div().id(row_id(idx));
-            out.push(if lit == Some(idx) {
-                d.border_l_2().border_color(c("accent")).bg(c("raise")).child(e).into_any_element()
-            } else {
-                d.child(e).into_any_element()
-            });
+            out.push(row_wrap(idx).child(e).into_any_element());
         } else {
             buf.push((k, idx));
         }
@@ -1677,6 +1680,13 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         else if nth == 0 { SharedString::from(format!("set-row-{slug}")) }
         else { SharedString::from(format!("set-row-{slug}-{nth}")) }
     };
+    let reveal = ui.reveal.take();
+    let row_wrap = |i: usize| {
+        let selected = lit == Some(i);
+        let d = if selected && reveal { reveal_child(div(), &ui.scroll, 0) } else { div() };
+        let d = d.id(row_id(i));
+        if selected && !is_heading(&list[i]) { d.border_l_2().border_color(c("accent")).bg(c("raise")) } else { d }
+    };
     // the rarely needed rows (`adv`) after a fold line, in their order; ids by index over both, so no two rows share one
     let (main, folded): (Vec<usize>, Vec<usize>) = (0..list.len()).partition(|&i| !is_adv(&list[i]));
     let hubs_rows = super::hubpick::rows_on(hub_list, on_home);
@@ -1693,35 +1703,31 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             }).collect();
             out.push(div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(hrows).into_any_element());
         }
-        out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, hubs_rows.len(), lit, &row_id, fit.rows));
+        out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, hubs_rows.len(), &row_wrap, fit.rows));
         out
     } else if on_acct || page == "accounts" {
         let head_items = super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts"));
         let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
-        out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, lit, &row_id, fit.rows));
+        out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, &row_wrap, fit.rows));
         out
     } else if on_perms {
         crate::approval_cards_view::render_permissions_page(cx, light)
     } else if on_notify {
         let mut v = super::notify_diag::render_page(cx, light);
-        let local_notify = device_section("notifications", &dev_rows);
+        let local_notify: Vec<usize> = main.iter().copied().filter(|&i| list[i].local && !is_notify_diag_dup(&list[i])).collect();
         if !local_notify.is_empty() {
             v.push(section_micro_head(light, &trs("This device"), None));
-            let llen = local_notify.len();
-            let lrows: Vec<AnyElement> = local_notify.iter().enumerate().map(|(k, r)| {
-                row_el_styled(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, r, 100 + k, card_avail, true, k + 1 == llen)
-            }).collect();
-            v.push(div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(lrows).into_any_element());
+            v.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &local_notify, 100, &row_wrap, fit.rows));
         }
         // Preserve hub's Sounds, Quiet hours, Time zone, and Urgent asks (deduping only rows already shown by notify_diag above)
         let extra_main: Vec<usize> = main.iter().copied().filter(|&i| !list[i].local && !is_notify_diag_dup(&list[i])).collect();
         if !extra_main.is_empty() {
             v.push(section_micro_head(light, &trs("Quiet hours"), None));
-            v.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &extra_main, 200, lit, &row_id, fit.rows));
+            v.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &extra_main, 200, &row_wrap, fit.rows));
         }
         v
     } else {
-        let mut out = render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, lit, &row_id, fit.rows);
+        let mut out = render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, &row_wrap, fit.rows);
         if page == "agents" {
             out.push(section_micro_head(light, &trs("Permissions"), None));
             let perm_els = crate::approval_cards_view::render_permissions_page(cx, light);
@@ -1738,7 +1744,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         let open = adv_open(&list, &ui.q, ui.adv.contains(&page));
         els.push(adv_el(cx, light, &page, folded_visible.iter().filter(|&&i| !is_heading(&list[i])).count(), open));
         if open {
-            els.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &folded_visible, main.len() + 300, lit, &row_id, fit.rows));
+            els.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &folded_visible, main.len() + 300, &row_wrap, fit.rows));
         }
     }
     if !on_keys && !on_acct && !on_hubs && page == "usage" { els.insert(0, div().flex().flex_col().children(super::accounts::usage_summary(cx, light, acct)).into_any_element()); }
@@ -1795,8 +1801,10 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                 .into_any_element()];
         } else {
             let mut at: HashMap<&str, usize> = HashMap::new();
-            let hit_rows: Vec<AnyElement> = res.iter().enumerate().map(|(k, (p, t, f))| { let n = at.entry(p.as_str()).or_default(); *n += 1; hit_el(cx, light, k, k == ui.hit.min(res.len().saturating_sub(1)), p, *n - 1, t, f, card_avail) }).collect();
-            els = vec![div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(hit_rows).into_any_element()];
+            let hit = ui.hit.min(res.len() - 1);
+            let hit_rows: Vec<AnyElement> = res.iter().enumerate().map(|(k, (p, t, f))| { let n = at.entry(p.as_str()).or_default(); *n += 1; hit_el(cx, light, k, k == hit, p, *n - 1, t, f, card_avail) }).collect();
+            let card = div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(hit_rows);
+            els = vec![card.when(reveal, |card| reveal_child(card, &ui.scroll, hit)).into_any_element()];
         }
     }
     let sub = if shows { None } else { hdr_sub };
@@ -2201,16 +2209,52 @@ mod tests {
             assert!(!away.contains("Not answering") && !away.contains("runs here") && away.matches(" · ").count() == 2, "{away}");
         });
     }
-    #[test] fn a_result_lands_on_its_row_the_nth_of_a_label_and_the_child_the_scroll_is_given() {
+    #[test] fn a_result_lands_on_its_row_the_nth_of_a_label() {
         // a label a page has twice (Mouse and trackpad's "Left drag", once a kind) is found as each of its rows
         let fs = [f("Board and schematic: each input", ""), f("Left drag", "Pans the board."), f("3D and STEP: each input", ""), f("Left drag", "Orbits the model.")];
         assert_eq!(hits(&fs, "left drag").iter().map(|h| (h.label.as_str(), h.nth, h.note.as_str())).collect::<Vec<_>>(), [("Left drag", 0, "Pans the board."), ("Left drag", 1, "Orbits the model.")]);
         let list = parse(&j(r#"{"rows":[{"label":"Zoom direction","note":"n","buttons":[{"label":"On","action":"x","value":"","on":true}]},{"label":"Board and schematic: each input","adv":true},{"label":"Left drag","note":"a","adv":true,"buttons":[{"label":"Pan","action":"x","value":"","on":true}]},
             {"label":"3D and STEP: each input","adv":true},{"label":"Left drag","note":"b","adv":true,"buttons":[{"label":"Orbit","action":"x","value":"","on":true}]},{"label":"Reset","note":"r","buttons":[{"label":"Reset","action":"x","value":"","on":false}]}]}"#));
         assert_eq!((nth_row(&list, "Left drag", 0), nth_row(&list, "Left drag", 1), nth_row(&list, "Left drag", 2), nth_row(&list, "Zoom direction", 0)), (Some(2), Some(4), None, Some(0)));
-        // the title, then the rows above the fold (Zoom direction, Reset), the fold line, the folded rows in their order
-        assert_eq!(row_child(&list, 0, false, 0), 1); assert_eq!(row_child(&list, 5, false, 0), 2); assert_eq!(row_child(&list, 1, false, 0), 4);
-        assert_eq!(row_child(&list, 4, false, 0), 7); assert_eq!(row_child(&list, 4, true, 1), 9, "a page's own words and Usage's bars come before the rows");
+        let target = &hits(&fs, "orbits")[0];
+        let at = nth_row(&list, &target.label, target.nth).unwrap();
+        assert_eq!(at, 4);
+        assert!(is_adv(&list[at]));
+    }
+    #[test] fn a_shortcut_waits_for_the_hub_rows_above_advanced() {
+        let local = crate::local::Local::default();
+        let dev = parse(&j(r#"{"rows":[{"label":"Keyboard shortcuts"},{"label":"Show shortcuts","note":"F1","local":true}]}"#));
+        let mut ui = SettingsUi::default();
+        ui.page = "general".into();
+        ui.nav = vec![("general".into(), "General".into()), ("editors".into(), "Editors".into())];
+        let target = (ui.page.clone(), "Show shortcuts".to_string(), 0);
+        ui.pending = Some(target.clone());
+        let waiting = page_rows(&j(r#"{"rows":[{"label":"Editors","buttons":[{"action":"settings-page","value":""}]}]}"#), &ui, &local, &dev);
+        assert!(nth_row(&waiting.list, &target.1, 0).is_some(), "already drawn, but liable to move");
+        assert_eq!(prepare_landing(&mut ui, &waiting, true), None);
+        assert!(!ui.reveal.get() && ui.lit.is_none());
+        let ready = page_rows(&j(r#"{"rows":[{"label":"General","buttons":[{"action":"settings-page","value":""}]},{"label":"Thread list","note":"n"}]}"#), &ui, &local, &dev);
+        assert_eq!(prepare_landing(&mut ui, &ready, true), Some(1));
+        assert_eq!(ui.lit, Some(target));
+        assert!(ui.adv.contains("general") && ui.reveal.take());
+        assert_eq!(prepare_landing(&mut ui, &ready, true), None);
+        assert!(!ui.reveal.get(), "subsequent frames leave manual scrolling alone");
+    }
+    #[test] fn settings_reveals_the_measured_row_inside_a_card() {
+        let rect = |top, height| Bounds::new(point(px(0.), px(top)), size(px(770.), px(height)));
+        let pane = rect(78., 697.);
+        // At 120%, Down from the first "board" hit selects Board 3D, already fully visible.
+        assert_eq!(reveal_delta(pane, rect(215., 80.)), px(0.));
+        assert_eq!(reveal_delta(pane, rect(715., 80.)), px(-20.));
+        assert_eq!(reveal_delta(pane, rect(38., 100.)), px(40.));
+        // A deep, folded destination, including when a different font wraps onto additional lines.
+        for height in [63., 76., 100., 152.] {
+            let row = rect(1340., height);
+            let delta = reveal_delta(pane, row);
+            assert_eq!(row.bottom() + delta, pane.bottom());
+            assert_eq!(reveal_delta(pane, row + point(px(0.), delta)), px(0.));
+        }
+        assert_eq!(reveal_delta(pane, rect(120., 800.)), px(-42.));
     }
     /// The hub's menu as it is now (present/settings.rs PAGES, GROUPS and some of AKA).
     fn hub_menu() -> Value {
