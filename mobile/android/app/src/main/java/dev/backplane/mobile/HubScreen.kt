@@ -23,7 +23,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -134,12 +133,14 @@ internal fun AlertsBanner() {
 @Composable
 internal fun TelemetryBanner(settings: () -> Unit) {
     val n = DataClient.telemetryNotice ?: return
-    // "shown" only once it is really on screen: the app started (not in the background), the strip composed
-    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    LaunchedEffect(n.token, owner) { owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { DataClient.telemetryShown(n.token) } }
     Column(Modifier.testTag("telemetry.banner")) {
         Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(Tr.t(n.text), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            val hub = DataClient.usingKey
+            key(hub, n) {
+                val text = remember { TelemetryText() }
+                Text(Tr.t(n.text), Modifier.weight(1f).observeNotice(text, hub, n), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp,
+                    lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, onTextLayout = text::measured)
+            }
             Spacer(Modifier.width(8.dp))
             DText(Tr.t(n.off.ifEmpty { "Turn off" }), dcs.primary, 13, Modifier.testTag("telemetry.off").clickable { DataClient.telemetryAct("off") }.padding(horizontal = 4.dp, vertical = 4.dp), bold = true, lines = 1)
             DText(Tr.t(n.settings.ifEmpty { "Settings" }), dcs.onSurfaceVariant, 13, Modifier.testTag("telemetry.settings").clickable(onClick = settings).padding(horizontal = 4.dp, vertical = 4.dp), lines = 1)
