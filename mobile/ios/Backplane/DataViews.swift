@@ -1866,48 +1866,11 @@ struct DataThreadView: View {
         // full screen, not a sheet: a pen stroke downward must not swipe it away
         .fullScreenCover(isPresented: $drawing) { DataPadView { add([$0]) } }
         .photosPicker(isPresented: $photoLibrary, selection: $picked, maxSelectionCount: max(1, 4 - pending.count), matching: .any(of: [.images, .videos]))
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item]) { r in
-            guard case .success(let url) = r else { return }
-            uploading = url.lastPathComponent; notice = ""
-            Task { do { pendingFiles.append(try await client.attachFile(id, url: url)) } catch { notice = (error as? DError)?.message ?? Tr.k("upload.failed") }; uploading = "" }
-        }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item], onCompletion: importFile)
         .fullScreenCover(isPresented: $camera) { DCamera { d in camera = false; if let d { add([d]) } }.ignoresSafeArea() }
         // a picture or video another app handed over waits here, like one chosen from Photos (a modifier of its own: the body's chain is at the type checker's limit)
-        .modifier(DIncomingImages(client: client, add: { add($0) }, addFiles: { urls in
-            Task {
-                for u in urls {
-                    uploading = u.lastPathComponent; notice = ""
-                    do { pendingFiles.append(try await client.attachFile(id, url: u)) }
-                    catch { notice = (error as? DError)?.message ?? Tr.k("upload.failed") }
-                    try? FileManager.default.removeItem(at: u)
-                    uploading = ""
-                }
-            }
-        }))
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            Task {
-                var raw: [Data] = []
-                for it in items {
-                    if VideoMedia.isVideoItem(it) {
-                        uploading = "…"; notice = ""
-                        if let movie = try? await it.loadTransferable(type: PickedMovie.self) {
-                            uploading = movie.url.lastPathComponent
-                            do { pendingFiles.append(try await client.attachFile(id, url: movie.url)) }
-                            catch { notice = (error as? DError)?.message ?? Tr.k("upload.failed") }
-                            try? FileManager.default.removeItem(at: movie.url)
-                        } else {
-                            notice = Tr.k("upload.failed")
-                        }
-                        uploading = ""
-                    } else if let d = try? await it.loadTransferable(type: Data.self) {
-                        raw.append(d)
-                    }
-                }
-                picked = []
-                if !raw.isEmpty { add(raw) }
-            }
-        }
+        .modifier(DIncomingImages(client: client, add: add, addFiles: addIncomingFiles))
+        .onChange(of: picked) { _, items in addPickedMedia(items) }
         .onAppear {
             let had = !(client.entries[id] ?? []).isEmpty
             client.markFirstPaint("thread")
@@ -2243,6 +2206,59 @@ struct DataThreadView: View {
         client.send(id, t, images: images, voice: images.isEmpty ? client.voice.dictated(id) : nil, reply: client.replying[id], files: files, refs: refs)
         client.voice.sent(id, draft: "")
     }
+    private func importFile(_ result: Result<URL, Error>) {
+        guard case .success(let url) = result else { return }
+        uploading = url.lastPathComponent; notice = ""
+        Task {
+            await appendFile(url)
+            uploading = ""
+        }
+    }
+
+    private func addIncomingFiles(_ urls: [URL]) {
+        Task {
+            for url in urls {
+                uploading = url.lastPathComponent; notice = ""
+                await appendFile(url)
+                try? FileManager.default.removeItem(at: url)
+                uploading = ""
+            }
+        }
+    }
+
+    private func addPickedMedia(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        Task {
+            var raw: [Data] = []
+            for it in items {
+                if VideoMedia.isVideoItem(it) {
+                    uploading = "…"; notice = ""
+                    if let movie = try? await it.loadTransferable(type: PickedMovie.self) {
+                        uploading = movie.url.lastPathComponent
+                        await appendFile(movie.url)
+                        try? FileManager.default.removeItem(at: movie.url)
+                    } else {
+                        notice = Tr.k("upload.failed")
+                    }
+                    uploading = ""
+                } else if let d = try? await it.loadTransferable(type: Data.self) {
+                    raw.append(d)
+                }
+            }
+            picked = []
+            if !raw.isEmpty { add(raw) }
+        }
+    }
+
+    private func appendFile(_ url: URL) async {
+        do {
+            let file: DAttachedFile = try await client.attachFile(id, url: url)
+            pendingFiles.append(file)
+        } catch {
+            notice = (error as? DError)?.message ?? Tr.k("upload.failed")
+        }
+    }
+
     // pictures chosen or pasted: shrunk off the main thread, at most four to a message
     private func add(_ raw: [Data]) {
         guard client.canSendImages else { notice = "This hub does not take pictures yet: update it, then attach again."; return }
