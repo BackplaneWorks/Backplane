@@ -50,6 +50,49 @@ class ShareRequestsTest {
         assertEquals(0, errors)
     }
 
+    @Test fun switchingAddProjectModeBlocksRowHandoffInEitherDirection() {
+        shares.enter { true } // Same Add project page.
+        for (start in listOf(false, true)) {
+            var clone = start
+            val leave = shares.enter { clone == start }
+            shares.send("part.raw") { "row".byteInputStream() }
+            queue.removeFirst().run()
+            clone = !start
+            finish() // Handoff before the old mode leaves composition.
+            leave()
+            assertTrue(sent.isEmpty())
+            assertTrue(sessions().isEmpty())
+        }
+        assertEquals(0, errors)
+    }
+
+    @Test fun folderChangeCancelsOnlyTheOldRequestAcrossRecomposition() {
+        var path: String? = null
+        val leave = shares.enter { path == null }
+        val row = cache.newFile("part.raw").apply { writeText("row") }
+        shares.send(row.name) { row.inputStream() }
+        queue.removeFirst().run()
+        path = "/work/board"
+        leave()
+        shares.enter { path == "/work/board" }
+        finish() // The new origin is valid, but the outgoing request must be gone.
+        assertTrue(sent.isEmpty())
+        assertTrue(sessions().isEmpty())
+
+        shares.send(row.name) { row.inputStream() }
+        finish()
+        val granted = sent.single()
+
+        shares.send(row.name) { row.inputStream() }
+        queue.removeFirst().run()
+        path = "/work" // .. before recomposition
+        finish()
+        assertEquals(listOf(granted), sent)
+        assertEquals(setOf(granted.parentFile), sessions())
+        assertEquals("row", granted.readText())
+        assertEquals(0, errors)
+    }
+
     @Test fun leavingCloneFolderPickerBeforeRecompositionBlocksRowHandoff() {
         shares.enter { true } // Still on Add project.
         var browsing = true
