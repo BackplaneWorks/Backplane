@@ -2008,12 +2008,15 @@ fn probed_models(installed: &[&str]) -> Value {
         &roots,
         &projects,
         &hub.cfg.home,
-        &format!("See [POWER_TEST.md](file://{})", wt_md.to_string_lossy()),
+        &format!("See [POWER_TEST.md](file://{})", wt_md.to_string_lossy().replace(' ', "%20")),
     );
     assert_eq!(linked.len(), 1, "{linked:?}");
     assert_eq!(linked[0]["project"], "pa");
     assert_eq!(linked[0]["relPath"], ".backplane/worktrees/power-test/docs/POWER_TEST.md");
-    assert_eq!(linked[0]["absPath"], wt_md.to_string_lossy().as_ref());
+    // The message keeps its separators. The real file has native ones under the canonical temp root.
+    let abs = proj_a.join(".backplane").join("worktrees").join("power-test").join("docs").join("POWER_TEST.md");
+    assert_eq!(linked[0]["path"], wt_md.to_string_lossy().as_ref());
+    assert_eq!(linked[0]["absPath"], abs.to_string_lossy().as_ref());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn quick_chats_over_data_create_list_rail_and_move_to_project() {

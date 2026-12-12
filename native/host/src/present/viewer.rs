@@ -4802,7 +4802,9 @@ mod tests {
         // 9. Opening a non-default board's schematic from Files tab sets tree to that board's root schematic
         let o = view_action(&st, "h", &s1, "").unwrap(); crate::session::patch::merge(&mut s1, &o.patch);
         let o = files_action(&st, "h", &s1, "fm-open", "front/power.kicad_sch").unwrap();
-        assert_eq!(sent(&o.before[0])["tree"].as_str(), Some(front_sch.as_str()));
+        // Files discovers the owner by hierarchy, whose tree key uses forward slashes.
+        let tree = crate::plat::tmp::sl(&front_sch);
+        assert_eq!(sent(&o.before[0])["tree"].as_str(), Some(tree.as_str()));
 
         let _ = std::fs::remove_dir_all(&d);
     }

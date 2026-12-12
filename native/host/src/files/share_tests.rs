@@ -185,6 +185,9 @@ fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
     assert!(mutate(&d, |v| v.len()).is_ok(), "no store yet is an empty list");
 }
 
+// A space in the temp folder must not end a Markdown destination.
+fn md_file_url(p: &Path) -> String { format!("file://{}", s(p).replace(' ', "%20")) }
+
 #[test] fn file_urls_and_markdown_links_extract_decode_and_check_safely() {
     let t = concat!(
         "See [Parts_List.pdf](file:///home/user/proj/docs/Parts_List.pdf) and ",
@@ -214,7 +217,7 @@ fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
     std::fs::write(out.join("outside.pdf"), b"%PDF-1.4\n").unwrap();
     let roots = vec![proj.clone()];
 
-    let encoded_url = format!("file://{}/docs/My%20Doc%20(Final).pdf#page=2", s(&proj));
+    let encoded_url = format!("{}/docs/My%20Doc%20(Final).pdf#page=2", md_file_url(&proj));
     let localhost_url = format!("file://localhost{}/docs/My%20Doc%20(Final).pdf", s(&proj));
     assert_eq!(local_path(&encoded_url), Some(pdf.clone()));
     assert_eq!(local_path(&localhost_url), Some(pdf.clone()));
@@ -229,12 +232,12 @@ fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
 
     // linkable_with picks up markdown file:// PDF as view and drops .env / outside files
     let msg = format!(
-        "[My Doc]({}) and [env](file://{}/.env) and [out](file://{}/outside.pdf)",
-        encoded_url, s(&proj), s(&out)
+        "[My Doc]({encoded_url}) and [env]({}/.env) and [out]({}/outside.pdf)",
+        md_file_url(&proj), md_file_url(&out)
     );
     let links = linkable_with(&roots, &home, &msg);
     assert_eq!(links, vec![json!({
-        "path": s(&pdf),
+        "path": format!("{}/docs/My Doc (Final).pdf", s(&proj)),
         "name": "My Doc (Final).pdf",
         "size": 9,
         "open": "view"
@@ -314,11 +317,30 @@ fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
     std::fs::write(&f_inner, b"# Test\n").unwrap();
     let roots = vec![outer.clone(), inner.clone()];
     let projs = vec![("p_inner".into(), inner.clone()), ("p_outer".into(), outer.clone())];
-    let links = linkable_with_projects(&roots, &projs, &home, &format!("See [POWER_TEST.md](file://{})", s(&f_inner)));
+    let links = linkable_with_projects(&roots, &projs, &home, &format!("See [POWER_TEST.md]({})", md_file_url(&f_inner)));
     assert_eq!(links.len(), 1, "{links:?}");
     assert_eq!(links[0]["project"], "p_inner");
     assert_eq!(links[0]["relPath"], "docs/POWER_TEST.md");
-    assert_eq!(links[0]["absPath"], s(&f_inner));
+    assert_eq!(links[0]["path"], s(&f_inner));
+    assert_eq!(links[0]["absPath"], s(&outer.join("inner").join("docs").join("POWER_TEST.md")));
+}
+
+#[test] fn project_link_keeps_the_decoded_spelling_separate_from_the_real_path() {
+    let d = tmp("link-spelling");
+    let (proj, home) = (d.join("proj"), d.join("home"));
+    std::fs::create_dir_all(proj.join("docs")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let pdf = proj.join("docs").join("Δ plan.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4\n").unwrap();
+    // The extra slash distinguishes the two spellings even on Unix.
+    let msg = format!("[Plan]({}/docs//%CE%94%20plan.pdf#page=2)", md_file_url(&proj));
+    let roots = vec![proj.clone()];
+    let links = linkable_with_projects(&roots, &[("p".into(), proj.clone())], &home, &msg);
+    assert_eq!(links, vec![json!({
+        "path": format!("{}/docs//Δ plan.pdf", s(&proj)),
+        "name": "Δ plan.pdf", "size": 9, "open": "view",
+        "project": "p", "relPath": "docs/Δ plan.pdf", "absPath": s(&pdf)
+    })]);
 }
 
 #[tokio::test] async fn tailnet_base_refuses_when_tailnet_is_disabled() {
