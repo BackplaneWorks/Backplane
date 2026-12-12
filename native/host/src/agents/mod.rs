@@ -1332,7 +1332,7 @@ impl Actor {
         // Optional per-task budget (agents/budget.rs; off by default): if TurnUsage pushes spend to/past the cap, record pause state now.
         let batch_cost: u64 = ev.iter().filter(|e| e["$"] == "TurnUsage" && e["thread"].as_str() == Some(self.th.as_str())).filter_map(|e| e["cost"].as_u64()).sum();
         if batch_cost > 0 {
-            let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano(&w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
+            let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano_when(budget::enabled(&w.setting(budget::ENABLED_KEY)), &w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
             let total = spent.saturating_add(batch_cost);
             if let Some(lim) = limit {
                 if budget::reached(total, Some(lim)) && !budget::paused_at_limit(&paused, lim) {
@@ -1346,7 +1346,7 @@ impl Actor {
     }
     /// Optional per-task budget check before starting an autonomous turn: returns true (and records pause state) when capped.
     async fn budget_pause_if_reached(&mut self, now: u64) -> bool {
-        let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano(&w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
+        let (spent, limit, paused) = { let w = self.ag.world().await; (w.spent_nano(&self.th), budget::effective_limit_nano_when(budget::enabled(&w.setting(budget::ENABLED_KEY)), &w.setting(budget::DEFAULT_KEY), &w.setting(&budget::thread_key(&self.th))), w.setting(&budget::paused_key(&self.th)).to_string()) };
         let Some(lim) = limit else { return false };
         if !budget::reached(spent, Some(lim)) { return false }
         if !budget::paused_at_limit(&paused, lim) {

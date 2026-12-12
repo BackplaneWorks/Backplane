@@ -11,8 +11,14 @@
 use crate::present::tokstats;
 use serde_json::{json, Value};
 
+/// Master switch for hub-enforced budgets and limits ("on" by default; "off" disables all
+/// swarm/room budgets, room post/hop caps, per-task spend budgets, and unattended usage stops).
+pub const ENABLED_KEY: &str = "limits.budgets";
 /// Global default per-task budget in USD (empty or "0" = off/unlimited).
 pub const DEFAULT_KEY: &str = "task.budget.default_usd";
+
+/// Whether hub-enforced budgets and limits are active (default `true`; only `"off"` disables them).
+pub fn enabled(raw: &str) -> bool { !raw.trim().eq_ignore_ascii_case("off") }
 /// Settings form field name for custom dollar input (`@f.tbudget`).
 pub const FIELD: &str = "tbudget";
 /// Settings action name (`task-budget`).
@@ -118,6 +124,14 @@ pub fn effective_limit_nano(default_raw: &str, thread_raw: &str) -> Option<u64> 
         return parse_usd_nano(t);
     }
     parse_usd_nano(default_raw)
+}
+
+/// Effective per-thread budget limit respecting the master `limits.budgets` toggle.
+pub fn effective_limit_nano_when(budgets_on: bool, default_raw: &str, thread_raw: &str) -> Option<u64> {
+    if !budgets_on {
+        return None;
+    }
+    effective_limit_nano(default_raw, thread_raw)
 }
 
 /// Whether `spent_nano` has reached or exceeded the effective budget limit.
@@ -321,5 +335,18 @@ mod tests {
     fn next_raise_always_exceeds_spend_and_limit() {
         assert_eq!(next_raise_usd(5 * NANO_PER_USD, 5 * NANO_PER_USD), "10");
         assert_eq!(next_raise_usd(12_300_000_000, 5 * NANO_PER_USD), "14");
+    }
+
+    #[test]
+    fn master_toggle_defaults_on_and_disables_all_limits_when_off() {
+        assert!(enabled(""));
+        assert!(enabled("on"));
+        assert!(enabled("ON"));
+        assert!(!enabled("off"));
+        assert!(!enabled(" OFF "));
+        assert_eq!(effective_limit_nano_when(true, "5", ""), Some(5 * NANO_PER_USD));
+        assert_eq!(effective_limit_nano_when(true, "", "3"), Some(3 * NANO_PER_USD));
+        assert_eq!(effective_limit_nano_when(false, "5", ""), None);
+        assert_eq!(effective_limit_nano_when(false, "5", "3"), None);
     }
 }

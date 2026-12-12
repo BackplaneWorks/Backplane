@@ -6449,3 +6449,5 @@ gpui.theme.night = Night
 gpui.theme.daylight = Daylight
 gpui.theme.warm = Warm
 gpui.theme.choices = Dark and Light keep the original colors. Follow the hub uses its theme.
+settings.limits.budgets.label = Budgets and limits
+settings.limits.budgets.note = Enforce swarm budgets (posts, turns, tokens), room post caps, per-task spend budgets, and unattended usage stops. Off disables all of them on this hub.

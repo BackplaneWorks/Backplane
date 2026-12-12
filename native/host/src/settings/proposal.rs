@@ -62,6 +62,7 @@ pub const SPECS: &[Spec] = &[
     // the switch and the order are one row in Settings (its On/Off), the order the rows under it
     Spec { key: "fallback.on", label: "Failover order", page: "Accounts", default: "on", check: on_off },
     Spec { key: "fallback.chain", label: "Failover order", page: "Accounts", default: fallback::DEFAULT_CHAIN, check: chain },
+    Spec { key: "limits.budgets", label: "Budgets and limits", page: "Accounts", default: "on", check: on_off },
 ];
 pub fn spec(key: &str) -> Option<&'static Spec> { SPECS.iter().find(|s| s.key == key) }
 
@@ -69,6 +70,7 @@ pub fn spec(key: &str) -> Option<&'static Spec> { SPECS.iter().find(|s| s.key ==
 pub fn effective_of(key: &str, stored: Option<&str>) -> String {
     let Some(s) = spec(key) else { return String::new() };
     if key == "fallback.on" { return if fallback::chain_on(stored) { "on" } else { "off" }.into() }
+    if key == "limits.budgets" { return if crate::agents::budget::enabled(stored.unwrap_or("")) { "on" } else { "off" }.into() }
     match stored { Some(v) if !v.is_empty() => v.to_string(), _ => s.default.to_string() }
 }
 
@@ -419,5 +421,7 @@ mod tests {
     #[test] fn values_read_as_a_person_reads_them() {
         assert_eq!(shown("fallback.chain", "claude,codex"), "claude → codex"); assert_eq!(shown("update.channel", "beta"), "Beta"); assert_eq!(shown("files.max.mb", "64"), "64 MB");
         assert_eq!(shown("ui.theme", ""), ""); assert_eq!(effective_of("fallback.on", None), "on"); assert_eq!(effective_of("fallback.on", Some("off")), "off"); assert_eq!(effective_of("notify.all", None), "off");
+        assert_eq!(effective_of("limits.budgets", None), "on"); assert_eq!(effective_of("limits.budgets", Some("off")), "off");
+        assert!(prop(vec![it("limits.budgets", "on", "off")]).valid(&caps(), "claude"));
     }
 }

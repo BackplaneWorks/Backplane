@@ -1513,24 +1513,29 @@ pub fn thread_object_checked_with_models_defer(
     }
     o.insert("asks".into(), Value::Array(asks));
     // Optional per-task spend budget (agents/budget.rs; off by default): non-destructive prompt when paused at the cap, null otherwise
+    let budgets_on = crate::agents::budget::enabled(st.settings.get(crate::agents::budget::ENABLED_KEY).map(String::as_str).unwrap_or(""));
     let tok_pre = { let ep = format!("{}{}", st.settings.get("tok.epoch").map(String::as_str).unwrap_or(""), st.settings.get("tok.recount").map(String::as_str).unwrap_or("")); if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") } };
     let spent_nano = super::tokstats::totals(st.settings.get(&format!("{tok_pre}t.{thread}")).map(String::as_str).unwrap_or("")).1;
-    o.insert("budget".into(), crate::agents::budget::picture(
-        st.settings.get(&crate::agents::budget::paused_key(thread)).map(String::as_str).unwrap_or(""),
-        st.settings.get(crate::agents::budget::DEFAULT_KEY).map(String::as_str).unwrap_or(""),
-        st.settings.get(&crate::agents::budget::thread_key(thread)).map(String::as_str).unwrap_or(""),
-        spent_nano,
-    ));
+    o.insert("budget".into(), if budgets_on {
+        crate::agents::budget::picture(
+            st.settings.get(&crate::agents::budget::paused_key(thread)).map(String::as_str).unwrap_or(""),
+            st.settings.get(crate::agents::budget::DEFAULT_KEY).map(String::as_str).unwrap_or(""),
+            st.settings.get(&crate::agents::budget::thread_key(thread)).map(String::as_str).unwrap_or(""),
+            spent_nano,
+        )
+    } else { Value::Null });
     // Optional unattended usage-window stop (agents/quota.rs; off by default): non-destructive prompt when paused, null otherwise
     let now_s = now_ms / 1000;
-    o.insert("quota".into(), crate::agents::quota::picture(
-        st.settings.get(&crate::agents::quota::paused_key(thread)).map(String::as_str).unwrap_or(""),
-        st.settings.get(crate::agents::quota::FIVE_HOUR_KEY).map(String::as_str).unwrap_or(""),
-        st.settings.get(crate::agents::quota::WEEKLY_KEY).map(String::as_str).unwrap_or(""),
-        st.settings.get(&crate::agents::quota::override_key(thread)).map(String::as_str).unwrap_or(""),
-        now_s,
-        &|r| zone.as_ref().map(|z| clock(r, now_s, z)).unwrap_or_default(),
-    ));
+    o.insert("quota".into(), if budgets_on {
+        crate::agents::quota::picture(
+            st.settings.get(&crate::agents::quota::paused_key(thread)).map(String::as_str).unwrap_or(""),
+            st.settings.get(crate::agents::quota::FIVE_HOUR_KEY).map(String::as_str).unwrap_or(""),
+            st.settings.get(crate::agents::quota::WEEKLY_KEY).map(String::as_str).unwrap_or(""),
+            st.settings.get(&crate::agents::quota::override_key(thread)).map(String::as_str).unwrap_or(""),
+            now_s,
+            &|r| zone.as_ref().map(|z| clock(r, now_s, z)).unwrap_or_default(),
+        )
+    } else { Value::Null });
     o.insert("order".into(), order_json(st, thread, running));
     o.insert("review".into(), review_json(st, thread));
     // which viewer the desktop's Mech page uses (Settings › CAD, `viewer.mech`): "solidcraft" (the default) or "backplane", its own 3D viewer

@@ -47,12 +47,22 @@ pub struct Limits {
     pub batch: u64,
 }
 pub const LIMITS: Limits = Limits { rate_n: 6, rate_win: 300, chatter: 12, circ_n: 8, circ_sim: 0.5, idle: 600, backstop: 30, batch: 20 };
+/// Limits when `limits.budgets = off`: disables post-rate, consecutive-post chatter, and hop-backstop caps (0 = disabled).
+pub const UNLIMITED_LIMITS: Limits = Limits { rate_n: 0, chatter: 0, backstop: 0, ..LIMITS };
 
 /// A swarm's budget (`RoomSet.budget`); 0 is no limit.
 #[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Budget { #[serde(default)] pub posts: u64, #[serde(default)] pub turns: u64, #[serde(default)] pub tokens: u64 }
 pub const SWARM_BUDGET: Budget = Budget { posts: 300, turns: 120, tokens: 4_000_000 };
 impl Budget {
+    /// Apply an optional JSON budget patch (`{posts?, turns?, tokens?}`): explicitly passing `0` clears a field to unlimited; omitted fields keep `self`.
+    pub fn apply_patch(mut self, raw: Option<&serde_json::Value>) -> Budget {
+        let Some(obj) = raw.and_then(serde_json::Value::as_object) else { return self };
+        if let Some(v) = obj.get("posts").and_then(serde_json::Value::as_u64) { self.posts = v; }
+        if let Some(v) = obj.get("turns").and_then(serde_json::Value::as_u64) { self.turns = v; }
+        if let Some(v) = obj.get("tokens").and_then(serde_json::Value::as_u64) { self.tokens = v; }
+        self
+    }
     /// which part of the budget `used` has reached, if any
     pub fn hit(&self, used: &Budget) -> Option<&'static str> {
         if self.posts > 0 && used.posts >= self.posts { return Some("posts") }
@@ -113,17 +123,17 @@ pub fn circular(posts: &[PostMeta], lim: &Limits) -> bool {
 /// `posts` are the room's kept posts before it. Order: rate refuses first; a paused room or a hop past the backstop holds; then the guards
 /// that pause the room look at the posts with this one added.
 pub fn verdict(posts: &[PostMeta], next: &PostMeta, paused: bool, hop: u64, budget: &Budget, used: &Budget, lim: &Limits) -> Verdict {
-    if !next.person() && !next.hub() && rate_count(posts, &next.member, next.at, lim) >= lim.rate_n {
+    if lim.rate_n > 0 && !next.person() && !next.hub() && rate_count(posts, &next.member, next.at, lim) >= lim.rate_n {
         return Verdict::Refuse(format!("you have posted {} times in {} minutes here: slow down. Do the work you claimed, read the board (room_read) and post when you have something new.", lim.rate_n, lim.rate_win / 60))
     }
     if next.person() { return Verdict::Live }
     if paused { return Verdict::Hold("paused") }
-    if hop > lim.backstop { return Verdict::Hold("backstop") }
+    if lim.backstop > 0 && hop > lim.backstop { return Verdict::Hold("backstop") }
     let mut with: Vec<PostMeta> = posts.to_vec(); with.push(next.clone());
     let used = Budget { posts: used.posts + 1, ..*used };
     if budget.hit(&used).is_some() { return Verdict::Pause("budget") }
     if circular(&with, lim) { return Verdict::Pause("circular") }
-    if chatter_run(&with) >= lim.chatter { return Verdict::Pause("chatter") }
+    if lim.chatter > 0 && chatter_run(&with) >= lim.chatter { return Verdict::Pause("chatter") }
     Verdict::Live
 }
 
@@ -246,4 +256,15 @@ mod tests {
         assert_eq!(short_name("", "claude", "claude-opus-5-5", &["opus".into(), "opus-2".into()]), "opus-3");
     }
     #[test] fn tags_keep_only_known_ones_once() { assert_eq!(tags_of(&["Claim".into(), "x".into(), "claim".into(), "done".into()]), vec!["claim", "done"]) }
+    #[test] fn budget_patch_preserves_omitted_fields_and_allows_explicit_zero_unlimited() {
+        let p = SWARM_BUDGET.apply_patch(Some(&serde_json::json!({"posts": 0, "turns": 50})));
+        assert_eq!(p, Budget { posts: 0, turns: 50, tokens: SWARM_BUDGET.tokens });
+        let all_off = SWARM_BUDGET.apply_patch(Some(&serde_json::json!({"posts": 0, "turns": 0, "tokens": 0})));
+        assert_eq!(all_off, NONE);
+        assert_eq!(SWARM_BUDGET.apply_patch(None), SWARM_BUDGET);
+    }
+    #[test] fn unlimited_limits_disable_rate_chatter_and_backstop_caps() {
+        let posts: Vec<PostMeta> = (0..15).map(|i| p(&format!("p{i}"), "thread:a", &["idea"], &format!("distinct idea {i} {}", ["alpha", "beta", "gamma", "delta", "eps"][i % 5]), 100 + i as u64)).collect();
+        assert_eq!(verdict(&posts, &p("x", "thread:a", &[], "unique new topic", 120), false, 99, &NONE, &Budget { posts: 999, turns: 999, tokens: 99_000_000 }, &UNLIMITED_LIMITS), Verdict::Live);
+    }
 }

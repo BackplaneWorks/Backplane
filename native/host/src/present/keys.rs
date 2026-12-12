@@ -605,11 +605,13 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         price_fn: Some(&crate::agents::prices::estimate) };
     let mut out = ts::usage(&x);
     let spent_nano = ts::totals(self_tv).1;
-    let b = crate::agents::budget::usage_summary(
-        get(crate::agents::budget::DEFAULT_KEY.into()),
-        get(crate::agents::budget::thread_key(id)),
-        spent_nano,
-    );
+    let b = if crate::agents::budget::enabled(get(crate::agents::budget::ENABLED_KEY.into())) {
+        crate::agents::budget::usage_summary(
+            get(crate::agents::budget::DEFAULT_KEY.into()),
+            get(crate::agents::budget::thread_key(id)),
+            spent_nano,
+        )
+    } else { Value::Null };
     if !b.is_null() { out["budget"] = b; }
     let chip = ts::chip_with_prices(usage_s, &ts::tv_sum(&chip_tvs), &lv, &chip_mix, Some(&crate::agents::prices::estimate));
     (out, chip)

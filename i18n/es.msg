@@ -6449,3 +6449,5 @@ gpui.theme.night = Noche
 gpui.theme.daylight = Luz del día
 gpui.theme.warm = Cálido
 gpui.theme.choices = Oscuro y Claro conservan los colores originales. Si sigues al hub, se usa su tema.
+settings.limits.budgets.label = Presupuestos y límites
+settings.limits.budgets.note = Aplica presupuestos de swarm (publicaciones, turnos, tokens), límites de publicaciones en salas, presupuestos por tarea y paradas de uso desatendido. Desactivado los deshabilita todos en este hub.
