@@ -108,6 +108,10 @@ pub struct World {
     #[serde(default)] pub recall: HashMap<String, super::recall::kept::Kept>,
     /// Executive Focus & Chief-of-Staff state (opt-in extension of the uberbot)
     #[serde(default)] pub focus: super::focus::FocusState,
+    /// Set by `apply` whenever an event is folded that could change `Bots::refresh_threads`
+    /// (`threads`, `mail_lists`, `recall_on`, or `swarm.members`). Avoids running `DiskMap` scans
+    /// and `mail::tools::lists` on every `bots.world.sync` when unrelated events were folded.
+    #[serde(skip)] threads_dirty: bool,
     seen: usize, line: usize,
 }
 /// A line the mailroom answers once it is in the log. A step answers inside the step, on the state before it;
@@ -147,6 +151,10 @@ pub fn mem_at(bot: &str, key: &str) -> String { format!("{bot}/{key}") }
 
 impl World {
     pub fn seen(&self) -> usize { self.seen }
+    pub(crate) fn take_threads_dirty(&mut self) -> bool { std::mem::replace(&mut self.threads_dirty, false) }
+    pub(crate) fn clear_threads_dirty(&mut self) { self.threads_dirty = false; }
+    #[cfg(test)]
+    pub(crate) fn is_threads_dirty(&self) -> bool { self.threads_dirty }
     pub fn bot(&self, id: &str) -> Option<&Bot> { self.bots.get(id) }
     /// Bots.live: made and not deleted
     pub fn live(&self, id: &str) -> bool { self.bots.get(id).map_or(false, |b| !b.deleted) }
@@ -361,8 +369,9 @@ impl World {
                 self.mail.bot_named(&id, s(e, "name"));
                 let (look, auto, color) = super::catrig::of_event(e);
                 self.bots.insert(id.clone(), Bot { id, name: s(e, "name").into(), thread, look, auto, color, persona: s(e, "persona").into(), created: if deleted { at } else { created }, deleted: false });
+                self.threads_dirty = true;
             }
-            "BotDeleted" => { self.mail.bot_deleted(&id); if let Some(x) = self.bots.get_mut(&id) { x.deleted = true } else { self.bots.insert(id.clone(), Bot { id, name: String::new(), thread: String::new(), look: 0, auto: false, color: String::new(), persona: String::new(), created: 0, deleted: true }); } }
+            "BotDeleted" => { self.mail.bot_deleted(&id); if let Some(x) = self.bots.get_mut(&id) { x.deleted = true } else { self.bots.insert(id.clone(), Bot { id, name: String::new(), thread: String::new(), look: 0, auto: false, color: String::new(), persona: String::new(), created: 0, deleted: true }); } self.threads_dirty = true; }
             "RoomSet" => {
                 let old = self.rooms.get(&id).cloned().filter(|r| !r.deleted);
                 let (created, was) = old.as_ref().map_or((at, (false, false)), |r| (r.created, (r.ephemeral, r.closed)));
@@ -378,9 +387,10 @@ impl World {
                 for th in o.map(|r| r.threads()).unwrap_or_default() { if let Some(v) = self.member_rooms.get_mut(&th) { v.retain(|x| x != &id); if v.is_empty() { self.member_rooms.remove(&th); } } }
                 for th in room.threads() { let v = self.member_rooms.entry(th).or_default(); if !v.contains(&id) { v.push(id.clone()) } }
                 self.rooms.insert(id, room);
+                self.threads_dirty = true;
             }
             "RoomDeleted" => { if let Some(r) = self.rooms.get_mut(&id) { r.deleted = true; for th in r.threads() { if let Some(v) = self.member_rooms.get_mut(&th) { v.retain(|x| x != &id); if v.is_empty() { self.member_rooms.remove(&th); } } } }
-                else { self.rooms.insert(id.clone(), Room { id, name: String::new(), members: vec![], created: 0, deleted: true, ephemeral: false, closed: false, last: 0, kind: String::new(), project: String::new(), goal: String::new(), by: String::new(), state: String::new(), reason: String::new(), budget: Default::default() }); } }
+                else { self.rooms.insert(id.clone(), Room { id, name: String::new(), members: vec![], created: 0, deleted: true, ephemeral: false, closed: false, last: 0, kind: String::new(), project: String::new(), goal: String::new(), by: String::new(), state: String::new(), reason: String::new(), budget: Default::default() }); } self.threads_dirty = true; }
             "ProjectCreated" => { self.projects.insert(id, (s(e, "title").into(), s(e, "root").into(), false)); }
             "ProjectRemoved" => { if let Some(p) = self.projects.get_mut(&id) { p.2 = true } }
             // a turn stopped only to change accounts (settings/driver.rs, `failover`) goes on at once on the next one: it has not ended, and its run stays live, so the
@@ -389,8 +399,12 @@ impl World {
             "TurnChanged" if e["failover"] == true => { if let Some(rt) = self.room_turns.get_mut(s(e, "thread")) { if rt.0.is_empty() { rt.0 = rt.1.clone() } } }
             "TurnChanged" => { let (st, th) = (s(e, "state"), s(e, "thread"));
                 let run = self.mail.run_of(th).filter(|r| r.live).cloned();
+                let run_was_live = run.is_some();
                 if st != "running" { self.steps.push(StepEnd::Turn { thread: th.into(), state: st.into(), run }) }
-                if ["completed", "failed", "interrupted"].contains(&st) { self.mail.run_end(th); }
+                if ["completed", "failed", "interrupted"].contains(&st) {
+                    self.mail.run_end(th);
+                    if run_was_live { self.threads_dirty = true; }
+                }
                 // Room.answer: the turn that starts is owed to the room its message came from; one that completes with the room still owed posts its reply there
                 if let Some(rt) = self.room_turns.get_mut(th) {
                     if st == "running" { rt.1 = std::mem::take(&mut rt.0); rt.2 = 0 }
@@ -402,7 +416,7 @@ impl World {
             "TurnUsage" => { if let Some(rs) = self.member_rooms.get(s(e, "thread")).cloned() { let t = ["input", "output", "cwrite", "reasoning"].iter().map(|k| n(e, k)).sum::<u64>(); for r in rs { self.room_used.entry(r).or_default().tokens += t } } }
             "ThreadLaunched" => { self.launched.insert(id, s(e, "by").into()); }
             "ActivityLogged" => { if s(e, "kind") == "fallback-blocked" { let th = s(e, "thread"); self.steps.push(StepEnd::Fallback { thread: th.into(), run: self.mail.run_of(th).filter(|r| r.live).cloned() }) } }
-            "RunSet" => { self.mail.run_set(s(e, "thread"), s(e, "bot"), s(e, "conv"), s(e, "mail"), at); }
+            "RunSet" => { self.mail.run_set(s(e, "thread"), s(e, "bot"), s(e, "conv"), s(e, "mail"), at); self.threads_dirty = true; }
             "CharterSet" => { self.mail.charter_set(s(e, "bot"), s(e, "text")); }
             "DecisionLogged" => { self.mail.decision(super::mail::mailbox::Decision { id, bot: s(e, "bot").into(), conv: s(e, "conv").into(), run: s(e, "run").into(), text: s(e, "text").into(), reason: s(e, "reason").into(), at }); }
             "ModesSet" => { self.modes.insert(id, (s(e, "runtime").into(), s(e, "interaction").into(), s(e, "model").into())); }
@@ -468,10 +482,13 @@ impl World {
                                    if s(e, "url").is_empty() { old.as_ref().map(|o| o.url.clone()).unwrap_or_default() } else { s(e, "url").into() });
                 self.peers.insert(id.clone(), Peer { id, name, url, created: old.map_or(at, |o| if o.revoked { at } else { o.created }), revoked: b(e, "revoked") });
             }
-            "UberSet" => { self.settings.insert("uber.bot".into(), s(e, "bot").into()); self.settings.insert("uber.uid".into(), s(e, "uid").into()); self.ub.apply(e); }
-            "UberOp" => { self.ub.apply(e); }
+            "UberSet" => { self.settings.insert("uber.bot".into(), s(e, "bot").into()); self.settings.insert("uber.uid".into(), s(e, "uid").into()); self.ub.apply(e); self.threads_dirty = true; }
+            "UberOp" => { self.ub.apply(e); self.threads_dirty = true; }
             "SettingSet" => {
                 let k = s(e, "key");
+                if k == "mail.on" || k == "uber.bot" || k == "uber.uid" || k.starts_with("mail.private.") || k.starts_with("recall.") || k.starts_with("triage.") {
+                    self.threads_dirty = true;
+                }
                 if k == "machine.id" || k == "uber.offer" || k.starts_with("uber.link.") { self.ub.apply(e); }
                 if kept(k) {
                     let v = s(e, "value");

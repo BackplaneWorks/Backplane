@@ -2351,3 +2351,96 @@ async fn bots_world_read_never_blocked_by_routines_or_ledger_commit() {
     eprintln!("BOTS_WORLD_ROUTINES_LEDGER_BENCH: polls={polls} max_world_read_wait={max_ms:.3}ms");
     assert!(max_ms < 25.0, "bots.world_read() wait spiked to {max_ms:.2}ms during routines/ledger commits");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bots_world_threads_dirty_and_nonblocking_prompt_bench() {
+    // 1. Unit test: World::threads_dirty tracks only events that can affect refresh_threads
+    let mut w = super::world::World::default();
+    assert!(!w.is_threads_dirty());
+    w.apply_line(&json!({"$":"RoutineFired","id":"r1","at":100}).to_string());
+    w.apply_line(&json!({"$":"SettingSet","key":"told.k1","value":"v","at":101}).to_string());
+    w.apply_line(&json!({"$":"MessagePosted","thread":"t-other","msg":"m1","role":"user","text":"hi","at":102}).to_string());
+    w.apply_line(&json!({"$":"TurnChanged","thread":"t-other","state":"completed","at":103}).to_string());
+    assert!(!w.is_threads_dirty(), "unrelated events must not mark threads_dirty");
+
+    w.apply_line(&json!({"$":"BotSet","id":"b1","name":"Ada","thread":"tb1","look":0,"persona":"","at":104}).to_string());
+    assert!(w.take_threads_dirty(), "BotSet must mark threads_dirty");
+    assert!(!w.is_threads_dirty(), "take_threads_dirty must clear the flag");
+
+    w.apply_line(&json!({"$":"SettingSet","key":"recall.bots","value":"on","at":105}).to_string());
+    assert!(w.take_threads_dirty(), "recall.* setting must mark threads_dirty");
+
+    w.apply_line(&json!({"$":"RunSet","thread":"run-1","bot":"b1","conv":"c1","mail":"m1","at":106}).to_string());
+    assert!(w.take_threads_dirty(), "RunSet must mark threads_dirty");
+
+    w.apply_line(&json!({"$":"TurnChanged","thread":"run-1","state":"completed","at":107}).to_string());
+    assert!(w.take_threads_dirty(), "TurnChanged ending a live run must mark threads_dirty");
+
+    w.apply_line(&json!({"$":"TurnChanged","thread":"run-1","state":"completed","at":108}).to_string());
+    assert!(!w.is_threads_dirty(), "TurnChanged on already-ended run must not mark threads_dirty");
+
+    // 2. Parity test: Bots::bot_prompt_for_tier (unlocked) matches Ctx::bot_prompt_for_tier (locked) across branches
+    let (hub, bots, _r) = start("bots-prompt-parity", "").await;
+    let ada = bot(&hub, "ada").await;
+    let _ = rpc(&hub, "bots.uber", json!({"bot": ada})).await;
+    let th = bots.world_read().await.bot(&ada).unwrap().thread.clone();
+    let now = 1_800_000_000u64;
+    let mut seed = vec![
+        json!({"$":"SettingSet","key":"recall.bots","value":"on","at":now - 200}),
+        json!({"$":"SettingSet","key":"mail.on","value":"on","at":now - 200}),
+        json!({"$":"MemorySaved","bot":ada,"key":"pref.quiet","kind":"pref","text":"stay quiet on routine fyi","tags":"","at":now - 100}),
+        json!({"$":"RunSet","thread":"run-triage-1","bot":ada,"conv":"c1","mail":"m1","at":now - 90}),
+        json!({"$":"SettingSet","key":format!("mail.private.owner.mailcoord-{ada}-1"),"value":ada,"at":now - 85}),
+        json!({"$":"RunSet","thread":format!("mailcoord-{ada}-1"),"bot":ada,"conv":"c2","mail":"m2","at":now - 85}),
+    ];
+    for i in 0..16u64 {
+        seed.push(json!({"$":"SettingSet","key":format!("triage.audit.{ada}.{i:04}"),"value":format!("audit entry {i}"),"at":now - 80 + i}));
+        seed.push(json!({"$":"SettingSet","key":format!("board.item{i:04}"),"value":json!({"owner":ada,"status":"open","title":format!("Task {i}")}).to_string(),"at":now - 80 + i}));
+    }
+    hub.commit_many(&seed).await.unwrap();
+    let _ = bots.world_read().await;
+
+    let home = crate::bots::relocate::root(&hub.cfg.home).to_string_lossy().to_string();
+    for target_th in [th.as_str(), "run-triage-1", &format!("mailcoord-{ada}-1")] {
+        for tier in [crate::agents::tier::ModelTier::Standard, crate::agents::tier::ModelTier::Frontier] {
+            let got = bots.bot_prompt_for_tier(target_th, tier).await;
+            let input = { let w = bots.world_read().await; super::mail::run::FactsInput::from_world(&w) };
+            let f = bots.facts_from(input, &[], now).await;
+            let want = { let w = bots.world_read().await; super::mail::route::Ctx::new(&w, &f, now, 0).bot_prompt_for_tier(target_th, &home, tier) };
+            assert_eq!(got, want, "bot_prompt_for_tier parity failed for {target_th} / {tier:?}");
+        }
+    }
+
+    // 3. Benchmark: bots.world.sync skipping refresh_threads (threads_dirty == false) vs forced refresh_threads
+    let mut bulk = Vec::with_capacity(200);
+    for i in 0..200u64 {
+        bulk.push(json!({"$":"SettingSet","key":format!("recall.thread.th-{i}"),"value":"off","at":now + i}));
+    }
+    hub.commit_many(&bulk).await.unwrap();
+    let _ = bots.world_read().await;
+
+    let iters = 50u32;
+    let t_forced = std::time::Instant::now();
+    for _ in 0..iters {
+        let w = bots.world_read().await;
+        let _ = super::recall::on_threads(&w);
+        let _ = super::mail::tools::lists(&w);
+    }
+    let d_forced = t_forced.elapsed();
+
+    let mut d_clean = std::time::Duration::ZERO;
+    for i in 0..iters {
+        hub.commit(&json!({"$":"RoutineFired","id":"r1","at":now + 1000 + i as u64})).await.unwrap();
+        let t = std::time::Instant::now();
+        let w = bots.world_read().await;
+        d_clean += t.elapsed();
+        assert!(!w.is_threads_dirty());
+    }
+    let forced_us = d_forced.as_secs_f64() * 1_000_000.0 / iters as f64;
+    let clean_us = d_clean.as_secs_f64() * 1_000_000.0 / iters as f64;
+    eprintln!(
+        "BOTS_WORLD_SYNC_BENCH ({iters} iters, 200 recall.thread.* keys): \
+         forced_refresh_threads={forced_us:.1}us/op | clean_sync_skip={clean_us:.1}us/op ({:.1}x)",
+        forced_us / clean_us.max(0.1),
+    );
+}

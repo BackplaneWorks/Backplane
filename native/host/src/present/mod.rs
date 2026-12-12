@@ -50,7 +50,7 @@ pub trait Screen: Send + Sync {
     fn name(&self) -> &'static str;
     fn view(&self, params: &Value) -> Option<Value>;
     fn view_presented(&self, params: &Value) -> Option<crate::presenter::Presented> {
-        self.view(params).map(|value| crate::presenter::Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None })
+        self.view(params).map(|value| crate::presenter::Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None })
     }
 }
 
@@ -102,7 +102,7 @@ impl Presenter for Routed {
             if !reads { for s in &self.screens { if let Some(p) = s.view_presented(params) { return Ok(p) } } }
             let out = self.helper.view(params).await?;
             self.dump(params, &out);
-            Ok(crate::presenter::Presented { value: out, snap: None, snap_bots_in_body: false, picker_agents: None })
+            Ok(crate::presenter::Presented { value: out, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None })
         })
     }
     fn ping(&self) -> Fut<'_, ()> { self.helper.ping() }

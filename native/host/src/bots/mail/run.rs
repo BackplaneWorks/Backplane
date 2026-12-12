@@ -31,12 +31,14 @@ impl Router for MailRouter {
     }
 }
 
-/// Minimal snapshot extracted from `World` so `facts_from` can gather model/store data without holding `bots.world`.
+/// Minimal snapshot extracted from `World` so `facts_from` can gather model/store/DiskMap data without holding `bots.world`.
 pub(crate) struct FactsInput {
+    uber_bot: String,
     th: String,
     bot_threads: Vec<String>,
     bot_names: std::collections::HashMap<String, String>,
     open_ask_threads: std::collections::HashSet<String>,
+    settings: crate::ckpt::DiskMap,
 }
 impl FactsInput {
     pub(crate) fn from_world(w: &World) -> Self {
@@ -49,7 +51,7 @@ impl FactsInput {
             if !b.thread.is_empty() { bot_threads.push(b.thread.clone()); }
         }
         let open_ask_threads = w.asks.values().filter(|a| a.2).map(|a| a.0.clone()).collect();
-        Self { th, bot_threads, bot_names, open_ask_threads }
+        Self { uber_bot: ub, th, bot_threads, bot_names, open_ask_threads, settings: w.settings.clone() }
     }
 }
 
@@ -70,12 +72,16 @@ impl Bots {
             }
         }
         for k in keys { if let Some(v) = self.hub.setting(&k).await { set.insert(k, v); } }
-        let (names, threads, roots, th_snap, report_snaps, live_report) = {
+        let (names, threads, roots, th_snap, report_snaps, live_report, mut running_or_failed) = {
             let m = self.hub.model().await;
             let mut thread_titles = std::collections::HashMap::with_capacity(m.threads.len());
             let mut threads = std::collections::HashMap::with_capacity(m.threads.len());
+            let mut running_or_failed: Vec<(String, String, String)> = Vec::new();
             for (k, t) in &m.threads {
                 thread_titles.insert(k.clone(), t.title.clone());
+                if t.turn == "running" || t.turn == "failed" {
+                    running_or_failed.push((k.clone(), t.turn.clone(), t.title.clone()));
+                }
                 threads.insert(k.clone(), Th { title: t.title.clone(), project: t.project.clone(), provider: t.provider.clone(), model: t.model.clone(), worktree: t.worktree.clone(), turn: t.turn.clone(), last_entry: t.last_entry.clone(), activity: t.activity });
             }
             let names = super::file::Names { bots: input.bot_names, threads: thread_titles };
@@ -87,8 +93,14 @@ impl Bots {
                 report_snaps.push((t.clone(), m.thread_ents_snap(t, 0)));
                 if m.threads.get(t).is_some_and(|x| !x.deleted) { live_report.insert(t.clone()); }
             }
-            (names, threads, roots, th_snap, report_snaps, live_report)
+            (names, threads, roots, th_snap, report_snaps, live_report, running_or_failed)
         };
+        running_or_failed.sort_by(|a, b| b.0.cmp(&a.0));
+        let board_by_bot = super::route::board_by_bot_from_settings(&input.settings);
+        let triage_audit = (!input.uber_bot.is_empty()).then(|| {
+            let audit = super::route::triage_audit_from_settings(&input.settings, &input.uber_bot);
+            (input.uber_bot, audit)
+        });
         let recent = match th_snap {
             Some(snap) => {
                 let picks = snap.resolve().page_picks(0, 32);
@@ -152,7 +164,7 @@ impl Bots {
                 }
             }
         }
-        Facts { names, threads, roots, recent, set, last, status, viewed, last_output }
+        Facts { names, threads, roots, recent, set, last, status, viewed, last_output, running_or_failed: Some(running_or_failed), board_by_bot: Some(board_by_bot), triage_audit }
     }
     /// Decide on the world as it is, commit the step, let the world go
     pub(crate) async fn decide(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_with(report, |c| ((), f(c))).await.1 }
