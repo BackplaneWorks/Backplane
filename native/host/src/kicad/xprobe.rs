@@ -158,6 +158,7 @@ pub fn selection_event(ev: &Value) -> Option<(&'static str, Names)> {
 /// A board's reference designators and net names.
 pub fn board_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<String>) {
     for f in sexpr::forms(b).unwrap_or_default() {
+        if !matches!(super::schematic::head(f), b"footprint" | b"module" | b"net") { continue }
         let x = sexpr::parse(f);
         match x.name() {
             "footprint" | "module" => {
@@ -175,6 +176,7 @@ pub fn board_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<St
 pub fn sheet_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<String>) -> Vec<String> {
     let mut subs = vec![];
     for f in sexpr::forms(b).unwrap_or_default() {
+        if !matches!(super::schematic::head(f), b"symbol" | b"label" | b"global_label" | b"hierarchical_label" | b"sheet") { continue }
         let x = sexpr::parse(f);
         match x.name() {
             "symbol" => {
