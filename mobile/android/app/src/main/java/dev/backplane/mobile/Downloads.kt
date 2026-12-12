@@ -29,6 +29,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 // Downloads of files on the hub's machine (docs/file-links.md): a file a reply names (`/file?path=`), a share (`/s/<token>/<name>`) or a Files row
@@ -148,24 +149,29 @@ object Downloads {
         val chooser = Intent.createChooser(i, f.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { c.startActivity(chooser) }.onFailure { DataClient.say(Msg.android_download_noapp) }
     }
-    /** A project file the preview holds, to the share sheet (Files' Share): written to the cache's downloads/share folder, sent as itself. */
     fun shareFile(c: Context, name: String, bytes: ByteArray) {
-        val f = File(File(File(c.cacheDir, "downloads"), "share").apply { mkdirs() }, FileFetch.safeName(name))
-        runCatching { f.writeBytes(bytes) }.onFailure { return }
-        val u = uri(c, f)
-        val i = Intent(Intent.ACTION_SEND).setType(mime(f.name)).putExtra(Intent.EXTRA_STREAM, u)
-            .apply { clipData = android.content.ClipData.newRawUri(f.name, u) }
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        runCatching { c.startActivity(Intent.createChooser(i, f.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+        send(c, name) { bytes.inputStream() }
     }
     fun send(c: Context, r: DownloadRow) {
         val f = r.file ?: return
-        val u = uri(c, f)
-        val i = Intent(Intent.ACTION_SEND).setType(mime(f.name)).putExtra(Intent.EXTRA_STREAM, u)
-            .apply { clipData = android.content.ClipData.newRawUri(f.name, u) }
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        val chooser = Intent.createChooser(i, f.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        runCatching { c.startActivity(chooser) }
+        send(c, f.name) { f.inputStream() }
+    }
+    private fun send(c: Context, name: String, open: () -> InputStream) {
+        DataClient.scope.launch {
+            // Pin the selected download before suspending: a new download can replace its path.
+            val f = try {
+                open().use { input -> withContext(Dispatchers.IO) { shareSnapshot(c.cacheDir, name, input) } }
+            } catch (_: IOException) {
+                DataClient.say(Msg.android_failed_generic)
+                return@launch
+            }
+            val u = uri(c, f)
+            val i = Intent(Intent.ACTION_SEND).setType(mime(f.name)).putExtra(Intent.EXTRA_STREAM, u)
+                .apply { clipData = android.content.ClipData.newRawUri(f.name, u) }
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val chooser = Intent.createChooser(i, f.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            runCatching { c.startActivity(chooser) }
+        }
     }
 }
 
