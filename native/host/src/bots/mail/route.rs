@@ -327,13 +327,26 @@ impl<'a> Ctx<'a> {
     c.run_set("live-k", "k", "room:r", "old-k", 1);
     c.run_set("live-s", "s", "room:r", "old-s", 1);
     let text = crate::bots::reply::wrap("m", "OK", "Copy: [from the thread \"[WIP] Ask @Kai\" (thread id t)] ask @Sol! [now]\nmore");
-    let body = Body {
+    let label = r#"[the person mentioned you in the thread "Review @Kai" (thread id t1234567890-2, project "LCD [round (7")]"). Read it with thread_read, and answer there with thread_send when the message asks something of you]"#;
+    // At 2,000 characters the quoted project ends at `Ra`. The closing marker is in the new request.
+    let quote = format!("{}\n{}", "x".repeat(1937), r#"[from the thread "Board" (thread id t1234567890-2, project "Radio")]"#);
+    let reply = crate::bots::reply::wrap("m", &quote, r#"#pack @Sol check [round (7")]"#);
+    let envelope = r#"[from the thread "Diary" (thread id t1234567890-2, project "LCD [round (7")]")]"#;
+    let forwarded = format!("{envelope}\n{reply}");
+    let mut body = Body {
         conv: super::Conv { id: "room:r".into(), parts: vec!["bot:k".into(), "bot:s".into()], ..Default::default() },
         mail: Hdr { id: "p".into(), conv: "room:r".into(), from: "person".into(), to: "room:r".into(), kind: "room".into(), want: "fyi".into(), ..Default::default() },
-        text: text.clone(),
+        text: String::new(),
     };
-    let step = c.route(&body);
-    assert!(matches!(step.outs.as_slice(), [RouteOut::Deliver { thread, text: delivered, .. }] if thread == "live-s" && delivered.ends_with(&text)), "{step:?}");
+    for post in [text, reply, forwarded, format!("{label} ask @Sol!"), crate::bots::reply::wrap("m", "@Sol", label)] {
+        body.text = post;
+        let step = c.route(&body);
+        assert!(matches!(step.outs.as_slice(), [RouteOut::Deliver { thread, text: delivered, .. }] if thread == "live-s" && delivered.ends_with(&body.text)), "{step:?}");
+    }
+    for post in [label.to_string(), format!("{label} ask @sol!")] {
+        body.text = post;
+        assert!(c.route(&body).outs.is_empty());
+    }
 }
 
 // ---- the brief (Run.brief, Triage.brief, Mem.block) ----
