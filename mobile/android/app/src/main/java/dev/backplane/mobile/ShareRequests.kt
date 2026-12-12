@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -23,7 +24,8 @@ internal class ShareRequests(
     private val handoff: (File) -> Boolean,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    private var pending: Job? = null
+    private class Pending(val job: Job, val current: () -> Boolean)
+    private var pending: Pending? = null
     private var previous: File? = null
     private val origins = mutableSetOf<() -> Boolean>()
 
@@ -32,7 +34,8 @@ internal class ShareRequests(
         return { origins.remove(current); cancel() }
     }
 
-    fun cancel() { pending?.cancel() }
+    fun cancel() { pending?.job?.cancel() }
+    fun cancelIfStale() { pending?.let { if (!it.current()) it.job.cancel() } }
 
     fun send(name: String, current: () -> Boolean = { true }, open: () -> InputStream) {
         cancel()
@@ -40,7 +43,9 @@ internal class ShareRequests(
         if (!scope.isActive || !ready()) return
         val last = previous
         // Open before suspending: a new download can replace the selected path.
-        pending = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val request = Pending(coroutineContext.job, current)
+            pending = request
             var staged: File? = null
             try {
                 open().use { input ->
@@ -58,6 +63,7 @@ internal class ShareRequests(
             } catch (_: IOException) {
                 if (isActive && ready()) failed()
             } finally {
+                if (pending === request) pending = null
                 staged?.let { file ->
                     withContext(NonCancellable + io) { file.parentFile?.deleteRecursively() }
                 }
