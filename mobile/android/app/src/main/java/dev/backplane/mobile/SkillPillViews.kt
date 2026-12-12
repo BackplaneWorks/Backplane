@@ -223,6 +223,8 @@ internal fun MessagePillPopup(m: MessagePills, thread: String) {
 
 // ---- in the composer
 
+internal val composerMinHeight = 48.dp
+
 /** The pills' colours over the draft's own characters: every offset is the text's, so the keyboard, the caret and the selection see the text as typed. */
 private class PillColours(val pills: List<DrawnPill>) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText =
@@ -264,30 +266,35 @@ internal fun ComposerField(tid: String, v: TextFieldValue, on: (TextFieldValue) 
     val tallest = remember(style, density, lines) { with(density) { (measurer.measure("", style).size.height * lines).toDp() } }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     // the caret stays in view as the draft grows past the box and as it moves (the scroll is this box's own, so the text field's does not do it);
-    // only a change of the text's layout or of the caret moves the scroll, never the person's own scrolling
+    // the IME can also shrink the viewport without changing the text. Do not follow the person's own scrolling.
     val scroll = rememberScrollState(); val caret by rememberUpdatedState(v.selection.end)
     LaunchedEffect(scroll) {
-        snapshotFlow { layout to caret }.collect { (l, at) ->
-            if (l == null || scroll.maxValue == 0) return@collect
-            val r = l.getCursorRect(at.coerceIn(0, l.layoutInput.text.length)); val view = scroll.viewportSize
+        snapshotFlow { Triple(layout, caret, scroll.viewportSize) }.collect { (l, at, view) ->
+            if (l == null || view == 0 || scroll.maxValue == 0) return@collect
+            val r = l.getCursorRect(at.coerceIn(0, l.layoutInput.text.length))
             if (r.top < scroll.value) scroll.scrollTo(r.top.toInt()) else if (r.bottom > scroll.value + view) scroll.scrollTo((r.bottom - view).toInt() + 1)
         }
     }
-    Box(modifier.fillMaxWidth().clip(dShape).background(dview).border(dFieldLine(line, focused), dShape).padding(horizontal = 10.dp, vertical = 10.dp)) {
-        if (v.text.isEmpty()) Text(hint, color = dfaint, fontFamily = BpUi, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Box(Modifier.fillMaxWidth().heightIn(max = tallest).verticalScroll(scroll)) {
-            BasicTextField(v, { n ->
-                val e = SkillPills.edit({ known[it] != null }, st.live, st.seen.rules(), n.rules())
-                val out = when {
-                    e.rewritten -> TextFieldValue(e.text, TextRange(e.start, e.end))
-                    e.start == n.selection.start && e.end == n.selection.end -> n
-                    else -> n.copy(selection = TextRange(e.start, e.end)) // the keyboard's composition stays as it gave it
-                }
-                st.live = e.live; st.seen = out; on(out)
-            }, textStyle = style, cursorBrush = SolidColor(dcs.primary),
-                visualTransformation = if (pills.isEmpty()) VisualTransformation.None else remember(pills) { PillColours(pills) },
-                onTextLayout = { layout = it },
-                modifier = Modifier.fillMaxWidth().drawBehind { layout?.let { drawPills(it, pills) } }.onFocusChanged { focused = it.isFocused })
+    // The padding belongs to the editable surface so a tap anywhere inside the border focuses the field.
+    BasicTextField(v, { n ->
+        val e = SkillPills.edit({ known[it] != null }, st.live, st.seen.rules(), n.rules())
+        val out = when {
+            e.rewritten -> TextFieldValue(e.text, TextRange(e.start, e.end))
+            e.start == n.selection.start && e.end == n.selection.end -> n
+            else -> n.copy(selection = TextRange(e.start, e.end)) // the keyboard's composition stays as it gave it
         }
-    }
+        st.live = e.live; st.seen = out; on(out)
+    }, textStyle = style, cursorBrush = SolidColor(dcs.primary),
+        visualTransformation = if (pills.isEmpty()) VisualTransformation.None else remember(pills) { PillColours(pills) },
+        onTextLayout = { layout = it },
+        modifier = modifier.fillMaxWidth().heightIn(min = composerMinHeight).clip(dShape).background(dview).border(dFieldLine(line, focused), dShape)
+            .onFocusChanged { focused = it.isFocused },
+        decorationBox = { inner ->
+            Box(Modifier.padding(10.dp), contentAlignment = Alignment.CenterStart) {
+                if (v.text.isEmpty()) Text(hint, color = dfaint, fontFamily = BpUi, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Box(Modifier.fillMaxWidth().heightIn(max = tallest).verticalScroll(scroll).drawBehind { layout?.let { drawPills(it, pills) } }) {
+                    inner()
+                }
+            }
+        })
 }

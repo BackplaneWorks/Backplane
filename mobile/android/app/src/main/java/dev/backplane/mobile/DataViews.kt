@@ -238,12 +238,14 @@ internal fun DBar(
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     Column(Modifier.background(dcs.surfaceVariant)) {
-        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        // The project link needs its own full line at larger font scales.
+        val barHeight = if (subtitle.isNullOrEmpty()) Modifier.height(48.dp) else Modifier.heightIn(min = 48.dp)
+        Row(Modifier.fillMaxWidth().then(barHeight).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, Msg.tour_back, tint = dcs.onSurfaceVariant) } else { Spacer(Modifier.width(10.dp)); BrandMark(DataClient.conn == DataClient.Conn.ONLINE); Spacer(Modifier.width(8.dp)) }
             if (titleMenu == null) {
                 if (!subtitle.isNullOrEmpty()) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-                        Text(title.ifEmpty { Msg.thread_new }, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(Modifier.weight(1f).padding(vertical = 2.dp), verticalArrangement = Arrangement.Center) {
+                        Text(title.ifEmpty { Msg.thread_new }, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Row(
                             Modifier
                                 .let { m -> if (onSubtitleClick != null) m.clickable(onClick = onSubtitleClick) else m }
@@ -255,6 +257,7 @@ internal fun DBar(
                                 color = if (onSubtitleClick != null) dcs.primary else dcs.onSurfaceVariant,
                                 fontFamily = BpUi,
                                 fontSize = 11.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = if (onSubtitleClick != null) FontWeight.Medium else FontWeight.Normal,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -315,7 +318,7 @@ private fun BoxScope.ConnOverlayPill(hub: () -> Unit) {
 }
 
 @Composable
-private fun ConnBanner(hub: () -> Unit, settings: () -> Unit) {
+private fun ConnBanner(hub: () -> Unit, settings: () -> Unit, showOffers: Boolean = true) {
     MigrateBanner()
     HubBanner(hub)
     (DataClient.presence?.let { it.line() } ?: DataClient.home?.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) ->
@@ -345,8 +348,10 @@ private fun ConnBanner(hub: () -> Unit, settings: () -> Unit) {
         }
     }
     TelemetryBanner(settings)
-    StarBanner()
-    AlertsBanner()
+    if (showOffers) {
+        StarBanner()
+        AlertsBanner()
+    }
     // the hub's restart (RestartStrip.kt) says itself here in place of the usual look: while it is away, and its crash note as we join
     val online = DataClient.conn == DataClient.Conn.ONLINE
     val restart = DataClient.restartText
@@ -1502,7 +1507,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             if (thread != null && DataClient.has("actions")) IconButton(onClick = { menu = true }, modifier = Modifier.testTag("thread.more")) { Icon(Icons.Default.MoreVert, Msg.native_thread_menu, tint = dcs.onSurfaceVariant) }
             if (thread != null && DataClient.has("viewers")) IconButton(onClick = viewer, modifier = Modifier.testTag("thread.viewer")) { Icon(Icons.Default.Dashboard, Msg.thread_viewer, tint = dcs.onSurfaceVariant) }
         }
-        ConnBanner(hub, settings)
+        // Defer optional prompts while typing. With the keyboard open they can push Send off a short screen.
+        ConnBanner(hub, settings, showOffers = !imeUp)
         thread?.let { StateStrip(it, hub) }
         thread?.mark?.let { m -> DMono(Msg.android_machine_on(m.name) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).testTag("thread.machine")) }
         if (finding && DataClient.has("find")) FindBar(id, { finding = false; jumping?.cancel(); found = "" }) { if (it.isEmpty()) { jumping?.cancel(); found = "" } else jump(it, false) }
@@ -1538,7 +1544,12 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         }
         val asked = DataClient.secretAsks[id]?.firstOrNull()
         if (box != null || asked != null) SecretBox(id, box ?: asked?.name ?: "", asked?.takeIf { box == null || it.name == box }, { box = null })
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val planMode = effectivePlanMode(thread)
+        val planActive = planMode?.isActive == true
+        val planTint = planModeTint(planMode)
+        val planPrimary = planMode?.phase in setOf("armed", "planning", "pending")
+        var planMenu by remember { mutableStateOf(false) }
+        ThreadComposer(previews = {
             if (notice.isNotEmpty()) DMono(Tr.t(notice), dwarn, 12)
             existing?.let { dir -> DBtn(Msg.android_hub_cmd_project_existing, false, true, Modifier.testTag("thread.project.existing")) { scope.launch { try { DataClient.addProject(dir); existing = null; notice = ""; put("") } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } } }
             thread?.mark?.let { m -> DMono(Tr.t(m.runs) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag("thread.runs")) }
@@ -1555,15 +1566,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 if (uploading.isNotEmpty()) DMono(Msg.gpui_attach_uploading(uploading), dfaint, 12, Modifier.testTag("thread.pending.uploading"))
             }
             if (dictate) VoiceStrip(id)
-            // Reply on a message: the strip over the box (who wrote it, its first line; a tap goes to it, × drops it), and the box takes the keyboard
-            val replyBox = remember { androidx.compose.ui.focus.FocusRequester() }
-            val replyAt = DataClient.replyFocus; LaunchedEffect(replyAt) { if (replyAt > 0 && id in DataClient.replying) runCatching { replyBox.requestFocus() } }
             DataClient.replying[id]?.let { r -> ReplyStrip(r, go = { jump(r.id, true) }) { DataClient.dropReply(id) } }
-            val planMode = effectivePlanMode(thread)
-            val planActive = planMode?.isActive == true
-            val planTint = planModeTint(planMode)
-            val planPrimary = planMode?.phase in setOf("armed", "planning", "pending")
-            var planMenu by remember { mutableStateOf(false) }
             if (planMode != null && planActive) {
                 Row(
                     Modifier.fillMaxWidth().clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, planTint.copy(alpha = 0.45f)), dShape).padding(horizontal = 8.dp, vertical = 5.dp).testTag("thread.plan.banner"),
@@ -1594,13 +1597,19 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     }
                 }
             }
+        }, editor = {
+            // Reply on a message: the strip over the box (who wrote it, its first line; a tap goes to it, × drops it), and the box takes the keyboard
+            val replyBox = remember { androidx.compose.ui.focus.FocusRequester() }
+            val replyAt = DataClient.replyFocus; LaunchedEffect(replyAt) { if (replyAt > 0 && id in DataClient.replying) runCatching { replyBox.requestFocus() } }
             ComposerField(id, field, { DataClient.setField(id, it) }, if (id.contains('~')) Msg.native_bot_message else Msg.android_composer_hint, Modifier.focusRequester(replyBox).testTag("thread.composer"), 6, if (planActive) planTint else dcs.primary)
+        }) {
             thread?.memory?.let { MemoryBar(it) }
             // the context & usage meter over the composer: tapping opens the Usage & Models sheet
             thread?.ctxPct?.takeIf { it >= 0 }?.let { pct ->
                 val tone = if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.primary
                 Row(
-                    Modifier.fillMaxWidth().clickable { usageOpen = true }.testTag("thread.ctx"),
+                    // The 8 dp gaps leave room for the 48 dp touch targets of Usage and the actions below.
+                    Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable { usageOpen = true }.testTag("thread.ctx"),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1671,6 +1680,29 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 }
             }
         }
+    }
+}
+
+/** Measure actions first. Even a tall attachment or reply leaves room for the editor, and both can scroll independently. */
+@Composable
+private fun ThreadComposer(
+    previews: @Composable ColumnScope.() -> Unit,
+    editor: @Composable () -> Unit,
+    actions: @Composable ColumnScope.() -> Unit,
+) {
+    val gap = Arrangement.spacedBy(8.dp)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = gap) {
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+            val previewLimit = (maxHeight - composerMinHeight).coerceAtLeast(0.dp)
+            Column {
+                Column(Modifier.fillMaxWidth().heightIn(max = previewLimit).verticalScroll(rememberScrollState()), verticalArrangement = gap) {
+                    previews()
+                    Spacer(Modifier.height(0.dp)) // a trailing gap only when there is a preview
+                }
+                editor()
+            }
+        }
+        actions()
     }
 }
 
