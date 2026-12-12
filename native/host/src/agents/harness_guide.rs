@@ -65,12 +65,39 @@ pub fn kicad_edit_frontier_description() -> String {
 }
 
 /// Serve `harness_guide { topic }` with live runtime facts and pinned skill paths.
+fn format_cad_guide(sc: &str, fc: &str, sc_skill: Option<&str>, fc_skill: Option<&str>, alt_skill: Option<&str>) -> String {
+    let fmt_skill = |p: Option<&str>| p.map(|s| format!(" (`{s}`)")).unwrap_or_default();
+    let sc_s = fmt_skill(sc_skill);
+    let fc_s = fmt_skill(fc_skill);
+    let alt_s = fmt_skill(alt_skill);
+    let sc_line = match sc {
+        "ok" => format!(
+            "SolidCraft: installed (primary). Mechanical enclosures and 3D CAD must use SolidCraft (`solidcraft_*` MCP tools) after reading the bundled `solidcraft-cad` skill{sc_s}. Save `mech/<part>.sc` and export `mech/<part>.step`. Never `pip install cadquery` or write ad-hoc OpenSCAD/CadQuery/trimesh scripts unless explicitly requested."
+        ),
+        "missing" => "SolidCraft: not installed ([Open Settings › CAD](backplane://settings/cad)).".into(),
+        _ => "SolidCraft: unavailable on this host.".into(),
+    };
+    let fc_line = if fc.is_empty() {
+        "FreeCAD: not installed ([Open Settings › CAD](backplane://settings/cad)).".into()
+    } else {
+        format!("FreeCAD: console=`{fc}`, gui=`{}` (use only for existing `.FCStd` or FreeCAD scripts; read bundled `freecad` skill{fc_s}).", prompt::mech_gui(fc))
+    };
+    format!(
+        "{sc_line}\n{fc_line}\n\
+Altium: use `altium_write` (and `altium_status`/`altium_script` on Windows) for `.PrjPcb`/`.SchDoc`/`.PcbDoc`; read bundled `altium` skill{alt_s} first; never write binary Altium files directly.\n\
+Visual verification: must inspect 3D/STEP/GLB/STL models with `viewer_render` (PNG inspection) and `viewer_show` (kind `mech`)."
+    )
+}
+
 pub async fn call(ag: &Arc<Agents>, thread: &str, args: &Value) -> (bool, Value) {
     let topic = args.get("topic").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
     if !TOPICS.contains(&topic.as_str()) {
         return (false, json!({"error": format!("unknown topic '{topic}'; valid topics: {}", TOPICS.join(", "))}));
     }
-    let cwd = ag.world().await.cwd(thread);
+    let (cwd, ipc_on) = {
+        let w = ag.world().await;
+        (w.cwd(thread), w.setting("kicad.ipc") != "off")
+    };
     let main = if cwd.is_empty() { String::new() } else { crate::files::kicad::canonical::main_of(&cwd) };
     let kistack = ag.host.kistack.as_deref().map(super::kistack::describe);
     let fc = crate::files::kicad::stepglb::told_freecad(&ag.host.home, &ag.host.fc);
@@ -79,42 +106,47 @@ pub async fn call(ag: &Arc<Agents>, thread: &str, args: &Value) -> (bool, Value)
         Some(r) if r.cli.is_some() => "ok",
         Some(_) => "missing",
     };
+    let bundled_skill_path = |name: &str| -> Option<String> {
+        let p = ag.host.home.join("bundled/skills").join(name).join("SKILL.md");
+        p.is_file().then(|| p.to_string_lossy().into_owned())
+    };
 
     let guide = match topic.as_str() {
         "kicad" => {
+            let kicad = ag.resolved_kicad().await;
+            let runtime_line = match (kicad.status.as_str(), ipc_on) {
+                ("ok", true) => format!("KiCad runtime: Backplane KiCad {} (status=ok, IPC=active, cli=`{}`).", kicad.version, kicad.cli),
+                ("ok", false) => format!("KiCad runtime: Backplane KiCad {} (status=ok, IPC=off — enable in Settings, cli=`{}`).", kicad.version, kicad.cli),
+                ("stock", _) => format!("KiCad runtime: Stock KiCad {} (status=stock, cli=`{}`; install Backplane KiCad in Settings for IPC).", kicad.version, kicad.cli),
+                ("old", _) => format!("KiCad runtime: Old Backplane KiCad {} (status=old, cli=`{}`; update to >= {} in Settings for IPC).", kicad.version, kicad.cli, prompt::min_version()),
+                ("broken", _) => format!("KiCad runtime: status=broken, cli=`{}` ({}). Repair in Settings.", kicad.cli, prompt::why(&kicad.why)),
+                _ => format!("KiCad runtime: status={}, version={}, cli=`{}`.", kicad.status, kicad.version, kicad.cli),
+            };
             let ks_list = kistack
                 .as_ref()
                 .map(|c| c.skills.iter().map(|(n, d, p)| format!("- {n}: {d} (`{p}`)")).collect::<Vec<_>>().join("\n"))
                 .unwrap_or_else(|| "(no pinned KiStack skills found)".into());
+            let sch_cap_path = bundled_skill_path("kicad-schematic-capture")
+                .map(|p| format!(" (`{p}`)"))
+                .unwrap_or_default();
             let ops_ref = kicad_edit_frontier_description();
             format!(
-                "KiCad runtime: status={}, version={}, cli=`{}`.\n\
-Workflow:\n\
-1. Read the matching KiStack skill before editing schematics, symbols, footprints, or boards:\n{ks_list}\n\
-2. Use `kicad_edit {{path, ops}}` (or `create: true` for a new project in its own folder with matching `.kicad_pro`/`.kicad_pcb`/`.kicad_sch`). Never write `.kicad_pcb`, `.kicad_sch`, `.kicad_pro`, or `.kicad_dru` directly while KiCad is open. Backplane opens unopened documents automatically — never ask the person to open an editor or tab.\n\
-3. Ask before touching items or areas the person selected/edited in the last 2m (`person` field), and check `GetNotices` for `ISC_DEFERRED`/`IDS_DEFERRED` merges. Inspect saves with `viewer_show` / `viewer_render`.\n\
-4. `kicad_ipc`, `kicad_ipc_status`, and `kicad_select` are already in your tool list for immediate use after creating a project. Board-only tools (`plan_*`, `fab_profile`, `design_review`, `order_review`) appear on the next session after creating a new project; tell the person if a task needs them.\n\
-5. To draw a whole schematic from a known circuit, follow the bundled `kicad-schematic-capture` skill: a block-local plan checked offline with `{{plan_check}}` (ERC pin types, PWR_FLAGs, overlaps, the expected netlist), drawn with `{{plan_apply}}`, then `{{audit}}`, `{{nets}}` and `{{render}}`; `{{pins}}` gives any library symbol's pins and `{{localsym}}` a project copy with pin types fixed.\n\n\
-## Complete `kicad_edit` Op Reference\n{ops_ref}",
-                ag.host.kicad.status, ag.host.kicad.version, ag.host.kicad.cli
+                "{runtime_line}\n\
+Mandatory KiCad Workflow:\n\
+1. Before creating or editing any schematic, symbol, footprint, or PCB, read and follow the matching pinned KiStack `SKILL.md` below (use this pinned copy, never older copies under `~/.agents/skills`):\n{ks_list}\n\
+2. Creating a new KiCad project must use `kicad_edit {{path, create: true, ops}}` (in its own folder with matching `.kicad_pro`/`.kicad_pcb`/`.kicad_sch`). Always inspect and edit KiCad documents via `kicad_edit` (or `kicad_ipc` only for operations it lacks). Never write `.kicad_pro`, `.kicad_sch`, `.kicad_pcb`, `.kicad_mod`, or `.kicad_dru` directly or via raw Python S-expression generator scripts. Backplane opens unopened documents automatically — never ask the person to open an editor or tab.\n\
+3. Part selection, footprints, stock, and MPNs must use the `pcbparts` MCP tools (`jlc_search`, `jlc_stock_check`, `jlc_get_part`, `jlc_get_parts`, `cse_search`, `cse_get_kicad`, etc.).\n\
+4. Visual verification must use `viewer_render` (PNG pixels for inspection) and `viewer_show` (display to the person). Ask before touching items or areas the person selected/edited in the last 2m (`person` field), and check `GetNotices` for `ISC_DEFERRED`/`IDS_DEFERRED` merges.\n\
+5. `kicad_ipc`, `kicad_ipc_status`, and `kicad_select` are available immediately for live edits. Board-only routing/review tools (`plan_*`, `fab_profile`, `design_review`, `order_review`) are included on hardware threads.\n\
+6. To draw a whole schematic from a known circuit, follow the bundled `kicad-schematic-capture` skill{sch_cap_path}: a block-local plan checked offline with `{{plan_check}}` (ERC pin types, PWR_FLAGs, overlaps, expected netlist), drawn with `{{plan_apply}}`, then `{{audit}}`, `{{nets}}` and `{{render}}`; `{{pins}}` gives any library symbol's pins and `{{localsym}}` a project copy with pin types fixed.\n\n\
+## Complete `kicad_edit` Op Reference\n{ops_ref}"
             )
         }
         "cad" => {
-            let sc_line: &str = match sc {
-                "ok" => "SolidCraft: installed (primary). Use `solidcraft_*` tools and read the bundled `solidcraft-cad` skill first. Save `mech/<part>.sc` and export `mech/<part>.step`.",
-                "missing" => "SolidCraft: not installed ([Open Settings › CAD](backplane://settings/cad)).",
-                _ => "SolidCraft: unavailable on this host.",
-            };
-            let fc_line = if fc.is_empty() {
-                "FreeCAD: not installed ([Open Settings › CAD](backplane://settings/cad)).".into()
-            } else {
-                format!("FreeCAD: console=`{fc}`, gui=`{}` (use only for existing `.FCStd` or FreeCAD scripts; read bundled `freecad` skill).", prompt::mech_gui(&fc))
-            };
-            format!(
-                "{sc_line}\n{fc_line}\n\
-Altium: use `altium_write` (and `altium_status`/`altium_script` on Windows) for `.PrjPcb`/`.SchDoc`/`.PcbDoc`; read bundled `altium` skill first; never write binary Altium files directly.\n\
-Inspect 3D/STEP/GLB/STL models with `viewer_show` (kind `mech`) or `viewer_render`."
-            )
+            let sc_skill = bundled_skill_path("solidcraft-cad");
+            let fc_skill = bundled_skill_path("freecad");
+            let alt_skill = bundled_skill_path("altium");
+            format_cad_guide(sc, &fc, sc_skill.as_deref(), fc_skill.as_deref(), alt_skill.as_deref())
         }
         "ordering" => {
             format!(
@@ -563,6 +595,7 @@ async fn capture_live_turn() -> Result<LiveCapture, String> {
     std::fs::create_dir_all(&home).map_err(|e| format!("mkdir home: {e}"))?;
     std::fs::create_dir_all(work.join(".backplane")).map_err(|e| format!("mkdir work: {e}"))?;
     std::fs::write(work.join(".git"), "").map_err(|e| format!("write .git: {e}"))?;
+    std::fs::write(work.join("Cargo.toml"), "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n").map_err(|e| format!("write Cargo.toml: {e}"))?;
     std::fs::write(work.join(".backplane/instructions.md"), "# Repo Rules\nRun cargo test before landing.\n")
         .map_err(|e| format!("write instructions: {e}"))?;
     let _ = super::bundled::install_with_disabled(&home, &[]);
@@ -901,5 +934,139 @@ mod tests {
         assert!(fr_tb < std_tb * 70 / 100, "live tools/list: std={std_tb}b, fr={fr_tb}b");
         assert!(cap.fr_tools.iter().any(|t| t["name"] == TOOL_NAME));
         assert!(cap.guide_kicad_bytes > 9000, "live harness_guide(kicad) must serve full kicad_edit ops reference (got {}B)", cap.guide_kicad_bytes);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn greenfield_and_hardware_intent_live_hub_prompt_tools_and_resolved_kicad_runtime() {
+        use crate::hub::{Cfg, Hub};
+        let dir = crate::plat::tmp::dir("harness-greenfield-e2e");
+        let home = dir.join("home");
+        let green = dir.join("empty-hw");
+        let sw = dir.join("software-repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(green.join(".git")).unwrap();
+        std::fs::write(green.join(".gitignore"), "target/\n").unwrap();
+        std::fs::create_dir_all(sw.join("src")).unwrap();
+        std::fs::write(sw.join("Cargo.toml"), "[package]\nname = \"svc\"\nversion = \"0.1.0\"\n").unwrap();
+        std::fs::write(sw.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+        // Install a fake Backplane KiCad runtime under `<home>/kicad/10.99.0-bp.13.5/`
+        let kc_root = home.join("kicad/10.99.0-bp.13.5");
+        let kc_bin = kc_root.join("bin");
+        std::fs::create_dir_all(&kc_bin).unwrap();
+        let kc_cli = kc_bin.join(if cfg!(windows) { "kicad-cli.exe" } else { "kicad-cli" });
+        std::fs::write(&kc_cli, "#!/bin/sh\necho 10.99.0-bp.13.5\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&kc_cli, std::fs::Permissions::from_mode(0o755));
+        }
+        std::fs::write(
+            kc_root.join("manifest.json"),
+            r#"{"version":"10.99.0-bp.13.5","apiVersion":2,"sourceCommit":"abc1234"}"#,
+        ).unwrap();
+
+        let kistack_dir = super::super::kistack::install(&home).expect("install pinned kistack");
+        let _ = super::super::bundled::install_with_disabled(&home, &[]);
+
+        let log = format!(
+            "{{\"$\":\"SettingSet\",\"key\":\"kicad.path\",\"value\":{},\"at\":1700000000}}\n\
+             {{\"$\":\"ProjectCreated\",\"id\":\"p-green\",\"title\":\"empty-hw\",\"root\":{},\"at\":1700000000}}\n\
+             {{\"$\":\"ProjectCreated\",\"id\":\"p-sw\",\"title\":\"software-repo\",\"root\":{},\"at\":1700000000}}\n\
+             {{\"$\":\"ThreadCreated\",\"id\":\"t-green\",\"project\":\"p-green\",\"title\":\"New thread\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"codex\",\"model\":\"gpt-6.3-astra\",\"at\":1700000001}}\n\
+             {{\"$\":\"ThreadCreated\",\"id\":\"t-sw\",\"project\":\"p-sw\",\"title\":\"Fix parser\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"codex\",\"model\":\"gpt-6.3-astra\",\"at\":1700000001}}\n\
+             {{\"$\":\"ThreadCreated\",\"id\":\"t-hw\",\"project\":\"p-sw\",\"title\":\"New thread\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"codex\",\"model\":\"gpt-6.3-astra\",\"at\":1700000001}}\n\
+             {{\"$\":\"MessagePosted\",\"thread\":\"t-hw\",\"msg\":\"m1\",\"role\":\"user\",\"text\":\"Design a handheld battery-powered voice console using a Nordic nRF54LM20B QFN MCU and a custom enclosure.\",\"at\":1700000002}}\n",
+            serde_json::to_string(&kc_cli.to_string_lossy()).unwrap(),
+            serde_json::to_string(&green.to_string_lossy()).unwrap(),
+            serde_json::to_string(&sw.to_string_lossy()).unwrap(),
+        );
+        std::fs::write(home.join("events.jsonl"), log).unwrap();
+
+        struct NoopPresenter;
+        impl crate::presenter::Presenter for NoopPresenter {
+            fn name(&self) -> &'static str { "test" }
+            fn fold<'a>(&'a self, _frame: &'a Value) -> crate::presenter::Fut<'a, ()> { Box::pin(async { Ok(()) }) }
+            fn view<'a>(&'a self, _params: &'a Value) -> crate::presenter::Fut<'a, Value> { Box::pin(async { Ok(json!({})) }) }
+            fn ping(&self) -> crate::presenter::Fut<'_, ()> { Box::pin(async { Ok(()) }) }
+        }
+        let hub = Hub::start(
+            Cfg { home: home.clone(), version: "0.1.0-test".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into() },
+            Arc::new(NoopPresenter),
+        ).await.unwrap();
+        // Start with the exact startup state `HostInfo::probe` sets (`status: "checking"`, `live_kicad: true`)
+        let host = super::super::host::HostInfo {
+            home: home.clone(),
+            kicad: prompt::Kicad { status: "checking".into(), ..Default::default() },
+            live_kicad: true,
+            kistack: Some(kistack_dir),
+            ..Default::default()
+        };
+        let ag = Agents::start_host(hub.clone(), super::super::proc::Cli::standin(&green), host).await.unwrap();
+        let mcp_srv = ag.mcp.get().expect("mcp started");
+
+        // 1. Empty/greenfield project on frontier Codex gets full hardware/CAD instructions, KiStack skills, solidcraft-cad skill, and resolved KiCad runtime
+        let green_prompt = ag.prompt_for("t-green", &green.to_string_lossy()).await;
+        assert!(green_prompt.contains("<cad>") && green_prompt.contains("<kistack_skills"), "{green_prompt}");
+        assert!(green_prompt.contains("10.99.0-bp.13.5") && !green_prompt.contains("KiCad runtime checking"), "{green_prompt}");
+        assert!(green_prompt.contains("kicad_edit {path, create: true, ops}"), "{green_prompt}");
+        assert!(green_prompt.contains("solidcraft-cad"), "greenfield prompt should include solidcraft-cad skill: {green_prompt}");
+        assert!(green_prompt.contains("fab-spec"), "greenfield prompt should include fab-spec skill: {green_prompt}");
+        let green_tools = mcp_srv.list_tools(&ag, "t-green").await;
+        let green_ke = green_tools.iter().find(|t| t["name"] == "kicad_edit").expect("kicad_edit listed");
+        assert!(
+            green_ke["description"].as_str().unwrap_or("").contains("import_netlist"),
+            "greenfield frontier thread must receive full kicad_edit ops grammar"
+        );
+
+        // 2. Non-empty software repo with pure software prompt stays lean
+        let sw_prompt = ag.prompt_for("t-sw", &sw.to_string_lossy()).await;
+        assert!(!sw_prompt.contains("<cad>") && !sw_prompt.contains("<kistack_skills"), "{sw_prompt}");
+        assert!(!sw_prompt.contains("solidcraft-cad"), "pure coding prompt should stay lean: {sw_prompt}");
+        assert!(sw_prompt.contains("harness_guide(topic)") && sw_prompt.contains("is required"), "{sw_prompt}");
+
+        // 3. Same non-empty software repo with hardware-intent user message gets full hardware/CAD instructions & full kicad_edit
+        let hw_prompt = ag.prompt_for("t-hw", &sw.to_string_lossy()).await;
+        assert!(hw_prompt.contains("<cad>") && hw_prompt.contains("<kistack_skills"), "{hw_prompt}");
+        assert!(hw_prompt.contains("10.99.0-bp.13.5") && hw_prompt.contains("solidcraft-cad"), "{hw_prompt}");
+        let hw_tools = mcp_srv.list_tools(&ag, "t-hw").await;
+        let hw_ke = hw_tools.iter().find(|t| t["name"] == "kicad_edit").expect("kicad_edit listed");
+        assert!(
+            hw_ke["description"].as_str().unwrap_or("").contains("import_netlist"),
+            "hardware-intent thread on software repo must receive full kicad_edit ops grammar"
+        );
+
+        // 4. harness_guide("kicad") resolves live KiCad runtime (never empty status=checking) + mandatory rules + skill paths
+        let (ok_ki, val_ki) = call(&ag, "t-green", &json!({"topic": "kicad"})).await;
+        assert!(ok_ki, "harness_guide(kicad) failed: {val_ki}");
+        let g_ki = val_ki["guide"].as_str().unwrap_or("");
+        assert!(g_ki.contains("10.99.0-bp.13.5") && g_ki.contains("IPC=active"), "{g_ki}");
+        assert!(g_ki.contains(&kc_cli.to_string_lossy().into_owned()), "must report real cli path: {g_ki}");
+        assert!(!g_ki.contains("status=checking"), "must never return stale status=checking: {g_ki}");
+        assert!(g_ki.contains("kicad_edit {path, create: true, ops}"), "{g_ki}");
+        assert!(g_ki.contains("Python S-expression"), "{g_ki}");
+        assert!(g_ki.contains("jlc_search") && g_ki.contains("cse_get_kicad"), "{g_ki}");
+        assert!(g_ki.contains("viewer_render") && g_ki.contains("viewer_show"), "{g_ki}");
+        assert!(g_ki.contains("skills/schematic/SKILL.md"), "{g_ki}");
+
+        // 5. harness_guide("cad") includes bundled skill paths and visual verification rules
+        let (ok_cad, val_cad) = call(&ag, "t-green", &json!({"topic": "cad"})).await;
+        assert!(ok_cad, "harness_guide(cad) failed: {val_cad}");
+        let g_cad = val_cad["guide"].as_str().unwrap_or("");
+        assert!(g_cad.contains("viewer_render") && g_cad.contains("viewer_show"), "{g_cad}");
+        assert!(g_cad.contains("altium/SKILL.md"), "should include absolute altium skill path: {g_cad}");
+        let sc_ok_cad = format_cad_guide(
+            "ok",
+            "/usr/bin/freecadcmd",
+            Some("/home/user/.backplane/bundled/skills/solidcraft-cad/SKILL.md"),
+            Some("/home/user/.backplane/bundled/skills/freecad/SKILL.md"),
+            Some("/home/user/.backplane/bundled/skills/altium/SKILL.md"),
+        );
+        assert!(sc_ok_cad.contains("solidcraft_*") && sc_ok_cad.contains("solidcraft-cad/SKILL.md"), "{sc_ok_cad}");
+        assert!(sc_ok_cad.contains("pip install cadquery") && sc_ok_cad.contains("mech/<part>.sc"), "{sc_ok_cad}");
+        assert!(sc_ok_cad.contains("viewer_render") && sc_ok_cad.contains("viewer_show"), "{sc_ok_cad}");
+
+        ag.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

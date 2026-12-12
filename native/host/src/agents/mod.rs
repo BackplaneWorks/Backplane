@@ -214,6 +214,9 @@ impl Agents {
     }
     /// The exact context Backplane prepares for this provider, shared by the launch paths and inspector.
     async fn prompt_context(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool) -> context::Prompt {
+        self.prompt_context_with(th, cwd, provider, model, isolated, None).await
+    }
+    async fn prompt_context_with(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool, turn_text: Option<&str>) -> context::Prompt {
         let (project, bot_id, tier_ov, tier_extra, buy) = {
             let w = self.world().await;
             (
@@ -226,9 +229,9 @@ impl Agents {
         };
         let tier = tier::ModelTier::classify(provider, model, &tier_ov, &tier_extra);
         let bot_prompt = match self.mailroom() { Some(m) => m.prompt_tiered(th, tier).await, None => String::new() };
-        let (base_part, has_cad) = self.prompt_base_tiered(th, cwd, tier, !bot_prompt.is_empty()).await;
+        let (base_part, include_hardware) = self.prompt_base_tiered(th, cwd, tier, !bot_prompt.is_empty(), turn_text).await;
         let base = format!("{base_part}{bot_prompt}");
-        let include_cad_skills = has_cad || buy;
+        let include_cad_skills = include_hardware || buy;
         let env = skills::env_from(&self.host.user_home, &self.host.home, self.host.kistack.as_deref());
         let (cwd, provider, model) = (cwd.to_string(), provider.to_string(), model.to_string());
         let use_versions = !self.cli.test_mode();
@@ -259,10 +262,19 @@ impl Agents {
         *self.kicad_env.lock().unwrap() = sel.env;
         Some(sel.kicad)
     }
-    async fn prompt_base_tiered(&self, th: &str, cwd: &str, tier: tier::ModelTier, is_bot: bool) -> (String, bool) {
-        let (ipc, orders, lang, buy, code, plan) = { let w = self.world().await;
-            let code = w.threads.get(th).filter(|_| w.setting(&format!("kicad.main.{th}")) == "on").map(|t| (t.worktree.clone(), t.branch.clone()));
-            (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(&w.setting(crate::plan::SETTING))) };
+    /// Resolve the active KiCad runtime for prompts and `harness_guide`: refreshes live installations
+    /// so `status=checking` from startup `HostInfo::probe` is never leaked once a runtime exists.
+    pub(super) async fn resolved_kicad(&self) -> prompt::Kicad {
+        self.refresh_kicad_env().await.unwrap_or_else(|| self.host.kicad.clone())
+    }
+    async fn prompt_base_tiered(&self, th: &str, cwd: &str, tier: tier::ModelTier, is_bot: bool, turn_text: Option<&str>) -> (String, bool) {
+        let (ipc, orders, lang, buy, code, plan, th_hw, th_title) = { let w = self.world().await;
+            let t = w.threads.get(th);
+            let code = t.filter(|_| w.setting(&format!("kicad.main.{th}")) == "on").map(|t| (t.worktree.clone(), t.branch.clone()));
+            let th_hw = t.is_some_and(|t| t.hardware_intent);
+            let th_title = t.map(|t| t.title.clone()).unwrap_or_default();
+            (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(&w.setting(crate::plan::SETTING)), th_hw, th_title) };
+        let turn_hw = turn_text.is_some_and(prompt::has_hardware_intent);
         let (root, home, mut host) = (cwd.to_string(), self.host.home.clone(), self.host.clone());
         // the KiCad the hub has selected, resolved for this turn: the prompt names it, and the turn runs with its env and shims (kicadsel.rs)
         if let Some(k) = self.refresh_kicad_env().await { host.kicad = k; }
@@ -274,15 +286,18 @@ impl Agents {
             let cad = prompt::read_cad(&main); let f = cad.canonical; let keys_path = home.join("secrets/api.env");
             let has_mech = prompt::has_mech_files(&main);
             let has_cad = !cad.kicad.is_empty() || !cad.altium.is_empty() || !f.pro.is_empty() || !f.pcb.is_empty() || !f.sch.is_empty() || has_mech;
+            let greenfield = !is_bot && prompt::is_greenfield_project(&main);
+            let hardware_intent = th_hw || turn_hw || prompt::has_hardware_intent(&th_title) || prompt::intent_md_has_hardware_intent(&main);
+            let include_hardware = has_cad || greenfield || hardware_intent;
             let locks: Vec<(String, String)> = [&f.pcb, &f.sch].into_iter().filter(|d| !d.is_empty()).map(|d| (d.clone(), crate::files::kicad::canonical::doc_lock(d))).collect();
             let design = if f.pcb.is_empty() && f.sch.is_empty() { String::new() } else if tier.is_frontier() { prompt::design_words_frontier(&main, code.as_ref().filter(|c| !c.0.is_empty()).map(|c| (c.0.as_str(), c.1.as_str())), &locks) } else { prompt::design_words(&main, code.as_ref().filter(|c| !c.0.is_empty()).map(|c| (c.0.as_str(), c.1.as_str())), &locks) };
             let keys = prompt::api_keys(&keys_path.to_string_lossy(), &prompt::key_names(&std::fs::read_to_string(&keys_path).unwrap_or_default())) + &prompt::secrets(&crate::settings::vault::names());
             let kistack = host.kistack.as_deref().map(kistack::describe);
             let altium_installed = host.altium_available();
             let text = prompt::build(&prompt::PromptEnv { fc: crate::files::kicad::stepglb::told_freecad(&host.home, &host.fc), render: host.render.clone(), kicad: host.kicad.clone(), kicad_ipc: ipc, models: host.models_text(), may_delegate: true, orders_on: orders, routing_plan: plan,
-                // Keep `<kistack_skills>` in the base prompt on standard tier; frontier loads it on CAD projects or on demand via `harness_guide`.
-                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, skills: vec![], kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech, is_bot });
-            (text, has_cad)
+                // Keep `<kistack_skills>` in the base prompt on standard tier, and on frontier CAD/greenfield/hardware-intent turns.
+                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, skills: vec![], kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech, is_bot, greenfield, hardware_intent });
+            (text, include_hardware)
         }).await.unwrap_or_default()
     }
     /// PendingChanged: the number of open asks on a thread, written after an ask opens or closes (`extra` asks counted on top).
@@ -1643,7 +1658,7 @@ impl Actor {
                     self.ag.refresh_kicad_env().await;
                     String::new()
                 } else {
-                    self.ag.prompt_context(&th, cwd, &t.provider, &model, self.person || !acct_env.is_empty()).await.text()
+                    self.ag.prompt_context_with(&th, cwd, &t.provider, &model, self.person || !acct_env.is_empty(), Some(&orig_text)).await.text()
                 }
             },
             crate::mcpx::svc::launch(&th, &t.provider, &url, cwd),
@@ -1842,7 +1857,7 @@ impl Actor {
             if wedged || mcp_dead { self.cmds = cmds::Cmds::new(); self.wait.clear(); }
             self.stop().await; self.lines = None; self.exit = None;
             self.recall_fresh = fresh;
-            if let Err(e) = self.spawn(t, &cwd, key).await {
+            if let Err(e) = self.spawn(t, &cwd, key, Some(&text)).await {
                 self.recall_fresh = false;
                 if self.login_refused(&e).await { return }
                 if account_err(&e) && self.account_retry(&msg, &text, &agent_text, &e).await { return }
@@ -2013,7 +2028,7 @@ impl Actor {
         true
     }
 
-    async fn spawn(&mut self, t: &world::T, cwd: &str, key: String) -> Result<(), String> {
+    async fn spawn(&mut self, t: &world::T, cwd: &str, key: String, turn_text: Option<&str>) -> Result<(), String> {
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }
         self.handover = false;
         remake_folder(cwd, &self.ag.world().await.roots.get(&t.project).cloned().unwrap_or_default()).await?;
@@ -2038,7 +2053,7 @@ impl Actor {
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let isolated_ctx = self.person || !acct_env.is_empty();
         let (prompt, mcp) = tokio::join!(
-            async { self.ag.prompt_context(&th, cwd, &t.provider, &model, isolated_ctx).await.text() },
+            async { self.ag.prompt_context_with(&th, cwd, &t.provider, &model, isolated_ctx, turn_text).await.text() },
             crate::mcpx::svc::launch(&th, "claude", &url, cwd),
         );
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }
