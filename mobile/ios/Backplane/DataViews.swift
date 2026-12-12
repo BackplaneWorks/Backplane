@@ -1609,54 +1609,50 @@ struct DataThreadView: View {
         }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
-            if findOpen { findBar }
-            if let w = client.work[id], !w.rows.isEmpty { DataWorkPanel(client: client, thread: id, work: w) }
-            if client.has("tasks"), let bot = client.bots.first(where: { $0.thread == id }) {
-                DataBotTasks(client: client, bot: bot.id, threadState: thread?.state ?? "")
-                    .id("\(client.usingKey):\(bot.id)")
-            }
-            DataPushBar(client: client, thread: id, entries: list)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    // A VStack, not a LazyVStack: once a message with a picture and words was sent, the lazy stack's placement never settled
-                    // (the main thread at 100% in LazySubviewPlacements, no view of ours re-run, the screen frozen). A page is 40 entries with
-                    // tool runs folded, so the rows are few; older pages come only when asked, by the row below, never by a row appearing.
-                    VStack(alignment: .leading, spacing: 8) {
-                        // a tap, as on Android: in a VStack every row appears at once, so an onAppear here would pull the whole history page by page
-                        if client.older[id] != nil {
-                            Button {
-                                prependAnchor = DataFold.rows(list, running: running).first?.id
-                                atEnd = false
-                                client.loadOlder(id)
-                            } label: { Text(Tr.t("load earlier")).dui(13).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, minHeight: 36) }
-                                .buttonStyle(.plain).accessibilityIdentifier("data.thread.older")
-                        }
-                        ForEach(DataFold.rows(list, running: running)) { r in
-                            switch r {
-                            // a thought: folded to its first line, opened with a tap, kept open or shut as a run of tool calls is
-                            case .entry(let e) where e.folds: DataThoughtRow(client: client, thread: id, entry: e, open: Binding(get: { openRuns.contains(e.id) }, set: { if $0 { openRuns.insert(e.id) } else { openRuns.remove(e.id) } })).id(e.id)
-                            case .entry(let e): DataEntryRow(client: client, thread: id, entry: e, goTo: { mark = $0; findGo = $0 }, reply: { client.startReply(id, $0) })
-                                // the message a find or a search hit went to
-                                .background { if mark == e.id { Rectangle().fill(BackplaneDesign.accent.opacity(0.12)).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.accent).frame(width: 2) }.padding(-4).accessibilityElement().accessibilityLabel(Tr.k("ios.thread.marked")).accessibilityIdentifier("data.thread.marked") } }
-                                .id(e.id)
-                                .onAppear {
-                                    if !atEnd && !restoringAnchor {
-                                        anchorEntryId = e.id
-                                        client.updateScrollAnchor(id, entryId: e.id, atEnd: false)
-                                    }
-                                }
-                            case .fold(let f): DataFoldRow(fold: f, open: Binding(get: { openRuns.contains(f.id) }, set: { if $0 { openRuns.insert(f.id) } else { openRuns.remove(f.id) } })).equatable().id("fold:" + f.id)
+    // Keep the layout and modifier chains in separate expressions for the Swift type checker.
+    private var messageList: some View {
+        ScrollView {
+            // A VStack, not a LazyVStack: once a message with a picture and words was sent, the lazy stack's placement never settled
+            // (the main thread at 100% in LazySubviewPlacements, no view of ours re-run, the screen frozen). A page is 40 entries with
+            // tool runs folded, so the rows are few; older pages come only when asked, by the row below, never by a row appearing.
+            VStack(alignment: .leading, spacing: 8) {
+                // a tap, as on Android: in a VStack every row appears at once, so an onAppear here would pull the whole history page by page
+                if client.older[id] != nil {
+                    Button {
+                        prependAnchor = DataFold.rows(list, running: running).first?.id
+                        atEnd = false
+                        client.loadOlder(id)
+                    } label: { Text(Tr.t("load earlier")).dui(13).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, minHeight: 36) }
+                        .buttonStyle(.plain).accessibilityIdentifier("data.thread.older")
+                }
+                ForEach(DataFold.rows(list, running: running)) { r in
+                    switch r {
+                    // a thought: folded to its first line, opened with a tap, kept open or shut as a run of tool calls is
+                    case .entry(let e) where e.folds: DataThoughtRow(client: client, thread: id, entry: e, open: Binding(get: { openRuns.contains(e.id) }, set: { if $0 { openRuns.insert(e.id) } else { openRuns.remove(e.id) } })).id(e.id)
+                    case .entry(let e): DataEntryRow(client: client, thread: id, entry: e, goTo: { mark = $0; findGo = $0 }, reply: { client.startReply(id, $0) })
+                        // the message a find or a search hit went to
+                        .background { if mark == e.id { Rectangle().fill(BackplaneDesign.accent.opacity(0.12)).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.accent).frame(width: 2) }.padding(-4).accessibilityElement().accessibilityLabel(Tr.k("ios.thread.marked")).accessibilityIdentifier("data.thread.marked") } }
+                        .id(e.id)
+                        .onAppear {
+                            if !atEnd && !restoringAnchor {
+                                anchorEntryId = e.id
+                                client.updateScrollAnchor(id, entryId: e.id, atEnd: false)
                             }
                         }
-                        if list.isEmpty && client.loadedThreads.contains(id) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
-                        if thread?.state == "working" { DWorkingRow() }
-                        Color.clear.frame(height: 1).id("end")
+                    case .fold(let f): DataFoldRow(fold: f, open: Binding(get: { openRuns.contains(f.id) }, set: { if $0 { openRuns.insert(f.id) } else { openRuns.remove(f.id) } })).equatable().id("fold:" + f.id)
                     }
-                    .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
                 }
+                if list.isEmpty && client.loadedThreads.contains(id) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
+                if thread?.state == "working" { DWorkingRow() }
+                Color.clear.frame(height: 1).id("end")
+            }
+            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
+        }
+    }
+
+    private var conversation: some View {
+        ScrollViewReader { proxy in
+            messageList
                 .modifier(DStick(atEnd: $atEnd, anchorBottom: anchorEntryId == nil, suppressAtEndUpdates: restoringAnchor))
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: list.first?.id) { _, _ in
@@ -1708,7 +1704,20 @@ struct DataThreadView: View {
                     }
                     findGo = nil
                 }
+        }
+    }
+
+    private var threadContent: some View {
+        VStack(spacing: 0) {
+            if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
+            if findOpen { findBar }
+            if let w = client.work[id], !w.rows.isEmpty { DataWorkPanel(client: client, thread: id, work: w) }
+            if client.has("tasks"), let bot = client.bots.first(where: { $0.thread == id }) {
+                DataBotTasks(client: client, bot: bot.id, threadState: thread?.state ?? "")
+                    .id("\(client.usingKey):\(bot.id)")
             }
+            DataPushBar(client: client, thread: id, entries: list)
+            conversation
             if !id.contains("~") { DataNoProviderBanner(client: client) }
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
             if let order { DataOrderCard(order: order) }
@@ -1732,6 +1741,10 @@ struct DataThreadView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
         }
+    }
+
+    private var threadWithDraft: some View {
+        threadContent
         // Edit in the strip, or a refusal: the text is back in the draft
         // (the caret goes to its end; negative revs, so they never meet dictation's)
         .onChange(of: text) { _, _ in hintsDismissed = false }
@@ -1761,6 +1774,10 @@ struct DataThreadView: View {
         }
         // what a hub said before it went away is asked again; the pills stay as they are until it answers
         .onChange(of: client.conn) { _, c in if c == .online { refAsked = [] } }
+    }
+
+    private var threadWithUpdates: some View {
+        threadWithDraft
         .onChange(of: id) { oldId, newId in
             if oldId != newId {
                 client.closeThread(oldId)
@@ -1788,6 +1805,67 @@ struct DataThreadView: View {
                 onCompact: { usageOpen = false; client.send(id, "/compact") }
             )
         }
+    }
+
+    private var threadTitle: some View {
+        VStack(spacing: 1) {
+            Text(thread?.title.isEmpty == false ? thread!.title : Tr.t("Thread"))
+                .dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+            if let t = thread {
+                HStack(spacing: 5) {
+                    if let route = projectRoute, let openProj = onOpenProject {
+                        Button { openProj(route) } label: {
+                            HStack(spacing: 2) {
+                                Text(route.title).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1).truncationMode(.tail)
+                                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.accent.opacity(0.75))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Tr.t("Open project home") + ": " + route.title)
+                        .accessibilityIdentifier("data.thread.project")
+                        Text("·").dui(11).foregroundStyle(BackplaneDesign.faint)
+                    }
+                    DStatusDot(thread: t, size: 6)
+                    Text(Tr.t(dStatusWord(t))).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                        .accessibilityIdentifier("data.thread.state")
+                    threadConnStatus
+                    if let pm = DPlanMode.effective(for: t), pm.isActive {
+                        Text("· " + planPhaseLabel(pm)).dui(11, weight: .medium).foregroundStyle(planModeTint(pm)).lineLimit(1)
+                            .accessibilityIdentifier("data.thread.planmode")
+                    }
+                }
+            }
+        }
+    }
+
+    private var threadMenu: some View {
+        Menu {
+            if client.has("viewers") {
+                Button(Tr.t("Viewer"), systemImage: "square.grid.2x2") { openViewer = true }.accessibilityIdentifier("data.thread.viewer")
+            }
+            if client.has("termChat") {
+                let chatKey = ChatTerm.key(thread: id)
+                if !chatKey.isEmpty {
+                    Button(Tr.t("Terminal"), systemImage: "terminal") {
+                        Task { do { _ = try await client.terms.openChat(chatKey, title: thread?.title ?? "") } catch { client.say(client.conn == .online ? error.localizedDescription : "Not connected to the hub.") } }
+                    }.accessibilityIdentifier("data.chat.term")
+                }
+            }
+            if let b = buy { Button(Tr.t(b.label), systemImage: "cart") { startBuy() } }
+            // the find bar when the hub has `find`; else the older sheet of hits
+            if client.has("find") { Button(Tr.k("ios.find.bar"), systemImage: "magnifyingglass") { findOpen = true; findFocus = true } }
+            else if client.has("search") { Button(Tr.t("Search in thread"), systemImage: "magnifyingglass") { finding = true } }
+            Button(Tr.t("Usage & Models"), systemImage: "chart.bar") { usageOpen = true }.accessibilityIdentifier("data.thread.usage.menu")
+            if client.has("threadContext") { Button(Tr.t("Context & Prompt"), systemImage: "doc.text.magnifyingglass") { contextOpen = true } }
+            if let t = thread, client.has("actions") {
+                DataThreadActions(client: client, thread: t, renaming: $renaming, deleting: $deleting)
+            }
+        } label: { Image(systemName: "ellipsis").foregroundStyle(BackplaneDesign.dim) }
+            .accessibilityLabel(Tr.t("Thread actions")).accessibilityIdentifier("data.thread.more")
+    }
+
+    private var threadNavigation: some View {
+        threadWithUpdates
         .background(BackplaneDesign.background)
         .navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(true)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
@@ -1799,34 +1877,7 @@ struct DataThreadView: View {
                     .accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
             }.dflat()
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text(thread?.title.isEmpty == false ? thread!.title : Tr.t("Thread"))
-                        .dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
-                    if let t = thread {
-                        HStack(spacing: 5) {
-                            if let route = projectRoute, let openProj = onOpenProject {
-                                Button { openProj(route) } label: {
-                                    HStack(spacing: 2) {
-                                        Text(route.title).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1).truncationMode(.tail)
-                                        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.accent.opacity(0.75))
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(Tr.t("Open project home") + ": " + route.title)
-                                .accessibilityIdentifier("data.thread.project")
-                                Text("·").dui(11).foregroundStyle(BackplaneDesign.faint)
-                            }
-                            DStatusDot(thread: t, size: 6)
-                            Text(Tr.t(dStatusWord(t))).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
-                                .accessibilityIdentifier("data.thread.state")
-                            threadConnStatus
-                            if let pm = DPlanMode.effective(for: t), pm.isActive {
-                                Text("· " + planPhaseLabel(pm)).dui(11, weight: .medium).foregroundStyle(planModeTint(pm)).lineLimit(1)
-                                    .accessibilityIdentifier("data.thread.planmode")
-                            }
-                        }
-                    }
-                }
+                threadTitle
             }.dflat()
             if let b = buy {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1834,31 +1885,13 @@ struct DataThreadView: View {
                 }.dflat()
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    if client.has("viewers") {
-                        Button(Tr.t("Viewer"), systemImage: "square.grid.2x2") { openViewer = true }.accessibilityIdentifier("data.thread.viewer")
-                    }
-                    if client.has("termChat") {
-                        let chatKey = ChatTerm.key(thread: id)
-                        if !chatKey.isEmpty {
-                            Button(Tr.t("Terminal"), systemImage: "terminal") {
-                                Task { do { _ = try await client.terms.openChat(chatKey, title: thread?.title ?? "") } catch { client.say(client.conn == .online ? error.localizedDescription : "Not connected to the hub.") } }
-                            }.accessibilityIdentifier("data.chat.term")
-                        }
-                    }
-                    if let b = buy { Button(Tr.t(b.label), systemImage: "cart") { startBuy() } }
-                    // the find bar when the hub has `find`; else the older sheet of hits
-                    if client.has("find") { Button(Tr.k("ios.find.bar"), systemImage: "magnifyingglass") { findOpen = true; findFocus = true } }
-                    else if client.has("search") { Button(Tr.t("Search in thread"), systemImage: "magnifyingglass") { finding = true } }
-                    Button(Tr.t("Usage & Models"), systemImage: "chart.bar") { usageOpen = true }.accessibilityIdentifier("data.thread.usage.menu")
-                    if client.has("threadContext") { Button(Tr.t("Context & Prompt"), systemImage: "doc.text.magnifyingglass") { contextOpen = true } }
-                    if let t = thread, client.has("actions") {
-                        DataThreadActions(client: client, thread: t, renaming: $renaming, deleting: $deleting)
-                    }
-                } label: { Image(systemName: "ellipsis").foregroundStyle(BackplaneDesign.dim) }
-                    .accessibilityLabel(Tr.t("Thread actions")).accessibilityIdentifier("data.thread.more")
+                threadMenu
             }.dflat()
         }
+    }
+
+    private var threadDestinations: some View {
+        threadNavigation
         .navigationDestination(isPresented: $openViewer) {
             if let t = thread { DataViewerView(client: client, thread: t) }
             else { DLoading(text: Tr.t("Loading…")) }
@@ -1866,6 +1899,10 @@ struct DataThreadView: View {
         .sheet(isPresented: $finding) { DataFindInThread(client: client, thread: id) { m in finding = false; findGo = m } }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting, deleted: { dismiss() }))
         .sheet(isPresented: $modelSheet) { DataPickerSheet(client: client, thread: id, choice: $noChoice) }
+    }
+
+    var body: some View {
+        threadDestinations
         // full screen, not a sheet: a pen stroke downward must not swipe it away
         .fullScreenCover(isPresented: $drawing) { DataPadView { add([$0]) } }
         .photosPicker(isPresented: $photoLibrary, selection: $picked, maxSelectionCount: max(1, 4 - pending.count), matching: .any(of: [.images, .videos]))
@@ -1875,24 +1912,7 @@ struct DataThreadView: View {
         .modifier(DIncomingImages(client: client, add: add, addFiles: addIncomingFiles))
         .onChange(of: picked) { _, items in addPickedMedia(items) }
         .onAppear {
-            let had = !(client.entries[id] ?? []).isEmpty
-            client.markFirstPaint("thread")
-            text = client.drafts[id] ?? ""; client.openThread(id); client.voice.open(id)
-            DispatchQueue.main.async {
-                client.shown(id, hadCopy: had)
-                if !fullWindowReady { fullWindowReady = true }
-                #if DEBUG || BP_MEASURE
-                if ProcessInfo.processInfo.environment["BACKPLANE_AUTO_ACTION"] == "1" {
-                    client.send(id, "Offline queued check-in")
-                }
-                #endif
-            }
-            #if DEBUG
-            // BACKPLANE_SHOW: picker, fold (either, comma-separated)
-            let show = ProcessInfo.processInfo.environment["BACKPLANE_SHOW"] ?? ""
-            if show.contains("picker") { modelSheet = true }
-            if show.contains("fold") { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { for r in DataFold.rows(client.entries[id] ?? [], running: false) { if case .fold(let f) = r { openRuns.insert(f.id) } } } }
-            #endif
+            threadAppeared()
         }
         .onDisappear { client.closeThread(id); client.voice.open("") }
         .task(id: at) { if let at { try? await Task.sleep(for: .milliseconds(300)); findGo = at } }
@@ -1904,6 +1924,27 @@ struct DataThreadView: View {
             findRes = r; findAt = ThreadFind.first(count: r?.matches.count ?? 0); if findAt == nil { mark = nil }; findGoTo()
         }
         .task(id: id) { await client.refreshSecretAsks(id) }
+    }
+
+    private func threadAppeared() {
+        let had = !(client.entries[id] ?? []).isEmpty
+        client.markFirstPaint("thread")
+        text = client.drafts[id] ?? ""; client.openThread(id); client.voice.open(id)
+        DispatchQueue.main.async {
+            client.shown(id, hadCopy: had)
+            if !fullWindowReady { fullWindowReady = true }
+            #if DEBUG || BP_MEASURE
+            if ProcessInfo.processInfo.environment["BACKPLANE_AUTO_ACTION"] == "1" {
+                client.send(id, "Offline queued check-in")
+            }
+            #endif
+        }
+        #if DEBUG
+        // BACKPLANE_SHOW: picker, fold (either, comma-separated)
+        let show = ProcessInfo.processInfo.environment["BACKPLANE_SHOW"] ?? ""
+        if show.contains("picker") { modelSheet = true }
+        if show.contains("fold") { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { for r in DataFold.rows(client.entries[id] ?? [], running: false) { if case .fold(let f) = r { openRuns.insert(f.id) } } } }
+        #endif
     }
 
     // find in this thread: the words, "n of total", previous and next (older, newer), close (which clears the mark)
