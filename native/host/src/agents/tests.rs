@@ -403,23 +403,56 @@ fn renames(ev: &[Value]) -> Vec<String> { ev.iter().filter(|e| is(e, "ThreadRena
 
 #[tokio::test(flavor = "multi_thread")] async fn idle_reap_never_kills_claude_with_active_background_task() {
     let sd = dir("idle-bg-bin");
-    let pidf = sd.join("claude.pid");
-    let body = format!(
-        "#!/bin/sh\necho $$ > '{p}.tmp' && mv '{p}.tmp' '{p}'\nwhile IFS= read -r l; do\n  case \"$l\" in *'\"type\":\"user\"'*) printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-bg\"}}' '{{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"bg1\",\"task_type\":\"local_bash\",\"description\":\"build\",\"is_backgrounded\":true}}' '{{\"type\":\"assistant\",\"message\":{{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"started bg\"}}]}},\"session_id\":\"s-bg\"}}' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"started bg\",\"session_id\":\"s-bg\",\"modelUsage\":{{\"m\":{{\"contextWindow\":200000}}}}}}' ;; esac\ndone\n",
-        p = pidf.display().to_string().replace('\\', "/")
-    );
-    script(&sd, "claude", &body);
-    let (hub, ag, _h, _w) = start("idle-bg", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    script(&sd, "claude", r#"#!/bin/sh
+echo $$ > "$0.pid"
+running=no
+while IFS= read -r l; do
+  case "$running:$l" in
+    no:*'"type":"user"'*)
+      running=yes
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"s-bg"}' \
+        '{"type":"system","subtype":"task_started","task_id":"bg1","tool_use_id":"build","task_type":"local_bash","description":"build","is_backgrounded":true}' \
+        '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"started bg"}]},"session_id":"s-bg"}' \
+        '{"type":"result","subtype":"success","is_error":false,"result":"started bg","session_id":"s-bg","modelUsage":{"m":{"contextWindow":200000}}}' ;;
+    yes:*'"subtype":"stop_task"'*)
+      case "$l" in *'"task_id":"bg1"'*)
+        printf '%s\n' '{"type":"system","subtype":"task_notification","task_id":"bg1","tool_use_id":"build","status":"stopped"}'
+        exit 0 ;;
+      esac ;;
+  esac
+done
+"#);
+    let (hub, ag, home, _w) = start("idle-bg", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
     ag.set_idle_timeouts_for_test(Duration::from_millis(200), Duration::from_millis(200));
     let from = len(&hub).await;
     assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"start background task"})).await["ok"], true);
-    until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
-    let pid: u32 = std::fs::read_to_string(&pidf).unwrap().trim().parse().unwrap();
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    assert!(ev.iter().any(|e| turn_is(e, "completed")), "the foreground turn never finished");
+    assert_eq!(ag.world().await.bg_waiting(), [T1], "the turn left background work running");
+    let prompt = std::fs::read_dir(proc::run_dir(&home)).unwrap().map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with(".prompt.md")).expect("the running agent's prompt");
+    // Git for Windows' sh reports an MSYS pid in $$, not the Windows pid of the child the hub owns.
+    #[cfg(unix)]
+    let pid: u32 = std::fs::read_to_string(sd.join("claude.pid")).unwrap().trim().parse().unwrap();
     // Wait well past the 200ms idle timeout: process MUST stay alive because bg1 is still running
     tokio::time::sleep(Duration::from_millis(700)).await;
+    #[cfg(unix)]
     assert!(proc::alive(pid), "idle reaper must NEVER kill a claude process with an active background task");
+    assert_eq!(ag.stats.procs_exited.load(Relaxed), 0, "bg1's process was reaped while idle");
+
+    // Only the process holding bg1 can answer stop_task. Wait for its own notification and for the waiter to remove its prompt.
+    let from = len(&hub).await;
+    ag.stop_task(T1, "bg1").await.expect("bg1 must still have its process after the idle timeout");
+    let stopped = |e: &Value| is(e, "ActivityLogged") && e["act"] == "build/end" && e["summary"] == "stopped";
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(stopped) && ag.stats.procs_exited.load(Relaxed) == 1 && !prompt.try_exists().unwrap()).await;
     ag.shutdown();
-    for _ in 0..80 { if !proc::alive(pid) { break } tokio::time::sleep(Duration::from_millis(50)).await }
+    assert!(ev.iter().any(stopped), "the stand-in never acknowledged stopping bg1");
+    assert!(ag.world().await.bg_waiting().is_empty(), "bg1 is no longer running");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1, "the original process answered");
+    assert_eq!(ag.stats.procs_exited.load(Relaxed), 1, "the stand-in was reaped");
+    assert!(!prompt.try_exists().unwrap(), "the agent's prompt outlived it");
+    #[cfg(unix)]
+    assert!(!proc::alive(pid), "the stand-in outlived its task");
 }
 
 // ---- restart recovery ----
@@ -2033,8 +2066,9 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().a
     let seed = |w: &Path| { for b in ["", ".backplane/worktrees/lane/"] { for f in ["main.kicad_pro", "main.kicad_pcb", "main.kicad_sch"] { let p = w.join(format!("{b}boards/main/{f}")); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, "x").unwrap(); } } String::new() };
     let (hub, ag, _h, w) = locks_up("lkc", seed).await;
     let root = w.to_str().unwrap().to_string();
-    let board = format!("{root}/boards/main/main.kicad_pcb");
+    let board = w.join("boards").join("main").join("main.kicad_pcb").to_str().unwrap().to_string();
     let name = crate::files::kicad::canonical::doc_lock(&board);
+    assert_eq!(crate::files::kicad::canonical::doc_lock(&format!("{root}/boards/main/main.kicad_pcb")), name);
     let sch_lock = crate::files::kicad::canonical::doc_lock(&format!("{root}/boards/main/main.kicad_sch"));
     let twin = format!("{root}/.backplane/worktrees/lane/boards/main/main.kicad_pcb");
     let write = "kiapi.board.commands.CreateItems";
@@ -2057,7 +2091,7 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().a
     let from = len(&hub).await;
     let freed = ag.doc_locks_free(T1).await; assert_eq!(freed, vec![name.clone()]);
     let l = lock_now(&ag, &name).await; assert_eq!(l["holder"]["id"], T2, "{l}"); assert_eq!(l["ready"], true);
-    assert!(ag.kicad_gate(T2, &twin, write).await.is_ok());
+    assert_eq!(ag.kicad_gate(T2, &twin, write).await.unwrap(), board);
     let ev = log_from(&hub, from).await;
     assert_eq!(ev.iter().filter(|e| e["thread"] == T2 && hub_says(e, "is yours")).count(), 1, "one message");
     assert!(!ev.iter().any(|e| e["thread"] == T2 && is(e, "TurnChanged")), "and no turn of T2's started");
