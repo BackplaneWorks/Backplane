@@ -173,11 +173,13 @@ impl Bots {
             if w.settings.len() > 2_000 { let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin")); }
             w
         }).await.unwrap_or_default();
-        let mut w = w; w.steps.clear(); // what the start folded was answered when it happened
+        let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened
         let init_seen = w.lines_seen();
         let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         { let g = b.world.read().await; b.refresh_threads(&g); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
+            // Fast pre-check without acquiring `bots.world` when fewer than 5,000 lines have been folded since the last save.
+            if !crate::ckpt::due("bots", me.world_seen.load(std::sync::atomic::Ordering::Acquire)) { return; }
             let snap = {
                 let g = me.world.blocking_read();
                 if crate::ckpt::due("bots", g.lines_seen()) { Some(g.clone()) } else { None }
@@ -236,7 +238,9 @@ impl Bots {
             if g.lines_seen() >= from && g.lines_seen() < from + lines.len() {
                 prof!("bots.world.sync");
                 g.apply_preloaded(&self.hub.store, from, &lines);
-                self.refresh_threads(g);
+                if g.take_threads_dirty() {
+                    self.refresh_threads(g);
+                }
                 self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
             }
         }
@@ -249,7 +253,9 @@ impl Bots {
             if let Err(e) = g.sync(&self.hub.store) { eprintln!("bots: reading the log: {e:#}") }
         }
         if behind > 0 {
-            self.refresh_threads(g);
+            if g.take_threads_dirty() {
+                self.refresh_threads(g);
+            }
             self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
         }
     }

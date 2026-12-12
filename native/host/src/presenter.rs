@@ -14,6 +14,7 @@ pub struct Presented {
     pub snap: Option<Arc<crate::present::screen::SnapFields>>,
     pub snap_bots_in_body: bool,
     pub picker_agents: Option<(u64, Arc<Value>)>,
+    pub thread_entries: Option<(u64, Arc<Value>)>,
 }
 
 pub trait Presenter: Send + Sync {
@@ -26,7 +27,7 @@ pub trait Presenter: Send + Sync {
     fn view_presented<'a>(&'a self, params: &'a Value) -> Fut<'a, Presented> {
         Box::pin(async move {
             let value = self.view(params).await?;
-            Ok(Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None })
+            Ok(Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None })
         })
     }
     fn ping(&self) -> Fut<'_, ()>;

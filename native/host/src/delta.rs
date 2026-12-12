@@ -42,8 +42,9 @@ fn keyed_ref(b: &[Value]) -> bool {
     b.iter().all(|v| ident_ref(v).is_some_and(|id| seen.insert(id)))
 }
 
-/// Context for resolving elided `shown.<key>` and `shown.thread.pickerAgents` placeholders directly
-/// from shared `Arc` handles without deep-cloning them into every `body`.
+/// Context for resolving elided `shown.<key>`, `shown.thread.pickerAgents`, and
+/// `shown.thread.entries` placeholders directly from shared `Arc` handles without deep-cloning
+/// them into every `body`.
 pub struct SnapDiffCtx<'a> {
     pub old_snap: Option<&'a crate::present::screen::SnapFields>,
     pub new_snap: Option<&'a crate::present::screen::SnapFields>,
@@ -52,6 +53,22 @@ pub struct SnapDiffCtx<'a> {
     pub skip_inv: bool,
     pub old_picker_agents: Option<(u64, &'a Value)>,
     pub new_picker_agents: Option<(u64, &'a Value)>,
+    pub old_thread_entries: Option<(u64, &'a Value)>,
+    pub new_thread_entries: Option<(u64, &'a Value)>,
+}
+
+impl<'a> SnapDiffCtx<'a> {
+    #[inline]
+    fn has_any_thread_defer(&self) -> bool {
+        self.old_picker_agents.is_some()
+            || self.new_picker_agents.is_some()
+            || self.old_thread_entries.is_some()
+            || self.new_thread_entries.is_some()
+    }
+    #[inline]
+    fn has_new_thread_defer(&self) -> bool {
+        self.new_picker_agents.is_some() || self.new_thread_entries.is_some()
+    }
 }
 
 #[inline]
@@ -74,12 +91,18 @@ fn resolve_snap_val<'a>(
 fn hydrate_thread_clone(
     m: &serde_json::Map<String, Value>,
     picker_agents: Option<(u64, &Value)>,
+    thread_entries: Option<(u64, &Value)>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
     for (k, v) in m {
         if k == "pickerAgents" {
             if let Some((_, pa)) = picker_agents {
                 out.insert(k.clone(), pa.clone());
+                continue;
+            }
+        } else if k == "entries" {
+            if let Some((_, te)) = thread_entries {
+                out.insert(k.clone(), te.clone());
                 continue;
             }
         }
@@ -93,12 +116,13 @@ fn hydrate_shown_clone(
     snap: Option<&crate::present::screen::SnapFields>,
     bots_in_body: bool,
     picker_agents: Option<(u64, &Value)>,
+    thread_entries: Option<(u64, &Value)>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
     for (k, v) in m {
-        if k == "thread" && picker_agents.is_some() {
+        if k == "thread" && (picker_agents.is_some() || thread_entries.is_some()) {
             if let Some(tm) = v.as_object() {
-                out.insert(k.clone(), hydrate_thread_clone(tm, picker_agents));
+                out.insert(k.clone(), hydrate_thread_clone(tm, picker_agents, thread_entries));
                 continue;
             }
         }
@@ -168,7 +192,7 @@ fn diff_node<'a>(
                             }
                             let rx = resolve_snap_val(kstr, x, sc.old_snap, sc.old_bots_in_body);
                             let ry = resolve_snap_val(kstr, y, sc.new_snap, sc.new_bots_in_body);
-                            let next_snap = if kstr == "thread" && (sc.old_picker_agents.is_some() || sc.new_picker_agents.is_some()) {
+                            let next_snap = if kstr == "thread" && sc.has_any_thread_defer() {
                                 Some(sc)
                             } else {
                                 None
@@ -190,6 +214,18 @@ fn diff_node<'a>(
                             at.pop();
                             continue;
                         }
+                    } else if in_thread && ka == "entries" {
+                        if let Some(sc) = snap_ctx {
+                            if matches!((sc.old_thread_entries, sc.new_thread_entries), (Some((oi, _)), Some((ni, _))) if oi != 0 && oi == ni) {
+                                continue;
+                            }
+                            let rx = sc.old_thread_entries.map(|(_, v)| v).unwrap_or(x);
+                            let ry = sc.new_thread_entries.map(|(_, v)| v).unwrap_or(y);
+                            at.push(StepRef::Key(ka.as_str()));
+                            if !diff_node(rx, ry, at, ops, fuel, &[], None) { return false }
+                            at.pop();
+                            continue;
+                        }
                     }
                     at.push(StepRef::Key(ka.as_str()));
                     if !diff_node(x, y, at, ops, fuel, child_skip, child_snap) { return false }
@@ -199,14 +235,14 @@ fn diff_node<'a>(
                     ops.truncate(ops_mark);
                     *fuel = fuel_mark;
                     let val = if in_shown {
-                        if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some() || sc.new_picker_agents.is_some()) {
-                            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents)
+                        if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some() || sc.has_new_thread_defer()) {
+                            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries)
                         } else {
                             n.clone()
                         }
                     } else if in_thread {
-                        if let Some(sc) = snap_ctx.filter(|sc| sc.new_picker_agents.is_some()) {
-                            hydrate_thread_clone(b, sc.new_picker_agents)
+                        if let Some(sc) = snap_ctx.filter(|sc| sc.has_new_thread_defer()) {
+                            hydrate_thread_clone(b, sc.new_picker_agents, sc.new_thread_entries)
                         } else {
                             n.clone()
                         }
@@ -217,14 +253,14 @@ fn diff_node<'a>(
                 }
             } else {
                 let val = if in_shown {
-                    if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some() || sc.new_picker_agents.is_some()) {
-                        hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents)
+                    if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some() || sc.has_new_thread_defer()) {
+                        hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries)
                     } else {
                         n.clone()
                     }
                 } else if in_thread {
-                    if let Some(sc) = snap_ctx.filter(|sc| sc.new_picker_agents.is_some()) {
-                        hydrate_thread_clone(b, sc.new_picker_agents)
+                    if let Some(sc) = snap_ctx.filter(|sc| sc.has_new_thread_defer()) {
+                        hydrate_thread_clone(b, sc.new_picker_agents, sc.new_thread_entries)
                     } else {
                         n.clone()
                     }
@@ -282,8 +318,8 @@ fn diff_node<'a>(
         }
         _ => {
             let val = if matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("thread")]) {
-                if let (Some(tm), Some(sc)) = (n.as_object(), snap_ctx.filter(|sc| sc.new_picker_agents.is_some())) {
-                    hydrate_thread_clone(tm, sc.new_picker_agents)
+                if let (Some(tm), Some(sc)) = (n.as_object(), snap_ctx.filter(|sc| sc.has_new_thread_defer())) {
+                    hydrate_thread_clone(tm, sc.new_picker_agents, sc.new_thread_entries)
                 } else {
                     n.clone()
                 }
@@ -494,6 +530,7 @@ mod tests {
         let ctx_same = SnapDiffCtx {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: Some((7, &pa1)), new_picker_agents: Some((7, &pa1)),
+            old_thread_entries: None, new_thread_entries: None,
         };
         let ops_same = diff_with_snaps(&old_def, &new_def, &ctx_same).unwrap();
         assert_eq!(ops_same, diff(&old_full, &new_full_same).unwrap());
@@ -503,6 +540,7 @@ mod tests {
         let ctx_diff = SnapDiffCtx {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: Some((7, &pa1)), new_picker_agents: Some((8, &pa2)),
+            old_thread_entries: None, new_thread_entries: None,
         };
         let ops_diff = diff_with_snaps(&old_def, &new_def, &ctx_diff).unwrap();
         assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
@@ -513,6 +551,7 @@ mod tests {
         let ctx_open = SnapDiffCtx {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: None, new_picker_agents: Some((8, &pa2)),
+            old_thread_entries: None, new_thread_entries: None,
         };
         let ops_open = diff_with_snaps(&recent, &new_def, &ctx_open).unwrap();
         assert_eq!(ops_open, diff(&recent, &new_full_diff).unwrap());
@@ -521,6 +560,72 @@ mod tests {
         // Thread object key-set change: hydrates pickerAgents in whole-thread Set op
         let new_extra_def = json!({"shown":{"thread":{"title":"T2","pickerAgents":null,"extra":true}}});
         let new_extra_full = json!({"shown":{"thread":{"title":"T2","pickerAgents":pa2.clone(),"extra":true}}});
+        let ops_extra = diff_with_snaps(&old_def, &new_extra_def, &ctx_diff).unwrap();
+        assert_eq!(ops_extra, diff(&old_full, &new_extra_full).unwrap());
+        assert_eq!(apply(&ops_extra, &old_full), new_extra_full);
+    }
+
+    #[test] fn diff_with_snaps_defers_thread_entries_with_exact_parity() {
+        let e1 = json!([
+            {"id":"m1","kind":"user","text":"hi","blocks":[{"tag":"p","text":"hi"}]},
+            {"id":"m2","kind":"assistant","text":"hello","blocks":[{"tag":"p","text":"hello"}]}
+        ]);
+        let e2 = json!([
+            {"id":"m1","kind":"user","text":"hi","blocks":[{"tag":"p","text":"hi"}]},
+            {"id":"m2","kind":"assistant","text":"hello","blocks":[{"tag":"p","text":"hello"}]},
+            {"id":"@working:t1","kind":"assistant","text":"Working","blocks":[{"tag":"p","text":"Working"}]}
+        ]);
+        let old_full = json!({"shown":{"thread":{"title":"T","entries":e1.clone()}}});
+        let new_full_same = json!({"shown":{"thread":{"title":"T2","entries":e1.clone()}}});
+        let new_full_diff = json!({"shown":{"thread":{"title":"T2","entries":e2.clone()}}});
+        let old_def = json!({"shown":{"thread":{"title":"T","entries":null}}});
+        let new_def = json!({"shown":{"thread":{"title":"T2","entries":null}}});
+
+        // Same entries_id: O(1) skip matches full diff
+        let ctx_same = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: Some((41, &e1)), new_thread_entries: Some((41, &e1)),
+        };
+        let ops_same = diff_with_snaps(&old_def, &new_def, &ctx_same).unwrap();
+        assert_eq!(ops_same, diff(&old_full, &new_full_same).unwrap());
+        assert_eq!(apply(&ops_same, &old_full), new_full_same);
+
+        // Changed entries_id: resolves from Arc and diffs identically to full diff
+        let ctx_diff = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: Some((41, &e1)), new_thread_entries: Some((42, &e2)),
+        };
+        let ops_diff = diff_with_snaps(&old_def, &new_def, &ctx_diff).unwrap();
+        assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
+        assert_eq!(apply(&ops_diff, &old_full), new_full_diff);
+
+        // Deferred -> inline (e.g. streaming liveText arrives): resolves old from Arc and diffs against inline new
+        let new_inline = json!({"shown":{"thread":{"title":"T2","entries":e2.clone()}}});
+        let ctx_stream = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: Some((41, &e1)), new_thread_entries: None,
+        };
+        let ops_stream = diff_with_snaps(&old_def, &new_inline, &ctx_stream).unwrap();
+        assert_eq!(ops_stream, diff(&old_full, &new_full_diff).unwrap());
+        assert_eq!(apply(&ops_stream, &old_full), new_full_diff);
+
+        // Null -> Object (opening thread from recent): hydrates entries in Set op
+        let recent = json!({"shown":{"thread":null}});
+        let ctx_open = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: None, new_thread_entries: Some((42, &e2)),
+        };
+        let ops_open = diff_with_snaps(&recent, &new_def, &ctx_open).unwrap();
+        assert_eq!(ops_open, diff(&recent, &new_full_diff).unwrap());
+        assert_eq!(apply(&ops_open, &recent), new_full_diff);
+
+        // Thread object key-set change: hydrates entries in whole-thread Set op
+        let new_extra_def = json!({"shown":{"thread":{"title":"T2","entries":null,"extra":true}}});
+        let new_extra_full = json!({"shown":{"thread":{"title":"T2","entries":e2.clone(),"extra":true}}});
         let ops_extra = diff_with_snaps(&old_def, &new_extra_def, &ctx_diff).unwrap();
         assert_eq!(ops_extra, diff(&old_full, &new_extra_full).unwrap());
         assert_eq!(apply(&ops_extra, &old_full), new_extra_full);

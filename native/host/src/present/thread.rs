@@ -937,7 +937,7 @@ pub fn thread_object_checked_with_session(st: &State, hub: &str, thread: &str, p
     thread_object_checked_with_session_and_info(st, hub, thread, params, session, &params["hubInfo"], draft)
 }
 pub fn thread_object_checked_with_session_and_info(st: &State, hub: &str, thread: &str, params: &Value, session: &Value, hub_info: &Value, draft: &str) -> Result<Value,&'static str> {
-    thread_object_checked_with_session_and_info_defer(st, hub, thread, params, session, hub_info, draft, false).map(|(v, _)| v)
+    thread_object_checked_with_session_and_info_defer(st, hub, thread, params, session, hub_info, draft, false, false).map(|(v, _, _)| v)
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RowsFingerprint {
@@ -1043,9 +1043,18 @@ struct TimelineCacheKey {
     rel_roots: Vec<String>,
 }
 
+static NEXT_TIMELINE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[inline]
+fn next_timeline_id() -> u64 {
+    NEXT_TIMELINE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 struct CachedTimeline {
     key: TimelineCacheKey,
-    entries: Vec<Value>,
+    entries_id: u64,
+    entries: std::sync::Arc<Value>,
+    working_entries: std::sync::OnceLock<(u64, std::sync::Arc<Value>)>,
     push_summary: Option<Value>,
     why: String,
     newest_id: Option<String>,
@@ -1131,7 +1140,8 @@ pub fn thread_object_checked_with_session_and_info_defer(
     hub_info: &Value,
     draft: &str,
     defer_picker_agents: bool,
-) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>), &'static str> {
+    defer_entries: bool,
+) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<(u64, std::sync::Arc<Value>)>), &'static str> {
     prof!("present.timeline");
     if let Some(reason)=metadata_refusal(st,thread) { return Err(reason) }
     let page = params.get("page").ok_or("page.missing")?;
@@ -1211,8 +1221,37 @@ pub fn thread_object_checked_with_session_and_info_defer(
     let mut ref_idx: Option<crate::session::composer::mention::RefIndex<'_>> = None;
     let mut skill_scope: Option<crate::session::composer::mention::SkillScope> = None;
 
-    let (mut entries, push_summary, why, newest_id) = if let Some(cached) = cache_key.as_ref().and_then(|k| timeline_cache_get(k, st)) {
-        (cached.entries.clone(), cached.push_summary.clone(), cached.why.clone(), cached.newest_id.clone())
+    let (entries_val, deferred_entries, push_summary, why, newest_id) = if let Some(cached) = cache_key.as_ref().and_then(|k| timeline_cache_get(k, st)) {
+        let (ev, de) = if !running {
+            if defer_entries {
+                (Value::Null, Some((cached.entries_id, std::sync::Arc::clone(&cached.entries))))
+            } else {
+                ((*cached.entries).clone(), None)
+            }
+        } else {
+            let live = params["liveText"].as_str().unwrap_or("");
+            if live.trim().is_empty() {
+                let (wid, warc) = cached.working_entries.get_or_init(|| {
+                    let mut v = cached.entries.as_array().cloned().unwrap_or_default();
+                    v.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
+                    (next_timeline_id(), std::sync::Arc::new(Value::Array(v)))
+                });
+                if defer_entries {
+                    (Value::Null, Some((*wid, std::sync::Arc::clone(warc))))
+                } else {
+                    ((**warc).clone(), None)
+                }
+            } else {
+                let mut v = cached.entries.as_array().cloned().unwrap_or_default();
+                let mut blocks = md_fresh(live);
+                if live.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
+                filter_blocks(&mut blocks);
+                v.push(json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}));
+                v.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
+                (Value::Array(v), None)
+            }
+        };
+        (ev, de, cached.push_summary.clone(), cached.why.clone(), cached.newest_id.clone())
     } else {
         let es = ents(rows, thread).ok_or("row.malformed-or-foreign")?;
         if let Some(reason)=es.iter().find_map(row_refusal) { return Err(reason) }
@@ -1305,9 +1344,13 @@ pub fn thread_object_checked_with_session_and_info_defer(
             ws.dedup();
             watched_titles.sort_unstable();
             watched_titles.dedup();
-            timeline_cache_put(std::sync::Arc::new(CachedTimeline {
+            let entries_id = next_timeline_id();
+            let entries_arc = std::sync::Arc::new(Value::Array(entries));
+            let cached = std::sync::Arc::new(CachedTimeline {
                 key,
-                entries: entries.clone(),
+                entries_id,
+                entries: std::sync::Arc::clone(&entries_arc),
+                working_entries: std::sync::OnceLock::new(),
                 push_summary: push_summary.clone(),
                 why: why.clone(),
                 newest_id: newest_id.clone(),
@@ -1317,22 +1360,53 @@ pub fn thread_object_checked_with_session_and_info_defer(
                 ref_sidebar_rev: st.sidebar_rev,
                 has_timed_io,
                 built_at: std::time::Instant::now(),
-            }));
+            });
+            timeline_cache_put(std::sync::Arc::clone(&cached));
+            let (ev, de) = if !running {
+                if defer_entries {
+                    (Value::Null, Some((entries_id, entries_arc)))
+                } else {
+                    ((*entries_arc).clone(), None)
+                }
+            } else {
+                let live = params["liveText"].as_str().unwrap_or("");
+                if live.trim().is_empty() {
+                    let (wid, warc) = cached.working_entries.get_or_init(|| {
+                        let mut v = cached.entries.as_array().cloned().unwrap_or_default();
+                        v.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
+                        (next_timeline_id(), std::sync::Arc::new(Value::Array(v)))
+                    });
+                    if defer_entries {
+                        (Value::Null, Some((*wid, std::sync::Arc::clone(warc))))
+                    } else {
+                        ((**warc).clone(), None)
+                    }
+                } else {
+                    let mut v = cached.entries.as_array().cloned().unwrap_or_default();
+                    let mut blocks = md_fresh(live);
+                    if live.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
+                    filter_blocks(&mut blocks);
+                    v.push(json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}));
+                    v.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
+                    (Value::Array(v), None)
+                }
+            };
+            (ev, de, push_summary, why, newest_id)
+        } else {
+            // Mob.pending: a thread that works shows the agent's "Working" row after its last entry
+            if running {
+                let live = params["liveText"].as_str().unwrap_or("");
+                if !live.trim().is_empty() {
+                    let mut blocks = md_fresh(live);
+                    if live.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
+                    filter_blocks(&mut blocks);
+                    entries.push(json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}));
+                }
+                entries.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
+            }
+            (Value::Array(entries), None, push_summary, why, newest_id)
         }
-        (entries, push_summary, why, newest_id)
     };
-    // Mob.pending: a thread that works shows the agent's "Working" row after its last entry
-    if running {
-        // the reply being streamed (the hub's live text), as it is written: a reply of its own above "Working", replaced by its message when that lands
-        let live = params["liveText"].as_str().unwrap_or("");
-        if !live.trim().is_empty() {
-            let mut blocks = md_fresh(live);
-            if live.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
-            filter_blocks(&mut blocks);
-            entries.push(json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}));
-        }
-        entries.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
-    }
     let (state_keys, deferred_picker_agents) = super::keys::keys_with_defer(st, thread, now_ms / 1000, &why, hub_info["models"].as_str(), zone.as_ref(), defer_picker_agents).ok_or_else(||state_keys_refusal(st,thread))?;
     static STATIC_MAP: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(|| serde_json::from_str(STATIC).expect("thread_static.json"));
     let mut o: serde_json::Map<String, Value> = STATIC_MAP.clone();
@@ -1366,7 +1440,7 @@ pub fn thread_object_checked_with_session_and_info_defer(
         o.insert("canChild".into(), json!(false));
     }
     o.insert("readingSeen".into(), json!(newest_id.as_deref().unwrap_or("-")));
-    o.insert("entries".into(), Value::Array(entries));
+    o.insert("entries".into(), entries_val);
     // the agent's to-do list and its background work (null while there is none; the client opens and shuts them)
     o.insert("todos".into(), super::panels::todos(st, thread));
     o.insert("subs".into(), subs);
@@ -1438,7 +1512,7 @@ pub fn thread_object_checked_with_session_and_info_defer(
     { let mut refs = if crate::session::composer::mention::has_ref_word(draft) { ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, draft) } else { vec![] };
       if crate::session::composer::mention::has_skill_word(draft) { refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), draft)); }
       if !refs.is_empty() { o.insert("draftRefs".into(), Value::Array(refs)); } }
-    Ok((Value::Object(o), deferred_picker_agents))
+    Ok((Value::Object(o), deferred_picker_agents, deferred_entries))
 }
 
 #[cfg(test)]

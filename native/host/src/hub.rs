@@ -143,6 +143,7 @@ pub struct SentBody {
     pub snap_bots_in_body: bool,
     pub inv_id: u64,
     pub picker_agents: Option<(u64, Arc<Value>)>,
+    pub thread_entries: Option<(u64, Arc<Value>)>,
 }
 
 pub struct Conn { pub local_view_socket: bool, pub sent: Vec<SentBody>, pub client: u64, pub gen: String, pub view_id: String, pub target: Value, pub cbor: bool, pub lastrev: u64 }
