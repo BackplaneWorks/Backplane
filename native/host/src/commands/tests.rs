@@ -557,6 +557,61 @@ async fn plan_of(h: &Arc<Hub>, method: &str, p: Value) -> Vec<Value> {
     h.commit(&json!({"$":"ThreadDeleted","id":"home-hm_1-a","at":9})).await.unwrap();
     let (_, r) = ask(&h, "project.start", json!({"project":"p1","msg":"hm_1-a","text":"x"})).await; assert!(r["error"].as_str().unwrap().starts_with("This request belongs to a different or removed conversation"));
 }
+#[tokio::test] async fn project_goal_requires_board_write_but_project_reads_stay_available() {
+    use crate::enterprise::{self, policy};
+    let h = hub("goal-policy").await;
+    let d = tmp("goal-policy");
+    std::fs::write(d.join("README.md"), "hello").unwrap();
+    h.commit(&json!({"$":"ProjectCreated","id":"ph","title":"Board","root":d.to_str().unwrap(),"at":9})).await.unwrap();
+    let home = &h.cfg.home;
+    enterprise::write_secrets(home, &enterprise::Secrets {
+        url: "https://enterprise.invalid".into(), token: "fixture".into(), ..Default::default()
+    }).unwrap();
+    let set_role = |role: &str| {
+        let me = policy::parse_me_hints(&json!({"role":role,"seatTier":"enterprise_full"})).unwrap();
+        policy::set_active(home, policy::resolve_policy(Some(&me), None, 1000));
+    };
+    let edit = |snap: &Value, text: &str| json!({"project":"ph","op":"intent","revision":snap["intentRevision"],
+        "intentRoot":snap["root"],"editor":0,"removeBytes":snap["intentBytes"],"text":text});
+
+    // Keep the same edit through both refusals and the eventual authorized save.
+    let (_, read) = ask(&h, "project.home", json!({"project":"ph"})).await;
+    assert_eq!(read["result"]["intentBytes"], 0);
+    let save = edit(&read["result"], "goal");
+    let mut legacy = save.clone();
+    legacy.as_object_mut().unwrap().remove("intentRoot");
+
+    // Start enrolled without a verified policy. A librarian can write files but cannot edit boards.
+    for (role, code) in [(None, "enterprise_policy_unverified"), (Some("librarian"), "enterprise_policy_denied")] {
+        if let Some(role) = role { set_role(role); }
+        let (_, doc) = ask(&h, "project.home", json!({"project":"ph","op":"document","path":"README.md"})).await;
+        assert_eq!(doc["result"]["document"]["text"], "hello");
+        let (_, denied) = ask(&h, "fab.intent", json!({})).await;
+        assert_eq!(denied["ok"], false);
+        assert_eq!(denied["errorCode"], code);
+        for p in [&save, &legacy] {
+            let (events, reply) = ask(&h, "project.home", p.clone()).await;
+            assert_eq!(reply, denied);
+            assert!(events.is_empty());
+            assert!(!d.join(".backplane").exists());
+        }
+    }
+
+    set_role("engineer");
+    assert!(policy::check_rpc(home, "fab.intent", &json!({})).is_ok());
+    let (_, saved) = ask(&h, "project.home", save).await;
+    assert_eq!(saved["result"]["intentSaved"], true);
+
+    set_role("librarian");
+    let (_, read) = ask(&h, "project.home", json!({"project":"ph"})).await;
+    assert_eq!(read["result"]["intent"], "goal");
+    let (_, refused) = ask(&h, "project.home", edit(&read["result"], "overwrite")).await;
+    assert_eq!(refused["errorCode"], "enterprise_policy_denied");
+    assert_eq!(std::fs::read_to_string(d.join(".backplane/intent.md")).unwrap(), "goal");
+    policy::clear(home);
+    enterprise::remove_secrets(home).unwrap();
+}
+
 #[tokio::test] async fn the_project_home_reads_the_projects_folder() {
     let h = hub("home").await; let d = tmp("homefolder"); std::fs::write(d.join("README.md"), "hello").unwrap();
     h.commit(&json!({"$":"ProjectCreated","id":"ph","title":"h","root":d.to_str().unwrap(),"at":9})).await.unwrap();

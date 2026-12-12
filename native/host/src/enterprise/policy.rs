@@ -2157,6 +2157,10 @@ impl PolicyState {
         if !self.is_enforced() {
             return Ok(());
         }
+        // Saving a project goal is a board write, just like fab.intent.
+        if method == "project.home" && params["op"].as_str() == Some("intent") {
+            return self.check_capability(Capability::BoardsWrite);
+        }
         // Always permit Enterprise lifecycle, views, and passive session management.
         if method.starts_with("view.")
             || matches!(
