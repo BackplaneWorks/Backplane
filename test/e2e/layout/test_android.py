@@ -156,6 +156,33 @@ class AndroidTest(unittest.TestCase):
         moving = [form(y, 32) for y in (210, 215, 220, 225)]
         self.assertEqual(drive(*args, *moving)[:2], (1, [name, 'Improvements', prompt]))
 
+    def test_improvements_scroll(self):
+        name, prompt = 'settings-improvements', 'What would you like to improve?'
+        args = name, page(node('Improvements'))
+        title = node('Improvements', 30)
+        top = page(title, scroller(node(prompt, 150)))
+        bottom = page(title, scroller(node('Project', 150)))
+        home = page(node('Backplane', 30), scroller(node('Other text', 150)))
+        lost = page(node('Notifications')).replace(PKG, 'com.android.systemui')
+
+        # The prompt can scroll away. A transient frame cannot prove a page change.
+        self.assertEqual(drive(*args, *settled(top), home, *settled(bottom, bottom))[:2], (0, []))
+        status, errors, actions, saved = drive(*args, *settled(top), lost, *settled(home, home))
+        self.assertEqual((status, errors, saved), (1, [name], top))
+        self.assertEqual(sum(a.startswith('input swipe') for a in actions), 1)
+        self.assertEqual(actions[-4:], ['wm size reset', 'wm density reset', 'settings put system font_scale 1.0',
+                                        'cmd window user-rotation free'])
+
+        # A reverse drag can reveal the prompt and the full action. The same
+        # row on About cannot prove either, even if it says Improvements.
+        cut = page(title, scroller(action('Open', 130, 32), node('Project', 180)))
+        form = scroller(node('Improvements', 150), node(prompt, 185), action('Open', 214), node('Project', 280))
+        full, about = page(title, form), page(node('About', 30), form)
+        self.assertEqual(drive(*args, *settled(cut, full, cut, cut))[:2], (0, []))
+        self.assertEqual(drive(*args, *settled(cut, about, about))[:2], (1, [name, 'Open', prompt]))
+        self.assertEqual(drive(*args, *settled(top, bottom, about, about))[:2], (1, [name]))
+        self.assertEqual(drive(*args, *settled(page(form), page(form)))[:2], (1, [name, 'Improvements', prompt]))
+
     def test_project_tail(self):
         # A fixed header leaves a 200 dp list. The sixth thread is still
         # offscreen after the usual four half-list drags at --pages 3.

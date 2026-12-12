@@ -179,11 +179,15 @@ def advance_threads(t):
             return
     swipe_up()
 
-def on_thread(t, title):
+def toolbar_title(t):
     # The first TextView is the toolbar title. A matching message lower down is not enough.
-    if not t or sum(w['pkg'] == A.pkg for w in t['windows']) != 1: return False
+    if not t or sum(w['pkg'] == A.pkg for w in t['windows']) != 1: return None
     header = next((n for n in app_nodes(t) if n['cls'].endswith('.TextView')), None)
-    return header is not None and header['text'] == title and visible(header)
+    if header and visible(header): return header
+
+def on_thread(t, title):
+    header = toolbar_title(t)
+    return header is not None and header['text'] == title
 
 def run_steps(sc, attempt, approach, home=None):
     for i, st in enumerate(sc['steps']):
@@ -340,6 +344,16 @@ def next_page(sc, t):
 def cut_action(t, edge):
     return any(ck.touch_edge(t, w, n) == edge for w in t['windows'] if w['pkg'] == A.pkg for n in w['nodes'])
 
+def capture_page(sc):
+    x, t = settled_page()
+    if sc['name'] == 'settings-improvements':
+        # The prompt can scroll away, but the title stays above the form.
+        # About also has an Improvements row inside its scroller.
+        title, form = toolbar_title(t), vertical_list(t)
+        if not title or title['text'] != 'Improvements' or (form and title['b'][3] > form['b'][1]):
+            raise ValueError('expected Improvements toolbar')
+    return x, t
+
 def walk(sc, pages):
     t = pages[-1]
     # Bench can start at the very end after Home. Keep the actual folder
@@ -356,7 +370,7 @@ def walk(sc, pages):
     if view and back:
         drag_list(view, down=True)
         time.sleep(0.2)
-        _, prev = settled_page()
+        _, prev = capture_page(sc)
         if page_key(prev) != page_key(t): pages.append(prev)
     # Two overlapping half-steps per requested viewport. At the budget
     # boundary allow up to two more steps to remeasure a cut action.
@@ -371,7 +385,7 @@ def walk(sc, pages):
         if k >= steps and not cut_action(pg, 'bottom'): break
         if not next_page(sc, pg): break
         time.sleep(0.2)
-        _, p = settled_page()
+        _, p = capture_page(sc)
         if page_key(p) == page_key(pg):
             # Retry a missed drag before the last section of Home or Project.
             tail = {'home': '^PROJECTS$', 'project': '^(GOAL & NOTES|README)$'}.get(sc['name'])
@@ -404,7 +418,7 @@ def capture(sc, d, findings, seen, approach):
     first = None
     try:
         if sc.get('scroll'):
-            x, t = settled_page()
+            x, t = capture_page(sc)
         else:
             x = settle(sc.get('settle', False))
             t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
