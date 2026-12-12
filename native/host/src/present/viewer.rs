@@ -1207,6 +1207,145 @@ pub struct RailSources {
     newest: Option<(std::path::PathBuf, std::time::SystemTime)>,
 }
 
+const ROOT_SCAN_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+const ROOT_SCAN_CAP: usize = 64;
+
+#[derive(Clone, PartialEq, Eq)]
+struct RootStamp {
+    mtimes: [Option<std::time::SystemTime>; 10],
+    extra: Vec<(std::path::PathBuf, Option<std::time::SystemTime>)>,
+}
+
+fn path_mtime(p: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).ok().and_then(|m| m.modified().ok())
+}
+
+fn root_stamp(root: &str, extra_dirs: &[std::path::PathBuf]) -> RootStamp {
+    let base = std::path::Path::new(root);
+    let mtimes = [
+        path_mtime(base),
+        path_mtime(&base.join(".backplane.json")),
+        path_mtime(&base.join("mech")),
+        path_mtime(&base.join("cad")),
+        path_mtime(&base.join("extra")),
+        path_mtime(&base.join("build")),
+        path_mtime(&base.join("out")),
+        path_mtime(&base.join("dist")),
+        path_mtime(&base.join("gerbers")),
+        path_mtime(&base.join("fab")),
+    ];
+    let extra = extra_dirs.iter().map(|p| (p.clone(), path_mtime(p))).collect();
+    RootStamp { mtimes, extra }
+}
+
+#[derive(Clone)]
+struct RootScan {
+    files: crate::files::kicad::project::Files,
+    newest: Option<(std::path::PathBuf, std::time::SystemTime)>,
+    mech: bool,
+    backends: crate::files::kicad::project::Backends,
+}
+
+struct CachedRootScan {
+    scan: RootScan,
+    backend_gen: u64,
+    stamp: RootStamp,
+    extra_dirs: Vec<std::path::PathBuf>,
+    at: std::time::Instant,
+    refreshing: bool,
+}
+
+fn root_scan_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, CachedRootScan>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, CachedRootScan>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn extra_dirs_for(root: &str, files: &crate::files::kicad::project::Files, newest: &Option<(std::path::PathBuf, std::time::SystemTime)>) -> Vec<std::path::PathBuf> {
+    let base = std::path::Path::new(root);
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for p in [&files.pro, &files.pcb, &files.sch] {
+        if !p.is_empty() {
+            if let Some(parent) = std::path::Path::new(p).parent() {
+                if parent != base && !dirs.iter().any(|d| d == parent) {
+                    dirs.push(parent.to_path_buf());
+                }
+            }
+        }
+    }
+    if let Some((np, _)) = newest {
+        if !dirs.iter().any(|d| d == np) {
+            dirs.push(np.clone());
+        }
+        if let Some(parent) = np.parent() {
+            if parent != base && !dirs.iter().any(|d| d == parent) {
+                dirs.push(parent.to_path_buf());
+            }
+        }
+    }
+    dirs
+}
+
+fn scan_root_uncached(root: &str) -> CachedRootScan {
+    let bgen = crate::files::kicad::project::backend_gen();
+    let files = crate::files::kicad::project::read(root);
+    let newest = crate::files::kicad::gerber::newest_set(std::path::Path::new(root))
+        .map(|(rel, time)| (std::path::Path::new(root).join(rel), time));
+    let mech = !mech_parts(root).is_empty();
+    let backends = crate::files::kicad::project::backends(root);
+    let extra_dirs = extra_dirs_for(root, &files, &newest);
+    let stamp = root_stamp(root, &extra_dirs);
+    CachedRootScan {
+        scan: RootScan { files, newest, mech, backends },
+        backend_gen: bgen,
+        stamp,
+        extra_dirs,
+        at: std::time::Instant::now(),
+        refreshing: false,
+    }
+}
+
+fn cached_root_scan(root: &str) -> RootScan {
+    let bgen = crate::files::kicad::project::backend_gen();
+    let mut spawn_refresh = false;
+    {
+        let mut guard = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.get_mut(root) {
+            if entry.backend_gen == bgen && entry.stamp == root_stamp(root, &entry.extra_dirs) {
+                if entry.at.elapsed() >= ROOT_SCAN_TTL && !entry.refreshing {
+                    entry.refreshing = true;
+                    spawn_refresh = true;
+                }
+                let scan = entry.scan.clone();
+                drop(guard);
+                if spawn_refresh {
+                    let root_owned = root.to_string();
+                    let _ = std::thread::Builder::new().name("viewer-sources-refresh".into()).spawn(move || {
+                        let fresh = scan_root_uncached(&root_owned);
+                        let mut g = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
+                        g.insert(root_owned, fresh);
+                    });
+                }
+                return scan;
+            }
+        }
+    }
+    let fresh = scan_root_uncached(root);
+    let scan = fresh.scan.clone();
+    let mut guard = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= ROOT_SCAN_CAP && !guard.contains_key(root) {
+        if let Some(oldest) = guard.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone()) {
+            guard.remove(&oldest);
+        }
+    }
+    guard.insert(root.to_string(), fresh);
+    scan
+}
+
+#[cfg(test)]
+pub(crate) fn clear_rail_sources_cache() {
+    root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 pub fn rail_sources(root: &str) -> RailSources {
     prof!("present.viewer.sources");
     rail_sources_for(root, "", "", "", "")
@@ -1221,7 +1360,7 @@ fn working_file(file: &str) -> &str {
 fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &str) -> RailSources {
     use std::path::Path;
     if root.is_empty() { return RailSources::default(); }
-    let files = crate::files::kicad::project::read(root);
+    let RootScan { files, newest, mech, .. } = cached_root_scan(root);
     let file = working_file(file);
     let board_path = if matches!(kind,"board"|"3d") && !file.is_empty() { file } else if selected.is_empty() { &files.pcb } else { selected };
     let root_sheet = if selected.is_empty() || files.sch.to_ascii_lowercase().ends_with(".schdoc") {
@@ -1236,12 +1375,11 @@ fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &
     };
     let (pcb, board) = doc(board_path);
     let (sch, schematic) = doc(sheet_path);
-    let newest = crate::files::kicad::gerber::newest_set(Path::new(root)).map(|(rel, time)| (Path::new(root).join(rel), time));
     let gerber_set = newest.as_ref().map(|(path, _)| path.to_string_lossy().into_owned()).unwrap_or_default();
     let docs = json!({"board":pcb, "hasBoard":board, "sheet":sch, "hasSheet":schematic});
     RailSources {
         board, schematic, docs, root_sheet,
-        mech: !mech_parts(root).is_empty(), gerbers: newest.is_some(), newest,
+        mech, gerbers: newest.is_some(), newest,
         altium: crate::files::kicad::project::is_altium(&files),
         pcb: files.pcb, sch: files.sch, gerber_set,
     }
@@ -1295,7 +1433,7 @@ pub fn viewer_json(st: &State, template: &Value, session: &Value) -> Option<Valu
         if sources.altium { v["cad"] = json!("altium"); }
         else if circuit_source(&sources.pcb) || circuit_source(&sources.sch) { v["cad"] = json!("tscircuit"); }
         if !root.is_empty() {
-            let eb = crate::files::kicad::project::backends(&root);
+            let eb = cached_root_scan(&root).backends;
             if eb.available.len() > 1 {
                 v["edaBackends"] = json!(eb.available);
                 v["edaActive"] = json!(eb.active);
@@ -4667,5 +4805,52 @@ mod tests {
         assert_eq!(sent(&o.before[0])["tree"].as_str(), Some(front_sch.as_str()));
 
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn rail_sources_cache_hit_and_invalidation_bench() {
+        let d = crate::plat::tmp::dir("viewer-rail-sources-cache");
+        let root = d.to_string_lossy().into_owned();
+        // Seed a realistic project tree with many nested dirs/files so an uncached FS walk is measurable.
+        for i in 0..40 {
+            let sub = d.join(format!("src/mod_{i:02}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            for j in 0..5 {
+                std::fs::write(sub.join(format!("f_{j}.rs")), "fn f() {}\n").unwrap();
+            }
+        }
+        std::fs::write(d.join("board.kicad_pro"), "{}").unwrap();
+        std::fs::write(d.join("board.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::write(d.join("board.kicad_sch"), "(kicad_sch)").unwrap();
+        clear_rail_sources_cache();
+
+        let t_cold = std::time::Instant::now();
+        let s_cold = rail_sources(&root);
+        let cold_us = t_cold.elapsed().as_micros();
+        assert!(s_cold.board && s_cold.schematic && !s_cold.mech && !s_cold.gerbers);
+
+        let n_hits = 100usize;
+        let t_warm = std::time::Instant::now();
+        for _ in 0..n_hits {
+            let s = rail_sources(&root);
+            assert_eq!((s.board, s.schematic, s.mech, s.gerbers), (true, true, false, false));
+        }
+        let warm_avg_us = t_warm.elapsed().as_secs_f64() * 1_000_000.0 / n_hits as f64;
+        eprintln!(
+            "VIEWER_RAIL_SOURCES_BENCH: cold={cold_us}us warm_avg={warm_avg_us:.1}us ({:.1}x)",
+            cold_us as f64 / warm_avg_us.max(0.1),
+        );
+        assert!(warm_avg_us < cold_us as f64, "cached rail_sources ({warm_avg_us:.1}us) should be faster than cold walk ({cold_us}us)");
+
+        // Adding a mech file invalidates via root/mech mtime immediately.
+        std::fs::create_dir_all(d.join("mech")).unwrap();
+        std::fs::write(d.join("mech/part.sc"), "box(1,1,1)\n").unwrap();
+        let s_mech = rail_sources(&root);
+        assert!(s_mech.mech, "rail_sources must immediately reflect newly added mech/part.sc");
+
+        // Removing the board file is reflected immediately too.
+        std::fs::remove_file(d.join("board.kicad_pcb")).unwrap();
+        let s_nobrd = rail_sources(&root);
+        assert!(!s_nobrd.board, "rail_sources must immediately reflect removed board.kicad_pcb");
     }
 }

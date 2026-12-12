@@ -523,8 +523,7 @@ impl Bots {
         self.hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
         if let Some((c, f)) = offer { self.hub.push(c, f); }
         if syn {
-            let w = self.world_read().await;
-            self.swarm_end_person(&w, &room, text, now).await;
+            self.swarm_end_person_unlocked(&room, text, now).await;
         }
         drop(_tx);
         self.post_finish(pending, 0).await;

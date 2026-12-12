@@ -276,7 +276,7 @@ impl Bots {
         let _tx = self.tx_lock().await;
         let (mut ev, mut seen, mut convs): (Vec<Value>, std::collections::HashSet<String>, std::collections::HashSet<String>) = (vec![], Default::default(), Default::default());
         let mut to_track: Vec<Body> = vec![];
-        {
+        let owner_snap = {
             let w = self.world_read().await;
             for (c, m) in all_headers {
                 if w.mail.has(&m.id) || !seen.insert(m.id.clone()) { continue }
@@ -284,10 +284,13 @@ impl Bots {
                 ev.push(header_event(&m));
                 to_track.push(Body { conv: c, mail: m, text: String::new() });
             }
-        }
-        for b in &to_track {
-            let w = self.world_read().await;
-            ev.extend(self.owner_track(&w, b).await); // Owner.recovered: a body that survived a torn commit is new input
+            let ub = w.uber_bot();
+            if w.triage_owner(&ub) { Some((ub, w.uid(), w.me(), w.lease().1)) } else { None }
+        };
+        if let Some((ub, uid, me, term)) = owner_snap {
+            for b in &to_track {
+                ev.extend(self.owner_track_snap(&ub, &uid, &me, term, b).await); // Owner.recovered: a body that survived a torn commit is new input
+            }
         }
         let n = ev.iter().filter(|e| e["$"] == "MailPosted").count();
         if n > 0 && self.hub.commit_many(&ev).await.is_err() { return 0 }

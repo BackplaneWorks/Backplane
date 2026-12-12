@@ -425,9 +425,11 @@ impl Recall {
     pub async fn leaves(&self, th: &str) -> Vec<Leaf> {
         let mut g = self.msgs.lock().await;
         let m = g.entry(th.to_string()).or_default();
-        let ents = { let model = self.hub.model().await; if model.count(th) <= m.scanned { return m.leaves.clone() } model.own_ents(th) };
-        let (store, from, upto) = (self.hub.store.clone(), m.scanned, ents.len());
-        let new = tokio::task::spawn_blocking(move || {
+        let snap = { let model = self.hub.model().await; if model.count(th) <= m.scanned { return m.leaves.clone() } model.own_ents_snap(th) };
+        let (store, from) = (self.hub.store.clone(), m.scanned);
+        let (upto, new) = tokio::task::spawn_blocking(move || {
+            let ents = snap.read();
+            let upto = ents.len();
             let mut out = Vec::new();
             for chunk in ents[from..].chunks(256) {
                 let idxs: Vec<usize> = chunk.iter().filter(|e| e.seq > 0).map(|e| e.seq as usize - 1).collect();
@@ -441,8 +443,8 @@ impl Recall {
                     }
                 }
             }
-            out
-        }).await.unwrap_or_default();
+            (upto, out)
+        }).await.unwrap_or((from, Vec::new()));
         m.scanned = upto; // a row filed meanwhile is read next time
         m.leaves.extend(new); m.leaves.clone()
     }

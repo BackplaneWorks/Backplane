@@ -144,139 +144,190 @@ impl Bots {
             return (true, json!({"text":self.plane_text_unlocked(now, idle).await}));
         }
         if name == "room_post" && self.world_read().await.run_bot(thread).is_none() { return self.thread_tool(thread, name, a).await }
-        if matches!(name, "bot_whoami" | "room_list") || (name == "person_timezone" && gs(a, "zone").trim().is_empty()) {
+        if matches!(name, "bot_whoami" | "room_list" | "memory_recall" | "memory_list" | "space_get" | "routine_list" | "project_list")
+            || (name == "person_timezone" && gs(a, "zone").trim().is_empty())
+        {
             let w = self.world_read().await;
-            let mut later: Option<(Pending, u64)> = None;
-            return self.tool_decide(&w, thread, name, a, &mut later, now).await;
+            return self.tool_read(&w, thread, name, a, now);
         }
         let _tx = self.tx_lock().await;
-        let w = self.world_read().await;
         let mut later: Option<(Pending, u64)> = None;
-        let r = self.tool_decide(&w, thread, name, a, &mut later, now).await;
-        drop(w); drop(_tx);
+        let r = self.tool_mutate(thread, name, a, &mut later, now).await;
+        drop(_tx);
         // the members of a room hear a post only once the lock is let go (a delivery can take a while)
         if let Some((p, hop)) = later { self.post_finish(p, hop).await }
         r
     }
 
-    async fn tool_decide(self: &Arc<Self>, w: &World, thread: &str, name: &str, a: &Value, later: &mut Option<(Pending, u64)>, now: u64) -> Res {
+    /// Synchronous read-only bot tools: never `.await` under `bots.world`.
+    fn tool_read(&self, w: &World, thread: &str, name: &str, a: &Value, now: u64) -> Res {
         let Some(b) = w.run_bot(thread).cloned() else { return fail("unknown tool") };
         match name {
             "bot_whoami" => {
                 let z = Zones { settings: &w.settings }; let hop = w.hops.get(&b.id).map_or(0, |h| h.now);
                 let mut hooks: Vec<_> = w.hooks.values().filter(|h| h.bot == b.id && !h.revoked).collect(); hooks.sort_by(|a, c| a.id.cmp(&c.id));
                 (true, json!({"name":b.name,"id":b.id,"hop":hop,"maxHop":HOP_MAX,
-                    "rooms":rooms(&w).into_iter().filter(|r| r.members.contains(&b.id)).map(room_json).collect::<Vec<_>>(),
-                    "routines":routines_of(&w, &b.id).into_iter().map(|r| routine_json(&z, r, now)).collect::<Vec<_>>(),
+                    "rooms":rooms(w).into_iter().filter(|r| r.members.contains(&b.id)).map(room_json).collect::<Vec<_>>(),
+                    "routines":routines_of(w, &b.id).into_iter().map(|r| routine_json(&z, r, now)).collect::<Vec<_>>(),
                     "webhooks":hooks.into_iter().map(|h| json!({"id":h.id,"name":h.name,"path":format!("/hook/{}",h.id),"last":h.last,"count":h.count})).collect::<Vec<_>>()}))
             }
-            "bot_list" | "room_read" | "plane_read" | "notify_person" => fail("handled outside world lock"),
-            "bot_send" => self.t_send(w, &b, now, a, later).await,
-            "room_list" => (true, Value::Array(rooms(&w).into_iter().map(room_json).collect())),
-            "room_keep" => {
-                let Some(r) = find_room(&w, gs(a, "room"), &b.id).or_else(|| w.rooms.get(gs(a, "room")).filter(|r| !r.deleted)).cloned() else { return fail("no such room (its id, or the topic of one of your exchanges)") };
-                if !r.ephemeral { return said("that room is permanent already") }
-                self.t_commit(w, now, vec![json!({"$":"RoomSet","id":r.id,"name":r.name,"members":r.members.join("\n"),"ephemeral":false,"closed":false,"at":now})]).await.map_or_else(|e| fail(&e), |_| said("kept: the room is permanent now, listed and shown to the person"))
-            }
-            "room_create" => {
-                let ms = members(&w, &b.id, gs(a, "members"));
-                if let Err(e) = self.far_members_ok(&ms.lines().map(str::to_string).collect::<Vec<_>>()) { return fail(&e) }
-                let rid = self.hub_id("r", now);
-                // a bot's room is for one exchange unless the person asked for one that lasts (`keep`)
-                let keep = gb(a, "keep", false);
-                let ev = json!({"$":"RoomSet","id":rid,"name":a.get("name").and_then(Value::as_str).unwrap_or("room"),"members":ms,"ephemeral":!keep,"at":now});
-                self.t_commit(w, now, vec![ev]).await.map_or_else(|e| fail(&e), |_| if keep { said("room made") } else { (true, json!({"ok":true,"room":rid,"note":"room made for this exchange: post and read it by its id; it is listed to nobody and closes when the exchange ends"})) })
-            }
-            "room_join" | "room_leave" => self.t_room_membership(w, &b, now, name == "room_join", a).await,
-            "room_post" => {
-                if let Some(r) = w.rooms.get(gs(a, "room")).filter(|r| r.closed && !r.deleted) { return fail(&format!("#{} is closed: that exchange is over. bot_send starts a new one", r.name)) }
-                let Some(room) = find_room(&w, gs(a, "room"), &b.id).cloned() else { return fail("no such room here (room_list). A room on another machine: room_join it with `machine` first (it is copied here), then post; or bot_send name@machine") };
-                let rr = RoomRef { id: room.id, name: room.name, members: room.members };
-                self.t_post_a(w, &b, now, &rr, a, vec![], later, |_| said("posted")).await
-            }
-            "memory_save" => {
-                let key = super::rpc::mem_key(gs(a, "key"));
-                let ev = json!({"$":"MemorySaved","bot":b.id,"key":key,"kind":super::rpc::mem_kind(gs(a, "kind")),"text":gs(a, "text"),"tags":gs(a, "tags"),"at":now});
-                self.t_commit(w, now, vec![ev]).await.map_or_else(|e| fail(&e), |_| said(&format!("remembered {key}")))
-            }
+            "room_list" => (true, Value::Array(rooms(w).into_iter().map(room_json).collect())),
             "memory_recall" => {
-                let qs = words(gs(a, "query")); let mut hits: Vec<_> = mems(&w, &b.id).into_iter().map(|m| (score(&qs, &m.key, &m.tags, &m.text), m)).filter(|(s, _)| *s > 0).collect();
+                let qs = words(gs(a, "query")); let mut hits: Vec<_> = mems(w, &b.id).into_iter().map(|m| (score(&qs, &m.key, &m.tags, &m.text), m)).filter(|(s, _)| *s > 0).collect();
                 hits.sort_by(|x, y| y.0.cmp(&x.0).then_with(|| y.1.updated.cmp(&x.1.updated)).then_with(|| x.1.key.cmp(&y.1.key)));
                 (true, Value::Array(hits.into_iter().take(gn(a, "limit", 8)).map(|(_, m)| mem_json(m)).collect()))
             }
-            "memory_forget" => self.t_commit(w, now, vec![json!({"$":"MemoryForgot","bot":b.id,"key":gs(a, "key"),"at":now})]).await.map_or_else(|e| fail(&e), |_| said("forgotten")),
-            "memory_list" => { let k = gs(a, "kind"); (true, Value::Array(mems(&w, &b.id).into_iter().filter(|m| k.is_empty() || m.kind == k).map(mem_json).collect())) }
-            "space_set" => {
-                let spec = gs(a, "spec");
-                if !lenient_json(spec) { return fail("that is not valid JSON") }
-                self.t_commit(w, now, vec![json!({"$":"SpaceSet","bot":b.id,"spec":spec,"at":now})]).await.map_or_else(|e| fail(&e), |_| said("your space is updated"))
-            }
+            "memory_list" => { let k = gs(a, "kind"); (true, Value::Array(mems(w, &b.id).into_iter().filter(|m| k.is_empty() || m.kind == k).map(mem_json).collect())) }
             "space_get" => (true, json!({"spec":w.spaces.get(&b.id).cloned().unwrap_or_default(),"page":w.pages.get(&b.id).map(|p| p.0.clone()).unwrap_or_default()})),
-            "space_page" => {
-                let html = gs(a, "html");
-                if html.chars().count() > MAX_PAGE { return fail("the page is over 256 KB") }
-                self.t_commit(w, now, vec![json!({"$":"SpacePageSet","bot":b.id,"html":html,"at":now})]).await.map_or_else(|e| fail(&e), |_| said(if html.is_empty() { "your page is removed" } else { "your page is updated" }))
-            }
-            "routine_list" => { let z = Zones { settings: &w.settings }; (true, Value::Array(routines_of(&w, &b.id).into_iter().map(|r| routine_json(&z, r, now)).collect())) }
-            "routine_set" => self.t_routine_set(&w, &b, now, a).await,
-            "routine_delete" => {
-                let id = gs(a, "id");
-                if !w.routines.get(id).map_or(false, |r| r.bot == b.id) { return fail("that routine is not yours") }
-                self.t_commit(w, now, vec![json!({"$":"RoutineDeleted","id":id,"at":now})]).await.map_or_else(|e| fail(&e), |_| said("deleted"))
-            }
+            "routine_list" => { let z = Zones { settings: &w.settings }; (true, Value::Array(routines_of(w, &b.id).into_iter().map(|r| routine_json(&z, r, now)).collect())) }
             "project_list" => (true, Value::Array(w.projects.iter().filter(|(_, p)| !p.2).map(|(id, p)| json!({"id":id,"name":p.0,"folder":p.1})).collect())),
-            "bot_create" => self.t_spawn(w, &b, now, a).await,
-            "remind_person" => {
-                let text = gs(a, "text").trim().to_string();
-                if text.is_empty() { return fail("say what to remind them of (text)") }
+            "person_timezone" => {
                 let z = Zones { settings: &w.settings };
-                match plan(&z, now, gs(a, "tz"), "", gs(a, "at"), None) {
-                    Pick::Bad(m) => fail(&m),
-                    Pick::Plan { once, tz, .. } => {
-                        let rid = self.hub_id("o", now); let rule = person_rule(&z, now);
-                        let note = format!("I'll remind them {} ({}): {text}", rule.show(once), rel(now, once));
-                        let evs = vec![json!({"$":"RoutineSet","id":rid,"bot":b.id,"name":text.chars().take(48).collect::<String>(),"cron":"","prompt":text,"on":true,"at":now}),
-                            json!({"$":"RoutinePlan","id":rid,"once":once,"tz":tz,"kind":"remind","by":b.id,"at":now})];
-                        self.t_commit(w, now, evs).await.map_or_else(|e| fail(&e), |_| said(&note))
-                    }
-                }
-            }
-            "person_timezone" => self.t_zone(w, now, gs(a, "zone").trim()).await,
-            "voice_dictionary_add" => {
-                let term = trim(gs(a, "term")); let n = term.chars().count();
-                if n == 0 || n > 80 { return fail("a term is 1 to 80 characters") }
-                let (k, v) = crate::voice::dictation::entry_kv(&term);
-                match self.t_commit(w, now, vec![json!({"$":"SettingSet","key":k,"value":v,"at":now})]).await { Ok(()) => said(&format!("added {term} to the voice dictionary")), Err(e) => fail(&e) }
+                let rule = person_rule(&z, now); let o = rule.off(now);
+                (true, json!({"zone":z.person(),"source":zone_source(&z),"offset":TzRule::offset_text(&o),"abbreviation":TzRule::abbr(&o),"localTime":rule.show(now),"iso":rule.iso(now)}))
             }
             _ => fail("unknown tool"),
         }
     }
 
-    /// Commit a tool's changes (with the uberbot's ops beside them); the lock is held by the caller
-    async fn t_commit(&self, w: &World, now: u64, evs: Vec<Value>) -> Result<(), String> { self.hub.commit_many(&w.also(now, evs)).await.map(|_| ()).map_err(|e| format!("{e:#}")) }
+    /// Mutating bot tools: caller holds `tx_lock()` and must NOT hold `bots.world`; every `world_read()` scope drops before any `.await`.
+    async fn tool_mutate(self: &Arc<Self>, thread: &str, name: &str, a: &Value, later: &mut Option<(Pending, u64)>, now: u64) -> Res {
+        let b = {
+            let w = self.world_read().await;
+            let Some(b) = w.run_bot(thread).cloned() else { return fail("unknown tool") };
+            b
+        };
+        match name {
+            "bot_list" | "room_read" | "plane_read" | "notify_person" => fail("handled outside world lock"),
+            "bot_send" => self.t_send(&b, now, a, later).await,
+            "room_keep" => {
+                let evs = {
+                    let w = self.world_read().await;
+                    let Some(r) = find_room(&w, gs(a, "room"), &b.id).or_else(|| w.rooms.get(gs(a, "room")).filter(|r| !r.deleted)).cloned() else { return fail("no such room (its id, or the topic of one of your exchanges)") };
+                    if !r.ephemeral { return said("that room is permanent already") }
+                    w.also(now, vec![json!({"$":"RoomSet","id":r.id,"name":r.name,"members":r.members.join("\n"),"ephemeral":false,"closed":false,"at":now})])
+                };
+                self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said("kept: the room is permanent now, listed and shown to the person"))
+            }
+            "room_create" => {
+                let keep = gb(a, "keep", false);
+                let (rid, evs) = {
+                    let w = self.world_read().await;
+                    let ms = members(&w, &b.id, gs(a, "members"));
+                    if let Err(e) = self.far_members_ok(&ms.lines().map(str::to_string).collect::<Vec<_>>()) { return fail(&e) }
+                    let rid = self.hub_id("r", now);
+                    // a bot's room is for one exchange unless the person asked for one that lasts (`keep`)
+                    let ev = json!({"$":"RoomSet","id":rid,"name":a.get("name").and_then(Value::as_str).unwrap_or("room"),"members":ms,"ephemeral":!keep,"at":now});
+                    (rid, w.also(now, vec![ev]))
+                };
+                self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| if keep { said("room made") } else { (true, json!({"ok":true,"room":rid,"note":"room made for this exchange: post and read it by its id; it is listed to nobody and closes when the exchange ends"})) })
+            }
+            "room_join" | "room_leave" => self.t_room_membership(&b, now, name == "room_join", a).await,
+            "room_post" => {
+                let rr = {
+                    let w = self.world_read().await;
+                    if let Some(r) = w.rooms.get(gs(a, "room")).filter(|r| r.closed && !r.deleted) { return fail(&format!("#{} is closed: that exchange is over. bot_send starts a new one", r.name)) }
+                    let Some(room) = find_room(&w, gs(a, "room"), &b.id).cloned() else { return fail("no such room here (room_list). A room on another machine: room_join it with `machine` first (it is copied here), then post; or bot_send name@machine") };
+                    RoomRef { id: room.id, name: room.name, members: room.members }
+                };
+                self.t_post_a(&b, now, &rr, a, vec![], later, |_| said("posted")).await
+            }
+            "memory_save" => {
+                let key = super::rpc::mem_key(gs(a, "key"));
+                let evs = {
+                    let w = self.world_read().await;
+                    let ev = json!({"$":"MemorySaved","bot":b.id,"key":key,"kind":super::rpc::mem_kind(gs(a, "kind")),"text":gs(a, "text"),"tags":gs(a, "tags"),"at":now});
+                    w.also(now, vec![ev])
+                };
+                self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said(&format!("remembered {key}")))
+            }
+            "memory_forget" => {
+                let evs = { let w = self.world_read().await; w.also(now, vec![json!({"$":"MemoryForgot","bot":b.id,"key":gs(a, "key"),"at":now})]) };
+                self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said("forgotten"))
+            }
+            "space_set" => {
+                let spec = gs(a, "spec");
+                if !lenient_json(spec) { return fail("that is not valid JSON") }
+                let evs = { let w = self.world_read().await; w.also(now, vec![json!({"$":"SpaceSet","bot":b.id,"spec":spec,"at":now})]) };
+                self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said("your space is updated"))
+            }
+            "space_page" => {
+                let html = gs(a, "html");
+                if html.chars().count() > MAX_PAGE { return fail("the page is over 256 KB") }
+                let evs = { let w = self.world_read().await; w.also(now, vec![json!({"$":"SpacePageSet","bot":b.id,"html":html,"at":now})]) };
+                self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said(if html.is_empty() { "your page is removed" } else { "your page is updated" }))
+            }
+            "routine_set" => self.t_routine_set(&b, now, a).await,
+            "routine_delete" => {
+                let id = gs(a, "id");
+                let evs = {
+                    let w = self.world_read().await;
+                    if !w.routines.get(id).map_or(false, |r| r.bot == b.id) { return fail("that routine is not yours") }
+                    w.also(now, vec![json!({"$":"RoutineDeleted","id":id,"at":now})])
+                };
+                self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said("deleted"))
+            }
+            "bot_create" => self.t_spawn(&b, now, a).await,
+            "remind_person" => {
+                let text = gs(a, "text").trim().to_string();
+                if text.is_empty() { return fail("say what to remind them of (text)") }
+                let (evs, note) = {
+                    let w = self.world_read().await;
+                    let z = Zones { settings: &w.settings };
+                    match plan(&z, now, gs(a, "tz"), "", gs(a, "at"), None) {
+                        Pick::Bad(m) => return fail(&m),
+                        Pick::Plan { once, tz, .. } => {
+                            let rid = self.hub_id("o", now); let rule = person_rule(&z, now);
+                            let note = format!("I'll remind them {} ({}): {text}", rule.show(once), rel(now, once));
+                            let evs = w.also(now, vec![json!({"$":"RoutineSet","id":rid,"bot":b.id,"name":text.chars().take(48).collect::<String>(),"cron":"","prompt":text,"on":true,"at":now}),
+                                json!({"$":"RoutinePlan","id":rid,"once":once,"tz":tz,"kind":"remind","by":b.id,"at":now})]);
+                            (evs, note)
+                        }
+                    }
+                };
+                self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said(&note))
+            }
+            "person_timezone" => self.t_zone(now, gs(a, "zone").trim()).await,
+            "voice_dictionary_add" => {
+                let term = trim(gs(a, "term")); let n = term.chars().count();
+                if n == 0 || n > 80 { return fail("a term is 1 to 80 characters") }
+                let (k, v) = crate::voice::dictation::entry_kv(&term);
+                let evs = { let w = self.world_read().await; w.also(now, vec![json!({"$":"SettingSet","key":k,"value":v,"at":now})]) };
+                match self.commit_evs(evs).await { Ok(()) => said(&format!("added {term} to the voice dictionary")), Err(e) => fail(&e) }
+            }
+            _ => fail("unknown tool"),
+        }
+    }
+
+    /// Commit a tool's pre-planned events (already wrapped with `World::also`) outside `bots.world`.
+    async fn commit_evs(&self, evs: Vec<Value>) -> Result<(), String> { self.hub.commit_many(&evs).await.map(|_| ()).map_err(|e| format!("{e:#}")) }
 
     /// room_join / room_leave: the bot's own membership; with `machine`, the room lives on that machine (it is replicated here once the bot is in it)
-    async fn t_room_membership(&self, w: &World, b: &Bot, now: u64, join: bool, a: &Value) -> Res {
+    async fn t_room_membership(&self, b: &Bot, now: u64, join: bool, a: &Value) -> Res {
         let (room, machine) = (gs(a, "room").trim(), gs(a, "machine").trim());
         if room.is_empty() { return fail("name the room (room_list)") }
-        if !machine.is_empty() { return match self.far_membership(w, &b.name, join, room, machine).await { Ok(()) => said(if join { "joined; the room is copied here in a moment" } else { "left" }), Err(e) => fail(&e) } }
-        let Some(r) = find_room(w, room, &b.id).cloned() else { return fail("no such room (room_list; with `machine`, one on another machine)") };
-        let has = r.members.contains(&b.id);
-        if join == has { return said(if join { "you are in it already" } else { "you are not in it" }) }
-        let ms: Vec<String> = if join { let mut v = r.members.clone(); v.push(b.id.clone()); v } else { r.members.iter().filter(|m| **m != b.id).cloned().collect() };
-        self.t_commit(w, now, vec![json!({"$":"RoomSet","id":r.id,"name":r.name,"members":ms.join("\n"),"at":now})]).await.map_or_else(|e| fail(&e), |_| said(if join { "joined" } else { "left" }))
+        if !machine.is_empty() { return match self.far_membership(&b.name, join, room, machine).await { Ok(()) => said(if join { "joined; the room is copied here in a moment" } else { "left" }), Err(e) => fail(&e) } }
+        let evs = {
+            let w = self.world_read().await;
+            let Some(r) = find_room(&w, room, &b.id).cloned() else { return fail("no such room (room_list; with `machine`, one on another machine)") };
+            let has = r.members.contains(&b.id);
+            if join == has { return said(if join { "you are in it already" } else { "you are not in it" }) }
+            let ms: Vec<String> = if join { let mut v = r.members.clone(); v.push(b.id.clone()); v } else { r.members.iter().filter(|m| **m != b.id).cloned().collect() };
+            w.also(now, vec![json!({"$":"RoomSet","id":r.id,"name":r.name,"members":ms.join("\n"),"at":now})])
+        };
+        self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said(if join { "joined" } else { "left" }))
     }
 
     /// A bot's post in a room: within the depth bound the post goes out at the next hop; past it, held (kept in the room for the person, heard by no bot)
-    async fn t_post(&self, w: &World, b: &Bot, now: u64, room: &RoomRef, text: &str, before: Vec<Value>, later: &mut Option<(Pending, u64)>, said: impl Fn(&RoomRef) -> Res) -> Res {
-        self.t_post_a(w, b, now, room, &json!({"text":text}), before, later, said).await
+    async fn t_post(&self, b: &Bot, now: u64, room: &RoomRef, text: &str, before: Vec<Value>, later: &mut Option<(Pending, u64)>, said: impl Fn(&RoomRef) -> Res) -> Res {
+        self.t_post_a(b, now, room, &json!({"text":text}), before, later, said).await
     }
-    /// A bot's post (room_post, bot_send): its hop is one past its turn's, and the room's guards decide (swarm::member_post); the hop past the backstop holds it.
+    /// A bot's post (room_post, bot_send): its hop is one past its turn's, and the room's guards decide (swarm::member_post_unlocked); the hop past the backstop holds it.
     #[allow(clippy::too_many_arguments)]
-    async fn t_post_a(&self, w: &World, b: &Bot, now: u64, room: &RoomRef, a: &Value, before: Vec<Value>, later: &mut Option<(Pending, u64)>, said: impl Fn(&RoomRef) -> Res) -> Res {
-        let hop = w.hops.get(&b.id).map_or(0, |h| h.now) + 1;
+    async fn t_post_a(&self, b: &Bot, now: u64, room: &RoomRef, a: &Value, before: Vec<Value>, later: &mut Option<(Pending, u64)>, said: impl Fn(&RoomRef) -> Res) -> Res {
+        let hop = { let w = self.world_read().await; w.hops.get(&b.id).map_or(0, |h| h.now) + 1 };
         let who = super::swarm::Who { member: b.id.clone(), meta: b.name.to_lowercase(), name: b.name.clone(), thread: b.thread.clone(), hop, bot: true };
-        let (ans, pending, _claim) = match self.member_post(w, now, &who, room, a, before).await { Ok(x) => x, Err(e) => return fail(&e) };
+        let (ans, pending, _claim) = match self.member_post_unlocked(now, &who, room, a, before).await { Ok(x) => x, Err(e) => return fail(&e) };
         *later = Some((pending, hop));
         let r = said(room);
         if ans["held"] == true { return (true, json!({"ok":true,"held":true,"closed":ans["closed"] == true,"note":ans["note"]})) }
@@ -284,7 +335,7 @@ impl Bots {
         let mut out = r.1; if let Some(o) = out.as_object_mut() { for k in ["mentioned"] { if !ans[k].is_null() { o.insert(k.into(), ans[k].clone()); } } } (true, out)
     }
 
-    async fn t_send(&self, w: &World, b: &Bot, now: u64, a: &Value, later: &mut Option<(Pending, u64)>) -> Res {
+    async fn t_send(&self, b: &Bot, now: u64, a: &Value, later: &mut Option<(Pending, u64)>) -> Res {
         let (to, direct, topic) = (gs(a, "to"), gb(a, "direct", false), gs(a, "topic").trim());
         // Life.make: the room bot_send makes is for this exchange (listed to nobody, closed when it ends) unless the person asked for one that lasts
         let keep = gb(a, "keep", false);
@@ -293,74 +344,90 @@ impl Bots {
             if direct { return fail("a private message to a bot on another machine is not available: give a `topic`") }
             let theirs = format!("{name}@{link}");
             let rname = if topic.is_empty() { let (x, y) = (b.name.to_lowercase(), format!("{}@{}", name.to_lowercase(), mach.to_lowercase())); if x <= y { format!("{x} + {y}") } else { format!("{y} + {x}") } } else { topic.chars().take(60).collect() };
-            let found = pair_room(w, &b.id, &rname, |m| m.to_lowercase() == theirs.to_lowercase() || m.rsplit_once('@').map_or(false, |(n, mm)| n.eq_ignore_ascii_case(name) && self.machine_link(mm).as_deref() == Some(link.as_str()))).cloned();
-            let (rr, before) = match found {
-                Some(r) => (RoomRef { id: r.id, name: r.name, members: r.members }, vec![]),
-                None => { let id = self.hub_id("r", now); let ms = vec![b.id.clone(), theirs];
-                    let ev = json!({"$":"RoomSet","id":id,"name":rname,"members":ms.join("\n"),"ephemeral":!keep,"at":now}); (RoomRef { id, name: rname, members: ms }, vec![ev]) }
+            let (rr, before) = {
+                let w = self.world_read().await;
+                let found = pair_room(&w, &b.id, &rname, |m| m.to_lowercase() == theirs.to_lowercase() || m.rsplit_once('@').map_or(false, |(n, mm)| n.eq_ignore_ascii_case(name) && self.machine_link(mm).as_deref() == Some(link.as_str()))).cloned();
+                match found {
+                    Some(r) => (RoomRef { id: r.id, name: r.name, members: r.members }, vec![]),
+                    None => { let id = self.hub_id("r", now); let ms = vec![b.id.clone(), theirs];
+                        let ev = json!({"$":"RoomSet","id":id,"name":rname,"members":ms.join("\n"),"ephemeral":!keep,"at":now}); (RoomRef { id, name: rname, members: ms }, vec![ev]) }
+                }
             };
-            return self.t_post(w, b, now, &rr, gs(a, "text"), before, later, |r| (true, json!({"ok":true,"room":r.id,"roomName":r.name,"note":format!("posted in #{}, shared with {to}; keep everything about this request there", r.name)}))).await
+            return self.t_post(b, now, &rr, gs(a, "text"), before, later, |r| (true, json!({"ok":true,"room":r.id,"roomName":r.name,"note":format!("posted in #{}, shared with {to}; keep everything about this request there", r.name)}))).await
         }
-        let Some(t) = w.named(to).cloned().or_else(|| w.bot(to).filter(|x| !x.deleted).cloned()) else { return fail("no bot by that name here (see bot_list)") };
-        if t.id == b.id { return fail("that is you") }
         let text = gs(a, "text");
-        if direct {
-            let rr = RoomRef { id: dm(&b.name, &t.name), name: t.name.clone(), members: vec![t.id.clone()] };
-            let n = t.name.clone();
-            return self.t_post(w, b, now, &rr, text, vec![], later, move |_| said(&format!("sent to {n}"))).await
-        }
-        // Req.send: the request goes to the room the two bots already have about this topic, else a new one
-        let name = if topic.is_empty() { let (x, y) = (b.name.to_lowercase(), t.name.to_lowercase()); if x <= y { format!("{x} + {y}") } else { format!("{y} + {x}") } } else { topic.chars().take(60).collect() };
-        let found = pair_room(w, &b.id, &name, |m| m == t.id).cloned();
-        let (rr, before) = match found {
-            Some(r) => (RoomRef { id: r.id, name: r.name, members: r.members }, vec![]),
-            None => { let id = self.hub_id("r", now); let ms = vec![b.id.clone(), t.id.clone()];
-                let ev = json!({"$":"RoomSet","id":id,"name":name,"members":ms.join("\n"),"ephemeral":!keep,"at":now}); (RoomRef { id, name, members: ms }, vec![ev]) }
+        enum LocalSend { Direct(RoomRef, String), Room(RoomRef, Vec<Value>, bool) }
+        let plan = {
+            let w = self.world_read().await;
+            let Some(t) = w.named(to).cloned().or_else(|| w.bot(to).filter(|x| !x.deleted).cloned()) else { return fail("no bot by that name here (see bot_list)") };
+            if t.id == b.id { return fail("that is you") }
+            if direct {
+                let rr = RoomRef { id: dm(&b.name, &t.name), name: t.name.clone(), members: vec![t.id.clone()] };
+                LocalSend::Direct(rr, t.name.clone())
+            } else {
+                // Req.send: the request goes to the room the two bots already have about this topic, else a new one
+                let name = if topic.is_empty() { let (x, y) = (b.name.to_lowercase(), t.name.to_lowercase()); if x <= y { format!("{x} + {y}") } else { format!("{y} + {x}") } } else { topic.chars().take(60).collect() };
+                let found = pair_room(&w, &b.id, &name, |m| m == t.id).cloned();
+                let (rr, before) = match found {
+                    Some(r) => (RoomRef { id: r.id, name: r.name, members: r.members }, vec![]),
+                    None => { let id = self.hub_id("r", now); let ms = vec![b.id.clone(), t.id.clone()];
+                        let ev = json!({"$":"RoomSet","id":id,"name":name,"members":ms.join("\n"),"ephemeral":!keep,"at":now}); (RoomRef { id, name, members: ms }, vec![ev]) }
+                };
+                let eph = w.rooms.get(&rr.id).map_or(!keep, |r| r.ephemeral);
+                LocalSend::Room(rr, before, eph)
+            }
         };
-        let eph = w.rooms.get(&rr.id).map_or(!keep, |r| r.ephemeral);
-        self.t_post(w, b, now, &rr, text, before, later, move |r| (true, json!({"ok":true,"room":r.id,"roomName":r.name,
-            "note":if eph { format!("posted in #{}, this request's own room (listed to nobody; it closes when the exchange ends); keep everything about this request there (bot_send with the same topic, or room_post with its id)", r.name) }
-                else { format!("posted in #{}, where the person can follow it; keep everything about this request there (bot_send with the same topic, or room_post)", r.name) }}))).await
+        match plan {
+            LocalSend::Direct(rr, n) => self.t_post(b, now, &rr, text, vec![], later, move |_| said(&format!("sent to {n}"))).await,
+            LocalSend::Room(rr, before, eph) => self.t_post(b, now, &rr, text, before, later, move |r| (true, json!({"ok":true,"room":r.id,"roomName":r.name,
+                "note":if eph { format!("posted in #{}, this request's own room (listed to nobody; it closes when the exchange ends); keep everything about this request there (bot_send with the same topic, or room_post with its id)", r.name) }
+                    else { format!("posted in #{}, where the person can follow it; keep everything about this request there (bot_send with the same topic, or room_post)", r.name) }}))).await,
+        }
     }
 
-    async fn t_routine_set(&self, w: &World, b: &Bot, now: u64, a: &Value) -> Res {
+    async fn t_routine_set(&self, b: &Bot, now: u64, a: &Value) -> Res {
         let rid_in = gs(a, "id");
-        let ex = w.routines.get(rid_in).filter(|r| !r.deleted);
-        if !rid_in.is_empty() && !w.routines.get(rid_in).map_or(false, |r| r.bot == b.id) { return fail("that routine is not yours") }
-        let z = Zones { settings: &w.settings };
-        match plan(&z, now, gs(a, "tz"), gs(a, "schedule"), gs(a, "at"), ex) {
-            Pick::Bad(m) => fail(&m),
-            Pick::Plan { cron, once, tz } => {
-                let rid = if rid_in.is_empty() { self.hub_id("o", now) } else { rid_in.to_string() };
-                let (name, prompt, on) = (a.get("name").and_then(Value::as_str).unwrap_or("routine"), gs(a, "prompt"), gb(a, "on", true));
-                let kind = w.routines.get(rid_in).map_or("", |r| r.kind.as_str());
-                let evs = vec![json!({"$":"RoutineSet","id":rid,"bot":b.id,"name":name,"cron":cron,"prompt":prompt,"on":on,"at":now}),
-                    json!({"$":"RoutinePlan","id":rid,"once":once,"tz":tz,"kind":kind,"by":b.id,"at":now})];
-                // the routine as it will stand (World.routine_set / routine_plan)
-                let old = w.routines.get(&rid).cloned();
-                let (was_on, deleted, last, created, slot) = old.map_or((false, true, 0, 0, 0), |o| (o.on, o.deleted, o.last, o.created, o.slot));
-                let was = was_on && !deleted;
-                let after = Routine { by: b.id.clone(), id: rid.clone(), bot: b.id.clone(), name: name.into(), cron, prompt: prompt.into(), on, last: if !was && on { now } else { last }, created: if deleted { now } else { created }, deleted: false,
-                    once, tz, kind: kind.into(), done: false, slot: 0 };
-                let _ = slot;
-                let note = format!("routine saved: {}", saved(&z, &after, now));
-                self.t_commit(w, now, evs).await.map_or_else(|e| fail(&e), |_| said(&note))
+        let (evs, note) = {
+            let w = self.world_read().await;
+            let ex = w.routines.get(rid_in).filter(|r| !r.deleted);
+            if !rid_in.is_empty() && !w.routines.get(rid_in).map_or(false, |r| r.bot == b.id) { return fail("that routine is not yours") }
+            let z = Zones { settings: &w.settings };
+            match plan(&z, now, gs(a, "tz"), gs(a, "schedule"), gs(a, "at"), ex) {
+                Pick::Bad(m) => return fail(&m),
+                Pick::Plan { cron, once, tz } => {
+                    let rid = if rid_in.is_empty() { self.hub_id("o", now) } else { rid_in.to_string() };
+                    let (name, prompt, on) = (a.get("name").and_then(Value::as_str).unwrap_or("routine"), gs(a, "prompt"), gb(a, "on", true));
+                    let kind = w.routines.get(rid_in).map_or("", |r| r.kind.as_str());
+                    let evs = vec![json!({"$":"RoutineSet","id":rid,"bot":b.id,"name":name,"cron":cron,"prompt":prompt,"on":on,"at":now}),
+                        json!({"$":"RoutinePlan","id":rid,"once":once,"tz":tz,"kind":kind,"by":b.id,"at":now})];
+                    // the routine as it will stand (World.routine_set / routine_plan)
+                    let old = w.routines.get(&rid).cloned();
+                    let (was_on, deleted, last, created, slot) = old.map_or((false, true, 0, 0, 0), |o| (o.on, o.deleted, o.last, o.created, o.slot));
+                    let was = was_on && !deleted;
+                    let after = Routine { by: b.id.clone(), id: rid.clone(), bot: b.id.clone(), name: name.into(), cron, prompt: prompt.into(), on, last: if !was && on { now } else { last }, created: if deleted { now } else { created }, deleted: false,
+                        once, tz, kind: kind.into(), done: false, slot: 0 };
+                    let _ = slot;
+                    let note = format!("routine saved: {}", saved(&z, &after, now));
+                    (w.also(now, evs), note)
+                }
             }
-        }
+        };
+        self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said(&note))
     }
 
     /// Bots.spawn: a sub-bot (a persistent bot of its own, this one its maker): at most Spawn.max levels below a person-made bot, Spawn.kids of them each
-    async fn t_spawn(self: &Arc<Self>, w: &World, b: &Bot, now: u64, a: &Value) -> Res {
+    async fn t_spawn(self: &Arc<Self>, b: &Bot, now: u64, a: &Value) -> Res {
         const MAX_DEPTH: u64 = 2; const KIDS: usize = 8;
         let name = gs(a, "name").trim().to_string();
         // Spawn.depth: how far below a person-made bot this one sits (walks at most four makers)
         let (mut depth, mut cur) = (0u64, b.id.clone());
         for _ in 0..4 { let p = self.hub.setting(&format!("bot.parent.{cur}")).await.unwrap_or_default(); if !p.is_empty() { depth += 1 } cur = p }
         if depth + 1 > MAX_DEPTH { return fail("bots made by bots go at most 2 levels deep; ask the person, or a bot higher up") }
-        let mut kids = 0; for x in w.bots.values().filter(|x| !x.deleted) { if self.hub.setting(&format!("bot.parent.{}", x.id)).await.unwrap_or_default() == b.id { kids += 1 } }
+        let live_ids: Vec<String> = { let w = self.world_read().await; w.bots.values().filter(|x| !x.deleted).map(|x| x.id.clone()).collect() };
+        let mut kids = 0; for id in live_ids { if self.hub.setting(&format!("bot.parent.{id}")).await.unwrap_or_default() == b.id { kids += 1 } }
         if kids >= KIDS { return fail("you keep 8 sub-bots already; ask the person to retire one") }
         if !super::rpc::name_ok(&name) { return fail("a bot's name is 1 to 24 letters, digits, - or _") }
-        if w.named(&name).is_some() { return fail(&format!("a bot named {name} already exists")) }
+        if self.world_read().await.named(&name).is_some() { return fail(&format!("a bot named {name} already exists")) }
         let (bot, th) = (self.hub_id("b", now), self.hub_id("t", now));
         let provider = { let p = gs(a, "provider"); if p.is_empty() { self.hub.model().await.threads.get(&b.thread).map(|t| t.provider.clone()).unwrap_or_default() } else { p.to_string() } };
         let model = crate::settings::models::sanitize_model_now(&provider, gs(a, "model"));
@@ -368,7 +435,12 @@ impl Bots {
             super::catrig::with(json!({"$":"BotSet","id":bot,"name":name,"thread":th,"look":super::cat::look_of(&name),"persona":gs(a, "persona"),"at":now}), super::cat::look_of(&name), true, ""),
             json!({"$":"SettingSet","key":format!("bot.parent.{bot}"),"value":b.id,"at":now})];
         let evs = self.accounts_created(evs).await;
-        if let Err(e) = self.t_commit(w, now, evs).await { return fail(&e) }
+        let all = {
+            let w = self.world_read().await;
+            if w.named(&name).is_some() { return fail(&format!("a bot named {name} already exists")) }
+            w.also(now, evs)
+        };
+        if let Err(e) = self.commit_evs(all).await { return fail(&e) }
         let me = self.clone(); let (b2, t2) = (bot.clone(), th.clone()); self.job(async move { me.home_pub(&b2, &t2).await }); // BotFx home
         (true, json!({"bot":bot,"name":name,"note":format!("{name} is made: talk to it with bot_send")}))
     }
@@ -576,26 +648,38 @@ impl Bots {
         match self.hub.commit_many(&evs).await { Ok(_) => (true, json!({"project":{"id":id,"name":title,"folder":root},"note":"created"})), Err(e) => fail(&format!("{e:#}")) }
     }
 
-    async fn t_zone(&self, w: &World, now: u64, zone: &str) -> Res {
-        let z = Zones { settings: &w.settings };
-        if zone.is_empty() {
-            let rule = person_rule(&z, now); let o = rule.off(now);
-            return (true, json!({"zone":z.person(),"source":zone_source(&z),"offset":TzRule::offset_text(&o),"abbreviation":TzRule::abbr(&o),"localTime":rule.show(now),"iso":rule.iso(now)}))
+    async fn t_zone(&self, now: u64, zone: &str) -> Res {
+        enum Act { Done(Res), Commit(Vec<Value>, String), Lookup(String, String) }
+        let act = {
+            let w = self.world_read().await;
+            let z = Zones { settings: &w.settings };
+            if zone.is_empty() {
+                let rule = person_rule(&z, now); let o = rule.off(now);
+                Act::Done((true, json!({"zone":z.person(),"source":zone_source(&z),"offset":TzRule::offset_text(&o),"abbreviation":TzRule::abbr(&o),"localTime":rule.show(now),"iso":rule.iso(now)})))
+            } else if zone == "auto" {
+                let now_zone = ["person.tz.device", "tz.machine"].iter().filter_map(|k| w.settings.get(*k)).find(|s| !s.is_empty()).map(|s| s.into_owned()).unwrap_or_else(|| "UTC".into());
+                let evs = w.also(now, vec![json!({"$":"SettingSet","key":"person.tz","value":"","at":now})]);
+                Act::Commit(evs, format!("the person's time zone follows their phone again (now {now_zone})"))
+            } else if !Zones::valid(zone) {
+                Act::Done(fail("that is not a time zone name (like Europe/Helsinki; auto follows their phone)"))
+            } else if z.rule(zone).is_some() {
+                let note = format!("the person's time zone was {}; it is {zone} now", z.person());
+                let evs = w.also(now, vec![json!({"$":"SettingSet","key":"person.tz","value":zone,"at":now})]);
+                Act::Commit(evs, note)
+            } else {
+                Act::Lookup(zone.to_string(), z.person().to_string())
+            }
+        };
+        match act {
+            Act::Done(r) => r,
+            Act::Commit(evs, note) => self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said(&note)),
+            Act::Lookup(zn, prev) => {
+                // BotFx "zone": the rule is looked up and the zone set once it resolves (settings lane's zone.set), after this answer
+                let hub = self.hub.clone(); let zn2 = zn.clone();
+                tokio::spawn(async move { if let Some(h) = hub.rpc_for("zone.set") { let _ = h.call(&hub, &crate::api::Caller { gen: "bots".into(), client: 0 }, &json!(0), "zone.set", &json!({"zone":zn2})).await; } });
+                said(&format!("looking up {zn}; the person's time zone changes from {prev} when it resolves (person_timezone shows it)"))
+            }
         }
-        if zone == "auto" {
-            let now_zone = ["person.tz.device", "tz.machine"].iter().filter_map(|k| w.settings.get(*k)).find(|s| !s.is_empty()).map(|s| s.into_owned()).unwrap_or_else(|| "UTC".into());
-            return self.t_commit(w, now, vec![json!({"$":"SettingSet","key":"person.tz","value":"","at":now})]).await
-                .map_or_else(|e| fail(&e), |_| said(&format!("the person's time zone follows their phone again (now {now_zone})")))
-        }
-        if !Zones::valid(zone) { return fail("that is not a time zone name (like Europe/Helsinki; auto follows their phone)") }
-        if z.rule(zone).is_some() {
-            let note = format!("the person's time zone was {}; it is {zone} now", z.person());
-            return self.t_commit(w, now, vec![json!({"$":"SettingSet","key":"person.tz","value":zone,"at":now})]).await.map_or_else(|e| fail(&e), |_| said(&note))
-        }
-        // BotFx "zone": the rule is looked up and the zone set once it resolves (settings lane's zone.set), after this answer
-        let hub = self.hub.clone(); let zn = zone.to_string();
-        tokio::spawn(async move { if let Some(h) = hub.rpc_for("zone.set") { let _ = h.call(&hub, &crate::api::Caller { gen: "bots".into(), client: 0 }, &json!(0), "zone.set", &json!({"zone":zn})).await; } });
-        said(&format!("looking up {zone}; the person's time zone changes from {} when it resolves (person_timezone shows it)", z.person()))
     }
 }
 
@@ -735,5 +819,60 @@ mod perf_tests {
         assert_eq!((r12.unread, r12.at), (1, now - 5));
         let r00 = news.iter().find(|n| n.id == "r-00").unwrap();
         assert_eq!((r00.unread, r00.at), (0, now - 100));
+    }
+
+    #[tokio::test]
+    async fn tool_mutate_releases_world_before_commit_and_avoids_sync_stall() {
+        let dir = crate::plat::tmp::dir("bots-tool-world-lock");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+        let now = 2_000_000u64;
+        hub.commit_many(&[
+            json!({"$":"ThreadCreated","id":"t-bot1","project":"","title":"Alpha","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now}),
+            json!({"$":"BotSet","id":"b-alpha","name":"alpha","thread":"t-bot1","look":0,"persona":"","at":now}),
+        ]).await.unwrap();
+
+        // Read-only tools must not block behind tx_lock().
+        let tx = bots.tx_lock().await;
+        let (ok_ro, _) = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            bots.tool_call_at("t-bot1", "memory_list", &json!({}), now + 1),
+        ).await.expect("memory_list must not block behind tx_lock");
+        assert!(ok_ro);
+        drop(tx);
+
+        // Mutating tools must commit cleanly and leave bots.world uncontended during disk fsync.
+        let (ok_save, _) = bots.tool_call_at("t-bot1", "memory_save", &json!({"key":"k1","kind":"fact","text":"hello","tags":"t"}), now + 2).await;
+        assert!(ok_save);
+        let (ok_room, room_res) = bots.tool_call_at("t-bot1", "room_create", &json!({"name":"ops","keep":true}), now + 3).await;
+        assert!(ok_room, "room_create failed: {room_res}");
+        let (ok_post, post_res) = bots.tool_call_at("t-bot1", "room_post", &json!({"room":"ops","text":"ping"}), now + 4).await;
+        assert!(ok_post, "room_post failed: {post_res}");
+
+        // Measure worst-case world_read() wait latency while 20 mutating tool calls commit concurrently.
+        let bots_w = bots.clone();
+        let writer = tokio::spawn(async move {
+            for i in 0..20u64 {
+                let (ok, _) = bots_w.tool_call_at("t-bot1", "memory_save", &json!({"key":format!("m{i}"),"kind":"fact","text":"v","tags":""}), now + 10 + i).await;
+                assert!(ok);
+            }
+        });
+        let mut max_wait_ms = 0.0f64;
+        let mut polls = 0usize;
+        while !writer.is_finished() {
+            let t0 = std::time::Instant::now();
+            let _w = bots.world_read().await;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if ms > max_wait_ms { max_wait_ms = ms; }
+            polls += 1;
+            drop(_w);
+            tokio::task::yield_now().await;
+        }
+        writer.await.unwrap();
+        eprintln!("BOTS_WORLD_TOOL_MUTATE_BENCH: polls={polls} max_world_read_wait={max_wait_ms:.3}ms");
+        assert!(max_wait_ms < 25.0, "world_read wait spiked to {max_wait_ms:.2}ms during mutating tool commits");
     }
 }

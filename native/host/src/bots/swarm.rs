@@ -163,59 +163,76 @@ impl Bots {
     pub fn member_of(&self, thread: &str) -> bool { self.swarm.members.read().unwrap().contains(thread) }
 
     /// The one way a member's post goes in (a thread's room_post, a bot's room_post and bot_send): the guards' verdict, the post with its tags,
-    /// mentions and files, a pause when a guard fires, a claim's locks (returned as `ClaimReq` to run after `bots.world` is dropped), a done's release, a synthesis's end. `before`: a new room's RoomSet.
+    /// mentions and files, a pause when a guard fires, a claim's locks (returned as `ClaimReq` to run after `_tx` is dropped), a done's release, a synthesis's end.
+    /// Caller holds `tx_lock()` and must NOT hold `bots.world`; every `world_read()` scope is dropped before any `.await`. `before`: a new room's RoomSet.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn member_post(&self, w: &World, now: u64, who: &Who, rr: &RoomRef, a: &Value, before: Vec<Value>) -> Result<(Value, Pending, Option<ClaimReq>), String> {
+    pub(super) async fn member_post_unlocked(&self, now: u64, who: &Who, rr: &RoomRef, a: &Value, before: Vec<Value>) -> Result<(Value, Pending, Option<ClaimReq>), String> {
         let text = gs(a, "text").trim().to_string(); if text.is_empty() { return Err("a post needs text".into()) }
-        let rec = w.rooms.get(&rr.id).filter(|r| !r.deleted).cloned();
-        if let Some(r) = &rec { if r.ended() { return Err(format!("the swarm #{} is over ({}): its members are not woken any more", r.name, r.state)) } }
         let tags = gate::tags_of(&tags_arg(a));
-        let posts: Vec<PostMeta> = w.room_meta.get(&rr.id).map(|q| q.iter().cloned().collect()).unwrap_or_default();
-        let meta = PostMeta { id: String::new(), member: who.meta.clone(), tags: tags.clone(), text: text.chars().take(gate::TEXT).collect(), at: now, held: false };
-        let (budget, used) = (rec.as_ref().map(|r| r.budget).unwrap_or_default(), w.room_used.get(&rr.id).copied().unwrap_or_default());
-        let mut v = gate::verdict(&posts, &meta, rec.as_ref().map_or(false, Room::paused), who.hop, &budget, &used, &LIMITS);
+        let (rec, budget, used, mut v, clear_auto) = {
+            let w = self.world_read().await;
+            let rec = w.rooms.get(&rr.id).filter(|r| !r.deleted).cloned();
+            if let Some(r) = &rec { if r.ended() { return Err(format!("the swarm #{} is over ({}): its members are not woken any more", r.name, r.state)) } }
+            let posts: Vec<PostMeta> = w.room_meta.get(&rr.id).map(|q| q.iter().cloned().collect()).unwrap_or_default();
+            let meta = PostMeta { id: String::new(), member: who.meta.clone(), tags: tags.clone(), text: text.chars().take(gate::TEXT).collect(), at: now, held: false };
+            let (budget, used) = (rec.as_ref().map(|r| r.budget).unwrap_or_default(), w.room_used.get(&rr.id).copied().unwrap_or_default());
+            let v = gate::verdict(&posts, &meta, rec.as_ref().map_or(false, Room::paused), who.hop, &budget, &used, &LIMITS);
+            let clear_auto = tags.iter().any(|t| t == "claim" || t == "done") && !w.setting(&auto_key(&rr.id), "").is_empty();
+            (rec, budget, used, v, clear_auto)
+        };
         // a bot's swarm whose budget ran out is raised by policy (up to its cap) and the post goes on; past the cap it is the person's
-        if v == Verdict::Pause("budget") { if let Some(r) = &rec { let next = Budget { posts: used.posts + 1, ..used }; if self.raise_by_policy(w, r, &next, now).await { v = Verdict::Live } } }
+        if v == Verdict::Pause("budget") { if let Some(r) = &rec { let next = Budget { posts: used.posts + 1, ..used }; if self.raise_by_policy_unlocked(r, &next, now).await { v = Verdict::Live } } }
         // work moving again: the idle pauses the policy resumed count from here
-        if tags.iter().any(|t| t == "claim" || t == "done") && !w.setting(&auto_key(&rr.id), "").is_empty() { let _ = self.hub.commit(&json!({"$":"SettingSet","key":auto_key(&rr.id),"value":"","at":now})).await; }
+        if clear_auto { let _ = self.hub.commit(&json!({"$":"SettingSet","key":auto_key(&rr.id),"value":"","at":now})).await; }
         let held = match &v { Verdict::Refuse(m) => return Err(m.clone()), Verdict::Live => None, Verdict::Hold(w) | Verdict::Pause(w) => Some(*w) };
         let mut f = Map::new();
         if !tags.is_empty() { f.insert("tags".into(), json!(tags)); }
         if !gs(a, "reply").is_empty() { f.insert("reply".into(), json!(gs(a, "reply"))); }
-        let ms: Vec<String> = match &rec { Some(r) => gate::mentions(&text, &names(w, r)).into_iter().filter(|m| m != &who.member).collect(), None => vec![] };
-        if !ms.is_empty() { f.insert("mentions".into(), json!(ms)); }
         let files = if tags.iter().any(|t| t == "claim") { files_arg(a) } else { vec![] };
         if !files.is_empty() { f.insert("files".into(), json!(files)); }
         if !who.bot { f.insert("thread".into(), json!(who.thread)); }
         if let Some(h) = held { f.insert("held".into(), json!(h)); }
         let mid = self.id("p", now);
-        let pending = self.post_decide(w, now, &who.thread, &who.name, if who.bot { &who.member } else { "" }, rr, &text, who.hop, &mid, before, Heard { live: held.is_none(), fields: f }).await?;
+        let (post_evs, pending, ms, pause_plan, done_which) = {
+            let w = self.world_read().await;
+            let ms: Vec<String> = match &rec { Some(r) => gate::mentions(&text, &names(&w, r)).into_iter().filter(|m| m != &who.member).collect(), None => vec![] };
+            if !ms.is_empty() { f.insert("mentions".into(), json!(ms)); }
+            let (post_evs, pending) = self.post_plan(&w, now, &who.thread, &who.name, if who.bot { &who.member } else { "" }, rr, &text, who.hop, &mid, before, Heard { live: held.is_none(), fields: f });
+            let pause_plan = if let (Verdict::Pause(why), Some(r)) = (&v, &rec) {
+                let note = gate::pause_text(why, &LIMITS);
+                let part = if *why == "budget" { budget.hit(&Budget { posts: used.posts + 1, ..used }).unwrap_or("") } else { "" };
+                let to = if r.swarm() && by_bot(&w, r) && need::policy(true, why, 0, 0, 0) == need::Policy::Starter { "starter" } else { "person" };
+                let mut evs = vec![r.set_ev(now, |x| { x.state = "paused".into(); x.reason = (*why).into(); if x.ephemeral { x.closed = true } }), self.guard_post(&r.id, &note, &["pause"], true, now)];
+                if r.swarm() { evs.push(need_ev(&r.id, &with_pause(&need_rec(&w, &r.id), Some((to, part))), now)) }
+                Some((w.also(now, evs), r.swarm() && to == "starter", note, *why, r.ephemeral))
+            } else { None };
+            let done_which = if !who.bot && held.is_none() && tags.iter().any(|t| t == "done") {
+                let mine: Vec<(String, Value)> = claims(&w, &rr.id).into_iter().filter(|(_, c)| c["thread"] == who.thread.as_str()).collect();
+                let r = gs(a, "reply"); let m: Vec<_> = mine.iter().filter(|(p, _)| p == r).cloned().collect();
+                if m.is_empty() { mine } else { m }
+            } else { vec![] };
+            (post_evs, pending, ms, pause_plan, done_which)
+        };
+        self.hub.commit_many(&post_evs).await.map_err(|e| format!("{e:#}"))?;
         let mut ans = json!({"ok":true,"room":rr.id,"post":mid});
         if !ms.is_empty() { ans["mentioned"] = json!(ms) }
-        if let (Verdict::Pause(why), Some(r)) = (&v, &rec) { // the post that tripped a guard is held, and the room pauses (an exchange closes, as it did at the cap)
-            let note = gate::pause_text(why, &LIMITS);
-            let part = if *why == "budget" { budget.hit(&Budget { posts: used.posts + 1, ..used }).unwrap_or("") } else { "" };
-            let to = if r.swarm() && by_bot(w, r) && need::policy(true, why, 0, 0, 0) == need::Policy::Starter { "starter" } else { "person" };
-            let mut evs = vec![r.set_ev(now, |x| { x.state = "paused".into(); x.reason = (*why).into(); if x.ephemeral { x.closed = true } }), self.guard_post(&r.id, &note, &["pause"], true, now)];
-            if r.swarm() { evs.push(need_ev(&r.id, &with_pause(&need_rec(w, &r.id), Some((to, part))), now)) }
-            self.hub.commit_many(&w.also(now, evs)).await.map_err(|e| format!("{e:#}"))?;
-            if r.swarm() && to == "starter" { self.tell_starter(w, r, &note, now).await }
+        if let Some((pause_evs, tell, note, why, eph)) = pause_plan {
+            self.hub.commit_many(&pause_evs).await.map_err(|e| format!("{e:#}"))?;
+            if tell { if let Some(r) = &rec { self.tell_starter_spawn(r, &note, now) } }
             ans["held"] = json!(true); ans["paused"] = json!(why); ans["note"] = json!(format!("{note} Your post is on the board for the person; don't send it again or anywhere else."));
-            if r.ephemeral { ans["closed"] = json!(true) }
+            if eph { ans["closed"] = json!(true) }
         } else if let Some(h) = held { ans["held"] = json!(true); ans["note"] = json!(match h { "paused" => "held: the room is paused, so nobody was woken. Your post is on the board for the person; don't send it again or anywhere else.", _ => "held: this conversation is too deep, so nobody was woken. Your post is on the board for the person; don't send it again or anywhere else." }) }
-        // a claim's locks (a thread's, acquired after `bots.world` is dropped), a done's release, a synthesis's end
+        // a claim's locks (a thread's, acquired after `_tx` is dropped), a done's release, a synthesis's end
         let mut claim = None;
         if !who.bot && held.is_none() {
             if !files.is_empty() {
                 claim = Some(ClaimReq { thread: who.thread.clone(), files, mid, room_id: rr.id.clone(), room_name: rr.name.clone(), now });
             }
-            if tags.iter().any(|t| t == "done") {
-                let mine: Vec<(String, Value)> = claims(w, &rr.id).into_iter().filter(|(_, c)| c["thread"] == who.thread.as_str()).collect();
-                let which: Vec<(String, Value)> = { let r = gs(a, "reply"); let m: Vec<_> = mine.iter().filter(|(p, _)| p == r).cloned().collect(); if m.is_empty() { mine } else { m } };
-                if !which.is_empty() { ans["released"] = json!(which.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>()) }
-                self.release_later(which, now);
+            if !done_which.is_empty() {
+                ans["released"] = json!(done_which.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>());
+                self.release_later(done_which, now);
             }
-            if tags.iter().any(|t| t == "synthesis") { if let Some(r) = &rec { if r.swarm() { self.end(w, r, "done", &text, &who.name, now).await; ans["note"] = json!("synthesis posted: the swarm is done, and its starter hears the synthesis") } } }
+            if tags.iter().any(|t| t == "synthesis") { if let Some(r) = &rec { if r.swarm() { self.end_unlocked(r, "done", &text, &who.name, now).await; ans["note"] = json!("synthesis posted: the swarm is done, and its starter hears the synthesis") } } }
         }
         Ok((ans, pending, claim))
     }
@@ -228,7 +245,7 @@ impl Bots {
         ans["claim"] = rec_v;
         if !waiting.is_empty() { ans["note"] = json!(format!("claimed, but {} {} claimed by another thread: don't edit {} until the lock message says it is yours.", waiting.join(", "), if waiting.len() == 1 { "is" } else { "are" }, if waiting.len() == 1 { "it" } else { "them" })) }
     }
-    pub(super) async fn swarm_end_person(&self, w: &World, r: &Room, text: &str, now: u64) { self.end(w, r, "done", text, "you", now).await }
+    pub(super) async fn swarm_end_person_unlocked(&self, r: &Room, text: &str, now: u64) { self.end_unlocked(r, "done", text, "you", now).await }
     fn guard_post(&self, room: &str, text: &str, tags: &[&str], held: bool, now: u64) -> Value {
         let mut e = json!({"$":"RoomPosted","id":self.id("p", now),"room":room,"from":"hub","text":text,"hop":0,"guard":true,"at":now});
         if !tags.is_empty() { e["tags"] = json!(tags) } if held { e["held"] = json!("guard") } e
@@ -250,9 +267,15 @@ impl Bots {
         tokio::spawn(async move { me.release(&which, now).await });
     }
     /// End a swarm (done with a synthesis, or stopped): its state, every claim let go, the members told (no turn started), the starter told.
-    async fn end(&self, w: &World, r: &Room, state: &str, synthesis: &str, by_name: &str, now: u64) {
-        let all = claims(w, &r.id);
-        let _ = self.hub.commit_many(&w.also(now, vec![r.set_ev(now, |x| { x.state = state.into(); x.reason = String::new() }), self.guard_post(&r.id, if state == "done" { "The swarm is done." } else { "The swarm was stopped." }, &[], true, now)])).await;
+    /// Caller holds `tx_lock()` and must NOT hold `bots.world`.
+    async fn end_unlocked(&self, r: &Room, state: &str, synthesis: &str, by_name: &str, now: u64) {
+        let (all, evs) = {
+            let w = self.world_read().await;
+            let all = claims(&w, &r.id);
+            let evs = w.also(now, vec![r.set_ev(now, |x| { x.state = state.into(); x.reason = String::new() }), self.guard_post(&r.id, if state == "done" { "The swarm is done." } else { "The swarm was stopped." }, &[], true, now)]);
+            (all, evs)
+        };
+        let _ = self.hub.commit_many(&evs).await;
         self.release_later(all, now);
         let note = if state == "done" { format!("[#{}] The swarm is done: {by_name} posted the synthesis. Nothing more is needed from you here.\n\n{synthesis}", r.name) } else { format!("[#{}] The swarm was stopped. Nothing more is needed from you here; let go of anything you claimed.", r.name) };
         let me = self.arc(); let (members, by, name, id) = (r.threads(), r.by.clone(), r.name.clone(), r.id.clone()); let syn = synthesis.to_string(); let state = state.to_string(); let by_name = by_name.to_string();
@@ -365,49 +388,66 @@ impl Bots {
                 why.map(|why| (cur, why, used))
             };
             if let Some((cur, why, used)) = pause_check {
-                let w = self.world_read().await;
-                let after = self.guard_pause(&w, &cur, why, &used, now).await;
-                drop(w); drop(_tx);
+                let after = self.guard_pause_unlocked(&cur, why, &used, now).await;
+                drop(_tx);
                 match after { After::Tell(n) => self.tell_starter_now(&cur, &n, now).await, After::Wake => { let ths = cur.threads(); self.give_later(&cur.id, &ths, &ths, now).await } After::Nothing => {} }
             }
         }
     }
     /// A guard's pause of a swarm (idle, budget: the tick's), as `swarm_need::policy` has it: a bot's swarm is resumed or raised at once (up to the cap), or
     /// left paused for its starter; the person's (and money past the cap) is theirs, with its line in Needs you. The starter hears of every pause left standing.
-    /// What the caller does once it let the world lock go (a delivery takes it: `give_now`, the mailroom): tell the starter the pause stands, or wake the members.
-    async fn guard_pause(&self, w: &World, r: &Room, why: &str, used: &Budget, now: u64) -> After {
-        let bot = by_bot(w, r);
-        let part = if why == "budget" { r.budget.hit(used).unwrap_or("") } else { "" };
-        let auto = w.setting(&auto_key(&r.id), "").parse::<u64>().unwrap_or(0);
-        let pol = need::policy(bot, why, auto, part_of(&r.budget, part), part_of(&gate::SWARM_BUDGET, part));
-        match pol {
-            need::Policy::Raise(_) => { self.raise_by_policy(w, r, used, now).await; After::Nothing }
-            need::Policy::Resume => {
-                let text = format!("Every member was idle for {} minutes: the hub woke them ({} of {}). Carry on from the board, or post a synthesis if the goal is met.", LIMITS.idle / 60, auto + 1, need::AUTO_RESUMES);
-                let evs = vec![self.guard_post(&r.id, &text, &["resume"], false, now), json!({"$":"SettingSet","key":auto_key(&r.id),"value":(auto + 1).to_string(),"at":now})];
-                self.release_held(w, r);
-                if self.hub.commit_many(&w.also(now, evs)).await.is_err() { return After::Nothing }
+    /// Caller holds `tx_lock()` and must NOT hold `bots.world`.
+    async fn guard_pause_unlocked(&self, r: &Room, why: &str, used: &Budget, now: u64) -> After {
+        enum Plan { Raise, Resume(Vec<Value>, Vec<usize>), Pause(Vec<Value>, String) }
+        let plan = {
+            let w = self.world_read().await;
+            let bot = by_bot(&w, r);
+            let part = if why == "budget" { r.budget.hit(used).unwrap_or("") } else { "" };
+            let auto = w.setting(&auto_key(&r.id), "").parse::<u64>().unwrap_or(0);
+            let pol = need::policy(bot, why, auto, part_of(&r.budget, part), part_of(&gate::SWARM_BUDGET, part));
+            match pol {
+                need::Policy::Raise(_) => Plan::Raise,
+                need::Policy::Resume => {
+                    let text = format!("Every member was idle for {} minutes: the hub woke them ({} of {}). Carry on from the board, or post a synthesis if the goal is met.", LIMITS.idle / 60, auto + 1, need::AUTO_RESUMES);
+                    let evs = w.also(now, vec![self.guard_post(&r.id, &text, &["resume"], false, now), json!({"$":"SettingSet","key":auto_key(&r.id),"value":(auto + 1).to_string(),"at":now})]);
+                    let lines = w.room_lines.get(&r.id).cloned().unwrap_or_default();
+                    Plan::Resume(evs, lines)
+                }
+                need::Policy::Starter | need::Policy::Person => {
+                    let note = gate::pause_text(why, &LIMITS);
+                    let to = if pol == need::Policy::Starter { "starter" } else { "person" };
+                    let evs = w.also(now, vec![r.set_ev(now, |x| { x.state = "paused".into(); x.reason = why.into() }), self.guard_post(&r.id, &note, &["pause"], true, now), need_ev(&r.id, &with_pause(&need_rec(&w, &r.id), Some((to, part))), now)]);
+                    Plan::Pause(evs, note)
+                }
+            }
+        };
+        match plan {
+            Plan::Raise => { self.raise_by_policy_unlocked(r, used, now).await; After::Nothing }
+            Plan::Resume(evs, lines) => {
+                self.release_held_lines(r, &lines);
+                if self.hub.commit_many(&evs).await.is_err() { return After::Nothing }
                 After::Wake
             }
-            need::Policy::Starter | need::Policy::Person => {
-                let note = gate::pause_text(why, &LIMITS);
-                let to = if pol == need::Policy::Starter { "starter" } else { "person" };
-                let evs = vec![r.set_ev(now, |x| { x.state = "paused".into(); x.reason = why.into() }), self.guard_post(&r.id, &note, &["pause"], true, now), need_ev(&r.id, &with_pause(&need_rec(w, &r.id), Some((to, part))), now)];
-                if self.hub.commit_many(&w.also(now, evs)).await.is_ok() { After::Tell(note) } else { After::Nothing }
+            Plan::Pause(evs, note) => {
+                if self.hub.commit_many(&evs).await.is_ok() { After::Tell(note) } else { After::Nothing }
             }
         }
     }
     /// A bot's swarm whose budget part `used` reached: raised by policy (half again, up to `RAISE_CAP` times the default), said on the board and to the starter.
-    /// False: not a bot's swarm, or the cap is reached (money: the person's).
-    async fn raise_by_policy(&self, w: &World, r: &Room, used: &Budget, now: u64) -> bool {
-        if !r.swarm() || !by_bot(w, r) { return false }
-        let Some(part) = r.budget.hit(used) else { return false };
-        let need::Policy::Raise(to) = need::policy(true, "budget", 0, part_of(&r.budget, part), part_of(&gate::SWARM_BUDGET, part)) else { return false };
-        let from = part_of(&r.budget, part);
-        let text = format!("The budget's {part} ran out at {from}: raised by policy to {to} (at most {} without the person).", part_of(&gate::SWARM_BUDGET, part) * need::RAISE_CAP);
-        let evs = vec![r.set_ev(now, |x| set_part(&mut x.budget, part, to)), self.guard_post(&r.id, &text, &[], false, now)];
-        if self.hub.commit_many(&w.also(now, evs)).await.is_err() { return false }
-        let _ = self.inbox_note_starter(w, r, &format!("[Backplane] Swarm \"{}\" (room {}): {text}", r.name, r.id), now).await;
+    /// False: not a bot's swarm, or the cap is reached (money: the person's). Caller holds `tx_lock()` and must NOT hold `bots.world`.
+    async fn raise_by_policy_unlocked(&self, r: &Room, used: &Budget, now: u64) -> bool {
+        let plan = {
+            let w = self.world_read().await;
+            if !r.swarm() || !by_bot(&w, r) { return false }
+            let Some(part) = r.budget.hit(used) else { return false };
+            let need::Policy::Raise(to) = need::policy(true, "budget", 0, part_of(&r.budget, part), part_of(&gate::SWARM_BUDGET, part)) else { return false };
+            let from = part_of(&r.budget, part);
+            let text = format!("The budget's {part} ran out at {from}: raised by policy to {to} (at most {} without the person).", part_of(&gate::SWARM_BUDGET, part) * need::RAISE_CAP);
+            let evs = w.also(now, vec![r.set_ev(now, |x| set_part(&mut x.budget, part, to)), self.guard_post(&r.id, &text, &[], false, now)]);
+            (evs, text)
+        };
+        if self.hub.commit_many(&plan.0).await.is_err() { return false }
+        self.inbox_note_starter_spawn(r, &format!("[Backplane] Swarm \"{}\" (room {}): {}", r.name, r.id, plan.1), now);
         true
     }
     /// The starter (a thread that is no member) hears a pause its guards left standing, with what resolves it.
@@ -415,19 +455,17 @@ impl Bots {
         if r.by.is_empty() || self.member_of(&r.by) { return }
         let _ = self.inbox_deliver_raw(&r.by, &format!("t:room:{}:pause:{now}", r.id), &format!("[Backplane] Swarm \"{}\" (room {}) paused itself: {note} swarm_control resumes it, raises its budget or stops it.", r.name, r.id), Some((format!("room:{}", r.id), "launch".into(), r.id.clone()))).await;
     }
-    /// `tell_starter_now` from under the world lock (a delivery may go through the mailroom, which takes it).
-    async fn tell_starter(&self, _w: &World, r: &Room, note: &str, now: u64) {
+    fn tell_starter_spawn(&self, r: &Room, note: &str, now: u64) {
         if r.by.is_empty() || self.member_of(&r.by) { return }
         let note = note.to_string();
         let Some(me) = self.arc() else { return };
-        // after the caller's world lock is let go: a delivery may go through the mailroom, which takes it
         let r = r.clone();
         tokio::spawn(async move { me.tell_starter_now(&r, &note, now).await });
     }
-    async fn inbox_note_starter(&self, _w: &World, r: &Room, text: &str, now: u64) -> Result<(), String> {
-        if r.by.is_empty() || self.member_of(&r.by) { return Ok(()) }
-        let Some(me) = self.arc() else { return Ok(()) }; let (by, id, text) = (r.by.clone(), r.id.clone(), text.to_string());
-        tokio::spawn(async move { let _ = me.inbox_note(&by, &format!("room:{id}:policy:{now}"), &text).await; }); Ok(())
+    fn inbox_note_starter_spawn(&self, r: &Room, text: &str, now: u64) {
+        if r.by.is_empty() || self.member_of(&r.by) { return }
+        let Some(me) = self.arc() else { return }; let (by, id, text) = (r.by.clone(), r.id.clone(), text.to_string());
+        tokio::spawn(async move { let _ = me.inbox_note(&by, &format!("room:{id}:policy:{now}"), &text).await; });
     }
     /// What any resume of a paused swarm does besides its RoomSet (`swarm_control` resume and raise, the person's post: rpc.rs `post_k`): the posts held while it was
     /// paused are released to the members, the pause's facts go, and the person's own resume starts the policy's count again. Before the commit.
@@ -441,6 +479,9 @@ impl Bots {
     /// The posts held while the swarm was paused go to every member with its next batch (none is held for good: #4 of the Nov 20 swarm review).
     fn release_held(&self, w: &World, r: &Room) {
         let lines = w.room_lines.get(&r.id).cloned().unwrap_or_default();
+        self.release_held_lines(r, &lines);
+    }
+    fn release_held_lines(&self, r: &Room, lines: &[usize]) {
         let posts: Vec<Value> = lines.iter().rev().take(200).filter_map(|l| self.hub.store.get(l - 1).ok()).filter_map(|raw| serde_json::from_str::<Value>(&raw).ok()).collect::<Vec<_>>().into_iter().rev().collect();
         let held = held_since_resume(&posts); // (called before the resume is committed: what was held since the last one)
         if held.is_empty() { return }
@@ -506,16 +547,19 @@ impl Bots {
         match name {
             "room_post" => {
                 let _tx = self.tx_lock().await;
-                let w = self.world_read().await;
-                let Some(r) = thread_room(&w, thread, gs(a, "room")).cloned() else { return fail("no such room of yours (room_read lists the rooms you are in)") };
-                if r.closed { return fail(&format!("#{} is closed", r.name)) }
-                let member = format!("{THREAD}{thread}");
-                let nm = member_meta(&w, &r.id, &member)["name"].as_str().unwrap_or("peer").to_string();
-                let who = Who { member: member.clone(), meta: member, name: nm, thread: thread.into(), hop: 1, bot: false };
-                let rr = RoomRef { id: r.id.clone(), name: r.name.clone(), members: r.members.clone() };
-                match self.member_post(&w, now_s(), &who, &rr, a, vec![]).await {
+                let (who, rr) = {
+                    let w = self.world_read().await;
+                    let Some(r) = thread_room(&w, thread, gs(a, "room")).cloned() else { return fail("no such room of yours (room_read lists the rooms you are in)") };
+                    if r.closed { return fail(&format!("#{} is closed", r.name)) }
+                    let member = format!("{THREAD}{thread}");
+                    let nm = member_meta(&w, &r.id, &member)["name"].as_str().unwrap_or("peer").to_string();
+                    let who = Who { member: member.clone(), meta: member, name: nm, thread: thread.into(), hop: 1, bot: false };
+                    let rr = RoomRef { id: r.id.clone(), name: r.name.clone(), members: r.members.clone() };
+                    (who, rr)
+                };
+                match self.member_post_unlocked(now_s(), &who, &rr, a, vec![]).await {
                     Ok((mut ans, p, claim)) => {
-                        drop(w); drop(_tx);
+                        drop(_tx);
                         if let Some(c) = claim { self.finish_claim(&mut ans, c).await; }
                         self.post_finish(p, 1).await;
                         (true, ans)
@@ -668,7 +712,7 @@ impl Bots {
                     }
                 }
             }
-            "stop" => { self.end(&w, &r, "stopped", "", &who, now).await; (true, json!({"room":r.id,"state":"stopped"})) }
+            "stop" => { drop(w); self.end_unlocked(&r, "stopped", "", &who, now).await; (true, json!({"room":r.id,"state":"stopped"})) }
             "budget" => { let x: Budget = serde_json::from_value(a.get("budget").cloned().unwrap_or(Value::Null)).unwrap_or_default();
                 let ev = w.also(now, vec![r.set_ev(now, |y| { if x.posts > 0 { y.budget.posts = x.posts } if x.turns > 0 { y.budget.turns = x.turns } if x.tokens > 0 { y.budget.tokens = x.tokens } })]);
                 drop(w);
