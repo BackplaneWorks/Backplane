@@ -4458,6 +4458,45 @@ mod tests {
         assert!(f_row["buttons"].as_array().unwrap().iter().any(|b| b["label"] == "Retry move"), "must offer Retry move: {f_row}");
     }
 
+    // home.finish installs the bot before the sender verifies the move. The receiver's
+    // "back" watcher also finishes independently. job() hides a successful job and a missing one alike.
+    #[derive(Debug)]
+    struct PullSide {
+        bot: String,
+        state: String,
+        step: String,
+        holding: bool,
+    }
+
+    async fn pull_side(hub: &Arc<Hub>) -> PullSide {
+        let bot = uber(hub).await;
+        let job = hub.home_move.state.lock().unwrap().clone().unwrap_or(Value::Null);
+        let holding = hub.home_move.moving.lock().unwrap().is_some();
+        PullSide { bot, state: gs(&job, "state").into(), step: gs(&job, "step").into(), holding }
+    }
+
+    fn pull_finished(a: &PullSide, b: &PullSide) -> bool {
+        a.bot == "b-bub" && b.bot.is_empty()
+            && [a, b].iter().all(|s| s.state == "done" && s.step == "moved" && !s.holding)
+    }
+
+    #[test]
+    fn pull_waits_for_both_callbacks_and_release_in_either_order() {
+        let mut a = PullSide { bot: "b-bub".into(), state: "moving".into(), step: "back".into(), holding: false };
+        let mut b = PullSide { bot: String::new(), state: "moving".into(), step: "switching".into(), holding: true };
+        let done = |bot: &str| PullSide { bot: bot.into(), state: "done".into(), step: "moved".into(), holding: false };
+        assert!(!pull_finished(&a, &b), "only the bot has arrived");
+        assert!(!pull_finished(&a, &done("")), "A's watcher is late");
+        a = done("b-bub");
+        assert!(!pull_finished(&a, &b), "B is still verifying");
+        b = PullSide { holding: true, ..done("") };
+        assert!(!pull_finished(&a, &b), "B still holds messages");
+        b.holding = false;
+        assert!(pull_finished(&a, &b));
+        b.state = "failed".into();
+        assert!(!pull_finished(&a, &b), "a failed job is not a successful pull");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn two_hub_full_round_trip_preflight_move_mcp_pull_and_reclaim_demotion_e2e() {
         use crate::api::{Caller, FarMcp, Fut, RpcHandler};
@@ -4611,11 +4650,27 @@ mod tests {
         // Phase 4: Clean async `home.pull` move-back B -> A (returns immediately, completes asynchronously via real outbox!).
         let pull_ack = start(&a.hub, "back").await.expect("async home.pull must acknowledge immediately");
         assert_eq!(pull_ack["started"], true);
-        for _ in 0..150 {
-            if bots_a.world_read().await.uber_bot() == "b-bub" { break; }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let mut last = None;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let mut tick = tokio::time::interval(Duration::from_millis(100));
+            loop {
+                tick.tick().await;
+                let (left, right) = (pull_side(&a.hub).await, pull_side(&b.hub).await);
+                assert!(left.state != "failed" && right.state != "failed",
+                    "home.pull B -> A failed: A={left:?} B={right:?}, jobs A={} B={}", job(&a.hub), job(&b.hub));
+                if pull_finished(&left, &right) {
+                    for (name, hub) in [("A", &a.hub), ("B", &b.hub)] {
+                        for key in ["home.moving", "home.switching"] {
+                            assert!(hub.setting(key).await.unwrap_or_default().is_empty(), "home.pull left {key} set on {name}");
+                        }
+                    }
+                    break
+                }
+                last = Some((left, right));
+            }
+        }).await.unwrap_or_else(|_| panic!("home.pull B -> A did not finish in 15 s, last (A, B): {last:?}"));
         assert_eq!(bots_a.world_read().await.uber_bot(), "b-bub", "Uberbot must return to A via async home.pull");
+        assert!(bots_b.world_read().await.uber_bot().is_empty(), "B must retire the returned Uberbot");
 
         // Phase 5: Move A -> B again, disconnect /far/ws, run `Reclaim here now` on A, verify stale epoch rejection
         // (both explicit epoch 0 AND omitted `reclaimEpoch`!), unrelated-peer demotion guard,
