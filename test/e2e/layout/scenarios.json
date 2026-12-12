@@ -189,9 +189,9 @@
     {"pointer": "set-search"},
     {"wait": 300},
     {"keys": "s h o r t c u"},
-    {"wait": 900},
+    {"wait_settled": "in_view:set-hit-1"},
     {"pointer": "set-hit:general:1"},
-    {"wait": 900}
+    {"wait_settled": "in_view:set-row-keyboard-shortcuts-this-list-outside-a-text-box-f1-anywhere-window"}
    ],
    "in_view": ["set-row-keyboard-shortcuts-this-list-outside-a-text-box-f1-anywhere-window"],
    "after": [{"escape": true}, {"wait": 400}, {"click": "set-adv:general", "within": 3000}, {"wait": 400}]
