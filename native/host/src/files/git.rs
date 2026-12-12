@@ -4,15 +4,16 @@
 //! (`bp_safe`) and the capped diff behave exactly as there. Every command runs with Proc.git.env: no fsmonitor, no hooks,
 //! no pager. stdout and stderr come back together, as P.Proc.run gives them. Answers are text: the result, or "error: <git's output>".
 use std::path::Path;
-use tokio::process::Command;
 
 pub const SAFE: &str = include_str!("scripts/safe.sh");
 // (scripts/index_seed.sh stays in the tree for test/files/extract_scripts.py's equality check and files/snapshot.rs's own use;
 // the hub's snapshot seeds its index natively, `index_seed` below)
 const STEP: &str = include_str!("scripts/step.sh");
-const REFS: &str = include_str!("scripts/refs.sh");
+// (scripts/refs.sh stays in the tree for test/files/extract_scripts.py's equality check;
+// `refs()` and `repo_dirs()` below run git directly in parallel without spawning sh/awk)
 const INIT: &str = include_str!("scripts/init.sh");
-const DIFF_CAP: &str = include_str!("scripts/diff_cap.sh");
+// (scripts/diff_cap.sh stays in the tree for test/files/extract_scripts.py's equality check;
+// `run_capped()` / `cap_diff()` below runs git directly and caps the diff in Rust without sh/awk/mktemp)
 pub const STEP_MIGRATE: &str = include_str!("scripts/step_migrate.sh");
 
 pub const GIT_ENV: [(&str, &str); 12] = [("GIT_CONFIG_COUNT", "5"), ("GIT_CONFIG_KEY_0", "core.fsmonitor"), ("GIT_CONFIG_VALUE_0", "false"), ("GIT_CONFIG_KEY_1", "core.hooksPath"), ("GIT_CONFIG_VALUE_1", "/dev/null"),
@@ -273,10 +274,44 @@ tokio::task_local! { static SAFE_HELD: (String, Vec<(String, String)>); }
 pub async fn with_safe<F: std::future::Future>(cwd: &str, f: F) -> F::Output { let e = safe_env(cwd).await; SAFE_HELD.scope((cwd.to_string(), e), f).await }
 /// `with_safe` using a pre-computed safe environment (e.g. from a combined `git config` query).
 pub async fn with_safe_env<F: std::future::Future>(cwd: &str, env: Vec<(String, String)>, f: F) -> F::Output { SAFE_HELD.scope((cwd.to_string(), env), f).await }
+/// Whether a `git` invocation can trigger repository clean/smudge/process filters.
+/// Pure plumbing/query subcommands (`rev-parse`, `for-each-ref`, `ls-files`, `log`, `write-tree`,
+/// `commit-tree`, `update-ref`, `symbolic-ref`, `merge-base`, `config`, etc.) never run worktree
+/// filters, so skipping the pre-flight `git config` spawn saves an entire process launch per call
+/// (critical on Windows, #2310).
+pub fn needs_safe_env(args: &[&str]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i];
+        match a {
+            "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace" | "--super-prefix" => { i += 2; continue }
+            _ if a.starts_with("--git-dir=") || a.starts_with("--work-tree=") || a.starts_with("--namespace=") => { i += 1; continue }
+            "--no-pager" | "-p" | "--paginate" | "--bare" | "--no-replace-objects" | "--literal-pathspecs" | "--glob-pathspecs" | "--noglob-pathspecs" | "--icase-pathspecs" | "--no-optional-locks" => { i += 1; continue }
+            _ => {
+                return match a {
+                    "rev-parse" | "for-each-ref" | "symbolic-ref" | "update-ref" | "commit-tree"
+                    | "write-tree" | "ls-files" | "log" | "merge-base" | "config" | "rev-list"
+                    | "show-ref" | "--version" => false,
+                    "hash-object" | "cat-file" => args[i + 1..].iter().any(|x| *x == "--filters" || *x == "--textconv"),
+                    _ => true,
+                };
+            }
+        }
+    }
+    true
+}
+/// `f` with `cwd`'s safe environment read once if not already held for `cwd`.
+async fn with_safe_if_needed<F: std::future::Future>(cwd: &str, f: F) -> F::Output {
+    let already = SAFE_HELD.try_with(|(c, _)| c == cwd).unwrap_or(false);
+    if already { f.await } else { with_safe(cwd, f).await }
+}
 /// git run directly in `cwd` with the safe environment (`safe_env`, or the one `with_safe` read for `cwd`) and `env`; `write` as `proc`
 /// (refused on a copy), else as `proc_ro`.
 async fn git_safe(cwd: &str, args: &[&str], env: &[(&str, &str)], write: bool) -> Ran { git_safe_in(cwd, args, env, write, None).await }
 async fn git_safe_in(cwd: &str, args: &[&str], env: &[(&str, &str)], write: bool, stdin: Option<&[u8]>) -> Ran {
+    if !needs_safe_env(args) {
+        return spawn_in("git", args, cwd, env, false, write, stdin).await;
+    }
     let held = SAFE_HELD.try_with(|(c, e)| (c == cwd).then(|| e.clone())).ok().flatten();
     let safe = match held { Some(e) => e, None => safe_env(cwd).await };
     let mut e: Vec<(&str, &str)> = safe.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect(); e.extend_from_slice(env);
@@ -320,6 +355,27 @@ pub(crate) async fn run_stdout_bytes(cwd: &str, args: &[&str]) -> Result<Vec<u8>
         Err(e) => Err(e.to_string()),
     }
 }
+/// Parse `git ls-files -t --full-name --stage -z -- :/` raw bytes into:
+/// - the NUL-delimited `--index-info` payload (`<mode> <oid> <stage>\t<path>\0`), and
+/// - the paths carrying the skip-worktree tag (`S `).
+pub fn parse_ls_files_tagged_stage(raw: &[u8]) -> (Vec<u8>, Vec<String>) {
+    let mut info = Vec::with_capacity(raw.len());
+    let mut skip = Vec::new();
+    for entry in raw.split(|&b| b == 0) {
+        if entry.len() < 3 || entry[1] != b' ' { continue }
+        let tag = entry[0];
+        let rest = &entry[2..];
+        info.extend_from_slice(rest);
+        info.push(0);
+        if tag == b'S' {
+            if let Some(tab) = rest.iter().position(|&b| b == b'\t') {
+                let p = String::from_utf8_lossy(&rest[tab + 1..]);
+                if !p.is_empty() { skip.push(p.into_owned()); }
+            }
+        }
+    }
+    (info, skip)
+}
 /// Git.snapshot's index seed, native (was scripts/index_seed.sh through sh; that spawn is one of two left in a snapshot on Windows, where
 /// a process costs): the thread's private index seeded from the repository's own, so its `add -A` and `write-tree` never touch the real
 /// index. The real index's listing is captured as raw stdout bytes (no stderr merged, no UTF-8 mangling), the private index removed and
@@ -331,43 +387,60 @@ pub async fn index_seed(cwd: &str, idx: &str) -> Result<(), String> {
     if !Path::new(&src).is_file() { let _ = std::fs::remove_file(idx); return Ok(()) }
     let listing = run_stdout_bytes(cwd, &["ls-files", "--full-name", "--stage", "-z", "--", ":/"]).await?;
     let _ = std::fs::remove_file(idx);
-    seq(run_idx(cwd, idx, &["read-tree", "--empty"]).await, false)?;
-    seq(run_idx_in(cwd, idx, &["-c", "core.ignorestat=false", "update-index", "-z", "--index-info"], &listing).await, false)?;
+    if !listing.is_empty() {
+        seq(run_idx_in(cwd, idx, &["-c", "core.ignorestat=false", "update-index", "-z", "--index-info"], &listing).await, false)?;
+    }
     Ok(())
 }
 /// Git.snapshot: the work tree (tracked, ignored tracked, untracked non-ignored) as a tree id, through the thread's private index.
 pub async fn snapshot(cwd: &str, thread: &str) -> Result<String, String> {
     // `add -A` / `write-tree` write the private index and loose objects into the real repository: never on a copy hub (F-014)
     if let Some(why) = write_refused(crate::copy::on(), true, "git") { return Err(why) }
-    let gd = seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)?;
-    let idx = format!("{gd}/backplane-{}.index", b64url(thread));
-    seed(cwd, &idx).await?;
-    seq(run_idx(cwd, &idx, &["add", "-A"]).await, false)?;
-    seq(run_idx(cwd, &idx, &["write-tree"]).await, false)
+    with_safe_if_needed(cwd, async {
+        let gd = seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)?;
+        let idx = format!("{gd}/backplane-{}.index", b64url(thread));
+        seed_in(cwd, &gd, &idx).await?;
+        seq(run_idx(cwd, &idx, &["add", "-A"]).await, false)?;
+        seq(run_idx(cwd, &idx, &["write-tree"]).await, false)
+    }).await
 }
 /// The thread's private index from the real one, skip-worktree bits included: a code worktree's design files are skip-worktree
 /// (kicad::canonical::strip_design), not on disk there and not deleted either. Without the bit `add -A` took them for deleted, and a
 /// hardware thread's Diff listed every design file as removed.
-async fn seed(cwd: &str, idx: &str) -> Result<(), String> {
-    index_seed(cwd, idx).await?;
-    let skip = skip_worktree(&run_ro(cwd, &["ls-files", "-t", "-z"]).await.out);
-    for chunk in skip.chunks(200) { let mut a = vec!["update-index", "--skip-worktree", "--"]; a.extend(chunk.iter().map(String::as_str)); seq(run_idx(cwd, idx, &a).await, false)?; }
+async fn seed_in(cwd: &str, gd: &str, idx: &str) -> Result<(), String> {
+    if let Some(why) = write_refused(crate::copy::on(), true, "git") { return Err(why) }
+    let src = format!("{gd}/index");
+    if !Path::new(&src).is_file() { let _ = std::fs::remove_file(idx); return Ok(()) }
+    let raw = run_stdout_bytes(cwd, &["ls-files", "-t", "--full-name", "--stage", "-z", "--", ":/"]).await?;
+    let (listing, skip) = parse_ls_files_tagged_stage(&raw);
+    let _ = std::fs::remove_file(idx);
+    if !listing.is_empty() {
+        seq(run_idx_in(cwd, idx, &["-c", "core.ignorestat=false", "update-index", "-z", "--index-info"], &listing).await, false)?;
+    }
+    for chunk in skip.chunks(200) {
+        let mut a = vec!["update-index", "--skip-worktree", "--"];
+        a.extend(chunk.iter().map(String::as_str));
+        seq(run_idx(cwd, idx, &a).await, false)?;
+    }
     Ok(())
 }
 /// The skip-worktree paths in `git ls-files -t -z` output (its "S " entries), relative to where it ran.
 pub fn skip_worktree(out: &str) -> Vec<String> { out.split('\0').filter_map(|e| e.strip_prefix("S ")).filter(|p| !p.is_empty()).map(str::to_string).collect() }
 /// Git.checkpoint.capture: the work tree as turn n of a thread (no commit lands on any branch); answers the commit id.
 pub async fn checkpoint_capture(cwd: &str, thread: &str, n: u64) -> Result<String, String> {
-    let tree = snapshot(cwd, thread).await?;
-    let prev = run(cwd, &["rev-parse", "--verify", "-q", &checkpoint_prev(thread, n)]).await;
-    let parents: Vec<String> = if prev.code == 0 { vec!["-p".into(), prev.out.trim().into()] } else { vec![] };
-    let msg = format!("backplane checkpoint {thread} turn {n}");
-    let mut a: Vec<&str> = vec!["commit-tree", "--no-gpg-sign", "-m", &msg, &tree];
-    a.extend(parents.iter().map(String::as_str));
-    let env = [("GIT_AUTHOR_NAME", "Backplane"), ("GIT_AUTHOR_EMAIL", "backplane@localhost"), ("GIT_COMMITTER_NAME", "Backplane"), ("GIT_COMMITTER_EMAIL", "backplane@localhost")];
-    let sha = seq(proc("git", &a, cwd, &env).await, false)?;
-    seq(run(cwd, &["update-ref", &checkpoint_ref(thread, n), &sha]).await, false)?;
-    Ok(sha)
+    if let Some(why) = write_refused(crate::copy::on(), true, "git") { return Err(why) }
+    with_safe_if_needed(cwd, async {
+        let tree = snapshot(cwd, thread).await?;
+        let prev = run(cwd, &["rev-parse", "--verify", "-q", &checkpoint_prev(thread, n)]).await;
+        let parents: Vec<String> = if prev.code == 0 { vec!["-p".into(), prev.out.trim().into()] } else { vec![] };
+        let msg = format!("backplane checkpoint {thread} turn {n}");
+        let mut a: Vec<&str> = vec!["commit-tree", "--no-gpg-sign", "-m", &msg, &tree];
+        a.extend(parents.iter().map(String::as_str));
+        let env = [("GIT_AUTHOR_NAME", "Backplane"), ("GIT_AUTHOR_EMAIL", "backplane@localhost"), ("GIT_COMMITTER_NAME", "Backplane"), ("GIT_COMMITTER_EMAIL", "backplane@localhost")];
+        let sha = seq(proc("git", &a, cwd, &env).await, false)?;
+        seq(run(cwd, &["update-ref", &checkpoint_ref(thread, n), &sha]).await, false)?;
+        Ok(sha)
+    }).await
 }
 /// How many checkpoints a thread has (its next turn number): GitJob.count.
 pub async fn checkpoint_count(cwd: &str, thread: &str) -> u64 {
@@ -375,8 +448,82 @@ pub async fn checkpoint_count(cwd: &str, thread: &str) -> u64 {
     if r.code == 0 { r.out.lines().filter(|l| !l.trim().is_empty()).count() as u64 } else { 0 }
 }
 fn diff_args<'a>(a: &'a str, b: &'a str) -> Vec<&'a str> { vec!["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M", a, b, "--"] }
+/// Native Rust equivalent of `scripts/diff_cap.sh`'s `awk` cap:
+/// a file past 64 KB of hunk lines, a diff past 128 KB total, or more than 150 files are summarised.
+pub fn cap_diff(raw: &str) -> String {
+    const PER: usize = 65536;
+    const MAX: usize = 131072;
+    const MAXFILES: usize = 150;
+    let mut out = String::with_capacity(raw.len().min(MAX + 4096));
+    let (mut files, mut extra, mut total, mut size) = (0usize, 0usize, 0usize, 0usize);
+    let (mut adds, mut dels) = (0usize, 0usize);
+    let (mut infile, mut inbody, mut big, mut skip) = (false, false, false, false);
+    let (mut head, mut body) = (String::new(), String::new());
+    let flush = |out: &mut String, total: &mut usize, infile: &mut bool, inbody: &mut bool, big: &mut bool, head: &mut String, body: &mut String, adds: &mut usize, dels: &mut usize, size: &mut usize| {
+        if !*infile { return }
+        if *big {
+            out.push_str(head);
+            out.push_str(&format!("@@ -0,0 +0,0 @@\n\\ Too big to show here: +{} -{} lines\n", *adds, *dels));
+        } else {
+            out.push_str(head);
+            out.push_str(body);
+            *total += *size;
+        }
+        *infile = false; *inbody = false; head.clear(); body.clear(); *big = false; *adds = 0; *dels = 0; *size = 0;
+    };
+    if !raw.is_empty() {
+        let mut iter = raw.split('\n').peekable();
+        while let Some(line) = iter.next() {
+            // split('\n') yields a trailing empty slice after the final '\n'; awk ignores that trailing empty record
+            if line.is_empty() && iter.peek().is_none() { break }
+            if line.starts_with("diff --git ") {
+                flush(&mut out, &mut total, &mut infile, &mut inbody, &mut big, &mut head, &mut body, &mut adds, &mut dels, &mut size);
+                files += 1;
+                if files > MAXFILES { extra += 1; skip = true; continue }
+                infile = true;
+            }
+            if skip { continue }
+            if !infile {
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            }
+            if !inbody && line.starts_with("@@ ") { inbody = true; }
+            if !inbody {
+                head.push_str(line);
+                head.push('\n');
+                continue;
+            }
+            match line.as_bytes().first() {
+                Some(b'+') => adds += 1,
+                Some(b'-') => dels += 1,
+                _ => {}
+            }
+            if big { continue }
+            size += line.len() + 1;
+            if size > PER || total + size > MAX {
+                big = true;
+                body.clear();
+                continue;
+            }
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    flush(&mut out, &mut total, &mut infile, &mut inbody, &mut big, &mut head, &mut body, &mut adds, &mut dels, &mut size);
+    if extra > 0 {
+        out.push_str(&format!("\\ {extra} more changed files not shown here\n"));
+    }
+    out
+}
+
 /// Git.run.capped: git through the cap (a file past 64 KB of changes, a diff past 128 KB, more than 150 files, are summarised).
-async fn run_capped(cwd: &str, args: &[&str]) -> Ran { sh_ro(&format!("{SAFE}{DIFF_CAP}"), args, cwd, &[]).await }
+/// Runs git directly and applies `cap_diff()` in Rust instead of spawning `sh`, `mktemp`, `awk`, `cat`, and `rm` (#2310).
+async fn run_capped(cwd: &str, args: &[&str]) -> Ran {
+    let r = run_ro(cwd, args).await;
+    if r.code != 0 { return r }
+    Ran { code: 0, out: cap_diff(&r.out) }
+}
 /// Git.checkpoint.diff: unified diff from checkpoint a to b ("" when equal).
 pub async fn checkpoint_diff(cwd: &str, thread: &str, a: u64, b: u64) -> String {
     let (ra, rb) = (checkpoint_ref(thread, a), checkpoint_ref(thread, b));
@@ -384,7 +531,9 @@ pub async fn checkpoint_diff(cwd: &str, thread: &str, a: u64, b: u64) -> String 
 }
 /// Git.checkpoint.diff_worktree: from checkpoint n to the files as they are now.
 pub async fn checkpoint_diff_worktree(cwd: &str, thread: &str, n: u64) -> String {
-    match snapshot(cwd, thread).await { Err(e) => e, Ok(tree) => { let r = checkpoint_ref(thread, n); flat(seq(run_capped(cwd, &diff_args(&r, &tree)).await, true)) } }
+    with_safe_if_needed(cwd, async {
+        match snapshot(cwd, thread).await { Err(e) => e, Ok(tree) => { let r = checkpoint_ref(thread, n); flat(seq(run_capped(cwd, &diff_args(&r, &tree)).await, true)) } }
+    }).await
 }
 /// GitJob.diff: b = -1 means "against the work tree now"; a missing checkpoint (git says 1) is an empty diff.
 pub async fn diff(cwd: &str, thread: &str, a: &str, b: &str) -> String {
@@ -396,31 +545,165 @@ pub async fn diff(cwd: &str, thread: &str, a: &str, b: &str) -> String {
 }
 /// Git.checkpoint.revert: the work tree exactly as checkpoint n had it; HEAD, the branch and the real index do not move. "" when done.
 pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
-    let go = async {
+    let go = with_safe_if_needed(cwd, async {
         let gd = seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)?;
         let idx = format!("{gd}/backplane-{}.index", b64url(thread));
         let tree = seq(run(cwd, &["rev-parse", "--verify", &format!("{}^{{tree}}", checkpoint_ref(thread, n))]).await, false)?;
-        seed(cwd, &idx).await?;
+        seed_in(cwd, &gd, &idx).await?;
         seq(run_idx(cwd, &idx, &["add", "-A"]).await, false)?;
         seq(run_idx(cwd, &idx, &["read-tree", "-u", "--reset", &tree]).await, false)?;
         Ok::<String, String>(String::new())
-    };
+    });
     flat(go.await)
 }
 /// Git.step.capture: a step of the thread's KiCad files ("" when nothing changed); `reg` is the hub's history.trusted file.
 pub async fn step_capture(cwd: &str, thread: &str, reg: &str) -> String {
     if !super::threadpath::absolute(cwd) { return String::new() } let r = sh(STEP, &[cwd, &b64url(thread), reg], "/", &[]).await; if r.code == 0 { r.out } else { String::new() } }
-/// Git.refs: what a file may be compared with (git dir, top, then `kind\tlabel\tcommit` lines). A pure read: killed with its future, so a
-/// caller's timeout (history.steps, #1110) leaves no git running.
+/// Compute the logical top-level path when `cwd` was reached through a symlink (e.g. macOS `/var` -> `/private/var`),
+/// preserving the path prefix the caller opened so History matches `<top>/<file>`.
+fn logical_top(cwd: &str, cdup: &str, real_top: &str) -> String {
+    if !real_top.starts_with('/') { return real_top.to_string() }
+    let mut parts: Vec<&str> = cwd.trim_end_matches('/').split('/').collect();
+    for seg in cdup.split('/') {
+        if seg == ".." && parts.len() > 1 { parts.pop(); }
+    }
+    let lt = if parts.len() <= 1 { "/".to_string() } else { parts.join("/") };
+    if lt != real_top {
+        if let (Ok(a), Ok(b)) = (std::fs::canonicalize(&lt), std::fs::canonicalize(real_top)) {
+            if a == b { return lt }
+        }
+    }
+    real_top.to_string()
+}
+/// Resolve `(git_common_dir, top_level, is_git_repo)` natively without spawning `sh` (was `scripts/refs.sh`).
+async fn resolve_repo_dirs(cwd: &str) -> Option<(String, String, bool)> {
+    if !super::threadpath::absolute(cwd) || !Path::new(cwd).is_dir() { return None }
+    let r = read("git", &["rev-parse", "--show-toplevel", "--show-cdup", "--path-format=absolute", "--git-common-dir"], cwd, &[]).await;
+    if r.code == 0 {
+        let mut lines = r.out.lines();
+        let raw_top = lines.next().unwrap_or("").trim();
+        let cdup = lines.next().unwrap_or("").trim();
+        let gd = lines.next().unwrap_or("").trim();
+        if !raw_top.is_empty() && !gd.is_empty() {
+            let top = logical_top(cwd, cdup, raw_top);
+            return Some((gd.to_string(), top, true));
+        }
+    }
+    let norm = cwd.replace('\\', "/");
+    let top = if norm.len() > 1 { norm.trim_end_matches('/').to_string() } else { norm };
+    Some((format!("{top}/.backplane/history.git"), top, false))
+}
+/// Git.refs: what a file may be compared with (git dir, top, then `kind\tlabel\tcommit` lines).
+/// Native Rust implementation (replaces spawning `sh` + 10 sequential `git` calls + `awk` in `scripts/refs.sh`,
+/// which caused multi-second PCB/schematic panel stalls on Windows: #2310).
 pub async fn refs(cwd: &str, thread: &str) -> String {
-    if !super::threadpath::absolute(cwd) { return String::new() } let r = sh_read(REFS, &[cwd, &b64url(thread)], "/", &[]).await; if r.code == 0 { r.out } else { String::new() } }
-/// Just the git dir and top lines of `refs.sh` (`history.steps` needs only those, not branches/tags/log).
+    let Some((gd, top, is_git)) = resolve_repo_dirs(cwd).await else { return String::new() };
+    let mut out = format!("{gd}\n{top}\n");
+    if !is_git { return out }
+    let name = b64url(thread);
+    let cp_prefix = format!("refs/backplane/checkpoints/{name}/turn/");
+    let snap_prefix = format!("refs/backplane/snapshots/{name}/");
+    let fer_args = [
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname)%09%(refname:short)%09%(objectname)%09%(*objectname)%09%(creatordate:unix)",
+        "refs/heads",
+        "refs/remotes",
+        "refs/tags",
+        &cp_prefix,
+        &snap_prefix,
+    ];
+    let (head_r, fer_r, log_r) = tokio::join!(
+        read("git", &["rev-parse", "-q", "--verify", "HEAD"], cwd, &[]),
+        read("git", &fer_args, cwd, &[]),
+        read("git", &["log", "-n", "40", "--format=commit%x09%h %s%x09%H", "--", "*.kicad_[ps]c[bh]"], cwd, &[]),
+    );
+    let head = if head_r.code == 0 { head_r.out.trim().to_string() } else { String::new() };
+    if !head.is_empty() {
+        out.push_str(&format!("head\tHEAD\t{head}\n"));
+    }
+    let mut branches: Vec<(&str, &str)> = Vec::new();
+    let mut tags: Vec<(i64, &str, &str)> = Vec::new();
+    let mut turns: Vec<(&str, &str)> = Vec::new();
+    let mut snaps: Vec<(&str, &str)> = Vec::new();
+    let mut all_refs: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    if fer_r.code == 0 {
+        for line in fer_r.out.lines() {
+            let mut cols = line.split('\t');
+            let (Some(refname), Some(short), Some(oid)) = (cols.next(), cols.next(), cols.next()) else { continue };
+            let peeled = cols.next().unwrap_or("");
+            let created: i64 = cols.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            all_refs.insert(refname);
+            if refname.starts_with("refs/heads/") || refname.starts_with("refs/remotes/") {
+                if branches.len() < 40 { branches.push((short, oid)); }
+            } else if refname.starts_with("refs/tags/") {
+                let target = if peeled.is_empty() { oid } else { peeled };
+                tags.push((created, short, target));
+            } else if refname.starts_with(&cp_prefix) {
+                turns.push((refname, oid));
+            } else if refname.starts_with(&snap_prefix) {
+                if snaps.len() < 40 && refname.rsplit('/').next().is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())) {
+                    snaps.push((refname, oid));
+                }
+            }
+        }
+    }
+    if !head.is_empty() {
+        for (full, short) in [
+            ("refs/remotes/origin/HEAD", "origin/HEAD"),
+            ("refs/remotes/origin/main", "origin/main"),
+            ("refs/remotes/origin/master", "origin/master"),
+            ("refs/heads/main", "main"),
+            ("refs/heads/master", "master"),
+        ] {
+            if !all_refs.contains(full) { continue }
+            let mb = read("git", &["merge-base", "HEAD", short], cwd, &[]).await;
+            if mb.code != 0 { continue }
+            let m = mb.out.trim();
+            if !m.is_empty() && m != head {
+                let label = if short == "origin/HEAD" {
+                    let ab = read("git", &["rev-parse", "--abbrev-ref", short], cwd, &[]).await;
+                    let t = ab.out.trim();
+                    if ab.code == 0 && !t.is_empty() { t.to_string() } else { short.to_string() }
+                } else {
+                    short.to_string()
+                };
+                out.push_str(&format!("base\t{label}\t{m}\n"));
+            }
+            break;
+        }
+    }
+    for (short, oid) in branches { out.push_str(&format!("branch\t{short}\t{oid}\n")); }
+    tags.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, short, oid) in tags.into_iter().take(40) { out.push_str(&format!("tag\t{short}\t{oid}\n")); }
+    if log_r.code == 0 {
+        for line in log_r.out.lines() {
+            if !line.is_empty() { out.push_str(line); out.push('\n'); }
+        }
+    }
+    for (refname, oid) in turns { out.push_str(&format!("turn\t{refname}\t{oid}\n")); }
+    for (refname, oid) in snaps { out.push_str(&format!("snap\t{refname}\t{oid}\n")); }
+    out
+}
+/// Just the git dir and top lines (`history.steps` needs only those, not branches/tags/log).
 pub async fn repo_dirs(cwd: &str) -> String {
-    if !super::threadpath::absolute(cwd) { return String::new() } let r = sh_read(REFS, &[cwd, "", "--dirs"], "/", &[]).await; if r.code == 0 { r.out } else { String::new() }
+    match resolve_repo_dirs(cwd).await {
+        Some((gd, top, _)) => format!("{gd}\n{top}\n"),
+        None => String::new(),
+    }
 }
 /// Git.show: a file as a commit has it (`git --git-dir G show OBJ`), None when it is not there.
+/// Calls `git` directly (no `sh` wrapper) to avoid shell-spawn overhead on Windows (#2310).
 pub async fn show(gitdir: &str, obj: &str) -> Option<Vec<u8>> {
-    let o = crate::proc::tokio_cmd(crate::proc::Kind::Local, "sh").args(["-c", "exec 2>/dev/null; git --git-dir=\"$1\" show \"$2\"", "sh", gitdir, obj]).current_dir("/").stdin(std::process::Stdio::null()).envs(GIT_ENV.iter().copied()).kill_on_drop(true).output().await.ok()?; // a pure read: killed with its future
+    let o = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git")
+        .args(["--git-dir", gitdir, "show", obj])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .envs(GIT_ENV.iter().copied())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .ok()?;
     if o.status.success() { Some(o.stdout) } else { None }
 }
 
@@ -445,13 +728,13 @@ pub fn no_identity(out: &str) -> Option<&'static str> {
 }
 async fn step_commit(cwd: &str, msg: &str) -> Result<String, String> {
     let msg = if msg.trim().is_empty() { "Update from Backplane" } else { msg };
-    label("commit", async {
+    label("commit", with_safe_if_needed(cwd, async {
         seq(run(cwd, &["add", "-A"]).await, false)?;
         let q = run(cwd, &["diff", "--no-ext-diff", "--no-textconv", "--cached", "--quiet"]).await;
         if q.code == 0 { return Ok("commit: nothing to commit".into()) }
         seq(run(cwd, &["commit", "-m", msg]).await, false).map_err(|e| no_identity(&e).map_or(e, |plain| format!("error: {plain}")))?;
         Ok(format!("commit: {}", seq(run(cwd, &["log", "-1", "--format=%h %s"]).await, false)?))
-    }.await)
+    }).await)
 }
 async fn branch(cwd: &str) -> Result<String, String> { let b = seq(run(cwd, &["symbolic-ref", "--short", "-q", "HEAD"]).await, false).unwrap_or_default(); if b.is_empty() { Err("error: detached HEAD".into()) } else { Ok(b) } }
 async fn step_push(cwd: &str) -> Result<String, String> {
@@ -864,5 +1147,66 @@ mod tests {
             }
             other => panic!("expected TransientError, got {other:?}"),
         }
+    }
+    #[test] fn needs_safe_env_skips_plumbing_and_keeps_filter_commands() {
+        assert!(!needs_safe_env(&["rev-parse", "--absolute-git-dir"]));
+        assert!(!needs_safe_env(&["-c", "core.quotepath=false", "ls-files", "-t", "-z"]));
+        assert!(!needs_safe_env(&["for-each-ref", "refs/heads"]));
+        assert!(!needs_safe_env(&["write-tree"]));
+        assert!(!needs_safe_env(&["commit-tree", "abc"]));
+        assert!(!needs_safe_env(&["update-ref", "refs/x", "abc"]));
+        assert!(!needs_safe_env(&["cat-file", "-p", "HEAD"]));
+        assert!(needs_safe_env(&["cat-file", "--filters", "HEAD:a"]));
+        assert!(needs_safe_env(&["add", "-A"]));
+        assert!(needs_safe_env(&["-c", "core.quotepath=false", "status", "--porcelain=v1"]));
+        assert!(needs_safe_env(&["read-tree", "-u", "--reset", "abc"]));
+        assert!(needs_safe_env(&["-c", "core.ignorestat=false", "update-index", "-z", "--index-info"]));
+    }
+    #[test] fn parse_ls_files_tagged_stage_extracts_index_info_and_skip_worktree() {
+        let raw = b"H 100644 1111111111111111111111111111111111111111 0\tcode.py\0S 100644 2222222222222222222222222222222222222222 0\thw/board.kicad_pcb\0";
+        let (info, skip) = parse_ls_files_tagged_stage(raw);
+        assert_eq!(info, b"100644 1111111111111111111111111111111111111111 0\tcode.py\0100644 2222222222222222222222222222222222222222 0\thw/board.kicad_pcb\0");
+        assert_eq!(skip, vec!["hw/board.kicad_pcb".to_string()]);
+    }
+    #[test] fn cap_diff_summarises_big_files_and_excess_file_counts() {
+        assert_eq!(cap_diff(""), "");
+        let small = "diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        assert_eq!(cap_diff(small), small);
+        let mut big = String::from("diff --git a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n@@ -1 +1,40000 @@\n-x\n");
+        for _ in 0..40_000 { big.push_str("+yy\n"); }
+        let capped = cap_diff(&big);
+        assert!(capped.contains("@@ -0,0 +0,0 @@\n\\ Too big to show here: +40000 -1 lines\n"), "{capped}");
+        assert!(capped.len() < 300);
+        let mut many = String::new();
+        for i in 0..153 { many.push_str(&format!("diff --git a/f{i} b/f{i}\n@@ -0,0 +1 @@\n+x\n")); }
+        let capped_many = cap_diff(&many);
+        assert!(capped_many.ends_with("\\ 3 more changed files not shown here\n"), "{capped_many}");
+        assert!(capped_many.contains("f149") && !capped_many.contains("f150"));
+    }
+    #[tokio::test] async fn native_refs_lists_head_base_branches_tags_commits_and_non_repo_fallback() {
+        let d = tmp("refs-native");
+        g(&d, &["init", "-q", "-b", "main"]).await;
+        std::fs::write(format!("{d}/b.kicad_pcb"), "(kicad_pcb v1)").unwrap();
+        g(&d, &["add", "."]).await; g(&d, &["commit", "-qm", "initial board"]).await;
+        g(&d, &["tag", "v0.1"]).await;
+        g(&d, &["checkout", "-qb", "feat"]).await;
+        std::fs::write(format!("{d}/b.kicad_pcb"), "(kicad_pcb v2)").unwrap();
+        g(&d, &["add", "."]).await; g(&d, &["commit", "-qm", "update board"]).await;
+        checkpoint_capture(&d, "th1", 0).await.unwrap();
+
+        let r = refs(&d, "th1").await;
+        let ls: Vec<&str> = r.lines().collect();
+        assert!(ls[0].ends_with(".git"), "git dir: {r:?}");
+        assert!(ls.iter().any(|l| l.starts_with("head\tHEAD\t")), "{r:?}");
+        assert!(ls.iter().any(|l| l.starts_with("base\tmain\t")), "merge-base vs main: {r:?}");
+        assert!(ls.iter().any(|l| l.starts_with("branch\tfeat\t")), "{r:?}");
+        assert!(ls.iter().any(|l| l.starts_with("branch\tmain\t")), "{r:?}");
+        assert!(ls.iter().any(|l| l.starts_with("tag\tv0.1\t")), "{r:?}");
+        assert!(ls.iter().any(|l| l.starts_with("commit\t") && l.contains("update board")), "{r:?}");
+        assert!(ls.iter().any(|l| l.starts_with("turn\trefs/backplane/checkpoints/")), "{r:?}");
+
+        let outside = tmp("refs-nogit");
+        let nr = refs(&outside, "th1").await;
+        assert!(nr.contains("/.backplane/history.git\n"), "non-repo fallback: {nr:?}");
     }
 }
