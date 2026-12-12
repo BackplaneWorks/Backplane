@@ -47,14 +47,41 @@ class ThreadLayoutTest {
                 Child("usage", target), Child("tools", target), Child("send", target, 72.dp.roundToPx()),
             )
             with(threadMeasurePolicy) { measure(children, Constraints.fixed(w, h)).placeChildren() }
-            if (file && h < 2 * target) {
+            val visible = placed.filterValues { !it.isEmpty }
+            for ((name, r) in visible) {
+                for ((other, s) in visible) if (name != other) assertFalse("$name overlaps $other in $placed", r.overlaps(s))
+            }
+            if (file) {
+                // Reply and the attachment viewport split the row equally. Each needs two actions.
+                val half = placed.getValue("file + reply").width / 2
+                assertTrue("Jump, dismiss, play and remove in $placed", half >= 2 * target)
+                if (h >= 3 * target && w <= 411.dp.roundToPx()) {
+                    assertTrue("Room for the attachment count as well in $placed", half >= 2 * target + 32.dp.roundToPx())
+                }
+            }
+            if (recording) {
+                // Stop and Undo / Keep talking, the status dot and two gaps.
+                val buttons = 2 * target + 8.dp.roundToPx() + 2 * 4.dp.roundToPx()
+                val voice = placed.getValue("record / undo")
+                assertTrue("Voice controls in $placed", voice.width >= buttons)
+                if (!file && h >= 3 * target && w <= 411.dp.roundToPx()) {
+                    assertEquals("Unshared countdown row", w - 2 * 12.dp.roundToPx(), voice.width)
+                }
+            }
+            if (queued) {
+                val panel = placed.getValue("panels")
+                assertTrue("Queue button and padding in $placed", panel.width >= target + 2 * 12.dp.roundToPx())
+            }
+            if ((file || recording) && h < 2 * target) {
                 assertFalse("Send covering an outgoing item during resize", "send" in placed)
+                for (key in listOf("draft", "tools", "usage")) {
+                    assertTrue("$key moved over pinned controls in $placed", placed.getValue(key).top >= target)
+                }
                 return
             }
             if (!file && !recording && (mentions == 2 || queued)) {
                 assertEquals("Both suggestions or the full offline row", panels, placed.getValue("panels").height)
             }
-            val visible = placed.filterValues { !it.isEmpty }
             val required = mutableListOf("draft", "send", "usage", "tools")
             if (file) required.add("file + reply")
             if (recording) required.add("record / undo")
@@ -65,7 +92,6 @@ class ThreadLayoutTest {
             }
             for ((name, r) in visible) {
                 assertTrue("$name outside ${w}x$h in $placed", r.left >= 0 && r.top >= 0 && r.right <= w && r.bottom <= h)
-                for ((other, s) in visible) if (name != other) assertFalse("$name overlaps $other in $placed", r.overlaps(s))
             }
             if (mentions == 0 && !queued && !file && !recording && !notice && lines == 1) {
                 assertEquals(header, placed.getValue("header").height)
@@ -99,6 +125,30 @@ class ThreadLayoutTest {
     @Test fun insetTransition() {
         val screen = Screen(1f, 1.3f)
         for (height in listOf(112, 95, 96, 168)) screen.check(592, height, file = true, recording = true, queued = true)
+    }
+
+    @Test fun narrowReplyAndVideo() {
+        for (density in listOf(1f, 1.5f, 2.625f, 3f)) {
+            val screen = Screen(density, 1.3f)
+            val target = (48 * density).roundToInt()
+            for (width in listOf(320, 360, 407, 408, 411)) {
+                val w = (width * density).roundToInt()
+                for (h in listOf((168 * density).roundToInt(), 2 * target, 3 * target - 1, 3 * target, 4 * target)) {
+                    screen.check(w, h, file = true)
+                    screen.check(w, h, recording = true, queued = true)
+                    screen.check(w, h, mentions = 2, queued = true, file = true, recording = true)
+                }
+            }
+        }
+    }
+
+    @Test fun resizeWithPinnedActions() {
+        val screen = Screen(1f, 1.3f)
+        for (w in listOf(592, 360, 320)) for (h in listOf(96, 95, 80, 48, 96)) {
+            screen.check(w, h, file = true)
+            screen.check(w, h, recording = true)
+            screen.check(w, h, file = true, recording = true, queued = true)
+        }
     }
 
     @Test fun regularWithKeyboard() {
