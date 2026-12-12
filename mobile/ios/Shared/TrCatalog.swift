@@ -6187,6 +6187,17 @@ gpui.mech.in.assembly	In this assembly	このアセンブリ内	En este ensambla
 gpui.mech.used.in	Used in	使用先	Usado en
 gpui.mech.state.missing	Missing	なし	Falta
 gpui.mech.state.stale	Changed since saved	保存後に変更	Cambió desde que se guardó
+gpui.mech.hide	Hide from Mech. Keep the file.	ファイルを残してメカから非表示にする	Ocultar en Mecánica y conservar el archivo
+gpui.mech.pin	Show in Mech	メカに表示	Mostrar en Mecánica
+gpui.mech.emptyshelf	No models pinned. Show all models to add one.	固定したモデルはありません。すべてのモデルを表示して追加できます。	No hay modelos fijados. Muestra todos los modelos para añadir uno.
+gpui.mech.allfiles	Show all models	すべてのモデルを表示	Mostrar todos los modelos
+gpui.mech.onlyshelf	Show curated models only	選んだモデルだけを表示	Mostrar solo los modelos elegidos
+gpui.mech.ask	Ask to show an existing model	既存モデルの表示を依頼	Pedir que se muestre un modelo existente
+gpui.mech.draft	Finish or clear the current draft before asking to show a model.	モデルの表示を依頼する前に、現在の下書きを送信するか消去してください。	Termina o borra el borrador actual antes de pedir que se muestre un modelo.
+gpui.mech.request	Show this existing model in Mech. Add it to mechShow in .backplane.json and open it with viewer_show. Keep all other settings. Do not create or edit CAD files. Model or description →	この既存のモデルをメカに表示してください。.backplane.json の mechShow に追加し、viewer_show で開いてください。他の設定は保持し、CAD ファイルは作成・変更しないでください。モデル名または説明 →	Muestra este modelo existente en Mecánica. Añádelo a mechShow en .backplane.json y ábrelo con viewer_show. Conserva los demás ajustes. No crees ni edites archivos CAD. Modelo o descripción →
+gpui.preview.failed	Could not display {file}. Check that the file still exists and the hub is connected, then retry.	{file} を表示できません。ファイルの存在とハブの接続を確認し、もう一度お試しください。	No se pudo mostrar {file}. Comprueba que el archivo siga existiendo y que el hub esté conectado e inténtalo de nuevo.
+gpui.preview.copypath	Copy project-relative path	プロジェクトからの相対パスをコピー	Copiar ruta relativa al proyecto
+gpui.preview.clearsearch	Clear file search	ファイル検索をクリア	Borrar búsqueda de archivos
 gpui.mech.nomatch	No file matches	一致するファイルはありません	Ningún archivo coincide
 mech.group.assemblies	Assemblies	アセンブリ	Ensamblajes
 mech.group.subassemblies	Sub-assemblies	サブアセンブリ	Subensamblajes
@@ -10112,6 +10123,9 @@ mobile.handoff.moved	‹ Moved from {machine} · {title}	‹ {machine}から移�
 
     /// gpui.mech.gone = Not found: {path}
     static func gpui_mech_gone(path: String) -> String { f("gpui.mech.gone", ["path": path]) }
+
+    /// gpui.preview.failed = Could not display {file}. Check that the file still exists and the hub is connected, then retry.
+    static func gpui_preview_failed(file: String) -> String { f("gpui.preview.failed", ["file": file]) }
 
     /// gpui.mech.opening = Opening {name}…
     static func gpui_mech_opening(name: String) -> String { f("gpui.mech.opening", ["name": name]) }

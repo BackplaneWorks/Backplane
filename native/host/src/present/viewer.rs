@@ -53,10 +53,25 @@ pub fn mech_json(root: &str, sel: &str, ps: &[String], chosen: &str) -> Value {
     use crate::solidcraft::catalog::{self, Role};
     let c = if sel.contains('~') { catalog::Catalog::default() } else { catalog::scan(root) };
     let cur = mech_pick(root, ps, chosen);
+    // The shelf is a projection of the catalog, never a new file source.
+    // Unknown paths in a project manifest cannot add files or grant access.
+    let manifest = std::path::Path::new(root).join(".backplane.json");
+    let config = (!sel.contains('~') && !root.is_empty() &&
+            manifest.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= 8 << 20))
+        .then(|| std::fs::read_to_string(manifest).ok())
+        .flatten().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
+    let extra: std::collections::HashSet<&str> = config["mechShow"].as_array().into_iter()
+        .flatten().filter_map(Value::as_str).take(128).collect();
+    let primary = config["mech"].as_str().filter(|v| ps.iter().any(|p| p == v));
+    let assembly = |p:&str| c.get(p).is_some_and(|e| e.role == Role::Assembly);
+    let fallback = if primary.is_none() && !ps.iter().any(|p| assembly(p)) {
+        mech_pick(root,ps,"")
+    } else { None };
     let row = |p: &str| -> Value {
         let mut r = match c.get(p) { Some(e) => catalog::entry_json(&c, e), None => {
             let label = stem(p); json!({"value": p, "label": label, "file": crate::files::fm::last(p), "dir": p.rsplit_once('/').map_or("", |x| x.0), "role": "file", "kind": "File", "icon": "box", "group": "Files", "note": "", "error": "", "links": [], "usedBy": [], "exportOf": "", "instances": 0, "bytes": 0}) } };
         let o = r.as_object_mut().unwrap();
+        o.insert("onShelf".into(), json!(assembly(p) || primary == Some(p) || extra.contains(p) || fallback.as_deref() == Some(p)));
         o.insert("on".into(), json!(cur.as_deref() == Some(p))); o.insert("folded".into(), json!(c.get(p).is_some_and(|e| e.role.folded())));
         o.insert("down".into(), json!(down_url(sel, p, false))); o.insert("downName".into(), json!(crate::files::fm::last(p)));
         r
@@ -4199,6 +4214,19 @@ mod tests {
         assert!(view_action(&st, "h", &s1, "mech").is_some() && view_action(&st, "h", &s1, "browser").is_some());
         let _ = std::fs::remove_dir_all(&d);
     }
+    #[test] fn mech_shelf_is_independent_of_the_selected_part_and_never_extends_access() {
+        let d = std::env::temp_dir().join(format!("mech-shelf-{}", std::process::id()));
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join(".backplane.json"), r#"{"mech":"machine.step","mechShow":["head.step","../secret.step"]}"#).unwrap();
+        let ps = vec!["machine.step".into(), "head.step".into(), "bolt.step".into()];
+        let m = mech_json(d.to_str().unwrap(), "t", &ps, "bolt.step");
+        std::fs::remove_dir_all(&d).unwrap();
+        assert_eq!(m["rel"],"bolt.step");
+        let p = m["parts"].as_array().unwrap();
+        assert_eq!(p.len(), 3);
+        assert!(p[0]["onShelf"] == true && p[1]["onShelf"] == true && p[2]["onShelf"] == false);
+    }
+
     #[test] fn mech_lists_models_picks_the_assembly_and_watches_the_part_as_3d() {
         let d = crate::plat::tmp::dir("mech");
         std::fs::create_dir_all(d.join("mech/sub")).unwrap();

@@ -35,7 +35,65 @@ pub struct History {
     /// A step was taken and the screen does not show its target yet (a bot or a room is on show only once the hub says so): the place it was
     /// taken from, which the screen may go on showing until then. `here` is already the target.
     from: Option<Place>,
+    files: ViewerTrail,
+    reopen_sub: Option<(String, String)>,
+    hub: String,
 }
+// A Files command acts on the current thread. Never replay it into another
+// thread or a different pane, even if the two projects share a path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry { Folder(String), File(String), Page(String) }
+
+fn entry(viewer: &Value) -> Option<Entry> {
+    if viewer.is_null() { return Some(Entry::Page(String::new())) }
+    match viewer["open"].as_str()? {
+        "" | "board" | "schematic" | "3d" | "split" | "review" | "mech" | "gerbers" =>
+            Some(Entry::Page(super::viewer::active_kind(viewer,None))),
+        "files" if viewer["files"]["trail"].is_array() =>
+            Some(Entry::Folder(super::filesui::cur_dir(&viewer["files"]))),
+        "pdf" | "image" | "text" | "video" | "markdown" =>
+            Some(Entry::File(viewer["file"]["rel"].as_str()?.to_owned())).filter(|_| viewer["file"]["rel"] != ""),
+        _ => None,
+    }
+}
+
+#[derive(Default, Debug)]
+struct ViewerTrail {
+    owner: String, visits: Vec<Entry>, cursor: usize, leaving: Option<(Entry, std::time::Instant)>,
+}
+impl ViewerTrail {
+    fn see(&mut self, owner: &str, at: Option<Entry>) {
+        if owner != self.owner || at.is_none() {
+            *self = Self { owner: owner.to_owned(), ..Self::default() };
+        }
+        let Some(at) = at else { return };
+        if self.visits.get(self.cursor) == Some(&at) { self.leaving = None; return }
+        if let Some((from,since)) = &self.leaving {
+            if from == &at {
+                if since.elapsed() < std::time::Duration::from_secs(3) { return }
+                // Refused or lost action. A missing file must not trap Back forever.
+                self.visits.remove(self.cursor);
+                self.cursor = self.visits.iter().enumerate().min_by_key(|(i,e)|
+                    if **e == at { i.abs_diff(self.cursor) } else {usize::MAX}).map_or(0,|(i,_)|i);
+                self.leaving = None;
+                return
+            }
+        }
+        self.leaving = None;
+        self.visits.truncate(self.cursor + 1);
+        self.visits.push(at);
+        if self.visits.len() > CAP { self.visits.remove(0); }
+        self.cursor = self.visits.len() - 1;
+    }
+    fn step(&mut self, forward: bool) -> Option<Entry> {
+        let n = if forward { self.cursor + 1 } else { self.cursor.checked_sub(1)? };
+        let target = self.visits.get(n)?.clone();
+        self.leaving = self.visits.get(self.cursor).cloned().map(|e|(e,std::time::Instant::now()));
+        self.cursor = n;
+        Some(target)
+    }
+}
+
 impl History {
     /// The screen shows `at`. A new place goes on top of Back and ends Forward, as a link followed in a browser; the place already here, or the
     /// one a step is leaving, changes nothing. A step that ends anywhere but its target (the thread was deleted, the room is gone) loses the
@@ -78,13 +136,65 @@ pub fn press(nav: Nav, dir: NavigationDirection, covered: bool) -> Press {
 impl Backplane {
     /// Each frame: the history hears what is on show.
     pub(crate) fn nav_see(&mut self) {
-        if let Some(at) = place(&self.data, &self.selected, self.thread_source == "hub", self.project_page.as_deref()) { self.screens.nav.see(at); }
+        let thread = &self.data["thread"];
+        let id = string(thread, "id");
+        let hub = id.rsplit_once('|').map_or("", |(h,_)| h);
+        let nav = &mut self.screens.nav;
+        if !hub.is_empty() && hub != nav.hub && self.thread_source == "hub" {
+            *nav = History { hub: hub.to_owned(), ..History::default() };
+        }
+        if let Some(at) = place(&self.data, &self.selected, self.thread_source == "hub", self.project_page.as_deref()) {
+            let v = &thread["viewer"];
+            let local = matches!(&at, Place::Thread(t) if id.rsplit('|').next() == Some(t.as_str()))
+                && !super::viewer::is_tiled(v);
+            let dest = local.then(|| entry(v)).flatten();
+            if nav.files.owner == id && nav.files.leaving.is_none() &&
+                nav.files.visits.get(nav.files.cursor).is_some_and(|prev| dest.as_ref().is_some_and(|next| prev != next)) {
+                nav.forward.clear();
+                nav.reopen_sub = None;
+            }
+            if nav.here.as_ref() != Some(&at) || self.screens.panels.sub_view.is_some() {
+                nav.reopen_sub = None;
+            }
+            nav.files.see(&id, dest);
+            nav.see(at);
+        }
     }
     /// Go back or forward one place (the keys, the palette, and the thumb buttons when they are set to).
     pub(crate) fn nav_step(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.ctx_close(cx); // a right-click menu was for the place being left
+        self.nav_see();
         // a view open in place of the thread's messages (subview.rs) is the nearest thing to go back from: Back shuts it and stays on the thread
-        if !forward && self.screens.panels.sub_view.is_some() { return self.sub_back(cx) }
+        if let Some(sub) = self.screens.panels.sub_view.clone() {
+            if !forward { self.screens.nav.reopen_sub = Some(sub); self.sub_back(cx); }
+            return;
+        }
+        if self.data["thread"]["viewer"]["open"] == "text" && self.screens.files.doc.as_ref().is_some_and(|d|super::codeedit::dirty(d,cx)) {
+            self.note = crate::i18n::trs("Unsaved changes");
+            cx.notify();
+            return
+        }
+        let thread = &self.data["thread"];
+        let owner = string(thread, "id");
+        if self.thread_source == "hub" && self.project_page.is_none() && self.data["bot"]["kind"].as_str().is_none_or(str::is_empty) {
+            if forward {
+                if let Some((id,key)) = self.screens.nav.reopen_sub.take() {
+                    if id == owner { return self.sub_open(key,cx) }
+                }
+            }
+            let files = &mut self.screens.nav.files;
+            let v = &thread["viewer"];
+            if files.owner == owner && !super::viewer::is_tiled(v) && entry(v).as_ref() == files.visits.get(files.cursor) {
+                if let Some(dest) = files.step(forward) {
+                    self.screens.nav.reopen_sub = None;
+                    return match dest {
+                        Entry::Page(kind) => self.go("view",kind,cx),
+                        Entry::Folder(dir) => self.go("fm-cd",dir,cx),
+                        Entry::File(rel) => self.go("fm-open",rel,cx),
+                    }
+                }
+            } else if files.leaving.is_some() { return }
+        }
         let Some(to) = self.screens.nav.step(forward) else { return };
         match to {
             // a thread of another machine opens through the hub, as the palette opens it; this hub's own at once, from the cache
@@ -109,7 +219,46 @@ impl Backplane {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn folders_and_previews_follow_both_buttons_and_branch_on_a_new_visit() {
+        let root = entry(&json!({"open":"files","files":{"trail":[{"value":""}]}}));
+        let folder = Some(Entry::Folder("prints".into()));
+        let page = entry(&json!({"open":"pdf","file":{"rel":"prints/A.pdf"}}));
+        let mut h = ViewerTrail::default();
+        for e in [root.clone(),folder.clone(),page.clone()] { h.see("one",e); }
+        assert_eq!(h.step(false),folder);
+        h.see("one",page.clone()); // previous hub frame
+        h.see("one",folder.clone());
+        assert_eq!(h.step(true),page);
+        h.see("one",page);
+        assert_eq!(h.step(false),folder);
+        h.see("one",folder);
+        h.see("one",root.clone());
+        assert_eq!(h.step(true),None);
+        h.see("two",root);
+        assert_eq!(h.step(false),None);
+    }
     fn t(id: &str) -> Place { Place::Thread(id.into()) }
+    #[test]
+    fn history_replays_rail_pages_as_well_as_files() {
+        let pages = ["","board","schematic","mech","review"].map(|open|entry(&json!({"open":open})));
+        let mut h = ViewerTrail::default();
+        for p in &pages { h.see("one",p.clone()); }
+        for p in pages.iter().rev().skip(1) { assert_eq!(h.step(false).as_ref(),p.as_ref()); h.see("one",p.clone()); }
+        for p in pages.iter().skip(1) { assert_eq!(h.step(true).as_ref(),p.as_ref()); h.see("one",p.clone()); }
+    }
+    #[test]
+    fn a_missing_file_does_not_block_the_previous_folder() {
+        let mut h = ViewerTrail::default();
+        let root = Some(Entry::Folder(String::new()));
+        let folder = Some(Entry::Folder("fab".into()));
+        for e in [root.clone(),Some(Entry::File("gone".into())),folder.clone()] { h.see("one",e); }
+        h.step(false);
+        h.leaving.as_mut().unwrap().1 -= std::time::Duration::from_secs(4);
+        h.see("one",folder);
+        assert_eq!(h.step(false),root);
+    }
     fn seen(places: &[Place]) -> History { let mut h = History::default(); for p in places { h.see(p.clone()); } h }
 
     #[test] fn the_place_is_the_page_then_the_bot_or_room_then_the_thread() {

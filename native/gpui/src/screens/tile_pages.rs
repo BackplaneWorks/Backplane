@@ -356,12 +356,7 @@ pub(crate) fn settled(
                     Some("image") => return image(file["url"].as_str()?),
                     Some("pdf") if !screens.files.pdf.err.is_empty() => return Some("error"),
                     Some("pdf") if screens.files.pdf.png.is_empty() => return None,
-                    Some("pdf") => {
-                        return image(&format!(
-                            "/img?path={}",
-                            super::attach::enc(&screens.files.pdf.png)
-                        ))
-                    }
+                    Some("pdf") => return image(&screens.files.pdf.image_key()),
                     _ => {}
                 }
             }

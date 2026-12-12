@@ -180,6 +180,7 @@ impl Backplane {
             self.input.update(cx, |i, cx| i.set(next, cx));
         }
         self.place_restore(selected);
+        super::viewer::sync_shelf(self);
         asks::sync(self, cx);
     }
     /// Leaving `self.selected` for `raw`: flush its draft and remember its place. (The picture itself is the window's `thread_cache`.)

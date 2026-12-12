@@ -14,9 +14,19 @@ pub const WORKERS: usize = 4;
 #[derive(Clone)]
 pub enum Slot { Loading, Ready(Arc<Image>), Failed }
 
+struct Job {
+    key: String,
+    target: Target,
+    // Usually the key is the URL itself. A PDF uses a connection-local key.
+    url: Option<String>,
+}
+impl Job {
+    fn url(&self) -> &str { self.url.as_deref().unwrap_or(&self.key) }
+}
+
 struct Entry { slot: Slot, used: u64, bytes: usize }
 #[derive(Default)]
-struct State { items: HashMap<String, Entry>, queue: VecDeque<(String, Target)>, workers: usize, tick: u64, done: u64, retired: Vec<Arc<Image>>, decoded: HashMap<String, Arc<RenderImage>>, retired_decoded: Vec<Arc<RenderImage>>,
+struct State { items: HashMap<String, Entry>, queue: VecDeque<Job>, workers: usize, tick: u64, done: u64, retired: Vec<Arc<Image>>, decoded: HashMap<String, Arc<RenderImage>>, retired_decoded: Vec<Arc<RenderImage>>,
     /// the pictures kept smaller than they came (`shrink`), with their own size: zoom and Save image as fetch those again whole
     shrunk: HashMap<String, (u32, u32)> }
 
@@ -230,16 +240,31 @@ pub fn fit(w: u32, h: u32, max_w: f32, max_h: f32) -> (f32, f32) {
 pub fn safe_url(url: &str) -> bool { url.starts_with('/') && !url.starts_with("//") && !url.chars().any(|c| c.is_whitespace() || c.is_control()) }
 
 impl Images {
+    /// Record the real fetch queue without starting workers or opening sockets.
+    #[cfg(test)]
+    pub(super) fn recording() -> Self {
+        let images = Self::default();
+        images.s.0.lock().unwrap().workers = WORKERS;
+        images
+    }
+
+    #[cfg(test)]
+    pub(super) fn queued(&self) -> Vec<(String, String)> {
+        self.s.0.lock().unwrap().queue.iter().map(|job| (job.target.base(), job.url().to_string())).collect()
+    }
+
     /// A new frame: what is asked for from now on counts as drawn in it.
     pub fn frame(&self) { if let Ok(mut st) = self.s.0.lock() { st.tick += 1; } }
     /// The image for `url` if it has arrived; the first ask queues the fetch. A failed one stays failed until `retry`.
-    pub fn get(&self, t: Option<&Target>, url: &str) -> Slot {
+    pub fn get(&self, t: Option<&Target>, url: &str) -> Slot { self.get_as(t, url, url) }
+
+    pub(super) fn get_as(&self, t: Option<&Target>, key: &str, url: &str) -> Slot {
         let Ok(mut st) = self.s.0.lock() else { return Slot::Failed };
         let tick = st.tick;
-        if let Some(e) = st.items.get_mut(url) { e.used = tick; return e.slot.clone(); }
-        let Some(t) = t.cloned().filter(|_| safe_url(url)) else { st.items.insert(url.to_string(), Entry { slot: Slot::Failed, used: tick, bytes: 0 }); return Slot::Failed };
-        st.items.insert(url.to_string(), Entry { slot: Slot::Loading, used: tick, bytes: 0 });
-        st.queue.push_back((url.to_string(), t));
+        if let Some(e) = st.items.get_mut(key) { e.used = tick; return e.slot.clone(); }
+        let Some(t) = t.cloned().filter(|_| safe_url(url)) else { st.items.insert(key.to_string(), Entry { slot: Slot::Failed, used: tick, bytes: 0 }); return Slot::Failed };
+        st.items.insert(key.to_string(), Entry { slot: Slot::Loading, used: tick, bytes: 0 });
+        st.queue.push_back(Job { key: key.to_string(), target: t, url: (key != url).then(|| url.to_string()) });
         if st.workers < WORKERS { st.workers += 1; let me = self.clone(); std::thread::spawn(move || me.work()); }
         self.s.1.notify_one();
         Slot::Loading
@@ -255,6 +280,11 @@ impl Images {
     pub fn decoded(&self, url: &str) -> Option<Arc<RenderImage>> { self.s.0.lock().ok()?.decoded.get(url).cloned() }
     /// The size the picture for `url` came at when the copy kept here is smaller (`shrink`); None when the copy is the picture as it came.
     pub fn shrunk(&self, url: &str) -> Option<(u32, u32)> { self.s.0.lock().ok()?.shrunk.get(url).copied() }
+    pub(super) fn retry_failed(&self,key:&str) {
+        if let Ok(mut st) = self.s.0.lock() {
+            if st.items.get(key).is_some_and(|e|matches!(e.slot,Slot::Failed)) { st.items.remove(key); }
+        }
+    }
     pub fn retry(&self) { if let Ok(mut st) = self.s.0.lock() { st.items.retain(|_, e| !matches!(e.slot, Slot::Failed)); } }
     /// How many fetches have finished (arrived or failed) so far: the window redraws when this moves, not on every poll.
     pub fn done(&self) -> u64 { self.s.0.lock().map_or(0, |st| st.done) }
@@ -294,7 +324,7 @@ impl Images {
                 let Ok(mut st) = self.s.0.lock() else { return };
                 loop { if let Some(j) = st.queue.pop_front() { break j; } st = match self.s.1.wait_timeout(st, Duration::from_secs(30)) { Ok((g, to)) => { if to.timed_out() && g.queue.is_empty() { let mut g = g; g.workers -= 1; return; } g } Err(_) => return }; }
             };
-            let came = fetch(&job.1, &job.0);
+            let came = fetch(&job.target, job.url());
             let (img, painted) = match came.clone() {
                 Some(c) => { let (i, p) = shrink_and_decode(c, MAX_SIDE); (Some(i), p) }
                 None => (None, None),
@@ -302,12 +332,12 @@ impl Images {
             let smaller = match (&came, &img) { (Some(c), Some(i)) if !Arc::ptr_eq(c, i) => dims(&c.bytes), _ => None };
             drop(came);
             let Ok(mut st) = self.s.0.lock() else { return };
-            match smaller { Some(d) => { st.shrunk.insert(job.0.clone(), d); } None => { st.shrunk.remove(&job.0); } }
+            match smaller { Some(d) => { st.shrunk.insert(job.key.clone(), d); } None => { st.shrunk.remove(&job.key); } }
             let frames = painted.as_ref().map_or(1, |r| r.frame_count().max(1));
-            if let Some(r) = painted { st.decoded.insert(job.0.clone(), r); }
+            if let Some(r) = painted { st.decoded.insert(job.key.clone(), r); }
             // what it costs once drawn: GPUI's decoded copy (BGRA, times frames for animated GIFs), whatever the file's own size
             let bytes = img.as_ref().map_or(0, |i| dims(&i.bytes).map_or(i.bytes.len() * 4, |(w, h)| (w as usize * h as usize * 4).saturating_mul(frames)));
-            if let Some(e) = st.items.get_mut(&job.0) { e.slot = img.map_or(Slot::Failed, Slot::Ready); e.bytes = bytes; }
+            if let Some(e) = st.items.get_mut(&job.key) { e.slot = img.map_or(Slot::Failed, Slot::Ready); e.bytes = bytes; }
             st.done += 1;
             // over the byte cap: drop the least recently drawn images that were not drawn in the current frame
             let tick = st.tick;

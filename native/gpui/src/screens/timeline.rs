@@ -10,6 +10,23 @@ use std::{cell::RefCell, ops::Range, rc::Rc};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DragMode { #[default] Char, Word, Block }
 
+// Include the hub, conversation and file root. A second hub may reuse a
+// thread id, and switching worktrees can change what a relative path names.
+#[derive(Debug, PartialEq)]
+struct DragOwner {
+    thread: String,
+    bot: String,
+    root: String,
+}
+
+fn drag_owner(data: &Value) -> DragOwner {
+    DragOwner {
+        thread: data["thread"]["id"].as_str().unwrap_or_default().into(),
+        bot: data["bot"]["id"].as_str().unwrap_or_default().into(),
+        root: data["thread"]["dragRoot"].as_str().unwrap_or_default().into(),
+    }
+}
+
 /// Everything the pointer needs about the blocks drawn this frame; rebuilt on every render, the selection survives.
 pub struct Registry {
     pub blocks: Vec<Info>, pub dragging: bool, pub entry: usize,
@@ -21,6 +38,7 @@ pub struct Registry {
     drag_origin: Option<(KPos, KPos)>,
     pub drag_pos: Option<Point<Pixels>>,
     pub drag_scrolling: bool,
+    export: Option<(Point<Pixels>, Link, DragOwner)>,
     /// The entry being drawn and how many blocks it has had so far: a block's identity is (entry id, index in entry).
     entry_id: String, idx: usize,
     /// The selection as the person made it, by identity; `sel` is that resolved to this frame's ordinals.
@@ -70,7 +88,7 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             blocks: Vec::new(), dragging: false, entry: 0, click_seq: 0,
-            drag_surface: None, drag_mode: DragMode::Char, drag_origin: None, drag_pos: None, drag_scrolling: false,
+            drag_surface: None, drag_mode: DragMode::Char, drag_origin: None, drag_pos: None, drag_scrolling: false, export: None,
             entry_id: String::new(), idx: 0, keyed: None, sel: Selection::default(), copies: Vec::new(), copy_seen: 0,
             hover: String::new(), tip: None, design: Default::default(), app: None, cell_row: None, cells: 0,
             seen: Default::default(), by_id: Default::default(),
@@ -1728,9 +1746,11 @@ pub fn poll(window: &mut Window, cx: &mut Context<Backplane>) {
         // redraw (every part of the window) only when a fetch finished since the last look, not every 150 ms while one is slow;
         // images the cache let go of leave GPUI's memory then too
         let Ok(more) = weak.update_in(cx, |this, window, cx| {
+            // Check loading first: if the last worker finishes between the two reads, we must see its new count before stopping.
+            let more = this.screens.images.loading();
             let done = this.screens.images.done();
             if seen != Some(done) { seen = Some(done); this.screens.images.release(window, cx); cx.notify(); }
-            let more = this.screens.images.loading(); if !more { this.screens.img_poll = false; } more
+            if !more { this.screens.img_poll = false; } more
         }) else { return };
         if !more { return; }
     }).detach();
@@ -1794,6 +1814,9 @@ impl Backplane {
             return;
         }
         let picked = self.screens.reg.borrow_mut().press(e.position, pos, e.click_count, e.modifiers.shift, rows_only);
+        let link = (e.button == MouseButton::Left && e.click_count == 1 && !e.modifiers.shift)
+            .then(|| self.screens.reg.borrow().link_under(pos,e.position).cloned()).flatten();
+        self.screens.reg.borrow_mut().export = link.map(|link| (e.position, link, drag_owner(&self.data)));
         if picked { self.timeline_selection_made(window, cx); }
         self.notify_sel(rows_only, cx);
     }
@@ -1850,7 +1873,24 @@ impl Backplane {
             }
         }).detach();
     }
-    pub(crate) fn timeline_drag_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+    pub(crate) fn timeline_drag_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let export = self.screens.reg.borrow_mut().export.take();
+        if let Some((origin,link,owner)) = export {
+            if e.pressed_button == Some(MouseButton::Left) && owner == drag_owner(&self.data) {
+                if (e.position.x-origin.x).abs().max((e.position.y-origin.y).abs()) < px(5.) {
+                    self.screens.reg.borrow_mut().export = Some((origin,link,owner));
+                    return
+                }
+                if super::filesui::export_link(self,&link,window,cx) {
+                    let mut r = self.screens.reg.borrow_mut();
+                    r.dragging = false;
+                    r.drag_pos = None;
+                    r.hover.clear();
+                    cx.notify();
+                    return
+                }
+            }
+        }
         let rows_only = {
             let mut r = self.screens.reg.borrow_mut();
             if !r.dragging { return; }
@@ -1872,6 +1912,7 @@ impl Backplane {
     pub(crate) fn timeline_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (was, rows_only) = {
             let mut r = self.screens.reg.borrow_mut();
+            r.export = None;
             let was = std::mem::replace(&mut r.dragging, false);
             let rows_only = r.drag_surface.take().unwrap_or(true);
             r.drag_pos = None; r.drag_scrolling = false; r.drag_origin = None;
@@ -2158,6 +2199,14 @@ pub fn near_top_within(y: f32, max: f32, runway: f32) -> bool { y.min(max) < run
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test]
+    fn link_drags_cannot_cross_hubs_or_worktrees_with_matching_thread_ids() {
+        let owner = |id: &str, root: &str| drag_owner(&serde_json::json!({"thread":{"id":id,"dragRoot":root}}));
+        assert_ne!(owner("one|t", "/project"), owner("two|t", "/project"));
+        assert_ne!(owner("one|t", "/project"), owner("one|t", "/worktree"));
+    }
+
+
     #[test] fn a_selection_in_the_timeline_is_what_the_copy_chord_copies_wherever_the_keyboard_was() {
         // the composer's own Ctrl+C would copy its older selection (a draft copied before): it is dropped, the keyboard stays to type on
         assert_eq!(copy_claim(true, false), Claim::ComposerDrops);

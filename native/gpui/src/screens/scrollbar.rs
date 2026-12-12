@@ -116,12 +116,13 @@ pub fn bar(key: &'static str, src: Src, light: bool) -> AnyElement {
             window.on_mouse_event(move |e: &MouseUpEvent, phase, window, _| {
                 if phase == DispatchPhase::Capture && e.button == MouseButton::Left && end_drag() { window.refresh(); }
             });
-            if held_now {
+            { // The first drag event can arrive before another frame paints.
                 let s = src.clone();
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture { return }
                     let Some(grab) = DRAG.with(|d| d.borrow().as_ref().filter(|d| d.key == key).map(|d| d.grab)) else { return };
                     cx.stop_propagation();
+                    if e.pressed_button != Some(MouseButton::Left) { end_drag(); window.refresh(); return }
                     let o = offset_for_thumb_top(track_h, max, f32::from(e.position.y) - y0 - grab);
                     if (o - s.offset()).abs() >= 0.5 { s.set(o); window.refresh(); }
                 });

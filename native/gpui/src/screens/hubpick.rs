@@ -61,6 +61,8 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
             let new_target = crate::screens::attach::Target::from(&ws, &token_file);
             let drafts_path = crate::screens::place::beside_credential(&token_file, "gpui-drafts.json");
             let saved_drafts = crate::screens::drafts::load(&drafts_path);
+            // The previous socket can already have a page reply in the UI queue.
+            this.screens.files.pdf.disconnect();
             this.screens.attacher.target = new_target.clone();
             this.screens.attacher.show("");
             this.screens.browser = None;

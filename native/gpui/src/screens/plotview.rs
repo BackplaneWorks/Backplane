@@ -49,6 +49,9 @@ pub struct PlotView {
     /// The search field while the Mech part picker is open.
     pub part_search: Option<Entity<super::composer::Composer>>,
     /// The Mech picker's folded groups (Exports, Build outputs) opened this session, by heading.
+    pub shelf_owner: String,
+    pub shelf: std::collections::BTreeMap<String,bool>,
+    pub mech_all: bool,
     pub mech_opened: std::collections::HashSet<String>,
     /// The Mech file's "In this assembly / Used in" list is open.
     pub mech_refs_open: bool,

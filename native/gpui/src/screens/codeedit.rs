@@ -301,7 +301,17 @@ pub fn body(cx: &mut Context<Backplane>, light: bool, d: &Doc, rendered: Option<
     }
     let main: AnyElement = match (&d.load, d.view) {
         (Load::Loading, _) => div().p_3().text_color(c("dim")).child(trs("Loading…")).into_any_element(),
-        (Load::Failed(e), _) => div().p_3().text_color(c("bad")).child(e.clone()).into_any_element(),
+        (Load::Failed(e), _) => {
+            let path = d.rel.clone();
+            div().p_3().flex().flex_col().items_start().gap_2().text_color(c("bad"))
+                .child(tf("gpui.preview.failed",&[("file",last(&path).into())])).child(e.clone())
+                .child(btn(cx,light,"text-retry",trs("Retry"),false,false,true,move |app,_,cx|{
+                    if app.data["thread"]["viewer"]["open"] == "text" && app.screens.files.doc.as_ref().is_some_and(|doc|
+                        doc.rel == path && matches!(doc.load,Load::Failed(_)) && doc.ed.read(cx).content.as_ref() == doc.saved) {
+                        reload(app,cx);
+                    }
+                })).into_any_element()
+        },
         (_, View::Rendered) if is_table(&d.rel) => table(cx, light, d),
         (_, View::Rendered) => rendered.unwrap_or_else(|| div().into_any_element()),
         (_, View::Diff) => diff_view(light, d, cx),

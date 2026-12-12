@@ -160,8 +160,12 @@ pub const PICK_GROUP_MAX: usize = 120;
 /// The picker's rows in the hub's order: each group under its heading; a folded group (exports, build outputs) shows its heading only
 /// until opened, except while a search is typed (every match shows). Groups with no match are left out.
 pub fn pick_rows(viewer: &Value, query: &str, opened: &std::collections::HashSet<String>) -> Vec<PickRow> {
+    group_parts(mech_parts(viewer),query,opened)
+}
+
+fn group_parts(source:Vec<Part>, query:&str, opened:&std::collections::HashSet<String>) -> Vec<PickRow> {
     let q = query.trim().to_lowercase();
-    let parts: Vec<Part> = mech_parts(viewer).into_iter().filter(|p| q.is_empty() || p.value.to_lowercase().contains(&q) || p.label.to_lowercase().contains(&q) || p.kind.to_lowercase() == q).collect();
+    let parts: Vec<Part> = source.into_iter().filter(|p| q.is_empty() || p.value.to_lowercase().contains(&q) || p.label.to_lowercase().contains(&q) || p.kind.to_lowercase() == q).collect();
     let mut out = vec![]; let mut i = 0;
     while i < parts.len() {
         let g = parts[i].group.clone(); let j = parts[i..].iter().position(|p| p.group != g).map_or(parts.len(), |k| i + k);
@@ -272,15 +276,87 @@ fn pick_part(app: &mut Backplane, value: String, cx: &mut Context<Backplane>) {
     cx.notify();
 }
 
+fn shelf_key(app: &Backplane) -> String {
+    let thread = &app.data["thread"];
+    let id = string(&thread["project"],"id");
+    if id.is_empty() { return String::new() }
+    if let Some(p) = super::projects::find(&app.data,id.rsplit('|').next().unwrap_or("")) {
+        return string(p,"id");
+    }
+    let full = string(thread,"id");
+    let hub = full.rsplit_once('|').map_or("", |(h,_)| h);
+    format!("{hub}\u{1f}{id}")
+}
+
+pub(super) fn sync_shelf(app:&mut Backplane) {
+    let owner = shelf_key(app);
+    let pv = &mut app.screens.plots[0];
+    if pv.shelf_owner == owner { return }
+    pv.shelf = app.local.mech_shelf.get(&owner).cloned().unwrap_or_default();
+    pv.shelf_owner = owner;
+    pv.mech_all = false;
+    pv.part_search = None;
+}
+
+pub(super) fn ask_model(app:&mut Backplane, owner:&str, cx:&mut Context<Backplane>) {
+    if owner.is_empty() || app.screens.projects.first_send.is_some() { return }
+    let query = if let Some(pid) = app.project_page.as_deref() {
+        if super::projects::find(&app.data,pid).is_none_or(|p|p["id"] != owner) { return }
+        let current = &app.input.read(cx).content;
+        if !current.is_empty() {
+            if !current.starts_with(&t("gpui.mech.request")) && app.screens.projects.refused.is_empty() {
+                app.screens.projects.refused = t("gpui.mech.draft").to_string();
+            }
+            app.want_focus = true;
+            cx.notify();
+            return
+        }
+        if app.screens.projects.refused == t("gpui.mech.draft").to_string() {
+            app.screens.projects.refused.clear();
+        }
+        String::new()
+    } else {
+        if owner != shelf_key(app) || app.thread_source != "hub" { return }
+        let pid = super::projects::resolve_pid(&app.data, &string(&app.data["thread"]["project"],"id"));
+        if pid.is_empty() { return }
+        let query = app.screens.plots[0].part_search.take().map(|f| f.read(cx).content.to_string()).unwrap_or_default();
+        app.open_project(pid, cx);
+        query
+    };
+    let request = format!("{} {}", t("gpui.mech.request"),query);
+    app.screens.last_caret = request.len();
+    app.input.update(cx, |input,cx| input.set(request,cx));
+    app.want_focus = true;
+    cx.notify();
+}
+
+// Older hubs have no onShelf bit. Keep their primary model accessible,
+// and let the full catalog be searched regardless of visibility overrides.
+fn shelf_parts(viewer:&Value, overrides:&std::collections::BTreeMap<String,bool>, all:bool) -> Vec<(Part,bool)> {
+    let rows = arr(&viewer["mech"],"parts").collect::<Vec<_>>();
+    let assembly = rows.iter().any(|r| r["role"] == "assembly");
+    rows.into_iter().enumerate().filter_map(|(i,row)| {
+        let part = part_of(row);
+        let include = overrides.get(&part.value).copied().unwrap_or_else(||
+            row["onShelf"].as_bool().unwrap_or(part.role == "assembly" || (!assembly && i == 0)));
+        (all || include).then_some((part,include))
+    }).collect()
+}
+
 pub(super) fn toggle_parts(app: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>) {
     use super::composer::{Composer, ComposerEvent};
     if app.screens.plots[0].part_search.take().is_some() || super::popover::just_shut("mech-picker") { cx.notify(); return }
+    app.screens.plots[0].mech_all = false;
     let field = cx.new(|cx| Composer::with_context(cx, "AskInput"));
     field.update(cx, |f, _| f.set_placeholder(&trs("Name or path")));
     cx.observe(&field, |_, _, cx| cx.notify()).detach();
     cx.subscribe(&field, |app, field, event: &ComposerEvent, cx| {
         if matches!(event, ComposerEvent::Submit) {
-            if let Some(part) = matching_parts(&app.data["thread"]["viewer"], &field.read(cx).content).into_iter().next() {
+            let pv = &app.screens.plots[0];
+            let query = field.read(cx).content.trim().to_string();
+            let parts = shelf_parts(&app.data["thread"]["viewer"],&pv.shelf,pv.mech_all || !query.is_empty());
+            if let Some(part) = group_parts(parts.into_iter().map(|(p,_)|p).collect(), &query,&pv.mech_opened)
+                .into_iter().find_map(|r| if let PickRow::Item(p)=r {Some(p)} else {None}) {
                 pick_part(app, part.value, cx);
             }
         }
@@ -299,31 +375,34 @@ fn kind_tag(light: bool, kind: &str, warn: bool) -> AnyElement {
         .font(crate::art::mono_font()).text_size(crate::scale::tpx(9.5)).child(trs(kind).to_uppercase()).into_any_element()
 }
 
+pub(super) fn exit_solidcraft(cx: &Context<Backplane>,light:bool) -> AnyElement {
+    div().h(crate::scale::tpx(30.)).flex_none().flex().justify_end().bg(theme::color(light, "panel"))
+        .child(div().id("solidcraft-full").flex().items_center().px_3().cursor_pointer().hover(|s| s.bg(theme::color(light,"raise")))
+            .child(trs("Exit full screen")).on_click(cx.listener(|this, _, _, cx| this.solidcraft_set_full(false, cx)))).into_any_element()
+}
+
 fn mech_header(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &super::plotview::PlotView, mut header: Header, mut camera: Vec<Tool>) -> AnyElement {
+    if SOLIDCRAFT_FULL.load(std::sync::atomic::Ordering::Relaxed) && camera.iter().any(|tool| tool.id == "solidcraft-full") {
+        return exit_solidcraft(cx,light);
+    }
     { let m = &viewer["mech"]; let file = string(m, "rel"); let name = file.rsplit('/').next().unwrap_or("").to_string();
       // no CAD file in the project: the title says so instead of "Source unavailable"
       if name.is_empty() && !string(m, "say").is_empty() && string(m, "say") != "Loading…" { header.identity.mech_file(&t("gpui.mech.empty.title"), "", ""); }
       else { header.identity.mech_file(&name, &string(m, "kind"), &file); } }
-    // one file: nothing to pick from, so no picker chrome (the strip under the header still says what it is)
-    if mech_parts(viewer).len() > 1 {
+    // A single model can still be removed or restored.
+    if !mech_parts(viewer).is_empty() {
         let popup = pv.part_search.as_ref().map(|field| {
             let c = |n: &str| theme::color(light, n);
-            let rows = pick_rows(viewer, &field.read(cx).content, &pv.mech_opened);
-            let downs: Vec<(String, Option<(String, String)>)> = arr(&viewer["mech"], "parts").map(|p| (string(p, "value"), down_of(p))).collect();
             let query = field.read(cx).content.trim().to_string();
+            let all = pv.mech_all || !query.is_empty();
+            let parts = shelf_parts(viewer,&pv.shelf,all);
+            let visible: std::collections::HashSet<_> = parts.iter().filter(|(_,on)|*on).map(|(p,_)|p.value.clone()).collect();
+            let rows = group_parts(parts.into_iter().map(|(p,_)|p).collect(), &query,&pv.mech_opened);
+            let downs: Vec<(String, Option<(String, String)>)> = arr(&viewer["mech"], "parts").map(|p| (string(p, "value"), down_of(p))).collect();
             // the folder most files are in: a row says its folder only when it is another one
             let usual = { let mut n: std::collections::HashMap<String, usize> = Default::default(); for p in mech_parts(viewer) { *n.entry(p.dir).or_default() += 1; } n.into_iter().max_by_key(|(_, c)| *c).map(|(d, _)| d).unwrap_or_default() };
             let mut list = div().id("mech-menu-list").flex().flex_col().max_h(px(440.)).overflow_y_scroll();
             let mut shown = 0;
-            // the file on show, pinned above the groups while nothing is typed (it may sit deep in a long group)
-            if query.is_empty() { if let Some(cur) = mech_parts(viewer).into_iter().find(|p| p.on) {
-                list = list.child(div().px_2().pt(px(6.)).pb(px(3.)).font(crate::art::mono_font()).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(t("gpui.mech.current").to_uppercase()))
-                    .child(div().flex().items_center().gap_2().px_2().py(px(4.)).bg(c("raise"))
-                        .child(icon_of(&cur.icon, "box", 14., c("accent")))
-                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(12.)).text_color(c("accent")).child(cur.label.clone()))
-                        .when(!cur.kind.is_empty(), |d| d.child(kind_tag(light, &cur.kind, cur.role == "broken")))
-                        .child(crate::art::icon("check", 12., c("accent"))));
-            } }
             for row in rows {
                 match row {
                     PickRow::Head { label, count, shut, foldable } => {
@@ -341,6 +420,9 @@ fn mech_header(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &su
                         // a part's right click: Download (its file, as the hub serves it)
                         let down = downs.iter().find(|(v, _)| *v == value).and_then(|(_, d)| d.clone());
                         let warn = part.role == "broken";
+                        let on = visible.contains(&value);
+                        let owner = pv.shelf_owner.clone();
+                        let path = value.clone();
                         let sub = [if part.dir != usual { middle(&part.dir, 40) } else { String::new() }, part.note.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
                         list = list.child(div().id(SharedString::from(format!("part-{value}"))).flex().items_center().gap_2().px_2().py(px(4.)).cursor_pointer()
                             .when_some(down, |d, (u, n)| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.ctx_open(e.position, vec![super::ctxmenu::download_item(&u, &n)], cx))))
@@ -351,18 +433,38 @@ fn mech_header(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &su
                                 .when(!sub.is_empty(), |d| d.child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(10.5)).text_color(if warn { c("bad") } else { c("faint") }).child(sub))))
                             .when(!part.kind.is_empty(), |d| d.child(kind_tag(light, &part.kind, warn)))
                             .when(part.on, |d| d.child(crate::art::icon("check", 12., c("accent"))))
+                            .when(!owner.is_empty(), |d| d.child(div().id(SharedString::from(format!("shelf-{value}")))
+                                .flex().items_center().justify_center().size(px(26.)).rounded_sm().hover(|s|s.bg(c("panel")))
+                                .tooltip(crate::keys::tip(&t(if on {"gpui.mech.hide"} else {"gpui.mech.pin"}),"",light))
+                                .child(crate::art::icon(if on {"minus"} else {"plus"},14.,c("accent")))
+                                .on_click(cx.listener(move |app,_,_,cx| {
+                                    cx.stop_propagation();
+                                    if owner != shelf_key(app) { return }
+                                    app.local.mech_shelf.entry(owner.clone()).or_default().insert(path.clone(),!on);
+                                    app.screens.plots[0].shelf.insert(path.clone(),!on);
+                                    app.local.save();
+                                    cx.notify();
+                                }))))
                             .on_click(cx.listener(move |app, _, _, cx| pick_part(app, value.clone(), cx))));
                     }
                 }
             }
-            if shown == 0 { list = list.child(div().px_2().py_2().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(t("gpui.mech.nomatch"))); }
+            if shown == 0 { list = list.child(div().px_2().py_2().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(t(if all {"gpui.mech.nomatch"} else {"gpui.mech.emptyshelf"}))); }
             // what the search found, or the project in brief
-            let summary = if query.is_empty() { string(&viewer["mech"], "summary") } else { tf("gpui.mech.matches", &[("n", (shown as u64).into()), ("total", (mech_parts(viewer).len() as u64).into())]) };
+            let summary = if query.is_empty() { String::new() } else { tf("gpui.mech.matches", &[("n", (shown as u64).into()), ("total", (mech_parts(viewer).len() as u64).into())]) };
             let menu = div().id("mech-menu").occlude().w(px(440.)).flex().flex_col()
                 .p_1().border_1().border_color(c("line")).bg(c("panel"))
                 .on_mouse_down_out(cx.listener(|app, _, _, cx| {
                     app.screens.plots[0].part_search = None; super::popover::shut("mech-picker"); cx.notify();
                 })).child(field.clone())
+                .when(query.is_empty(), |menu| menu.child(div().id("mech-toggle-all").flex().p_2().cursor_pointer()
+                    .text_size(crate::scale::tpx(12.)).text_color(c("accent")).hover(|s|s.bg(c("raise")))
+                    .child(t(if all {"gpui.mech.onlyshelf"} else {"gpui.mech.allfiles"}))
+                    .on_click(cx.listener(|app,_,_,cx| {
+                        let pv = &mut app.screens.plots[0];
+                        pv.mech_all = !pv.mech_all;
+                        cx.notify();
+                    }))))
                 .when(!summary.is_empty(), |d| d.child(div().px_2().pt_1().text_size(crate::scale::tpx(10.5)).text_color(c("faint")).child(summary)))
                 .child(list);
             div().absolute().left_0().top(crate::scale::tpx(28.)).child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(menu)).with_priority(3)).into_any_element()
@@ -376,6 +478,11 @@ fn mech_header(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &su
         let mut down = button(cx, "mech-download", trs("Download"), Press::Download(u, n));
         down.icon = Some("download");
         camera.insert(1, down);
+    }
+    if !pv.shelf_owner.is_empty() {
+        let mut add = button(cx,"mech-add",t("gpui.mech.ask"),Press::MechAdd(pv.shelf_owner.clone()));
+        add.icon = Some("plus");
+        camera.insert(0,hint(add,t("gpui.mech.ask"),""));
     }
     let head = pane_header(light, header.identity, camera, header.controls);
     match mech_strip(cx, light, viewer, pv) { Some(strip) => div().flex_none().flex().flex_col().child(head).child(strip).into_any_element(), None => head }
@@ -2060,6 +2167,16 @@ mod tests {
         assert!(!solid_ready("2|/a|mech/new.step", "2|/a|mech/old.step"), "a new part waits for its frame"); assert!(solid_ready("", ""));
         // a frame accepted but not decoded yet: the page still holds nothing (or the old key), so it is not ready
         assert!(!solid_ready("2|/a|", "")); assert!(!solid_ready("2|/b|", "2|/a|"));
+    }
+    #[test] fn hiding_and_pinning_models_does_not_change_the_catalog() {
+        let v = serde_json::json!({"mech":{"parts":[{"value":"head","role":"assembly"},{"value":"bolt","role":"part"},{"value":"frame","onShelf":true}]}});
+        let mut prefs = std::collections::BTreeMap::new();
+        assert_eq!(shelf_parts(&v,&prefs,false).len(),2);
+        prefs.insert("head".into(),false);
+        prefs.insert("bolt".into(),true);
+        assert_eq!(shelf_parts(&v,&prefs,false)[0].0.value,"bolt");
+        assert_eq!(shelf_parts(&v,&prefs,true).len(),3);
+        assert_eq!(mech_parts(&v).len(),3);
     }
     #[test] fn search_disambiguates_duplicate_part_names_among_four_hundred() {
         let parts: Vec<_> = (0..400).map(|i| serde_json::json!({"value":format!("mech/set-{i}/part.step"),"label":"part.step"})).collect();

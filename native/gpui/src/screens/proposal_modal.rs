@@ -82,8 +82,15 @@ pub fn primary_label(p: &Proposal, st: &ModalState) -> String {
 /// How long the proposal still stands, in whole minutes rounded up (None once it is over, or when the hub named no expiry).
 pub fn minutes_left(expires: u64, now: u64) -> Option<u64> { if expires == 0 || now >= expires { None } else { Some((expires - now + 59) / 60) } }
 
+/// A dismissed proposal remains pending and can be reopened in the thread.
+pub fn visible(app:&Backplane) -> bool {
+    first(&app.data["thread"]["asks"]).is_some_and(|p|
+        !app.screens.hidden_asks.contains(&(app.selected.clone(),p.ask)))
+}
+
 /// Enter accepts what is ticked, Escape declines. True when the key was the dialog's (it is modal: the caller swallows the rest too).
 pub fn on_key(this: &mut Backplane, key: &str, cx: &mut Context<Backplane>) -> bool {
+    if !visible(this) { return false }
     let Some(p) = first(&this.data["thread"]["asks"]) else { return false };
     let v = match key { "enter" => accept_value(&p, &this.screens.proposal_modal), "escape" => Some(decline_value(&p)), _ => None };
     if let Some(v) = v { this.screens.proposal_modal.clear_refused(); let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); }
@@ -137,6 +144,18 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, asks: &Value, st: &ModalSt
         .child(crate::art::icon("settings", 16., c("accent")))
         .child(div().flex_1().min_w_0().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(14.)).child(if many { trs("Suggested settings") } else { trs("Suggested setting") }));
     if !p.from.is_empty() { head = head.child(div().max_w(px(240.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.proposal.from", &[("who", p.from.clone().into())]))); }
+    let id = p.ask.clone();
+    head = head.child(div().id("proposal-hide").flex().size(px(28.)).items_center().justify_center()
+        .cursor_pointer().hover(|s|s.bg(c("raise"))).tooltip(crate::keys::tip(&trs("Hide"),"",light))
+        .child(crate::art::icon("x",14.,c("dim")))
+        .on_click(cx.listener(move |app,_,w,cx| {
+            cx.stop_propagation();
+            if first(&app.data["thread"]["asks"]).is_some_and(|p|p.ask == id) {
+                app.screens.hidden_asks.insert((app.selected.clone(),id.clone()));
+                w.focus(&app.screens.root_focus);
+                cx.notify();
+            }
+        })));
     let mut body = div().id("proposal-body").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
     if !p.reason.is_empty() { body = body.child(div().px_4().py_3().border_b_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(13.)).text_color(c("text")).child(p.reason.clone())); }
     for (i, it) in p.items.iter().enumerate() { body = body.child(item_el(cx, light, &p, it, i, st.is_on(&p.ask, &it.key), many)); }

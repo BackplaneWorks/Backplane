@@ -50,7 +50,7 @@ pub fn share_name(href: &str) -> Option<String> {
     Some(crate::viewers::downloads::safe_name(&decoded))
 }
 /// A path as a message and the hub's `files` spell it, without what a link adds: `file://`, `localhost`, `?query`, `#fragment`, `%XX`, or `:line`.
-fn bare(p: &str) -> String {
+pub(super) fn bare(p: &str) -> String {
     let mut p = p.trim();
     if p.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("file://")) {
         p = &p[7..];
