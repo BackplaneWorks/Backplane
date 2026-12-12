@@ -226,6 +226,7 @@ impl ActionPending {
 pub struct SettingsUi { pub accounts: bool, pub nav: Vec<(String, String)>, /** page -> its group's name (the hub's `group`) */ pub groups: HashMap<String, String>, /** page -> each of its rows' label, note and search words (the hub's `words`, `notes` and `also`): what the search finds besides titles */ pub finds: HashMap<String, Vec<Find>>,
     /** page -> its other names (the hub's `aka`, one a line): found by the search as its title is */ pub akas: HashMap<String, Vec<String>>, pub page: String, pub q: String, pub search: Option<Entity<Composer>>, pub auto: bool, pub open_local: bool,
     /** the Keyboard page of this device */ pub keys: bool, /** the Hubs page of this device */ pub hubs: bool, /** the Permissions grants page */ pub permissions: bool, /** the pages whose Advanced fold is open (while the app runs) */ pub adv: HashSet<String>,
+    /** The search box and categories scroll independently of the rows. */ nav_scroll: ScrollHandle,
     /** the rows' scroll: a page opens at its top */ pub scroll: ScrollHandle, /** the hub page last shown (its title), to tell when it changes */ pub shown: String,
     /** the search's results highlighted by Up and Down (Enter opens it) */ pub hit: usize, /** a result or a page was opened since the search last changed: the page shows, not the results */ pub landed: bool,
     /** Measure the highlighted hit or destination once, leaving manual scrolling alone on later frames. */ reveal: std::cell::Cell<bool>,
@@ -767,7 +768,15 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
 /// Keep the nav's pages from the hub's menu, open the first page when the dialog opens on the menu, and own the search box.
 fn sync_nav(this: &mut Backplane, rows: &[Row], cx: &mut Context<Backplane>) {
     // (while this device's pages are open with no hub page, the page chosen stays: Notifications pressed before the hub answered, or no hub)
-    if !this.data["settings"].is_object() { let ui = &mut this.screens.settings_ui; if !ui.open_local { ui.page.clear(); } ui.auto = false; ui.shown.clear(); return; }
+    if !this.data["settings"].is_object() {
+        let ui = &mut this.screens.settings_ui;
+        if !ui.open_local {
+            ui.page.clear();
+            // As with an untracked rail, reopening starts at the top.
+            if this.screens.settings_was_open { nav_to_top(ui); }
+        }
+        ui.auto = false; ui.shown.clear(); return;
+    }
     if this.screens.settings_ui.search.is_none() {
         let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
         // (popup_open: Up and Down move the results' highlight instead of the caret)
@@ -895,7 +904,8 @@ fn searched(ui: &mut SettingsUi, q: String) {
     ui.q = q; ui.landed = false; ui.hit = 0; ui.pending = None; ui.reveal.set(false);
     let now = results_shown(ui);
     if !before && now { ui.page_at = Some(ui.scroll.offset()); }
-    if now { to_top(ui); }
+    // A click can leave the input focused while the categories are scrolled past it.
+    if now { to_top(ui); nav_to_top(ui); }
     if before && !now { if let Some(at) = ui.page_at.take() { ui.scroll.set_offset(at); } }
 }
 /// Esc while the search holds something empties it (the page shows again, the row a result lit no longer lit); a second Esc shuts Settings.
@@ -954,24 +964,34 @@ pub fn focus_search(this: &mut Backplane, cx: &mut Context<Backplane>) {
     this.screens.settings_ui.focus_search = true;
     cx.notify();
 }
+/// The search box is the first child of the rail, above the categories.
+fn nav_to_top(ui: &SettingsUi) { ui.nav_scroll.set_offset(point(px(0.), px(0.))); }
+/// Reveal it once per request, even if the input already has focus.
+fn take_search_focus(ui: &mut SettingsUi, available: bool) -> bool {
+    if !std::mem::take(&mut ui.focus_search) || !available { return false }
+    nav_to_top(ui);
+    true
+}
 /// Open the chosen row's fold before layout, reveal it once and light it for `LIT_MS`.
 /// Even local rows can move when the hub's page arrives and inserts rows above Advanced.
 pub fn land(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) {
-    if is_open(this) {
+    let open = is_open(this);
+    if open {
         let on_notify_page = this.screens.settings_ui.page == "notifications"
             || this.data["settings"]["page"].as_str() == Some("notifications");
         if on_notify_page && !this.screens.settings_ui.keys && !this.screens.settings_ui.hubs && !this.screens.settings_ui.accounts && !this.screens.settings_ui.permissions {
             super::notify_diag::ensure_loaded(&this.tx);
         }
     }
-    if std::mem::take(&mut this.screens.settings_ui.focus_search) && is_open(this) {
+    let available = open && this.screens.settings_ui.search.is_some();
+    if take_search_focus(&mut this.screens.settings_ui, available) {
         if let Some(input) = this.screens.settings_ui.search.clone() {
             window.focus(&input.focus_handle(cx));
             input.update(cx, |c, cx| c.select_everything(cx));
         }
     }
     if this.screens.settings_ui.pending.is_none() { return }
-    if !is_open(this) || results_shown(&this.screens.settings_ui) { this.screens.settings_ui.pending = None; return }
+    if !open || results_shown(&this.screens.settings_ui) { this.screens.settings_ui.pending = None; return }
     let pr = page_rows(&this.data["settings"], &this.screens.settings_ui, &this.local, &device_rows(&this.local));
     let Some(mine) = prepare_landing(&mut this.screens.settings_ui, &pr, this.data["settings"].is_object()) else { return };
     cx.spawn(async move |weak, cx| {
@@ -1762,7 +1782,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     if !on_keys && !on_acct && !on_hubs && page == "usage" { els.insert(0, div().flex().flex_col().children(super::accounts::usage_summary(cx, light, acct)).into_any_element()); }
     if more > 0 { els.push(words(cx, light, div().py_2().text_color(c("dim")), tf("gpui.settings.more", &[("n", more.into())])).into_any_element()); }
     // Left navigation rail on elevated `#13161b` panel surface
-    let mut nav = div().id("settings-nav").flex().flex_col().gap(px(2.)).px_3().py_3().w(px(fit.nav)).flex_shrink_0().min_h_0().overflow_y_scroll().overflow_x_hidden().bg(c("panel")).border_r_1().border_color(c("line"));
+    let mut nav = div().id("settings-nav").flex().flex_col().gap(px(2.)).px_3().py_3().w(px(fit.nav)).flex_shrink_0().min_h_0().overflow_y_scroll().track_scroll(&ui.nav_scroll).overflow_x_hidden().bg(c("panel")).border_r_1().border_color(c("line"));
     if let Some(input) = &ui.search {
         let bx = div().h(crate::scale::tpx(32.)).flex().items_center().gap_2().px_2().mb_2().bg(c("bg")).border_1()
             .border_color(c(if ui.q.is_empty() { "line" } else { "accent" }))
@@ -2220,6 +2240,49 @@ mod tests {
             let away = tr_lines("Cloud VM · Not answering right now · Uberbot runs here");
             assert!(!away.contains("Not answering") && !away.contains("runs here") && away.matches(" · ").count() == 2, "{away}");
         });
+    }
+    #[test] fn find_reveals_the_empty_box_before_the_first_keystroke() {
+        let mut ui = SettingsUi::default();
+        ui.nav_scroll.set_offset(point(px(0.), px(-68.)));
+        ui.focus_search = true;
+        assert!(take_search_focus(&mut ui, true));
+        assert_eq!(ui.nav_scroll.offset().y, px(0.));
+        assert!(!results_shown(&ui));
+    }
+    #[test] fn find_reveals_only_the_search_rail_once_per_request() {
+        let mut ui = SettingsUi::default();
+        searched(&mut ui, "board".into());
+        ui.hit = 1; ui.reveal.set(true);
+        ui.scroll.set_offset(point(px(0.), px(-240.)));
+        // Hidden at 960 x 500 and partially clipped at 1024 x 540 with 120% text.
+        for y in [-68., -28.] {
+            ui.nav_scroll.set_offset(point(px(0.), px(y)));
+            ui.focus_search = true;
+            assert!(take_search_focus(&mut ui, true));
+            assert_eq!(ui.nav_scroll.offset().y, px(0.));
+            assert_eq!(ui.scroll.offset().y, px(-240.));
+            assert_eq!(search_hit(&ui, 2, 0), Some(1));
+            assert!(ui.reveal.get());
+            ui.nav_scroll.set_offset(point(px(0.), px(y)));
+            assert!(!take_search_focus(&mut ui, true));
+            assert_eq!(ui.nav_scroll.offset().y, px(y), "manual scrolling after Find");
+        }
+    }
+    #[test] fn a_scrolled_category_stays_put_until_find_or_an_edit() {
+        let mut ui = SettingsUi::default();
+        searched(&mut ui, "board".into());
+        ui.page = "about".into(); ui.landed = true;
+        ui.nav_scroll.set_offset(point(px(0.), px(-68.)));
+        assert!(!take_search_focus(&mut ui, true));
+        assert_eq!(ui.nav_scroll.offset().y, px(-68.));
+        ui.focus_search = true;
+        assert!(take_search_focus(&mut ui, true));
+        assert_eq!(ui.nav_scroll.offset().y, px(0.));
+        assert_eq!(search_hit(&ui, 2, 0), None);
+        ui.nav_scroll.set_offset(point(px(0.), px(-68.)));
+        searched(&mut ui, "zoom".into());
+        assert_eq!(ui.nav_scroll.offset().y, px(0.));
+        assert_eq!(search_hit(&ui, 4, 0), Some(0));
     }
     #[test] fn enter_does_not_replace_a_clicked_result_with_the_old_highlight() {
         let board = [("general", "Board and schematic"), ("editors", "Board 3D")];
