@@ -836,6 +836,29 @@ pub fn fork_argv(kicad_bin: &str, pro: &str, sock: &str, container: u64, topleve
     v
 }
 
+/// Command line for fork mode with `--theme <light|dark>` inserted before `<project>.kicad_pro`
+/// whenever the runtime supports `SetTheme` (Backplane KiCad bp.9+, whose CLI accepts `--theme`).
+/// Older forks (pre-bp.9) and runtimes without `SetTheme` in `api.desc` omit `--theme` so they
+/// never reject an unknown flag.
+pub fn fork_argv_with_theme(
+    kicad_bin: &str,
+    pro: &str,
+    sock: &str,
+    container: u64,
+    toplevel: u64,
+    hub_pid: u32,
+    theme: &str,
+    supports_theme: bool,
+) -> Vec<String> {
+    let mut v = fork_argv(kicad_bin, pro, sock, container, toplevel, hub_pid);
+    if supports_theme && !theme_mode(theme).is_empty() {
+        let at = v.len().saturating_sub(1);
+        v.insert(at, theme.to_string());
+        v.insert(at, "--theme".into());
+    }
+    v
+}
+
 /// Least-recently-used detached clean session to evict before starting `keep_pro`'s KiCad when the others running are `max_warm` already
 /// (so that with it there are never more than `max_warm` in all).
 pub fn evict_warm(sessions: &HashMap<String, Session>, keep_pro: &str, max_warm: usize) -> Option<String> {
@@ -1808,37 +1831,74 @@ static THEMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 fn themes() -> &'static Mutex<HashMap<String, String>> { THEMES.get_or_init(Default::default) }
 pub fn theme_of(pro: &str) -> String { themes().lock().unwrap().get(&norm_pro_key(pro)).cloned().unwrap_or_default() }
 
-// The polarity ("light" | "dark") whose exact American Embedded JSON was seeded into KiCad's
-// `appearance.color_theme` at launch for each project.
+// The polarity ("light" | "dark") last applied to the running fork KiCad for each project
+// (via `--theme` at launch, attach/ready sync, or `editor.kicad.theme`).
 static LAUNCHED_THEMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 fn launched_themes() -> &'static Mutex<HashMap<String, String>> { LAUNCHED_THEMES.get_or_init(Default::default) }
 pub fn launched_theme_of(pro: &str) -> String { launched_themes().lock().unwrap().get(&norm_pro_key(pro)).cloned().unwrap_or_default() }
 
-/// ThemeMode enum value sent to Backplane KiCad `kiapi.backplane.embed.SetTheme`.
-///
-/// On Backplane KiCad bp.9..bp.13.5 (before `SetTheme.color_theme` exists), `TM_KICAD` clears
-/// `ColorThemeOverride()` so KiCad renders the exact named American Embedded palette seeded in
-/// `eeschema.json`/`pcbnew.json` at launch (`launched`), while switching to the opposite polarity
-/// sends `TM_LIGHT` / `TM_DARK` for an instant live flip without restarting KiCad.
-pub fn theme_mode_for_live_switch(mode: &str, launched: &str, has_color_theme_field: bool) -> &'static str {
-    if has_color_theme_field {
-        return theme_mode(mode);
-    }
-    if !launched.is_empty() && mode == launched {
-        return "TM_KICAD";
-    }
-    theme_mode(mode)
+/// Whether the KiCad runtime's descriptor advertises `kiapi.backplane.embed.SetTheme`
+/// (Backplane KiCad bp.9+, which supports both `--theme light|dark` at launch and `SetTheme` IPC).
+pub fn supports_set_theme(desc: &str) -> bool {
+    !desc.is_empty() && proto::load(desc).has_own("kiapi.backplane.embed.SetTheme")
 }
 
-/// Whether a live `editor.kicad.theme` switch should cleanly restart the embedded KiCad session
-/// to apply the exact named American Embedded JSON palette (`american-embedded-dark` `#1e1e1e` /
-/// `american-embedded-light` `#f5f5f5`).
+/// Resolve the active Backplane theme polarity (`"light"` or `"dark"`) from the per-project theme
+/// reported by the client and an optional hub `ui.theme` setting fallback (default `"dark"`).
+pub fn effective_theme(project_theme: &str, hub_ui_theme: Option<&str>) -> &'static str {
+    match project_theme {
+        "light" => "light",
+        "dark" => "dark",
+        _ => match hub_ui_theme {
+            Some("light") => "light",
+            _ => "dark",
+        },
+    }
+}
+
+/// Build the `kiapi.backplane.embed.SetTheme` IPC payload for Backplane's `"light"` / `"dark"` mode.
 ///
-/// Needed only on Backplane KiCad `bp.9..bp.13.5` where `SetTheme` lacks a `color_theme` field
-/// (`TM_LIGHT` would force KiCad's hardcoded `_builtin_default` navy PCB canvas, and `TM_DARK`
-/// would force built-in `backplane_dark`). Never restarts if there are unsaved edits.
-pub fn should_restart_for_exact_ae_theme(mode: &str, launched: &str, has_color_theme_field: bool, has_unsaved: bool) -> bool {
-    !has_color_theme_field && !has_unsaved && !launched.is_empty() && !theme_mode(mode).is_empty() && mode != launched
+/// Always uses the exact protobuf enum name (`"TM_LIGHT"` / `"TM_DARK"`), never lowercase `"light"`/`"dark"`
+/// (which protobuf enum decoding ignores as a no-op) and never `"TM_KICAD"` (which reverts toolkit chrome,
+/// toolbars, side panels, and icons to the OS system appearance — breaking e.g. macOS Light + Backplane Dark, #2371).
+/// When the runtime's descriptor exposes `SetTheme.color_theme` (bp.14+), also includes the exact American
+/// Embedded color theme name.
+pub fn set_theme_payload(mode: &str, has_color_theme_field: bool) -> Option<Value> {
+    let rpc_mode = theme_mode(mode);
+    if rpc_mode.is_empty() {
+        return None;
+    }
+    let mut payload = json!({ "mode": rpc_mode });
+    if has_color_theme_field {
+        payload["color_theme"] = json!(bp_kicad_core::ae_theme::theme_name(mode == "light"));
+    }
+    Some(payload)
+}
+
+/// Sync the active Backplane theme to a running fork KiCad via `SetTheme` when the desired theme
+/// differs from the last applied theme (or `force` is true). No-op if the runtime's descriptor
+/// predates `SetTheme` (pre-bp.9).
+fn spawn_sync_fork_theme(me: mpsc::UnboundedSender<Msg>, pro: String, sock: String, desc: String, version: String, force: bool) {
+    if sock.is_empty() || !supports_set_theme(&desc) {
+        return;
+    }
+    let mode = effective_theme(&theme_of(&pro), None);
+    let key = norm_pro_key(&pro);
+    if !force && launched_theme_of(&pro) == mode {
+        return;
+    }
+    let has_color_theme = proto::load(&desc).has_field("kiapi.backplane.embed.SetTheme", "color_theme");
+    let Some(payload) = set_theme_payload(mode, has_color_theme) else { return };
+    tokio::spawn(async move {
+        super::ae_theme::ensure_themes_installed(&version);
+        let gated = has_task_gate(&sock);
+        let o = raw_gated_for(&me, &sock, &desc, "kiapi.backplane.embed.SetTheme", payload, 5000, "", None, gated, Duration::from_secs(30), false).await;
+        if o["ok"] == true {
+            launched_themes().lock().unwrap().insert(key, mode.to_string());
+        } else if o["superseded"] != true {
+            eprintln!("kicad embed: {pro}: SetTheme({mode}) sync failed: {}", o["error"].as_str().unwrap_or(""));
+        }
+    });
 }
 
 /// The fork's ThemeMode for Backplane's theme ("" for none).
@@ -2717,6 +2777,10 @@ impl Actor {
                 existing.active = canon_frame(&frame).into(); existing.active_by = show_by(client_cid(client), &Value::Null);
                 existing.touched_at = now; existing.parked = false; existing.left.clear(); existing.holder_gone_at = 0;
                 let snap = existing.clone();
+                // Ensure an already-running (e.g. pre-warmed) fork session picks up any theme change on attach without redundant RPCs.
+                if snap.mode == "fork" {
+                    spawn_sync_fork_theme(self.me.clone(), snap.pro.clone(), snap.sock.clone(), snap.desc.clone(), snap.version.clone(), false);
+                }
                 // the client's kept container again (its last View kept KiCad's frames in it): nothing to re-parent, and a realized frame is the
                 // client's to map; the attach only says the session is in use again
                 let lost = std::mem::take(&mut existing.lost_parent);
@@ -2829,10 +2893,16 @@ impl Actor {
         // Backplane KiCad reads the person's own KiCad settings (`<config>/kicad/10.99`): its wheel zooms at the pointer (set once; a copy
         // of the log writes nothing of the person's)
         // (not while another KiCad of ours is up: it would write its own settings back over this when it closes)
-        let launch_theme = {
-            let t = theme_of(&pro);
-            if t == "light" { "light".to_string() } else { "dark".to_string() }
-        };
+        let launch_theme = effective_theme(&theme_of(&pro), None).to_string();
+        let has_set_theme = supports_set_theme(&desc);
+        if mode == "fork" {
+            let key = norm_pro_key(&pro);
+            if has_set_theme {
+                launched_themes().lock().unwrap().insert(key, launch_theme.clone());
+            } else {
+                launched_themes().lock().unwrap().remove(&key);
+            }
+        }
         if mode == "fork" && !crate::copy::on() {
             if let (Some(root), Some(ver)) = (super::libtables::config_root(), super::libtables::settings_version(&env.version)) {
                 let ver_dir = root.join(ver);
@@ -2841,9 +2911,8 @@ impl Actor {
                     wheel_zoom_once(&ver_dir);
                     // Seed the exact named American Embedded palette for the active polarity before launch
                     // (`american-embedded-dark` `#1e1e1e` or `american-embedded-light` `#f5f5f5`) so KiCad
-                    // opens directly in the exact official theme without ever rewriting JSONs while live.
+                    // configs stay in sync without ever rewriting JSONs while live.
                     let _ = super::ae_theme::apply_editor_color_theme(&ver_dir, launch_theme == "light", true);
-                    launched_themes().lock().unwrap().insert(norm_pro_key(&pro), launch_theme.clone());
                 }
             }
         }
@@ -2860,10 +2929,19 @@ impl Actor {
             sock_dir.join("kicad").join("api.sock").to_string_lossy().to_string()
         };
         let argv_vec = if mode == "fork" {
-            // Launch without `--theme dark|light` override on bp.9..bp.13.5 so KiCad renders the
-            // exact named `american-embedded-dark` / `american-embedded-light` palette seeded in
-            // `eeschema.json`/`pcbnew.json` before launch rather than a built-in override.
-            fork_argv(&kicad_bin, &pro, &req_sock, container, toplevel, std::process::id())
+            // Pass `--theme dark|light` on bp.9+ so the toolkit chrome (macOS NSAppearance, GTK dark,
+            // Windows dark mode), toolbars, side panels, and icons start in Backplane's active theme
+            // from the very first paint even when the OS system appearance differs (#2371).
+            fork_argv_with_theme(
+                &kicad_bin,
+                &pro,
+                &req_sock,
+                container,
+                toplevel,
+                std::process::id(),
+                &launch_theme,
+                has_set_theme,
+            )
         } else {
             stock_argv(&kicad_bin, &files)
         };
@@ -3576,6 +3654,10 @@ impl Actor {
                 self.finish_attach_waiters(&pro, Ok(snap.info_json()));
                 if snap.mode == "fork" && !snap.events_sock.is_empty() {
                     spawn_fork_events_loop(self.me.clone(), snap.pro.clone(), snap.gen, snap.events_sock.clone(), snap.desc.clone(), ev_since);
+                }
+                if snap.mode == "fork" {
+                    // Sync if theme changed while starting (launch already passed --theme on bp.9+).
+                    spawn_sync_fork_theme(self.me.clone(), snap.pro.clone(), snap.sock.clone(), snap.desc.clone(), snap.version.clone(), false);
                 }
                 // Reconcile any reattach, detach, or rail switch that arrived while KiCad was still starting.
                 if snap.mode == "fork" && (snap.container != spawn_container || snap.active != spawn_active) {
@@ -5085,7 +5167,15 @@ impl RpcHandler for EmbedRpc {
             {
                 remote_attach_info = super::remote_embed::ensure_active(hub, &resolved.pro).await;
             }
-            if let Some(t) = p["theme"].as_str().filter(|t| matches!(*t, "light" | "dark")) { themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), t.to_string()); }
+            if let Some(t) = p["theme"].as_str().filter(|t| matches!(*t, "light" | "dark")) {
+                themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), t.to_string());
+            } else if matches!(method, "editor.kicad.attach" | "editor.kicad.warm" | "editor.kicad.restart")
+                && theme_of(&resolved.pro).is_empty()
+            {
+                let hub_theme = hub.setting("ui.theme").await;
+                let resolved_theme = effective_theme("", hub_theme.as_deref());
+                themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), resolved_theme.to_string());
+            }
             // a request decided on a session the client saw (`generation`, the runtime's): stale once that session has stopped or another
             // runs, so a late automatic attach or show never reopens what the person closed nor drives a KiCad started since. Answered, no change
             // (a leave or back is not: its holder check and the pane's own order guard it, `leave_in_order`; across a new generation the
@@ -5173,36 +5263,18 @@ impl RpcHandler for EmbedRpc {
                 // Never rewrite eeschema.json/pcbnew.json while KiCad is running (SETTINGS_MANAGER keeps
                 // them in memory and writes on exit); only ensure colors/*.json exist.
                 super::ae_theme::ensure_themes_installed(&gui.version);
-                if gui.mode != "fork" || gui.desc.is_empty() || !proto::load(&gui.desc).has_own("kiapi.backplane.embed.SetTheme") {
+                if gui.mode != "fork" || !supports_set_theme(&gui.desc) {
                     return ok_reply(id, json!({"applied": false, "color_theme": color_theme, "why": "this KiCad cannot switch its theme (needs Backplane KiCad bp.9)"}))
                 }
                 let has_color_theme = proto::load(&gui.desc).has_field("kiapi.backplane.embed.SetTheme", "color_theme");
-                let launched = launched_theme_of(&resolved.pro);
-                let has_unsaved = !unsaved_docs_for(&resolved.pro).is_empty()
-                    || unsaved().lock().unwrap().get(&norm_pro_key(&resolved.pro)).is_some_and(|u| u.modified);
-                if should_restart_for_exact_ae_theme(mode, &launched, has_color_theme, has_unsaved) {
-                    let (tx, rx) = oneshot::channel();
-                    let env = ipc::runtime(hub).await;
-                    if actor_tx.send(Msg::Restart { client, pro: resolved.pro.clone(), env, reply: tx }).is_ok() {
-                        if let Ok(Ok(res)) = rx.await {
-                            return ok_reply(id, json!({
-                                "applied": true,
-                                "restarted": true,
-                                "color_theme": color_theme,
-                                "launched_theme": mode,
-                                "session": res,
-                            }));
-                        }
-                    }
-                }
-                let rpc_mode = theme_mode_for_live_switch(mode, &launched, has_color_theme);
-                let mut payload = json!({"mode": rpc_mode});
-                if has_color_theme {
-                    payload["color_theme"] = json!(color_theme);
-                }
+                let rpc_mode = theme_mode(mode);
+                let Some(payload) = set_theme_payload(mode, has_color_theme) else {
+                    return err_reply(id, "mode is light or dark")
+                };
                 let o = gui_call(&gui, "kiapi.backplane.embed.SetTheme", payload).await;
                 return if o["ok"].as_bool().unwrap_or(false) {
-                    ok_reply(id, json!({"applied": true, "color_theme": color_theme, "rpc_mode": rpc_mode, "launched_theme": launched, "theme": o["message"].clone()}))
+                    launched_themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), mode.to_string());
+                    ok_reply(id, json!({"applied": true, "color_theme": color_theme, "rpc_mode": rpc_mode, "launched_theme": mode, "theme": o["message"].clone()}))
                 } else {
                     err_reply(id, &format!("SetTheme: {}", o["error"].as_str().unwrap_or("")))
                 }
@@ -7799,27 +7871,295 @@ mod tests {
 
 #[cfg(test)]
 mod theme_tests {
-    #[test] fn backplanes_theme_names_the_forks_mode() { assert_eq!(super::theme_mode("light"), "TM_LIGHT"); assert_eq!(super::theme_mode("dark"), "TM_DARK"); assert_eq!(super::theme_mode("auto"), ""); }
-    #[test] fn live_switch_restores_exact_launched_ae_theme() {
-        // Without SetTheme.color_theme (bp.9..bp.13.5): returning to launched polarity sends TM_KICAD
-        // to clear ColorThemeOverride() and render the exact seeded AE Dark/Light JSON.
-        assert_eq!(super::theme_mode_for_live_switch("dark", "dark", false), "TM_KICAD");
-        assert_eq!(super::theme_mode_for_live_switch("light", "dark", false), "TM_LIGHT");
-        assert_eq!(super::theme_mode_for_live_switch("light", "light", false), "TM_KICAD");
-        assert_eq!(super::theme_mode_for_live_switch("dark", "light", false), "TM_DARK");
-        // With SetTheme.color_theme (bp.14+): always send TM_DARK/TM_LIGHT alongside explicit color_theme name.
-        assert_eq!(super::theme_mode_for_live_switch("dark", "dark", true), "TM_DARK");
-        assert_eq!(super::theme_mode_for_live_switch("light", "dark", true), "TM_LIGHT");
-        assert_eq!(super::theme_mode_for_live_switch("light", "light", true), "TM_LIGHT");
-        assert_eq!(super::theme_mode_for_live_switch("dark", "light", true), "TM_DARK");
-        // Clean session on bp.9..bp.13.5 switching to opposite polarity restarts to load exact AE JSON;
-        // modified session or bp.14+ never restarts.
-        assert!(super::should_restart_for_exact_ae_theme("light", "dark", false, false));
-        assert!(super::should_restart_for_exact_ae_theme("dark", "light", false, false));
-        assert!(!super::should_restart_for_exact_ae_theme("dark", "dark", false, false));
-        assert!(!super::should_restart_for_exact_ae_theme("light", "dark", false, true));
-        assert!(!super::should_restart_for_exact_ae_theme("light", "dark", true, false));
+    use super::*;
+    use prost::Message as _;
+    use prost_reflect::{prost_types as pt, DynamicMessage};
+
+    fn write_embed_desc(dir: &Path, name: &str, with_set_theme: bool, with_color_theme: bool) -> String {
+        use pt::field_descriptor_proto::{Label, Type as T};
+        let mut enums = vec![];
+        let mut msgs = vec![pt::DescriptorProto {
+            name: Some("GetFrames".into()),
+            ..Default::default()
+        }];
+        if with_set_theme {
+            enums.push(pt::EnumDescriptorProto {
+                name: Some("ThemeMode".into()),
+                value: vec![
+                    pt::EnumValueDescriptorProto { name: Some("TM_KICAD".into()), number: Some(0), ..Default::default() },
+                    pt::EnumValueDescriptorProto { name: Some("TM_LIGHT".into()), number: Some(1), ..Default::default() },
+                    pt::EnumValueDescriptorProto { name: Some("TM_DARK".into()), number: Some(2), ..Default::default() },
+                ],
+                ..Default::default()
+            });
+            let mut fields = vec![pt::FieldDescriptorProto {
+                name: Some("mode".into()),
+                number: Some(1),
+                label: Some(Label::Optional as i32),
+                r#type: Some(T::Enum as i32),
+                type_name: Some(".kiapi.backplane.embed.ThemeMode".into()),
+                ..Default::default()
+            }];
+            if with_color_theme {
+                fields.push(pt::FieldDescriptorProto {
+                    name: Some("color_theme".into()),
+                    number: Some(2),
+                    label: Some(Label::Optional as i32),
+                    r#type: Some(T::String as i32),
+                    ..Default::default()
+                });
+            }
+            msgs.push(pt::DescriptorProto {
+                name: Some("SetTheme".into()),
+                field: fields,
+                ..Default::default()
+            });
+            msgs.push(pt::DescriptorProto {
+                name: Some("SetThemeResponse".into()),
+                field: vec![
+                    pt::FieldDescriptorProto {
+                        name: Some("mode".into()),
+                        number: Some(1),
+                        label: Some(Label::Optional as i32),
+                        r#type: Some(T::Enum as i32),
+                        type_name: Some(".kiapi.backplane.embed.ThemeMode".into()),
+                        ..Default::default()
+                    },
+                    pt::FieldDescriptorProto {
+                        name: Some("gtk_dark".into()),
+                        number: Some(2),
+                        label: Some(Label::Optional as i32),
+                        r#type: Some(T::Bool as i32),
+                        ..Default::default()
+                    },
+                    pt::FieldDescriptorProto {
+                        name: Some("color_theme".into()),
+                        number: Some(3),
+                        label: Some(Label::Optional as i32),
+                        r#type: Some(T::String as i32),
+                        ..Default::default()
+                    },
+                    pt::FieldDescriptorProto {
+                        name: Some("icon_theme".into()),
+                        number: Some(4),
+                        label: Some(Label::Optional as i32),
+                        r#type: Some(T::String as i32),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            });
+        }
+        let set = pt::FileDescriptorSet {
+            file: vec![pt::FileDescriptorProto {
+                name: Some("kiapi_embed_test.proto".into()),
+                package: Some("kiapi.backplane.embed".into()),
+                syntax: Some("proto3".into()),
+                enum_type: enums,
+                message_type: msgs,
+                ..Default::default()
+            }],
+        };
+        let path = dir.join(name);
+        std::fs::write(&path, set.encode_to_vec()).unwrap();
+        path.to_string_lossy().into_owned()
     }
+
+    #[test] fn backplanes_theme_names_the_forks_mode() {
+        assert_eq!(super::theme_mode("light"), "TM_LIGHT");
+        assert_eq!(super::theme_mode("dark"), "TM_DARK");
+        assert_eq!(super::theme_mode("auto"), "");
+        assert_eq!(super::theme_mode("Dark"), "");
+        assert_eq!(super::theme_mode("bogus"), "");
+    }
+
+    #[test] fn fork_argv_with_theme_passes_theme_only_when_supported() {
+        assert_eq!(
+            super::fork_argv_with_theme("/k/bin/kicad", "/p/b.kicad_pro", "/t/api.sock", 101, 202, 999, "dark", true),
+            vec!["/k/bin/kicad", "--embedded", "--parent-window", "101", "--toplevel-window", "202", "--api-socket", "/t/api.sock", "--parent-pid", "999", "--theme", "dark", "/p/b.kicad_pro"]
+        );
+        assert_eq!(
+            super::fork_argv_with_theme("/k/bin/kicad", "/p/b.kicad_pro", "/t/api.sock", 0, 0, 999, "light", true),
+            vec!["/k/bin/kicad", "--embedded", "--api-socket", "/t/api.sock", "--parent-pid", "999", "--theme", "light", "/p/b.kicad_pro"]
+        );
+        // Pre-bp.9 fork (no SetTheme in api.desc) must not receive --theme so older binaries never fail.
+        assert_eq!(
+            super::fork_argv_with_theme("/k/bin/kicad", "/p/b.kicad_pro", "/t/api.sock", 101, 202, 999, "dark", false),
+            vec!["/k/bin/kicad", "--embedded", "--parent-window", "101", "--toplevel-window", "202", "--api-socket", "/t/api.sock", "--parent-pid", "999", "/p/b.kicad_pro"]
+        );
+        // Invalid/empty theme never injects a bogus --theme flag.
+        assert_eq!(
+            super::fork_argv_with_theme("/k/bin/kicad", "/p/b.kicad_pro", "/t/api.sock", 0, 0, 999, "", true),
+            vec!["/k/bin/kicad", "--embedded", "--api-socket", "/t/api.sock", "--parent-pid", "999", "/p/b.kicad_pro"]
+        );
+    }
+
+    #[test] fn effective_theme_prefers_project_then_hub_setting_then_dark() {
+        assert_eq!(super::effective_theme("light", Some("dark")), "light");
+        assert_eq!(super::effective_theme("dark", Some("light")), "dark");
+        assert_eq!(super::effective_theme("", Some("light")), "light");
+        assert_eq!(super::effective_theme("", Some("dark")), "dark");
+        assert_eq!(super::effective_theme("", None), "dark");
+        assert_eq!(super::effective_theme("auto", Some("light")), "light");
+    }
+
+    #[test] fn set_theme_always_sends_explicit_tm_dark_or_tm_light_never_tm_kicad() {
+        // Exact SetTheme payloads: bp.9..bp.13.6 vs bp.14+ (with color_theme field).
+        // Regression (#2371): never send TM_KICAD (which reverts toolkit chrome/panels/icons to OS
+        // appearance, e.g. macOS Light) and never send lowercase "dark"/"light".
+        assert_eq!(super::set_theme_payload("dark", false), Some(json!({"mode": "TM_DARK"})));
+        assert_eq!(super::set_theme_payload("light", false), Some(json!({"mode": "TM_LIGHT"})));
+        assert_eq!(
+            super::set_theme_payload("dark", true),
+            Some(json!({"mode": "TM_DARK", "color_theme": bp_kicad_core::ae_theme::DARK_THEME_NAME}))
+        );
+        assert_eq!(
+            super::set_theme_payload("light", true),
+            Some(json!({"mode": "TM_LIGHT", "color_theme": bp_kicad_core::ae_theme::LIGHT_THEME_NAME}))
+        );
+        assert_eq!(super::set_theme_payload("auto", false), None);
+        assert_eq!(super::set_theme_payload("Dark", false), None);
+        assert_eq!(super::set_theme_payload("bogus", true), None);
+    }
+
+    #[test] fn set_theme_payload_encodes_non_zero_proto_enum_in_bp13_descriptor() {
+        let dir = crate::plat::tmp::dir("theme-desc-enc");
+        let desc_old = write_embed_desc(&dir, "pre_bp9.desc", false, false);
+        let desc_bp13 = write_embed_desc(&dir, "bp13.desc", true, false);
+        let desc_bp14 = write_embed_desc(&dir, "bp14.desc", true, true);
+
+        assert!(!super::supports_set_theme(""));
+        assert!(!super::supports_set_theme(&desc_old));
+        assert!(super::supports_set_theme(&desc_bp13));
+        assert!(super::supports_set_theme(&desc_bp14));
+
+        let schema = proto::load(&desc_bp13);
+        let md = schema.message("kiapi.backplane.embed.SetTheme").unwrap();
+        let dark_bytes = proto::encode_message(&md, &super::set_theme_payload("dark", false).unwrap()).unwrap();
+        let dark_msg = DynamicMessage::decode(md.clone(), dark_bytes.as_slice()).unwrap();
+        assert_eq!(dark_msg.get_field_by_name("mode").unwrap().as_enum_number(), Some(2), "TM_DARK must encode as enum 2");
+
+        let light_bytes = proto::encode_message(&md, &super::set_theme_payload("light", false).unwrap()).unwrap();
+        let light_msg = DynamicMessage::decode(md, light_bytes.as_slice()).unwrap();
+        assert_eq!(light_msg.get_field_by_name("mode").unwrap().as_enum_number(), Some(1), "TM_LIGHT must encode as enum 1");
+    }
+
+    #[tokio::test] async fn attach_and_ready_sync_sends_exact_set_theme_and_skips_legacy_runtime() {
+        let dir = crate::plat::tmp::dir("theme-sync");
+        let desc_old = write_embed_desc(&dir, "pre_bp9.desc", false, false);
+        let desc_bp13 = write_embed_desc(&dir, "bp13.desc", true, false);
+        let desc_bp14 = write_embed_desc(&dir, "bp14.desc", true, true);
+        let pro = dir.join("board.kicad_pro").to_string_lossy().into_owned();
+
+        // Dark mode on bp.13.6: sync sends TM_DARK when not yet applied (and skips redundant resync when unchanged).
+        themes().lock().unwrap().insert(norm_pro_key(&pro), "dark".into());
+        launched_themes().lock().unwrap().remove(&norm_pro_key(&pro));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        super::spawn_sync_fork_theme(tx.clone(), pro.clone(), "/tmp/fake.sock".into(), desc_bp13.clone(), "10.99.0-bp.13.6".into(), false);
+        let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        match msg {
+            Msg::Raw { ty, msg, reply, .. } => {
+                assert_eq!(ty, "kiapi.backplane.embed.SetTheme");
+                assert_eq!(msg, json!({"mode": "TM_DARK"}));
+                let _ = reply.send(json!({"ok": true, "message": {"mode": "TM_DARK", "gtk_dark": true}}));
+            }
+            _ => panic!("expected Msg::Raw SetTheme"),
+        }
+        // Wait for the spawned task to record the applied theme before asserting deduplication.
+        for _ in 0..20 {
+            if super::launched_theme_of(&pro) == "dark" { break; }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(super::launched_theme_of(&pro), "dark");
+        // Re-attaching with unchanged theme must not spam duplicate SetTheme IPCs.
+        super::spawn_sync_fork_theme(tx.clone(), pro.clone(), "/tmp/fake.sock".into(), desc_bp13.clone(), "10.99.0-bp.13.6".into(), false);
+        assert!(tokio::time::timeout(Duration::from_millis(80), rx.recv()).await.is_err(), "unchanged theme must not send duplicate SetTheme");
+
+        // Light mode on bp.14+ (with color_theme): theme changed -> sync sends TM_LIGHT + american-embedded-light.
+        themes().lock().unwrap().insert(norm_pro_key(&pro), "light".into());
+        super::spawn_sync_fork_theme(tx.clone(), pro.clone(), "/tmp/fake.sock".into(), desc_bp14, "10.99.0-bp.14.0".into(), false);
+        let msg = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await.unwrap().unwrap();
+        match msg {
+            Msg::Raw { ty, msg, reply, .. } => {
+                assert_eq!(ty, "kiapi.backplane.embed.SetTheme");
+                assert_eq!(msg, json!({"mode": "TM_LIGHT", "color_theme": bp_kicad_core::ae_theme::LIGHT_THEME_NAME}));
+                let _ = reply.send(json!({"ok": true, "message": {"mode": "TM_LIGHT", "gtk_dark": false}}));
+            }
+            _ => panic!("expected Msg::Raw SetTheme"),
+        }
+
+        // Pre-bp.9 runtime without SetTheme in api.desc: sends nothing even when forced.
+        super::spawn_sync_fork_theme(tx.clone(), pro.clone(), "/tmp/fake.sock".into(), desc_old, "10.99.0-bp.8".into(), true);
+        assert!(tokio::time::timeout(Duration::from_millis(80), rx.recv()).await.is_err(), "pre-bp.9 runtime must not receive SetTheme");
+        drop(tx);
+        themes().lock().unwrap().remove(&norm_pro_key(&pro));
+        launched_themes().lock().unwrap().remove(&norm_pro_key(&pro));
+    }
+
+    #[tokio::test] async fn rpc_editor_kicad_theme_sends_tm_dark_and_tm_light_live_without_restarting() {
+        let dir = crate::plat::tmp::dir("theme-rpc");
+        let desc_bp13 = write_embed_desc(&dir, "bp13.desc", true, false);
+        let proj_dir = dir.join("proj");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let pro = proj_dir.join("board.kicad_pro").to_string_lossy().into_owned();
+        std::fs::write(&pro, "{}").unwrap();
+
+        let (actor, _home) = test_actor().await;
+        let hub = actor.hub.clone();
+        let _ = hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"board","root":proj_dir.to_string_lossy(),"at":1})).await;
+
+        let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let mut route = mock_gui_route_for_test(&pro, move |ty, msg, reply| {
+            seen2.lock().unwrap().push((ty, msg.clone()));
+            let _ = reply.send(json!({"ok": true, "message": {"mode": msg["mode"], "gtk_dark": msg["mode"] == "TM_DARK"}}));
+        });
+        route.desc = desc_bp13;
+        route.version = "10.99.0-bp.13.6".into();
+        routes().lock().unwrap().insert(norm_pro_key(&pro), route);
+        launched_themes().lock().unwrap().insert(norm_pro_key(&pro), "dark".into());
+
+        let (atx, mut arx) = mpsc::unbounded_channel::<Msg>();
+        let rpc = EmbedRpc(atx);
+        let caller = Caller { gen: "1".into(), client: 1 };
+
+        // Re-asserting dark when launched dark must send TM_DARK (not TM_KICAD).
+        let r1 = rpc.call(&hub, &caller, &json!(1), "editor.kicad.theme", &json!({"project": pro, "mode": "dark"})).await;
+        assert_eq!(r1[0]["ok"], true);
+        assert_eq!(r1[0]["applied"], true);
+        assert_eq!(r1[0]["rpc_mode"], "TM_DARK");
+        assert!(r1[0]["restarted"].is_null(), "must not restart on live theme sync");
+
+        // Live toggle dark -> light sends TM_LIGHT without restarting.
+        let r2 = rpc.call(&hub, &caller, &json!(2), "editor.kicad.theme", &json!({"project": pro, "mode": "light"})).await;
+        assert_eq!(r2[0]["ok"], true);
+        assert_eq!(r2[0]["applied"], true);
+        assert_eq!(r2[0]["rpc_mode"], "TM_LIGHT");
+        assert!(r2[0]["restarted"].is_null(), "must not restart on live theme toggle");
+
+        // Live toggle light -> dark sends TM_DARK without restarting.
+        let r3 = rpc.call(&hub, &caller, &json!(3), "editor.kicad.theme", &json!({"project": pro, "mode": "dark"})).await;
+        assert_eq!(r3[0]["ok"], true);
+        assert_eq!(r3[0]["applied"], true);
+        assert_eq!(r3[0]["rpc_mode"], "TM_DARK");
+
+        // Invalid mode returns an error and sends no SetTheme IPC.
+        let r4 = rpc.call(&hub, &caller, &json!(4), "editor.kicad.theme", &json!({"project": pro, "mode": "bogus"})).await;
+        assert_eq!(r4[0]["ok"], false);
+
+        assert!(arx.try_recv().is_err(), "no Msg::Restart should be sent to actor");
+        let calls = seen.lock().unwrap().clone();
+        assert_eq!(calls, vec![
+            ("kiapi.backplane.embed.SetTheme".into(), json!({"mode": "TM_DARK"})),
+            ("kiapi.backplane.embed.SetTheme".into(), json!({"mode": "TM_LIGHT"})),
+            ("kiapi.backplane.embed.SetTheme".into(), json!({"mode": "TM_DARK"})),
+        ]);
+
+        routes().lock().unwrap().remove(&norm_pro_key(&pro));
+        themes().lock().unwrap().remove(&norm_pro_key(&pro));
+        launched_themes().lock().unwrap().remove(&norm_pro_key(&pro));
+    }
+
     #[test] fn windows_pro_key_normalizes_separators_and_drive_case() {
         assert_eq!(super::norm_pro_key(r"C:\bp\proj\a.kicad_pro"), super::norm_pro_key("c:/bp/proj/a.kicad_pro"));
         assert_eq!(super::norm_pro_key(r"C:\bp\proj/a.kicad_pro"), "c:/bp/proj/a.kicad_pro");

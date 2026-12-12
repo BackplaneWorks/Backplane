@@ -1456,7 +1456,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
             let ho = open.to_string();
             e.update(cx, |p, cx| p.sync_hub_open(&ho, pressed_open.as_deref(), cx));
         }
-        if e.read(cx).light != light { e.update(cx, |p, cx| p.set_light(light, cx)); }
+        if e.read(cx).needs_theme_sync(light) { e.update(cx, |p, cx| p.set_light(light, cx)); }
         let a = acts(cx);
         let (popped, full) = (KICAD_POPPED.load(std::sync::atomic::Ordering::Relaxed), KICAD_FULL.load(std::sync::atomic::Ordering::Relaxed));
         let screen = KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed);

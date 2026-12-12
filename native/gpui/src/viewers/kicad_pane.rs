@@ -193,6 +193,19 @@ pub const SIM: &str = "SIMULATOR"; // i18n-ok: wire frame kind
 pub fn rail_simulation(viewer: &Value, local: bool) -> Option<String> {
     viewer["simFrame"].as_str().filter(|f| local && !f.is_empty()).map(str::to_string)
 }
+/// Wire theme string (`"light"` or `"dark"`) sent to `editor.kicad.attach`, `editor.kicad.warm`, and `editor.kicad.theme`.
+pub fn theme_mode_str(light: bool) -> &'static str { if light { "light" } else { "dark" } }
+/// Whether the pane must push its theme to the hub: either the active theme polarity changed,
+/// or no theme RPC has been sent yet (including initial Dark mode, where `pane_light == false`).
+pub fn theme_sync_needed(pane_light: bool, target_light: bool, theme_sent: bool) -> bool {
+    pane_light != target_light || !theme_sent
+}
+/// Whether a hub session info update marks KiCad newly ready (initial launch or restart / new pid)
+/// so the pane should re-send `editor.kicad.theme`.
+pub fn should_sync_theme_on_info(prev: &Value, next: &Value) -> bool {
+    next["state"] == "ready" && (prev["state"] != "ready" || next["pid"] != prev["pid"])
+}
+
 /// The hub's frame kind for a rail page.
 /// An editor.kicad.prewarm reply that builds nothing: refused (not ok), `prewarming: []`, or (a hub before 676b72333)
 /// `prewarmed: []` with no `prewarming`. `prewarming: true` (an older hub's memory refusal) cannot be told apart: kept.
@@ -1286,8 +1299,9 @@ impl KicadPane {
         // shown once, or realized (bp.9: KiCad says the client may map it itself, e.g. a pre-warmed editor): the client's to map
         for f in info["frames"].as_array().into_iter().flatten().filter(|f| f["shown"] == true || f["realized"] == true) { if let Some(x) = f["xid"].as_u64() { if !self.ever_shown.contains(&x) { self.ever_shown.push(x); } } }
         // KiCad became ready (a launch, a restart): it is told Backplane's theme again
-        if info["state"] == "ready" && (self.info["state"] != "ready" || info["pid"] != self.info["pid"]) && self.theme_sent {
-            self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": if self.light { "light" } else { "dark" }}));
+        if should_sync_theme_on_info(&self.info, &info) && !self.project.is_empty() {
+            self.theme_sent = true;
+            self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": theme_mode_str(self.light)}));
         }
         if info["pid"] != self.info["pid"] {
             let had_pid = !self.info["pid"].is_null();
@@ -1557,12 +1571,14 @@ impl KicadPane {
         let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0);
         eprintln!("GPUI_LOG {}", json!({"kicad_tab": {"epoch_ms": epoch, "from": was, "to": now, "cause": cause, "open": self.open, "override": self.override_kind, "hub_active": self.info["active"], "pending_show": self.pending_show}}));
     }
+    /// Whether the pane needs `set_light(light, cx)` called (polarity changed or not yet synced).
+    pub fn needs_theme_sync(&self, light: bool) -> bool { theme_sync_needed(self.light, light, self.theme_sent) }
     /// Backplane's theme: KiCad follows it (the fork switches live; stock KiCad keeps its own).
     pub fn set_light(&mut self, light: bool, cx: &mut Context<Self>) {
-        if self.light == light && self.theme_sent { return }
+        if !theme_sync_needed(self.light, light, self.theme_sent) { return }
         self.light = light; self.theme_sent = true;
         if self.attached || !self.project.is_empty() {
-            self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": if light { "light" } else { "dark" }}));
+            self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": theme_mode_str(light)}));
         }
         cx.notify();
     }
@@ -3658,6 +3674,28 @@ mod tests {
         assert_eq!(rs.conflicts, vec!["board.kicad_pcb"]);
         assert_eq!(super::remote_strip_state(&Value::Null), None);
     }
+    #[test] fn theme_sync_fires_on_initial_dark_attach_ready_restart_and_live_toggle() {
+        use super::{should_sync_theme_on_info, theme_mode_str, theme_sync_needed};
+        assert_eq!(theme_mode_str(false), "dark");
+        assert_eq!(theme_mode_str(true), "light");
+
+        // Regression (#2371): initial dark mode (pane_light=false, target_light=false, theme_sent=false)
+        // must still trigger sync instead of being skipped because pane_light == target_light.
+        assert!(theme_sync_needed(false, false, false), "initial dark mode must sync once");
+        assert!(theme_sync_needed(true, true, false), "initial light mode must sync once");
+        assert!(!theme_sync_needed(false, false, true), "already-synced dark mode needs no resend");
+        assert!(!theme_sync_needed(true, true, true), "already-synced light mode needs no resend");
+        assert!(theme_sync_needed(false, true, true), "live toggle dark -> light must sync");
+        assert!(theme_sync_needed(true, false, true), "live toggle light -> dark must sync");
+
+        // Ready transitions (initial launch or restart with new pid) must re-sync theme regardless of theme_sent.
+        assert!(should_sync_theme_on_info(&Value::Null, &json!({"state": "ready", "pid": 100})));
+        assert!(should_sync_theme_on_info(&json!({"state": "starting", "pid": 100}), &json!({"state": "ready", "pid": 100})));
+        assert!(should_sync_theme_on_info(&json!({"state": "ready", "pid": 100}), &json!({"state": "ready", "pid": 200})), "restart pid change must re-sync");
+        assert!(!should_sync_theme_on_info(&json!({"state": "ready", "pid": 100}), &json!({"state": "ready", "pid": 100})), "steady ready state must not spam");
+        assert!(!should_sync_theme_on_info(&json!({"state": "starting", "pid": 100}), &json!({"state": "starting", "pid": 100})));
+        assert!(!should_sync_theme_on_info(&json!({"state": "ready", "pid": 100}), &json!({"state": "stopped", "pid": 0})));
+    }
     #[test] fn coedit_strip_prioritizes_waiting_then_active_then_notice() {
         let w = json!({"waiting_unsaved": true, "waiting_doc": "/p/board.kicad_pcb", "active": {"state": "working", "task": "Route USB"}, "seq": 2, "kind": "rebased", "text": "merged"});
         assert_eq!(super::coedit_strip_state(&w, 0), Some(super::CoeditChip::WaitingUnsaved { doc_name: "board.kicad_pcb".into() }));
@@ -4075,10 +4113,10 @@ impl crate::Backplane {
                 AttachStep::Keys => { p.update(cx, |p, cx| { p.edit_keys(cx); if sim { p.open_simulation(cx) } else { p.edit_again(cx) } }); return true }
             }
         }
-        let (hub, infos, hub_open, sends) = (self.tx.clone(), self.screens.kicad_infos.clone(), open_now.to_string(), self.screens.host_sends.clone());
+        let (hub, infos, hub_open, sends, light) = (self.tx.clone(), self.screens.kicad_infos.clone(), open_now.to_string(), self.screens.host_sends.clone(), self.light());
         self.host_retry_watch(cx);
         let closed_key = project.clone();
-        let page = cx.new(move |cx| { let mut p = KicadPane::new(cx, project, root, pid, open, hub_open, hub, why); p.remote_rel = remote_hint; p.host_sends = sends; p.generation = generation; if let Some(v) = infos.values().find(|v| p.matches(v)).cloned() { p.info = v; } if sim { p.override_kind = Some(SIM.into()); } p });
+        let page = cx.new(move |cx| { let mut p = KicadPane::new(cx, project, root, pid, open, hub_open, hub, why); p.light = light; p.remote_rel = remote_hint; p.host_sends = sends; p.generation = generation; if let Some(v) = infos.values().find(|v| p.matches(v)).cloned() { p.info = v; } if sim { p.override_kind = Some(SIM.into()); } p });
         // the warm hand-over's end: the page drawn again without the viewer's picture under the pane
         cx.subscribe(&page, |_, _, _: &PaneShown, cx| cx.notify()).detach();
         // the pane's wanted frame changed (strip click, Ctrl+Tab, KiCad's active frame): repaint the rail without calling back into show_kind
