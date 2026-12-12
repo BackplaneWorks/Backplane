@@ -15,12 +15,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -29,7 +38,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
 // Downloads of files on the hub's machine (docs/file-links.md): a file a reply names (`/file?path=`), a share (`/s/<token>/<name>`) or a Files row
@@ -159,29 +167,44 @@ object Downloads {
         val chooser = Intent.createChooser(i, f.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { c.startActivity(chooser) }.onFailure { DataClient.say(Msg.android_download_noapp) }
     }
-    fun shareFile(c: Context, name: String, bytes: ByteArray) {
-        send(c, name) { bytes.inputStream() }
+    internal fun send(c: Context, f: File) = runCatching {
+        val u = uri(c, f)
+        val i = Intent(Intent.ACTION_SEND).setType(mime(f.name)).putExtra(Intent.EXTRA_STREAM, u)
+            .apply { clipData = android.content.ClipData.newRawUri(f.name, u) }
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val chooser = Intent.createChooser(i, f.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        c.startActivity(chooser)
+    }.isSuccess
+}
+
+internal val LocalShares = staticCompositionLocalOf<ShareRequests> { error("Missing share scope") }
+
+@Composable
+internal fun rememberShares(): ShareRequests {
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    val window = LocalWindowInfo.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val shares = remember(scope, ctx, window, lifecycle) {
+        ShareRequests(scope, { ctx.cacheDir },
+            foreground = { lifecycle.currentState == Lifecycle.State.RESUMED && window.isWindowFocused },
+            failed = { DataClient.say(Msg.android_failed_generic) },
+            handoff = { Downloads.send(ctx, it) })
     }
-    fun send(c: Context, r: DownloadRow) {
-        val f = r.file ?: return
-        send(c, f.name) { f.inputStream() }
-    }
-    private fun send(c: Context, name: String, open: () -> InputStream) {
-        DataClient.scope.launch {
-            // Pin the selected download before suspending: a new download can replace its path.
-            val f = try {
-                open().use { input -> withContext(Dispatchers.IO) { shareSnapshot(c.cacheDir, name, input) } }
-            } catch (_: IOException) {
-                DataClient.say(Msg.android_failed_generic)
-                return@launch
-            }
-            val u = uri(c, f)
-            val i = Intent(Intent.ACTION_SEND).setType(mime(f.name)).putExtra(Intent.EXTRA_STREAM, u)
-                .apply { clipData = android.content.ClipData.newRawUri(f.name, u) }
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            val chooser = Intent.createChooser(i, f.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            runCatching { c.startActivity(chooser) }
-        }
+    // In split screen a window can lose focus without an activity pause.
+    LifecycleResumeEffect(shares, window.isWindowFocused) { onPauseOrDispose { shares.cancel() } }
+    return shares
+}
+
+// The strip survives page changes and closing a preview. Cancel on disposal and
+// re-read the navigation state at handoff in case Back ran before recomposition.
+@Composable
+internal fun ShareOrigin(read: () -> Any?) {
+    val shares = LocalShares.current
+    val origin = read()
+    DisposableEffect(shares, origin) {
+        val leave = shares.enter { read() == origin }
+        onDispose(leave)
     }
 }
 
@@ -192,7 +215,8 @@ private fun mb(n: Long) = when { n < 0 -> "?"; n < 1024 -> "$n B"; n < 1 shl 20 
 fun BoxScope.DownloadStrip() {
     val rows = Downloads.rows
     if (rows.isEmpty()) return
-    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val ctx = LocalContext.current
+    val shares = LocalShares.current
     Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 118.dp, start = 12.dp, end = 12.dp).fillMaxWidth().clip(dShapeCard).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("downloads")) {
         rows.forEach { r ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).testTag("download.${r.name}")) {
@@ -201,8 +225,10 @@ fun BoxScope.DownloadStrip() {
                     when (r.state) {
                         DownloadRow.State.RUN -> { DMono(if (r.total > 0) Msg.android_download_of(mb(r.have), mb(r.total)) else mb(r.have)); Spacer(Modifier.width(10.dp)); DBtn(Msg.common_cancel, false, modifier = Modifier.testTag("download.cancel")) { Downloads.cancel(r.key) } }
                         DownloadRow.State.DONE -> {
-                            DBtn(Msg.android_open, true, modifier = Modifier.testTag("download.open")) { Downloads.open(ctx, r) }; Spacer(Modifier.width(6.dp))
-                            DBtn(Msg.android_download_share, false, modifier = Modifier.testTag("download.share")) { Downloads.send(ctx, r) }; Spacer(Modifier.width(6.dp))
+                            DBtn(Msg.android_open, true, modifier = Modifier.testTag("download.open")) { shares.cancel(); Downloads.open(ctx, r) }; Spacer(Modifier.width(6.dp))
+                            DBtn(Msg.android_download_share, false, modifier = Modifier.testTag("download.share")) {
+                                r.file?.let { f -> shares.send(f.name, { rows.any { it === r } }) { f.inputStream() } }
+                            }; Spacer(Modifier.width(6.dp))
                             DBtn("✕", false, modifier = Modifier.testTag("download.close")) { Downloads.dismiss(r.key) }
                         }
                         DownloadRow.State.FAIL -> {

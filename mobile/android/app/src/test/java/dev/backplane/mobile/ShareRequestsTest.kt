@@ -1,0 +1,164 @@
+package dev.backplane.mobile
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.asCoroutineDispatcher
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.util.concurrent.Executor
+
+class ShareRequestsTest {
+    @get:Rule val cache = TemporaryFolder()
+
+    // Distinct main and IO dispatchers on one queue: drive Back, pause and second
+    // taps between copying and delivering the result without races or sleeps.
+    private val queue = ArrayDeque<Runnable>()
+    private fun dispatcher() = Executor { queue.addLast(it) }.asCoroutineDispatcher()
+    private fun finish() { while (queue.isNotEmpty()) queue.removeFirst().run() }
+    private var foreground = true
+    private var launches = true
+    private var errors = 0
+    private val sent = mutableListOf<File>()
+    private val shares = ShareRequests(CoroutineScope(dispatcher()), { cache.root }, { foreground }, { errors++ },
+        { file -> if (launches) sent.add(file); launches }, dispatcher())
+    private fun sessions() = File(cache.root, "downloads").listFiles().orEmpty().toSet()
+    private fun preview() = shares.send("part.raw") { "preview".byteInputStream() }
+
+    @Test fun leavingPreviewBeforeRecompositionBlocksBothControls() {
+        var path: String? = "part.raw"
+        shares.enter { path == "part.raw" }
+        val download = cache.newFile("part.raw").apply { writeText("row") }
+        for (row in listOf(false, true)) {
+            path = "part.raw"
+            if (row) shares.send(download.name) { download.inputStream() } else preview()
+            queue.removeFirst().run()
+            assertEquals(1, sessions().size)
+            path = null
+            finish()
+            assertTrue(sent.isEmpty())
+            assertTrue(sessions().isEmpty())
+        }
+        assertEquals(0, errors)
+    }
+
+    @Test fun rowSurvivesNavigationButItsRequestDoesNot() {
+        val leave = shares.enter { true }
+        val download = cache.newFile("part.zip").apply { writeText("pinned") }
+        shares.send(download.name) { download.inputStream() }
+        queue.removeFirst().run()
+        leave()
+        shares.enter { true }
+        finish()
+        assertTrue(sent.isEmpty())
+        assertTrue(sessions().isEmpty())
+
+        shares.send(download.name) { download.inputStream() }
+        assertTrue(download.delete())
+        download.writeText("new")
+        finish()
+        assertEquals("pinned", sent.single().readText())
+    }
+
+    @Test fun lossOfFocusAndPauseThenResumeDoNotLaunch() {
+        preview()
+        foreground = false
+        finish()
+        assertTrue(sessions().isEmpty())
+        foreground = true
+        preview()
+        queue.removeFirst().run()
+        shares.cancel() // onPause, then back in the foreground before dispatch
+        finish()
+        assertTrue(sent.isEmpty())
+        assertTrue(sessions().isEmpty())
+        assertEquals(0, errors)
+    }
+
+    @Test fun latestAcrossPreviewAndRowWinsEvenIfFirstCopyHasFinished() {
+        preview()
+        queue.removeFirst().run()
+        val row = cache.newFile("part.raw").apply { writeText("row") }
+        shares.send(row.name) { row.inputStream() }
+        finish()
+        assertEquals("row", sent.single().readText())
+        assertEquals(setOf(sent.single().parentFile), sessions())
+
+        var present = true
+        shares.send(row.name, { present }) { row.inputStream() }
+        present = false
+        finish()
+        assertEquals(1, sent.size)
+        assertEquals(setOf(sent.single().parentFile), sessions())
+    }
+
+    @Test fun cancellingMidCopyStopsReadingAndDeletesPartialFile() {
+        var reads = 0
+        shares.send("part.zip") {
+            object : ByteArrayInputStream(ByteArray(1024 * 1024)) {
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    reads++
+                    shares.cancel()
+                    return super.read(b, off, len)
+                }
+            }
+        }
+        finish()
+        assertEquals(1, reads)
+        assertTrue(sent.isEmpty())
+        assertTrue(sessions().isEmpty())
+        assertEquals(0, errors)
+    }
+
+    @Test fun failedLaunchAndFailedOpenKeepOnlyEarlierGrant() {
+        preview()
+        finish()
+        launches = false
+        preview()
+        finish()
+        preview() // even a second tap that fails to open supersedes this one
+        shares.send("missing") { throw IOException() }
+        finish()
+        assertEquals(2, errors)
+        assertEquals(setOf(sent.single().parentFile), sessions())
+        assertEquals("preview", sent.single().readText())
+    }
+
+    @Test fun identicalRetriesShareStorageButNeverReuseGrantedPaths() {
+        preview()
+        finish()
+        val row = cache.newFile("part.raw").apply { writeText("preview") }
+        shares.send(row.name) { row.inputStream() }
+        finish()
+        assertNotEquals(sent[0], sent[1])
+        val links = runCatching { Files.createLink(File(cache.root, "probe").toPath(), row.toPath()) }.isSuccess
+        if (links) assertTrue(Files.isSameFile(sent[0].toPath(), sent[1].toPath()))
+        row.writeText("changed")
+        shares.send(row.name) { row.inputStream() }
+        finish()
+        assertFalse(Files.isSameFile(sent[1].toPath(), sent[2].toPath()))
+        assertEquals(listOf("preview", "preview", "changed"), sent.map { it.readText() })
+        assertEquals(listOf("part.raw", "part.raw", "part.raw"), sent.map { it.name })
+    }
+
+    @Test fun losingPreviousCopyBeforeLinkFallsBackToTheFullStream() {
+        val bytes = ByteArray(300_001) { it.toByte() }
+        val first = shareSnapshot(cache.root, "part.raw", bytes.inputStream())
+        val retry = object : ByteArrayInputStream(bytes) {
+            override fun reset() {
+                super.reset()
+                assertTrue(first.delete()) // simulate cache eviction just after comparing
+            }
+        }
+        val file = shareSnapshot(cache.root, first.name, retry, first)
+        assertArrayEquals(bytes, file.readBytes())
+    }
+}
