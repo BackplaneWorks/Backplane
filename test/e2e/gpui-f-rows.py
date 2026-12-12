@@ -3,7 +3,7 @@
 real X input through XTest (test/cef/xinput.py), a real clipboard (xclip). A check passes from what the hub logged, what the client reported (GPUI_METRIC lines) or pixels
 on a screenshot; never from the driver's own say-so. Frame budgets are not judged here: llvmpipe is software rendering (see docs/e2e/MATRIX.md).
 usage: gpui-f-rows.py CLIENT_BIN HUB_BIN ASSETS_DIR OUT [PORT] [DISPLAY_N] [rows...]   -> OUT/rows.json, OUT/shots/*.png, one line per check
-env: ROWS_SCREEN (the screen and so the window, default 1440x900) XVFB (default ~/.cache/xvfb-root/usr/bin/Xvfb) XVFB_LIB (its libraries)"""
+env: ROWS_SCREEN (the screen and so the window, default 1440x900) ROWS_VK_ICD (a Vulkan ICD file instead of the system lavapipe) XVFB (default ~/.cache/xvfb-root/usr/bin/Xvfb) XVFB_LIB (its libraries)"""
 import os, sys, json, time, shutil, subprocess, tempfile, glob, re, signal
 CLIENT, HUB, ASSETS, OUT = [os.path.abspath(a) for a in sys.argv[1:5]]
 PORT = int(sys.argv[5]) if len(sys.argv) > 5 else 3891
@@ -72,7 +72,7 @@ xenv = dict(env, LD_LIBRARY_PATH=XLIB) if XLIB else dict(env)
 spawn([XV, DISP, '-screen', '0', os.environ.get('ROWS_SCREEN', '1440x900') + 'x24', '-nolisten', 'tcp', '-xkbdir', '/usr/share/X11/xkb'], 'xvfb.log', xenv); time.sleep(2)
 open(P('i3.conf'), 'w').write('font pango:monospace 8\nnew_window none\nfor_window [class=".*"] border none\ndefault_border none\nhide_edge_borders both\nipc-socket %s/i3.sock\n' % RUN)
 denv = dict(env, DISPLAY=DISP); spawn(['i3', '-c', P('i3.conf')], 'i3.log', denv); time.sleep(1)
-cenv = dict(denv, VK_ICD_FILENAMES=(sorted(glob.glob('/usr/share/vulkan/icd.d/lvp_icd*.json')) or ['/usr/share/vulkan/icd.d/lvp_icd.json'])[0], LP_NUM_THREADS='2', BACKPLANE_GPUI_ASSETS=ASSETS, BACKPLANE_GPUI_RECTS='1', BACKPLANE_SAVE_TEST_FILE=P('saved.png'))
+cenv = dict(denv, VK_ICD_FILENAMES=os.environ.get('ROWS_VK_ICD') or (sorted(glob.glob('/usr/share/vulkan/icd.d/lvp_icd*.json')) or ['/usr/share/vulkan/icd.d/lvp_icd.json'])[0], LP_NUM_THREADS='2', BACKPLANE_GPUI_ASSETS=ASSETS, BACKPLANE_GPUI_RECTS='1', BACKPLANE_SAVE_TEST_FILE=P('saved.png'))
 open(P('script.json'), 'w').write('[{"select":0},{"wait":3000000}]')
 client = spawn([CLIENT, '--url', 'http://127.0.0.1:%d' % PORT, '--token-file', P('home/token'), '--script', P('script.json'), '--exit-after', '3000'], 'client.log', cenv)
 time.sleep(6)

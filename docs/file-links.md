@@ -59,6 +59,12 @@ spelling, at most 32. `open` is `view` when Backplane's viewers draw the file (b
   and then offers to open it.
 For a thread of another machine (`<link>~<id>`), the request adds `thread=<that id>`.
 
+**Dragging a link out (desktop, Linux).** A file link the hub lists for its message, on this computer's hub, can be dragged out of the window
+as the file itself (`text/uri-list`): pressed and moved past 6 px it starts the system's drag and drop (`native/gpui/src/filedrag.rs`), and
+the file drops into a file manager, a browser's upload, a chat or Backplane's own composer. A click without moving still opens it. The window
+is an X11 one, so the drag is XDND; under Hyprland, which does not carry X11 drags to Wayland programs, it is a Wayland drag started by a
+connection of the client's own. macOS and Windows: not yet (the drag selects text there). E2E: `test/e2e/gpui-file-drag.py` (F28).
+
 ## Shares (MCP tool `file_share {path, expires?, tailnet?}`)
 A share is for opening a file outside Backplane's clients (another app, a browser on any device of the tailnet). It returns `{id, link, name,
 size, expires}`. `link` is `/s/<token>/<name>`: an agent writes it in a message and every client opens it against its hub. With
