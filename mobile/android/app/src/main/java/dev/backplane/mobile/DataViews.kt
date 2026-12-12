@@ -490,6 +490,7 @@ internal fun PhotoTools(
     say: (String) -> Unit,
     tag: String,
     onVideos: ((List<android.net.Uri>) -> Unit)? = null,
+    buttonSize: androidx.compose.ui.unit.Dp = 40.dp,
     more: @Composable (close: () -> Unit) -> Unit = {},
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current; val scope = rememberCoroutineScope()
@@ -524,7 +525,7 @@ internal fun PhotoTools(
     var attachMenu by remember { mutableStateOf(false) }
     var drawing by remember { mutableStateOf(false) }
     if (drawing) DrawPadSheet({ drawing = false }) { pending.add(it); say("") }
-    Box(Modifier.size(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { if (DataClient.canSendImages) attachMenu = true else say(Msg.android_pictures_old) }.testTag("$tag.attach"), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(buttonSize).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { if (DataClient.canSendImages) attachMenu = true else say(Msg.android_pictures_old) }.testTag("$tag.attach"), contentAlignment = Alignment.Center) {
         Icon(Icons.Default.AttachFile, Msg.composer_attach, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
         DropdownMenu(attachMenu, { attachMenu = false }) {
             DropdownMenuItem({ Text(Msg.android_photo_choose, fontFamily = BpUi) }, { attachMenu = false; pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }, Modifier.testTag("$tag.attach.pick"), leadingIcon = { Icon(Icons.Default.Image, null) })
@@ -534,7 +535,7 @@ internal fun PhotoTools(
             more { attachMenu = false }
         }
     }
-    Box(Modifier.size(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { if (DataClient.canSendImages) drawing = true else say(Msg.android_pictures_old) }.testTag("$tag.draw"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Draw, Msg.draw_title, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
+    Box(Modifier.size(buttonSize).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { if (DataClient.canSendImages) drawing = true else say(Msg.android_pictures_old) }.testTag("$tag.draw"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Draw, Msg.draw_title, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
 }
 
 /** The pictures waiting to go with a message: a tap on one drops it; the × in its corner says so (square, as iOS's xmark on the same thumbnails). */
@@ -555,8 +556,9 @@ internal fun PendingPics(pending: androidx.compose.runtime.snapshots.SnapshotSta
 internal fun FileChip(name: String, modifier: Modifier = Modifier, remove: (() -> Unit)? = null) {
     Row(modifier.clip(dShape).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(start = 8.dp, end = if (remove == null) 10.dp else 2.dp).heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Description, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-        DMono(name, dcs.onSurface, 12, Modifier.widthIn(max = 220.dp))
-        if (remove != null) Box(Modifier.size(32.dp).clickable(onClick = remove).testTag("thread.pending.file.remove"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, Msg.common_remove, tint = dcs.onSurfaceVariant, modifier = Modifier.size(14.dp)) }
+        val label = if (remove == null) Modifier else Modifier.weight(1f, fill = false)
+        DMono(name, dcs.onSurface, 12, label.widthIn(max = 220.dp))
+        if (remove != null) Box(Modifier.size(48.dp).clickable(onClick = remove).testTag("thread.pending.file.remove"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, Msg.common_remove, tint = dcs.onSurfaceVariant, modifier = Modifier.size(14.dp)) }
     }
 }
 
@@ -1488,12 +1490,17 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         if (imeWasUp && !imeUp) hintsDismissed = true
         imeWasUp = imeUp
     }
-    Column(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+    val planMode = effectivePlanMode(thread)
+    val planActive = planMode?.isActive == true
+    val planTint = planModeTint(planMode)
+    val planPrimary = planMode?.phase in setOf("armed", "planning", "pending")
+    var planMenu by remember { mutableStateOf(false) }
+    ThreadLayout(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
         if (event.key == Key.Escape && event.type == KeyEventType.KeyDown && !hintsDismissed && mentionToken(field) != null) {
             hintsDismissed = true
             true
         } else false
-    }) {
+    }, header = {
         DBar(
             thread?.title ?: "",
             back,
@@ -1517,7 +1524,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             key(DataClient.usingKey, bot.id) { BotTasksPanel(bot.id, thread?.state) }
         }
         PushBar(id, all)
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("thread.list"), state = state, contentPadding = PaddingValues(vertical = 8.dp)) {
+    }, history = {
+        LazyColumn(Modifier.fillMaxSize().testTag("thread.list"), state = state, contentPadding = PaddingValues(vertical = 8.dp)) {
             if (DataClient.older[id] != null) item("older") { Box(Modifier.fillMaxWidth().clickable { DataClient.loadOlder(id) }.padding(10.dp), contentAlignment = Alignment.Center) { DMono(Msg.android_load_earlier, dfaint) } }
             items(rows, key = { it.id }) { r ->
                 Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
@@ -1531,25 +1539,20 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             if (list.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
             if (thread?.state == "working") item("working") { WorkingRow() }
         }
-        DLine()
-        if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
-        review?.let { r -> ReviewBar(r, !reviewing) { if (!reviewing) { reviewing = true; scope.launch { try { review = DataClient.reviewSet(id, r.value) } catch (e: Exception) { notice = e.message ?: "" } finally { reviewing = false } } } } }
-        order?.let { OrderCard(it) }
+    }, panels = {
         if (!hintsDismissed) MentionPopup(field, id) { DataClient.setField(id, it, typed = false) }
-        DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
         if (queue.isNotEmpty()) {
             // A remote send may label the recipient with the machine's name. The bot directory identifies the bot by this exact thread.
             val recipient = DataClient.bots.firstOrNull { it.thread == id }?.name
             QueueStrip(id, queue, recipient) { put(if (draft.isBlank()) it else draft.trimEnd() + "\n\n" + it) }
         }
+        if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
+        review?.let { r -> ReviewBar(r, !reviewing) { if (!reviewing) { reviewing = true; scope.launch { try { review = DataClient.reviewSet(id, r.value) } catch (e: Exception) { notice = e.message ?: "" } finally { reviewing = false } } } } }
+        order?.let { OrderCard(it) }
+        DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
         val asked = DataClient.secretAsks[id]?.firstOrNull()
         if (box != null || asked != null) SecretBox(id, box ?: asked?.name ?: "", asked?.takeIf { box == null || it.name == box }, { box = null })
-        val planMode = effectivePlanMode(thread)
-        val planActive = planMode?.isActive == true
-        val planTint = planModeTint(planMode)
-        val planPrimary = planMode?.phase in setOf("armed", "planning", "pending")
-        var planMenu by remember { mutableStateOf(false) }
-        ThreadComposer(previews = {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (notice.isNotEmpty()) DMono(Tr.t(notice), dwarn, 12)
             existing?.let { dir -> DBtn(Msg.android_hub_cmd_project_existing, false, true, Modifier.testTag("thread.project.existing")) { scope.launch { try { DataClient.addProject(dir); existing = null; notice = ""; put("") } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } } }
             thread?.mark?.let { m -> DMono(Tr.t(m.runs) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag("thread.runs")) }
@@ -1557,16 +1560,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 DMono(Tr.t(it), dcs.error, 12, Modifier.testTag("thread.refused"))
                 if (DNoProvider.isSendError(it)) DBtn(Msg.provider_notice_button, false, true, Modifier.testTag("thread.refused.accounts")) { DataClient.openAccounts = true }
             }
-            PendingPics(pending, "thread")
-            if (pendingFiles.isNotEmpty() || uploading.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                pendingFiles.toList().forEach { f ->
-                    if (VideoMedia.isVideoName(f.name)) VideoChip(f, Modifier.testTag("thread.pending.video")) { pendingFiles.remove(f) }
-                    else FileChip(f.name, Modifier.testTag("thread.pending.file")) { pendingFiles.remove(f) }
-                }
-                if (uploading.isNotEmpty()) DMono(Msg.gpui_attach_uploading(uploading), dfaint, 12, Modifier.testTag("thread.pending.uploading"))
-            }
             if (dictate) VoiceStrip(id)
-            DataClient.replying[id]?.let { r -> ReplyStrip(r, go = { jump(r.id, true) }) { DataClient.dropReply(id) } }
             if (planMode != null && planActive) {
                 Row(
                     Modifier.fillMaxWidth().clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, planTint.copy(alpha = 0.45f)), dShape).padding(horizontal = 8.dp, vertical = 5.dp).testTag("thread.plan.banner"),
@@ -1597,22 +1591,57 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     }
                 }
             }
-        }, editor = {
-            // Reply on a message: the strip over the box (who wrote it, its first line; a tap goes to it, × drops it), and the box takes the keyboard
-            val replyBox = remember { androidx.compose.ui.focus.FocusRequester() }
-            val replyAt = DataClient.replyFocus; LaunchedEffect(replyAt) { if (replyAt > 0 && id in DataClient.replying) runCatching { replyBox.requestFocus() } }
-            ComposerField(id, field, { DataClient.setField(id, it) }, if (id.contains('~')) Msg.native_bot_message else Msg.android_composer_hint, Modifier.focusRequester(replyBox).testTag("thread.composer"), 6, if (planActive) planTint else dcs.primary)
-        }) {
             thread?.memory?.let { MemoryBar(it) }
-            // the context & usage meter over the composer: tapping opens the Usage & Models sheet
-            thread?.ctxPct?.takeIf { it >= 0 }?.let { pct ->
-                val tone = if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.primary
-                Row(
-                    // The 8 dp gaps leave room for the 48 dp touch targets of Usage and the actions below.
-                    Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable { usageOpen = true }.testTag("thread.ctx"),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+        }
+    }, outgoing = {
+        val reply = DataClient.replying[id]
+        val count = pending.size + pendingFiles.size
+        val attachments = count > 0 || uploading.isNotEmpty()
+        if (reply != null || attachments) Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (reply != null) Box(Modifier.weight(1f)) {
+                ReplyStrip(reply, go = { jump(reply.id, true) }) { DataClient.dropReply(id) }
+            }
+            if (attachments) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                // Keep the count in sight even while inspecting or removing a later chip.
+                if (count > 1 || count > 0 && uploading.isNotEmpty()) {
+                    Icon(Icons.Default.AttachFile, Msg.composer_attach, tint = dfaint, modifier = Modifier.size(16.dp))
+                    DMono(count.toString(), dfaint, 11, Modifier.padding(end = 4.dp).testTag("thread.pending.count"))
+                }
+                BoxWithConstraints(Modifier.weight(1f)) {
+                    val chip = Modifier.widthIn(max = maxWidth.coerceAtLeast(96.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        pending.toList().forEach { b ->
+                            Box(Modifier.size(48.dp).testTag("thread.pending")) {
+                                Box(Modifier.fillMaxSize().clickable { pending.remove(b) }.testTag("thread.pending.remove"), contentAlignment = Alignment.Center) {
+                                    Pic(b, 48)
+                                    Icon(Icons.Default.Close, Msg.ios_picture_remove, tint = dcs.onSurface,
+                                        modifier = Modifier.align(Alignment.TopEnd).size(18.dp).background(dcs.surfaceContainerHigh))
+                                }
+                            }
+                        }
+                        pendingFiles.toList().forEach { f ->
+                            if (VideoMedia.isVideoName(f.name)) VideoChip(f, chip.testTag("thread.pending.video")) { pendingFiles.remove(f) }
+                            else FileChip(f.name, chip.testTag("thread.pending.file")) { pendingFiles.remove(f) }
+                        }
+                        if (uploading.isNotEmpty()) DMono(Msg.gpui_attach_uploading(uploading), dfaint, 12, Modifier.testTag("thread.pending.uploading"))
+                    }
+                }
+            }
+        }
+    }, voice = {
+        if (dictate) VoiceControls(id)
+    }, editor = {
+        // Reply on a message: the strip over the box (who wrote it, its first line; a tap goes to it, × drops it), and the box takes the keyboard
+        val replyBox = remember { androidx.compose.ui.focus.FocusRequester() }
+        val replyAt = DataClient.replyFocus; LaunchedEffect(replyAt) { if (replyAt > 0 && id in DataClient.replying) runCatching { replyBox.requestFocus() } }
+        ComposerField(id, field, { DataClient.setField(id, it) }, if (id.contains('~')) Msg.native_bot_message else Msg.android_composer_hint, Modifier.focusRequester(replyBox).testTag("thread.composer"), 6, if (planActive) planTint else dcs.primary)
+    }, usage = {
+        thread?.ctxPct?.takeIf { it >= 0 }?.let { pct ->
+            val tone = if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.primary
+            BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp).clickable { usageOpen = true }.testTag("thread.ctx"), contentAlignment = Alignment.Center) {
+                if (maxWidth < 96.dp) {
+                    Icon(Icons.Default.PieChart, Tr.t("Usage") + " · " + Msg.android_ctx_pct(pct), tint = tone)
+                } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.width(48.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(dcs.outlineVariant)) {
                         Box(Modifier.fillMaxHeight().fillMaxWidth((pct.coerceIn(0, 100)) / 100f).background(tone))
                     }
@@ -1621,89 +1650,69 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     DMono(Tr.t("Usage") + " ›", dcs.onSurfaceVariant, 11)
                 }
             }
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) ModelChip(thread.chip.ifEmpty { "${thread.provider} / ${thread.model.ifEmpty { Msg.common_default }}" }, "thread.model", Modifier.weight(1f), provider = thread.provider) { models = true } else Spacer(Modifier.weight(1f))
-                if (DataClient.has("plan") && planMode != null) {
-                    val pcol = if (planActive) planTint else dcs.onSurfaceVariant
-                    Box(
-                        Modifier.height(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, if (planActive) planTint else dcs.outlineVariant), dShape)
-                            .combinedClickable(
-                                onClick = {
-                                    val nxt = nextPlanModeCycle(planMode)
-                                    scope.launch { runCatching { DataClient.setPlanMode(id, nxt) } }
-                                },
-                                onLongClick = { planMenu = true },
-                            )
-                            .padding(horizontal = 8.dp).testTag("thread.plan.toggle"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Default.Checklist, Msg.gpui_planmode_tip, tint = pcol, modifier = Modifier.size(16.dp))
-                            DMono(if (planActive) planPhaseLabel(planMode) else Msg.gpui_mgmt_plan_tab, pcol, 10, bold = planActive)
-                        }
-                        DropdownMenu(planMenu, { planMenu = false }) {
-                            DropdownMenuItem({ Text(Msg.settings_lang_off, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.OFF) } } })
-                            DropdownMenuItem({ Text(Msg.gpui_planmode_scope_once, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.ONCE) } } })
-                            DropdownMenuItem({ Text(Msg.gpui_planmode_scope_always, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.ALWAYS) } } })
-                        }
-                    }
+        }
+    }, tools = { compact ->
+        if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) {
+            val label = thread.chip.ifEmpty { "${thread.provider} / ${thread.model.ifEmpty { Msg.common_default }}" }
+            ModelChip(label, "thread.model", Modifier.height(48.dp).widthIn(min = 48.dp, max = if (compact) 48.dp else 96.dp), provider = thread.provider) { models = true }
+        }
+        if (DataClient.has("plan") && planMode != null) {
+            val pcol = if (planActive) planTint else dcs.onSurfaceVariant
+            Box(
+                Modifier.height(48.dp).widthIn(min = 48.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, if (planActive) planTint else dcs.outlineVariant), dShape)
+                    .combinedClickable(
+                        onClick = {
+                            val nxt = nextPlanModeCycle(planMode)
+                            scope.launch { runCatching { DataClient.setPlanMode(id, nxt) } }
+                        },
+                        onLongClick = { planMenu = true },
+                    )
+                    .padding(horizontal = 8.dp).testTag("thread.plan.toggle"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Default.Checklist, Msg.gpui_planmode_tip, tint = pcol, modifier = Modifier.size(16.dp))
+                    if (!compact) DMono(if (planActive) planPhaseLabel(planMode) else Msg.gpui_mgmt_plan_tab, pcol, 10, bold = planActive)
                 }
-                PhotoTools(pending, { notice = it }, "thread", onVideos = { uploadVideos(it) }) { close -> DropdownMenuItem({ Text(Msg.android_attach_file, fontFamily = BpUi) }, { close(); pickFile.launch(arrayOf("*/*")) }, Modifier.testTag("thread.attach.file"), leadingIcon = { Icon(Icons.Default.Description, null) }) }
-                if (dictate && (DataVoice.always || DataVoice.alwaysWanted)) AlwaysPill()
-                if (dictate) MicChip(DataVoice.on(id), held = { begins -> DataVoice.held(id, begins) { if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id) else micAsk.launch(android.Manifest.permission.RECORD_AUDIO) } }) {
-                    if (DataVoice.on(id) || androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id)
-                    else micAsk.launch(android.Manifest.permission.RECORD_AUDIO)
-                }
-                val blank = draft.isBlank() && pending.isEmpty() && pendingFiles.isEmpty()
-                if (running && blank) DBtn(Msg.composer_stop, false, modifier = Modifier.height(40.dp).testTag("thread.stop"), danger = true) { DataClient.interrupt(id) }
-                else DBtn(word?.label?.let(Tr::t) ?: (if (planPrimary) Msg.gpui_mgmt_plan_tab else Msg.composer_send), true, !blank && uploading.isEmpty(), Modifier.height(40.dp).testTag("thread.send")) {
-                    notice = ""; existing = null
-                    // sent: the keyboard goes away, so the reply has the screen (a tap on the box brings it back)
-                    // (focus first: the keyboard's word in progress is committed before the box empties, never after it)
-                    if (word == null) { val text = draft; focus.clearFocus(); val spoken = if (dictate && pending.isEmpty()) DataVoice.dictated(id) else null; if (dictate) DataVoice.sent(id); DataClient.send(id, text, pending.toList(), voice = spoken, reply = DataClient.replying[id], files = pendingFiles.toList()); pending.clear(); pendingFiles.clear(); stick = true }
-                    // a command of the composer: the hub runs it; a refusal leaves the draft and says why
-                    else { val text = draft.trim(); scope.launch { try {
-                        val r = DataClient.runCommand(id, text)
-                        when (r.optString("kind")) {
-                            "edit" -> put(r.optString("text"))
-                            "secret" -> { box = r.optString("name"); put("") }
-                            "intent" -> { notice = Msg.intent_saved; put("") }
-                            // /project: alone, the Add project screen; made, its first thread opens; a folder that holds something, Add existing under the reason
-                            "project" -> { put(""); DataClient.openAddProject = true }
-                            // /project <repository address> [message]: Add project's Clone from git on it, the message kept for its first thread
-                            "clone" -> { put(""); Clones.ask = CloneAsk(r.optString("repo"), r.optString("text")) }
-                            "made" -> { put(""); notice = r.optString("note"); r.optString("thread").takeIf { it.isNotEmpty() }?.let { DataClient.linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it) } }
-                            "exists" -> { notice = r.optString("error"); existing = r.optString("path") }
-                            else -> put("")
-                        }
-                    } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } }
+                DropdownMenu(planMenu, { planMenu = false }) {
+                    DropdownMenuItem({ Text(Msg.settings_lang_off, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.OFF) } } })
+                    DropdownMenuItem({ Text(Msg.gpui_planmode_scope_once, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.ONCE) } } })
+                    DropdownMenuItem({ Text(Msg.gpui_planmode_scope_always, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.ALWAYS) } } })
                 }
             }
         }
-    }
-}
-
-/** Measure actions first. Even a tall attachment or reply leaves room for the editor, and both can scroll independently. */
-@Composable
-private fun ThreadComposer(
-    previews: @Composable ColumnScope.() -> Unit,
-    editor: @Composable () -> Unit,
-    actions: @Composable ColumnScope.() -> Unit,
-) {
-    val gap = Arrangement.spacedBy(8.dp)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = gap) {
-        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f, fill = false)) {
-            val previewLimit = (maxHeight - composerMinHeight).coerceAtLeast(0.dp)
-            Column {
-                Column(Modifier.fillMaxWidth().heightIn(max = previewLimit).verticalScroll(rememberScrollState()), verticalArrangement = gap) {
-                    previews()
-                    Spacer(Modifier.height(0.dp)) // a trailing gap only when there is a preview
-                }
-                editor()
-            }
+        PhotoTools(pending, { notice = it }, "thread", onVideos = { uploadVideos(it) }, buttonSize = 48.dp) { close -> DropdownMenuItem({ Text(Msg.android_attach_file, fontFamily = BpUi) }, { close(); pickFile.launch(arrayOf("*/*")) }, Modifier.testTag("thread.attach.file"), leadingIcon = { Icon(Icons.Default.Description, null) }) }
+        if (dictate && (DataVoice.always || DataVoice.alwaysWanted)) AlwaysPill()
+        if (dictate) MicChip(DataVoice.on(id), held = { begins -> DataVoice.held(id, begins) { if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id) else micAsk.launch(android.Manifest.permission.RECORD_AUDIO) } }) {
+            if (DataVoice.on(id) || androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id)
+            else micAsk.launch(android.Manifest.permission.RECORD_AUDIO)
         }
-        actions()
-    }
+    }, send = {
+        val blank = draft.isBlank() && pending.isEmpty() && pendingFiles.isEmpty()
+        if (running && blank) DBtn(Msg.composer_stop, false, modifier = Modifier.height(48.dp).widthIn(min = 48.dp).testTag("thread.stop"), danger = true) { DataClient.interrupt(id) }
+        else DBtn(word?.label?.let(Tr::t) ?: (if (planPrimary) Msg.gpui_mgmt_plan_tab else Msg.composer_send), true, !blank && uploading.isEmpty(), Modifier.height(48.dp).widthIn(min = 48.dp).testTag("thread.send")) {
+            notice = ""; existing = null
+            // sent: the keyboard goes away, so the reply has the screen (a tap on the box brings it back)
+            // (focus first: the keyboard's word in progress is committed before the box empties, never after it)
+            if (word == null) { val text = draft; focus.clearFocus(); val spoken = if (dictate && pending.isEmpty()) DataVoice.dictated(id) else null; if (dictate) DataVoice.sent(id); DataClient.send(id, text, pending.toList(), voice = spoken, reply = DataClient.replying[id], files = pendingFiles.toList()); pending.clear(); pendingFiles.clear(); stick = true }
+            // a command of the composer: the hub runs it; a refusal leaves the draft and says why
+            else { val text = draft.trim(); scope.launch { try {
+                val r = DataClient.runCommand(id, text)
+                when (r.optString("kind")) {
+                    "edit" -> put(r.optString("text"))
+                    "secret" -> { box = r.optString("name"); put("") }
+                    "intent" -> { notice = Msg.intent_saved; put("") }
+                    // /project: alone, the Add project screen; made, its first thread opens; a folder that holds something, Add existing under the reason
+                    "project" -> { put(""); DataClient.openAddProject = true }
+                    // /project <repository address> [message]: Add project's Clone from git on it, the message kept for its first thread
+                    "clone" -> { put(""); Clones.ask = CloneAsk(r.optString("repo"), r.optString("text")) }
+                    "made" -> { put(""); notice = r.optString("note"); r.optString("thread").takeIf { it.isNotEmpty() }?.let { DataClient.linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it) } }
+                    "exists" -> { notice = r.optString("error"); existing = r.optString("path") }
+                    else -> put("")
+                }
+            } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } }
+        }
+    })
 }
 
 /** A run of tool calls as one line (the desktop's fold row): a tap opens it, each call a line of its own. */
@@ -1803,13 +1812,14 @@ private fun SecretBox(tid: String, name0: String, asked: DataClient.SecretAsk?, 
 /** Reply's strip over the composer (the desktop's `reply-strip`): who wrote the message and its first line; a tap goes to it, × drops the reply. */
 @Composable
 private fun ReplyStrip(r: DReplyRef, go: () -> Unit, drop: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).testTag("thread.reply.strip"), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(2.dp).fillMaxHeight().background(dcs.primary))
-        Column(Modifier.weight(1f).clickable(onClick = go).padding(horizontal = 8.dp, vertical = 4.dp)) {
-            DMono(if (ReplyDraft.mine(r)) Msg.secret_you else Msg.model_col_agent, dcs.primary, 11, bold = true)
-            DMono(Msg.gpui_b_replying_to(ReplyDraft.firstLine(r.text)), dcs.onSurfaceVariant, 11, lines = 1)
+    Row(Modifier.fillMaxWidth().height(48.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).testTag("thread.reply.strip"), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).fillMaxHeight().clickable(onClick = go).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val who = if (ReplyDraft.mine(r)) Msg.secret_you else Msg.model_col_agent
+            val line = ReplyDraft.firstLine(r.text)
+            Icon(Icons.AutoMirrored.Filled.Reply, Msg.gpui_b_replying_to(who), tint = dcs.primary, modifier = Modifier.size(16.dp))
+            DMono("$who · $line", dcs.onSurfaceVariant, 11, Modifier.horizontalScroll(rememberScrollState()))
         }
-        IconButton(onClick = drop, modifier = Modifier.size(36.dp).testTag("thread.reply.drop")) { Icon(Icons.Default.Close, Msg.reply_cancel, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
+        IconButton(onClick = drop, modifier = Modifier.size(48.dp).testTag("thread.reply.drop")) { Icon(Icons.Default.Close, Msg.reply_cancel, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
     }
 }
 

@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -339,14 +340,14 @@ fun MentionPopup(field: TextFieldValue, thread: String, pick: (TextFieldValue) -
     var items by remember(thread, token.start, token.sigil) { mutableStateOf<List<DataClient.Mention>>(emptyList()) }
     LaunchedEffect(thread, token) { items = runCatching { DataClient.mentions(q, sigil, if (sigil == "$") thread else "") }.getOrDefault(emptyList()) }
     if (items.isEmpty()) return
-    Column(Modifier.fillMaxWidth().heightIn(max = 176.dp).clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("mentions").verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("mentions")) {
         items.forEach { it ->
             Row(Modifier.fillMaxWidth().clickable {
                 // a picked word is a pill at once: the hub offered it, so it names something (a skill: one the agent has)
                 DataClient.pillPicked(thread, it)
                 val word = it.word.ifEmpty { it.sigil + (if (it.sigil in listOf("@", "#", "&")) it.label else it.id) }
                 pick(token.complete(draft, word))
-            }.heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            }.heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 // a skill's row: its name whole, then as much of its description as fits
                 if (it.sigil == "$") { DMono(it.label, dcs.onSurface, 12); Spacer(Modifier.width(10.dp)); DMono(it.detail, modifier = Modifier.weight(1f)) }
                 else { DMono(it.sigil + it.label, dcs.onSurface, 12, Modifier.weight(1f)); DMono(Tr.t(it.detail)) }
@@ -505,7 +506,7 @@ fun FindInThread(tid: String, close: () -> Unit, go: (String) -> Unit) {
 fun QueueStrip(tid: String, rows: List<QRow>, recipient: String?, edit: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var err by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("thread.queue"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(start = 12.dp, top = 6.dp, end = 12.dp).testTag("thread.queue"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         rows.forEach { r ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (r.delivery == null) {
@@ -514,15 +515,16 @@ fun QueueStrip(tid: String, rows: List<QRow>, recipient: String?, edit: (String)
                 }
                 DMono(r.shownText(), dcs.onSurface, 12, Modifier.weight(1f))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
                 r.buttons.filter { it.action != "q-up" }.forEach { b ->
                     // q-* the hub's queue, o-* its far outbox, u-* this phone's own outbox (Outbox.kt; never sent to the hub)
-                    DMono(r.buttonLabel(b), if (b.action == "q-steer") dcs.primary else if (b.action.endsWith("-remove")) dcs.error else dcs.onSurfaceVariant, 12,
-                        Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { scope.launch { try {
+                    Box(Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { scope.launch { try {
                             val t = if (Outbox.isOwn(b.action)) DataClient.outboxAct(b) else DataClient.queueAct(tid, b)
                             if (b.action.endsWith("-edit") && t.isNotEmpty()) edit(t); err = ""
                         } catch (e: Exception) { err = e.message ?: "" } } }
-                            .padding(horizontal = 10.dp, vertical = 5.dp).testTag("queue.${b.action}"), bold = b.action == "q-steer")
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 10.dp).testTag("queue.${b.action}"), contentAlignment = Alignment.Center) {
+                        DMono(r.buttonLabel(b), if (b.action == "q-steer") dcs.primary else if (b.action.endsWith("-remove")) dcs.error else dcs.onSurfaceVariant, 12, bold = b.action == "q-steer")
+                    }
                 }
             }
             r.delivery?.line(recipient)?.let { line ->

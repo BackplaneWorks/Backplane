@@ -290,7 +290,9 @@ internal fun ComposerField(tid: String, v: TextFieldValue, on: (TextFieldValue) 
         modifier = modifier.fillMaxWidth().heightIn(min = composerMinHeight).clip(dShape).background(dview).border(dFieldLine(line, focused), dShape)
             .onFocusChanged { focused = it.isFocused },
         decorationBox = { inner ->
-            Box(Modifier.padding(10.dp), contentAlignment = Alignment.CenterStart) {
+            // Even at a large font scale, leave room for a full line in the minimum-height field.
+            val inset = ((composerMinHeight - tallest / lines) / 2).coerceIn(0.dp, 10.dp)
+            Box(Modifier.padding(horizontal = 10.dp, vertical = inset), contentAlignment = Alignment.CenterStart) {
                 if (v.text.isEmpty()) Text(hint, color = dfaint, fontFamily = BpUi, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Box(Modifier.fillMaxWidth().heightIn(max = tallest).verticalScroll(scroll).drawBehind { layout?.let { drawPills(it, pills) } }) {
                     inner()
