@@ -1,13 +1,158 @@
 //! The desk's side of alerts: the window tells the hub which thread it shows and whether
 //! it has the focus (`desk.look`) when either changes and at most once a minute while focused; a `{"t":"notify"}` frame the hub sends to the desk used
-//! last becomes a desktop notification (`notify-send`, or the program BACKPLANE_GPUI_NOTIFY_CMD names: a test sets it to record the call).
+//! last becomes a native desktop notification (Windows 10/11 WinRT toast, macOS Notification Center via `osascript`, Linux `notify-send`, or the program
+//! `BACKPLANE_GPUI_NOTIFY_CMD` names for tests and custom setups).
 use crate::{hub::Command, Backplane};
 use gpui::{Context, Window};
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
 pub const BEAT_S: u64 = 30;
 pub const INTERACT_THROTTLE_MS: u64 = 15_000;
+
+/// Per-user Windows AppUserModelID registered under `HKCU\Software\Classes\AppUserModelId` so unpackaged
+/// Win32 builds show native Action Center toasts titled "Backplane" and can dismiss answered asks by tag.
+pub const WIN_AUMID: &str = "BackplaneWorks.Backplane";
+/// Windows ToastNotification History group name for Backplane alerts.
+pub const WIN_GROUP: &str = "backplane";
+
+/// Local "Desktop notifications" device toggle (`Local::notifications`, default On).
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+#[cfg(target_os = "windows")]
+const WIN_ICON_PNG: &[u8] = include_bytes!("../../../../assets/icon/backplane-desktop-128.png");
+
+#[cfg(target_os = "windows")]
+static WIN_ICON_PATH: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+fn win_icon_path() -> Option<std::path::PathBuf> {
+    WIN_ICON_PATH
+        .get_or_init(|| {
+            let dir = std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join("Backplane");
+            std::fs::create_dir_all(&dir).ok()?;
+            let path = dir.join("toast-icon.png");
+            let needs_write = std::fs::metadata(&path)
+                .map(|m| m.len() != WIN_ICON_PNG.len() as u64)
+                .unwrap_or(true);
+            if needs_write {
+                std::fs::write(&path, WIN_ICON_PNG).ok()?;
+            }
+            Some(path)
+        })
+        .clone()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn win_icon_path() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Process specification (program, arguments, extra environment variables) for showing or dismissing a desktop notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotifySpec {
+    pub prog: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// Deterministic 16-hex-character Windows Toast tag derived from an alert key (empty when `key` is empty).
+/// Fits every Windows 10/11 `ToastNotification.Tag` length limit with zero special characters.
+pub fn win_tag(key: &str) -> String {
+    let k = key.trim();
+    if k.is_empty() {
+        return String::new();
+    }
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in k.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+fn current_os() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+fn windows_powershell() -> String {
+    if cfg!(target_os = "windows") {
+        if let Some(root) = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()) {
+            let p = std::path::PathBuf::from(root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe");
+            if p.is_file() {
+                return p.to_string_lossy().into_owned();
+            }
+        }
+    }
+    "powershell.exe".into()
+}
+
+/// Static PowerShell 5.1 script for Windows 10/11 native WinRT Toast notifications.
+/// Reads every dynamic string from environment variables (`BP_NOTIFY_*`) and populates DOM text nodes via
+/// `CreateTextNode`, preventing both shell and XML injection.
+const WIN_SHOW_PS: &str = concat!(
+    "$ErrorActionPreference='Stop';",
+    "$a=$env:BP_NOTIFY_AUMID;",
+    "$r=\"HKCU:\\Software\\Classes\\AppUserModelId\\$a\";",
+    "if(-not(Test-Path $r)){New-Item -Path $r -Force|Out-Null};",
+    "if((Get-ItemProperty -Path $r -Name DisplayName -ErrorAction SilentlyContinue).DisplayName -ne 'Backplane'){New-ItemProperty -Path $r -Name DisplayName -Value 'Backplane' -PropertyType String -Force|Out-Null};",
+    "if($env:BP_NOTIFY_ICON -and (Test-Path $env:BP_NOTIFY_ICON)){if((Get-ItemProperty -Path $r -Name IconUri -ErrorAction SilentlyContinue).IconUri -ne $env:BP_NOTIFY_ICON){New-ItemProperty -Path $r -Name IconUri -Value $env:BP_NOTIFY_ICON -PropertyType String -Force|Out-Null}};",
+    "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;",
+    "[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;",
+    "$dur=if($env:BP_NOTIFY_DURATION -eq 'long'){'long'}else{'short'};",
+    "$x=New-Object Windows.Data.Xml.Dom.XmlDocument;",
+    "$x.LoadXml(\"<toast duration=`\"$dur`\"><visual><binding template=`\"ToastGeneric`\"><text/><text/></binding></visual><audio silent=`\"true`\"/></toast>\");",
+    "$t=$x.GetElementsByTagName('text');",
+    "$t.Item(0).AppendChild($x.CreateTextNode($env:BP_NOTIFY_TITLE))|Out-Null;",
+    "$t.Item(1).AppendChild($x.CreateTextNode($env:BP_NOTIFY_BODY))|Out-Null;",
+    "$n=[Windows.UI.Notifications.ToastNotification]::new($x);",
+    "if($env:BP_NOTIFY_TAG){$n.Tag=$env:BP_NOTIFY_TAG;$n.Group=$env:BP_NOTIFY_GROUP};",
+    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($a).Show($n)"
+);
+
+/// Static PowerShell 5.1 script to dismiss a previously shown Backplane toast from Windows Action Center.
+const WIN_CLEAR_PS: &str = concat!(
+    "$ErrorActionPreference='SilentlyContinue';",
+    "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;",
+    "[Windows.UI.Notifications.ToastNotificationManager]::History.Remove($env:BP_NOTIFY_TAG,$env:BP_NOTIFY_GROUP,$env:BP_NOTIFY_AUMID)"
+);
+
+const MACOS_SHOW_AS: &str = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run";
+
+fn sanitize_text(s: &str, max_chars: usize) -> String {
+    s.chars()
+        .map(|c| if c == '\r' || c == '\n' || c == '\t' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
 
 struct DeskState {
     said: String,
@@ -117,50 +262,183 @@ pub fn tick(this: &mut Backplane, window: &mut Window, _cx: &mut Context<Backpla
     }
 }
 
-/// The notify frame's command line: program and arguments.
-pub fn command(f: &Value) -> (String, Vec<String>) {
-    let title = crate::i18n::trs(f["title"].as_str().unwrap_or("Backplane")); let body = crate::i18n::trs(f["body"].as_str().unwrap_or(""));
-    let prog = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").unwrap_or_else(|_| "notify-send".into());
-    (prog, vec!["--app-name=Backplane".into(), "--print-id".into(), "--".into(), title.chars().take(200).collect(), body.chars().take(400).collect()])
+/// Build the notification command specification for `os` (`"windows"`, `"macos"`, `"linux"`), honoring
+/// `override_cmd` (`BACKPLANE_GPUI_NOTIFY_CMD`) first on every platform.
+pub fn spec_for_with(f: &Value, os: &str, override_cmd: Option<&str>) -> NotifySpec {
+    let title = sanitize_text(&crate::i18n::trs(f["title"].as_str().unwrap_or("Backplane")), 200);
+    let title = if title.is_empty() { "Backplane".to_string() } else { title };
+    let body = sanitize_text(&crate::i18n::trs(f["body"].as_str().unwrap_or("")), 400);
+    if let Some(prog) = override_cmd.filter(|p| !p.is_empty()) {
+        return NotifySpec {
+            prog: prog.to_string(),
+            args: vec!["--app-name=Backplane".into(), "--print-id".into(), "--".into(), title, body],
+            env: vec![],
+        };
+    }
+    match os {
+        "windows" => {
+            let key = f["key"].as_str().unwrap_or("");
+            let tag = win_tag(key);
+            let duration = if f["kind"].as_str() == Some("ask") { "long" } else { "short" };
+            let mut env = vec![
+                ("BP_NOTIFY_AUMID".into(), WIN_AUMID.into()),
+                ("BP_NOTIFY_GROUP".into(), WIN_GROUP.into()),
+                ("BP_NOTIFY_TITLE".into(), title),
+                ("BP_NOTIFY_BODY".into(), body),
+                ("BP_NOTIFY_DURATION".into(), duration.into()),
+                ("BP_NOTIFY_TAG".into(), tag),
+            ];
+            if let Some(icon) = win_icon_path() {
+                env.push(("BP_NOTIFY_ICON".into(), icon.to_string_lossy().into_owned()));
+            }
+            NotifySpec {
+                prog: windows_powershell(),
+                args: vec![
+                    "-NoProfile".into(),
+                    "-NonInteractive".into(),
+                    "-ExecutionPolicy".into(),
+                    "Bypass".into(),
+                    "-Command".into(),
+                    WIN_SHOW_PS.into(),
+                ],
+                env,
+            }
+        }
+        "macos" => NotifySpec {
+            prog: "osascript".into(),
+            args: vec!["-e".into(), MACOS_SHOW_AS.into(), "--".into(), title, body],
+            env: vec![],
+        },
+        _ => NotifySpec {
+            prog: "notify-send".into(),
+            args: vec!["--app-name=Backplane".into(), "--print-id".into(), "--".into(), title, body],
+            env: vec![],
+        },
+    }
 }
-/// The notifications shown, by the alert's key: the id notify-send printed, so an answered need can close its own (bounded).
+/// Build the notification command specification for `os`, reading `BACKPLANE_GPUI_NOTIFY_CMD` from the environment.
+pub fn spec_for(f: &Value, os: &str) -> NotifySpec {
+    let over = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok();
+    spec_for_with(f, os, over.as_deref())
+}
+/// The notify frame's command line: program and arguments for the current platform.
+pub fn command(f: &Value) -> (String, Vec<String>) {
+    let s = spec_for(f, current_os());
+    (s.prog, s.args)
+}
+/// The notifications shown, by the alert's key: the id `notify-send` printed on Linux or the deterministic toast tag on Windows,
+/// so an answered need can close its own (bounded).
 static SHOWN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-/// Shows the notification and keeps its id under the alert's key; a missing notify-send is not an error.
+fn remember_shown(key: String, id: String) {
+    if key.is_empty() { return }
+    let mut v = SHOWN.lock().unwrap();
+    v.retain(|(k, _)| *k != key);
+    v.push((key, id));
+    if v.len() > 64 { v.remove(0); }
+}
+/// Shows the notification and keeps its id/tag under the alert's key; a missing notifier binary is not an error.
 pub fn show(f: &Value) {
+    if !is_enabled() {
+        return;
+    }
     if f["sound"].as_bool().unwrap_or(true) {
         super::sound::play_alert();
     }
-    let (prog, args) = command(f);
+    let os = current_os();
+    let spec = spec_for(f, os);
     eprintln!("GPUI_LOG {}", json!({"notify": f["kind"], "thread": f["thread"]}));
     let key = f["key"].as_str().unwrap_or("").to_string();
-    let mut cmd = std::process::Command::new(prog);
+    let over = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok().filter(|p| !p.is_empty()).is_some();
+    if os == "windows" && !over && !key.is_empty() {
+        remember_shown(key.clone(), win_tag(&key));
+    }
+    let mut cmd = std::process::Command::new(spec.prog);
     crate::launch::no_window(&mut cmd);
-    let _ = cmd.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map(|c| {
+    for (k, v) in spec.env {
+        cmd.env(k, v);
+    }
+    let _ = cmd.args(spec.args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map(|c| {
         std::thread::spawn(move || {
             let Ok(o) = c.wait_with_output() else { return };
+            if os == "windows" && !over { return }
             let id = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if key.is_empty() { return }
-            let mut v = SHOWN.lock().unwrap(); v.retain(|(k, _)| *k != key); v.push((key, id)); if v.len() > 64 { v.remove(0); }
+            remember_shown(key, id);
         });
     });
 }
-/// The command that closes a shown notification: the session bus's CloseNotification for its id, or, with BACKPLANE_GPUI_NOTIFY_CMD (a test's
-/// recorder), that program with `--close <key>`.
+/// Build the dismissal command specification for `os`, honoring `override_cmd` (`BACKPLANE_GPUI_NOTIFY_CMD`) first.
+pub fn close_spec_for_with(key: &str, id: &str, os: &str, override_cmd: Option<&str>) -> Option<NotifySpec> {
+    if let Some(p) = override_cmd.filter(|p| !p.is_empty()) {
+        return Some(NotifySpec { prog: p.to_string(), args: vec!["--close".into(), key.into()], env: vec![] });
+    }
+    match os {
+        "windows" => {
+            let tag = if !id.is_empty() { id.to_string() } else { win_tag(key) };
+            if tag.is_empty() { return None }
+            Some(NotifySpec {
+                prog: windows_powershell(),
+                args: vec![
+                    "-NoProfile".into(),
+                    "-NonInteractive".into(),
+                    "-ExecutionPolicy".into(),
+                    "Bypass".into(),
+                    "-Command".into(),
+                    WIN_CLEAR_PS.into(),
+                ],
+                env: vec![
+                    ("BP_NOTIFY_AUMID".into(), WIN_AUMID.into()),
+                    ("BP_NOTIFY_GROUP".into(), WIN_GROUP.into()),
+                    ("BP_NOTIFY_TAG".into(), tag),
+                ],
+            })
+        }
+        "macos" => None,
+        _ => {
+            let id: u32 = id.parse().ok()?;
+            Some(NotifySpec {
+                prog: "gdbus".into(),
+                args: [
+                    "call", "--session", "--dest", "org.freedesktop.Notifications",
+                    "--object-path", "/org/freedesktop/Notifications",
+                    "--method", "org.freedesktop.Notifications.CloseNotification",
+                    &id.to_string(),
+                ].iter().map(|s| s.to_string()).collect(),
+                env: vec![],
+            })
+        }
+    }
+}
+/// Build the dismissal command specification for `os`, reading `BACKPLANE_GPUI_NOTIFY_CMD` from the environment.
+pub fn close_spec_for(key: &str, id: &str, os: &str) -> Option<NotifySpec> {
+    let over = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok();
+    close_spec_for_with(key, id, os, over.as_deref())
+}
+/// The command that closes a shown notification on the current platform, or with `BACKPLANE_GPUI_NOTIFY_CMD` (`--close <key>`).
 pub fn close_command(key: &str, id: &str) -> Option<(String, Vec<String>)> {
-    if let Ok(p) = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD") { return Some((p, vec!["--close".into(), key.into()])) }
-    let id: u32 = id.parse().ok()?;
-    Some(("gdbus".into(), ["call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications", "--method",
-        "org.freedesktop.Notifications.CloseNotification", &id.to_string()].iter().map(|s| s.to_string()).collect()))
+    close_spec_for(key, id, current_os()).map(|s| (s.prog, s.args))
 }
 /// `{"t":"notify.clear","key"}`: the need it told about was answered, so its notification goes.
 pub fn clear(f: &Value) {
     let key = f["key"].as_str().unwrap_or("");
     let id = { let mut v = SHOWN.lock().unwrap(); let i = v.iter().position(|(k, _)| k == key); i.map(|i| v.remove(i).1) };
     eprintln!("GPUI_LOG {}", json!({"notify_clear": key, "shown": id.is_some()}));
-    let Some((prog, args)) = id.as_deref().and_then(|id| close_command(key, id)).or_else(|| std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok().map(|p| (p, vec!["--close".into(), key.to_string()]))) else { return };
-    let mut cmd = std::process::Command::new(prog);
+    let os = current_os();
+    let spec = id
+        .as_deref()
+        .and_then(|id| close_spec_for(key, id, os))
+        .or_else(|| {
+            std::env::var("BACKPLANE_GPUI_NOTIFY_CMD")
+                .ok()
+                .filter(|p| !p.is_empty())
+                .map(|p| NotifySpec { prog: p, args: vec!["--close".into(), key.to_string()], env: vec![] })
+        });
+    let Some(spec) = spec else { return };
+    let mut cmd = std::process::Command::new(spec.prog);
     crate::launch::no_window(&mut cmd);
-    let _ = cmd.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|mut c| { std::thread::spawn(move || { let _ = c.wait(); }); });
+    for (k, v) in spec.env {
+        cmd.env(k, v);
+    }
+    let _ = cmd.args(spec.args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|mut c| { std::thread::spawn(move || { let _ = c.wait(); }); });
 }
 
 #[cfg(test)] mod tests { use super::*;
@@ -199,10 +477,67 @@ pub fn clear(f: &Value) {
         let (p3, _) = s2.eval("t2", true, 7_205_000).expect("thread switch sends");
         assert_eq!(p3["interacted_at_ms"], 7_205_000);
     }
-    /* i18n-ok: a name */ #[test] fn the_command_carries_title_and_body() { let (_, a) = command(&json!({"title":"T","body":"B"})); assert_eq!(a[3..], ["T".to_string(), "B".to_string()]); assert!(a.contains(&"--print-id".to_string()), "the id, to close it later"); }
-    #[test] fn an_answered_need_closes_its_notification_by_id() {
-        if std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").is_ok() { return }
-        let (p, a) = close_command("ask-t1", "42").unwrap(); assert_eq!(p, "gdbus"); assert_eq!(a.last().unwrap(), "42"); assert!(a.contains(&"org.freedesktop.Notifications.CloseNotification".to_string()));
-        /* i18n-ok: a name */ assert!(close_command("ask-t1", "").is_none(), "no id printed: nothing to close");
+    /* i18n-ok: a name */ #[test] fn linux_command_carries_title_and_body_and_closes_by_id() {
+        let s = spec_for_with(&json!({"title":"T","body":"B"}), "linux", None);
+        assert_eq!(s.prog, "notify-send");
+        assert_eq!(s.args[3..], ["T".to_string(), "B".to_string()]);
+        assert!(s.args.contains(&"--print-id".to_string()), "the id, to close it later");
+        let c = close_spec_for_with("ask-t1", "42", "linux", None).unwrap();
+        assert_eq!(c.prog, "gdbus");
+        assert_eq!(c.args.last().unwrap(), "42");
+        assert!(c.args.contains(&"org.freedesktop.Notifications.CloseNotification".to_string()));
+        /* i18n-ok: a name */ assert!(close_spec_for_with("ask-t1", "", "linux", None).is_none(), "no id printed: nothing to close");
+    }
+    /* i18n-ok: test assertion */ #[test] fn windows_toast_uses_env_vars_aumid_tag_and_dismisses_by_history() {
+        let f = json!({"title":"Build <script> & \"quotes\"","body":"Needs you: Approve $(calc)\nline2","kind":"ask","key":"ask-t1"});
+        let s = spec_for_with(&f, "windows", None);
+        assert!(s.prog.to_ascii_lowercase().ends_with("powershell.exe"), "{}", s.prog);
+        assert!(s.args.contains(&"-NoProfile".to_string()) && s.args.contains(&"-NonInteractive".to_string()));
+        // dynamic user/agent text must never be interpolated into the PowerShell script itself
+        let script = s.args.last().unwrap();
+        assert!(!script.contains("$(calc)") && !script.contains("<script>") && script.contains("ToastNotificationManager") && script.contains("CreateTextNode"));
+        let env_val = |k: &str| s.env.iter().find(|(ek, _)| ek == k).map(|(_, v)| v.as_str()).unwrap_or("");
+        assert_eq!(env_val("BP_NOTIFY_AUMID"), WIN_AUMID);
+        assert_eq!(env_val("BP_NOTIFY_GROUP"), WIN_GROUP);
+        assert_eq!(env_val("BP_NOTIFY_TITLE"), "Build <script> & \"quotes\"");
+        assert_eq!(env_val("BP_NOTIFY_BODY"), "Needs you: Approve $(calc) line2");
+        assert_eq!(env_val("BP_NOTIFY_DURATION"), "long");
+        let tag = env_val("BP_NOTIFY_TAG");
+        assert_eq!(tag, win_tag("ask-t1"));
+        assert_eq!(tag.len(), 16);
+        assert!(tag.chars().all(|c| c.is_ascii_hexdigit()));
+        // non-ask notifications use short duration
+        let done = spec_for_with(&json!({"title":"T","body":"Finished","kind":"done","key":"done-1"}), "windows", None);
+        assert_eq!(done.env.iter().find(|(k, _)| k == "BP_NOTIFY_DURATION").unwrap().1, "short");
+        // answered ask dismisses the matching tag in Windows Action Center
+        let c = close_spec_for_with("ask-t1", tag, "windows", None).unwrap();
+        assert!(c.prog.to_ascii_lowercase().ends_with("powershell.exe"));
+        assert!(c.args.last().unwrap().contains("History.Remove"));
+        assert_eq!(c.env.iter().find(|(k, _)| k == "BP_NOTIFY_TAG").unwrap().1, tag);
+        assert_eq!(c.env.iter().find(|(k, _)| k == "BP_NOTIFY_AUMID").unwrap().1, WIN_AUMID);
+        assert!(close_spec_for_with("", "", "windows", None).is_none());
+    }
+    /* i18n-ok: test assertion */ #[test] fn macos_uses_osascript_argv_and_override_cmd_wins_everywhere() {
+        let f = json!({"title":"T \"quoted\"","body":"Needs you: check"});
+        let m = spec_for_with(&f, "macos", None);
+        assert_eq!(m.prog, "osascript");
+        assert_eq!(&m.args[2..], ["--".to_string(), "T \"quoted\"".to_string(), "Needs you: check".to_string()]);
+        assert!(close_spec_for_with("ask-t1", "1", "macos", None).is_none());
+        for os in ["windows", "macos", "linux"] {
+            let o = spec_for_with(&f, os, Some("/tmp/fake-notify"));
+            assert_eq!(o.prog, "/tmp/fake-notify");
+            assert_eq!(&o.args[3..], ["T \"quoted\"".to_string(), "Needs you: check".to_string()]);
+            let oc = close_spec_for_with("ask-t1", "", os, Some("/tmp/fake-notify")).unwrap();
+            assert_eq!(oc.prog, "/tmp/fake-notify");
+            assert_eq!(oc.args, ["--close", "ask-t1"]);
+        }
+    }
+    /* i18n-ok: test assertion */ #[test] fn enabled_toggle_roundtrips() {
+        let was = is_enabled();
+        set_enabled(false);
+        assert!(!is_enabled());
+        set_enabled(true);
+        assert!(is_enabled());
+        set_enabled(was);
     }
 }

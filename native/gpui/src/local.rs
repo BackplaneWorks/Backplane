@@ -83,8 +83,8 @@ impl Local {
         l.shortcuts.retain(|a, k| crate::keys::rebindable(a) && crate::keys::storable(a, k));
         l
     }
-    /// What the app starts with; the language and 3D renderer in force are set from it here, once.
-    pub fn load() -> Local { let l = path().map(|p| Local::read(&p)).unwrap_or_default(); crate::i18n::set_choice(&l.lang); crate::viewers::solid::set_renderer_choice(&l.solid_renderer); l }
+    /// What the app starts with; the language, 3D renderer, and desktop notifications toggle in force are set from it here, once.
+    pub fn load() -> Local { let l = path().map(|p| Local::read(&p)).unwrap_or_default(); crate::i18n::set_choice(&l.lang); crate::viewers::solid::set_renderer_choice(&l.solid_renderer); crate::screens::desk::set_enabled(l.notifications); l }
     /// Written beside and renamed; a failure is said once on stderr and changes nothing else.
     pub fn save(&self) { if let Some(p) = path() { self.save_to(&p) } }
     pub fn save_to(&self, p: &std::path::Path) {
