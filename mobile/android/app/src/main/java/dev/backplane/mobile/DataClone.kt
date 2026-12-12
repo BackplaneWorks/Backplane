@@ -125,6 +125,7 @@ internal fun CloneBody(ask: CloneAsk?, opened: (String?) -> Unit) {
     LaunchedEffect(job?.state) { val j = job ?: return@LaunchedEffect; when (val a = cloneAfter(j)) { is CloneAfter.Thread -> { Clones.following = ""; opened(a.id) }; CloneAfter.Home -> { Clones.following = ""; opened(null) }; CloneAfter.Stay -> {} } }
 
     // Back from the folder browser: back to the destination, not out of Add project
+    ShareOrigin { browsing }
     androidx.activity.compose.BackHandler(browsing) { browsing = false }
     if (browsing) { FolderBrowser(dest?.parent?.ifEmpty { null } ?: dest?.defaultParent?.ifEmpty { null }, Msg.android_clone_folder_use, "clone.parent.use") { parent = it; browsing = false }; return }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

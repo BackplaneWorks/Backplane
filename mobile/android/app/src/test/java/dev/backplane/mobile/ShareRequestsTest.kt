@@ -50,6 +50,40 @@ class ShareRequestsTest {
         assertEquals(0, errors)
     }
 
+    @Test fun leavingCloneFolderPickerBeforeRecompositionBlocksRowHandoff() {
+        shares.enter { true } // Still on Add project.
+        var browsing = true
+        shares.enter { browsing }
+        shares.send("part.raw") { "row".byteInputStream() }
+        queue.removeFirst().run()
+        browsing = false
+        finish()
+        assertTrue(sent.isEmpty())
+        assertTrue(sessions().isEmpty())
+        assertEquals(0, errors)
+    }
+
+    @Test fun dismissingARowStopsItsCopyButNotANewerShare() {
+        var present = true
+        val input = "row".byteInputStream()
+        shares.send("part.raw", { present }) { input }
+        present = false
+        shares.cancelIfStale()
+        finish()
+        assertEquals(3, input.available())
+        assertTrue(sent.isEmpty())
+        assertTrue(sessions().isEmpty())
+
+        present = true
+        shares.send("part.raw", { present }) { "row".byteInputStream() }
+        preview()
+        present = false
+        shares.cancelIfStale()
+        finish()
+        assertEquals("preview", sent.single().readText())
+        assertEquals(0, errors)
+    }
+
     @Test fun rowSurvivesNavigationButItsRequestDoesNot() {
         val leave = shares.enter { true }
         val download = cache.newFile("part.zip").apply { writeText("pinned") }

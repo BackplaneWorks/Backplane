@@ -25,6 +25,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -38,6 +41,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
+import java.text.BreakIterator
 import java.util.concurrent.TimeUnit
 
 // Downloads of files on the hub's machine (docs/file-links.md): a file a reply names (`/file?path=`), a share (`/s/<token>/<name>`) or a Files row
@@ -70,6 +74,15 @@ data class DownloadRow(val key: String, val name: String, val have: Long, val to
 
 // Only the parent of a Files path. A request key can contain a share credential.
 internal fun projectDownloadFolder(path: String) = path.substringBeforeLast('/', "").substringAfterLast('/')
+
+// Reserve the end (e.g. "D - rev 19") before ellipsizing the prefix. Split at a character boundary.
+internal fun downloadFolderTail(folder: String): String {
+    val chars = BreakIterator.getCharacterInstance()
+    chars.setText(folder)
+    chars.last()
+    val start = chars.next(-10)
+    return if (start > 0) folder.substring(start) else ""
+}
 
 object Downloads {
     val rows = mutableStateListOf<DownloadRow>()
@@ -247,7 +260,7 @@ fun BoxScope.DownloadStrip() {
                             DBtn(Msg.android_download_share, false, modifier = Modifier.testTag("download.share")) {
                                 r.file?.let { f -> shares.send(f.name, { rows.any { it === r } }) { f.inputStream() } }
                             }; Spacer(Modifier.width(6.dp))
-                            DBtn("✕", false, modifier = Modifier.testTag("download.close")) { Downloads.dismiss(r.key) }
+                            DBtn("✕", false, modifier = Modifier.testTag("download.close")) { Downloads.dismiss(r.key); shares.cancelIfStale() }
                         }
                         DownloadRow.State.FAIL -> {
                             DBtn(Msg.android_download_retry, false, modifier = Modifier.testTag("download.retry")) { Downloads.retry(r.key) }; Spacer(Modifier.width(6.dp))
@@ -263,7 +276,14 @@ fun BoxScope.DownloadStrip() {
                         bold = true, lines = if (r.state == DownloadRow.State.FAIL) 3 else Int.MAX_VALUE)
                 }
                 val folder = r.folderLabel
-                if (folder.isNotEmpty()) DMono(folder)
+                if (folder.isNotEmpty()) {
+                    val tail = remember(r.folder) { downloadFolderTail(r.folder) }
+                    if (tail.isEmpty()) DMono(folder)
+                    else Row(Modifier.clearAndSetSemantics { text = AnnotatedString(folder) }) {
+                        DMono(folder.removeSuffix(tail), modifier = Modifier.weight(1f, fill = false))
+                        DMono(tail)
+                    }
+                }
             }
         }
     }
