@@ -2006,10 +2006,13 @@ private fun DiffLineRow(l: DiffModel.Line, gutter: androidx.compose.ui.unit.Dp) 
 @Composable
 private fun ReviewTab(thread: DThread) {
     var page by remember { mutableStateOf("Checks") }
+    val shares = LocalShares.current
     ShareOrigin { page }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Checks" to Msg.review_checks, "BOM" to Msg.review_bom, "Comments" to Msg.review_comments, "Release" to Msg.review_release).forEach { (p, l) -> DBtn(l, page == p, modifier = Modifier.testTag("review.page.$p")) { page = p } }
+            listOf("Checks" to Msg.review_checks, "BOM" to Msg.review_bom, "Comments" to Msg.review_comments, "Release" to Msg.review_release).forEach { (p, l) ->
+                DBtn(l, page == p, modifier = Modifier.testTag("review.page.$p")) { shares.onOriginChange(page, p); page = p }
+            }
         }
         DLine()
         when (page) { "BOM" -> ReportPage(thread, "bom", false); "Comments" -> CommentsPage(thread); "Release" -> ReportPage(thread, "release", false); else -> ReportPage(thread, "checks", true) }

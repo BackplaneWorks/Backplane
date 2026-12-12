@@ -108,6 +108,30 @@ class ShareRequestsTest {
         assertEquals(0, errors)
     }
 
+    @Test fun addProjectRoundTripBeforeRecompositionRetiresOnlyThePendingShare() {
+        var clone = false
+        shares.enter { !clone }
+        fun select(next: Boolean) { shares.onOriginChange(clone, next); clone = next }
+
+        shares.send("prior.csv") { "prior".byteInputStream() }
+        select(false) // Reselect Open folder.
+        finish()
+        val prior = sent.single()
+
+        shares.send("part.raw") { "row".byteInputStream() }
+        queue.removeFirst().run() // Copy complete, handoff queued.
+        select(true)
+        select(false)
+        finish() // No disposal, and the original predicate is true again.
+        assertEquals(listOf(prior), sent)
+        assertEquals(setOf(prior.parentFile), sessions())
+
+        shares.send("part.raw") { "fresh".byteInputStream() }
+        finish()
+        assertEquals(listOf("prior", "fresh"), sent.map { it.readText() })
+        assertEquals(0, errors)
+    }
+
     @Test fun folderChangeCancelsOnlyTheOldRequestAcrossRecomposition() {
         var path: String? = null
         val leave = shares.enter { path == null }
@@ -208,6 +232,27 @@ class ShareRequestsTest {
         shares.send("part.raw") { "row".byteInputStream() }
         finish()
         assertEquals("row", sent.single().readText())
+        assertEquals(0, errors)
+    }
+
+    @Test fun reviewRoundTripBeforeRecompositionStopsTheQueuedCopy() {
+        var page = "Checks"
+        shares.enter { page == "Checks" }
+        fun select(next: String) { shares.onOriginChange(page, next); page = next }
+
+        val input = "row".byteInputStream()
+        shares.send("part.raw") { input }
+        select("BOM")
+        select("Checks")
+        finish()
+        assertEquals(3, input.available())
+        assertTrue(sent.isEmpty())
+        assertTrue(sessions().isEmpty())
+
+        shares.send("part.raw") { "fresh".byteInputStream() }
+        select("Checks")
+        finish()
+        assertEquals("fresh", sent.single().readText())
         assertEquals(0, errors)
     }
 

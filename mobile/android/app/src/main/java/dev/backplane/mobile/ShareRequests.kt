@@ -37,6 +37,9 @@ internal class ShareRequests(
     fun cancel() { pending?.job?.cancel() }
     fun cancelIfStale() { pending?.let { if (!it.current()) it.job.cancel() } }
 
+    // A switch and immediate return can restore the same ShareOrigin before the next frame.
+    fun <T> onOriginChange(from: T, to: T) { if (from != to) cancel() }
+
     fun send(name: String, current: () -> Boolean = { true }, open: () -> InputStream) {
         cancel()
         fun ready() = foreground() && origins.all { it() } && current()
