@@ -11,10 +11,11 @@ pub fn name(raw: &str) -> String {
     raw.trim().chars().take(64).map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.' { c } else if c.is_ascii_uppercase() { c.to_ascii_lowercase() } else { '-' }).collect()
 }
 
-/// Sec.bad.value: why a value cannot be stored ("" when it can): 8 to 4096 printable ASCII characters with no space, quote or backslash.
+/// Sec.bad.value: why a value cannot be stored ("" when it can): 1 to 4096 printable ASCII characters with no space, quote or backslash.
+/// No longer a minimum of 8 (Dec 6): a card's CVV, an expiry or a bank's one-time code is shorter.
 pub fn bad_value(v: &str) -> String {
     let n = v.chars().count();
-    if n < 8 { "A secret is at least 8 characters".into() }
+    if n == 0 { "Type the secret's value".into() }
     else if n > 4096 { "A secret is at most 4096 characters".into() }
     else if v.chars().all(|c| ('!'..='~').contains(&c) && c != '"' && c != '\\') { String::new() }
     else { "Only letters, digits and punctuation: no spaces, quotes or backslashes".into() }
@@ -136,7 +137,7 @@ mod tests {
     use super::*;
     #[test] fn sec_name_is_the_name() { assert_eq!(name("Tailscale Bub"), "tailscale-bub"); assert_eq!(name("  A.b_c  "), "a.b_c"); assert_eq!(name(&"x".repeat(80)).len(), 64); }
     #[test] fn values_follow_sec_bad() {
-        assert_eq!(bad_value("short"), "A secret is at least 8 characters"); assert_eq!(bad_value(&"a".repeat(4097)), "A secret is at most 4096 characters");
+        assert_eq!(bad_value(""), "Type the secret's value"); assert_eq!(bad_value("228"), ""); assert_eq!(bad_value("11/29"), ""); assert_eq!(bad_value("483920"), ""); assert_eq!(bad_value(&"a".repeat(4097)), "A secret is at most 4096 characters");
         assert!(bad_value("has space1").starts_with("Only letters")); assert!(bad_value("quo\"te1234").starts_with("Only letters")); assert!(bad_value("back\\slash1").starts_with("Only letters"));
         assert_eq!(bad_value("tskey-auth-ABC123"), ""); assert_eq!(bad("  ", "abcdefgh"), "Give the secret a name");
     }
