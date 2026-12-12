@@ -34,6 +34,10 @@ pub const TURN_SNAP_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// Timeout for the pre-write snapshot inside `write_guard` so a stalled git/repo_lock never hangs BeginCommit for 300s.
 pub const WRITE_SNAP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+// Let a test wait for this caller's detached work even after the timeout dropped its receiver.
+#[cfg(test)]
+tokio::task_local! { pub(super) static DETACHED_DONE: tokio::sync::mpsc::UnboundedSender<()>; }
+
 struct AbortOnDrop(Option<tokio::task::JoinHandle<()>>);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -250,9 +254,11 @@ impl Agents {
         fut: impl std::future::Future<Output = T> + Send + 'static,
     ) -> Result<T, ()> {
         let (tx, rx) = tokio::sync::oneshot::channel();
+        #[cfg(test)] let done = DETACHED_DONE.try_with(Clone::clone);
         tokio::spawn(async move {
             let res = fut.await;
             let _ = tx.send(res);
+            #[cfg(test)] if let Ok(done) = done { let _ = done.send(()); }
         });
         match tokio::time::timeout(limit, rx).await {
             Ok(Ok(v)) => Ok(v),
