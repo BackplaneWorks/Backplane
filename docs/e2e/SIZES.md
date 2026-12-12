@@ -64,7 +64,10 @@ A dialog Compose draws inside the activity's window leaves the page under it in 
 
 ### Android
 
-`test/e2e/layout/android.py` (driver), `android_scenarios.json` (the screens: pairing start, confirm and code, home (the Inbox tab), Bench, a project's page, hub picker, new thread (from the project's page), thread, model picker, thread menu, delete dialog, viewer, a streaming turn, composer with the keyboard, bot and room (the Crew tab), Settings and its pages, Accounts, Hub, Add a hub, Improvements; scrolling screens are walked 3 pages), `android-fixture.mjs` (a hub on a temp home with stand-in agents, `lib/hubfx.mjs`), `android-known.json` (the first run's findings; they do not fail, the list only shrinks).
+The driver in `test/e2e/layout/android.py` walks the 24 screens in `android_scenarios.json`. It covers Welcome, pairing by link or code, the Crew, Focus and Projects sections of Home, a project, the hub picker, new and existing threads, model selection, menus, deletion confirmation, Viewer, streaming, the keyboard, bots, rooms and Settings. The `bench` capture follows Home down to the actual project row. The hub in `android-fixture.mjs` uses a temporary home and stand-in agents.
+
+CI requests three pages of scrolling. The driver takes extra samples to find landmarks and verify clipped touch targets. Only a matching fully visible control on another page can clear a scroll-edge finding. The baseline in `android-known.json` only shrinks. Run `python3 test/e2e/layout/test_android.py` for offline navigation and viewport regressions.
+
 Sizes from `sizes.json` (`wm size` and `wm density`), portrait and landscape (`user_rotation`), font scale 0.85, 1.0 and 1.3 (`font_scale`); the emulator is put back as it was.
 
 ```sh
@@ -74,7 +77,7 @@ python3 test/e2e/layout/android.py --out OUT --serial emulator-5586 --hub target
     [--quick] [--sizes small,tablet] [--orient landscape] [--font 1.3] [--only thread,picker] [--shard i/n] [--pages 3]
 ```
 
-Output: `OUT/<size>-<orient>-f<font>/{shots,trees,findings.json}`, `OUT/report.md`, `OUT/contact-<size>.png`. A run of one combination is 4 to 6 minutes (a dump takes about 2 s). The Pixel is not used. CI: `android-build` (hub and APK once) and `android` (one shard per size and orientation, fonts inside; the quick set is regular portrait 1.0 and small portrait 1.3).
+Output: `OUT/<size>-<orient>-f<font>/{shots,trees,findings.json}`, `OUT/report.md`, `OUT/contact-<size>.png`. The Pixel is not used. CI: `android-build` (hub and APK once) and `android` (one shard per size and orientation, fonts inside; the quick set is regular portrait 1.0 and small portrait 1.3).
 
 ### iOS
 
