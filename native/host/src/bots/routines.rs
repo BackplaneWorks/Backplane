@@ -167,29 +167,44 @@ impl Bots {
     /// and a routine overdue by hours is one firing: its `last` moves to now, and for the uberbot the slot it answers is the next after the last run, so it never fires per missed minute.
     pub async fn tick_at(&self, now: u64) -> usize {
         if crate::copy::on() { return 0 } // a hub on a copy of a log fires no routine, reminder or wake
-        let ids: Vec<String> = {
+        // Snapshot settings (`DiskMap`, cheap Arc clone) and live routines under a brief `world_read()` so all
+        // `DiskMap` preads (`Zones::rule`) and cron evaluations run outside `bots.world`.
+        let (settings, candidates): (crate::ckpt::DiskMap, Vec<(String, Routine)>) = {
             let w = self.world_read().await;
-            let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
-            let mut v: Vec<String> = w.routines.iter()
-                .filter(|(_, r)| plan_of(r).due(&z, now, mo, me) && (r.bot.is_empty() || w.live(&r.bot)))
-                .map(|(k, _)| k.clone())
+            let v = w.routines.iter()
+                .filter(|(_, r)| !r.deleted && !r.done && r.on && (r.bot.is_empty() || w.live(&r.bot)))
+                .map(|(k, r)| (k.clone(), r.clone()))
                 .collect();
-            v.sort();
-            v
-        }; // Map.values: by id, pre-filtered to due routines so idle minutes acquire tx_lock zero times
+            (w.settings.clone(), v)
+        };
+        let mut ids: Vec<String> = {
+            let z = Zones { settings: &settings }; let (mo, me) = machine_off(&z, now);
+            candidates.into_iter()
+                .filter(|(_, r)| plan_of(r).due(&z, now, mo, me))
+                .map(|(k, _)| k)
+                .collect()
+        };
+        ids.sort(); // Map.values: by id, pre-filtered to due routines so idle minutes acquire tx_lock zero times
         let mut n = 0;
         for (i, id) in ids.iter().enumerate() {
             let tx = self.tx_lock().await;
-            let due = {
+            let check = {
                 let w = self.world_read().await;
-                let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
-                let Some(r) = w.routines.get(id).filter(|r| plan_of(r).due(&z, now, mo, me)).cloned() else { continue };
+                let Some(r) = w.routines.get(id).filter(|r| !r.deleted && !r.done && r.on).cloned() else { continue };
                 if !r.bot.is_empty() && !w.live(&r.bot) { continue }
                 let uber = w.uber_is(&r.bot);
-                if uber && !w.fires(&super::uber::gid(&w.me(), &r.id), plan_of(&r).slot_next(&z, mo, me)) { continue }
-                (r, uber)
+                let gid = if uber { super::uber::gid(&w.me(), &r.id) } else { String::new() };
+                (r, uber, gid, w.settings.clone())
             };
-            if let Ok(true) = self.fire_commit(&tx, &due.0, now, i, due.1).await { n += 1 }
+            let (r, uber, gid, cur_settings) = check;
+            let (is_due, slot) = {
+                let z = Zones { settings: &cur_settings }; let (mo, me) = machine_off(&z, now);
+                if !plan_of(&r).due(&z, now, mo, me) { (false, 0) }
+                else { (true, if uber { plan_of(&r).slot_next(&z, mo, me) } else { 0 }) }
+            };
+            if !is_due { continue }
+            if uber && !self.world_read().await.fires(&gid, slot) { continue }
+            if let Ok(true) = self.fire_commit(&tx, &r, now, i, uber).await { n += 1 }
         }
         n
     }
@@ -207,8 +222,13 @@ impl Bots {
     }
     /// The soonest instant after `now`, no later than `until`, a live routine is due (Sched.soon); 0: none
     pub async fn soon(&self, now: u64, until: u64) -> u64 {
-        let w = self.world_read().await; let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
-        w.routines.values().map(|r| plan_of(r).next(&z, now, mo, me)).filter(|t| *t > now && *t <= until).min().unwrap_or(0)
+        let (settings, routines): (crate::ckpt::DiskMap, Vec<Routine>) = {
+            let w = self.world_read().await;
+            let rs = w.routines.values().filter(|r| !r.deleted && !r.done && r.on).cloned().collect();
+            (w.settings.clone(), rs)
+        };
+        let z = Zones { settings: &settings }; let (mo, me) = machine_off(&z, now);
+        routines.iter().map(|r| plan_of(r).next(&z, now, mo, me)).filter(|t| *t > now && *t <= until).min().unwrap_or(0)
     }
 
     /// The minute tick, and a wake for a routine whose time comes between two ticks

@@ -60,7 +60,7 @@ pub struct Hops { pub now: u64, pub wait: u64, pub held: bool }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Peer { pub id: String, pub name: String, pub url: String, pub created: u64, pub revoked: bool }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct World {
     pub bots: HashMap<String, Bot>, pub rooms: HashMap<String, Room>, post_ids: HashSet<String>,
     pub mems: HashMap<String, Mem>, pub spaces: HashMap<String, String>, pub pages: HashMap<String, (String, u64)>,
@@ -283,6 +283,19 @@ impl World {
     /// Save what is folded (the log lines `seen` covers, which the caller's `sync` has just brought up to date).
     pub fn save(&self, store: &Store) { if crate::ckpt::due("bots", self.seen) { crate::ckpt::save_json(&Self::ckpt_path(store), store, self.seen, crate::ckpt::stamps::BOTS, self); crate::ckpt::saved("bots", self.seen) } }
     pub fn sync(&mut self, store: &Store) -> anyhow::Result<()> { self.sync_to(store, store.len()) }
+    /// Fold lines pre-read outside `bots.world` starting at 0-based `from`.
+    pub fn apply_preloaded(&mut self, store: &Store, from: usize, lines: &[String]) {
+        let end = from + lines.len();
+        if self.seen < from || self.seen >= end { return }
+        let skip = self.seen - from;
+        for (i, l) in lines[skip..].iter().enumerate() {
+            let at = self.seen + i;
+            self.line = at + 1;
+            store.fold(at, l, |l| self.apply_line(l));
+            if !self.room_dead.is_empty() { self.settle_rooms(store) }
+        }
+        self.seen = end;
+    }
     pub fn sync_to(&mut self, store: &Store, total: usize) -> anyhow::Result<()> {
         while self.seen < total {
             let end = (self.seen + 4096).min(total);

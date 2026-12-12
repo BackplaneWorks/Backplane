@@ -14,7 +14,7 @@ pub struct Run { pub thread: String, pub bot: String, pub conv: String, pub mail
 #[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Decision { pub id: String, pub bot: String, pub conv: String, pub run: String, pub text: String, pub reason: String, pub at: u64 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Box {
     /// thread -> run; "<bot>/<conv>" -> the live run's thread; bot -> live runs; bot -> charter; bot -> decisions, newest first
     pub runs: HashMap<String, Run>, active: HashMap<String, String>, live_counts: HashMap<String, u64>, charters: HashMap<String, String>, decisions: HashMap<String, Vec<Decision>>,

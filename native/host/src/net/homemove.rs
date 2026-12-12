@@ -98,7 +98,7 @@ async fn uber_status_excluding(hub: &Arc<Hub>, exclude_bots: &HashSet<String>, e
         return UberStatus { uber: String::new(), empty: true, used: String::new() };
     };
     let (uber, uber_thread, other_bots, rooms, hooks, mems, routines, has_space, has_persona) = {
-        let w = bots.world().await;
+        let w = bots.world_read().await;
         let uber = w.uber_bot();
         if uber.is_empty() {
             return UberStatus { uber, empty: true, used: String::new() };
@@ -116,14 +116,15 @@ async fn uber_status_excluding(hub: &Arc<Hub>, exclude_bots: &HashSet<String>, e
     };
     let mut messages = 0usize;
     if !uber_thread.is_empty() {
-        let (picks, has_last_user) = {
+        let (ents_snap, has_last_user) = {
             let m = hub.model().await;
             match m.threads.get(&uber_thread).filter(|th| !th.deleted) {
-                Some(th) => (Some(m.page_picks(&uber_thread, 0, 64)), !th.last_user_msg.is_empty()),
+                Some(th) => (Some(m.thread_ents_snap(&uber_thread, 0)), !th.last_user_msg.is_empty()),
                 None => (None, false),
             }
         };
-        if let Some(picks) = picks {
+        if let Some(snap) = ents_snap {
+            let picks = snap.resolve().page_picks(0, 64);
             if let Ok(pg) = crate::model::Model::hydrate_page(&hub.store, picks) {
                 messages = pg.rows.iter().filter(|r| r.kind == "msg" && matches!(r.role.as_str(), "user" | "assistant")).count();
             }
@@ -178,7 +179,7 @@ async fn existing_uber_cleanup(hub: &Arc<Hub>, revive: &[Value], replace: bool, 
         });
     }
     let Some(bots) = crate::bots::api::of(hub) else { return Ok(vec![]) };
-    let w = bots.world().await;
+    let w = bots.world_read().await;
     let mut cleanup = Vec::new();
     for b in w.bots.values().filter(|b| !b.deleted && !b.id.contains('~') && !incoming_bots.contains(&b.id)) {
         if b.id == status.uber || replace {
@@ -539,7 +540,7 @@ async fn local_demote_events(hub: &Arc<Hub>, now: u64) -> (Vec<Value>, usize, us
     let Some(bots) = crate::bots::api::of(hub) else {
         return (vec![], 0, 0, 0, 0, vec![]);
     };
-    let w = bots.world().await;
+    let w = bots.world_read().await;
     let mut ev = Vec::new();
     let mut n_bots = 0usize;
     let mut n_routines = 0usize;
@@ -788,7 +789,7 @@ pub async fn reclaim(hub: &Arc<Hub>) -> Result<Value, String> {
     let holder_name = crate::net::botnet::name().await;
     // Advance lease term as well when bots lane is active so stale remote lease ops cannot override.
     if let Some(bots) = crate::bots::api::of(hub) {
-        let w = bots.world().await;
+        let w = bots.world_read().await;
         if !uid.is_empty() {
             let me = if w.me().is_empty() { holder_mid.clone() } else { w.me() };
             let next_term = w.lease().1.saturating_add(1).max(new_epoch);
@@ -1154,30 +1155,36 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 for (k, v) in [("push.apns.key", d.join(gs(a, "file")).to_string_lossy().into_owned()), ("push.apns.keyid", gs(a, "keyid").to_string()), ("push.apns.team", gs(a, "team").to_string())] {
                     if !v.is_empty() { ev.push(json!({"$":"SettingSet","key":k,"value":v,"at":now})) } } } }
             let Some(bots) = crate::bots::api::of(hub) else { return no("bots are not running") };
-            let w = bots.world().await;
+            let _tx = bots.tx_lock().await;
             let uid = ev.iter().find(|e| e["$"] == "UberSet").map_or("", |e| gs(e, "uid")).to_string();
             if !uid.is_empty() {
                 let requested = p["leaseTerm"].as_u64().unwrap_or(0);
-                let me = if w.me().is_empty() { bots.my_mid() } else { w.me() };
-                let lease = w.reg(&uid, "lease");
-                let lease: Value = serde_json::from_str(&lease).unwrap_or(Value::Null);
                 let retired = hub.setting(&format!("home.retired.{uid}")).await
                     .and_then(|term| term.parse::<u64>().ok()).unwrap_or(0);
-                if requested <= retired || lease["term"].as_u64().unwrap_or(0) > requested {
-                    return no("the move's lease term is stale");
-                }
-                if lease["term"] == requested && lease["holder"] != me {
-                    return no("the move's lease term already names another holder");
-                }
-                if lease["term"] != requested {
-                    if w.me().is_empty() {
-                        ev.push(json!({"$":"SettingSet","key":"machine.id","value":me,"at":now}));
+                let lease_evs = {
+                    let w = bots.world_read().await;
+                    let me = if w.me().is_empty() { bots.my_mid() } else { w.me() };
+                    let lease = w.reg(&uid, "lease");
+                    let lease: Value = serde_json::from_str(&lease).unwrap_or(Value::Null);
+                    if requested <= retired || lease["term"].as_u64().unwrap_or(0) > requested {
+                        return no("the move's lease term is stale");
                     }
-                    ev.extend(w.ops_as(&uid, &me, now, &[crate::bots::uber::b_lease(&me, requested)]));
-                }
+                    if lease["term"] == requested && lease["holder"] != me {
+                        return no("the move's lease term already names another holder");
+                    }
+                    let mut extra = Vec::new();
+                    if lease["term"] != requested {
+                        if w.me().is_empty() {
+                            extra.push(json!({"$":"SettingSet","key":"machine.id","value":me,"at":now}));
+                        }
+                        extra.extend(w.ops_as(&uid, &me, now, &[crate::bots::uber::b_lease(&me, requested)]));
+                    }
+                    extra
+                };
+                ev.extend(lease_evs);
             }
             if let Err(e) = hub.commit_many(&ev).await { return no(&format!("{e:#}")) }
-            drop(w);
+            drop(_tx);
             // the ring's front door (bots/front.rs): this hub owns its hooks now. When it is the front, it takes them itself; otherwise it asks the front to pass them here
             let front = hub.setting("ring.front").await.unwrap_or_default();
             let me = crate::bots::ring::base(hub).await;

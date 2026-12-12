@@ -920,7 +920,7 @@ impl Worker {
     }
     async fn order(&mut self, e: Value) {
         let (ok, is_swarm) = {
-            let w = self.bots.world().await;
+            let w = self.bots.world_read().await;
             let th = e["thread"].as_str().unwrap_or("");
             let sw = !th.is_empty() && w.rooms.values().any(|r| !r.deleted && r.swarm() && r.members.iter().any(|m| m.strip_prefix("thread:") == Some(th)));
             (admit(&e, &w), sw)

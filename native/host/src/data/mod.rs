@@ -170,12 +170,12 @@ pub(crate) const SCRATCH_CLOSED: &str = "New chats start in a project. The chats
 /// every thread's log before). One table per log, bounded.
 static PREVIEWS: std::sync::LazyLock<Mutex<HashMap<(std::path::PathBuf, String), ((usize, u32, usize, u32), String)>>> = std::sync::LazyLock::new(Default::default);
 /// Lightweight snapshot of a local thread captured under a brief `model.read` guard.
-/// All store hydration (`preview_picks`), policy reads, and filesystem checks run after the guard is dropped.
+/// All `DiskModel` preads (`preview_snap`), store hydration, policy reads, and filesystem checks run after the guard is dropped.
 pub(super) struct ThreadSnap {
     meta: crate::model::ThreadMeta,
     tip: (usize, u32, usize, u32),
     preview: Option<String>,
-    preview_picks: Option<crate::model::PagePicks>,
+    preview_snap: Option<crate::model::ThreadEntsSnap>,
 }
 impl ThreadSnap {
     pub(super) fn capture(store_path: &std::path::Path, m: &crate::model::Model, id: &str) -> Option<Self> {
@@ -183,8 +183,8 @@ impl ThreadSnap {
         let tip = m.tip(id);
         let key = (store_path.to_path_buf(), id.to_string());
         let preview = PREVIEWS.lock().unwrap().get(&key).filter(|(t0, _)| *t0 == tip).map(|(_, p)| p.clone());
-        let preview_picks = if preview.is_none() { Some(m.page_picks(id, 0, 8)) } else { None };
-        Some(Self { meta: t.clone(), tip, preview, preview_picks })
+        let preview_snap = if preview.is_none() { Some(m.thread_ents_snap(id, 0)) } else { None };
+        Some(Self { meta: t.clone(), tip, preview, preview_snap })
     }
     pub(super) fn capture_many<'a>(store_path: &std::path::Path, m: &crate::model::Model, ids: impl IntoIterator<Item = &'a str>) -> HashMap<String, Self> {
         let mut out = HashMap::new();
@@ -200,7 +200,8 @@ impl ThreadSnap {
 }
 fn preview_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap) -> String {
     if let Some(p) = &snap.preview { return p.clone() }
-    let p = snap.preview_picks.clone()
+    let p = snap.preview_snap.as_ref()
+        .map(|s| s.clone().resolve().page_picks(0, 8))
         .and_then(|picks| crate::model::Model::hydrate_page(&hub.store, picks).ok())
         .and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(|r| clip(&shown_text(&r.text), PREVIEW)))
         .unwrap_or_default();
@@ -629,12 +630,10 @@ fn backend_of(thread: &str, rows: &[crate::model::Row], older: Vec<crate::model:
 }
 /// The backend replies on the newest page of a local thread (what its chat leaves out: `present::thread::backend_replies`)
 pub async fn backend_now(hub: &Hub, th: &str) -> HashSet<String> {
-    let (picks, older_picks) = {
-        let m = hub.model().await;
-        let picks = m.page_picks(th, 0, 32);
-        let older_picks = picks.picks.iter().map(|e| e.ord as u64).min().filter(|&o| o > 1).map(|o| m.page_picks(th, o, 32));
-        (picks, older_picks)
-    };
+    let ents_snap = { let m = hub.model().await; m.thread_ents_snap(th, 0) };
+    let resolved = ents_snap.resolve();
+    let picks = resolved.page_picks(0, 32);
+    let older_picks = picks.picks.iter().min_by_key(|e| e.ord).copied().filter(|e| e.ord > 1).map(|oldest| resolved.page_picks_before_ent(oldest, 32));
     let Ok(page) = crate::model::Model::hydrate_page(&hub.store, picks) else { return HashSet::new() };
     let older = older_picks.and_then(|op| crate::model::Model::hydrate_page(&hub.store, op).ok()).map(|p| p.rows).unwrap_or_default();
     backend_of(th, &page.rows, older)
@@ -811,15 +810,17 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
         return Ok(r) } }
     let before: u64 = s(p, "before").parse().unwrap_or(0);
     let bot = bot_chat(th);
-    let (snap, picks, older_picks) = {
+    let (snap, ents_snap) = {
         let m = hub.model().await;
         let snap = ThreadSnap::capture(hub.store.path(), &m, th).ok_or_else(|| err("unknown thread"))?;
-        let picks = m.page_picks(th, before, limit_of(p, 40, 32));
-        let older_picks = if bot {
-            picks.picks.iter().map(|e| e.ord as u64).min().filter(|&o| o > 1).map(|o| m.page_picks(th, o, 32))
-        } else { None };
-        (snap, picks, older_picks)
+        let ents_snap = m.thread_ents_snap(th, before);
+        (snap, ents_snap)
     };
+    let resolved = ents_snap.resolve();
+    let picks = resolved.page_picks(before, limit_of(p, 40, 32));
+    let older_picks = if bot {
+        picks.picks.iter().min_by_key(|e| e.ord).copied().filter(|e| e.ord > 1).map(|oldest| resolved.page_picks_before_ent(oldest, 32))
+    } else { None };
     let asks = open_ask_counts(hub);
     let thread = thread_json_from_snap(hub, th, &snap, &asks);
     let page = crate::model::Model::hydrate_page(&hub.store, picks).map_err(err)?;

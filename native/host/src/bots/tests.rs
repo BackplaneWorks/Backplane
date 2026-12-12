@@ -2301,3 +2301,53 @@ async fn enrich_shown_single_lock_matches_legacy_and_measures_latency() {
     assert_eq!(fast_pres, legacy_pres, "single-lock presence must match legacy multi-lock presence");
     eprintln!("enrich_shown 50x: legacy={}us ({:.1}us/op), single_lock={}us ({:.1}us/op)", legacy_us, legacy_us as f64 / 50.0, fast_us, fast_us as f64 / 50.0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bots_world_read_never_blocked_by_routines_or_ledger_commit() {
+    let (hub, bots, _r) = start("bots-world-lockfree", "").await;
+    let ada = bot(&hub, "ada").await;
+    let th = bots.world_read().await.bot(&ada).unwrap().thread.clone();
+    let now = 1_800_000_000u64;
+    // Seed 20 routines and timezone settings so tick_at / soon evaluate DiskMap + Cron outside bots.world.
+    let mut evs = vec![
+        json!({"$":"SettingSet","key":"tz.machine","value":"UTC","at":now - 100}),
+        json!({"$":"SettingSet","key":"person.tz","value":"UTC","at":now - 100}),
+    ];
+    for i in 0..20u64 {
+        evs.push(json!({"$":"RoutineSet","id":format!("ro-{i}"),"bot":ada,"name":format!("R{i}"),"cron":"every 15m","prompt":"check","on":true,"at":now - 100}));
+        evs.push(json!({"$":"RoutinePlan","id":format!("ro-{i}"),"once":0,"tz":"person","kind":"","at":now - 100}));
+    }
+    hub.commit_many(&evs).await.unwrap();
+    let _ = bots.world_read().await;
+
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_w = stop.clone();
+    let bots_w = bots.clone();
+    let th_w = th.clone();
+    let writer = tokio::spawn(async move {
+        for i in 0..15u64 {
+            let _ = bots_w.soon(now + i, now + i + 60).await;
+            let (ok, _) = bots_w.tool_call_at(&th_w, "told_mark", &json!({"key":format!("k{i}"),"text":format!("told {i}")}), now + 10 + i).await;
+            assert!(ok);
+            let (ok2, _) = bots_w.tool_call_at(&th_w, "task_board_add", &json!({"title":format!("task {i}")}), now + 50 + i).await;
+            assert!(ok2);
+        }
+        stop_w.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+
+    let mut max_wait = std::time::Duration::ZERO;
+    let mut polls = 0u64;
+    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+        let t0 = std::time::Instant::now();
+        let _w = bots.world_read().await;
+        let d = t0.elapsed();
+        if d > max_wait { max_wait = d; }
+        drop(_w);
+        polls += 1;
+        tokio::task::yield_now().await;
+    }
+    writer.await.unwrap();
+    let max_ms = max_wait.as_secs_f64() * 1000.0;
+    eprintln!("BOTS_WORLD_ROUTINES_LEDGER_BENCH: polls={polls} max_world_read_wait={max_ms:.3}ms");
+    assert!(max_ms < 25.0, "bots.world_read() wait spiked to {max_ms:.2}ms during routines/ledger commits");
+}

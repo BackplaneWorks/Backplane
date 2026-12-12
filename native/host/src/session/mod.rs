@@ -607,7 +607,8 @@ impl Hub {
             if (has_u && has_a) || ents.len() < 128 {
                 rows
             } else {
-                let all_ents = { let m = self.model().await; m.latest_context_ents(thread, usize::MAX) };
+                let snap = { let m = self.model().await; m.thread_ents_snap(thread, 0) };
+                let all_ents = snap.resolve().latest_context_ents(usize::MAX);
                 crate::model::Model::hydrate_latest_context(&self.store, &all_ents).unwrap_or_default()
             }
         } else {

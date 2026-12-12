@@ -544,7 +544,9 @@ impl Bots {
         let mut person: Option<String> = crate::statehost::with_state_of(&self.hub, |st| {
             st.ext.sum.get(thread).map(|s| s.person_id.clone()).unwrap_or_default()
         });
-        let first_ents = { let m = self.hub.model().await; m.latest_context_ents(thread, 32) };
+        let ents_snap = { let m = self.hub.model().await; m.thread_ents_snap(thread, 0) };
+        let resolved = ents_snap.resolve();
+        let first_ents = resolved.latest_context_ents(32);
         if let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, &first_ents, true) {
             for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
                 if turn.is_none() && !queued.contains(&r.id) { turn = Some((r.text.clone(), r.at)) }
@@ -553,7 +555,7 @@ impl Bots {
             }
         }
         if (turn.is_none() || person.is_none()) && first_ents.len() == 32 {
-            let all_ents = { let m = self.hub.model().await; m.latest_context_ents(thread, usize::MAX) };
+            let all_ents = resolved.latest_context_ents(usize::MAX);
             for chunk in all_ents.get(32..).unwrap_or(&[]).chunks(64) {
                 let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, chunk, true) else { break };
                 for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
@@ -583,7 +585,8 @@ impl Bots {
         if !ask.is_empty() && crate::data::ask_thread(&self.hub, ask).filter(|t| link.is_empty() || t == link).is_none() { return fail("Not sent: no such open approval on that thread.") }
         let th = &b.thread; let ((trigger, start), pid) = self.turn_of(th).await;
         let backend = {
-            let picks = { let m = self.hub.model().await; m.page_picks(th, 0, 48) };
+            let ents_snap = { let m = self.hub.model().await; m.thread_ents_snap(th, 0) };
+            let picks = ents_snap.resolve().page_picks(0, 48);
             let rows = crate::model::Model::hydrate_page(&self.hub.store, picks).map(|p| p.rows).unwrap_or_default();
             crate::present::thread::last_input_backend(&rows)
         };
