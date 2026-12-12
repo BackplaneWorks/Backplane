@@ -934,6 +934,12 @@ pub fn check_sheet(text: &str) -> Report {
 
     let mut parsed_forms: Vec<Sx<'_>> = Vec::with_capacity(top_forms.len());
     for raw in top_forms {
+        if !matches!(
+            super::schematic::head(raw),
+            b"paper" | b"lib_symbols" | b"symbol" | b"label" | b"global_label" | b"hierarchical_label" | b"text" | b"text_box" | b"wire"
+        ) {
+            continue;
+        }
         let sx = parse(raw);
         if !matches!(sx, Sx::End) {
             parsed_forms.push(sx);
@@ -988,7 +994,7 @@ pub fn check_sheet(text: &str) -> Report {
                     format!("{raw_ref}{suf}")
                 };
                 let is_pwr_flag = raw_ref.starts_with("#FLG") || lib_id == "PWR_FLAG" || lib_id.ends_with(":PWR_FLAG");
-                let is_power = lib_power || raw_ref.starts_with('#') || lib_id.to_ascii_lowercase().starts_with("power:");
+                let is_power = lib_power || raw_ref.starts_with('#') || (lib_id.len() >= 6 && lib_id.as_bytes()[..6].eq_ignore_ascii_case(b"power:"));
 
                 let mut body_bb = BBox::empty();
                 let mut full_bb = BBox::empty();
