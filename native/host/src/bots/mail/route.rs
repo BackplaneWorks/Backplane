@@ -275,9 +275,16 @@ impl<'a> Ctx<'a> {
 
     /// Run.queue.recover.keys: the owner's queues with nothing live or held that hold an input
     pub fn queues(&self) -> Vec<(String, String)> {
-        let mut ks = self.w.settings.keys_with_prefix("triage.queue."); ks.sort(); ks.reverse();
-        ks.iter().filter_map(|k| { let v: Vec<String> = serde_json::from_str(&k[13..]).ok()?; let [bot, conv] = <[String; 2]>::try_from(v).ok()?;
-            (!self.held(&bot, &conv) && self.triage_owner(&bot) && self.live(&bot, &conv).is_empty() && !self.queue(&bot, &conv).is_empty()).then_some((bot, conv)) }).collect()
+        let mut entries = self.w.settings.entries_with_prefix("triage.queue.");
+        entries.sort_by(|a, b| b.0.cmp(&a.0));
+        entries.into_iter().filter_map(|(k, raw)| {
+            let v: Vec<String> = serde_json::from_str(&k[13..]).ok()?;
+            let [bot, conv] = <[String; 2]>::try_from(v).ok()?;
+            // Respect any in-step `self.set` overlay first, falling back to the pre-read `raw` value.
+            let val = self.set.get(&k).or_else(|| self.f.set.get(&k)).map(String::as_str).unwrap_or(raw.as_str());
+            let non_empty = val.len() > 2 && serde_json::from_str::<Value>(val).ok().and_then(|v| v.as_array().map(|a| !a.is_empty())).unwrap_or(false);
+            (non_empty && !self.held(&bot, &conv) && self.triage_owner(&bot) && self.live(&bot, &conv).is_empty()).then_some((bot, conv))
+        }).collect()
     }
     // ---- Run.spawn.new ----
     /// Run.spawn.new: a thread of its own for the bot's work on a conversation, bound to its input when the bot is the owner
@@ -337,12 +344,27 @@ pub fn mem_block(mems: &[&crate::bots::world::Mem], text: &str, now: u64) -> Str
     let mut ms: Vec<&crate::bots::world::Mem> = mems.to_vec(); ms.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.key.cmp(&b.key)));
     let always: Vec<_> = ms.iter().filter(|m| m.kind == "user" || m.kind == "pref").copied().collect();
     let others: Vec<_> = ms.iter().filter(|m| !(m.kind == "user" || m.kind == "pref") && (m.kind != "note" || now <= m.updated + 2592000)).copied().collect();
-    let qs = words(text);
-    let mut hits: Vec<(u64, &crate::bots::world::Mem)> = others.iter().filter_map(|m| {
-        let (hay, t) = (format!("{} {}", m.key, m.tags).to_lowercase(), m.text.to_lowercase());
-        let sc: u64 = qs.iter().filter(|w| !STOP.contains(&w.as_str())).map(|w| (if hay.contains(w.as_str()) { 3 } else { 0 }) + (if t.contains(w.as_str()) { 1 } else { 0 })).sum();
-        if sc == 0 { None } else { Some((sc, *m)) }
-    }).collect();
+    let mut counts: HashMap<String, u64> = HashMap::new();
+    for w in words(text) {
+        if !STOP.contains(&w.as_str()) {
+            *counts.entry(w).or_insert(0) += 1;
+        }
+    }
+    let weighted: Vec<(String, u64)> = counts.into_iter().collect();
+    let mut hits: Vec<(u64, &crate::bots::world::Mem)> = if weighted.is_empty() {
+        Vec::new()
+    } else {
+        others.iter().filter_map(|m| {
+            let (hay, t) = (format!("{} {}", m.key, m.tags).to_lowercase(), m.text.to_lowercase());
+            let sc: u64 = weighted.iter().map(|(w, c)| {
+                let mut pts = 0u64;
+                if hay.contains(w.as_str()) { pts += 3; }
+                if t.contains(w.as_str()) { pts += 1; }
+                pts * *c
+            }).sum();
+            if sc == 0 { None } else { Some((sc, *m)) }
+        }).collect()
+    };
     hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.updated.cmp(&a.1.updated)));
     let lines: Vec<String> = always.iter().copied().chain(hits.iter().take(6).map(|h| h.1)).map(mem_line).collect();
     let (mut room, mut fit) = (2400usize, vec![]);
@@ -354,11 +376,16 @@ pub fn mem_block(mems: &[&crate::bots::world::Mem], text: &str, now: u64) -> Str
 /// newest few: the ones about telling and reporting first, then the newest, as many as fit 6000 characters. They rule over the generic briefs.
 pub fn pref_block(mems: &[&crate::bots::world::Mem]) -> String {
     const ABOUT: [&str; 14] = ["report", "tell", "told", "notif", "updat", "quiet", "status", "finish", "complet", "landed", "mailroom", "triage", "chatter", "escalat"];
-    let mut ps: Vec<&crate::bots::world::Mem> = mems.iter().copied().filter(|m| m.kind == "pref" || m.key.starts_with("pref.")).collect();
-    let about = |m: &crate::bots::world::Mem| { let h = format!("{} {}", m.key, m.text).to_lowercase(); ABOUT.iter().any(|w| h.contains(w)) };
-    ps.sort_by(|a, b| about(b).cmp(&about(a)).then_with(|| b.updated.cmp(&a.updated)).then_with(|| a.key.cmp(&b.key)));
+    let mut ps: Vec<(bool, &crate::bots::world::Mem)> = mems.iter().copied()
+        .filter(|m| m.kind == "pref" || m.key.starts_with("pref."))
+        .map(|m| {
+            let h = format!("{} {}", m.key, m.text).to_lowercase();
+            (ABOUT.iter().any(|w| h.contains(w)), m)
+        })
+        .collect();
+    ps.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.updated.cmp(&a.1.updated)).then_with(|| a.1.key.cmp(&b.1.key)));
     let (mut room, mut fit) = (6000usize, vec![]);
-    for m in ps { let l = format!("- {}: {}", m.key, m.text); let n = 1 + l.chars().count(); if n > room { continue } room -= n; fit.push(l) }
+    for (_, m) in ps { let l = format!("- {}: {}", m.key, m.text); let n = 1 + l.chars().count(); if n > room { continue } room -= n; fit.push(l) }
     if fit.is_empty() { return String::new() }
     format!("\n<owner_preferences>\nThe person's own standing rules, saved in the coordinator's memory. Obey them over this brief and the charter where they differ; a newer rule overrides an older one.\n{}\n</owner_preferences>\n", fit.join("\n"))
 }

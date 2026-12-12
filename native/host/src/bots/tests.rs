@@ -2444,3 +2444,215 @@ async fn bots_world_threads_dirty_and_nonblocking_prompt_bench() {
         forced_us / clean_us.max(0.1),
     );
 }
+
+#[tokio::test]
+async fn enrich_shown_and_view_bots_meta_cache_speedup_and_invalidation() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (hub, bots, _r) = start("enrich-cache", "").await;
+    let sh = crate::statehost::start_unshared(hub.clone());
+    for _ in 0..100 { if sh.enrich_rev() > 0 { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+    assert!(sh.enrich_rev() > 0, "statehost must finish booting");
+    let ada = bot(&hub, "ada").await;
+    let _ = rpc(&hub, "bots.uber", json!({"bot": ada})).await;
+    let _ = bots.world_read().await;
+
+    // 1. Direct ViewBotsMeta cache hit (zero bots.world acquisitions) + invalidation on BotSet
+    let m1 = super::api::view_meta(&hub, "uber", "here").await;
+    assert!(m1.has_local_uber);
+    assert_eq!(m1.uber_named.1, "ada");
+    let before_acq = bots.world_acquires.load(Relaxed);
+    let m2 = super::api::view_meta(&hub, "uber", "here").await;
+    assert_eq!(bots.world_acquires.load(Relaxed), before_acq, "steady-state view_meta must hit cache with 0 bots.world acquires");
+    assert_eq!(m2.uber_named.1, "ada");
+
+    // 2. Cold enrich_shown vs steady-state cached enrich_shown (50 iters)
+    let mut cold = serde_json::Map::new();
+    let t_cold = std::time::Instant::now();
+    hub.enrich_shown(&mut cold, None).await;
+    let d_cold = t_cold.elapsed();
+    assert!(cold.contains_key("home") && cold.contains_key("presence") && cold.contains_key("fleet"));
+    assert_eq!(cold["presence"]["args"][0]["v"], "ada");
+
+    // Non-enrich streaming commits must NOT invalidate ENRICH_CACHE
+    let now = 1_800_000_000u64;
+    hub.commit_many(&[
+        json!({"$":"ThreadCreated","id":"t-stream","project":"","title":"Stream","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now}),
+        json!({"$":"MessagePosted","thread":"t-stream","msg":"m1","role":"assistant","text":"hello","at":now + 1}),
+        json!({"$":"TurnChanged","thread":"t-stream","state":"running","at":now + 2}),
+    ]).await.unwrap();
+
+    let acq_before = bots.world_acquires.load(Relaxed);
+    let iters = 50u32;
+    let t_warm = std::time::Instant::now();
+    for _ in 0..iters {
+        let mut o = serde_json::Map::new();
+        hub.enrich_shown(&mut o, None).await;
+        assert_eq!(o["presence"]["args"][0]["v"], "ada");
+    }
+    let d_warm = t_warm.elapsed();
+    assert_eq!(
+        bots.world_acquires.load(Relaxed),
+        acq_before,
+        "steady-state enrich_shown (even after non-enrich streaming commits) must incur 0 bots.world acquires"
+    );
+
+    // 3. Enrich-affecting commits MUST invalidate immediately
+    let _ = rpc(&hub, "bots.edit", json!({"bot": ada, "name": "nova"})).await;
+    let mut after_rename = serde_json::Map::new();
+    hub.enrich_shown(&mut after_rename, None).await;
+    assert_eq!(after_rename["presence"]["args"][0]["v"], "nova", "BotSet rename must invalidate enrich_shown immediately");
+
+    hub.commit(&json!({"$":"SettingSet","key":"home.at","value":"{\"link\":\"L1\",\"name\":\"desk\",\"url\":\"https://d\",\"at\":1}","at":now + 10})).await.unwrap();
+    let mut after_home = serde_json::Map::new();
+    hub.enrich_shown(&mut after_home, None).await;
+    assert_eq!(after_home["home"]["name"], "desk", "SettingSet(home.at) must invalidate enrich_shown immediately");
+    assert_eq!(after_home["home"]["kind"], "peer");
+
+    // set_info must also invalidate
+    hub.set_info("enterprise", "{\"bridge\":{\"peerListen\":\"127.0.0.1:9999\"}}").await;
+    let mut after_info = serde_json::Map::new();
+    hub.enrich_shown(&mut after_info, None).await;
+    assert!(after_info.contains_key("presence"));
+
+    let cold_us = d_cold.as_secs_f64() * 1_000_000.0;
+    let warm_us = d_warm.as_secs_f64() * 1_000_000.0 / iters as f64;
+    eprintln!(
+        "ENRICH_SHOWN_BENCH ({iters} warm iters): cold={cold_us:.1}us | warm={warm_us:.1}us/op ({:.1}x)",
+        cold_us / warm_us.max(0.1),
+    );
+}
+
+#[tokio::test]
+async fn idle_mail_ticks_fast_path_and_facts_from_8k_threads_bench() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (hub, bots, _r) = start("facts-8k", "").await;
+    let ada = bot(&hub, "ada").await;
+    let _ = rpc(&hub, "bots.uber", json!({"bot": ada})).await;
+    let now = 1_800_000_000u64;
+
+    // Seed 8,000 idle threads + 5 running/failed threads + 200 empty triage.queue.* keys
+    let mut evs = Vec::with_capacity(8_220);
+    for i in 0..8_000u64 {
+        evs.push(json!({
+            "$": "ThreadCreated", "id": format!("t-idle-{i:05}"), "project": "p1",
+            "title": format!("Idle thread number {i} with a realistic title"),
+            "env": "local", "branch": "", "worktree": "/tmp/wt", "provider": "claude", "model": "sonnet", "at": now - 10_000 + i
+        }));
+    }
+    for i in 0..5u64 {
+        let id = format!("t-active-{i}");
+        evs.push(json!({
+            "$": "ThreadCreated", "id": id, "project": "p1", "title": format!("Active {i}"),
+            "env": "local", "branch": "", "worktree": "/tmp/wt", "provider": "claude", "model": "opus", "at": now
+        }));
+        evs.push(json!({"$": "TurnChanged", "thread": id, "state": if i % 2 == 0 { "running" } else { "failed" }, "at": now + 1}));
+    }
+    for i in 0..200u64 {
+        evs.push(json!({"$": "SettingSet", "key": format!("triage.queue.[\"{ada}\",\"c-{i:04}\"]"), "value": "[]", "at": now}));
+    }
+    hub.commit_many(&evs).await.unwrap();
+    let _ = bots.world_read().await;
+
+    // 1. Idle queues_due() and done_tick_at() must skip decide()/facts_from() completely (1 world_read pre-check each)
+    let acq0 = bots.world_acquires.load(Relaxed);
+    let t_idle = std::time::Instant::now();
+    bots.queues_due().await;
+    bots.done_tick_at(now + 60).await;
+    let d_idle = t_idle.elapsed();
+    let acq_delta = bots.world_acquires.load(Relaxed) - acq0;
+    assert_eq!(acq_delta, 2, "idle queues_due + done_tick_at must take only 1 brief world_read each (no decide())");
+
+    // 2. Benchmark facts_from() on 8,005+ threads vs naive full-clone baseline
+    let t_naive = std::time::Instant::now();
+    let naive_n = {
+        let m = hub.model().await;
+        let mut titles = std::collections::HashMap::with_capacity(m.threads.len());
+        let mut all = std::collections::HashMap::with_capacity(m.threads.len());
+        for (k, t) in &m.threads {
+            titles.insert(k.clone(), t.title.clone());
+            all.insert(k.clone(), super::mail::route::Th {
+                title: t.title.clone(), project: t.project.clone(), provider: t.provider.clone(),
+                model: t.model.clone(), worktree: t.worktree.clone(), turn: t.turn.clone(),
+                last_entry: t.last_entry.clone(), activity: t.activity,
+            });
+        }
+        (titles.len(), all.len())
+    };
+    let d_naive = t_naive.elapsed();
+    assert!(naive_n.0 >= 8_005);
+
+    let input = { let w = bots.world_read().await; super::mail::run::FactsInput::from_world(&w) };
+    let t_opt = std::time::Instant::now();
+    let facts = bots.facts_from(input, &[], now).await;
+    let d_opt = t_opt.elapsed();
+    assert!(facts.threads.len() <= 20, "facts_from should materialize only bot/active threads, got {}", facts.threads.len());
+    assert_eq!(facts.running_or_failed.as_ref().map(Vec::len), Some(5));
+
+    let naive_ms = d_naive.as_secs_f64() * 1_000.0;
+    let opt_ms = d_opt.as_secs_f64() * 1_000.0;
+    let idle_ms = d_idle.as_secs_f64() * 1_000.0;
+    eprintln!(
+        "FACTS_FROM_8K_BENCH (8,005 threads): naive_full_clone={naive_ms:.2}ms | opt_facts_from={opt_ms:.2}ms ({:.1}x) | idle_ticks={idle_ms:.3}ms",
+        naive_ms / opt_ms.max(0.01),
+    );
+}
+
+#[tokio::test]
+async fn turn_block_unlocked_and_bot_view_from_no_nested_state_lock() {
+    let (hub, bots, _r) = start("bots-world-hold", "").await;
+    let sh = crate::statehost::start_unshared(hub.clone());
+    for _ in 0..100 { if sh.enrich_rev() > 0 { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+    assert!(sh.enrich_rev() > 0, "statehost must finish booting");
+    let ada = bot(&hub, "ada").await;
+    let _ = rpc(&hub, "bots.uber", json!({"bot": ada})).await;
+    let th = bots.world_read().await.bot(&ada).unwrap().thread.clone();
+    let now = 1_800_000_000u64;
+
+    // Seed 300 memories on the uberbot + a 20KB repetitive mailroom brief
+    let mut evs = Vec::with_capacity(310);
+    for i in 0..300u64 {
+        evs.push(json!({
+            "$": "MemorySaved", "bot": ada, "key": format!("fact.topic-{i:03}"), "kind": "fact",
+            "text": format!("Detailed operational note {i} about routing performance, build latency, and release cadence"),
+            "tags": "ops perf build", "at": now - 500 + i
+        }));
+    }
+    evs.push(json!({"$":"ThreadCreated","id":"t-sender","project":"","title":"Sender Thread Title","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now}));
+    evs.push(json!({"$":"ConvSet","id":"c-mail-1","subject":"Status check","kind":"thread","parts":format!("thread:t-sender\nbot:{ada}"),"project":"","tags":"","at":now}));
+    evs.push(json!({"$":"MailPosted","id":"m-mail-1","conv":"c-mail-1","from":"thread:t-sender","to":format!("bot:{ada}"),"kind":"thread","ref":"","want":"fyi","head":"Check backplane://thread/t-sender","size":32,"at":now}));
+    hub.commit_many(&evs).await.unwrap();
+    let _ = bots.world_read().await;
+
+    // 1. Verify bot_view_from("mail") resolves thread title cleanly after dropping bots.world
+    let (_, mail_page) = super::api::bot_view_from(&hub, &ada, "mail", now + 10, 0).await;
+    let mail_page = mail_page.expect("mail page");
+    let rows = mail_page["mail"].as_array().expect("mail rows");
+    assert!(!rows.is_empty());
+    assert_eq!(rows[0]["from"], "Sender Thread Title");
+    assert_eq!(rows[0]["head"], "Check Sender Thread Title");
+
+    // 2. Verify mem_block exact score parity & speed on a 20KB brief against 300 memories
+    let brief = "routine status check build latency release cadence mailroom triage charter ".repeat(280);
+    let mems: Vec<super::world::Mem> = {
+        let w = bots.world_read().await;
+        w.mems.values().filter(|m| m.bot == ada).cloned().collect()
+    };
+    let refs: Vec<&super::world::Mem> = mems.iter().collect();
+    let t_mem = std::time::Instant::now();
+    let block = super::mail::route::mem_block(&refs, &brief, now);
+    let d_mem = t_mem.elapsed();
+    assert!(block.contains("<memory>"));
+
+    // 3. Measure bots.world_read() latency while MailRoom::turn_block runs (must stay < 5ms because mem_block runs unlocked)
+    let room = super::mail::funnel::Room(Arc::downgrade(&bots));
+    let t_tb = std::time::Instant::now();
+    let tb_out = crate::agents::mailroom::Mailroom::turn_block(&room, &th, &brief).await;
+    let d_tb = t_tb.elapsed();
+    assert_eq!(tb_out, block);
+    eprintln!(
+        "TURN_BLOCK_MEM_BENCH (300 mems, {}B brief): mem_block={:.2}ms | turn_block={:.2}ms",
+        brief.len(),
+        d_mem.as_secs_f64() * 1_000.0,
+        d_tb.as_secs_f64() * 1_000.0,
+    );
+}

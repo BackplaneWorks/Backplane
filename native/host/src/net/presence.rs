@@ -205,16 +205,33 @@ pub(crate) async fn read_with(hub: &Arc<Hub>, home: super::home::Facts, (bid, bo
     let stays_on = hub.setting_lean(super::alwayson::other::STAYS_ON).await.as_deref() == Some("on");
     read_with_settings(hub, home, (bid, bot), info, page_data, stays_on, &picked_raw)
 }
+/// Cached extraction of `enterprise["bridge"]["peerListen"]` so `info["enterprise"]` is not re-parsed on every view update.
+fn enterprise_peer_listen(info: &Value) -> String {
+    let Some(raw) = info["enterprise"].as_str() else { return String::new() };
+    if raw.is_empty() { return String::new() }
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<(String, String)>> = std::sync::LazyLock::new(Default::default);
+    let mut g = CACHE.lock().unwrap();
+    if g.0 == raw {
+        return g.1.clone();
+    }
+    let listen = serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|ent| ent["bridge"]["peerListen"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    g.0.clear();
+    g.0.push_str(raw);
+    g.1 = listen.clone();
+    listen
+}
 pub(crate) fn read_with_settings(hub: &Arc<Hub>, home: super::home::Facts, (bid, bot): (String, String), info: &Value, page_data: Option<&Value>, stays_on: bool, picked_raw: &str) -> Facts {
     let mut machines = vec![];
     if let Some(d) = page_data {
-        let ent: Value = info["enterprise"].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
-        let listen = ent["bridge"]["peerListen"].as_str().unwrap_or("");
+        let listen = enterprise_peer_listen(info);
         let held = super::farsend::global().map(|o| o.items()).unwrap_or_default();
         let bots = crate::bots::api::of(hub);
         for l in d["linked"].as_array().into_iter().flatten().filter(|l| l["state"] == "paired") {
             let link = l["id"].as_str().unwrap_or("").to_string();
-            let org = !listen.is_empty() && super::machines::hostport(l["url"].as_str().unwrap_or("")) == super::machines::hostport(listen);
+            let org = !listen.is_empty() && super::machines::hostport(l["url"].as_str().unwrap_or("")) == super::machines::hostport(&listen);
             machines.push(Machine {
                 mid: bots.as_ref().and_then(|b| b.mid_known(&link)).unwrap_or_default(), name: l["name"].as_str().unwrap_or("").to_string(),
                 cloud: super::machinespage::is_cloud(l, info) && !org, org, away_since: hub.mirrors().away_since(&link),

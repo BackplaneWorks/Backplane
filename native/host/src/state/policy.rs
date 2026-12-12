@@ -184,9 +184,11 @@ struct Inner {
 /// A read-write lock: the windows' views (`with_state`, the whole sidebar of every desktop and phone window) only read, so they draw side by
 /// side and wait only for a commit, never for each other (Dec 2026: behind a mutex, four windows made each switch of Bub, a swarm or a thread
 /// wait 0.7 to 2 s, as every agent's event moved every window to ask for its view again).
-pub struct Policy { inner: RwLock<Inner>, poisoned: AtomicBool, passive: AtomicBool, no_outward: AtomicBool }
+pub struct Policy { inner: RwLock<Inner>, poisoned: AtomicBool, passive: AtomicBool, no_outward: AtomicBool, enrich_rev: std::sync::atomic::AtomicU64 }
 impl Policy {
-    pub fn new() -> Policy { Policy { inner: RwLock::new(Inner { core: Core::new(), booting: Some(vec![]) }), poisoned: AtomicBool::new(false), passive: AtomicBool::new(std::env::var("BACKPLANE_PASSIVE").map_or(false, |v| v == "1")), no_outward: AtomicBool::new(false) } }
+    pub fn new() -> Policy { Policy { inner: RwLock::new(Inner { core: Core::new(), booting: Some(vec![]) }), poisoned: AtomicBool::new(false), passive: AtomicBool::new(std::env::var("BACKPLANE_PASSIVE").map_or(false, |v| v == "1")), no_outward: AtomicBool::new(false), enrich_rev: std::sync::atomic::AtomicU64::new(0) } }
+    /// Lock-free revision counter for `view.enrich` caching (0 while booting, non-zero once booted and bumped on enrich-affecting events).
+    pub fn enrich_rev(&self) -> u64 { self.enrich_rev.load(Ordering::Acquire) }
     /// Read-only presentation over the same committed state the policies use. The closure must do no IO.
     pub fn with_state<R>(&self, f: impl FnOnce(&State) -> R) -> Option<R> {
         let g = self.shared();
@@ -244,6 +246,7 @@ impl Policy {
         let mut g = self.lock();
         if let Some(buf) = g.booting.as_mut() { buf.push((first_seq, events.clone())); turnend::strip_marks(&mut events); return (events, vec![]) }
         let d = g.core.derive(&events);
+        self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
         let mut out: Vec<Value> = d.core;
         out.extend(d.end); out.extend(d.marks); out.extend(d.after);
         turnend::strip_marks(&mut out);
@@ -256,6 +259,7 @@ impl Policy {
         if g.booting.is_some() { return (vec![], None) }
         let (ev, next) = if kind == "project" { (summary::project_done(now_s, id, text), None) } else { summary::thread_done(&g.core.st, now_s, id, text) };
         for e in &ev { g.core.st.apply(e); }
+        self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
         (ev, next.map(|n| (n.project, n.input)))
     }
     /// A batch returned by `before_commit` could not be written. The copy now holds marks the log lacks: fold the log again. True when the
@@ -264,6 +268,7 @@ impl Policy {
         let mut g = self.lock();
         if let Some(buf) = g.booting.as_mut() { buf.retain(|(s, _)| *s < first_seq); return false } // the writer calls this once with the batch's base: nothing at or past it was written
         g.booting = Some(vec![]);
+        self.enrich_rev.store(0, Ordering::Release);
         true
     }
     /// The 0.14 import wrote these lines (no transform saw them): they join the state the views read, and nothing is derived from them (they are history, not
@@ -276,13 +281,14 @@ impl Policy {
             let t = std::time::Instant::now(); let mut g = self.lock();
             if let Some(buf) = g.booting.as_mut() { buf.push((first_seq, slice.to_vec())); continue } // (a refold began meanwhile: it replays these)
             for e in slice { g.core.st.apply(e); }
+            self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
             drop(g); most = most.max(t.elapsed().as_millis() as u64);
         }
         most
     }
     /// The 0.14 import is about to write lines no transform sees: hold every batch from now on, as a start does, until `finish_boot` folds the
     /// log again (`host::refold_end`). False when a fold is already pending (its own `finish_boot` covers the import too).
-    pub fn begin_refold(&self) -> bool { let mut g = self.lock(); if g.booting.is_some() { return false } g.booting = Some(vec![]); true }
+    pub fn begin_refold(&self) -> bool { let mut g = self.lock(); if g.booting.is_some() { return false } g.booting = Some(vec![]); self.enrich_rev.store(0, Ordering::Release); true }
     /// The log through line `len` was folded into `core` (read AFTER the transform was registered): install it, replay the batches seen
     /// since past `len`, and return the events they derive (to be committed by the caller).
     pub fn finish_boot(&self, core: Core, len: u64, now_s: u64) -> Vec<Value> {
@@ -297,6 +303,7 @@ impl Policy {
         }
         // Hub.autosettle.upgrade (Hub.recover.v): once at start, after the log is folded; nothing at version 1. On a fresh home it sets the version.
         derived.extend(autosettle::upgrade(&g.core.st, now_s));
+        self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
         derived
     }
     /// Side-by-side mode (env `BACKPLANE_PASSIVE=1`, or set by the switchover): nothing the policies do on their own happens. The minute tick writes

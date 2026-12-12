@@ -102,6 +102,7 @@ impl<G: std::ops::DerefMut<Target = World>> std::ops::DerefMut for WorldGuard<'_
 pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, world: RwLock<World>, world_seen: std::sync::atomic::AtomicUsize, pub(super) inbox: Arc<dyn Inbox>, pub(crate) router: std::sync::OnceLock<Arc<dyn super::mail::file::Router>>, last_id: std::sync::Mutex<(u64, u64)>, pub(crate) owner_link: std::sync::OnceLock<Arc<dyn super::mail::owner::OwnerLink>>, pub(crate) owner_busy: std::sync::atomic::AtomicBool, pub(crate) done_timer_at: std::sync::atomic::AtomicU64, star: std::sync::OnceLock<Arc<StarPrompt>>, threads: std::sync::RwLock<std::collections::HashMap<String, String>>, pub(crate) mail_lists: std::sync::RwLock<std::collections::HashMap<String, Vec<&'static str>>>, pub(super) far: super::far::FarState, pub(super) swarm: super::swarm::Give,
     /// the threads that run with infinite context (recall::on_threads), as last folded, and the memory tree's engine (Bots::start installs it)
     pub(crate) recall_on: std::sync::RwLock<std::collections::HashSet<String>>, pub(crate) recall: std::sync::OnceLock<Arc<super::recall::Recall>>,
+    pub(crate) view_meta_cache: std::sync::Mutex<Option<super::api::ViewMetaCached>>,
     #[cfg(test)] pub(crate) quiet: super::mail::run::Quiet,
     #[cfg(test)] pub(crate) world_acquires: std::sync::atomic::AtomicUsize }
 /// the state lane's star-nudge count for a human prompt (statehost::policies()?.star_prompt): the events to commit with the prompt and, on the fifth, the offer for its connection
@@ -175,7 +176,7 @@ impl Bots {
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened
         let init_seen = w.lines_seen();
-        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         { let g = b.world.read().await; b.refresh_threads(&g); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
             // Fast pre-check without acquiring `bots.world` when fewer than 5,000 lines have been folded since the last save.
@@ -230,6 +231,8 @@ impl Bots {
     pub fn thread_bot(&self, th: &str) -> Option<String> { self.threads.read().unwrap().get(th).cloned() }
     /// Non-blocking world read-lock attempt for synchronous tool-listing checks.
     pub(super) fn world_try_lock(&self) -> Result<RwLockReadGuard<'_, World>, tokio::sync::TryLockError> { self.world.try_read() }
+    /// Last log line folded into `bots.world` (lock-free).
+    pub(crate) fn world_seen_now(&self) -> usize { self.world_seen.load(std::sync::atomic::Ordering::Acquire) }
     /// Serializes mutating bot transactions from decision through `commit_many` without blocking `world_read()` during IO/commits.
     /// Lock ordering invariant: always acquire `tx_lock()` before `world` (never the reverse).
     pub(crate) async fn tx_lock(&self) -> MutexGuard<'_, ()> { self.tx.lock().await }

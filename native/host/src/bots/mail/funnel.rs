@@ -54,7 +54,18 @@ impl Mailroom for Room {
     }
     fn prompt<'a>(&'a self, thread: &'a str) -> Fut<'a, String> { Box::pin(async move { match self.0.upgrade() { Some(b) => b.bot_prompt(thread).await, None => String::new() } }) }
     fn prompt_tiered<'a>(&'a self, thread: &'a str, tier: crate::agents::tier::ModelTier) -> Fut<'a, String> { Box::pin(async move { match self.0.upgrade() { Some(b) => b.bot_prompt_for_tier(thread, tier).await, None => String::new() } }) }
-    fn turn_block<'a>(&'a self, thread: &'a str, text: &'a str) -> Fut<'a, String> { Box::pin(async move { match self.0.upgrade() { Some(b) => { let w = b.world_read().await; super::prompt::memory(&w, thread, text, now_s()) } None => String::new() } }) }
+    fn turn_block<'a>(&'a self, thread: &'a str, text: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            let Some(b) = self.0.upgrade() else { return String::new() };
+            let mems: Vec<crate::bots::world::Mem> = {
+                let w = b.world_read().await;
+                let Some(bot) = w.run_bot(thread) else { return String::new() };
+                w.mems.values().filter(|m| m.bot == bot.id).cloned().collect()
+            };
+            let refs: Vec<&crate::bots::world::Mem> = mems.iter().collect();
+            super::route::mem_block(&refs, text, now_s())
+        })
+    }
     fn mentions<'a>(&'a self, thread: &'a str, bots: Vec<String>, text: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.mentions(thread, bots, text).await } }) }
     fn room_mentions<'a>(&'a self, thread: &'a str, rooms: Vec<String>, text: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.room_mentions(thread, rooms, text).await } }) }
     fn permit<'a>(&'a self, thread: &'a str, tool: &'a str, input: &'a Value) -> Fut<'a, Option<Value>> { Box::pin(async move { self.0.upgrade()?.perm_run(thread, tool, input).await }) }

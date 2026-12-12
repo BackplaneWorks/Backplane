@@ -180,21 +180,29 @@ impl Bots {
     pub async fn owner_legacy(&self) {
         if crate::copy::on() { return }
         let _tx = self.tx_lock().await;
+        let settings = { self.world_read().await.settings.clone() };
+        let mut entries = settings.entries_with_prefix("triage.queue.");
+        entries.sort_by(|a, b| b.0.cmp(&a.0));
+        let non_empty: Vec<(String, String, Vec<String>)> = entries.into_iter().filter_map(|(k, raw)| {
+            if raw.len() <= 2 { return None }
+            let parts: Vec<String> = serde_json::from_str(&k[13..]).ok()?;
+            let [bot, conv] = <[String; 2]>::try_from(parts).ok()?;
+            let ids: Vec<String> = serde_json::from_str(&raw).ok()?;
+            (!ids.is_empty()).then_some((bot, conv, ids))
+        }).collect();
+        if non_empty.is_empty() { return }
         let (evs, to_track) = {
             let w = self.world_read().await; let (now, seq) = (now_s(), self.hub.store.len());
-            let mut keys = w.settings.keys_with_prefix("triage.queue."); keys.sort(); keys.reverse();
             let mut evs = vec![];
             let mut to_track = vec![];
-            for k in &keys {
-                let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[13..]) else { continue }; let [bot, conv] = parts.as_slice() else { continue };
-                if !w.triage_owner(bot) { continue }
-                let ids: Vec<String> = serde_json::from_str(&w.setting(k, "[]")).unwrap_or_default();
+            for (bot, conv, ids) in non_empty {
+                if !w.triage_owner(&bot) { continue }
                 for id in ids {
-                    let Some(m) = w.mail.headers(conv).iter().find(|h| h.id == id).cloned() else { continue };
-                    let key = w.setting(&map_key(&id), "");
-                    if key.is_empty() { to_track.push((w.uber_bot(), w.uid(), w.me(), w.lease().1, Body { conv: w.mail.conv(conv), mail: m, text: String::new() })) }
-                    else if w.setting(&pending_key(&key), "").is_empty() { // Owner.waiting.known
-                        let prior: Value = serde_json::from_str(&w.setting(&local_key(&key), "")).unwrap_or(Value::Null);
+                    let Some(m) = w.mail.headers(&conv).iter().find(|h| h.id == id).cloned() else { continue };
+                    let key = settings.get(&map_key(&id)).map(|v| v.into_owned()).unwrap_or_default();
+                    if key.is_empty() { to_track.push((w.uber_bot(), w.uid(), w.me(), w.lease().1, Body { conv: w.mail.conv(&conv), mail: m, text: String::new() })) }
+                    else if settings.get(&pending_key(&key)).map_or(true, |v| v.is_empty()) { // Owner.waiting.known
+                        let prior: Value = serde_json::from_str(&settings.get(&local_key(&key)).map(|v| v.into_owned()).unwrap_or_default()).unwrap_or(Value::Null);
                         evs.extend(register(&attempt(&prior, "", w.lease().1, &format!("{now}:{seq}")), now));
                     }
                 }

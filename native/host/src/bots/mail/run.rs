@@ -36,6 +36,7 @@ pub(crate) struct FactsInput {
     uber_bot: String,
     th: String,
     bot_threads: Vec<String>,
+    live_run_threads: Vec<String>,
     bot_names: std::collections::HashMap<String, String>,
     open_ask_threads: std::collections::HashSet<String>,
     settings: crate::ckpt::DiskMap,
@@ -50,20 +51,27 @@ impl FactsInput {
             bot_names.insert(b.id.clone(), b.name.clone());
             if !b.thread.is_empty() { bot_threads.push(b.thread.clone()); }
         }
+        let live_run_threads: Vec<String> = w.mail.runs.values()
+            .filter(|r| r.live && !r.thread.is_empty())
+            .map(|r| r.thread.clone())
+            .collect();
         let open_ask_threads = w.asks.values().filter(|a| a.2).map(|a| a.0.clone()).collect();
-        Self { uber_bot: ub, th, bot_threads, bot_names, open_ask_threads, settings: w.settings.clone() }
+        Self { uber_bot: ub, th, bot_threads, live_run_threads, bot_names, open_ask_threads, settings: w.settings.clone() }
     }
 }
 
 impl Bots {
-    /// The facts a step reads from the hub model: threads, project roots, the coordinator's recent messages, and of the threads in `report` their last reply and error.
-    /// Runs completely outside `bots.world` and releases `model.read()` before hydrating store pages.
+    /// The facts a step reads from the hub model: needed/active threads, project roots, the coordinator's recent messages, and of the threads in `report` their last reply and error.
+    /// Runs completely outside `bots.world` and materializes only bot, live-run, report, extra, and running/failed threads under `model.read()` (avoiding O(all_threads) String clones).
     pub(crate) async fn facts_from(&self, input: FactsInput, report: &[String], now: u64) -> Facts {
+        self.facts_from_extra(input, report, &[], now).await
+    }
+    pub(crate) async fn facts_from_extra(&self, input: FactsInput, report: &[String], extra: &[String], now: u64) -> Facts {
         let th = input.th;
         let viewed = self.hub.viewed_threads(now);
         let mut set = std::collections::HashMap::new();
         let mut keys: Vec<String> = vec!["notify.needs".into(), "notify.settled".into()];
-        keys.extend(input.bot_threads.into_iter().map(|t| format!("alert.{t}")));
+        keys.extend(input.bot_threads.iter().map(|t| format!("alert.{t}")));
         if !th.is_empty() { keys.push(format!("effort.{th}")); for p in ["claude", "codex"] { keys.push(format!("account.thread.{th}.{p}")) } }
         for t in report {
             if viewed.contains(t) && !crate::net::far::is(t) {
@@ -72,19 +80,38 @@ impl Bots {
             }
         }
         for k in keys { if let Some(v) = self.hub.setting(&k).await { set.insert(k, v); } }
-        let (names, threads, roots, th_snap, report_snaps, live_report, mut running_or_failed) = {
+        let (threads, roots, th_snap, report_snaps, live_report, mut running_or_failed) = {
             let m = self.hub.model().await;
-            let mut thread_titles = std::collections::HashMap::with_capacity(m.threads.len());
-            let mut threads = std::collections::HashMap::with_capacity(m.threads.len());
+            let cap = input.bot_threads.len() + input.live_run_threads.len() + report.len() + extra.len() + 16;
+            let mut threads = std::collections::HashMap::with_capacity(cap);
             let mut running_or_failed: Vec<(String, String, String)> = Vec::new();
+            for id in input.bot_threads.iter()
+                .chain(input.live_run_threads.iter())
+                .chain(report.iter())
+                .chain(extra.iter())
+            {
+                if !id.is_empty() && !threads.contains_key(id) {
+                    if let Some(t) = m.threads.get(id) {
+                        threads.insert(id.clone(), Th {
+                            title: t.title.clone(), project: t.project.clone(), provider: t.provider.clone(),
+                            model: t.model.clone(), worktree: t.worktree.clone(), turn: t.turn.clone(),
+                            last_entry: t.last_entry.clone(), activity: t.activity,
+                        });
+                    }
+                }
+            }
             for (k, t) in &m.threads {
-                thread_titles.insert(k.clone(), t.title.clone());
                 if t.turn == "running" || t.turn == "failed" {
                     running_or_failed.push((k.clone(), t.turn.clone(), t.title.clone()));
+                    if !threads.contains_key(k) {
+                        threads.insert(k.clone(), Th {
+                            title: t.title.clone(), project: t.project.clone(), provider: t.provider.clone(),
+                            model: t.model.clone(), worktree: t.worktree.clone(), turn: t.turn.clone(),
+                            last_entry: t.last_entry.clone(), activity: t.activity,
+                        });
+                    }
                 }
-                threads.insert(k.clone(), Th { title: t.title.clone(), project: t.project.clone(), provider: t.provider.clone(), model: t.model.clone(), worktree: t.worktree.clone(), turn: t.turn.clone(), last_entry: t.last_entry.clone(), activity: t.activity });
             }
-            let names = super::file::Names { bots: input.bot_names, threads: thread_titles };
             let roots = m.projects.iter().map(|(k, p)| (k.clone(), p.root.clone())).collect();
             let th_snap = (!th.is_empty()).then(|| m.thread_ents_snap(&th, 0));
             let mut report_snaps = Vec::with_capacity(report.len());
@@ -93,8 +120,10 @@ impl Bots {
                 report_snaps.push((t.clone(), m.thread_ents_snap(t, 0)));
                 if m.threads.get(t).is_some_and(|x| !x.deleted) { live_report.insert(t.clone()); }
             }
-            (names, threads, roots, th_snap, report_snaps, live_report, running_or_failed)
+            (threads, roots, th_snap, report_snaps, live_report, running_or_failed)
         };
+        let thread_titles: std::collections::HashMap<String, String> = threads.iter().map(|(k, t)| (k.clone(), t.title.clone())).collect();
+        let names = super::file::Names { bots: input.bot_names, threads: thread_titles };
         running_or_failed.sort_by(|a, b| b.0.cmp(&a.0));
         let board_by_bot = super::route::board_by_bot_from_settings(&input.settings);
         let triage_audit = (!input.uber_bot.is_empty()).then(|| {
@@ -168,17 +197,20 @@ impl Bots {
     }
     /// Decide on the world as it is, commit the step, let the world go
     pub(crate) async fn decide(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_with(report, |c| ((), f(c))).await.1 }
-    pub(crate) async fn decide_at(self: &Arc<Self>, report: &[String], now: u64, f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_acc_at(report, true, now, |c| ((), f(c))).await.1 }
+    pub(crate) async fn decide_extra(self: &Arc<Self>, report: &[String], extra: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_acc_at_extra(report, extra, true, now_s(), |c| ((), f(c))).await.1 }
+    pub(crate) async fn decide_at(self: &Arc<Self>, report: &[String], now: u64, f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_acc_at_extra(report, &[], true, now, |c| ((), f(c))).await.1 }
+    pub(crate) async fn decide_at_extra(self: &Arc<Self>, report: &[String], extra: &[String], now: u64, f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_acc_at_extra(report, extra, true, now, |c| ((), f(c))).await.1 }
     /// the same, for a decision that also answers its caller (a tool)
     pub(crate) async fn decide_with<T>(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) { self.decide_acc(report, true, f).await }
+    pub(crate) async fn decide_with_extra<T>(self: &Arc<Self>, report: &[String], extra: &[String], f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) { self.decide_acc_at_extra(report, extra, true, now_s(), f).await }
     /// `accounts`: Accounts.created binds what the step creates; a step's own after-work (Run.after) comes past it in , and a back office it makes has only its explicit binding
     async fn decide_acc<T>(self: &Arc<Self>, report: &[String], accounts: bool, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
-        self.decide_acc_at(report, accounts, now_s(), f).await
+        self.decide_acc_at_extra(report, &[], accounts, now_s(), f).await
     }
-    async fn decide_acc_at<T>(self: &Arc<Self>, report: &[String], accounts: bool, now: u64, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
+    async fn decide_acc_at_extra<T>(self: &Arc<Self>, report: &[String], extra: &[String], accounts: bool, now: u64, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
         let _tx = self.tx_lock().await;
         let input = { let w = self.world_read().await; FactsInput::from_world(&w) };
-        let facts = self.facts_from(input, report, now).await;
+        let facts = self.facts_from_extra(input, report, extra, now).await;
         let (t, st) = {
             let w = self.world_read().await;
             let seq = self.hub.store.len() as u64;
@@ -190,8 +222,25 @@ impl Bots {
         (t, st.outs)
     }
     /// The minute tick: an owner's queue with nothing live or held starts its next input (one the run cap kept waiting, Ctx::run_capped).
+    /// Pre-checks `triage.queue.*` via a cheap `DiskMap` Arc clone outside `bots.world`, skipping `decide()` / `facts_from()` completely when idle.
     pub async fn queues_due(self: &Arc<Self>) {
         if crate::copy::on() { return }
+        let (ub, settings) = {
+            let w = self.world_read().await;
+            let ub = w.uber_bot();
+            if ub.is_empty() || !w.triage_owner(&ub) { return }
+            (ub, w.settings.clone())
+        };
+        let has_ready = settings.entries_with_prefix("triage.queue.").into_iter().any(|(k, raw)| {
+            if raw.len() <= 2 { return false }
+            let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[13..]) else { return false };
+            let Ok([bot, conv]) = <[String; 2]>::try_from(parts) else { return false };
+            if bot != ub { return false }
+            let non_empty = serde_json::from_str::<serde_json::Value>(&raw).ok().and_then(|v| v.as_array().map(|a| !a.is_empty())).unwrap_or(false);
+            if !non_empty { return false }
+            settings.get(&Ctx::hold_key(&bot, &conv)).map_or(true, |v| v.is_empty())
+        });
+        if !has_ready { return }
         let outs = self.decide(&[], |c| { let mut st = Step::none(); for (bot, conv) in c.queues() { st.outs.push(RouteOut::RunNext { bot, conv }) } st }).await;
         self.perform(outs).await
     }
@@ -206,7 +255,8 @@ impl Bots {
                 }).flatten()
             })
             .into_iter().collect();
-        let outs = self.decide(&report, |c| c.route(&body)).await; self.perform(outs).await;
+        let extra: Vec<String> = body.mail.from.strip_prefix("thread:").map(str::to_string).into_iter().collect();
+        let outs = self.decide_extra(&report, &extra, |c| c.route(&body)).await; self.perform(outs).await;
         self.arm_done_timer().await;
     }
     /// Run.queue.start for RunNext
@@ -311,7 +361,8 @@ impl Bots {
         let runs: Vec<_> = { let w = self.world_read().await; let on = w.setting("mail.on", "off") == "on" || !w.uber_bot().is_empty(); if !on { return } w.mail.runs.values().cloned().collect() };
         let carry = self.hub.setting("restart.continue").await.map_or(true, |v| v != "off");
         let report: Vec<String> = cut.to_vec();
-        let outs = self.decide(&report, |c| {
+        let extra: Vec<String> = runs.iter().map(|r| r.thread.clone()).collect();
+        let outs = self.decide_extra(&report, &extra, |c| {
             let mut st = Step::none();
             for r in &runs {
                 let turn = c.th(&r.thread).turn;

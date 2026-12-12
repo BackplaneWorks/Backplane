@@ -134,7 +134,22 @@ impl Bots {
     }
     pub(crate) async fn mail_tool(self: &Arc<Self>, thread: &str, name: &str, a: &Value) -> Res {
         match name {
-            "mail_dispose" => { let (r, outs) = self.decide_with(&[], |c| dispose(c, thread, a)).await; self.perform(outs).await; r }
+            "mail_dispose" => {
+                let mut extra = vec![thread.to_string()];
+                if gs(a, "mode") == "reply" {
+                    let input = gs(a, "input");
+                    let w = self.world_read().await;
+                    if let Some(r) = w.run_of(thread) {
+                        if let Some(to) = w.mail.headers(&r.conv).iter().find(|m| m.id == input).map(|m| m.from.as_str()) {
+                            let th = target(&w, to);
+                            if !th.is_empty() { extra.push(th); }
+                        }
+                    }
+                }
+                let (r, outs) = self.decide_with_extra(&[], &extra, |c| dispose(c, thread, a)).await;
+                self.perform(outs).await;
+                r
+            }
             "tell_person" => {
                 // Gate.tell: only material tells, collected into one message at most every 30 minutes (needs_you at once)
                 // Gate.verify: the ref is checked by the hub (GitHub, its asks) before the gate; a tell without one is refused in the gate
@@ -154,8 +169,9 @@ impl Bots {
                     Some((super::gate::Ref::Thread { id }, _)) => vec![id.clone()],
                     _ => vec![],
                 };
+                let extra = vec![thread.to_string()];
                 let mut due = 0;
-                let (r, outs) = self.decide_with(&report, |c| {
+                let (r, outs) = self.decide_with_extra(&report, &extra, |c| {
                     let allowed = c.w.private_is(thread) && c.th(thread).turn == "running" && private_args(a);
                     if !allowed { return ((false, json!({"ok":false,"scope":"Explicit publication to this private coordinator's original conversation only; no approval or source work changed"})), Step::none()) }
                     match c.tell_gate(thread, gs(a, "text").trim(), gs(a, "key").trim(), gs(a, "kind"), &proof) {

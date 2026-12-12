@@ -967,33 +967,65 @@ impl Bots {
     pub async fn done_tick(self: &Arc<Self>) { self.done_tick_at(now_s()).await }
     pub async fn done_tick_at(self: &Arc<Self>, now: u64) {
         if crate::copy::on() { return }
-        let (report, expired_threads): (Vec<String>, Vec<(String, bool)>) = {
+        // Cheap pre-check outside `bots.world` using an O(1) `DiskMap` Arc clone so idle minutes
+        // skip `decide_at()` / `facts_from()` / `model.read()` completely.
+        let (ub, settings) = {
             let w = self.world_read().await;
             let ub = w.uber_bot();
-            if ub.is_empty() { (vec![], vec![]) } else {
-                let mut threads: Vec<String> = vec![];
-                for key in [pending_key(&ub), batch_key(&ub)] {
-                    for i in items(&w.setting(&key, "[]")) {
-                        if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
-                            let s = th.to_string();
-                            if !threads.contains(&s) { threads.push(s); }
-                        }
-                    }
+            if ub.is_empty() { return }
+            (ub, w.settings.clone())
+        };
+        let done_due_at: u64 = settings.get(&due_key(&ub)).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let done_due = done_due_at > 0 && now >= done_due_at;
+        let tell_due_at: u64 = settings.get(&super::gate::due_key(&ub)).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let tell_due = tell_due_at > 0 && now >= tell_due_at;
+        let pending_raw = settings.get(&pending_key(&ub)).map(|v| v.into_owned()).unwrap_or_else(|| "[]".into());
+        let pending_items = items(&pending_raw);
+        let mut expired_ids: Vec<String> = vec![];
+        for i in &pending_items {
+            let d = i["due_at"].as_u64().unwrap_or(0);
+            if d > 0 && now >= d {
+                if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
+                    let s = th.to_string();
+                    if !expired_ids.contains(&s) { expired_ids.push(s); }
                 }
-                let mut expired: Vec<(String, bool)> = vec![];
-                for i in items(&w.setting(&pending_key(&ub), "[]")) {
-                    let d = i["due_at"].as_u64().unwrap_or(0);
-                    if d > 0 && now >= d {
-                        if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
-                            if !expired.iter().any(|(x, _)| x == th) {
-                                let internal = w.private_is(th) || w.mail.run_of(th).is_some() || w.chat_is(th);
-                                expired.push((th.to_string(), internal));
-                            }
-                        }
-                    }
-                }
-                (threads, expired)
             }
+        }
+        if !done_due && !tell_due && expired_ids.is_empty() {
+            return;
+        }
+        let mut report: Vec<String> = vec![];
+        for i in &pending_items {
+            if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
+                let s = th.to_string();
+                if !report.contains(&s) { report.push(s); }
+            }
+        }
+        let batch_raw = settings.get(&batch_key(&ub)).map(|v| v.into_owned()).unwrap_or_else(|| "[]".into());
+        for i in items(&batch_raw) {
+            if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
+                let s = th.to_string();
+                if !report.contains(&s) { report.push(s); }
+            }
+        }
+        let mut extra: Vec<String> = vec![];
+        if tell_due {
+            let tell_raw = settings.get(&super::gate::batch_key(&ub)).map(|v| v.into_owned()).unwrap_or_else(|| "[]".into());
+            for i in items(&tell_raw) {
+                if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()) {
+                    let s = th.to_string();
+                    if !extra.contains(&s) { extra.push(s); }
+                }
+            }
+        }
+        let expired_threads: Vec<(String, bool)> = if expired_ids.is_empty() {
+            vec![]
+        } else {
+            let w = self.world_read().await;
+            expired_ids.into_iter().map(|th| {
+                let internal = w.private_is(&th) || w.mail.run_of(&th).is_some() || w.chat_is(&th);
+                (th, internal)
+            }).collect()
         };
         let mut verified = std::collections::HashMap::new();
         for (th, internal) in expired_threads {
@@ -1004,7 +1036,7 @@ impl Bots {
             };
             verified.insert(th, res);
         }
-        let outs = self.decide_at(&report, now, |c| {
+        let outs = self.decide_at_extra(&report, &extra, now, |c| {
             let mut st = Step::none();
             for b in c.done_due() { let s = c.done_flush(&b); st = st.cat(s); }
             for b in c.done_fallback_due() { let s = c.done_fallback_flush(&b, &verified); st = st.cat(s); }

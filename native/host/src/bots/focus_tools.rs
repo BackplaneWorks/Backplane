@@ -205,10 +205,10 @@ impl Bots {
 
         match name {
             "focus_snapshot" => {
-                let w = self.world_read().await;
+                let focus_snap = { self.world_read().await.focus.clone() };
                 let snap = with_state(&self.hub, |st| {
                     let tz = tz_offset_for_state(st, now);
-                    build_view_payload(&w.focus, st, now, tz)
+                    build_view_payload(&focus_snap, st, now, tz)
                 });
                 (true, snap)
             }
@@ -550,10 +550,10 @@ impl RpcHandler for FocusRpc {
             let now = now_s();
             match method {
                 "focus.get" => {
-                    let w = self.0.world_read().await;
+                    let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&w.focus, st, now, tz)
+                        build_view_payload(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -643,10 +643,10 @@ impl RpcHandler for FocusRpc {
                             ),
                         ).await;
                     }
-                    let w = self.0.world_read().await;
+                    let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&w.focus, st, now, tz)
+                        build_view_payload(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -832,10 +832,10 @@ impl RpcHandler for FocusRpc {
                     } else {
                         return vec![err(id, "unsupported radar item id")];
                     }
-                    let w = self.0.world_read().await;
+                    let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&w.focus, st, now, tz)
+                        build_view_payload(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -844,23 +844,25 @@ impl RpcHandler for FocusRpc {
                         "eod" => "eod",
                         _ => "morning",
                     };
-                    let w = self.0.world_read().await;
-                    if w.setting(SETTING_ENABLED, "off") != "on" {
-                        return vec![err(id, "Executive Focus is disabled")];
-                    }
+                    let focus_snap = {
+                        let w = self.0.world_read().await;
+                        if w.setting(SETTING_ENABLED, "off") != "on" {
+                            return vec![err(id, "Executive Focus is disabled")];
+                        }
+                        w.focus.clone()
+                    };
                     let bid = self.0.id("fb", now);
                     let ev = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        synthesize_brief_event(bid, kind, &w.focus, st, now, tz)
+                        synthesize_brief_event(bid, kind, &focus_snap, st, now, tz)
                     });
-                    drop(w);
                     if let Err(e) = hub.commit(&ev).await {
                         return vec![err(id, &format!("{e:#}"))];
                     }
-                    let w = self.0.world_read().await;
+                    let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&w.focus, st, now, tz)
+                        build_view_payload(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -905,10 +907,10 @@ impl RpcHandler for FocusRpc {
                     if let Err(e) = hub.commit(&ev).await {
                         return vec![err(id, &format!("{e:#}"))];
                     }
-                    let w = self.0.world_read().await;
+                    let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&w.focus, st, now, tz)
+                        build_view_payload(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -945,10 +947,10 @@ impl RpcHandler for FocusRpc {
                     if let Err(e) = hub.commit(&ev).await {
                         return vec![err(id, &format!("{e:#}"))];
                     }
-                    let w = self.0.world_read().await;
+                    let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&w.focus, st, now, tz)
+                        build_view_payload(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }
@@ -965,10 +967,10 @@ impl RpcHandler for FocusRpc {
                     if let Err(e) = hub.commit(&ev).await {
                         return vec![err(id, &format!("{e:#}"))];
                     }
-                    let w = self.0.world_read().await;
+                    let focus_snap = { self.0.world_read().await.focus.clone() };
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
-                        build_view_payload(&w.focus, st, now, tz)
+                        build_view_payload(&focus_snap, st, now, tz)
                     });
                     vec![ok(id, snap)]
                 }

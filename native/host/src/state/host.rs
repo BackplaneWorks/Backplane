@@ -150,6 +150,8 @@ impl Policies {
     pub fn star_offer(&self) -> Value { self.policy.star_offer(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)) }
     /// Borrow the existing lean fold; no state clone or second log projection. None during boot/resync.
     pub fn with_state<R>(&self, f: impl FnOnce(&crate::state::State) -> R) -> Option<R> { self.policy.with_state(f) }
+    /// Lock-free revision counter for `view.enrich` caching (0 while booting).
+    pub fn enrich_rev(&self) -> u64 { self.policy.enrich_rev() }
     /// Watchdog.line: call for every provider line of a thread's agent (the stream-json line as parsed), commit the events it returns
     pub fn line(&self, thread: &str, now_s: u64, line: &Value) -> Vec<Value> { self.policy.line(thread, now_s, line) }
     /// Side-by-side mode: no tick, boot or summary action on its own (see `Policy::passive`)

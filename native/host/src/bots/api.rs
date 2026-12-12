@@ -121,8 +121,21 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
     // Settings: its name and cat, the control setup's Your uberbot draws (present/onboard_uber.rs), its presses `bot-cat` (present/screen.rs)
     if on == "settings" { v["catpick"] = crate::present::onboard_uber::cat_row(&format!("bcn.{bot}"), &format!("bcc.{bot}"), &me.name, "", (!me.auto).then_some(me.look), &me.color, "bot-cat", Some("Save name"), ""); }
     if tab_of_world(&w, bot, on, now, from, &mut v) {
-        // Routines: the one whose turn is running now says so (its Run does nothing until it ends: routines.rs `routine_run`)
-        if on == "routines" && !uber { let busy = turn_running(&me.thread); if let Some(rs) = v["routines"].as_array_mut() { for r in rs { let last = w.routines.get(r["id"].as_str().unwrap_or("")).map_or(0, |x| x.last); r["running"] = json!(routine_running(busy, last, now)); } } }
+        // Routines: the one whose turn is running now says so (its Run does nothing until it ends: routines.rs `routine_run`).
+        // Drop `bots.world` before calling `turn_running` so `state.read` is never nested under `bots.world`.
+        if on == "routines" && !uber {
+            let lasts: Vec<u64> = v["routines"].as_array().into_iter().flatten()
+                .map(|r| w.routines.get(r["id"].as_str().unwrap_or("")).map_or(0, |x| x.last))
+                .collect();
+            drop(w);
+            let busy = turn_running(&me.thread);
+            if let Some(rs) = v["routines"].as_array_mut() {
+                for (r, last) in rs.iter_mut().zip(lasts) {
+                    r["running"] = json!(routine_running(busy, last, now));
+                }
+            }
+            return (chat_th, Some(v));
+        }
         // Settings: the memory tree's state (its engine reads the world itself)
         if on == "settings" && v["recall"].is_object() { drop(w); if let Some(rc) = b.recall.get() { let (n, lines, left) = rc.stats(&me.thread).await; v["recall"]["messages"] = json!(n); v["recall"]["lines"] = json!(lines); v["recall"]["left"] = json!(left); if v["recall"]["on"] == true && rc.on(&me.thread) { v["recall"]["progress"] = rc.publish(&me.thread, false).await; } } }
         return (chat_th, Some(v));
@@ -138,15 +151,52 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
             v["plane"] = json!(b.plane_text_unlocked(now, false).await);
         }
         "mail" => {
+            // Extract list + lightweight bot name lookup under `bots.world`, then drop `w` BEFORE acquiring `state.read`
+            // (eliminating nested `state.read` under `bots.world` and coalescing up to 80 lock acquisitions into 1).
             let l = super::mail::requests::list(&w, &json!({"bot":bot,"n":40}));
-            let title = |th: &str| crate::statehost::policies().and_then(|p| p.with_state(|st| st.threads.get(th).map(|t| t.title.clone()))).flatten().filter(|t| !t.is_empty());
-            let rows: Vec<Value> = l["convs"].as_array().map(|a| a.iter().map(|c| {
-                let id = c["id"].as_str().unwrap_or("");
-                let kind = c["kind"].as_str().filter(|k| !k.is_empty()).unwrap_or_else(|| id.split(':').next().unwrap_or("system"));
-                let thread = id.strip_prefix("launch:").unwrap_or("");
-                let want = w.mail.headers(id).first().map(|h| h.want.as_str()).unwrap_or("");
-                json!({"id":c["id"],"kind":kind,"thread":thread,"want":want,"subject":crate::present::mailpush::plain_line(c["subject"].as_str().unwrap_or("")),"from":mail_who(&w, c["from"].as_str().unwrap_or(""), &title),"head":crate::present::mailpush::plain_line(&mail_head(&w, c["head"].as_str().unwrap_or(""), &title)),"n":c["n"],"unread":c["unread"],"status":c["status"],"ago":ago(now, c["last"].as_u64().unwrap_or(0))})
-            }).collect()).unwrap_or_default();
+            let wants: Vec<String> = l["convs"].as_array().into_iter().flatten()
+                .map(|c| {
+                    let id = c["id"].as_str().unwrap_or("");
+                    w.mail.headers(id).first().map(|h| h.want.clone()).unwrap_or_default()
+                })
+                .collect();
+            let bot_names: std::collections::HashMap<String, String> = w.bots.values().map(|b| (b.id.clone(), b.name.clone())).collect();
+            let bot_by_thread: std::collections::HashMap<String, String> = w.bots.values()
+                .filter(|b| !b.deleted && !b.thread.is_empty())
+                .map(|b| (b.thread.clone(), b.name.clone()))
+                .collect();
+            drop(w);
+            let format_rows = |title: &dyn Fn(&str) -> Option<String>| -> Vec<Value> {
+                let th_name = |th: &str| bot_by_thread.get(th).cloned().or_else(|| title(th));
+                let who = |addr: &str| -> String {
+                    if let Some(id) = addr.strip_prefix("bot:") { if let Some(n) = bot_names.get(id) { return n.clone() } }
+                    if let Some(th) = addr.strip_prefix("thread:") { if let Some(t) = th_name(th) { return t } }
+                    if let Some(r) = addr.strip_prefix("room:") { return format!("#{r}") }
+                    if let Some(r) = addr.strip_prefix("routine:") { return r.to_string() }
+                    if let Some(h) = addr.strip_prefix("hook:") { return h.to_string() }
+                    addr.to_string()
+                };
+                let head_fmt = |head: &str| -> String {
+                    const REF: &str = "backplane://thread/";
+                    let mut out = String::new(); let mut rest = head;
+                    while let Some(i) = rest.find(REF) {
+                        out.push_str(&rest[..i]); let after = &rest[i + REF.len()..];
+                        let n = after.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'))).unwrap_or(after.len());
+                        match th_name(&after[..n]) { Some(t) if n > 0 => out.push_str(&t), _ => { out.push_str(REF); out.push_str(&after[..n]); } }
+                        rest = &after[n..];
+                    }
+                    out.push_str(rest); out
+                };
+                l["convs"].as_array().map(|a| a.iter().zip(wants.iter()).map(|(c, want)| {
+                    let id = c["id"].as_str().unwrap_or("");
+                    let kind = c["kind"].as_str().filter(|k| !k.is_empty()).unwrap_or_else(|| id.split(':').next().unwrap_or("system"));
+                    let thread = id.strip_prefix("launch:").unwrap_or("");
+                    json!({"id":c["id"],"kind":kind,"thread":thread,"want":want,"subject":crate::present::mailpush::plain_line(c["subject"].as_str().unwrap_or("")),"from":who(c["from"].as_str().unwrap_or("")),"head":crate::present::mailpush::plain_line(&head_fmt(c["head"].as_str().unwrap_or(""))),"n":c["n"],"unread":c["unread"],"status":c["status"],"ago":ago(now, c["last"].as_u64().unwrap_or(0))})
+                }).collect()).unwrap_or_default()
+            };
+            let rows = crate::statehost::policy_of(hub)
+                .and_then(|p| p.with_state(|st| format_rows(&|th| st.threads.get(th).map(|t| t.title.clone()).filter(|t| !t.is_empty()))))
+                .unwrap_or_else(|| format_rows(&|_| None));
             v["mail"] = Value::Array(rows); v["mailTotal"] = l["total"].clone();
         }
         "tasks" => { drop(w); if let Some(d) = crate::term::driver::get(hub) { let t = d.tasks_view(bot).await; v["tasks"] = t["items"].clone(); v["taskRuns"] = t["runs"].clone(); } }
@@ -232,15 +282,38 @@ fn far_uber_named(hub: &Arc<Hub>) -> (String, String) {
     (u, name)
 }
 
-/// All post-assemble bots metadata needed by `view.open` / `view.update`, gathered in a single `bots.world_read()` acquisition.
+/// All post-assemble bots metadata needed by `view.open` / `view.update`, gathered in a single `bots.world_read()` acquisition
+/// and cached across steady-state view updates until `bots.world` or `mirrors` advances.
+#[derive(Clone)]
 pub struct ViewBotsMeta {
     pub has_local_uber: bool,
     pub uber_named: (String, String),
     pub conflicts: Vec<crate::present::fleet::mem_conflict::MemoryConflictCard>,
 }
+#[derive(Clone)]
+pub(crate) struct ViewMetaCached {
+    world_seen: usize,
+    mirror_gen: u64,
+    conflict_uid: String,
+    here_name: String,
+    meta: ViewBotsMeta,
+}
 pub async fn view_meta(hub: &Arc<Hub>, conflict_uid: &str, here_name: &str) -> ViewBotsMeta {
     if let Some(b) = of(hub) {
-        let (has_local_uber, local_named, conflicts) = {
+        let mirror_gen = hub.mirrors().generation();
+        let store_len = hub.store.len();
+        let seen_now = b.world_seen_now();
+        if store_len <= seen_now {
+            if let Some(hit) = b.view_meta_cache.lock().unwrap().as_ref().filter(|c| {
+                c.world_seen == seen_now
+                    && c.mirror_gen == mirror_gen
+                    && c.conflict_uid == conflict_uid
+                    && c.here_name == here_name
+            }) {
+                return hit.meta.clone();
+            }
+        }
+        let (seen, has_local_uber, local_named, conflicts) = {
             let w = b.world_read().await;
             let u = w.uber_bot();
             let has_local = !u.is_empty();
@@ -250,11 +323,24 @@ pub async fn view_meta(hub: &Arc<Hub>, conflict_uid: &str, here_name: &str) -> V
             } else {
                 None
             };
-            let conflicts = crate::present::fleet::mem_conflict::conflict_cards_from_state(hub, &w.ub, conflict_uid, here_name);
-            (has_local, named, conflicts)
+            let prefix = format!("uber.r.{conflict_uid}.memx:");
+            let conflicts = if w.ub.settings_prefix(&prefix).next().is_some() {
+                crate::present::fleet::mem_conflict::conflict_cards_from_state(hub, &w.ub, conflict_uid, here_name)
+            } else {
+                Vec::new()
+            };
+            (w.lines_seen(), has_local, named, conflicts)
         };
         let uber_named = local_named.unwrap_or_else(|| far_uber_named(hub));
-        return ViewBotsMeta { has_local_uber, uber_named, conflicts };
+        let meta = ViewBotsMeta { has_local_uber, uber_named, conflicts };
+        *b.view_meta_cache.lock().unwrap() = Some(ViewMetaCached {
+            world_seen: seen,
+            mirror_gen,
+            conflict_uid: conflict_uid.to_string(),
+            here_name: here_name.to_string(),
+            meta: meta.clone(),
+        });
+        return meta;
     }
     let uber_named = far_uber_named(hub);
     let conflicts = crate::present::fleet::mem_conflict::conflict_cards_now(hub, conflict_uid).await;

@@ -379,11 +379,67 @@ impl Hub {
 
     pub(crate) async fn enrich_shown(&self, o: &mut Map<String, Value>, snap: Option<&crate::present::screen::SnapFields>) {
         prof!("view.enrich");
+        struct EnrichCached {
+            hub_key: std::path::PathBuf,
+            policy_rev: u64,
+            store_fallback: usize,
+            info_ptr: usize,
+            mirror_gen: u64,
+            bot_name: Option<String>,
+            at: std::time::Instant,
+            home: Value,
+            presence: Value,
+            fleet: Value,
+            second_machine_prompt: Option<Value>,
+            conflicts: Option<(Value, String)>,
+        }
+        static ENRICH_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<EnrichCached>>> = std::sync::LazyLock::new(Default::default);
+        const ENRICH_TTL: std::time::Duration = std::time::Duration::from_millis(1000);
+
         let me = self.arc();
-        let page_data = crate::net::start::peering().map(|p| p.page_data());
+        let info_arc = self.info_arc();
+        let info_ptr = Arc::as_ptr(&info_arc) as usize;
+        let mirror_gen = self.mirrors().generation();
+        let policy = crate::statehost::policy_of(self);
+        let policy_rev = policy.as_ref().map_or(0, |p| p.enrich_rev());
+        let store_fallback = if policy_rev == 0 { self.store.len() } else { 0 };
+        let bot_name = o.get("bots")
+            .and_then(Value::as_array)
+            .and_then(|bs| bs.first())
+            .and_then(|b| b["name"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| snap.and_then(|s| s.first_bot_name.clone()));
+        let hub_key = self.store.path().to_path_buf();
+        {
+            let cache = ENRICH_CACHE.lock().unwrap();
+            if let Some(hit) = cache.iter().find(|c| {
+                c.hub_key == hub_key
+                    && c.policy_rev == policy_rev
+                    && c.store_fallback == store_fallback
+                    && c.info_ptr == info_ptr
+                    && c.mirror_gen == mirror_gen
+                    && c.bot_name == bot_name
+                    && c.at.elapsed() < ENRICH_TTL
+            }) {
+                o.insert("home".into(), hit.home.clone());
+                o.insert("presence".into(), hit.presence.clone());
+                o.insert("fleet".into(), hit.fleet.clone());
+                if let Some(sm) = &hit.second_machine_prompt {
+                    o.insert("secondMachinePrompt".into(), sm.clone());
+                }
+                if let Some((conflicts, uid)) = &hit.conflicts {
+                    o.insert("memoryConflicts".into(), conflicts.clone());
+                    o.insert("memoryConflictUid".into(), json!(uid));
+                }
+                return;
+            }
+        }
+
+        let page_data = crate::net::start::peering().map(|p| crate::net::machinespage::with_presence(self, p.page_data()));
         // Snapshot all `lean_keeps` settings needed by `home`, `machinespage`, `presence`, and `second_machine_prompt`
         // in a single `state.read` acquisition instead of 10-16 separate `setting_lean` calls.
-        let snap_settings = crate::statehost::policy_of(self).and_then(|p| {
+        let snap_settings = policy.and_then(|p| {
             p.with_state(|st| {
                 let get = |k: &str| st.settings.get(k).cloned().unwrap_or_default();
                 let home_at = get("home.at");
@@ -417,50 +473,76 @@ impl Hub {
                 (home_at, boat, moving, uber_uid, stays_on, picked, hidden, tools, bot_tools)
             })
         });
-        let info_arc = self.info_arc();
-        let bot_name = o.get("bots")
-            .and_then(Value::as_array)
-            .and_then(|bs| bs.first())
-            .and_then(|b| b["name"].as_str())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| snap.and_then(|s| s.first_bot_name.clone()));
-        if let Some((home_at, boat, moving, uber_uid, stays_on, picked, hidden, tools, bot_tools)) = snap_settings {
+        let (home_val, presence_val, fleet_val, second_machine_prompt, conflicts_val, cacheable) = if let Some((home_at, boat, moving, uber_uid, stays_on, picked, hidden, tools, bot_tools)) = snap_settings {
             let home_facts = crate::net::home::read_with_settings(&me, &home_at, &boat, &moving).await;
             let here_name = home_facts.me_name.clone();
             let home_link = home_facts.at["link"].as_str().unwrap_or("").to_string();
+            let is_moving = !home_facts.moving.is_null() || home_facts.queued > 0;
             let conflict_uid = if uber_uid.is_empty() { "uber".into() } else { uber_uid };
             let meta = crate::bots::view_bots_meta(&me, &conflict_uid, &home_facts.me_name).await;
-            o.insert("home".into(), crate::net::home::now_with_facts_and_settings(&me, &home_facts, meta.has_local_uber, &meta.uber_named.1, info_arc.as_ref(), page_data.as_ref(), &home_at, stays_on, hidden, tools));
-            o.insert("presence".into(), crate::net::presence::now_with_settings(&me, home_facts, meta.uber_named, info_arc.as_ref(), page_data.as_ref(), stays_on, &picked));
-            o.insert("fleet".into(), crate::present::fleet::fleet_now_with(&me, &here_name, &home_link));
-            if let Some(bot_name) = bot_name {
-                if let Some(sm) = crate::present::fleet::prompts::second_machine_prompt_with_settings(&me, &bot_name, &here_name, &bot_tools) {
-                    o.insert("secondMachinePrompt".into(), json!(sm));
-                }
-            }
-            if !meta.conflicts.is_empty() {
-                o.insert("memoryConflicts".into(), json!(meta.conflicts));
-                o.insert("memoryConflictUid".into(), json!(conflict_uid));
-            }
-            return;
+            let home_val = crate::net::home::now_with_facts_and_settings(&home_facts, meta.has_local_uber, &meta.uber_named.1, info_arc.as_ref(), page_data.as_ref(), &home_at, stays_on, hidden, tools);
+            let presence_val = crate::net::presence::now_with_settings(&me, home_facts, meta.uber_named, info_arc.as_ref(), page_data.as_ref(), stays_on, &picked);
+            let fleet_val = crate::present::fleet::fleet_now_with(&me, &here_name, &home_link);
+            let sm = bot_name.as_deref().and_then(|bn| crate::present::fleet::prompts::second_machine_prompt_with_settings(&me, bn, &here_name, &bot_tools)).map(|v| json!(v));
+            let conflicts = (!meta.conflicts.is_empty()).then(|| (json!(meta.conflicts), conflict_uid));
+            let pairing_active = page_data.as_ref().is_some_and(|pd| {
+                pd["requests"].as_array().is_some_and(|a| !a.is_empty())
+                    || pd["outgoing"].as_array().is_some_and(|a| !a.is_empty())
+                    || pd["code"].is_object()
+            });
+            let draining = !home_link.is_empty() && crate::net::peerws::is_draining(&self.cfg.home, &home_link);
+            (home_val, presence_val, fleet_val, sm, conflicts, !is_moving && !pairing_active && !draining)
+        } else {
+            let home_facts = crate::net::home::read(&me).await;
+            let here_name = home_facts.me_name.clone();
+            let home_link = home_facts.at["link"].as_str().unwrap_or("").to_string();
+            let is_moving = !home_facts.moving.is_null() || home_facts.queued > 0;
+            let conflict_uid = self.setting_lean("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
+            let meta = crate::bots::view_bots_meta(&me, &conflict_uid, &home_facts.me_name).await;
+            let home_val = crate::net::home::now_with_facts(&me, &home_facts, meta.has_local_uber, &meta.uber_named.1, info_arc.as_ref(), page_data.as_ref()).await;
+            let presence_val = crate::net::presence::now_with(&me, home_facts, meta.uber_named, info_arc.as_ref(), page_data.as_ref()).await;
+            let fleet_val = crate::present::fleet::fleet_now_with(&me, &here_name, &home_link);
+            let sm = match bot_name.as_deref() {
+                Some(bn) => crate::present::fleet::prompts::second_machine_prompt_now(&me, bn, &here_name).await.map(|v| json!(v)),
+                None => None,
+            };
+            let conflicts = (!meta.conflicts.is_empty()).then(|| (json!(meta.conflicts), conflict_uid));
+            let pairing_active = page_data.as_ref().is_some_and(|pd| {
+                pd["requests"].as_array().is_some_and(|a| !a.is_empty())
+                    || pd["outgoing"].as_array().is_some_and(|a| !a.is_empty())
+                    || pd["code"].is_object()
+            });
+            let draining = !home_link.is_empty() && crate::net::peerws::is_draining(&self.cfg.home, &home_link);
+            (home_val, presence_val, fleet_val, sm, conflicts, !is_moving && !pairing_active && !draining)
+        };
+        if cacheable {
+            let mut cache = ENRICH_CACHE.lock().unwrap();
+            cache.retain(|c| c.hub_key != hub_key);
+            if cache.len() >= 16 { cache.remove(0); }
+            cache.push(EnrichCached {
+                hub_key,
+                policy_rev,
+                store_fallback,
+                info_ptr,
+                mirror_gen,
+                bot_name,
+                at: std::time::Instant::now(),
+                home: home_val.clone(),
+                presence: presence_val.clone(),
+                fleet: fleet_val.clone(),
+                second_machine_prompt: second_machine_prompt.clone(),
+                conflicts: conflicts_val.clone(),
+            });
         }
-        let home_facts = crate::net::home::read(&me).await;
-        let here_name = home_facts.me_name.clone();
-        let home_link = home_facts.at["link"].as_str().unwrap_or("").to_string();
-        let conflict_uid = self.setting_lean("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
-        let meta = crate::bots::view_bots_meta(&me, &conflict_uid, &home_facts.me_name).await;
-        o.insert("home".into(), crate::net::home::now_with_facts(&me, &home_facts, meta.has_local_uber, &meta.uber_named.1, info_arc.as_ref(), page_data.as_ref()).await);
-        o.insert("presence".into(), crate::net::presence::now_with(&me, home_facts, meta.uber_named, info_arc.as_ref(), page_data.as_ref()).await);
-        o.insert("fleet".into(), crate::present::fleet::fleet_now_with(&me, &here_name, &home_link));
-        if let Some(bot_name) = bot_name {
-            if let Some(sm) = crate::present::fleet::prompts::second_machine_prompt_now(&me, &bot_name, &here_name).await {
-                o.insert("secondMachinePrompt".into(), json!(sm));
-            }
+        o.insert("home".into(), home_val);
+        o.insert("presence".into(), presence_val);
+        o.insert("fleet".into(), fleet_val);
+        if let Some(sm) = second_machine_prompt {
+            o.insert("secondMachinePrompt".into(), sm);
         }
-        if !meta.conflicts.is_empty() {
-            o.insert("memoryConflicts".into(), json!(meta.conflicts));
-            o.insert("memoryConflictUid".into(), json!(conflict_uid));
+        if let Some((conflicts, uid)) = conflicts_val {
+            o.insert("memoryConflicts".into(), conflicts);
+            o.insert("memoryConflictUid".into(), json!(uid));
         }
     }
 

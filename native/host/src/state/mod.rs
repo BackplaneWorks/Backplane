@@ -144,6 +144,9 @@ pub struct State {
     /// Monotonic in-memory mutation counter bumped on every `apply` / `rebuild_pebble_index` for safe presentation caching.
     #[serde(skip)]
     pub rev: u64,
+    /// Monotonic counter bumped only on events that can affect `view.enrich` (`home`, `presence`, `fleet`, `secondMachinePrompt`, `ViewBotsMeta`).
+    #[serde(skip)]
+    pub enrich_rev: u64,
     /// Fine-grained monotonic counter bumped only when project/merge topology or project/thread activity
     /// read by `merged_projects_in` / `join_full_with_merged_reg` changes.
     #[serde(skip)]
@@ -152,6 +155,21 @@ pub struct State {
     /// (`sidebar::plan`, `sections::build_and_jump`, `rooms`, `bots`, `groupsTo`, `jump`) changes.
     #[serde(skip)]
     pub sidebar_rev: u64,
+}
+
+fn is_enrich_setting(k: &str) -> bool {
+    matches!(
+        k,
+        "home.at"
+            | "home.moving"
+            | "uber.uid"
+            | "uber.bot"
+            | "alwayson.boat"
+            | "machine.stays_on"
+            | "alwayson.other"
+            | "bot.tools.gate.v1"
+    ) || k.starts_with("machine.steps.hide.")
+        || k.starts_with("bot.tools.")
 }
 
 /// every event name decoder knows
@@ -473,7 +491,11 @@ impl State {
                 let t = self.thread_mut(id); t.override_ = Override::ForcedSettled; t.settled_at = at; t.pinned = false;
                 self.set(&format!("merged.{id}"), &url);
             }
-            "SettingSet" => { let (k, v) = (s(e, "key")?, s(e, "value")?); self.set(k, v); }
+            "SettingSet" => {
+                let (k, v) = (s(e, "key")?, s(e, "value")?);
+                if is_enrich_setting(k) { self.enrich_rev = self.enrich_rev.wrapping_add(1); }
+                self.set(k, v);
+            }
             "ThreadParentSet" => { let (id, p) = (s(e, "id")?, s(e, "parent")?); self.set(&format!("thread.parent.{id}"), p); }
             "ThreadForked" => { let (id, src) = (s(e, "id")?, s(e, "source")?); self.set(&format!("fork.{id}"), src); }
             "ThreadSnoozed" => { let (id, until) = (s(e, "id")?, n(e, "until")?); self.snooze_until.insert(id.into(), until); }
@@ -490,8 +512,9 @@ impl State {
                 else { self.ext.routine_runs.remove(th); }
                 self.sync_pebble_thread(th);
             }
-            "UberSet" => { let (bot, uid) = (s(e, "bot")?, s(e, "uid")?); self.set("uber.bot", bot); self.set("uber.uid", uid); }
+            "UberSet" => { let (bot, uid) = (s(e, "bot")?, s(e, "uid")?); self.set("uber.bot", bot); self.set("uber.uid", uid); self.enrich_rev = self.enrich_rev.wrapping_add(1); }
             "BotSet" => { let (id, th) = (s(e, "id")?, s(e, "thread")?); // Bot.keep.k: an edit with an empty thread keeps the one the bot has
+                self.enrich_rev = self.enrich_rev.wrapping_add(1);
                 if !th.is_empty() || !self.bot_threads.contains_key(id) { self.bot_threads.insert(id.into(), th.into()); self.pebble.set_bot_thread(id, th); }
                 let old = self.bots_nav.get(id);
                 let about = e.get("persona").and_then(Value::as_str).map(bot_about).unwrap_or_else(|| old.map_or(String::new(), |b| b.about.clone()));
@@ -499,7 +522,7 @@ impl State {
                     about, created:old.map_or(n(e,"at")?,|b|b.created), talked:old.map_or(0,|b|b.talked) };
                 self.pebble.upsert_bot(id, &bnav);
                 self.bots_nav.insert(id.into(), bnav); }
-            "BotDeleted" => { let id = s(e, "id")?; self.bot_threads.remove(id); self.bots_nav.remove(id); self.pebble.remove_bot(id); }
+            "BotDeleted" => { let id = s(e, "id")?; self.bot_threads.remove(id); self.bots_nav.remove(id); self.pebble.remove_bot(id); self.enrich_rev = self.enrich_rev.wrapping_add(1); }
             "RoomSet" => { let id = s(e,"id")?; let old = self.rooms_nav.get(id).cloned(); let was = old.as_ref().map_or((false,false),|r|(r.ephemeral,r.closed)); let (ephemeral,closed) = room_life(e,was);
                 let keep = |k: &str, o: Option<&String>| e.get(k).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| o.cloned().unwrap_or_default());
                 let o = old.as_ref(); let ms: Vec<&str> = s(e,"members")?.split('\n').filter(|s|!s.is_empty()).collect();
@@ -579,7 +602,10 @@ impl State {
                 self.set(&key, &format!("{}/{}", keep(used, ou), keep(window, ow)));
             }
             "ProviderSet" => { self.switch(s(e, "id")?, s(e, "provider")?, s(e, "model")?); }
-            _ => return fam::fold(self, kind, e),
+            _ => {
+                if kind == "UberOp" { self.enrich_rev = self.enrich_rev.wrapping_add(1); }
+                return fam::fold(self, kind, e);
+            }
         }
         Some(())
     }

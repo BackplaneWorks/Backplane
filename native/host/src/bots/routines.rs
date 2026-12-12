@@ -152,14 +152,15 @@ impl Bots {
     pub(super) async fn routine_run(&self, id: &Value, routine: &str) -> Vec<Value> {
         let tx = self.tx_lock().await;
         let now = now_s();
-        let r = {
+        let (r, is_uber, th) = {
             let w = self.world_read().await;
             let Some(r) = w.routines.get(routine).cloned().filter(|r| !r.deleted && !r.done) else { return vec![err(id, "That routine is done or removed; edit its time to schedule it again.")] };
-            // a second Run while its turn still runs: nothing more (the row says it is running)
             let th = w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default();
-            if !w.uber_is(&r.bot) && super::api::routine_running(super::api::turn_running(&th), r.last, now) { return vec![ok(id)] } // (the uberbot's run in a mail lane of its own, and queues)
-            r
+            let is_uber = w.uber_is(&r.bot);
+            (r, is_uber, th)
         };
+        // a second Run while its turn still runs: nothing more (the row says it is running); checked outside `bots.world` so `state.read` is never nested.
+        if !is_uber && super::api::routine_running(super::api::turn_running(&th), r.last, now) { return vec![ok(id)] } // (the uberbot's run in a mail lane of its own, and queues)
         match self.fire_commit(&tx, &r, now, 0, false).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
     }
 

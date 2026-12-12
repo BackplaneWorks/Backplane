@@ -129,10 +129,9 @@ pub(crate) async fn now_with_facts(hub: &Arc<Hub>, facts: &Facts, has_local_uber
     }
     h
 }
-/// Synchronous `now_with_facts` using pre-fetched settings (zero `state.read` / `model.read` lock acquisitions).
+/// Synchronous `now_with_facts` using pre-fetched settings and an already presence-enriched `page_data` (zero `state.read`, `model.read`, or `page_data.clone()`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn now_with_facts_and_settings(
-    hub: &Hub,
     facts: &Facts,
     has_local_uber: bool,
     bot_name: &str,
@@ -145,7 +144,7 @@ pub(crate) fn now_with_facts_and_settings(
 ) -> Value {
     let mut h = home_of(facts);
     if let Some(pd) = page_data {
-        let rows = super::machinespage::page_now_with_settings(hub, pd, info, has_local_uber, bot_name, home_at_raw, stays_on, hidden, tools);
+        let rows = super::machinespage::page_now_with_presence(pd, info, has_local_uber, bot_name, home_at_raw, stays_on, hidden, tools);
         let (steps, machines) = super::machinespage::mirror(&rows, pd, info);
         if steps.as_array().is_some_and(|a| !a.is_empty()) { h["steps"] = steps }
         if machines.as_array().is_some_and(|a| !a.is_empty()) { h["machines"] = machines }
