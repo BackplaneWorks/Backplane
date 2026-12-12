@@ -18,7 +18,7 @@ ap.add_argument('--out', required=True); ap.add_argument('--serial', default=os.
 ap.add_argument('--hub', default=''); ap.add_argument('--fixture', default=''); ap.add_argument('--port', type=int, default=3883)
 ap.add_argument('--sizes', default=''); ap.add_argument('--orient', default=''); ap.add_argument('--font', default='0.85,1.0,1.3'); ap.add_argument('--only', default='')
 ap.add_argument('--quick', action='store_true', help='regular portrait 1.0 and small portrait 1.3'); ap.add_argument('--shard', default='')
-ap.add_argument('--pages', type=int, default=4, help='scroll coverage in viewports, plus bounded probes for Home and cut actions'); ap.add_argument('--allow-known', action='store_true'); ap.add_argument('--pkg', default='dev.backplane.mobile.gpui'); ap.add_argument('--scheme', default='bpgpui')
+ap.add_argument('--pages', type=int, default=4, help='scroll coverage in viewports, plus bounded probes for Home, Project and cut actions'); ap.add_argument('--allow-known', action='store_true'); ap.add_argument('--pkg', default='dev.backplane.mobile.gpui'); ap.add_argument('--scheme', default='bpgpui')
 ap.add_argument('--adb', default=os.environ.get('ADB') or shutil.which('adb') or os.path.expanduser('~/Android-sdk-writable/platform-tools/adb'))
 A = ap.parse_args()
 OUT = os.path.abspath(A.out); os.makedirs(OUT, exist_ok=True)
@@ -124,10 +124,12 @@ def to_home():
 # Five drags can still leave the folder below the PROJECTS heading.
 HOME_STEPS = 14
 
-def locate_home(rx, project_row, approach):
+def locate_home(rx, project_row, approach, home=None):
     prev, stalls = None, 0
     for k in range(HOME_STEPS + 1):
-        _, t = settled_page() if approach is not None else tree()
+        if approach is not None: _, t = settled_page()
+        elif not k and home: t = home
+        else: _, t = tree()
         key = page_key(t)
         if approach is not None and key != prev: approach.append(t)
         n = find(t, rx, project_row)
@@ -139,15 +141,16 @@ def locate_home(rx, project_row, approach):
         # The reveal itself can start midway through the list.
         if view:
             back = not project_row or (approach is not None and not k and cut_action(t, 'top'))
-            drag_list(view, down=back, careful=approach is not None and cut_action(t, 'bottom'))
-        time.sleep(0.6)
+            drag_list(view, down=back, careful=approach is not None and cut_action(t, 'bottom'),
+                      seek=approach is None)
+        time.sleep(0.3)
 
-def locate(st, approach=None):
+def locate(st, approach=None, home=None):
     rx = st.get('tap') or st.get('reveal')
-    if st.get('project_row') or approach is not None: return locate_home(rx, st.get('project_row'), approach)
+    if st.get('project_row') or approach is not None: return locate_home(rx, st.get('project_row'), approach, home)
     unfolded = False
     for k in range(10):
-        _, t = tree()
+        t = home if not k and home else tree()[1]
         n = hub_picker(t) if st.get('hub_picker') else find(t, rx)
         if n: return n
         fold = st.get('unfold') and not unfolded and find(t, st['unfold'])
@@ -182,8 +185,8 @@ def on_thread(t, title):
     header = next((n for n in app_nodes(t) if n['cls'].endswith('.TextView')), None)
     return header is not None and header['text'] == title and visible(header)
 
-def run_steps(sc, attempt, approach):
-    for st in sc['steps']:
+def run_steps(sc, attempt, approach, home=None):
+    for i, st in enumerate(sc['steps']):
         if 'tap' in st or 'reveal' in st or 'hub_picker' in st:
             if sc.get('composer') and st.get('tap') in ('EditText', '^Send$'):
                 # Check the same snapshot we tap, before typing and again after hiding the IME.
@@ -196,7 +199,9 @@ def run_steps(sc, attempt, approach):
                 if st['tap'] == '^Send$': attempt['sent'] = True
             else:
                 reveal = 'reveal' in st and sc['name'] in ('home', 'bench')
-                n = locate(st, approach if reveal else None)
+                # to_home just read this tree. Use it for the first tap only,
+                # never after another step or instead of settling a reveal.
+                n = locate(st, approach if reveal else None, home if i == 0 else None)
             if not n: return 'control not found: ' + (st.get('tap') or st.get('reveal') or 'hub picker')
             if 'reveal' not in st: tap_node(n)
             time.sleep(0.3)
@@ -270,17 +275,22 @@ def settled_page():
         key = page_key(t)
         if key and key == prev: return x, t
         prev = key
+    if not t: raise ValueError('no view tree')
+    if not prev: raise ValueError('no window of %s in last dump' % A.pkg)
     raise ValueError('scroll page did not settle')
 
 def vertical_list(t):
     return next((n for n in app_nodes(t) if n['scroll'] and 'Horizontal' not in n['cls'] and visible(n)), None)
 
-def drag_list(node, down=False, careful=False):
+def drag_list(node, down=False, careful=False, seek=False):
     l, top, r, bottom = node['b']
     x = (l + r) // 2
     # Keep both ends inside the actual list. Leave overlap for matching
     # rows and limit release speed (especially on high-density screens).
-    inset = max(1, int((bottom - top) * (0.30 if careful else 0.25)))
+    # On repeat visits just locating the fixture folder near the end of
+    # Home, we can cover most of the list. Never do this during an audit.
+    margin = 0.10 if seek else 0.30 if careful else 0.25
+    inset = max(1, int((bottom - top) * margin))
     start, end = bottom - inset, top + inset
     distance_dp = (start - end) * 160 / STATE['dpi']
     ms = max(450, round(1000 * distance_dp / 400))
@@ -301,7 +311,7 @@ def pair_top(x, t, approach):
         form = vertical_list(t)
         if form: drag_list(form, down=True)
         else: swipe_down()
-        time.sleep(0.7)
+        time.sleep(0.2)
         prev = page_key(t)
         x, t = settled_page()
         if page_key(t) == prev: break
@@ -335,42 +345,44 @@ def walk(sc, pages):
     # Bench can start at the very end after Home. Keep the actual folder
     # snapshot and get a preceding overlap for a clipped first row.
     view = vertical_list(t)
-    if view and (len(pages) == 1 and cut_action(t, 'top') or
-                 sc['name'] == 'bench' and not any(find(pg, '^PROJECTS$') for pg in pages)):
+    back = len(pages) == 1 and cut_action(t, 'top')
+    if view and sc['name'] == 'bench':
+        # A full-height box crossing the top is still not a witness if the
+        # next drag cuts it. Get an actual exposure before moving forward.
+        _, items = ck.scroll_items(t)
+        crossing = any(n['click'] and n['enabled'] and n['b'][1] < view['b'][1] < n['b'][3]
+                       for group in items.values() for n in group)
+        back = back or (len(pages) == 1 and crossing) or not any(find(pg, '^PROJECTS$') for pg in pages)
+    if view and back:
         drag_list(view, down=True)
-        time.sleep(0.7)
+        time.sleep(0.2)
         _, prev = settled_page()
         if page_key(prev) != page_key(t): pages.append(prev)
     # Two overlapping half-steps per requested viewport. At the budget
     # boundary allow up to two more steps to remeasure a cut action.
     steps = 2 * (A.pages - 1)
     if sc['name'] == 'home': steps = max(steps, HOME_STEPS)
+    # The Project header leaves just 262 dp for six 151 dp rows on small
+    # portrait. Four half-steps stop before the last thread and its notes.
+    if sc['name'] == 'project': steps *= 2
     stalled = False
     for k in range(steps + 2):
         pg = pages[-1]
         if k >= steps and not cut_action(pg, 'bottom'): break
         if not next_page(sc, pg): break
-        time.sleep(0.7)
+        time.sleep(0.2)
         _, p = settled_page()
         if page_key(p) == page_key(pg):
-            # One missed drag must not end Home above the projects section.
-            if stalled or sc['name'] != 'home' or any(find(q, '^PROJECTS$') for q in pages): break
+            # Retry a missed drag before the last section of Home or Project.
+            tail = {'home': '^PROJECTS$', 'project': '^(GOAL & NOTES|README)$'}.get(sc['name'])
+            if stalled or not tail or any(find(q, tail) for q in pages): break
             stalled = True
             continue
         stalled = False
         pages.append(p)
 
-def capture(sc, d, findings, seen, approach):
+def save_capture(sc, d, x, t, missing):
     name = sc['name']
-    def missing(text, detail):
-        findings.append({'rule': 'missing', 'scenario': name, 'text': text, 'detail': detail})
-    if sc.get('scroll'):
-        x, t = settled_page()
-    else:
-        x = settle(sc.get('settle', False))
-        t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
-    if name == 'pair-code': x, t = pair_top(x, t, approach)
-    if not t: raise ValueError('no view tree')
     with open(os.path.join(d, 'trees', name + '.xml'), 'w') as f: f.write(x)
     try: shot(os.path.join(d, 'shots', name + '.png'))
     except (OSError, subprocess.SubprocessError) as e: missing('screenshot', str(e))
@@ -383,19 +395,40 @@ def capture(sc, d, findings, seen, approach):
         reveal = next(s for s in sc['steps'] if 'reveal' in s)
         if not find(t, reveal['reveal'], reveal.get('project_row')):
             missing(reveal['reveal'], 'revealed row not in the settled capture')
+
+def capture(sc, d, findings, seen, approach):
+    name = sc['name']
+    def missing(text, detail):
+        findings.append({'rule': 'missing', 'scenario': name, 'text': text, 'detail': detail})
     pages = list(approach)
-    if pages and page_key(pages[-1]) == page_key(t): pages.pop()
-    first = len(pages)
-    pages.append(t)
+    first = None
     try:
+        if sc.get('scroll'):
+            x, t = settled_page()
+        else:
+            x = settle(sc.get('settle', False))
+            t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
+        if name == 'pair-code': x, t = pair_top(x, t, pages)
+        if not t: raise ValueError('no view tree')
+        if pages and page_key(pages[-1]) == page_key(t): pages.pop()
+        first = len(pages)
+        pages.append(t)
+        save_capture(sc, d, x, t, missing)
         if sc.get('scroll'): walk(sc, pages)
-    finally:
-        # Even if a later dump times out, preserve the evidence already collected.
-        for f in ck.check_pages(pages, dict(sc, text=[])):
-            key = (f['rule'], f['scenario'], f['text'])
-            if key not in seen: seen.add(key); findings.append(f)
+    except (OSError, subprocess.SubprocessError, ParseError, ValueError) as e:
+        if not sc.get('scroll'): raise
+        # A known navigation miss must never excuse a failed capture after
+        # reaching the screen, even if all its text was on the first page.
+        detail = 'ADB timeout' if isinstance(e, subprocess.TimeoutExpired) else str(e)
+        missing(name, 'scroll capture failed: ' + detail)
+    # Audit every settled page and report outstanding landmarks even on failure.
+    for f in ck.check_pages(pages, dict(sc, text=[])):
+        key = (f['rule'], f['scenario'], f['text'])
+        if key not in seen: seen.add(key); findings.append(f)
+    t = pages[first] if first is not None else None
     # Check the expanded form from its top, independently of any rewind.
-    forward = pages[first:] if name == 'pair-code' else pages
+    forward = pages
+    if name == 'pair-code': forward = pages[first:] if first is not None else []
     have = {n['text'].lower() for pg in forward for n in app_nodes(pg) if visible(n)}
     for want in sc.get('text', []):
         if want == sc.get('composer'):
@@ -424,7 +457,7 @@ def run_combo(size, orient, font):
     findings, seen, paired = [], set(), False
     for sc in scen_all:
         t0 = time.time()
-        err = None
+        err = home = None
         if sc.get('pre') == 'unpair':
             open_link('unpair'); time.sleep(0.8); paired = False
         else:
@@ -433,11 +466,12 @@ def run_combo(size, orient, font):
                 if n: tap_node(n); time.sleep(4)
                 else: err = 'no Pair action'
             if not err:
-                paired = bool(to_home())
+                home = to_home()
+                paired = bool(home)
                 if not paired: err = 'could not return to home'
         attempt, approach = {}, []
         try:
-            err = err or run_steps(sc, attempt, approach)
+            err = err or run_steps(sc, attempt, approach, home)
             if err:
                 findings.append({'rule': 'no-frame', 'scenario': sc['name'], 'text': sc['name'], 'detail': err})
                 continue

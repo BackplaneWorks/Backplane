@@ -25,14 +25,15 @@ def action(text, top, height=48, x=10, width=48, kids=''):
 def settled(*frames):
     return [x for frame in frames for x in (frame, frame)]
 
-def drive(name, *frames):
+def drive(name, *frames, home_list=None):
     """Run the CLI, including scenario selection, reporting and exit status, with only fake I/O."""
     actions = []
     home = page(node('Backplane', cls='ImageView'), node(cls='View', kids=node('hub'), attrs='clickable="true"'),
-                node('Search'), node('Settings'), node(cls='View', kids=node('proj'), attrs='clickable="true"'))
+                node('Search'), node('Settings'), home_list or node(cls='View', kids=node('proj'), attrs='clickable="true"'))
     project = page(*(node('e2e thread %d' % i) for i in range(3)))
-    setup = [] if name.startswith('pair-') else [page(node('Pair')), home, home, project]
-    if name in ('home', 'bench'): setup = setup[:2]
+    setup = [] if name.startswith('pair-') else [page(node('Pair')), home, project]
+    if name in ('home', 'bench', 'project'): setup = setup[:2]
+    if name == 'settings-improvements': setup[-1] = page(node('About'))
     dumps = iter([home, *setup, *frames])
     def adb(args, **opts):
         cmd = args[4]
@@ -105,6 +106,13 @@ class AndroidTest(unittest.TestCase):
         clipped = top.replace('[10,150][210,170]', '[10,130][210,132]')
         self.assertEqual(drive(*args, *settled(clipped, clipped, last, last))[:2], (1, ['Pair your computer']))
 
+        # A failed rewind must preserve touch evidence but cannot prove the
+        # title, toggle or inputs from a forward pass through the form.
+        bad = page(scroller(action('Open', 135, 32), node('', 180, 'EditText'),
+                            node('', 220, 'EditText'), node('Connect', 270)))
+        self.assertEqual(drive(*args, *settled(bad), subprocess.TimeoutExpired('dump', 10))[:2],
+                         (1, ['pair-code', 'Open', 'Pair your computer', 'Type a short code', 'Connect', 'short code inputs']))
+
     def test_short_code_at_screen_edge(self):
         args = 'pair-code', page(node('Get started')), page(node('Continue')), page(node('Type a short code'))
         def form(*kids):
@@ -119,6 +127,59 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual(drive(*args, *settled(top, last, last))[:2], (0, []))
         for bad in (last.replace('[232,148]', '[232,141]'), last.replace('[482,84]', '[482,85]')):
             self.assertEqual(drive(*args, *settled(top, bad, bad))[:2], (1, [title]))
+
+    def test_improvements_capture(self):
+        name, prompt = 'settings-improvements', 'What would you like to improve?'
+        args = name, page(node('Improvements'))
+        lost = page(node('Notifications')).replace(PKG, 'com.android.systemui')
+        title = node('Improvements', 30)
+        partial = page(title, scroller(node('Other text', 170)))
+        def form(y=210, height=48):
+            return page(title, scroller(node(prompt, 150), action('Open', y, height)))
+
+        # The known failure to navigate is still known. Once the final tap
+        # succeeds, even losing the app after seeing both texts must fail.
+        self.assertEqual(drive(name, *([page(node('About'))] * 10))[:2], (0, []))
+        self.assertEqual(drive(*args, *settled(form(), form()))[:2], (0, []))
+        self.assertEqual(drive(*args, *settled(partial, partial))[:2], (1, [prompt]))
+        self.assertEqual(drive(*args, *([lost] * 4))[:2], (1, [name, 'Improvements', prompt]))
+        status, errors, actions, saved = drive(*args, *settled(partial), *([lost] * 4))
+        self.assertEqual((status, errors, saved), (1, [name, prompt], partial))
+        self.assertTrue(any(a.startswith('input swipe') for a in actions))
+        self.assertEqual(actions[-4:], ['wm size reset', 'wm density reset', 'settings put system font_scale 1.0',
+                                        'cmd window user-rotation free'])
+        self.assertEqual(drive(*args, *settled(form()), *([lost] * 4))[:2], (1, [name]))
+        short = form(height=32)
+        self.assertEqual(drive(*args, *settled(short, short))[:2], (1, ['Open']))
+        self.assertEqual(drive(*args, *settled(short), subprocess.TimeoutExpired('dump', 10))[:2],
+                         (1, [name, 'Open']))
+        moving = [form(y, 32) for y in (210, 215, 220, 225)]
+        self.assertEqual(drive(*args, *moving)[:2], (1, [name, 'Improvements', prompt]))
+
+    def test_project_tail(self):
+        # A fixed header leaves a 200 dp list. The sixth thread is still
+        # offscreen after the usual four half-list drags at --pages 3.
+        def project(offset, height):
+            rows = []
+            for i in range(6):
+                y = 210 + 125 * i - offset
+                if 130 <= y < 330:
+                    title = 'e2e thread %d' % i
+                    rows.append(action(title, y, height, width=200) if i == 5 else node(title, y))
+            if offset == 600: rows.append(node('GOAL &amp; NOTES', 300))
+            return page(node('+ New thread in proj', 50), scroller(*rows))
+        home = scroller(node('CREW', 150), action('proj', 220))
+        folder = page(scroller(node('PROJECTS', 150), action('', 230, width=300, kids=node('proj', 240))))
+        for height, expected in ((48, (0, [])), (32, (1, ['e2e thread 5']))):
+            frames = [project(y, height) for y in (0, 100, 200, 300, 400, 400, 500, 600, 600)]
+            status, errors, actions, saved = drive('project', folder, frames[0], *settled(*frames), home_list=home)
+            self.assertEqual((status, errors), expected)
+            self.assertEqual(saved, frames[0])
+            # Seek past Home chips, then use overlapping steps for the audit.
+            drags = [list(map(int, a.split()[2:])) for a in actions if a.startswith('input swipe')]
+            _, start, _, end, _ = drags[0]
+            self.assertTrue(130 < end < start < 330 and start - end > 110)
+            self.assertTrue(all(0 < y - y2 <= 110 for _, y, _, y2, _ in drags[1:]))
 
     def test_home(self):
         top = page(scroller(node('CREW', 150), node('FOCUS', 220)))
@@ -136,9 +197,12 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual(drive('home', *settled(top, top, top, last, last))[:2], (0, []))
         self.assertEqual(drive('home', *settled(top, top, cut, full, full, full))[:2], (1, ['PROJECTS']))
         self.assertEqual(drive('home', *settled(top, top, cut, cut, cut))[:2], (1, ['link', 'PROJECTS']))
-        self.assertEqual(drive('home', *settled(top, top), cut, full, cut, full)[:2], (1, ['home']))
+        self.assertEqual(drive('home', *settled(top, top), cut, full, cut, full)[:2], (1, ['home', 'PROJECTS']))
         self.assertEqual(drive('home', *settled(top, top, cut), subprocess.TimeoutExpired('dump', 10))[:2],
-                         (1, ['link', 'home']))
+                         (1, ['home', 'link', 'PROJECTS']))
+        bad = page(scroller(node('CREW', 150), action('open', 220, 32)))
+        self.assertEqual(drive('home', *settled(bad), subprocess.TimeoutExpired('dump', 10))[:2],
+                         (1, ['home', 'open', 'FOCUS', 'PROJECTS']))
 
     def test_bench(self):
         folder = action('', 270, width=300, kids=node('proj', 280))
@@ -158,6 +222,20 @@ class AndroidTest(unittest.TestCase):
         # A short action seen on the approach still counts after revealing the folder.
         bad = page(scroller(node('PROJECTS', 160), action('open', 220, 32)))
         self.assertEqual(drive('bench', *settled(bad, row, row, row))[:2], (1, ['open']))
+
+    def test_bench_straddling_top(self):
+        # Home stopped just short of the end. The first 48 dp box straddles
+        # the list top at 130 and cannot witness the subsequent fragment.
+        def bench(y, height=48):
+            folder = action('', y + height + 95, width=300, kids=node('proj', y + height + 105))
+            return page(scroller(action('proj', y, height), node('PROJECTS', y + height + 20), folder))
+        first, end = bench(125), bench(106, 38)
+        prev = page(scroller(action('proj', 166), node('PROJECTS', 234)))
+        status, errors, actions, saved = drive('bench', *settled(first, first, prev, end, end))
+        self.assertEqual((status, errors, saved), (0, [], first))
+        swipe = next(a for a in actions if a.startswith('input swipe'))
+        self.assertLess(int(swipe.split()[3]), int(swipe.split()[5]))
+        self.assertEqual(drive('bench', *settled(first, first, first, end, end))[:2], (1, ['proj']))
 
     def test_touch_evidence(self):
         def tree(*nodes):
