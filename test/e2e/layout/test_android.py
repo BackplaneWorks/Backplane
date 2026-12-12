@@ -5,6 +5,8 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 PKG = 'dev.backplane.mobile.gpui'
+with patch.object(sys, 'path', [str(HERE), *sys.path]):
+    import android_check as ck
 
 def node(text='', y=0, cls='TextView', kids='', attrs=''):
     return (f'<node package="{PKG}" class="android.widget.{cls}" text="{text}" '
@@ -16,6 +18,13 @@ def page(*nodes):
 def scroller(*nodes):
     return f'<node package="{PKG}" class="android.widget.ScrollView" bounds="[0,130][600,330]">{"".join(nodes)}</node>'
 
+def action(text, top, height=48, x=10, width=48, kids=''):
+    return (f'<node package="{PKG}" class="android.view.View" clickable="true" '
+            f'text="{text}" bounds="[{x},{top}][{x+width},{top+height}]">{kids}</node>')
+
+def settled(*frames):
+    return [x for frame in frames for x in (frame, frame)]
+
 def drive(name, *frames):
     """Run the CLI, including scenario selection, reporting and exit status, with only fake I/O."""
     actions = []
@@ -23,6 +32,7 @@ def drive(name, *frames):
                 node('Search'), node('Settings'), node(cls='View', kids=node('proj'), attrs='clickable="true"'))
     project = page(*(node('e2e thread %d' % i) for i in range(3)))
     setup = [] if name.startswith('pair-') else [page(node('Pair')), home, home, project]
+    if name in ('home', 'bench'): setup = setup[:2]
     dumps = iter([home, *setup, *frames])
     def adb(args, **opts):
         cmd = args[4]
@@ -60,40 +70,143 @@ class AndroidTest(unittest.TestCase):
         top = page(node('Viewer · e2e thread 0'), node('Files', 40, 'HorizontalScrollView'), scroller(node('fixtures', 150)))
         last = page(scroller(node('readme.txt', 250)))
         args = 'thread-viewer', page(node('Viewer'))
-        status, errors, actions, saved = drive(*args, top, last, last)
+        status, errors, actions, saved = drive(*args, *settled(top, last, last))
         self.assertEqual((status, errors, saved), (0, [], top))
         swipe = next(a for a in actions if a.startswith('input swipe'))
         self.assertLess(actions.index('shot'), actions.index(swipe))
         x, start, x2, end, _ = map(int, swipe.split()[2:])
         self.assertTrue(0 < x == x2 < 600 and 130 < end < start < 330)
-        self.assertEqual(drive(*args, top, top)[:2], (1, ['readme.txt']))
+        self.assertEqual(drive(*args, *settled(top, top))[:2], (1, ['readme.txt']))
         bad = top.replace('text="fixtures"', 'text="fixtures" clickable="true"')
-        self.assertEqual(drive(*args, bad, last, last)[:2], (1, ['fixtures']))
+        self.assertEqual(drive(*args, *settled(bad, last, last))[:2], (1, ['fixtures']))
 
     def test_landscape_welcome(self):
         top = page(scroller(node('Welcome to Backplane', 150)))
         last = page(scroller(node('Get started', 150), node('Try demo', 240)))
-        self.assertEqual(drive('pair-start', top, last, last)[:2], (0, []))
-        self.assertEqual(drive('pair-start', top, top)[:2], (1, ['Get started', 'Try demo']))
+        self.assertEqual(drive('pair-start', *settled(top, last, last))[:2], (0, []))
+        self.assertEqual(drive('pair-start', *settled(top, top))[:2], (1, ['Get started', 'Try demo']))
 
     def test_expanded_form(self):
         args = 'pair-code', page(node('Get started')), page(node('Continue')), page(node('Type a short code'))
         top = page(scroller(node('Pair your computer', 150), node('', 200, 'EditText')))
         last = page(scroller(node('Type a short code', 140), node('', 180, 'EditText'),
                              node('', 220, 'EditText'), node('Connect', 270)))
-        status, errors, actions, saved = drive(*args, last, top, last, last)
+        status, errors, actions, saved = drive(*args, *settled(last, top, last, last))
         self.assertEqual((status, errors, saved), (0, [], top))
         swipe = next(a for a in actions if a.startswith('input swipe'))
         self.assertLess(actions.index(swipe), actions.index('shot'))
         self.assertLess(int(swipe.split()[3]), int(swipe.split()[5]))
         middle = page(scroller(node('', 150, 'EditText'), node('Paste', 200), node('Type a short code', 260)))
         bottom = last.replace(node('Type a short code', 140), '')
-        self.assertEqual(drive(*args, top, middle, bottom)[:2], (0, []))
+        self.assertEqual(drive(*args, *settled(top, middle, bottom, bottom))[:2], (0, []))
         one = last.replace(node('', 180, 'EditText'), '')
-        self.assertEqual(drive(*args, top, one, one)[:2], (1, ['short code inputs']))
-        self.assertEqual(drive(*args, last, last, last)[:2], (1, ['Pair your computer']))
+        self.assertEqual(drive(*args, *settled(top, one, one))[:2], (1, ['short code inputs']))
+        self.assertEqual(drive(*args, *settled(last, last, last))[:2], (1, ['Pair your computer']))
         clipped = top.replace('[10,150][210,170]', '[10,130][210,132]')
-        self.assertEqual(drive(*args, clipped, clipped, last, last)[:2], (1, ['Pair your computer']))
+        self.assertEqual(drive(*args, *settled(clipped, clipped, last, last))[:2], (1, ['Pair your computer']))
+
+    def test_short_code_at_screen_edge(self):
+        args = 'pair-code', page(node('Get started')), page(node('Continue')), page(node('Type a short code'))
+        def form(*kids):
+            return page(scroller(*kids).replace('[0,130][600,330]', '[51,89][592,360]'))
+        def field(y, height):
+            return node('', y, 'EditText').replace(f'[10,{y}][210,{y+20}]', f'[91,{y}][482,{y+height}]')
+        # The link field's bottom and the toggle's top both move up 219 px.
+        title = 'Type a short code'
+        top = form(node('Pair your computer', 100), field(255, 48), action(title, 319, 41, 79, 153))
+        last = form(field(65, 19), action(title, 100, 48, 79, 153), node('', 158, 'EditText'),
+                    node('', 218, 'EditText'), node('Connect', 286))
+        self.assertEqual(drive(*args, *settled(top, last, last))[:2], (0, []))
+        for bad in (last.replace('[232,148]', '[232,141]'), last.replace('[482,84]', '[482,85]')):
+            self.assertEqual(drive(*args, *settled(top, bad, bad))[:2], (1, [title]))
+
+    def test_home(self):
+        top = page(scroller(node('CREW', 150), node('FOCUS', 220)))
+        cut = page(scroller(node('first', 260), action('link', 310, 20)))
+        full = page(scroller(node('first', 160), action('link', 210)))
+        last = page(scroller(node('PROJECTS', 230)))
+        # A previous position can be returned once after a drag.
+        status, errors, actions, saved = drive('home', *settled(top, top), top, *settled(cut, full, last, last))
+        self.assertEqual((status, errors, saved), (0, [], top))
+        drags = [list(map(int, a.split()[2:])) for a in actions if a.startswith('input swipe')]
+        self.assertEqual(len(drags), 4)
+        for x, start, x2, end, ms in drags:
+            self.assertTrue(0 < x == x2 < 600 and 130 < end < start < 330)
+            self.assertTrue(start - end <= 110 and ms >= 450)
+        self.assertEqual(drive('home', *settled(top, top, top, last, last))[:2], (0, []))
+        self.assertEqual(drive('home', *settled(top, top, cut, full, full, full))[:2], (1, ['PROJECTS']))
+        self.assertEqual(drive('home', *settled(top, top, cut, cut, cut))[:2], (1, ['link', 'PROJECTS']))
+        self.assertEqual(drive('home', *settled(top, top), cut, full, cut, full)[:2], (1, ['home']))
+        self.assertEqual(drive('home', *settled(top, top, cut), subprocess.TimeoutExpired('dump', 10))[:2],
+                         (1, ['link', 'home']))
+
+    def test_bench(self):
+        folder = action('', 270, width=300, kids=node('proj', 280))
+        end = page(scroller(action('proj', 106, 38), node('PROJECTS', 190), folder))
+        prev = page(scroller(action('proj', 166), node('PROJECTS', 260)))
+        status, errors, actions, saved = drive('bench', *settled(end, end, prev, end, end))
+        self.assertEqual((status, errors, saved), (0, [], end))
+        self.assertLess(actions.index('shot'), next(i for i, a in enumerate(actions) if a.startswith('input swipe')))
+        # A clickable chip and an icon with the folder name cannot replace the row.
+        chips = page(scroller(action('proj', 160), node('proj', 220, 'View'), node('PROJECTS', 260)))
+        self.assertEqual(drive('bench', *settled(page(scroller(folder)), chips, chips))[:2], (1, ['^proj$']))
+        # Keep going past five landscape steps. The first header precedes the folder.
+        before = [page(scroller(node(str(i), 150), action('proj', 190))) for i in range(5)]
+        row = page(scroller(folder))
+        self.assertEqual(drive('bench', *settled(*before, chips, row, row, row))[:2], (0, []))
+        self.assertEqual(drive('bench', *settled(row, row, row, row))[:2], (1, ['PROJECTS']))
+        # A short action seen on the approach still counts after revealing the folder.
+        bad = page(scroller(node('PROJECTS', 160), action('open', 220, 32)))
+        self.assertEqual(drive('bench', *settled(bad, row, row, row))[:2], (1, ['open']))
+
+    def test_touch_evidence(self):
+        def tree(*nodes):
+            return ck.parse(page(scroller(*nodes)), PKG, 160, (640, 360))
+        def touches(a, b):
+            return [f['text'] for f in ck.check(a, {}, [[b]]) if f['rule'] == 'touch']
+        cut = tree(node('anchor', 260), action('open', 310, 20))
+        full = tree(node('anchor', 160), action('open', 210))
+        self.assertEqual(touches(cut, full), [])
+        for bad in (tree(action('open', 210)), tree(node('anchor', 160), action('open', 210, 46)),
+                    tree(node('anchor', 160), action('open', 210, 47)),
+                    tree(node('anchor', 160), action('open', 210).replace('clickable', 'enabled="false" clickable')),
+                    tree(node('anchor', 160), action('open', 210, width=40)),
+                    tree(node('anchor', 160), action('open', 210, x=80)),
+                    tree(node('anchor', 160), action('open', 240)),
+                    tree(node('anchor', 160), action('open', 210), action('open', 210))):
+            self.assertEqual(touches(cut, bad), ['open'])
+        self.assertEqual(touches(tree(node('anchor', 260), action('open', 300, 20)), full), ['open'])
+        self.assertEqual(touches(tree(node('anchor', 260), action('open', 310, 20, width=40)), full), ['open'])
+        # At 420 dpi a witness needs all 126 pixels, even if a single-frame
+        # measurement would be within the checker's rounding tolerance.
+        dense = tree(node('anchor', 260), action('open', 290, 40, width=126))
+        dense['dpi'] = 420
+        for height, expected in ((125, ['open']), (126, [])):
+            witness = tree(node('anchor', 160), action('open', 190, height, width=126))
+            witness['dpi'] = 420
+            self.assertEqual(touches(dense, witness), expected)
+        # A reported 48 px box still crossing the viewport is not a full exposure.
+        partial = tree(node('anchor', 250), action('open', 300))
+        self.assertEqual(touches(cut, partial), ['open'])
+        self.assertEqual([f['text'] for f in ck.check_pages([cut, partial, full], {})], [])
+        gap = tree(node('anchor', 230))
+        self.assertEqual([f['text'] for f in ck.check_pages([cut, gap, full], {})], ['open'])
+        # Same text and offset in another row, despite a shared moving caption.
+        a = tree(node('shared', 220), node('first', 260), action('open', 310, 20))
+        b = tree(node('shared', 150), node('second', 190), action('open', 240))
+        self.assertEqual(touches(a, b), ['open'])
+        # Same text, even in one row. The second slot stays inaccessible.
+        def row(top, kids):
+            return action('', top, height=330-top, width=400, kids=kids)
+        # A shared status alone cannot identify the original row.
+        a = tree(row(170, node('first', 180) + node('status', 280) + action('open', 310, 20)))
+        b = tree(row(130, node('second', 130) + node('status', 180) + action('open', 210)))
+        self.assertEqual(touches(a, b), ['open'])
+        a = tree(row(220, node('row', 225) + action('open', 270) + action('open', 320, 10)))
+        b = tree(row(140, node('row', 145) + action('open', 190)))
+        self.assertEqual(touches(a, b), ['open'])
+        c = tree(row(140, node('row', 145) + action('open', 190) + action('open', 240)))
+        self.assertEqual(touches(a, c), [])
 
     def test_stream(self):
         draft = 'stream a long turn for the layout check'

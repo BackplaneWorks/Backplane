@@ -18,7 +18,7 @@ ap.add_argument('--out', required=True); ap.add_argument('--serial', default=os.
 ap.add_argument('--hub', default=''); ap.add_argument('--fixture', default=''); ap.add_argument('--port', type=int, default=3883)
 ap.add_argument('--sizes', default=''); ap.add_argument('--orient', default=''); ap.add_argument('--font', default='0.85,1.0,1.3'); ap.add_argument('--only', default='')
 ap.add_argument('--quick', action='store_true', help='regular portrait 1.0 and small portrait 1.3'); ap.add_argument('--shard', default='')
-ap.add_argument('--pages', type=int, default=4, help='most pages a scrolling screen is walked'); ap.add_argument('--allow-known', action='store_true'); ap.add_argument('--pkg', default='dev.backplane.mobile.gpui'); ap.add_argument('--scheme', default='bpgpui')
+ap.add_argument('--pages', type=int, default=4, help='scroll coverage in viewports, plus bounded probes for Home and cut actions'); ap.add_argument('--allow-known', action='store_true'); ap.add_argument('--pkg', default='dev.backplane.mobile.gpui'); ap.add_argument('--scheme', default='bpgpui')
 ap.add_argument('--adb', default=os.environ.get('ADB') or shutil.which('adb') or os.path.expanduser('~/Android-sdk-writable/platform-tools/adb'))
 A = ap.parse_args()
 OUT = os.path.abspath(A.out); os.makedirs(OUT, exist_ok=True)
@@ -120,12 +120,35 @@ def to_home():
         sh('input keyevent KEYCODE_BACK'); time.sleep(0.8)
     return None
 
-def locate(st):
+# The fixed toolbar and banner can leave just 163 dp for Home in landscape.
+# Five drags can still leave the folder below the PROJECTS heading.
+HOME_STEPS = 14
+
+def locate_home(rx, project_row, approach):
+    prev, stalls = None, 0
+    for k in range(HOME_STEPS + 1):
+        _, t = settled_page() if approach is not None else tree()
+        key = page_key(t)
+        if approach is not None and key != prev: approach.append(t)
+        n = find(t, rx, project_row)
+        if n: return n
+        view = vertical_list(t)
+        stalls = stalls + 1 if key == prev else 0
+        if stalls >= 2 or k == HOME_STEPS: return None
+        prev = key
+        # The reveal itself can start midway through the list.
+        if view:
+            back = not project_row or (approach is not None and not k and cut_action(t, 'top'))
+            drag_list(view, down=back, careful=approach is not None and cut_action(t, 'bottom'))
+        time.sleep(0.6)
+
+def locate(st, approach=None):
     rx = st.get('tap') or st.get('reveal')
+    if st.get('project_row') or approach is not None: return locate_home(rx, st.get('project_row'), approach)
     unfolded = False
     for k in range(10):
         _, t = tree()
-        n = hub_picker(t) if st.get('hub_picker') else find(t, rx, st.get('project_row'))
+        n = hub_picker(t) if st.get('hub_picker') else find(t, rx)
         if n: return n
         fold = st.get('unfold') and not unfolded and find(t, st['unfold'])
         # Compose remembers an expanded Done fold across visits. If its heading is at
@@ -159,7 +182,7 @@ def on_thread(t, title):
     header = next((n for n in app_nodes(t) if n['cls'].endswith('.TextView')), None)
     return header is not None and header['text'] == title and visible(header)
 
-def run_steps(sc, attempt):
+def run_steps(sc, attempt, approach):
     for st in sc['steps']:
         if 'tap' in st or 'reveal' in st or 'hub_picker' in st:
             if sc.get('composer') and st.get('tap') in ('EditText', '^Send$'):
@@ -172,7 +195,8 @@ def run_steps(sc, attempt):
                 n = find(t, st['tap'])
                 if st['tap'] == '^Send$': attempt['sent'] = True
             else:
-                n = locate(st)
+                reveal = 'reveal' in st and sc['name'] in ('home', 'bench')
+                n = locate(st, approach if reveal else None)
             if not n: return 'control not found: ' + (st.get('tap') or st.get('reveal') or 'hub picker')
             if 'reveal' not in st: tap_node(n)
             time.sleep(0.3)
@@ -234,35 +258,52 @@ def swipe_up():
     W, H = STATE['size']; sh('input swipe %d %d %d %d 300' % (W // 2, H * 0.8, W // 2, H * 0.4))   # from 0.9 of a 640 dp screen it starts under a page's scroller (Settings: its bottom padding and the nav bar)
 
 def page_key(t):
-    return [(n['text'], n['b']) for n in app_nodes(t)]   # ignore the status bar clock
+    return [(n['cls'], n['rid'], n['text'], n['b'], n['parent'], n['click'], n['enabled'], n['scroll'])
+            for n in app_nodes(t)]   # ignore the status bar clock and per-dump window ids
+
+def settled_page():
+    # A single dump can catch a fling or a late list update, even after the
+    # gesture has returned. Never use a moving frame as a size witness.
+    prev = None
+    for _ in range(4):
+        x, t = tree(attempts=1, timeout=10)
+        key = page_key(t)
+        if key and key == prev: return x, t
+        prev = key
+    raise ValueError('scroll page did not settle')
 
 def vertical_list(t):
     return next((n for n in app_nodes(t) if n['scroll'] and 'Horizontal' not in n['cls'] and visible(n)), None)
 
-def drag_list(node, down=False):
+def drag_list(node, down=False, careful=False):
     l, top, r, bottom = node['b']
     x = (l + r) // 2
-    inset = max(1, (bottom - top) // 10)
+    # Keep both ends inside the actual list. Leave overlap for matching
+    # rows and limit release speed (especially on high-density screens).
+    inset = max(1, int((bottom - top) * (0.30 if careful else 0.25)))
     start, end = bottom - inset, top + inset
+    distance_dp = (start - end) * 160 / STATE['dpi']
+    ms = max(450, round(1000 * distance_dp / 400))
     if down: start, end = end, start
-    sh('input swipe %d %d %d %d 400' % (x, start, x, end))
+    sh('input swipe %d %d %d %d %d' % (x, start, x, end, ms))
 
 def pair_at_top(t):
     title, form = find(t, '^Pair your computer$'), vertical_list(t)
     # The form has top padding. A title clipped against the scroller is not the top.
     return title and (not form or title['b'][1] > form['b'][1])
 
-def pair_top(x, t):
+def pair_top(x, t, approach):
     # Reaching the toggle on a short screen can already have scrolled the form.
     # Rewind the expanded form, keeping this dump as page one.
     for _ in range(3):
         if not t or pair_at_top(t): break
+        approach.append(t)
         form = vertical_list(t)
         if form: drag_list(form, down=True)
         else: swipe_down()
         time.sleep(0.7)
         prev = page_key(t)
-        x, t = tree()
+        x, t = settled_page()
         if page_key(t) == prev: break
     return x, t
 
@@ -274,26 +315,61 @@ def short_code_fields(t):
                 and (not toggle or n['i'] > toggle['i']) and (not connect or n['i'] < connect['i'])}) >= 2
 
 def next_page(sc, t):
-    if sc['name'] in ('pair-code', 'pair-start', 'thread-viewer'):
-        node = vertical_list(t)
-        if sc['name'] == 'thread-viewer':
-            # Files is a LazyColumn below the path, sometimes exposed as a plain View.
-            nodes = app_nodes(t)
-            node = next((b for a, b in zip(nodes, nodes[1:]) if a['text'] == '/' and visible(b)), node)
-            readme = find(t, '^readme[.]txt$')
-            if not node or (not node['scroll'] and readme and readme['b'][3] < node['b'][3]): return False
-        if node: drag_list(node); return True
-        if sc['name'] == 'pair-start' and t['win'][0] < t['win'][1]: return False
+    node = vertical_list(t)
+    if sc['name'] == 'thread-viewer':
+        # Files is a LazyColumn below the path, sometimes exposed as a plain View.
+        nodes = app_nodes(t)
+        node = next((b for a, b in zip(nodes, nodes[1:]) if a['text'] == '/' and visible(b)), node)
+        readme = find(t, '^readme[.]txt$')
+        if not node or (not node['scroll'] and readme and readme['b'][3] < node['b'][3]): return False
+    if node: drag_list(node, careful=cut_action(t, 'bottom')); return True
+    if sc['name'] == 'pair-start' and t['win'][0] < t['win'][1]: return False
     swipe_up()
     return True
 
-def capture(sc, d, findings, seen):
+def cut_action(t, edge):
+    return any(ck.touch_edge(t, w, n) == edge for w in t['windows'] if w['pkg'] == A.pkg for n in w['nodes'])
+
+def walk(sc, pages):
+    t = pages[-1]
+    # Bench can start at the very end after Home. Keep the actual folder
+    # snapshot and get a preceding overlap for a clipped first row.
+    view = vertical_list(t)
+    if view and (len(pages) == 1 and cut_action(t, 'top') or
+                 sc['name'] == 'bench' and not any(find(pg, '^PROJECTS$') for pg in pages)):
+        drag_list(view, down=True)
+        time.sleep(0.7)
+        _, prev = settled_page()
+        if page_key(prev) != page_key(t): pages.append(prev)
+    # Two overlapping half-steps per requested viewport. At the budget
+    # boundary allow up to two more steps to remeasure a cut action.
+    steps = 2 * (A.pages - 1)
+    if sc['name'] == 'home': steps = max(steps, HOME_STEPS)
+    stalled = False
+    for k in range(steps + 2):
+        pg = pages[-1]
+        if k >= steps and not cut_action(pg, 'bottom'): break
+        if not next_page(sc, pg): break
+        time.sleep(0.7)
+        _, p = settled_page()
+        if page_key(p) == page_key(pg):
+            # One missed drag must not end Home above the projects section.
+            if stalled or sc['name'] != 'home' or any(find(q, '^PROJECTS$') for q in pages): break
+            stalled = True
+            continue
+        stalled = False
+        pages.append(p)
+
+def capture(sc, d, findings, seen, approach):
     name = sc['name']
     def missing(text, detail):
         findings.append({'rule': 'missing', 'scenario': name, 'text': text, 'detail': detail})
-    x = settle(sc.get('settle', False))
-    t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
-    if name == 'pair-code': x, t = pair_top(x, t)
+    if sc.get('scroll'):
+        x, t = settled_page()
+    else:
+        x = settle(sc.get('settle', False))
+        t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
+    if name == 'pair-code': x, t = pair_top(x, t, approach)
     if not t: raise ValueError('no view tree')
     with open(os.path.join(d, 'trees', name + '.xml'), 'w') as f: f.write(x)
     try: shot(os.path.join(d, 'shots', name + '.png'))
@@ -303,17 +379,24 @@ def capture(sc, d, findings, seen):
         field = find(t, 'EditText')
         sample = next(st['type'] for st in sc['steps'] if 'type' in st)
         if not field or field['value'] != sample: missing('draft', 'expected the exact sample in the composer')
-    pages = [t]
-    while True:
-        pg = pages[-1]
-        for f in ck.check(pg, dict(sc, text=[])):
+    if name in ('home', 'bench'):
+        reveal = next(s for s in sc['steps'] if 'reveal' in s)
+        if not find(t, reveal['reveal'], reveal.get('project_row')):
+            missing(reveal['reveal'], 'revealed row not in the settled capture')
+    pages = list(approach)
+    if pages and page_key(pages[-1]) == page_key(t): pages.pop()
+    first = len(pages)
+    pages.append(t)
+    try:
+        if sc.get('scroll'): walk(sc, pages)
+    finally:
+        # Even if a later dump times out, preserve the evidence already collected.
+        for f in ck.check_pages(pages, dict(sc, text=[])):
             key = (f['rule'], f['scenario'], f['text'])
             if key not in seen: seen.add(key); findings.append(f)
-        if not sc.get('scroll') or len(pages) >= A.pages or not next_page(sc, pg): break
-        time.sleep(0.7); _, p = tree()
-        if not p or page_key(p) == page_key(pg): break
-        pages.append(p)
-    have = {n['text'].lower() for pg in pages for n in app_nodes(pg) if visible(n)}
+    # Check the expanded form from its top, independently of any rewind.
+    forward = pages[first:] if name == 'pair-code' else pages
+    have = {n['text'].lower() for pg in forward for n in app_nodes(pg) if visible(n)}
     for want in sc.get('text', []):
         if want == sc.get('composer'):
             if not on_thread(t, want): missing(want, 'wrong thread title')
@@ -321,7 +404,7 @@ def capture(sc, d, findings, seen):
             if not pair_at_top(t): missing(want, 'title not at the top of the first page')
         elif want.lower() not in have: missing(want, 'text not in the view tree')
     if name == 'pair-code':
-        if not any(short_code_fields(pg) for pg in pages): missing('short code inputs', 'expected address and code fields')
+        if not any(short_code_fields(pg) for pg in forward): missing('short code inputs', 'expected address and code fields')
     return len(pages)
 
 def run_combo(size, orient, font):
@@ -352,13 +435,13 @@ def run_combo(size, orient, font):
             if not err:
                 paired = bool(to_home())
                 if not paired: err = 'could not return to home'
-        attempt = {}
+        attempt, approach = {}, []
         try:
-            err = err or run_steps(sc, attempt)
+            err = err or run_steps(sc, attempt, approach)
             if err:
                 findings.append({'rule': 'no-frame', 'scenario': sc['name'], 'text': sc['name'], 'detail': err})
                 continue
-            count = capture(sc, d, findings, seen)
+            count = capture(sc, d, findings, seen, approach)
         except (OSError, subprocess.SubprocessError, ParseError, ValueError) as e:
             detail = 'ADB timeout' if isinstance(e, subprocess.TimeoutExpired) else str(e)
             findings.append({'rule': 'no-frame', 'scenario': sc['name'], 'text': sc['name'], 'detail': detail})
