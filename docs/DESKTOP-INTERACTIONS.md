@@ -2,7 +2,8 @@
 
 ## Move between places
 
-Use the mouse Back and Forward buttons with mouse navigation set to History.
+In Settings, search for **Back and forward buttons** and choose **History**.
+Search for **Zoom direction** to adjust the wheel and trackpad controls.
 In a single viewer, Back retraces folders, previews and drawing pages in the
 current thread. It can also close a subagent view. Forward reopens it.
 Opening something new after Back starts a new path. Save text edits before
@@ -75,8 +76,8 @@ explicit actions on the question.
 
 ## Appearance and board controls
 
-In **Settings → Appearance**, choose Night, Daylight or Warm for a device
-palette. Dark and Light retain the original colors. Follow the hub is still
+In **Settings → General → Theme**, choose Night, Daylight or Warm for a
+device palette. Dark and Light retain the original colors. Follow the hub is still
 available. JetBrains Mono is the default for new profiles. Existing saved
 font choices are preserved. Reset the Font row to use JetBrains Mono.
 

@@ -229,6 +229,7 @@ pub struct SettingsUi { pub accounts: bool, pub nav: Vec<(String, String)>, /** 
     /** the rows' scroll: a page opens at its top */ pub scroll: ScrollHandle, /** the hub page last shown (its title), to tell when it changes */ pub shown: String,
     /** the search's results highlighted by Up and Down (Enter opens it) */ pub hit: usize, /** a result or a page was opened since the search last changed: the page shows, not the results */ pub landed: bool,
     /** a result pressed: its page, label and which row of that label it is, until the page draws it (`land`) */ pub pending: Option<(String, String, usize)>,
+    row_anchor: Option<ScrollAnchor>,
     /** the row a result led to, lit for `LIT_MS` */ pub lit: Option<(String, String, usize)>, lit_gen: u64, /** where the page was scrolled when the results took its place */ page_at: Option<Point<Pixels>>,
     /** the shortcut whose button was pressed, waiting for the keys typed for it (`recorded`) */ pub rec: Option<String>, /** a chord refused for a shortcut: its id and why, its row's note until the next press */ pub rec_note: Option<(String, String)>,
     /** what the hub refused while Settings was open (a Pair, a Save): said beside the page's title until the next press, page or close */ pub refused: Option<String>,
@@ -947,17 +948,27 @@ pub fn land(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplan
     let pr = page_rows(&this.data["settings"], &this.screens.settings_ui, &this.local, &device_rows(&this.local));
     if pr.page != page { return }
     let Some(at) = nth_row(&pr.list, &label, nth) else { if pr.on_page || !this.data["settings"].is_object() || page.starts_with('@') { this.screens.settings_ui.pending = None; } return };
-    let ix = row_child(&pr.list, at, page == "@keys", matches!(page.as_str(), "usage" | "accounts" | "enterprise") as usize);
     let ui = &mut this.screens.settings_ui; ui.pending = None;
     if is_adv(&pr.list[at]) { ui.adv.insert(page.clone()); }
-    ui.lit_gen += 1; let mine = ui.lit_gen; ui.lit = Some((page, label, nth));
-    cx.on_next_frame(window, move |this, _, cx| {
-        let s = &this.screens.settings_ui.scroll;
-        let Some(b) = s.bounds_for_item(ix) else { s.scroll_to_item(ix); cx.notify(); return };
-        let (vp, y) = (s.bounds(), s.offset().y);
-        if b.top() + y >= vp.top() && b.bottom() + y <= vp.bottom() { return }
-        s.scroll_to_top_of_item(ix.saturating_sub(1)); cx.notify();
-    });
+    // Section cards nest several settings under one scroll child. Anchor the
+    // actual row after opening Advanced, even when it is far down the page.
+    // Custom pages can supply their own rows outside render_sectioned.
+    ui.row_anchor = (!ui.accounts && !ui.hubs && !ui.permissions && page != "notifications")
+        .then(|| ScrollAnchor::for_handle(ui.scroll.clone()));
+    ui.lit_gen += 1; let mine = ui.lit_gen; ui.lit = Some((page.clone(), label, nth));
+    if let Some(anchor) = &ui.row_anchor {
+        anchor.scroll_to(window, cx);
+        cx.on_next_frame(window, |_, _, cx| cx.notify());
+    } else {
+        let ix = row_child(&pr.list, at, page == "@keys", matches!(page.as_str(), "usage" | "accounts" | "enterprise") as usize);
+        cx.on_next_frame(window, move |this, _, cx| {
+            let s = &this.screens.settings_ui.scroll;
+            let Some(b) = s.bounds_for_item(ix) else { s.scroll_to_item(ix); cx.notify(); return };
+            let (vp, y) = (s.bounds(), s.offset().y);
+            if b.top() + y >= vp.top() && b.bottom() + y <= vp.bottom() { return }
+            s.scroll_to_top_of_item(ix.saturating_sub(1)); cx.notify();
+        });
+    }
     cx.spawn(async move |weak, cx| {
         cx.background_executor().timer(std::time::Duration::from_millis(LIT_MS)).await;
         let _ = weak.update(cx, |this, cx| { let ui = &mut this.screens.settings_ui; if ui.lit_gen == mine { ui.lit = None; cx.notify(); } });
@@ -1605,7 +1616,7 @@ fn render_sectioned(
     indices: &[usize],
     id_base: usize,
     lit: Option<usize>,
-    row_id: &impl Fn(usize) -> SharedString,
+    row_element: &impl Fn(usize) -> Stateful<Div>,
     avail: f32,
 ) -> Vec<AnyElement> {
     let c = |n: &str| theme::color(light, n);
@@ -1617,7 +1628,7 @@ fn render_sectioned(
         let len = buf.len();
         let children: Vec<AnyElement> = buf.drain(..).enumerate().map(|(pos, (k, idx))| {
             let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, &list[idx], id_base + k, card_avail, true, pos + 1 == len);
-            let d = div().id(row_id(idx));
+            let d = row_element(idx);
             if lit == Some(idx) {
                 d.border_l_2().border_color(c("accent")).bg(c("raise")).child(e).into_any_element()
             } else {
@@ -1637,11 +1648,11 @@ fn render_sectioned(
             if let Some(n) = note {
                 hdr = hdr.child(words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), n));
             }
-            out.push(div().id(row_id(idx)).child(hdr).into_any_element());
+            out.push(row_element(idx).child(hdr).into_any_element());
         } else if is_standalone_row(r) {
             flush(&mut buf, &mut out, cx);
             let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, r, id_base + k, avail, false, false);
-            let d = div().id(row_id(idx));
+            let d = row_element(idx);
             out.push(if lit == Some(idx) {
                 d.border_l_2().border_color(c("accent")).bg(c("raise")).child(e).into_any_element()
             } else {
@@ -1677,6 +1688,10 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         else if nth == 0 { SharedString::from(format!("set-row-{slug}")) }
         else { SharedString::from(format!("set-row-{slug}-{nth}")) }
     };
+    let row_element = |i| {
+        let row = div().id(row_id(i));
+        if lit == Some(i) { row.anchor_scroll(ui.row_anchor.clone()) } else { row }
+    };
     // the rarely needed rows (`adv`) after a fold line, in their order; ids by index over both, so no two rows share one
     let (main, folded): (Vec<usize>, Vec<usize>) = (0..list.len()).partition(|&i| !is_adv(&list[i]));
     let hubs_rows = super::hubpick::rows_on(hub_list, on_home);
@@ -1693,12 +1708,12 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             }).collect();
             out.push(div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(hrows).into_any_element());
         }
-        out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, hubs_rows.len(), lit, &row_id, fit.rows));
+        out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, hubs_rows.len(), lit, &row_element, fit.rows));
         out
     } else if on_acct || page == "accounts" {
         let head_items = super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts"));
         let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
-        out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, lit, &row_id, fit.rows));
+        out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, lit, &row_element, fit.rows));
         out
     } else if on_perms {
         crate::approval_cards_view::render_permissions_page(cx, light)
@@ -1717,11 +1732,11 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         let extra_main: Vec<usize> = main.iter().copied().filter(|&i| !list[i].local && !is_notify_diag_dup(&list[i])).collect();
         if !extra_main.is_empty() {
             v.push(section_micro_head(light, &trs("Quiet hours"), None));
-            v.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &extra_main, 200, lit, &row_id, fit.rows));
+            v.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &extra_main, 200, lit, &row_element, fit.rows));
         }
         v
     } else {
-        let mut out = render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, lit, &row_id, fit.rows);
+        let mut out = render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, lit, &row_element, fit.rows);
         if page == "agents" {
             out.push(section_micro_head(light, &trs("Permissions"), None));
             let perm_els = crate::approval_cards_view::render_permissions_page(cx, light);
@@ -1738,7 +1753,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         let open = adv_open(&list, &ui.q, ui.adv.contains(&page));
         els.push(adv_el(cx, light, &page, folded_visible.iter().filter(|&&i| !is_heading(&list[i])).count(), open));
         if open {
-            els.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &folded_visible, main.len() + 300, lit, &row_id, fit.rows));
+            els.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &folded_visible, main.len() + 300, lit, &row_element, fit.rows));
         }
     }
     if !on_keys && !on_acct && !on_hubs && page == "usage" { els.insert(0, div().flex().flex_col().children(super::accounts::usage_summary(cx, light, acct)).into_any_element()); }
