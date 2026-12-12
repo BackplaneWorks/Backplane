@@ -189,7 +189,11 @@ impl Board {
         let mut seen: HashMap<(usize, usize, String, i64, i64), (usize, Value)> = HashMap::new();
         for v in vias {
             let st = &v["pad_stack"]; let (a, z) = (idx(st["drill"]["start_layer"].as_str().unwrap_or("")).unwrap_or(0), idx(st["drill"]["end_layer"].as_str().unwrap_or("")).unwrap_or(layers.len().max(1) - 1)); let (a, z) = (a.min(z), a.max(z));
-            let (size, drill) = (mm(&st["copper_layers"][0]["size"]["x_nm"]), mm(&st["drill"]["diameter"]["x_nm"]));
+            let drill = mm(&st["drill"]["diameter"]["x_nm"]);
+            let raw_size = st["copper_layers"].as_array().into_iter().flatten()
+                .map(|cl| mm(&cl["size"]["x_nm"]).max(mm(&cl["size"]["y_nm"])))
+                .fold(0.0_f64, f64::max);
+            let size = if raw_size > 0.0 { raw_size } else { (drill + 0.1).max(0.2) };
             b.items.push(Item { shape: Shape::Circle(pt(&v["position"]), size / 2.0), layers: (a..=z).fold(0, |m, i| m | 1 << i), net: net(v), kind: Kind::Via, of: Default::default(), smd: false });
             let e = seen.entry((a, z, v["type"].as_str().unwrap_or("VT_THROUGH").into(), (size * 1e6).round() as i64, (drill * 1e6).round() as i64)).or_insert((0, Value::Null)); e.0 += 1; if e.1.is_null() { e.1 = v.clone() }
         }
@@ -310,12 +314,21 @@ fn step(b: &Board, net: &str, o: &Opts) -> Result<Option<Routed>, String> {
     let own: Vec<usize> = (0..b.items.len()).filter(|i| b.items[*i].net == net && matches!(b.items[*i].kind, Kind::Pad | Kind::Track | Kind::Via)).collect();
     if own.len() < 2 { return if own.is_empty() { Err(format!("no pad, track or via is on net `{net}`")) } else { Ok(None) } }
     let clr = b.net_clearance(net); let nl = b.layers.len();
-    // the layers to route on: asked for, else every copper layer that is not a plane (the net's own layers always)
     let padl = own.iter().fold(0u64, |m, i| m | b.items[*i].layers);
-    let route: u64 = if o.layers.is_empty() { (1u64 << nl) - 1 } else { o.layers.iter().fold(0, |m, l| m | 1 << l) | padl };
     let spans: Vec<Span> = if !o.vias { vec![] } else { let mut s: Vec<Span> = b.spans.clone();
         if s.is_empty() && nl > 1 { s.push(Span { from: 0, to: nl - 1, ty: "VT_THROUGH".into(), size: 0.6, drill: 0.3, n: 0, like: Value::Null }) }
         if let Some((size, drill)) = o.via { for x in &mut s { x.size = size; x.drill = drill } } s };
+    let (all_vias, has_micro) = (spans.iter().map(|s| s.n).sum::<usize>(), spans.iter().any(|s| s.ty == "VT_MICRO"));
+    // the layers to route on: asked for, else every copper layer that is not a plane (the net's own layers always;
+    // when stacked micro-vias are present, plane layers remain open only to pass-through hops, never horizontal tracks)
+    let all_mask: u64 = (1u64 << nl) - 1;
+    let non_plane: u64 = all_mask & !b.planes;
+    let route: u64 = if o.layers.is_empty() {
+        if !o.planes && !has_micro && non_plane != 0 { non_plane | padl } else { all_mask }
+    } else {
+        o.layers.iter().fold(0, |m, l| m | 1 << l) | padl
+    };
+    let track_blocked: u64 = if o.layers.is_empty() && !o.planes && non_plane != 0 { b.planes & !padl } else { 0 };
     // drilled vias keep the board's hole clearance too; a laser micro via its copper's clearance (a board that asks more of them says so in its own rules, and KiCad's check in the same call)
     let micro = |s: &&Span| s.ty == "VT_MICRO";
     let viar = spans.iter().filter(|s| !micro(s)).map(|s| s.size / 2.0).fold(0.0, f64::max); let drillr = spans.iter().filter(|s| !micro(s)).map(|s| s.drill / 2.0).fold(0.0, f64::max);
@@ -323,9 +336,8 @@ fn step(b: &Board, net: &str, o: &Opts) -> Result<Option<Routed>, String> {
     // the board's own conventions: a layer it hardly routes on costs a quarter more, a drilled via on a board of laser micro vias costs by how
     // rare its kind is there
     let per: Vec<usize> = (0..nl).map(|l| b.items.iter().filter(|i| i.kind == Kind::Track && i.layers == 1 << l).count()).collect(); let most = per.iter().copied().max().unwrap_or(0);
-    // (a plane layer is open to a stack of micro vias passing through and, at two and a half times the length, to a track with no other way)
-    let lm: Vec<f32> = (0..nl).map(|l| if !o.layers.is_empty() || padl & 1 << l != 0 { 1.0 } else if b.planes & 1 << l != 0 && !o.planes { 2.5 } else if per[l] * 10 >= most { 1.0 } else { 1.25 }).collect();
-    let (all_vias, has_micro) = (spans.iter().map(|s| s.n).sum::<usize>(), spans.iter().any(|s| s.ty == "VT_MICRO"));
+    // (when planes: true, a plane layer costs two and a half times the length so tracks still prefer signal layers)
+    let lm: Vec<f32> = (0..nl).map(|l| if !o.layers.is_empty() || padl & 1 << l != 0 { 1.0 } else if b.planes & 1 << l != 0 { 2.5 } else if per[l] * 10 >= most { 1.0 } else { 1.25 }).collect();
     let rare: Vec<f32> = spans.iter().map(|s| if has_micro && s.ty != "VT_MICRO" && all_vias > 0 { 6.0 * (1.0 - s.n as f32 / all_vias as f32) } else { 0.0 }).collect();
     let bb = own.iter().map(|i| b.items[*i].shape.bbox()).fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |m, x| (m.0.min(x.0), m.1.min(x.1), m.2.max(x.2), m.3.max(x.3)));
     let mut last = String::new();
@@ -340,8 +352,9 @@ fn step(b: &Board, net: &str, o: &Opts) -> Result<Option<Routed>, String> {
         let n = gr.nx * gr.ny; gr.block = vec![0; n * nl]; gr.own = vec![0; n * nl];
         let eps = 0.75 * g; let mut uf: Vec<usize> = (0..own.len()).collect();
         let region = (gr.x0, gr.y0, gr.x0 + w, gr.y0 + h);
+        let cull = (o.width * 0.5 + clr + viar + 1.0).max(2.0);
         for (k, it) in b.items.iter().enumerate() {
-            let ib = it.shape.bbox(); if ib.2 < region.0 - 1.0 || ib.0 > region.2 + 1.0 || ib.3 < region.1 - 1.0 || ib.1 > region.3 + 1.0 { continue }
+            let ib = it.shape.bbox(); if ib.2 < region.0 - cull || ib.0 > region.2 + cull || ib.3 < region.1 - cull || ib.1 > region.3 + cull { continue }
             if it.net == net && matches!(it.kind, Kind::Pad | Kind::Track | Kind::Via) {
                 let me = own.iter().position(|x| *x == k).unwrap(); let (cx0, cy0, cx1, cy1) = gr.cells(ib, 0.0);
                 for l in 0..nl { if it.layers & 1 << l == 0 { continue }
@@ -389,14 +402,16 @@ fn step(b: &Board, net: &str, o: &Opts) -> Result<Option<Routed>, String> {
             pops += 1; if pops > 8_000_000 { break }
             if pops & 4095 == 0 && out_of(o.deadline) { timed_out = true; break }
             let (cx, cy) = ((c % gr.nx) as i32, (c / gr.nx) as i32);
-            for (nd, (dx, dy)) in DIRS.iter().enumerate() {
-                let turn = { let t = (nd as i32 - d as i32).rem_euclid(8); t.min(8 - t) };
-                if turn > 2 && gc > 0.0 { continue }
-                let (x, y) = (cx + dx, cy + dy); if x < 0 || y < 0 || x >= gr.nx as i32 || y >= gr.ny as i32 { continue }
-                let c2 = y as usize * gr.nx + x as usize; if gr.block[l * n + c2] & TRACK != 0 { continue }
-                let fl = gr.block[l * n + c2]; let stepc = if dx * dy != 0 { 1.4142 * g } else { g } as f32 * lm[l] * if fl & POUR != 0 { 3.0 } else { 1.0 } * if fl & NEAR != 0 { 1.08 } else { 1.0 };
-                let nc = gc + stepc + if gc > 0.0 { [0.0, 0.08, 0.35][turn as usize] } else { 0.0 }; let s2 = (l * n + c2) * 8 + nd;
-                if nc < cost[s2] { cost[s2] = nc; from[s2] = s as u32; how[s2] = 0; heap.push(Node(nc + est(gr.at(c2)), s2 as u32)) }
+            if track_blocked & (1u64 << l) == 0 {
+                for (nd, (dx, dy)) in DIRS.iter().enumerate() {
+                    let turn = { let t = (nd as i32 - d as i32).rem_euclid(8); t.min(8 - t) };
+                    if turn > 2 && gc > 0.0 { continue }
+                    let (x, y) = (cx + dx, cy + dy); if x < 0 || y < 0 || x >= gr.nx as i32 || y >= gr.ny as i32 { continue }
+                    let c2 = y as usize * gr.nx + x as usize; if gr.block[l * n + c2] & TRACK != 0 { continue }
+                    let fl = gr.block[l * n + c2]; let stepc = if dx * dy != 0 { 1.4142 * g } else { g } as f32 * lm[l] * if fl & POUR != 0 { 3.0 } else { 1.0 } * if fl & NEAR != 0 { 1.08 } else { 1.0 };
+                    let nc = gc + stepc + if gc > 0.0 { [0.0, 0.08, 0.35][turn as usize] } else { 0.0 }; let s2 = (l * n + c2) * 8 + nd;
+                    if nc < cost[s2] { cost[s2] = nc; from[s2] = s as u32; how[s2] = 0; heap.push(Node(nc + est(gr.at(c2)), s2 as u32)) }
+                }
             }
             for (si, sp) in spans.iter().enumerate().take(250) { if l < sp.from || l > sp.to { continue }
                 if (sp.from..=sp.to).any(|k| gr.block[k * n + c] & (if sp.ty == "VT_MICRO" { UVIA } else { VIA | OWNPAD }) != 0) { continue }
@@ -430,7 +445,7 @@ fn step(b: &Board, net: &str, o: &Opts) -> Result<Option<Routed>, String> {
         // pulled tight: the grid's small steps become one or two straight tracks (0, 45 or 90 degrees) wherever those keep the clearance
         // and a little over it, and no corner is made sharper than a right angle
         let pb = pts.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |m, (p, _)| (m.0.min(p.0), m.1.min(p.1), m.2.max(p.0), m.3.max(p.1)));
-        let by: Vec<&Item> = b.items.iter().filter(|it| it.net != net && it.kind != Kind::KeepVias && { let ib = it.shape.bbox(); ib.0 < pb.2 + 1.0 && ib.2 > pb.0 - 1.0 && ib.1 < pb.3 + 1.0 && ib.3 > pb.1 - 1.0 }).collect();
+        let by: Vec<&Item> = b.items.iter().filter(|it| it.net != net && it.kind != Kind::KeepVias && { let ib = it.shape.bbox(); ib.0 < pb.2 + cull && ib.2 > pb.0 - cull && ib.1 < pb.3 + cull && ib.3 > pb.1 - cull }).collect();
         let free = |a: P, z: P, l: usize, extra: f64| { let k = (a.dist(z) / (g / 2.0)).ceil().max(1.0) as usize;
             (0..=k).all(|i| { let p = P(a.0 + (z.0 - a.0) * i as f64 / k as f64, a.1 + (z.1 - a.1) * i as f64 / k as f64);
                 by.iter().all(|it| it.layers & 1 << l == 0 || it.shape.dist(p) >= o.width / 2.0 + if matches!(it.kind, Kind::KeepTracks) { 0.0 } else { b.clr(clr, it) + extra } - 1e-6) }) };
@@ -627,5 +642,56 @@ mod tests {
         assert!(moved[0].anchor(P(0.0, 0.0)).dist(P(0.0, 0.0)) <= 2.0 + 1e-9);
         assert!(place(&b, "C1", "1", P(20.5, 20.0), P(0.0, 0.0), 0.3, &[0.0]).unwrap_err().contains("no place within 0.3"));
         assert!(place(&b, "C1", "9", P(20.5, 20.0), P(0.0, 0.0), 2.0, &[0.0]).is_err());
+    }
+    #[test] fn plane_layers_block_horizontal_tracks_when_planes_false_and_via_fallback_avoids_zero_radius() {
+        // 1. 4-layer board with In1.Cu (layer 1) as a solid plane and a blocking track on F.Cu:
+        //    with planes=false, routing must jump to In2.Cu or B.Cu and place 0 horizontal tracks on In1.Cu.
+        let wall = Item { shape: Shape::Capsule(P(3.0, -10.0), P(3.0, 10.0), 0.1), layers: 1, net: "B".into(), kind: Kind::Track, of: Default::default(), smd: false };
+        let mut b = Board {
+            layers: ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"].iter().map(|l| l.to_string()).collect(),
+            items: vec![
+                pad("R1", "1", "A", P(0.0, 0.0), 0.25, 0.25, 0.0),
+                pad("R2", "1", "A", P(6.0, 0.0), 0.25, 0.25, 0.0),
+                wall,
+            ],
+            min_clearance: 0.15,
+            planes: 1 << 1,
+            ..Default::default()
+        };
+        let r = route_net(&mut b, "A", &Opts { planes: false, ..opts() }).unwrap();
+        assert!(r.tracks.iter().all(|t| t.2 != 1), "must not place horizontal tracks on plane In1.Cu when planes=false: {r:?}");
+        assert!(clean(&b, "A", &r, 0.2), "route must clear all obstacles");
+
+        // 2. Board::from_raw: a via with 0-sized copper_layers[0] falls back to max across copper_layers or (drill + 0.1).max(0.2).
+        let raw_vias = vec![
+            serde_json::json!({
+                "type": "VT_THROUGH",
+                "position": {"x_nm": 1_000_000, "y_nm": 2_000_000},
+                "net": {"name": "GND"},
+                "pad_stack": {
+                    "drill": {"start_layer": "BL_F_Cu", "end_layer": "BL_B_Cu", "diameter": {"x_nm": 300_000}},
+                    "copper_layers": [{"size": {"x_nm": 0, "y_nm": 0}}, {"size": {"x_nm": 600_000, "y_nm": 600_000}}]
+                }
+            }),
+            serde_json::json!({
+                "type": "VT_THROUGH",
+                "position": {"x_nm": 5_000_000, "y_nm": 2_000_000},
+                "net": {"name": "GND"},
+                "pad_stack": {
+                    "drill": {"start_layer": "BL_F_Cu", "end_layer": "BL_B_Cu", "diameter": {"x_nm": 300_000}},
+                    "copper_layers": []
+                }
+            }),
+        ];
+        let parsed = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], &[], &[], &[], &raw_vias, &[], &[], &serde_json::json!({}), &serde_json::json!({}));
+        assert_eq!(parsed.items.len(), 2);
+        match parsed.items[0].shape {
+            Shape::Circle(_, rad) => assert!((rad - 0.3).abs() < 1e-6, "expected max copper_layer radius 0.3, got {rad}"),
+            _ => panic!("expected Circle via"),
+        }
+        match parsed.items[1].shape {
+            Shape::Circle(_, rad) => assert!((rad - 0.2).abs() < 1e-6, "expected fallback (drill+0.1)/2 = 0.2, got {rad}"),
+            _ => panic!("expected Circle via"),
+        }
     }
 }
