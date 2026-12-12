@@ -35,7 +35,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -1582,6 +1584,47 @@ private fun LinedText(text: String, line: Int) {
 }
 private fun size(n: Long) = when { n < 1024 -> "$n B"; n < 1 shl 20 -> "${n / 1024} KB"; else -> "${n shr 20} MB" }
 
+internal class PreviewAction(val tag: String, val label: String, val onClick: (() -> Unit)?)
+
+// Both slots exist from the first frame. A tap aimed at Download must never become Share.
+internal fun previewActions(name: String, shares: ShareRequests, bytes: () -> ByteArray?, download: () -> Unit): List<PreviewAction> {
+    val share = bytes()?.let { b ->
+        { shares.send(name, { bytes() === b }) { b.inputStream() } }
+    }
+    return listOf(
+        PreviewAction("preview.download", Msg.android_download_button, download),
+        PreviewAction("preview.share", Msg.android_files_share, share),
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PreviewHeader(name: String, close: () -> Unit, actions: List<PreviewAction>) {
+    BoxWithConstraints(Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 12.dp, vertical = 6.dp)) {
+        // Leave room for Back even when the translated buttons need two rows.
+        val actionWidth = (maxWidth - 64.dp).coerceAtLeast(0.dp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClickLabel = Msg.tour_back, role = Role.Button, onClick = close)
+                .testTag("preview.back").padding(end = 6.dp), contentAlignment = Alignment.CenterStart) {
+                DMono("‹ " + name, dcs.primary, 13, bold = true)
+            }
+            FlowRow(Modifier.widthIn(max = actionWidth), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (action in actions) {
+                    val enabled = action.onClick != null
+                    // A press begun on disabled Share must not complete on the enabled button.
+                    key(action.tag, enabled) {
+                        DBtn(action.label, false, enabled = enabled, lines = 2,
+                            modifier = Modifier.testTag(action.tag).semantics { role = Role.Button }.minimumInteractiveComponentSize()) {
+                            action.onClick?.invoke()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun FilePreview(thread: DThread, path: String, line: Int = 0, close: () -> Unit) {
     var bytes by remember(path) { mutableStateOf<ByteArray?>(null) }
@@ -1589,15 +1632,10 @@ private fun FilePreview(thread: DThread, path: String, line: Int = 0, close: () 
     LaunchedEffect(path) { bytes = DataClient.fileBytes(thread.id, path); failed = bytes == null }
     androidx.activity.compose.BackHandler(onBack = close)
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            DMono("‹ " + path.substringAfterLast('/'), dcs.primary, 13, Modifier.weight(1f).clickable(onClick = close).testTag("preview.back"), bold = true)
-            // the file itself, to keep or open in another app (docs/file-links.md: the Files tab's Download, `/files/get`)
-            val ctx = androidx.compose.ui.platform.LocalContext.current
-            DBtn(Msg.android_download_button, false, modifier = Modifier.testTag("preview.download")) { Downloads.project(ctx, thread.id, path) }
-            // the OS share sheet with the file itself (Open in / Share)
-            val shares = LocalShares.current
-            bytes?.let { b -> DBtn(Msg.android_files_share, false, modifier = Modifier.padding(start = 6.dp).testTag("preview.share")) { shares.send(path.substringAfterLast('/'), { bytes === b }) { b.inputStream() } } }
-        }
+        val name = path.substringAfterLast('/')
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val actions = previewActions(name, LocalShares.current, { bytes }) { Downloads.project(ctx, thread.id, path) }
+        PreviewHeader(name, close, actions)
         DLine()
         val b = bytes
         val editable = b != null && (ext(path) in textExt || b.size < 200_000 && b.none { it.toInt() == 0 }) && line == 0

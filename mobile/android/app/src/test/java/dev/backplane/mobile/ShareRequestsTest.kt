@@ -33,6 +33,48 @@ class ShareRequestsTest {
     private fun sessions() = File(cache.root, "downloads").listFiles().orEmpty().toSet()
     private fun preview() = shares.send("part.raw") { "preview".byteInputStream() }
 
+    @Test fun previewKeepsBothTargetsFromLoadingThroughFailureAndReload() {
+        try {
+            for (lang in listOf("en", "es", "ja")) {
+                Tr.fixed = lang
+                var downloads = 0
+                var bytes: ByteArray? = null
+                fun actions() = previewActions("log.csv", shares, { bytes }) { downloads++ }
+                val loading = actions()
+                val target = loading.indexOfFirst { it.tag == "preview.download" }
+                val labels = listOf(Msg.android_download_button, Msg.android_files_share)
+                val revisions = listOf(null, "first", null, null, "", "second")
+                for (revision in revisions) {
+                    bytes = revision?.toByteArray()
+                    val row = actions()
+                    assertEquals(labels, row.map { it.label })
+                    assertEquals(listOf("preview.download", "preview.share"), row.map { it.tag })
+                    assertEquals(revision != null, row.last().onClick != null)
+                    row[target].onClick!!()
+                    loading.last().onClick?.invoke() // A disabled callback must stay inert after arrival.
+                    finish()
+                    assertTrue(sent.isEmpty())
+                }
+                assertEquals(revisions.size, downloads)
+            }
+        } finally { Tr.fixed = null }
+    }
+
+    @Test fun changingRevisionInTheSamePreviewRetiresTheOldShare() {
+        var bytes = "first".toByteArray()
+        fun share() = previewActions("log.csv", shares, { bytes }) { error("unexpected download") }.last().onClick!!()
+        share()
+        queue.removeFirst().run() // Copy complete, handoff queued.
+        bytes = "second".toByteArray()
+        finish()
+        assertTrue(sent.isEmpty())
+        assertTrue(sessions().isEmpty())
+        share()
+        finish()
+        assertEquals("log.csv", sent.single().name)
+        assertArrayEquals(bytes, sent.single().readBytes())
+    }
+
     @Test fun leavingPreviewBeforeRecompositionBlocksBothControls() {
         var path: String? = "part.raw"
         shares.enter { path == "part.raw" }
