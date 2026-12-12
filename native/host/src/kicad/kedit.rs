@@ -172,6 +172,26 @@ impl Call for Patient<'_> {
 /// A route's net name against a board net: as written, or a root-sheet net without its sheet's "/" ("N1" for "/N1", the name the
 /// person and the schematic's label give it).
 pub fn net_match(p: &str, n: &str) -> bool { glob(p, n) || (!p.starts_with('/') && n.starts_with('/') && !n[1..].contains('/') && glob(p, &n[1..])) }
+fn zone_conn_enum(s: &str) -> Result<&'static str, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "thermal" | "zcs_thermal" => Ok("ZCS_THERMAL"),
+        "full" | "solid" | "zcs_full" | "zcs_solid" => Ok("ZCS_FULL"),
+        "none" | "zcs_none" => Ok("ZCS_NONE"),
+        "pth" | "tht" | "pth_thermal" | "tht_thermal" | "zcs_pth_thermal" | "zcs_tht_thermal" => Ok("ZCS_PTH_THERMAL"),
+        "inherited" | "zcs_inherited" => Ok("ZCS_INHERITED"),
+        _ => Err(format!("invalid zone pad_connection `{s}`: expected thermal, full, pth_thermal, none, or inherited")),
+    }
+}
+fn zone_conn_name(s: &str) -> &str {
+    match s {
+        "ZCS_THERMAL" => "thermal",
+        "ZCS_FULL" => "full",
+        "ZCS_NONE" => "none",
+        "ZCS_PTH_THERMAL" => "pth_thermal",
+        "ZCS_INHERITED" => "inherited",
+        other => other,
+    }
+}
 /// Whether the ops change anything (a call of finds, library reloads, dry-run netlist imports and raw reads alone does not).
 pub fn writes(ops: &Value) -> bool {
     ops.as_array().into_iter().flatten().any(|o| match verb(o) {
@@ -458,9 +478,18 @@ pub fn row(kind: &str, raw: &Value, with_fields: bool) -> Value {
         "footprint" => json!({"id": id, "ref": text3(&raw["reference_field"]), "value": text3(&raw["value_field"]), "at": xy(&raw["position"]), "rot": raw["orientation"]["value_degrees"].as_f64().unwrap_or(0.0), "layer": layer_name(raw["layer"].as_str().unwrap_or(""))}),
         "track" | "arc" => json!({"id": id, "from": xy(&raw["start"]), "to": xy(&raw["end"]), "width": mm(&raw["width"]["value_nm"]), "layer": layer_name(raw["layer"].as_str().unwrap_or("")), "net": raw["net"]["name"].as_str().unwrap_or("")}),
         "via" => json!({"id": id, "at": xy(&raw["position"]), "size": mm(&raw["pad_stack"]["copper_layers"][0]["size"]["x_nm"]), "drill": mm(&raw["pad_stack"]["drill"]["diameter"]["x_nm"]), "net": raw["net"]["name"].as_str().unwrap_or("")}),
-        "zone" => json!({"id": id, "name": raw["name"].as_str().unwrap_or(""), "net": raw["copper_settings"]["net"]["name"].as_str().unwrap_or(""), "layers": raw["layers"].as_array().into_iter().flatten().map(|l| layer_name(l.as_str().unwrap_or(""))).collect::<Vec<_>>(),
-            "priority": raw["priority"].as_u64().unwrap_or(0), "clearance": mm(&raw["copper_settings"]["clearance"]["value_nm"]), "min_width": mm(&raw["copper_settings"]["min_thickness"]["value_nm"]),
-            "corners": raw["outline"]["polygons"][0]["outline"]["nodes"].as_array().map_or(0, |n| n.len()), "type": raw["type"].as_str().unwrap_or("")}),
+        "zone" => {
+            let mut z = json!({"id": id, "name": raw["name"].as_str().unwrap_or(""), "net": raw["copper_settings"]["net"]["name"].as_str().unwrap_or(""), "layers": raw["layers"].as_array().into_iter().flatten().map(|l| layer_name(l.as_str().unwrap_or(""))).collect::<Vec<_>>(),
+                "priority": raw["priority"].as_u64().unwrap_or(0), "clearance": mm(&raw["copper_settings"]["clearance"]["value_nm"]), "min_width": mm(&raw["copper_settings"]["min_thickness"]["value_nm"]),
+                "corners": raw["outline"]["polygons"][0]["outline"]["nodes"].as_array().map_or(0, |n| n.len()), "type": raw["type"].as_str().unwrap_or("")});
+            if raw["copper_settings"]["connection"].is_object() {
+                let conn = &raw["copper_settings"]["connection"];
+                z["pad_connection"] = json!(zone_conn_name(conn["zone_connection"].as_str().unwrap_or("")));
+                z["thermal_gap"] = json!(mm(&conn["thermal_spokes"]["gap"]["value_nm"]));
+                z["thermal_bridge_width"] = json!(mm(&conn["thermal_spokes"]["width"]["value_nm"]));
+            }
+            z
+        }
         "symbol" => json!({"id": id, "ref": text2(&raw["reference_field"]), "value": text2(&raw["value_field"]), "at": xy(&raw["position"]), "rot": sso(&raw["transform"]["orientation"]), "lib": lib_id(if raw["lib_id"].is_object() { &raw["lib_id"] } else { &raw["definition"]["id"] }),
             "unit": raw["unit"]["unit"].as_u64().unwrap_or(1), "sheet": raw["path"]["path_human_readable"].as_str().unwrap_or("/")}),
         "wire" => json!({"id": id, "from": xy(&raw["start"]), "to": xy(&raw["end"]), "type": raw["type"].as_str().unwrap_or("")}),
@@ -612,7 +641,11 @@ pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> 
             ("zone", "net") => raw["copper_settings"]["net"] = json!({"name": s()?}),
             ("zone", "priority") => raw["priority"] = json!(n()? as u64),
             ("zone", "clearance") => raw["copper_settings"]["clearance"] = json!({"value_nm": nm(n()?)}),
-            ("zone", "min_width") => raw["copper_settings"]["min_thickness"] = json!({"value_nm": nm(n()?)}),
+            ("zone", "min_width" | "min_thickness") => raw["copper_settings"]["min_thickness"] = json!({"value_nm": nm(n()?)}),
+            ("zone", "pad_connection" | "connection" | "zone_connection") => raw["copper_settings"]["connection"]["zone_connection"] = json!(zone_conn_enum(&s()?)?),
+            ("zone", "thermal_gap") => raw["copper_settings"]["connection"]["thermal_spokes"]["gap"] = json!({"value_nm": nm(n()?)}),
+            ("zone", "thermal_bridge_width" | "thermal_spoke_width") => raw["copper_settings"]["connection"]["thermal_spokes"]["width"] = json!({"value_nm": nm(n()?)}),
+            ("zone", "thermal_angle") => raw["copper_settings"]["connection"]["thermal_spokes"]["angle"] = json!({"value_degrees": n()?}),
             ("zone", "layers") => raw["layers"] = json!(v.as_array().ok_or("layers is a list")?.iter().map(|l| layer_enum(l.as_str().unwrap_or(""))).collect::<Vec<_>>()),
             ("symbol", "ref") => raw["reference_field"]["text"]["text"] = json!(s()?),
             ("symbol", "value") => raw["value_field"]["text"]["text"] = json!(s()?),
@@ -674,7 +707,70 @@ pub fn build(item: &Value) -> Result<Vec<Value>, String> {
             if let Some(f) = v["footprint"].as_str() { fs.retain(|x| x["name"] != "Footprint"); fs.push(sch_field("Footprint", f, &s)) }
             if !fs.is_empty() { s["user_fields"] = json!(fs) }
             vec![s] }
-        other => return Err(format!("cannot add `{other}`: track, via, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type")),
+        "zone" => {
+            let pts = v["outline"].as_array().ok_or("zone.outline is [[x, y], ...] in mm (at least 3 points)")?;
+            if pts.len() < 3 { return Err("zone.outline needs at least 3 points".into()) }
+            let nodes: Vec<Value> = pts.iter().map(|p| Ok(json!({"point": point(p, "zone.outline point")?}))).collect::<Result<_, String>>()?;
+            let ls: Vec<String> = v["layers"].as_array()
+                .map(|a| a.iter().map(|l| layer_enum(l.as_str().unwrap_or("F.Cu"))).collect())
+                .filter(|v: &Vec<String>| !v.is_empty())
+                .unwrap_or_else(|| vec![layer_enum(v["layer"].as_str().unwrap_or("F.Cu"))]);
+            let is_keepout = v["keepout"].as_bool().unwrap_or(false)
+                || v["keepout_tracks"].is_boolean()
+                || v["keepout_vias"].is_boolean()
+                || v["keepout_copper"].is_boolean()
+                || v["keepout_pads"].is_boolean()
+                || v["keepout_footprints"].is_boolean();
+            let mut z = json!({
+                "@type": format!("{BT}Zone"),
+                "name": text("name"),
+                "layers": ls,
+                "priority": v["priority"].as_u64().unwrap_or(0),
+                "outline": {"polygons": [{"outline": {"nodes": nodes, "closed": true}}]},
+            });
+            if is_keepout {
+                z["type"] = json!("ZT_RULE_AREA");
+                z["rule_area_settings"] = json!({
+                    "keepout_copper": v["keepout_copper"].as_bool().unwrap_or(true),
+                    "keepout_tracks": v["keepout_tracks"].as_bool().unwrap_or(true),
+                    "keepout_vias": v["keepout_vias"].as_bool().unwrap_or(true),
+                    "keepout_pads": v["keepout_pads"].as_bool().unwrap_or(false),
+                    "keepout_footprints": v["keepout_footprints"].as_bool().unwrap_or(false),
+                });
+            } else {
+                let clearance = v["clearance"].as_f64().unwrap_or(0.2);
+                let min_thickness = v["min_thickness"].as_f64().or_else(|| v["min_width"].as_f64()).unwrap_or(0.2);
+                let conn = v["pad_connection"].as_str()
+                    .or_else(|| v["connection"].as_str())
+                    .or_else(|| v["zone_connection"].as_str())
+                    .map(zone_conn_enum)
+                    .transpose()?
+                    .unwrap_or("ZCS_THERMAL");
+                let thermal_gap = v["thermal_gap"].as_f64().unwrap_or_else(|| clearance.max(0.25));
+                let thermal_width = v["thermal_bridge_width"].as_f64()
+                    .or_else(|| v["thermal_spoke_width"].as_f64())
+                    .unwrap_or_else(|| min_thickness.max(0.25));
+                let mut spokes = json!({
+                    "gap": {"value_nm": nm(thermal_gap)},
+                    "width": {"value_nm": nm(thermal_width)},
+                });
+                if let Some(deg) = v["thermal_angle"].as_f64() {
+                    spokes["angle"] = json!({"value_degrees": deg});
+                }
+                z["type"] = json!("ZT_COPPER");
+                z["copper_settings"] = json!({
+                    "net": {"name": text("net")},
+                    "clearance": {"value_nm": nm(clearance)},
+                    "min_thickness": {"value_nm": nm(min_thickness)},
+                    "connection": {
+                        "zone_connection": conn,
+                        "thermal_spokes": spokes,
+                    },
+                });
+            }
+            vec![z]
+        }
+        other => return Err(format!("cannot add `{other}`: track, via, zone, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type")),
     })
 }
 /// What a call is told whose `path` is not there and that does not ask for it to be made (`create`).
@@ -1925,7 +2021,7 @@ impl Run<'_> {
                         else if list.len() > 6 && matches!(k, "wire" | "junction" | "label") { quiet += 1; continue }
                         ids.push(rw) }
                 }
-                if self.board && list.iter().any(|it| it["track"].is_object() || it["via"].is_object()) { self.refill_all = true }
+                if self.board && list.iter().any(|it| it["track"].is_object() || it["via"].is_object() || it["zone"].is_object()) { self.refill_all = true }
                 let total_ids = ids.len();
                 let mut out = if total_ids > CAP_ITEMS {
                     ids.truncate(CAP_ITEMS);
@@ -3666,5 +3762,66 @@ mod tests {
         tight.ipc = std::time::Duration::from_millis(200);
         let err = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"find": "footprint"}, {"find": "track"}, {"find": "zone"}, {"find": "footprint"}]}), tight, None)).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
+    }
+
+    #[test] fn zone_add_and_thermal_relief_settings_build_apply_and_refill() {
+        let copper = build(&json!({
+            "zone": {
+                "name": "GND_POUR",
+                "net": "GND",
+                "layer": "In1.Cu",
+                "clearance": 0.25,
+                "min_width": 0.2,
+                "thermal_gap": 0.3,
+                "thermal_bridge_width": 0.35,
+                "thermal_angle": 45.0,
+                "outline": [[0, 0], [50, 0], [50, 40], [0, 40]]
+            }
+        }))
+        .unwrap();
+        assert_eq!(copper.len(), 1);
+        let mut z = copper[0].clone();
+        assert_eq!(z["type"], "ZT_COPPER");
+        assert_eq!(z["layers"], json!(["BL_In1_Cu"]));
+        assert_eq!(z["copper_settings"]["connection"]["zone_connection"], "ZCS_THERMAL");
+        assert_eq!(z["copper_settings"]["connection"]["thermal_spokes"]["gap"]["value_nm"], nm(0.3));
+        assert_eq!(z["copper_settings"]["connection"]["thermal_spokes"]["width"]["value_nm"], nm(0.35));
+        assert_eq!(z["copper_settings"]["connection"]["thermal_spokes"]["angle"]["value_degrees"], 45.0);
+
+        let r = row("zone", &z, false);
+        assert_eq!(r["pad_connection"], "thermal");
+        assert_eq!(r["thermal_gap"], 0.3);
+        assert_eq!(r["thermal_bridge_width"], 0.35);
+
+        apply("zone", &mut z, &json!({"pad_connection": "solid", "thermal_gap": 0.4, "thermal_spoke_width": 0.5, "min_thickness": 0.25})).unwrap();
+        assert_eq!(z["copper_settings"]["connection"]["zone_connection"], "ZCS_FULL");
+        assert_eq!(z["copper_settings"]["connection"]["thermal_spokes"]["gap"]["value_nm"], nm(0.4));
+        assert_eq!(z["copper_settings"]["connection"]["thermal_spokes"]["width"]["value_nm"], nm(0.5));
+        assert_eq!(z["copper_settings"]["min_thickness"]["value_nm"], nm(0.25));
+        assert_eq!(row("zone", &z, false)["pad_connection"], "full");
+        assert!(apply("zone", &mut z, &json!({"pad_connection": "bogus"})).is_err());
+
+        // Rule area / keepout zone
+        let ko = build(&json!({
+            "zone": {
+                "name": "ANT_KO",
+                "layers": ["F.Cu", "B.Cu"],
+                "keepout": true,
+                "keepout_tracks": false,
+                "outline": [[0, 0], [10, 0], [10, 10]]
+            }
+        }))
+        .unwrap();
+        assert_eq!(ko[0]["type"], "ZT_RULE_AREA");
+        assert_eq!(ko[0]["layers"], json!(["BL_F_Cu", "BL_B_Cu"]));
+        assert_eq!(ko[0]["rule_area_settings"]["keepout_copper"], true);
+        assert_eq!(ko[0]["rule_area_settings"]["keepout_tracks"], false);
+        assert!(build(&json!({"zone": {"outline": [[0, 0], [1, 1]]}})).is_err());
+
+        // Adding a copper zone through kicad_edit triggers CreateItems + RefillZones.
+        let f = fake(None);
+        go(&f, json!({"ops": [{"add": [{"zone": {"net": "GND", "layer": "B.Cu", "outline": [[0, 0], [20, 0], [20, 20]]}}]}], "save": false})).unwrap();
+        assert!(names(&f).contains(&"CreateItems".to_string()));
+        assert!(names(&f).contains(&"RefillZones".to_string()));
     }
 }
