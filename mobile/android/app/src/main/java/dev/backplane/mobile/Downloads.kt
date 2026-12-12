@@ -248,7 +248,8 @@ fun BoxScope.DownloadStrip() {
     if (rows.isEmpty()) return
     val ctx = LocalContext.current
     val shares = LocalShares.current
-    Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 118.dp, start = 12.dp, end = 12.dp).fillMaxWidth().clip(dShapeCard).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("downloads")) {
+    Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 118.dp, start = 12.dp, end = 12.dp).fillMaxWidth()
+        .noticeOverlay(LocalNoticeOverlays.current.downloads).clip(dShapeCard).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("downloads")) {
         rows.forEach { r ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).testTag("download.${r.name}")) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

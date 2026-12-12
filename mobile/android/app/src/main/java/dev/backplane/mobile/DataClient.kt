@@ -304,7 +304,7 @@ object DataClient {
         threadBuys = emptyMap(); activeRoute = ActiveRoute(); scrollAnchors.clear(); loadedThreadsFromDisk.clear()
         shellHashes.clear(); threadHashes.clear(); threadIds.clear(); subEntriesById.clear(); subEntryIds = emptyList()
         secondMachinePrompt = null; secondMachineBusy = false; memConflicts = emptyList(); memConflictBusy = ""; memConflictError = ""
-        Swarms.reset(); restarting = null; hubBack = null; notice = HubNotice(); star = null; telemetryNotice = null; noProvider = null; migrating = null; migrateOpen = false
+        Swarms.reset(); restarting = null; hubBack = null; notice = HubNotice(); star = null; updateTelemetryNotice(null); noProvider = null; migrating = null; migrateOpen = false
         projects = emptyList(); threads = emptyList(); entries = emptyMap(); older = emptyMap(); listsLoaded = false; open = null
         sections = emptyList(); groupsTo = emptyList(); sideTabs = emptyList(); sectionsJson = null; groupsToJson = null; sideTabsJson = null
         homeJson = null; presenceJson = null; fleetJson = null; features = emptySet(); bots = emptyList(); rooms = emptyList()
@@ -354,6 +354,7 @@ object DataClient {
     }
     private fun close() {
         gen++
+        updateTelemetryNotice(null)   // the next hello can be online long before its notice reply
         watchdog?.cancel(); reconnect?.cancel()
         ws?.cancel(); ws = null
         inflater?.end(); inflater = null
@@ -517,7 +518,7 @@ object DataClient {
             "sheets" -> { val g2 = o.optString("gen").toLongOrNull() ?: 0L; scope.launch(Dispatchers.Main) { if (g2 >= sheetsGen) { sheetsGen = g2; sheets = parseSheets(o.optString("rows")) } } }
             "star" -> { star = DStarOffer.of(o.optJSONObject("offer")) }
             "hub.restarting" -> { o.optString("text").takeIf { it.isNotEmpty() }?.let { restarting = RestartNote(it, System.currentTimeMillis()); strip() } }
-            "telemetry.notice" -> { telemetryNotice = DTelemetryNotice.of(o.optJSONObject("notice")) }
+            "telemetry.notice" -> if (conn == Conn.ONLINE && has("telemetryNotice")) updateTelemetryNotice(DTelemetryNotice.of(o.optJSONObject("notice")))
             "migrating" -> heardMigrating(o)
             "info" -> o.optJSONObject("info")?.let { if (it.has("hub.offer")) heardOffer(it.optString("hub.offer")); if (it.has("hub.back")) heardBack(it.optString("hub.back")); if (it.has("provider.notice")) noProvider = DNoProvider.of(it.opt("provider.notice")); heardMgmt(it) }
             "shot" -> { shotBot = o.optString("bot"); shot = o.optLong("n") }
@@ -673,7 +674,7 @@ object DataClient {
                         launch { runCatching { if (has("bots")) loadBots() } }
                         launch { runCatching { loadLocks() } }
                         launch { runCatching { loadStar() } }
-                        launch { runCatching { loadTelemetryNotice() } }
+                        launch { runCatching { loadTelemetryNotice(g) } }
                         launch { loadHistory() }
                         launch { Swarms.load() }
                         launch { syncPush() }
@@ -697,7 +698,7 @@ object DataClient {
                         launch { runCatching { if (has("bots")) loadBots() } }
                         launch { runCatching { loadLocks() } }
                         launch { runCatching { loadStar() } }
-                        launch { runCatching { loadTelemetryNotice() } }
+                        launch { runCatching { loadTelemetryNotice(g) } }
                         launch { loadHistory() }
                         launch { Swarms.load() }
                         launch { loadSections() }
@@ -879,7 +880,22 @@ object DataClient {
         val s = star ?: return; star = null
         scope.launch { runCatching { call("star.nudge", JSONObject().put("token", s.token).put("action", action)) } }
     }
-    private suspend fun loadTelemetryNotice() { if (has("telemetryNotice")) telemetryNotice = DTelemetryNotice.of(call("telemetry.notice").optJSONObject("notice")) }
+    // A push (even a withdrawal), a local dismissal or disconnect supersedes a pending read.
+    // Equal replays keep the same draw. A withdrawal and re-offer between two frames do not.
+    private var noticeRead = 0
+    internal var noticeRevision by mutableStateOf(0); private set
+    private fun updateTelemetryNotice(next: DTelemetryNotice?) {
+        noticeRead++
+        if (next == telemetryNotice) return
+        telemetryNotice = next
+        noticeRevision++
+    }
+    private suspend fun loadTelemetryNotice(g: Int) {
+        if (g != gen || !has("telemetryNotice")) return
+        val read = ++noticeRead
+        val next = DTelemetryNotice.of(call("telemetry.notice").optJSONObject("notice"))
+        if (g == gen && read == noticeRead) updateTelemetryNotice(next)
+    }
     private val noticeShown = mutableSetOf<String>()   // tokens whose "shown" went this app session
     /** The strip is on screen: "shown" once per token per app session (it lets the hub start sending). */
     fun telemetryShown(token: String) {
@@ -888,7 +904,7 @@ object DataClient {
     }
     /** close (✕) or off (turns telemetry off on the hub): the strip goes at once */
     fun telemetryAct(action: String) {
-        val n = telemetryNotice ?: return; telemetryNotice = null
+        val n = telemetryNotice ?: return; updateTelemetryNotice(null)
         scope.launch { runCatching { call("telemetry.notice.act", DTelemetryNotice.act(n.token, action)) } }
     }
     private suspend fun loadLocks() { if (has("work")) locks = parseLocks(call("locks.list").optJSONArray("locks")) }

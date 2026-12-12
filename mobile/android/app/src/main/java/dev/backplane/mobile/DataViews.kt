@@ -118,7 +118,7 @@ internal fun dAgo(ms: Long): String {
 private sealed interface Page { object Improve : Page; object Focus : Page; data class Room(val room: DataClient.Room) : Page; data class Viewer(val id: String, val file: String = "", val line: Int = 0, val from: Page? = null) : Page; object Home : Page; data class Hub(val from: Page) : Page; data class Thread(val id: String, val from: Page? = null) : Page; data class Swarm(val room: String) : Page; data class Sub(val id: String, val key: String) : Page; object Settings : Page; data class SettingsSub(val section: SettingsSectionId, val highlightRow: String? = null) : Page; data class Folders(val clone: CloneAsk? = null) : Page; data class New(val project: String) : Page; object Accounts : Page; object Mcp : Page; data class Term(val key: String, val from: Page) : Page; data class Terms(val project: String?, val from: Page) : Page; data class Account(val id: String, val start: Boolean, val n: Long = System.nanoTime()) : Page }
 
 @Composable
-fun DataRoot() {
+fun DataRoot() = CompositionLocalProvider(LocalNoticeOverlays provides remember { NoticeOverlays() }) {
     var page by remember {
         mutableStateOf<Page>(
             DataClient.openFromIntent?.let { if (DataClient.openViewerTab != null) Page.Viewer(it) else Page.Thread(it) }
@@ -440,7 +440,7 @@ private fun PairScreen(onDemo: (() -> Unit)? = null) {
 private fun AskPair(link: String) {
     val hub = Pairing.invitation(link)?.origin ?: Pairing.key(link)
     if (hub == null) { LaunchedEffect(link) { DataClient.askLink = null; DataClient.pairingError = Msg.android_pair_link_bad }; return }
-    Column(Modifier.fillMaxSize().background(dcs.background).padding(24.dp), verticalArrangement = Arrangement.Center) {
+    Column(Modifier.fillMaxSize().noticeOverlay(LocalNoticeOverlays.current.pairing).background(dcs.background).padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text(Msg.android_pair_ask, color = dcs.onSurface, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
         DMono(hub, dcs.onSurface, 14)

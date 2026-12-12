@@ -1,6 +1,12 @@
 package dev.backplane.mobile
 
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.AlignmentLine
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.unit.IntSize
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -21,6 +27,116 @@ class TelemetryVisibilityTest {
         assertTrue(visible(0, 130))  // IME closed
         assertFalse(noticeLineVisible(lines.first(), Rect(0f, 0f, 13f, 100f)))
         assertFalse(noticeLineVisible(Rect.Zero, Rect.Zero))
+    }
+
+    // A card can move without getting new LayoutCoordinates. Only its root bounds matter.
+    private class Card(var bounds: Rect) : LayoutCoordinates {
+        override var isAttached = true
+        override val size get() = IntSize(bounds.width.toInt(), bounds.height.toInt())
+        override val parentLayoutCoordinates: LayoutCoordinates? = null
+        override val parentCoordinates: LayoutCoordinates? = null
+        override val providedAlignmentLines = emptySet<AlignmentLine>()
+        override fun get(alignmentLine: AlignmentLine) = AlignmentLine.Unspecified
+        override fun localToRoot(relativeToLocal: Offset) = bounds.topLeft + relativeToLocal
+        override fun localToWindow(relativeToLocal: Offset) = localToRoot(relativeToLocal)
+        override fun windowToLocal(relativeToWindow: Offset) = relativeToWindow - bounds.topLeft
+        override fun localPositionOf(sourceCoordinates: LayoutCoordinates, relativeToSource: Offset) = relativeToSource
+        override fun localBoundingBoxOf(sourceCoordinates: LayoutCoordinates, clipBounds: Boolean) = bounds
+    }
+
+    @Test fun downloadCoversOnlyExposedLineUntilDismissed() {
+        // 592x192, one suggestion, 32dp scroll. Only line one fits the 48dp header.
+        val origin = Offset(12f, 51f + 23f) // 51px top inset
+        val clip = Rect(0f, 0f, 358f, 25f)
+        val lines = List(3) { Rect(0f, it * 18f, 358f, it * 18f + 18) }
+        var active = true
+        val overlays = NoticeOverlays(NoticeOverlay { false }, NoticeOverlay { active }, NoticeOverlay { false })
+        val queue = mutableListOf<Runnable>()
+        var shown = 0
+        val check = NoticeDraw({ overlays.exposes(lines, clip, origin) }) { shown++ }
+        check.drawn(queue::add) // requested, waiting for placement
+        overlays.downloads.mount()
+        active = false
+        check.drawn(queue::add) // dismissed before placement but still mounted
+        overlays.downloads.placed(Card(Rect(12f, 51f + 5, 580f, 51f + 74)))
+        val observer = SnapshotStateObserver { it() }
+        var invalidated = false
+        observer.start()
+        try {
+            Snapshot.sendApplyNotifications()
+            observer.observeReads(check, { invalidated = true }) { check.drawn(queue::add) }
+            assertTrue(queue.isEmpty())
+            overlays.downloads.dispose()
+            Snapshot.sendApplyNotifications()
+            assertTrue(invalidated) // wakes a cached layer without another scroll
+        } finally {
+            observer.stop()
+        }
+        assertEquals(0, shown)
+        check.drawn(queue::add)
+        queue.removeAt(0).run()
+        check.drawn(queue::add)
+        assertTrue(queue.isEmpty())
+        assertEquals(1, shown)
+    }
+
+    @Test fun movingCardsAndScrollingText() {
+        val lines = List(3) { Rect(0f, it * 23f, 128f, it * 23f + 23) }
+        val clip = Rect(0f, 0f, 128f, 69f)
+        val downloads = NoticeOverlay { true }
+        val link = NoticeOverlay { true }
+        val overlays = NoticeOverlays(NoticeOverlay { false }, downloads, link)
+        fun exposed(scroll: Float) = overlays.exposes(lines, clip, Offset(12f, 55f - scroll))
+        val card = Card(Rect(12f, 40f, 348f, 160f)) // two completed downloads
+        downloads.placed(card)
+        link.placed(Card(Rect(16f, 160f, 344f, 208f)))
+        assertFalse(exposed(0f))
+        assertTrue(exposed(38f)) // first line now ends at the card's top
+        card.bounds = Rect(12f, 78f, 348f, 160f)
+        downloads.placed(card)
+        assertTrue(exposed(0f))
+        link.placed(Card(Rect(139f, 54f, 221f, 80f))) // even one pixel of overlap
+        assertFalse(exposed(0f))
+        link.placed(Card(Rect(140f, 54f, 220f, 80f)))
+        assertTrue(exposed(0f))
+    }
+
+    @Test fun linkMovesOverTextBeforeDispatch() {
+        val line = Rect(12f, 55f, 140f, 78f)
+        val link = NoticeOverlay { true }
+        val card = Card(Rect(16f, 130f, 344f, 168f))
+        link.placed(card)
+        val queue = mutableListOf<Runnable>()
+        var shown = 0
+        val check = NoticeDraw({ !link.covers(line) }) { shown++ }
+        check.drawn(queue::add)
+        card.bounds = Rect(16f, 50f, 344f, 88f) // live coordinates before the next placement callback
+        queue.removeAt(0).run()
+        assertEquals(0, shown)
+        link.placed(card)
+        check.drawn(queue::add)
+        assertTrue(queue.isEmpty())
+        card.bounds = Rect(16f, 130f, 344f, 168f)
+        link.placed(card)
+        check.drawn(queue::add)
+        queue.single().run()
+        assertEquals(1, shown)
+    }
+
+    @Test fun coveredRedrawSupersedesQueuedCheck() {
+        var covered = false
+        var shown = 0
+        val queue = mutableListOf<Runnable>()
+        val check = NoticeDraw({ !covered }) { shown++ }
+        check.drawn(queue::add)
+        covered = true
+        check.drawn(queue::add)
+        covered = false
+        queue.removeAt(0).run()
+        assertEquals(0, shown)
+        check.drawn(queue::add)
+        queue.single().run()
+        assertEquals(1, shown)
     }
 
     @Test fun drawnAndStillVisible() {
