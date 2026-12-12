@@ -11,18 +11,23 @@ pub fn copies(l: &str) -> bool {
     l.starts_with("archive") || l.starts_with("build") || l.contains("backup") || matches!(l, "old" | "out" | "tmp" | "temp" | "staging" | "scratch" | "renders") || l.starts_with("output") || l.starts_with("export")
 }
 /// Files.found: every .kicad_pro, shallowest first after the copies flag, byte order, 50 at most.
-pub fn found(root: &Path) -> Vec<String> {
-    fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
+pub fn found(root: &Path) -> Vec<String> { found_with_tcc(root, crate::plat::tcc_protected_dir) }
+#[cfg(test)]
+pub(crate) fn found_in(root: &Path, home: &str) -> Vec<String> {
+    found_with_tcc(root, |p| crate::plat::tcc_protected_in(p, home))
+}
+fn found_with_tcc(root: &Path, is_tcc: impl Fn(&Path) -> bool + Copy) -> Vec<String> {
+    fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>, is_tcc: &impl Fn(&Path) -> bool) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && name != "target" && !name.ends_with("-backups") && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) } }
+            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && name != "target" && !name.ends_with("-backups") && !is_tcc(&e.path()) { walk(&e.path(), &p, depth + 1, out, is_tcc) } }
             else if name.ends_with(".kicad_pro") { out.push(p) } // find -type f/other: a link to a file is not -type d, so it prints too
         }
     }
-    let mut v = vec![]; walk(root, "", 1, &mut v);
+    let mut v = vec![]; walk(root, "", 1, &mut v, &is_tcc);
     let key = |p: &String| { let parts: Vec<&str> = p.split('/').collect(); let c = parts[..parts.len() - 1].iter().any(|d| copies(&d.to_lowercase())); (c as u8, parts.len(), p.clone()) };
     v.sort_by_key(key); v.truncate(50); v
 }
@@ -43,18 +48,19 @@ fn named(ns: &[String], stem: &str, ext: &str) -> String { let w = format!("{ste
 fn in_dir(dir: &str, name: &str) -> String { if dir.is_empty() || name.is_empty() { name.into() } else { format!("{dir}/{name}") } }
 
 /// Files.altium_found: every Altium project (.PrjPcb, any case), as found() orders KiCad's.
-pub fn altium_found(root: &Path) -> Vec<String> {
-    fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
+pub fn altium_found(root: &Path) -> Vec<String> { altium_found_with_tcc(root, crate::plat::tcc_protected_dir) }
+fn altium_found_with_tcc(root: &Path, is_tcc: impl Fn(&Path) -> bool + Copy) -> Vec<String> {
+    fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>, is_tcc: &impl Fn(&Path) -> bool) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && name != "target" && !name.starts_with("__") && !copies(&name.to_lowercase()) && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) } }
+            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && name != "target" && !name.starts_with("__") && !copies(&name.to_lowercase()) && !is_tcc(&e.path()) { walk(&e.path(), &p, depth + 1, out, is_tcc) } }
             else if name.to_lowercase().ends_with(".prjpcb") { out.push(p) }
         }
     }
-    let mut v = vec![]; walk(root, "", 1, &mut v);
+    let mut v = vec![]; walk(root, "", 1, &mut v, &is_tcc);
     v.sort_by_key(|p| (p.split('/').count(), p.clone())); v.truncate(50); v
 }
 /// Files.altium: an Altium project's board (its first .PcbDoc) and top sheet (the .SchDoc no other sheet of it places)
@@ -192,8 +198,12 @@ pub struct Backends {
 fn has_any(f: &Files) -> bool { !f.pro.is_empty() || !f.pcb.is_empty() || !f.sch.is_empty() }
 
 fn read_cad_files(root: &str, cfg: &serde_json::Value) -> Files {
+    read_cad_files_with_tcc(root, cfg, crate::plat::tcc_protected_dir)
+}
+
+fn read_cad_files_with_tcc(root: &str, cfg: &serde_json::Value, is_tcc: impl Fn(&Path) -> bool + Copy) -> Files {
     let g = |k: &str| cfg.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let all = found(Path::new(root));
+    let all = found_with_tcc(Path::new(root), is_tcc);
     let top = pick(&names(Path::new(root)), ".kicad_pro");
     let named_pro = g("project");
     // an Altium project: named, or the folder has no KiCad project (KiCad's wins when both are there)
@@ -201,7 +211,7 @@ fn read_cad_files(root: &str, cfg: &serde_json::Value) -> Files {
     if named_pro.is_empty() && top.is_empty() && all.is_empty() {
         let ns = names(Path::new(root));
         let atop = ns.iter().find(|n| n.to_lowercase().ends_with(".prjpcb")).cloned();
-        if let Some(a) = atop.or_else(|| altium_found(Path::new(root)).into_iter().next()) { return altium(root, &a, &g("pcb"), &g("schematic")) }
+        if let Some(a) = atop.or_else(|| altium_found_with_tcc(Path::new(root), is_tcc).into_iter().next()) { return altium(root, &a, &g("pcb"), &g("schematic")) }
     }
     let pro = if !named_pro.is_empty() { named_pro } else if !top.is_empty() { top } else { all.first().cloned().unwrap_or_default() };
     let folder = if dir_of(&pro).is_empty() { root.to_string() } else { abs(root, dir_of(&pro)) };
@@ -230,9 +240,18 @@ fn effective_preference<'a>(root: &str, cfg: &'a serde_json::Value, global: &'a 
 
 pub fn read(root: &str) -> Files { read_with(root, backend()) }
 
+#[cfg(test)]
+pub(crate) fn read_in(root: &str, home: &str) -> Files {
+    read_with_tcc(root, backend(), |p| crate::plat::tcc_protected_in(p, home))
+}
+
 pub fn read_with(root: &str, backend: &str) -> Files {
+    read_with_tcc(root, backend, crate::plat::tcc_protected_dir)
+}
+
+fn read_with_tcc(root: &str, backend: &str, is_tcc: impl Fn(&Path) -> bool + Copy) -> Files {
     let cfg: serde_json::Value = std::fs::read_to_string(format!("{root}/.backplane.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null);
-    let cad = read_cad_files(root, &cfg);
+    let cad = read_cad_files_with_tcc(root, &cfg, is_tcc);
     let circuit = read_circuit_files(root);
     let has_cad = has_any(&cad);
     match (has_cad, circuit) {
@@ -382,5 +401,25 @@ mod tests {
         let p = tmp("tcc-proj");
         touch(p.join("library/sub.kicad_pro"));
         assert_eq!(found(&p), vec!["library/sub.kicad_pro"], "must keep legitimate project library/");
+    }
+    #[test] fn finds_subfolder_project_in_macos_backplane_mirror_while_skipping_other_library_dirs() {
+        let sim_home = tmp("tcc-mac-home");
+        let h = sim_home.to_str().unwrap();
+        let mirror = sim_home.join("Library/Application Support/Backplane/hub/far-kicad/desk/proj1");
+        touch(mirror.join("main/board.kicad_pro"));
+        touch(mirror.join("main/board.kicad_pcb"));
+        touch(mirror.join("Photos Library.photoslibrary/bad.kicad_pro"));
+        let other = sim_home.join("Library/Application Support/OtherApp/proj1");
+        touch(other.join("main/other.kicad_pro"));
+
+        assert_eq!(found_in(&mirror, h), vec!["main/board.kicad_pro"]);
+        let f = read_in(mirror.to_str().unwrap(), h);
+        use crate::plat::tmp::sl;
+        assert_eq!(sl(&f.pro), sl(mirror.join("main/board.kicad_pro").to_string_lossy()));
+        assert_eq!(sl(&f.pcb), sl(mirror.join("main/board.kicad_pcb").to_string_lossy()));
+        // Scanning the simulated user home itself must still skip ~/Library completely.
+        assert!(found_in(&sim_home, h).is_empty(), "scanning ~ must not descend into ~/Library");
+        // Scanning another ~/Library app directory must still skip its subfolders.
+        assert!(found_in(&other, h).is_empty(), "other ~/Library dirs must stay TCC-protected");
     }
 }

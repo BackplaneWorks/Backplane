@@ -165,6 +165,19 @@ fn find_pro_in_dir(dir: &Path, prefer_stem: Option<&str>) -> Option<PathBuf> {
 /// Resolve the local mirror `.kicad_pro` path inside `mirror_dir`, honoring a safe `rel_hint`
 /// (a `.kicad_pro`, `.kicad_pcb`, `.kicad_sch`, or subfolder) before falling back to `project::read`.
 pub fn resolve_mirror_pro(mirror_dir: &Path, rel_hint: &str) -> Result<String, String> {
+    resolve_mirror_pro_with(mirror_dir, rel_hint, project::read)
+}
+
+#[cfg(test)]
+fn resolve_mirror_pro_in(mirror_dir: &Path, rel_hint: &str, home: &str) -> Result<String, String> {
+    resolve_mirror_pro_with(mirror_dir, rel_hint, |r| project::read_in(r, home))
+}
+
+fn resolve_mirror_pro_with(
+    mirror_dir: &Path,
+    rel_hint: &str,
+    read_project: impl Fn(&str) -> project::Files,
+) -> Result<String, String> {
     if !mirror_dir.is_dir() {
         return Err("remote KiCad mirror is not synced locally yet".into());
     }
@@ -180,19 +193,19 @@ pub fn resolve_mirror_pro(mirror_dir: &Path, rel_hint: &str) -> Result<String, S
                 if let Some(pro) = find_pro_in_dir(parent, stem) {
                     return Ok(pro.to_string_lossy().into_owned());
                 }
-                let f = project::read(&parent.to_string_lossy());
+                let f = read_project(&parent.to_string_lossy());
                 if !f.pro.is_empty() && Path::new(&f.pro).is_file() {
                     return Ok(f.pro);
                 }
             }
         } else if candidate.is_dir() {
-            let f = project::read(&candidate.to_string_lossy());
+            let f = read_project(&candidate.to_string_lossy());
             if !f.pro.is_empty() && Path::new(&f.pro).is_file() {
                 return Ok(f.pro);
             }
         }
     }
-    let f = project::read(&mirror_dir.to_string_lossy());
+    let f = read_project(&mirror_dir.to_string_lossy());
     if !f.pro.is_empty() && Path::new(&f.pro).is_file() {
         return Ok(f.pro);
     }
@@ -1076,6 +1089,31 @@ mod tests {
         // Unsafe hint falls back cleanly to mirror root project
         let p3 = resolve_mirror_pro(&dir, "../../etc/passwd").unwrap();
         assert_eq!(Path::new(&p3), dir.join("root.kicad_pro"));
+    }
+
+    #[test]
+    fn resolves_mirror_pro_in_subfolder_under_macos_library_app_support() {
+        let sim_home = crate::plat::tmp::dir("rembed-mac-lib");
+        let h = sim_home.to_str().unwrap();
+        let mirror = sim_home.join("Library/Application Support/Backplane/hub/far-kicad/desk/p1");
+        std::fs::create_dir_all(mirror.join("main")).unwrap();
+        std::fs::write(mirror.join("main/board.kicad_pro"), "{}").unwrap();
+        std::fs::write(mirror.join("main/board.kicad_pcb"), "(kicad_pcb)").unwrap();
+        // TCC bundles inside the mirror must still be ignored.
+        std::fs::create_dir_all(mirror.join("Photos Library.photoslibrary")).unwrap();
+        std::fs::write(mirror.join("Photos Library.photoslibrary/bad.kicad_pro"), "{}").unwrap();
+
+        let p = resolve_mirror_pro_in(&mirror, "", h).unwrap();
+        assert_eq!(Path::new(&p), mirror.join("main/board.kicad_pro"));
+
+        let p_sub = resolve_mirror_pro_in(&mirror, "main", h).unwrap();
+        assert_eq!(Path::new(&p_sub), mirror.join("main/board.kicad_pro"));
+
+        // Unrelated ~/Library directories remain TCC-protected and are not scanned.
+        let other = sim_home.join("Library/Application Support/OtherApp/p1");
+        std::fs::create_dir_all(other.join("main")).unwrap();
+        std::fs::write(other.join("main/other.kicad_pro"), "{}").unwrap();
+        assert!(resolve_mirror_pro_in(&other, "", h).is_err());
     }
 
     #[test]
