@@ -1878,7 +1878,7 @@ mod tests {
     }
     #[test] fn relative_file_links_are_stripped_in_bots_and_chats_and_checked_in_projects() {
         let dir = crate::plat::tmp::canonical("thread-rel-links");
-        let proj = dir.join("proj");
+        let proj = dir.join("proj Δ");
         let bot_dir = dir.join("bots/b1");
         std::fs::create_dir_all(proj.join("docs")).unwrap();
         std::fs::create_dir_all(bot_dir.join("mech")).unwrap();
@@ -1897,9 +1897,12 @@ mod tests {
             assert!(st.apply(&l));
         }
 
+        // Backticks auto-link simple slash paths. Use an explicit file link for the temp path,
+        // which can contain a drive letter, backslashes, spaces or non-ASCII characters.
         let abs_ok = format!("{}/docs/EXISTS.md", proj.to_string_lossy());
+        let absolute = format!("`/proj/docs/EXISTS.md` and [Guide](file://{})", abs_ok.replace(' ', "%20"));
         let bot_text = format!(
-            "Check `mech/case_top.stl` and `docs/PLACEMENT_GUIDE.md` or mech/case_base.stl, plus `{abs_ok}` and [Guide](file://{abs_ok})."
+            "Check `mech/case_top.stl` and `docs/PLACEMENT_GUIDE.md` or mech/case_base.stl, plus {absolute}."
         );
         let mk_page = |th: &str, text: &str| json!({
             "page": {"thread": th, "rows": [[1, 0, "m1", th, "", "msg", "assistant", "", text, 10]]},
@@ -1907,25 +1910,36 @@ mod tests {
             "now": 5000,
         });
 
-        let bot_obj = thread_object(&st, "h", "tb", &mk_page("tb", &bot_text), "").unwrap();
-        let bot_blocks = bot_obj["entries"][0]["blocks"].to_string();
-        assert!(!bot_blocks.contains(r#""href":"mech/case_top.stl""#), "{bot_blocks}");
-        assert!(!bot_blocks.contains(r#""href":"docs/PLACEMENT_GUIDE.md""#), "{bot_blocks}");
-        assert!(!bot_blocks.contains(r#""href":"mech/case_base.stl""#), "{bot_blocks}");
-        assert!(bot_blocks.contains(r#"{"tag":"code","kids":[{"text":"mech/case_top.stl"}],"copy":"path"}"#), "{bot_blocks}");
-        assert!(bot_blocks.contains(&format!(r#""href":"{abs_ok}","file":true"#)), "{bot_blocks}");
+        fn file_hrefs(nodes: &Value) -> Vec<&str> {
+            let mut out = vec![];
+            for n in nodes.as_array().unwrap() {
+                if let Some(href) = n.get("href") {
+                    assert_eq!(n["tag"], "a", "{n}");
+                    assert_eq!(n["file"], true, "{n}");
+                    out.push(href.as_str().unwrap());
+                }
+                if let Some(kids) = n.get("kids") { out.extend(file_hrefs(kids)); }
+            }
+            out
+        }
+        for th in ["tb", "tc"] {
+            let obj = thread_object(&st, "h", th, &mk_page(th, &bot_text), "").unwrap();
+            let blocks = &obj["entries"][0]["blocks"];
+            assert_eq!(file_hrefs(blocks), ["/proj/docs/EXISTS.md", abs_ok.as_str()], "{th}: {blocks}");
+            assert!(blocks[0]["kids"].as_array().unwrap().contains(&json!({
+                "tag":"code", "kids":[{"text":"mech/case_top.stl"}], "copy":"path"
+            })), "{th}: {blocks}");
+        }
 
-        let chat_obj = thread_object(&st, "h", "tc", &mk_page("tc", &bot_text), "").unwrap();
-        let chat_blocks = chat_obj["entries"][0]["blocks"].to_string();
-        assert!(!chat_blocks.contains(r#""href":"mech/case_top.stl""#), "{chat_blocks}");
-        assert!(chat_blocks.contains(&format!(r#""href":"{abs_ok}","file":true"#)), "{chat_blocks}");
-
-        let proj_text = format!("See `docs/EXISTS.md` and `docs/MISSING.md` and `{abs_ok}`.");
+        let proj_text = format!("See `docs/EXISTS.md` and `docs/MISSING.md` and {absolute}.");
         let proj_obj = thread_object(&st, "h", "tp", &mk_page("tp", &proj_text), "").unwrap();
-        let proj_blocks = proj_obj["entries"][0]["blocks"].to_string();
-        assert!(proj_blocks.contains(r#""href":"docs/EXISTS.md","file":true"#), "{proj_blocks}");
-        assert!(!proj_blocks.contains(r#""href":"docs/MISSING.md""#), "{proj_blocks}");
-        assert!(proj_blocks.contains(&format!(r#""href":"{abs_ok}","file":true"#)), "{proj_blocks}");
+        let proj_blocks = &proj_obj["entries"][0]["blocks"];
+        assert_eq!(file_hrefs(proj_blocks), ["docs/EXISTS.md", "/proj/docs/EXISTS.md", abs_ok.as_str()], "{proj_blocks}");
+
+        // Exercise an escaped drive path even when the test host is Unix.
+        let win = mk_page("tc", r"[Guide](file://C:\work\docs\%CE%94%20guide.md)");
+        let chat = thread_object(&st, "h", "tc", &win, "").unwrap();
+        assert_eq!(file_hrefs(&chat["entries"][0]["blocks"]), [r"C:\work\docs\Δ guide.md"]);
     }
     // Dec 2: Bub's turn (the person's) had replied once when a restart cut it; the carried turn's reply was hidden as a backend one, and the private
     // restart check-in that followed hid nothing more than its own

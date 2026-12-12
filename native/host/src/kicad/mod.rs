@@ -212,10 +212,8 @@ mod tests {
         let home = std::path::Path::new("/home/user/.backplane");
         assert!(is_far_kicad_root(home, "/home/user/.backplane/far-kicad/link1/p1"));
         assert!(is_far_kicad_root(home, "/home/user/.backplane/far-kicad/link1/p1/boards/amp"));
-        assert_eq!(
-            far_kicad_mirror_root(home, "/home/user/.backplane/far-kicad/link1/p1/boards/amp").as_deref(),
-            Some("/home/user/.backplane/far-kicad/link1/p1")
-        );
+        let mirror = far_kicad_mirror_root(home, "/home/user/.backplane/far-kicad/link1/p1/boards/amp").unwrap();
+        assert_eq!(mirror, home.join("far-kicad").join("link1").join("p1").to_str().unwrap());
         // Reject shallow or invalid mirror paths
         for bad in [
             "/home/user/.backplane/far-kicad",
@@ -232,7 +230,6 @@ mod tests {
             assert!(!is_far_kicad_root(home, bad), "must reject {bad}");
         }
         // Cross-mirror path traversal is blocked by scoping `roots` to the single mirror dir
-        let mirror = far_kicad_mirror_root(home, "/home/user/.backplane/far-kicad/link1/p1/boards/amp").unwrap();
         let roots = vec![mirror];
         assert!(allowed(&roots, "/home/user/.backplane/far-kicad/link1/p1/boards/amp", "/home/user/.backplane/far-kicad/link1/p1/boards/amp/a.kicad_pcb"));
         assert!(!allowed(&roots, "/home/user/.backplane/far-kicad/link1/p1", "/home/user/.backplane/far-kicad/link2/p2/b.kicad_pcb"));

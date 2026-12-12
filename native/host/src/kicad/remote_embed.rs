@@ -1066,14 +1066,16 @@ mod tests {
         std::fs::write(dir.join("boards/amp/amp.kicad_pcb"), "(kicad_pcb)").unwrap();
 
         let p1 = resolve_mirror_pro(&dir, "").unwrap();
-        assert!(p1.ends_with("root.kicad_pro"), "{p1}");
+        assert_eq!(Path::new(&p1), dir.join("root.kicad_pro"));
 
-        let p2 = resolve_mirror_pro(&dir, "boards/amp/amp.kicad_pcb").unwrap();
-        assert!(p2.ends_with("boards/amp/amp.kicad_pro"), "{p2}");
+        for hint in ["boards/amp/amp.kicad_pcb", r"boards\amp\amp.kicad_pcb"] {
+            let p2 = resolve_mirror_pro(&dir, hint).unwrap();
+            assert_eq!(Path::new(&p2), dir.join("boards/amp/amp.kicad_pro"), "{hint}");
+        }
 
         // Unsafe hint falls back cleanly to mirror root project
         let p3 = resolve_mirror_pro(&dir, "../../etc/passwd").unwrap();
-        assert!(p3.ends_with("root.kicad_pro"), "{p3}");
+        assert_eq!(Path::new(&p3), dir.join("root.kicad_pro"));
     }
 
     #[test]
