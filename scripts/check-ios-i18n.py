@@ -189,7 +189,7 @@ def main():
                     if t[0] != "str" or compared(toks, j) or any(a2 < j < b2 for a2, b2, n2 in trs if (a2, b2) != (a, b) and a < a2): continue
                     if t[4]: flag(t, "Tr.t of a built string (use the key's generated function)")
                     elif words(t[3]) and t[3] not in plain: flag(t, "not an English catalog message")
-            elif name not in ("f", "lang", "resolve", "one", "match", "number", "render", "translate", "table", "cache", "category"):
+            elif name not in ("f", "lang", "resolve", "one", "match", "number", "render", "translate", "table", "cache", "category", "dateTime", "said"):
                 if name not in funcs: bad.append(f"{rel}:{toks[a][2]}: Tr.{name}: no such key with arguments in en.msg")
                 elif funcs[name] not in jak: bad.append(f"{rel}:{toks[a][2]}: Tr.{name}: no ja entry")
         if "NativeMessages." in f.read_text(encoding="utf8"): bad.append(f"{rel}: NativeMessages is gone: use Tr")
