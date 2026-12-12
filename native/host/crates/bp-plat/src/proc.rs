@@ -1300,19 +1300,20 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn background_qos_lowers_child_nice_on_unix() {
-        let parent_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
-        let mut sh = tokio_cmd(Kind::Shell, "sh");
-        sh.args(["-c", "nice"]);
-        let out = output(&mut sh).await.unwrap();
-        assert!(out.status.success());
-        let child_nice: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
-        assert!(child_nice >= 10 && child_nice >= parent_nice, "Shell child nice={child_nice} parent={parent_nice}");
+        // macOS `nice` requires a command. Keep sh waiting for EOF while we read its niceness by PID.
+        async fn nice_of(kind: Kind) -> i32 {
+            let mut child = tokio_cmd(kind, "sh").stdin(std::process::Stdio::piped()).spawn().unwrap();
+            let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, child.id().unwrap() as _) };
+            drop(child.stdin.take());
+            let status = wait(&mut child).await.unwrap();
+            assert!(status.success(), "{kind:?} child: {status}");
+            nice
+        }
 
-        let mut loc = tokio_cmd(Kind::Local, "sh");
-        loc.args(["-c", "nice"]);
-        let loc_out = output(&mut loc).await.unwrap();
-        assert!(loc_out.status.success());
-        let local_nice: i32 = String::from_utf8_lossy(&loc_out.stdout).trim().parse().unwrap();
+        let parent_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let child_nice = nice_of(Kind::Shell).await;
+        assert!(child_nice >= 10 && child_nice >= parent_nice, "Shell child nice={child_nice} parent={parent_nice}");
+        let local_nice = nice_of(Kind::Local).await;
         assert_eq!(local_nice, parent_nice, "Local child keeps parent nice");
     }
 
