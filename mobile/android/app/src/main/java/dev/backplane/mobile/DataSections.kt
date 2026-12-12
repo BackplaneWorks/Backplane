@@ -621,7 +621,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                             onClick = { if (!r.off) open(if (r.kind == "wait" && r.page.isNotEmpty()) r.page else r.nav) },
                             onLongClick = if (hasMenu) ({ menu = true }) else null,
                         )
-                        .padding(start = indent.dp, end = 12.dp, top = 7.dp, bottom = 7.dp)
+                        .padding(start = indent.dp, end = 12.dp, top = 7.dp, bottom = if (showProjLink) 4.dp else 7.dp)
                         .testTag("home.section.thread.${r.id}"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -681,7 +681,10 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.clickable { onOpenProject() }.testTag("home.section.projlink.${r.id}"),
+                                        modifier = Modifier.clickable { onOpenProject() }
+                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                            .wrapContentSize(Alignment.CenterStart)
+                                            .testTag("home.section.projlink.${r.id}"),
                                     )
                                 }
                                 if ((pill != null && need == null || showProjLink) && meta.isNotEmpty()) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)

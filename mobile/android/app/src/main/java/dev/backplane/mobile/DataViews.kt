@@ -2606,11 +2606,11 @@ private fun ImproveScreen(back: () -> Unit) {
     }
     Column(Modifier.fillMaxSize()) {
         DBar(Msg.android_improve, back)
-        Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (sent.isNotEmpty()) DMono(Tr.t(sent), dcs.primary, 12, Modifier.testTag("improve.sent"))
             DMono(Msg.android_improve_ask)
             DField(text, { text = it }, "", Modifier.testTag("improve.text"), 8)
-            Text(Msg.android_improve_note, color = dcs.onSurfaceVariant, fontSize = 12.sp)
+            DText(Msg.android_improve_note, dcs.onSurfaceVariant, 12)
             DBtn(Msg.android_improve_github, false, text.isNotBlank(), Modifier.testTag("improve.github")) {
                 val title = text.lineSequence().firstOrNull().orEmpty().take(80)
                 val u = android.net.Uri.parse("https://github.com/BackplaneWorks/Backplane/issues/new").buildUpon().appendQueryParameter("title", title)
@@ -2623,7 +2623,11 @@ private fun ImproveScreen(back: () -> Unit) {
                 if (rows.isEmpty()) DMono(Msg.android_improve_nomatch, dcs.onSurfaceVariant, 12)
                 rows.take(12).forEach { p -> val id = p.optString("id"); val short = p.optString("short")
                     DMono((if (id == project) "● " else "○ ") + p.optString("title") + (if (short.isEmpty()) "" else " · $short"), dcs.onSurface, 13,
-                        Modifier.testTag("improve.project.$id").clickable { project = id; scope.launch { runCatching { DataClient.call("improvements.project", org.json.JSONObject().put("project", id)) } } }.padding(vertical = 4.dp)) }
+                        Modifier.fillMaxWidth().testTag("improve.project.$id").clickable {
+                            project = id
+                            scope.launch { runCatching { DataClient.call("improvements.project", org.json.JSONObject().put("project", id)) } }
+                        }.heightIn(min = 48.dp).wrapContentHeight())
+                }
                 DBtn(Msg.android_improve_thread, true, text.isNotBlank() && DataClient.conn == DataClient.Conn.ONLINE && project.isNotEmpty(), Modifier.testTag("improve.thread")) {
                     scope.launch { runCatching { DataClient.createThread(project, "Improvement idea for this app:\n\n$text") }.onSuccess { sent = Msg.android_improve_sent; text = "" }.onFailure { sent = it.message ?: "" } }
                 }

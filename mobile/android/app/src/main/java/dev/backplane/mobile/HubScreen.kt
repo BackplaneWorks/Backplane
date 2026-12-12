@@ -149,27 +149,34 @@ internal fun TelemetryBanner(settings: () -> Unit) {
     }
 }
 
-/** The GitHub star suggestion (DataClient.star): a compact card under the top bar, the hub's title on one line, then one row: Star on
+/** The GitHub star suggestion (DataClient.star): a compact card under the top bar, the hub's title on one line, then actions that wrap when needed: Star on
  *  GitHub (opens the page, decides open), Later (a week, decides later) and a dim Don't ask again (decides dismiss). It waits for a pause (DStarOffer.due). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StarBanner() {
     val s = DataClient.star ?: return
     if (!DStarOffer.due(s, DataClient.threads.any { it.state == "working" || it.state == "asking" }, DataClient.typing())) return
     val ctx = LocalContext.current
-    Column(Modifier.fillMaxWidth().padding(8.dp).clip(dShapeCard).background(dcs.surfaceContainerHigh).border(androidx.compose.foundation.BorderStroke(1.dp, dcs.primary), dShapeCard).padding(horizontal = 12.dp, vertical = 8.dp).testTag("star.banner"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    // Keep the actions clear of the list's expanded touch bounds (up to 24 dp above its viewport).
+    Column(
+        Modifier.fillMaxWidth().padding(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 12.dp)
+            .clip(dShapeCard).background(dcs.surfaceContainerHigh).border(androidx.compose.foundation.BorderStroke(1.dp, dcs.primary), dShapeCard)
+            .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 12.dp).testTag("star.banner"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Star, null, tint = dcs.primary, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
             Text(Tr.t(s.text), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            DBtn(Tr.t(s.label.ifEmpty { "Star on GitHub" }), true, small = true, modifier = Modifier.testTag("star.open")) {
+        val action = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            DBtn(Tr.t(s.label.ifEmpty { "Star on GitHub" }), true, small = true, modifier = action.testTag("star.open")) {
                 runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(s.url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 DataClient.starDecide("open")
             }
-            DBtn(Tr.t("Later"), false, small = true, modifier = Modifier.testTag("star.later")) { DataClient.starDecide("later") }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                DText(Tr.t("Don't ask again"), dcs.onSurfaceVariant, 12, Modifier.clip(dShape).clickable { DataClient.starDecide("dismiss") }.heightIn(min = 30.dp).wrapContentHeight().padding(horizontal = 6.dp).testTag("star.dismiss"), lines = 1)
-            }
+            DBtn(Tr.t("Later"), false, small = true, modifier = Modifier.padding(horizontal = 6.dp).then(action).testTag("star.later")) { DataClient.starDecide("later") }
+            DText(Tr.t("Don't ask again"), dcs.onSurfaceVariant, 12,
+                action.clip(dShape).clickable { DataClient.starDecide("dismiss") }.wrapContentSize().padding(horizontal = 6.dp).testTag("star.dismiss"), lines = 1)
         }
     }
 }
