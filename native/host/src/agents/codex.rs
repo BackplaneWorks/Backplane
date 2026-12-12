@@ -4,9 +4,17 @@ use serde_json::{json, Value};
 use super::lines::{hub_id, n, s, Cx, Fx};
 
 fn setting(k: String, v: String, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
-/// Codex.sandbox
-pub fn sandbox(runtime: &str) -> Vec<String> {
-    match runtime { "full-access" | "" => vec!["--dangerously-bypass-approvals-and-sandbox".into()], "approval-required" => vec!["-s".into(), "read-only".into()], _ => vec!["-s".into(), "workspace-write".into()] }
+/// Codex.sandbox: flags for fresh `codex exec` (`-s <mode>`) or `codex exec resume` (`-c sandbox_mode=<mode>`).
+/// `codex exec resume` rejects `-s`/`--sandbox` (exit 2), while `--dangerously-bypass-approvals-and-sandbox` and `-c` work on both.
+pub fn sandbox(runtime: &str) -> Vec<String> { sandbox_for(runtime, false) }
+pub fn sandbox_for(runtime: &str, resume: bool) -> Vec<String> {
+    match (runtime, resume) {
+        ("full-access" | "", _) => vec!["--dangerously-bypass-approvals-and-sandbox".into()],
+        ("approval-required", false) => vec!["-s".into(), "read-only".into()],
+        ("approval-required", true) => vec!["-c".into(), "sandbox_mode=read-only".into()],
+        (_, false) => vec!["-s".into(), "workspace-write".into()],
+        (_, true) => vec!["-c".into(), "sandbox_mode=workspace-write".into()],
+    }
 }
 pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, pub runtime: &'a str, pub effort: &'a str, pub think: bool, pub images: &'a [String], pub mcp_url: &'a str, pub pcbparts: &'a str, pub prompt: &'a str, pub text: &'a str, /** the list's servers (mcpx gen::codex) */ pub extra: &'a [String] }
 /// The env var the Codex process carries the thread's MCP key in.
@@ -45,7 +53,7 @@ pub fn args_with_profile(a: &ArgsIn, profile: &str) -> Vec<String> {
     if !profile.is_empty() { v.push("-p".into()); v.push(profile.into()); }
     if a.session.is_empty() { v.extend(["--json".into(), "--skip-git-repo-check".into()]); }
     else { v.extend(["resume".into(), a.session.into(), "--json".into(), "--skip-git-repo-check".into()]); }
-    v.extend(sandbox(a.runtime));
+    v.extend(sandbox_for(a.runtime, !a.session.is_empty()));
     if !a.model.is_empty() { v.push("-m".into()); v.push(a.model.into()) }
     for i in a.images { v.push("--image".into()); v.push(i.clone()) }
     let mut i = 0;
@@ -58,7 +66,7 @@ pub fn args_with_profile(a: &ArgsIn, profile: &str) -> Vec<String> {
 /// Codex.args: head (fresh or resume), sandbox, model, effort, summaries, images, the MCP servers, the instructions, the text.
 pub fn args(a: &ArgsIn) -> Vec<String> {
     let mut v: Vec<String> = if a.session.is_empty() { vec!["exec".into(), "--json".into(), "--skip-git-repo-check".into()] } else { vec!["exec".into(), "resume".into(), a.session.into(), "--json".into(), "--skip-git-repo-check".into()] };
-    v.extend(sandbox(a.runtime));
+    v.extend(sandbox_for(a.runtime, !a.session.is_empty()));
     if !a.model.is_empty() { v.push("-m".into()); v.push(a.model.into()) }
     if ["low", "medium", "high", "xhigh"].contains(&a.effort) { v.push("-c".into()); v.push(format!("model_reasoning_effort=\"{}\"", a.effort)) }
     if a.think { v.push("-c".into()); v.push("model_reasoning_summary=\"detailed\"".into()) }
@@ -269,6 +277,32 @@ mod tests {
         assert!(!vp.iter().any(|x| x.contains("developer_instructions") || x.contains("mcp_servers") || x == "hi"), "{vp:?}");
         let bp = args_with_profile(&ArgsIn { session: "S", runtime: "full-access", ..a }, "bp-2"); assert_eq!(&bp[..7], ["exec", "-p", "bp-2", "resume", "S", "--json", "--skip-git-repo-check"]);
         let toml = profile_toml(&a); assert!(toml.contains("developer_instructions = \"P\\\"q\"") && toml.contains("mcp_servers.backplane.url = \"http://u\"") && toml.contains("model_reasoning_effort = \"high\"") && toml.contains("features.apps = false"));
+    }
+    #[test] fn resume_never_passes_short_sandbox_flag_and_preserves_sandbox_mode() {
+        let base = ArgsIn { model: "m", session: "S", runtime: "auto-accept-edits", effort: "high", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", text: "follow up", extra: &[] };
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            ("auto-accept-edits", &["-s", "workspace-write"], &["-c", "sandbox_mode=workspace-write"]),
+            ("auto", &["-s", "workspace-write"], &["-c", "sandbox_mode=workspace-write"]),
+            ("approval-required", &["-s", "read-only"], &["-c", "sandbox_mode=read-only"]),
+            ("full-access", &["--dangerously-bypass-approvals-and-sandbox"], &["--dangerously-bypass-approvals-and-sandbox"]),
+            ("", &["--dangerously-bypass-approvals-and-sandbox"], &["--dangerously-bypass-approvals-and-sandbox"]),
+        ];
+        for &(rt, want_fresh, want_resume) in cases {
+            let fresh = ArgsIn { session: "", runtime: rt, ..base };
+            let resumed = ArgsIn { session: "S", runtime: rt, ..base };
+            for (kind, v) in [("args", args(&fresh)), ("args_with_profile", args_with_profile(&fresh, "bp-1"))] {
+                assert!(v.windows(want_fresh.len()).any(|w| w == want_fresh), "fresh {kind} runtime={rt:?} missing {want_fresh:?}: {v:?}");
+            }
+            for (kind, v) in [("args", args(&resumed)), ("args_with_profile", args_with_profile(&resumed, "bp-2"))] {
+                let rpos = v.iter().position(|x| x == "resume").unwrap_or_else(|| panic!("{kind} missing resume: {v:?}"));
+                let after = &v[rpos + 1..];
+                assert!(!after.iter().any(|x| x == "-s" || x == "--sandbox"), "resumed {kind} runtime={rt:?} must not pass -s/--sandbox after resume: {v:?}");
+                assert!(after.windows(want_resume.len()).any(|w| w == want_resume), "resumed {kind} runtime={rt:?} missing {want_resume:?}: {v:?}");
+                if kind == "args_with_profile" {
+                    assert!(!v.iter().any(|x| x.contains('"')), "profile argv must stay quote-free for Windows sh launchers: {v:?}");
+                }
+            }
+        }
     }
     #[test] fn a_turn_in_codex_shapes() {
         let mut c = Cx::new("t1"); c.running = true;
