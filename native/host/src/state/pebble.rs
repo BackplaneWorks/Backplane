@@ -1304,8 +1304,8 @@ impl PebbleIndex {
                 }
             }
         } else {
-            // Short query (1-2 chars): walk by_activity newest-first and stop once we have enough
-            let need = limit + matched.len();
+            // Take up to `limit` more title hits before sorting. data/1 requests usize::MAX to rank all candidates.
+            let need = limit.saturating_add(matched.len());
             for &(_, sid) in &self.by_activity {
                 if !seen.insert(sid) {
                     continue;
@@ -1366,6 +1366,37 @@ impl PebbleIndex {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn short_search_merges_project_and_title_hits_before_limiting() {
+        let mut index = PebbleIndex::new();
+        for (id, title) in [("p1", "Harbor"), ("p2", "Lab")] {
+            index.upsert_project(id, &Project { title: title.into(), root: String::new(), created: 1, removed: false });
+        }
+        for (id, project, title, at, archived) in [
+            ("hatch", "p1", "Hatch", 10, false),
+            ("dock", "p1", "Dock", 10, false),
+            ("handle", "p2", "Handle", 20, false),
+            ("harness", "p2", "Harness", 30, false),
+            ("plans", "p1", "Plans", 40, true),
+            ("charts", "p2", "Charts", 50, true),
+        ] {
+            let thread = Thread {
+                project: project.into(), title: title.into(), created: at, activity: at,
+                archived, deleted: false, ..Thread::blank()
+            };
+            index.upsert_thread(id, &thread, false);
+        }
+
+        for q in ["h", "ha"] {
+            let ids = |archived, limit| index.search_threads_with_project(q, archived, limit)
+                .into_iter().map(|s| s.id.as_str()).collect::<Vec<_>>();
+            assert_eq!(ids(false, usize::MAX), ["harness", "handle", "dock", "hatch"]);
+            assert_eq!(ids(true, usize::MAX), ["charts", "plans", "harness", "handle", "dock", "hatch"]);
+            assert_eq!(ids(false, 2), ["harness", "handle"]);
+            assert!(ids(false, 0).is_empty());
+        }
+    }
 
     #[test]
     fn incremental_consistency_zero_stale_reads_on_rename_delete_archive_project_setting() {
