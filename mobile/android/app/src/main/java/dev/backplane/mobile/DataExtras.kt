@@ -62,13 +62,20 @@ import org.json.JSONObject
 /** A flat list of actions in a dialog (the desktop's row menu): one tap each, on a rounded card. */
 @Composable
 fun ActionSheet(title: String, actions: List<Pair<String, () -> Unit>>, close: () -> Unit) {
+    ActionSheet(title, actions, { it.first }, { Tr.t(it.first) }, close) { it.second() }
+}
+
+/** Keep the hub's label for tags and use the caller's display text once, including literal destination names. */
+@Composable
+internal fun <T> ActionSheet(title: String, items: List<T>, labelOf: (T) -> String, display: (T) -> String = labelOf, close: () -> Unit, pick: (T) -> Unit) {
     Dialog(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().clip(dShapeDialog).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeDialog).verticalScroll(rememberScrollState()).testTag("sheet")) {
             DText(title.ifEmpty { Msg.thread_new }, dcs.onSurfaceVariant, 13, Modifier.padding(12.dp), lines = 4)
             DLine()
-            actions.forEach { (label, run) ->
-                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { close(); run() }.padding(horizontal = 14.dp, vertical = 12.dp).testTag("sheet.$label"), contentAlignment = Alignment.CenterStart) {
-                    Text(Tr.t(label), color = if (label.startsWith("Delete") || label.startsWith("Remove")) dcs.error else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
+            items.forEach { item ->
+                val label = labelOf(item)
+                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { close(); pick(item) }.padding(horizontal = 14.dp, vertical = 12.dp).testTag("sheet.$label"), contentAlignment = Alignment.CenterStart) {
+                    Text(display(item), color = if (label.startsWith("Delete") || label.startsWith("Remove")) dcs.error else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
                 }
                 DLine()
             }

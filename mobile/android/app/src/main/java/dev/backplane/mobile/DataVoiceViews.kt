@@ -347,7 +347,7 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
         }
         // an intro row (the hub's `intro`): what this part of the page is, a size up
         else if (label.isNotEmpty() || !compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(Tr.t(label), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else if (r.optBoolean("intro")) 17.sp else 15.sp, fontWeight = if (r.optBoolean("intro")) FontWeight.SemiBold else FontWeight.Medium)
+            Text(if (tag == "machines" && r.optString("machine").isNotEmpty()) label else Tr.t(label), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else if (r.optBoolean("intro")) 17.sp else 15.sp, fontWeight = if (r.optBoolean("intro")) FontWeight.SemiBold else FontWeight.Medium)
             if (r.optString("copy").isEmpty()) InfoBtn()
         }
         if (tag == "machines") MachineSetupDetails(r, pendingLabel, press)

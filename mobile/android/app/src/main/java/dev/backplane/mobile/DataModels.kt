@@ -147,12 +147,42 @@ fun handoffJson(h: DHandoff): JSONObject = JSONObject().put("from", h.from).put(
     .put("refs", JSONArray(h.refs.map { JSONObject().put("kind", it.kind).put("label", it.label).put("url", it.url).put("thread", it.thread) }))
 /** The `term` of a kind:"term" entry: the key its screen is read and watched under, and what it ran. */
 data class DTermRef(val key: String, val id: String, val title: String, val cols: Int, val rows: Int, val cmd: String)
+/** Sidebar names can match a catalog message. Identify controls by the hub's fields, before translating. */
+internal object SidebarText {
+    fun section(title: String, id: String) = if (id.startsWith("group:")) title else Tr.t(title)
+
+    // The hub sends both real groups and No group as "group". Only the latter has an empty destination.
+    fun groupTarget(label: String, id: String, value: String) =
+        if (id == "group" && value.substringAfter('\u001f', "").isNotEmpty()) label else Tr.t(label)
+
+    // present/screen.rs sends complete phrases. Pass the name as a literal argument so Tr.t can't translate it too.
+    fun machineLine(text: String, local: Boolean = false): String {
+        fun name(s: String) = if (local && s == "this machine") Tr.t(s) else s
+        return when {
+            text.startsWith("runs on ") -> Msg.android_mark_runs(name(text.removePrefix("runs on ")))
+            text.startsWith("also on ") -> Msg.android_mark_also(text.removePrefix("also on "))
+            text.startsWith("on ") -> Msg.android_machine_on(text.removePrefix("on "))
+            text.startsWith("Wait for ") -> Msg.teach_step_wait(text.removePrefix("Wait for "))
+            text.startsWith("New thread on ") -> Msg.android_mark_newon(name(text.removePrefix("New thread on ")))
+            else -> Tr.t(text)
+        }
+    }
+}
+
 /** Where a project or thread of another machine runs (docs/PHONE-DATA.md, Your machines): `short` on a row, `name` in the header, `label` "on desktop" after a project's name, `runs` "runs on desktop" over the composer; `away` draws it dimmer. */
 data class DMark(val name: String, val short: String, val away: Boolean, val label: String, val runs: String)
 /** A choice of where a new thread starts: `value` is the project id there (this machine's, or `<link>~<id>`). */
-data class DNewOn(val value: String, val label: String, val away: Boolean)
+data class DNewOn(val value: String, val label: String, val away: Boolean) {
+    // Older hubs include the away marker in the label. An online name may itself end in " (away)".
+    private val markedAway get() = away && label.startsWith("New thread on ") && label.endsWith(" (away)")
+    val line: String get() = if (markedAway) Msg.ios_newon_away(label.removePrefix("New thread on ").removeSuffix(" (away)"))
+        else SidebarText.machineLine(label, local = '~' !in value)
+    val displayLabel: String get() = line + if (away && !markedAway) " · " + Msg.android_away else ""
+}
 /** A chip of the machine switcher over the lists: "" every machine, "@here" this one, else a linked machine's name. */
-data class DChip(val value: String, val label: String, val on: Boolean, val away: Boolean, val hint: String)
+data class DChip(val value: String, val label: String, val on: Boolean, val away: Boolean, val hint: String) {
+    val displayLabel: String get() = if (value.isEmpty() || (value == "@here" && label == "This machine")) Tr.t(label) else label
+}
 fun parseMark(o: JSONObject?) = o?.takeIf { it.optString("name").isNotEmpty() }?.let { DMark(it.str("name"), it.str("short"), it.optBoolean("away"), it.str("label"), it.str("runs")) }
 fun parseChips(a: JSONArray?) = a.list { DChip(it.str("value"), it.str("label"), it.optBoolean("on"), it.optBoolean("away"), it.str("hint")) }
 fun markJson(m: DMark?): Any = if (m == null) JSONObject.NULL else JSONObject().put("name", m.name).put("short", m.short).put("away", m.away).put("label", m.label).put("runs", m.runs)

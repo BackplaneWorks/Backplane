@@ -1020,7 +1020,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                         Spacer(Modifier.width(8.dp))
                         DMono(p.title.uppercase(), dcs.onSurfaceVariant, 12)
                         // another machine's project says where it is ("on desktop"); one that is also on a linked machine says so ("also on desktop")
-                        val where = p.mark?.let { Msg.android_machine_on(it.short) + if (it.away) " · " + Msg.android_away else "" } ?: Tr.t(p.also)
+                        val where = p.mark?.let { Msg.android_machine_on(it.short) + if (it.away) " · " + Msg.android_away else "" } ?: SidebarText.machineLine(p.also)
                         if (where.isNotEmpty()) { Spacer(Modifier.width(8.dp)); DMono(where, dfaint, 11, Modifier.testTag("proj.where.${p.id}")) }
                         Spacer(Modifier.weight(1f))
                         if (p.waiting > 0) { DMono("${p.waiting}", dcs.error, 11, bold = true); Spacer(Modifier.width(6.dp)) }
@@ -1089,7 +1089,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
         secMenu?.let { SectionProjectMenu(it, { pid -> secNewSwarm = pid }) { secMenu = null } }
         secNewSwarm?.let { pid -> NewSwarmSheet(pid, { secNewSwarm = null }) { openSwarm(it) } }
         secRename?.let { SectionRename(it) { secRename = null } }
-        pickNew?.let { p -> ActionSheet(p.title, p.newOn.map { n -> (n.label + if (n.away) " · " + Msg.android_away else "") to { pickNew = null; newThread(n.value) } }) { pickNew = null } }
+        pickNew?.let { p -> ActionSheet(p.title, p.newOn, { it.label }, { it.displayLabel }, { pickNew = null }) { newThread(it.value) } }
     }
 }
 
@@ -1100,7 +1100,7 @@ private fun MachineChips() {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 10.dp, end = 10.dp, bottom = 8.dp).testTag("home.machines"), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         chips.forEach { c ->
             Box(Modifier.clip(dShape).border(BorderStroke(1.dp, if (c.on) dcs.primary else dcs.outlineVariant), dShape).clickable { DataClient.pickMachine(c.value) }.padding(horizontal = 10.dp, vertical = 5.dp).alpha(if (c.away && !c.on) .55f else 1f).testTag("home.machine.${c.value.ifEmpty { "all" }}")) {
-                DMono(c.label + if (c.away) " · " + Msg.android_away else "", if (c.on) dcs.primary else dcs.onSurfaceVariant, 11)
+                DMono(c.displayLabel + if (c.away) " · " + Msg.android_away else "", if (c.on) dcs.primary else dcs.onSurfaceVariant, 11)
             }
         }
     }
@@ -1541,7 +1541,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (notice.isNotEmpty()) DMono(Tr.t(notice), dwarn, 12)
             existing?.let { dir -> DBtn(Msg.android_hub_cmd_project_existing, false, true, Modifier.testTag("thread.project.existing")) { scope.launch { try { DataClient.addProject(dir); existing = null; notice = ""; put("") } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } } }
-            thread?.mark?.let { m -> DMono(Tr.t(m.runs) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag("thread.runs")) }
+            thread?.mark?.let { m -> DMono(SidebarText.machineLine(m.runs) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag("thread.runs")) }
             DataClient.sendError[id]?.let {
                 DMono(Tr.t(it), dcs.error, 12, Modifier.testTag("thread.refused"))
                 if (DNoProvider.isSendError(it)) DBtn(Msg.provider_notice_button, false, true, Modifier.testTag("thread.refused.accounts")) { DataClient.openAccounts = true }
@@ -2518,15 +2518,16 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val chosen = owner?.newOn?.firstOrNull { it.value == target }
-    val where = if (owner != null && owner.runsOn.isNotEmpty() && (chosen == null || chosen == owner.newOn.firstOrNull())) owner.runsOn
-        else chosen?.takeIf { owner!!.newOn.size > 1 || owner.mark != null }?.label ?: ""   // "New thread on desktop", "Wait for desktop"
-    if (pickRun && owner != null) ActionSheet(title, owner.newOn.map { n -> (n.label + if (n.away) " · " + Msg.android_away else "") to { pickRun = false; target = n.value } }) { pickRun = false }
+    val where = if (owner != null && owner.runsOn.isNotEmpty() && (chosen == null || chosen == owner.newOn.firstOrNull())) {
+        SidebarText.machineLine(owner.runsOn, local = '~' !in (owner.newOn.firstOrNull()?.value ?: owner.id))
+    } else chosen?.takeIf { owner!!.newOn.size > 1 || owner.mark != null }?.line ?: ""   // "New thread on desktop", "Wait for desktop"
+    if (pickRun && owner != null) ActionSheet(title, owner.newOn, { it.label }, { it.displayLabel }, { pickRun = false }) { target = it.value }
     LaunchedEffect(choice) { if (DataClient.has("picker")) runCatching { DataClient.picker(null, choice) }.onSuccess { chip = it.chip } }
     if (picking) PickerSheet(null, choice, { choice = it }) { picking = false }
     Column(Modifier.fillMaxSize()) {
         DBar(if (project == DataClient.CHATS) Msg.chats_new else Msg.android_thread_new_title(title), back)
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (where.isNotEmpty()) DMono(Tr.t(where) + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
+            if (where.isNotEmpty()) DMono(where + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
             DField(text, { text = it }, Msg.android_thread_new_hint, Modifier.heightIn(min = 120.dp).focusRequester(focus).testTag("new.text"), 8, dcs.primary)
             if (err.isNotEmpty()) Text(Tr.t(err), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
             val ctx = androidx.compose.ui.platform.LocalContext.current
