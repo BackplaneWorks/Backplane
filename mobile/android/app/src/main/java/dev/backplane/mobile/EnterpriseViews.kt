@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -67,6 +68,7 @@ internal fun EnterpriseCard(inSettings: Boolean, onConnected: () -> Unit) {
 @Composable
 private fun SignedOutBody(ctx: android.content.Context, inSettings: Boolean) {
     var urlText by remember { mutableStateOf(EnterpriseAuth.baseUrl.ifEmpty { EnterpriseLogic.DEFAULT_URL }) }
+    var urlFocused by remember { mutableStateOf(false) }
     var orgText by remember { mutableStateOf(EnterpriseAuth.orgSlug) }
     var showToken by remember { mutableStateOf(false) }
     var tokenText by remember { mutableStateOf("") }
@@ -74,14 +76,22 @@ private fun SignedOutBody(ctx: android.content.Context, inSettings: Boolean) {
 
     DText(Msg.mobile_enterprise_blurb, dcs.onSurfaceVariant, 13, lines = 3)
     if (!inSettings) DMono(Msg.mobile_enterprise_server, dcs.onSurfaceVariant, 11)
-    DField(
-        urlText,
-        { urlText = it; EnterpriseAuth.clearError() },
-        Msg.mobile_enterprise_server,
-        Modifier.testTag("enterprise.url"),
-        single = false,
-        keyboard = KeyboardOptions(imeAction = ImeAction.Next, keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-        mono = true,
+    // Include the insets in the editor's own target, even when the URL is a single short line.
+    BasicTextField(
+        value = urlText,
+        onValueChange = { urlText = it; EnterpriseAuth.clearError() },
+        modifier = Modifier.fillMaxWidth().clip(dShape).background(dview).border(dFieldLine(Color.Unspecified, urlFocused), dShape)
+            .onFocusChanged { urlFocused = it.isFocused }.testTag("enterprise.url"),
+        textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp),
+        cursorBrush = SolidColor(dcs.primary),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(10.dp), contentAlignment = Alignment.CenterStart) {
+                if (urlText.isEmpty()) DMono(Msg.mobile_enterprise_server, dfaint, 13)
+                inner()
+            }
+        },
     )
     if (!inSettings) DMono(Msg.mobile_enterprise_org, dcs.onSurfaceVariant, 11)
     DField(
