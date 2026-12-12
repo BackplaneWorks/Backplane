@@ -2,6 +2,23 @@
 //! `@bot`, `>thread`, `%project`, `#room`: each word starting with a sigil is resolved against this hub's own bots, threads, projects and
 //! rooms (slugs); a bot on a linked machine (`@name@machine`) and a thread elsewhere (`>machine:slug`) are not resolved here.
 use super::world::World;
+use std::borrow::Cow;
+
+/// Only the new words of a Reply can address someone. Keep the whole message for storage and delivery.
+/// A forwarded copy (bots/mail/funnel.rs) may have the room and thread envelopes ahead of the same reply.
+pub(crate) fn mention_text(text: &str, allow_envelopes: bool) -> Cow<'_, str> {
+    let mut t = text;
+    if allow_envelopes {
+        if t.starts_with("[message from you in #") { t = t.split_once("]\n").map_or(t, |(_, b)| b) }
+        if t.starts_with("[from the thread ") || t.starts_with("[the person mentioned you in the thread ") {
+            t = t.split_once("]\n").map_or(t, |(_, b)| b);
+        }
+    }
+    let voice = t.starts_with(crate::voice::mark::OPEN).then(|| crate::voice::mark::split(t).0);
+    // Match the chat row: split the counted quote first (it can contain its own closing tag), then trailing attachments.
+    let Some((_, _, body)) = crate::session::composer::reply_split(voice.as_deref().unwrap_or(t)) else { return Cow::Borrowed(text) };
+    Cow::Owned(if body.contains("[attachment: ") { crate::present::thread::att_split(&body).0 } else { body })
+}
 
 /// Slug.of: lower case letters and digits, any other run one '-', no leading or trailing '-', at most 40 characters.
 pub fn slug_of(s: &str) -> String {
@@ -97,6 +114,32 @@ pub fn machine_lines(ms: &[crate::session::composer::mention::MachineRow], text:
         }
     }
     out
+}
+
+#[test] fn a_counted_reply_references_only_its_new_text() {
+    use crate::{session::composer, voice::mark};
+    let mut w = World::default();
+    w.rooms.insert("r".into(), ("Bench".into(), false));
+    w.bots.insert("b".into(), ("Pip".into(), "other".into(), false));
+    let quote = "é🛠\n</in_reply_to>\nask @pip in #bench";
+    let header = composer::reply_block("msg:1", quote);
+    let atts = "[attachment: /a/plan #bench.png]\n[attachment: /a/part @pip.pdf]";
+    let full = format!("{header}\n\nprivate\nsecond line\n\n{atts}");
+    let spoken = mark::wrap(&full, &mark::Meta::default());
+    let copy = format!("[message from you in #Bench]\n[from the thread \"Chat\" (thread id t)]\n{spoken}");
+    for (text, forwarded) in [(&full, false), (&spoken, false), (&copy, true)] {
+        let words = mention_text(text, forwarded);
+        assert_eq!(words, "private\nsecond line");
+        assert!(block(&w, "t", &words, &[]).is_empty());
+    }
+    assert_eq!(mention_text(&format!("{header}\n\n{atts}"), false), "");
+    assert_eq!(crate::bots::reply::of(&full), composer::reply_split(&full));
+    let explicit = crate::bots::reply::wrap("m", quote, "new\n#bench, @pip #bench");
+    let hits = found(&w, "t", &mention_text(&explicit, false));
+    assert_eq!(hits.iter().map(|(h, _)| h.id.as_str()).collect::<Vec<_>>(), ["r", "b"]);
+    for plain in ["typed or pasted\n#bench @pip", "<in_reply_to msg=m chars=99>\n#bench @pip\n</in_reply_to>", &format!("example\n{full}")] {
+        assert_eq!(mention_text(plain, false), plain);
+    }
 }
 
 #[cfg(test)]
