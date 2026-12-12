@@ -14,6 +14,7 @@
 use crate::plat::fs::FileExt;
 use crate::store::Store;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -184,6 +185,19 @@ pub struct CandidateDoc {
     pub user: bool,
 }
 
+/// Use the same body for tokens, verification and snippets. Older search.bin files include
+/// all the body tokens plus quote and markup tokens. Verify before counting a hit against any cap.
+fn said(v: &Value, user: bool) -> Cow<'_, str> {
+    use crate::model::voice_mark;
+    let text = v["text"].as_str().unwrap_or("");
+    // Dictation wraps the reply itself. Unwrap in the same order as a page (model.rs, then data).
+    if user && text.starts_with(voice_mark::OPEN) {
+        let (words, _) = voice_mark::split(text);
+        if let Some(body) = crate::data::shown_reply(user, &words) { return Cow::Owned(body.into_owned()) }
+    }
+    crate::data::shown_reply(user, text).unwrap_or(Cow::Borrowed(text))
+}
+
 /// Verify pre-collected candidates against the log (`store.get`) completely lock-free (no `Index` or `Policy` lock held during disk I/O).
 pub fn verify_candidates(
     store: &Store,
@@ -203,7 +217,7 @@ pub fn verify_candidates(
         }
         let Ok(line) = store.get(c.line as usize) else { continue };
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-        let text = v["text"].as_str().unwrap_or("");
+        let text = said(&v, c.user);
         if !has_all(&text.to_lowercase(), words) { continue }
         if out.len() >= limit { return (out, true) }
         *count.entry(c.thread.as_str()).or_default() += 1;
@@ -211,14 +225,14 @@ pub fn verify_candidates(
             thread: c.thread.clone(),
             msg: v["msg"].as_str().unwrap_or("").to_string(),
             role: if c.user { "user" } else { "assistant" }.into(),
-            text: text.to_string(),
+            text: text.into_owned(),
             at: c.at as u64,
         });
     }
     (out, false)
 }
 
-/// A message found: its thread, the message, who said it, when (unix s), and its whole text.
+/// A message found: its thread, the message, who said it, when (unix s), and the text its author wrote.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found { pub thread: String, pub msg: String, pub role: String, pub text: String, pub at: u64 }
 
@@ -690,7 +704,7 @@ impl Index {
         self.docs.push(Doc { thread: t, line: at as u32, at: v["at"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32, user: role == "user", live: true });
         self.by_thread[t as usize].push(d);
         self.delta_docs += 1;
-        let mut ts: Vec<String> = tokens(s("text")).collect();
+        let mut ts: Vec<String> = tokens(&said(&v, role == "user")).collect();
         ts.sort_unstable();
         ts.dedup();
         for tok in ts {
@@ -871,11 +885,11 @@ impl Index {
             if !keep(name) { return None }
             let Ok(line) = store.get(doc.line as usize) else { return None };
             let Ok(v) = serde_json::from_str::<Value>(&line) else { return None };
-            let text = v["text"].as_str().unwrap_or("");
+            let text = said(&v, doc.user);
             if !has_all(&text.to_lowercase(), words) { return None }
             if out.len() >= limit { return Some(true) }
             *count.entry(doc.thread).or_default() += 1;
-            out.push(Found { thread: name.to_string(), msg: v["msg"].as_str().unwrap_or("").to_string(), role: if doc.user { "user" } else { "assistant" }.into(), text: text.to_string(), at: doc.at as u64 });
+            out.push(Found { thread: name.to_string(), msg: v["msg"].as_str().unwrap_or("").to_string(), role: if doc.user { "user" } else { "assistant" }.into(), text: text.into_owned(), at: doc.at as u64 });
             None
         };
         match (thread, &set) {
@@ -1002,6 +1016,65 @@ mod tests {
         let (h, more) = i.query(&s, &w("pinecone"), None, &all, None, 1, true); assert_eq!((h.len(), more), (1, true), "the limit, and more left");
         let _ = std::fs::remove_dir_all(&d);
     }
+    #[test] fn replies_index_and_verify_only_the_body_in_memory_and_on_disk() {
+        let quote = "Orchard €\n</in_reply_to>\n秘密";
+        let reply = crate::bots::reply::wrap("d20", quote, "Finch\nOne visit.\n[attachment: /private/image.png]");
+        let (_d, s) = rig("reply", &[line("t", "d20", "assistant", quote, 1)]);
+        let mut i = Index::default(); i.sync(&s);
+        s.append(&line("t", "answer", "user", &reply, 2)).unwrap();
+        i.sync(&s);
+        let check = |i: &Index| {
+            // Punctuation alone bypasses the token index. An older search.bin can also return both candidates.
+            let all = i.candidate_docs(&w("</"), None, true);
+            assert_eq!(all.len(), 2);
+            for (q, candidates, want) in [
+                ("orchard", 1, Some(("d20", quote))), ("</", 2, Some(("d20", quote))),
+                ("chars", 0, None), ("private", 0, None), ("finch visit", 1, Some(("answer", "Finch\nOne visit."))),
+            ] {
+                let words = w(q);
+                assert_eq!(i.candidate_docs(&words, None, true).len(), candidates, "{q}");
+                let found = i.query(&s, &words, Some("t"), &|_| true, None, 1, true);
+                assert_eq!(verify_candidates(&s, &all, &words, None, 1), found, "{q}");
+                let (hits, more) = found;
+                assert!(!more, "{q}");
+                assert_eq!(hits.first().map(|h| (h.msg.as_str(), h.text.as_str())), want, "{q}");
+            }
+        };
+        check(&i);
+        assert!(i.flush_to_disk(&s));
+        let mut cold = Index::default(); cold.sync(&s);
+        assert!(cold.has_disk_base());
+        check(&cold);
+    }
+
+    #[test] fn a_dictated_reply_has_the_same_searchable_body() {
+        use crate::model::voice_mark;
+        let reply = crate::bots::reply::wrap("m", "orchard", "One visit.");
+        let spoken = voice_mark::wrap(&reply, &voice_mark::Meta::default());
+        let (_d, s) = rig("spoken-reply", &[line("t", "answer", "user", &spoken, 1)]);
+        let mut i = Index::default(); i.sync(&s);
+        for q in ["orchard", "chars", "transcribed"] { assert!(i.candidate_docs(&w(q), None, true).is_empty(), "{q}") }
+        let hits = i.query(&s, &w("visit"), None, &|_| true, None, 10, true).0;
+        assert_eq!(hits[0].text, "One visit.");
+    }
+
+    #[test] fn literal_examples_and_malformed_replies_remain_searchable() {
+        let block = crate::bots::reply::wrap("m", "orchard", "finch");
+        let bad = "<in_reply_to msg=m chars=8>\norchard\n</in_reply_to>\n\nfinch";
+        let (_d, s) = rig("literal", &[
+            line("t", "agent", "assistant", &block, 1),
+            line("t", "short", "user", bad, 2),
+            line("t", "example", "user", &format!("Example: {block}"), 3),
+            line("t", "nested", "user", &crate::bots::reply::wrap("outer", "hidden", &block), 4),
+            line("t", "empty", "user", &crate::bots::reply::wrap("m", "orchard", ""), 5),
+        ]);
+        let mut i = Index::default(); i.sync(&s);
+        let (hits, _) = i.query(&s, &w("orchard chars"), None, &|_| true, None, 10, true);
+        assert_eq!(ids(&hits), [("t", "nested"), ("t", "example"), ("t", "short"), ("t", "agent")]);
+        assert_eq!(hits[0].text, block);
+        assert_eq!(hits[2].text, bad);
+    }
+
     #[test] fn new_lines_are_read_as_they_come_and_a_message_posted_again_is_its_newest_text() {
         let (d, s) = rig("grow", &[line("t1", "m1", "assistant", "draft about the pinecone", 1)]);
         let mut i = Index::default(); i.sync(&s);
