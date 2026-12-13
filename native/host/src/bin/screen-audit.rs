@@ -99,6 +99,7 @@ mod enterprise {
             pub fn check_skill_run(&self, _: &str, _: bool) -> Result<(), String> { Ok(()) }
         }
         pub fn from_state(_: &crate::state::State) -> PolicyState { PolicyState }
+        pub fn from_state_cached(_: &crate::state::State) -> std::sync::Arc<PolicyState> { std::sync::Arc::new(PolicyState) }
         pub fn state_for(_: &Path) -> PolicyState { PolicyState }
         pub fn apply_to_picker(p: Value, _: &PolicyState, _: &str) -> Value { p }
     }

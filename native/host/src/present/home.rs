@@ -55,16 +55,21 @@ fn ask_line(st: &State, id: &str) -> String {
 pub fn detail(st: &State, id: &str, word: &str) -> String {
     let sum = st.ext.sum.get(id);
     let reply = || sum.map(|x| if x.reply_line.trim().is_empty() { first_line(&x.last_reply) } else { plain(&x.reply_line) }).unwrap_or_default();
-    let get = |k: String| st.settings.get(&k).cloned().unwrap_or_default();
-    let summary = || get(format!("summary.{id}"));
+    let mut kbuf = String::with_capacity(10 + id.len());
+    let get_s = |buf: &mut String, pre: &str| -> &str {
+        buf.clear();
+        buf.push_str(pre);
+        buf.push_str(id);
+        st.settings.get(buf.as_str()).map(String::as_str).unwrap_or("")
+    };
     let line = match word {
         "needs" => { let a = ask_line(st, id); if a.is_empty() { next(sum.map_or("", |x| x.last_reply.as_str())) } else { a } }
-        "running" | "monitoring" => { let s = step(&get(format!("todos.{id}"))); if s.is_empty() { reply() } else { s } }
-        "done" | "idle" => { let s = summary(); if s.trim().is_empty() { reply() } else { s } }
+        "running" | "monitoring" => { let s = step(get_s(&mut kbuf, "todos.")); if s.is_empty() { reply() } else { s } }
+        "done" | "idle" => { let s = get_s(&mut kbuf, "summary."); if s.trim().is_empty() { reply() } else { s.to_string() } }
         // failed, cut, interrupted, a usage hold: what it last said is why
         _ => reply(),
     };
-    let line = if line.trim().is_empty() { let s = summary(); if s.trim().is_empty() { reply() } else { s } } else { line };
+    let line = if line.trim().is_empty() { let s = get_s(&mut kbuf, "summary."); if s.trim().is_empty() { reply() } else { s.to_string() } } else { line };
     cut(&line, LINE)
 }
 
@@ -81,30 +86,39 @@ fn web(origin: &str) -> String {
 /// characters as the label. A full link keeps its own address; a bare `#1437`, or a commit named as one ("commit a1b2c3d", `a1b2c3d` in code
 /// ticks), links into the project's `origin` when that is a web repository, and has no link ("") otherwise.
 pub fn refs(text: &str, origin: &str) -> Vec<Value> {
+    if text.is_empty() { return vec![] }
     let base = web(origin);
     let mut out: Vec<(String, String)> = vec![];
-    let mut add = |label: String, url: String| {
+    let mut add = |label: String, url: String| -> bool {
         match out.iter_mut().find(|x| x.0 == label) { Some(x) => { if x.1.is_empty() { x.1 = url } } None => out.push((label, url)) }
+        out.len() >= REFS && out.iter().all(|x| !x.1.is_empty())
     };
-    let mut prev = String::new();
+    let mut prev: &str = "";
     for raw in text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';' | '"')) {
         let ticked = raw.starts_with('`') && raw.trim_end_matches(['.', ':', '!', '?']).ends_with('`');
         let w = raw.trim_matches(|c: char| matches!(c, '`' | '.' | ':' | '*' | '\'' | '!' | '?'));
         if w.is_empty() { continue }
-        if let Some(rest) = w.strip_prefix("https://").or_else(|| w.strip_prefix("http://")) {
+        let full = if let Some(rest) = w.strip_prefix("https://").or_else(|| w.strip_prefix("http://")) {
             let parts: Vec<&str> = rest.split(['/', '#', '?']).collect();
             if let [_, _, _, kind, n, ..] = parts.as_slice() {
                 let url = format!("https://{}", parts[..5].join("/"));
-                if matches!(*kind, "pull" | "issues") && digits(n) { add(format!("#{n}"), url) } else if *kind == "commit" && hex(n) { add(n[..7].to_string(), url) }
+                if matches!(*kind, "pull" | "issues") && digits(n) { add(format!("#{n}"), url) } else if *kind == "commit" && hex(n) { add(n[..7].to_string(), url) } else { false }
+            } else {
+                false
             }
         } else if let Some(n) = w.strip_prefix('#').filter(|n| digits(n)) {
-            add(format!("#{n}"), if base.is_empty() { String::new() } else { format!("{base}/pull/{n}") });
-        } else if hex(w) && (ticked || matches!(prev.as_str(), "commit" | "commits" | "sha" | "at")) {
-            add(w[..7].to_string(), if base.is_empty() { String::new() } else { format!("{base}/commit/{w}") });
+            add(format!("#{n}"), if base.is_empty() { String::new() } else { format!("{base}/pull/{n}") })
+        } else if hex(w) && (ticked || prev.eq_ignore_ascii_case("commit") || prev.eq_ignore_ascii_case("commits") || prev.eq_ignore_ascii_case("sha") || prev.eq_ignore_ascii_case("at")) {
+            add(w[..7].to_string(), if base.is_empty() { String::new() } else { format!("{base}/commit/{w}") })
         } else if let Some((_, sha)) = w.rsplit_once('@').filter(|(repo, sha)| repo.contains('/') && hex(sha)) {
-            add(sha[..7].to_string(), if base.is_empty() { String::new() } else { format!("{base}/commit/{sha}") });
+            add(sha[..7].to_string(), if base.is_empty() { String::new() } else { format!("{base}/commit/{sha}") })
+        } else {
+            false
+        };
+        if full {
+            break;
         }
-        prev = w.to_lowercase();
+        prev = w;
     }
     out.into_iter().take(REFS).map(|(label, url)| json!({"label": label, "url": url})).collect()
 }
@@ -134,6 +148,14 @@ pub fn enrich(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin:
 /// Like `enrich`, but omits computing `checks(reply)` (writing `""` directly) for `present/sections.rs`, which always clears `checks`.
 pub fn enrich_sections(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str) {
     enrich_inner(row, st, id, word, origin, false);
+}
+/// Like `enrich_sections`, but omits `detail` and `next` for non-selected failed/stopped rows in `Needs you` (which strip those keys).
+pub fn enrich_sections_no_detail(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str) {
+    let reply = st.and_then(|s| s.ext.sum.get(id)).map_or("", |x| x.last_reply.as_str());
+    let settled = !matches!(word, "running" | "monitoring");
+    row["refs"] = json!(if settled { refs(reply, origin) } else { vec![] });
+    row["checks"] = json!("");
+    row["model"] = json!(st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str()));
 }
 /// Fast enrichment for `Recently finished` (`concise`) rows: only computes `detail` and `model` (skipping `refs`, `checks`, and `next`, which `concise` discards).
 pub fn enrich_concise(row: &mut Value, st: Option<&State>, id: &str, word: &str) {

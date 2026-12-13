@@ -82,13 +82,19 @@ pub fn needs_you(word: &str, own: bool, looked: bool, settled: bool) -> bool { w
 /// a routine's run, a delegated child (its stop is its parent's to handle), or a thread a bot launched: backend chatter never shows. A bot's
 /// failure shows once, as its bot row's state.
 pub fn own(st: &State, id: &str) -> bool {
-    let bot = |th: &str| st.pebble.is_bot_thread(th) || st.runs.contains_key(th);
+    let uber = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|t| !t.is_empty());
+    let mut kbuf = String::with_capacity(8 + id.len());
+    own_fast(st, id, uber, &mut kbuf)
+}
+
+/// Fast `own` reusing a caller-provided scratch key buffer and precomputed `uber` bot thread.
+pub fn own_fast(st: &State, id: &str, uber: Option<&str>, _kbuf: &mut String) -> bool {
+    let bot = |th: &str| st.pebble.is_bot_thread(th) || (!st.runs.is_empty() && st.runs.contains_key(th));
     let backend = |th: &str| bot(th) || st.run_hidden(th) || th.starts_with("run") || th.starts_with("mailcoord-");
-    if backend(id) || st.swarm_of.contains_key(id) || st.pebble.is_task_child(id) { return false }
+    if backend(id) || (!st.swarm_of.is_empty() && st.swarm_of.contains_key(id)) || st.pebble.is_task_child(id) { return false }
     // launched by another thread (`launch.<t>` = kind + launcher): the person's when its launcher is
     // the uberbot's chat works for the person: what it launches is theirs (a lane of a lead, a thread asked for); any other bot's is backend work
-    let by = get(st, &format!("launch.{id}")); let by = by.get(1..).unwrap_or("");
-    let uber = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|t| !t.is_empty());
+    let by = st.pebble.launch_parent(id);
     by.is_empty() || by == id || Some(by) == uber || !backend(by)
 }
 

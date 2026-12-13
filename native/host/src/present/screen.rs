@@ -646,20 +646,26 @@ fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown
                 }
             }
         }
-        let min_act = now.saturating_sub(14 * 86400).saturating_add(1);
-        for act in s.pebble.recent_activity_since(min_act) {
-            for thresh in THRESHOLDS {
-                cap(now, &mut until, act.saturating_add(thresh));
-            }
-            if until <= min_until {
-                return until;
+        for thresh in THRESHOLDS {
+            if now >= thresh {
+                let lo = (now - thresh).saturating_add(1);
+                let hi = until.saturating_sub(thresh);
+                if let Some(act) = s.pebble.earliest_activity_in_window(lo, hi) {
+                    cap(now, &mut until, act.saturating_add(thresh));
+                    if until <= min_until {
+                        return until;
+                    }
+                }
             }
         }
-        let min_settled = now.saturating_sub(259_200).saturating_add(1);
-        for sat in s.pebble.recent_settled_since(min_settled) {
-            cap(now, &mut until, sat.saturating_add(259_200));
-            if until <= min_until {
-                return until;
+        if now >= 259_200 {
+            let lo = (now - 259_200).saturating_add(1);
+            let hi = until.saturating_sub(259_200);
+            if let Some(sat) = s.pebble.earliest_settled_in_window(lo, hi) {
+                cap(now, &mut until, sat.saturating_add(259_200));
+                if until <= min_until {
+                    return until;
+                }
             }
         }
     }
@@ -2066,6 +2072,16 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         let row_state=|qid: &str| -> Option<(&State,String)> { let id=qid.strip_prefix(&format!("{hub}|")).unwrap_or(qid); if id.contains('~') { far.iter().map(|(_,f)|*f).find(|f|f.threads.contains_key(id)).map(|f|(f,id.to_string())) } else { st.threads.get(id).map(|_|(st,id.to_string())) } };
         let row_key=|kind: &str,qid: &str| -> i128 { row_state(qid).map_or(0,|(s,id)| sidebar::row_key(s,kind,&id)) };
         let link_cands = if un.rows.is_empty() { vec![] } else { link_with_candidates(un.rows) };
+        // Pre-scan sparse `project.{pick,icon,color}.*` prefixes once instead of 3*N 100k-entry BTreeMap lookups.
+        let proj_picks: HashMap<&str, &str> = st.settings_prefix("project.pick.")
+            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.pick.").map(|id| (id, v.as_str()))).flatten())
+            .collect();
+        let proj_icons: HashMap<&str, &str> = st.settings_prefix("project.icon.")
+            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.icon.").map(|id| (id, v.as_str()))).flatten())
+            .collect();
+        let proj_colors: HashMap<&str, &str> = st.settings_prefix("project.color.")
+            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.color.").map(|id| (id, v.as_str()))).flatten())
+            .collect();
         let mut kbuf = String::with_capacity(48);
         let mut projects: Vec<Value>=selected.into_iter().filter_map(|owner| {
             // the plan (and state) that holds this project: this hub's, else the linked machine's it came from
@@ -2075,13 +2091,24 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                 indices.sort_unstable(); // Mob.native.tree_rows filters in tree order.
                 (indices,pager)
             })?;
-            kbuf.clear(); kbuf.push_str("project.pick."); kbuf.push_str(owner);
-            let pick=setting(pst,&kbuf);
-            kbuf.clear(); kbuf.push_str("project.icon."); kbuf.push_str(owner);
-            let icon=super::badge::icon_eff(setting(pst,&kbuf),pick,pst.projects.get(owner).map_or("",|p|p.title.as_str()));
+            let (pick, icon_raw, color_raw) = if std::ptr::eq(pst, st) {
+                (
+                    proj_picks.get(owner).copied().unwrap_or(""),
+                    proj_icons.get(owner).copied().unwrap_or(""),
+                    proj_colors.get(owner).copied().unwrap_or(""),
+                )
+            } else {
+                kbuf.clear(); kbuf.push_str("project.pick."); kbuf.push_str(owner);
+                let pk = setting(pst, &kbuf);
+                kbuf.clear(); kbuf.push_str("project.icon."); kbuf.push_str(owner);
+                let ic = setting(pst, &kbuf);
+                kbuf.clear(); kbuf.push_str("project.color."); kbuf.push_str(owner);
+                let co = setting(pst, &kbuf);
+                (pk, ic, co)
+            };
+            let icon=super::badge::icon_eff(icon_raw,pick,pst.projects.get(owner).map_or("",|p|p.title.as_str()));
             project["icon"]=json!(icon);
-            kbuf.clear(); kbuf.push_str("project.color."); kbuf.push_str(owner);
-            let color=super::badge::color_eff(setting(pst,&kbuf),pick,owner);
+            let color=super::badge::color_eff(color_raw,pick,owner);
             project["color"]=json!(color); project["css"]=json!(super::badge::css_of(color));
             project["machine"]=json!(machine);
             // folded by its chevron (0.14's project-closed:<id>): the window draws its head alone
@@ -6185,7 +6212,8 @@ mod selected_thread_tests {
         st.apply(&json!({"$":"ThreadCreated","id":"run-1","project":"p1","title":"Mail run","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 40}));
         st.apply(&json!({"$":"BotSet","id":"b1","name":"Bub","thread":"t-bot","at":base_s - 100}));
         st.apply(&json!({"$":"RoomSet","id":"r-plain","name":"General","kind":"","members":"person\nb1","at":base_s - 100}));
-        st.apply(&json!({"$":"RoomSet","id":"r-sw","name":"Swarm","kind":"swarm","project":"p1","state":"active","members":"thread:t1","at":base_s - 100}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-sw","project":"p1","title":"Swarm member","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":base_s - 100}));
+        st.apply(&json!({"$":"RoomSet","id":"r-sw","name":"Swarm","kind":"swarm","project":"p1","state":"active","members":"thread:t-sw","at":base_s - 100}));
 
         // 1. room.heard.* and autosettle.quiet.* must NOT bump sidebar_rev
         let sr = st.sidebar_rev;
@@ -6208,10 +6236,11 @@ mod selected_thread_tests {
         let sr_stalled = st.sidebar_rev;
         assert!(sr_stalled > sr_reason, "liveness with changed stalled flag on visible thread must bump sidebar_rev");
 
-        // 3. liveness.<run_hidden> and autosettle.output.<run_hidden> must NOT bump sidebar_rev
+        // 3. liveness.<run_hidden>, autosettle.output.<run_hidden>, and autosettle.output.<swarm_member> must NOT bump sidebar_rev
         st.apply(&json!({"$":"SettingSet","key":"liveness.run-1","value":r#"{"last":100,"stalled":true,"reason":"stalled hidden"}"#,"at":base_s + 6}));
         st.apply(&json!({"$":"SettingSet","key":"autosettle.output.run-1","value":"m99","at":base_s + 6}));
-        assert_eq!(st.sidebar_rev, sr_stalled, "liveness and autosettle.output on run_hidden thread must not bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"autosettle.output.t-sw","value":"m99","at":base_s + 6}));
+        assert_eq!(st.sidebar_rev, sr_stalled, "liveness and autosettle.output on run_hidden/swarm thread must not bump sidebar_rev");
 
         // 4. autosettle.output.<visible> MUST bump sidebar_rev
         st.apply(&json!({"$":"SettingSet","key":"autosettle.output.t1","value":"m100","at":base_s + 7}));
@@ -6629,5 +6658,405 @@ mod selected_thread_tests {
         eprintln!(
             "PERF_BREAKDOWN_9K_32ROWS: timeline.hit={tl_hit_ms:.3}ms | timeline.hit_fp={tl_hit_fp_ms:.3}ms | timeline.miss_1new={tl_miss_1new_ms:.3}ms | unified.hit={unified_hit_ms:.3}ms | unified.miss={unified_miss_ms:.3}ms"
         );
+    }
+
+    #[test]
+    fn perf_9k_realistic_sections_unified_keys_bench() {
+        let base_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        // 90 projects, 9,000 threads with realistic turn states (Completed, Running, Failed, Interrupted, Idle),
+        // recent activity distribution, summaries, autosettle.output/read, pins, visits, folders, waits, swarms.
+        for p in 0..90usize {
+            let pid = format!("p{p}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p}"),"root":format!("/work/p{p}"),"at":base_s - 86400 * 60 - p as u64}));
+            if p < 20 {
+                st.settings.insert(format!("sidebar.visit.{pid}"), (base_s - (p as u64) * 3600).to_string());
+            }
+            if p < 3 {
+                st.settings.insert(format!("sidebar.pin.local:/work/p{p}"), (base_s - 1000 + p as u64).to_string());
+            }
+            if p == 10 || p == 11 {
+                st.settings.insert(format!("sidebar.wait.local:/work/p{p}"), format!("fab|{}|{}", base_s - 86400, base_s + 86400 * 3));
+            }
+            for j in 0..100usize {
+                let idx = p * 100 + j;
+                let tid = format!("t{idx}");
+                // Realistic age distribution: 12% within 2d, 18% within 14d, 70% older
+                let act = if j < 12 {
+                    base_s - 120 - ((idx as u64 * 97) % (40 * 3600))
+                } else if j < 30 {
+                    base_s - 48 * 3600 - ((idx as u64 * 131) % (10 * 86400))
+                } else {
+                    base_s - 20 * 86400 - ((idx as u64 * 173) % (40 * 86400))
+                };
+                st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {p}-{j}"),"env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-opus-4-6","at":act}));
+                let turn_state = if p < 10 && j == 0 {
+                    "running"
+                } else if p < 30 && j == 1 {
+                    "failed"
+                } else if p < 20 && j == 2 {
+                    "interrupted"
+                } else if j < 85 {
+                    "completed"
+                } else {
+                    "idle"
+                };
+                if turn_state != "idle" {
+                    st.apply(&json!({"$":"TurnChanged","thread":tid,"state":turn_state,"at":act + 5}));
+                }
+                if j == 3 && p < 4 {
+                    st.apply(&json!({"$":"ThreadPinned","id":tid,"pinned":true,"at":act + 6}));
+                }
+                if j >= 8 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":act + 10}));
+                }
+                for k in 0..11usize {
+                    let key = match k {
+                        0 => format!("tok.t.{tid}"),
+                        1 => format!("usage.{tid}"),
+                        2 => format!("turn.last.{tid}"),
+                        3 => format!("autosettle.output.{tid}"),
+                        4 => format!("autosettle.read.{tid}"),
+                        5 => format!("effort.{tid}"),
+                        6 => format!("summary.{tid}"),
+                        7 => format!("turn.speed.{tid}"),
+                        8 => format!("turn.dur.{tid}"),
+                        9 => format!("ckpt.{tid}"),
+                        _ => format!("seen.{tid}"),
+                    };
+                    let val = match k {
+                        3 => format!("m-{idx}"),
+                        // Leave ~25 recent threads unread
+                        4 => if j < 2 && p < 12 { format!("old-{idx}") } else { format!("m-{idx}") },
+                        6 => format!("Completed task {p}-{j} cleanly with PR #14{p} and commit a1b2c3d4."),
+                        _ => "1".into(),
+                    };
+                    st.settings.insert(key, val);
+                }
+            }
+        }
+        // Open asks on 5 threads
+        for a in 0..5usize {
+            let tid = format!("t{}", a * 100 + 4);
+            st.apply(&json!({"$":"AskOpened","id":format!("ask-{a}"),"thread":tid,"kind":"question","tool":"","detail":"Which option should we pick?","options":"","at":base_s - 60}));
+        }
+        // 40 scratch chats + 10 quick chats
+        for s in 0..40usize {
+            let sid = format!("sc-{s}");
+            let act = base_s - 3600 * (s as u64 + 1);
+            st.apply(&json!({"$":"ThreadCreated","id":sid,"project":crate::sidebar::SCRATCH,"title":format!("Scratch {s}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":act}));
+            st.apply(&json!({"$":"ThreadSettled","id":sid,"manual":true,"at":act + 5}));
+        }
+        for q in 0..10usize {
+            let qid = format!("qc-{q}");
+            let act = base_s - 600 * (q as u64 + 1);
+            st.apply(&json!({"$":"ThreadCreated","id":qid,"project":crate::sidebar::CHATS,"title":format!("Quick chat {q}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":act}));
+        }
+        // 11 bots + 2 live swarms + 5 ended swarms + 140 rooms
+        for b in 0..11usize {
+            let bt = format!("t-bot-{b}");
+            st.apply(&json!({"$":"ThreadCreated","id":bt,"project":"p0","title":format!("Bot {b}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 200}));
+            st.apply(&json!({"$":"BotSet","id":format!("b{b}"),"name":format!("Bot{b}"),"thread":bt,"at":base_s - 200}));
+        }
+        for r in 0..147usize {
+            let is_swarm = r < 7;
+            let state = if r < 2 { "active" } else { "done" };
+            st.apply(&json!({"$":"RoomSet","id":format!("room-{r}"),"name":format!("Room {r}"),"kind":if is_swarm { "swarm" } else { "" },"project":format!("p{}", r % 5),"state":state,"members":"person","at":base_s - 200}));
+        }
+        st.settings.insert("onboard.done".into(), "1".into());
+        st.settings.insert("sidebar.looked.since".into(), (base_s - 3600).to_string());
+
+        // Realistic large models JSON (120 models across 8 providers)
+        let mut models_obj = serde_json::Map::new();
+        let mut about_obj = serde_json::Map::new();
+        for (prov, count) in [("claude", 18), ("codex", 18), ("grok", 12), ("muse", 12), ("antigravity", 18), ("opencode", 16), ("pi", 14), ("omp", 14)] {
+            let mut list = Vec::with_capacity(count);
+            let mut labels = serde_json::Map::new();
+            let mut efforts = serde_json::Map::new();
+            for i in 0..count {
+                let mid = if prov == "claude" && i == 0 {
+                    "claude-opus-4-6".to_string()
+                } else {
+                    format!("{prov}-model-{i}")
+                };
+                labels.insert(mid.clone(), json!(format!("{prov} Model {i}")));
+                efforts.insert(mid.clone(), json!(["low", "medium", "high", "max"]));
+                list.push(json!(mid));
+            }
+            models_obj.insert(prov.into(), Value::Array(list));
+            about_obj.insert(prov.into(), json!({"cli": format!("/usr/bin/{prov}"), "labels": labels, "efforts": efforts}));
+        }
+        models_obj.insert("probed".into(), json!(true));
+        models_obj.insert("about".into(), Value::Object(about_obj));
+        let models_str = Value::Object(models_obj).to_string();
+
+        // Realistic accounts.inventory (6 saved profiles with 15-model catalogs + allowance windows)
+        let mut profiles = Vec::new();
+        for i in 0..6usize {
+            let prov = if i < 3 { "claude" } else { "codex" };
+            let cat: Vec<Value> = (0..15).map(|m| {
+                let mid = if prov == "claude" && m == 0 { "claude-opus-4-6".to_string() } else { format!("{prov}-cat-{m}") };
+                json!({"id": mid, "label": format!("{prov} Cat {m}"), "efforts": ["low", "medium", "high", "max"]})
+            }).collect();
+            profiles.push(json!({
+                "id": format!("prof-{i}"),
+                "provider": prov,
+                "label": format!("Account {i}"),
+                "state": "connected",
+                "epoch": 2,
+                "identity": {"email": format!("person{i}@example.com")},
+                "catalog": cat,
+                "allowance": {
+                    "windows": [
+                        {"scope": "five_hour", "used_percent": 18.0, "resets_at": base_s + 3600, "duration_minutes": 300},
+                        {"scope": "seven_day", "used_percent": 42.0, "resets_at": base_s + 86400 * 3, "duration_minutes": 10080}
+                    ]
+                }
+            }));
+        }
+        st.settings.insert("accounts.inventory".into(), json!({"profiles": profiles}).to_string());
+        st.settings.insert("account.thread.t0.claude".into(), json!({"id": "prof-1", "epoch": 2}).to_string());
+        st.settings.insert("effort.t0".into(), "high".into());
+        st.settings.insert("usage.t0".into(), "45000/200000".into());
+        st.settings.insert("tok.t.t0".into(), "12/20000/100000/5000/15000/0/120000000/12/12".into());
+        st.settings.insert("tok.tm.t0".into(), "claude|claude-opus-4-6\t12/20000/100000/5000/15000/0/120000000/12/12/0/0".into());
+        // Realistic enterprise.policy JSON (active resolved policy with effort cap)
+        {
+            let mut pol = crate::enterprise::policy::resolve_policy(None, None, base_s * 1000);
+            pol.effective.constraints.max_effort = Some(crate::enterprise::policy::EffortCap::High);
+            st.settings.insert(
+                crate::enterprise::policy::SETTING_KEY.into(),
+                crate::enterprise::policy::PolicyState::Active(pol).to_setting(),
+            );
+        }
+        st.rebuild_pebble_index();
+
+        let hub_info = json!({"models": models_str, "modelsProbedHere": true});
+        let models_val: Arc<Value> = Arc::new(serde_json::from_str(&models_str).unwrap());
+        let m = crate::mirror::Mirrors::default();
+        let far_vec: Vec<(String, &State)> = vec![];
+        let marks: HashMap<String, Value> = HashMap::new();
+        let reg: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let (j_arc, cm_arc) = {
+            let (j, mm_fresh) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+            let cm = Arc::new(super::super::merged::CachedMerged::from_merged(&mm_fresh, &st, &far_vec));
+            (Arc::new(j), cm)
+        };
+        let un = Unified { far: &j_arc.far, marks: &marks, here: "laptop", rows: &j_arc.rows };
+        let req = json!({
+            "nativeSidebar": 1, "hub": "h", "generation": "g1", "epoch": "e1",
+            "viewId": "v1", "nativeKey": "00112233445566778899aabbccddeeff",
+            "target": {"kind": "thread", "id": "t0"}, "noOverlay": true,
+            "now": base_s * 1000, "local": {},
+            "session": {"sel": "t0", "open": {"p0": true, "p1": true}, "drafts": {"@view.on": "t0"}},
+            "window": {"remaining": 10},
+            "page": {"thread": "t0", "before": 0, "below": 10, "above": 0, "rows": [], "backendBefore": false}
+        });
+
+        // Warm caches
+        let rows_warm = cm_arc.hydrate(&st, &far_vec);
+        let open_set: HashSet<String> = HashSet::new();
+        let ctx = super::super::sections::Ctx { hub: "h", now: base_s, query: "", open: &open_set, selected: "t0" };
+        let bub = Value::Null;
+        let _ = super::super::sections::build_and_jump_cached_with_groups(&st, &rows_warm, &bub, &ctx, Some(Value::Null), Some(Value::Null));
+        let _ = super::super::keys::keys_with_defer(&st, "t0", base_s, "", Some(&models_str), None, true);
+
+        // 1. present.sections (cached jump/groups, matching steady-state sidebar MISS)
+        let sec_iters = 30usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..sec_iters {
+            let _ = super::super::sections::build_and_jump_cached_with_groups(&st, &rows_warm, &bub, &ctx, Some(Value::Null), Some(Value::Null));
+        }
+        let sections_ms = t0.elapsed().as_secs_f64() * 1000.0 / sec_iters as f64;
+
+        // 2. present.sections + jump (cold invariant)
+        let t0 = std::time::Instant::now();
+        for _ in 0..sec_iters {
+            let _ = super::super::sections::build_and_jump_cached_with_groups(&st, &rows_warm, &bub, &ctx, None, None);
+        }
+        let sections_jump_ms = t0.elapsed().as_secs_f64() * 1000.0 / sec_iters as f64;
+
+        // 3. present.keys (bound saved account with catalog + enterprise.policy + 120 models)
+        let keys_iters = 200usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..keys_iters {
+            let _ = super::super::keys::keys_with_defer(&st, "t0", base_s, "", Some(&models_str), None, true).unwrap();
+        }
+        let keys_ms = t0.elapsed().as_secs_f64() * 1000.0 / keys_iters as f64;
+
+        // 4. usage_and_chip
+        let t0 = std::time::Instant::now();
+        for _ in 0..keys_iters {
+            let _ = super::super::keys::usage_and_chip(&st, "t0", base_s);
+        }
+        let usage_ms = t0.elapsed().as_secs_f64() * 1000.0 / keys_iters as f64;
+
+        // 5. hydrate + sidebar.plan + plan.legacy + present.unified MISS
+        let t0 = std::time::Instant::now();
+        for _ in 0..sec_iters {
+            let h = cm_arc.hydrate(&st, &far_vec);
+            drop(h);
+        }
+        let hydrate_drop_ms = t0.elapsed().as_secs_f64() * 1000.0 / sec_iters as f64;
+
+        let sopts = sidebar::Opts { hub: "h", now: base_s, selected: "t0", open: &open_set, older_open: false, query: "" };
+        let t0 = std::time::Instant::now();
+        for _ in 0..sec_iters {
+            let pl = sidebar::plan(&st, &sopts);
+            let _ = pl.legacy(false);
+        }
+        let plan_legacy_ms = t0.elapsed().as_secs_f64() * 1000.0 / sec_iters as f64;
+
+        // 5b. projects loop (pplan.project across selected projects) + bots/rooms + sidebar_valid_until
+        let pl_once = sidebar::plan(&st, &sopts);
+        let p_ids = pl_once.ids();
+        let t0 = std::time::Instant::now();
+        for _ in 0..sec_iters {
+            let mut projs = Vec::with_capacity(p_ids.len());
+            for owner in p_ids.iter().take(60) {
+                if let Some(pr) = pl_once.project(owner, &mut |_kind, ids| {
+                    let n = ids.len().min(8);
+                    ((0..n).collect(), Value::Null)
+                }) {
+                    projs.push(pr);
+                }
+            }
+            drop(projs);
+        }
+        let projects_loop_ms = t0.elapsed().as_secs_f64() * 1000.0 / sec_iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..sec_iters {
+            let _ = bots(&st, &far_vec, &un, "h", base_s);
+            let _ = rooms(&st, &far_vec, &un, "h");
+        }
+        let bots_rooms_ms = t0.elapsed().as_secs_f64() * 1000.0 / sec_iters as f64;
+
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
+        wk.roots_gen = 0;
+        let env = ViewEnv {
+            hub_info: Some(&hub_info), models_val: Some(models_val.as_ref()), models_probed_here: Some(true),
+            cache: Some(&cache), world_key: Some(&wk), reg_keep: Some(&reg), mirrors: Some(&m),
+            cached_merged: Some(cm_arc.as_ref()), emit_cache_tags: false, defer_snap: true, ..ViewEnv::default()
+        };
+        let warm_pres = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap();
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..sec_iters {
+            let _ = sidebar_valid_until(&st, &far_vec, &un, &warm_pres.value["shown"], "h", base_s);
+        }
+        let valid_until_ms = t0.elapsed().as_secs_f64() * 1000.0 / sec_iters as f64;
+
+        let u_iters = 20usize;
+        let t0 = std::time::Instant::now();
+        for i in 0..u_iters {
+            let mut wk_m = wk.clone();
+            wk_m.st.sidebar_rev = wk_m.st.sidebar_rev.wrapping_add(i as u64 + 1);
+            let env_m = ViewEnv { world_key: Some(&wk_m), ..env };
+            let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env_m).unwrap();
+        }
+        let unified_miss_ms = t0.elapsed().as_secs_f64() * 1000.0 / u_iters as f64;
+
+        eprintln!(
+            "PERF_REALISTIC_9K ({} threads, {} settings): sections={sections_ms:.3}ms | sections+jump={sections_jump_ms:.3}ms | keys={keys_ms:.3}ms | usage_and_chip={usage_ms:.3}ms | hydrate+drop={hydrate_drop_ms:.3}ms | plan+legacy={plan_legacy_ms:.3}ms | projects_loop={projects_loop_ms:.3}ms | bots+rooms={bots_rooms_ms:.3}ms | valid_until={valid_until_ms:.3}ms | unified.miss={unified_miss_ms:.3}ms",
+            st.threads.len(), st.settings.len()
+        );
+    }
+
+    #[test]
+    fn perf_parity_sections_keys_sidebar_rev() {
+        let base_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/work/alpha","at":base_s - 86400 * 10}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-run","project":"p1","title":"Running","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-opus-4-6","at":base_s - 300}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-run","state":"running","at":base_s - 290}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-done","project":"p1","title":"Completed","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-opus-4-6","at":base_s - 200}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-done","state":"completed","at":base_s - 190}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-fail","project":"p1","title":"Failed","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-opus-4-6","at":base_s - 150}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-fail","state":"failed","at":base_s - 140}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-bot","project":"p1","title":"Bot","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 100}));
+        st.apply(&json!({"$":"BotSet","id":"b0","name":"Helper","thread":"t-bot","at":base_s - 100}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-child","project":"p1","title":"Child","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 90}));
+        st.apply(&json!({"$":"TaskDelegated","task":"tk1","parent":"t-run","child":"t-child","depth":1,"provider":"claude","model":"","at":base_s - 90}));
+        st.apply(&json!({"$":"ThreadCreated","id":"run-99","project":"p1","title":"Run","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 80}));
+        st.apply(&json!({"$":"ThreadCreated","id":"mailcoord-b0-1","project":"p1","title":"Coord","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 80}));
+
+        // 1. SidebarSnapCache / sidebar_rev non-sidebar prefix skips
+        let sr = st.sidebar_rev;
+        let jr = st.join_rev;
+        for (k, v) in [
+            ("summary.at.t-done", "1780000000"),
+            ("turn.from.t-run", "@m1"),
+            ("autosettle.audience.t-done", "person"),
+            ("autosettle.output.t-run", "m-run-1"),
+            ("autosettle.output.t-bot", "m-bot-1"),
+            ("autosettle.output.t-child", "m-child-1"),
+            ("autosettle.output.run-99", "m-r-1"),
+            ("autosettle.output.mailcoord-b0-1", "m-c-1"),
+            ("mail.private.owner.mailcoord-b0-1", "b0"),
+        ] {
+            st.apply(&json!({"$":"SettingSet","key":k,"value":v,"at":base_s + 1}));
+            assert_eq!(st.sidebar_rev, sr, "{k} must not bump sidebar_rev");
+        }
+        assert_eq!(st.join_rev, jr, "mail.private.owner.mailcoord-* must not bump join_rev");
+
+        // autosettle.output on a completed user thread MUST bump sidebar_rev, and duplicate write must NOT
+        st.apply(&json!({"$":"SettingSet","key":"autosettle.output.t-done","value":"m-done-1","at":base_s + 2}));
+        assert_eq!(st.sidebar_rev, sr + 1, "autosettle.output on completed user thread must bump sidebar_rev");
+        assert!(st.pebble.is_autosettle_unread("t-done"));
+        st.apply(&json!({"$":"SettingSet","key":"autosettle.output.t-done","value":"m-done-1","at":base_s + 3}));
+        assert_eq!(st.sidebar_rev, sr + 1, "no-op autosettle.output must not bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"autosettle.read.t-done","value":"m-done-1","at":base_s + 4}));
+        assert!(!st.pebble.is_autosettle_unread("t-done"));
+
+        // 2. PebbleIndex stalled parity (incremental vs rebuild)
+        assert!(!crate::signal::stalled(&st, "t-run"));
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t-run","value":r#"{"stalled":true,"reason":"hung"}"#,"at":base_s + 5}));
+        assert!(crate::signal::stalled(&st, "t-run"));
+        let mut st_rebuilt = st.clone();
+        st_rebuilt.rebuild_pebble_index();
+        assert_eq!(crate::signal::stalled(&st, "t-run"), crate::signal::stalled(&st_rebuilt, "t-run"));
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t-run","value":r#"{"stalled":false,"reason":""}"#,"at":base_s + 6}));
+        assert!(!crate::signal::stalled(&st, "t-run"));
+
+        // 3. present.sections parity between `build` and `build_and_jump_cached_with_groups`
+        let m = crate::mirror::Mirrors::default();
+        let far_vec: Vec<(String, &State)> = vec![];
+        let reg: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let (_, rows) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+        let open_set: HashSet<String> = HashSet::new();
+        let ctx = super::super::sections::Ctx { hub: "h", now: base_s + 10, query: "", open: &open_set, selected: "t-run" };
+        let s1 = super::super::sections::build(&st, &rows, &Value::Null, &ctx);
+        let (s2, _, _) = super::super::sections::build_and_jump_cached_with_groups(&st, &rows, &Value::Null, &ctx, Some(Value::Null), Some(Value::Null));
+        assert_eq!(s1, s2, "sections::build and build_and_jump_cached_with_groups must match identically");
+
+        // 4. present.keys cache invalidation & parity for bound account + catalog + enterprise policy
+        let models_str = r#"{"probed":true,"claude":["claude-opus-4-6","claude-sonnet-4-5"],"about":{"claude":{"cli":"/usr/bin/claude","labels":{"claude-opus-4-6":"Opus 4.6"},"efforts":{"claude-opus-4-6":["low","medium","high","max"]}}}}"#;
+        let inv1 = json!({"profiles":[{"id":"pA","provider":"claude","label":"Work","state":"connected","epoch":1,"identity":{"email":"alex@example.com"},"catalog":[{"id":"claude-opus-4-6","label":"Opus Cat","efforts":["low","high"]}],"allowance":{"windows":[{"scope":"five_hour","used_percent":20.0,"resets_at":base_s + 3600}]}}]});
+        st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv1.to_string(),"at":base_s + 10}));
+        st.apply(&json!({"$":"SettingSet","key":"account.thread.t-done.claude","value":r#"{"id":"pA","epoch":1}"#,"at":base_s + 10}));
+        let k1 = super::super::keys::keys(&st, "t-done", base_s + 10, "", Some(models_str)).unwrap();
+        assert_eq!(k1["allowance"], "80% left · shared");
+        assert_eq!(k1["combo"]["account"], "Work");
+        assert_eq!(k1["picker"]["models"][1]["note"], "Opus Cat");
+
+        // Mutating enterprise.policy must invalidate cached policy immediately
+        let mut pol_low = crate::enterprise::policy::resolve_policy(None, None, base_s * 1000);
+        pol_low.effective.constraints.max_effort = Some(crate::enterprise::policy::EffortCap::Low);
+        st.apply(&json!({"$":"SettingSet","key":crate::enterprise::policy::SETTING_KEY,"value":crate::enterprise::policy::PolicyState::Active(pol_low).to_setting(),"at":base_s + 11}));
+        let k2 = super::super::keys::keys(&st, "t-done", base_s + 11, "", Some(models_str)).unwrap();
+        let high_effort = k2["picker"]["efforts"].as_array().unwrap().iter().find(|e| e["value"] == "high").unwrap();
+        assert_eq!(high_effort["ok"], false, "enterprise maxEffort=low must mark high effort ok=false: {high_effort}");
+
+        // Mutating accounts.inventory must invalidate cached catalog overlay immediately
+        let inv2 = json!({"profiles":[{"id":"pA","provider":"claude","label":"Work2","state":"connected","epoch":2,"identity":{"email":"alex@example.com"},"catalog":[{"id":"claude-opus-4-6","label":"Opus Cat V2","efforts":["low","medium"]}],"allowance":{"windows":[{"scope":"five_hour","used_percent":35.0,"resets_at":base_s + 3600}]}}]});
+        st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv2.to_string(),"at":base_s + 12}));
+        let k3 = super::super::keys::keys(&st, "t-done", base_s + 12, "", Some(models_str)).unwrap();
+        assert_eq!(k3["allowance"], "65% left · shared");
+        assert_eq!(k3["combo"]["account"], "Work2");
+        assert_eq!(k3["picker"]["models"][1]["note"], "Opus Cat V2");
     }
 }

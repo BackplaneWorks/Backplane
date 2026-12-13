@@ -337,6 +337,9 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "room.heard.",
         "room.claim.",
         "autosettle.quiet.",
+        "autosettle.audience.",
+        "summary.at.",
+        "turn.from.",
     ];
     !NON_SIDEBAR_PREFIXES.iter().any(|p| k.starts_with(p))
 }
@@ -470,6 +473,25 @@ impl State {
             self.pebble.upsert_thread(id, t, hidden);
         }
     }
+    #[inline]
+    fn sync_autosettle_unread(&mut self, tid: &str) {
+        let mut kbuf = String::with_capacity(20 + tid.len());
+        kbuf.push_str("autosettle.output.");
+        kbuf.push_str(tid);
+        let out = match self.settings.get(kbuf.as_str()).map(String::as_str) {
+            Some(o) if !o.is_empty() => o,
+            _ => self.ext.sum.get(tid).map_or("", |s| s.output.as_str()),
+        };
+        let unread = if out.is_empty() {
+            false
+        } else {
+            kbuf.clear();
+            kbuf.push_str("autosettle.read.");
+            kbuf.push_str(tid);
+            self.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("") != out
+        };
+        self.pebble.set_autosettle_unread(tid, unread);
+    }
 
     fn thread_mut(&mut self, id: &str) -> &mut Thread { self.threads.entry(id.to_string()).or_insert_with(Thread::blank) }
     fn set(&mut self, k: &str, v: &str) {
@@ -523,16 +545,32 @@ impl State {
         };
         if !changed { return }
         self.pebble.on_setting(k, v);
-        if let Some(th) = k.strip_prefix("mail.private.owner.") {
-            self.sync_pebble_thread(th);
+        let mail_private_th = k.strip_prefix("mail.private.owner.");
+        let mut mail_private_already_hidden = false;
+        if let Some(th) = mail_private_th {
+            mail_private_already_hidden = is_mail_run_id(th) || (!self.runs.is_empty() && self.runs.contains_key(th));
+            if !mail_private_already_hidden {
+                self.sync_pebble_thread(th);
+            }
+        } else if let Some(tid) = k.strip_prefix("autosettle.output.").or_else(|| k.strip_prefix("autosettle.read.")) {
+            self.sync_autosettle_unread(tid);
         }
-        if setting_affects_join(k) {
+        if setting_affects_join(k) && !mail_private_already_hidden {
             self.join_rev = self.join_rev.wrapping_add(1);
         }
         let bump_sidebar = if liveness_tid.is_some() {
             liveness_sidebar_changed
+        } else if mail_private_th.is_some() {
+            !mail_private_already_hidden
         } else if let Some(tid) = k.strip_prefix("autosettle.output.") {
-            !self.run_hidden(tid)
+            !self.pebble.is_bot_thread(tid)
+                && !self.runs.contains_key(tid)
+                && !self.run_hidden(tid)
+                && !tid.starts_with("run")
+                && !tid.starts_with("mailcoord-")
+                && !self.swarm_of.contains_key(tid)
+                && !self.pebble.is_task_child(tid)
+                && self.threads.get(tid).map_or(true, |t| !t.deleted && !t.archived && t.turn != Turn::Running)
         } else {
             setting_affects_sidebar(k)
         };
@@ -610,6 +648,7 @@ impl State {
                 }
                 if role == "user" { let t = self.thread_mut(th); t.activity = at; t.unsettled_at = at; self.sync_pebble_thread(th); }
                 self.post(th, id); fam::on_post(self, th, id, at, Some((role, text)));
+                if role == "assistant" { self.sync_autosettle_unread(th); }
             }
             "TurnChanged" => {
                 let th = s(e, "thread")?; let st = Turn::parse(s(e, "state")?).unwrap_or(Turn::Idle); let at = n(e, "at")?;
