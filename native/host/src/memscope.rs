@@ -83,26 +83,22 @@ pub fn slice_max() -> String {
         None => "50%".into(),
     }
 }
-/// Shared slice throttling threshold (`MemoryHigh`): `BACKPLANE_SLICE_MEM_HIGH` if set; else 85% of
-/// a custom `BACKPLANE_SLICE_MEM_MAX`; else dynamically computed at 40% of RAM (leaving >= 24 GiB
-/// free on >= 48 GiB machines; fallback `"40%"`).
-pub fn slice_high() -> String {
-    if let Some(v) = std::env::var("BACKPLANE_SLICE_MEM_HIGH").ok().filter(|v| valid_size(v)) { return v }
-    if let Some(m) = std::env::var("BACKPLANE_SLICE_MEM_MAX").ok().filter(|v| valid_size(v)) {
-        return high_from_max(&m).unwrap_or(m);
-    }
-    match total_ram().filter(|&t| t > 0) {
-        Some(t) => fmt_bytes(slice_limits_for(t).0),
-        None => "40%".into(),
-    }
-}
+/// Shared slice throttling threshold (`MemoryHigh`): only `BACKPLANE_SLICE_MEM_HIGH` when set; by default none, and `init` clears any
+/// left on the slice (`MemoryHigh=infinity`). A `MemoryHigh` on a slice that systemd-oomd watches (`ManagedOOMMemoryPressure=kill`)
+/// kills healthy agents: the slice's page cache (git, cargo, copies of repos) pushes it over the threshold, the kernel throttles every
+/// task in it, that throttling is memory pressure, and oomd kills whichever scope shows the most of it, a 20-180 MB agent whose death
+/// frees nothing, every ~16 s (Dec 13: 268 kills, AGY, Codex and Claude turns, with 33-51 GB free on the host). `MemoryMax`
+/// stays the hard cap: at it the kernel reclaims the page cache first and kills (`OOMPolicy=continue`) only the process that is too big.
+pub fn slice_high() -> Option<String> { std::env::var("BACKPLANE_SLICE_MEM_HIGH").ok().filter(|v| valid_size(v)) }
 /// Shared slice swap cap (`MemorySwapMax`): `BACKPLANE_SLICE_SWAP_MAX` if set, else `"512M"` so agents
 /// can never thrash swap and freeze the desktop.
 pub fn slice_swap_max() -> String {
     std::env::var("BACKPLANE_SLICE_SWAP_MAX").ok().filter(|v| valid_size(v)).unwrap_or_else(|| "512M".into())
 }
-/// Per-scope throttling threshold (`MemoryHigh`): 85% of `scope_max()`.
-pub fn scope_high() -> Option<String> { high_from_max(&scope_max()) }
+/// Per-scope throttling threshold (`MemoryHigh`): only with `BACKPLANE_SCOPE_MEM_HIGH=1`, then 85% of `scope_max()`; by default none,
+/// for the same reason as `slice_high` (each scope is watched by oomd too).
+fn throttle() -> bool { std::env::var("BACKPLANE_SCOPE_MEM_HIGH").map_or(false, |v| v == "1") }
+pub fn scope_high() -> Option<String> { if throttle() { high_from_max(&scope_max()) } else { None } }
 /// "40%", "24G", "512M", "1073741824": what MemoryMax takes (never anything that could be another argument).
 pub fn valid_size(v: &str) -> bool {
     let d = v.trim_end_matches(['%', 'K', 'M', 'G', 'T']);
@@ -142,9 +138,10 @@ pub fn init() {
     let capped = s.as_ref().map_or(false, |s| s.props.iter().any(|p| p.starts_with("MemoryMax=")));
     let high_capped = s.as_ref().map_or(false, |s| s.props.iter().any(|p| p.starts_with("MemoryHigh=")));
     if on {
-        let (sh, sm, sw) = (slice_high(), slice_max(), slice_swap_max());
+        let (sh, sm, sw) = (slice_high().unwrap_or_else(|| "infinity".into()), slice_max(), slice_swap_max());
         let mut sp = vec!["--user".to_string(), "set-property".into(), "--runtime".into(), slice()];
-        if high_capped { sp.push(format!("MemoryHigh={sh}")); }
+        // Always set (infinity by default): a runtime MemoryHigh an earlier hub left on the slice would otherwise stay.
+        if high_capped || capped { sp.push(format!("MemoryHigh={sh}")); }
         if capped { sp.push(format!("MemoryMax={sm}")); }
         if props().iter().any(|p| p.starts_with("MemorySwapMax=")) { sp.push(format!("MemorySwapMax={sw}")); }
         if props().iter().any(|p| p.starts_with("ManagedOOMMemoryPressure=")) { sp.push("ManagedOOMMemoryPressure=kill".into()); }
@@ -225,7 +222,7 @@ pub fn wrap(what: &str) -> Option<Vec<String>> {
     if !on() { return None }
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let max = capped().then(scope_max);
-    let high = if high_capped() { max.as_deref().and_then(high_from_max) } else { None };
+    let high = if throttle() && high_capped() { max.as_deref().and_then(high_from_max) } else { None };
     Some(args_with_high(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), max.as_deref(), &slice(), &props()))
 }
 /// The hub's own long-lived helpers, each in a scope of its own outside the hub's (a kill there never stops the hub, and never takes the hub's
@@ -235,7 +232,7 @@ pub fn wrap_helper(what: &str) -> Option<Vec<String>> {
     if !on() { return None }
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (slice, max) = helper_cap(what);
-    let high = if high_capped() && capped() { high_from_max(&max) } else { None };
+    let high = if throttle() && high_capped() && capped() { high_from_max(&max) } else { None };
     Some(args_with_high(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), capped().then_some(max.as_str()), &slice, &props()))
 }
 pub fn helper_cap(what: &str) -> (String, String) {
@@ -268,7 +265,7 @@ pub fn cap_job(pid: u32, what: &str) {
 pub fn watch_helper(pid: u32, what: &'static str) { watch_as(pid, Some(what), move |w| eprintln!("memscope: {w}")) }
 /// systemd-run's arguments for a scope with every property (a current systemd).
 pub fn args(what: &str, hub: u32, n: u64, max: &str, slice: &str) -> Vec<String> {
-    let high = high_from_max(max);
+    let high = if throttle() { high_from_max(max) } else { None };
     args_with_high(what, hub, n, high.as_deref(), Some(max), slice, &WANTED.map(String::from))
 }
 /// ... with only `props` (those this systemd takes) and the cap `max` when it takes MemoryMax.
@@ -409,11 +406,17 @@ mod tests {
         assert_eq!(a.last().map(String::as_str), Some("--"), "the command follows");
         for want in [
             "--scope", "--collect", "--slice=bpagent.slice", "--unit=bp-work-7-3",
-            "MemoryHigh=34%", "MemoryMax=40%", "MemorySwapMax=512M",
+            "MemoryMax=40%", "MemorySwapMax=512M",
             "OOMPolicy=continue", "ManagedOOMPreference=none", "ManagedOOMMemoryPressure=kill",
         ] {
             assert!(a.iter().any(|x| x == want), "{want} in {a:?}");
         }
+        // No MemoryHigh throttle under oomd's pressure watch by default: page cache over it throttles every task and oomd kills a bystander.
+        if std::env::var_os("BACKPLANE_SCOPE_MEM_HIGH").is_none() {
+            assert!(!a.iter().any(|x| x.starts_with("MemoryHigh=")), "no MemoryHigh in {a:?}");
+            assert_eq!(scope_high(), None);
+        }
+        if std::env::var_os("BACKPLANE_SLICE_MEM_HIGH").is_none() { assert_eq!(slice_high(), None); }
     }
     #[test] fn dynamic_slice_headroom_reserves_os_memory_and_scales_across_machines() {
         const G: u64 = 1 << 30;
