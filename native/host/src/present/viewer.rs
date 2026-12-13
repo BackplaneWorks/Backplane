@@ -12,7 +12,7 @@ fn drawing(kind: &str) -> bool { matches!(kind, "board" | "schematic" | "3d" | "
 /// Mech's listing: every SolidCraft CAD/3D file under the root's source folders (`mech/`, `cad/`, `extra/`) and build folders
 /// (`build/`, `out/`, `dist/`), as paths from the root, in the catalog's order: assemblies, sub-assemblies, parts, models, broken
 /// designs, then exports and build outputs (solidcraft/catalog.rs reads each design's links to tell them apart).
-pub fn mech_parts(root: &str) -> Vec<String> { crate::solidcraft::catalog::scan(root).rels() }
+pub fn mech_parts(root: &str) -> Vec<String> { crate::solidcraft::catalog::scan_arc(root).rels() }
 fn stem(p: &str) -> String { let f = p.rsplit('/').next().unwrap_or(p); f.rsplit_once('.').map_or(f, |x| x.0).to_string() }
 /// Mech.is_asm / Mech.default for a listing with no catalog (another machine's): an assembly by its name ("assembl" in it or ending "-asm"), else the first.
 fn default_part(ps: &[String]) -> Option<&String> {
@@ -23,18 +23,42 @@ pub fn mech_primary(root: &str) -> String {
     if root.is_empty() { return String::new() }
     std::fs::read_to_string(format!("{root}/.backplane.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("mech").and_then(Value::as_str).map(str::to_string)).unwrap_or_default()
 }
-/// The file on show here: the one chosen while the listing still has it; else the project's primary; else the top-level assembly the
-/// catalog finds holding the most (from the designs' links); else a file named like an assembly, skipping exports, build outputs and
-/// broken designs; else the first. Never a file the listing does not have.
-pub fn mech_pick(root: &str, ps: &[String], chosen: &str) -> Option<String> {
+fn read_mech_manifest(root: &str, far: bool) -> Value {
+    let manifest = std::path::Path::new(root).join(".backplane.json");
+    (!far && !root.is_empty() && manifest.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= 8 << 20))
+        .then(|| std::fs::read_to_string(manifest).ok())
+        .flatten()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_default()
+}
+fn manifest_stamp(root: &str) -> Option<(u64, i128)> {
+    if root.is_empty() { return None }
+    let m = std::fs::symlink_metadata(std::path::Path::new(root).join(".backplane.json")).ok()?;
+    if !m.is_file() { return None }
+    let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128);
+    Some((m.len(), t))
+}
+fn mech_pick_with(c: &crate::solidcraft::catalog::Catalog, primary: &str, ps: &[String], chosen: &str) -> Option<String> {
     if let Some(p) = ps.iter().find(|p| p.as_str() == chosen) { return Some(p.clone()) }
-    let c = crate::solidcraft::catalog::scan(root);
-    let primary = mech_primary(root);
     if let Some(p) = ps.iter().find(|p| !primary.is_empty() && p.as_str() == primary) { return Some(p.clone()) }
     if let Some(top) = c.default_rel("").filter(|r| c.get(r).is_some_and(|e| e.role == crate::solidcraft::catalog::Role::Assembly) && ps.contains(r)) { return Some(top) }
     use crate::solidcraft::catalog::Role;
     let own: Vec<String> = ps.iter().filter(|p| !matches!(c.get(p).map(|e| e.role), Some(Role::Export | Role::Variant | Role::Broken))).cloned().collect();
     default_part(&own).or_else(|| default_part(ps)).cloned()
+}
+/// The file on show here: the one chosen while the listing still has it; else the project's primary; else the top-level assembly the
+/// catalog finds holding the most (from the designs' links); else a file named like an assembly, skipping exports, build outputs and
+/// broken designs; else the first. Never a file the listing does not have.
+pub fn mech_pick(root: &str, ps: &[String], chosen: &str) -> Option<String> {
+    if let Some(p) = ps.iter().find(|p| p.as_str() == chosen) { return Some(p.clone()) }
+    let c = crate::solidcraft::catalog::scan_arc(root);
+    let primary = mech_primary(root);
+    mech_pick_with(&c, &primary, ps, chosen)
+}
+fn mech_back_with(m: &mut Value, c: &crate::solidcraft::catalog::Catalog, ps: &[String], prev: &str) {
+    if m["role"] != "broken" || prev.is_empty() || m["rel"] == prev || !ps.iter().any(|p| p == prev) { return }
+    if c.get(prev).is_some_and(|e| e.role == crate::solidcraft::catalog::Role::Broken) { return }
+    m["back"] = json!({"value": prev, "label": stem(prev)});
 }
 /// The part on show: the one chosen (`@mech.part:<thread>`) while the listing still has it, else the default.
 /// The Mech page's picture of the project's CAD files (`viewer.mech`, and `mech.catalog` for Web and the phones): every file as a
@@ -45,30 +69,24 @@ pub fn mech_pick(root: &str, ps: &[String], chosen: &str) -> Option<String> {
 /// A design that does not open: the way back (`back`: the file shown before it, when that one is still listed and opens).
 pub fn mech_back(m: &mut Value, root: &str, ps: &[String], prev: &str) {
     if m["role"] != "broken" || prev.is_empty() || m["rel"] == prev || !ps.iter().any(|p| p == prev) { return }
-    let c = crate::solidcraft::catalog::scan(root);
-    if c.get(prev).is_some_and(|e| e.role == crate::solidcraft::catalog::Role::Broken) { return }
-    m["back"] = json!({"value": prev, "label": stem(prev)});
+    let c = crate::solidcraft::catalog::scan_arc(root);
+    mech_back_with(m, &c, ps, prev);
 }
-pub fn mech_json(root: &str, sel: &str, ps: &[String], chosen: &str) -> Value {
+fn mech_json_with(root: &str, sel: &str, c: &crate::solidcraft::catalog::Catalog, config: &Value, ps: &[String], chosen: &str) -> Value {
     use crate::solidcraft::catalog::{self, Role};
-    let c = if sel.contains('~') { catalog::Catalog::default() } else { catalog::scan(root) };
-    let cur = mech_pick(root, ps, chosen);
+    let primary_raw = config.get("mech").and_then(Value::as_str).unwrap_or("");
+    let cur = mech_pick_with(c, primary_raw, ps, chosen);
     // The shelf is a projection of the catalog, never a new file source.
     // Unknown paths in a project manifest cannot add files or grant access.
-    let manifest = std::path::Path::new(root).join(".backplane.json");
-    let config = (!sel.contains('~') && !root.is_empty() &&
-            manifest.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= 8 << 20))
-        .then(|| std::fs::read_to_string(manifest).ok())
-        .flatten().and_then(|s| serde_json::from_str::<Value>(&s).ok()).unwrap_or_default();
     let extra: std::collections::HashSet<&str> = config["mechShow"].as_array().into_iter()
         .flatten().filter_map(Value::as_str).take(128).collect();
     let primary = config["mech"].as_str().filter(|v| ps.iter().any(|p| p == v));
     let assembly = |p:&str| c.get(p).is_some_and(|e| e.role == Role::Assembly);
     let fallback = if primary.is_none() && !ps.iter().any(|p| assembly(p)) {
-        mech_pick(root,ps,"")
+        mech_pick_with(c, primary_raw, ps, "")
     } else { None };
     let row = |p: &str| -> Value {
-        let mut r = match c.get(p) { Some(e) => catalog::entry_json(&c, e), None => {
+        let mut r = match c.get(p) { Some(e) => catalog::entry_json(c, e), None => {
             let label = stem(p); json!({"value": p, "label": label, "file": crate::files::fm::last(p), "dir": p.rsplit_once('/').map_or("", |x| x.0), "role": "file", "kind": "File", "icon": "box", "group": "Files", "note": "", "error": "", "links": [], "usedBy": [], "exportOf": "", "instances": 0, "bytes": 0}) } };
         let o = r.as_object_mut().unwrap();
         o.insert("onShelf".into(), json!(assembly(p) || primary == Some(p) || extra.contains(p) || fallback.as_deref() == Some(p)));
@@ -78,7 +96,7 @@ pub fn mech_json(root: &str, sel: &str, ps: &[String], chosen: &str) -> Value {
     };
     // each part downloads as its file (files/share.rs streams `/files/get`, ranged, to a client on any machine)
     let chips: Vec<Value> = ps.iter().map(|p| row(p)).collect();
-    let mut groups = catalog::groups_json(&c);
+    let mut groups = catalog::groups_json(c);
     let unlisted = ps.iter().filter(|p| c.get(p).is_none()).count();
     if unlisted > 0 { groups.insert(0, json!({"label": "Files", "role": "file", "folded": false, "count": unlisted})); }
     let (say, note) = if root.is_empty() { ("Loading…", "") }
@@ -93,10 +111,157 @@ pub fn mech_json(root: &str, sel: &str, ps: &[String], chosen: &str) -> Value {
         "down": cur.as_deref().map(|p| down_url(sel, p, false)).unwrap_or_default(), "downName": cur.as_deref().map(crate::files::fm::last).unwrap_or_default(),
         "role": e.map_or("file", |e| e.role.key()), "kind": e.map_or("File", |e| e.role.label()), "icon": e.map_or("box", |e| e.role.icon()), "info": e.map(|e| e.note()).unwrap_or_default(),
         "trail": cur.as_deref().map(|p| c.trail(p).iter().map(|t| named(t)).collect::<Vec<_>>()).unwrap_or_default(),
-        "links": e.map(|e| catalog::entry_json(&c, e)["links"].clone()).unwrap_or(json!([])),
+        "links": e.map(|e| catalog::entry_json(c, e)["links"].clone()).unwrap_or(json!([])),
         "usedBy": e.map(|e| e.used_by.iter().map(|u| named(u)).collect::<Vec<_>>()).unwrap_or_default(),
         "exportOf": e.map(|e| e.export_of.clone()).unwrap_or_default(),
-        "groups": groups, "summary": catalog::summary(&c), "single": ps.len() == 1, "truncated": c.truncated})
+        "groups": groups, "summary": catalog::summary(c), "single": ps.len() == 1, "truncated": c.truncated})
+}
+pub fn mech_json(root: &str, sel: &str, ps: &[String], chosen: &str) -> Value {
+    let far = sel.contains('~');
+    let empty;
+    let c_arc;
+    let c: &crate::solidcraft::catalog::Catalog = if far {
+        empty = crate::solidcraft::catalog::Catalog::default();
+        &empty
+    } else {
+        c_arc = crate::solidcraft::catalog::scan_arc(root);
+        &c_arc
+    };
+    let config = read_mech_manifest(root, far);
+    mech_json_with(root, sel, c, &config, ps, chosen)
+}
+/// Deferred `shown.thread.viewer.mech` (and any `shown.thread.viewer.tiles.<id>.mech` sharing the
+/// exact same value) held as an `Arc<Value>` with a monotonic ID so `present.timeline` avoids
+/// deep-cloning 1,800+ CAD entries and `view.delta` skips unchanged `viewer.mech` in O(1).
+#[derive(Clone, Debug)]
+pub struct DeferredViewerMech {
+    pub id: u64,
+    pub value: std::sync::Arc<Value>,
+    pub tile_ids: Vec<String>,
+}
+
+const MECH_CACHE_CAP: usize = 16;
+static NEXT_MECH_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Clone, PartialEq, Eq)]
+enum MechCacheKey {
+    Local {
+        cat_gen: u64,
+        root: String,
+        sel: String,
+        chosen: String,
+        prev: String,
+        manifest: Option<(u64, i128)>,
+        extra_chosen: bool,
+    },
+    Far {
+        root: String,
+        sel: String,
+        ps: Vec<String>,
+        chosen: String,
+        prev: String,
+    },
+}
+
+#[derive(Clone)]
+struct CachedMech {
+    key: MechCacheKey,
+    mech_id: u64,
+    want: String,
+    rel: String,
+    has_parts: bool,
+    rel_in_parts: bool,
+    value: std::sync::Arc<Value>,
+}
+
+fn mech_page_cache() -> &'static std::sync::Mutex<Vec<CachedMech>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<CachedMech>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn cached_mech_page(root: &str, sel: &str, chosen: &str, prev: &str) -> CachedMech {
+    let far = sel.contains('~');
+    let (key, cat_opt, far_ps) = if far {
+        let ps = parts_of(root, sel, chosen);
+        (
+            MechCacheKey::Far {
+                root: root.to_string(),
+                sel: sel.to_string(),
+                ps: ps.clone(),
+                chosen: chosen.to_string(),
+                prev: prev.to_string(),
+            },
+            None,
+            Some(ps),
+        )
+    } else {
+        let (cat_gen, cat) = crate::solidcraft::catalog::scan_arc_swr(root);
+        let extra_chosen = !chosen.is_empty()
+            && is_model(chosen)
+            && cat.get(chosen).is_none()
+            && std::path::Path::new(&abs_of(root, chosen)).is_file();
+        (
+            MechCacheKey::Local {
+                cat_gen,
+                root: root.to_string(),
+                sel: sel.to_string(),
+                chosen: chosen.to_string(),
+                prev: prev.to_string(),
+                manifest: manifest_stamp(root),
+                extra_chosen,
+            },
+            Some(cat),
+            None,
+        )
+    };
+    {
+        let mut g = mech_page_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = g.iter().position(|e| e.key == key) {
+            if pos > 0 {
+                let item = g.remove(pos);
+                g.insert(0, item);
+            }
+            return g[0].clone();
+        }
+    }
+    let empty;
+    let (c, ps): (&crate::solidcraft::catalog::Catalog, Vec<String>) = if let Some(ref cat) = cat_opt {
+        let mut ps = cat.rels();
+        if matches!(key, MechCacheKey::Local { extra_chosen: true, .. }) {
+            ps.insert(0, chosen.to_string());
+        }
+        (cat.as_ref(), ps)
+    } else {
+        empty = crate::solidcraft::catalog::Catalog::default();
+        (&empty, far_ps.unwrap_or_default())
+    };
+    let config = read_mech_manifest(root, far);
+    let primary_raw = config.get("mech").and_then(Value::as_str).unwrap_or("");
+    let (want, _) = mech_want_with(root, c, primary_raw, &ps, chosen);
+    let mut m = mech_json_with(root, sel, c, &config, &ps, chosen);
+    mech_back_with(&mut m, c, &ps, prev);
+    let rel = s(&m, "rel").to_string();
+    let has_parts = !ps.is_empty();
+    let rel_in_parts = !rel.is_empty() && ps.iter().any(|p| p == &rel);
+    let mech_id = NEXT_MECH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let built = CachedMech {
+        key,
+        mech_id,
+        want,
+        rel,
+        has_parts,
+        rel_in_parts,
+        value: std::sync::Arc::new(m),
+    };
+    let mut g = mech_page_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pos) = g.iter().position(|e| e.key == built.key) {
+        g.remove(pos);
+    }
+    g.insert(0, built.clone());
+    if g.len() > MECH_CACHE_CAP {
+        g.truncate(MECH_CACHE_CAP);
+    }
+    built
 }
 /// A model's path as Mech keeps it: from the root with `/` when it is under the root (either separator, as Windows writes it), else as given (absolute).
 pub fn rel_in(root: &str, p: &str) -> String {
@@ -145,6 +310,9 @@ fn parts_in_listing(t: &str) -> Vec<String> {
     let mut v: Vec<String> = t.lines().filter_map(|l| { let mut it = l.splitn(3, '\t'); let (k, _, n) = (it.next()?, it.next()?, it.next()?);
         (k != "d" && !n.starts_with('.') && is_model(n)).then(|| format!("mech/{n}")) }).collect();
     v.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes())); v
+}
+fn mech_want_with(root: &str, c: &crate::solidcraft::catalog::Catalog, primary: &str, ps: &[String], chosen: &str) -> (String, String) {
+    match mech_pick_with(c, primary, ps, chosen) { Some(p) if !root.is_empty() => { let a = abs_of(root, &p); (format!("2|{root}|{a}"), a) }, _ => (String::new(), String::new()) }
 }
 fn mech_want(root: &str, ps: &[String], chosen: &str) -> (String, String) {
     match mech_pick(root, ps, chosen) { Some(p) if !root.is_empty() => { let a = abs_of(root, &p); (format!("2|{root}|{a}"), a) }, _ => (String::new(), String::new()) }
@@ -1137,6 +1305,12 @@ fn files_page(st: &State, root: &str, sel: &str, dir: &str) -> Value {
     if !far && !root.is_empty() { listing["localRoot"] = json!(root); }
     listing
 }
+const MD_FILE_CACHE_CAP: usize = 16;
+fn md_file_cache() -> &'static std::sync::Mutex<Vec<((String, i128, u64), std::sync::Arc<Vec<Value>>)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<((String, i128, u64), std::sync::Arc<Vec<Value>>)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
 /// File.json: an opened image, PDF or note: its name, its kind, where the hub serves it (`/img` takes an absolute path).
 fn file_page(kind: &str, abs: &str) -> Value {
     let name = crate::files::fm::last(abs);
@@ -1144,11 +1318,38 @@ fn file_page(kind: &str, abs: &str) -> Value {
     // a Markdown note is sent as a document's nodes (md/doc.rs: GitHub's Markdown, its pictures beside it), so the clients draw it rendered; plain text stays the client's to fetch
     let l = abs.to_ascii_lowercase();
     if kind == "text" && (l.ends_with(".md") || l.ends_with(".markdown")) {
-        use std::io::Read;
-        let mut b = Vec::new();
-        if std::fs::File::open(abs).map(|f| f.take(256 << 10).read_to_end(&mut b)).is_ok() {
-            let base = crate::md::doc::Base::for_file(std::path::Path::new(abs));
-            v["blocks"] = Value::Array(crate::md::nodes_json(&crate::md::doc::render(&String::from_utf8_lossy(&b), &base)));
+        if let Ok(meta) = std::fs::metadata(abs) {
+            let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128);
+            let key = (abs.to_string(), mtime, meta.len());
+            let cached = {
+                let mut g = md_file_cache().lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(pos) = g.iter().position(|(k, _)| k == &key) {
+                    if pos > 0 {
+                        let item = g.remove(pos);
+                        g.insert(0, item);
+                    }
+                    Some(std::sync::Arc::clone(&g[0].1))
+                } else {
+                    None
+                }
+            };
+            if let Some(blocks) = cached {
+                v["blocks"] = Value::Array((*blocks).clone());
+            } else {
+                use std::io::Read;
+                let mut b = Vec::new();
+                if std::fs::File::open(abs).map(|f| f.take(256 << 10).read_to_end(&mut b)).is_ok() {
+                    let base = crate::md::doc::Base::for_file(std::path::Path::new(abs));
+                    let blocks = std::sync::Arc::new(crate::md::nodes_json(&crate::md::doc::render(&String::from_utf8_lossy(&b), &base)));
+                    {
+                        let mut g = md_file_cache().lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(pos) = g.iter().position(|(k, _)| k == &key) { g.remove(pos); }
+                        g.insert(0, (key, std::sync::Arc::clone(&blocks)));
+                        if g.len() > MD_FILE_CACHE_CAP { g.truncate(MD_FILE_CACHE_CAP); }
+                    }
+                    v["blocks"] = Value::Array((*blocks).clone());
+                }
+            }
         }
     }
     v
@@ -1220,6 +1421,7 @@ pub struct RailSources {
     docs: Value,
     root_sheet: String,
     newest: Option<(std::path::PathBuf, std::time::SystemTime)>,
+    backends: crate::files::kicad::project::Backends,
 }
 
 const ROOT_SCAN_TTL: std::time::Duration = std::time::Duration::from_secs(5);
@@ -1305,7 +1507,7 @@ fn scan_root_uncached(root: &str) -> CachedRootScan {
     let files = crate::files::kicad::project::read(root);
     let newest = crate::files::kicad::gerber::newest_set(std::path::Path::new(root))
         .map(|(rel, time)| (std::path::Path::new(root).join(rel), time));
-    let mech = !mech_parts(root).is_empty();
+    let mech = crate::solidcraft::catalog::has_any_cad(root);
     let backends = crate::files::kicad::project::backends(root);
     let extra_dirs = extra_dirs_for(root, &files, &newest);
     let stamp = root_stamp(root, &extra_dirs);
@@ -1325,8 +1527,10 @@ fn cached_root_scan(root: &str) -> RootScan {
     {
         let mut guard = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = guard.get_mut(root) {
-            if entry.backend_gen == bgen && entry.stamp == root_stamp(root, &entry.extra_dirs) {
-                if entry.at.elapsed() >= ROOT_SCAN_TTL && !entry.refreshing {
+            if entry.backend_gen == bgen {
+                let stale = entry.at.elapsed() >= ROOT_SCAN_TTL
+                    || entry.stamp != root_stamp(root, &entry.extra_dirs);
+                if stale && !entry.refreshing {
                     entry.refreshing = true;
                     spawn_refresh = true;
                 }
@@ -1361,6 +1565,11 @@ pub(crate) fn clear_rail_sources_cache() {
     root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
+#[cfg(test)]
+pub(crate) fn forget_root_scan(root: &str) {
+    root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(root);
+}
+
 pub fn rail_sources(root: &str) -> RailSources {
     prof!("present.viewer.sources");
     rail_sources_for(root, "", "", "", "")
@@ -1375,7 +1584,7 @@ fn working_file(file: &str) -> &str {
 fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &str) -> RailSources {
     use std::path::Path;
     if root.is_empty() { return RailSources::default(); }
-    let RootScan { files, newest, mech, .. } = cached_root_scan(root);
+    let RootScan { files, newest, mech, backends } = cached_root_scan(root);
     let file = working_file(file);
     let board_path = if matches!(kind,"board"|"3d") && !file.is_empty() { file } else if selected.is_empty() { &files.pcb } else { selected };
     let root_sheet = if selected.is_empty() || files.sch.to_ascii_lowercase().ends_with(".schdoc") {
@@ -1397,6 +1606,7 @@ fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &
         mech, gerbers: newest.is_some(), newest,
         altium: crate::files::kicad::project::is_altium(&files),
         pcb: files.pcb, sch: files.sch, gerber_set,
+        backends,
     }
 }
 
@@ -1417,6 +1627,13 @@ fn pane_empty(kind: &str, sources: &RailSources) -> Option<(&'static str, &'stat
 
 /// `thread.viewer`: the idle template with the page the thread's viewer has open. None for a page not ported.
 pub fn viewer_json(st: &State, template: &Value, session: &Value) -> Option<Value> {
+    viewer_json_with_defer(st, template, session, false).map(|(v, _)| v)
+}
+
+/// Like `viewer_json`, but when `defer_mech` is true and the Mech page is open, elides `viewer.mech`
+/// (and any `viewer.tiles.<id>.mech` sharing the same object) as `Value::Null` placeholders and
+/// returns `Some(DeferredViewerMech)` backed by the cached `Arc<Value>`.
+pub fn viewer_json_with_defer(st: &State, template: &Value, session: &Value, defer_mech: bool) -> Option<(Value, Option<DeferredViewerMech>)> {
     let sel = s(session, "sel");
     // the rail's Simulation entry (desktop: KiCad's Simulator in the pane), whatever page is on show: the frame it opens, where this
     // hub's KiCad embeds it and the thread's project has a schematic (kicad/embed.rs rail_simulation); absent otherwise, and for
@@ -1430,7 +1647,8 @@ pub fn viewer_json(st: &State, template: &Value, session: &Value) -> Option<Valu
         rail_sources_for(&root, &chosen_board(drafts, sel, &root), kind, draft("@view.file"), draft("@view.sheet"))
     } else { RailSources::default() });
     let mut shown = ShownGerbers::default();
-    let mut v = viewer_page(st, template, session, &root, || &*sources, &mut shown)?;
+    let (mut v, cached_mech) = viewer_page(st, template, session, &root, || &*sources, &mut shown, defer_mech)?;
+    let mut deferred_mech_tiles: Vec<String> = Vec::new();
     // Follow agent: the thread's setting and the last edit's focus (the phones read the same; kicad/follow.rs)
     if !sel.is_empty() && !sel.contains('~') && v["open"].as_str().is_some_and(|o| matches!(o, "board" | "schematic" | "split")) {
         if let Some(o) = v.as_object_mut() { o.insert("follow".into(), crate::files::kicad::follow::picture(sel)); }
@@ -1448,7 +1666,7 @@ pub fn viewer_json(st: &State, template: &Value, session: &Value) -> Option<Valu
         if sources.altium { v["cad"] = json!("altium"); }
         else if circuit_source(&sources.pcb) || circuit_source(&sources.sch) { v["cad"] = json!("tscircuit"); }
         if !root.is_empty() {
-            let eb = cached_root_scan(&root).backends;
+            let eb = &sources.backends;
             if eb.available.len() > 1 {
                 v["edaBackends"] = json!(eb.available);
                 v["edaActive"] = json!(eb.active);
@@ -1524,7 +1742,7 @@ pub fn viewer_json(st: &State, template: &Value, session: &Value) -> Option<Valu
                 sheet: s(drafts, &format!("@view.sheet:{sel}")),
                 picked_board: &picked_board,
                 picked_sch: &picked_sch,
-                mech_rel: s(&v["mech"], "rel"),
+                mech_rel: cached_mech.as_ref().map(|m| m.rel.as_str()).unwrap_or_else(|| s(&v["mech"], "rel")),
                 files_dir: s(drafts, &format!("@files.dir:{sel}")),
                 default_pcb,
                 default_sch,
@@ -1541,7 +1759,8 @@ pub fn viewer_json(st: &State, template: &Value, session: &Value) -> Option<Valu
             v["splitLimits"] = Value::Object(limits);
         }
         let src_ref = local.then_some(&*sources);
-        v["tiles"] = build_tiles_picture(&active_layout, eff_root, &v, drafts, src_ref, &shown, linked);
+        let mech_ctx = cached_mech.as_ref().map(|cm| (cm, defer_mech));
+        v["tiles"] = build_tiles_picture(&active_layout, eff_root, &v, drafts, src_ref, &shown, linked, mech_ctx, &mut deferred_mech_tiles);
         if had_stored_layout {
             for tile in active_layout.tiles() {
                 let row = &mut v["tiles"][&tile.id];
@@ -1607,9 +1826,13 @@ pub fn viewer_json(st: &State, template: &Value, session: &Value) -> Option<Valu
             }
         }).collect();
         let no_project = st.threads.get(sel).is_some_and(|t| t.project == crate::sidebar::CHATS);
+        let mech_has_parts = cached_mech.as_ref().map_or_else(
+            || v["mech"]["parts"].as_array().is_some_and(|p| !p.is_empty()),
+            |m| m.has_parts,
+        );
         let input = rail::RailInput {
             board: !no_project && sources.board, schematic: !no_project && sources.schematic,
-            mech: !no_project && (sources.mech || v["mech"]["parts"].as_array().is_some_and(|p| !p.is_empty())),
+            mech: !no_project && (sources.mech || mech_has_parts),
             gerbers: !no_project && v["hasGerbers"].as_bool().unwrap_or(sources.gerbers),
             simulation: !no_project && v["simFrame"].is_string(), altium: !no_project && sources.altium,
             no_project, page, diff: !no_project && pages::diff_on(session, sel),
@@ -1621,14 +1844,23 @@ pub fn viewer_json(st: &State, template: &Value, session: &Value) -> Option<Valu
         v["rail"] = rail_val;
         v["has"] = has;
     }
-    if let identity @ Value::Object(_) = header_identity(st, session, &v, &root, &sources, &shown) { v["identity"] = identity; }
-    Some(v)
+    if let identity @ Value::Object(_) = header_identity(st, session, &v, &root, &sources, &shown, cached_mech.as_ref()) { v["identity"] = identity; }
+    let deferred = if defer_mech {
+        cached_mech.map(|cm| DeferredViewerMech {
+            id: cm.mech_id,
+            value: cm.value,
+            tile_ids: deferred_mech_tiles,
+        })
+    } else {
+        None
+    };
+    Some((v, deferred))
 }
 #[path="viewer_identity.rs"]
 mod viewer_identity;
 
 /// Gather source facts for the page, then format them without filesystem access.
-fn header_identity(st: &State, session: &Value, viewer: &Value, root: &str, rail: &RailSources, shown: &ShownGerbers) -> Value {
+fn header_identity(st: &State, session: &Value, viewer: &Value, root: &str, rail: &RailSources, shown: &ShownGerbers, cached_mech: Option<&CachedMech>) -> Value {
     let sel = s(session,"sel");
     let gerbers = viewer["gerbers"] == true;
     let page = if pages::diff_on(session,sel) { "diff" } else if gerbers { "gerbers" } else { s(viewer,"open") };
@@ -1656,14 +1888,21 @@ fn header_identity(st: &State, session: &Value, viewer: &Value, root: &str, rail
     }
     let sources = viewer_identity::Sources { root:&root, board, schematic, root_sheet:&root_sheet,
         has_board:docs["hasBoard"].as_bool(), has_sheet:docs["hasSheet"].as_bool(), has_set:shown.has,
-        file, sheet, directory:draft("@files.dir"), set:&shown.path, made_at:shown.made_at };
+        file, sheet, directory:draft("@files.dir"), set:&shown.path, made_at:shown.made_at,
+        mech_rel: cached_mech.map(|m| m.rel.as_str()).unwrap_or_else(|| s(&viewer["mech"], "rel")) };
     let mut id = viewer_identity::identity(page,viewer,&sources,&|rel| {
         if !historical.is_empty() && historical == rel { return Some(true) }
         if page == "gerbers" { return shown.has }
         if docs["board"] == rel { return docs["hasBoard"].as_bool() }
         if docs["sheet"] == rel { return docs["hasSheet"].as_bool() }
         if far { return super::identity_context::far_exists(sel,rel) }
-        if page == "mech" { return Some(viewer["mech"]["parts"].as_array()?.iter().any(|p| p["value"] == rel)) }
+        if page == "mech" {
+            if let Some(cm) = cached_mech {
+                if cm.rel == rel { return Some(cm.rel_in_parts) }
+                return Some(cm.value["parts"].as_array()?.iter().any(|p| p["value"] == rel));
+            }
+            return Some(viewer["mech"]["parts"].as_array()?.iter().any(|p| p["value"] == rel))
+        }
         if page == "files" { return (viewer["files"]["ready"] == true).then(|| viewer["files"]["error"] == "") }
         // fm-open checked the local file when it selected this preview.
         if matches!(page, "text" | "image" | "pdf") { return Some(viewer["file"]["name"].is_string()) }
@@ -2745,6 +2984,7 @@ fn tile_identity(
     sources: Option<&RailSources>,
     shown: &ShownGerbers,
     source_missing: bool,
+    mech_rel: &str,
 ) -> Value {
     use super::layout::PageKind;
     let is_gvb = tile.kind == PageKind::Board
@@ -2775,6 +3015,7 @@ fn tile_identity(
         has_set: if source_missing && page == "gerbers" { Some(false) } else { shown.has.or_else(|| sources.map(|s| s.gerbers)) },
         set: if page == "gerbers" { rel } else { "" },
         made_at: if source_missing { None } else { made_at },
+        mech_rel,
     };
     let mut id = viewer_identity::identity(page, viewer, &id_sources, &|r| {
         if r.is_empty() || source_missing { return Some(false) }
@@ -2827,6 +3068,8 @@ fn build_tiles_picture(
     sources: Option<&RailSources>,
     shown: &ShownGerbers,
     linked: bool,
+    mech_ctx: Option<(&CachedMech, bool)>,
+    deferred_mech_tiles: &mut Vec<String>,
 ) -> Value {
     use super::layout::{self, PageKind};
     let mut map = serde_json::Map::new();
@@ -2937,8 +3180,22 @@ fn build_tiles_picture(
             }
         }
         if tile.kind == PageKind::Mech {
-            if viewer["mech"].is_object() && s(&viewer["mech"], "rel") == tile.source {
-                o.insert("mech".into(), viewer["mech"].clone());
+            let matches_viewer_mech = if let Some((cm, _)) = mech_ctx {
+                cm.rel == tile.source
+            } else {
+                viewer["mech"].is_object() && s(&viewer["mech"], "rel") == tile.source
+            };
+            if matches_viewer_mech {
+                if let Some((cm, defer)) = mech_ctx {
+                    if defer {
+                        o.insert("mech".into(), Value::Null);
+                        deferred_mech_tiles.push(tile.id.clone());
+                    } else {
+                        o.insert("mech".into(), (*cm.value).clone());
+                    }
+                } else {
+                    o.insert("mech".into(), viewer["mech"].clone());
+                }
             } else {
                 o.insert("mech".into(), json!({"rel": tile.source, "name": stem(&tile.source)}));
             }
@@ -2980,7 +3237,8 @@ fn build_tiles_picture(
                 }
             }
         }
-        o.insert("identity".into(), tile_identity(tile, root, viewer, sources, shown, source_missing));
+        let tile_mech_rel = mech_ctx.map(|(cm, _)| cm.rel.as_str()).unwrap_or_else(|| s(&viewer["mech"], "rel"));
+        o.insert("identity".into(), tile_identity(tile, root, viewer, sources, shown, source_missing, tile_mech_rel));
         map.insert(tile.id.clone(), Value::Object(o));
     }
     Value::Object(map)
@@ -3632,39 +3890,39 @@ fn panel_scope(project: &str, versions: &str) -> Value {
     }
     panels
 }
-fn viewer_page<'a>(st: &State, template: &Value, session: &Value, root: &str, sources: impl FnOnce() -> &'a RailSources, shown: &mut ShownGerbers) -> Option<Value> {
+fn viewer_page<'a>(st: &State, template: &Value, session: &Value, root: &str, sources: impl FnOnce() -> &'a RailSources, shown: &mut ShownGerbers, defer_mech: bool) -> Option<(Value, Option<CachedMech>)> {
     let sel = s(session, "sel");
     let kind = s(&session["drafts"], &format!("@view:{sel}"));
     // a panel the helper opened (Diff, Files, Mech, Review: view.kind/view.path in the info, panel on) is the helper's page, not an idle viewer
     let info = &session["info"];
     // Diff and Review are pages.rs's: the thread carries their object beside the viewer
     match pages::kind_of(session, sel) {
-        "diff" => return Some(template.clone()),
+        "diff" => return Some((template.clone(), None)),
         "review" => {
             let mut v = template.clone(); let o = v.as_object_mut()?;
             o.insert("open".into(), json!("review")); o.insert("review".into(), pages::review_json(session, sel));
             let chips: Vec<Value> = [("Board", "board"), ("Schematic", "schematic"), ("3D", "3d"), ("Mech", "mech"), ("Files", "files"), ("Review", "review")].iter().map(|(l, val)| json!({"label": l, "value": val, "on": *val == "review"})).collect();
             o.insert("choices".into(), Value::Array(chips));
-            return Some(v);
+            return Some((v, None));
         }
         _ => {}
     }
     // (the session's `panel` alone is no page: it stays on from another thread's Diff when a new thread is made or another one picked, and this thread has nothing open)
     if !s(info, &format!("view.kind:{sel}")).is_empty() || !s(info, &format!("view.path:{sel}")).is_empty() { return None }
-    if kind.is_empty() { return Some(template.clone()) }
+    if kind.is_empty() { return Some((template.clone(), None)) }
     if !shows(kind) || !simple(st, session, sel) { return None }
     let sources = sources();
+    let mut cached_mech: Option<CachedMech> = None;
     let mut v = match kind {
         // Mech: the part on show as a 3D model (View.want: "2|<root>|<abs part>"), the parts as chips (Mech.json)
         "mech" => {
-            let chosen = s(&session["drafts"], &format!("@mech.part:{sel}")).to_string();
-            let ps = parts_of(root, sel, &chosen);
-            let (want, _) = mech_want(root, &ps, &chosen);
+            let chosen = s(&session["drafts"], &format!("@mech.part:{sel}"));
+            let prev = s(&session["drafts"], &format!("@mech.prev:{sel}"));
+            let cm = cached_mech_page(root, sel, chosen, prev);
             let mut v = template.clone(); let o = v.as_object_mut()?;
-            o.insert("open".into(), json!("mech")); o.insert("key".into(), json!(want));
-            let mut m = mech_json(root, sel, &ps, &chosen);
-            mech_back(&mut m, root, &ps, s(&session["drafts"], &format!("@mech.prev:{sel}")));
-            o.insert("mech".into(), m);
+            o.insert("open".into(), json!("mech")); o.insert("key".into(), json!(cm.want));
+            o.insert("mech".into(), if defer_mech { Value::Null } else { (*cm.value).clone() });
+            cached_mech = Some(cm);
             v
         }
         // Split (Split.*): the schematic, the board and its 3D model, each a page of its own
@@ -3726,7 +3984,7 @@ fn viewer_page<'a>(st: &State, template: &Value, session: &Value, root: &str, so
     let chips: Vec<Value> = [("Board", "board"), ("Schematic", "schematic"), ("3D", "3d"), ("Gerbers", "gerbers"), ("Mech", "mech"), ("Files", "files"), ("Review", "review")].iter()
         .filter(|(_, val)| *val != "gerbers" || tab == "gerbers").map(|(l, val)| json!({"label": l, "value": val, "on": *val == tab})).collect();
     v.as_object_mut()?.insert("choices".into(), Value::Array(chips));
-    Some(v)
+    Some((v, cached_mech))
 }
 
 #[cfg(test)]
@@ -4551,6 +4809,7 @@ mod tests {
         assert_eq!(o.patch["drafts"][format!("@view.gerbers:{th}")], "");
         // a project with no fab output: Gerbers opens its empty state instead of refusing with PRESENTER_UNAVAILABLE
         std::fs::remove_dir_all(d.join("mfg")).unwrap();
+        forget_root_scan(&root);
         let o_empty = view_action(&st, "h", &session, "gerbers").expect("empty Gerbers page opens");
         assert!(o_empty.before.is_empty(), "nothing to watch when there is no Gerber set");
         let mut s_empty = session.clone(); crate::session::patch::merge(&mut s_empty, &o_empty.patch);
@@ -4623,6 +4882,7 @@ mod tests {
         // schematic only: board & 3d missing, schematic present
         std::fs::write(d.join("p.kicad_pro"), "{}").unwrap();
         let sch = d.join("p.kicad_sch"); std::fs::write(&sch, "(kicad_sch)").unwrap();
+        forget_root_scan(&root);
         assert_eq!(split_pane_empty("schematic", &root, "", &sch.to_string_lossy(), false), None);
         if !crate::files::kicad::project::read(&root).sch.is_empty() {
             assert_eq!(split_pane_empty("schematic", &root, "", "", false), None);
@@ -4630,9 +4890,11 @@ mod tests {
             assert!(split_pane_empty("3d", &root, "", "", false).is_some());
             // board added: all three present
             std::fs::write(d.join("p.kicad_pcb"), "(kicad_pcb)").unwrap();
+            forget_root_scan(&root);
             for k in ["schematic", "board", "3d"] { assert_eq!(split_pane_empty(k, &root, "", "", false), None, "{k}"); }
         } else {
             std::fs::write(d.join("p.kicad_pcb"), "(kicad_pcb)").unwrap();
+            forget_root_scan(&root);
             assert_eq!(split_pane_empty("board", &root, "p.kicad_pcb", "", false), None);
             assert_eq!(split_pane_empty("3d", &root, "p.kicad_pcb", "", false), None);
         }
@@ -4872,15 +5134,40 @@ mod tests {
         );
         assert!(warm_avg_us < cold_us as f64, "cached rail_sources ({warm_avg_us:.1}us) should be faster than cold walk ({cold_us}us)");
 
-        // Adding a mech file invalidates via root/mech mtime immediately.
+        // Adding a mech file triggers stale-while-revalidate background refresh (never blocks caller).
         std::fs::create_dir_all(d.join("mech")).unwrap();
         std::fs::write(d.join("mech/part.sc"), "box(1,1,1)\n").unwrap();
-        let s_mech = rail_sources(&root);
-        assert!(s_mech.mech, "rail_sources must immediately reflect newly added mech/part.sc");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut saw_mech = false;
+        while std::time::Instant::now() < deadline {
+            if rail_sources(&root).mech {
+                saw_mech = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(saw_mech, "rail_sources background refresh must reflect newly added mech/part.sc");
 
-        // Removing the board file is reflected immediately too.
+        // Removing the board file is reflected immediately via working-file check.
         std::fs::remove_file(d.join("board.kicad_pcb")).unwrap();
         let s_nobrd = rail_sources(&root);
         assert!(!s_nobrd.board, "rail_sources must immediately reflect removed board.kicad_pcb");
+    }
+
+    #[test]
+    fn file_page_markdown_cache_hits_and_invalidates() {
+        let d = crate::plat::tmp::dir("viewer-md-cache");
+        let p = d.join("notes.md");
+        let abs = p.to_string_lossy().into_owned();
+        std::fs::write(&p, "# Heading One\n\nSome **bold** text.\n").unwrap();
+        let first = file_page("text", &abs);
+        let second = file_page("text", &abs);
+        assert_eq!(first, second, "cached markdown file_page must match cold render");
+        assert!(first["blocks"].as_array().is_some_and(|b| !b.is_empty()));
+        // Modify file size + content -> cache must invalidate
+        std::fs::write(&p, "# Heading Two\n\nUpdated paragraph with extra content.\n").unwrap();
+        let third = file_page("text", &abs);
+        assert_ne!(first["blocks"], third["blocks"], "changed markdown file must invalidate cache");
+        assert!(third["blocks"].to_string().contains("Heading Two"));
     }
 }

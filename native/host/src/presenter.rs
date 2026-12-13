@@ -7,6 +7,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 pub use crate::present::thread::DeferredEntries;
+pub use crate::present::viewer::DeferredViewerMech;
 
 /// Presenter reply carrying an optional shared `SnapFields` handle when the 14 sidebar fields
 /// were elided from `value["shown"]` (replaced with `Value::Null` placeholders in exact key order)
@@ -17,6 +18,7 @@ pub struct Presented {
     pub snap_bots_in_body: bool,
     pub picker_agents: Option<(u64, Arc<Value>)>,
     pub thread_entries: Option<DeferredEntries>,
+    pub viewer_mech: Option<DeferredViewerMech>,
 }
 
 pub trait Presenter: Send + Sync {
@@ -29,7 +31,7 @@ pub trait Presenter: Send + Sync {
     fn view_presented<'a>(&'a self, params: &'a Value) -> Fut<'a, Presented> {
         Box::pin(async move {
             let value = self.view(params).await?;
-            Ok(Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None })
+            Ok(Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None })
         })
     }
     fn ping(&self) -> Fut<'_, ()>;

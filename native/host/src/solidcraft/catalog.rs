@@ -13,7 +13,7 @@
 //! Reads are cached per file by `(len, mtime)`, so a listing after the first reads only the files that changed; hashes for the stale
 //! check are taken off the caller's thread and land in the next listing.
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, HashMap, HashSet}, io::Read, path::{Path, PathBuf}, sync::{Mutex, OnceLock}};
+use std::{collections::{BTreeMap, HashMap, HashSet}, io::Read, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, OnceLock}};
 
 /// Folders under the root Mech looks into: authored designs, then where builds and extras go.
 pub const SOURCE_DIRS: &[&str] = &["mech", "cad", "extra"];
@@ -99,18 +99,22 @@ pub struct Catalog {
     /// Every folder walked, the root and the CAD folders looked for (absent ones too) with their modification times: a file added,
     /// removed or renamed in any of them changes one, so the cached listing is known stale without walking the files again.
     pub dirs: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+    /// O(1) index from `Entry::rel` to its position in `entries`.
+    by_rel: HashMap<String, usize>,
 }
 impl Catalog {
-    pub fn get(&self, rel: &str) -> Option<&Entry> { self.entries.iter().find(|e| e.rel == rel) }
+    pub fn get(&self, rel: &str) -> Option<&Entry> { self.by_rel.get(rel).and_then(|&i| self.entries.get(i)) }
     pub fn rels(&self) -> Vec<String> { self.entries.iter().map(|e| e.rel.clone()).collect() }
     /// The file Mech opens on when none was chosen: the project's own choice (`.backplane.json` `"mech"`), else the top-level assembly
     /// that holds the most of the project (most files below it, then most instances, then by path), else the first part, else the first file.
     pub fn default_rel(&self, primary: &str) -> Option<String> {
         if !primary.is_empty() { if let Some(e) = self.get(primary) { return Some(e.rel.clone()) } }
-        let reach = |e: &Entry| self.below(&e.rel).len();
-        let mut tops: Vec<&Entry> = self.entries.iter().filter(|e| e.role == Role::Assembly).collect();
-        tops.sort_by(|a, b| reach(b).cmp(&reach(a)).then(b.occurrences.cmp(&a.occurrences)).then(a.rel.as_bytes().cmp(b.rel.as_bytes())));
-        tops.first().map(|e| e.rel.clone())
+        let mut tops: Vec<(usize, &Entry)> = self.entries.iter()
+            .filter(|e| e.role == Role::Assembly)
+            .map(|e| (self.below(&e.rel).len(), e))
+            .collect();
+        tops.sort_by(|(ra, a), (rb, b)| rb.cmp(ra).then(b.occurrences.cmp(&a.occurrences)).then(a.rel.as_bytes().cmp(b.rel.as_bytes())));
+        tops.first().map(|(_, e)| e.rel.clone())
             .or_else(|| self.entries.iter().find(|e| matches!(e.role, Role::SubAssembly | Role::Part | Role::Model)).map(|e| e.rel.clone()))
             .or_else(|| self.entries.first().map(|e| e.rel.clone()))
     }
@@ -311,10 +315,25 @@ pub fn scan_with(root: &Path, wait_hashes: bool) -> Catalog {
         }
     }
     entries.sort_by(|a, b| a.role.cmp(&b.role).then(a.rel.as_bytes().cmp(b.rel.as_bytes())));
-    Catalog { entries, truncated, dirs }
+    let by_rel: HashMap<String, usize> = entries.iter().enumerate().map(|(i, e)| (e.rel.clone(), i)).collect();
+    Catalog { entries, truncated, dirs, by_rel }
 }
 
-type Cached = (std::time::Instant, std::time::SystemTime, Catalog);
+static NEXT_CATALOG_GEN: AtomicU64 = AtomicU64::new(1);
+fn next_catalog_gen() -> u64 { NEXT_CATALOG_GEN.fetch_add(1, Ordering::Relaxed) }
+
+fn empty_catalog_arc() -> Arc<Catalog> {
+    static EMPTY: OnceLock<Arc<Catalog>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::new(Catalog::default())))
+}
+
+struct Cached {
+    at: std::time::Instant,
+    wall: std::time::SystemTime,
+    gen: u64,
+    catalog: Arc<Catalog>,
+    refreshing: bool,
+}
 fn cache() -> &'static Mutex<HashMap<PathBuf, Cached>> { static C: OnceLock<Mutex<HashMap<PathBuf, Cached>>> = OnceLock::new(); C.get_or_init(Default::default) }
 /// Whether a listing taken at `at` still holds: no folder of it changed since, and none had changed so near `at` that a change in the same
 /// clock tick could hide behind an equal time (git's "racily clean" rule).
@@ -322,18 +341,89 @@ fn still(dirs: &Dirs, at: std::time::SystemTime) -> bool {
     let near = std::time::Duration::from_millis(100);
     dirs.iter().all(|(d, t)| dir_time(d) == *t && t.map_or(true, |t| t + near < at))
 }
-/// The root's catalog. The last listing is kept while none of its folders changed (a file added, removed or renamed shows at once) and
-/// for at most two seconds (a design saved in place is read again after that; each design itself only when its size or time changed).
-pub fn scan(root: &str) -> Catalog {
-    if root.is_empty() { return Catalog::default() }
+fn insert_cached(key: PathBuf, wall: std::time::SystemTime, c: Arc<Catalog>) -> (u64, Arc<Catalog>) {
+    let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+    let gen = match g.get(&key) {
+        Some(prev) if prev.catalog.entries == c.entries && prev.catalog.truncated == c.truncated => prev.gen,
+        _ => next_catalog_gen(),
+    };
+    g.insert(key, Cached { at: std::time::Instant::now(), wall, gen, catalog: Arc::clone(&c), refreshing: false });
+    (gen, c)
+}
+/// Stale-while-revalidate catalog lookup for UI/presenter hot paths: returns `(gen, Arc<Catalog>)`
+/// immediately when cached (even if stale, spawning at most one background refresh thread off
+/// `state.read`), and only walks the filesystem synchronously on a cold miss (or after `forget`).
+pub fn scan_arc_swr(root: &str) -> (u64, Arc<Catalog>) {
+    if root.is_empty() { return (0, empty_catalog_arc()) }
     let key = PathBuf::from(root);
-    if let Some((at, wall, c)) = cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        if at.elapsed() < std::time::Duration::from_secs(2) && still(&c.dirs, *wall) { return c.clone() }
+    let mut spawn_refresh = false;
+    {
+        let mut g = cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = g.get_mut(&key) {
+            let fresh = entry.at.elapsed() < std::time::Duration::from_secs(2) && still(&entry.catalog.dirs, entry.wall);
+            if !fresh && !entry.refreshing {
+                entry.refreshing = true;
+                spawn_refresh = true;
+            }
+            let out = (entry.gen, Arc::clone(&entry.catalog));
+            drop(g);
+            if spawn_refresh {
+                let key_bg = key;
+                let _ = std::thread::Builder::new().name("solidcraft-catalog-refresh".into()).spawn(move || {
+                    let wall = std::time::SystemTime::now();
+                    let c = Arc::new(scan_with(&key_bg, false));
+                    insert_cached(key_bg, wall, c);
+                });
+            }
+            return out;
+        }
     }
     let wall = std::time::SystemTime::now();
-    let c = scan_with(&key, false);
-    cache().lock().unwrap_or_else(|e| e.into_inner()).insert(key, (std::time::Instant::now(), wall, c.clone()));
-    c
+    let c = Arc::new(scan_with(&key, false));
+    insert_cached(key, wall, c)
+}
+/// The root's catalog as a shared `Arc<Catalog>`, refreshed synchronously when stale.
+pub fn scan_arc(root: &str) -> Arc<Catalog> {
+    if root.is_empty() { return empty_catalog_arc() }
+    let key = PathBuf::from(root);
+    if let Some(entry) = cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        if entry.at.elapsed() < std::time::Duration::from_secs(2) && still(&entry.catalog.dirs, entry.wall) {
+            return Arc::clone(&entry.catalog);
+        }
+    }
+    let wall = std::time::SystemTime::now();
+    let c = Arc::new(scan_with(&key, false));
+    insert_cached(key, wall, c).1
+}
+/// The root's catalog. The last listing is kept while none of its folders changed (a file added, removed or renamed shows at once) and
+/// for at most two seconds (a design saved in place is read again after that; each design itself only when its size or time changed).
+pub fn scan(root: &str) -> Catalog { (*scan_arc(root)).clone() }
+/// Fast existence check for whether `root` contains any CAD file under `SOURCE_DIRS`/`BUILD_DIRS`.
+/// Uses the cached catalog when fresh, otherwise short-circuits on the first matching CAD file
+/// without parsing `.sc` archives or walking the rest of the tree.
+pub fn has_any_cad(root: &str) -> bool {
+    if root.is_empty() { return false }
+    let key = PathBuf::from(root);
+    if let Some(entry) = cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        if entry.at.elapsed() < std::time::Duration::from_secs(2) && still(&entry.catalog.dirs, entry.wall) {
+            return !entry.catalog.entries.is_empty();
+        }
+    }
+    fn any_in(dir: &Path, depth: usize) -> bool {
+        let Ok(rd) = std::fs::read_dir(dir) else { return false };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') || name == "node_modules" { continue }
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                if depth < DEPTH && any_in(&e.path(), depth + 1) { return true }
+            } else if ft.is_file() && crate::solidcraft::is_cad(&name) {
+                return true;
+            }
+        }
+        false
+    }
+    SOURCE_DIRS.iter().chain(BUILD_DIRS).any(|d| any_in(&key.join(d), 0))
 }
 /// Drops the root's cached listing (a file was written: the next look reads it again).
 pub fn forget(root: &str) { cache().lock().unwrap_or_else(|e| e.into_inner()).remove(Path::new(root)); }
@@ -351,7 +441,7 @@ pub fn describe(root: &str, path: &str) -> Option<Value> {
     if root.is_empty() || path.is_empty() || !crate::solidcraft::is_cad(path) { return None }
     let (r, p) = (root.replace('\\', "/"), path.replace('\\', "/"));
     let rel = p.strip_prefix(&format!("{}/", r.trim_end_matches('/'))).unwrap_or(&p).to_string();
-    let c = scan(root); let e = c.get(&rel)?;
+    let c = scan_arc(root); let e = c.get(&rel)?;
     let mut v = entry_json(&c, e);
     v["trail"] = json!(c.trail(&rel));
     v["missing"] = json!(e.missing()); v["stale"] = json!(e.stale());
@@ -360,7 +450,7 @@ pub fn describe(root: &str, path: &str) -> Option<Value> {
 /// The project's CAD files in brief, for an agent: how many of each kind, the file Mech opens on, the assemblies (top-level and sub) by
 /// path, and every design that does not open with why. Parts, exports and build outputs are counted, not listed.
 pub fn brief(root: &str, primary: &str) -> Value {
-    let c = scan(root);
+    let c = scan_arc(root);
     let of = |r: Role| c.entries.iter().filter(|e| e.role == r).map(|e| e.rel.clone()).collect::<Vec<_>>();
     let n = |r: Role| c.entries.iter().filter(|e| e.role == r).count();
     json!({"summary": summary(&c), "default": c.default_rel(primary), "assemblies": of(Role::Assembly), "subassemblies": of(Role::SubAssembly),

@@ -43,9 +43,9 @@ fn keyed_ref(b: &[Value]) -> bool {
     b.iter().all(|v| ident_ref(v).is_some_and(|id| seen.insert(id)))
 }
 
-/// Context for resolving elided `shown.<key>`, `shown.thread.pickerAgents`, and
-/// `shown.thread.entries` placeholders directly from shared `Arc` handles without deep-cloning
-/// them into every `body`.
+/// Context for resolving elided `shown.<key>`, `shown.thread.pickerAgents`,
+/// `shown.thread.entries`, and `shown.thread.viewer.mech` placeholders directly from
+/// shared `Arc` handles without deep-cloning them into every `body`.
 pub struct SnapDiffCtx<'a> {
     pub old_snap: Option<&'a crate::present::screen::SnapFields>,
     pub new_snap: Option<&'a crate::present::screen::SnapFields>,
@@ -56,6 +56,8 @@ pub struct SnapDiffCtx<'a> {
     pub new_picker_agents: Option<(u64, &'a Value)>,
     pub old_thread_entries: Option<&'a crate::presenter::DeferredEntries>,
     pub new_thread_entries: Option<&'a crate::presenter::DeferredEntries>,
+    pub old_viewer_mech: Option<&'a crate::presenter::DeferredViewerMech>,
+    pub new_viewer_mech: Option<&'a crate::presenter::DeferredViewerMech>,
 }
 
 impl<'a> SnapDiffCtx<'a> {
@@ -65,10 +67,14 @@ impl<'a> SnapDiffCtx<'a> {
             || self.new_picker_agents.is_some()
             || self.old_thread_entries.is_some()
             || self.new_thread_entries.is_some()
+            || self.old_viewer_mech.is_some()
+            || self.new_viewer_mech.is_some()
     }
     #[inline]
     fn has_new_thread_defer(&self) -> bool {
-        self.new_picker_agents.is_some() || self.new_thread_entries.is_some()
+        self.new_picker_agents.is_some()
+            || self.new_thread_entries.is_some()
+            || self.new_viewer_mech.is_some()
     }
 }
 
@@ -89,10 +95,63 @@ fn resolve_snap_val<'a>(
     body_val
 }
 
+fn hydrate_tile_clone(
+    m: &serde_json::Map<String, Value>,
+    vm: &crate::presenter::DeferredViewerMech,
+) -> Value {
+    let mut out = serde_json::Map::with_capacity(m.len());
+    for (k, v) in m {
+        if k == "mech" {
+            out.insert(k.clone(), vm.value.as_ref().clone());
+        } else {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+fn hydrate_tiles_clone(
+    m: &serde_json::Map<String, Value>,
+    vm: &crate::presenter::DeferredViewerMech,
+) -> Value {
+    let mut out = serde_json::Map::with_capacity(m.len());
+    for (k, v) in m {
+        if vm.tile_ids.iter().any(|t| t == k) {
+            if let Some(tm) = v.as_object() {
+                out.insert(k.clone(), hydrate_tile_clone(tm, vm));
+                continue;
+            }
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Value::Object(out)
+}
+
+fn hydrate_viewer_clone(
+    m: &serde_json::Map<String, Value>,
+    vm: &crate::presenter::DeferredViewerMech,
+) -> Value {
+    let mut out = serde_json::Map::with_capacity(m.len());
+    for (k, v) in m {
+        if k == "mech" {
+            out.insert(k.clone(), vm.value.as_ref().clone());
+            continue;
+        } else if k == "tiles" && !vm.tile_ids.is_empty() {
+            if let Some(tm) = v.as_object() {
+                out.insert(k.clone(), hydrate_tiles_clone(tm, vm));
+                continue;
+            }
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Value::Object(out)
+}
+
 fn hydrate_thread_clone(
     m: &serde_json::Map<String, Value>,
     picker_agents: Option<(u64, &Value)>,
     thread_entries: Option<&crate::presenter::DeferredEntries>,
+    viewer_mech: Option<&crate::presenter::DeferredViewerMech>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
     for (k, v) in m {
@@ -106,6 +165,13 @@ fn hydrate_thread_clone(
                 out.insert(k.clone(), te.materialize());
                 continue;
             }
+        } else if k == "viewer" {
+            if let Some(vm) = viewer_mech {
+                if let Some(vo) = v.as_object() {
+                    out.insert(k.clone(), hydrate_viewer_clone(vo, vm));
+                    continue;
+                }
+            }
         }
         out.insert(k.clone(), v.clone());
     }
@@ -118,12 +184,13 @@ fn hydrate_shown_clone(
     bots_in_body: bool,
     picker_agents: Option<(u64, &Value)>,
     thread_entries: Option<&crate::presenter::DeferredEntries>,
+    viewer_mech: Option<&crate::presenter::DeferredViewerMech>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
     for (k, v) in m {
-        if k == "thread" && (picker_agents.is_some() || thread_entries.is_some()) {
+        if k == "thread" && (picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some()) {
             if let Some(tm) = v.as_object() {
-                out.insert(k.clone(), hydrate_thread_clone(tm, picker_agents, thread_entries));
+                out.insert(k.clone(), hydrate_thread_clone(tm, picker_agents, thread_entries, viewer_mech));
                 continue;
             }
         }
@@ -131,6 +198,29 @@ fn hydrate_shown_clone(
         out.insert(k.clone(), val.clone());
     }
     Value::Object(out)
+}
+
+fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'_>>) -> Value {
+    let Some(sc) = snap_ctx else { return n.clone() };
+    let Some(b) = n.as_object() else { return n.clone() };
+    match at {
+        [StepRef::Key("shown")] if sc.new_snap.is_some() || sc.has_new_thread_defer() => {
+            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech)
+        }
+        [StepRef::Key("shown"), StepRef::Key("thread")] if sc.has_new_thread_defer() => {
+            hydrate_thread_clone(b, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech)
+        }
+        [StepRef::Key("shown"), StepRef::Key("thread"), StepRef::Key("viewer")] => {
+            if let Some(vm) = sc.new_viewer_mech { hydrate_viewer_clone(b, vm) } else { n.clone() }
+        }
+        [StepRef::Key("shown"), StepRef::Key("thread"), StepRef::Key("viewer"), StepRef::Key("tiles")] => {
+            if let Some(vm) = sc.new_viewer_mech.filter(|m| !m.tile_ids.is_empty()) { hydrate_tiles_clone(b, vm) } else { n.clone() }
+        }
+        [StepRef::Key("shown"), StepRef::Key("thread"), StepRef::Key("viewer"), StepRef::Key("tiles"), StepRef::Key(tid)] => {
+            if let Some(vm) = sc.new_viewer_mech.filter(|m| m.tile_ids.iter().any(|t| t == tid)) { hydrate_tile_clone(b, vm) } else { n.clone() }
+        }
+        _ => n.clone(),
+    }
 }
 
 fn diff_node<'a>(
@@ -161,6 +251,12 @@ fn diff_node<'a>(
         (Value::Object(a), Value::Object(b)) => {
             let in_shown = matches!(at.as_slice(), [StepRef::Key("shown")]);
             let in_thread = matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("thread")]);
+            let in_viewer = matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("thread"), StepRef::Key("viewer")]);
+            let in_tiles = matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("thread"), StepRef::Key("viewer"), StepRef::Key("tiles")]);
+            let in_tile = match at.as_slice() {
+                [StepRef::Key("shown"), StepRef::Key("thread"), StepRef::Key("viewer"), StepRef::Key("tiles"), StepRef::Key(tid)] => Some(*tid),
+                _ => None,
+            };
             if a.len() == b.len() {
                 let ops_mark = ops.len();
                 let fuel_mark = *fuel;
@@ -258,6 +354,66 @@ fn diff_node<'a>(
                                 _ => {}
                             }
                         }
+                    } else if in_thread && ka == "viewer" {
+                        if let Some(sc) = snap_ctx {
+                            if sc.old_viewer_mech.is_some() || sc.new_viewer_mech.is_some() {
+                                at.push(StepRef::Key(ka.as_str()));
+                                if !diff_node(x, y, at, ops, fuel, &[], Some(sc)) { return false }
+                                at.pop();
+                                continue;
+                            }
+                        }
+                    } else if in_viewer && ka == "mech" {
+                        if let Some(sc) = snap_ctx {
+                            if matches!((sc.old_viewer_mech, sc.new_viewer_mech), (Some(om), Some(nm)) if om.id != 0 && om.id == nm.id) {
+                                continue;
+                            }
+                            let rx = sc.old_viewer_mech.map(|m| m.value.as_ref()).unwrap_or(x);
+                            let ry = sc.new_viewer_mech.map(|m| m.value.as_ref()).unwrap_or(y);
+                            at.push(StepRef::Key(ka.as_str()));
+                            if !diff_node(rx, ry, at, ops, fuel, &[], None) { return false }
+                            at.pop();
+                            continue;
+                        }
+                    } else if in_viewer && ka == "tiles" {
+                        if let Some(sc) = snap_ctx {
+                            if sc.old_viewer_mech.is_some_and(|m| !m.tile_ids.is_empty())
+                                || sc.new_viewer_mech.is_some_and(|m| !m.tile_ids.is_empty())
+                            {
+                                at.push(StepRef::Key(ka.as_str()));
+                                if !diff_node(x, y, at, ops, fuel, &[], Some(sc)) { return false }
+                                at.pop();
+                                continue;
+                            }
+                        }
+                    } else if in_tiles {
+                        if let Some(sc) = snap_ctx {
+                            let tid = ka.as_str();
+                            if sc.old_viewer_mech.is_some_and(|m| m.tile_ids.iter().any(|t| t == tid))
+                                || sc.new_viewer_mech.is_some_and(|m| m.tile_ids.iter().any(|t| t == tid))
+                            {
+                                at.push(StepRef::Key(tid));
+                                if !diff_node(x, y, at, ops, fuel, &[], Some(sc)) { return false }
+                                at.pop();
+                                continue;
+                            }
+                        }
+                    } else if let Some(tid) = in_tile {
+                        if ka == "mech" {
+                            if let Some(sc) = snap_ctx {
+                                let om = sc.old_viewer_mech.filter(|m| m.tile_ids.iter().any(|t| t == tid));
+                                let nm = sc.new_viewer_mech.filter(|m| m.tile_ids.iter().any(|t| t == tid));
+                                if matches!((om, nm), (Some(o), Some(n)) if o.id != 0 && o.id == n.id) {
+                                    continue;
+                                }
+                                let rx = om.map(|m| m.value.as_ref()).unwrap_or(x);
+                                let ry = nm.map(|m| m.value.as_ref()).unwrap_or(y);
+                                at.push(StepRef::Key(ka.as_str()));
+                                if !diff_node(rx, ry, at, ops, fuel, &[], None) { return false }
+                                at.pop();
+                                continue;
+                            }
+                        }
                     }
                     at.push(StepRef::Key(ka.as_str()));
                     if !diff_node(x, y, at, ops, fuel, child_skip, child_snap) { return false }
@@ -266,39 +422,11 @@ fn diff_node<'a>(
                 if !matched {
                     ops.truncate(ops_mark);
                     *fuel = fuel_mark;
-                    let val = if in_shown {
-                        if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some() || sc.has_new_thread_defer()) {
-                            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries)
-                        } else {
-                            n.clone()
-                        }
-                    } else if in_thread {
-                        if let Some(sc) = snap_ctx.filter(|sc| sc.has_new_thread_defer()) {
-                            hydrate_thread_clone(b, sc.new_picker_agents, sc.new_thread_entries)
-                        } else {
-                            n.clone()
-                        }
-                    } else {
-                        n.clone()
-                    };
+                    let val = hydrate_new_at(at, n, snap_ctx);
                     ops.push(Op::Set(materialize_path(at), val));
                 }
             } else {
-                let val = if in_shown {
-                    if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some() || sc.has_new_thread_defer()) {
-                        hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries)
-                    } else {
-                        n.clone()
-                    }
-                } else if in_thread {
-                    if let Some(sc) = snap_ctx.filter(|sc| sc.has_new_thread_defer()) {
-                        hydrate_thread_clone(b, sc.new_picker_agents, sc.new_thread_entries)
-                    } else {
-                        n.clone()
-                    }
-                } else {
-                    n.clone()
-                };
+                let val = hydrate_new_at(at, n, snap_ctx);
                 ops.push(Op::Set(materialize_path(at), val));
             }
             true
@@ -349,15 +477,7 @@ fn diff_node<'a>(
             true
         }
         _ => {
-            let val = if matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("thread")]) {
-                if let (Some(tm), Some(sc)) = (n.as_object(), snap_ctx.filter(|sc| sc.has_new_thread_defer())) {
-                    hydrate_thread_clone(tm, sc.new_picker_agents, sc.new_thread_entries)
-                } else {
-                    n.clone()
-                }
-            } else {
-                n.clone()
-            };
+            let val = hydrate_new_at(at, n, snap_ctx);
             ops.push(Op::Set(materialize_path(at), val));
             true
         }
@@ -563,6 +683,7 @@ mod tests {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: Some((7, &pa1)), new_picker_agents: Some((7, &pa1)),
             old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: None, new_viewer_mech: None,
         };
         let ops_same = diff_with_snaps(&old_def, &new_def, &ctx_same).unwrap();
         assert_eq!(ops_same, diff(&old_full, &new_full_same).unwrap());
@@ -573,6 +694,7 @@ mod tests {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: Some((7, &pa1)), new_picker_agents: Some((8, &pa2)),
             old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: None, new_viewer_mech: None,
         };
         let ops_diff = diff_with_snaps(&old_def, &new_def, &ctx_diff).unwrap();
         assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
@@ -584,6 +706,7 @@ mod tests {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: None, new_picker_agents: Some((8, &pa2)),
             old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: None, new_viewer_mech: None,
         };
         let ops_open = diff_with_snaps(&recent, &new_def, &ctx_open).unwrap();
         assert_eq!(ops_open, diff(&recent, &new_full_diff).unwrap());
@@ -623,6 +746,7 @@ mod tests {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: Some(&de1), new_thread_entries: Some(&de1),
+            old_viewer_mech: None, new_viewer_mech: None,
         };
         let ops_same = diff_with_snaps(&old_def, &new_def, &ctx_same).unwrap();
         assert_eq!(ops_same, diff(&old_full, &new_full_same).unwrap());
@@ -633,6 +757,7 @@ mod tests {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: Some(&de1), new_thread_entries: Some(&de2),
+            old_viewer_mech: None, new_viewer_mech: None,
         };
         let ops_diff = diff_with_snaps(&old_def, &new_def, &ctx_diff).unwrap();
         assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
@@ -650,6 +775,7 @@ mod tests {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: Some(&de_s1), new_thread_entries: Some(&de_s2),
+            old_viewer_mech: None, new_viewer_mech: None,
         };
         let ops_s = diff_with_snaps(&old_def, &new_def, &ctx_s).unwrap();
         assert_eq!(ops_s, diff(&s1_full, &s2_full).unwrap());
@@ -661,6 +787,7 @@ mod tests {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: Some(&de1), new_thread_entries: None,
+            old_viewer_mech: None, new_viewer_mech: None,
         };
         let ops_stream = diff_with_snaps(&old_def, &new_inline, &ctx_stream).unwrap();
         assert_eq!(ops_stream, diff(&old_full, &new_full_diff).unwrap());
@@ -672,6 +799,7 @@ mod tests {
             old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
             old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: None, new_thread_entries: Some(&de2),
+            old_viewer_mech: None, new_viewer_mech: None,
         };
         let ops_open = diff_with_snaps(&recent, &new_def, &ctx_open).unwrap();
         assert_eq!(ops_open, diff(&recent, &new_full_diff).unwrap());
@@ -683,5 +811,111 @@ mod tests {
         let ops_extra = diff_with_snaps(&old_def, &new_extra_def, &ctx_diff).unwrap();
         assert_eq!(ops_extra, diff(&old_full, &new_extra_full).unwrap());
         assert_eq!(apply(&ops_extra, &old_full), new_extra_full);
+    }
+
+    #[test] fn diff_with_snaps_defers_viewer_mech_with_exact_parity() {
+        let m1 = json!({
+            "rel": "mech/robot.sc",
+            "name": "robot",
+            "parts": [
+                {"value": "mech/robot.sc", "label": "robot", "on": true},
+                {"value": "mech/arm.sc", "label": "arm", "on": false}
+            ],
+            "groups": [{"label": "Assemblies", "count": 1}]
+        });
+        let m2 = json!({
+            "rel": "mech/arm.sc",
+            "name": "arm",
+            "parts": [
+                {"value": "mech/robot.sc", "label": "robot", "on": false},
+                {"value": "mech/arm.sc", "label": "arm", "on": true}
+            ],
+            "groups": [{"label": "Assemblies", "count": 1}]
+        });
+        let vm1 = crate::presenter::DeferredViewerMech {
+            id: 101,
+            value: std::sync::Arc::new(m1.clone()),
+            tile_ids: vec!["t1".into()],
+        };
+        let vm2 = crate::presenter::DeferredViewerMech {
+            id: 102,
+            value: std::sync::Arc::new(m2.clone()),
+            tile_ids: vec!["t1".into()],
+        };
+
+        let make_body = |title: &str, open: &str, mech_v: Value, tile_mech_v: Value| {
+            json!({
+                "shown": {
+                    "thread": {
+                        "title": title,
+                        "viewer": {
+                            "open": open,
+                            "mech": mech_v,
+                            "tiles": {
+                                "t1": {"id": "t1", "kind": "mech", "mech": tile_mech_v},
+                                "t2": {"id": "t2", "kind": "mech", "mech": {"rel": "mech/other.sc", "name": "other"}}
+                            }
+                        }
+                    }
+                }
+            })
+        };
+
+        let old_full = make_body("T", "mech", m1.clone(), m1.clone());
+        let new_full_same = make_body("T2", "mech", m1.clone(), m1.clone());
+        let new_full_diff = make_body("T2", "mech", m2.clone(), m2.clone());
+        let old_def = make_body("T", "mech", Value::Null, Value::Null);
+        let new_def = make_body("T2", "mech", Value::Null, Value::Null);
+
+        // 1. Same viewer_mech ID: O(1) skip for both viewer.mech and viewer.tiles.t1.mech
+        let ctx_same = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: Some(&vm1), new_viewer_mech: Some(&vm1),
+        };
+        let ops_same = diff_with_snaps(&old_def, &new_def, &ctx_same).unwrap();
+        assert_eq!(ops_same, diff(&old_full, &new_full_same).unwrap());
+        assert_eq!(apply(&ops_same, &old_full), new_full_same);
+
+        // 2. Changed viewer_mech ID: resolves from Arc and diffs identically to full diff
+        let ctx_diff = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: Some(&vm1), new_viewer_mech: Some(&vm2),
+        };
+        let ops_diff = diff_with_snaps(&old_def, &new_def, &ctx_diff).unwrap();
+        assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
+        assert_eq!(apply(&ops_diff, &old_full), new_full_diff);
+
+        // 3. Deferred -> inline (e.g. switching away from Mech): resolves old from Arc
+        let board_full = json!({"shown":{"thread":{"title":"T2","viewer":{"open":"board","tiles":{"t1":{"id":"t1","kind":"board"}}}}}});
+        let ctx_leave = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: Some(&vm1), new_viewer_mech: None,
+        };
+        let ops_leave = diff_with_snaps(&old_def, &board_full, &ctx_leave).unwrap();
+        assert_eq!(ops_leave, diff(&old_full, &board_full).unwrap());
+        assert_eq!(apply(&ops_leave, &old_full), board_full);
+
+        // 4. Inline -> deferred (e.g. opening Mech from Board): hydrates viewer.mech & tiles.t1.mech
+        let ctx_enter = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: None, new_viewer_mech: Some(&vm2),
+        };
+        let ops_enter = diff_with_snaps(&board_full, &new_def, &ctx_enter).unwrap();
+        assert_eq!(ops_enter, diff(&board_full, &new_full_diff).unwrap());
+        assert_eq!(apply(&ops_enter, &board_full), new_full_diff);
+
+        // 5. Null -> Object (opening thread from recent): hydrates whole thread including viewer.mech & tiles.t1.mech
+        let recent = json!({"shown":{"thread":null}});
+        let ops_open = diff_with_snaps(&recent, &new_def, &ctx_enter).unwrap();
+        assert_eq!(ops_open, diff(&recent, &new_full_diff).unwrap());
+        assert_eq!(apply(&ops_open, &recent), new_full_diff);
     }
 }

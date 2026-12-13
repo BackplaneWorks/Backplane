@@ -18,6 +18,7 @@ pub(super) struct Sources<'a> {
     pub file: &'a str, pub sheet: &'a str, pub directory: &'a str,
     pub root_sheet: &'a str, pub has_board: Option<bool>, pub has_sheet: Option<bool>, pub has_set: Option<bool>,
     pub set: &'a str, pub made_at: Option<u64>,
+    pub mech_rel: &'a str,
 }
 
 pub(super) fn identity(page: &str, viewer: &Value, sources: &Sources, exists: &impl Fn(&str) -> Option<bool>) -> Value {
@@ -29,7 +30,9 @@ pub(super) fn identity(page: &str, viewer: &Value, sources: &Sources, exists: &i
     let mut out = json!({"page":page,"label":label});
     let path = match page {
         "board"|"3d"=>sources.board, "schematic"|"simulation"=>sources.schematic,
-        "gerbers"=>sources.set, "mech"=>s(&viewer["mech"], "rel"), "files"=>sources.directory,
+        "gerbers"=>sources.set,
+        "mech"=>if !sources.mech_rel.is_empty() { sources.mech_rel } else { s(&viewer["mech"], "rel") },
+        "files"=>sources.directory,
         "image"|"pdf"|"text"=>sources.file, _=>"",
     };
     if page == "files" {
@@ -93,7 +96,7 @@ mod tests {
     fn sources() -> Sources<'static> {
         Sources {root:"/design",board:"/design/alternate/main.kicad_pcb",schematic:"/design/child/main.kicad_sch",
             root_sheet:"main.kicad_sch",has_board:None,has_sheet:None,has_set:None,
-            sheet:"child/main.kicad_sch",file:"docs/top.pdf",directory:"docs",set:"mfg/one",made_at:Some(123)}
+            sheet:"child/main.kicad_sch",file:"docs/top.pdf",directory:"docs",set:"mfg/one",made_at:Some(123),mech_rel:""}
     }
 
     #[test]
