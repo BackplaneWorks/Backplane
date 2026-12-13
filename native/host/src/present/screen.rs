@@ -599,16 +599,18 @@ fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown
                 }
             }
         }
-        for t in s.threads.values() {
-            if t.deleted { continue; }
-            if t.activity > 0 && now.saturating_sub(t.activity) < 14 * 86400 {
-                for thresh in THRESHOLDS {
-                    cap(now, &mut until, t.activity.saturating_add(thresh));
-                }
+        let min_act = now.saturating_sub(14 * 86400).saturating_add(1);
+        for act in s.pebble.recent_activity_since(min_act) {
+            for thresh in THRESHOLDS {
+                cap(now, &mut until, act.saturating_add(thresh));
             }
-            if t.settled_at > 0 && now.saturating_sub(t.settled_at) < 259_200 {
-                cap(now, &mut until, t.settled_at.saturating_add(259_200));
+            if until <= min_until {
+                return until;
             }
+        }
+        let min_settled = now.saturating_sub(259_200).saturating_add(1);
+        for sat in s.pebble.recent_settled_since(min_settled) {
+            cap(now, &mut until, sat.saturating_add(259_200));
             if until <= min_until {
                 return until;
             }
@@ -1304,9 +1306,18 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
     if !mine(p) { return refused("target.or-native-sidebar") }
     let mut session=p.get("session").filter(|s|s.is_object()).cloned().unwrap_or(json!({}));
     // Ui.blank + Target.bind(recent). The actor reshapes this adopted session after presentation.
-    for (k,v) in [("sel",json!("")),("adding",json!(false)),("panel",json!(false)),("rid",json!(0)),
-        ("wantNew",json!(false)),("error",json!("")),("note",json!("")),("info",json!({})),("open",json!({})),("drafts",json!({})),("outbox",json!({}))] {
-        session.as_object_mut()?.entry(k.to_string()).or_insert(v);
+    {
+        let so = session.as_object_mut()?;
+        for k in ["sel", "error", "note"] {
+            if !so.contains_key(k) { so.insert(k.to_string(), Value::String(String::new())); }
+        }
+        for k in ["adding", "panel", "wantNew"] {
+            if !so.contains_key(k) { so.insert(k.to_string(), Value::Bool(false)); }
+        }
+        if !so.contains_key("rid") { so.insert("rid".to_string(), json!(0)); }
+        for k in ["info", "open", "drafts", "outbox"] {
+            if !so.contains_key(k) { so.insert(k.to_string(), Value::Object(serde_json::Map::new())); }
+        }
     }
     let room_page=&p["roomPage"];
     let bot_page=&p["botPage"]; // a bot's target shows its chat thread, under its tabs (session seam: bots::bot_page)
@@ -1318,11 +1329,14 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
     let moved=crate::net::homemove::moved_thread(setting(st,"home.at"),thread,st.threads.get(thread).map(|t|t.project.as_str()),&|id|far.iter().any(|(_,f)|f.threads.contains_key(id)));
     let thread=moved.as_deref().unwrap_or(thread);
     session["sel"]=json!(thread);
-    if !session["drafts"].is_object() { session["drafts"]=json!({}); }
-    for k in ["@boot","@bot","@bot.want","@btab","@del","@desk","@draft.bound","@mech.at","@presentation","@remote","@room","@solid.at","@telemetry.dismiss","@thread.want"] {
-        session["drafts"].as_object_mut()?.entry(k.to_string()).or_insert(json!(""));
+    if !session["drafts"].is_object() { session["drafts"] = Value::Object(serde_json::Map::new()); }
+    {
+        let dm = session["drafts"].as_object_mut()?;
+        for k in ["@boot","@bot","@bot.want","@btab","@del","@desk","@draft.bound","@mech.at","@presentation","@remote","@room","@solid.at","@telemetry.dismiss","@thread.want"] {
+            if !dm.contains_key(k) { dm.insert(k.to_string(), Value::String(String::new())); }
+        }
+        if !dm.contains_key("@sync") { dm.insert("@sync".to_string(), Value::String("1".to_string())); }
     }
-    session["drafts"].as_object_mut()?.entry("@sync".to_string()).or_insert(json!("1"));
     let action=text(p,"action"); let value=text(p,"value"); let hub=text(p,"hub");
     // The hub's answers this request carries (Diff, Review) are applied before anything is answered; the commands they make go out first.
     let read_cmds=match p["reads"].as_array().filter(|r|!r.is_empty()) { Some(reads)=>crate::session::pages::apply_reads(&crate::session::dispatch::StateFacts(st),hub,&mut session,reads), None=>vec![] };
@@ -1815,7 +1829,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         && text(&session["drafts"], "@look").is_empty()
         && !has_runon_draft(&session["drafts"]);
     let cur_view_id = text(p, "viewId");
-    let (snap_key, core_key): (Option<SidebarSnapKey>, Option<SidebarCoreKey>) = if snap_eligible {
+    let snap_key: Option<SidebarSnapKey> = if snap_eligible {
         let mut open_bools: Vec<(String, bool)> = session["open"].as_object().into_iter().flatten()
             .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
             .collect();
@@ -1829,16 +1843,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             Some((local_ctx.to_string(), local_pages.to_string(), local_budget.to_string()))
         };
         let world = env.world_key.unwrap().clone();
-        let ck = SidebarCoreKey {
-            world: world.clone(),
-            hub: hub.to_string(),
-            mode,
-            query: query.clone(),
-            mpick: mpick.clone(),
-            side_sel: side_sel.to_string(),
-            open_bools: open_bools.clone(),
-        };
-        let sk = SidebarSnapKey {
+        Some(SidebarSnapKey {
             world,
             hub: hub.to_string(),
             generation: text(p, "generation").to_string(),
@@ -1852,10 +1857,9 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             mpick: mpick.clone(),
             side_sel: side_sel.to_string(),
             open_bools,
-        };
-        (Some(sk), Some(ck))
+        })
     } else {
-        (None, None)
+        None
     };
 
     let cached_snap: Option<Arc<SidebarSnap>> = snap_key.as_ref().and_then(|sk| {
@@ -1923,6 +1927,15 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         (Value::Object(sm), local_out, snap_arc, bots_in_body, sf.id, sf.inv_id)
     } else {
         // Tier 2.5 (SidebarCoreCache): view-, target-, generation-, epoch-, and native-key-independent core.
+        let core_key: Option<SidebarCoreKey> = snap_key.as_ref().map(|sk| SidebarCoreKey {
+            world: sk.world.clone(),
+            hub: sk.hub.clone(),
+            mode: sk.mode,
+            query: sk.query.clone(),
+            mpick: sk.mpick.clone(),
+            side_sel: sk.side_sel.clone(),
+            open_bools: sk.open_bools.clone(),
+        });
         let cached_core: Option<Arc<SidebarCore>> = core_key.as_ref().and_then(|ck| {
             env.cache.and_then(|cm| cm.lock().ok().and_then(|mut c| {
                 let idx = c.core.iter().position(|sc| sc.key == *ck && now_s >= sc.valid_from && now_s < sc.valid_until)?;
@@ -6088,5 +6101,275 @@ mod selected_thread_tests {
             st.apply(&json!({"$":"SettingSet","key":k,"value":format!("val-{i}"),"at":base_s + 30}));
         }
         assert_eq!(st.sidebar_rev, sr_ns, "new non-sidebar prefixes must not bump sidebar_rev");
+    }
+
+    #[test]
+    fn sidebar_rev_skips_room_heard_autosettle_quiet_liveness_heartbeats_and_hidden_outputs_with_parity() {
+        super::super::thread::clear_timeline_cache_for_test();
+        let base_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/work/p1","at":base_s - 86400 * 30}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Visible","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":base_s - 100}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-old-settled","project":"p1","title":"Old Settled","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":base_s - 86400 * 25}));
+        st.apply(&json!({"$":"ThreadSettled","id":"t-old-settled","manual":true,"at":base_s - 259_150}));
+        st.apply(&json!({"$":"ThreadCreated","id":"run-1","project":"p1","title":"Mail run","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 40}));
+        st.apply(&json!({"$":"BotSet","id":"b1","name":"Bub","thread":"t-bot","at":base_s - 100}));
+        st.apply(&json!({"$":"RoomSet","id":"r-plain","name":"General","kind":"","members":"person\nb1","at":base_s - 100}));
+        st.apply(&json!({"$":"RoomSet","id":"r-sw","name":"Swarm","kind":"swarm","project":"p1","state":"active","members":"thread:t1","at":base_s - 100}));
+
+        // 1. room.heard.* and autosettle.quiet.* must NOT bump sidebar_rev
+        let sr = st.sidebar_rev;
+        st.apply(&json!({"$":"SettingSet","key":"room.heard.r-sw.t1","value":"m42","at":base_s}));
+        st.apply(&json!({"$":"SettingSet","key":"autosettle.quiet.t1","value":base_s.to_string(),"at":base_s}));
+        assert_eq!(st.sidebar_rev, sr, "room.heard.* and autosettle.quiet.* must not bump sidebar_rev");
+
+        // 2. liveness.<visible>: initial reason bumps; heartbeats updating `last` with same reason+stalled do NOT;
+        //    changed `reason` or changed `stalled` DO bump.
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":100,"nudged":0,"stalled":false,"reported":false,"reason":"agent output"}"#,"at":base_s + 1}));
+        let sr_live = st.sidebar_rev;
+        assert!(sr_live > sr, "initial liveness with non-empty reason must bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":120,"nudged":0,"stalled":false,"reported":false,"reason":"agent output"}"#,"at":base_s + 2}));
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":140,"nudged":1,"stalled":false,"reported":false,"reason":"agent output"}"#,"at":base_s + 3}));
+        assert_eq!(st.sidebar_rev, sr_live, "liveness heartbeats with unchanged reason+stalled must not bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":160,"nudged":1,"stalled":false,"reported":false,"reason":"running cargo test"}"#,"at":base_s + 4}));
+        let sr_reason = st.sidebar_rev;
+        assert!(sr_reason > sr_live, "liveness with changed reason on visible thread must bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":180,"nudged":1,"stalled":true,"reported":false,"reason":"running cargo test"}"#,"at":base_s + 5}));
+        let sr_stalled = st.sidebar_rev;
+        assert!(sr_stalled > sr_reason, "liveness with changed stalled flag on visible thread must bump sidebar_rev");
+
+        // 3. liveness.<run_hidden> and autosettle.output.<run_hidden> must NOT bump sidebar_rev
+        st.apply(&json!({"$":"SettingSet","key":"liveness.run-1","value":r#"{"last":100,"stalled":true,"reason":"stalled hidden"}"#,"at":base_s + 6}));
+        st.apply(&json!({"$":"SettingSet","key":"autosettle.output.run-1","value":"m99","at":base_s + 6}));
+        assert_eq!(st.sidebar_rev, sr_stalled, "liveness and autosettle.output on run_hidden thread must not bump sidebar_rev");
+
+        // 4. autosettle.output.<visible> MUST bump sidebar_rev
+        st.apply(&json!({"$":"SettingSet","key":"autosettle.output.t1","value":"m100","at":base_s + 7}));
+        let sr_out = st.sidebar_rev;
+        assert!(sr_out > sr_stalled, "autosettle.output on visible thread must bump sidebar_rev");
+
+        // 5. ModesSet and non-swarm non-bot RoomPosted must NOT bump sidebar_rev; swarm/bot RoomPosted MUST
+        st.apply(&json!({"$":"ModesSet","id":"t1","model":"claude-opus-4-6","runtime":"auto","interaction":"plan","at":base_s + 8}));
+        st.apply(&json!({"$":"RoomPosted","room":"r-plain","from":"person","text":"hi","at":base_s + 8}));
+        assert_eq!(st.sidebar_rev, sr_out, "ModesSet and plain non-bot RoomPosted must not bump sidebar_rev");
+        st.apply(&json!({"$":"RoomPosted","room":"r-sw","from":"person","text":"go","at":base_s + 9}));
+        let sr_sw = st.sidebar_rev;
+        assert!(sr_sw > sr_out, "RoomPosted on swarm room advancing last must bump sidebar_rev");
+        st.apply(&json!({"$":"RoomPosted","room":"r-plain","from":"b1","text":"hi","at":base_s + 10}));
+        assert!(st.sidebar_rev > sr_sw, "RoomPosted from bot advancing talked must bump sidebar_rev");
+
+        // 6. sidebar_valid_until must catch recently settled_at on an otherwise ancient thread (via PebbleIndex::by_settled_at)
+        let far_vec: Vec<(String, &State)> = vec![];
+        let far_map: HashMap<String, String> = HashMap::new();
+        let marks: HashMap<String, Value> = HashMap::new();
+        let rows: HashMap<String, Value> = HashMap::new();
+        let un = Unified { far: &far_map, marks: &marks, here: "laptop", rows: &rows };
+        let vu = sidebar_valid_until(&st, &far_vec, &un, &json!({}), "h", base_s);
+        // t-old-settled was settled at base_s - 259_150, so its 259_200 cutoff expires at base_s + 50 (< base_s + 60)
+        assert_eq!(vu, base_s + 50, "sidebar_valid_until must cap at ancient thread's recent settled_at + 259_200");
+
+        // 7. Streaming liveText cache parity & invalidation
+        st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":base_s + 11}));
+        let hub_info = json!({"models": r#"{"claude":["claude-sonnet-4-5"]}"#, "modelsProbedHere": true});
+        let req_base = json!({
+            "nativeSidebar": 1, "hub": "h", "generation": "g1", "epoch": "e1",
+            "viewId": "v1", "nativeKey": "00112233445566778899aabbccddeeff",
+            "target": {"kind": "thread", "id": "t1"}, "noOverlay": true,
+            "now": (base_s + 12) * 1000, "local": {},
+            "session": {"sel": "t1", "open": {}, "drafts": {}},
+            "window": {"remaining": 0}, "page": {"thread": "t1", "rows": []},
+            "liveText": "## Heading\n\nStreaming **bold** and `code` with #42"
+        });
+        let (v1, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+            &st, "h", "t1", &req_base, &req_base["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
+        ).unwrap();
+        let (v2, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+            &st, "h", "t1", &req_base, &req_base["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
+        ).unwrap();
+        assert_eq!(v1["entries"], v2["entries"], "streaming liveText cache hit must match cold parse identically");
+        let mut req_changed = req_base.clone();
+        req_changed["liveText"] = json!("## Heading\n\nStreaming **bold** and `code` with #42 and more!");
+        let (v3, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+            &st, "h", "t1", &req_changed, &req_changed["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
+        ).unwrap();
+        assert_ne!(v1["entries"], v3["entries"], "changed liveText must invalidate streaming cache");
+        assert_eq!(v3["entries"][0]["text"], req_changed["liveText"]);
+    }
+
+    #[test]
+    fn perf_9k_sidebar_hitrate_unified_and_timeline_bench() {
+        super::super::thread::clear_timeline_cache_for_test();
+        let base_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        // Live hub scale: 89 projects, 9,013 threads, ~112,210 settings, 11 bots, 146 rooms
+        for p in 0..89usize {
+            let pid = format!("p{p}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p}"),"root":format!("/work/p{p}"),"at":base_s - 86400 * 30 - p as u64}));
+            let n_th = if p < 24 { 102 } else { 101 };
+            for j in 0..n_th {
+                let idx = p * 102 + j;
+                let tid = format!("t{idx}");
+                let act = if j < 2 {
+                    base_s - 300 - (idx as u64 % 200)
+                } else if j < 6 {
+                    base_s - 86400 - (idx as u64 % 3600)
+                } else {
+                    base_s - 86400 * 20 - (idx as u64 % 86400)
+                };
+                st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {p}-{j}"),"env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":act}));
+                if j >= 5 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":act + 10}));
+                } else if j == 0 && p < 3 {
+                    st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":act + 5}));
+                }
+                for k in 0..12usize {
+                    let key = match k {
+                        0 => format!("tok.t.{tid}"), 1 => format!("usage.{tid}"), 2 => format!("turn.last.{tid}"),
+                        3 => format!("autosettle.output.{tid}"), 4 => format!("autosettle.read.{tid}"), 5 => format!("effort.{tid}"),
+                        6 => format!("summary.{tid}"), 7 => format!("turn.speed.{tid}"), 8 => format!("turn.dur.{tid}"),
+                        9 => format!("ckpt.{tid}"), 10 => format!("told.{tid}"), _ => format!("seen.{tid}"),
+                    };
+                    st.settings.insert(key, "1".into());
+                }
+            }
+        }
+        // Add hidden run threads, 11 bots, 146 rooms
+        st.apply(&json!({"$":"ThreadCreated","id":"run-bg-1","project":"p0","title":"Mail run","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 50}));
+        for b in 0..11usize {
+            let bt = format!("t-bot-{b}");
+            st.apply(&json!({"$":"ThreadCreated","id":bt,"project":"p0","title":format!("Bot {b}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 200}));
+            st.apply(&json!({"$":"BotSet","id":format!("b{b}"),"name":format!("Bot{b}"),"thread":bt,"at":base_s - 200}));
+        }
+        for r in 0..146usize {
+            st.apply(&json!({"$":"RoomSet","id":format!("room-{r}"),"name":format!("Room {r}"),"kind":if r < 3 { "swarm" } else { "" },"project":"p0","state":if r == 0 { "active" } else { "done" },"members":"person","at":base_s - 200}));
+        }
+
+        // 1. SidebarSnapCache hit-rate simulation matching live event mix (1000 events):
+        //    25% room.heard.*, 24% autosettle.quiet.*, 30% liveness.<tid> heartbeats, 15% autosettle.output.<hidden>,
+        //    6% real visible sidebar mutations (TurnChanged / MessagePosted)
+        let mut misses = 0usize;
+        let mut prev_sr = st.sidebar_rev;
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t0","value":r#"{"last":100,"stalled":false,"reason":"agent output"}"#,"at":base_s}));
+        prev_sr = st.sidebar_rev;
+        for i in 0..1000usize {
+            let at = base_s + i as u64 + 1;
+            match i % 100 {
+                0..=24 => { st.apply(&json!({"$":"SettingSet","key":format!("room.heard.room-0.t{}", i % 5),"value":format!("m{i}"),"at":at})); }
+                25..=48 => { st.apply(&json!({"$":"SettingSet","key":format!("autosettle.quiet.t{}", i % 10),"value":at.to_string(),"at":at})); }
+                49..=78 => { st.apply(&json!({"$":"SettingSet","key":"liveness.t0","value":format!(r#"{{"last":{at},"stalled":false,"reason":"agent output"}}"#),"at":at})); }
+                79..=93 => { st.apply(&json!({"$":"SettingSet","key":"autosettle.output.run-bg-1","value":format!("m{i}"),"at":at})); }
+                _ => { st.apply(&json!({"$":"TurnChanged","thread":"t0","state":"running","at":at})); }
+            }
+            if st.sidebar_rev != prev_sr {
+                misses += 1;
+                prev_sr = st.sidebar_rev;
+            }
+        }
+        let hit_rate = (1000 - misses) as f64 / 10.0;
+        assert!(hit_rate >= 93.0, "expected >= 93% sidebar_rev stability on realistic event mix, got {hit_rate:.1}% (misses={misses})");
+
+        // 2. sidebar_valid_until benchmark (PebbleIndex vs full threads.values() scan)
+        let m = crate::mirror::Mirrors::default();
+        let far_vec: Vec<(String, &State)> = vec![];
+        let marks: HashMap<String, Value> = HashMap::new();
+        let reg: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let (j_arc, cm_arc) = {
+            let (j, mm_fresh) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+            let cm = Arc::new(super::super::merged::CachedMerged::from_merged(&mm_fresh, &st, &far_vec));
+            (Arc::new(j), cm)
+        };
+        let un = Unified { far: &j_arc.far, marks: &marks, here: "laptop", rows: &j_arc.rows };
+        let hub_info = json!({"models": r#"{"claude":["claude-sonnet-4-5","claude-opus-4-6"],"codex":["gpt-5.4"]}"#, "modelsProbedHere": true});
+        let models_val: Arc<Value> = Arc::new(serde_json::from_str(hub_info["models"].as_str().unwrap()).unwrap());
+
+        let vu_iters = 200usize;
+        let t0 = std::time::Instant::now();
+        let mut last_vu = 0u64;
+        for _ in 0..vu_iters {
+            last_vu = sidebar_valid_until(&st, &far_vec, &un, &json!({}), "h", base_s);
+        }
+        let vu_ms = t0.elapsed().as_secs_f64() * 1000.0 / vu_iters as f64;
+        assert!(last_vu > base_s);
+
+        // 3. present.unified HIT vs MISS benchmark at 9k scale
+        let req = json!({
+            "nativeSidebar": 1, "hub": "h", "generation": "g1", "epoch": "e1",
+            "viewId": "v1", "nativeKey": "00112233445566778899aabbccddeeff",
+            "target": {"kind": "thread", "id": "t0"}, "noOverlay": true,
+            "now": base_s * 1000, "local": {},
+            "session": {"sel": "t0", "open": {}, "drafts": {}},
+            "window": {"remaining": 0}, "page": {"thread": "t0", "rows": []}
+        });
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
+        wk.roots_gen = 0;
+        let env = ViewEnv {
+            hub_info: Some(&hub_info), models_val: Some(models_val.as_ref()), models_probed_here: Some(true),
+            cache: Some(&cache), world_key: Some(&wk), reg_keep: Some(&reg), mirrors: Some(&m),
+            cached_merged: Some(cm_arc.as_ref()), emit_cache_tags: false, defer_snap: true, ..ViewEnv::default()
+        };
+        let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap();
+
+        let hit_iters = 100usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..hit_iters {
+            let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap();
+        }
+        let unified_hit_ms = t0.elapsed().as_secs_f64() * 1000.0 / hit_iters as f64;
+
+        let miss_iters = 15usize;
+        let t0 = std::time::Instant::now();
+        for i in 0..miss_iters {
+            let mut wk_m = wk.clone();
+            wk_m.st.sidebar_rev = wk_m.st.sidebar_rev.wrapping_add(i as u64 + 1);
+            let env_m = ViewEnv { world_key: Some(&wk_m), ..env };
+            let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env_m).unwrap();
+        }
+        let unified_miss_ms = t0.elapsed().as_secs_f64() * 1000.0 / miss_iters as f64;
+
+        // 4. present.timeline streaming liveText (4 KB rich markdown) uncached vs cached
+        let mut long_live = String::new();
+        for s_i in 0..24 {
+            long_live.push_str(&format!(
+                "### Section {s_i}\n\nAnalyzing **hot path** `fn step_{s_i}()` in #12{s_i}:\n\
+                 - item alpha with `code_{s_i}` and *italic*\n\
+                 - item beta with [link](https://example.com/{s_i})\n\n\
+                 ```rust\nfn step_{s_i}(v: u64) -> u64 {{ v.wrapping_mul(31).wrapping_add({s_i}) }}\n```\n\n"
+            ));
+        }
+        let mut req_stream = req.clone();
+        req_stream["liveText"] = json!(long_live);
+        let models_txt = hub_info["models"].as_str();
+        // Warm TimelineCache
+        let _ = super::super::thread::thread_object_checked_with_models_defer(
+            &st, "h", "t0", &req_stream, &req_stream["session"], &hub_info, models_txt, "", true, true,
+        ).unwrap();
+        let st_iters = 50usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..st_iters {
+            let _ = super::super::thread::thread_object_checked_with_models_defer(
+                &st, "h", "t0", &req_stream, &req_stream["session"], &hub_info, models_txt, "", true, true,
+            ).unwrap();
+        }
+        let stream_cached_ms = t0.elapsed().as_secs_f64() * 1000.0 / st_iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for i in 0..st_iters {
+            let mut r = req_stream.clone();
+            r["liveText"] = json!(format!("{long_live} chunk {i}"));
+            let _ = super::super::thread::thread_object_checked_with_models_defer(
+                &st, "h", "t0", &r, &r["session"], &hub_info, models_txt, "", true, true,
+            ).unwrap();
+        }
+        let stream_uncached_ms = t0.elapsed().as_secs_f64() * 1000.0 / st_iters as f64;
+
+        eprintln!(
+            "PERF_9K_V2 ({} threads, {} projects, {} settings, {} bots, {} rooms): sidebar_hit_rate={:.1}% (misses={}/1000) | sidebar_valid_until={:.3}ms | unified.hit={:.3}ms | unified.miss={:.3}ms | stream_4kb: uncached={:.3}ms -> cached={:.3}ms ({:.1}x)",
+            st.threads.len(), st.projects.len(), st.settings.len(), st.bots_nav.len(), st.rooms_nav.len(),
+            hit_rate, misses, vu_ms, unified_hit_ms, unified_miss_ms, stream_uncached_ms, stream_cached_ms,
+            stream_uncached_ms / stream_cached_ms.max(0.001)
+        );
     }
 }

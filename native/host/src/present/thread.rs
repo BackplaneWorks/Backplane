@@ -854,6 +854,7 @@ fn needs_json(id: &str, kind: &str, tool: &str, detail: &str, options: &str, off
 /// Mob.asks / Mob.ask.std: the thread's open asks (newest first) as cards with their buttons (English). A buy thread's are "Backplane needs" cards (Mob.needs); a browser task's has its own card: not drawn here.
 fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'static str> {
     let _ = st.lean;
+    if st.ask_data.is_empty() || !st.pebble.has_open_ask(thread) { return Ok(vec![]) }
     let mine: Vec<_> = st.ask_data.iter().rev().filter(|a| a.1 == thread).collect();
     if mine.is_empty() { return Ok(vec![]) }
     // a browser task's own card is drawn as an ordinary ask card (buttons by the ask's kind)
@@ -1067,7 +1068,7 @@ fn next_timeline_id() -> u64 {
 pub struct DeferredEntries {
     pub base_id: u64,
     pub base: std::sync::Arc<Value>,
-    pub tail: Vec<Value>,
+    pub tail: Vec<std::sync::Arc<Value>>,
 }
 
 impl DeferredEntries {
@@ -1076,7 +1077,7 @@ impl DeferredEntries {
         Self { base_id, base, tail: Vec::new() }
     }
     #[inline]
-    pub fn with_tail(base_id: u64, base: std::sync::Arc<Value>, tail: Vec<Value>) -> Self {
+    pub fn with_tail(base_id: u64, base: std::sync::Arc<Value>, tail: Vec<std::sync::Arc<Value>>) -> Self {
         Self { base_id, base, tail }
     }
     pub fn materialize(&self) -> Value {
@@ -1086,7 +1087,7 @@ impl DeferredEntries {
             let base_slice = self.base.as_array().map(Vec::as_slice).unwrap_or(&[]);
             let mut out = Vec::with_capacity(base_slice.len() + self.tail.len());
             out.extend_from_slice(base_slice);
-            out.extend_from_slice(&self.tail);
+            out.extend(self.tail.iter().map(|v| (**v).clone()));
             Value::Array(out)
         }
     }
@@ -1102,6 +1103,127 @@ impl DeferredEntries {
 fn working_entry_for(thread: &str) -> Value {
     static WORKING_BLOCKS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| Value::Array(md_blocks("Working")));
     json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": WORKING_BLOCKS.clone(), "images": [], "stamp": ""})
+}
+
+/// Fast single-pass 128-bit hash of a byte slice (word-at-a-time mixer, matching `fingerprint_rows`).
+#[inline]
+fn hash_bytes_128(s: &[u8]) -> (u64, u64) {
+    let mut h1: u64 = 0x243f_6a88_85a3_08d3;
+    let mut h2: u64 = 0xcbf2_9ce4_8422_2325;
+    #[inline(always)]
+    fn mix(h1: &mut u64, h2: &mut u64, v: u64) {
+        const K1: u64 = 0x517c_c1b7_2722_0a95;
+        const K2: u64 = 0x9e37_79b9_7f4a_7c15;
+        const K3: u64 = 0xbf58_476d_1ce4_e5b9;
+        *h1 = (h1.rotate_left(5) ^ v).wrapping_mul(K1);
+        *h2 = (h2.rotate_left(7) ^ v.wrapping_add(K2)).wrapping_mul(K3);
+    }
+    #[inline]
+    fn fin(mut x: u64) -> u64 {
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+    let mut chunks = s.chunks_exact(8);
+    for c in &mut chunks {
+        mix(&mut h1, &mut h2, u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut buf = [0u8; 8];
+        buf[..rem.len()].copy_from_slice(rem);
+        mix(&mut h1, &mut h2, u64::from_le_bytes(buf));
+    }
+    mix(&mut h1, &mut h2, (s.len() as u64) ^ 0xff00_0000_0000_00ff);
+    (fin(h1), fin(h2))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StreamEntryKey {
+    thread: String,
+    live_h1: u64,
+    live_h2: u64,
+    live_len: usize,
+    repo: String,
+    unbound: bool,
+    rel_roots_hash: u64,
+}
+
+struct CachedStreamEntry {
+    key: StreamEntryKey,
+    entry: std::sync::Arc<Value>,
+    has_timed_io: bool,
+    built_at: std::time::Instant,
+}
+
+const STREAM_ENTRY_CACHE_CAP: usize = 16;
+
+static STREAM_ENTRY_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<CachedStreamEntry>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::with_capacity(STREAM_ENTRY_CACHE_CAP)));
+
+/// Build or reuse the parsed streaming markdown entry (`@stream:<thread>`) for `live` as an `Arc<Value>`.
+/// Eliminates repeated `md_fresh(live)` + `link_nodes` + `filter_blocks` work and deep JSON clones
+/// across `rpc.view.update` ticks when `liveText` has not changed (and lets `delta::diff_with_snaps`
+/// skip the entry in O(1) via `Arc::ptr_eq`).
+fn stream_entry_arc_for(
+    thread: &str,
+    live: &str,
+    repo: &str,
+    unbound: bool,
+    rel_roots: &[&str],
+    filter_blocks: &impl Fn(&mut Vec<Value>) -> bool,
+) -> std::sync::Arc<Value> {
+    let (live_h1, live_h2) = hash_bytes_128(live.as_bytes());
+    let mut rel_h: u64 = 0xcbf2_9ce4_8422_2325;
+    for r in rel_roots {
+        let (a, b) = hash_bytes_128(r.as_bytes());
+        rel_h = (rel_h.rotate_left(7) ^ a ^ b.rotate_left(13)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    let key = StreamEntryKey {
+        thread: thread.to_string(),
+        live_h1,
+        live_h2,
+        live_len: live.len(),
+        repo: repo.to_string(),
+        unbound,
+        rel_roots_hash: rel_h,
+    };
+    if let Ok(mut guard) = STREAM_ENTRY_CACHE.lock() {
+        if let Some(idx) = guard.iter().position(|e| {
+            e.key == key && (!e.has_timed_io || e.built_at.elapsed() < TIMELINE_IO_TTL)
+        }) {
+            let last = guard.len() - 1;
+            if idx != last {
+                let item = guard.remove(idx);
+                guard.push(item);
+            }
+            return std::sync::Arc::clone(&guard.last().unwrap().entry);
+        }
+    }
+    let mut blocks = md_fresh(live);
+    if live.contains('#') { md::issues::link_nodes(&mut blocks, repo); }
+    let has_timed_io = filter_blocks(&mut blocks);
+    let entry = std::sync::Arc::new(json!({
+        "id": format!("@stream:{thread}"),
+        "kind": "assistant",
+        "text": live,
+        "blocks": blocks,
+        "images": [],
+        "stamp": "",
+        "streaming": true
+    }));
+    if let Ok(mut guard) = STREAM_ENTRY_CACHE.lock() {
+        if let Some(pos) = guard.iter().position(|e| e.key.thread == key.thread && e.key.repo == key.repo && e.key.unbound == key.unbound && e.key.rel_roots_hash == key.rel_roots_hash) {
+            guard.remove(pos);
+        }
+        guard.push(CachedStreamEntry { key, entry: std::sync::Arc::clone(&entry), has_timed_io, built_at: std::time::Instant::now() });
+        if guard.len() > STREAM_ENTRY_CACHE_CAP {
+            guard.remove(0);
+        }
+    }
+    entry
 }
 
 struct CachedTimeline {
@@ -1180,6 +1302,9 @@ fn timeline_cache_put(entry: std::sync::Arc<CachedTimeline>) {
 #[cfg(test)]
 pub(crate) fn clear_timeline_cache_for_test() {
     if let Ok(mut guard) = TIMELINE_CACHE.lock() {
+        guard.clear();
+    }
+    if let Ok(mut guard) = STREAM_ENTRY_CACHE.lock() {
         guard.clear();
     }
 }
@@ -1310,27 +1435,23 @@ pub fn thread_object_checked_with_models_defer(
         } else {
             let live = params["liveText"].as_str().unwrap_or("");
             if live.trim().is_empty() {
-                let tail = vec![working_entry_for(thread)];
                 if defer_entries {
+                    let tail = vec![std::sync::Arc::new(working_entry_for(thread))];
                     (Value::Null, Some(DeferredEntries::with_tail(cached.entries_id, std::sync::Arc::clone(&cached.entries), tail)))
                 } else {
                     let mut v = cached.entries.as_array().cloned().unwrap_or_default();
-                    v.extend(tail);
+                    v.push(working_entry_for(thread));
                     (Value::Array(v), None)
                 }
             } else {
-                let mut blocks = md_fresh(live);
-                if live.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
-                filter_blocks(&mut blocks);
-                let tail = vec![
-                    json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}),
-                    working_entry_for(thread),
-                ];
+                let stream_arc = stream_entry_arc_for(thread, live, &repo, unbound, &rel_roots, &filter_blocks);
                 if defer_entries {
+                    let tail = vec![stream_arc, std::sync::Arc::new(working_entry_for(thread))];
                     (Value::Null, Some(DeferredEntries::with_tail(cached.entries_id, std::sync::Arc::clone(&cached.entries), tail)))
                 } else {
                     let mut v = cached.entries.as_array().cloned().unwrap_or_default();
-                    v.extend(tail);
+                    v.push((*stream_arc).clone());
+                    v.push(working_entry_for(thread));
                     (Value::Array(v), None)
                 }
             }
@@ -1454,27 +1575,23 @@ pub fn thread_object_checked_with_models_defer(
             } else {
                 let live = params["liveText"].as_str().unwrap_or("");
                 if live.trim().is_empty() {
-                    let tail = vec![working_entry_for(thread)];
                     if defer_entries {
+                        let tail = vec![std::sync::Arc::new(working_entry_for(thread))];
                         (Value::Null, Some(DeferredEntries::with_tail(entries_id, entries_arc, tail)))
                     } else {
                         let mut v = entries_arc.as_array().cloned().unwrap_or_default();
-                        v.extend(tail);
+                        v.push(working_entry_for(thread));
                         (Value::Array(v), None)
                     }
                 } else {
-                    let mut blocks = md_fresh(live);
-                    if live.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
-                    filter_blocks(&mut blocks);
-                    let tail = vec![
-                        json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}),
-                        working_entry_for(thread),
-                    ];
+                    let stream_arc = stream_entry_arc_for(thread, live, &repo, unbound, &rel_roots, &filter_blocks);
                     if defer_entries {
+                        let tail = vec![stream_arc, std::sync::Arc::new(working_entry_for(thread))];
                         (Value::Null, Some(DeferredEntries::with_tail(entries_id, entries_arc, tail)))
                     } else {
                         let mut v = entries_arc.as_array().cloned().unwrap_or_default();
-                        v.extend(tail);
+                        v.push((*stream_arc).clone());
+                        v.push(working_entry_for(thread));
                         (Value::Array(v), None)
                     }
                 }
@@ -1485,12 +1602,9 @@ pub fn thread_object_checked_with_models_defer(
             if running {
                 let live = params["liveText"].as_str().unwrap_or("");
                 if !live.trim().is_empty() {
-                    let mut blocks = md_fresh(live);
-                    if live.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
-                    filter_blocks(&mut blocks);
-                    entries.push(json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}));
+                    entries.push((*stream_entry_arc_for(thread, live, &repo, unbound, &rel_roots, &filter_blocks)).clone());
                 }
-                entries.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
+                entries.push(working_entry_for(thread));
             }
             (Value::Array(entries), None, push_summary, why, newest_id)
         }
@@ -1572,9 +1686,9 @@ pub fn thread_object_checked_with_models_defer(
     o.insert("asks".into(), Value::Array(asks));
     // Optional per-task spend budget (agents/budget.rs; off by default): non-destructive prompt when paused at the cap, null otherwise
     let budgets_on = crate::agents::budget::enabled(st.settings.get(crate::agents::budget::ENABLED_KEY).map(String::as_str).unwrap_or(""));
-    let tok_pre = { let ep = format!("{}{}", st.settings.get("tok.epoch").map(String::as_str).unwrap_or(""), st.settings.get("tok.recount").map(String::as_str).unwrap_or("")); if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") } };
-    let spent_nano = super::tokstats::totals(st.settings.get(&format!("{tok_pre}t.{thread}")).map(String::as_str).unwrap_or("")).1;
     o.insert("budget".into(), if budgets_on {
+        let tok_pre = { let ep = format!("{}{}", st.settings.get("tok.epoch").map(String::as_str).unwrap_or(""), st.settings.get("tok.recount").map(String::as_str).unwrap_or("")); if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") } };
+        let spent_nano = super::tokstats::totals(st.settings.get(&format!("{tok_pre}t.{thread}")).map(String::as_str).unwrap_or("")).1;
         crate::agents::budget::picture(
             st.settings.get(&crate::agents::budget::paused_key(thread)).map(String::as_str).unwrap_or(""),
             st.settings.get(crate::agents::budget::DEFAULT_KEY).map(String::as_str).unwrap_or(""),

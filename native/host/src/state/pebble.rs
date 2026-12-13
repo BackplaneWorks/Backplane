@@ -44,6 +44,7 @@ pub struct ThreadSlot {
     pub project: String,
     pub activity: u64,
     pub created: u64,
+    pub settled_at: u64,
     pub archived: bool,
     pub order_at: u64,
 }
@@ -157,6 +158,8 @@ pub struct PebbleIndex {
     slug_to_slots: HashMap<String, Vec<u32>>,
     /// (Reverse(activity.max(created)), slot_id)
     by_activity: BTreeSet<(Reverse<u64>, u32)>,
+    /// (Reverse(settled_at), slot_id) for non-zero settled_at (used for O(recent) `sidebar_valid_until`)
+    by_settled_at: BTreeSet<(Reverse<u64>, u32)>,
     /// project_id -> live indexed slot ids
     project_slots: HashMap<String, Vec<u32>>,
     /// 3-byte trigram -> sorted ascending slot ids
@@ -692,6 +695,15 @@ impl PebbleIndex {
                         slot.order_at = order_at;
                         self.by_activity.insert((Reverse(order_at), slot_id));
                     }
+                    if slot.settled_at != t.settled_at {
+                        if slot.settled_at > 0 {
+                            self.by_settled_at.remove(&(Reverse(slot.settled_at), slot_id));
+                        }
+                        slot.settled_at = t.settled_at;
+                        if t.settled_at > 0 {
+                            self.by_settled_at.insert((Reverse(t.settled_at), slot_id));
+                        }
+                    }
                     slot.activity = t.activity;
                     slot.created = t.created;
                     slot.archived = t.archived;
@@ -716,6 +728,9 @@ impl PebbleIndex {
             sorted_insert(self.slug_to_slots.entry(s.clone()).or_default(), slot_id);
         }
         self.by_activity.insert((Reverse(order_at), slot_id));
+        if t.settled_at > 0 {
+            self.by_settled_at.insert((Reverse(t.settled_at), slot_id));
+        }
         sorted_insert(self.project_slots.entry(t.project.clone()).or_default(), slot_id);
 
         // Index trigrams and words from both title_lower and slug
@@ -745,6 +760,7 @@ impl PebbleIndex {
             project: t.project.clone(),
             activity: t.activity,
             created: t.created,
+            settled_at: t.settled_at,
             archived: t.archived,
             order_at,
         });
@@ -788,6 +804,9 @@ impl PebbleIndex {
             }
         }
         self.by_activity.remove(&(Reverse(old.order_at), slot_id));
+        if old.settled_at > 0 {
+            self.by_settled_at.remove(&(Reverse(old.settled_at), slot_id));
+        }
         if let Some(v) = self.project_slots.get_mut(&old.project) {
             sorted_remove(v, slot_id);
             if v.is_empty() {
@@ -827,6 +846,28 @@ impl PebbleIndex {
     }
 
     // ---- O(1) secondary lookup queries ----
+
+    /// Non-deleted, non-run-hidden thread activities `>= min_activity`, stopping immediately once
+    /// `by_activity` falls below `min_activity` (O(recent) instead of O(all threads)).
+    pub fn recent_activity_since(&self, min_activity: u64) -> impl Iterator<Item = u64> + '_ {
+        self.by_activity
+            .iter()
+            .take_while(move |(Reverse(ord), _)| *ord >= min_activity)
+            .filter_map(move |&(_, slot_id)| {
+                self.slots[slot_id as usize]
+                    .as_ref()
+                    .map(|s| s.activity)
+                    .filter(|&a| a >= min_activity)
+            })
+    }
+
+    /// Non-deleted, non-run-hidden thread `settled_at` timestamps `>= min_settled` (O(recently settled)).
+    pub fn recent_settled_since(&self, min_settled: u64) -> impl Iterator<Item = u64> + '_ {
+        self.by_settled_at
+            .iter()
+            .take_while(move |(Reverse(sat), _)| *sat >= min_settled)
+            .map(|&(Reverse(sat), _)| sat)
+    }
 
     #[inline]
     pub fn has_open_ask(&self, thread: &str) -> bool {
