@@ -955,7 +955,7 @@ pub fn thread_object_checked_with_session(st: &State, hub: &str, thread: &str, p
     thread_object_checked_with_session_and_info(st, hub, thread, params, session, &params["hubInfo"], draft)
 }
 pub fn thread_object_checked_with_session_and_info(st: &State, hub: &str, thread: &str, params: &Value, session: &Value, hub_info: &Value, draft: &str) -> Result<Value,&'static str> {
-    thread_object_checked_with_session_and_info_defer(st, hub, thread, params, session, hub_info, draft, false, false).map(|(v, _, _)| v)
+    thread_object_checked_with_session_and_info_defer(st, hub, thread, params, session, hub_info, draft, false, false).map(|(v, _, _, _)| v)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RowsFingerprint {
@@ -1469,7 +1469,7 @@ pub fn thread_object_checked_with_session_and_info_defer(
     draft: &str,
     defer_picker_agents: bool,
     defer_entries: bool,
-) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<DeferredEntries>), &'static str> {
+) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<DeferredEntries>, Option<super::viewer::DeferredViewerMech>), &'static str> {
     thread_object_checked_with_models_defer(
         st,
         hub,
@@ -1495,7 +1495,7 @@ pub fn thread_object_checked_with_models_defer(
     draft: &str,
     defer_picker_agents: bool,
     defer_entries: bool,
-) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<DeferredEntries>), &'static str> {
+) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<DeferredEntries>, Option<super::viewer::DeferredViewerMech>), &'static str> {
     prof!("present.timeline");
     if let Some(reason)=metadata_refusal(st,thread) { return Err(reason) }
     let page = params.get("page").ok_or("page.missing")?;
@@ -1794,7 +1794,7 @@ pub fn thread_object_checked_with_models_defer(
         o.insert(k.clone(), v.clone());
     }
     // the viewer panel the thread has open (Board, Schematic, 3D; other pages are not ported)
-    let mut viewer = super::viewer::viewer_json(st, &STATIC_PARTS.1, session).ok_or("viewer.page-not-ported")?;
+    let (mut viewer, deferred_viewer_mech) = super::viewer::viewer_json_with_defer(st, &STATIC_PARTS.1, session, defer_entries).ok_or("viewer.page-not-ported")?;
     // the rail's live signals that the hub's info carries: the files the thread changed, a loaded browser page, its terminals (present/rail.rs)
     if viewer["rail"].is_array() {
         let (_, url) = super::identity_context::browser(hub_info, thread);
@@ -1905,7 +1905,7 @@ pub fn thread_object_checked_with_models_defer(
     { let mut refs = if crate::session::composer::mention::has_ref_word(draft) { ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, draft) } else { vec![] };
       if crate::session::composer::mention::has_skill_word(draft) { refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), draft)); }
       if !refs.is_empty() { o.insert("draftRefs".into(), Value::Array(refs)); } }
-    Ok((Value::Object(o), deferred_picker_agents, deferred_entries))
+    Ok((Value::Object(o), deferred_picker_agents, deferred_entries, deferred_viewer_mech))
 }
 
 #[cfg(test)]
@@ -2715,7 +2715,7 @@ mod tests {
         let hub_info = json!({});
 
         // 1. Populate TimelineCache with defer_entries = true
-        let (_, _, de1) = thread_object_checked_with_session_and_info_defer(
+        let (_, _, de1, _) = thread_object_checked_with_session_and_info_defer(
             &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
         ).unwrap();
         let de1 = de1.expect("deferred timeline entries must be populated");
@@ -2731,7 +2731,7 @@ mod tests {
         assert!(st.sidebar_rev > srev_before, "sidebar_rev must have bumped");
         assert_eq!(st.ref_rev, rrev_before, "non-ref mutations must NOT bump ref_rev");
 
-        let (_, _, de2) = thread_object_checked_with_session_and_info_defer(
+        let (_, _, de2, _) = thread_object_checked_with_session_and_info_defer(
             &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
         ).unwrap();
         let de2 = de2.expect("deferred timeline entries must hit cache");
@@ -2742,7 +2742,7 @@ mod tests {
         // 3. Ref-mutating event (summary.* or ThreadRenamed) MUST bump ref_rev and invalidate TimelineCache
         assert!(st.apply(&json!({"$":"SettingSet","key":"summary.t-ref","value":"Updated summary","at":base_at + 14})));
         assert!(st.ref_rev > rrev_before, "summary.* must bump ref_rev");
-        let (_, _, de3) = thread_object_checked_with_session_and_info_defer(
+        let (_, _, de3, _) = thread_object_checked_with_session_and_info_defer(
             &st, "h", "t1-ref-rev-stability", &params, &session, &hub_info, "", false, true,
         ).unwrap();
         let de3 = de3.expect("rebuilt timeline entries");
@@ -2860,7 +2860,7 @@ mod tests {
             "page": full_page,
         });
         let hub_info = json!({"models": r#"{"claude":["claude-sonnet-4-5"]}"#, "modelsProbedHere": true});
-        let (out_inline, _, _) = thread_object_checked_with_models_defer(
+        let (out_inline, _, _, _) = thread_object_checked_with_models_defer(
             &st, "h", "t1", &params_inline, &params_inline["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
         ).unwrap();
         // Plain slashes (URLs, dates) with no file links or `files` must NOT set `has_timed_io`.
@@ -2878,10 +2878,10 @@ mod tests {
         });
         let page_arc = std::sync::Arc::new(full_page.clone());
         let _guard = CachedPageGuard::set(Some(page_arc));
-        let (out_stub_miss, _, _) = thread_object_checked_with_models_defer(
+        let (out_stub_miss, _, _, _) = thread_object_checked_with_models_defer(
             &st, "h", "t1", &params_stub, &params_stub["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
         ).unwrap();
-        let (out_stub_hit, _, _) = thread_object_checked_with_models_defer(
+        let (out_stub_hit, _, _, _) = thread_object_checked_with_models_defer(
             &st, "h", "t1", &params_stub, &params_stub["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
         ).unwrap();
         assert_eq!(out_stub_miss, out_inline, "CachedPageGuard stub miss must match inline rows");

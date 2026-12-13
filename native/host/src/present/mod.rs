@@ -50,7 +50,7 @@ pub trait Screen: Send + Sync {
     fn name(&self) -> &'static str;
     fn view(&self, params: &Value) -> Option<Value>;
     fn view_presented(&self, params: &Value) -> Option<crate::presenter::Presented> {
-        self.view(params).map(|value| crate::presenter::Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None })
+        self.view(params).map(|value| crate::presenter::Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None })
     }
 }
 
@@ -102,7 +102,7 @@ impl Presenter for Routed {
             if !reads { for s in &self.screens { if let Some(p) = s.view_presented(params) { return Ok(p) } } }
             let out = self.helper.view(params).await?;
             self.dump(params, &out);
-            Ok(crate::presenter::Presented { value: out, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None })
+            Ok(crate::presenter::Presented { value: out, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None })
         })
     }
     fn ping(&self) -> Fut<'_, ()> { self.helper.ping() }
@@ -157,13 +157,17 @@ mod tests {
         assert_eq!(state(&open, "board").as_deref(), Some("on"));
         assert_eq!(open["has"]["board"], false);
         assert_eq!(state(&picture(&idle), "simulation"), None);
+        let root_s = dir.to_str().unwrap();
         std::fs::create_dir(dir.join("mech")).unwrap();
         std::fs::write(dir.join("mech/case.step"), "").unwrap();
+        viewer::forget_root_scan(root_s);
         check(false, false, true);
         std::fs::remove_file(dir.join("mech/case.step")).unwrap();
         std::fs::write(dir.join("unit.kicad_sch"), "").unwrap();
+        viewer::forget_root_scan(root_s);
         check(false, true, false);
         std::fs::write(dir.join("unit.kicad_pcb"), "").unwrap();
+        viewer::forget_root_scan(root_s);
         check(true, true, false);
         for page in ["diff", "review", "files", "browser"] {
             let mut session = idle.clone();
@@ -177,6 +181,7 @@ mod tests {
         std::fs::write(dir.join("unit.PcbDoc"), "").unwrap();
         std::fs::write(dir.join("unit.SchDoc"), "").unwrap();
         std::fs::write(dir.join(".backplane.json"), r#"{"project":"unit.PrjPcb","pcb":"unit.PcbDoc","schematic":"unit.SchDoc"}"#).unwrap();
+        viewer::forget_root_scan(root_s);
         let v = picture(&idle);
         assert_eq!(v["cad"], "altium");
         check(true, true, false);

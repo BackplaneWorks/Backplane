@@ -337,6 +337,25 @@ pub fn hydrate_thread_entries_in_place(shown: &mut serde_json::Map<String, Value
     }
 }
 
+/// Replace the `Value::Null` placeholders in `shown["thread"]["viewer"]["mech"]` (and any
+/// `shown["thread"]["viewer"]["tiles"][tid]["mech"]` sharing it) in-place, preserving exact key order.
+pub fn hydrate_viewer_mech_in_place(shown: &mut serde_json::Map<String, Value>, vm: &crate::presenter::DeferredViewerMech) {
+    if let Some(viewer) = shown.get_mut("thread").and_then(Value::as_object_mut).and_then(|t| t.get_mut("viewer")).and_then(Value::as_object_mut) {
+        if let Some(slot) = viewer.get_mut("mech") {
+            *slot = vm.value.as_ref().clone();
+        }
+        if !vm.tile_ids.is_empty() {
+            if let Some(tiles) = viewer.get_mut("tiles").and_then(Value::as_object_mut) {
+                for tid in &vm.tile_ids {
+                    if let Some(slot) = tiles.get_mut(tid.as_str()).and_then(Value::as_object_mut).and_then(|t| t.get_mut("mech")) {
+                        *slot = vm.value.as_ref().clone();
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// True when `local.native.sidebar.budget` is default/empty and `local.native.sidebar.pages` has no
 /// active non-zero offset (so `NativeSidebar::prepare` always produces offset 0 with default limits
 /// regardless of `local.native.sidebar.context`).
@@ -742,7 +761,7 @@ fn settings_view_flags(params: &Value) -> (bool, bool) {
 impl Recent {
     fn view_inner(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
         prof!("present.recent");
-        let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None };
+        let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None };
         if params["target"]["kind"]=="bot" && params["nativeSidebar"]==json!(1) && !params["botPage"].is_object() && !text(&params["target"],"id").contains('~') { return Some(plain(json!({"stale":true}))) } // an unknown bot: STALE_VIEW
         if params["target"]["kind"]=="room" && params["nativeSidebar"]==json!(1) && !params["roomPage"].is_object() { return Some(plain(json!({"stale":true}))) } // an unknown room: STALE_VIEW
         if !mine(params) { return refused("target.or-native-sidebar") }
@@ -1326,7 +1345,7 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
 }
 fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a State)],un: &Unified,pre_merged: Option<&[super::merged::MergedProject<'a>]>,p: &Value,env: ViewEnv<'_>) -> Option<crate::presenter::Presented> {
     prof!("present.unified");
-    let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None };
+    let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None };
     let hub_info = env.hub_info(p);
     if text(p,"action")=="proj-go" { match find_go(st,p) { Some(c)=>return recent_unified(st,far,un,&c).map(plain), None=>{ let mut c=p.clone(); c["action"]=json!("proj-find-q"); c["value"]=json!(""); return recent_unified(st,far,un,&c).map(plain) } } }
     // a file clicked in a message or a note (present/filelink.rs): its project's thread and the viewer tab that draws it, never the system's app;
@@ -1833,14 +1852,14 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         }
     }
     let defer_snap = env.defer_snap && p["noOverlay"] == json!(true);
-    let (shown_thread, out_picker_agents, out_thread_entries)=if thread.is_empty() { (Value::Null, None, None) }else{
+    let (shown_thread, out_picker_agents, out_thread_entries, out_viewer_mech)=if thread.is_empty() { (Value::Null, None, None, None) }else{
         if !p["window"].is_object() { return refused("window.missing") }
         let mut peer_models = None;
         let thread_models = models_text_for(thread, hub_info, env.mirrors, &mut peer_models);
         match super::thread::thread_object_checked_with_models_defer(tst,hub,thread,p,&session,hub_info,thread_models,text(&session["drafts"],thread),defer_snap,defer_snap) {
-            Ok((value, pa, te))=>(value, pa, te),
+            Ok((value, pa, te, vm))=>(value, pa, te, vm),
             // a swarm's page stands without its viewer's thread: the page is what the person opened
-            Err(reason) if !room_view.is_empty() => { super::refusal::report(reason); (Value::Null, None, None) },
+            Err(reason) if !room_view.is_empty() => { super::refusal::report(reason); (Value::Null, None, None, None) },
             Err(reason)=>return refused(reason),
         }
     };
@@ -2625,6 +2644,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         snap_bots_in_body,
         picker_agents: out_picker_agents,
         thread_entries: out_thread_entries,
+        viewer_mech: out_viewer_mech,
     })
 }
 
@@ -4618,6 +4638,8 @@ mod selected_thread_tests {
                 new_picker_agents: pr.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 old_thread_entries: first.thread_entries.as_ref(),
                 new_thread_entries: pr.thread_entries.as_ref(),
+                old_viewer_mech: first.viewer_mech.as_ref(),
+                new_viewer_mech: pr.viewer_mech.as_ref(),
             };
             let ops = crate::delta::diff_with_snaps(&body1, &body2, &ctx).unwrap();
             d_diff += t.elapsed();
@@ -4893,6 +4915,8 @@ mod selected_thread_tests {
             new_picker_agents: def_hit.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
             old_thread_entries: def_miss.thread_entries.as_ref(),
             new_thread_entries: def_hit.thread_entries.as_ref(),
+            old_viewer_mech: def_miss.viewer_mech.as_ref(),
+            new_viewer_mech: def_hit.viewer_mech.as_ref(),
         };
         let ops_snap = crate::delta::diff_with_snaps(&def_miss.value, &def_hit.value, &ctx_same).unwrap();
         let ops_full = crate::delta::diff(&full_miss, &full_draft).unwrap();
@@ -4913,6 +4937,8 @@ mod selected_thread_tests {
             new_picker_agents: def_page.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
             old_thread_entries: def_miss.thread_entries.as_ref(),
             new_thread_entries: def_page.thread_entries.as_ref(),
+            old_viewer_mech: def_miss.viewer_mech.as_ref(),
+            new_viewer_mech: def_page.viewer_mech.as_ref(),
         };
         let ops_page = crate::delta::diff_with_snaps(&def_miss.value, &def_page.value, &ctx_page).unwrap();
         let ops_page_full = crate::delta::diff(&full_miss, &full_page).unwrap();
@@ -4966,6 +4992,8 @@ mod selected_thread_tests {
                 new_picker_agents: p_def.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 old_thread_entries: def_miss.thread_entries.as_ref(),
                 new_thread_entries: p_def.thread_entries.as_ref(),
+                old_viewer_mech: def_miss.viewer_mech.as_ref(),
+                new_viewer_mech: p_def.viewer_mech.as_ref(),
             };
             let ops_s = crate::delta::diff_with_snaps(&def_miss.value, &p_def.value, &ctx).unwrap();
             let _ = crate::delta::ops_into_json(ops_s, "");
@@ -5691,6 +5719,8 @@ mod selected_thread_tests {
                 new_picker_agents: def_next.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 old_thread_entries: base_def.thread_entries.as_ref(),
                 new_thread_entries: def_next.thread_entries.as_ref(),
+                old_viewer_mech: base_def.viewer_mech.as_ref(),
+                new_viewer_mech: def_next.viewer_mech.as_ref(),
             };
             let ops_s = crate::delta::diff_with_snaps(&base_def.value, &def_next.value, &ctx).unwrap();
             std::hint::black_box(ops_s);
@@ -5783,6 +5813,9 @@ mod selected_thread_tests {
                 }
                 if let Some(te) = &pr.thread_entries {
                     hydrate_thread_entries_in_place(sm, te);
+                }
+                if let Some(vm) = &pr.viewer_mech {
+                    hydrate_viewer_mech_in_place(sm, vm);
                 }
             }
             v
@@ -6033,16 +6066,16 @@ mod selected_thread_tests {
         req_s1["liveText"] = json!("Streaming **response** chunk 1 with `code` and #123");
         let mut req_s2 = req_idle.clone();
         req_s2["liveText"] = json!("Streaming **response** chunk 1 with `code` and #123 — plus chunk 2!");
-        let (s1_obj, s1_pa, s1_de) = super::super::thread::thread_object_checked_with_models_defer(
+        let (s1_obj, s1_pa, s1_de, s1_vm) = super::super::thread::thread_object_checked_with_models_defer(
             &st, "h", "t0", &req_s1, &req_s1["session"], &hub_info, models_txt, "", true, true,
         ).unwrap();
-        let (s2_obj, s2_pa, s2_de) = super::super::thread::thread_object_checked_with_models_defer(
+        let (s2_obj, s2_pa, s2_de, s2_vm) = super::super::thread::thread_object_checked_with_models_defer(
             &st, "h", "t0", &req_s2, &req_s2["session"], &hub_info, models_txt, "", true, true,
         ).unwrap();
-        let (s1_full_obj, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+        let (s1_full_obj, _, _, _) = super::super::thread::thread_object_checked_with_models_defer(
             &st, "h", "t0", &req_s1, &req_s1["session"], &hub_info, models_txt, "", false, false,
         ).unwrap();
-        let (s2_full_obj, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+        let (s2_full_obj, _, _, _) = super::super::thread::thread_object_checked_with_models_defer(
             &st, "h", "t0", &req_s2, &req_s2["session"], &hub_info, models_txt, "", false, false,
         ).unwrap();
         let s1_def_wrap = json!({"shown":{"thread":s1_obj}});
@@ -6055,6 +6088,8 @@ mod selected_thread_tests {
             new_picker_agents: s2_pa.as_ref().map(|(id, v)| (*id, v.as_ref())),
             old_thread_entries: s1_de.as_ref(),
             new_thread_entries: s2_de.as_ref(),
+            old_viewer_mech: s1_vm.as_ref(),
+            new_viewer_mech: s2_vm.as_ref(),
         };
         let ops_def = crate::delta::diff_with_snaps(&s1_def_wrap, &s2_def_wrap, &s_ctx).unwrap();
         let ops_full = crate::delta::diff(&s1_full_wrap, &s2_full_wrap).unwrap();
@@ -6063,7 +6098,7 @@ mod selected_thread_tests {
 
         let t0 = std::time::Instant::now();
         for _ in 0..tl_iters {
-            let (o2, pa2, de2) = super::super::thread::thread_object_checked_with_models_defer(
+            let (o2, pa2, de2, vm2) = super::super::thread::thread_object_checked_with_models_defer(
                 &st, "h", "t0", &req_s2, &req_s2["session"], &hub_info, models_txt, "", true, true,
             ).unwrap();
             let w2 = json!({"shown":{"thread":o2}});
@@ -6073,6 +6108,8 @@ mod selected_thread_tests {
                 new_picker_agents: pa2.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 old_thread_entries: s1_de.as_ref(),
                 new_thread_entries: de2.as_ref(),
+                old_viewer_mech: s1_vm.as_ref(),
+                new_viewer_mech: vm2.as_ref(),
             };
             let _ = crate::delta::diff_with_snaps(&s1_def_wrap, &w2, &ctx).unwrap();
         }
@@ -6080,7 +6117,7 @@ mod selected_thread_tests {
 
         let t0 = std::time::Instant::now();
         for _ in 0..tl_iters {
-            let (o2, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+            let (o2, _, _, _) = super::super::thread::thread_object_checked_with_models_defer(
                 &st, "h", "t0", &req_s2, &req_s2["session"], &hub_info, models_txt, "", false, false,
             ).unwrap();
             let w2 = json!({"shown":{"thread":o2}});
@@ -6279,16 +6316,16 @@ mod selected_thread_tests {
             "window": {"remaining": 0}, "page": {"thread": "t1", "rows": []},
             "liveText": "## Heading\n\nStreaming **bold** and `code` with #42"
         });
-        let (v1, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+        let (v1, _, _, _) = super::super::thread::thread_object_checked_with_models_defer(
             &st, "h", "t1", &req_base, &req_base["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
         ).unwrap();
-        let (v2, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+        let (v2, _, _, _) = super::super::thread::thread_object_checked_with_models_defer(
             &st, "h", "t1", &req_base, &req_base["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
         ).unwrap();
         assert_eq!(v1["entries"], v2["entries"], "streaming liveText cache hit must match cold parse identically");
         let mut req_changed = req_base.clone();
         req_changed["liveText"] = json!("## Heading\n\nStreaming **bold** and `code` with #42 and more!");
-        let (v3, _, _) = super::super::thread::thread_object_checked_with_models_defer(
+        let (v3, _, _, _) = super::super::thread::thread_object_checked_with_models_defer(
             &st, "h", "t1", &req_changed, &req_changed["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
         ).unwrap();
         assert_ne!(v1["entries"], v3["entries"], "changed liveText must invalidate streaming cache");
@@ -7058,5 +7095,151 @@ mod selected_thread_tests {
         assert_eq!(k3["allowance"], "65% left · shared");
         assert_eq!(k3["combo"]["account"], "Work2");
         assert_eq!(k3["picker"]["models"][1]["note"], "Opus Cat V2");
+    }
+
+    #[test]
+    fn perf_mech_viewer_2k() {
+        let d = crate::plat::tmp::dir("perf-mech-2k");
+        let root = d.to_string_lossy().into_owned();
+        std::fs::create_dir_all(d.join("mech/parts")).unwrap();
+        std::fs::create_dir_all(d.join("mech/sub")).unwrap();
+        std::fs::create_dir_all(d.join("mech/asm")).unwrap();
+
+        // Build ~1,800 synthetic CAD files: 1,590 .step parts, 200 bare-JSON .sc sub-assemblies, 10 top-level .sc assemblies
+        for i in 0..1590 {
+            std::fs::write(d.join(format!("mech/parts/part_{i:04}.step")), "ISO-10303-21;\nEND-ISO-10303-21;\n").unwrap();
+        }
+        for i in 0..200 {
+            let p0 = format!("../parts/part_{:04}.step", (i * 7) % 1590);
+            let p1 = format!("../parts/part_{:04}.step", (i * 7 + 1) % 1590);
+            let doc = json!({
+                "format": 1,
+                "links": {"0": {"path": p0, "file_sha256": ""}, "1": {"path": p1, "file_sha256": ""}},
+                "occurrences": [{"id": 0}, {"id": 1}]
+            });
+            std::fs::write(d.join(format!("mech/sub/sub_{i:03}.sc")), doc.to_string()).unwrap();
+        }
+        for i in 0..10 {
+            let mut links = serde_json::Map::new();
+            for j in 0..20 {
+                let sidx = i * 20 + j;
+                links.insert(j.to_string(), json!({"path": format!("../sub/sub_{sidx:03}.sc"), "file_sha256": ""}));
+            }
+            let doc = json!({"format": 1, "links": links, "occurrences": (0..20).map(|k| json!({"id": k})).collect::<Vec<_>>()});
+            std::fs::write(d.join(format!("mech/asm/top_{i:02}.sc")), doc.to_string()).unwrap();
+        }
+
+        // 1. has_any_cad vs cold catalog::scan
+        crate::solidcraft::catalog::forget(&root);
+        let t_any = std::time::Instant::now();
+        assert!(crate::solidcraft::catalog::has_any_cad(&root));
+        let any_us = t_any.elapsed().as_secs_f64() * 1e6;
+
+        let t_cold = std::time::Instant::now();
+        let (gen1, cat) = crate::solidcraft::catalog::scan_arc_swr(&root);
+        let cold_ms = t_cold.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(cat.entries.len(), 1800);
+        assert!(gen1 > 0);
+
+        // 2. Catalog::get (O(1) HashMap) vs legacy O(N) linear scan across all 1,800 entries
+        let rels: Vec<String> = cat.rels();
+        let t_lin = std::time::Instant::now();
+        let mut found_lin = 0usize;
+        for r in &rels {
+            if cat.entries.iter().find(|e| e.rel == *r).is_some() { found_lin += 1; }
+        }
+        let lin_ms = t_lin.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(found_lin, 1800);
+
+        let t_idx = std::time::Instant::now();
+        let mut found_idx = 0usize;
+        for r in &rels {
+            if cat.get(r).is_some() { found_idx += 1; }
+        }
+        let idx_ms = t_idx.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(found_idx, 1800);
+
+        // 3. uncached mech_json vs viewer_json_with_defer (hit & SWR) + exact parity check
+        let t_mjson = std::time::Instant::now();
+        let _ = super::super::viewer::mech_json(&root, "t1", &rels, "");
+        let mjson_ms = t_mjson.elapsed().as_secs_f64() * 1e3;
+
+        let mut st = State::new();
+        st.apply_line(&json!({"$":"ProjectCreated","id":"p1","title":"PnP","root":root,"at":1}).to_string());
+        st.apply_line(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","branch":"main","worktree":"","provider":"claude","model":"","at":2}).to_string());
+        let sess = json!({"sel":"t1","rid":1,"drafts":{"@view:t1":"mech"},"panel":false,"info":{}});
+        let tmpl = json!({});
+
+        // Warm caches & verify exact parity between deferred+hydrated and inline viewer_json
+        let full_v = super::super::viewer::viewer_json(&st, &tmpl, &sess).unwrap();
+        let (def_v, def_vm) = super::super::viewer::viewer_json_with_defer(&st, &tmpl, &sess, true).unwrap();
+        let def_vm = def_vm.expect("deferred viewer_mech must be populated for open=mech");
+        assert!(def_v["mech"].is_null(), "deferred viewer.mech must be Value::Null placeholder");
+        assert!(!def_vm.tile_ids.is_empty(), "focused Mech tile must also be deferred");
+        let mut hydrated_shown = json!({"thread": {"viewer": def_v.clone()}});
+        hydrate_viewer_mech_in_place(hydrated_shown.as_object_mut().unwrap(), &def_vm);
+        assert_eq!(hydrated_shown["thread"]["viewer"], full_v, "hydrated deferred viewer_json must match inline viewer_json identically");
+
+        // Warm hit timing (20 iterations)
+        let iters = 20usize;
+        let t_hit_full = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::super::viewer::viewer_json(&st, &tmpl, &sess).unwrap());
+        }
+        let hit_full_ms = t_hit_full.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        let t_hit_def = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::super::viewer::viewer_json_with_defer(&st, &tmpl, &sess, true).unwrap());
+        }
+        let hit_def_ms = t_hit_def.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        // SWR timing: mutate mech/parts dir so stamp is stale, then call viewer_json_with_defer immediately
+        std::fs::write(d.join("mech/parts/part_9999.step"), "ISO-10303-21;\n").unwrap();
+        let t_swr = std::time::Instant::now();
+        let (swr_v, swr_vm) = super::super::viewer::viewer_json_with_defer(&st, &tmpl, &sess, true).unwrap();
+        let swr_ms = t_swr.elapsed().as_secs_f64() * 1e3;
+        assert!(swr_vm.is_some());
+        std::hint::black_box(swr_v);
+
+        // 4. delta::diff_with_snaps O(1) skip vs full delta::diff on 1,800-entry viewer.mech + viewer.tiles.t1.mech
+        let full_body_1 = json!({"shown": {"thread": {"title": "T1", "viewer": full_v.clone()}}});
+        let full_body_2 = json!({"shown": {"thread": {"title": "T1*", "viewer": full_v.clone()}}});
+        let def_body_1 = json!({"shown": {"thread": {"title": "T1", "viewer": def_v.clone()}}});
+        let def_body_2 = json!({"shown": {"thread": {"title": "T1*", "viewer": def_v.clone()}}});
+        let ctx = crate::delta::SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: Some(&def_vm), new_viewer_mech: Some(&def_vm),
+        };
+        let ops_def = crate::delta::diff_with_snaps(&def_body_1, &def_body_2, &ctx).unwrap();
+        let ops_full = crate::delta::diff(&full_body_1, &full_body_2).unwrap();
+        assert_eq!(ops_def, ops_full, "deferred viewer.mech delta ops must match full diff");
+        assert_eq!(crate::delta::apply(&ops_def, &full_body_1), full_body_2);
+
+        let t_delta_full = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::delta::diff(&full_body_1, &full_body_2).unwrap());
+        }
+        let delta_full_ms = t_delta_full.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        let t_delta_def = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::delta::diff_with_snaps(&def_body_1, &def_body_2, &ctx).unwrap());
+        }
+        let delta_def_ms = t_delta_def.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        eprintln!(
+            "PERF_MECH_VIEWER_2K (1,800 CAD files): \
+             has_any_cad={any_us:.1}us vs cold_scan={cold_ms:.2}ms | \
+             Catalog::get_1800 linear={lin_ms:.2}ms -> indexed={idx_ms:.3}ms ({:.1}x) | \
+             mech_json_build={mjson_ms:.2}ms | \
+             viewer_json hit_inline={hit_full_ms:.2}ms -> hit_deferred={hit_def_ms:.3}ms ({:.1}x) swr_stale={swr_ms:.3}ms | \
+             view.delta full={delta_full_ms:.2}ms -> deferred_o1={delta_def_ms:.3}ms ({:.1}x)",
+            lin_ms / idx_ms.max(0.0001),
+            hit_full_ms / hit_def_ms.max(0.0001),
+            delta_full_ms / delta_def_ms.max(0.0001),
+        );
     }
 }
