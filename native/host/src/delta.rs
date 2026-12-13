@@ -228,6 +228,7 @@ fn diff_node<'a>(
                                         let base_len = oe.base.as_array().map_or(0, Vec::len);
                                         at.push(StepRef::Key(ka.as_str()));
                                         for (j, (ox, ny)) in oe.tail.iter().zip(&ne.tail).enumerate() {
+                                            if std::sync::Arc::ptr_eq(ox, ny) { continue; }
                                             at.push(StepRef::At(base_len + j));
                                             if !diff_node(ox, ny, at, ops, fuel, &[], None) { return false }
                                             at.pop();
@@ -640,9 +641,9 @@ mod tests {
         // Same base_id with streaming tail update: O(1) base skip + tail-only diff matches full diff
         let stream1 = json!({"id":"@stream:t1","kind":"assistant","text":"chunk 1","blocks":[{"tag":"p","text":"chunk 1"}],"streaming":true});
         let stream2 = json!({"id":"@stream:t1","kind":"assistant","text":"chunk 1 + 2","blocks":[{"tag":"p","text":"chunk 1 + 2"}],"streaming":true});
-        let working = json!({"id":"@working:t1","kind":"assistant","text":"Working","blocks":[{"tag":"p","text":"Working"}]});
-        let de_s1 = crate::presenter::DeferredEntries::with_tail(41, std::sync::Arc::clone(&e1_arc), vec![stream1, working.clone()]);
-        let de_s2 = crate::presenter::DeferredEntries::with_tail(41, std::sync::Arc::clone(&e1_arc), vec![stream2, working]);
+        let working = std::sync::Arc::new(json!({"id":"@working:t1","kind":"assistant","text":"Working","blocks":[{"tag":"p","text":"Working"}]}));
+        let de_s1 = crate::presenter::DeferredEntries::with_tail(41, std::sync::Arc::clone(&e1_arc), vec![std::sync::Arc::new(stream1), std::sync::Arc::clone(&working)]);
+        let de_s2 = crate::presenter::DeferredEntries::with_tail(41, std::sync::Arc::clone(&e1_arc), vec![std::sync::Arc::new(stream2), working]);
         let s1_full = json!({"shown":{"thread":{"title":"T","entries":de_s1.materialize()}}});
         let s2_full = json!({"shown":{"thread":{"title":"T2","entries":de_s2.materialize()}}});
         let ctx_s = SnapDiffCtx {

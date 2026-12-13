@@ -331,8 +331,30 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "limit.claude.",
         "skills.",
         "mcp.",
+        "room.heard.",
+        "autosettle.quiet.",
     ];
     !NON_SIDEBAR_PREFIXES.iter().any(|p| k.starts_with(p))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct LivenessSidebarFields<'a> {
+    #[serde(default)]
+    stalled: bool,
+    #[serde(default)]
+    reason: std::borrow::Cow<'a, str>,
+}
+
+/// Extract `(stalled, reason)` from a `liveness.<tid>` JSON value without allocating a `serde_json::Value` map.
+#[inline]
+fn liveness_sidebar_fields(raw: &str) -> (bool, std::borrow::Cow<'_, str>) {
+    if raw.is_empty() {
+        return (false, std::borrow::Cow::Borrowed(""));
+    }
+    match serde_json::from_str::<LivenessSidebarFields<'_>>(raw) {
+        Ok(f) => (f.stalled, f.reason),
+        Err(_) => (false, std::borrow::Cow::Borrowed("")),
+    }
 }
 
 /// Events that can mutate project/thread membership or topology read by `merged_projects_in` / `join_full_with_merged_reg`.
@@ -408,6 +430,7 @@ fn event_affects_sidebar(kind: &str) -> bool {
             | "DecisionLogged"
             | "DeployAsked"
             | "DeployBuilt"
+            | "ModesSet"
     )
 }
 
@@ -448,12 +471,29 @@ impl State {
     fn set(&mut self, k: &str, v: &str) {
         if self.lean && !fam::policy::lean_keeps(k) { return }
         let kept; let v = if self.lean { kept = fam::policy::lean_value(k, v); kept.as_str() } else { v };
+        let liveness_tid = k.strip_prefix("liveness.");
+        let mut liveness_sidebar_changed = false;
         let changed = if v.is_empty() && (blank_gone(k) || self.lean && fam::policy::gate_presence(k)) {
-            self.settings.remove(k).is_some()
+            if let Some(old) = self.settings.remove(k) {
+                if let Some(tid) = liveness_tid {
+                    if !self.run_hidden(tid) {
+                        let (os, or) = liveness_sidebar_fields(&old);
+                        liveness_sidebar_changed = os || !or.is_empty();
+                    }
+                }
+                true
+            } else {
+                false
+            }
         } else {
-            match self.settings.get_mut(k) {
+            let mut old_liveness_fields: Option<(bool, String)> = None;
+            let changed = match self.settings.get_mut(k) {
                 Some(existing) if existing == v => false,
                 Some(existing) => {
+                    if liveness_tid.is_some() {
+                        let (os, or) = liveness_sidebar_fields(existing);
+                        old_liveness_fields = Some((os, or.into_owned()));
+                    }
                     existing.clear();
                     existing.push_str(v);
                     true
@@ -462,7 +502,20 @@ impl State {
                     self.settings.insert(k.to_string(), v.to_string());
                     true
                 }
+            };
+            if changed {
+                if let Some(tid) = liveness_tid {
+                    if !self.run_hidden(tid) {
+                        let (ns, nr) = liveness_sidebar_fields(v);
+                        let (os, or) = match &old_liveness_fields {
+                            Some((os, or)) => (*os, or.as_str()),
+                            None => (false, ""),
+                        };
+                        liveness_sidebar_changed = os != ns || or != nr.as_ref();
+                    }
+                }
             }
+            changed
         };
         if !changed { return }
         self.pebble.on_setting(k, v);
@@ -472,7 +525,14 @@ impl State {
         if setting_affects_join(k) {
             self.join_rev = self.join_rev.wrapping_add(1);
         }
-        if setting_affects_sidebar(k) {
+        let bump_sidebar = if liveness_tid.is_some() {
+            liveness_sidebar_changed
+        } else if let Some(tid) = k.strip_prefix("autosettle.output.") {
+            !self.run_hidden(tid)
+        } else {
+            setting_affects_sidebar(k)
+        };
+        if bump_sidebar {
             self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
         }
         if setting_affects_ref(k) {
@@ -571,6 +631,7 @@ impl State {
                 let id = s(e, "id")?; let manual = fam::json::gbool(e, "manual", false); let at = n(e, "at")?;
                 let t = self.thread_mut(id); if manual { t.override_ = Override::ForcedSettled } t.settled_at = at; t.pinned = false;
                 if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = String::new(); sum.last_reply = String::new(); sum.recent_msgs = Default::default(); } }
+                self.sync_pebble_thread(id);
             }
             "ThreadUnsettled" => {
                 let id = s(e, "id")?; let at = n(e, "at")?;
@@ -584,7 +645,7 @@ impl State {
             }
             // Archive is Settle now (the person, 2026-11-15: "just have it settle, it's a thread"): an archive in the log, old or new, is read as a
             // manual settle, so an archived thread is in its project's Done list and no thread is out of sight; an unarchive changes nothing
-            "ThreadArchived" => { let id = s(e, "id")?; if fam::json::gbool(e, "archived", false) { let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); t.override_ = Override::ForcedSettled; t.settled_at = t.settled_at.max(at); t.pinned = false; if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = String::new(); sum.last_reply = String::new(); sum.recent_msgs = Default::default(); } } } }
+            "ThreadArchived" => { let id = s(e, "id")?; if fam::json::gbool(e, "archived", false) { let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); t.override_ = Override::ForcedSettled; t.settled_at = t.settled_at.max(at); t.pinned = false; if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = String::new(); sum.last_reply = String::new(); sum.recent_msgs = Default::default(); } } self.sync_pebble_thread(id); } }
             "ThreadPinned" => { let id = s(e, "id")?; let b = fam::json::gbool(e, "pinned", false); let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); if b && !t.pinned { t.pinned_at = at; } t.pinned = b; }
             "ThreadDeleted" => { let id = s(e, "id")?; self.thread_mut(id).deleted = true; self.pebble.remove_thread(id); if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = String::new(); sum.last_reply = String::new(); sum.recent_msgs = Default::default(); sum.reply_line = String::new(); } } }
             "WorktreeSet" => { let id = s(e, "id")?; let (b, w) = (s(e, "branch")?.to_string(), s(e, "worktree")?.to_string()); let t = self.thread_mut(id); t.worktree_mode = true; t.branch = b; t.worktree = w; }
@@ -600,6 +661,7 @@ impl State {
             "ThreadMerged" => {
                 let id = s(e, "id")?; let url = s(e, "url")?.to_string(); let at = n(e, "at")?;
                 let t = self.thread_mut(id); t.override_ = Override::ForcedSettled; t.settled_at = at; t.pinned = false;
+                self.sync_pebble_thread(id);
                 self.set(&format!("merged.{id}"), &url);
             }
             "SettingSet" => {
@@ -646,7 +708,25 @@ impl State {
                 self.pebble.upsert_room(id, &rnav);
                 self.rooms_nav.insert(id.into(), rnav); }
             "RoomDeleted" => { let id = s(e,"id")?; if let Some(r) = self.rooms_nav.remove(id) { for t in r.threads { self.swarm_of.remove(&t); } } self.pebble.remove_room(id); }
-            "RoomPosted" => { if let Some(r) = self.rooms_nav.get_mut(s(e,"room")?) { r.last = r.last.max(e["at"].as_u64().unwrap_or(0)) } let from = s(e,"from")?; if let Some(bot)=self.bots_nav.get_mut(from) { let at = n(e,"at")?; bot.talked=at; self.pebble.on_bot_talked(from, at); } }
+            "RoomPosted" => {
+                let room_id = s(e, "room")?;
+                let at = e["at"].as_u64().unwrap_or(0);
+                let mut swarm_moved = false;
+                if let Some(r) = self.rooms_nav.get_mut(room_id) {
+                    let prev = r.last;
+                    r.last = r.last.max(at);
+                    if r.swarm() && r.last != prev { swarm_moved = true; }
+                }
+                let from = s(e, "from")?;
+                let mut bot_moved = false;
+                if let Some(bot) = self.bots_nav.get_mut(from) {
+                    let bat = n(e, "at")?;
+                    if bot.talked != bat { bot_moved = true; }
+                    bot.talked = bat;
+                    self.pebble.on_bot_talked(from, bat);
+                }
+                if !swarm_moved && !bot_moved { sidebar_skip = true; }
+            }
             "TaskDelegated" => {
                 let (task, parent, child) = (s(e, "task")?, s(e, "parent")?, s(e, "child")?); n(e, "depth")?;
                 let before = fam::ext::task_before(self, task);
