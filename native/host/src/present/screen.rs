@@ -147,6 +147,53 @@ struct SidebarSnapKey {
     open_bools: Vec<(String, bool)>,
 }
 
+impl SidebarSnapKey {
+    #[allow(clippy::too_many_arguments)]
+    fn matches_parts(
+        &self,
+        world: &WorldKey,
+        hub: &str,
+        generation: &str,
+        epoch: &str,
+        target_kind: &str,
+        target_id: &str,
+        native_key: &str,
+        local_override: Option<(&str, &str, &str)>,
+        mode: &'static str,
+        query: &str,
+        mpick: &str,
+        side_sel: &str,
+        open_bools: &[(&str, bool)],
+    ) -> bool {
+        if self.mode != mode
+            || self.target_id != target_id
+            || self.target_kind != target_kind
+            || self.side_sel != side_sel
+            || self.hub != hub
+            || self.generation != generation
+            || self.epoch != epoch
+            || self.native_key != native_key
+            || self.query != query
+            || self.mpick != mpick
+            || self.open_bools.len() != open_bools.len()
+        {
+            return false;
+        }
+        let ov_ok = match (&self.local_override, local_override) {
+            (None, None) => true,
+            (Some((a, b, c)), Some((x, y, z))) => a == x && b == y && c == z,
+            _ => false,
+        };
+        if !ov_ok {
+            return false;
+        }
+        if !self.open_bools.iter().zip(open_bools.iter()).all(|((k1, v1), (k2, v2))| v1 == v2 && k1 == k2) {
+            return false;
+        }
+        self.world == *world
+    }
+}
+
 /// Target-, view-, generation-, epoch-, and native-key-independent key for Tier 2.5 (`SidebarCore`).
 /// Decouples expensive `sections::build_and_jump`, `CachedMerged::hydrate`, `bots`, `active`, `legacy`,
 /// and `olderProjects` from per-view/per-target `NativeSidebar` cursor fields.
@@ -1829,42 +1876,36 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         && text(&session["drafts"], "@look").is_empty()
         && !has_runon_draft(&session["drafts"]);
     let cur_view_id = text(p, "viewId");
-    let snap_key: Option<SidebarSnapKey> = if snap_eligible {
-        let mut open_bools: Vec<(String, bool)> = session["open"].as_object().into_iter().flatten()
-            .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
+    let mut open_bools_ref: Vec<(&str, bool)> = Vec::new();
+    let mut local_override_ref: Option<(&str, &str, &str)> = None;
+    let cached_snap: Option<Arc<SidebarSnap>> = if snap_eligible {
+        open_bools_ref = session["open"].as_object().into_iter().flatten()
+            .filter_map(|(k, v)| v.as_bool().map(|b| (k.as_str(), b)))
             .collect();
-        open_bools.sort_unstable();
+        open_bools_ref.sort_unstable();
         let local_ctx = text(&p["local"], "local.native.sidebar.context");
         let local_pages = text(&p["local"], "local.native.sidebar.pages");
         let local_budget = text(&p["local"], "local.native.sidebar.budget");
-        let local_override = if native_sidebar_is_default(local_pages, local_budget) {
+        local_override_ref = if native_sidebar_is_default(local_pages, local_budget) {
             None
         } else {
-            Some((local_ctx.to_string(), local_pages.to_string(), local_budget.to_string()))
+            Some((local_ctx, local_pages, local_budget))
         };
-        let world = env.world_key.unwrap().clone();
-        Some(SidebarSnapKey {
-            world,
-            hub: hub.to_string(),
-            generation: text(p, "generation").to_string(),
-            epoch: text(p, "epoch").to_string(),
-            target_kind: text(&p["target"], "kind").to_string(),
-            target_id: text(&p["target"], "id").to_string(),
-            native_key: text(p, "nativeKey").to_string(),
-            local_override,
-            mode,
-            query: query.clone(),
-            mpick: mpick.clone(),
-            side_sel: side_sel.to_string(),
-            open_bools,
-        })
-    } else {
-        None
-    };
-
-    let cached_snap: Option<Arc<SidebarSnap>> = snap_key.as_ref().and_then(|sk| {
+        let world_ref = env.world_key.unwrap();
+        let gen_s = text(p, "generation");
+        let ep_s = text(p, "epoch");
+        let tk_s = text(&p["target"], "kind");
+        let ti_s = text(&p["target"], "id");
+        let nk_s = text(p, "nativeKey");
         env.cache.and_then(|cm| cm.lock().ok().and_then(|mut c| {
-            let idx = c.sidebar.iter().position(|s| s.key == *sk && now_s >= s.valid_from && now_s < s.valid_until)?;
+            let idx = c.sidebar.iter().position(|s| {
+                now_s >= s.valid_from
+                    && now_s < s.valid_until
+                    && s.key.matches_parts(
+                        world_ref, hub, gen_s, ep_s, tk_s, ti_s, nk_s,
+                        local_override_ref, mode, &query, &mpick, side_sel, &open_bools_ref,
+                    )
+            })?;
             let last = c.sidebar.len() - 1;
             if idx != last {
                 let s = c.sidebar.remove(idx);
@@ -1872,7 +1913,28 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             }
             c.sidebar.last().map(Arc::clone)
         }))
-    });
+    } else {
+        None
+    };
+    let snap_key: Option<SidebarSnapKey> = if snap_eligible && cached_snap.is_none() {
+        Some(SidebarSnapKey {
+            world: env.world_key.unwrap().clone(),
+            hub: hub.to_string(),
+            generation: text(p, "generation").to_string(),
+            epoch: text(p, "epoch").to_string(),
+            target_kind: text(&p["target"], "kind").to_string(),
+            target_id: text(&p["target"], "id").to_string(),
+            native_key: text(p, "nativeKey").to_string(),
+            local_override: local_override_ref.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())),
+            mode,
+            query: query.clone(),
+            mpick: mpick.clone(),
+            side_sel: side_sel.to_string(),
+            open_bools: open_bools_ref.iter().map(|(k, b)| ((*k).to_string(), *b)).collect(),
+        })
+    } else {
+        None
+    };
 
     let (mut shown, ns_local, out_snap, snap_bots_in_body, snap_id, inv_id) = if let Some(s) = cached_snap {
         let sf = &s.fields;
@@ -1958,13 +2020,16 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         // a search unfolds the older projects too (Side.unfolded)
         let opts=sidebar::Opts { hub,now:now_s,selected:side_sel,open:&open,older_open:flag(&session,"old-projects") || !query.is_empty(),query:&query };
         let plan_opt = (!skip_plan).then(|| sidebar::plan(st,&opts));
-        // a linked project shown as one with a project here opens and shuts with it
-        let mut fopen=open.clone();
-        if !skip_plan {
-            for (f,l) in un_far.iter() { if open.contains(l) { fopen.insert(f.clone()); } if open.contains(&format!("arch:{l}")) { fopen.insert(format!("arch:{f}")); } }
-        }
-        let fopts=sidebar::Opts { open:&fopen,..opts };
-        let fplans: Vec<(&str,&State,sidebar::Plan)>=if skip_plan { vec![] } else { far.iter().filter(|(_,f)|!f.projects.is_empty()).map(|(m,f)|(m.as_str(),*f,sidebar::plan(f,&fopts))).collect() };
+        let fopen: HashSet<String>;
+        let fopts;
+        let fplans: Vec<(&str,&State,sidebar::Plan)>=if skip_plan || far.is_empty() { vec![] } else {
+            // a linked project shown as one with a project here opens and shuts with it
+            let mut fo = open.clone();
+            for (f,l) in un_far.iter() { if open.contains(l) { fo.insert(f.clone()); } if open.contains(&format!("arch:{l}")) { fo.insert(format!("arch:{f}")); } }
+            fopen = fo;
+            fopts = sidebar::Opts { open:&fopen,..opts };
+            far.iter().filter(|(_,f)|!f.projects.is_empty()).map(|(m,f)|(m.as_str(),*f,sidebar::plan(f,&fopts))).collect()
+        };
         let (projects, projects_page) = if skip_plan {
             (vec![], Value::Null)
         } else {
@@ -2497,11 +2562,15 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         let agents = super::keys::picker_agents_of_arc(models_text).2;
         if let Some(f)=super::swarmform::new_swarm(st,&session,agents.as_ref()) { shown["newSwarm"]=f; }
     }
-    if let Some(t)=super::onboard::view(st,&session,hub_info,&super::onboard::Client::of(p),&super::onboard::home_dir()) { shown["tour"]=t; }
+    if super::onboard::due(st, &session) {
+        if let Some(t)=super::onboard::view(st,&session,hub_info,&super::onboard::Client::of(p),&super::onboard::home_dir()) { shown["tour"]=t; }
+    }
     { let r=super::onboard::resume(st,&session); if !r.is_null() { shown["setup"]=r; } }
     // a 0.14 home coming across: over everything, setup included (import014)
-    let mi=env.import_v014(p).map(|v| json!({"import.v014": v.to_string()})).unwrap_or(Value::Null);
-    if let Some(m)=super::onboard::import_overlay(st,&session,&mi) { shown["migrate"]=m; }
+    if let Some(v) = env.import_v014(p) {
+        let mi = json!({"import.v014": v.to_string()});
+        if let Some(m)=super::onboard::import_overlay(st,&session,&mi) { shown["migrate"]=m; }
+    }
     let window=if thread.is_empty() { json!({"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}) } else { p["window"].clone() };
     let mut out = serde_json::Map::with_capacity(9);
     out.insert("remoteReady".into(), Value::Bool(true));
@@ -6370,6 +6439,171 @@ mod selected_thread_tests {
             st.threads.len(), st.projects.len(), st.settings.len(), st.bots_nav.len(), st.rooms_nav.len(),
             hit_rate, misses, vu_ms, unified_hit_ms, unified_miss_ms, stream_uncached_ms, stream_cached_ms,
             stream_uncached_ms / stream_cached_ms.max(0.001)
+        );
+    }
+
+    #[test]
+    fn perf_9k_timeline_and_unified_breakdown_bench() {
+        super::super::thread::clear_timeline_cache_for_test();
+        let base_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        for p in 0..89usize {
+            let pid = format!("p{p}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p}"),"root":format!("/work/p{p}"),"at":base_s - 86400 * 30 - p as u64}));
+            let n_th = if p < 24 { 102 } else { 101 };
+            for j in 0..n_th {
+                let idx = p * 102 + j;
+                let tid = format!("t{idx}");
+                let act = if j < 2 { base_s - 300 - (idx as u64 % 200) } else if j < 6 { base_s - 86400 - (idx as u64 % 3600) } else { base_s - 86400 * 20 - (idx as u64 % 86400) };
+                st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {p}-{j}"),"env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":act}));
+                if j >= 5 { st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":act + 10})); }
+                for k in 0..12usize {
+                    let key = match k {
+                        0 => format!("tok.t.{tid}"), 1 => format!("usage.{tid}"), 2 => format!("turn.last.{tid}"),
+                        3 => format!("autosettle.output.{tid}"), 4 => format!("autosettle.read.{tid}"), 5 => format!("effort.{tid}"),
+                        6 => format!("summary.{tid}"), 7 => format!("turn.speed.{tid}"), 8 => format!("turn.dur.{tid}"),
+                        9 => format!("ckpt.{tid}"), 10 => format!("told.{tid}"), _ => format!("seen.{tid}"),
+                    };
+                    st.settings.insert(key, "1".into());
+                }
+            }
+        }
+        for b in 0..11usize {
+            let bt = format!("t-bot-{b}");
+            st.apply(&json!({"$":"ThreadCreated","id":bt,"project":"p0","title":format!("Bot {b}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_s - 200}));
+            st.apply(&json!({"$":"BotSet","id":format!("b{b}"),"name":format!("Bot{b}"),"thread":bt,"at":base_s - 200}));
+        }
+        for r in 0..153usize {
+            st.apply(&json!({"$":"RoomSet","id":format!("room-{r}"),"name":format!("Room {r}"),"kind":if r < 3 { "swarm" } else { "" },"project":"p0","state":if r == 0 { "active" } else { "done" },"members":"person","at":base_s - 200}));
+        }
+        st.settings.insert("onboard.done".into(), "1".into());
+
+        // Realistic 32-row page (~120 KB total text, rich markdown with '/', '#123', '@Bot0', code blocks)
+        let mut rows: Vec<Value> = Vec::with_capacity(32);
+        for i in (0..32usize).rev() {
+            let seq = 1000 + i;
+            let at = base_s - (32 - i) as u64 * 15;
+            if i % 4 == 0 {
+                let text = format!("Please check @Bot0 and #42 on https://example.com/run/{i} with `src/present/thread.rs` for step {i}.");
+                rows.push(json!([seq.to_string(), seq.to_string(), format!("m{seq}"), "t0", "", "msg", "user", "", text, at.to_string()]));
+            } else if i % 4 == 1 {
+                let text = format!("Ran cargo test --offline in native/host/src/present/thread.rs (iteration {i})");
+                rows.push(json!([seq.to_string(), seq.to_string(), format!("a{seq}"), "t0", "", "act", "tool", "Bash", text, at.to_string()]));
+            } else {
+                let mut body = String::new();
+                for s in 0..6 {
+                    body.push_str(&format!(
+                        "### Section {i}.{s}\n\nReviewed **hot path** `fn process_{s}()` in #10{s} and https://docs.example.com/v2/{i}/{s}:\n\
+                         - checked cache invalidation and `fingerprint_rows` cost\n\
+                         - verified `src/present/thread.rs` behavior\n\n\
+                         ```rust\nfn work_{i}_{s}(x: u64) -> u64 {{ x.wrapping_mul(31).wrapping_add({s}) }}\n```\n\n"
+                    ));
+                }
+                rows.push(json!([seq.to_string(), seq.to_string(), format!("r{seq}"), "t0", "", "msg", "assistant", "", body, at.to_string()]));
+            }
+        }
+        let hub_info = json!({"models": r#"{"claude":["claude-sonnet-4-5","claude-opus-4-6","claude-haiku-4-5"],"codex":["gpt-5.4","gpt-5.4-mini"]}"#, "modelsProbedHere": true});
+        let models_val: Arc<Value> = Arc::new(serde_json::from_str(hub_info["models"].as_str().unwrap()).unwrap());
+        let models_txt = hub_info["models"].as_str();
+        let req = json!({
+            "nativeSidebar": 1, "hub": "h", "generation": "g1", "epoch": "e1",
+            "viewId": "v1", "nativeKey": "00112233445566778899aabbccddeeff",
+            "target": {"kind": "thread", "id": "t0"}, "noOverlay": true,
+            "now": base_s * 1000, "local": {},
+            "session": {"sel": "t0", "open": {"p0": true, "p1": true}, "drafts": {"@view.on": "t0"}},
+            "window": {"remaining": 10},
+            "page": {"thread": "t0", "before": 0, "below": 10, "above": 0, "rows": rows, "backendBefore": false}
+        });
+
+        // 1. present.timeline HIT (32 rows)
+        let _ = super::super::thread::thread_object_checked_with_models_defer(
+            &st, "h", "t0", &req, &req["session"], &hub_info, models_txt, "", true, true,
+        ).unwrap();
+        let iters = 100usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = super::super::thread::thread_object_checked_with_models_defer(
+                &st, "h", "t0", &req, &req["session"], &hub_info, models_txt, "", true, true,
+            ).unwrap();
+        }
+        let tl_hit_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // 1b. present.timeline HIT with precomputed `_fp` + `CachedPageGuard` (the real hub path)
+        let fp = super::super::thread::fingerprint_rows(req["page"]["rows"].as_array().unwrap(), false);
+        let mut req_fp = req.clone();
+        req_fp["page"] = json!({"thread": "t0", "before": 0, "backendBefore": false, "_fp": fp.to_json(), "_fpBb": false});
+        let page_arc = Arc::new(req["page"].clone());
+        let _page_guard = super::super::thread::CachedPageGuard::set(Some(page_arc));
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = super::super::thread::thread_object_checked_with_models_defer(
+                &st, "h", "t0", &req_fp, &req_fp["session"], &hub_info, models_txt, "", true, true,
+            ).unwrap();
+        }
+        let tl_hit_fp_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        drop(_page_guard);
+
+        // 1c. Verify `room.claim.` does not bump `sidebar_rev`
+        let sr_before = st.sidebar_rev;
+        st.apply(&json!({"$":"SettingSet","key":"room.claim.room-0.post-1","value":"{\"by\":\"a\"}","at":base_s + 5}));
+        assert_eq!(st.sidebar_rev, sr_before, "room.claim.* must not bump sidebar_rev");
+
+        // 2. present.timeline MISS (31 unchanged rows + 1 new row appended)
+        let miss_iters = 30usize;
+        let t0 = std::time::Instant::now();
+        for i in 0..miss_iters {
+            let mut r = req.clone();
+            let mut rws = r["page"]["rows"].as_array().unwrap().clone();
+            rws.pop();
+            let seq = 2000 + i;
+            rws.insert(0, json!([seq.to_string(), seq.to_string(), format!("new{seq}"), "t0", "", "msg", "assistant", "", format!("New reply {i} with https://example.com/{i} and **bold** text."), (base_s + i as u64 + 1).to_string()]));
+            r["page"]["rows"] = Value::Array(rws);
+            let _ = super::super::thread::thread_object_checked_with_models_defer(
+                &st, "h", "t0", &r, &r["session"], &hub_info, models_txt, "", true, true,
+            ).unwrap();
+        }
+        let tl_miss_1new_ms = t0.elapsed().as_secs_f64() * 1000.0 / miss_iters as f64;
+
+        // 3. present.unified HIT & MISS (with 32-row page)
+        let m = crate::mirror::Mirrors::default();
+        let far_vec: Vec<(String, &State)> = vec![];
+        let marks: HashMap<String, Value> = HashMap::new();
+        let reg: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let (j_arc, cm_arc) = {
+            let (j, mm_fresh) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+            let cm = Arc::new(super::super::merged::CachedMerged::from_merged(&mm_fresh, &st, &far_vec));
+            (Arc::new(j), cm)
+        };
+        let un = Unified { far: &j_arc.far, marks: &marks, here: "laptop", rows: &j_arc.rows };
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
+        wk.roots_gen = 0;
+        let env = ViewEnv {
+            hub_info: Some(&hub_info), models_val: Some(models_val.as_ref()), models_probed_here: Some(true),
+            cache: Some(&cache), world_key: Some(&wk), reg_keep: Some(&reg), mirrors: Some(&m),
+            cached_merged: Some(cm_arc.as_ref()), emit_cache_tags: false, defer_snap: true, ..ViewEnv::default()
+        };
+        let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap();
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap();
+        }
+        let unified_hit_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let u_miss_iters = 20usize;
+        let t0 = std::time::Instant::now();
+        for i in 0..u_miss_iters {
+            let mut wk_m = wk.clone();
+            wk_m.st.sidebar_rev = wk_m.st.sidebar_rev.wrapping_add(i as u64 + 1);
+            let env_m = ViewEnv { world_key: Some(&wk_m), ..env };
+            let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env_m).unwrap();
+        }
+        let unified_miss_ms = t0.elapsed().as_secs_f64() * 1000.0 / u_miss_iters as f64;
+
+        eprintln!(
+            "PERF_BREAKDOWN_9K_32ROWS: timeline.hit={tl_hit_ms:.3}ms | timeline.hit_fp={tl_hit_fp_ms:.3}ms | timeline.miss_1new={tl_miss_1new_ms:.3}ms | unified.hit={unified_hit_ms:.3}ms | unified.miss={unified_miss_ms:.3}ms"
         );
     }
 }

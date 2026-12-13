@@ -72,6 +72,79 @@ fn page_before(p: &Value) -> u64 {
     match &c["before"] { Value::String(t) => t.parse().unwrap_or(0), v => v.as_u64().unwrap_or(0) }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WindowPageKey {
+    store_path: std::path::PathBuf,
+    thread: String,
+    before: u64,
+    bot: bool,
+    epoch: String,
+    target_kind: String,
+    target_id: String,
+    anchor_id: String,
+    anchor_offset: Option<u64>,
+    stamp: crate::model::ThreadPageStamp,
+}
+
+struct CachedWindowPage {
+    key: WindowPageKey,
+    window: Arc<Value>,
+    page_json: Arc<Value>,
+    bb: bool,
+    fp_bb: bool,
+    rows_fp: crate::present::thread::RowsFingerprint,
+}
+
+struct WindowForOut {
+    window: Arc<Value>,
+    page_json: Arc<Value>,
+    bb: bool,
+    fp_bb: bool,
+    rows_fp: crate::present::thread::RowsFingerprint,
+    sub_log_ready: Option<SubLogSnap>,
+}
+
+const WINDOW_PAGE_CACHE_CAP: usize = 16;
+
+static WINDOW_PAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<Arc<CachedWindowPage>>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::with_capacity(WINDOW_PAGE_CACHE_CAP)));
+
+fn window_page_cache_get(key: &WindowPageKey) -> Option<Arc<CachedWindowPage>> {
+    let mut g = WINDOW_PAGE_CACHE.lock().ok()?;
+    let idx = g.iter().position(|e| e.key == *key)?;
+    let last = g.len() - 1;
+    if idx != last {
+        let item = g.remove(idx);
+        g.push(item);
+    }
+    g.last().map(Arc::clone)
+}
+
+fn window_page_cache_put(entry: Arc<CachedWindowPage>) {
+    let evicted = WINDOW_PAGE_CACHE.lock().ok().and_then(|mut g| {
+        if let Some(pos) = g.iter().position(|e| e.key == entry.key) {
+            let old = g.remove(pos);
+            g.push(entry);
+            Some(old)
+        } else {
+            g.push(entry);
+            if g.len() > WINDOW_PAGE_CACHE_CAP {
+                Some(g.remove(0))
+            } else {
+                None
+            }
+        }
+    });
+    crate::present::screen::drop_arc_off_thread(evicted);
+}
+
+#[cfg(test)]
+pub(crate) fn clear_window_page_cache_for_test() {
+    if let Ok(mut g) = WINDOW_PAGE_CACHE.lock() {
+        g.clear();
+    }
+}
+
 /// The page as the presenter takes it: the thread's rows as strings (10 cells each) and the counts.
 /// Takes `pg` by value to move row Strings directly into `Value::String` without cloning 32-49 message bodies.
 fn page_json(thread: &str, before: u64, pg: crate::model::Page) -> Value {
@@ -248,19 +321,35 @@ impl Hub {
             Some("room") => Some(crate::present::swarmform::viewer_thread(&params["roomPage"])).filter(|t| !t.is_empty()), _ => None };
         // infinite context (bots/recall/progress.rs): how far the shown thread's memory is written, for its context chip
         if let (Some(th), Some(o)) = (shown.as_deref(), params.as_object_mut()) { if let Some(m) = crate::bots::recall::progress::shown(&self.cfg.home, th) { o.insert("memory".into(), m); } }
-        let (window, page, bb, sub_log_ready) = match { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await } {
-            Some((w, pg, bb, sub_log_ready)) => (Some(w), Some(pg), bb, sub_log_ready),
-            None => (None, None, false, None),
+        let (window, page_json_arc, sub_log_ready) = match { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await } {
+            Some(out) => (Some(out.window), Some((out.page_json, out.bb, out.fp_bb, out.rows_fp)), out.sub_log_ready),
+            None => (None, None, None),
         };
-        // The Rust presenter only checks `window.is_object()` and `window.remaining`; line 272 inserts the full `window` into `result` after presentation.
+        // The Rust presenter only checks `window.is_object()` and `window.remaining`; line 336 inserts the full `window` into `result` after presentation.
         if let (Some(w), Some(o)) = (&window, params.as_object_mut()) {
-            o.insert("window".into(), if self.presenter.wants_log() { w.clone() } else { json!({"remaining": w["remaining"]}) });
+            o.insert("window".into(), if self.presenter.wants_log() { (**w).clone() } else { json!({"remaining": w["remaining"]}) });
         }
-        let has_page = page.is_some();
-        if let Some(pg) = page {
-            let th = shown.as_deref().unwrap_or("");
-            let mut pj = page_json(th, before, pg); pj["backendBefore"] = json!(bb); params["page"] = pj;
-        }
+        let has_page = page_json_arc.is_some();
+        let cached_page_for_presenter: Option<Arc<Value>> = if let Some((pj_arc, bb, fp_bb, rows_fp)) = page_json_arc {
+            if self.presenter.wants_log() {
+                params["page"] = (*pj_arc).clone();
+                None
+            } else {
+                // Pass a lightweight stub with precomputed `_fp` in `params["page"]` and bind `pj_arc` via
+                // `CachedPageGuard` on the presenter thread: zero 32-row clone on `TimelineCache` hit, zero-copy borrow on miss.
+                let th = shown.as_deref().unwrap_or("");
+                let mut stub = Map::with_capacity(5);
+                stub.insert("thread".into(), Value::String(th.to_string()));
+                stub.insert("before".into(), json!(before));
+                stub.insert("backendBefore".into(), json!(bb));
+                stub.insert("_fp".into(), rows_fp.to_json());
+                stub.insert("_fpBb".into(), json!(fp_bb));
+                params["page"] = Value::Object(stub);
+                Some(pj_arc)
+            }
+        } else {
+            None
+        };
         // the reply the agent is streaming now (Hub::live_delta), drawn in place of "Working" until its message lands
         // the person's messages the hub took and the thread's agent has not logged yet, on the newest page only (present/thread.rs)
         if let (Some(th), true, 0) = (shown.as_deref(), has_page, before) { let inc = self.incoming(th); if !inc.is_empty() { if let Some(o) = params.as_object_mut() {
@@ -306,8 +395,10 @@ impl Hub {
         let err_field = field_of(&params);
         let presented = { let pr = self.presenter.clone(); let rt = tokio::runtime::Handle::current();
             match tokio::task::spawn_blocking(prof_carry!(move || {
+                let _page_guard = crate::present::thread::CachedPageGuard::set(cached_page_for_presenter);
                 let res = { prof!("present.view"); rt.block_on(pr.view_presented(&params)) };
-                // Drop `params` (which holds `page` rows + `session` + `subLog`) off the RPC critical path.
+                drop(_page_guard);
+                // Drop `params` (which holds `session` + `subLog`) off the RPC critical path.
                 rt.spawn_blocking(move || drop(params));
                 res
             })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
@@ -333,7 +424,7 @@ impl Hub {
         if let Some(o) = result.get_mut("shown").and_then(Value::as_object_mut) {
             Box::pin(self.enrich_shown(o, presented_snap.as_deref())).await;
         }
-        if let (Some(w), Some(o)) = (window, result.as_object_mut()) { if o.contains_key("window") { o.insert("window".into(), w); } }
+        if let (Some(w), Some(o)) = (window, result.as_object_mut()) { if o.contains_key("window") { o.insert("window".into(), (*w).clone()); } }
         let result = Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries);
         let mut answer_map = Map::with_capacity(4);
         answer_map.insert("t".into(), Value::String("reply".into()));
@@ -613,7 +704,7 @@ impl Hub {
         rows.sort_by(|a, b| b.seq.cmp(&a.seq));
         crate::present::thread::last_input_backend(&rows)
     }
-    async fn window_for(&self, p: &Value, before: u64, thread: Option<&str>) -> Option<(Value, crate::model::Page, bool, Option<SubLogSnap>)> {
+    async fn window_for(&self, p: &Value, before: u64, thread: Option<&str>) -> Option<WindowForOut> {
         let t = p.get("target")?;
         let thread = thread?;
         // a thread of a linked machine: its page and context come from the mirror (net/farstore.rs), not from this hub's model
@@ -621,13 +712,31 @@ impl Hub {
         let bot = if far.is_some() { crate::data::far_bot(self, thread) } else { crate::data::bot_chat(thread) }; // (a bot of a linked machine: its mirror's state says)
         let sub_key = crate::agents::bg::log(thread);
         let held_as = format!("{}|{thread}", self.store.path().display());
+        let anchor_id = p.get("anchor").and_then(|a| a.get("id")).and_then(Value::as_str).unwrap_or("").to_string();
+        let anchor_offset = p.get("anchor").and_then(|a| a.get("offset")).and_then(Value::as_u64);
+        let target_kind = t.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
+        let target_id = t.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let mut cache_key_opt: Option<WindowPageKey> = None;
         let (page, ctx_ents, older_picks, sub_snap) = match &far {
             Some(f) => (f.page(thread, before, 32)?, None, None, None),
             None => {
-                let (ents_snap, sub_raw) = {
+                let (cached_hit, ents_snap_opt, sub_raw) = {
                     let m = self.model().await;
                     if !m.threads.contains_key(thread) { return None }
-                    let ents_snap = m.thread_ents_snap(thread, before);
+                    let stamp = m.thread_page_stamp(thread);
+                    let wkey = WindowPageKey {
+                        store_path: self.store.path().to_path_buf(),
+                        thread: thread.to_string(),
+                        before,
+                        bot,
+                        epoch: self.epoch.clone(),
+                        target_kind,
+                        target_id,
+                        anchor_id,
+                        anchor_offset,
+                        stamp,
+                    };
+                    let hit = window_page_cache_get(&wkey);
                     let sub_n = m.count(&sub_key);
                     let sub_raw = if sub_n == 0 {
                         None
@@ -636,18 +745,13 @@ impl Hub {
                     } else {
                         Some(Ok((held_as, sub_n, m.tail_ents_snap(&sub_key, crate::present::panels::SUB_WINDOW))))
                     };
-                    (ents_snap, sub_raw)
+                    if hit.is_some() {
+                        (hit, None, sub_raw)
+                    } else {
+                        cache_key_opt = Some(wkey);
+                        (None, Some(m.thread_ents_snap(thread, before)), sub_raw)
+                    }
                 };
-                // Resolve disk slices off `model.read()`, reading `own` and `sent` at most once even on `view.page` + bot threads.
-                let resolved = ents_snap.resolve();
-                let picks = resolved.page_picks(before, 32);
-                let ctx_e = if before != 0 { Some(resolved.latest_context_ents(128)) } else { None };
-                let older_p = if bot {
-                    picks.picks.iter().min_by_key(|e| e.ord).copied().map(|oldest| resolved.page_picks_before_ent(oldest, 32))
-                } else {
-                    None
-                };
-                let page = crate::model::Model::hydrate_page(&self.store, picks).ok()?;
                 let sub_snap = match sub_raw {
                     Some(Err(calls)) => {
                         let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
@@ -656,6 +760,26 @@ impl Hub {
                     Some(Ok((held_as, count, snap))) => Some(SubLogSnap::Hydrate { held_as, count, ents: snap.resolve() }),
                     None => None,
                 };
+                if let Some(hit) = cached_hit {
+                    return Some(WindowForOut {
+                        window: Arc::clone(&hit.window),
+                        page_json: Arc::clone(&hit.page_json),
+                        bb: hit.bb,
+                        fp_bb: hit.fp_bb,
+                        rows_fp: hit.rows_fp,
+                        sub_log_ready: sub_snap,
+                    });
+                }
+                // Resolve disk slices off `model.read()`, reading `own` and `sent` at most once even on `view.page` + bot threads.
+                let resolved = ents_snap_opt.unwrap().resolve();
+                let picks = resolved.page_picks(before, 32);
+                let ctx_e = if before != 0 { Some(resolved.latest_context_ents(128)) } else { None };
+                let older_p = if bot {
+                    picks.picks.iter().min_by_key(|e| e.ord).copied().map(|oldest| resolved.page_picks_before_ent(oldest, 32))
+                } else {
+                    None
+                };
+                let page = crate::model::Model::hydrate_page(&self.store, picks).ok()?;
                 (page, ctx_e, older_p, sub_snap)
             }
         };
@@ -697,13 +821,39 @@ impl Hub {
             vec![]
         };
         // the Rust window first (present::window), computed here because the model lock is async and a presenter Screen cannot take it
-        if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) { return Some((w, page, bb, sub_snap)) }
-        // what Rust does not answer (None) is the helper's, and only while the policy helper runs: the window helper is a child process the policy's V needs. A hub without the helper
-        // starts nothing for any target, whatever BACKPLANE_WINDOW_BIN says (wants_log is false while the helper is not running): the native refusal stands
-        if !self.presenter.wants_log() { return None }
-        let bin = self.window_bin.get()?;
-        let w = crate::window::compute(bin, &std::env::temp_dir(), thread, &self.epoch, before, &page, &ctx, &req).await?;
-        Some((w, page, bb, sub_snap))
+        let w = if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) {
+            w
+        } else {
+            // what Rust does not answer (None) is the helper's, and only while the policy helper runs: the window helper is a child process the policy's V needs. A hub without the helper
+            // starts nothing for any target, whatever BACKPLANE_WINDOW_BIN says (wants_log is false while the helper is not running): the native refusal stands
+            if !self.presenter.wants_log() { return None }
+            let bin = self.window_bin.get()?;
+            crate::window::compute(bin, &std::env::temp_dir(), thread, &self.epoch, before, &page, &ctx, &req).await?
+        };
+        let mut pj = page_json(thread, before, page);
+        pj["backendBefore"] = json!(bb);
+        let fp_bb = bot && bb;
+        let rows_fp = crate::present::thread::fingerprint_rows(pj["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]), fp_bb);
+        let window_arc = Arc::new(w);
+        let pj_arc = Arc::new(pj);
+        if let Some(wkey) = cache_key_opt {
+            window_page_cache_put(Arc::new(CachedWindowPage {
+                key: wkey,
+                window: Arc::clone(&window_arc),
+                page_json: Arc::clone(&pj_arc),
+                bb,
+                fp_bb,
+                rows_fp,
+            }));
+        }
+        Some(WindowForOut {
+            window: window_arc,
+            page_json: pj_arc,
+            bb,
+            fp_bb,
+            rows_fp,
+            sub_log_ready: sub_snap,
+        })
     }
 
     /// Vd.output: a client that offered {viewDelta:{version:1, token}} holds the body sent under that token; it gets
@@ -871,6 +1021,67 @@ mod nohelper_tests {
         let _ = out;
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(!spy.exists(), "the window helper must never have been started");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test] async fn window_for_32row_bench() {
+        let home = crate::plat::tmp::dir("winbench");
+        let mut lines = String::new();
+        lines.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"Bench\",\"root\":\"/tmp\",\"at\":1}\n");
+        lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
+        let chunk = "Analysis of power rail impedance, decoupling network, and trace geometry across layers 1-4. ".repeat(20);
+        for i in 0..64u64 {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            let ev = json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i}"),"role":role,"text":format!("Message {i}: {chunk}"),"at":100 + i});
+            lines.push_str(&ev.to_string());
+            lines.push('\n');
+        }
+        std::fs::write(home.join("events.jsonl"), lines).unwrap();
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let req = json!({"target": {"kind": "thread", "id": "t1"}});
+        // Warmup
+        let _ = h.window_for(&req, 0, Some("t1")).await.unwrap();
+        let iters = 200usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let out = h.window_for(&req, 0, Some("t1")).await.unwrap();
+            std::hint::black_box((out.window, out.page_json, out.rows_fp));
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!("WINDOW_FOR_32ROW_BENCH: {ms:.3}ms/call ({iters} iters)");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test] async fn window_page_cache_hits_and_invalidates_on_new_message_and_anchor() {
+        clear_window_page_cache_for_test();
+        let home = crate::plat::tmp::dir("wincache");
+        std::fs::write(
+            home.join("events.jsonl"),
+            "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"/tmp\",\"at\":1}\n\
+             {\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n\
+             {\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"m1\",\"role\":\"user\",\"text\":\"hello\",\"at\":10}\n",
+        ).unwrap();
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let req = json!({"target": {"kind": "thread", "id": "t1"}});
+        let first = h.window_for(&req, 0, Some("t1")).await.unwrap();
+        let second = h.window_for(&req, 0, Some("t1")).await.unwrap();
+        assert!(Arc::ptr_eq(&first.window, &second.window), "unchanged thread must hit WINDOW_PAGE_CACHE for window");
+        assert!(Arc::ptr_eq(&first.page_json, &second.page_json), "unchanged thread must hit WINDOW_PAGE_CACHE for page_json");
+        assert_eq!(first.rows_fp, second.rows_fp);
+
+        // Changing anchor must not return stale anchor
+        let req_anchor = json!({"target": {"kind": "thread", "id": "t1"}, "anchor": {"id": "m1", "offset": 42}});
+        let anchored = h.window_for(&req_anchor, 0, Some("t1")).await.unwrap();
+        assert_eq!(anchored.window["anchor"], json!({"id": "m1", "offset": 42}));
+
+        // Appending a new message must invalidate WINDOW_PAGE_CACHE immediately
+        h.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"m2","role":"assistant","text":"world","at":20})).await.unwrap();
+        let after = h.window_for(&req, 0, Some("t1")).await.unwrap();
+        assert!(!Arc::ptr_eq(&first.page_json, &after.page_json), "new message must invalidate WINDOW_PAGE_CACHE");
+        assert_eq!(after.page_json["rows"].as_array().unwrap().len(), 2);
+        assert_ne!(first.rows_fp, after.rows_fp);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -332,6 +332,7 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "skills.",
         "mcp.",
         "room.heard.",
+        "room.claim.",
         "autosettle.quiet.",
     ];
     !NON_SIDEBAR_PREFIXES.iter().any(|p| k.starts_with(p))

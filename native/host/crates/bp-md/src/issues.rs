@@ -102,8 +102,28 @@ pub fn link_nodes(nodes: &mut Vec<Value>, repo: &str) {
     let mut out = Vec::with_capacity(nodes.len());
     for mut n in std::mem::take(nodes) {
         if let Some(t) = n.get("text").and_then(Value::as_str).filter(|_| n.get("tag").is_none()) {
-            if !t.contains('#') && !t.chars().any(|c| c.is_ascii_hexdigit()) { out.push(n); continue }
-            for p in pieces(t, repo) {
+            // An issue ref needs `#`; a short commit SHA (7..=12 lowercase hex) needs at least 2 ASCII digits.
+            let mut has_hash = false;
+            let mut digits = 0u8;
+            for &b in t.as_bytes() {
+                if b == b'#' {
+                    has_hash = true;
+                    break;
+                }
+                if b.is_ascii_digit() {
+                    digits = digits.saturating_add(1);
+                    if digits >= 2 {
+                        break;
+                    }
+                }
+            }
+            if !has_hash && digits < 2 { out.push(n); continue }
+            let ps = pieces(t, repo);
+            if ps.len() == 1 && matches!(ps[0], Piece::Text(_)) {
+                out.push(n);
+                continue;
+            }
+            for p in ps {
                 out.push(match p {
                     Piece::Text(t) => json!({"text": t}),
                     Piece::Commit(sha) => json!({"tag": "a", "kids": [{"text": sha.clone()}], "href": commit_url(repo, &sha), "file": false, "title": format!("{repo}@{sha}")}),
