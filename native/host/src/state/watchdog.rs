@@ -78,8 +78,10 @@ fn num_digits(s: &str) -> u64 { if !s.is_empty() && s.bytes().all(|b| b.is_ascii
 /// a party is renewed only once less than half its lease is left (or none, or one is unread), so a working thread writes a LockChanged about once a
 /// half-lease, not on every step; a holder at work at least once a half-lease never reaches its lease
 fn heartbeat(st: &State, now: u64, th: &str, out: &mut Vec<Value>) {
+    let locks = st.pebble.locks_for_thread(th);
+    if locks.is_empty() { return }
     let span = lease_seconds(st); let lease = now + span;
-    for name in st.get("locks.names", "").split('\n').filter(|l| !l.is_empty()) {
+    for name in locks {
         let old = st.get(&format!("lock.{name}"), "");
         let mut l = parse_or_null(&old);
         let mut changed = false;

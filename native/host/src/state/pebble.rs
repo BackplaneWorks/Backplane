@@ -10,6 +10,26 @@
 use super::{BotNav, Project, RoomNav, State, Thread};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Fast non-cryptographic hasher for internal fixed-size `[u8; 3]` trigram keys.
+#[derive(Default)]
+struct TriHasher(u64);
+impl Hasher for TriHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h = (h.rotate_left(5) ^ (b as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        self.0 = h;
+    }
+}
+type TriMap = HashMap<[u8; 3], Vec<u32>, BuildHasherDefault<TriHasher>>;
 
 const ENDED: &str = "\u{1}ended:";
 
@@ -106,6 +126,18 @@ pub struct PebbleIndex {
     task_parents_by_child: HashMap<String, HashMap<String, String>>,
     /// task_id -> (parent, child, terminal) for exact incremental delta on TaskDelegated/TaskStateSet
     task_meta: HashMap<String, (String, String, bool)>,
+    /// parent_thread -> sorted set of active (non-terminal) task_ids (for O(active) `panels::task_rows`)
+    active_task_ids_by_parent: HashMap<String, BTreeSet<String>>,
+
+    // --- Active locks index (O(1) active-lock & per-thread lookup, avoids scanning 700+ idle locks.names) ---
+    /// lock_name -> 0-based position in `locks.names` (preserves exact `locks.names` iteration order)
+    lock_order: HashMap<String, usize>,
+    /// lock names currently non-idle (holder, waiters, or outside present)
+    active_locks: HashSet<String>,
+    /// lock_name -> deduplicated thread/party IDs currently referencing this lock (for exact removal on update)
+    lock_parties: HashMap<String, Vec<String>>,
+    /// thread_id (or party.id) -> lock names where it appears as holder or waiter
+    locks_by_thread: HashMap<String, HashSet<String>>,
 
     /// thread_id -> open ask count
     open_asks_by_thread: HashMap<String, usize>,
@@ -163,7 +195,7 @@ pub struct PebbleIndex {
     /// project_id -> live indexed slot ids
     project_slots: HashMap<String, Vec<u32>>,
     /// 3-byte trigram -> sorted ascending slot ids
-    trigrams: HashMap<[u8; 3], Vec<u32>>,
+    trigrams: TriMap,
     /// lowercase alphanumeric word -> sorted ascending slot ids
     word_index: BTreeMap<String, Vec<u32>>,
 
@@ -284,10 +316,61 @@ impl PebbleIndex {
     /// Rebuild the entire index from a `State` (used once after checkpoint deserialization).
     pub fn rebuild_from(st: &State) -> Self {
         prof!("pebble.rebuild");
+        /// Every setting prefix handled by `on_setting`. Using `BTreeMap` range scans
+        /// (`settings_prefix`) avoids iterating 100k+ unrelated settings (`tok.*`, `usage.*`,
+        /// `turn.*`, `autosettle.*`, `liveness.*`, etc.).
+        const SETTING_PREFIXES: &[&str] = &[
+            "summary.",
+            "auth.wait.",
+            "order.wait.",
+            "order.state.",
+            "thread.parent.",
+            "launch.",
+            "provider.resume.",
+            "carry.wait.",
+            "sidebar.cut.",
+            "sidebar.pagehost.",
+            "sidebar.looked.",
+            "sidebar.read.",
+            "bg.",
+            "watch.",
+            "lock.",
+            "secret.ask.",
+        ];
+
+        let n_threads = st.threads.len();
+        let n_projects = st.projects.len();
         let mut idx = Self::new();
+        idx.slots.reserve(n_threads);
+        idx.id_to_slot.reserve(n_threads);
+        idx.thread_project.reserve(n_threads);
+        idx.threads_by_project.reserve(n_projects);
+        idx.project_slots.reserve(n_projects);
+        idx.slug_to_slots.reserve(n_threads);
+        idx.trigrams.reserve(4096.min(n_threads.saturating_mul(4)));
+        idx.projects.reserve(n_projects);
+        idx.project_slugs.reserve(n_projects);
+        idx.task_meta.reserve(st.tasks.len());
+
+        // Projects (index is empty, so insert directly without remove_project)
         for (id, p) in &st.projects {
             if !p.removed {
-                idx.upsert_project(id, p);
+                let s = slug(&p.title);
+                if !s.is_empty() {
+                    idx.project_slugs.entry(s.clone()).or_default().push(id.clone());
+                }
+                idx.projects.insert(
+                    id.clone(),
+                    ProjectSlot {
+                        id: id.clone(),
+                        title: p.title.clone(),
+                        title_lower: p.title.to_lowercase(),
+                        root: p.root.clone(),
+                        root_lower: p.root.to_lowercase(),
+                        slug: s,
+                        created: p.created,
+                    },
+                );
             }
         }
         for (bid, th) in &st.bot_threads {
@@ -297,7 +380,22 @@ impl PebbleIndex {
             idx.upsert_bot(bid, b);
         }
         for (rid, r) in &st.rooms_nav {
-            idx.upsert_room(rid, r);
+            if !r.ephemeral {
+                let s = slug(&r.name);
+                if !s.is_empty() {
+                    idx.room_slugs.entry(s.clone()).or_default().push(rid.clone());
+                }
+                idx.rooms.insert(
+                    rid.clone(),
+                    RoomSlot {
+                        id: rid.clone(),
+                        name: r.name.clone(),
+                        name_lower: r.name.to_lowercase(),
+                        slug: s,
+                        members: r.members,
+                    },
+                );
+            }
         }
         for (tid, (parent, child, terminal, _)) in &st.tasks {
             idx.on_task(tid, parent, child, *terminal);
@@ -307,17 +405,91 @@ impl PebbleIndex {
                 idx.on_ask_opened(aid, th);
             }
         }
-        for (k, v) in &st.settings {
-            idx.on_setting(k, v);
+        if let Some(v) = st.settings.get("locks.names") {
+            idx.on_setting("locks.names", v);
         }
-        for (id, t) in &st.threads {
-            if !t.deleted {
-                if t.pending > 0 {
-                    idx.pending_threads.insert(id.clone());
-                }
-                idx.upsert_thread(id, t, st.run_hidden(id));
+        for &pre in SETTING_PREFIXES {
+            for (k, v) in st.settings_prefix(pre) {
+                idx.on_setting(k, v);
             }
         }
+
+        // Threads: slot_id is strictly increasing (0, 1, 2, ...) on an empty index, so posting lists
+        // stay sorted with plain `.push(slot_id)` (no binary_search), and `v.last() != Some(&slot_id)`
+        // deduplicates trigrams and words per thread in O(1) with zero per-thread Vec allocations.
+        let mut activity_vec: Vec<(Reverse<u64>, u32)> = Vec::with_capacity(n_threads);
+        let mut settled_vec: Vec<(Reverse<u64>, u32)> = Vec::with_capacity(n_threads);
+        for (id, t) in &st.threads {
+            if t.deleted {
+                continue;
+            }
+            if t.pending > 0 {
+                idx.pending_threads.insert(id.clone());
+            }
+            idx.thread_project.insert(id.clone(), t.project.clone());
+            idx.threads_by_project
+                .entry(t.project.clone())
+                .or_default()
+                .insert(id.clone());
+            if st.run_hidden(id) {
+                continue;
+            }
+
+            let slot_id = idx.slots.len() as u32;
+            let order_at = t.activity.max(t.created);
+            let title_lower = t.title.to_lowercase();
+            let s = slug(&t.title);
+
+            if !s.is_empty() {
+                idx.slug_to_slots.entry(s.clone()).or_default().push(slot_id);
+            }
+            activity_vec.push((Reverse(order_at), slot_id));
+            if t.settled_at > 0 {
+                settled_vec.push((Reverse(t.settled_at), slot_id));
+            }
+            idx.project_slots.entry(t.project.clone()).or_default().push(slot_id);
+
+            for text in [title_lower.as_str(), s.as_str()] {
+                for w in text.as_bytes().windows(3) {
+                    let v = idx.trigrams.entry([w[0], w[1], w[2]]).or_default();
+                    if v.last() != Some(&slot_id) {
+                        v.push(slot_id);
+                    }
+                }
+            }
+
+            for w in title_lower
+                .split(|c: char| !c.is_alphanumeric())
+                .chain(s.split(|c: char| !c.is_alphanumeric()))
+                .filter(|w| !w.is_empty())
+            {
+                if let Some(v) = idx.word_index.get_mut(w) {
+                    if v.last() != Some(&slot_id) {
+                        v.push(slot_id);
+                    }
+                } else {
+                    idx.word_index.insert(w.to_string(), vec![slot_id]);
+                }
+            }
+
+            idx.slots.push(Some(ThreadSlot {
+                id: id.clone(),
+                title: t.title.clone(),
+                title_lower,
+                slug: s,
+                project: t.project.clone(),
+                activity: t.activity,
+                created: t.created,
+                settled_at: t.settled_at,
+                archived: t.archived,
+                order_at,
+            }));
+            idx.id_to_slot.insert(id.clone(), slot_id);
+        }
+        activity_vec.sort_unstable();
+        idx.by_activity = activity_vec.into_iter().collect();
+        settled_vec.sort_unstable();
+        idx.by_settled_at = settled_vec.into_iter().collect();
         idx
     }
 
@@ -488,6 +660,14 @@ impl PebbleIndex {
                     self.task_parents_by_child.remove(&old_c);
                 }
             }
+            if !old_term && !old_p.is_empty() {
+                if let Some(ids) = self.active_task_ids_by_parent.get_mut(&old_p) {
+                    ids.remove(task_id);
+                    if ids.is_empty() {
+                        self.active_task_ids_by_parent.remove(&old_p);
+                    }
+                }
+            }
         }
         self.task_meta.insert(task_id.to_string(), (parent.to_string(), child.to_string(), terminal));
         if !parent.is_empty() {
@@ -495,6 +675,10 @@ impl PebbleIndex {
             e.0 += 1;
             if !terminal {
                 e.1 += 1;
+                self.active_task_ids_by_parent
+                    .entry(parent.to_string())
+                    .or_default()
+                    .insert(task_id.to_string());
             }
             if !child.is_empty() {
                 *self.task_all_children.entry(parent.to_string()).or_default().entry(child.to_string()).or_default() += 1;
@@ -633,6 +817,19 @@ impl PebbleIndex {
             if has_nonempty_line(v) { self.nonempty_watch.insert(id.to_string()); } else { self.nonempty_watch.remove(id); }
             return;
         }
+        if k == "locks.names" {
+            self.lock_order.clear();
+            for (i, name) in v.split('\n').filter(|l| !l.is_empty()).enumerate() {
+                self.lock_order.entry(name.to_string()).or_insert(i);
+            }
+            return;
+        }
+        if let Some(name) = k.strip_prefix("lock.") {
+            if !name.is_empty() && !name.contains('.') {
+                self.on_lock_setting(name, v);
+            }
+            return;
+        }
         if k.starts_with("secret.ask.") {
             if let Some(old_th) = self.secret_ask_by_key.remove(k) {
                 if let Some(c) = self.secret_asks_by_thread.get_mut(&old_th) {
@@ -650,6 +847,77 @@ impl PebbleIndex {
                     }
                 }
             }
+        }
+    }
+
+    fn on_lock_setting(&mut self, name: &str, v: &str) {
+        if let Some(old_parties) = self.lock_parties.remove(name) {
+            for id in old_parties {
+                if let Some(set) = self.locks_by_thread.get_mut(&id) {
+                    set.remove(name);
+                    if set.is_empty() {
+                        self.locks_by_thread.remove(&id);
+                    }
+                }
+            }
+        }
+        // Fast path for canonical idle locks (avoids JSON parsing 99.9% of idle locks)
+        if v.is_empty()
+            || v == r#"{"holder":null,"waiters":[],"ready":false}"#
+            || v == r#"{"holder":null,"waiters":[],"ready":true}"#
+        {
+            self.active_locks.remove(name);
+            return;
+        }
+        #[derive(serde::Deserialize, Default)]
+        struct LockPartyRef {
+            #[serde(default)]
+            id: String,
+            #[serde(default)]
+            thread: String,
+        }
+        #[derive(serde::Deserialize, Default)]
+        struct LockRecRef {
+            #[serde(default)]
+            holder: Option<LockPartyRef>,
+            #[serde(default)]
+            waiters: Vec<LockPartyRef>,
+            #[serde(default)]
+            outside: Option<serde_json::Value>,
+        }
+        let Ok(rec) = serde_json::from_str::<LockRecRef>(v) else {
+            self.active_locks.remove(name);
+            return;
+        };
+        let has_outside = rec.outside.as_ref().is_some_and(serde_json::Value::is_object);
+        if rec.holder.is_none() && rec.waiters.is_empty() && !has_outside {
+            self.active_locks.remove(name);
+            return;
+        }
+        self.active_locks.insert(name.to_string());
+        let mut parties: Vec<String> = Vec::new();
+        let mut push_party = |p: &LockPartyRef| {
+            if !p.id.is_empty() && !parties.iter().any(|x| x == &p.id) {
+                parties.push(p.id.clone());
+            }
+            if !p.thread.is_empty() && !parties.iter().any(|x| x == &p.thread) {
+                parties.push(p.thread.clone());
+            }
+        };
+        if let Some(h) = &rec.holder {
+            push_party(h);
+        }
+        for w in &rec.waiters {
+            push_party(w);
+        }
+        if !parties.is_empty() {
+            for id in &parties {
+                self.locks_by_thread
+                    .entry(id.clone())
+                    .or_default()
+                    .insert(name.to_string());
+            }
+            self.lock_parties.insert(name.to_string(), parties);
         }
     }
 
@@ -913,6 +1181,46 @@ impl PebbleIndex {
 
     pub fn task_active_children(&self, parent: &str) -> Option<&HashMap<String, usize>> {
         self.task_active_children.get(parent)
+    }
+
+    /// Sorted active (non-terminal) task IDs delegated by `parent` (O(1) lookup).
+    pub fn active_task_ids(&self, parent: &str) -> Option<&BTreeSet<String>> {
+        self.active_task_ids_by_parent.get(parent)
+    }
+
+    /// Active (non-idle) lock names in `locks.names` order (O(active_locks)).
+    pub fn active_lock_names(&self) -> Vec<&str> {
+        if self.active_locks.is_empty() || self.lock_order.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<(usize, &str)> = self
+            .active_locks
+            .iter()
+            .filter_map(|n| self.lock_order.get(n).map(|&ord| (ord, n.as_str())))
+            .collect();
+        if out.len() > 1 {
+            out.sort_unstable_by_key(|&(ord, _)| ord);
+        }
+        out.into_iter().map(|(_, n)| n).collect()
+    }
+
+    /// Lock names where `thread` appears as holder or waiter (matching either `party.id` or `party.thread`),
+    /// in `locks.names` order (O(1) when the thread holds/waits on no locks).
+    pub fn locks_for_thread(&self, thread: &str) -> Vec<&str> {
+        let Some(set) = self.locks_by_thread.get(thread) else {
+            return Vec::new();
+        };
+        if self.lock_order.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<(usize, &str)> = set
+            .iter()
+            .filter_map(|n| self.lock_order.get(n).map(|&ord| (ord, n.as_str())))
+            .collect();
+        if out.len() > 1 {
+            out.sort_unstable_by_key(|&(ord, _)| ord);
+        }
+        out.into_iter().map(|(_, n)| n).collect()
     }
 
     #[inline]
@@ -1667,5 +1975,145 @@ mod tests {
             let exp: Vec<String> = brute.into_iter().take(12).map(|x| x.1).collect();
             assert_eq!(got, exp, "search_titles({ws:?}) mismatch against brute-force oracle");
         }
+    }
+
+    #[test]
+    fn active_locks_and_tasks_index_parity_across_transitions_and_rebuild() {
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Main","root":"/home/user/p1","at":1}));
+        for t in ["t1", "t2", "t3", "t4"] {
+            st.apply(&json!({"$":"ThreadCreated","id":t,"project":"p1","title":format!("Thread {t}"),"at":2}));
+        }
+
+        // Create locks in non-alphabetical order ("zeta", "alpha", "beta") to verify locks.names order preservation
+        st.apply(&json!({"$":"LockChanged","name":"zeta","lock":{"holder":{"id":"t1","kind":"thread","thread":"t1","note":"","since":10,"lease":100},"waiters":[{"id":"t2","kind":"thread","thread":"t2","note":"","since":11,"lease":100}],"ready":true},"at":10}));
+        st.apply(&json!({"$":"LockChanged","name":"alpha","lock":{"holder":{"id":"w-1","kind":"work","thread":"t1","note":"build","since":12,"lease":100},"waiters":[{"id":"t3","kind":"thread","thread":"t3","note":"","since":13,"lease":100}],"ready":true},"at":12}));
+        st.apply(&json!({"$":"LockChanged","name":"beta","lock":{"holder":null,"waiters":[],"ready":false,"outside":{"pid":42,"cmd":"flock","since":14}},"at":14}));
+        // Idle lock should NOT appear in active_lock_names
+        st.apply(&json!({"$":"LockChanged","name":"idle-1","lock":{"holder":null,"waiters":[],"ready":false},"at":15}));
+        // lock.warning.* setting must be ignored by lock index
+        st.apply(&json!({"$":"SettingSet","key":"lock.warning.zeta","value":r#"{"owner":"t1","lease":5,"at":1}"#,"at":16}));
+
+        assert_eq!(st.pebble.active_lock_names(), vec!["zeta", "alpha", "beta"]);
+        assert_eq!(st.pebble.locks_for_thread("t1"), vec!["zeta", "alpha"]);
+        assert_eq!(st.pebble.locks_for_thread("w-1"), vec!["alpha"]);
+        assert_eq!(st.pebble.locks_for_thread("t2"), vec!["zeta"]);
+        assert_eq!(st.pebble.locks_for_thread("t3"), vec!["alpha"]);
+        assert!(st.pebble.locks_for_thread("t4").is_empty());
+
+        // Release zeta -> t2 promoted; clear beta outside -> idle
+        st.apply(&json!({"$":"LockChanged","name":"zeta","lock":{"holder":{"id":"t2","kind":"thread","thread":"t2","note":"","since":11,"lease":100},"waiters":[],"ready":false},"at":20}));
+        st.apply(&json!({"$":"LockChanged","name":"beta","lock":{"holder":null,"waiters":[],"ready":false},"at":21}));
+        assert_eq!(st.pebble.active_lock_names(), vec!["zeta", "alpha"]);
+        assert_eq!(st.pebble.locks_for_thread("t1"), vec!["alpha"]);
+        assert_eq!(st.pebble.locks_for_thread("t2"), vec!["zeta"]);
+
+        // Release zeta completely -> idle
+        st.apply(&json!({"$":"LockChanged","name":"zeta","lock":{"holder":null,"waiters":[],"ready":false},"at":22}));
+        assert_eq!(st.pebble.active_lock_names(), vec!["alpha"]);
+        assert!(st.pebble.locks_for_thread("t2").is_empty());
+
+        // Tasks: delegated -> running -> terminal
+        st.apply(&json!({"$":"TaskDelegated","task":"k2","parent":"t1","child":"t2","depth":1,"at":30}));
+        st.apply(&json!({"$":"TaskDelegated","task":"k1","parent":"t1","child":"t3","depth":1,"at":31}));
+        st.apply(&json!({"$":"TaskStateSet","task":"k1","state":"running","summary":"","at":32}));
+        assert_eq!(
+            st.pebble.active_task_ids("t1").map(|s| s.iter().cloned().collect::<Vec<_>>()),
+            Some(vec!["k1".to_string(), "k2".to_string()])
+        );
+        st.apply(&json!({"$":"TaskStateSet","task":"k1","state":"done","summary":"ok","at":33}));
+        assert_eq!(
+            st.pebble.active_task_ids("t1").map(|s| s.iter().cloned().collect::<Vec<_>>()),
+            Some(vec!["k2".to_string()])
+        );
+
+        // Verify rebuild_from produces identical state to incremental apply
+        let rebuilt = PebbleIndex::rebuild_from(&st);
+        assert_eq!(rebuilt.active_lock_names(), st.pebble.active_lock_names());
+        for t in ["t1", "t2", "t3", "t4", "w-1"] {
+            assert_eq!(rebuilt.locks_for_thread(t), st.pebble.locks_for_thread(t), "locks_for_thread({t})");
+            assert_eq!(rebuilt.active_task_ids(t), st.pebble.active_task_ids(t), "active_task_ids({t})");
+        }
+        assert_eq!(rebuilt.indexed_threads(), st.pebble.indexed_threads());
+        assert_eq!(rebuilt.summaries, st.pebble.summaries);
+        assert_eq!(rebuilt.lock_order, st.pebble.lock_order);
+        assert_eq!(rebuilt.active_locks, st.pebble.active_locks);
+        assert_eq!(rebuilt.locks_by_thread, st.pebble.locks_by_thread);
+        assert_eq!(rebuilt.active_task_ids_by_parent, st.pebble.active_task_ids_by_parent);
+    }
+
+    #[test]
+    fn pebble_rebuild_9k_threads_117k_settings_750_locks_bench() {
+        let base_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        for p in 0..89usize {
+            let pid = format!("p{p}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p}"),"root":format!("/home/user/p{p}"),"at":base_s - 86400 * 30 - p as u64}));
+            let n_th = if p < 24 { 104 } else { 103 };
+            for j in 0..n_th {
+                let idx = p * 104 + j;
+                let tid = format!("t{idx}");
+                let act = base_s - 300 - (idx as u64 % 50000);
+                st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Board layout review {p}-{j}"),"provider":"claude","model":"claude-sonnet-4-5","at":act}));
+                if j >= 5 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":act + 10}));
+                }
+                for k in 0..13usize {
+                    let key = match k {
+                        0 => format!("tok.t.{tid}"),
+                        1 => format!("usage.{tid}"),
+                        2 => format!("turn.last.{tid}"),
+                        3 => format!("autosettle.output.{tid}"),
+                        4 => format!("autosettle.read.{tid}"),
+                        5 => format!("effort.{tid}"),
+                        6 => format!("summary.{tid}"),
+                        7 => format!("turn.speed.{tid}"),
+                        8 => format!("turn.dur.{tid}"),
+                        9 => format!("ckpt.{tid}"),
+                        10 => format!("told.{tid}"),
+                        11 => format!("liveness.{tid}"),
+                        _ => format!("seen.{tid}"),
+                    };
+                    st.settings.insert(key, "1".into());
+                }
+            }
+        }
+        // Add 750 locks (748 idle file-* locks + 2 active locks)
+        let mut names = String::new();
+        for i in 0..750usize {
+            let name = format!("file-{i:08x}");
+            if !names.is_empty() { names.push('\n'); }
+            names.push_str(&name);
+            let val = if i == 10 {
+                r#"{"holder":{"id":"t1","kind":"thread","thread":"t1","note":"","since":100,"lease":200},"waiters":[],"ready":true}"#
+            } else if i == 500 {
+                r#"{"holder":{"id":"t2","kind":"thread","thread":"t2","note":"","since":100,"lease":200},"waiters":[{"id":"t3","kind":"thread","thread":"t3","note":"","since":101,"lease":200}],"ready":true}"#
+            } else {
+                r#"{"holder":null,"waiters":[],"ready":false}"#
+            };
+            st.settings.insert(format!("lock.{name}"), val.into());
+        }
+        st.settings.insert("locks.names".into(), names);
+        st.rebuild_pebble_index();
+
+        let iters = 5usize;
+        let t0 = std::time::Instant::now();
+        let mut rebuilt = PebbleIndex::new();
+        for _ in 0..iters {
+            rebuilt = PebbleIndex::rebuild_from(&st);
+        }
+        let rebuild_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        assert_eq!(rebuilt.indexed_threads(), st.pebble.indexed_threads());
+        assert_eq!(rebuilt.active_lock_names(), vec!["file-0000000a", "file-000001f4"]);
+        assert_eq!(rebuilt.locks_for_thread("t1"), vec!["file-0000000a"]);
+        assert_eq!(rebuilt.locks_for_thread("t2"), vec!["file-000001f4"]);
+        assert_eq!(rebuilt.locks_for_thread("t3"), vec!["file-000001f4"]);
+        assert!(rebuilt.locks_for_thread("t0").is_empty());
+        eprintln!(
+            "PEBBLE_REBUILD_9K_117K: threads={} settings={} locks=750 rebuild={rebuild_ms:.2}ms",
+            st.threads.len(),
+            st.settings.len()
+        );
     }
 }

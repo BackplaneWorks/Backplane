@@ -6478,6 +6478,18 @@ mod selected_thread_tests {
             st.apply(&json!({"$":"RoomSet","id":format!("room-{r}"),"name":format!("Room {r}"),"kind":if r < 3 { "swarm" } else { "" },"project":"p0","state":if r == 0 { "active" } else { "done" },"members":"person","at":base_s - 200}));
         }
         st.settings.insert("onboard.done".into(), "1".into());
+        // Realistic 750 locks in `locks.names` (748 idle file-* locks + 2 active locks on other threads)
+        for i in 0..750usize {
+            let name = format!("file-{i:08x}");
+            let lock = if i == 10 {
+                json!({"holder":{"id":"t1","kind":"thread","thread":"t1","note":"","since":base_s - 20,"lease":base_s + 600},"waiters":[],"ready":true})
+            } else if i == 500 {
+                json!({"holder":{"id":"t2","kind":"thread","thread":"t2","note":"","since":base_s - 10,"lease":base_s + 600},"waiters":[{"id":"t3","kind":"thread","thread":"t3","note":"","since":base_s - 5,"lease":base_s + 600}],"ready":true})
+            } else {
+                json!({"holder":null,"waiters":[],"ready":false})
+            };
+            st.apply(&json!({"$":"LockChanged","name":name,"lock":lock,"at":base_s - 100}));
+        }
 
         // Realistic 32-row page (~120 KB total text, rich markdown with '/', '#123', '@Bot0', code blocks)
         let mut rows: Vec<Value> = Vec::with_capacity(32);
@@ -6544,10 +6556,22 @@ mod selected_thread_tests {
         let tl_hit_fp_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
         drop(_page_guard);
 
-        // 1c. Verify `room.claim.` does not bump `sidebar_rev`
+        // 1c. Verify non-sidebar prefixes do not bump `sidebar_rev`, while `provider.resume.` DOES
         let sr_before = st.sidebar_rev;
-        st.apply(&json!({"$":"SettingSet","key":"room.claim.room-0.post-1","value":"{\"by\":\"a\"}","at":base_s + 5}));
-        assert_eq!(st.sidebar_rev, sr_before, "room.claim.* must not bump sidebar_rev");
+        for (k, v) in [
+            ("room.claim.room-0.post-1", r#"{"by":"a"}"#),
+            ("fallback.chain", "claude,codex"),
+            ("registry.m.mac", r#"{"rows":[]}"#),
+            ("restart.retry.t0", "1"),
+            ("owner.mail.pending.k1", "x"),
+            ("enterprise.policy", r#"{"status":"active"}"#),
+        ] {
+            st.apply(&json!({"$":"SettingSet","key":k,"value":v,"at":base_s + 5}));
+            assert_eq!(st.sidebar_rev, sr_before, "{k} must not bump sidebar_rev");
+        }
+        st.apply(&json!({"$":"SettingSet","key":"provider.resume.t0","value":r#"{"reset":9999999999}"#,"at":base_s + 6}));
+        assert_ne!(st.sidebar_rev, sr_before, "provider.resume.* MUST bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"provider.resume.t0","value":"","at":base_s + 7}));
 
         // 2. present.timeline MISS (31 unchanged rows + 1 new row appended)
         let miss_iters = 30usize;
