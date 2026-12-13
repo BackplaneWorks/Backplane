@@ -320,6 +320,22 @@ enum SeqAt {
     Disk(usize),
 }
 
+/// O(1) stamp of a thread's `own` + `sent` entry slices + `DiskModel` identity for `WINDOW_PAGE_CACHE`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadPageStamp {
+    pub disk_ptr: usize,
+    pub own_disk_off: u64,
+    pub own_disk_len: u32,
+    pub own_tail_len: usize,
+    pub own_last_seq: u32,
+    pub own_last_ord: u32,
+    pub sent_disk_off: u64,
+    pub sent_disk_len: u32,
+    pub sent_tail_len: usize,
+    pub sent_last_seq: u32,
+    pub sent_last_ord: u32,
+}
+
 #[derive(Clone)]
 pub(crate) struct ThreadEntsSnap {
     disk: Option<std::sync::Arc<DiskModel>>,
@@ -901,6 +917,31 @@ impl Model {
     /// The full row of an entry (text not cut).
     pub fn row(&self, store: &Store, ent: Ent, _thread: &str, cut: bool) -> Result<Row> {
         Self::hydrate_row(store, ent, cut)
+    }
+
+    /// Pure O(1) in-memory stamp of a thread's `own` and `sent` entry slices + `DiskModel` generation.
+    /// Changes on any append, truncation/restore (`own_mat`/`sent_mat`), or checkpoint reload (`disk_ptr`).
+    pub(crate) fn thread_page_stamp(&self, thread: &str) -> ThreadPageStamp {
+        let disk_ptr = self.disk.as_ref().map_or(0, |d| std::sync::Arc::as_ptr(d) as usize);
+        let own_disk = if self.own_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.own.get(thread).copied()) };
+        let sent_disk = if self.sent_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.sent.get(thread).copied()) };
+        let own_tail = self.own.get(thread).map(Vec::as_slice).unwrap_or(&[]);
+        let sent_tail = self.sent.get(thread).map(Vec::as_slice).unwrap_or(&[]);
+        let (own_last_seq, own_last_ord) = own_tail.last().map_or((0, 0), |e| (e.seq, e.ord));
+        let (sent_last_seq, sent_last_ord) = sent_tail.last().map_or((0, 0), |e| (e.seq, e.ord));
+        ThreadPageStamp {
+            disk_ptr,
+            own_disk_off: own_disk.map_or(0, |s| s.off),
+            own_disk_len: own_disk.map_or(0, |s| s.len),
+            own_tail_len: own_tail.len(),
+            own_last_seq,
+            own_last_ord,
+            sent_disk_off: sent_disk.map_or(0, |s| s.off),
+            sent_disk_len: sent_disk.map_or(0, |s| s.len),
+            sent_tail_len: sent_tail.len(),
+            sent_last_seq,
+            sent_last_ord,
+        }
     }
 
     /// Pure in-memory snapshot of a thread's `own` and `sent` index slices + `Arc<DiskModel>`,

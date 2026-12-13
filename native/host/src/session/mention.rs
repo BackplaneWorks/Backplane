@@ -26,10 +26,12 @@ pub fn set_models_value(f: fn() -> std::sync::Arc<Value>) { let _ = MODELS_VAL.s
 /// A paired machine as the composer offers it: its name, whether it answered last, and what its mirror holds (ids are `<link>~<id>`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MachineRow { pub name: String, pub link: String, pub away: bool, pub projects: Vec<(String, String)>, pub threads: Vec<(String, String)> }
-static MACHINES: std::sync::RwLock<Vec<MachineRow>> = std::sync::RwLock::new(Vec::new());
+static MACHINES: std::sync::LazyLock<std::sync::RwLock<std::sync::Arc<Vec<MachineRow>>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(std::sync::Arc::new(Vec::new())));
 /// The paired machines, kept by the net lane (`bots::mesh::Bots::mesh_watch`): the popup and the chips read it, nothing else does.
-pub fn set_machines(v: Vec<MachineRow>) { *MACHINES.write().unwrap() = v; }
-pub fn machines() -> Vec<MachineRow> { MACHINES.read().unwrap().clone() }
+pub fn set_machines(v: Vec<MachineRow>) { *MACHINES.write().unwrap() = std::sync::Arc::new(v); }
+pub fn machines() -> Vec<MachineRow> { (**MACHINES.read().unwrap()).clone() }
+pub(crate) fn machines_arc() -> std::sync::Arc<Vec<MachineRow>> { std::sync::Arc::clone(&MACHINES.read().unwrap()) }
 /// The machine a sigil word `~name` names (a machine's name as a word)
 fn machine_of<'a>(ms: &'a [MachineRow], w: &str) -> Option<&'a MachineRow> {
     let rest = w.strip_prefix('~')?; let r = slug(rest);
@@ -301,12 +303,12 @@ pub fn give_hits(text: &str, threads: &[(String, String)], projects: &[(String, 
 pub struct RefIndex<'a> {
     st: &'a State,
     all: std::sync::Arc<Value>,
-    machines: Vec<MachineRow>,
+    machines: std::sync::Arc<Vec<MachineRow>>,
 }
 
 impl<'a> RefIndex<'a> {
     pub fn new(st: &'a State) -> Self {
-        Self { st, all: models_catalog_arc(), machines: machines() }
+        Self { st, all: models_catalog_arc(), machines: machines_arc() }
     }
 
     /// What a text's reference words point at, with hub-qualified ids (`<hub>|<id>`): the desktop's.

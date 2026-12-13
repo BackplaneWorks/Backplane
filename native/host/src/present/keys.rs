@@ -564,56 +564,105 @@ pub fn usage(st: &State, id: &str, now: u64) -> Value {
 pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     use super::tokstats as ts;
     let Some(t) = st.threads.get(id) else { return (Value::Null, String::new()) };
-    let get = |k: String| st.settings.get(&k).map(String::as_str).unwrap_or("");
-    let tok = { let ep = format!("{}{}", get("tok.epoch".into()), get("tok.recount".into())); if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") } };
+    let mut kbuf = String::with_capacity(64);
+    let get_s = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
+    let get_p = |buf: &mut String, pre: &str, suf: &str| -> &str {
+        buf.clear();
+        buf.push_str(pre);
+        buf.push_str(suf);
+        st.settings.get(buf.as_str()).map(String::as_str).unwrap_or("")
+    };
+    let tok_ep = get_s("tok.epoch");
+    let tok_rc = get_s("tok.recount");
+    let tok_owned: String;
+    let tok: &str = if tok_ep.is_empty() && tok_rc.is_empty() {
+        "tok."
+    } else {
+        tok_owned = format!("tok.{tok_ep}{tok_rc}.");
+        tok_owned.as_str()
+    };
     let bot = st.bot_of_thread(id).map(|b| {
-        let uber = get("uber.bot".into()) == b;
+        let uber = get_s("uber.bot") == b;
         let pre = format!("{b}\u{1f}");
         let mems = st.ext.mems.iter().filter(|(k, _)| k.starts_with(&pre)).map(|(_, m)| (m.0.clone(), m.1 as u64)).collect();
         let waiting = st.queue.get(id).into_iter().flatten().filter(|(m, _)| m.starts_with("handoff:")).map(|(m, x)| (crate::state::fam::ext::handoff_why(m).to_string(), x.clone())).collect();
-        let inv_parsed = accounts_inventory_cached(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
-        let lanes = ["runs", "routines", "office"].iter().map(|l| { let v = get(format!("{tok}bl.{b}|{l}")).to_string();
+        let inv_parsed = accounts_inventory_cached(get_s("accounts.inventory"));
+        let lanes = ["runs", "routines", "office"].iter().map(|l| {
+            let v = st.settings.get(&format!("{tok}bl.{b}|{l}")).map(String::as_str).unwrap_or("").to_string();
             let mut it = v.split('|').skip(2); let (pv, acct) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
-            (l.to_string(), v.clone(), account_name_with_inv(st, pv, acct, inv_parsed.as_deref())) }).collect();
+            (l.to_string(), v.clone(), account_name_with_inv(st, pv, acct, inv_parsed.as_deref()))
+        }).collect();
         let role_mix = ["runs", "routines", "office"].iter()
-            .map(|l| (l.to_string(), get(format!("{tok}bm.{b}|{l}")).to_string()))
+            .map(|l| (l.to_string(), st.settings.get(&format!("{tok}bm.{b}|{l}")).map(String::as_str).unwrap_or("").to_string()))
             .filter(|(_, m)| !m.is_empty())
             .collect();
-        ts::Bot { name: st.bots_nav.get(&b).map(|n| n.name.clone()).unwrap_or_default(), uber, routines_filed: uber || get("mail.on".into()) == "on", mems, waiting, lanes, role_mix }
+        ts::Bot { name: st.bots_nav.get(&b).map(|n| n.name.clone()).unwrap_or_default(), uber, routines_filed: uber || get_s("mail.on") == "on", mems, waiting, lanes, role_mix }
     });
     let lv = live(st, id); let sess = st.ext.sess.get(id).cloned().unwrap_or_default();
     let last_dur_ms = st.ext.last_dur_ms.get(id).copied().unwrap_or(0);
-    let usage_s = get(format!("usage.{id}"));
-    let self_tv = get(format!("{tok}t.{id}"));
-    let self_mix = get(format!("{tok}tm.{id}"));
+    let usage_s = get_p(&mut kbuf, "usage.", id);
+    let mut tok_t_buf = String::with_capacity(tok.len() + 2 + id.len());
+    tok_t_buf.push_str(tok); tok_t_buf.push_str("t."); tok_t_buf.push_str(id);
+    let self_tv = get_s(&tok_t_buf);
+    let mut tok_tm_buf = String::with_capacity(tok.len() + 3 + id.len());
+    tok_tm_buf.push_str(tok); tok_tm_buf.push_str("tm."); tok_tm_buf.push_str(id);
+    let self_mix = get_s(&tok_tm_buf);
     let kids = task_tree(st, id);
-    let kid_tvs: Vec<&str> = kids.iter().map(|k| get(format!("{tok}t.{k}"))).collect();
-    let kid_mix = kids.iter().map(|k| get(format!("{tok}tm.{k}"))).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n");
-    let chip_tvs: Vec<&str> = std::iter::once(self_tv).chain(kid_tvs.iter().copied()).collect();
-    let chip_mix = match (self_mix.is_empty(), kid_mix.is_empty()) {
-        (true, true) => String::new(),
-        (false, true) => self_mix.to_string(),
-        (true, false) => kid_mix.clone(),
-        (false, false) => format!("{self_mix}\n{kid_mix}"),
-    };
-    let x = ts::In { provider: &t.provider, model: &t.model, usage: usage_s, last: get(format!("turn.last.{id}")), tv: self_tv, speed: get(format!("turn.speed.{id}")), tier: get(format!("turn.tier.{id}")),
-        models: get(format!("turn.models.{id}")), live: &lv, ring: get(format!("{tok}tr.{id}")), today: get(format!("{tok}td.{id}")), day: &crate::state::fam::day_of(now),
+    let (kid_tv_sum, kid_mix, chip_tv_sum, chip_mix_owned);
+    let chip_mix_ref: &str;
+    if kids.is_empty() {
+        kid_tv_sum = String::new();
+        kid_mix = String::new();
+        chip_tv_sum = ts::tv_sum(&[self_tv]);
+        chip_mix_ref = self_mix;
+    } else {
+        let kid_tvs: Vec<&str> = kids.iter().map(|k| st.settings.get(&format!("{tok}t.{k}")).map(String::as_str).unwrap_or("")).collect();
+        kid_tv_sum = ts::tv_sum(&kid_tvs);
+        kid_mix = kids.iter().map(|k| st.settings.get(&format!("{tok}tm.{k}")).map(String::as_str).unwrap_or("")).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n");
+        let chip_tvs: Vec<&str> = std::iter::once(self_tv).chain(kid_tvs.iter().copied()).collect();
+        chip_tv_sum = ts::tv_sum(&chip_tvs);
+        chip_mix_ref = match (self_mix.is_empty(), kid_mix.is_empty()) {
+            (true, true) => "",
+            (false, true) => self_mix,
+            (true, false) => {
+                chip_mix_owned = kid_mix.clone();
+                chip_mix_owned.as_str()
+            }
+            (false, false) => {
+                chip_mix_owned = format!("{self_mix}\n{kid_mix}");
+                chip_mix_owned.as_str()
+            }
+        };
+    }
+    let last_s = get_p(&mut kbuf, "turn.last.", id);
+    let speed_s = get_p(&mut kbuf, "turn.speed.", id);
+    let tier_s = get_p(&mut kbuf, "turn.tier.", id);
+    let models_s = get_p(&mut kbuf, "turn.models.", id);
+    let mut tok_tr_buf = String::with_capacity(tok.len() + 3 + id.len());
+    tok_tr_buf.push_str(tok); tok_tr_buf.push_str("tr."); tok_tr_buf.push_str(id);
+    let ring_s = get_s(&tok_tr_buf);
+    let mut tok_td_buf = String::with_capacity(tok.len() + 3 + id.len());
+    tok_td_buf.push_str(tok); tok_td_buf.push_str("td."); tok_td_buf.push_str(id);
+    let today_s = get_s(&tok_td_buf);
+    let day = crate::state::fam::day_of(now);
+    let x = ts::In { provider: &t.provider, model: &t.model, usage: usage_s, last: last_s, tv: self_tv, speed: speed_s, tier: tier_s,
+        models: models_s, live: &lv, ring: ring_s, today: today_s, day: &day,
         began: sess.began, handed: (sess.handed, &sess.why), now, running: t.turn == crate::state::Turn::Running, bot,
-        tasks: (ts::tv_sum(&kid_tvs), kids.len(), kid_mix),
+        tasks: (kid_tv_sum, kids.len(), kid_mix),
         mix: self_mix,
         last_dur_ms,
         price_fn: Some(&crate::agents::prices::estimate) };
     let mut out = ts::usage(&x);
     let spent_nano = ts::totals(self_tv).1;
-    let b = if crate::agents::budget::enabled(get(crate::agents::budget::ENABLED_KEY.into())) {
+    let b = if crate::agents::budget::enabled(get_s(crate::agents::budget::ENABLED_KEY)) {
         crate::agents::budget::usage_summary(
-            get(crate::agents::budget::DEFAULT_KEY.into()),
-            get(crate::agents::budget::thread_key(id)),
+            get_s(crate::agents::budget::DEFAULT_KEY),
+            st.settings.get(&crate::agents::budget::thread_key(id)).map(String::as_str).unwrap_or(""),
             spent_nano,
         )
     } else { Value::Null };
     if !b.is_null() { out["budget"] = b; }
-    let chip = ts::chip_with_prices(usage_s, &ts::tv_sum(&chip_tvs), &lv, &chip_mix, Some(&crate::agents::prices::estimate));
+    let chip = ts::chip_with_prices(usage_s, &chip_tv_sum, &lv, chip_mix_ref, Some(&crate::agents::prices::estimate));
     (out, chip)
 }
 /// An account's name for the panel: a saved account's label, else the CLI's own login
@@ -654,6 +703,9 @@ pub fn project_usage(st: &State, pid: &str) -> Value {
 /// The threads a thread delegated tasks to or started as its subthreads (`thread.parent.<id>`), and theirs, every one once (at most 500).
 /// Dec 5: a lead that ran its work in subthreads (no task) showed $293 of a $2,113 job: subthreads count as tasks do.
 pub fn task_tree(st: &State, id: &str) -> Vec<String> {
+    if st.pebble.task_all_children(id).is_none() && st.pebble.thread_children(id).is_none() {
+        return Vec::new();
+    }
     let mut out: Vec<String> = vec![];
     let mut todo = vec![id.to_string()];
     let mut seen = std::collections::HashSet::from([id.to_string()]);

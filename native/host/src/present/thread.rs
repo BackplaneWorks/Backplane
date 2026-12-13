@@ -556,6 +556,9 @@ pub(crate) fn images(entry: &str, text: &str) -> Vec<Value> {
 pub fn entries(es: &[Ent], running: bool, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8) -> Option<Vec<Value>> { entries_w(es, running, false, "", open, now_ms, zone, marks, end) }
 /// `unread`: the person's messages the agent has not read yet (the setting `wait.<thread>`, ids apart by spaces; agents/mod.rs Wait.line).
 pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8) -> Option<Vec<Value>> {
+    entries_w_with_blocks(es, running, waiting, unread, open, now_ms, zone, marks, end, &|t, _| md_blocks(t))
+}
+fn entries_w_with_blocks(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Option<Vec<Value>> {
     if !es.iter().all(plain) { return None }
     // Hist.seen: the design as it was before is no row
     let mut seen: Vec<Ent> = es.iter().filter(|e| !step_base(e)).cloned().collect();
@@ -587,11 +590,11 @@ pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &
         }
         // a zone that cannot be known degrades the time stamps (empty), not the screen
         let c = zone.map(|z| clock(e.at, now, z));
-        if !e.msg { let mut a = plain_act(e); if restart_note(e) { a["text"] = json!(carry_row(c.as_deref().unwrap_or(""))) } out.push(fold_thought(a, open)); i += 1; continue }
+        if !e.msg { let mut a = plain_act_with_blocks(e, render_blocks); if restart_note(e) { a["text"] = json!(carry_row(c.as_deref().unwrap_or(""))) } out.push(fold_thought_with_blocks(a, open, render_blocks)); i += 1; continue }
         if e.role == "user" && e.text.starts_with(CARRY) {
             out.push(json!({"id": e.id, "kind": "act", "tone": "info restart", "label": "restart", "text": carry_row(c.as_deref().unwrap_or(""))}));
         } else if let Some(inc) = incoming_info(&e.id, &e.role, &e.text) {
-            let blocks = md_blocks(&inc.body);
+            let blocks = render_blocks(&inc.body, inc.body.contains('#'));
             let mut row = json!({
                 "id": e.id,
                 "kind": "incoming",
@@ -638,12 +641,19 @@ pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &
                     match stops.get(&e.id).copied().unwrap_or(0) { 1 => took_s("Stopped"), 3 => if st == 0 { c } else { took_s("Failed") }, _ => if st == 0 { c } else { took_s("Finished") } } } } }
             };
             // a synthetic "@live:" row is the agent still working; an API error reply reads as one sentence, its raw text kept for Copy
-            let (text, blocks, s) = if e.id.starts_with("@live:") { ("Working".to_string(), md_blocks("Working"), String::new()) } else if api_err(&e.text) { (e.text.clone(), md_blocks(&api_say(&e.text)), s) } else { (e.text.clone(), md_blocks(&e.text), s) };
+            let has_hash = e.text.contains('#');
+            let (text, blocks, s) = if e.id.starts_with("@live:") {
+                ("Working".to_string(), render_blocks("Working", false), String::new())
+            } else if api_err(&e.text) {
+                (e.text.clone(), render_blocks(&api_say(&e.text), has_hash), s)
+            } else {
+                (e.text.clone(), render_blocks(&e.text, has_hash), s)
+            };
             let imgs = if newest_replies.contains(e.id.as_str()) { images(&e.id, &e.text) } else { vec![] };
             let mut row = json!({"id": e.id, "kind": "assistant", "text": text, "blocks": blocks, "images": imgs, "stamp": if mid { String::new() } else { s.clone() }});
             // the files it names that every client may open or download (files/share.rs)
             if !e.id.starts_with("@live:") { let f = crate::files::share::linkable(&e.text); if !f.is_empty() { row["files"] = json!(f) } }
-            if let Some(mut p) = push_card { super::mailpush::with_blocks(&mut p, &|md| md_blocks(md)); row["push"] = p }
+            if let Some(mut p) = push_card { super::mailpush::with_blocks(&mut p, &|md| render_blocks(md, has_hash)); row["push"] = p }
             if mid && !s.is_empty() { row["hover"] = json!(s) }
             out.push(row);
         }
@@ -680,6 +690,9 @@ pub fn term_summary(s: &str) -> (String, u32, u32, String) {
 }
 /// Mob.act.k for an activity that does not fold: its tone, its name and what it says
 pub(crate) fn plain_act(e: &Ent) -> Value {
+    plain_act_with_blocks(e, &|t, _| md_blocks(t))
+}
+fn plain_act_with_blocks(e: &Ent, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Value {
     // a chat terminal (term/emb.rs): a card in the timeline, its screen streamed by `term` frames under `key` (set by thread_object_checked)
     if e.role == "term" && e.akind == "terminal" { let (title, cols, rows, cmd) = term_summary(&e.text);
         return json!({"id": e.id, "kind": "term", "text": title, "title": title, "cols": cols, "rows": rows, "cmd": cmd}) }
@@ -695,7 +708,7 @@ pub(crate) fn plain_act(e: &Ent) -> Value {
     let mut a = json!({"id": e.id, "kind": "act", "tone": tone, "label": shown_name(&e.akind), "text": text});
     // a notice's code (an error naming a command to run, a path): the clients draw copy buttons for it (md/copy.rs)
     let copy = crate::md::copy::spans(&text); if !copy.is_empty() { a["copy"] = json!(copy) }
-    if e.role != THINK && !text.is_empty() && (!copy.is_empty() || text.contains('`')) { a["blocks"] = json!(md_blocks(&text)) }
+    if e.role != THINK && !text.is_empty() && (!copy.is_empty() || text.contains('`')) { a["blocks"] = json!(render_blocks(&text, text.contains('#'))) }
     // a thought (Fold.think): shown folded to its first line, opened to the whole of it with a tap (the setting agent.thinking says "folded")
     if e.role == THINK && !text.is_empty() { a["folds"] = json!(true) }
     a
@@ -704,11 +717,14 @@ pub(crate) fn plain_act(e: &Ent) -> Value {
 pub const THINK: &str = "thinking";
 /// Fold.think.open: a thought opens and shuts as a run of tool calls does, by the person's `fold:<id>` choice (shut until opened); `value` is the
 /// `fold` action that flips it, and an open one carries its Markdown `blocks`, drawn as a reply's.
-fn fold_thought(mut a: Value, open: &dyn Fn(&str) -> bool) -> Value {
+fn fold_thought_with_blocks(mut a: Value, open: &dyn Fn(&str) -> bool, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Value {
     if a["folds"] != true { return a }
     let id = a["id"].as_str().unwrap_or("").to_string(); let o = open(&id);
     a["open"] = json!(o); a["value"] = json!(format!("{}{id}", if o { "0" } else { "1" }));
-    if o { a["blocks"] = json!(md_blocks(a["text"].as_str().unwrap_or(""))) }
+    if o {
+        let t = a["text"].as_str().unwrap_or("");
+        a["blocks"] = json!(render_blocks(t, t.contains('#')));
+    }
     a
 }
 
@@ -941,15 +957,31 @@ pub fn thread_object_checked_with_session(st: &State, hub: &str, thread: &str, p
 pub fn thread_object_checked_with_session_and_info(st: &State, hub: &str, thread: &str, params: &Value, session: &Value, hub_info: &Value, draft: &str) -> Result<Value,&'static str> {
     thread_object_checked_with_session_and_info_defer(st, hub, thread, params, session, hub_info, draft, false, false).map(|(v, _, _)| v)
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct RowsFingerprint {
-    len: usize,
-    bytes: usize,
-    h1: u64,
-    h2: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowsFingerprint {
+    pub len: usize,
+    pub bytes: usize,
+    pub h1: u64,
+    pub h2: u64,
 }
 
-fn fingerprint_rows(rows: &[Value], backend_before: bool) -> RowsFingerprint {
+impl RowsFingerprint {
+    pub(crate) fn to_json(self) -> Value {
+        json!([self.len as u64, self.bytes as u64, self.h1, self.h2])
+    }
+    pub(crate) fn from_json(v: &Value) -> Option<Self> {
+        let a = v.as_array()?;
+        if a.len() != 4 { return None; }
+        Some(Self {
+            len: a[0].as_u64()? as usize,
+            bytes: a[1].as_u64()? as usize,
+            h1: a[2].as_u64()?,
+            h2: a[3].as_u64()?,
+        })
+    }
+}
+
+pub(crate) fn fingerprint_rows(rows: &[Value], backend_before: bool) -> RowsFingerprint {
     // Single-pass word-at-a-time 128-bit fingerprint (two independent 64-bit lanes).
     // Avoids SipHash + byte-by-byte FNV-1a double-hashing over megabytes of row text.
     let mut h1: u64 = 0x243f_6a88_85a3_08d3;
@@ -1299,6 +1331,119 @@ fn timeline_cache_put(entry: std::sync::Arc<CachedTimeline>) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ProcessedBlocksKey {
+    len: usize,
+    h1: u64,
+    h2: u64,
+    link_issues: bool,
+    repo_h: u64,
+    unbound: bool,
+    rel_roots_h: u64,
+}
+
+#[derive(Default)]
+struct ProcessedBlocksCache {
+    new: HashMap<ProcessedBlocksKey, (Vec<Value>, bool, std::time::Instant)>,
+    old: HashMap<ProcessedBlocksKey, (Vec<Value>, bool, std::time::Instant)>,
+    bytes: usize,
+}
+
+impl ProcessedBlocksCache {
+    const MAX: usize = 256;
+    const MAX_BYTES: usize = 4 << 20;
+
+    fn get(&mut self, key: ProcessedBlocksKey) -> Option<(Vec<Value>, bool)> {
+        if let Some((b, io, at)) = self.new.get(&key) {
+            if !*io || at.elapsed() < TIMELINE_IO_TTL {
+                return Some((b.clone(), *io));
+            }
+            self.new.remove(&key);
+            return None;
+        }
+        if let Some((b, io, at)) = self.old.remove(&key) {
+            if !io || at.elapsed() < TIMELINE_IO_TTL {
+                let out = b.clone();
+                self.put(key, key.len, b, io, at);
+                return Some((out, io));
+            }
+        }
+        None
+    }
+
+    fn put(&mut self, key: ProcessedBlocksKey, len: usize, blocks: Vec<Value>, has_timed_io: bool, at: std::time::Instant) {
+        if self.new.len() >= Self::MAX || self.bytes + len > Self::MAX_BYTES {
+            self.old = std::mem::take(&mut self.new);
+            self.bytes = 0;
+        }
+        if self.new.insert(key, (blocks, has_timed_io, at)).is_none() {
+            self.bytes += len;
+        }
+    }
+}
+
+static PROCESSED_BLOCKS_CACHE: std::sync::LazyLock<std::sync::Mutex<ProcessedBlocksCache>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn processed_blocks(
+    text: &str,
+    link_issues: bool,
+    repo: &str,
+    repo_h: u64,
+    unbound: bool,
+    rel_roots_h: u64,
+    filter_blocks: &impl Fn(&mut Vec<Value>) -> bool,
+) -> (Vec<Value>, bool) {
+    let (h1, h2) = hash_bytes_128(text.as_bytes());
+    let key = ProcessedBlocksKey {
+        len: text.len(),
+        h1,
+        h2,
+        link_issues,
+        repo_h,
+        unbound,
+        rel_roots_h,
+    };
+    if let Ok(mut g) = PROCESSED_BLOCKS_CACHE.lock() {
+        if let Some(hit) = g.get(key) {
+            return hit;
+        }
+    }
+    let mut b = md_blocks(text);
+    if link_issues {
+        md::issues::link_nodes(&mut b, repo);
+    }
+    let io = filter_blocks(&mut b);
+    if let Ok(mut g) = PROCESSED_BLOCKS_CACHE.lock() {
+        g.put(key, text.len(), b.clone(), io, std::time::Instant::now());
+    }
+    (b, io)
+}
+
+std::thread_local! {
+    static CACHED_PAGE_JSON: std::cell::RefCell<Option<std::sync::Arc<Value>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard binding a cached `page_json` (`Arc<Value>`) on the presenter thread so `present.timeline`
+/// avoids cloning 32 rows into `params["page"]` on `TimelineCache` hits and borrows them directly on misses.
+pub(crate) struct CachedPageGuard {
+    prev: Option<std::sync::Arc<Value>>,
+}
+
+impl CachedPageGuard {
+    pub(crate) fn set(page: Option<std::sync::Arc<Value>>) -> Self {
+        let prev = CACHED_PAGE_JSON.with(|c| std::mem::replace(&mut *c.borrow_mut(), page));
+        Self { prev }
+    }
+}
+
+impl Drop for CachedPageGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        CACHED_PAGE_JSON.with(|c| { *c.borrow_mut() = prev; });
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn clear_timeline_cache_for_test() {
     if let Ok(mut guard) = TIMELINE_CACHE.lock() {
@@ -1306,6 +1451,11 @@ pub(crate) fn clear_timeline_cache_for_test() {
     }
     if let Ok(mut guard) = STREAM_ENTRY_CACHE.lock() {
         guard.clear();
+    }
+    if let Ok(mut guard) = PROCESSED_BLOCKS_CACHE.lock() {
+        guard.new.clear();
+        guard.old.clear();
+        guard.bytes = 0;
     }
 }
 
@@ -1350,7 +1500,15 @@ pub fn thread_object_checked_with_models_defer(
     if let Some(reason)=metadata_refusal(st,thread) { return Err(reason) }
     let page = params.get("page").ok_or("page.missing")?;
     if page["thread"].as_str() != Some(thread) { return Err("page.owner") }
-    let rows=page["rows"].as_array().ok_or("page.rows-missing")?;
+    let cached_page_arc: Option<std::sync::Arc<Value>> = if page.get("rows").and_then(Value::as_array).is_none() {
+        CACHED_PAGE_JSON.with(|c| c.borrow().as_ref().filter(|p| p["thread"].as_str() == Some(thread)).map(std::sync::Arc::clone))
+    } else {
+        None
+    };
+    let rows_slice: &[Value] = match page.get("rows").and_then(Value::as_array) {
+        Some(a) => a.as_slice(),
+        None => cached_page_arc.as_ref().and_then(|p| p.get("rows")).and_then(Value::as_array).map(Vec::as_slice).ok_or("page.rows-missing")?,
+    };
     let t = st.threads.get(thread).ok_or("thread.missing")?;
     let is_chat = t.project == crate::sidebar::CHATS;
     // Mob.think.hide: a thought (tone "thinking") shows only while the setting `think` is on
@@ -1397,12 +1555,17 @@ pub fn thread_object_checked_with_models_defer(
     let has_incoming = params["incoming"].as_array().is_some_and(|a| !a.is_empty());
     let cache_key = if !has_incoming {
         let backend_before = bot && page["backendBefore"] == true;
+        let rows_fp = if page.get("_fpBb").and_then(Value::as_bool) == Some(backend_before) {
+            page.get("_fp").and_then(RowsFingerprint::from_json).unwrap_or_else(|| fingerprint_rows(rows_slice, backend_before))
+        } else {
+            fingerprint_rows(rows_slice, backend_before)
+        };
         let now_day = zone.as_ref().map(|z| z.wall(now_ms / 1000) / 86400);
         let fold_override = (params["action"] == "fold").then(|| params["value"].as_str().unwrap_or("").to_string());
         Some(TimelineCacheKey {
             thread: thread.to_string(),
             hub: hub.to_string(),
-            rows_fp: fingerprint_rows(rows, backend_before),
+            rows_fp,
             think_on,
             bot,
             zone: zone.clone(),
@@ -1458,11 +1621,11 @@ pub fn thread_object_checked_with_models_defer(
         };
         (ev, de, cached.push_summary.clone(), cached.why.clone(), cached.newest_id.clone())
     } else {
-        let es = ents(rows, thread).ok_or("row.malformed-or-foreign")?;
+        let es = ents(rows_slice, thread).ok_or("row.malformed-or-foreign")?;
         if let Some(reason)=es.iter().find_map(row_refusal) { return Err(reason) }
         let newest_id = es.last().map(|e| e.id.clone()); // U.Hold.newest over the whole page (a hidden thought included)
         let es: Vec<Ent> = es.into_iter().filter(|e| think_on || !(!e.msg && e.role == "thinking")).collect();
-        let backend = if bot { backend_replies_for_page(rows, thread, &es, page["backendBefore"] == true) } else { Default::default() };
+        let backend = if bot { backend_replies_for_page(rows_slice, thread, &es, page["backendBefore"] == true) } else { Default::default() };
         let es: Vec<Ent> = es.into_iter().filter(|e| !(bot && e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id)))).collect();
         let watched_settings: std::cell::RefCell<Vec<(String, String)>> = std::cell::RefCell::new(Vec::new());
         let record_setting = |k: String| -> String {
@@ -1480,7 +1643,22 @@ pub fn thread_object_checked_with_models_defer(
         // at the end, in the order sent, as the person's own rows (a reply with its "In reply to" chip), "not read yet" while a turn runs
         let (es, unread) = with_incoming(es, unread_raw, &params["incoming"]);
         let unread = unread.as_str();
-        let mut entries = entries_w(&es, running, waiting, unread, &|id| super::window::fold_choice_with_session(params, session, id), now_ms, zone.as_ref(), &mark, end).ok_or("rows.unsupported")?;
+        let repo_h = {
+            let (a, b) = hash_bytes_128(repo.as_bytes());
+            a ^ b.rotate_left(17)
+        };
+        let mut rel_roots_h: u64 = 0xcbf2_9ce4_8422_2325;
+        for r in &rel_roots {
+            let (a, b) = hash_bytes_128(r.as_bytes());
+            rel_roots_h = (rel_roots_h.rotate_left(7) ^ a ^ b.rotate_left(13)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        let blocks_had_timed_io = std::cell::Cell::new(false);
+        let render_blocks = |text: &str, link_issues: bool| -> Vec<Value> {
+            let (b, io) = processed_blocks(text, link_issues, &repo, repo_h, unbound, rel_roots_h, &filter_blocks);
+            if io { blocks_had_timed_io.set(true); }
+            b
+        };
+        let mut entries = entries_w_with_blocks(&es, running, waiting, unread, &|id| super::window::fold_choice_with_session(params, session, id), now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
         // Resolve sender thread titles on incoming inter-thread / delegated-task cards so the header names the thread cleanly
         let mut watched_titles: Vec<(String, String)> = Vec::new();
         for e in entries.iter_mut() {
@@ -1506,21 +1684,9 @@ pub fn thread_object_checked_with_models_defer(
         let push_summary = super::mailpush::apply_acks_and_summary(&mut entries, ack_all_at, &is_id_acked);
         // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
         let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
-        let mut has_timed_io = false;
-        for e in entries.iter_mut() {
-            if e.get("files").is_some() || e["text"].as_str().is_some_and(|s| s.contains('/')) {
-                has_timed_io = true;
-            }
-            let has_hash = e["text"].as_str().map_or(true, |t| t.contains('#'));
-            if let Some(Value::Array(b)) = e.get_mut("blocks") {
-                if has_hash { md::issues::link_nodes(b, &repo); }
-                if filter_blocks(b) { has_timed_io = true; }
-            }
-            // a push card's own blocks (mailpush.rs `with_blocks`), as the reply's
-            if let Some(items) = e.get_mut("push").and_then(|p| p.get_mut("items")).and_then(Value::as_array_mut) {
-                for it in items { for (_, key) in super::mailpush::BLOCK_KEYS { if let Some(Value::Array(b)) = it.get_mut(key) { if has_hash { md::issues::link_nodes(b, &repo); } if filter_blocks(b) { has_timed_io = true; } } } }
-            }
-        }
+        // Only mark `has_timed_io` when `filter_blocks` actually ran filesystem checks or `files` links were attached
+        // (never merely because text contains `/`, which matches URLs/dates and caused false 30s evictions).
+        let has_timed_io = blocks_had_timed_io.get() || entries.iter().any(|e| e.get("files").is_some());
         // halt cards (agents/halt.rs): a turn ended out of memory or out of context, its row drawn as a card with its actions
         for e in entries.iter_mut() { if e["kind"] == "act" { let id = e["id"].as_str().unwrap_or("").to_string();
             let raw = record_setting(crate::agents::halt::key(thread, &id));
@@ -1610,10 +1776,25 @@ pub fn thread_object_checked_with_models_defer(
         }
     };
     let (state_keys, deferred_picker_agents) = super::keys::keys_with_defer(st, thread, now_ms / 1000, &why, models_text, zone.as_ref(), defer_picker_agents).ok_or_else(||state_keys_refusal(st,thread))?;
-    static STATIC_MAP: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(|| serde_json::from_str(STATIC).expect("thread_static.json"));
-    let mut o: serde_json::Map<String, Value> = STATIC_MAP.clone();
+    // Keep only the non-overwritten static defaults in `STATIC_BASE_MAP` and borrow `STATIC_VIEWER_TEMPLATE`
+    // to avoid cloning & immediately dropping 20+ overwritten keys (`menu`, `permissions`, `picker`, `tools`, `viewer`, ...).
+    static STATIC_PARTS: std::sync::LazyLock<(serde_json::Map<String, Value>, Value)> = std::sync::LazyLock::new(|| {
+        let mut full: serde_json::Map<String, Value> = serde_json::from_str(STATIC).expect("thread_static.json");
+        let viewer_tmpl = full.remove("viewer").expect("viewer in thread_static.json");
+        let mut base = serde_json::Map::with_capacity(12);
+        for k in ["boat", "canChild", "chunk", "embs", "live", "parent", "sending", "term", "voice"] {
+            if let Some(v) = full.remove(k) {
+                base.insert(k.to_string(), v);
+            }
+        }
+        (base, viewer_tmpl)
+    });
+    let mut o: serde_json::Map<String, Value> = serde_json::Map::with_capacity(48);
+    for (k, v) in &STATIC_PARTS.0 {
+        o.insert(k.clone(), v.clone());
+    }
     // the viewer panel the thread has open (Board, Schematic, 3D; other pages are not ported)
-    let mut viewer = super::viewer::viewer_json(st, &o["viewer"], session).ok_or("viewer.page-not-ported")?;
+    let mut viewer = super::viewer::viewer_json(st, &STATIC_PARTS.1, session).ok_or("viewer.page-not-ported")?;
     // the rail's live signals that the hub's info carries: the files the thread changed, a loaded browser page, its terminals (present/rail.rs)
     if viewer["rail"].is_array() {
         let (_, url) = super::identity_context::browser(hub_info, thread);
@@ -2657,5 +2838,53 @@ mod tests {
             "FINGERPRINT_ROWS_BENCH (64 rows, ~256 KB): legacy={old_us:.1}us -> fast={new_us:.1}us ({:.1}x)",
             old_us / new_us.max(0.01)
         );
+    }
+
+    #[test]
+    fn has_timed_io_ignores_plain_slashes_and_cached_page_guard_matches_inline() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.lean = true;
+        let base_s = 1_780_000_000u64;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/nonexistent/root","at":base_s - 100}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":base_s - 90}));
+        let rows = vec![
+            json!(["2", "2", "a1", "t1", "", "msg", "assistant", "", "See https://example.com/a/b and date 2026/12/13 and #42 and commit a1b2c3d.", (base_s - 10).to_string()]),
+            json!(["1", "1", "u1", "t1", "", "msg", "user", "", "Check https://example.com/x/y please.", (base_s - 20).to_string()]),
+        ];
+        let full_page = json!({"thread": "t1", "before": 0, "below": 0, "above": 0, "rows": rows, "backendBefore": false});
+        let params_inline = json!({
+            "now": base_s * 1000,
+            "session": {"sel": "t1", "open": {}, "drafts": {}},
+            "window": {"remaining": 0},
+            "page": full_page,
+        });
+        let hub_info = json!({"models": r#"{"claude":["claude-sonnet-4-5"]}"#, "modelsProbedHere": true});
+        let (out_inline, _, _) = thread_object_checked_with_models_defer(
+            &st, "h", "t1", &params_inline, &params_inline["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
+        ).unwrap();
+        // Plain slashes (URLs, dates) with no file links or `files` must NOT set `has_timed_io`.
+        let io_flag = TIMELINE_CACHE.lock().unwrap().iter().rev().find(|e| e.key.thread == "t1").map(|e| e.has_timed_io);
+        assert_eq!(io_flag, Some(false), "URLs/dates with `/` and no file links must not trigger 30s TIMELINE_IO_TTL eviction");
+
+        // Verify CachedPageGuard + precomputed `_fp` parity on both MISS and HIT.
+        clear_timeline_cache_for_test();
+        let fp = fingerprint_rows(full_page["rows"].as_array().unwrap(), false);
+        let params_stub = json!({
+            "now": base_s * 1000,
+            "session": {"sel": "t1", "open": {}, "drafts": {}},
+            "window": {"remaining": 0},
+            "page": {"thread": "t1", "before": 0, "backendBefore": false, "_fp": fp.to_json(), "_fpBb": false},
+        });
+        let page_arc = std::sync::Arc::new(full_page.clone());
+        let _guard = CachedPageGuard::set(Some(page_arc));
+        let (out_stub_miss, _, _) = thread_object_checked_with_models_defer(
+            &st, "h", "t1", &params_stub, &params_stub["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
+        ).unwrap();
+        let (out_stub_hit, _, _) = thread_object_checked_with_models_defer(
+            &st, "h", "t1", &params_stub, &params_stub["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
+        ).unwrap();
+        assert_eq!(out_stub_miss, out_inline, "CachedPageGuard stub miss must match inline rows");
+        assert_eq!(out_stub_hit, out_inline, "CachedPageGuard stub hit must match inline rows");
     }
 }
