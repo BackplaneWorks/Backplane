@@ -26,10 +26,10 @@ pub fn todos(st: &State, thread: &str) -> Value {
 /// Subs.task.row: a task this thread delegated (its own thread, `delegate_task`) and not yet ended: the child's title, queued or working, what it
 /// does now and how long ago it last did anything (its liveness record: a task at work never looks frozen), and Open, which shows the child thread.
 fn task_rows(st: &State, thread: &str, now: u64) -> Vec<Value> {
-    if !st.pebble.has_active_task(thread) { return Vec::new(); }
-    let mut v: Vec<(&String, &String, &crate::state::TaskSt)> = st.tasks.iter().filter(|(_, (p, _, term, _))| p == thread && !*term).map(|(k, (_, c, _, s))| (k, c, s)).collect();
-    v.sort_by(|a, b| a.0.cmp(b.0));
-    v.into_iter().map(|(_, child, s)| {
+    let Some(ids) = st.pebble.active_task_ids(thread) else { return Vec::new(); };
+    ids.iter().filter_map(|tid| {
+        let (_, child, term, s) = st.tasks.get(tid)?;
+        if *term { return None; }
         let title = st.threads.get(child).map(|t| t.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Task".into());
         let live: Value = serde_json::from_str(set(st, format!("liveness.{child}"))).unwrap_or(Value::Null);
         let reason = live["reason"].as_str().unwrap_or("");
@@ -38,7 +38,7 @@ fn task_rows(st: &State, thread: &str, now: u64) -> Vec<Value> {
         let queued = *s == crate::state::TaskSt::Queued;
         let mut r = acting(title, "task", if queued { "queued" } else { "working" }, doing, "open-thread", child, "Open");
         if !ago.is_empty() && !queued { r["took"] = json!(format!("active {ago} ago")); }
-        r
+        Some(r)
     }).collect()
 }
 /// A row of a thread's work the person may act on: `act` is what its button sends, with `value`; `label` the button's word.
@@ -60,7 +60,7 @@ fn holder_name(st: &State, l: &Lock) -> String {
 }
 /// Subs.lock.row: a thread's own place on each lock, held (Release) or queued (Cancel). A job's place shows on its watch row.
 fn lock_rows(st: &State, thread: &str) -> Vec<Value> {
-    bg::lines(set(st, "locks.names".into())).iter().filter_map(|name| {
+    st.pebble.locks_for_thread(thread).into_iter().filter_map(|name| {
         let l = Lock::read(set(st, format!("lock.{name}"))); if !l.has(thread) { return None }
         let held = l.owner() == thread && l.ready;
         let doing = if held { "Release when done".to_string() } else if l.owner() == thread { "waiting for a flock outside Backplane".to_string() } else { format!("position {} · held by {}", l.position(thread), holder_name(st, &l)) };
@@ -263,7 +263,7 @@ pub fn sub_view(st: &State, thread: &str, key: &str, rows: &[(String, String, St
 }
 /// Plane.lock.row for the clients: every lock with a holder or a queue, its holder's title, how long held, who waits. Clients draw these as they come.
 pub fn locks(st: &State, now: u64, title: impl Fn(&str) -> String) -> Vec<Value> {
-    bg::lines(set(st, "locks.names".into())).iter().filter_map(|name| {
+    st.pebble.active_lock_names().into_iter().filter_map(|name| {
         let l = Lock::read(set(st, format!("lock.{name}"))); if l.idle() { return None }
         let h = l.holder.clone().unwrap_or_default();
         let who = if h.thread.is_empty() { h.note.clone() } else { title(&h.thread) };
@@ -275,7 +275,7 @@ pub fn locks(st: &State, now: u64, title: impl Fn(&str) -> String) -> Vec<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn st(kv: &[(&str, &str)]) -> State { let mut s = State::new(); for (k, v) in kv { s.settings.insert(k.to_string(), v.to_string()); } s }
+    fn st(kv: &[(&str, &str)]) -> State { let mut s = State::new(); for (k, v) in kv { s.settings.insert(k.to_string(), v.to_string()); s.pebble.on_setting(k, v); } s }
     #[test] fn a_todo_list_counts_its_done_steps_names_the_one_in_progress_and_hides_while_empty_or_hidden() {
         let list = r#"[{"id":"1","text":"Survey","form":"Surveying","status":"completed"},{"id":"2","text":"Route","form":"Routing","status":"in_progress"},{"id":"3","text":"DRC","form":"","status":"weird"}]"#;
         let v = todos(&st(&[("todos.t1", list), ("todos.visible.t1", "1")]), "t1");
@@ -366,8 +366,10 @@ mod tests {
         let mut s = st(&[("locks.names", "a"), ("lock.a", &lock(r#"{"id":"t1","kind":"thread","thread":"t1","note":"","since":1,"lease":0}"#))]);
         s.threads.entry("t1".into()).or_insert_with(crate::state::Thread::blank).title = "Board work".into();
         assert_eq!(subs(&s, "t2")["rows"][0]["doing"], "position 1 · held by Board work");
-        s.settings.insert("lock.a".into(), lock(r#"{"id":"w-1","kind":"work","thread":"t1","note":"","since":1,"lease":0}"#)); assert_eq!(subs(&s, "t2")["rows"][0]["doing"], "position 1 · held by a job in Board work");
-        s.settings.insert("lock.a".into(), lock(r#"{"id":"pid:9","kind":"client","thread":"","note":"render","since":1,"lease":0}"#)); assert_eq!(subs(&s, "t2")["rows"][0]["doing"], "position 1 · held by render");
+        let v1 = lock(r#"{"id":"w-1","kind":"work","thread":"t1","note":"","since":1,"lease":0}"#);
+        s.settings.insert("lock.a".into(), v1.clone()); s.pebble.on_setting("lock.a", &v1); assert_eq!(subs(&s, "t2")["rows"][0]["doing"], "position 1 · held by a job in Board work");
+        let v2 = lock(r#"{"id":"pid:9","kind":"client","thread":"","note":"render","since":1,"lease":0}"#);
+        s.settings.insert("lock.a".into(), v2.clone()); s.pebble.on_setting("lock.a", &v2); assert_eq!(subs(&s, "t2")["rows"][0]["doing"], "position 1 · held by render");
     }
     // 11-16: a delegated task is listed under its parent while it works, with what it does, how recently, and Open (its own thread)
     #[test] fn a_delegated_task_is_listed_with_what_it_does_and_opens_its_thread() {

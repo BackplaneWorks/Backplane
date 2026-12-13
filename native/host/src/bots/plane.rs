@@ -165,7 +165,7 @@ fn section(head: &str, rs: &[Row], now: u64) -> String { if rs.is_empty() { Stri
 /// Plane.lock.row: who holds each named lock
 fn locks(c: &Ctx, now: u64) -> Vec<Row> {
     let mut out = vec![];
-    for name in lines(set(c.st, "locks.names")) {
+    for name in c.st.pebble.active_lock_names() {
         let l: Value = serde_json::from_str(set(c.st, &format!("lock.{name}"))).unwrap_or(Value::Null);
         let h = &l["holder"]; if !h.is_object() { continue }
         let g = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();

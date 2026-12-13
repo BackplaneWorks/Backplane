@@ -49,8 +49,8 @@ pub fn index(st: &State) -> Index {
         if !(*terminal && st.ext.delivered.contains(id)) { live.insert(c.clone()); live.insert(p.clone()); }
         parents.insert(c.clone(), p.clone());
     }
-    // locks: holder and waiters
-    for name in lines(&st.get("locks.names", "")) {
+    // locks: holder and waiters (O(active_locks) via PebbleIndex)
+    for name in st.pebble.active_lock_names() {
         let l = parse_or_null(&st.get(&format!("lock.{name}"), ""));
         if let h @ (Value::Object(_) | Value::String(_) | Value::Bool(_) | Value::Number(_) | Value::Array(_)) = gobj(&l, "holder") { live.insert(gstr(h, "thread", "").to_string()); }
         for w in elems(gobj(&l, "waiters")) { live.insert(gstr(w, "thread", "").to_string()); }
