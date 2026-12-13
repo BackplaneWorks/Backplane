@@ -36,8 +36,10 @@ fn held(q: &[(String, String)]) -> bool { q.iter().any(|(id, _)| id.starts_with(
 
 /// Liveness.read: the stalled flag of "liveness.<thread>"
 pub fn stalled(st: &State, id: &str) -> bool {
-    let hidden = st.threads.get(id).map_or(true, |t| t.archived || t.deleted);
-    !hidden && st.settings.get(&format!("liveness.{id}")).and_then(|v| serde_json::from_str::<Value>(v).ok()).and_then(|v| v.get("stalled").and_then(|b| b.as_bool())).unwrap_or(false)
+    if !st.pebble.is_stalled(id) {
+        return false;
+    }
+    st.threads.get(id).is_some_and(|t| !t.archived && !t.deleted)
 }
 
 /// The setting `<prefix><id>`, its key written into `key` (one buffer for a whole pass over the threads).
@@ -68,11 +70,16 @@ fn own_pebble(st: &State, id: &str, t: &Thread) -> u8 {
 /// instead of O(all threads) by walking only active task children and non-bot launched children via `PebbleIndex`.
 pub fn of_thread(st: &State, id: &str) -> Option<u8> {
     let t = st.threads.get(id)?;
+    Some(of_thread_ref(st, id, t))
+}
+
+/// Same as `of_thread` when the caller already holds `&Thread`, avoiding a `st.threads` HashMap lookup.
+pub fn of_thread_ref(st: &State, id: &str, t: &Thread) -> u8 {
     let val = own_pebble(st, id, t);
     let mut combined = bits(val);
     let is_bot = |x: &str| st.bot_threads_has(x) || st.bots_nav.values().any(|b| b.thread == x);
     let has_tasks = st.pebble.task_active_children(id).is_some();
-    let has_launches = !is_bot(id) && st.pebble.launch_children(id).is_some();
+    let has_launches = st.pebble.launch_children(id).is_some() && !is_bot(id);
     if combined < 3 && (has_tasks || has_launches) {
         let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
         visited.insert(id);
@@ -92,7 +99,7 @@ pub fn of_thread(st: &State, id: &str) -> Option<u8> {
                 }
             }
             if combined == 3 { break }
-            if !is_bot(u) {
+            if st.pebble.launch_children(u).is_some() && !is_bot(u) {
                 if let Some(kids) = st.pebble.launch_children(u) {
                     for c in kids {
                         let cs = c.as_str();
@@ -110,7 +117,7 @@ pub fn of_thread(st: &State, id: &str) -> Option<u8> {
     }
     let merged = merge(val, combined);
     let pre_waits = if bits(val) != merged { merged } else { val };
-    Some(waits(pre_waits, t.turn == Turn::Running))
+    waits(pre_waits, t.turn == Turn::Running)
 }
 
 /// Signal.index: every thread's signal. Own values first, then bits flow from children (delegated tasks, launches) to their parents.
@@ -145,18 +152,24 @@ pub fn index(st: &State) -> HashMap<String, u8> {
 
 /// Signal.display.name: "stalled" when the liveness overlay says so, else the dot's word
 pub fn display_name(st: &State, n: u8, id: &str) -> &'static str {
-    if stalled(st, id) { return "stalled" }
     match st.threads.get(id) {
-        Some(t) => {
-            let w = dot_name(name(n), t.turn, t.pending);
-            // A thread actively running its own turn with no open prompt/approval/secret of its own is working, not blocked.
-            if w == "blocked" && t.turn == Turn::Running && !crate::state::visible::wants_person(st, id) {
-                "active"
-            } else {
-                w
-            }
-        }
+        Some(t) => display_name_of_thread(st, n, id, t),
         None => name(n),
+    }
+}
+
+/// Same as `display_name` when the caller already holds `&Thread`, avoiding a `st.threads` HashMap lookup.
+#[inline]
+pub fn display_name_of_thread(st: &State, n: u8, id: &str, t: &Thread) -> &'static str {
+    if !t.archived && !t.deleted && st.pebble.is_stalled(id) {
+        return "stalled";
+    }
+    let w = dot_name(name(n), t.turn, t.pending);
+    // A thread actively running its own turn with no open prompt/approval/secret of its own is working, not blocked.
+    if w == "blocked" && t.turn == Turn::Running && !crate::state::visible::wants_person_of_thread(st, id, t) {
+        "active"
+    } else {
+        w
     }
 }
 

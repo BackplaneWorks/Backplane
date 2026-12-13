@@ -173,6 +173,10 @@ pub struct PebbleIndex {
     watching_watch: HashSet<String>,
     nonempty_watch: HashSet<String>,
     thread_parent: HashMap<String, String>,
+    /// Thread IDs where effective `autosettle.output.<id>` (or `ext.sum.output`) is non-empty and differs from `autosettle.read.<id>`.
+    autosettle_unread: HashSet<String>,
+    /// Thread IDs whose `liveness.<id>` JSON has `"stalled": true`.
+    stalled_threads: HashSet<String>,
     thread_children: HashMap<String, HashSet<String>>,
     launch_parent: HashMap<String, String>,
     launch_children: HashMap<String, HashSet<String>>,
@@ -411,6 +415,45 @@ impl PebbleIndex {
         for &pre in SETTING_PREFIXES {
             for (k, v) in st.settings_prefix(pre) {
                 idx.on_setting(k, v);
+            }
+        }
+        for (k, v) in st.settings_prefix("liveness.") {
+            if v.contains("true") {
+                idx.on_setting(k, v);
+            }
+        }
+        {
+            // Populate `autosettle_unread` in one pass over `autosettle.output.` and `ext.sum`.
+            let mut kbuf = String::with_capacity(48);
+            for (k, v) in st.settings_prefix("autosettle.output.") {
+                if v.is_empty() {
+                    continue;
+                }
+                if let Some(tid) = k.strip_prefix("autosettle.output.") {
+                    kbuf.clear();
+                    kbuf.push_str("autosettle.read.");
+                    kbuf.push_str(tid);
+                    if st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("") != v.as_str() {
+                        idx.autosettle_unread.insert(tid.to_string());
+                    }
+                }
+            }
+            for (tid, sum) in &st.ext.sum {
+                if sum.output.is_empty() {
+                    continue;
+                }
+                kbuf.clear();
+                kbuf.push_str("autosettle.output.");
+                kbuf.push_str(tid);
+                if st.settings.get(kbuf.as_str()).is_some_and(|v| !v.is_empty()) {
+                    continue;
+                }
+                kbuf.clear();
+                kbuf.push_str("autosettle.read.");
+                kbuf.push_str(tid);
+                if st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("") != sum.output.as_str() {
+                    idx.autosettle_unread.insert(tid.clone());
+                }
             }
         }
 
@@ -757,6 +800,19 @@ impl PebbleIndex {
             if !v.is_empty() {
                 self.thread_parent.insert(child.to_string(), v.to_string());
                 self.thread_children.entry(v.to_string()).or_default().insert(child.to_string());
+            }
+            return;
+        }
+        if let Some(tid) = k.strip_prefix("liveness.") {
+            let is_stalled = v.contains("true")
+                && serde_json::from_str::<serde_json::Value>(v)
+                    .ok()
+                    .and_then(|j| j.get("stalled").and_then(|b| b.as_bool()))
+                    .unwrap_or(false);
+            if is_stalled {
+                self.stalled_threads.insert(tid.to_string());
+            } else {
+                self.stalled_threads.remove(tid);
             }
             return;
         }
@@ -1137,6 +1193,42 @@ impl PebbleIndex {
             .map(|&(Reverse(sat), _)| sat)
     }
 
+    /// Smallest `settled_at` in `[lo_inclusive, hi_exclusive)` in O(log N) via `by_settled_at` range query.
+    #[inline]
+    pub fn earliest_settled_in_window(&self, lo_inclusive: u64, hi_exclusive: u64) -> Option<u64> {
+        if hi_exclusive <= lo_inclusive || self.by_settled_at.is_empty() {
+            return None;
+        }
+        let hi_inc = hi_exclusive - 1;
+        // `by_settled_at` is ordered by `Reverse(sat)` ascending (so `sat` descending);
+        // the last element in `[Reverse(hi_inc)..=Reverse(lo_inclusive)]` has the smallest `sat >= lo_inclusive`.
+        self.by_settled_at
+            .range((Reverse(hi_inc), 0u32)..=(Reverse(lo_inclusive), u32::MAX))
+            .next_back()
+            .map(|&(Reverse(sat), _)| sat)
+    }
+
+    /// Smallest `activity` in `[lo_inclusive, hi_exclusive)` in O(log N + K) via `by_activity` range query.
+    #[inline]
+    pub fn earliest_activity_in_window(&self, lo_inclusive: u64, hi_exclusive: u64) -> Option<u64> {
+        if hi_exclusive <= lo_inclusive || self.by_activity.is_empty() {
+            return None;
+        }
+        let hi_inc = hi_exclusive - 1;
+        // `order_at = activity.max(created) >= activity`, so any thread with `activity` in `[lo_inclusive, hi_exclusive)`
+        // has `order_at >= lo_inclusive`. In the normal case (`created <= activity`), `order_at == activity` so it lies
+        // in `[Reverse(hi_inc)..=Reverse(lo_inclusive)]`.
+        let mut best: Option<u64> = None;
+        for &(_, slot_id) in self.by_activity.range((Reverse(hi_inc), 0u32)..=(Reverse(lo_inclusive), u32::MAX)) {
+            if let Some(s) = self.slots[slot_id as usize].as_ref() {
+                if s.activity >= lo_inclusive && s.activity < hi_exclusive {
+                    best = Some(best.map_or(s.activity, |b| b.min(s.activity)));
+                }
+            }
+        }
+        best
+    }
+
     #[inline]
     pub fn has_open_ask(&self, thread: &str) -> bool {
         !self.open_asks_by_thread.is_empty() && self.open_asks_by_thread.contains_key(thread)
@@ -1315,6 +1407,28 @@ impl PebbleIndex {
 
     #[inline]
     pub fn has_auth_wait(&self, thread: &str) -> bool { !self.auth_wait.is_empty() && self.auth_wait.contains(thread) }
+    #[inline]
+    pub fn is_autosettle_unread(&self, thread: &str) -> bool { !self.autosettle_unread.is_empty() && self.autosettle_unread.contains(thread) }
+    #[inline]
+    pub fn is_stalled(&self, thread: &str) -> bool { !self.stalled_threads.is_empty() && self.stalled_threads.contains(thread) }
+    #[inline]
+    pub fn launch_parent(&self, child: &str) -> &str {
+        if self.launch_parent.is_empty() {
+            ""
+        } else {
+            self.launch_parent.get(child).map(String::as_str).unwrap_or("")
+        }
+    }
+    #[inline]
+    pub fn set_autosettle_unread(&mut self, thread: &str, unread: bool) {
+        if unread {
+            if !self.autosettle_unread.contains(thread) {
+                self.autosettle_unread.insert(thread.to_string());
+            }
+        } else {
+            self.autosettle_unread.remove(thread);
+        }
+    }
     #[inline]
     pub fn has_order_wait(&self, thread: &str) -> bool { !self.order_wait.is_empty() && self.order_wait.contains(thread) }
     #[inline]

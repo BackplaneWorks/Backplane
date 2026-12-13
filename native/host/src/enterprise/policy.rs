@@ -2659,6 +2659,26 @@ pub fn from_state(st: &crate::state::State) -> PolicyState {
     }
 }
 
+/// Cached variant of `from_state`: avoids re-parsing `enterprise.policy` JSON on every `present.keys` call.
+pub fn from_state_cached(st: &crate::state::State) -> Arc<PolicyState> {
+    static UNENROLLED: OnceLock<Arc<PolicyState>> = OnceLock::new();
+    let Some(raw) = st.settings.get(SETTING_KEY).filter(|r| !r.is_empty()) else {
+        return Arc::clone(UNENROLLED.get_or_init(|| Arc::new(PolicyState::Unenrolled)));
+    };
+    static LAST: Mutex<Option<(String, Arc<PolicyState>)>> = Mutex::new(None);
+    {
+        let g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((k, v)) = g.as_ref() {
+            if k == raw {
+                return Arc::clone(v);
+            }
+        }
+    }
+    let parsed = Arc::new(PolicyState::from_setting(raw));
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((raw.clone(), Arc::clone(&parsed)));
+    parsed
+}
+
 // ====================================================== Per-home PolicyStore
 
 fn store() -> &'static RwLock<HashMap<PathBuf, PolicyState>> {

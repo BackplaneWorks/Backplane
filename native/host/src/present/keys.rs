@@ -101,7 +101,10 @@ pub fn binds(w: &Value, model: &str) -> Option<bool> {
 /// window has a current reading (the client says so, never a made-up percentage). A window whose reset has passed is not a current reading.
 /// `snapshot` is the thread's `allowance.<provider>` setting (permille used), or the bound profile's allowance (percent used) from `accounts.inventory`.
 pub fn allowance_text(snapshot: &Value, provider: &str, model: &str, now_s: u64) -> String {
-    if snapshot["provider"].as_str().is_some_and(|p| p != provider) { return String::new() }
+    allowance_text_inner(snapshot, provider, model, now_s, false)
+}
+fn allowance_text_inner(snapshot: &Value, provider: &str, model: &str, now_s: u64, assume_provider_ok: bool) -> String {
+    if !assume_provider_ok && snapshot["provider"].as_str().is_some_and(|p| p != provider) { return String::new() }
     let m = model.to_lowercase();
     let mut left: Option<u64> = None; let mut shared = true;
     for w in snapshot["windows"].as_array().map(Vec::as_slice).unwrap_or_default() {
@@ -124,19 +127,38 @@ pub fn allowance_text(snapshot: &Value, provider: &str, model: &str, now_s: u64)
     }
     left.map(|l| format!("{l}% left{}", if shared { " · shared" } else { "" })).unwrap_or_default()
 }
-pub(crate) fn accounts_inventory_cached(raw: &str) -> Option<Arc<Value>> {
-    if raw.is_empty() { return None }
-    static LAST: Mutex<Option<(String, Arc<Value>)>> = Mutex::new(None);
+pub(crate) fn accounts_inventory_cached_with_id(raw: &str) -> (u64, Option<Arc<Value>>) {
+    if raw.is_empty() { return (0, None) }
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    static LAST: Mutex<Option<(String, u64, Arc<Value>)>> = Mutex::new(None);
     {
         let g = LAST.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((k, v)) = g.as_ref() {
-            if k == raw { return Some(Arc::clone(v)); }
+        if let Some((k, id, v)) = g.as_ref() {
+            if k == raw { return (*id, Some(Arc::clone(v))); }
         }
     }
-    let parsed: Value = serde_json::from_str(raw).ok()?;
+    let Ok(parsed) = serde_json::from_str::<Value>(raw) else { return (0, None) };
+    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let arc = Arc::new(parsed);
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((raw.to_string(), Arc::clone(&arc)));
-    Some(arc)
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((raw.to_string(), id, Arc::clone(&arc)));
+    (id, Some(arc))
+}
+pub(crate) fn accounts_inventory_cached(raw: &str) -> Option<Arc<Value>> {
+    accounts_inventory_cached_with_id(raw).1
+}
+
+#[derive(serde::Deserialize, Default)]
+struct BoundAccountId<'a> {
+    #[serde(default)]
+    id: std::borrow::Cow<'a, str>,
+}
+/// Extract the `"id"` string from an `account.thread.*` / `account.default.*` JSON blob without allocating a `serde_json::Value` map.
+#[inline]
+fn parse_bound_id(raw: &str) -> std::borrow::Cow<'_, str> {
+    if raw.is_empty() {
+        return std::borrow::Cow::Borrowed("");
+    }
+    serde_json::from_str::<BoundAccountId<'_>>(raw).map_or(std::borrow::Cow::Borrowed(""), |b| b.id)
 }
 
 /// The allowance snapshot a thread reads: its bound named profile's, else the default login's `allowance.<provider>` setting.
@@ -199,8 +221,13 @@ pub fn tone(left: Option<u64>) -> &'static str { match left { Some(l) if l < 10 
 /// (`allowance_of`). `full`/`mid`/`short` are the chip's words at each width; `left` the least remaining percent of the windows that apply (None: no current
 /// reading); `windows` every window of the account with its reset (`zone` words it); `extra` the extra-usage line; `tip` all of it for the hover.
 pub fn combo(snapshot: &Value, provider: &str, model: &str, effort: &str, speed: &str, account: (&str, &str, bool), zone: &super::tz::Rule, now_s: u64) -> Value {
+    let allow = allowance_text_inner(snapshot, provider, model, now_s, false);
+    combo_inner(snapshot, provider, model, effort, speed, account, zone, now_s, &allow, false)
+}
+#[allow(clippy::too_many_arguments)]
+fn combo_inner(snapshot: &Value, provider: &str, model: &str, effort: &str, speed: &str, account: (&str, &str, bool), zone: &super::tz::Rule, now_s: u64, allow_text: &str, assume_provider_ok: bool) -> Value {
     let accounts = matches!(provider, "claude" | "codex");
-    let left = allowance_text(snapshot, provider, model, now_s).split('%').next().and_then(|x| x.parse::<u64>().ok());
+    let left = allow_text.split('%').next().and_then(|x| x.parse::<u64>().ok());
     let (m, e) = (model_short(model), if effort.is_empty() { "auto".to_string() } else { effort.to_string() });
     let mut full = vec![m.clone(), e.clone()]; let mut mid = vec![m.clone()]; let mut short = vec![m.clone()];
     // the speed dial past Normal, at every width (agents/speed.rs): "Opus 5.5 · high · Fast"
@@ -208,7 +235,7 @@ pub fn combo(snapshot: &Value, provider: &str, model: &str, effort: &str, speed:
     if accounts { full.push(account.0.to_string()); mid.push(account.0.to_string()); }
     if let Some(l) = left { full.push(format!("{l}% left")); mid.push(format!("{l}%")); short.push(format!("{l}%")); }
     let ml = model.to_lowercase();
-    let windows: Vec<Value> = if snapshot["provider"].as_str().is_some_and(|p| p != provider) { vec![] } else { snapshot["windows"].as_array().into_iter().flatten().filter_map(|w| {
+    let windows: Vec<Value> = if !assume_provider_ok && snapshot["provider"].as_str().is_some_and(|p| p != provider) { vec![] } else { snapshot["windows"].as_array().into_iter().flatten().filter_map(|w| {
         let used = w["used_permille"].as_f64().map(|p| p / 10.0).or_else(|| w["used_percent"].as_f64()).filter(|u| (0.0..=100.0).contains(u))?;
         let scope = w["scope"].as_str().unwrap_or("");
         let mins = w["duration_minutes"].as_f64().or_else(|| w["window_minutes"].as_f64()).map(|m| m.round() as u64);
@@ -374,6 +401,35 @@ fn usage_section(c: &Value) -> Option<Value> {
 /// The models info as the thread's own account has it: a Claude or Codex thread bound to a saved account (else the provider's default account) lists that account's catalog
 /// (`accounts.inventory`, read again each hour), each row with the catalog's label and efforts, so a model the account has shows on the desktop and the phones alike even
 /// before the CLI's own list (the picker's detection) names it. No account, or an empty catalog: the info as it is.
+/// Cached `with_catalog(info, provider, cat)` keyed by `(models_id, inv_id, provider, bound_profile_id)`,
+/// avoiding deep-cloning the full `models` JSON tree on every `present.keys` call for bound saved accounts.
+fn info_with_catalog_cached(models_id: u64, inv_id: u64, info: &Value, provider: &str, bound: &str, profile: &Value) -> Option<Arc<Value>> {
+    let cat = profile["catalog"].as_array()?;
+    if !cat.iter().any(|c| c["id"].as_str().map_or(false, |i| !i.is_empty() && i != "default")) {
+        return None;
+    }
+    const CAP: usize = 8;
+    static CACHE: Mutex<Vec<((u64, u64, String, String), Arc<Value>)>> = Mutex::new(Vec::new());
+    {
+        let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = g.iter().position(|((mid, iid, prov, b), _)| *mid == models_id && *iid == inv_id && prov == provider && b == bound) {
+            let last = g.len() - 1;
+            if pos != last {
+                let entry = g.remove(pos);
+                g.push(entry);
+            }
+            return Some(Arc::clone(&g.last().unwrap().1));
+        }
+    }
+    let overlaid = Arc::new(with_catalog(info, provider, cat));
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() >= CAP {
+        g.remove(0);
+    }
+    g.push(((models_id, inv_id, provider.to_string(), bound.to_string()), Arc::clone(&overlaid)));
+    Some(overlaid)
+}
+
 /// Zero-copy `Cow` variant of `info_for_thread`: borrows `info` directly when no saved-account catalog override applies.
 fn info_for_thread_cow<'a>(st: &State, id: &str, info: &'a Value, inv: Option<&Value>) -> std::borrow::Cow<'a, Value> {
     let Some(t) = st.threads.get(id) else { return std::borrow::Cow::Borrowed(info) };
@@ -761,17 +817,28 @@ pub fn keys_with_defer(
 ) -> Option<(Map<String, Value>, Option<(u64, Arc<Value>)>)> {
     prof!("present.keys");
     let t = st.threads.get(id)?;
+    let mut kbuf = String::with_capacity(32 + id.len());
+    let get_k = |buf: &mut String, pre: &str, suf: &str| -> &str {
+        buf.clear();
+        buf.push_str(pre);
+        buf.push_str(suf);
+        st.settings.get(buf.as_str()).map(String::as_str).unwrap_or("")
+    };
     // a lean State may have dropped the fork record: then "forked" cannot be told
-    let fork_key = format!("fork.{id}");
-    if st.lean && !crate::state::fam::policy::lean_keeps(&fork_key) { return None }
-    let forked = st.settings.get(&fork_key).map_or(false, |v| !v.is_empty());
+    kbuf.clear();
+    kbuf.push_str("fork.");
+    kbuf.push_str(id);
+    if st.lean && !crate::state::fam::policy::lean_keeps(&kbuf) { return None }
+    let forked = st.settings.get(kbuf.as_str()).map_or(false, |v| !v.is_empty());
     let n = plain_signal(st, id)?;
     let phase = signal::display_name(st, n, id);
     // Signal.label.shown: how the last turn ended says more than the signal when nothing else is going on
     let shown = signal::shown_k(signal::name(n), t.turn, t.pending);
-    // Signal.display.note: a stalled thread says why, in the liveness record's own words
-    let stalled_reason = st.settings.get(&format!("liveness.{id}")).and_then(|v| serde_json::from_str::<Value>(v).ok()).and_then(|v| v["reason"].as_str().map(str::to_string)).unwrap_or_default();
-    let working = if phase == "stalled" { format!("Stalled: {stalled_reason}") } else { match shown {
+    // Signal.display.note: a stalled thread says why, in the liveness record's own words (only parse JSON when stalled)
+    let working = if phase == "stalled" {
+        let stalled_reason = serde_json::from_str::<Value>(get_k(&mut kbuf, "liveness.", id)).ok().and_then(|v| v["reason"].as_str().map(str::to_string)).unwrap_or_default();
+        format!("Stalled: {stalled_reason}")
+    } else { match shown {
         "stopped" => "Stopped: nothing is running".to_string(),
         "failed" => format!("Failed{}{}", if why.is_empty() { String::new() } else { format!(": {why}") }, if signal::active(n) { "; work also active" } else { "" }),
         _ => label(phase)?.to_string(),
@@ -798,17 +865,54 @@ pub fn keys_with_defer(
     m.insert("menu".into(), Value::Array(mn));
     m.insert("working".into(), json!(working)); m.insert("phase".into(), json!(phase));
     m.insert("permissions".into(), permissions(st.runtime.get(id).map(String::as_str).unwrap_or("")));
-    let get = |k: String| st.settings.get(&k).map(String::as_str).unwrap_or("");
-    let inv_arc = accounts_inventory_cached(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
+    let (inv_id, inv_arc) = accounts_inventory_cached_with_id(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
     let inv_ref = inv_arc.as_deref();
     let (models, agents_id, agents_arc) = picker_agents_of_arc(models_text);
-    let mine = models.as_deref().map(|i| info_for_thread_cow(st, id, i, inv_ref));
-    let mine_ref = mine.as_deref();
-    let model = crate::settings::models::sanitize_model(&t.provider, &t.model, mine_ref);
-    let p = with_speed(picker_with(&t.provider, &model, get(format!("effort.{id}")), get(format!("usage.{id}")), mine_ref), mine_ref, &t.provider, &model, get(format!("speed.{id}")));
-    let ent_pol = crate::enterprise::policy::from_state(st);
-    let p = crate::enterprise::policy::apply_to_picker(p, &ent_pol, &t.provider);
-    m.insert("picker".into(), with_favorites(p, get(crate::settings::models::FAVORITES_KEY.into())));
+    // Resolve `account.thread.{id}.{provider}` and matching inventory profile ONCE (shared across catalog, allowance, and combo).
+    let provider = t.provider.as_str();
+    kbuf.clear();
+    kbuf.push_str("account.thread.");
+    kbuf.push_str(id);
+    kbuf.push('.');
+    kbuf.push_str(provider);
+    let thread_bound = parse_bound_id(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("")).into_owned();
+    let profiles_arr = inv_ref.and_then(|v| v["profiles"].as_array());
+    let thread_profile: Option<&Value> = if thread_bound.is_empty() {
+        None
+    } else {
+        profiles_arr.and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(thread_bound.as_str())))
+    };
+    let mine_arc: Option<Arc<Value>> = if let Some(info) = models.as_deref() {
+        if matches!(provider, "claude" | "codex") {
+            if !thread_bound.is_empty() {
+                thread_profile
+                    .filter(|p| p["provider"] == provider)
+                    .and_then(|pr| info_with_catalog_cached(agents_id, inv_id, info, provider, &thread_bound, pr))
+            } else {
+                let dflt_b = parse_bound_id(get_k(&mut kbuf, "account.default.", provider));
+                if dflt_b.is_empty() {
+                    None
+                } else {
+                    profiles_arr
+                        .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(dflt_b.as_ref()) && p["provider"] == provider))
+                        .and_then(|pr| info_with_catalog_cached(agents_id, inv_id, info, provider, dflt_b.as_ref(), pr))
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mine_ref = mine_arc.as_deref().or_else(|| models.as_deref());
+    let model = crate::settings::models::sanitize_model(provider, &t.model, mine_ref);
+    let effort_s = get_k(&mut kbuf, "effort.", id).to_string();
+    let usage_s = get_k(&mut kbuf, "usage.", id).to_string();
+    let speed_want = get_k(&mut kbuf, "speed.", id).to_string();
+    let p = with_speed(picker_with(provider, &model, &effort_s, &usage_s, mine_ref), mine_ref, provider, &model, &speed_want);
+    let ent_pol = crate::enterprise::policy::from_state_cached(st);
+    let p = crate::enterprise::policy::apply_to_picker(p, &ent_pol, provider);
+    m.insert("picker".into(), with_favorites(p, st.settings.get(crate::settings::models::FAVORITES_KEY).map(String::as_str).unwrap_or("")));
     let out_agents = if defer_picker_agents {
         m.insert("pickerAgents".into(), Value::Null);
         Some((agents_id, agents_arc))
@@ -816,13 +920,48 @@ pub fn keys_with_defer(
         m.insert("pickerAgents".into(), (*agents_arc).clone());
         None
     };
-    m.insert("claude".into(), json!(t.provider == "claude"));
+    m.insert("claude".into(), json!(provider == "claude"));
     // "Plan first, this turn only" set (commands/plan.rs thread.planonce): the picker's toggle is on until the turn it was set for ends
-    m.insert("planOnce".into(), json!(!get(format!("plan.once.{id}")).is_empty()));
+    m.insert("planOnce".into(), json!(!get_k(&mut kbuf, "plan.once.", id).is_empty()));
     m.insert("planMode".into(), plan_mode(st, id));
-    let allow_snap = allowance_of_with_inv(st, id, &t.provider, inv_ref);
-    m.insert("allowance".into(), json!(allowance_text(&allow_snap, &t.provider, &model, now_s)));
-    m.insert("combo".into(), combo_of_with_info(st, id, now_s, models.as_deref(), Some(&allow_snap), inv_ref, zone));
+    // Single allowance & account resolution without cloning `p["allowance"]` or re-scanning `inv["profiles"]`.
+    let owned_default_allow: Value;
+    let (allow_ref, assume_provider_ok): (&Value, bool) = if thread_bound.is_empty() {
+        owned_default_allow = serde_json::from_str(get_k(&mut kbuf, "allowance.", provider)).unwrap_or(Value::Null);
+        (&owned_default_allow, false)
+    } else if let Some(pr) = thread_profile {
+        let a = &pr["allowance"];
+        if a.is_object() { (a, true) } else { (a, false) }
+    } else {
+        (&Value::Null, false)
+    };
+    let allow_text = allowance_text_inner(allow_ref, provider, &model, now_s, assume_provider_ok);
+    m.insert("allowance".into(), json!(allow_text));
+    // Combo uses `models` (base models info) for sanitize_model + speed, matching `combo_of_with_info(st, id, now_s, models.as_deref(), ...)`.
+    let models_obj = models.as_deref().filter(|v| v.is_object());
+    let combo_model = if mine_arc.is_none() { model.clone() } else { crate::settings::models::sanitize_model(provider, &t.model, models_obj) };
+    let combo_allow_text = if combo_model == model {
+        allow_text
+    } else {
+        allowance_text_inner(allow_ref, provider, &combo_model, now_s, assume_provider_ok)
+    };
+    let short = |s: &str| s.split('@').next().unwrap_or("").to_string();
+    let acct: (String, String, bool) = if thread_bound.is_empty() {
+        let e = allow_ref["email"].as_str().unwrap_or("");
+        (if e.is_empty() { "default".into() } else { short(e) }, e.to_string(), false)
+    } else {
+        let p = thread_profile.unwrap_or(&Value::Null);
+        let (label, email) = (p["label"].as_str().unwrap_or(""), p["identity"]["email"].as_str().unwrap_or(""));
+        let name = if label.is_empty() { short(email) } else if label.contains('@') { short(label) } else { label.to_string() };
+        (if name.is_empty() { "account".into() } else { name }, email.to_string(), true)
+    };
+    let speed = if speed_want.is_empty() { "" } else { match models_obj { Some(i) => crate::agents::speed::effective(i, provider, &combo_model, &speed_want), None => "" } };
+    let owned_zone;
+    let zone_ref = match zone {
+        Some(z) => z,
+        None => { owned_zone = super::thread::person_zone(st).unwrap_or_else(super::tz::Rule::utc); &owned_zone }
+    };
+    m.insert("combo".into(), combo_inner(allow_ref, provider, &combo_model, &effort_s, speed, (&acct.0, &acct.1, acct.2), zone_ref, now_s, &combo_allow_text, assume_provider_ok));
     Some((m, out_agents))
 }
 

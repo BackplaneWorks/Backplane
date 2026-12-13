@@ -174,22 +174,67 @@ fn swipe(label: &str, action: &str, value: String, tone: &str, options: Vec<Valu
     Value::Object(m)
 }
 
+fn swipe_fast(label: &str, action: &str, value: String, tone: &str, options: Vec<Value>) -> Value {
+    let mut m = serde_json::Map::with_capacity(5);
+    m.insert("label".into(), Value::String(label.into()));
+    m.insert("action".into(), Value::String(action.into()));
+    m.insert("value".into(), Value::String(value));
+    m.insert("tone".into(), Value::String(tone.into()));
+    m.insert("options".into(), Value::Array(options));
+    Value::Object(m)
+}
+
+#[inline]
+fn snooze_opt(label: &str, qid: &str, suf: &str) -> Value {
+    let mut v = String::with_capacity(qid.len() + suf.len());
+    v.push_str(qid);
+    v.push_str(suf);
+    let mut m = serde_json::Map::with_capacity(2);
+    m.insert("label".into(), Value::String(label.into()));
+    m.insert("value".into(), Value::String(v));
+    Value::Object(m)
+}
+
 fn thread_json(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64) -> Value {
     let id = r.id; let t = r.t; let qid = q(o, id);
     let when = if shelf == 2 { ago(until, o.now) } else { ago(o.now, t.activity) };
     let lead = match shelf {
-        0 => vec![swipe("Settle", "row-settle", qid.clone(), "settle", vec![])],
-        1 => vec![swipe("Unsettle", "row-unsettle", qid.clone(), "settle", vec![])],
-        2 => vec![swipe("Wake", "row-snooze", format!("{qid}|off"), "settle", vec![])],
+        0 => vec![swipe_fast("Settle", "row-settle", qid.clone(), "settle", Vec::new())],
+        1 => vec![swipe_fast("Unsettle", "row-unsettle", qid.clone(), "settle", Vec::new())],
+        2 => {
+            let mut v = String::with_capacity(qid.len() + 4);
+            v.push_str(&qid); v.push_str("|off");
+            vec![swipe_fast("Wake", "row-snooze", v, "settle", Vec::new())]
+        }
         // an archived row (the Archived shelf) brings itself back
-        3 if t.archived => vec![swipe("Unarchive", "row-unarchive", qid.clone(), "settle", vec![])],
-        _ => vec![],
+        3 if t.archived => vec![swipe_fast("Unarchive", "row-unarchive", qid.clone(), "settle", Vec::new())],
+        _ => Vec::new(),
     };
-    let snooze = vec![json!({"label": "1 hour", "value": format!("{qid}|1h")}), json!({"label": "Tomorrow", "value": format!("{qid}|tomorrow")}), json!({"label": "1 week", "value": format!("{qid}|1w")})];
-    let trail = vec![swipe("Delete", "row-delete", qid.clone(), "danger", vec![]), swipe("Snooze", "row-snooze", String::new(), "", snooze)];
+    let snooze = vec![
+        snooze_opt("1 hour", &qid, "|1h"),
+        snooze_opt("Tomorrow", &qid, "|tomorrow"),
+        snooze_opt("1 week", &qid, "|1w"),
+    ];
+    let trail = vec![
+        swipe_fast("Delete", "row-delete", qid.clone(), "danger", Vec::new()),
+        swipe_fast("Snooze", "row-snooze", String::new(), "", snooze),
+    ];
     let title = if t.title == "New thread" { "New thread".to_string() } else { t.title.clone() };
-    let sig = signal::of_thread(st, id).unwrap_or(0);
-    let disp = signal::display_name(st, sig, id);
+    let sig = signal::of_thread_ref(st, id, t);
+    let disp = signal::display_name_of_thread(st, sig, id, t);
+    let want_s = match disp {
+        "failed" => "failed",
+        "blocked" => {
+            if st.pebble.has_open_ask(id) {
+                if st.ask_data.iter().any(|a| a.1 == id && a.2 == "approval") { "approval" } else { "question" }
+            } else if t.pending > 0 {
+                "approval"
+            } else {
+                ""
+            }
+        }
+        _ => "",
+    };
     let mut m = serde_json::Map::with_capacity(14);
     m.insert("depth".into(), json!(r.depth));
     m.insert("expanded".into(), Value::Bool(r.expanded));
@@ -201,7 +246,7 @@ fn thread_json(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64) -> Value {
     m.insert("agents".into(), Value::String(agents_note(st, id)));
     m.insert("pinned".into(), Value::Bool(t.pinned));
     m.insert("status".into(), Value::String(disp.into()));
-    m.insert("want".into(), Value::String(want(st, id, disp).into()));
+    m.insert("want".into(), Value::String(want_s.into()));
     m.insert("canChild".into(), Value::Bool(!t.deleted));
     m.insert("lead".into(), Value::Array(lead));
     m.insert("trail".into(), Value::Array(trail));
@@ -229,8 +274,12 @@ fn agents_note(st: &State, id: &str) -> String {
         return format!("Stalled: {why}");
     }
     let kids = st.pebble.active_task_count(id);
-    let bg = st.settings.get(&format!("bg.{id}")).map(|s| s.as_str()).unwrap_or("");
-    let agents = bg.split('\n').filter(|l| !l.is_empty()).filter(|l| l.split('\t').nth(4).map_or(false, |k| k == "subagent") && !l.split('\t').nth(1).unwrap_or("").starts_with("\u{1}ended:")).count();
+    let agents = if st.pebble.has_active_bg(id) {
+        let bg = st.settings.get(&format!("bg.{id}")).map(|s| s.as_str()).unwrap_or("");
+        bg.split('\n').filter(|l| !l.is_empty()).filter(|l| l.split('\t').nth(4).map_or(false, |k| k == "subagent") && !l.split('\t').nth(1).unwrap_or("").starts_with("\u{1}ended:")).count()
+    } else {
+        0
+    };
     let n = kids + agents;
     match n { 0 => String::new(), 1 => "1 subthread".into(), n => format!("{n} subthreads") }
 }
@@ -661,7 +710,13 @@ impl Plan<'_> {
             "archOpen":arch_open,"archivedCount":arch_count,"swarms":swarms});
         for (kind,page,roots,enabled) in [("threads","threadsPage",live.as_slice(),true),("snoozed","snoozedPage",sh.snoozed.as_slice(),true),
             ("settled","settledPage",settled_roots,settled_open),("archived","archivedPage",arch.as_slice(),arch_open)] {
-            let mut rows=if enabled || narrow { tree_rows(st,roots,o.selected,&self.kids_by) }else{vec![]};
+            if !(enabled || narrow) || roots.is_empty() {
+                let (_, pager) = choose(kind, &[]);
+                project[kind] = Value::Array(Vec::new());
+                project[page] = pager;
+                continue;
+            }
+            let mut rows = tree_rows(st,roots,o.selected,&self.kids_by);
             if narrow { rows.retain(|r|r.id==o.selected || self.tree_hit(r.id)); }
             if narrow && !rows.is_empty() { match kind { "settled"=>project["open"]=json!(true), "archived"=>project["archOpen"]=json!(true), _=>{} } }
             // a search counts what it found on a folded shelf, not the whole shelf
@@ -669,7 +724,7 @@ impl Plan<'_> {
             let ids: Vec<&str>=rows.iter().map(|r|r.id).collect();
             let (indices,pager)=choose(kind,&ids);
             let values: Vec<Value>=indices.into_iter().filter_map(|i|rows.get(i)).map(|r| {
-                let until=st.snooze_until.get(r.id).copied().unwrap_or(0);
+                let until=if st.snooze_until.is_empty() { 0 } else { st.snooze_until.get(r.id).copied().unwrap_or(0) };
                 let shelf=match shelf_at(r.t,until,o.now) { Shelf::Settled=>1,Shelf::Snoozed=>2,Shelf::Hidden=>3,_=>0 };
                 thread_json(st,o,r,shelf,until)
             }).collect();
