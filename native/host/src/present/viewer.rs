@@ -4473,12 +4473,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test] fn mech_shelf_is_independent_of_the_selected_part_and_never_extends_access() {
-        let d = std::env::temp_dir().join(format!("mech-shelf-{}", std::process::id()));
-        std::fs::create_dir(&d).unwrap();
+        let d = crate::plat::tmp::dir("mech-shelf");
         std::fs::write(d.join(".backplane.json"), r#"{"mech":"machine.step","mechShow":["head.step","../secret.step"]}"#).unwrap();
         let ps = vec!["machine.step".into(), "head.step".into(), "bolt.step".into()];
         let m = mech_json(d.to_str().unwrap(), "t", &ps, "bolt.step");
-        std::fs::remove_dir_all(&d).unwrap();
         assert_eq!(m["rel"],"bolt.step");
         let p = m["parts"].as_array().unwrap();
         assert_eq!(p.len(), 3);
