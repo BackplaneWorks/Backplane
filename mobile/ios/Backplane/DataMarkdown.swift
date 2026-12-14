@@ -361,7 +361,7 @@ func dMdLayout(_ text: String, images: [String]) -> ReplyImages.Layout {
     #endif
     switch url.scheme?.lowercased() {
     case "http", "https", "mailto", "tel": return .systemAction
-    case "backplane", AppIdentity.scheme.lowercased(), dPathScheme, "file": DataClient.shared.openLink(url, thread: thread); return .handled
+    case "backplane", AppIdentity.scheme.lowercased(), dPathScheme, "file", "sandbox": DataClient.shared.openLink(url, thread: thread); return .handled
     default: return .discarded
     }
 }
