@@ -184,8 +184,31 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
     state_threads.insert(st as *const State as usize, index_threads(st));
     for (_, f) in far { state_threads.entry(*f as *const State as usize).or_insert_with(|| index_threads(f)); }
     let live_act = |s: &State, id: &str, created: u64| state_threads.get(&(s as *const State as usize)).and_then(|m| m.get(id)).map_or(created, |(a, _)| *a);
+    // Pre-scan sparse `project.{link,pick,color,icon}.*` settings for local `st` via `settings_prefix`
+    // to avoid 4 * P 100k-entry BTreeMap lookups on every `JoinKey` miss.
+    let scan_proj_prefix = |s: &'a State, pre: &str| -> HashMap<&'a str, &'a str> {
+        s.settings_prefix(pre)
+            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix(pre).map(|id| (id, v.as_str()))).flatten())
+            .collect()
+    };
+    let local_links = scan_proj_prefix(st, "project.link.");
+    let local_picks = scan_proj_prefix(st, "project.pick.");
+    let local_colors = scan_proj_prefix(st, "project.color.");
+    let local_icons = scan_proj_prefix(st, "project.icon.");
     let mut kbuf = String::with_capacity(64);
     let mut set_prefixed = |s: &'a State, pre: &str, id: &str| -> &'a str {
+        if std::ptr::eq(s, st) {
+            return match pre {
+                "project.link." => local_links.get(id).copied().unwrap_or(""),
+                "project.pick." => local_picks.get(id).copied().unwrap_or(""),
+                "project.color." => local_colors.get(id).copied().unwrap_or(""),
+                "project.icon." => local_icons.get(id).copied().unwrap_or(""),
+                _ => {
+                    kbuf.clear(); kbuf.push_str(pre); kbuf.push_str(id);
+                    s.settings.get(&kbuf).map(String::as_str).unwrap_or("")
+                }
+            };
+        }
         kbuf.clear(); kbuf.push_str(pre); kbuf.push_str(id);
         s.settings.get(&kbuf).map(String::as_str).unwrap_or("")
     };

@@ -634,10 +634,10 @@ fn tokstats_ago_next_change(now: u64, at: u64) -> u64 {
 
 struct UsageCacheEntry {
     st_ptr: usize,
-    usage_rev: u64,
-    settings_len: usize,
-    threads_len: usize,
-    mems_len: usize,
+    state_id: u64,
+    usage_global_rev: u64,
+    usage_acct_rev: u64,
+    usage_thread_rev: u64,
     id: String,
     valid_from: u64,
     valid_until: u64,
@@ -651,9 +651,9 @@ const USAGE_CACHE_CAP: usize = 32;
 
 struct ProjectUsageCacheEntry {
     st_ptr: usize,
-    usage_rev: u64,
-    settings_len: usize,
-    threads_len: usize,
+    state_id: u64,
+    usage_global_rev: u64,
+    usage_proj_rev: u64,
     pid: String,
     value: Value,
 }
@@ -665,24 +665,25 @@ const PROJECT_USAGE_CACHE_CAP: usize = 16;
 pub fn usage(st: &State, id: &str, now: u64) -> Value {
     usage_and_chip(st, id, now).0
 }
-/// Combined `usage` + `tok_chip` sharing a single `task_tree(st, id)` traversal, single `tok` prefix,
-/// single `tv_sum` / `mix` assembly, and single `accounts.inventory` JSON parse, with bounded caching
-/// keyed on `(st_ptr, usage_rev, id)` and exact `ago`/day validity bounds.
+/// Combined `usage` + `tok_chip` sharing a single `task_tree_refs(st, id)` traversal, single `tok` prefix,
+/// single `tv_sum` / `mix` assembly, and single `accounts.inventory` JSON parse, with fine-grained bounded caching
+/// keyed on `(st_ptr, state_id, usage_global_rev, usage_acct_rev_if_bot, usage_thread_rev, id)` and exact `ago`/day validity bounds.
 pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     use super::tokstats as ts;
     let Some(t) = st.threads.get(id) else { return (Value::Null, String::new()) };
     let st_ptr = st as *const State as usize;
-    let usage_rev = st.usage_rev;
-    let settings_len = st.settings.len();
-    let threads_len = st.threads.len();
-    let mems_len = st.ext.mems.len();
+    let state_id = st.state_id.0;
+    let usage_global_rev = st.usage_global_rev;
+    let bot_id = st.pebble.bot_of_thread(id);
+    let usage_acct_rev = if bot_id.is_some() { st.usage_acct_rev } else { 0 };
+    let usage_thread_rev = st.usage_thread_rev(id);
     if let Ok(mut cache) = USAGE_CACHE.lock() {
         if let Some(pos) = cache.iter().position(|e| {
             e.st_ptr == st_ptr
-                && e.usage_rev == usage_rev
-                && e.settings_len == settings_len
-                && e.threads_len == threads_len
-                && e.mems_len == mems_len
+                && e.state_id == state_id
+                && e.usage_global_rev == usage_global_rev
+                && e.usage_acct_rev == usage_acct_rev
+                && e.usage_thread_rev == usage_thread_rev
                 && e.id == id
                 && now >= e.valid_from
                 && now < e.valid_until
@@ -713,10 +714,14 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         tok_owned = format!("tok.{tok_ep}{tok_rc}.");
         tok_owned.as_str()
     };
-    let bot = st.bot_of_thread(id).map(|b| {
+    let bot = bot_id.map(|b| {
         let uber = get_s("uber.bot") == b;
         let pre = format!("{b}\u{1f}");
-        let mems = st.ext.mems.iter().filter(|(k, _)| k.starts_with(&pre)).map(|(_, m)| (m.0.clone(), m.1 as u64)).collect();
+        let mems = st.ext.mems
+            .range::<str, _>((std::ops::Bound::Included(pre.as_str()), std::ops::Bound::Unbounded))
+            .take_while(|(k, _)| k.starts_with(&pre))
+            .map(|(_, m)| (m.0.clone(), m.1 as u64))
+            .collect();
         let waiting = st.queue.get(id).into_iter().flatten().filter(|(m, _)| m.starts_with("handoff:")).map(|(m, x)| (crate::state::fam::ext::handoff_why(m).to_string(), x.clone())).collect();
         let inv_parsed = accounts_inventory_cached(get_s("accounts.inventory"));
         let lanes = ["runs", "routines", "office"].iter().map(|l| {
@@ -728,7 +733,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             .map(|l| (l.to_string(), st.settings.get(&format!("{tok}bm.{b}|{l}")).map(String::as_str).unwrap_or("").to_string()))
             .filter(|(_, m)| !m.is_empty())
             .collect();
-        ts::Bot { name: st.bots_nav.get(&b).map(|n| n.name.clone()).unwrap_or_default(), uber, routines_filed: uber || get_s("mail.on") == "on", mems, waiting, lanes, role_mix }
+        ts::Bot { name: st.bots_nav.get(b).map(|n| n.name.clone()).unwrap_or_default(), uber, routines_filed: uber || get_s("mail.on") == "on", mems, waiting, lanes, role_mix }
     });
     let lv = live(st, id); let sess = st.ext.sess.get(id).cloned().unwrap_or_default();
     let last_dur_ms = st.ext.last_dur_ms.get(id).copied().unwrap_or(0);
@@ -739,14 +744,12 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     let mut tok_tm_buf = String::with_capacity(tok.len() + 3 + id.len());
     tok_tm_buf.push_str(tok); tok_tm_buf.push_str("tm."); tok_tm_buf.push_str(id);
     let self_mix = get_s(&tok_tm_buf);
-    let kids = task_tree(st, id);
-    let (kid_tv_sum, kid_mix, chip_tv_sum, chip_mix_owned);
-    let chip_mix_ref: &str;
+    let kids = task_tree_refs(st, id);
+    let (kid_tv_sum, kid_mix, chip_tv_sum);
     if kids.is_empty() {
         kid_tv_sum = String::new();
         kid_mix = String::new();
         chip_tv_sum = ts::tv_sum(&[self_tv]);
-        chip_mix_ref = self_mix;
     } else {
         let mut kid_tvs: Vec<&str> = Vec::with_capacity(kids.len());
         let mut kid_mix_buf = String::new();
@@ -767,21 +770,15 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         }
         kid_tv_sum = ts::tv_sum(&kid_tvs);
         kid_mix = kid_mix_buf;
-        let chip_tvs: Vec<&str> = std::iter::once(self_tv).chain(kid_tvs.iter().copied()).collect();
-        chip_tv_sum = ts::tv_sum(&chip_tvs);
-        chip_mix_ref = match (self_mix.is_empty(), kid_mix.is_empty()) {
-            (true, true) => "",
-            (false, true) => self_mix,
-            (true, false) => {
-                chip_mix_owned = kid_mix.clone();
-                chip_mix_owned.as_str()
-            }
-            (false, false) => {
-                chip_mix_owned = format!("{self_mix}\n{kid_mix}");
-                chip_mix_owned.as_str()
-            }
-        };
+        chip_tv_sum = ts::tv_sum(&[self_tv, &kid_tv_sum]);
     }
+    let chip = if kid_mix.is_empty() {
+        ts::chip_with_prices_mixes(usage_s, &chip_tv_sum, &lv, &[self_mix], Some(&crate::agents::prices::estimate))
+    } else if self_mix.is_empty() {
+        ts::chip_with_prices_mixes(usage_s, &chip_tv_sum, &lv, &[&kid_mix], Some(&crate::agents::prices::estimate))
+    } else {
+        ts::chip_with_prices_mixes(usage_s, &chip_tv_sum, &lv, &[self_mix, &kid_mix], Some(&crate::agents::prices::estimate))
+    };
     let last_s = get_p(&mut kbuf, "turn.last.", id);
     let speed_s = get_p(&mut kbuf, "turn.speed.", id);
     let tier_s = get_p(&mut kbuf, "turn.tier.", id);
@@ -810,7 +807,6 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         )
     } else { Value::Null };
     if !b.is_null() { out["budget"] = b; }
-    let chip = ts::chip_with_prices(usage_s, &chip_tv_sum, &lv, chip_mix_ref, Some(&crate::agents::prices::estimate));
     let valid_until = if now == 0 {
         1
     } else {
@@ -836,16 +832,16 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         vu.max(now.saturating_add(1))
     };
     if let Ok(mut cache) = USAGE_CACHE.lock() {
-        cache.retain(|e| !(e.st_ptr == st_ptr && e.id == id));
+        cache.retain(|e| !(e.st_ptr == st_ptr && e.state_id == state_id && e.id == id));
         if cache.len() >= USAGE_CACHE_CAP {
             cache.remove(0);
         }
         cache.push(UsageCacheEntry {
             st_ptr,
-            usage_rev,
-            settings_len,
-            threads_len,
-            mems_len,
+            state_id,
+            usage_global_rev,
+            usage_acct_rev,
+            usage_thread_rev,
             id: id.to_string(),
             valid_from: now,
             valid_until,
@@ -873,28 +869,47 @@ fn live(st: &State, id: &str) -> String {
 /// The composer's token button for a thread (present/tokstats.rs `chip`), from the same settings as its panel.
 pub fn tok_chip(st: &State, id: &str) -> String {
     if !st.threads.contains_key(id) { return String::new() }
-    let get = |k: String| st.settings.get(&k).map(String::as_str).unwrap_or("");
-    let tok = { let ep = format!("{}{}", get("tok.epoch".into()), get("tok.recount".into())); if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") } };
+    let get_s = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
+    let tok_ep = get_s("tok.epoch");
+    let tok_rc = get_s("tok.recount");
+    let tok_owned: String;
+    let tok: &str = if tok_ep.is_empty() && tok_rc.is_empty() {
+        "tok."
+    } else {
+        tok_owned = format!("tok.{tok_ep}{tok_rc}.");
+        tok_owned.as_str()
+    };
     // its delegated tasks counted in (each its own thread): the chip says what the thread's work cost, subagents' threads included
-    let kids = task_tree(st, id);
-    let mut tvs: Vec<&str> = vec![get(format!("{tok}t.{id}"))]; tvs.extend(kids.iter().map(|k| get(format!("{tok}t.{k}"))));
-    let mix = std::iter::once(id).chain(kids.iter().map(String::as_str)).map(|k| get(format!("{tok}tm.{k}"))).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n");
-    super::tokstats::chip_with_prices(get(format!("usage.{id}")), &super::tokstats::tv_sum(&tvs), &live(st, id), &mix, Some(&crate::agents::prices::estimate))
+    let kids = task_tree_refs(st, id);
+    let mut kbuf = String::with_capacity(tok.len() + 3 + id.len());
+    let mut tvs: Vec<&str> = Vec::with_capacity(1 + kids.len());
+    let mut mixes: Vec<&str> = Vec::with_capacity(1 + kids.len());
+    for k in std::iter::once(id).chain(kids.iter().copied()) {
+        kbuf.clear(); kbuf.push_str(tok); kbuf.push_str("t."); kbuf.push_str(k);
+        tvs.push(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or(""));
+        kbuf.clear(); kbuf.push_str(tok); kbuf.push_str("tm."); kbuf.push_str(k);
+        if let Some(m) = st.settings.get(kbuf.as_str()).map(String::as_str).filter(|m| !m.is_empty()) {
+            mixes.push(m);
+        }
+    }
+    kbuf.clear(); kbuf.push_str("usage."); kbuf.push_str(id);
+    let usage_s = st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("");
+    super::tokstats::chip_with_prices_mixes(usage_s, &super::tokstats::tv_sum(&tvs), &live(st, id), &mixes, Some(&crate::agents::prices::estimate))
 }
 /// A project's spend for its page (present/tokstats.rs `project`): every thread of the project, its subthreads and delegated tasks among them
 /// (they are threads of the same project), deleted ones too (their turns were paid for), at the epoch the thread panels read.
 pub fn project_usage(st: &State, pid: &str) -> Value {
     if pid.is_empty() { return Value::Null }
     let st_ptr = st as *const State as usize;
-    let usage_rev = st.usage_rev;
-    let settings_len = st.settings.len();
-    let threads_len = st.threads.len();
+    let state_id = st.state_id.0;
+    let usage_global_rev = st.usage_global_rev;
+    let usage_proj_rev = st.usage_proj_rev(pid);
     if let Ok(mut cache) = PROJECT_USAGE_CACHE.lock() {
         if let Some(pos) = cache.iter().position(|e| {
             e.st_ptr == st_ptr
-                && e.usage_rev == usage_rev
-                && e.settings_len == settings_len
-                && e.threads_len == threads_len
+                && e.state_id == state_id
+                && e.usage_global_rev == usage_global_rev
+                && e.usage_proj_rev == usage_proj_rev
                 && e.pid == pid
         }) {
             let last = cache.len() - 1;
@@ -929,53 +944,60 @@ pub fn project_usage(st: &State, pid: &str) -> Value {
     }
     let val = super::tokstats::project(&mixes, Some(&crate::agents::prices::estimate));
     if let Ok(mut cache) = PROJECT_USAGE_CACHE.lock() {
-        cache.retain(|e| !(e.st_ptr == st_ptr && e.pid == pid));
+        cache.retain(|e| !(e.st_ptr == st_ptr && e.state_id == state_id && e.pid == pid));
         if cache.len() >= PROJECT_USAGE_CACHE_CAP {
             cache.remove(0);
         }
         cache.push(ProjectUsageCacheEntry {
             st_ptr,
-            usage_rev,
-            settings_len,
-            threads_len,
+            state_id,
+            usage_global_rev,
+            usage_proj_rev,
             pid: pid.to_string(),
             value: val.clone(),
         });
     }
     val
 }
-/// The threads a thread delegated tasks to or started as its subthreads (`thread.parent.<id>`), and theirs, every one once (at most 500).
-/// Dec 5: a lead that ran its work in subthreads (no task) showed $293 of a $2,113 job: subthreads count as tasks do.
-pub fn task_tree(st: &State, id: &str) -> Vec<String> {
+/// Zero-allocation borrowed traversal of the threads `id` delegated tasks to or started as subthreads (`thread.parent.<id>`),
+/// and theirs, every one once (at most 500).
+pub(crate) fn task_tree_refs<'a>(st: &'a State, id: &'a str) -> Vec<&'a str> {
     if st.pebble.task_all_children(id).is_none() && st.pebble.thread_children(id).is_none() {
         return Vec::new();
     }
-    let mut out: Vec<String> = vec![];
-    let mut todo = vec![id.to_string()];
-    let mut seen = std::collections::HashSet::from([id.to_string()]);
+    let mut out: Vec<&'a str> = Vec::new();
+    let mut todo: Vec<&'a str> = vec![id];
+    let mut seen: std::collections::HashSet<&'a str> = std::collections::HashSet::with_capacity(16);
+    seen.insert(id);
+    let mut kids: Vec<&'a str> = Vec::new();
     while let Some(p) = todo.pop() {
-        let mut kids: Vec<&str> = vec![];
-        if let Some(m) = st.pebble.task_all_children(&p) {
+        kids.clear();
+        if let Some(m) = st.pebble.task_all_children(p) {
             kids.extend(m.keys().map(String::as_str));
         }
-        if let Some(s) = st.pebble.thread_children(&p) {
+        if let Some(s) = st.pebble.thread_children(p) {
             for t in s {
-                if t != &p && st.threads.contains_key(t.as_str()) {
+                if t.as_str() != p && st.threads.contains_key(t.as_str()) {
                     kids.push(t.as_str());
                 }
             }
         }
         kids.sort_unstable();
         kids.dedup();
-        for c in kids {
+        for &c in &kids {
             if out.len() >= 500 { return out }
-            if seen.insert(c.to_string()) {
-                out.push(c.to_string());
-                todo.push(c.to_string());
+            if seen.insert(c) {
+                out.push(c);
+                todo.push(c);
             }
         }
     }
     out
+}
+/// The threads a thread delegated tasks to or started as its subthreads (`thread.parent.<id>`), and theirs, every one once (at most 500).
+/// Dec 5: a lead that ran its work in subthreads (no task) showed $293 of a $2,113 job: subthreads count as tasks do.
+pub fn task_tree(st: &State, id: &str) -> Vec<String> {
+    task_tree_refs(st, id).into_iter().map(str::to_string).collect()
 }
 
 /// Live local projects a Quick Chat can be promoted into, sorted by title then id.
@@ -1556,5 +1578,89 @@ mod tests {
         assert!(Arc::ptr_eq(&a_local_1, &a_local_2));
         assert!(Arc::ptr_eq(&a_peer_1, &a_peer_2));
         assert!(Arc::ptr_eq(&a_none_1, &a_none_2));
+    }
+    #[test] fn usage_and_chip_fine_grained_invalidation_and_mems_range() {
+        let now: u64 = 1_780_000_000;
+        let mut st = State::new();
+        for l in [
+            r#"{"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/a","at":1}"#,
+            r#"{"$":"ProjectCreated","id":"p2","title":"Beta","root":"/b","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"lead","project":"p1","title":"Lead","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":10}"#,
+            r#"{"$":"ThreadCreated","id":"child","project":"p1","title":"Child","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":11}"#,
+            r#"{"$":"ThreadCreated","id":"grandchild","project":"p1","title":"Grandchild","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":12}"#,
+            r#"{"$":"ThreadCreated","id":"other","project":"p2","title":"Other","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":13}"#,
+            r#"{"$":"ThreadCreated","id":"tb1","project":"p1","title":"Bot1","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":14}"#,
+            r#"{"$":"ThreadCreated","id":"tb2","project":"p1","title":"Bot2","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":15}"#,
+            r#"{"$":"BotSet","id":"b1","name":"BotOne","thread":"tb1","look":0,"persona":"","at":16}"#,
+            r#"{"$":"BotSet","id":"b2","name":"BotTwo","thread":"tb2","look":0,"persona":"","at":17}"#,
+            r#"{"$":"TaskDelegated","task":"tk1","parent":"lead","child":"child","depth":1,"at":18}"#,
+            r#"{"$":"ThreadParentSet","id":"grandchild","parent":"child","at":19}"#,
+        ] { st.apply_line(l); }
+
+        // Warm caches for `lead`, `tb1`, and `p1`
+        let (u_lead_0, c_lead_0) = usage_and_chip(&st, "lead", now);
+        let (u_bot_0, _) = usage_and_chip(&st, "tb1", now);
+        let pu_p1_0 = project_usage(&st, "p1");
+
+        // 1. Unrelated thread TurnUsage / UsageSet / TurnChanged must NOT bump lead's or p1's revs
+        let ug0 = st.usage_global_rev;
+        let ul0 = st.usage_thread_rev("lead");
+        let ub0 = st.usage_thread_rev("tb1");
+        let up1_0 = st.usage_proj_rev("p1");
+        st.apply(&json!({"$":"UsageSet","thread":"other","used":12000,"window":200000,"at":now - 30}));
+        st.apply(&json!({"$":"TurnUsage","thread":"other","provider":"claude","model":"claude-sonnet-4-5","key":"k1","input":1000,"cread":0,"cwrite":0,"output":200,"reasoning":0,"cost":5000000,"known":"irwoc","basis":"b","at":now - 20}));
+        st.apply(&json!({"$":"TurnChanged","thread":"other","state":"running","at":now - 10}));
+        assert_eq!(st.usage_global_rev, ug0, "unrelated thread TurnUsage must not bump usage_global_rev");
+        assert_eq!(st.usage_thread_rev("lead"), ul0, "unrelated thread must not bump lead usage_thread_rev");
+        assert_eq!(st.usage_thread_rev("tb1"), ub0, "unrelated thread must not bump bot usage_thread_rev");
+        assert_eq!(st.usage_proj_rev("p1"), up1_0, "p2 thread must not bump p1 usage_proj_rev");
+        assert_ne!(st.usage_proj_rev("p2"), 0, "p2 thread must bump p2 usage_proj_rev");
+        assert_eq!(usage_and_chip(&st, "lead", now), (u_lead_0.clone(), c_lead_0.clone()));
+        assert_eq!(project_usage(&st, "p1"), pu_p1_0);
+
+        // 2. accounts.inventory / allowance.claude bump usage_acct_rev ONLY (affect bot thread, NOT non-bot thread)
+        let ua0 = st.usage_acct_rev;
+        st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":"{\"profiles\":[{\"id\":\"p1\",\"label\":\"Work\"}]}","at":now}));
+        st.apply(&json!({"$":"SettingSet","key":"allowance.claude","value":"{\"email\":\"alex@example.com\"}","at":now}));
+        assert_ne!(st.usage_acct_rev, ua0, "accounts.inventory/allowance must bump usage_acct_rev");
+        assert_eq!(st.usage_global_rev, ug0, "accounts.inventory/allowance must not bump usage_global_rev");
+        assert_eq!(st.usage_thread_rev("lead"), ul0, "accounts.inventory/allowance must not bump lead usage_thread_rev");
+
+        // 3. Direct child TurnUsage propagates up to `lead` and invalidates immediately
+        st.apply(&json!({"$":"TurnUsage","thread":"child","provider":"claude","model":"claude-sonnet-4-5","key":"k2","input":2000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":10000000,"known":"irwoc","basis":"b","at":now - 5}));
+        assert_ne!(st.usage_thread_rev("lead"), ul0, "child TurnUsage must propagate to parent lead");
+        assert_ne!(st.usage_proj_rev("p1"), up1_0, "p1 child TurnUsage must bump p1 usage_proj_rev");
+        let (u_lead_1, c_lead_1) = usage_and_chip(&st, "lead", now);
+        assert_ne!(c_lead_1, c_lead_0, "lead tok_chip must reflect child TurnUsage");
+        assert_ne!(u_lead_1, u_lead_0, "lead usage must reflect child TurnUsage");
+        assert_eq!(c_lead_1, tok_chip(&st, "lead"), "usage_and_chip chip must match tok_chip");
+        let pu_p1_1 = project_usage(&st, "p1");
+        assert_ne!(pu_p1_1, pu_p1_0, "project_usage(p1) must reflect child TurnUsage");
+
+        // 4. Grandchild TurnUsage propagates 2 levels up to `child` and `lead`
+        let ul1 = st.usage_thread_rev("lead");
+        st.apply(&json!({"$":"TurnUsage","thread":"grandchild","provider":"claude","model":"claude-sonnet-4-5","key":"k3","input":3000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":20000000,"known":"irwoc","basis":"b","at":now - 4}));
+        assert_ne!(st.usage_thread_rev("lead"), ul1, "grandchild TurnUsage must propagate to grandparent lead");
+        let (_, c_lead_2) = usage_and_chip(&st, "lead", now);
+        assert_ne!(c_lead_2, c_lead_1, "lead tok_chip must reflect grandchild TurnUsage");
+        assert_eq!(c_lead_2, tok_chip(&st, "lead"));
+
+        // 5. Bot MemorySaved / MemoryForgot: b2 memory does NOT invalidate b1; b1 memory DOES invalidate b1 and mems.range filters cleanly
+        let ub1 = st.usage_thread_rev("tb1");
+        st.apply(&json!({"$":"MemorySaved","bot":"b2","key":"k2","kind":"fact","text":"other bot","tags":"","at":now}));
+        assert_eq!(st.usage_thread_rev("tb1"), ub1, "b2 MemorySaved must not invalidate b1");
+        st.apply(&json!({"$":"MemorySaved","bot":"b1","key":"k1","kind":"pref","text":"stay concise","tags":"","at":now}));
+        assert_ne!(st.usage_thread_rev("tb1"), ub1, "b1 MemorySaved must invalidate b1");
+        let (u_bot_1, _) = usage_and_chip(&st, "tb1", now);
+        assert_ne!(u_bot_1, u_bot_0, "bot usage must include newly saved memory");
+        let feeds = u_bot_1["feeds"].as_array().unwrap();
+        assert!(feeds.iter().any(|f| f["label"] == "Memory" && f["value"].as_str().unwrap_or("").contains("1")), "b1 should only count its own 1 memory (not b2's): {feeds:?}");
+
+        // 6. Global epoch change bumps usage_global_rev and invalidates
+        let ug1 = st.usage_global_rev;
+        st.apply(&json!({"$":"SettingSet","key":"tok.epoch","value":"e2","at":now}));
+        assert_ne!(st.usage_global_rev, ug1, "tok.epoch must bump usage_global_rev");
+        let (_, c_lead_ep) = usage_and_chip(&st, "lead", now);
+        assert_eq!(c_lead_ep, "", "new epoch has no turns yet");
     }
 }
