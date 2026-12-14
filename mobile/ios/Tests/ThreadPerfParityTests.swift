@@ -18,5 +18,16 @@ check(prependTarget(prevFirstId: "old-1", newIds: ids) == nil, "topmost row need
 check(prependTarget(prevFirstId: "missing", newIds: ids) == nil, "missing row returns nil", prependTarget(prevFirstId: "missing", newIds: ids) ?? "nil")
 check(prependTarget(prevFirstId: nil, newIds: ids) == nil, "nil prev returns nil", prependTarget(prevFirstId: nil, newIds: ids) ?? "nil")
 
+// Verify top-edge scroll-to-load semantics (matching ThreadScrollAnchor.isNearTop)
+func isNearTop(offsetY: Double, topInset: Double, contentHeight: Double, viewportHeight: Double) -> Bool {
+    guard viewportHeight > 0, contentHeight > viewportHeight else { return false }
+    return (offsetY + topInset) <= 40
+}
+
+check(isNearTop(offsetY: 12, topInset: 0, contentHeight: 1600, viewportHeight: 700), "near top of scrollable list triggers load", "")
+check(isNearTop(offsetY: -20, topInset: 44, contentHeight: 1600, viewportHeight: 700), "top inset accounted for near top", "")
+check(!isNearTop(offsetY: 300, topInset: 0, contentHeight: 1600, viewportHeight: 700), "mid-list does not trigger top load", "")
+check(!isNearTop(offsetY: 0, topInset: 0, contentHeight: 400, viewportHeight: 700), "non-scrollable short list does not trigger top load", "")
+
 print("ThreadPerfParityTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

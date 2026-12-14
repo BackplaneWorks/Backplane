@@ -1527,6 +1527,7 @@ struct DataThreadView: View {
     @State private var mentionSelection: NSRange?
     @State private var caret: (at: Int, rev: Int)?
     @State private var prependAnchor: String?
+    @State private var topLoadArmed = true
     // the draft's reference words of every sigil (feature skillrefs): the refs the hub gave (mentions.resolve) or a pick made, by the word as written,
     // and the words asked about since this thread opened or the hub came back (a word asked and not known has no ref: it stays text)
     @State private var refKnown: [String: DWordRef] = [:]
@@ -1648,6 +1649,17 @@ struct DataThreadView: View {
             }
             .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
         }
+        .modifier(DTopLoadObserver { offsetY, topInset, contentH, viewH in
+            let nearTop = ThreadScrollAnchor.isNearTop(offsetY: offsetY, topInset: topInset, contentHeight: contentH, viewportHeight: viewH)
+            if !nearTop {
+                if !topLoadArmed { topLoadArmed = true }
+                return
+            }
+            guard topLoadArmed, !atEnd, !restoringAnchor, client.older[id] != nil else { return }
+            topLoadArmed = false
+            prependAnchor = DataFold.rows(list, running: running).first?.id
+            client.loadOlder(id)
+        })
     }
 
     private var conversation: some View {
@@ -1786,6 +1798,7 @@ struct DataThreadView: View {
                 pendingFiles = []
                 notice = ""
                 caret = nil
+                topLoadArmed = true
                 refKnown = [:]
                 refAsked = []
                 client.openThread(newId)
@@ -2507,10 +2520,41 @@ struct DataWorkPanel: View {
 }
 
 enum ThreadScrollAnchor {
+    /// Distance from the top edge (in points) within which scrolling up triggers an automatic earlier-page load (#2427).
+    static let topLoadThreshold: Double = 40
+
     /// Returns the row id to anchor on after older rows prepend ahead of `prevFirstId`.
     static func prependTarget(prevFirstId: String?, newIds: [String]) -> String? {
         guard let prev = prevFirstId, !prev.isEmpty, let idx = newIds.firstIndex(of: prev), idx > 0 else { return nil }
         return prev
+    }
+
+    /// Whether the scroll viewport is near the top of a scrollable conversation (#2427).
+    static func isNearTop(offsetY: Double, topInset: Double, contentHeight: Double, viewportHeight: Double) -> Bool {
+        guard viewportHeight > 0, contentHeight > viewportHeight else { return false }
+        return (offsetY + topInset) <= topLoadThreshold
+    }
+}
+
+/// Observes `ScrollView` top proximity on iOS 18+ to auto-load one earlier page per scroll to top (#2427).
+private struct DTopLoadObserver: ViewModifier {
+    let onGeometry: (Double, Double, Double, Double) -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: [Double].self) { geo in
+                [
+                    Double(geo.contentOffset.y),
+                    Double(geo.contentInsets.top),
+                    Double(geo.contentSize.height),
+                    Double(geo.containerSize.height),
+                ]
+            } action: { _, vals in
+                guard vals.count == 4 else { return }
+                onGeometry(vals[0], vals[1], vals[2], vals[3])
+            }
+        } else {
+            content
+        }
     }
 }
 
