@@ -298,3 +298,19 @@ func dPushLinkIsWeb(_ url: String) -> Bool {
     let u = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     return u.hasPrefix("https://") || u.hasPrefix("http://") || u.hasPrefix("mailto:")
 }
+
+/// Formats a user-visible failure note when opening a tapped link fails, naming the file or target alongside the reason (#2423).
+func dLinkFailureNote(target: String?, reason: String) -> String {
+    let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+    let fallback = why.isEmpty ? "That link does not open here." : why
+    guard let raw = target?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return fallback }
+    var clean = raw
+    if let h = clean.firstIndex(of: "#") { clean = String(clean[..<h]) }
+    if let q = clean.firstIndex(of: "?") { clean = String(clean[..<q]) }
+    // Strip trailing :line or :line:col suffix from file paths.
+    if let r = clean.range(of: #"(?::\d+){1,2}$"#, options: .regularExpression) { clean = String(clean[..<r.lowerBound]) }
+    while clean.hasSuffix("/") || clean.hasSuffix("\\") { clean.removeLast() }
+    let label = clean.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+    guard !label.isEmpty, label != "backplane:", !fallback.localizedCaseInsensitiveContains(label) else { return fallback }
+    return "\(label): \(fallback)"
+}
