@@ -466,6 +466,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, thread: &Value, open: bool
     let drill = f.mode == Mode::Drill;
     // a column's head: its title (cut short, never over its keys), its keys; in a one-column menu a back control to the column before
     let plan_row = plan_once_row(cx, light, thread); // built before `head` borrows cx
+    let perms_row = permissions_row(cx, light, thread);
     let nc = ncols(&rows, &cur.model);
     let speed_body = speed_dial(cx, light, &rows, &cur, &own, pick, f); // so is the dial
     let fav_strip = (!fav_items.is_empty()).then(|| {
@@ -589,9 +590,12 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, thread: &Value, open: bool
         Mode::Drill => div().flex().flex_col().child(match cur.col { 0 => agents.into_any_element(), 2 | 3 => effort_body.into_any_element(), _ => model_col.into_any_element() }),
     };
     // as tall as the agent column in every mode (one column at a time too): stepping from column to column or a shorter list leaves the menu's height as it is;
-    // "Plan first, this turn only" under the columns, in every mode
+    // thread permissions and "Plan first, this turn only" under the columns, in every mode
     let body = body.id("picker").w_full().min_w_0().min_h(px(agents_h)).text_size(z(12.));
-    Some(div().w_full().min_w_0().flex().flex_col().children(fav_strip).child(body).children(plan_row.map(|r| div().pt_2().border_t_1().border_color(c("line")).child(r)).into_iter()).into_any_element())
+    Some(div().w_full().min_w_0().flex().flex_col().children(fav_strip).child(body)
+        .children(perms_row.map(|r| div().pt_2().border_t_1().border_color(c("line")).child(r)).into_iter())
+        .children(plan_row.map(|r| div().pt_2().border_t_1().border_color(c("line")).child(r)).into_iter())
+        .into_any_element())
 }
 
 /// The speed dial under the effort meter: the knob, and beside it each detent's name and cost (a press picks it); the one in force lit. With Normal only
@@ -660,6 +664,52 @@ fn speed_dial(cx: &mut Context<Backplane>, light: bool, rows: &[Section], cur: &
     div().id("pick-speed").flex().items_center().gap_3().px_3().py_2().child(knob_box.tooltip(tip_of(tip, light))).child(names).into_any_element()
 }
 fn detent_at_value(values: &[String], v: &str) -> usize { values.iter().position(|x| x == v).unwrap_or(0) }
+
+/// Runtime permission mode choices sent by the hub in `thread.permissions.choices` (#2408).
+pub fn permission_choices(thread: &Value) -> Vec<Choice> {
+    choices(&thread["permissions"]["choices"]).into_iter().filter(|c| !c.value.is_empty()).collect()
+}
+
+/// RPC payload sent when choosing a thread's runtime permission mode in the composer picker (#2408).
+pub fn permission_mode_rpc(thread_id: &str, runtime: &str) -> Option<(&'static str, Value)> {
+    if thread_id.is_empty() || runtime.is_empty() { return None }
+    Some(("thread.modes", serde_json::json!({"thread": thread_id, "runtime": runtime})))
+}
+
+/// Thread permissions selector (`Approval required` / `Auto-accept edits` / `Auto` / `Full access`),
+/// sending `thread.modes {thread, runtime}` so desktop users can adjust tool approvals for any agent (#2408).
+fn permissions_row(cx: &mut Context<Backplane>, light: bool, thread: &Value) -> Option<AnyElement> {
+    let items = permission_choices(thread);
+    if items.is_empty() { return None }
+    let c = |n: &str| theme::color(light, n);
+    let mut chips = div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_1();
+    for (i, ch) in items.into_iter().enumerate() {
+        let val = ch.value.clone();
+        let on = ch.on;
+        let ok = ch.ok;
+        chips = chips.child(
+            div().id(SharedString::from(format!("pick-perm-{i}")))
+                .px_2().py(px(2.)).text_size(crate::scale::tpx(11.)).border_1()
+                .border_color(c(if on { "accent" } else { "line" }))
+                .bg(c(if on { "raise" } else { "panel" }))
+                .text_color(c(if on { "accent" } else { "dim" }))
+                .when(ok, |d| d.cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text"))))
+                .when(!ok, |d| d.opacity(0.45))
+                .child(crate::i18n::trs(&ch.label))
+                .when(ok, |d| d.on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some((method, params)) = permission_mode_rpc(&this.selected, &val) {
+                        let _ = this.tx.try_send(crate::hub::Command::Rpc(method.into(), super::settings::Secret(params), "permissions"));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))),
+        );
+    }
+    Some(div().id("pick-permissions").mx_3().mb_2().flex().items_center().gap_2()
+        .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::t("native.thread.permissions").to_uppercase()))
+        .child(chips)
+        .into_any_element())
+}
 
 /// "Plan first, this turn only" / Plan mode selector (a Claude thread): `1 turn`, `Always`, or `Off` synced with `thread.planMode`.
 fn plan_once_row(cx: &mut Context<Backplane>, light: bool, thread: &Value) -> Option<AnyElement> {
@@ -1170,5 +1220,30 @@ mod tests {
         assert!(ss.iter().find(|s| s.level == "medium").unwrap().on);
         assert!(!ss.iter().find(|s| s.level == "high").unwrap().on);
         assert!(!ss.iter().find(|s| s.level == "max").unwrap().on);
+    }
+    #[test] fn permissions_choices_and_rpc_match_hub_contract() {
+        let th = serde_json::json!({
+            "id": "t-omp",
+            "permissions": {
+                "current": "Permissions: Approval required",
+                "choices": [
+                    {"label": "Approval required", "value": "approval-required", "on": true},
+                    {"label": "Accept edits", "value": "auto-accept-edits", "on": false},
+                    {"label": "Auto", "value": "auto", "on": false},
+                    {"label": "Full access", "value": "full-access", "on": false}
+                ]
+            }
+        });
+        let items = permission_choices(&th);
+        assert_eq!(items.len(), 4);
+        assert!(items[0].on && items[0].value == "approval-required");
+        assert!(!items[3].on && items[3].value == "full-access");
+        assert!(permission_choices(&serde_json::json!({"id": "t-none"})).is_empty());
+        assert_eq!(
+            permission_mode_rpc("t-omp", "auto"),
+            Some(("thread.modes", serde_json::json!({"thread": "t-omp", "runtime": "auto"})))
+        );
+        assert_eq!(permission_mode_rpc("", "auto"), None);
+        assert_eq!(permission_mode_rpc("t-omp", ""), None);
     }
 }
