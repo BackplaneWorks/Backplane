@@ -10,11 +10,11 @@ import { renderMarkdown } from "../md";
 import type { PaneHandle } from "./panes";
 import type { CodeEditorHandle, CodeEditorOptions } from "./editor";
 import {
-  badgeOf, baseName, dragPayload, formatSize, fuzzyFilter, handoffOf, iconOf, joinPath, languageOf, menuFor, nameProblem, parentOf,
+  badgeOf, baseName, dragPayload, ext, formatSize, fuzzyFilter, handoffOf, iconOf, joinPath, languageOf, menuFor, nameProblem, parentOf,
   isTextKind, parseCsv, scopeLabel, sepOf, sortedOrder, viewModes, viewerOf, type DiffMode, type MenuItem, type ViewerKind,
 } from "./files-model";
 import { mountMediaPlayer, type MediaPlayerHandle } from "./media-player";
-import { mountArchiveView, mountFontView, mountHexView, mountJsonView, rangeSource, type RichView } from "./rich-views";
+import { mountArchiveView, mountFontView, mountHexView, mountHtmlView, mountJsonView, rangeSource, type RichView } from "./rich-views";
 
 interface Entry { dir: boolean; size: number; name: string }
 interface Loaded { text: string; sha: string; size: number; binary: boolean; truncated: boolean }
@@ -52,6 +52,15 @@ function btn(cls: string, text: string, title?: string, onClick?: (e: MouseEvent
   if (title) { b.title = title; b.setAttribute("aria-label", title); }
   if (onClick) b.addEventListener("click", onClick);
   return b;
+}
+/** `a/b/../c` → `a/c`; a path that climbs out of the project gives "". */
+function normalizeRel(p: string): string {
+  const out: string[] = [];
+  for (const part of p.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") { if (!out.length) return ""; out.pop(); } else out.push(part);
+  }
+  return out.join("/");
 }
 const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
@@ -775,14 +784,16 @@ export function mountFilesExplorer(
       case "csv": return drawCsv(d);
       case "json": rich = mountJsonView(body, d.text, d.path, hooks); return;
       case "html": {
-        // the hub serves it with `sandbox` and `default-src 'none'`; the frame's own sandbox says the same, so no script runs and nothing is fetched
-        const f = el("iframe", "bp-fx-pdf bp-fx-html");
-        f.title = baseName(d.path);
-        f.setAttribute("sandbox", "");
-        f.setAttribute("referrerpolicy", "no-referrer");
-        f.setAttribute("data-testid", "files-html");
-        f.src = url(true);
-        body.append(f);
+        // from its text, sanitised (rich-views.ts): the hub never serves a page as a page
+        if (!d.loaded) {
+          try { await loadDoc(d); } catch (e) { if (gen === bodyGen) body.replaceChildren(el("div", "bp-fx-empty is-bad", e instanceof Error ? e.message : String(e))); return; }
+          if (gen !== bodyGen) return;
+        }
+        rich = mountHtmlView(body, d.text, {
+          resolve: (src) => `/files/get?thread=${encodeURIComponent(threadId)}&path=${encodeURIComponent(normalizeRel(joinPath(parentOf(d.path), src.split(/[?#]/)[0])))}&inline=1`,
+          openLink: api.openLink ? (href) => api.openLink?.(href) : undefined,
+        });
+        drawStatus(d, d.truncated ? "Showing the first part" : "");
         return;
       }
       case "archive": rich = mountArchiveView(body, bytes(), d.path, hooks); return;
@@ -800,7 +811,16 @@ export function mountFilesExplorer(
         body.append(w);
         return;
       }
-      case "image": return drawImage(d, url(true));
+      case "image": {
+        if (ext(d.path) !== "svg") return drawImage(d, url(true));
+        // a drawing is shown from its text, as an inert picture (an <img> runs no script and fetches nothing): the hub never serves SVG as itself
+        if (!d.loaded) {
+          try { await loadDoc(d); } catch (e) { if (gen === bodyGen) body.replaceChildren(el("div", "bp-fx-empty is-bad", e instanceof Error ? e.message : String(e))); return; }
+          if (gen !== bodyGen) return;
+        }
+        if (d.truncated || d.binary) { body.append(card(d, "This drawing is too large to show here", "Download it, or open it with the default app.", url(false))); return; }
+        return drawImage(d, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(d.text)}`);
+      }
       case "pdf": {
         const f = el("iframe", "bp-fx-pdf");
         f.title = baseName(d.path);
@@ -924,11 +944,14 @@ export function mountFilesExplorer(
     img.alt = baseName(d.path);
     img.draggable = false;
     let z = 1, x = 0, y = 0, fit = 1;
+    /** An SVG with a viewBox and no width or height: the browser gives it no natural size, so it gets a nominal one and scales freely. */
+    let sizeless = false;
     const zl = el("span", "bp-fx-zoom", "Fit");
     const applyT = () => { img.style.transform = `translate(${x}px, ${y}px) scale(${z})`; zl.textContent = `${Math.round(z * 100)}%`; };
     const doFit = () => {
-      const w = img.naturalWidth || 1, h = img.naturalHeight || 1;
-      fit = Math.min((stageEl.clientWidth - 32) / w, (stageEl.clientHeight - 32) / h, 1);
+      const w = img.naturalWidth || img.offsetWidth || 1, h = img.naturalHeight || img.offsetHeight || 1;
+      // a drawing with no size of its own fills the pane; pixels never grow past 1:1 on their own
+      fit = Math.min((stageEl.clientWidth - 32) / w, (stageEl.clientHeight - 32) / h, sizeless ? Infinity : 1);
       z = fit; x = (stageEl.clientWidth - w * z) / 2; y = (stageEl.clientHeight - h * z) / 2; applyT();
     };
     const zoomAt = (f: number, cx: number, cy: number) => { const nz = Math.max(0.05, Math.min(32, z * f)); x = cx - (cx - x) * (nz / z); y = cy - (cy - y) * (nz / z); z = nz; applyT(); };
@@ -943,16 +966,18 @@ export function mountFilesExplorer(
     bar.append(dims);
     const applyBase = applyT;
     // past 3× the pixels are the point: no smoothing
-    const applyAll = () => { applyBase(); img.classList.toggle("is-pixel", z >= 3); };
+    const applyAll = () => { applyBase(); img.classList.toggle("is-pixel", z >= 3 && !sizeless); };
     img.addEventListener("load", () => {
+      sizeless = !img.naturalWidth || !img.naturalHeight;
+      if (sizeless) img.style.width = "512px";
       doFit(); applyAll();
-      const what = `${img.naturalWidth} × ${img.naturalHeight} px`;
+      const what = sizeless ? "Vector, no fixed size" : `${img.naturalWidth} × ${img.naturalHeight} px`;
       dims.textContent = d.size ? `${what} · ${formatSize(d.size)}` : what;
       drawStatus(d, what);
     });
-    img.addEventListener("error", () => { body.replaceChildren(card(d, "This picture does not show in the browser", "Download it, open it with the default app, or see its bytes with Hex.", src.replace(/&inline=1$/, ""))); });
+    img.addEventListener("error", () => { body.replaceChildren(card(d, "This picture does not show in the browser", "Download it, open it with the default app, or see its bytes with Hex.", `/files/get?thread=${encodeURIComponent(threadId)}&path=${encodeURIComponent(d.path)}`)); });
     // the pane resized: a fitted picture stays fitted, a zoomed one stays where it is
-    const ro = new ResizeObserver(() => { if (img.naturalWidth && Math.abs(z - fit) < 0.001) doFit(); });
+    const ro = new ResizeObserver(() => { if (img.complete && Math.abs(z - fit) < 0.001) doFit(); });
     ro.observe(stageEl);
     stageEl.tabIndex = 0;
     stageEl.addEventListener("keydown", (e) => {
@@ -964,9 +989,9 @@ export function mountFilesExplorer(
       else if (e.key.startsWith("Arrow")) { const s = e.shiftKey ? 200 : 40; x += e.key === "ArrowLeft" ? s : e.key === "ArrowRight" ? -s : 0; y += e.key === "ArrowUp" ? s : e.key === "ArrowDown" ? -s : 0; applyT(); }
       else return;
       e.preventDefault();
-      img.classList.toggle("is-pixel", z >= 3);
+      img.classList.toggle("is-pixel", z >= 3 && !sizeless);
     });
-    stageEl.addEventListener("wheel", () => img.classList.toggle("is-pixel", z >= 3), { passive: true });
+    stageEl.addEventListener("wheel", () => img.classList.toggle("is-pixel", z >= 3 && !sizeless), { passive: true });
     rich = { destroy: () => ro.disconnect() };
     stageEl.addEventListener("wheel", (e) => { e.preventDefault(); const r = stageEl.getBoundingClientRect(); zoomAt(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top); }, { passive: false });
     let drag: { sx: number; sy: number; x: number; y: number } | null = null;

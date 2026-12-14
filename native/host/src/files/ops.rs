@@ -80,9 +80,6 @@ pub fn inline_ctype(rel: &str) -> Option<&'static str> {
     let l = rel.to_ascii_lowercase(); let e = l.rsplit('.').next().unwrap_or("");
     Some(match e {
         "pdf" => "application/pdf",
-        // a page, for the Files viewer's preview frame: serve::send's `sandbox` policy goes with every reply, so it runs no script,
-        // loads nothing and has no origin; only its own markup and inline styles draw
-        "html" | "htm" => "text/html; charset=utf-8",
         "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "svg" => "image/svg+xml", "bmp" => "image/bmp",
         "avif" => "image/avif", "ico" => "image/x-icon", "tif" | "tiff" => "image/tiff", "apng" => "image/apng",
         "mp4" => "video/mp4", "mov" => "video/quicktime", "m4v" => "video/x-m4v", "webm" => "video/webm", "mkv" => "video/x-matroska", "3gp" => "video/3gpp", "ogv" => "video/ogg",
