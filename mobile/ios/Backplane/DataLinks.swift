@@ -54,8 +54,13 @@ extension DataClient {
     }
 
     func openLink(_ url: URL, thread: String) {
-        guard let text = linkText(url) else { return }
+        guard let text = linkText(url) else {
+            let label = url.lastPathComponent.isEmpty ? url.absoluteString : url.lastPathComponent
+            say(dLinkFailureNote(target: label, reason: Tr.t("That link does not open here.")))
+            return
+        }
         let tappedPath = dPathFrom(url)
+        let failTarget = tappedPath ?? text
         if let p = tappedPath, let s = FileFetch.shareRoute(p) { DDownloads.shared.share(s); return }
         let listed = tappedPath.flatMap { FileFetch.find($0, in: (entries[thread] ?? []).flatMap(\.files)) }
         if has("fileLinks"), let f = listed, f.open != "view" {
@@ -69,7 +74,7 @@ extension DataClient {
             guard has("links") else {
                 if let u = URL(string: text), u.host == "thread", let id = u.pathComponents.dropFirst().first, !id.isEmpty { linkTarget = DLinkTarget(kind: .thread, id: id) }
                 else if let u = URL(string: text), u.host == "settings" { linkTarget = DLinkTarget(kind: .settings, id: u.pathComponents.dropFirst().first ?? "") }
-                else { say("Update the hub to open this link.") }
+                else { say(dLinkFailureNote(target: failTarget, reason: Tr.t("Update the hub to open this link."))) }
                 return
             }
             do {
@@ -91,14 +96,14 @@ extension DataClient {
                 case "download": DDownloads.shared.file(DFileLink(path: r.path, name: r.name, size: r.size, open: "download", project: r.project), thread: thread)
                 case "share":
                     if let s = FileFetch.shareRoute(r.route) { DDownloads.shared.share(s) }
-                    else { say(r.note.isEmpty ? "That link does not open here." : r.note) }
+                    else { say(dLinkFailureNote(target: failTarget, reason: Tr.t(r.note.isEmpty ? "That link does not open here." : r.note))) }
                 case "settings": linkTarget = DLinkTarget(kind: .settings, id: r.page)
                 default:
                     // a file the reply lists that no viewer here opens is downloaded instead
                     if let p = tappedPath, download(p, thread: thread, viewToo: true) { break }
-                    say(r.note.isEmpty ? "That link does not open here." : r.note)
+                    say(dLinkFailureNote(target: failTarget, reason: Tr.t(r.note.isEmpty ? "That link does not open here." : r.note)))
                 }
-            } catch { say(conn == .online ? error.localizedDescription : "Not connected to the hub.") }
+            } catch { say(dLinkFailureNote(target: failTarget, reason: conn == .online ? error.localizedDescription : Tr.t("Not connected to the hub."))) }
         }
     }
 
@@ -117,9 +122,9 @@ struct DLinkNote: View {
         Text(client.lastLink).font(.system(size: 1)).frame(width: 2, height: 2).opacity(0.02).accessibilityIdentifier("link.last").allowsHitTesting(false)
         #endif
         if !client.linkNote.isEmpty {
-            Text(Tr.t(client.linkNote)).dui(13).foregroundStyle(BackplaneDesign.text).padding(.horizontal, 12).padding(.vertical, 9)
+            Text(Tr.t(client.linkNote)).dui(13).foregroundStyle(BackplaneDesign.text).multilineTextAlignment(.leading).padding(.horizontal, 12).padding(.vertical, 9)
                 .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                .padding(.bottom, 70).padding(.horizontal, 16).transition(.opacity).accessibilityIdentifier("link.note")
+                .padding(.bottom, 120).padding(.horizontal, 16).allowsHitTesting(false).transition(.opacity).accessibilityIdentifier("link.note")
         }
     }
 }
