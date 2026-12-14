@@ -37,7 +37,7 @@ pub struct Hub {
     pub home_move: crate::net::homemove::MoveRuntime,
     me: std::sync::OnceLock<std::sync::Weak<Hub>>,
     outboxes: std::sync::Mutex<std::collections::HashMap<u64, Slot>>, outbox_max: std::sync::atomic::AtomicUsize, signal_seq: AtomicU64, id_alloc: AtomicU64, view_bump: AtomicU64, need_resync: std::sync::atomic::AtomicBool, tailnet: std::sync::atomic::AtomicBool, extra_info: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
-    info_gen: AtomicU64, info_cache: std::sync::Mutex<Option<(u64, u64, Arc<Value>)>>,
+    info_gen: AtomicU64, enrich_info_gen: AtomicU64, info_cache: std::sync::Mutex<Option<(u64, u64, Arc<Value>)>>,
     /// Two-generation bounded `(key -> (seq, value))` cache for `setting` / `settings_batch`; validated against `Model`'s monotonic `seq` on every lookup.
     setting_cache: std::sync::Mutex<SettingCache>,
 }
@@ -170,7 +170,7 @@ impl Hub {
         let model = Model::open(&store)?;
         crate::startup::mark("model built");
         let hub = Arc::new(Hub { cfg, auth, epoch, presenter, store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
-            rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), info_cache: Default::default(), setting_cache: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default() });
+            rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), setting_cache: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub));
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has
         if let Err(e) = hub.bootstrap() { crate::guard::degraded("log writes", &format!("{e:#}")); }
@@ -258,6 +258,11 @@ impl Hub {
     pub fn tailnet(&self) -> bool { self.tailnet.load(Relaxed) }
     pub fn set_tailnet(&self, on: bool) { self.tailnet.store(on, Relaxed); }
 
+    /// Monotonic generation bumped only when `extra_info` keys read by `enrich_shown`
+    /// (`home`, `presence`, `machinespage`, `signin_there`) change.
+    #[inline]
+    pub fn enrich_info_gen(&self) -> u64 { self.enrich_info_gen.load(Relaxed) }
+
     /// The hub's info map as a joining client gets it (the Settings pages read it).
     pub fn info_now(&self) -> Value { (*self.info_arc()).clone() }
     /// Cached `Arc<Value>` of `info()` — invalidated whenever `models` or `extra_info` changes.
@@ -298,6 +303,20 @@ impl Hub {
                 m.insert(key.to_string(), value.to_string());
             }
             self.info_gen.fetch_add(1, Relaxed);
+            if matches!(
+                key,
+                "alwayson"
+                    | "enterprise"
+                    | "signin.summary"
+                    | "signin.there"
+                    | "home.move"
+                    | "home.preflight"
+                    | "home.reclaim"
+                    | "home.reclaim.confirm"
+                    | "fleet.update"
+            ) {
+                self.enrich_info_gen.fetch_add(1, Relaxed);
+            }
         }
         let frame = json!({"t":"info","info":{key:value}});
         self.push_all(&frame);

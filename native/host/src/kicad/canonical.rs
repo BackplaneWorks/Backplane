@@ -141,11 +141,32 @@ pub fn hardware(root: &str) -> bool {
         || std::fs::read_dir(root).map(|d| d.flatten().any(|e| { let n = e.file_name().to_string_lossy().into_owned(); n.ends_with(".kicad_pcb") || n.ends_with(".kicad_sch") || is_document(&n) })).unwrap_or(false)
 }
 static HW: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, bool)>>> = std::sync::OnceLock::new();
+static HW_INFLIGHT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
 /// `hardware`, remembered for ten seconds (the viewer asks on every page it builds).
+/// Once warm, stale entries refresh off-thread when a Tokio runtime is active so `present.unified`
+/// never stalls on synchronous directory walks.
 pub fn hardware_cached(root: &str) -> bool {
     let m = HW.get_or_init(Default::default);
-    if let Some((at, v)) = m.lock().unwrap().get(root) { if at.elapsed() < std::time::Duration::from_secs(10) { return *v } }
-    let v = hardware(root); m.lock().unwrap().insert(root.to_string(), (std::time::Instant::now(), v)); v
+    if let Some((at, v)) = m.lock().unwrap().get(root).copied() {
+        if at.elapsed() < std::time::Duration::from_secs(10) {
+            return v;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let inf = HW_INFLIGHT.get_or_init(Default::default);
+            if inf.lock().unwrap().insert(root.to_string()) {
+                let r = root.to_string();
+                handle.spawn_blocking(move || {
+                    let fresh = hardware(&r);
+                    HW.get_or_init(Default::default).lock().unwrap().insert(r.clone(), (std::time::Instant::now(), fresh));
+                    HW_INFLIGHT.get_or_init(Default::default).lock().unwrap().remove(&r);
+                });
+            }
+            return v;
+        }
+    }
+    let v = hardware(root);
+    m.lock().unwrap().insert(root.to_string(), (std::time::Instant::now(), v));
+    v
 }
 /// Where a thread's design is shown and opened: the main checkout for a hardware project, even
 /// when `root` is the thread's code worktree; any other folder as it is.

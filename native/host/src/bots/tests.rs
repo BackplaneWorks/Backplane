@@ -2508,16 +2508,50 @@ async fn enrich_shown_and_view_bots_meta_cache_speedup_and_invalidation() {
     assert_eq!(after_home["home"]["name"], "desk", "SettingSet(home.at) must invalidate enrich_shown immediately");
     assert_eq!(after_home["home"]["kind"], "peer");
 
-    // set_info must also invalidate
+    // Unrelated set_info keys (terminals, browser, diff, accounts.live) must NOT bump enrich_info_gen or invalidate ENRICH_CACHE
+    let eig_before = hub.enrich_info_gen();
+    let acq_before_unrelated = bots.world_acquires.load(Relaxed);
+    for (k, v) in [
+        ("terminal.t-stream", r#"{"running":true}"#),
+        ("browser.engine.live", "1"),
+        ("diff.t-stream", r#"{"files":3}"#),
+        ("accounts.live", r#"{"version":1,"revision":99}"#),
+    ] {
+        hub.set_info(k, v).await;
+    }
+    assert_eq!(hub.enrich_info_gen(), eig_before, "unrelated set_info must not bump enrich_info_gen");
+    let t_unrelated = std::time::Instant::now();
+    for _ in 0..iters {
+        let mut o = serde_json::Map::new();
+        hub.enrich_shown(&mut o, None).await;
+        assert_eq!(o["home"]["name"], "desk");
+    }
+    let d_unrelated = t_unrelated.elapsed();
+    assert_eq!(
+        bots.world_acquires.load(Relaxed),
+        acq_before_unrelated,
+        "unrelated set_info must not invalidate ENRICH_CACHE or acquire bots.world"
+    );
+
+    // Enrich-relevant set_info MUST bump enrich_info_gen and invalidate immediately
     hub.set_info("enterprise", "{\"bridge\":{\"peerListen\":\"127.0.0.1:9999\"}}").await;
+    assert_ne!(hub.enrich_info_gen(), eig_before, "enterprise set_info must bump enrich_info_gen");
     let mut after_info = serde_json::Map::new();
     hub.enrich_shown(&mut after_info, None).await;
     assert!(after_info.contains_key("presence"));
 
+    // Direct view_meta after non-enrich streaming commits (store_len > world_seen) must still hit cache via enrich_rev
+    let _ = super::api::view_meta(&hub, "uber", "here").await;
+    hub.commit(&json!({"$":"MessagePosted","thread":"t-stream","msg":"m2","role":"assistant","text":"more","at":now + 20})).await.unwrap();
+    let acq_vm = bots.world_acquires.load(Relaxed);
+    let _ = super::api::view_meta(&hub, "uber", "here").await;
+    assert_eq!(bots.world_acquires.load(Relaxed), acq_vm, "view_meta must stay cached across non-enrich commits via enrich_rev");
+
     let cold_us = d_cold.as_secs_f64() * 1_000_000.0;
     let warm_us = d_warm.as_secs_f64() * 1_000_000.0 / iters as f64;
+    let unrelated_us = d_unrelated.as_secs_f64() * 1_000_000.0 / iters as f64;
     eprintln!(
-        "ENRICH_SHOWN_BENCH ({iters} warm iters): cold={cold_us:.1}us | warm={warm_us:.1}us/op ({:.1}x)",
+        "ENRICH_SHOWN_BENCH ({iters} warm iters): cold={cold_us:.1}us | warm={warm_us:.1}us/op | after_unrelated_set_info={unrelated_us:.1}us/op ({:.1}x)",
         cold_us / warm_us.max(0.1),
     );
 }

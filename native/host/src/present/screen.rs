@@ -767,6 +767,7 @@ fn collect_runon_drafts(drafts: &Value) -> Vec<(&str, &str)> {
 }
 
 fn hydrate_project_page(base_pp: &Value, st: &State, side_sel: &str, hub_info: &Value) -> Value {
+    prof!("present.unified.ppage");
     let mut pp = base_pp.clone();
     let pid = text(&pp["project"], "newThread").to_string();
     if let Some(proj) = pp.get_mut("project").and_then(Value::as_object_mut) {
@@ -1067,7 +1068,11 @@ fn room_menu(id: &str, mine: bool) -> Value {
 /// project's own folder, never the thread's that was on show before the page, and the project's thread that carries the page's panes (the one
 /// selected while it is the project's, else its most recent; "" when it has none) with that thread's live signals.
 fn page_rail(st: &State,pid: &str,root: &str,sel: &str,info: &Value) -> (Value,String) {
-    let host=super::rail::host(st.threads.iter().filter(|(_,t)|t.project==pid && !t.archived && !t.deleted).map(|(id,t)|(id.as_str(),t.activity)),sel);
+    let host=super::rail::host(
+        st.pebble.project_threads(pid).into_iter().flatten()
+            .filter_map(|id| st.threads.get(id).filter(|t| !t.archived && !t.deleted).map(|t| (id.as_str(), t.activity))),
+        sel,
+    );
     let root=crate::files::kicad::canonical::design_root(root);
     let src=super::viewer::rail_sources(&root);
     let mut rail=super::rail::rail(super::rail::RailInput { board:src.board, schematic:src.schematic, mech:src.mech, gerbers:src.gerbers, altium:src.altium,
@@ -2570,12 +2575,15 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         let mut bots_in_body = false;
         if let (Some(sk), Some(cm), Some(reg)) = (snap_key, env.cache, env.reg_keep) {
             let new_snap_id = next_cache_id();
-            let valid_until = if let Some(mut vu) = core_valid_until {
-                // Core valid_until already checked all 8k threads + sections + bots + legacy; only cap against `projects`.
-                cap_rendered_ago(&shown, st, far, hub, now_s, &mut vu);
-                vu
-            } else {
-                sidebar_valid_until(st, far, un, &shown, hub, now_s)
+            let valid_until = {
+                prof!("present.unified.valid_until");
+                if let Some(mut vu) = core_valid_until {
+                    // Core valid_until already checked all 8k threads + sections + bots + legacy; only cap against `projects`.
+                    cap_rendered_ago(&shown, st, far, hub, now_s, &mut vu);
+                    vu
+                } else {
+                    sidebar_valid_until(st, far, un, &shown, hub, now_s)
+                }
             };
             let has_shared_inv = shared_inv.is_some();
             // Populate Tier 2.5 SidebarCore on a core miss so subsequent misses with different
@@ -2706,7 +2714,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
     // the query in force, said back once the box has been used (the client takes it when it is not what it sent: Enter clears it)
     if session["drafts"].as_object().map_or(false,|d|d.contains_key("@f.pq")) { shown["search"]=json!({"query":query,"hint":"Search\u{2026}"}); }
     if !text(&session["drafts"], "@proj.open").is_empty() { let f=picker::folders(&session["drafts"],&crate::plat::dirs::home_or_empty(),&st.projects.iter().filter(|(_,p)|!p.removed).map(|(id,p)|(p.root.as_str(),id.as_str())).collect::<Vec<_>>()); if !f.is_null() { shown["folders"]=f; } } // (present only while the picker is open)
-    if !thread.is_empty() { let (usage_val, tok_chip_val) = super::keys::usage_and_chip(tst, thread, now_s); shown["usage"] = usage_val; shown["tokChip"] = json!(tok_chip_val);
+    if !thread.is_empty() { let (usage_val, tok_chip_val) = { prof!("present.unified.usage"); super::keys::usage_and_chip(tst, thread, now_s) }; shown["usage"] = usage_val; shown["tokChip"] = json!(tok_chip_val);
         // infinite context: the thread's memory progress (bots/recall/progress.rs, put in by the session), the chip's bar and words instead of the session's context
         if p["memory"].is_object() { shown["memory"]=p["memory"].clone(); } } // the Context panel (present/tokstats.rs `usage`) and its chip
     if bot_page.is_object() {
@@ -7568,5 +7576,168 @@ mod selected_thread_tests {
         }
         let hit_ms = t_hit.elapsed().as_secs_f64() * 1e3 / hit_iters as f64;
         eprintln!("PERF_SIDEBAR_DRAFTS (1000 threads, @runon+@look+@ppage): miss={miss_ms:.3}ms -> hit={hit_ms:.3}ms ({:.1}x)", miss_ms / hit_ms.max(0.0001));
+    }
+
+    #[test]
+    fn perf_9500_unified_tail_usage_ppage_and_sidebar_rev_bench() {
+        super::super::thread::clear_timeline_cache_for_test();
+        let base_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        // 90 projects x ~106 threads = 9,540 threads, ~122k settings
+        for p in 0..90usize {
+            let pid = format!("p{p}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p}"),"root":format!("/work/p{p}"),"at":base_s - 86400 * 30 - p as u64}));
+            for j in 0..106usize {
+                let idx = p * 106 + j;
+                let tid = format!("t{idx}");
+                let act = if j < 2 { base_s - 300 - (idx as u64 % 200) } else if j < 6 { base_s - 86400 - (idx as u64 % 3600) } else { base_s - 86400 * 20 - (idx as u64 % 86400) };
+                st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {p}-{j}"),"env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":act}));
+                if j >= 5 { st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":act + 10})); }
+                for k in 0..12usize {
+                    let key = match k {
+                        0 => format!("tok.t.{tid}"), 1 => format!("tok.tm.{tid}"), 2 => format!("usage.{tid}"),
+                        3 => format!("turn.last.{tid}"), 4 => format!("autosettle.output.{tid}"), 5 => format!("autosettle.read.{tid}"),
+                        6 => format!("effort.{tid}"), 7 => format!("summary.{tid}"), 8 => format!("turn.speed.{tid}"),
+                        9 => format!("turn.dur.{tid}"), 10 => format!("told.{tid}"), _ => format!("seen.{tid}"),
+                    };
+                    let val = match k {
+                        0 => "12/120000/35000/500000/12000/0/45000000/12/12",
+                        1 => "claude|claude-sonnet-4-5|12/120000/35000/500000/12000/0/45000000/12/12",
+                        2 => "45000/200000",
+                        3 => "10000/5000/20000/1000/0/1500000/1779999900/irwo/claude|claude-sonnet-4-5",
+                        _ => "1",
+                    };
+                    st.settings.insert(key, val.into());
+                }
+            }
+        }
+        // Wire 200 delegated subthreads under lead thread `t0` to model a real swarm/lead thread.
+        for k in 1..=200usize {
+            let child = format!("t{k}");
+            st.apply(&json!({"$":"TaskDelegated","task":format!("task-{k}"),"parent":"t0","child":child,"depth":1,"at":base_s - 500}));
+        }
+        st.settings.insert("onboard.done".into(), "1".into());
+        st.settings.insert("tok.tr.t0".into(), format!("40000/1500000/45000/{}/claude-sonnet-4-5 35000/1200000/40000/{}/claude-sonnet-4-5", base_s - 60, base_s - 180));
+
+        // 1. Parity & invalidation for usage_and_chip cache
+        let (u1, c1) = super::super::keys::usage_and_chip(&st, "t0", base_s);
+        let (u2, c2) = super::super::keys::usage_and_chip(&st, "t0", base_s);
+        assert_eq!(u1, u2, "usage_and_chip cache hit must match");
+        assert_eq!(c1, c2, "tok_chip cache hit must match");
+        // Non-usage event must NOT bump usage_rev
+        let ur_before = st.usage_rev;
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t0","value":"{\"stalled\":false,\"reason\":\"\"}","at":base_s + 1}));
+        st.apply(&json!({"$":"SettingSet","key":"mail.private.done.b0","value":"1","at":base_s + 1}));
+        assert_eq!(st.usage_rev, ur_before, "non-usage settings must not bump usage_rev");
+        // Ago boundary must invalidate: `last_at = 1779999900`, `base_s = 1780000000` (s=100 -> 2 min ago); at +50s (s=150 -> 3 min ago)
+        let (u_later, _) = super::super::keys::usage_and_chip(&st, "t0", base_s + 50);
+        assert_ne!(u1, u_later, "usage_and_chip must recompute across ago boundary");
+        // Usage mutation must bump usage_rev and invalidate immediately
+        st.apply(&json!({"$":"UsageSet","thread":"t0","used":90000,"window":200000,"at":base_s + 2}));
+        assert_ne!(st.usage_rev, ur_before, "UsageSet must bump usage_rev");
+        let (_, c_after) = super::super::keys::usage_and_chip(&st, "t0", base_s);
+        assert_ne!(c1, c_after, "tok_chip must update immediately after UsageSet");
+
+        // 2. Parity & invalidation for project_usage cache
+        let pu1 = super::super::keys::project_usage(&st, "p0");
+        let pu2 = super::super::keys::project_usage(&st, "p0");
+        assert_eq!(pu1, pu2, "project_usage cache hit must match");
+
+        // 3. Audit newly added NON_SIDEBAR_PREFIXES: none bump sidebar_rev, all sidebar-read settings still return true
+        let sr_before = st.sidebar_rev;
+        for (i, k) in [
+            "limit.codex.five_hour", "limit.antigravity.daily", "limits.on", "task.budget.t0",
+            "mail.private.done.b0", "mail.private.tell.batch.b0", "mail.private.said.l0",
+            "mail.private.handed.l0", "mail.private.note.l0", "mail.private.told.b0.k",
+            "mail.private.input.l0", "mail.push.t0", "stopped.m1", "failed.m1", "stop.m1",
+            "fail.m1", "effort:m1", "launched.t0", "probe:b1", "layout:p0", "halt.t0",
+            "review.ro.t0", "fork.t0", "thread.config.hold.t0", "watchdog.t0", "star.nudge.t0",
+            "notify.sound", "buy.t0", "order.quote.t0", "order.pick.t0", "bot.tools.p1",
+            "machine.steps.hide.p1", "eda.project.p0", "telemetry.share", "update.channel", "onboard.step",
+        ].iter().enumerate() {
+            assert!(!crate::state::setting_affects_sidebar(k), "{k} must be skipped by setting_affects_sidebar");
+            st.apply(&json!({"$":"SettingSet","key":k,"value":format!("v{i}"),"at":base_s + 3}));
+        }
+        assert_eq!(st.sidebar_rev, sr_before, "newly audited non-sidebar settings must not bump sidebar_rev");
+        for k in ["mail.private.owner.t0", "launch.t0", "bg.t0", "watch.t0", "order.wait.t0", "order.state.t0"] {
+            assert!(crate::state::setting_affects_sidebar(k), "{k} MUST still affect sidebar");
+        }
+
+        // 4. Microbenchmarks at 9.5k-thread / 122k-setting scale (before = cold miss, after = cached hit)
+        let iters = 50usize;
+        let t0 = std::time::Instant::now();
+        for i in 0..iters {
+            st.usage_rev = st.usage_rev.wrapping_add(1);
+            std::hint::black_box(super::super::keys::usage_and_chip(&st, "t0", base_s + (i as u64 % 2)));
+        }
+        let usage_miss_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
+        let _ = super::super::keys::usage_and_chip(&st, "t0", base_s);
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::super::keys::usage_and_chip(&st, "t0", base_s));
+        }
+        let usage_hit_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            st.usage_rev = st.usage_rev.wrapping_add(1);
+            std::hint::black_box(super::super::keys::project_usage(&st, "p0"));
+        }
+        let pusage_miss_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
+        let _ = super::super::keys::project_usage(&st, "p0");
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::super::keys::project_usage(&st, "p0"));
+        }
+        let pusage_hit_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        // 5. present.unified HIT (200-kid lead thread + @ppage) and MISS
+        let m = crate::mirror::Mirrors::default();
+        let far_vec: Vec<(String, &State)> = vec![];
+        let marks: HashMap<String, Value> = HashMap::new();
+        let reg: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let (join, mm_fresh) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+        let cm = super::super::merged::CachedMerged::from_merged(&mm_fresh, &st, &far_vec);
+        let un = Unified { far: &join.far, marks: &marks, here: "laptop", rows: &join.rows };
+        let ppage_key = join.rows.get("p0").and_then(|r| r["key"].as_str()).unwrap_or("p0").to_string();
+        let hub_info = json!({"models": r#"{"claude":["claude-sonnet-4-5"]}"#, "modelsProbedHere": true});
+        let models_val: Arc<Value> = Arc::new(serde_json::from_str(hub_info["models"].as_str().unwrap()).unwrap());
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
+        wk.roots_gen = 0;
+        let env = ViewEnv {
+            hub_info: Some(&hub_info), models_val: Some(models_val.as_ref()), models_probed_here: Some(true),
+            cache: Some(&cache), world_key: Some(&wk), reg_keep: Some(&reg), mirrors: Some(&m),
+            cached_merged: Some(&cm), emit_cache_tags: false, defer_snap: true, ..ViewEnv::default()
+        };
+        let req_pp = json!({
+            "nativeSidebar": 1, "hub": "h", "generation": "g1", "epoch": "e1",
+            "viewId": "v1", "nativeKey": "00112233445566778899aabbccddeeff",
+            "client": {"kind": "desktop"}, "target": {"kind": "thread", "id": "t0"}, "noOverlay": true,
+            "now": base_s * 1000, "local": {},
+            "session": {"sel": "t0", "open": {"p0": true}, "drafts": {"@view.on": "t0", "@ppage": ppage_key}},
+            "window": {"remaining": 0}, "page": {"thread": "t0", "before": 0, "rows": []}
+        });
+        let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_pp, env).unwrap();
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_pp, env).unwrap());
+        }
+        let unified_hit_pp_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        let miss_iters = 10usize;
+        let t0 = std::time::Instant::now();
+        for i in 0..miss_iters {
+            let mut wk_m = wk.clone();
+            wk_m.st.sidebar_rev = wk_m.st.sidebar_rev.wrapping_add(i as u64 + 1);
+            let env_m = ViewEnv { world_key: Some(&wk_m), ..env };
+            std::hint::black_box(recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_pp, env_m).unwrap());
+        }
+        let unified_miss_pp_ms = t0.elapsed().as_secs_f64() * 1e3 / miss_iters as f64;
+
+        eprintln!(
+            "PERF_9500_TAIL: usage_200kids(miss={usage_miss_ms:.3}ms -> hit={usage_hit_ms:.3}ms) | project_usage_9.5k(miss={pusage_miss_ms:.3}ms -> hit={pusage_hit_ms:.3}ms) | unified_ppage(hit={unified_hit_pp_ms:.3}ms, miss={unified_miss_pp_ms:.3}ms)"
+        );
     }
 }
