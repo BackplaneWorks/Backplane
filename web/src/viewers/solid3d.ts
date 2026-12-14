@@ -9,6 +9,9 @@
 import { fnv1a64Hex, type CborValue } from "./cbor";
 import { solidViewAngles, type SolidViewName } from "./viewer-tools";
 
+export type SolidWireMode = "off" | "overlay" | "only";
+export type SolidShadeMode = "studio" | "clay" | "normals";
+
 export interface Solid3DCallbacks {
   onStatus?: (msg: string, streaming?: boolean) => void;
   onUserMove?: () => void;
@@ -69,11 +72,14 @@ uniform mat4 uMvp;
 out vec3 vPos;
 out vec3 vNrm;
 out vec4 vCol;
+out vec3 vBary;
 
 void main() {
   vPos = aPos;
   vNrm = aNrm;
   vCol = aCol;
+  int vid = gl_VertexID % 3;
+  vBary = vid == 0 ? vec3(1.0, 0.0, 0.0) : (vid == 1 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
   gl_Position = uMvp * vec4(aPos, 1.0);
 }
 `;
@@ -83,12 +89,15 @@ precision highp float;
 in vec3 vPos;
 in vec3 vNrm;
 in vec4 vCol;
+in vec3 vBary;
 
 uniform vec3 uEye;
 uniform vec3 uRight;
 uniform vec3 uUp;
 uniform vec3 uFwd;
 uniform float uFade;
+uniform int uWireMode;
+uniform int uShadeMode;
 
 out vec4 outColor;
 
@@ -160,25 +169,53 @@ void main() {
   vec3 N = normalize(vNrm);
   if (dot(N, V) < 0.0) N = -N;
   float nv = max(dot(N, V), 0.0);
-  vec3 f0 = mix(vec3(0.04), base, metal);
 
   vec3 keyDir = normalize(-uRight * 0.55 + uUp * 0.75 - uFwd * 0.65);
   vec3 fillDir = normalize(uRight * 0.85 + uUp * 0.25 - uFwd * 0.35);
   vec3 rimDir = normalize(-uRight * 0.35 - uUp * 0.45 + uFwd * 0.82);
 
-  vec3 rgb = base * (1.0 - metal) * (mix(0.30, 0.72, step(0.70, rough)) + 0.12 * max(dot(N, uUp), 0.0) + 0.06 * max(dot(N, -uUp), 0.0));
-  rgb += lit(N, V, keyDir, base, f0, rough, metal) * 1.55;
-  rgb += lit(N, V, fillDir, base, f0, rough, metal) * 0.85;
-  rgb += lit(N, V, rimDir, base, f0, rough, metal) * 0.38;
+  vec3 rgb;
+  if (uShadeMode == 2) {
+    // Diagnostic world-normal shading
+    rgb = N * 0.5 + vec3(0.5);
+  } else if (uShadeMode == 1) {
+    // Matte CAD clay shading for geometry & curvature inspection
+    vec3 clay = vec3(0.62, 0.65, 0.70);
+    float keyN = max(dot(N, keyDir), 0.0);
+    float fillN = max(dot(N, fillDir), 0.0);
+    float rimN = max(dot(N, rimDir), 0.0);
+    rgb = clay * (0.24 + 0.68 * keyN + 0.32 * fillN + 0.18 * rimN);
+  } else {
+    vec3 f0 = mix(vec3(0.04), base, metal);
+    rgb = base * (1.0 - metal) * (mix(0.30, 0.72, step(0.70, rough)) + 0.12 * max(dot(N, uUp), 0.0) + 0.06 * max(dot(N, -uUp), 0.0));
+    rgb += lit(N, V, keyDir, base, f0, rough, metal) * 1.55;
+    rgb += lit(N, V, fillDir, base, f0, rough, metal) * 0.85;
+    rgb += lit(N, V, rimDir, base, f0, rough, metal) * 0.38;
 
-  vec3 R = reflect(-V, N);
-  rgb += studio(R, rough, metal) * fresnel(f0, nv) * (1.0 - rough * 0.35);
-  if (coat > 0.0) {
-    rgb += studio(R, 0.12, 0.0) * fresnel(vec3(0.048), nv) * coat * 0.95;
+    vec3 R = reflect(-V, N);
+    rgb += studio(R, rough, metal) * fresnel(f0, nv) * (1.0 - rough * 0.35);
+    if (coat > 0.0) {
+      rgb += studio(R, 0.12, 0.0) * fresnel(vec3(0.048), nv) * coat * 0.95;
+    }
+    // Soft highlight shoulder
+    rgb = rgb / (vec3(1.0) + max(rgb - vec3(0.8), vec3(0.0)) * 0.28);
   }
-  // Soft highlight shoulder
-  rgb = rgb / (vec3(1.0) + max(rgb - vec3(0.8), vec3(0.0)) * 0.28);
-  outColor = vec4(linearToSrgb(clamp(rgb, 0.0, 1.0)), alpha * uFade);
+
+  float outAlpha = alpha * uFade;
+  if (uWireMode > 0) {
+    vec3 d = fwidth(vBary);
+    vec3 a3 = smoothstep(vec3(0.0), d * 1.35, vBary);
+    float edge = 1.0 - min(min(a3.x, a3.y), a3.z);
+    vec3 wireCol = uShadeMode == 1 ? vec3(0.10, 0.14, 0.20) : vec3(0.18, 0.68, 0.98);
+    if (uWireMode == 2) {
+      if (edge < 0.08) discard;
+      rgb = wireCol;
+      outAlpha = edge * uFade;
+    } else {
+      rgb = mix(rgb, wireCol, edge * 0.72);
+    }
+  }
+  outColor = vec4(linearToSrgb(clamp(rgb, 0.0, 1.0)), outAlpha);
 }
 `;
 
@@ -298,6 +335,8 @@ export class Solid3DViewer {
   private uUp: WebGLUniformLocation | null = null;
   private uFwd: WebGLUniformLocation | null = null;
   private uFade: WebGLUniformLocation | null = null;
+  private uWireMode: WebGLUniformLocation | null = null;
+  private uShadeMode: WebGLUniformLocation | null = null;
   private worker: Worker | null = null;
 
   private boardBatch: GpuBatch | null = null;
@@ -316,6 +355,8 @@ export class Solid3DViewer {
   private yaw = 0.6;
   private pitch = 0.7;
   private lightTheme = false;
+  private wireMode: SolidWireMode = "off";
+  private shadeMode: SolidShadeMode = "studio";
 
   private dirty = false;
   private rafId = 0;
@@ -353,6 +394,8 @@ export class Solid3DViewer {
       this.uUp = gl.getUniformLocation(this.prog, "uUp");
       this.uFwd = gl.getUniformLocation(this.prog, "uFwd");
       this.uFade = gl.getUniformLocation(this.prog, "uFade");
+      this.uWireMode = gl.getUniformLocation(this.prog, "uWireMode");
+      this.uShadeMode = gl.getUniformLocation(this.prog, "uShadeMode");
       gl.enable(gl.DEPTH_TEST);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     } else {
@@ -388,6 +431,42 @@ export class Solid3DViewer {
       this.lightTheme = light;
       this.scheduleDraw();
     }
+  }
+
+  getWireframe(): SolidWireMode {
+    return this.wireMode;
+  }
+
+  setWireframe(mode: SolidWireMode): void {
+    if (this.wireMode !== mode) {
+      this.wireMode = mode;
+      this.scheduleDraw();
+    }
+  }
+
+  cycleWireframe(): SolidWireMode {
+    const next: SolidWireMode =
+      this.wireMode === "off" ? "overlay" : this.wireMode === "overlay" ? "only" : "off";
+    this.setWireframe(next);
+    return next;
+  }
+
+  getShading(): SolidShadeMode {
+    return this.shadeMode;
+  }
+
+  setShading(mode: SolidShadeMode): void {
+    if (this.shadeMode !== mode) {
+      this.shadeMode = mode;
+      this.scheduleDraw();
+    }
+  }
+
+  cycleShading(): SolidShadeMode {
+    const next: SolidShadeMode =
+      this.shadeMode === "studio" ? "clay" : this.shadeMode === "clay" ? "normals" : "studio";
+    this.setShading(next);
+    return next;
   }
 
   /** Directly upload pre-tessellated triangles (e.g. from browser OCCT WASM / GLB / STL) without a hub. */
@@ -774,6 +853,8 @@ export class Solid3DViewer {
     gl.uniform3f(this.uRight, right[0], right[1], right[2]);
     gl.uniform3f(this.uUp, up[0], up[1], up[2]);
     gl.uniform3f(this.uFwd, fwd[0], fwd[1], fwd[2]);
+    gl.uniform1i(this.uWireMode, this.wireMode === "only" ? 2 : this.wireMode === "overlay" ? 1 : 0);
+    gl.uniform1i(this.uShadeMode, this.shadeMode === "normals" ? 2 : this.shadeMode === "clay" ? 1 : 0);
 
     let stillFading = false;
     const settledParts: GpuBatch[] = [];

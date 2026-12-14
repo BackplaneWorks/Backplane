@@ -7,6 +7,7 @@ export class TerminalSwitchState {
   activeKey = "";
   inputReady = false;
   knownKeys: string[] = [];
+  titles = new Map<string, string>();
 
   beginSelect(targetKey?: string): number {
     this.gen += 1;
@@ -18,10 +19,19 @@ export class TerminalSwitchState {
     return this.gen;
   }
 
-  rememberKey(key: string): void {
+  rememberKey(key: string, title?: string): void {
     if (key && !this.knownKeys.includes(key)) {
       this.knownKeys.push(key);
     }
+    if (key && title && title.trim()) {
+      this.titles.set(key, title.trim());
+    }
+  }
+
+  labelFor(key: string, primaryKey: string, idx: number): string {
+    const custom = this.titles.get(key);
+    if (custom) return custom;
+    return key === primaryKey ? "Primary" : `Shell ${idx + 1}`;
   }
 
   isCurrent(gen: number): boolean {
@@ -48,6 +58,46 @@ export class TerminalSwitchState {
   canSendInput(): boolean {
     return this.inputReady && this.activeKey.length > 0;
   }
+}
+
+/** Window event dispatched when an inline terminal card requests docking/focusing its session in the right-side terminal pane. */
+export const TERM_FOCUS_EVENT = "bp-term-focus-key";
+
+export interface PendingTermFocus {
+  key: string;
+  title?: string;
+}
+
+/** Pure state helpers for inline chat terminal cards (matching GPUI `term.rs` `CARD_ROWS` and `live()`). */
+export const INLINE_TERM_COLLAPSED_ROWS = 8;
+export const INLINE_TERM_EXPANDED_ROWS = 22;
+
+export function isTermLive(state: string): boolean {
+  return state === "" || state === "running" || state.startsWith("done ");
+}
+
+export function termStateTone(state: string): "ok" | "bad" | "dim" {
+  if (isTermLive(state)) return "ok";
+  if (state === "stopped" || state === "failed to start") return "bad";
+  if (state.startsWith("exited ") && state !== "exited 0") return "bad";
+  return "dim";
+}
+
+export function formatTermState(state: string): string {
+  if (!state || state === "running") return "Running";
+  if (state === "stopped") return "Stopped";
+  if (state === "failed to start") return "Failed";
+  if (state.startsWith("done ")) return `Done (${state.slice(5)})`;
+  if (state.startsWith("exited ")) return `Exited (${state.slice(7)})`;
+  return state;
+}
+
+export function inlineTermRows(expanded: boolean, requestedRows?: number): number {
+  if (expanded) {
+    return Math.max(INLINE_TERM_EXPANDED_ROWS, Math.min(40, requestedRows || INLINE_TERM_EXPANDED_ROWS));
+  }
+  const base = requestedRows && requestedRows > 0 ? Math.min(INLINE_TERM_COLLAPSED_ROWS, requestedRows) : INLINE_TERM_COLLAPSED_ROWS;
+  return Math.max(4, base);
 }
 
 export function machineSession(link: string, result: { on?: unknown; key?: unknown }): string {

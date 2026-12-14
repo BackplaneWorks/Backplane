@@ -160,6 +160,12 @@ export interface EntryItem {
   attachments?: EntryAttachment[];
   attached?: EntryAttachedFile[];
   files?: MarkdownFileLink[];
+  /** Inline terminal card fields (`kind === "term"`). */
+  key?: string;
+  title?: string;
+  cols?: number;
+  rows?: number;
+  state?: string;
 }
 export interface ReviewBar { on?: boolean; text?: string; button?: string; }
 export interface UnansweredNotice {
@@ -200,6 +206,12 @@ export interface ChatCallbacks {
   onAckPush?: (id: string, acked: boolean) => void;
   onAckAllPush?: (threadId: string) => void;
   onLoadImage: (entryId: string, path: string) => Promise<{ url?: string; mime?: string; data?: string } | null>;
+  /** Hub client for live inline terminal cards (`kind === "term"`). */
+  hub?: import("./ws").HubClient;
+  /** Open the right-side Terminal viewer (already targeted by `bp-term-focus-key`). */
+  onOpenSideTerminal?: (key: string, title: string) => void;
+  /** Return keyboard focus to the composer (e.g. Shift+Esc from an inline terminal). */
+  onFocusComposer?: () => void;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -509,6 +521,7 @@ interface CachedRow {
   fp: string;
   el: HTMLElement;
   liveBody?: HTMLElement;
+  dispose?: () => void;
 }
 
 function fnv1a32(s: string): number {
@@ -771,6 +784,7 @@ export class ChatView {
     this.pendingLiveScrollBottom = false;
     this.displayRows = [];
     this.rowHeights.clear();
+    for (const c of this.rowCache.values()) c.dispose?.();
     this.rowCache.clear();
     this.liveNodes.clear();
     this.lastWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
@@ -1050,6 +1064,7 @@ export class ChatView {
     this.latestBtn.textContent = `↓ ${t("web.chat.latest", "Latest")}`;
     this.renderOlderStatus();
     this.renderBanners();
+    for (const c of this.rowCache.values()) c.dispose?.();
     this.rowCache.clear();
     this.liveNodes.clear();
     if (this.thread && this.entries.length > 0) {
@@ -1583,6 +1598,11 @@ export class ChatView {
         continue;
       }
 
+      if (entry.kind === "term" && entry.key) {
+        rows.push({ kind: "entry", key: entry.id, entry });
+        continue;
+      }
+
       if (entry.kind === "handoff" && entry.handoff) {
         rows.push({ kind: "entry", key: entry.id, entry });
         continue;
@@ -1678,11 +1698,13 @@ export class ChatView {
       ? { fp, el: this.renderFoldRun(row.run) }
       : this.buildEntryRow(row.entry, row.prevUserAt, fp);
 
+    if (existing) existing.dispose?.();
     this.rowCache.delete(row.key);
     this.rowCache.set(row.key, built);
     while (this.rowCache.size > ROW_CACHE_MAX) {
       const oldestKey = this.rowCache.keys().next().value;
       if (oldestKey === undefined || oldestKey === row.key) break;
+      this.rowCache.get(oldestKey)?.dispose?.();
       this.rowCache.delete(oldestKey);
     }
     return built;
@@ -1881,6 +1903,54 @@ export class ChatView {
       + (localState === "failed" ? " is-failed" : "")
       + (localState === "queued" ? " is-queued" : "");
     row.setAttribute("data-entry-id", entry.id);
+
+    if (entry.kind === "term" && entry.key && this.cb.hub) {
+      const slot = document.createElement("div");
+      slot.className = "bp-inline-term-slot";
+      slot.setAttribute("data-testid", `term-slot-${entry.id}`);
+      slot.textContent = `Loading terminal ${entry.title || entry.key}…`;
+      row.appendChild(slot);
+
+      let disposed = false;
+      let handle: { destroy(): void } | null = null;
+      const hub = this.cb.hub;
+      const termUrl = "/assets/terminal.js";
+      void import(/* @vite-ignore */ termUrl).then(
+        (mod: {
+          mountInlineTerminalCard?: (
+            el: HTMLElement,
+            opts: import("./viewers/inline-terminal").InlineTerminalOptions
+          ) => { destroy(): void };
+        }) => {
+          if (disposed || !mod?.mountInlineTerminalCard) return;
+          handle = mod.mountInlineTerminalCard(slot, {
+            id: entry.id,
+            key: entry.key!,
+            title: entry.title || entry.label || entry.key!,
+            cols: entry.cols,
+            rows: entry.rows,
+            state: entry.state,
+            hub,
+            initialLight: document.documentElement.dataset.theme === "light",
+            onPopOut: (k, title) => this.cb.onOpenSideTerminal?.(k, title),
+            onReturnFocus: () => this.cb.onFocusComposer?.(),
+          });
+        },
+        () => {
+          if (!disposed) slot.textContent = "Terminal unavailable";
+        }
+      );
+
+      return {
+        fp,
+        el: row,
+        dispose: () => {
+          disposed = true;
+          handle?.destroy();
+          handle = null;
+        },
+      };
+    }
 
     if (entry.kind === "handoff" && entry.handoff) {
       const h = entry.handoff;

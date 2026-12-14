@@ -700,6 +700,110 @@ html.light .bp-v-overlay {
   height: 100%;
 }
 
+.bp-inline-term {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 760px;
+  border: 1px solid var(--rule);
+  background: var(--view, #08090b);
+  overflow: hidden;
+  transition: border-color 120ms ease;
+}
+
+.bp-inline-term.is-focused {
+  border-color: var(--accent, #5fb3ff);
+}
+
+.bp-inline-term.is-ended {
+  opacity: 0.88;
+}
+
+.bp-inline-term-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 8px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  font-size: 11px;
+}
+
+.bp-inline-term-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.bp-inline-term-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--dim);
+  flex: 0 0 auto;
+}
+
+.bp-inline-term-title {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bp-inline-term-state {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border: 1px solid var(--rule);
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.bp-inline-term-state.is-ok {
+  color: var(--ok, #58c28a);
+  border-color: color-mix(in srgb, var(--ok, #58c28a) 40%, var(--rule));
+}
+
+.bp-inline-term-state.is-bad {
+  color: var(--bad, #f06a6a);
+  border-color: color-mix(in srgb, var(--bad, #f06a6a) 40%, var(--rule));
+}
+
+.bp-inline-term-state.is-dim {
+  color: var(--dim);
+}
+
+.bp-inline-term-hint {
+  font-size: 10px;
+  color: var(--dim);
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+.bp-inline-term-acts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.bp-inline-term-host {
+  width: 100%;
+  padding: 6px;
+  background: var(--view, #08090b);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.bp-inline-term-host .xterm {
+  height: 100%;
+}
+
 .bp-v-layers {
   position: absolute;
   top: 8px;

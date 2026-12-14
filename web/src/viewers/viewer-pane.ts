@@ -507,6 +507,52 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       });
       solidBarEl.append(btn);
     }
+    const wireBtn = document.createElement("button");
+    wireBtn.type = "button";
+    wireBtn.className = "bp-v-btn";
+    wireBtn.textContent = "Wire";
+    wireBtn.title = "Toggle wireframe (Off / Overlay / Wireframe only)";
+    wireBtn.setAttribute("data-testid", "solid-wire");
+    const syncWireBtn = () => {
+      const m = solid3d?.getWireframe() ?? "off";
+      wireBtn.textContent = m === "off" ? "Wire" : m === "overlay" ? "Wire+" : "Wireframe";
+      wireBtn.classList.toggle("is-active", m !== "off");
+    };
+    wireBtn.addEventListener("click", () => {
+      solid3d?.cycleWireframe();
+      syncWireBtn();
+    });
+
+    const shadeBtn = document.createElement("button");
+    shadeBtn.type = "button";
+    shadeBtn.className = "bp-v-btn";
+    shadeBtn.textContent = "Studio";
+    shadeBtn.title = "Cycle shading (Studio PBR / Clay / Normals)";
+    shadeBtn.setAttribute("data-testid", "solid-shade");
+    const syncShadeBtn = () => {
+      const m = solid3d?.getShading() ?? "studio";
+      shadeBtn.textContent = m === "studio" ? "Studio" : m === "clay" ? "Clay" : "Normals";
+      shadeBtn.classList.toggle("is-active", m !== "studio");
+    };
+    shadeBtn.addEventListener("click", () => {
+      solid3d?.cycleShading();
+      syncShadeBtn();
+    });
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "bp-v-btn";
+    resetBtn.textContent = "Reset";
+    resetBtn.title = "Reset view, wireframe, and shading";
+    resetBtn.setAttribute("data-testid", "solid-reset");
+    resetBtn.addEventListener("click", () => {
+      solid3d?.setWireframe("off");
+      solid3d?.setShading("studio");
+      solid3d?.fit();
+      syncWireBtn();
+      syncShadeBtn();
+    });
+
     const snapBtn = document.createElement("button");
     snapBtn.type = "button";
     snapBtn.className = "bp-v-btn";
@@ -525,7 +571,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       });
     });
-    solidBarEl.append(snapBtn);
+    solidBarEl.append(wireBtn, shadeBtn, resetBtn, snapBtn);
   }
 
   async function applyHistorySelection(): Promise<void> {
