@@ -130,19 +130,31 @@ struct Patient<'a> {
     save: std::time::Duration,
     total: std::time::Duration,
     deadline: std::time::Instant,
+    /// Set once `CMA_COMMIT` lands so post-commit zone refill and `SaveDocument` are not starved
+    /// by an almost-expired op deadline (#2422).
+    post_commit: std::sync::atomic::AtomicBool,
 }
 impl Call for Patient<'_> {
     fn call<'b>(&'b self, ty: &'b str, msg: Value) -> Fut<'b> { Box::pin(async move {
         let short = ty.rsplit('.').next().unwrap_or(ty);
         let step_max = if short == "SaveDocument" { self.save } else { self.ipc };
-        let busy_until = (std::time::Instant::now() + self.wait).min(self.deadline);
+        let after_commit = self.post_commit.load(std::sync::atomic::Ordering::Relaxed)
+            && matches!(short, "RefillZones" | "GetItems" | "SaveDocument");
+        let busy_until = if after_commit {
+            std::time::Instant::now() + self.wait
+        } else {
+            (std::time::Instant::now() + self.wait).min(self.deadline)
+        };
         loop {
             let now = std::time::Instant::now();
-            if now >= self.deadline {
+            if !after_commit && now >= self.deadline {
                 return Err(format!("kicad_edit timed out after {} before IPC call {short}", fmt_dur(self.total)));
             }
-            let rem = self.deadline.saturating_duration_since(now);
-            let limit = step_max.min(rem);
+            let limit = if after_commit {
+                step_max
+            } else {
+                step_max.min(self.deadline.saturating_duration_since(now))
+            };
             let res = match tokio::time::timeout(limit, self.c.call(ty, msg.clone())).await {
                 Ok(r) => r,
                 Err(_) => return Err(format!("IPC call {short} timed out after {}", fmt_dur(limit))),
@@ -2304,7 +2316,16 @@ pub async fn run_with_timeouts(
     let ops = match &a["ops"] { Value::Array(o) if !o.is_empty() => o.clone(), _ => return Err(format!("ops is a list of edits: {ALL_OPS}")) };
     if let Some((i, _)) = ops.iter().enumerate().find(|(_, o)| verb(o).is_empty()) { return Err(format!("op {}: an op is one of {ALL_OPS}", i + 1)) }
     let deadline = std::time::Instant::now() + timeouts.total;
-    let patient = Patient { c, step: timeouts.busy_step, wait: timeouts.busy_wait, ipc: timeouts.ipc, save: timeouts.save, total: timeouts.total, deadline };
+    let patient = Patient {
+        c,
+        step: timeouts.busy_step,
+        wait: timeouts.busy_wait,
+        ipc: timeouts.ipc,
+        save: timeouts.save,
+        total: timeouts.total,
+        deadline,
+        post_commit: std::sync::atomic::AtomicBool::new(false),
+    };
     let c: &dyn Call = &patient;
     // If every op is `close`, avoid opening a document that is already closed.
     let doc = if ops.iter().all(|o| verb(o) == "close") {
@@ -2384,10 +2405,45 @@ pub async fn run_with_timeouts(
         return Ok(json!({"results": results}));
     }
     let message = r.message.clone();
-    r.end("CMA_COMMIT", &message).await.map_err(|e| if e.contains("timed out") { format!("commit: {e}") } else { e })?;
-    if r.refill_all { r.refill.clear(); r.refill_every_zone().await.map_err(|e| if e.contains("timed out") { format!("zone refill: {e}") } else { e })?; }
-    if !r.refill.is_empty() { let zs = std::mem::take(&mut r.refill); r.c.call(&format!("{B}RefillZones"), json!({"board": r.doc, "zones": zs})).await.map_err(|e| if e.contains("timed out") { format!("zone refill: {e}") } else { e })?; }
+    r.end("CMA_COMMIT", &message).await.map_err(|e| {
+        if e.contains("timed out") {
+            format!("commit timed out ({e}): KiCad may have already applied these edits in the open editor, and saving has not been confirmed — inspect the document before retrying")
+        } else {
+            e
+        }
+    })?;
+    patient.post_commit.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut refill_timeout: Option<String> = None;
+    if r.refill_all {
+        r.refill.clear();
+        if let Err(e) = r.refill_every_zone().await {
+            if e.contains("timed out") {
+                refill_timeout = Some(format!("zone refill: {e}"));
+            } else {
+                return Err(e);
+            }
+        }
+    }
+    if refill_timeout.is_none() && !r.refill.is_empty() {
+        let zs = std::mem::take(&mut r.refill);
+        if let Err(e) = r.c.call(&format!("{B}RefillZones"), json!({"board": r.doc, "zones": zs})).await {
+            if e.contains("timed out") {
+                refill_timeout = Some(format!("zone refill: {e}"));
+            } else {
+                return Err(e);
+            }
+        }
+    }
     let mut out = json!({"results": results});
+    if let Some(refill_err) = refill_timeout {
+        out["committed"] = json!(true);
+        out["refill_timed_out"] = json!(true);
+        out["refill_error"] = json!(refill_err.clone());
+        out["saved"] = json!(false);
+        out["not_saved"] = json!(format!("{refill_err}. The edit is already committed in the open editor, but saving has not been confirmed — do not send this call again; refill zones and save."));
+        cap_response(&mut out, RESPONSE_MAX_CHARS, spill_dir);
+        return Ok(out);
+    }
     let mut saved_texts: Option<Vec<String>> = None;
     if r.wrote && a["save"].as_bool().unwrap_or(true) {
         // the edit is committed (and its zones refilled) before the save: a refused or failed save is said with it, never as the call's
@@ -3569,13 +3625,18 @@ mod tests {
             hang_check_after: bool,
             hang_nets: bool,
             ipc_delay_ms: u64,
+            post_delay_ms: u64,
             base: Fake,
         }
         impl Call for SlowCall {
             fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
                 let short = ty.rsplit('.').next().unwrap_or(ty).to_string();
                 let should_hang = self.hang_ipc == Some(short.as_str());
-                let delay = self.ipc_delay_ms;
+                let delay = if self.post_delay_ms > 0 && matches!(short.as_str(), "RefillZones" | "SaveDocument") {
+                    self.post_delay_ms
+                } else {
+                    self.ipc_delay_ms
+                };
                 Box::pin(async move {
                     if should_hang {
                         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -3623,7 +3684,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
 
         // 1. Hanging IPC call (UpdateItems) times out promptly, names the command, and drops the commit.
-        let c = SlowCall { hang_ipc: Some("UpdateItems"), hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, base: fake(None) };
+        let c = SlowCall { hang_ipc: Some("UpdateItems"), hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, post_delay_ms: 0, base: fake(None) };
         let t0 = std::time::Instant::now();
         let err = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"move": "R1", "by": [1, 0]}], "check": false}), fast_timeouts(), None)).unwrap_err();
         assert!(t0.elapsed() < std::time::Duration::from_millis(400), "should fail fast, took {:?}", t0.elapsed());
@@ -3631,40 +3692,65 @@ mod tests {
         assert_eq!(sent(&c.base, "EndCommit")["action"], "CMA_DROP");
 
         // 2. Hanging OpenDocument fails fast naming document open.
-        let c = SlowCall { hang_ipc: Some("OpenDocument"), hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, base: fake(None) };
+        let c = SlowCall { hang_ipc: Some("OpenDocument"), hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, post_delay_ms: 0, base: fake(None) };
         let err = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"find": "footprint"}]}), fast_timeouts(), None)).unwrap_err();
         assert!(err.contains("document open") && err.contains("OpenDocument timed out"), "{err}");
 
         // 3. Hanging SaveDocument returns Ok with saved: false and actionable not_saved message (#1169).
-        let c = SlowCall { hang_ipc: Some("SaveDocument"), hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, base: fake(None) };
+        let c = SlowCall { hang_ipc: Some("SaveDocument"), hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, post_delay_ms: 0, base: fake(None) };
         let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"move": "R1", "by": [1, 0]}], "check": false}), fast_timeouts(), None)).unwrap();
         assert_eq!(out["saved"], false);
         assert!(out["not_saved"].as_str().unwrap().contains("SaveDocument timed out"), "{out}");
 
         // 4. Hanging check_before does not block or fail the edit; edit saves and reports check_note.
-        let c = SlowCall { hang_ipc: None, hang_check_before: true, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, base: fake(None) };
+        let c = SlowCall { hang_ipc: None, hang_check_before: true, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, post_delay_ms: 0, base: fake(None) };
         let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"move": "R1", "by": [1, 0]}]}), fast_timeouts(), None)).unwrap();
         assert_eq!(out["saved"], "/p/b.kicad_pcb");
         assert!(out["check_note"].as_str().unwrap().contains("pre-edit DRC/ERC timed out"), "{out}");
 
         // 5. Hanging post-save check_after does not fail the saved edit; reports check.error.
-        let c = SlowCall { hang_ipc: None, hang_check_before: false, hang_check_after: true, hang_nets: false, ipc_delay_ms: 0, base: fake(None) };
+        let c = SlowCall { hang_ipc: None, hang_check_before: false, hang_check_after: true, hang_nets: false, ipc_delay_ms: 0, post_delay_ms: 0, base: fake(None) };
         let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"move": "R1", "by": [1, 0]}]}), fast_timeouts(), None)).unwrap();
         assert_eq!(out["saved"], "/p/b.kicad_pcb");
         assert!(out["check"]["error"].as_str().unwrap().contains("post-edit DRC/ERC timed out"), "{out}");
 
         // 6. Hanging post-save schematic nets export does not fail the saved edit; reports nets_note.
-        let c = SlowCall { hang_ipc: None, hang_check_before: false, hang_check_after: false, hang_nets: true, ipc_delay_ms: 0, base: fake(None) };
+        let c = SlowCall { hang_ipc: None, hang_check_before: false, hang_check_after: false, hang_nets: true, ipc_delay_ms: 0, post_delay_ms: 0, base: fake(None) };
         let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_sch", &json!({"ops": [{"move": "R1", "by": [1, 0]}], "check": false}), fast_timeouts(), None)).unwrap();
         assert_eq!(out["saved"], "/p/b.kicad_sch");
         assert!(out["nets_note"].as_str().unwrap().contains("schematic netlist export timed out"), "{out}");
 
         // 7. Overall wall-clock budget aborts multi-op call promptly even when each IPC call is under `ipc`.
-        let c = SlowCall { hang_ipc: None, hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 30, base: fake(None) };
+        let c = SlowCall { hang_ipc: None, hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 30, post_delay_ms: 0, base: fake(None) };
         let mut tight = fast_timeouts();
         tight.total = std::time::Duration::from_millis(75);
         tight.ipc = std::time::Duration::from_millis(200);
         let err = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"find": "footprint"}, {"find": "track"}, {"find": "zone"}, {"find": "footprint"}]}), tight, None)).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
+
+        // 8. Post-commit zone refill timeout preserves op results, flags committed + unconfirmed save (#2422).
+        let c = SlowCall { hang_ipc: Some("RefillZones"), hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, post_delay_ms: 0, base: fake(None) };
+        let track_op = json!({"ops": [{"add": {"track": {"from": [1, 2], "to": [3, 2], "width": 0.2, "layer": "F.Cu", "net": "GND"}}}], "check": false});
+        let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &track_op, fast_timeouts(), None)).unwrap();
+        assert_eq!(out["committed"], json!(true), "{out}");
+        assert_eq!(out["refill_timed_out"], json!(true), "{out}");
+        assert_eq!(out["saved"], json!(false), "{out}");
+        assert!(out["results"].as_array().is_some_and(|r| !r.is_empty()), "op results must be preserved: {out}");
+        assert!(out["refill_error"].as_str().unwrap_or("").contains("RefillZones timed out"), "{out}");
+        assert!(out["not_saved"].as_str().unwrap_or("").contains("do not send this call again"), "{out}");
+
+        // 9. Commit timeout flags uncertain write so the caller inspects before retrying (#2422).
+        let c = SlowCall { hang_ipc: Some("EndCommit"), hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 0, post_delay_ms: 0, base: fake(None) };
+        let err = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"move": "R1", "by": [1, 0]}], "check": false}), fast_timeouts(), None)).unwrap_err();
+        assert!(err.contains("commit timed out") && err.contains("may have already applied") && err.contains("inspect the document before retrying"), "{err}");
+
+        // 10. Post-commit RefillZones and SaveDocument are not starved when op execution leaves less than their duration on `total` (#2422).
+        let c = SlowCall { hang_ipc: None, hang_check_before: false, hang_check_after: false, hang_nets: false, ipc_delay_ms: 5, post_delay_ms: 80, base: fake(None) };
+        let mut tight_post = fast_timeouts();
+        tight_post.total = std::time::Duration::from_millis(120);
+        tight_post.ipc = std::time::Duration::from_millis(200);
+        tight_post.save = std::time::Duration::from_millis(200);
+        let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &track_op, tight_post, None)).unwrap();
+        assert_eq!(out["saved"], "/p/b.kicad_pcb", "post-commit refill + save must finish even past tight op deadline: {out}");
     }
 }
