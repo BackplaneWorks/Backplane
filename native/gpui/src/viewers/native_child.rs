@@ -2108,7 +2108,7 @@ mod imp {
             let mut cls = [0u16; 64];
             let cn = unsafe { GetClassNameW(w, cls.as_mut_ptr(), cls.len() as i32) }.max(0) as usize;
             let cls_s = String::from_utf16_lossy(&cls[..cn]);
-            if matches!(cls_s.as_str(), "IME" | "MSCTFIME UI" | "Default IME" | "GDI+ Hook Window Class" | "CicMarshalWndClass") {
+            if matches!(cls_s.as_str(), "IME" | "MSCTFIME UI" | "Default IME" | "GDI+ Hook Window Class" | "CicMarshalWndClass") { // i18n-ok: Win32 IME / GDI+ system window class names
                 return 1;
             }
             let mut title_buf = [0u16; 256];
