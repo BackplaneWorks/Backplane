@@ -19,6 +19,10 @@ check(ReplyDraft.param(a!) == ["id": "msg_A:0:aa", "text": "\n  All done:  \n- m
 check(ReplyDraft.chip(a!) == ("msg_A:0:aa", "All done:"), "the sent bubble's chip", ReplyDraft.chip(a!))
 check(ReplyDraft.swipe(dx: 80, dy: 10), "a swipe right replies", "")
 check(!ReplyDraft.swipe(dx: 40, dy: 0) && !ReplyDraft.swipe(dx: 80, dy: 60) && !ReplyDraft.swipe(dx: -90, dy: 0), "short, scrolling or leftward: no", "")
+check(ReplyDraft.shouldBeginSwipe(vx: 300, vy: 40), "rightward pan begins reply swipe", "")
+check(!ReplyDraft.shouldBeginSwipe(vx: 20, vy: 300) && !ReplyDraft.shouldBeginSwipe(vx: 100, vy: -80), "vertical scroll is rejected before beginning", "")
+check(!ReplyDraft.shouldBeginSwipe(vx: -250, vy: 0) && !ReplyDraft.shouldBeginSwipe(vx: 0, vy: 0), "leftward or zero velocity is rejected", "")
+check(ReplyDraft.shouldBeginSwipe(vx: 0, vy: 0, dx: 24, dy: 4) && !ReplyDraft.shouldBeginSwipe(vx: 0, vy: 0, dx: 6, dy: 20), "translation fallback rejects vertical", "")
 // a reply waits in the outbox like any message, with what it answers
 let o = try! JSONDecoder().decode(DReplyRef.self, from: JSONEncoder().encode(a!)); check(o == a!, "it round-trips", o)
 

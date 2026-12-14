@@ -2754,16 +2754,68 @@ struct DReplySwipe: ViewModifier {
     let reply: (DReplyRef) -> Void
     @State private var pull: CGFloat = 0
     func body(content: Content) -> some View {
-        content.offset(x: pull).overlay(alignment: .leading) {
+        let row = content.offset(x: pull).overlay(alignment: .leading) {
             if pull > 0 { Image(systemName: "arrowshape.turn.up.left").font(.system(size: 14)).foregroundStyle(pull >= 60 ? BackplaneDesign.accent : BackplaneDesign.faint).opacity(min(1, pull / 60)).offset(x: pull / 2 - 14) }
         }
-        .simultaneousGesture(DragGesture(minimumDistance: 20).onChanged { g in
-            guard ref != nil, g.translation.width > 0, abs(g.translation.height) < g.translation.width / 2 else { if pull != 0 { pull = 0 }; return }
-            pull = min(80, g.translation.width)
-        }.onEnded { g in
-            if let r = ref, ReplyDraft.swipe(dx: g.translation.width, dy: g.translation.height) { UIImpactFeedbackGenerator(style: .light).impactOccurred(); reply(r) }
-            withAnimation(.easeOut(duration: 0.15)) { pull = 0 }
-        })
+        if #available(iOS 18.0, *) {
+            row.gesture(DReplyPanGesture(enabled: ref != nil, onChange: { t in
+                guard ref != nil, t.x > 0, abs(t.y) < t.x / 2 else { if pull != 0 { pull = 0 }; return }
+                pull = min(80, t.x)
+            }, onEnd: { t in
+                if let r = ref, ReplyDraft.swipe(dx: t.x, dy: t.y) { UIImpactFeedbackGenerator(style: .light).impactOccurred(); reply(r) }
+                withAnimation(.easeOut(duration: 0.15)) { pull = 0 }
+            }))
+        } else {
+            row.simultaneousGesture(DragGesture(minimumDistance: 20).onChanged { g in
+                guard ref != nil, g.translation.width > 0, abs(g.translation.height) < g.translation.width / 2 else { if pull != 0 { pull = 0 }; return }
+                pull = min(80, g.translation.width)
+            }.onEnded { g in
+                if let r = ref, ReplyDraft.swipe(dx: g.translation.width, dy: g.translation.height) { UIImpactFeedbackGenerator(style: .light).impactOccurred(); reply(r) }
+                withAnimation(.easeOut(duration: 0.15)) { pull = 0 }
+            })
+        }
+    }
+}
+
+/// UIKit pan recognizer for swipe-to-reply that rejects vertical movement in `gestureRecognizerShouldBegin`
+/// before it can compete with the conversation `ScrollView` (#2421).
+@available(iOS 18.0, *)
+private struct DReplyPanGesture: UIGestureRecognizerRepresentable {
+    let enabled: Bool
+    let onChange: (CGPoint) -> Void
+    let onEnd: (CGPoint) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var enabled: Bool
+        init(enabled: Bool) { self.enabled = enabled }
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard enabled, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view)
+            let t = pan.translation(in: pan.view)
+            return ReplyDraft.shouldBeginSwipe(vx: Double(v.x), vy: Double(v.y), dx: Double(t.x), dy: Double(t.y))
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator(enabled: enabled) }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.enabled = enabled
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let t = recognizer.translation(in: recognizer.view)
+        switch recognizer.state {
+        case .began, .changed: onChange(t)
+        case .ended, .cancelled, .failed: onEnd(t)
+        default: break
+        }
     }
 }
 
