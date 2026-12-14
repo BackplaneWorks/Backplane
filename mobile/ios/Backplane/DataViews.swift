@@ -2468,41 +2468,65 @@ struct DataWorkPanel: View {
     let work: DWork
     @State private var chosen: Bool?
     private var open: Bool { chosen ?? (work.live > 0) }
-    var body: some View {
+    private var workRows: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Button { chosen = !open } label: { HStack { Text(Tr.ios_work_head(word: Tr.t(work.word)).uppercased()).dmono(11).foregroundStyle(BackplaneDesign.dim); Spacer() } }
-                .accessibilityIdentifier("data.work.head")
-            if open {
-                ForEach(work.rows, id: \.self) { r in
-                    HStack(spacing: 8) {
-                        // a subagent's row opens its own view (feature subview)
-                        if !r.subKey.isEmpty && client.has("subview") {
-                            NavigationLink(value: DSubRoute(thread: thread, key: r.subKey)) {
-                                HStack(spacing: 6) {
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(r.title).dmono(12).lineLimit(1).foregroundStyle(BackplaneDesign.text)
-                                        if let m = r.meta, !m.isEmpty { Text(m).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
-                                        Text(r.doing.isEmpty ? Tr.t(r.kind) + " · " + Tr.t(r.state) : Tr.t(r.doing)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
-                                    }
-                                    Spacer(minLength: 0)
-                                    Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.accent)
-                                }.contentShape(Rectangle())
-                            }.buttonStyle(.plain).accessibilityIdentifier("data.work.sub.\(r.subKey)")
-                        } else {
+            ForEach(work.rows, id: \.self) { r in
+                HStack(spacing: 8) {
+                    // a subagent's row opens its own view (feature subview)
+                    if !r.subKey.isEmpty && client.has("subview") {
+                        NavigationLink(value: DSubRoute(thread: thread, key: r.subKey)) {
+                            HStack(spacing: 6) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(r.title).dmono(12).lineLimit(1).foregroundStyle(BackplaneDesign.text)
+                                    if let m = r.meta, !m.isEmpty { Text(m).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
+                                    Text(r.doing.isEmpty ? Tr.t(r.kind) + " · " + Tr.t(r.state) : Tr.t(r.doing)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.accent)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("data.work.sub.\(r.subKey)")
+                    } else {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(r.title).dmono(12).lineLimit(1)
                             Text(r.doing.isEmpty ? Tr.t(r.kind) + " · " + Tr.t(r.state) : Tr.t(r.doing)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
                         }
                         Spacer()
-                        }
-                        if let label = r.label, !label.isEmpty {
-                            Button { if r.act == "open-thread", let u = URL(string: "backplane://thread/\(r.value ?? "")") { client.openLink(u, thread: thread) } else { client.workAct(thread, r) } } label: { Text(Tr.t(label)).dmono(12) }.accessibilityIdentifier("data.work.\(r.act ?? "").\(r.value ?? "")")
-                        }
+                    }
+                    if let label = r.label, !label.isEmpty {
+                        Button { if r.act == "open-thread", let u = URL(string: "backplane://thread/\(r.value ?? "")") { client.openLink(u, thread: thread) } else { client.workAct(thread, r) } } label: { Text(Tr.t(label)).dmono(12) }.accessibilityIdentifier("data.work.\(r.act ?? "").\(r.value ?? "")")
                     }
                 }
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 6).background(BackplaneDesign.panel)
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { withAnimation(.easeOut(duration: 0.15)) { chosen = !open } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(BackplaneDesign.dim)
+                        .frame(width: 12)
+                    Text(Tr.ios_work_head(word: Tr.t(work.word)).uppercased())
+                        .dmono(11)
+                        .foregroundStyle(BackplaneDesign.dim)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(Tr.t(open ? "open" : "shut"))
+            .accessibilityIdentifier("data.work.head")
+            if open {
+                if work.rows.count > 3 {
+                    ScrollView { workRows }.frame(maxHeight: 168)
+                } else {
+                    workRows
+                }
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 4).background(BackplaneDesign.panel)
     }
 }
 
