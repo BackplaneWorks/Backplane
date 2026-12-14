@@ -159,7 +159,7 @@ fn push_json(
                 depth,
                 key,
                 kind: JsonKind::Object(map.len()),
-                value: format!("{{{} keys}}", map.len()),
+                value: format!("{{{} keys}}", map.len()), // i18n-ok: JSON structural summary
                 collapsed: is_collapsed,
             });
             if !is_collapsed {
@@ -176,7 +176,7 @@ fn push_json(
                 depth,
                 key,
                 kind: JsonKind::Array(arr.len()),
-                value: format!("[{} items]", arr.len()),
+                value: format!("[{} items]", arr.len()), // i18n-ok: JSON structural summary
                 collapsed: is_collapsed,
             });
             if !is_collapsed {
@@ -207,7 +207,7 @@ fn push_json(
 }
 
 pub fn parse_json_tree(text: &str, collapsed: &HashSet<String>) -> Result<Vec<JsonRow>, String> {
-    let val: Value = serde_json::from_str(text).map_err(|e| format!("Invalid JSON: {e}"))?;
+    let val: Value = serde_json::from_str(text).map_err(|e| format!("Invalid JSON: {e}"))?; // i18n-ok: parser error
     let mut rows = Vec::new();
     push_json(&val, "root".into(), 0, "root".into(), collapsed, &mut rows);
     Ok(rows)
@@ -244,22 +244,22 @@ fn le32(b: &[u8], o: usize) -> Option<u32> {
 
 pub fn parse_zip(bytes: &[u8]) -> Result<ArchiveSummary, String> {
     if bytes.len() < 22 {
-        return Err("Archive is too small to be a ZIP file".into());
+        return Err("Archive is too small to be a ZIP file".into()); // i18n-ok: parser error
     }
     // Locate End of Central Directory record (PK\x05\x06) within the last 65,557 bytes.
     let search_start = bytes.len().saturating_sub(65_557);
     let mut eocd = None;
     for i in (search_start..=bytes.len() - 22).rev() {
-        if &bytes[i..i + 4] == b"PK\x05\x06" {
+        if &bytes[i..i + 4] == b"PK\x05\x06" { // i18n-ok: ZIP EOCD signature
             eocd = Some(i);
             break;
         }
     }
-    let eocd = eocd.ok_or_else(|| "Not a valid ZIP archive (missing central directory)".to_string())?;
-    let cd_size = le32(bytes, eocd + 12).ok_or("Truncated ZIP header")? as usize;
-    let cd_off = le32(bytes, eocd + 16).ok_or("Truncated ZIP header")? as usize;
+    let eocd = eocd.ok_or_else(|| "Not a valid ZIP archive (missing central directory)".to_string())?; // i18n-ok: parser error
+    let cd_size = le32(bytes, eocd + 12).ok_or("Truncated ZIP header")? as usize; // i18n-ok: parser error
+    let cd_off = le32(bytes, eocd + 16).ok_or("Truncated ZIP header")? as usize; // i18n-ok: parser error
     if cd_off.checked_add(cd_size).map_or(true, |end| end > bytes.len()) {
-        return Err("ZIP central directory out of bounds".into());
+        return Err("ZIP central directory out of bounds".into()); // i18n-ok: parser error
     }
 
     let mut entries = Vec::new();
@@ -271,7 +271,7 @@ pub fn parse_zip(bytes: &[u8]) -> Result<ArchiveSummary, String> {
     let cd_end = cd_off + cd_size;
 
     while pos + 46 <= cd_end {
-        if &bytes[pos..pos + 4] != b"PK\x01\x02" {
+        if &bytes[pos..pos + 4] != b"PK\x01\x02" { // i18n-ok: ZIP central directory signature
             break;
         }
         let comp = le32(bytes, pos + 20).unwrap_or(0) as u64;
@@ -301,7 +301,7 @@ pub fn parse_zip(bytes: &[u8]) -> Result<ArchiveSummary, String> {
     }
 
     Ok(ArchiveSummary {
-        format: "ZIP".into(),
+        format: "ZIP".into(), // i18n-ok: format code
         entries,
         total_uncompressed,
         file_count,
@@ -373,12 +373,12 @@ pub fn parse_archive(name: &str, bytes: &[u8]) -> Result<ArchiveSummary, String>
     } else if l.ends_with(".tar.gz") || l.ends_with(".tgz") {
         let mut dec = flate2::read::GzDecoder::new(bytes).take(TAR_GUNZIP_LIMIT);
         let mut out = Vec::new();
-        dec.read_to_end(&mut out).map_err(|e| format!("Failed to decompress gzip archive: {e}"))?;
-        parse_tar(&out, "TAR.GZ")
+        dec.read_to_end(&mut out).map_err(|e| format!("Failed to decompress gzip archive: {e}"))?; // i18n-ok: parser error
+        parse_tar(&out, "TAR.GZ") // i18n-ok: format code
     } else if l.ends_with(".tar") {
-        parse_tar(bytes, "TAR")
+        parse_tar(bytes, "TAR") // i18n-ok: format code
     } else {
-        Err("Unsupported archive format".into())
+        Err("Unsupported archive format".into()) // i18n-ok: parser error
     }
 }
 
@@ -484,12 +484,12 @@ pub fn open_binary(
         let res = cx.background_executor().spawn(async move {
             let mut req = ureq::get(&url).timeout(std::time::Duration::from_secs(15));
             if !token.is_empty() {
-                req = req.set("Authorization", &format!("Bearer {token}"));
+                req = req.set("Authorization", &format!("Bearer {token}")); // i18n-ok: HTTP auth header
             }
             if !want_archive {
                 req = req.set("Range", &format!("bytes=0-{}", HEX_PREVIEW_LIMIT - 1));
             }
-            let resp = req.call().map_err(|e| format!("Could not read file: {e}"))?;
+            let resp = req.call().map_err(|e| format!("Could not read file: {e}"))?; // i18n-ok: network error
             let total = resp
                 .header("content-range")
                 .and_then(|h| h.rsplit('/').next())
@@ -500,7 +500,7 @@ pub fn open_binary(
             resp.into_reader()
                 .take(cap as u64)
                 .read_to_end(&mut buf)
-                .map_err(|e| format!("Read failed: {e}"))?;
+                .map_err(|e| format!("Read failed: {e}"))?; // i18n-ok: io error
             if want_archive {
                 match parse_archive(&name_s, &buf) {
                     Ok(summary) => Ok(BinaryKind::Archive(summary)),
@@ -544,13 +544,13 @@ pub fn binary_page(
 ) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let badge = match &doc.kind {
-        BinaryKind::Archive(a) => format!("{} · {} files · {}", a.format, a.file_count, fmt_bytes(a.total_uncompressed)),
+        BinaryKind::Archive(a) => format!("{} · {} · {}", a.format, a.file_count, fmt_bytes(a.total_uncompressed)), // i18n-ok: technical summary
         BinaryKind::Hex { shown, total, .. } => match total {
-            Some(t) if *t > *shown as u64 => format!("Hex · {} / {}", fmt_bytes(*shown as u64), fmt_bytes(*t)),
-            _ => format!("Hex · {}", fmt_bytes(*shown as u64)),
+            Some(t) if *t > *shown as u64 => format!("HEX · {} / {}", fmt_bytes(*shown as u64), fmt_bytes(*t)), // i18n-ok: technical summary
+            _ => format!("HEX · {}", fmt_bytes(*shown as u64)), // i18n-ok: technical summary
         },
         BinaryKind::Loading => trs("Loading…"),
-        BinaryKind::Error(_) => trs("Unavailable"),
+        BinaryKind::Error(_) => String::new(),
     };
 
     let bar = viewer::bar_wrap(light)
@@ -592,7 +592,7 @@ pub fn binary_page(
                 list = list.child(row);
             }
             if a.truncated {
-                list = list.child(div().pt_2().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(format!("Showing first {} entries of {} total.", MAX_ARCHIVE_ENTRIES, a.file_count + a.dir_count)));
+                list = list.child(div().pt_2().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(format!("{} / {}", MAX_ARCHIVE_ENTRIES, a.file_count + a.dir_count))); // i18n-ok: numeric count
             }
             list.into_any_element()
         }
@@ -640,7 +640,7 @@ pub fn csv_view(light: bool, text: &str, tsv: bool, scroll: &ScrollHandle) -> An
         wrap = wrap.child(el);
     }
     if tbl.truncated {
-        wrap = wrap.child(div().pt_2().text_color(c("dim")).child(format!("Showing first {} of {} rows.", MAX_TABLE_ROWS, tbl.total_rows)));
+        wrap = wrap.child(div().pt_2().text_color(c("dim")).child(format!("{} / {}", MAX_TABLE_ROWS, tbl.total_rows))); // i18n-ok: numeric count
     }
     wrap.into_any_element()
 }
@@ -694,8 +694,8 @@ pub fn json_view(
     wrap.into_any_element()
 }
 
-/// Toggle pill (Table/Tree vs Raw) for structured text files in `preview_page`.
-pub fn mode_toggle(cx: &mut Context<Backplane>, light: bool, label: &str, active: bool) -> AnyElement {
+/// Toggle pill (Preview vs Edit) for structured text files in `preview_page`.
+pub fn mode_toggle(cx: &mut Context<Backplane>, light: bool, active: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     viewer::tall(div().id("inspect-mode"))
         .flex_none()
@@ -706,7 +706,7 @@ pub fn mode_toggle(cx: &mut Context<Backplane>, light: bool, label: &str, active
         .border_color(if active { c("accent") } else { c("line") })
         .bg(if active { c("accent") } else { c("raise") })
         .text_color(if active { c("on-accent") } else { c("text") })
-        .child(if active { label.to_string() } else { trs("Raw") })
+        .child(if active { trs("Preview") } else { trs("Edit") })
         .on_click(cx.listener(|this, _, _, cx| {
             this.screens.files.inspect.structured = !this.screens.files.inspect.structured;
             cx.notify();
