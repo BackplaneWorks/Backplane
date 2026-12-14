@@ -137,6 +137,14 @@ impl HttpHandler for Downloads {
                     Err(e) => err("404 Not Found", &e),
                 };
             }
+            if req.route() == "/files/get" && req.param("raw") == "1" {
+                // the hex, archive and font viewers: any file of the project as bytes, by range, never as a page
+                let (root, rel, range) = (pane_root(hub, &thread).await.unwrap(), fm::from_uri(&req.param("path")), req.header("range").to_string());
+                return match ops::raw_path(&root, &rel) {
+                    Ok(p) => tokio::task::spawn_blocking(move || serve::send(&p.to_string_lossy(), "application/octet-stream", &range)).await.unwrap_or_else(|_| err("500 Internal Server Error", "cannot read file")),
+                    Err(e) => err("404 Not Found", &e),
+                };
+            }
             if req.route() == "/files/get" {
                 let (root, rel) = (pane_root(hub, &thread).await.unwrap(), fm::from_uri(&req.param("path")));
                 return match tokio::task::spawn_blocking(move || ops::read(&root, &rel).map(|b| (b, rel))).await {
@@ -375,6 +383,17 @@ mod boundary_tests {
         std::fs::write(proj.join("sub/p.pdf"), b"%PDF-1.4 hello").unwrap();
         let i = dl("/files/get", "sub/p.pdf&inline=1").await; assert!(i.status.starts_with("200") && i.ctype == "application/pdf" && i.extra.contains("sandbox"), "{} {}", i.status, i.ctype);
         assert!(dl("/files/get", "sub/m.txt&inline=1").await.status.starts_with("404"));
+        // a sound plays in place; any file reads as bytes by range, never as a page; a secret stays refused
+        std::fs::write(proj.join("sub/beep.wav"), b"RIFF0000WAVE").unwrap();
+        let a = dl("/files/get", "sub/beep.wav&inline=1").await; assert!(a.status.starts_with("200") && a.ctype == "audio/wav" && a.extra.contains("Accept-Ranges: bytes"), "{} {}", a.status, a.ctype);
+        let r = dl("/files/get", "sub/m.txt&raw=1").await; assert!(r.status.starts_with("200") && r.ctype == "application/octet-stream" && r.body == b"hello" && r.extra.contains("sandbox"), "{} {}", r.status, r.ctype);
+        let ranged = Req::new("GET", "/files/get?thread=ok&path=sub/m.txt&raw=1", vec![("range".into(), "bytes=1-3".into())]);
+        let g = hub.http_for("/files/get").unwrap().call(&hub, &ranged).await; assert!(g.status.starts_with("206") && g.body == b"ell" && g.extra.contains("Content-Range: bytes 1-3/5"), "{} {}", g.status, g.extra);
+        std::fs::write(proj.join("sub/p.html"), b"<p>hi</p>").unwrap();
+        let h = dl("/files/get", "sub/p.html&inline=1").await; assert!(h.status.starts_with("200") && h.ctype.starts_with("text/html") && h.extra.contains("default-src 'none'") && h.extra.contains("; sandbox"), "{} {}", h.status, h.extra);
+        std::fs::write(proj.join("sub/.env"), b"K=1").unwrap();
+        assert!(dl("/files/get", "sub/.env&raw=1").await.status.starts_with("404"));
+        assert!(dl("/files/get", "sub&raw=1").await.status.starts_with("404"));
         // the explorer's ops: guarded save, duplicate, new file, trash (into a test folder), git badges answer outside a repository
         let l = call("files.op", json!({"thread":"ok","op":"load","path":"sub/m.txt"})).await; let base = l["result"]["sha"].as_str().unwrap().to_string();
         let sv = call("files.op", json!({"thread":"ok","op":"save","path":"sub/m.txt","text":"bye","base":base})).await; assert_eq!(sv["ok"], true, "{sv}"); assert!(sv["result"]["conflict"].is_null());

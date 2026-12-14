@@ -69,16 +69,37 @@ pub fn read(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
     if lm.len() as usize > MAX_WRITE { return Err("too large to download here".into()) }
     std::fs::read(&p).map_err(|e| e.to_string())
 }
-/// The file `/files/get?inline=1` shows in place (a PDF, a picture, a video): checked as `read` checks, then served by the caller
+/// The file `/files/get?inline=1` shows in place (a PDF, a picture, a video, a sound): checked as `read` checks, then served by the caller
 /// from disk with ranges (serve::send), so a long video plays without being read whole. Only media types: an inline page never runs a script.
 pub fn inline_path(root: &Path, rel: &str) -> Result<(PathBuf, &'static str), String> {
+    let Some(ct) = inline_ctype(rel) else { return Err("not a file shown in place".into()) };
+    Ok((raw_path(root, rel)?, ct))
+}
+/// The media type of a file shown in place, `None` for one that is not (text, archives, programs: those are read as bytes, `raw_path`).
+pub fn inline_ctype(rel: &str) -> Option<&'static str> {
+    let l = rel.to_ascii_lowercase(); let e = l.rsplit('.').next().unwrap_or("");
+    Some(match e {
+        "pdf" => "application/pdf",
+        // a page, for the Files viewer's preview frame: serve::send's `sandbox` policy goes with every reply, so it runs no script,
+        // loads nothing and has no origin; only its own markup and inline styles draw
+        "html" | "htm" => "text/html; charset=utf-8",
+        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "svg" => "image/svg+xml", "bmp" => "image/bmp",
+        "avif" => "image/avif", "ico" => "image/x-icon", "tif" | "tiff" => "image/tiff", "apng" => "image/apng",
+        "mp4" => "video/mp4", "mov" => "video/quicktime", "m4v" => "video/x-m4v", "webm" => "video/webm", "mkv" => "video/x-matroska", "3gp" => "video/3gpp", "ogv" => "video/ogg",
+        "mp3" => "audio/mpeg", "wav" => "audio/wav", "ogg" | "oga" => "audio/ogg", "opus" => "audio/ogg; codecs=opus", "flac" => "audio/flac", "m4a" => "audio/mp4", "aac" => "audio/aac", "weba" => "audio/webm",
+        _ => return None,
+    })
+}
+/// The file `/files/get?raw=1` reads as bytes, with ranges (the hex, archive and font viewers): any regular file of the project `read`
+/// would give, whatever its size, since only the asked range is read. Served as `application/octet-stream`, so nothing in it runs.
+pub fn raw_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if !fm::files_safe(rel) || rel.is_empty() { return Err("that path is not in this project".into()) }
     if read_forbidden(rel) { return Err("that file is never served".into()) }
-    let l = rel.to_ascii_lowercase();
-    let media = [".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".mp4", ".mov", ".m4v", ".webm"];
-    if !media.iter().any(|e| l.ends_with(e)) { return Err("not a file shown in place".into()) }
     let d = fm::contained(root, &fm::parent(rel)).ok_or_else(|| dir::UNAVAILABLE.to_string())?;
-    Ok((d.join(fm::last(rel)), fm::ctype(rel)))
+    let p = d.join(fm::last(rel));
+    let lm = std::fs::symlink_metadata(&p).map_err(|_| "no such file".to_string())?;
+    if !lm.is_file() { return Err("not a regular file".into()) }
+    Ok(p)
 }
 /// The first lines of a text file for the preview, bounded.
 pub fn read_text(root: &Path, rel: &str, max: usize) -> Result<String, String> {

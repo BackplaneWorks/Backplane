@@ -1,22 +1,28 @@
 // The side explorer's pure rules: which viewer a file opens in, its icon and language, fuzzy filtering, CSV parsing and sorting,
 // git badges, the drag-out payload and the context menu's items. No DOM; tested in web/test/files-model.test.ts.
 
-export type ViewerKind = "code" | "markdown" | "csv" | "image" | "pdf" | "video" | "board" | "schematic" | "mech" | "binary";
+export type ViewerKind = "code" | "markdown" | "csv" | "json" | "html" | "image" | "pdf" | "video" | "audio" | "archive" | "font" | "board" | "schematic" | "mech" | "binary";
 export type DiffMode = "off" | "inline" | "split";
 
 export function ext(name: string): string {
-  const base = name.slice(name.lastIndexOf("/") + 1).toLowerCase();
-  const i = base.lastIndexOf(".");
-  return i > 0 ? base.slice(i + 1) : "";
+  const b = baseName(name);
+  const i = b.lastIndexOf(".");
+  return i <= 0 ? "" : b.slice(i + 1).toLowerCase();
 }
 export function baseName(path: string): string { return path.slice(path.lastIndexOf("/") + 1); }
 export function parentOf(path: string): string { const i = path.lastIndexOf("/"); return i < 0 ? "" : path.slice(0, i); }
 export function joinPath(dir: string, name: string): string { return dir ? `${dir}/${name}` : name; }
 
-const IMAGE = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"]);
-const VIDEO = new Set(["mp4", "webm", "mov", "m4v"]);
+const IMAGE = new Set(["png", "apng", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "tif", "tiff"]);
+const VIDEO = new Set(["mp4", "webm", "mov", "m4v", "mkv", "3gp", "ogv"]);
+const AUDIO = new Set(["wav", "mp3", "ogg", "oga", "flac", "m4a", "aac", "opus", "weba"]);
 const MECH = new Set(["sc", "solidcraft", "step", "stp", "stl", "3mf", "iges", "igs", "obj", "glb"]);
-const BINARY = new Set(["zip", "gz", "tgz", "xz", "7z", "exe", "dll", "so", "dylib", "bin", "o", "a", "class", "jar", "wasm", "ttf", "otf", "woff", "woff2", "mp3", "wav", "ogg", "flac", "xlsx", "docx", "pptx"]);
+/** Archives whose contents the inspector lists (zip and its many disguises, tar, gzip). */
+const ARCHIVE = new Set(["zip", "jar", "whl", "apk", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp", "vsix", "nupkg", "tar", "tgz", "gz"]);
+const FONT = new Set(["ttf", "otf", "woff", "woff2"]);
+const JSON_TREE = new Set(["json", "jsonl", "ndjson", "geojson", "webmanifest", "map"]);
+/** Bytes with no viewer of their own: the hex inspector. */
+const BINARY = new Set(["7z", "xz", "bz2", "zst", "rar", "exe", "dll", "so", "dylib", "bin", "o", "a", "class", "wasm", "elf", "img", "iso", "dmg", "deb", "rpm", "msi", "pyc", "db", "sqlite", "sqlite3", "dat", "uf2", "dfu", "pcapng", "pcap", "psd", "heic", "eot", "mid", "aiff", "wma", "avi", "wmv", "flv"]);
 
 /** The viewer a file opens in. `.circuit.tsx` is tscircuit's board source: code, with Electronics one click away. */
 export function viewerOf(name: string): ViewerKind {
@@ -26,11 +32,31 @@ export function viewerOf(name: string): ViewerKind {
   if (MECH.has(e)) return "mech";
   if (e === "md" || e === "markdown" || e === "mdx") return "markdown";
   if (e === "csv" || e === "tsv") return "csv";
+  if (JSON_TREE.has(e)) return "json";
+  if (e === "html" || e === "htm") return "html";
   if (IMAGE.has(e)) return "image";
   if (e === "pdf") return "pdf";
   if (VIDEO.has(e)) return "video";
+  if (AUDIO.has(e)) return "audio";
+  if (ARCHIVE.has(e)) return "archive";
+  if (FONT.has(e)) return "font";
   if (BINARY.has(e)) return "binary";
   return "code";
+}
+/** Kinds with a rendered view and a text one, and what each side is called (the head's Preview / Source switch). */
+export function viewModes(kind: ViewerKind, name = ""): { view: string; viewTitle: string } | null {
+  switch (kind) {
+    case "markdown": return { view: "Preview", viewTitle: "Rendered Markdown" };
+    case "csv": return { view: "Table", viewTitle: "Sortable table" };
+    case "json": return { view: "Tree", viewTitle: "Collapsible tree" };
+    case "html": return { view: "Preview", viewTitle: "The page, sandboxed: no scripts, nothing fetched" };
+    case "image": return ext(name) === "svg" ? { view: "Picture", viewTitle: "The drawing" } : null;
+    default: return null;
+  }
+}
+/** Kinds whose view is drawn from the file's text (loaded through `files.load`), not from its bytes. */
+export function isTextKind(kind: ViewerKind): boolean {
+  return kind === "code" || kind === "markdown" || kind === "csv" || kind === "json";
 }
 /** The Backplane tab a design file hands off to ("" for none). */
 export function handoffOf(name: string): { kind: string; label: string } | null {
@@ -53,7 +79,7 @@ export function languageOf(path: string): string {
     case "py": case "pyi": return "python";
     case "ts": case "tsx": case "mts": case "cts": return "typescript";
     case "js": case "jsx": case "mjs": case "cjs": return "javascript";
-    case "json": case "jsonc": case "json5": case "kicad_pro": case "kicad_prl": case "ipynb": return "json";
+    case "json": case "jsonc": case "json5": case "kicad_pro": case "kicad_prl": case "ipynb": case "geojson": case "webmanifest": case "map": return "json";
     case "md": case "markdown": case "mdx": return "markdown";
     case "c": case "h": case "cc": case "cpp": case "cxx": case "hpp": case "hh": case "ino": case "wgsl": case "glsl": case "swift": case "kt": case "java": case "go": return "cpp";
     case "yaml": case "yml": return "yaml";
@@ -80,6 +106,11 @@ export function iconOf(name: string, dir: boolean, open = false): { glyph: strin
     case "image": return { glyph: "◩", tone: "img" };
     case "pdf": return { glyph: "▣", tone: "pdf" };
     case "video": return { glyph: "▶", tone: "vid" };
+    case "audio": return { glyph: "♪", tone: "vid" };
+    case "archive": return { glyph: "▥", tone: "bin" };
+    case "font": return { glyph: "Aa", tone: "doc" };
+    case "json": return { glyph: "{}", tone: "cfg" };
+    case "html": return { glyph: "‹›", tone: "code-html" };
     case "binary": return { glyph: "◌", tone: "bin" };
     default: break;
   }
