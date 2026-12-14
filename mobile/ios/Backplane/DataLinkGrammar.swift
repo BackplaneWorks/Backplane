@@ -10,7 +10,31 @@ func dPathURL(_ p: String) -> URL? { URL(string: dPathScheme + ":" + (p.addingPe
 func dPathFrom(_ u: URL) -> String? {
     if u.scheme == dPathScheme { return String(u.absoluteString.dropFirst(dPathScheme.count + 1)).removingPercentEncoding }
     if u.scheme?.lowercased() == "file" { return dFileURLPath(u.absoluteString) }
+    if u.scheme?.lowercased() == "sandbox" { return dSandboxURLPath(u.absoluteString) }
     return nil
+}
+
+/// Decodes a `sandbox:/...` (or `sandbox:///...`) URL emitted by sandboxed agents into a hub filesystem path.
+func dSandboxURLPath(_ s: String) -> String? {
+    let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard t.count >= 9, t.prefix(8).lowercased() == "sandbox:" else { return nil }
+    var rest = String(t.dropFirst(8))
+    if rest.hasPrefix("//localhost/") { rest = String(rest.dropFirst("//localhost".count)) }
+    else if rest.hasPrefix("///") { rest = String(rest.dropFirst(2)) }
+    var anchor = ""
+    if let hash = rest.firstIndex(of: "#") {
+        let frag = String(rest[rest.index(after: hash)...])
+        rest = String(rest[..<hash])
+        if let r = frag.range(of: "^L\\d{1,6}(?:-L?\\d{1,6})?$", options: .regularExpression) {
+            anchor = "#" + String(frag[r])
+        }
+    }
+    if let q = rest.firstIndex(of: "?") { rest = String(rest[..<q]) }
+    var decoded = rest.removingPercentEncoding ?? rest
+    if decoded.range(of: "^/[A-Za-z]:/", options: .regularExpression) != nil { decoded = String(decoded.dropFirst()) }
+    let isWinAbs = decoded.range(of: "^[A-Za-z]:/", options: .regularExpression) != nil
+    guard !decoded.isEmpty, !decoded.contains("\0"), decoded.hasPrefix("/") || decoded.hasPrefix("~/") || isWinAbs else { return nil }
+    return decoded + anchor
 }
 
 /// Decodes a `file://` URL into a hub filesystem path (preserving `#L<line>` anchors, stripping other fragments/queries and `localhost`).
@@ -78,7 +102,7 @@ func dInlineImageRoute(_ raw: String) -> String? {
 func dIsAbsoluteOrSelfRootedPath(_ raw: String) -> Bool {
     let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     if t.isEmpty { return false }
-    if dShareRoute(t) != nil || dFileURLPath(t) != nil { return true }
+    if dShareRoute(t) != nil || dFileURLPath(t) != nil || dSandboxURLPath(t) != nil { return true }
     if t.hasPrefix("backplane://") { return true }
     if (t.hasPrefix("/") && !t.hasPrefix("//")) || t.hasPrefix("~/") { return true }
     if t.range(of: "^[A-Za-z]:[/\\\\]", options: .regularExpression) != nil || t.hasPrefix("\\\\") { return true }
@@ -159,7 +183,7 @@ func dLinkURL(_ raw: String, allowRelativePaths: Bool = true) -> URL? {
         if let sp = url.firstIndex(of: " ") { url = String(url[..<sp]) }
         url = url.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
     }
-    if let p = dFileURLPath(url) { return dPathURL(p) }
+    if let p = dFileURLPath(url) ?? dSandboxURLPath(url) { return dPathURL(p) }
     if let clean = dShareRoute(url) { return dPathURL(clean) }
     if dIsPathText(url) {
         if !allowRelativePaths && !dIsAbsoluteOrSelfRootedPath(url) { return nil }
@@ -249,17 +273,18 @@ func dWebLink(_ s: [Character], _ i: Int) -> (end: Int, url: URL)? {
     if i > 0, s[i - 1].isLetter || s[i - 1].isNumber { return nil }
     let prefix = i + 8 <= s.count ? String(s[i..<i + 8]).lowercased() : String(s[i...]).lowercased()
     let isFile = prefix.hasPrefix("file://")
+    let isSandbox = i + 9 <= s.count && String(s[i..<i + 9]).lowercased() == "sandbox:/"
     let isWeb = prefix.hasPrefix("http://") || prefix.hasPrefix("https://")
     let isBp = i + 12 <= s.count && String(s[i..<i + 12]) == "backplane://"
-    guard isFile || isWeb || isBp else { return nil }
+    guard isFile || isSandbox || isWeb || isBp else { return nil }
     var e = i; while e < s.count, !s[e].isWhitespace, !"<>\"'".contains(s[e]) { e += 1 }
     while e > i, ".,;:!?)]}*_".contains(s[e - 1]) {
         if s[e - 1] == ")" { let seg = s[i..<e]; if seg.filter({ $0 == "(" }).count >= seg.filter({ $0 == ")" }).count { break } }
         e -= 1
     }
     let raw = String(s[i..<e])
-    if isFile {
-        guard let p = dFileURLPath(raw), let u = dPathURL(p) else { return nil }
+    if isFile || isSandbox {
+        guard let p = isFile ? dFileURLPath(raw) : dSandboxURLPath(raw), let u = dPathURL(p) else { return nil }
         return (e, u)
     }
     guard let u = URL(string: raw) else { return nil }
