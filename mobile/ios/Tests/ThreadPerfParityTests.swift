@@ -18,5 +18,16 @@ check(prependTarget(prevFirstId: "old-1", newIds: ids) == nil, "topmost row need
 check(prependTarget(prevFirstId: "missing", newIds: ids) == nil, "missing row returns nil", prependTarget(prevFirstId: "missing", newIds: ids) ?? "nil")
 check(prependTarget(prevFirstId: nil, newIds: ids) == nil, "nil prev returns nil", prependTarget(prevFirstId: nil, newIds: ids) ?? "nil")
 
+// Verify restoreTarget semantics (matching ThreadScrollAnchor.restoreTarget)
+func restoreTarget(restoringAnchor: Bool, atEnd: Bool, anchorEntryId: String?, entryIds: [String]) -> String? {
+    guard restoringAnchor, !atEnd, let target = anchorEntryId, !target.isEmpty, entryIds.contains(target) else { return nil }
+    return target
+}
+
+check(restoreTarget(restoringAnchor: true, atEnd: false, anchorEntryId: "cur-1", entryIds: ids) == "cur-1", "restoring open thread jumps to saved row", restoreTarget(restoringAnchor: true, atEnd: false, anchorEntryId: "cur-1", entryIds: ids) ?? "nil")
+check(restoreTarget(restoringAnchor: false, atEnd: false, anchorEntryId: "cur-1", entryIds: ids) == nil, "live update while scrolled up must not jump", restoreTarget(restoringAnchor: false, atEnd: false, anchorEntryId: "cur-1", entryIds: ids) ?? "nil")
+check(restoreTarget(restoringAnchor: true, atEnd: true, anchorEntryId: "cur-1", entryIds: ids) == nil, "atEnd disables anchor restore", restoreTarget(restoringAnchor: true, atEnd: true, anchorEntryId: "cur-1", entryIds: ids) ?? "nil")
+check(restoreTarget(restoringAnchor: true, atEnd: false, anchorEntryId: "missing", entryIds: ids) == nil, "missing anchor returns nil", restoreTarget(restoringAnchor: true, atEnd: false, anchorEntryId: "missing", entryIds: ids) ?? "nil")
+
 print("ThreadPerfParityTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

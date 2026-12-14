@@ -1619,6 +1619,7 @@ struct DataThreadView: View {
                 // a tap, as on Android: in a VStack every row appears at once, so an onAppear here would pull the whole history page by page
                 if client.older[id] != nil {
                     Button {
+                        restoringAnchor = false
                         prependAnchor = DataFold.rows(list, running: running).first?.id
                         atEnd = false
                         client.loadOlder(id)
@@ -1658,7 +1659,8 @@ struct DataThreadView: View {
                 .onChange(of: list.first?.id) { _, _ in
                     if let target = ThreadScrollAnchor.prependTarget(prevFirstId: prependAnchor, newIds: DataFold.rows(list, running: running).map(\.id)) {
                         prependAnchor = nil
-                        proxy.scrollTo(target, anchor: .top)
+                        var tx = Transaction(); tx.disablesAnimations = true
+                        withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
                     }
                 }
                 .onChange(of: atEnd) { _, isAtEnd in
@@ -1673,7 +1675,7 @@ struct DataThreadView: View {
                 }
                 .onChange(of: list.last?.id) { _, _ in if atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) } }
                 .onChange(of: list.count) { _, _ in
-                    if !atEnd, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
+                    if let target = ThreadScrollAnchor.restoreTarget(restoringAnchor: restoringAnchor, atEnd: atEnd, anchorEntryId: anchorEntryId, entryIds: list.map(\.id)) {
                         var tx = Transaction(); tx.disablesAnimations = true
                         withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
                     } else if client.pendingAsk.isEmpty, atEnd && !restoringAnchor {
@@ -2511,6 +2513,13 @@ enum ThreadScrollAnchor {
     static func prependTarget(prevFirstId: String?, newIds: [String]) -> String? {
         guard let prev = prevFirstId, !prev.isEmpty, let idx = newIds.firstIndex(of: prev), idx > 0 else { return nil }
         return prev
+    }
+
+    /// Returns the saved row id to jump to on `list.count` updates — only while restoring a thread's
+    /// saved scroll position on open, never during live updates or after "Load Earlier" prepends.
+    static func restoreTarget(restoringAnchor: Bool, atEnd: Bool, anchorEntryId: String?, entryIds: [String]) -> String? {
+        guard restoringAnchor, !atEnd, let target = anchorEntryId, !target.isEmpty, entryIds.contains(target) else { return nil }
+        return target
     }
 }
 
