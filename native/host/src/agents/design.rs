@@ -314,7 +314,7 @@ impl Agents {
         // which KiCad served this call's requests, counted as they are sent (ipc::SERVED, this call's own)
         use crate::files::kicad::ipc::{Served, SERVED};
         let (r, served) = SERVED.scope(std::cell::RefCell::new(Served::default()), async {
-            let r = kedit::run_with_timeouts(&via, path, a, kedit::Timeouts::default(), Some(&spill_dir)).await;
+            let r = kedit::run_with_timeouts(&via, path, a, kedit::Timeouts::from_env(), Some(&spill_dir)).await;
             (r, SERVED.with(|s| s.borrow().word()))
         }).await;
         if kedit::writes(&a["ops"]) {
