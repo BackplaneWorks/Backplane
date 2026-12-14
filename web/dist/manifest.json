@@ -968,7 +968,7 @@
     "web/src/browser-mode/ai-bridge.ts": "a52af153d1464024d9948783e72c7e72e2c3a87c887468343205c3dc06aac9de",
     "web/src/browser-mode/opfs.ts": "4f9138820dbf01477d10b1fd8b57c68ea6820eb92c78701609891ac11352a92e",
     "web/src/browser-mode/pcbjam-bridge.ts": "55063037d222dfe2b9228241a9b73bf6611edb6544f342c7e05306e4625bb0ed",
-    "web/src/browser-mode/solidcraft-wasm.ts": "042a393028d422ce61c6632afe24937e07fc7b7354740a8f1aff1ce793282d50",
+    "web/src/browser-mode/solidcraft-wasm.ts": "18ad7ea0cbd4fd7635286ef1b4ac4a66a68e57d933c6513e486cfa1dbff7fce2",
     "web/src/browser-mode/wasm-core.ts": "31a854f1c2e6c314e3fa68b29eaa3ee6bd5a79c4762e7afd36bfac488f8fa161",
     "web/src/browser-mode/wasm.css": "5427b603dedfb73e0a9c0fd550cc142e9d8bf4ae97478b8caed1bc3cf8f90c44",
     "web/src/budget-notice.ts": "8eae86b5b53bd130b6616b8c9cc7680f8df0515276addd03859f69740fdc4e7c",
@@ -1146,7 +1146,7 @@
     "assets/wasm.js": {
       "bytes": 123887,
       "gzipBytes": 37536,
-      "sha256": "c26d7ff8d8a2c975bc3a84c5a447dc6928306835d43a101861f6ac411db7ba57"
+      "sha256": "50f76d85e9ff64e8e642f442fc57b54daadd093ac37e1d8ce9c094ea9a872980"
     },
     "assets/xterm.css": {
       "bytes": 5559,

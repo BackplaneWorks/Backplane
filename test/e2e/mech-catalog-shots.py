@@ -92,7 +92,7 @@ def main():
     ap.add_argument("--src", required=True)
     ap.add_argument("--port", type=int, default=3887)
     ap.add_argument("--display", type=int, default=83)
-    ap.add_argument("--solidcraft", default=os.path.expanduser("~/.backplane-gpui-fresh/home/solidcraft/0.56.0/bin"))
+    ap.add_argument("--solidcraft", default=os.path.expanduser("~/.backplane-gpui-fresh/home/solidcraft/0.64.0/bin"))
     ap.add_argument("--keep-projects", action="store_true", help="reuse OUT's project copies")
     ap.add_argument("--primary", default="mech/v2_hd_assembly.sc", help="the copy's .backplane.json mech (\"\" for the catalog's own default)")
     a = ap.parse_args()
