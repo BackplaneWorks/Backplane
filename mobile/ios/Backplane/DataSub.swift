@@ -9,6 +9,8 @@ extension EnvironmentValues { var dataSubThread: String { get { self[DataSubThre
 struct DataSubView: View {
     @Bindable var client: DataClient
     let route: DSubRoute
+    @State private var atEnd = true
+    @State private var userScrolling = false
     private var v: DSubView? { client.subView.flatMap { $0.key == route.key && $0.thread == route.thread ? $0 : nil } }
     private var threadTitle: String { client.threads.first { $0.id == route.thread }?.title ?? Tr.k("ios.sub.thread") }
     var body: some View {
@@ -34,9 +36,15 @@ struct DataSubView: View {
                         Color.clear.frame(height: 1).id("sub.end")
                     }.padding(.horizontal, 14).padding(.vertical, 8)
                 }
+                .modifier(DStick(atEnd: $atEnd, userScrolling: $userScrolling, initialAnchorBottom: true))
                 .accessibilityIdentifier("data.sub.list")
-                // live: each new step is followed (the view opens at its newest)
-                .onChange(of: v?.entries.count ?? 0) { _, _ in withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("sub.end", anchor: .bottom) } }
+                // live: each new step is followed only while the reader is at the end (never fights upward scroll)
+                .onChange(of: v?.entries.count ?? 0) { _, _ in
+                    if ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: false) {
+                        var tx = Transaction(); tx.disablesAnimations = true
+                        withTransaction(tx) { proxy.scrollTo("sub.end", anchor: .bottom) }
+                    }
+                }
                 .onAppear { proxy.scrollTo("sub.end", anchor: .bottom) }
             }
         }

@@ -112,6 +112,8 @@ run home-model HomeModelTests.swift "" HomeModel.swift
 run diff-model DiffModelTests.swift "" DiffModel.swift
 run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.swift
 run composer-sizing ComposerSizingTests.swift "" ComposerSizing.swift
+run thread-scroll-logic ThreadScrollLogicTests.swift "" ThreadScrollLogic.swift
+run connect-lifecycle ConnectLifecycleTests.swift "" ConnectLifecycle.swift
 run snapshot-store SnapshotStoreTests.swift "" SnapshotStore.swift DataModels.swift HomeModel.swift WireJSON.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 
 wait
