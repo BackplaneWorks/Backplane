@@ -12,6 +12,7 @@ use std::{collections::{HashMap, HashSet}, path::PathBuf};
 #[cfg(target_os = "linux")]
 mod xdnd;
 pub mod video;
+pub mod inspect;
 mod picture;
 /// The drag out of a Files row, per platform.
 mod drag {
@@ -133,6 +134,8 @@ pub struct FilesUi {
     git_asked: u64,
     /// The video playing in the pane (filesui/video.rs), over the list.
     pub video: Option<video::Video>,
+    /// Rich inspectors (CSV/TSV table, JSON tree, archive contents, hex/ASCII fallback).
+    pub inspect: inspect::InspectState,
     /// The tree: folders open in place (their project paths) and their rows as the hub listed them (`files.tree`).
     /// The video picture's box as laid out (the frame is fitted into it).
     pub video_box: ScrollHandle,
@@ -380,7 +383,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let open = viewer["open"].as_str().unwrap_or("").to_string();
     if open == "files" {
         let dir = cur_dir(super::tile_pages::focused_files(&this.data["thread"]));
-        if dir != this.screens.files.dir { this.screens.files.dir = dir; this.screens.files.sel = None; this.screens.files.menu = None; this.screens.files.mode = Mode::Browse; this.screens.files.video = None;
+        if dir != this.screens.files.dir { this.screens.files.dir = dir; this.screens.files.sel = None; this.screens.files.menu = None; this.screens.files.mode = Mode::Browse; this.screens.files.video = None; this.screens.files.inspect.binary = None;
             if let Some(f) = this.screens.files.filter.clone() { f.update(cx, |i, cx| i.set(String::new(), cx)); } }
     }
     let file = viewer["file"].clone();
@@ -664,6 +667,10 @@ pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Co
             } else if is_video(&r.label) && !this.screens.files.far {
                 // a render or a clip plays in the pane from frames the hub decodes (filesui/video.rs); the system player is one press away there
                 let rel = if r.value.is_empty() { join(&dir, &r.label) } else { r.value.clone() }; this.screens.files.status.clear(); video::open(this, &rel, i, cx)
+            } else if !r.down.is_empty() {
+                let rel = if r.value.is_empty() { join(&dir, &r.label) } else { r.value.clone() };
+                this.screens.files.status.clear();
+                inspect::open_binary(this, &rel, &r.label, &r.down, cx);
             } else { say(this, tf("gpui.b.files.no.preview", &[("name", r.label.into())]), cx) }
         },
         Do::Up => { let _ = this.tx.try_send(Command::Action("fm-up".into(), String::new())); }
@@ -798,6 +805,9 @@ pub(super) fn files_tools(cx: &Context<Backplane>, files: &Value) -> Vec<super::
 }
 
 pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value, ui: &FilesUi, bar: Option<AnyElement>) -> AnyElement {
+    if let Some(doc) = ui.inspect.binary.as_ref() {
+        return inspect::binary_page(cx, light, doc, &ui.inspect.scroll, div().into_any_element());
+    }
     let standalone = bar.is_some();
     let c = |n: &str| theme::color(light, n);
     let q = ui.filter.as_ref().map(|f| f.read(cx).content.to_string()).unwrap_or_default();
@@ -1011,6 +1021,11 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
         bar = bar.child(pages);
     }
     let doc_ok = open == "text" && ui.doc.is_some();
+    let rel_name = viewer["file"]["rel"].as_str().unwrap_or("");
+    let is_json_doc = doc_ok && inspect::is_json(rel_name);
+    if is_json_doc {
+        bar = bar.child(inspect::mode_toggle(cx, light, "Tree", ui.inspect.structured));
+    }
     if doc_ok { if let Some(d) = ui.doc.as_ref() { for t in super::codeedit::tools(cx, light, d, ui.far) { bar = bar.child(t); } } }
     let bar = bar.child(actions);
     let failure = |why:&str| {
@@ -1052,6 +1067,11 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
     let body: AnyElement = match open {
         "text" if doc_ok => {
             let d = ui.doc.as_ref().unwrap();
+            if is_json_doc && ui.inspect.structured && matches!(d.load, super::codeedit::Load::Ready) {
+                let text = d.ed.read(cx).content.to_string();
+                let body = inspect::json_view(cx, light, &text, &ui.inspect.collapsed, &ui.inspect.scroll);
+                return preview.child(bar).child(div().flex_1().min_h_0().child(body)).into_any_element();
+            }
             let rendered = (d.view == super::codeedit::View::Rendered && viewer["file"]["blocks"].as_array().map_or(false, |b| !b.is_empty())).then(|| {
                 let blocks: Vec<Value> = viewer["file"]["blocks"].as_array().cloned().unwrap_or_default();
                 let parsed = super::md::parse(&blocks);
