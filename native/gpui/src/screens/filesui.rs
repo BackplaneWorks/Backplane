@@ -1024,7 +1024,7 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
     let rel_name = viewer["file"]["rel"].as_str().unwrap_or("");
     let is_json_doc = doc_ok && inspect::is_json(rel_name);
     if is_json_doc {
-        bar = bar.child(inspect::mode_toggle(cx, light, "Tree", ui.inspect.structured));
+        bar = bar.child(inspect::mode_toggle(cx, light, ui.inspect.structured));
     }
     if doc_ok { if let Some(d) = ui.doc.as_ref() { for t in super::codeedit::tools(cx, light, d, ui.far) { bar = bar.child(t); } } }
     let bar = bar.child(actions);
