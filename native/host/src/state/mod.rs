@@ -166,6 +166,11 @@ pub struct State {
     /// used by their "Move to project..." menus may have changed.
     #[serde(skip)]
     pub chats_rev: u64,
+    /// Fine-grained monotonic counter bumped only when state read by `usage_and_chip` or `project_usage`
+    /// (`tok.*`, `usage.*`, `turn.*`, `budget.*`, `limits.*`, `task.budget.*`, `allowance.*`,
+    /// `accounts.inventory`, `uber.bot`, `mail.on`, `thread.parent.*`, thread model/turn/tasks/mems/queue) changes.
+    #[serde(skip)]
+    pub usage_rev: u64,
 }
 
 fn is_enrich_setting(k: &str) -> bool {
@@ -340,7 +345,9 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "ask.sel.",
         "plan.once.",
         "plan.ask.once.",
-        "limit.claude.",
+        "limit.",
+        "limits.",
+        "task.budget.",
         "skills.",
         "mcp.",
         "room.heard.",
@@ -349,8 +356,89 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "autosettle.audience.",
         "summary.at.",
         "turn.from.",
+        "mail.private.done.",
+        "mail.private.tell.",
+        "mail.private.said.",
+        "mail.private.handed.",
+        "mail.private.note.",
+        "mail.private.told.",
+        "mail.private.input.",
+        "mail.push.",
+        "stopped.",
+        "failed.",
+        "stop.",
+        "fail.",
+        "effort:",
+        "launched.",
+        "probe:",
+        "layout:",
+        "halt.",
+        "review.ro.",
+        "fork.",
+        "thread.config.hold.",
+        "watchdog.",
+        "star.nudge.",
+        "notify.",
+        "buy.",
+        "order.quote.",
+        "order.pick.",
+        "bot.tools.",
+        "machine.",
+        "eda.project.",
+        "telemetry.",
+        "update.",
+        "onboard.",
     ];
     !NON_SIDEBAR_PREFIXES.iter().any(|p| k.starts_with(p))
+}
+
+#[inline]
+fn setting_affects_usage(k: &str) -> bool {
+    k.starts_with("usage.")
+        || k.starts_with("tok.")
+        || k.starts_with("turn.")
+        || k.starts_with("budget.")
+        || k.starts_with("limits.")
+        || k.starts_with("task.budget.")
+        || k.starts_with("allowance.")
+        || k.starts_with("thread.parent.")
+        || matches!(k, "accounts.inventory" | "uber.bot" | "mail.on")
+}
+
+#[inline]
+fn event_affects_usage(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "ActivityLogged"
+            | "MessagePosted"
+            | "RoomPosted"
+            | "LockChanged"
+            | "SettingSet"
+            | "TodosSet"
+            | "TodosChanged"
+            | "AskOpened"
+            | "AskClosed"
+            | "WorkSet"
+            | "ThreadSnoozed"
+            | "ThreadOrdered"
+            | "ProjectOrdered"
+            | "ThreadRenamed"
+            | "ThreadPinned"
+            | "ThreadUnpinned"
+            | "ThreadSettled"
+            | "ThreadUnsettled"
+            | "ThreadArchived"
+            | "ThreadUnarchived"
+            | "ThreadMerged"
+            | "ThreadForked"
+            | "ThreadLaunched"
+            | "RunSet"
+            | "RoomSet"
+            | "RoomDeleted"
+            | "ProjectCreated"
+            | "ProjectRenamed"
+            | "ProjectRemoved"
+    )
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -491,6 +579,7 @@ impl State {
         self.join_rev = self.join_rev.wrapping_add(1);
         self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
         self.ref_rev = self.ref_rev.wrapping_add(1);
+        self.usage_rev = self.usage_rev.wrapping_add(1);
     }
     #[inline]
     fn sync_pebble_thread(&mut self, id: &str) {
@@ -613,6 +702,9 @@ impl State {
         if setting_affects_ref(k) {
             self.ref_rev = self.ref_rev.wrapping_add(1);
         }
+        if setting_affects_usage(k) {
+            self.usage_rev = self.usage_rev.wrapping_add(1);
+        }
     }
     fn get(&self, k: &str, d: &str) -> String { self.settings.get(k).cloned().unwrap_or_else(|| d.to_string()) }
     /// Settings entries whose key starts with `prefix`, in sorted key order (O(log N + K), zero allocation).
@@ -661,6 +753,9 @@ impl State {
                 }
                 if event_affects_ref(kind) {
                     self.ref_rev = self.ref_rev.wrapping_add(1);
+                }
+                if event_affects_usage(kind) {
+                    self.usage_rev = self.usage_rev.wrapping_add(1);
                 }
                 true
             }

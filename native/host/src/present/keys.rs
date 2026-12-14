@@ -612,14 +612,90 @@ pub fn picker_agents_of(text: Option<&str>) -> (Option<Arc<Value>>, Value) {
 }
 
 /// The Context panel for a thread (present/tokstats.rs `usage`), read from its settings; a bot's chat with what feeds its turns and its lanes.
+#[inline]
+fn tokstats_ago_next_change(now: u64, at: u64) -> u64 {
+    if at == 0 || now < at {
+        return now.saturating_add(1);
+    }
+    let s = now - at;
+    if s < 90 {
+        at.saturating_add(90)
+    } else if s < 5400 {
+        let k = (s + 30) / 60 + 1;
+        at.saturating_add((k * 60 - 30).min(5400))
+    } else if s < 129_600 {
+        let k = (s + 1800) / 3600 + 1;
+        at.saturating_add((k * 3600 - 1800).min(129_600))
+    } else {
+        let k = (s + 43_200) / 86_400 + 1;
+        at.saturating_add(k * 86_400 - 43_200)
+    }
+}
+
+struct UsageCacheEntry {
+    st_ptr: usize,
+    usage_rev: u64,
+    settings_len: usize,
+    threads_len: usize,
+    mems_len: usize,
+    id: String,
+    valid_from: u64,
+    valid_until: u64,
+    usage: Value,
+    chip: String,
+}
+
+static USAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<UsageCacheEntry>>> =
+    std::sync::LazyLock::new(Default::default);
+const USAGE_CACHE_CAP: usize = 32;
+
+struct ProjectUsageCacheEntry {
+    st_ptr: usize,
+    usage_rev: u64,
+    settings_len: usize,
+    threads_len: usize,
+    pid: String,
+    value: Value,
+}
+
+static PROJECT_USAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<ProjectUsageCacheEntry>>> =
+    std::sync::LazyLock::new(Default::default);
+const PROJECT_USAGE_CACHE_CAP: usize = 16;
+
 pub fn usage(st: &State, id: &str, now: u64) -> Value {
     usage_and_chip(st, id, now).0
 }
 /// Combined `usage` + `tok_chip` sharing a single `task_tree(st, id)` traversal, single `tok` prefix,
-/// single `tv_sum` / `mix` assembly, and single `accounts.inventory` JSON parse.
+/// single `tv_sum` / `mix` assembly, and single `accounts.inventory` JSON parse, with bounded caching
+/// keyed on `(st_ptr, usage_rev, id)` and exact `ago`/day validity bounds.
 pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     use super::tokstats as ts;
     let Some(t) = st.threads.get(id) else { return (Value::Null, String::new()) };
+    let st_ptr = st as *const State as usize;
+    let usage_rev = st.usage_rev;
+    let settings_len = st.settings.len();
+    let threads_len = st.threads.len();
+    let mems_len = st.ext.mems.len();
+    if let Ok(mut cache) = USAGE_CACHE.lock() {
+        if let Some(pos) = cache.iter().position(|e| {
+            e.st_ptr == st_ptr
+                && e.usage_rev == usage_rev
+                && e.settings_len == settings_len
+                && e.threads_len == threads_len
+                && e.mems_len == mems_len
+                && e.id == id
+                && now >= e.valid_from
+                && now < e.valid_until
+        }) {
+            let last = cache.len() - 1;
+            if pos != last {
+                let e = cache.remove(pos);
+                cache.push(e);
+            }
+            let hit = cache.last().unwrap();
+            return (hit.usage.clone(), hit.chip.clone());
+        }
+    }
     let mut kbuf = String::with_capacity(64);
     let get_s = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
     let get_p = |buf: &mut String, pre: &str, suf: &str| -> &str {
@@ -672,9 +748,25 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         chip_tv_sum = ts::tv_sum(&[self_tv]);
         chip_mix_ref = self_mix;
     } else {
-        let kid_tvs: Vec<&str> = kids.iter().map(|k| st.settings.get(&format!("{tok}t.{k}")).map(String::as_str).unwrap_or("")).collect();
+        let mut kid_tvs: Vec<&str> = Vec::with_capacity(kids.len());
+        let mut kid_mix_buf = String::new();
+        for k in &kids {
+            kbuf.clear();
+            kbuf.push_str(tok);
+            kbuf.push_str("t.");
+            kbuf.push_str(k);
+            kid_tvs.push(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or(""));
+            kbuf.clear();
+            kbuf.push_str(tok);
+            kbuf.push_str("tm.");
+            kbuf.push_str(k);
+            if let Some(m) = st.settings.get(kbuf.as_str()).map(String::as_str).filter(|m| !m.is_empty()) {
+                if !kid_mix_buf.is_empty() { kid_mix_buf.push('\n'); }
+                kid_mix_buf.push_str(m);
+            }
+        }
         kid_tv_sum = ts::tv_sum(&kid_tvs);
-        kid_mix = kids.iter().map(|k| st.settings.get(&format!("{tok}tm.{k}")).map(String::as_str).unwrap_or("")).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n");
+        kid_mix = kid_mix_buf;
         let chip_tvs: Vec<&str> = std::iter::once(self_tv).chain(kid_tvs.iter().copied()).collect();
         chip_tv_sum = ts::tv_sum(&chip_tvs);
         chip_mix_ref = match (self_mix.is_empty(), kid_mix.is_empty()) {
@@ -719,6 +811,48 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     } else { Value::Null };
     if !b.is_null() { out["budget"] = b; }
     let chip = ts::chip_with_prices(usage_s, &chip_tv_sum, &lv, chip_mix_ref, Some(&crate::agents::prices::estimate));
+    let valid_until = if now == 0 {
+        1
+    } else {
+        let mut vu = (now / 86_400 + 1).saturating_mul(86_400);
+        let cap = |vu: &mut u64, at: u64| {
+            if at > 0 {
+                let nc = tokstats_ago_next_change(now, at);
+                if nc > now && nc < *vu { *vu = nc; }
+            }
+        };
+        if let Some(at) = last_s.split('/').nth(6).and_then(|s| s.parse::<u64>().ok()) {
+            cap(&mut vu, at);
+        }
+        if !ring_s.is_empty() {
+            for tok_item in ring_s.split_whitespace() {
+                if let Some(at) = tok_item.split('/').nth(3).and_then(|s| s.parse::<u64>().ok()) {
+                    cap(&mut vu, at);
+                }
+            }
+        }
+        cap(&mut vu, sess.began);
+        cap(&mut vu, sess.handed);
+        vu.max(now.saturating_add(1))
+    };
+    if let Ok(mut cache) = USAGE_CACHE.lock() {
+        cache.retain(|e| !(e.st_ptr == st_ptr && e.id == id));
+        if cache.len() >= USAGE_CACHE_CAP {
+            cache.remove(0);
+        }
+        cache.push(UsageCacheEntry {
+            st_ptr,
+            usage_rev,
+            settings_len,
+            threads_len,
+            mems_len,
+            id: id.to_string(),
+            valid_from: now,
+            valid_until,
+            usage: out.clone(),
+            chip: chip.clone(),
+        });
+    }
     (out, chip)
 }
 /// An account's name for the panel: a saved account's label, else the CLI's own login
@@ -751,10 +885,64 @@ pub fn tok_chip(st: &State, id: &str) -> String {
 /// (they are threads of the same project), deleted ones too (their turns were paid for), at the epoch the thread panels read.
 pub fn project_usage(st: &State, pid: &str) -> Value {
     if pid.is_empty() { return Value::Null }
-    let get = |k: String| st.settings.get(&k).map(String::as_str).unwrap_or("");
-    let tok = { let ep = format!("{}{}", get("tok.epoch".into()), get("tok.recount".into())); if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") } };
-    let mixes: Vec<&str> = st.threads.iter().filter(|(_, t)| t.project == pid).map(|(id, _)| get(format!("{tok}tm.{id}"))).filter(|m| !m.is_empty()).collect();
-    super::tokstats::project(&mixes, Some(&crate::agents::prices::estimate))
+    let st_ptr = st as *const State as usize;
+    let usage_rev = st.usage_rev;
+    let settings_len = st.settings.len();
+    let threads_len = st.threads.len();
+    if let Ok(mut cache) = PROJECT_USAGE_CACHE.lock() {
+        if let Some(pos) = cache.iter().position(|e| {
+            e.st_ptr == st_ptr
+                && e.usage_rev == usage_rev
+                && e.settings_len == settings_len
+                && e.threads_len == threads_len
+                && e.pid == pid
+        }) {
+            let last = cache.len() - 1;
+            if pos != last {
+                let e = cache.remove(pos);
+                cache.push(e);
+            }
+            return cache.last().unwrap().value.clone();
+        }
+    }
+    let get_s = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
+    let tok_ep = get_s("tok.epoch");
+    let tok_rc = get_s("tok.recount");
+    let tok_owned: String;
+    let tok: &str = if tok_ep.is_empty() && tok_rc.is_empty() {
+        "tok."
+    } else {
+        tok_owned = format!("tok.{tok_ep}{tok_rc}.");
+        tok_owned.as_str()
+    };
+    let mut kbuf = String::with_capacity(tok.len() + 3 + 32);
+    let mut mixes: Vec<&str> = Vec::new();
+    for (id, t) in &st.threads {
+        if t.project != pid { continue; }
+        kbuf.clear();
+        kbuf.push_str(tok);
+        kbuf.push_str("tm.");
+        kbuf.push_str(id);
+        if let Some(m) = st.settings.get(kbuf.as_str()).map(String::as_str).filter(|m| !m.is_empty()) {
+            mixes.push(m);
+        }
+    }
+    let val = super::tokstats::project(&mixes, Some(&crate::agents::prices::estimate));
+    if let Ok(mut cache) = PROJECT_USAGE_CACHE.lock() {
+        cache.retain(|e| !(e.st_ptr == st_ptr && e.pid == pid));
+        if cache.len() >= PROJECT_USAGE_CACHE_CAP {
+            cache.remove(0);
+        }
+        cache.push(ProjectUsageCacheEntry {
+            st_ptr,
+            usage_rev,
+            settings_len,
+            threads_len,
+            pid: pid.to_string(),
+            value: val.clone(),
+        });
+    }
+    val
 }
 /// The threads a thread delegated tasks to or started as its subthreads (`thread.parent.<id>`), and theirs, every one once (at most 500).
 /// Dec 5: a lead that ran its work in subthreads (no task) showed $293 of a $2,113 job: subthreads count as tasks do.

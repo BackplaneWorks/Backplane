@@ -474,7 +474,7 @@ impl Hub {
             hub_key: std::path::PathBuf,
             policy_rev: u64,
             store_fallback: usize,
-            info_ptr: usize,
+            enrich_info_gen: u64,
             mirror_gen: u64,
             bot_name: Option<String>,
             at: std::time::Instant,
@@ -485,32 +485,29 @@ impl Hub {
             conflicts: Option<(Value, String)>,
         }
         static ENRICH_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<EnrichCached>>> = std::sync::LazyLock::new(Default::default);
-        const ENRICH_TTL: std::time::Duration = std::time::Duration::from_millis(1000);
+        const ENRICH_TTL: std::time::Duration = std::time::Duration::from_millis(5000);
 
-        let me = self.arc();
-        let info_arc = self.info_arc();
-        let info_ptr = Arc::as_ptr(&info_arc) as usize;
+        let enrich_info_gen = self.enrich_info_gen();
         let mirror_gen = self.mirrors().generation();
         let policy = crate::statehost::policy_of(self);
         let policy_rev = policy.as_ref().map_or(0, |p| p.enrich_rev());
         let store_fallback = if policy_rev == 0 { self.store.len() } else { 0 };
-        let bot_name = o.get("bots")
+        let bot_name_ref: Option<&str> = o.get("bots")
             .and_then(Value::as_array)
             .and_then(|bs| bs.first())
             .and_then(|b| b["name"].as_str())
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| snap.and_then(|s| s.first_bot_name.clone()));
-        let hub_key = self.store.path().to_path_buf();
+            .or_else(|| snap.and_then(|s| s.first_bot_name.as_deref()));
+        let hub_path = self.store.path();
         {
             let cache = ENRICH_CACHE.lock().unwrap();
             if let Some(hit) = cache.iter().find(|c| {
-                c.hub_key == hub_key
+                c.hub_key.as_path() == hub_path
                     && c.policy_rev == policy_rev
                     && c.store_fallback == store_fallback
-                    && c.info_ptr == info_ptr
+                    && c.enrich_info_gen == enrich_info_gen
                     && c.mirror_gen == mirror_gen
-                    && c.bot_name == bot_name
+                    && c.bot_name.as_deref() == bot_name_ref
                     && c.at.elapsed() < ENRICH_TTL
             }) {
                 o.insert("home".into(), hit.home.clone());
@@ -526,6 +523,11 @@ impl Hub {
                 return;
             }
         }
+
+        let me = self.arc();
+        let info_arc = self.info_arc();
+        let bot_name = bot_name_ref.map(str::to_string);
+        let hub_key = hub_path.to_path_buf();
 
         let page_data = crate::net::start::peering().map(|p| crate::net::machinespage::with_presence(self, p.page_data()));
         // Snapshot all `lean_keeps` settings needed by `home`, `machinespage`, `presence`, and `second_machine_prompt`
@@ -614,7 +616,7 @@ impl Hub {
                 hub_key,
                 policy_rev,
                 store_fallback,
-                info_ptr,
+                enrich_info_gen,
                 mirror_gen,
                 bot_name,
                 at: std::time::Instant::now(),

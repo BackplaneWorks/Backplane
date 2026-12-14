@@ -293,6 +293,7 @@ pub struct ViewBotsMeta {
 #[derive(Clone)]
 pub(crate) struct ViewMetaCached {
     world_seen: usize,
+    enrich_rev: u64,
     mirror_gen: u64,
     conflict_uid: String,
     here_name: String,
@@ -301,17 +302,21 @@ pub(crate) struct ViewMetaCached {
 pub async fn view_meta(hub: &Arc<Hub>, conflict_uid: &str, here_name: &str) -> ViewBotsMeta {
     if let Some(b) = of(hub) {
         let mirror_gen = hub.mirrors().generation();
+        let enrich_rev = crate::statehost::policy_of(hub).map_or(0, |p| p.enrich_rev());
         let store_len = hub.store.len();
         let seen_now = b.world_seen_now();
-        if store_len <= seen_now {
-            if let Some(hit) = b.view_meta_cache.lock().unwrap().as_ref().filter(|c| {
-                c.world_seen == seen_now
-                    && c.mirror_gen == mirror_gen
-                    && c.conflict_uid == conflict_uid
-                    && c.here_name == here_name
-            }) {
-                return hit.meta.clone();
-            }
+        let cache_valid = |c: &ViewMetaCached| {
+            c.mirror_gen == mirror_gen
+                && c.conflict_uid == conflict_uid
+                && c.here_name == here_name
+                && if enrich_rev != 0 {
+                    c.enrich_rev == enrich_rev
+                } else {
+                    store_len <= seen_now && c.world_seen == seen_now
+                }
+        };
+        if let Some(hit) = b.view_meta_cache.lock().unwrap().as_ref().filter(|c| cache_valid(c)) {
+            return hit.meta.clone();
         }
         let (seen, has_local_uber, local_named, conflicts) = {
             let w = b.world_read().await;
@@ -335,6 +340,7 @@ pub async fn view_meta(hub: &Arc<Hub>, conflict_uid: &str, here_name: &str) -> V
         let meta = ViewBotsMeta { has_local_uber, uber_named, conflicts };
         *b.view_meta_cache.lock().unwrap() = Some(ViewMetaCached {
             world_seen: seen,
+            enrich_rev,
             mirror_gen,
             conflict_uid: conflict_uid.to_string(),
             here_name: here_name.to_string(),
