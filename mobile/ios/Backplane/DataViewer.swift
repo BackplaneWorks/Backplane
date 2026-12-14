@@ -2101,6 +2101,7 @@ struct DataFilePreview: View {
     let close: () -> Void
     @State private var data: Data?
     @State private var failed = false
+    @State private var previewHTML = false
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -2113,6 +2114,11 @@ struct DataFilePreview: View {
                     .frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("data.preview.back")
                 Spacer()
+                if let d = data, line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
+                    Button(previewHTML ? Tr.t("Source") : Tr.t("Preview")) { previewHTML.toggle() }
+                        .buttonStyle(DButton(primary: !previewHTML, compact: true))
+                        .accessibilityIdentifier("data.preview.html.toggle")
+                }
                 // the file itself, to keep or open in another app (docs/file-links.md: the Files tab's Download, `/files/get`)
                 Button(Tr.t("Download")) { DDownloads.shared.project(thread: thread.id, path: path) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("data.preview.download")
                 // the OS share sheet with the file itself (Open in / Share)
@@ -2126,15 +2132,25 @@ struct DataFilePreview: View {
                     DPictureView(image: dec.image, animated: dec.animated, contentMode: .fit).padding(8).accessibilityIdentifier("data.preview.image")
                 }
                 else if ext(path) == "pdf" { DataPDFView(data: d).accessibilityIdentifier("data.preview.pdf") }
+                else if previewHTML, line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
+                    DataHTMLReportView(html: DHTMLReportPreview.isolatedHTML(from: d)).accessibilityIdentifier("data.preview.html")
+                }
                 else if d.count < 200_000, !d.contains(0) {
                     let t = String(decoding: d, as: UTF8.self)
                     if line > 0 { DataLinedText(text: t, line: line).accessibilityIdentifier("data.preview.text") }
                     else { DataQuickEdit(client: client, thread: thread, path: path, initial: t) }
+                } else if line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
+                    VStack(spacing: 12) {
+                        Text(Tr.ios_preview_none(size: sizeText(d.count))).foregroundStyle(.secondary)
+                        Button(Tr.t("Preview")) { previewHTML = true }
+                            .buttonStyle(DButton(primary: true))
+                            .accessibilityIdentifier("data.preview.html.open")
+                    }.padding(24)
                 } else { Text(Tr.ios_preview_none(size: sizeText(d.count))).foregroundStyle(.secondary).padding(16) }
             } else { ProgressView().padding(24) }
             Spacer(minLength: 0)
         }
-        .task(id: path) { data = nil; failed = false; data = await client.fileBytes(thread.id, path); failed = data == nil }
+        .task(id: path) { data = nil; failed = false; previewHTML = false; data = await client.fileBytes(thread.id, path); failed = data == nil }
     }
 }
 /// A file with its line numbers, scrolled to the line a link named and that line marked.
@@ -2161,6 +2177,37 @@ struct DataPDFView: UIViewRepresentable {
     let data: Data
     func makeUIView(context: Context) -> PDFView { let v = PDFView(); v.autoScales = true; v.document = PDFDocument(data: data); return v }
     func updateUIView(_ v: PDFView, context: Context) {}
+}
+
+/// Isolated WKWebView for self-contained HTML reports (non-persistent data store, opaque origin, CSP-restricted, no outbound navigation) (#2433).
+struct DataHTMLReportView: UIViewRepresentable {
+    let html: String
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
+        cfg.allowsInlineMediaPlayback = true
+        cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
+        let v = WKWebView(frame: .zero, configuration: cfg)
+        v.navigationDelegate = context.coordinator
+        v.isOpaque = false
+        v.backgroundColor = .clear
+        context.coordinator.loadedHTML = html
+        v.loadHTMLString(html, baseURL: nil)
+        return v
+    }
+    func updateUIView(_ v: WKWebView, context: Context) {
+        if context.coordinator.loadedHTML != html {
+            context.coordinator.loadedHTML = html
+            v.loadHTMLString(html, baseURL: nil)
+        }
+    }
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var loadedHTML = ""
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(DHTMLReportPreview.allowsNavigation(url: navigationAction.request.url) ? .allow : .cancel)
+        }
+    }
 }
 
 // Browser: the page's newest frame; once the person has the page a tap clicks, a drag scrolls and the key field types (BrowserInput.swift)
