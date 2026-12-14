@@ -462,6 +462,10 @@ impl PlotSlots {
         self.slots.values_mut()
     }
 
+    pub fn mounted_cards(&self) -> Vec<plot::Card> {
+        self.slots.values().filter_map(|pv| pv.card.clone()).collect()
+    }
+
     fn slot(&mut self, id: usize) -> &mut plotview::PlotView {
         self.slots.entry(id).or_insert_with(|| plotview::PlotView { measure: self.measure, ..Default::default() })
     }
