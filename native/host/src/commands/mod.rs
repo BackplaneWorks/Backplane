@@ -173,19 +173,21 @@ impl RpcHandler for Commands {
                             let m = hub.model().await;
                             (m.threads.get(th_raw).map(|t| t.provider.clone()).unwrap_or_default(), m.count(th_raw))
                         };
+                        entries_bounded = Some((th_raw, to));
                         if method == "thread.provider" && cur_provider == to {
-                            entries_bounded = Some((th_raw, to));
                             Ctx::default()
                         } else {
                             let seen: usize = hub.setting(&format!("seen.{th_raw}.{to}")).await.and_then(|v| v.parse().ok()).unwrap_or(0);
                             if seen > 0 {
-                                entries_bounded = Some((th_raw, to));
                                 let missed = count.saturating_sub(seen);
                                 if missed == 0 { Ctx::default() } else { entries_upto(hub, th_raw, missed.saturating_add(16)).await }
                             } else {
-                                entries_of(hub, th_raw).await
+                                entries_for_handoff(hub, th_raw, usize::MAX).await
                             }
                         }
+                    }
+                    "thread.fork" | "thread.back" | "thread.move_project" => {
+                        entries_for_handoff(hub, th_raw, usize::MAX).await
                     }
                     _ => entries_of(hub, th_raw).await,
                 }
@@ -207,9 +209,18 @@ impl RpcHandler for Commands {
                     let seen: usize = f.setting(&format!("seen.{th}.{to}")).parse().unwrap_or(0);
                     let count = f.count.get(th).copied().unwrap_or(0);
                     let missed = count.saturating_sub(seen);
-                    if missed > cx.entries.len() {
+                    let need_refetch = if seen == 0 {
+                        missed > cx.total_entries()
+                    } else {
+                        cx.handoff.is_some() || missed > cx.entries.len()
+                    };
+                    if need_refetch {
                         drop(f);
-                        cx = entries_upto(hub, th, missed).await;
+                        cx = if seen == 0 {
+                            entries_for_handoff(hub, th, usize::MAX).await
+                        } else {
+                            entries_upto(hub, th, missed).await
+                        };
                         f = self.fold.lock().await;
                         if let Err(e) = f.sync(&hub.store) { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")})] }
                     }
@@ -294,6 +305,24 @@ pub use plan::hand_text;
 pub async fn recent(hub: &Arc<Hub>, th: &str) -> Ctx { entries_upto(hub, th, 256).await }
 /// A thread's own entries, newest first: the rows filed under it that it wrote, not the messages it sent elsewhere.
 pub(crate) async fn entries_of(hub: &Arc<Hub>, th: &str) -> Ctx { entries_upto(hub, th, usize::MAX).await }
+fn hydrate_chunk_into(hub: &Arc<Hub>, th: &str, chunk: &[crate::model::Ent], out: &mut Vec<Line>) {
+    match crate::model::hydrate_rows(&hub.store, chunk, false) {
+        Ok(rows) => {
+            for r in rows {
+                if r.thread != th { continue }
+                out.push(Line { id: r.id, msg: r.kind == "msg", role: r.role, kind: r.akind, text: r.text });
+            }
+        }
+        Err(_) => {
+            for &ent in chunk {
+                if let Ok(r) = crate::model::Model::hydrate_row(&hub.store, ent, false) {
+                    if r.thread != th { continue }
+                    out.push(Line { id: r.id, msg: r.kind == "msg", role: r.role, kind: r.akind, text: r.text });
+                }
+            }
+        }
+    }
+}
 /// The newest `max` entries of a thread, newest first: the rows filed under it that it wrote, not the messages it sent elsewhere.
 async fn entries_upto(hub: &Arc<Hub>, th: &str, max: usize) -> Ctx {
     if max == 0 || th.is_empty() { return Ctx::default() }
@@ -301,24 +330,58 @@ async fn entries_upto(hub: &Arc<Hub>, th: &str, max: usize) -> Ctx {
     let ents = snap.resolve();
     let mut out = Vec::with_capacity(ents.len());
     for chunk in ents.chunks(256) {
-        match crate::model::hydrate_rows(&hub.store, chunk, false) {
-            Ok(rows) => {
-                for r in rows {
-                    if r.thread != th { continue }
-                    out.push(Line { id: r.id, msg: r.kind == "msg", role: r.role, kind: r.akind, text: r.text });
-                }
-            }
-            Err(_) => {
-                for &ent in chunk {
-                    if let Ok(r) = crate::model::Model::hydrate_row(&hub.store, ent, false) {
-                        if r.thread != th { continue }
-                        out.push(Line { id: r.id, msg: r.kind == "msg", role: r.role, kind: r.akind, text: r.text });
-                    }
-                }
+        hydrate_chunk_into(hub, th, chunk, &mut out);
+    }
+    Ctx { entries: out, ..Default::default() }
+}
+/// Hydrate only the newest entries needed to exhaust `plan::HAND_BUDGET` (16k chars), plus the earliest
+/// user message from the oldest end and exact omitted count when older entries remain.
+/// Produces byte-for-byte identical `hand_text` output to `entries_of` while avoiding O(N) `store.get_many`
+/// batches on huge threads.
+pub(crate) async fn entries_for_handoff(hub: &Arc<Hub>, th: &str, max: usize) -> Ctx {
+    if max == 0 || th.is_empty() { return Ctx::default() }
+    let snap = { let m = hub.model().await; m.tail_ents_snap(th, max) };
+    let ents = snap.resolve();
+    if ents.is_empty() { return Ctx::default() }
+    const HEAD_CHUNK: usize = 64;
+    const TAIL_CHUNK: usize = 32;
+    let mut out = Vec::with_capacity(ents.len().min(HEAD_CHUNK));
+    let mut left = plan::HAND_BUDGET;
+    let mut full = false;
+    let mut consumed_ents = 0usize;
+    let mut checked = 0usize;
+    for chunk in ents.chunks(HEAD_CHUNK) {
+        consumed_ents += chunk.len();
+        hydrate_chunk_into(hub, th, chunk, &mut out);
+        while checked < out.len() {
+            let l = plan::hand_line(&out[checked]);
+            let n = 1 + l.chars().count();
+            if !full && n <= left { left -= n; } else { full = true; }
+            checked += 1;
+        }
+        if full { break }
+    }
+    let rem = &ents[consumed_ents..];
+    if rem.is_empty() {
+        return Ctx { entries: out, ..Default::default() };
+    }
+    let mut first_user_line: Option<String> = None;
+    let mut tail_buf = Vec::with_capacity(TAIL_CHUNK);
+    'tail: for chunk in rem.rchunks(TAIL_CHUNK) {
+        tail_buf.clear();
+        hydrate_chunk_into(hub, th, chunk, &mut tail_buf);
+        for l in tail_buf.iter().rev() {
+            if l.msg && l.role == "user" {
+                first_user_line = Some(plan::hand_line(l));
+                break 'tail;
             }
         }
     }
-    Ctx { entries: out, ..Default::default() }
+    Ctx {
+        entries: out,
+        handoff: Some(plan::HandoffTail { extra_omitted: rem.len(), first_user_line }),
+        ..Default::default()
+    }
 }
 
 /// Start fresh (a halt card, agents/halt.rs): the recent conversation as a hand-over under `head`, and the person's newest message (newest

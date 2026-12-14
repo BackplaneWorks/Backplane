@@ -62,14 +62,17 @@ pub fn detail(st: &State, id: &str, word: &str) -> String {
         buf.push_str(id);
         st.settings.get(buf.as_str()).map(String::as_str).unwrap_or("")
     };
+    let get_summary = || -> &str {
+        st.pebble.summary(id).unwrap_or("")
+    };
     let line = match word {
         "needs" => { let a = ask_line(st, id); if a.is_empty() { next(sum.map_or("", |x| x.last_reply.as_str())) } else { a } }
         "running" | "monitoring" => { let s = step(get_s(&mut kbuf, "todos.")); if s.is_empty() { reply() } else { s } }
-        "done" | "idle" => { let s = get_s(&mut kbuf, "summary."); if s.trim().is_empty() { reply() } else { s.to_string() } }
+        "done" | "idle" => { let s = get_summary(); if s.trim().is_empty() { reply() } else { s.to_string() } }
         // failed, cut, interrupted, a usage hold: what it last said is why
         _ => reply(),
     };
-    let line = if line.trim().is_empty() { let s = get_s(&mut kbuf, "summary."); if s.trim().is_empty() { reply() } else { s.to_string() } } else { line };
+    let line = if line.trim().is_empty() { let s = get_summary(); if s.trim().is_empty() { reply() } else { s.to_string() } } else { line };
     cut(&line, LINE)
 }
 

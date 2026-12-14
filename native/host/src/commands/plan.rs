@@ -12,9 +12,24 @@ pub struct Plan { pub events: Vec<Value>, pub reply: Value, /// a running turn t
 /// One entry of a thread as the handoff text reads it: a message or an activity row.
 #[derive(Clone, Debug)]
 pub struct Line { pub id: String, pub msg: bool, pub role: String, pub kind: String, pub text: String }
+/// Pre-bounded tail metadata for `hand_text` when only the newest entries fitting `HAND_BUDGET`
+/// plus the earliest user message and omitted count were hydrated.
+#[derive(Clone, Debug, Default)]
+pub struct HandoffTail {
+    /// Additional entries older than `Ctx::entries` that were omitted without hydrating.
+    pub extra_omitted: usize,
+    /// Earliest `hand_line` of a user message across the omitted tail, if any.
+    pub first_user_line: Option<String>,
+}
 /// The entries of the thread a request names (`thread`), newest first, for the requests that hand its conversation over.
 #[derive(Default)]
-pub struct Ctx { pub entries: Vec<Line>, pub buy: Buy }
+pub struct Ctx { pub entries: Vec<Line>, pub handoff: Option<HandoffTail>, pub buy: Buy }
+impl Ctx {
+    /// Total entries represented by this context (`entries.len() + handoff.extra_omitted`).
+    pub fn total_entries(&self) -> usize {
+        self.entries.len() + self.handoff.as_ref().map_or(0, |h| h.extra_omitted)
+    }
+}
 /// What `order.buy` asks of the settings (read from the hub's model: the fold keeps only a few, and a saved fold would not know older ones).
 #[derive(Default)]
 pub struct Buy { pub on: bool, pub buying: bool, pub last: String }
@@ -335,9 +350,9 @@ fn move_project(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx) -> Option<Pl
     for (m, _) in f.queue(&th) {
         if m.starts_with("handoff:move:") { ev.push(json!({"$":"QueueRemoved","thread":th,"msg":m,"at":at})); }
     }
-    if !cx.entries.is_empty() {
+    if cx.total_entries() > 0 {
         let why = format!("This chat was moved into the project \"{}\" ({}). Continue here in the project folder; the conversation so far, oldest first:", pr.title, pr.root);
-        ev.push(json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:move:{n}"),"text":hand_text(&why, &cx.entries, &th),"at":at}));
+        ev.push(json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:move:{n}"),"text":hand_text_with_tail(&why, &cx.entries, cx.handoff.as_ref(), &th),"at":at}));
     }
     ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("p", at, n),"tone":"info","kind":"project","summary":format!("Moved to {}", pr.title),"at":at}));
     let reply = json!({"t":"reply","id":id,"ok":true,"thread":th,"project":project});
@@ -381,8 +396,9 @@ fn modes(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
 
 // ---- handing a conversation over --------------------------------------------------------------------
 
+pub(crate) const HAND_BUDGET: usize = 16000;
 fn cut(t: &str, n: usize) -> String { if t.chars().count() > n { format!("{} ...[{} more characters]", t.chars().take(n).collect::<String>(), t.chars().count() - n) } else { t.to_string() } }
-fn hand_line(l: &Line) -> String {
+pub(crate) fn hand_line(l: &Line) -> String {
     if l.msg { format!("{}: {}", match l.role.as_str() { "user" => "User", "assistant" => "Assistant", _ => "Note" }, cut(&l.text, 4000)) }
     else { format!("Tool {}{}: {}", l.kind, if l.role == "error" { " (failed)" } else { "" }, cut(&l.text, 300)) }
 }
@@ -391,12 +407,23 @@ fn switch_note(l: &Line) -> bool { !l.msg && matches!(l.kind.as_str(), "provider
 /// Hand.text: why it is here, the newest entries that fit the budget (oldest first), how many older ones were left out, and where it ends.
 /// `es` newest first.
 pub fn hand_text(why: &str, es: &[Line], th: &str) -> String {
-    let (mut left, mut lines, mut full, mut omitted) = (16000usize, Vec::<String>::new(), false, 0usize);
+    hand_text_with_tail(why, es, None, th)
+}
+/// `hand_text` with an optional pre-bounded `HandoffTail` representing older entries omitted without hydrating.
+pub fn hand_text_with_tail(why: &str, es: &[Line], tail: Option<&HandoffTail>, th: &str) -> String {
+    let (mut left, mut lines, mut full, mut omitted) = (HAND_BUDGET, Vec::<String>::new(), false, 0usize);
     for e in es {
         let l = hand_line(e); let n = 1 + l.chars().count();
         if !full && n <= left { left -= n; lines.insert(0, l) } else { full = true; omitted += 1 }
     }
-    let first = es.iter().rev().find(|e| e.msg && e.role == "user").map(hand_line).unwrap_or_default();
+    omitted += tail.map_or(0, |t| t.extra_omitted);
+    let first = if omitted > 0 {
+        tail.and_then(|t| t.first_user_line.clone())
+            .or_else(|| es.iter().rev().find(|e| e.msg && e.role == "user").map(hand_line))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let mut body: Vec<String> = vec![];
     if omitted > 0 { body.push(cut(&first, 2000)); body.push(format!("[{omitted} earlier items left out; thread_read with threadId {th} has them all]")) }
     body.extend(lines);
@@ -448,7 +475,7 @@ fn fork(f: &Fold, at: u64, id: &Value, src: &str, cx: &Ctx) -> Option<Plan> {
         json!({"$":"ThreadForked","id":th,"source":src,"at":at})]);
     ev.extend(account_forked(f, &th, src, at));
     ev.extend([
-        json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:{src}"),"text":hand_text(&why, &cx.entries, src),"at":at}),
+        json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:{src}"),"text":hand_text_with_tail(&why, &cx.entries, cx.handoff.as_ref(), src),"at":at}),
         json!({"$":"ActivityLogged","thread":src,"act":hub_id("k", at, n),"tone":"info","kind":"fork","summary":format!("Forked into \"Fork: {}\"", t.title),"at":at})]);
     // a fork with no worktree of its own shares the source's folder: it says so
     if !scratch && !chat && t.worktree.is_empty() {
@@ -464,7 +491,7 @@ fn back(f: &Fold, at: u64, id: &Value, fork: &str, cx: &Ctx) -> Option<Plan> {
     let n = f.n(); let title = |x: &str| f.threads.get(x).map(|t| t.title.clone()).unwrap_or_default();
     let why = format!("Work done in a fork of this thread, \"{}\" ({fork}), brought back here. Its files stay on its own branch; what was said and done there, oldest first:", title(fork));
     done(vec![
-        json!({"$":"TurnQueued","thread":src,"msg":format!("handoff:back:{fork}:{n}"),"text":hand_text(&why, &cx.entries, fork),"at":at}),
+        json!({"$":"TurnQueued","thread":src,"msg":format!("handoff:back:{fork}:{n}"),"text":hand_text_with_tail(&why, &cx.entries, cx.handoff.as_ref(), fork),"at":at}),
         json!({"$":"ActivityLogged","thread":src,"act":hub_id("k", at, n),"tone":"info","kind":"fork","summary":format!("The work of \"{}\" goes with the next message", title(fork)),"at":at}),
         json!({"$":"ActivityLogged","thread":fork,"act":hub_id("k", at, n + 1),"tone":"info","kind":"fork","summary":format!("Brought back to \"{}\"", title(&src)),"at":at})], id)
 }
@@ -498,7 +525,11 @@ fn switch(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, auto: bool) -> Opt
     if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(&to, e),"at":at})) }
     // what `to` has not seen, less Backplane's own switch notes ("Now on codex"): going back to the agent whose session the thread holds, with nothing
     // done meanwhile, resumes that session with no handoff
-    let missed_es: Vec<Line> = cx.entries[..missed.min(cx.entries.len())].iter().filter(|l| !switch_note(l)).cloned().collect();
+    let missed_es: Vec<Line> = if seen == 0 {
+        Vec::new()
+    } else {
+        cx.entries[..missed.min(cx.entries.len())].iter().filter(|l| !switch_note(l)).cloned().collect()
+    };
     let missed = if seen == 0 { missed } else { missed_es.len() };
     if missed != 0 {
         let why = if seen == 0 {
@@ -512,8 +543,21 @@ fn switch(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, auto: bool) -> Opt
         } else {
             format!("This thread went on with {from} since you ({to}) last took part. What happened meanwhile, oldest first:")
         };
-        let es = if seen == 0 { &cx.entries[..missed.min(cx.entries.len())] } else { &missed_es[..] };
-        ev.push(json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:switch:{n}"),"text":hand_text(&why, es, &th),"at":at}))
+        let text = if seen == 0 {
+            let es = &cx.entries[..missed.min(cx.entries.len())];
+            let tail = cx.handoff.as_ref().and_then(|h| {
+                if missed > cx.entries.len() && h.extra_omitted > 0 {
+                    let cap = (missed - cx.entries.len()).min(h.extra_omitted);
+                    Some(HandoffTail { extra_omitted: cap, first_user_line: h.first_user_line.clone() })
+                } else {
+                    None
+                }
+            });
+            hand_text_with_tail(&why, es, tail.as_ref(), &th)
+        } else {
+            hand_text(&why, &missed_es, &th)
+        };
+        ev.push(json!({"$":"TurnQueued","thread":th,"msg":format!("handoff:switch:{n}"),"text":text,"at":at}))
     }
     let waiting = !auto && waits(f, &th); // Switch.go: AgentStop unless Config.waits, on the state before the hold
     if !auto { ev.extend(hold(f, &th, at)) }

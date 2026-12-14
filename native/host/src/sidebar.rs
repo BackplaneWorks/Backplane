@@ -174,50 +174,80 @@ fn swipe(label: &str, action: &str, value: String, tone: &str, options: Vec<Valu
     Value::Object(m)
 }
 
-fn swipe_fast(label: &str, action: &str, value: String, tone: &str, options: Vec<Value>) -> Value {
-    let mut m = serde_json::Map::with_capacity(5);
-    m.insert("label".into(), Value::String(label.into()));
-    m.insert("action".into(), Value::String(action.into()));
-    m.insert("value".into(), Value::String(value));
-    m.insert("tone".into(), Value::String(tone.into()));
-    m.insert("options".into(), Value::Array(options));
+fn swipe_from_tmpl(tmpl: &std::sync::OnceLock<serde_json::Map<String, Value>>, label: &str, action: &str, tone: &str, value: String, options: Vec<Value>) -> Value {
+    let mut m = tmpl.get_or_init(|| {
+        let mut m = serde_json::Map::with_capacity(5);
+        m.insert("label".into(), Value::String(label.into()));
+        m.insert("action".into(), Value::String(action.into()));
+        m.insert("value".into(), Value::String(String::new()));
+        m.insert("tone".into(), Value::String(tone.into()));
+        m.insert("options".into(), Value::Array(Vec::new()));
+        m
+    }).clone();
+    let mut it = m.values_mut();
+    let _ = it.next(); // label
+    let _ = it.next(); // action
+    *it.next().unwrap() = Value::String(value);
+    let _ = it.next(); // tone
+    if !options.is_empty() {
+        *it.next().unwrap() = Value::Array(options);
+    }
     Value::Object(m)
 }
 
 #[inline]
-fn snooze_opt(label: &str, qid: &str, suf: &str) -> Value {
+fn snooze_opt_tmpl(tmpl: &std::sync::OnceLock<serde_json::Map<String, Value>>, label: &str, qid: &str, suf: &str) -> Value {
     let mut v = String::with_capacity(qid.len() + suf.len());
     v.push_str(qid);
     v.push_str(suf);
-    let mut m = serde_json::Map::with_capacity(2);
-    m.insert("label".into(), Value::String(label.into()));
-    m.insert("value".into(), Value::String(v));
+    let mut m = tmpl.get_or_init(|| {
+        let mut m = serde_json::Map::with_capacity(2);
+        m.insert("label".into(), Value::String(label.into()));
+        m.insert("value".into(), Value::String(String::new()));
+        m
+    }).clone();
+    let mut it = m.values_mut();
+    let _ = it.next(); // label
+    *it.next().unwrap() = Value::String(v);
     Value::Object(m)
 }
 
 fn thread_json(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64) -> Value {
+    use std::sync::OnceLock;
+    static SWIPE_SETTLE: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static SWIPE_UNSETTLE: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static SWIPE_WAKE: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static SWIPE_UNARCHIVE: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static SWIPE_DELETE: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static SWIPE_SNOOZE: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static SNOOZE_1H: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static SNOOZE_TOMORROW: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static SNOOZE_1W: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static THREAD_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    static ZERO_NUM: OnceLock<Value> = OnceLock::new();
+
     let id = r.id; let t = r.t; let qid = q(o, id);
     let when = if shelf == 2 { ago(until, o.now) } else { ago(o.now, t.activity) };
     let lead = match shelf {
-        0 => vec![swipe_fast("Settle", "row-settle", qid.clone(), "settle", Vec::new())],
-        1 => vec![swipe_fast("Unsettle", "row-unsettle", qid.clone(), "settle", Vec::new())],
+        0 => vec![swipe_from_tmpl(&SWIPE_SETTLE, "Settle", "row-settle", "settle", qid.clone(), Vec::new())],
+        1 => vec![swipe_from_tmpl(&SWIPE_UNSETTLE, "Unsettle", "row-unsettle", "settle", qid.clone(), Vec::new())],
         2 => {
             let mut v = String::with_capacity(qid.len() + 4);
             v.push_str(&qid); v.push_str("|off");
-            vec![swipe_fast("Wake", "row-snooze", v, "settle", Vec::new())]
+            vec![swipe_from_tmpl(&SWIPE_WAKE, "Wake", "row-snooze", "settle", v, Vec::new())]
         }
         // an archived row (the Archived shelf) brings itself back
-        3 if t.archived => vec![swipe_fast("Unarchive", "row-unarchive", qid.clone(), "settle", Vec::new())],
+        3 if t.archived => vec![swipe_from_tmpl(&SWIPE_UNARCHIVE, "Unarchive", "row-unarchive", "settle", qid.clone(), Vec::new())],
         _ => Vec::new(),
     };
     let snooze = vec![
-        snooze_opt("1 hour", &qid, "|1h"),
-        snooze_opt("Tomorrow", &qid, "|tomorrow"),
-        snooze_opt("1 week", &qid, "|1w"),
+        snooze_opt_tmpl(&SNOOZE_1H, "1 hour", &qid, "|1h"),
+        snooze_opt_tmpl(&SNOOZE_TOMORROW, "Tomorrow", &qid, "|tomorrow"),
+        snooze_opt_tmpl(&SNOOZE_1W, "1 week", &qid, "|1w"),
     ];
     let trail = vec![
-        swipe_fast("Delete", "row-delete", qid.clone(), "danger", Vec::new()),
-        swipe_fast("Snooze", "row-snooze", String::new(), "", snooze),
+        swipe_from_tmpl(&SWIPE_DELETE, "Delete", "row-delete", "danger", qid.clone(), Vec::new()),
+        swipe_from_tmpl(&SWIPE_SNOOZE, "Snooze", "row-snooze", "", String::new(), snooze),
     ];
     let title = if t.title == "New thread" { "New thread".to_string() } else { t.title.clone() };
     let sig = signal::of_thread_ref(st, id, t);
@@ -235,21 +265,40 @@ fn thread_json(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64) -> Value {
         }
         _ => "",
     };
-    let mut m = serde_json::Map::with_capacity(14);
-    m.insert("depth".into(), json!(r.depth));
-    m.insert("expanded".into(), Value::Bool(r.expanded));
-    m.insert("children".into(), json!(r.children));
-    m.insert("id".into(), Value::String(qid));
-    m.insert("title".into(), Value::String(title));
-    m.insert("state".into(), Value::String(state_word(t).into()));
-    m.insert("ago".into(), Value::String(when));
-    m.insert("agents".into(), Value::String(agents_note(st, id)));
-    m.insert("pinned".into(), Value::Bool(t.pinned));
-    m.insert("status".into(), Value::String(disp.into()));
-    m.insert("want".into(), Value::String(want_s.into()));
-    m.insert("canChild".into(), Value::Bool(!t.deleted));
-    m.insert("lead".into(), Value::Array(lead));
-    m.insert("trail".into(), Value::Array(trail));
+    let zero = ZERO_NUM.get_or_init(|| json!(0));
+    let mut m = THREAD_TMPL.get_or_init(|| {
+        let mut m = serde_json::Map::with_capacity(14);
+        m.insert("depth".into(), json!(0));
+        m.insert("expanded".into(), Value::Bool(false));
+        m.insert("children".into(), json!(0));
+        m.insert("id".into(), Value::String(String::new()));
+        m.insert("title".into(), Value::String(String::new()));
+        m.insert("state".into(), Value::String(String::new()));
+        m.insert("ago".into(), Value::String(String::new()));
+        m.insert("agents".into(), Value::String(String::new()));
+        m.insert("pinned".into(), Value::Bool(false));
+        m.insert("status".into(), Value::String(String::new()));
+        m.insert("want".into(), Value::String(String::new()));
+        m.insert("canChild".into(), Value::Bool(true));
+        m.insert("lead".into(), Value::Array(Vec::new()));
+        m.insert("trail".into(), Value::Array(Vec::new()));
+        m
+    }).clone();
+    let mut it = m.values_mut();
+    *it.next().unwrap() = if r.depth == 0 { zero.clone() } else { json!(r.depth) };
+    *it.next().unwrap() = Value::Bool(r.expanded);
+    *it.next().unwrap() = if r.children == 0 { zero.clone() } else { json!(r.children) };
+    *it.next().unwrap() = Value::String(qid);
+    *it.next().unwrap() = Value::String(title);
+    *it.next().unwrap() = Value::String(state_word(t).into());
+    *it.next().unwrap() = Value::String(when);
+    *it.next().unwrap() = Value::String(agents_note(st, id));
+    *it.next().unwrap() = Value::Bool(t.pinned);
+    *it.next().unwrap() = Value::String(disp.into());
+    *it.next().unwrap() = Value::String(want_s.into());
+    *it.next().unwrap() = Value::Bool(!t.deleted);
+    *it.next().unwrap() = Value::Array(lead);
+    *it.next().unwrap() = Value::Array(trail);
     Value::Object(m)
 }
 
@@ -468,7 +517,7 @@ fn project_json(st: &State, o: &Opts, pid: &str, sh: &Shelves, kids_by: &HashMap
            "settled": rows(&sh.settled, &shelf_num), "value": format!("{}|arch:{}", o.hub, pid), "archOpen": o.open.contains(&format!("arch:{pid}")), "archived": rows(&arch, &shelf_num), "swarms": swarm_rows(st, o, pid)})
 }
 
-struct Planned<'a> { id: &'a str, created: u64, latest: u64, key: Vec<bool>, sh: Shelves<'a>, settled_sorted: bool }
+struct Planned<'a> { id: &'a str, created: u64, latest: u64, key: Vec<bool>, sh: Shelves<'a>, settled_sorted: bool, settled_count: usize, proj_has_kid: bool }
 
 /// A borrowed sidebar plan: existing ordering, shelves and tree metadata, with no row JSON yet.
 /// The caller pages its project identities first, then pages each visible list before rendering rows.
@@ -480,6 +529,12 @@ pub struct Plan<'a> {
 }
 
 pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
+    plan_for_mode(st, o, true)
+}
+
+/// Like `plan`, but when `need_closed_settled` is false (e.g. projects mode with empty query),
+/// closed projects without subthreads only count settled threads instead of allocating/filling a `Vec<&str>`.
+pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool) -> Plan<'a> {
     prof!("present.sidebar.plan");
     let mut kids_by: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut projects_with_kids: HashSet<&str> = HashSet::new();
@@ -506,6 +561,8 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
         latest: u64,
         proj_has_kid: bool,
         need_settled_sort: bool,
+        collect_settled: bool,
+        settled_count: usize,
         pinned: Vec<(&'a str, &'a Thread)>,
         active: Vec<(&'a str, &'a Thread)>,
         settled_pairs: Vec<(&'a str, &'a Thread)>,
@@ -520,16 +577,20 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
         // Side.projs.keep: the Scratch project and Quick Chats sentinel are not listed among projects
         if (id.rsplit('~').next() == Some("scratch") && !id.contains('~')) || id.split_once('~').map_or(false, |(_, l)| l == "scratch") || is_chats(id) { continue }
         let proj_has_kid = projects_with_kids.contains(id.as_str());
-        let need_settled_sort = proj_has_kid && (o.open.contains(id.as_str()) || !o.query.is_empty());
+        let is_open = o.open.contains(id.as_str());
+        let need_settled_sort = proj_has_kid && (is_open || !o.query.is_empty());
+        let collect_settled = need_closed_settled || proj_has_kid || is_open || !o.query.is_empty();
         let idx = buckets.len();
         proj_idx.insert(id.as_str(), idx);
-        let cap_settled = if need_settled_sort { 0 } else { st.pebble.project_threads(id.as_str()).map_or(0, |s| s.len()) };
+        let cap_settled = if !collect_settled || need_settled_sort { 0 } else { st.pebble.project_threads(id.as_str()).map_or(0, |s| s.len()) };
         buckets.push(Bucket {
             id: id.as_str(),
             created: p.created,
             latest: p.created,
             proj_has_kid,
             need_settled_sort,
+            collect_settled,
+            settled_count: 0,
             pinned: Vec::new(),
             active: Vec::new(),
             settled_pairs: Vec::new(),
@@ -552,7 +613,11 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
         match shelf_at(t, until, o.now) {
             Shelf::Pinned => b.pinned.push((id.as_str(), t)),
             Shelf::Active => b.active.push((id.as_str(), t)),
-            Shelf::Settled => if b.need_settled_sort { b.settled_pairs.push((id.as_str(), t)) } else { b.settled_raw.push(id.as_str()) },
+            Shelf::Settled => {
+                b.settled_count += 1;
+                if b.need_settled_sort { b.settled_pairs.push((id.as_str(), t)) }
+                else if b.collect_settled { b.settled_raw.push(id.as_str()) }
+            }
             Shelf::Hidden => b.hidden.push(id.as_str()),
             Shelf::Snoozed => b.snoozed.push((id.as_str(), until)),
         }
@@ -576,8 +641,10 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
             hidden: b.hidden,
             snoozed: b.snoozed.into_iter().map(|(id, _)| id).collect(),
         };
+        let sh = tree_shelves_owned(st, raw, b.proj_has_kid);
+        let settled_count = if b.proj_has_kid { sh.settled.len() } else { b.settled_count };
         let key = if has_order_keys { kbuf.clear(); kbuf.push_str("project:"); kbuf.push_str(b.id); order_key(st, &kbuf, "active") } else { Vec::new() };
-        ps.push(Planned { id: b.id, created: b.created, latest: b.latest, key, sh: tree_shelves_owned(st, raw, b.proj_has_kid), settled_sorted: b.need_settled_sort });
+        ps.push(Planned { id: b.id, created: b.created, latest: b.latest, key, sh, settled_sorted: b.need_settled_sort, settled_count, proj_has_kid: b.proj_has_kid });
     }
     // PSlot.before: keyed projects first, by key; then SRow.before. (`latest` is the group rank: live, quiet or older)
     ps.sort_by(|a, b| {
@@ -683,9 +750,11 @@ impl Plan<'_> {
         let narrow=!o.query.is_empty() && !fuzzy_hit(&meta.title,o.query);
         let mut live=Vec::with_capacity(sh.pinned.len()+sh.active.len());
         live.extend_from_slice(&sh.pinned); live.extend_from_slice(&sh.active);
-        let settled_open = o.open.contains(id);
-        let arch_open = o.open.contains(&format!("arch:{id}"));
-        let (arch, arch_count): (Vec<&str>, usize) = if arch_open || narrow {
+        let settled_open = !o.open.is_empty() && o.open.contains(id);
+        let arch_open = !o.open.is_empty() && o.open.contains(&format!("arch:{id}"));
+        let (arch, arch_count): (Vec<&str>, usize) = if sh.hidden.is_empty() {
+            (Vec::new(), 0)
+        } else if arch_open || narrow {
             let mut a: Vec<&str> = sh.hidden.iter().copied().filter(|id| st.threads[*id].archived && !st.threads[*id].deleted).collect();
             a.sort_by(|a, b| rank(&st.threads[*b]).cmp(&rank(&st.threads[*a])));
             let n = a.len(); (a, n)
@@ -706,13 +775,27 @@ impl Plan<'_> {
             None => vec![],
         };
         let mut project=json!({"machine":"","quiet":quiet,"id":q(o,id),"title":meta.title,"root":meta.root,"icon":"folder","open":settled_open,
-            "snoozedShelf":"Snoozed","shelf":format!("Settled {}",sh.settled.len()),"settledCount":sh.settled.len(),"value":format!("{}|arch:{id}",o.hub),
+            "snoozedShelf":"Snoozed","shelf":format!("Settled {}",p.settled_count),"settledCount":p.settled_count,"value":format!("{}|arch:{id}",o.hub),
             "archOpen":arch_open,"archivedCount":arch_count,"swarms":swarms});
+        let flat_fast = !p.proj_has_kid && !narrow;
         for (kind,page,roots,enabled) in [("threads","threadsPage",live.as_slice(),true),("snoozed","snoozedPage",sh.snoozed.as_slice(),true),
             ("settled","settledPage",settled_roots,settled_open),("archived","archivedPage",arch.as_slice(),arch_open)] {
             if !(enabled || narrow) || roots.is_empty() {
                 let (_, pager) = choose(kind, &[]);
                 project[kind] = Value::Array(Vec::new());
+                project[page] = pager;
+                continue;
+            }
+            if flat_fast {
+                let (indices, pager) = choose(kind, roots);
+                let values: Vec<Value> = indices.into_iter().filter_map(|i| roots.get(i).copied()).filter_map(|tid| {
+                    let t = st.threads.get(tid)?;
+                    let r = Row { id: tid, t, depth: 0, expanded: false, children: 0 };
+                    let until = if st.snooze_until.is_empty() { 0 } else { st.snooze_until.get(tid).copied().unwrap_or(0) };
+                    let shelf = match shelf_at(t, until, o.now) { Shelf::Settled => 1, Shelf::Snoozed => 2, Shelf::Hidden => 3, _ => 0 };
+                    Some(thread_json(st, o, &r, shelf, until))
+                }).collect();
+                project[kind] = Value::Array(values);
                 project[page] = pager;
                 continue;
             }
