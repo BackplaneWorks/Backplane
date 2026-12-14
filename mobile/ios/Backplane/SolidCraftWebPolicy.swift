@@ -167,6 +167,7 @@ enum SolidCraftBundleSupport {
             #solidcraft_canvas { width: 100%; height: 100%; display: block; touch-action: none; }
           </style>
           <link rel="modulepreload" href="./\(jsEsc)">
+          <link rel="preload" href="./\(htmlEscape(m.wasm))" as="fetch" type="application/wasm" crossorigin="anonymous">
         </head>
         <body>
           <canvas id="solidcraft_canvas"></canvas>

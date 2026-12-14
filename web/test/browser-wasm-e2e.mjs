@@ -3,7 +3,7 @@
 //   1. First-Run Empty State (clean OPFS, drag-drop CTA)
 //   2. Real `ecc83-pp.kicad_pcb` 2D WASM + REAL OpenAI-compatible LLM tool-call turn (`inspect_pcb`, `write_file`)
 //   3. Real `ecc83-pp.kicad_sch` 2D WASM full schematic
-//   4. Real `pi-case.sc` (SolidCraft v15 JSON) rendered via official pinned SolidCraft Web WASM v0.56.0 -> WebGL2
+//   4. Real `pi-case.sc` (SolidCraft v15 JSON) rendered via official pinned SolidCraft Web WASM v0.64.0 -> WebGL2
 //   5. Split 2D | 3D View (PCB 2D + 3D CAD simultaneously side-by-side)
 //   6. Separate-origin GPL-3.0 PCBJam iframe (`PORT+1`) + `postMessage` OPFS write-back + Diagnostics popover
 //   7. Non-isolated (`--no-isolation`) server diagnostics state (`crossOriginIsolated: false`)
@@ -219,7 +219,7 @@ try {
   await page.screenshot({ path: path.join(OUT_DIR, "03-schematic-2d.png") });
   console.log("Saved: 03-schematic-2d.png");
 
-  // 4. Real SolidCraft `.sc` (`pi-case.sc` if available, else `mech/enclosure.sc`) via official SolidCraft Web WASM v0.56.0
+  // 4. Real SolidCraft `.sc` (`pi-case.sc` if available, else `mech/enclosure.sc`) via official SolidCraft Web WASM v0.64.0
   let scTarget = "mech/enclosure.sc";
   if (existsSync(REAL_SC_PATH)) {
     const raw = readFileSync(REAL_SC_PATH);

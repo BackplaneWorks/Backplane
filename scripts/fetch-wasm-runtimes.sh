@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetch optional client-side CAD WASM runtimes into `$BP_TMP/wasm-runtimes/` (or DEST):
 #   1. `occt-import-js@0.0.23` (LGPL-2.1 OpenCASCADE WASM for `.step`/`.stp`; the npm registry's tarball, pinned SHA-256, no npm needed)
-#   2. `solidcraft-web-0.56.0` (pinned SHA-256 official SolidCraft Web WASM for real `.sc` designs)
+#   2. `solidcraft-web-0.64.0` (pinned SHA-256 official SolidCraft Web WASM for real `.sc` designs)
 # Served by `scripts/serve-wasm.ts` at `/wasm/occt-import-js/` and `/wasm/solidcraft-web/`; serve-wasm.ts runs `... DEST occt` itself on start
 # when OCCT is missing (as it does for PCBJam), so the 3D CAD tab needs no step by hand.
 # Usage: fetch-wasm-runtimes.sh [DEST] [all|occt|solidcraft]   (BP_OCCT_DIR: OCCT's own folder, as serve-wasm.ts reads it)
@@ -18,8 +18,8 @@ OCCT_DEST="${BP_OCCT_DIR:-$BASE_DEST/occt-import-js}"
 OCCT_URL="https://registry.npmjs.org/occt-import-js/-/occt-import-js-0.0.23.tgz"
 OCCT_SHA256="eaab9ca7bf02799360d8fc70468dc8bf78eb2073c3fafb1ff982006e558fc1f3"
 SC_DEST="$BASE_DEST/solidcraft-web"
-SC_URL="https://github.com/tangency-labs/solidcraft/releases/download/v0.56.0/solidcraft-web-0.56.0.zip"
-SC_SHA256="58823554e1df0fa5a3abadc6e9b329b48821259a688b5b149b8b648f1d727242"
+SC_URL="https://github.com/tangency-labs/solidcraft/releases/download/v0.64.0/solidcraft-web-0.64.0.zip"
+SC_SHA256="bc4d073736ed448d3a3ff8fd1316cdfcf9010a344756d82b77327a1a8480e26a"
 
 # stdin, not a path argument: GNU sha256sum prefixes the hash with `\` when the path holds a `\` (a Windows temp folder)
 sha256_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | awk '{print $1}'; else shasum -a 256 < "$1" | awk '{print $1}'; fi; }
@@ -48,25 +48,25 @@ else
   rm -rf "$STAGE"
 fi
 
-# 2. Pinned SolidCraft Web WASM v0.56.0
+# 2. Pinned SolidCraft Web WASM v0.64.0
 if [ "$WHAT" = occt ]; then :
 elif [ -f "$SC_DEST/index.html" ] && ls "$SC_DEST"/solidcraft-web-*.wasm >/dev/null 2>&1; then
-  echo "solidcraft-web v0.56.0 already staged at $SC_DEST"
+  echo "solidcraft-web v0.64.0 already staged at $SC_DEST"
 else
   mkdir -p "$SC_DEST"
   SC_STAGE="$(mktemp -d "$BP_TMP/sc-fetch-XXXXXX")"
   trap 'rm -rf "$SC_STAGE"' EXIT
-  echo "Fetching pinned solidcraft-web-0.56.0.zip (95 MB) ..."
-  curl -fSL "$SC_URL" -o "$SC_STAGE/solidcraft-web-0.56.0.zip"
-  GOT_SHA="$(sha256sum < "$SC_STAGE/solidcraft-web-0.56.0.zip" | awk '{print $1}')"   # stdin: no `\` escape for a Windows path
+  echo "Fetching pinned solidcraft-web-0.64.0.zip (103 MB) ..."
+  curl -fSL "$SC_URL" -o "$SC_STAGE/solidcraft-web-0.64.0.zip"
+  GOT_SHA="$(sha256sum < "$SC_STAGE/solidcraft-web-0.64.0.zip" | awk '{print $1}')"   # stdin: no `\` escape for a Windows path
   if [ "$GOT_SHA" != "$SC_SHA256" ]; then
-    echo "SHA-256 mismatch for solidcraft-web-0.56.0.zip: expected $SC_SHA256, got $GOT_SHA" >&2
+    echo "SHA-256 mismatch for solidcraft-web-0.64.0.zip: expected $SC_SHA256, got $GOT_SHA" >&2
     exit 1
   fi
   echo "SHA-256 verified ($GOT_SHA). Unpacking into $SC_DEST ..."
-  unzip -qo "$SC_STAGE/solidcraft-web-0.56.0.zip" -d "$SC_STAGE/unpacked"
-  if [ -d "$SC_STAGE/unpacked/solidcraft-web-0.56.0" ]; then
-    cp -a "$SC_STAGE/unpacked/solidcraft-web-0.56.0/." "$SC_DEST/"
+  unzip -qo "$SC_STAGE/solidcraft-web-0.64.0.zip" -d "$SC_STAGE/unpacked"
+  if [ -d "$SC_STAGE/unpacked/solidcraft-web-0.64.0" ]; then
+    cp -a "$SC_STAGE/unpacked/solidcraft-web-0.64.0/." "$SC_DEST/"
   else
     cp -a "$SC_STAGE/unpacked/." "$SC_DEST/"
   fi
