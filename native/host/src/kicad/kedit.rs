@@ -81,6 +81,28 @@ impl Default for Timeouts {
         }
     }
 }
+impl Timeouts {
+    /// Reads optional `BACKPLANE_KEDIT_*_TIMEOUT_SECS` overrides while preserving exact [`Timeouts::default`] when unset (#2429).
+    pub fn from_env() -> Self {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+    pub fn from_lookup(mut get: impl FnMut(&str) -> Option<String>) -> Self {
+        let mut t = Self::default();
+        let mut secs = |name: &str, lo: u64, hi: u64| -> Option<std::time::Duration> {
+            get(name).and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n > 0).map(|n| std::time::Duration::from_secs(n.clamp(lo, hi)))
+        };
+        if let Some(d) = secs("BACKPLANE_KEDIT_TOTAL_TIMEOUT_SECS", 30, 1800) { t.total = d; }
+        if let Some(d) = secs("BACKPLANE_KEDIT_IPC_TIMEOUT_SECS", 5, 600) { t.ipc = d; }
+        if let Some(d) = secs("BACKPLANE_KEDIT_ROUTE_TIMEOUT_SECS", 5, 900) { t.route = d; }
+        if let Some(d) = secs("BACKPLANE_KEDIT_SAVE_TIMEOUT_SECS", 5, 600) { t.save = d; }
+        t
+    }
+}
+
+fn timing_log_enabled(a: &Value) -> bool {
+    a["timings"].as_bool() == Some(true)
+        || std::env::var("BACKPLANE_KICAD_TIMING_LOG").ok().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
 
 fn fmt_dur(d: std::time::Duration) -> String {
     let s = d.as_secs_f64();
@@ -2358,7 +2380,10 @@ pub async fn run_with_timeouts(
 ) -> Result<Value, String> {
     let ops = match &a["ops"] { Value::Array(o) if !o.is_empty() => o.clone(), _ => return Err(format!("ops is a list of edits: {ALL_OPS}")) };
     if let Some((i, _)) = ops.iter().enumerate().find(|(_, o)| verb(o).is_empty()) { return Err(format!("op {}: an op is one of {ALL_OPS}", i + 1)) }
-    let deadline = std::time::Instant::now() + timeouts.total;
+    let started = std::time::Instant::now();
+    let deadline = started + timeouts.total;
+    let want_timings = timing_log_enabled(a);
+    let mut route_ms: u64 = 0;
     let patient = Patient {
         c,
         step: timeouts.busy_step,
@@ -2378,7 +2403,7 @@ pub async fn run_with_timeouts(
             None => return Ok(json!({"results": ops.iter().map(|_| json!({"closed": path, "already_closed": true})).collect::<Vec<_>>()})),
         }
     } else {
-        Run::open(c, path).await.map_err(|e| if e.contains("timed out") { format!("document open: {e}") } else { e })?
+        Run::open(c, path).await.map_err(|e| if e.contains("timed out") || e.contains("KiCad did not answer") { format!("document open: {e}") } else { e })?
     };
     let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board: path.ends_with(".kicad_pcb"), closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
         message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split: 0, templates: Default::default(), timeouts: timeouts.clone(), deadline,
@@ -2407,13 +2432,17 @@ pub async fn run_with_timeouts(
         Value::Null
     };
 
+    let ops_started = std::time::Instant::now();
     let mut results = vec![];
     for (i, op) in ops.iter().enumerate() {
+        let is_route = verb(op) == "route";
+        let op_t0 = std::time::Instant::now();
         let step_res = if std::time::Instant::now() >= deadline {
             Err(format!("kicad_edit timed out after {}", fmt_dur(timeouts.total)))
         } else {
             r.op(i, op).await
         };
+        if is_route { route_ms += op_t0.elapsed().as_millis() as u64; }
         match step_res {
             Ok(v) => results.push(v),
             Err(e) => {
@@ -2447,20 +2476,24 @@ pub async fn run_with_timeouts(
     if r.closed {
         return Ok(json!({"results": results}));
     }
+    let ops_ms = ops_started.elapsed().as_millis() as u64;
+    let commit_t0 = std::time::Instant::now();
     let message = r.message.clone();
     r.end("CMA_COMMIT", &message).await.map_err(|e| {
-        if e.contains("timed out") {
+        if e.contains("timed out") || e.contains("KiCad did not answer") {
             format!("commit timed out ({e}): KiCad may have already applied these edits in the open editor, and saving has not been confirmed — inspect the document before retrying")
         } else {
             e
         }
     })?;
     patient.post_commit.store(true, std::sync::atomic::Ordering::Relaxed);
+    let commit_ms = commit_t0.elapsed().as_millis() as u64;
+    let refill_t0 = std::time::Instant::now();
     let mut refill_timeout: Option<String> = None;
     if r.refill_all {
         r.refill.clear();
         if let Err(e) = r.refill_every_zone().await {
-            if e.contains("timed out") {
+            if e.contains("timed out") || e.contains("KiCad did not answer") {
                 refill_timeout = Some(format!("zone refill: {e}"));
             } else {
                 return Err(e);
@@ -2470,15 +2503,19 @@ pub async fn run_with_timeouts(
     if refill_timeout.is_none() && !r.refill.is_empty() {
         let zs = std::mem::take(&mut r.refill);
         if let Err(e) = r.c.call(&format!("{B}RefillZones"), json!({"board": r.doc, "zones": zs})).await {
-            if e.contains("timed out") {
+            if e.contains("timed out") || e.contains("KiCad did not answer") {
                 refill_timeout = Some(format!("zone refill: {e}"));
             } else {
                 return Err(e);
             }
         }
     }
+    let refill_ms = refill_t0.elapsed().as_millis() as u64;
     let mut out = json!({"results": results});
     if let Some(refill_err) = refill_timeout {
+        if want_timings {
+            out["timings_ms"] = json!({"ops": ops_ms, "route": route_ms, "commit": commit_ms, "refill": refill_ms, "save": 0, "total": started.elapsed().as_millis() as u64});
+        }
         out["committed"] = json!(true);
         out["refill_timed_out"] = json!(true);
         out["refill_error"] = json!(refill_err.clone());
@@ -2487,15 +2524,24 @@ pub async fn run_with_timeouts(
         cap_response(&mut out, RESPONSE_MAX_CHARS, spill_dir);
         return Ok(out);
     }
+    let mut save_ms: u64 = 0;
     let mut saved_texts: Option<Vec<String>> = None;
     if r.wrote && a["save"].as_bool().unwrap_or(true) {
+        let save_t0 = std::time::Instant::now();
         // the edit is committed (and its zones refilled) before the save: a refused or failed save is said with it, never as the call's
         // error, which reads as "nothing happened" and has the agent make every change a second time (#1169)
         let s = match r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc})).await {
-            Ok(s) => s,
-            Err(e) => { out["saved"] = json!(false); out["not_saved"] = json!(format!("{e} The edit itself is made in the open editor: do not send this call again."));
+            Ok(s) => { save_ms = save_t0.elapsed().as_millis() as u64; s },
+            Err(e) => {
+                save_ms = save_t0.elapsed().as_millis() as u64;
+                out["saved"] = json!(false);
+                out["not_saved"] = json!(format!("{e} The edit itself is made in the open editor: do not send this call again."));
+                if want_timings {
+                    out["timings_ms"] = json!({"ops": ops_ms, "route": route_ms, "commit": commit_ms, "refill": refill_ms, "save": save_ms, "total": started.elapsed().as_millis() as u64});
+                }
                 cap_response(&mut out, RESPONSE_MAX_CHARS, spill_dir);
-                return Ok(out) }
+                return Ok(out)
+            }
         };
         // the save gate's word (nothing to write; only KiCad's own load change) is not a save; a save says what else it wrote
         if s["not_saved"].is_string() { out["saved"] = json!(false); out["not_saved"] = s["not_saved"].clone() } else { out["saved"] = json!(path) }
@@ -2577,6 +2623,14 @@ pub async fn run_with_timeouts(
         if let Some(lint) = merge_schematic_lint(quality, stats.as_ref(), geom.as_ref()) {
             out["schematic_lint"] = lint;
         }
+    }
+    if want_timings {
+        let total_ms = started.elapsed().as_millis() as u64;
+        out["timings_ms"] = json!({"ops": ops_ms, "route": route_ms, "commit": commit_ms, "refill": refill_ms, "save": save_ms, "total": total_ms});
+        let _ = std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!("kicad_edit timings ({path}): ops={ops_ms}ms route={route_ms}ms commit={commit_ms}ms refill={refill_ms}ms save={save_ms}ms total={total_ms}ms\n"),
+        );
     }
     cap_response(&mut out, RESPONSE_MAX_CHARS, spill_dir);
     Ok(out)
@@ -3825,5 +3879,29 @@ mod tests {
         tight_post.save = std::time::Duration::from_millis(200);
         let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &track_op, tight_post, None)).unwrap();
         assert_eq!(out["saved"], "/p/b.kicad_pcb", "post-commit refill + save must finish even past tight op deadline: {out}");
+    }
+    #[test] fn timeouts_from_lookup_and_optional_timings_breakdown() {
+        let def = Timeouts::default();
+        let unchanged = Timeouts::from_lookup(|_| None);
+        assert_eq!((unchanged.total, unchanged.ipc, unchanged.route, unchanged.save), (def.total, def.ipc, def.route, def.save));
+        let custom = Timeouts::from_lookup(|k| match k {
+            "BACKPLANE_KEDIT_TOTAL_TIMEOUT_SECS" => Some("480".into()),
+            "BACKPLANE_KEDIT_IPC_TIMEOUT_SECS" => Some("120".into()),
+            "BACKPLANE_KEDIT_ROUTE_TIMEOUT_SECS" => Some("300".into()),
+            "BACKPLANE_KEDIT_SAVE_TIMEOUT_SECS" => Some("150".into()),
+            _ => None,
+        });
+        assert_eq!(custom.total.as_secs(), 480);
+        assert_eq!(custom.ipc.as_secs(), 120);
+        assert_eq!(custom.route.as_secs(), 300);
+        assert_eq!(custom.save.as_secs(), 150);
+        // Optional timings breakdown is omitted by default and populated when timings: true.
+        let f = fake(None);
+        let plain = go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}], "check": false})).unwrap();
+        assert!(plain.get("timings_ms").is_none(), "timings omitted unless requested: {plain}");
+        let timed = go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}], "check": false, "timings": true})).unwrap();
+        for key in ["ops", "route", "commit", "refill", "save", "total"] {
+            assert!(timed["timings_ms"][key].is_u64(), "missing timings_ms.{key}: {timed}");
+        }
     }
 }
