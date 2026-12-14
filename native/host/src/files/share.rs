@@ -36,6 +36,11 @@ static ROOTS: LazyLock<RwLock<std::collections::HashMap<PathBuf, Snap>>> = LazyL
 /// The roots of this process's hub (the presenter's).
 pub fn roots() -> Vec<PathBuf> { roots_at(&HOME.read().unwrap().clone()) }
 pub fn roots_at(home: &Path) -> Vec<PathBuf> { ROOTS.read().unwrap().get(home).map(|s| s.all.clone()).unwrap_or_default() }
+/// The hub's allowed share roots, refreshing once from the model if not yet cached.
+pub async fn ensure_roots(hub: &Arc<Hub>) -> Vec<PathBuf> {
+    if !known(&hub.cfg.home) { refresh(hub).await }
+    roots_at(&hub.cfg.home)
+}
 pub fn projects() -> Vec<(String, PathBuf)> { projects_at(&HOME.read().unwrap().clone()) }
 pub fn projects_at(home: &Path) -> Vec<(String, PathBuf)> { ROOTS.read().unwrap().get(home).map(|s| s.projects.clone()).unwrap_or_default() }
 fn known(home: &Path) -> bool { ROOTS.read().unwrap().contains_key(home) }
