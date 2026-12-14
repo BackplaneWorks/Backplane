@@ -908,6 +908,7 @@ impl Recent {
             let (j_arc, cached_merged_arc, pre_merged_opt): (Arc<super::merged::Join>, Option<Arc<super::merged::CachedMerged>>, Option<Vec<super::merged::MergedProject>>) = match cached_join {
                 Some((j, cm)) => (j, Some(cm), None),
                 None => {
+                    prof!("present.recent.join");
                     let (j, merged) = join_full_with_merged_reg(st, far, m, &reg);
                     let j_arc = Arc::new(j);
                     let cm_arc = Arc::new(super::merged::CachedMerged::from_merged(&merged, st, far));
@@ -7625,17 +7626,20 @@ mod selected_thread_tests {
         let (u2, c2) = super::super::keys::usage_and_chip(&st, "t0", base_s);
         assert_eq!(u1, u2, "usage_and_chip cache hit must match");
         assert_eq!(c1, c2, "tok_chip cache hit must match");
-        // Non-usage event must NOT bump usage_rev
-        let ur_before = st.usage_rev;
+        // Non-usage event must NOT bump usage_global_rev or usage_thread_rev
+        let ug_before = st.usage_global_rev;
+        let ut_before = st.usage_thread_rev("t0");
         st.apply(&json!({"$":"SettingSet","key":"liveness.t0","value":"{\"stalled\":false,\"reason\":\"\"}","at":base_s + 1}));
         st.apply(&json!({"$":"SettingSet","key":"mail.private.done.b0","value":"1","at":base_s + 1}));
-        assert_eq!(st.usage_rev, ur_before, "non-usage settings must not bump usage_rev");
+        assert_eq!(st.usage_global_rev, ug_before, "non-usage settings must not bump usage_global_rev");
+        assert_eq!(st.usage_thread_rev("t0"), ut_before, "non-usage settings must not bump usage_thread_rev");
         // Ago boundary must invalidate: `last_at = 1779999900`, `base_s = 1780000000` (s=100 -> 2 min ago); at +50s (s=150 -> 3 min ago)
         let (u_later, _) = super::super::keys::usage_and_chip(&st, "t0", base_s + 50);
         assert_ne!(u1, u_later, "usage_and_chip must recompute across ago boundary");
-        // Usage mutation must bump usage_rev and invalidate immediately
+        // Usage mutation must bump usage_thread_rev (not usage_global_rev) and invalidate immediately
         st.apply(&json!({"$":"UsageSet","thread":"t0","used":90000,"window":200000,"at":base_s + 2}));
-        assert_ne!(st.usage_rev, ur_before, "UsageSet must bump usage_rev");
+        assert_eq!(st.usage_global_rev, ug_before, "per-thread UsageSet must not bump usage_global_rev");
+        assert_ne!(st.usage_thread_rev("t0"), ut_before, "UsageSet must bump usage_thread_rev");
         let (_, c_after) = super::super::keys::usage_and_chip(&st, "t0", base_s);
         assert_ne!(c1, c_after, "tok_chip must update immediately after UsageSet");
 
@@ -7668,7 +7672,7 @@ mod selected_thread_tests {
         let iters = 50usize;
         let t0 = std::time::Instant::now();
         for i in 0..iters {
-            st.usage_rev = st.usage_rev.wrapping_add(1);
+            st.usage_global_rev = st.usage_global_rev.wrapping_add(1);
             std::hint::black_box(super::super::keys::usage_and_chip(&st, "t0", base_s + (i as u64 % 2)));
         }
         let usage_miss_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
@@ -7681,7 +7685,7 @@ mod selected_thread_tests {
 
         let t0 = std::time::Instant::now();
         for _ in 0..iters {
-            st.usage_rev = st.usage_rev.wrapping_add(1);
+            st.usage_global_rev = st.usage_global_rev.wrapping_add(1);
             std::hint::black_box(super::super::keys::project_usage(&st, "p0"));
         }
         let pusage_miss_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
@@ -7736,8 +7740,42 @@ mod selected_thread_tests {
         }
         let unified_miss_pp_ms = t0.elapsed().as_secs_f64() * 1e3 / miss_iters as f64;
 
+        // 6. Realistic 500-kid usage_and_chip (with real tab-separated tok.tm.* mix lines) + JoinKey miss
+        for k in 1..=500usize {
+            let child = format!("t{k}");
+            if k > 200 {
+                st.apply(&json!({"$":"TaskDelegated","task":format!("task-{k}"),"parent":"t0","child":child,"depth":1,"at":base_s - 500}));
+            }
+            st.settings.insert(
+                format!("tok.tm.{child}"),
+                "claude|claude-sonnet-4-5\t12/120000/35000/500000/12000/0/45000000/12/12/0/0\ncodex|gpt-6\t4/40000/10000/0/8000/0/15000000/4/4/4/0".into(),
+            );
+        }
+        st.usage_global_rev = st.usage_global_rev.wrapping_add(1);
+        let t0 = std::time::Instant::now();
+        for i in 0..iters {
+            st.usage_global_rev = st.usage_global_rev.wrapping_add(1);
+            std::hint::black_box(super::super::keys::usage_and_chip(&st, "t0", base_s + (i as u64 % 2)));
+        }
+        let usage_500_miss_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
+        let _ = super::super::keys::usage_and_chip(&st, "t0", base_s);
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::super::keys::usage_and_chip(&st, "t0", base_s));
+        }
+        let usage_500_hit_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        let join_iters = 20usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..join_iters {
+            let (jj, mm) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+            let cm_j = super::super::merged::CachedMerged::from_merged(&mm, &st, &far_vec);
+            std::hint::black_box((jj, cm_j));
+        }
+        let join_miss_ms = t0.elapsed().as_secs_f64() * 1e3 / join_iters as f64;
+
         eprintln!(
-            "PERF_9500_TAIL: usage_200kids(miss={usage_miss_ms:.3}ms -> hit={usage_hit_ms:.3}ms) | project_usage_9.5k(miss={pusage_miss_ms:.3}ms -> hit={pusage_hit_ms:.3}ms) | unified_ppage(hit={unified_hit_pp_ms:.3}ms, miss={unified_miss_pp_ms:.3}ms)"
+            "PERF_9500_TAIL: usage_200kids(miss={usage_miss_ms:.3}ms -> hit={usage_hit_ms:.3}ms) | usage_500kids_realmix(miss={usage_500_miss_ms:.3}ms -> hit={usage_500_hit_ms:.3}ms) | project_usage_9.5k(miss={pusage_miss_ms:.3}ms -> hit={pusage_hit_ms:.3}ms) | join_miss_9.5k={join_miss_ms:.3}ms | unified_ppage(hit={unified_hit_pp_ms:.3}ms, miss={unified_miss_pp_ms:.3}ms)"
         );
     }
 }

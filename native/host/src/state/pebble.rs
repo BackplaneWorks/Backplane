@@ -1380,6 +1380,11 @@ impl PebbleIndex {
         !self.task_parents_by_child.is_empty() && self.task_parents_by_child.contains_key(child)
     }
 
+    #[inline]
+    pub fn task_parents_of(&self, child: &str) -> Option<&HashMap<String, String>> {
+        if self.task_parents_by_child.is_empty() { None } else { self.task_parents_by_child.get(child) }
+    }
+
     /// True if `child` has at least one task whose parent exists in `st.threads` and is not a bot thread.
     #[inline]
     pub fn has_non_bot_task_parent(&self, child: &str, st: &State) -> bool {
@@ -1398,6 +1403,11 @@ impl PebbleIndex {
     #[inline]
     pub fn bot_of_thread(&self, thread: &str) -> Option<&str> {
         self.thread_to_bot.get(thread).map(String::as_str)
+    }
+
+    #[inline]
+    pub fn bot_thread(&self, bot_id: &str) -> Option<&str> {
+        if self.bot_to_thread.is_empty() { None } else { self.bot_to_thread.get(bot_id).map(String::as_str) }
     }
 
     #[inline]

@@ -28,24 +28,34 @@ pub fn short(n: u64) -> String {
     else { ((n.saturating_add(500_000_000_000)) / 1_000_000_000_000).to_string() + "T" }
 }
 
-/// Computes `(added_cost_nano, any_estimated, any_repriced)` for historical unpriced turns in `mix` when `price_fn` knows their model's rate.
-fn repriced_mix_delta(mix: &str, price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>) -> (u64, bool, bool) {
+/// Computes `(added_cost_nano, any_estimated, any_repriced)` for historical unpriced turns in `mixes` when `price_fn` knows their model's rate.
+fn repriced_mix_delta_multi(mixes: &[&str], price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>) -> (u64, bool, bool) {
     let Some(est_fn) = price_fn else { return (0, false, false) };
     let (mut added, mut est, mut any) = (0u64, false, false);
-    for (pv, mo, tv, est_t, unp_tok) in mix_lines(mix) {
-        if unp_tok == 0 { continue }
-        let raw = if mo.is_empty() || mo == "default" { pv } else { format!("{pv}|{mo}") };
-        let (t_in, t_cr, t_cw, t_out, t_cost, t_ct) = (part(&tv, 1), part(&tv, 2), part(&tv, 3), part(&tv, 4), part(&tv, 6), part(&tv, 7));
-        if let Some(full_est) = est_fn(&raw, t_in, t_cr, t_cw, t_out) {
-            let tok = t_in + t_cr + t_cw + t_out;
-            let add = if t_ct == 0 || est_t > 0 {
-                full_est.saturating_sub(t_cost)
-            } else if tok > 0 {
-                ((full_est as u128) * (unp_tok as u128) / (tok as u128)) as u64
-            } else { 0 };
-            added = added.saturating_add(add);
-            est = true;
-            any = true;
+    let mut raw_buf = String::new();
+    for mix in mixes {
+        for l in mix_iter(mix) {
+            if l.unpriced_tokens == 0 { continue }
+            let raw: &str = if l.mo.is_empty() || l.mo == "default" {
+                l.pv
+            } else {
+                raw_buf.clear();
+                raw_buf.push_str(l.pv);
+                raw_buf.push('|');
+                raw_buf.push_str(l.mo);
+                raw_buf.as_str()
+            };
+            if let Some(full_est) = est_fn(raw, l.input, l.cread, l.cwrite, l.output) {
+                let tok = l.input + l.cread + l.cwrite + l.output;
+                let add = if l.cost_turns == 0 || l.est_turns > 0 {
+                    full_est.saturating_sub(l.cost)
+                } else if tok > 0 {
+                    ((full_est as u128) * (l.unpriced_tokens as u128) / (tok as u128)) as u64
+                } else { 0 };
+                added = added.saturating_add(add);
+                est = true;
+                any = true;
+            }
         }
     }
     (added, est, any)
@@ -73,11 +83,16 @@ pub fn chip(usage: &str, tv: &str, live: &str, mix: &str) -> String {
 /// Composer chip aligned with the Context popover (`usage()`): applies the same `price_fn` historical re-pricing and omits the noisy trailing `+`
 /// for historical unpriced tokens (keeping `+` only while an in-flight running turn has no rate yet).
 pub fn chip_with_prices(usage: &str, tv: &str, live: &str, mix: &str, price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>) -> String {
+    chip_with_prices_mixes(usage, tv, live, &[mix], price_fn)
+}
+
+/// Like `chip_with_prices`, accepting multiple mix slices directly to avoid concatenating `self_mix` and `kid_mix`.
+pub(crate) fn chip_with_prices_mixes(usage: &str, tv: &str, live: &str, mixes: &[&str], price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>) -> String {
     let (used, window) = (part(usage, 0), part(usage, 1));
     let lt = part(live, 0) + part(live, 1) + part(live, 2) + part(live, 3);
     let lc = live.split('/').nth(4).filter(|c| !c.is_empty()).map(|_| part(live, 4));
-    let (est_mix, _) = mix_flags(mix);
-    let (repriced_add, repriced_est, any_repriced) = repriced_mix_delta(mix, price_fn);
+    let (est_mix, _) = mix_flags_multi(mixes);
+    let (repriced_add, repriced_est, any_repriced) = repriced_mix_delta_multi(mixes, price_fn);
     let mut v = vec![];
     if part(tv, 0) > 0 || lt > 0 { v.push(format!("{} tok", short(part(tv, 1) + part(tv, 2) + part(tv, 3) + part(tv, 4) + lt))) }
     if part(tv, 7) > 0 || any_repriced || lc.is_some() {
@@ -158,17 +173,94 @@ pub struct In<'a> {
 }
 /// Totals ("turns/in/cread/cwrite/out/reasoning/cost/costs known/tokens known", state/fam.rs `tok_add`) of several threads, added field by field.
 pub fn tv_sum(vs: &[&str]) -> String {
-    let n = vs.iter().map(|v| v.split('/').count()).max().unwrap_or(0);
-    if vs.iter().all(|v| v.is_empty()) { return String::new() }
-    (0..n).map(|i| vs.iter().map(|v| part(v, i)).sum::<u64>().to_string()).collect::<Vec<_>>().join("/")
+    let mut sums: Vec<u64> = Vec::with_capacity(9);
+    let mut any_nonempty = false;
+    for v in vs {
+        if v.is_empty() { continue }
+        any_nonempty = true;
+        for (i, seg) in v.split('/').enumerate() {
+            if i == sums.len() {
+                sums.push(0);
+            }
+            if let Ok(val) = seg.parse::<u64>() {
+                sums[i] += val;
+            }
+        }
+    }
+    if !any_nonempty { return String::new() }
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(sums.len() * 8);
+    for (i, val) in sums.iter().enumerate() {
+        if i > 0 { out.push('/'); }
+        let _ = write!(&mut out, "{val}");
+    }
+    out
 }
+
+/// Zero-allocation borrowed view of one `tok.tm.*` line (`<pv>[|<mo>]\t<t0>/<t1>/.../<t10>`).
+pub(crate) struct MixLineRef<'a> {
+    pub pv: &'a str,
+    pub mo: &'a str,
+    pub turns: u64,
+    pub input: u64,
+    pub cread: u64,
+    pub cwrite: u64,
+    pub output: u64,
+    pub cost: u64,
+    pub cost_turns: u64,
+    pub tok_turns: u64,
+    pub est_turns: u64,
+    pub unpriced_tokens: u64,
+}
+
+/// Zero-allocation iterator over `tok.tm.*` lines, parsing all numeric fields in a single pass.
+pub(crate) fn mix_iter(mix: &str) -> impl Iterator<Item = MixLineRef<'_>> {
+    mix.split('\n').filter_map(|l| {
+        let (k, v) = l.split_once('\t')?;
+        let (pv, mo) = k.split_once('|').unwrap_or((k, ""));
+        let mut f = [0u64; 11];
+        for (i, seg) in v.split('/').take(11).enumerate() {
+            if let Ok(n) = seg.parse::<u64>() {
+                f[i] = n;
+            }
+        }
+        Some(MixLineRef {
+            pv,
+            mo,
+            turns: f[0],
+            input: f[1],
+            cread: f[2],
+            cwrite: f[3],
+            output: f[4],
+            cost: f[6],
+            cost_turns: f[7],
+            tok_turns: f[8],
+            est_turns: f[9],
+            unpriced_tokens: f[10],
+        })
+    })
+}
+
 /// Tok.mix (state/fam.rs `mix_add`): a thread's lines as (provider, model, its totals as `tv`, turns Backplane priced, tokens no one priced).
 pub fn mix_lines(mix: &str) -> Vec<(String, String, String, u64, u64)> {
     mix.split('\n').filter_map(|l| { let (k, v) = l.split_once('\t')?; let (pv, mo) = k.split_once('|').unwrap_or((k, ""));
         Some((pv.to_string(), mo.to_string(), v.split('/').take(9).collect::<Vec<_>>().join("/"), part(v, 9), part(v, 10))) }).collect()
 }
+
+fn mix_flags_multi(mixes: &[&str]) -> (bool, bool) {
+    let (mut est, mut unp) = (false, false);
+    for mix in mixes {
+        for l in mix_iter(mix) {
+            if l.est_turns > 0 { est = true; }
+            if l.unpriced_tokens > 0 { unp = true; }
+            if est && unp { return (true, true) }
+        }
+    }
+    (est, unp)
+}
+
 /// Whether any of a thread's costs is Backplane's estimate, and whether it has tokens no one priced.
-pub fn mix_flags(mix: &str) -> (bool, bool) { let ls = mix_lines(mix); (ls.iter().any(|l| l.3 > 0), ls.iter().any(|l| l.4 > 0)) }
+pub fn mix_flags(mix: &str) -> (bool, bool) { mix_flags_multi(&[mix]) }
 /// A total's cost as the panel says it: "~" when Backplane estimated some of it; "—" when nothing was priced. Never appends "+ unpriced" inline.
 fn cost_words_clean(cost: u64, priced: bool, est: bool) -> String {
     if !priced { return "—".into() }
@@ -272,47 +364,58 @@ pub fn usage(x: &In) -> Value {
         est_turns: u64,
         unpriced_tokens: u64,
     }
-    let mut agg_order: Vec<(String, String)> = vec![];
-    let mut agg_map: std::collections::HashMap<(String, String), ModelAgg> = std::collections::HashMap::new();
+    let mut agg_list: Vec<ModelAgg> = vec![];
+    let mut agg_key_to_idx: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
     let main_role: &'static str = if x.bot.is_some() { "Main chat" } else { "Main thread" };
-    let (main_repriced_add, main_repriced_est, main_any_repriced) = repriced_mix_delta(x.mix, x.price_fn);
+    let (main_repriced_add, main_repriced_est, main_any_repriced) = repriced_mix_delta_multi(&[x.mix], x.price_fn);
     let main_has_priced = part(x.tv, 7) > 0 || main_any_repriced;
     let mut add_mix = |mix_str: &str, role: &'static str| {
-        for (pv, mo, tv, est_t, unp_tok) in mix_lines(mix_str) {
-            let unrecorded = mo.is_empty() || mo == "default";
-            let disp = if unrecorded {
-                "Model not recorded".to_string()
+        if mix_str.is_empty() { return }
+        let mut raw_cache: std::collections::HashMap<(&str, &str), usize> = std::collections::HashMap::new();
+        for l in mix_iter(mix_str) {
+            let idx = if let Some(&i) = raw_cache.get(&(l.pv, l.mo)) {
+                i
             } else {
-                let d = model_nice(&mo).0;
-                // Label bare unversioned family aliases honestly so they never look like a duplicate of a versioned row (e.g. "Opus" next to "Opus 5.5")
-                if matches!(d.as_str(), "Opus" | "Sonnet" | "Haiku" | "Fable") { format!("{d} (earlier)") } else { d }
+                let unrecorded = l.mo.is_empty() || l.mo == "default";
+                let disp = if unrecorded {
+                    "Model not recorded".to_string()
+                } else {
+                    let d = model_nice(l.mo).0;
+                    // Label bare unversioned family aliases honestly so they never look like a duplicate of a versioned row (e.g. "Opus" next to "Opus 5.5")
+                    if matches!(d.as_str(), "Opus" | "Sonnet" | "Haiku" | "Fable") { format!("{d} (earlier)") } else { d }
+                };
+                let key = (l.pv.to_ascii_lowercase(), disp.to_ascii_lowercase());
+                let i = if let Some(&existing) = agg_key_to_idx.get(&key) {
+                    existing
+                } else {
+                    let new_idx = agg_list.len();
+                    agg_key_to_idx.insert(key, new_idx);
+                    agg_list.push(ModelAgg {
+                        provider: agent_name(l.pv),
+                        model: disp,
+                        raw_model: if unrecorded { l.pv.to_string() } else { format!("{}|{}", l.pv, l.mo) },
+                        unrecorded,
+                        roles: vec![],
+                        role_tokens: vec![],
+                        turns: 0, input: 0, cread: 0, cwrite: 0, output: 0,
+                        cost: 0, cost_turns: 0, est_turns: 0, unpriced_tokens: 0,
+                    });
+                    new_idx
+                };
+                raw_cache.insert((l.pv, l.mo), i);
+                i
             };
-            let key = (pv.to_ascii_lowercase(), disp.to_ascii_lowercase());
-            if !agg_map.contains_key(&key) {
-                agg_order.push(key.clone());
-                agg_map.insert(key.clone(), ModelAgg {
-                    provider: agent_name(&pv),
-                    model: disp.clone(),
-                    raw_model: if unrecorded { pv.clone() } else { format!("{pv}|{mo}") },
-                    unrecorded,
-                    roles: vec![],
-                    role_tokens: vec![],
-                    turns: 0, input: 0, cread: 0, cwrite: 0, output: 0,
-                    cost: 0, cost_turns: 0, est_turns: 0, unpriced_tokens: 0,
-                });
-            }
-            let e = agg_map.get_mut(&key).unwrap();
+            let e = &mut agg_list[idx];
             if !e.roles.contains(&role) { e.roles.push(role); }
-            let (t_in, t_cr, t_cw, t_out, t_cost, t_ct) = (part(&tv, 1), part(&tv, 2), part(&tv, 3), part(&tv, 4), part(&tv, 6), part(&tv, 7));
-            let t_tok = t_in + t_cr + t_cw + t_out;
+            let t_tok = l.input + l.cread + l.cwrite + l.output;
             if let Some(rt) = e.role_tokens.iter_mut().find(|(r, _)| *r == role) {
                 rt.1 = rt.1.saturating_add(t_tok);
             } else {
                 e.role_tokens.push((role, t_tok));
             }
-            e.turns += part(&tv, 0);
-            e.input += t_in; e.cread += t_cr; e.cwrite += t_cw; e.output += t_out;
-            e.cost += t_cost; e.cost_turns += t_ct; e.est_turns += est_t; e.unpriced_tokens += unp_tok;
+            e.turns += l.turns;
+            e.input += l.input; e.cread += l.cread; e.cwrite += l.cwrite; e.output += l.output;
+            e.cost += l.cost; e.cost_turns += l.cost_turns; e.est_turns += l.est_turns; e.unpriced_tokens += l.unpriced_tokens;
         }
     };
     add_mix(x.mix, main_role);
@@ -331,7 +434,7 @@ pub fn usage(x: &In) -> Value {
         priced: bool,
         estimated: bool,
     }
-    let mut rows: Vec<ScoredRow> = agg_order.into_iter().filter_map(|k| agg_map.remove(&k)).filter_map(|agg| {
+    let mut rows: Vec<ScoredRow> = agg_list.into_iter().filter_map(|agg| {
         let tok = agg.input + agg.cread + agg.cwrite + agg.output;
         if tok == 0 && agg.cost == 0 { return None; }
         let mut cost = agg.cost;
@@ -614,35 +717,58 @@ pub fn usage(x: &In) -> Value {
 pub fn project(mixes: &[&str], price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>) -> Value {
     #[derive(Default)]
     struct Row { provider: String, model: String, turns: u64, tok: u64, cost: u64, priced: bool, est: bool, unpriced: u64 }
-    let (mut rows, mut order): (std::collections::HashMap<(String, String), Row>, Vec<(String, String)>) = Default::default();
+    let mut row_list: Vec<Row> = Vec::new();
+    let mut key_to_idx: std::collections::HashMap<(String, String), usize> = std::collections::HashMap::new();
+    let mut raw_cache: std::collections::HashMap<(&str, &str), usize> = std::collections::HashMap::new();
     let (mut threads, mut turns, mut no_usage, mut unrecorded) = (0u64, 0u64, 0u64, 0u64);
+    let mut raw_buf = String::new();
     for mix in mixes {
-        let ls = mix_lines(mix);
-        if ls.iter().any(|l| part(&l.2, 0) > 0) { threads += 1 }
-        for (pv, mo, tv, est_t, unp) in ls {
-            let (t_in, t_cr, t_cw, t_out, t_cost, t_ct) = (part(&tv, 1), part(&tv, 2), part(&tv, 3), part(&tv, 4), part(&tv, 6), part(&tv, 7));
-            let tok = t_in + t_cr + t_cw + t_out;
-            turns += part(&tv, 0); no_usage += part(&tv, 0).saturating_sub(part(&tv, 8));
-            let none = mo.is_empty() || mo == "default";
-            let (mut cost, mut est, mut unp) = (t_cost, est_t > 0, unp);
+        let mut thread_has_turn = false;
+        for l in mix_iter(mix) {
+            if l.turns > 0 { thread_has_turn = true; }
+            let tok = l.input + l.cread + l.cwrite + l.output;
+            turns += l.turns; no_usage += l.turns.saturating_sub(l.tok_turns);
+            let none = l.mo.is_empty() || l.mo == "default";
+            let (mut cost, mut est, mut unp) = (l.cost, l.est_turns > 0, l.unpriced_tokens);
             // the same re-pricing as the thread's panel (`usage`): a line no one priced at all, or one Backplane estimated, at the full rate; a
             // line the agent priced in part, its unpriced share of the tokens
             if unp > 0 && !none {
-                if let Some(full) = price_fn.and_then(|f| f(&format!("{pv}|{mo}"), t_in, t_cr, t_cw, t_out)) {
-                    let add = if t_ct == 0 || est_t > 0 { full.saturating_sub(t_cost) } else if tok > 0 { ((full as u128) * (unp as u128) / (tok as u128)) as u64 } else { 0 };
-                    cost = cost.saturating_add(add); est = true; unp = 0;
+                if let Some(f) = price_fn {
+                    raw_buf.clear();
+                    raw_buf.push_str(l.pv);
+                    raw_buf.push('|');
+                    raw_buf.push_str(l.mo);
+                    if let Some(full) = f(&raw_buf, l.input, l.cread, l.cwrite, l.output) {
+                        let add = if l.cost_turns == 0 || l.est_turns > 0 { full.saturating_sub(l.cost) } else if tok > 0 { ((full as u128) * (unp as u128) / (tok as u128)) as u64 } else { 0 };
+                        cost = cost.saturating_add(add); est = true; unp = 0;
+                    }
                 }
             }
             if none { unrecorded += unp; unp = 0 }
-            // a bare family alias ("opus") is named as the thread's panel names it, so it never reads as a second row of a versioned model
-            let name = if none { "Model not recorded".to_string() } else { let d = model_nice(&mo).0; if matches!(d.as_str(), "Opus" | "Sonnet" | "Haiku" | "Fable") { format!("{d} (earlier)") } else { d } };
-            let key = (pv.to_ascii_lowercase(), name.to_ascii_lowercase());
-            let r = rows.entry(key.clone()).or_insert_with(|| { order.push(key); Row { provider: agent_name(&pv), model: name, ..Default::default() } });
-            r.turns += part(&tv, 0); r.tok += tok; r.cost = r.cost.saturating_add(cost); r.est |= est; r.unpriced += unp;
-            r.priced |= cost > 0 || (t_ct > 0 && unp == 0);
+            let idx = if let Some(&i) = raw_cache.get(&(l.pv, l.mo)) {
+                i
+            } else {
+                // a bare family alias ("opus") is named as the thread's panel names it, so it never reads as a second row of a versioned model
+                let name = if none { "Model not recorded".to_string() } else { let d = model_nice(l.mo).0; if matches!(d.as_str(), "Opus" | "Sonnet" | "Haiku" | "Fable") { format!("{d} (earlier)") } else { d } };
+                let key = (l.pv.to_ascii_lowercase(), name.to_ascii_lowercase());
+                let i = if let Some(&existing) = key_to_idx.get(&key) {
+                    existing
+                } else {
+                    let new_idx = row_list.len();
+                    key_to_idx.insert(key, new_idx);
+                    row_list.push(Row { provider: agent_name(l.pv), model: name, ..Default::default() });
+                    new_idx
+                };
+                raw_cache.insert((l.pv, l.mo), i);
+                i
+            };
+            let r = &mut row_list[idx];
+            r.turns += l.turns; r.tok += tok; r.cost = r.cost.saturating_add(cost); r.est |= est; r.unpriced += unp;
+            r.priced |= cost > 0 || (l.cost_turns > 0 && unp == 0);
         }
+        if thread_has_turn { threads += 1; }
     }
-    let mut rows: Vec<Row> = order.into_iter().filter_map(|k| rows.remove(&k)).filter(|r| r.tok > 0 || r.cost > 0).collect();
+    let mut rows: Vec<Row> = row_list.into_iter().filter(|r| r.tok > 0 || r.cost > 0).collect();
     rows.sort_by(|a, b| b.cost.cmp(&a.cost).then(b.tok.cmp(&a.tok)).then(a.model.cmp(&b.model)).then(a.provider.cmp(&b.provider)));
     let (tok, cost) = (rows.iter().map(|r| r.tok).sum::<u64>(), rows.iter().map(|r| r.cost).sum::<u64>());
     let (priced, est) = (rows.iter().any(|r| r.priced), rows.iter().any(|r| r.est));
@@ -905,5 +1031,38 @@ pub fn project(mixes: &[&str], price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64
         assert_eq!(v["modelRolesMore"]["count"], 2);
         assert_eq!(v["modelRolesMore"]["label"], "2 more models · 305M · —");
         assert_eq!(v["unpricedNote"], "305M tokens from earlier turns had no model recorded (not included in cost totals).");
+    }
+    #[test] fn tv_sum_and_mix_helpers_match_reference_on_large_inputs() {
+        // Heterogeneous lengths, empty strings, invalid tokens
+        assert_eq!(tv_sum(&[]), "");
+        assert_eq!(tv_sum(&["", ""]), "");
+        assert_eq!(tv_sum(&["1/2", "", "3/4/5"]), "4/6/5");
+        assert_eq!(tv_sum(&["bad/10", "5/20"]), "5/30");
+        // 500-entry parity against naive reference
+        let items: Vec<String> = (1..=500u64)
+            .map(|i| format!("{i}/{}/{}/{}/{}/0/{}/{i}/{i}", i * 100, i * 200, i * 50, i * 25, i * 1_000_000))
+            .collect();
+        let refs: Vec<&str> = items.iter().map(String::as_str).collect();
+        let got = tv_sum(&refs);
+        let sum_i: u64 = (1..=500).sum();
+        assert_eq!(
+            got,
+            format!("{sum_i}/{}/{}/{}/{}/0/{}/{sum_i}/{sum_i}", sum_i * 100, sum_i * 200, sum_i * 50, sum_i * 25, sum_i * 1_000_000)
+        );
+        // Split-sum associativity: tv_sum(&[self, &tv_sum(&kids)]) == tv_sum(&[self, kids...])
+        let self_tv = "7/700/1400/350/175/0/7000000/7/7";
+        let all_refs: Vec<&str> = std::iter::once(self_tv).chain(refs.iter().copied()).collect();
+        assert_eq!(tv_sum(&[self_tv, &got]), tv_sum(&all_refs));
+
+        // mix_flags and chip_with_prices_mixes equivalence
+        let m1 = "claude|claude-sonnet-4-5\t2/1000/2000/0/500/0/10000000/2/2/0/0";
+        let m2 = "codex|gpt-6\t1/500/0/0/100/0/5000000/1/1/1/0\nantigravity|default\t1/100/0/0/50/0/0/0/1/0/150";
+        let combined = format!("{m1}\n{m2}");
+        assert_eq!(mix_flags(m1), (false, false));
+        assert_eq!(mix_flags(m2), (true, true));
+        assert_eq!(mix_flags(&combined), mix_flags_multi(&[m1, m2]));
+        let c_single = chip_with_prices("1000/200000", "4/1600/2000/0/650/0/15000000/3/4", "", &combined, None);
+        let c_multi = chip_with_prices_mixes("1000/200000", "4/1600/2000/0/650/0/15000000/3/4", "", &[m1, m2], None);
+        assert_eq!(c_single, c_multi);
     }
 }

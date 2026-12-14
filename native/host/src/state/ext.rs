@@ -48,7 +48,7 @@ pub struct Ext {
     pub reports: HashMap<String, u64>,
     /// MemorySaved/MemoryForgot: each bot memory's kind, the characters of its <memory> line (bots/mail/route.rs `mem_line`) and when it changed, by
     /// "<bot>\u{1f}<key>": the Context panel says what a bot's turn starts with. Bounded by the memories.
-    #[serde(default)] pub mems: HashMap<String, (String, u32, u64)>,
+    #[serde(default)] pub mems: std::collections::BTreeMap<String, (String, u32, u64)>,
     /// SessionSet/TurnQueued: when a thread's agent session last began afresh (a new id, or cleared) and when it was last handed the conversation
     /// (`handoff:*`) and why. Bounded by threads.
     #[serde(default)] pub sess: HashMap<String, Sess>,
