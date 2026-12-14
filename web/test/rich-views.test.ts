@@ -4,6 +4,7 @@ import {
   archiveFormat, archiveRows, archiveTotals, dosTime, findZipDirectory, hexRow, jsonChildren, jsonKind, jsonPath, jsonSummary, looksText,
   parseJsonDoc, parseTar, parseZipDirectory, sniffMagic, zipDataOffset,
 } from "../src/viewers/archive-model";
+import { inertCss, preparseHtml } from "../src/viewers/rich-views";
 
 const enc = new TextEncoder();
 function le(n: number, bytes: number): number[] { const o: number[] = []; for (let i = 0; i < bytes; i++) o.push((n >>> (8 * i)) & 255); return o; }
@@ -160,5 +161,25 @@ describe("archive-model: JSON", () => {
     expect(parseJsonDoc('{"a":1}\n{"a":2}', "events.json").lines).toBe(true);
     expect(parseJsonDoc('{"a":1}\n{oops}', "x.ndjson").error).toStartWith("Line 2:");
     expect(parseJsonDoc("{oops").error).not.toBe("");
+  });
+});
+
+describe("rich-views: a page made ready for an inert parse", () => {
+  test("style attributes and blocks become data; text that only mentions style is left alone", () => {
+    expect(preparseHtml('<p style="color:red" class=a>x</p>')).toBe('<p data-bp-style="color:red" class=a>x</p>');
+    expect(preparseHtml('<P\n STYLE = "a">x</P>')).toBe('<P\n data-bp-style = "a">x</P>');
+    expect(preparseHtml("<style media=all>p{}</style>")).toBe('<script type="text/bp-css">p{}</script>');
+    expect(preparseHtml("<p>set style=bold in the config</p>")).toBe("<p>set style=bold in the config</p>");
+    expect(preparseHtml('<p data-style="x">')).toBe('<p data-style="x">');
+    expect(preparseHtml('<a onclick="go()" ONLOAD=x>')).toBe('<a data-bp-on-click="go()" data-bp-on-LOAD=x>');
+  });
+});
+
+describe("rich-views: CSS that fetches nothing", () => {
+  test("outside addresses and imports are taken out, data: pictures stay", () => {
+    expect(inertCss("@import url(a.css); p { color: red }")).toBe(" p { color: red }");
+    expect(inertCss("a { background: url(/files/zip?thread=t) }")).toBe("a { background: url(data:,) }");
+    expect(inertCss("a { background: URL( 'https://example.com/x.png' ) }")).toBe("a { background: url(data:,) }");
+    expect(inertCss("a { background: url(data:image/png;base64,AAAA) }")).toBe("a { background: url(data:image/png;base64,AAAA) }");
   });
 });

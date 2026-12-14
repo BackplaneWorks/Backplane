@@ -602,3 +602,98 @@ export function mountFontView(host: HTMLElement, src: ByteSource, hooks: RichHoo
   })();
   return { destroy(): void { alive = false; if (face) document.fonts.delete(face); } };
 }
+
+// ------------------------------------------------------------------ HTML
+
+const HTML_DROP = new Set(["script", "iframe", "frame", "frameset", "object", "embed", "applet", "link", "meta", "base", "style", "template", "title", "head", "portal", "audio", "video", "source", "track"]);
+const URL_ATTRS = new Set(["href", "src", "xlink:href", "action", "formaction", "poster", "background", "data", "srcset", "ping", "srcdoc", "manifest"]);
+const NS_OK = new Set(["http://www.w3.org/1999/xhtml", "http://www.w3.org/2000/svg", "http://www.w3.org/1998/Math/MathML"]);
+
+/** CSS that fetches nothing: every `url()` but a `data:` one and every `@import` is taken out. */
+export function inertCss(css: string): string {
+  return css
+    .replace(/@import[^;]*;?/gi, "")
+    .replace(/url\(\s*(['"]?)\s*(?!data:)[^)]*\)/gi, "url(data:,)")
+    .replace(/expression\s*\(/gi, "x(");
+}
+
+/** The page's text made ready for an inert parse under the app's policy: a `style` attribute and a `<style>` block are parsed as
+ *  plain data (the parser would otherwise report each one as blocked), and applied afterwards through the CSSOM, made inert. */
+export function preparseHtml(html: string): string {
+  return html
+    .replace(/<style(\s[^>]*)?>/gi, '<script type="text/bp-css">')
+    .replace(/<\/style\s*>/gi, "</script>")
+    .replace(/<[a-zA-Z][^<>]*>/g, (tag) => tag.replace(/(\s)style(\s*=)/gi, "$1data-bp-style$2").replace(/(\s)on([a-z]+\s*=)/gi, "$1data-bp-on-$2"));
+}
+
+/** A page from its text, with nothing that runs or fetches: scripts, frames, handlers, forms' targets and outside addresses are left
+ *  out; its own styles apply inside a shadow root, so they never reach the app. Links open through `openLink`; pictures of the
+ *  project come through `resolve`. The app's own policy (`script-src 'self'`) stands behind this as well. */
+export function mountHtmlView(host: HTMLElement, html: string, opts: { resolve(src: string): string | null; openLink?(href: string): void }): RichView {
+  const wrap = el("div", "bp-fx-htmlwrap");
+  wrap.setAttribute("data-testid", "files-html");
+  const page = el("div", "bp-fx-htmlpage");
+  const shadow = page.attachShadow({ mode: "open" });
+  const parsed = new DOMParser().parseFromString(preparseHtml(html), "text/html");
+  const sheets: CSSStyleSheet[] = [];
+  const add = (css: string) => { try { const sh = new CSSStyleSheet(); sh.replaceSync(css); sheets.push(sh); } catch { /* a sheet that does not parse styles nothing */ } };
+  // a browser's defaults for a page, then the page's own sheets with `body`/`html` pointed at the stand-in for them
+  add(":host { display: block; all: initial; } .bp-body { display: block; margin: 8px; font: 16px/1.3 serif; color: #000; } img { max-width: 100%; } a { color: #0b57d0; cursor: pointer; text-decoration: underline; }");
+  parsed.querySelectorAll('script[type="text/bp-css"]').forEach((st) => add(inertCss(st.textContent || "").replace(/(^|[\s,{};])(?:html|body|:root)(?=[\s,{.:#\[>+~])/gi, "$1.bp-body")));
+  shadow.adoptedStyleSheets = sheets;
+  let dropped = 0;
+  const copy = (from: Node, to: Node, depth: number): void => {
+    if (depth > 200) return;
+    for (const n of Array.from(from.childNodes)) {
+      if (n.nodeType === Node.TEXT_NODE) { to.appendChild(document.createTextNode(n.nodeValue || "")); continue; }
+      if (n.nodeType !== Node.ELEMENT_NODE) continue;
+      const e = n as Element;
+      const tag = e.localName.toLowerCase();
+      if (HTML_DROP.has(tag) || !NS_OK.has(e.namespaceURI || "") || (tag === "foreignobject")) { dropped++; continue; }
+      const made = e.namespaceURI === "http://www.w3.org/1999/xhtml"
+        ? document.createElement(tag.includes("-") ? "div" : tag === "form" ? "div" : tag)
+        : document.createElementNS(e.namespaceURI, e.localName);
+      for (const a of Array.from(e.attributes)) {
+        const name = a.name.toLowerCase();
+        if (name.startsWith("on") || name.startsWith("data-bp-on-") || name === "is" || name === "nonce" || name === "autofocus") continue;
+        if (name === "style") continue;
+        if (name === "data-bp-style") { (made as HTMLElement).style.cssText = inertCss(a.value); continue; }
+        if (URL_ATTRS.has(name)) {
+          const v = a.value.trim();
+          if (name === "href" && tag === "a") {
+            if (/^(https?:|mailto:)/i.test(v) || v.startsWith("#") || !/^[a-z][a-z0-9+.-]*:/i.test(v)) made.setAttribute("data-href", v);
+          } else if (name === "src" && tag === "img") {
+            const u = /^data:image\/(png|jpeg|gif|webp|bmp|avif);/i.test(v) ? v : /^[a-z][a-z0-9+.-]*:|^\/\//i.test(v) ? null : opts.resolve(v);
+            if (u) made.setAttribute("src", u); else dropped++;
+          } else if ((name === "href" || name === "xlink:href") && v.startsWith("#")) made.setAttribute(a.name, v);
+          continue;
+        }
+        try { made.setAttribute(a.name, a.value); } catch { /* an attribute name the DOM refuses */ }
+      }
+      if (made instanceof HTMLInputElement || made instanceof HTMLButtonElement || made instanceof HTMLSelectElement || made instanceof HTMLTextAreaElement) made.disabled = true;
+      copy(e, made, depth + 1);
+      to.appendChild(made);
+    }
+  };
+  const bodyEl = el("div", "bp-body");
+  const srcBody = parsed.body;
+  if (srcBody?.getAttribute("data-bp-style")) bodyEl.style.cssText = inertCss(srcBody.getAttribute("data-bp-style") || "");
+  if (srcBody?.getAttribute("class")) bodyEl.className = `bp-body ${srcBody.getAttribute("class")}`;
+  if (srcBody) copy(srcBody, bodyEl, 0);
+  shadow.append(bodyEl);
+  shadow.addEventListener("click", (ev) => {
+    const a = (ev.target as Element | null)?.closest?.("a[data-href]");
+    if (!a) return;
+    ev.preventDefault();
+    const href = a.getAttribute("data-href") || "";
+    if (href.startsWith("#")) { shadow.getElementById(href.slice(1))?.scrollIntoView({ block: "start" }); return; }
+    if (/^https?:/i.test(href)) window.open(href, "_blank", "noopener,noreferrer");
+    else if (!/^mailto:/i.test(href)) opts.openLink?.(href);
+  });
+  const bar = el("div", "bp-fx-imgbar bp-fx-htmlbar");
+  const note = `Static preview: scripts never run, nothing outside the project is fetched${dropped ? ` (${dropped} ${dropped === 1 ? "element" : "elements"} left out)` : ""}`;
+  bar.append(el("span", "bp-dim", parsed.title ? `${parsed.title} · ${note}` : note));
+  wrap.append(bar, page);
+  host.append(wrap);
+  return { destroy(): void {} };
+}

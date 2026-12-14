@@ -389,8 +389,9 @@ mod boundary_tests {
         let r = dl("/files/get", "sub/m.txt&raw=1").await; assert!(r.status.starts_with("200") && r.ctype == "application/octet-stream" && r.body == b"hello" && r.extra.contains("sandbox"), "{} {}", r.status, r.ctype);
         let ranged = Req::new("GET", "/files/get?thread=ok&path=sub/m.txt&raw=1", vec![("range".into(), "bytes=1-3".into())]);
         let g = hub.http_for("/files/get").unwrap().call(&hub, &ranged).await; assert!(g.status.starts_with("206") && g.body == b"ell" && g.extra.contains("Content-Range: bytes 1-3/5"), "{} {}", g.status, g.extra);
+        // a page is never shown in place (share.rs `inline_ok`): the web previews it from its text, sanitised
         std::fs::write(proj.join("sub/p.html"), b"<p>hi</p>").unwrap();
-        let h = dl("/files/get", "sub/p.html&inline=1").await; assert!(h.status.starts_with("200") && h.ctype.starts_with("text/html") && h.extra.contains("default-src 'none'") && h.extra.contains("; sandbox"), "{} {}", h.status, h.extra);
+        assert!(dl("/files/get", "sub/p.html&inline=1").await.status.starts_with("404"));
         std::fs::write(proj.join("sub/.env"), b"K=1").unwrap();
         assert!(dl("/files/get", "sub/.env&raw=1").await.status.starts_with("404"));
         assert!(dl("/files/get", "sub&raw=1").await.status.starts_with("404"));
