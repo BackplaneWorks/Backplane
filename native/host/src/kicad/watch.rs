@@ -120,7 +120,7 @@ struct State { srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, client_
 
 /// The most distinct sources one client's `kicad.watch.set` holds.
 pub const MAX_WATCH_SOURCES: usize = 12;
-pub struct Plots { gen: std::sync::atomic::AtomicU64, st: Mutex<State>, bin: PathBuf, dir: PathBuf, home: PathBuf, readers: tokio::sync::Semaphore, solid: tokio::sync::Mutex<()>, wake: Arc<tokio::sync::Notify> }
+pub struct Plots { gen: std::sync::atomic::AtomicU64, st: Mutex<State>, bin: PathBuf, dir: PathBuf, home: PathBuf, readers: tokio::sync::Semaphore, solid_readers: tokio::sync::Semaphore, solid: tokio::sync::Mutex<()>, wake: Arc<tokio::sync::Notify> }
 
 fn plots_registry() -> &'static Mutex<HashMap<PathBuf, std::sync::Weak<Plots>>> {
     static R: std::sync::OnceLock<Mutex<HashMap<PathBuf, std::sync::Weak<Plots>>>> = std::sync::OnceLock::new();
@@ -149,7 +149,7 @@ impl Plots {
     pub fn new(home: &std::path::Path) -> Arc<Plots> {
         let bin = std::env::var_os("BACKPLANE_PLOT_BIN").map(PathBuf::from).unwrap_or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(format!("backplane-serve{}", std::env::consts::EXE_SUFFIX)))).unwrap_or_else(|| "backplane-serve".into()));
         let dir = home.join("plot"); let _ = std::fs::create_dir_all(&dir);
-        let plots = Arc::new(Plots { gen: Default::default(), st: Mutex::new(State::default()), bin, dir, home: home.to_path_buf(), readers: tokio::sync::Semaphore::new(READERS), solid: tokio::sync::Mutex::new(()), wake: Arc::new(tokio::sync::Notify::new()) });
+        let plots = Arc::new(Plots { gen: Default::default(), st: Mutex::new(State::default()), bin, dir, home: home.to_path_buf(), readers: tokio::sync::Semaphore::new(READERS), solid_readers: tokio::sync::Semaphore::new(READERS), solid: tokio::sync::Mutex::new(()), wake: Arc::new(tokio::sync::Notify::new()) });
         {
             let mut reg = plots_registry().lock().unwrap();
             if reg.len() > 64 { reg.retain(|_, w| w.strong_count() > 0); }
@@ -727,10 +727,8 @@ impl Plots {
             let solid3 = solid_kind(kind);
             let about = if solid3 { me.st.lock().unwrap().took.get(&file).copied().unwrap_or_else(|| first_estimate(kind, &file, &stepglb::machine(&me.home))) } else { 0 };
             let say = |text: &str| if solid3 { me.stage(&hub, &ky, text, t0.elapsed().as_millis() as u64, about) };
-            if solid3 && me.readers.available_permits() == 0 { say("Waiting for another drawing to finish…") }
-            let _slot = me.readers.acquire().await.ok();
-            // Pv.read.at: a model whose GLB is known too big is refused at once, not behind another model's read. An Altium board's 3D is
-            // always made here (altium/board3d.rs reads the .PcbDoc itself: no KiCad, no kicad-cli)
+            // Separate 2D (`readers`: schematics, boards, Gerbers) from 3D/Mech (`solid_readers` + `solid`)
+            // so slow STEP/SolidCraft conversions never head-of-line block instant 2D schematic/board loads.
             let native3d = solid3 && !file.starts_with("diff\n") && (is_altium_board(&file) || (file.ends_with(".kicad_pcb") && Self::board3d_native(&hub).await));
             let known = if solid3 && !native3d { solidread::known(kind, &file) } else { 0 };
             let fits = solid::fits_asked(known, solidread::is_step(&file), asked);
@@ -738,6 +736,9 @@ impl Plots {
                 let g = match me.solid.try_lock() { Ok(g) => g, Err(_) => { say("Waiting for another 3D model to finish…"); me.solid.lock().await } };
                 Some(g)
             } else { None };
+            let pool = if solid3 { &me.solid_readers } else { &me.readers };
+            if solid3 && pool.available_permits() == 0 { say("Waiting for another drawing to finish…") }
+            let _slot = pool.acquire().await.ok();
             if solid3 { say(&stage_text(kind, &file, native3d, known > 0, &stepglb::machine(&me.home))) }
             let rt = (!root.is_empty()).then(|| std::path::Path::new(&root));
             let circuit = super::tscircuit::is_source(&file);
@@ -1944,5 +1945,20 @@ mod tests {
         let parent_rev = recv_rev(&mut out, &ky_parent, "").await.expect("parent sheet navigation works");
         assert!(!parent_rev.is_empty());
         plots.stop(5);
+    }
+
+    #[tokio::test]
+    async fn solid_readers_never_block_2d_schematic_readers() {
+        let home = crate::plat::tmp::dir("separate-2d-3d-readers");
+        let plots = Plots::new(&home);
+        // Exhaust every 3D/Mech permit and hold the solid mutex (simulating slow STEP/SolidCraft conversions).
+        let _solid_guard = plots.solid.lock().await;
+        let _s1 = plots.solid_readers.acquire().await.unwrap();
+        let _s2 = plots.solid_readers.acquire().await.unwrap();
+        assert_eq!(plots.solid_readers.available_permits(), 0);
+        // 2D schematic & board reader slots remain immediately available with zero blocking.
+        assert_eq!(plots.readers.available_permits(), READERS);
+        let p2d = plots.readers.try_acquire();
+        assert!(p2d.is_ok(), "2D schematic/board reads must never wait on 3D/Mech slots");
     }
 }
