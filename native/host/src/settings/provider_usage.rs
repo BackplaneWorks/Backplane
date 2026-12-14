@@ -128,6 +128,7 @@ pub fn omp_usage(v: &Value) -> Vec<Value> {
             let minutes = win["durationMs"].as_f64().map(|m| (m / 60_000.0).round() as u64).unwrap_or(0);
             let what = [s(win, "label"), s(l, "label")].into_iter().find(|x| !x.is_empty()).map(str::to_string).unwrap_or_else(|| span_label(minutes));
             let mut w = json!({"scope":format!("{provider}/{}", s(l, "id")),"label":format!("{provider} {what}"),"used_percent":pct(frac * 100.0)});
+            if !provider.eq_ignore_ascii_case("omp") { w["provider"] = json!(provider.to_lowercase()); }
             if minutes > 0 { w["window_minutes"] = json!(minutes) }
             if let Some(m) = l["scope"]["modelId"].as_str().filter(|m| !m.is_empty()) { w["models"] = json!([m.to_lowercase()]) }
             if let Some(t) = when_of(&win["resetsAt"]) { w["resets_at"] = json!(t) }
@@ -593,7 +594,7 @@ mod tests {
             {"id":"x","label":"nothing","scope":{"provider":"anthropic"},"amount":{"unit":"unknown"}}]}]});
         let w = omp_usage(&v);
         assert_eq!(w.len(), 2, "a limit with no amount is left out");
-        assert_eq!((w[0]["label"].as_str(), w[0]["used_percent"].as_f64(), w[0]["resets_at"].as_u64(), w[0]["window_minutes"].as_u64()), (Some("anthropic 5-hour"), Some(25.0), Some(1795600000), Some(300)));
+        assert_eq!((w[0]["label"].as_str(), w[0]["provider"].as_str(), w[0]["used_percent"].as_f64(), w[0]["resets_at"].as_u64(), w[0]["window_minutes"].as_u64()), (Some("anthropic 5-hour"), Some("anthropic"), Some(25.0), Some(1795600000), Some(300)));
         assert_eq!((w[1]["used_percent"].as_f64(), &w[1]["models"]), (Some(25.0), &json!(["claude-opus"])));
         assert!(!w.iter().any(|x| x.to_string().contains("person@example.com") || x.to_string().contains("acc-1")), "no email or account id is kept");
     }
