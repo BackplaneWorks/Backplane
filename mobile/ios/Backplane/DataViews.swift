@@ -1588,6 +1588,7 @@ struct DataThreadView: View {
     @State private var mentionSelection: NSRange?
     @State private var caret: (at: Int, rev: Int)?
     @State private var prependAnchor: String?
+    @State private var initialFillPages = 0
     // the draft's reference words of every sigil (feature skillrefs): the refs the hub gave (mentions.resolve) or a pick made, by the word as written,
     // and the words asked about since this thread opened or the hub came back (a word asked and not known has no ref: it stays text)
     @State private var refKnown: [String: DWordRef] = [:]
@@ -1703,8 +1704,18 @@ struct DataThreadView: View {
                 if thread?.state == "working" { DWorkingRow() }
                 Color.clear.frame(height: 1).id("end")
             }
-            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
+        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
         }
+        .modifier(DInitialFillObserver(enabled: fullWindowReady && atEnd && client.loadedThreads.contains(id) && client.older[id] != nil) { contentH, viewH in
+            if ThreadScrollAnchor.shouldAutoFillViewport(
+                contentHeight: contentH, viewportHeight: viewH,
+                hasOlder: client.older[id] != nil, loaded: client.loadedThreads.contains(id),
+                fullWindowReady: fullWindowReady, pagesFetched: initialFillPages
+            ) {
+                initialFillPages += 1
+                client.loadOlder(id)
+            }
+        })
     }
 
     private var conversation: some View {
@@ -1903,6 +1914,7 @@ struct DataThreadView: View {
                 pendingFiles = []
                 notice = ""
                 caret = nil
+                initialFillPages = 0
                 refKnown = [:]
                 refAsked = []
                 client.openThread(newId)
@@ -2637,10 +2649,43 @@ struct DataWorkPanel: View {
 }
 
 enum ThreadScrollAnchor {
+    /// Maximum automatic older-page fetches on thread open to fill an under-full viewport (#2425).
+    static let maxInitialFillPages = 5
+
     /// Returns the row id to anchor on after older rows prepend ahead of `prevFirstId`.
     static func prependTarget(prevFirstId: String?, newIds: [String]) -> String? {
         guard let prev = prevFirstId, !prev.isEmpty, let idx = newIds.firstIndex(of: prev), idx > 0 else { return nil }
         return prev
+    }
+
+    /// Whether an open thread should automatically fetch an earlier page because folded/short entries
+    /// leave the viewport under-filled while older history is still available (#2425).
+    static func shouldAutoFillViewport(
+        contentHeight: Double, viewportHeight: Double,
+        hasOlder: Bool, loaded: Bool, fullWindowReady: Bool, pagesFetched: Int
+    ) -> Bool {
+        guard hasOlder, loaded, fullWindowReady, pagesFetched < maxInitialFillPages else { return false }
+        guard viewportHeight > 0, contentHeight > 0 else { return false }
+        return contentHeight < viewportHeight
+    }
+}
+
+/// Observes `ScrollView` content vs container height on iOS 18+ so short initial thread pages can
+/// pull earlier history until the viewport is filled (#2425).
+private struct DInitialFillObserver: ViewModifier {
+    let enabled: Bool
+    let onMeasure: (Double, Double) -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: [Double].self) { geo in
+                [Double(geo.contentSize.height), Double(geo.containerSize.height)]
+            } action: { _, dims in
+                guard enabled, dims.count == 2 else { return }
+                onMeasure(dims[0], dims[1])
+            }
+        } else {
+            content
+        }
     }
 }
 
