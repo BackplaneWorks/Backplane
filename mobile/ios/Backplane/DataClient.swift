@@ -1222,6 +1222,9 @@ final class DataClient {
             threadIds[id] = merged.ids
             if entries[id] != merged.entries { entries[id] = merged.entries }
             older[id] = merged.older
+            if r.hasNext, let firstId = r.entries.first?.id {
+                recordPageBoundary(id, firstEntryId: firstId, cursorBefore: r.next)
+            }
             loadedThreads.insert(id)
             if let t = r.thread { upsert(t) }
             if let w = r.work { work[id] = w.subs }
@@ -1246,6 +1249,15 @@ final class DataClient {
     @ObservationIgnored private var prefetched: [String: Date] = [:]
     @ObservationIgnored private var prefetchBusy = 0
     @ObservationIgnored private var touched: [String: UInt64] = [:]
+    @ObservationIgnored private var pageBoundaries: [String: [SnapshotReconcile.PageBoundary]] = [:]
+    private func recordPageBoundary(_ tid: String, firstEntryId: String?, cursorBefore: String?) {
+        guard let firstId = firstEntryId, !firstId.isEmpty else { return }
+        var list = pageBoundaries[tid] ?? []
+        list.removeAll { $0.firstEntryId == firstId }
+        list.append(SnapshotReconcile.PageBoundary(firstEntryId: firstId, cursorBefore: cursorBefore))
+        if list.count > 16 { list = Array(list.suffix(16)) }
+        pageBoundaries[tid] = list
+    }
     // a finger went down on a thread: read it now (and remember when, for the open timing)
     func touch(_ id: String) {
         if touched[id].map({ DispatchTime.now().uptimeNanoseconds - $0 > 1_000_000_000 }) ?? true { touched[id] = DispatchTime.now().uptimeNanoseconds }
@@ -1262,6 +1274,7 @@ final class DataClient {
             let pending = (entries[id] ?? []).filter { $0.sending || $0.failed }
             entries[id] = r.entries + pending
             older[id] = r.next
+            recordPageBoundary(id, firstEntryId: r.entries.first?.id, cursorBefore: r.next)
             loadedThreads.insert(id)
             dirtyThreads.insert(id)
             scheduleSave()
@@ -1311,6 +1324,7 @@ final class DataClient {
         let pending = (entries[id] ?? []).filter { $0.sending || $0.failed }
         entries[id] = r.entries + pending.filter { p in !r.entries.contains { $0.clientId != nil && $0.clientId == p.clientId } }
         older[id] = r.next
+        recordPageBoundary(id, firstEntryId: r.entries.first?.id, cursorBefore: r.next)
         loadedThreads.insert(id)
         if let t = r.thread { upsert(t) }
         scheduleSave()
@@ -1325,8 +1339,12 @@ final class DataClient {
             guard let r: DEntriesPage = try? await call("thread.entries", ["thread": id, "limit": 40, "before": cursor]), g == gen else { older[id] = cursor; return }
             flushText()
             let have = Set((entries[id] ?? []).map(\.id))
-            entries[id] = r.entries.filter { !have.contains($0.id) } + (entries[id] ?? [])
+            let fresh = r.entries.filter { !have.contains($0.id) }
+            entries[id] = fresh + (entries[id] ?? [])
             older[id] = r.next
+            recordPageBoundary(id, firstEntryId: fresh.first?.id ?? r.entries.first?.id, cursorBefore: r.next)
+            dirtyThreads.insert(id)
+            scheduleSave()
         }
     }
 
@@ -2281,23 +2299,32 @@ final class DataClient {
         for tid in toWriteIds {
             guard let list = entries[tid] else { continue }
             // Strip `live = false` on disk so offline cold launch after a mid-stream kill never paints a stuck streaming bubble.
-            let committed: [DEntry] = list.filter { !$0.sending && !$0.failed }.suffix(40).map { entry in
+            // Keep up to 128 recently loaded entries per conversation window with an exact resume cursor (#2432).
+            let committedAll: [DEntry] = list.filter { !$0.sending && !$0.failed }.map { entry in
                 var copy = entry
                 if copy.live { copy.live = false }
                 return copy
             }
+            let trimmed = SnapshotReconcile.trimWindowForDisk(
+                entries: committedAll,
+                older: older[tid],
+                boundaries: pageBoundaries[tid] ?? [],
+                limit: SnapshotStore.maxSavedEntriesPerThread
+            )
+            let committed = trimmed.entries
             threadSnaps.append(ThreadSnapshot(
                 hub: hub,
                 threadId: tid,
                 epoch: hubEpoch,
                 seq: threadSeqs[tid] ?? 0,
                 entries: committed,
-                older: older[tid],
+                older: trimmed.older,
                 hashes: threadHashes[tid] ?? [:],
                 ids: threadIds[tid] ?? committed.map(\.id)
             ))
         }
         let snapsToWrite = threadSnaps
+        let pinnedIds: Set<String> = Set([activeThreadId].compactMap { $0 })
         var bgTaskId = UIBackgroundTaskIdentifier.invalid
         bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "BackplaneSnapshotSave") {
             if bgTaskId != .invalid {
@@ -2317,7 +2344,7 @@ final class DataClient {
             if snapsToWrite.isEmpty {
                 endBg()
             } else {
-                snapshotStore.saveThreadsAsync(hubKey: hub, snapshots: snapsToWrite, keepIds: keepIds, onComplete: endBg)
+                snapshotStore.saveThreadsAsync(hubKey: hub, snapshots: snapsToWrite, keepIds: keepIds, pinnedIds: pinnedIds, onComplete: endBg)
             }
         }
     }
