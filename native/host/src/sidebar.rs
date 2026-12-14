@@ -601,9 +601,10 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
     }
     // Single pass over `st.threads`: bucket directly into shelves + compute `latest`, avoiding intermediate
     // per-project `Vec<(&str, &Thread)>` allocations and skipping `kids`/`run_hidden` for unlisted projects.
+    let has_runs = !st.runs.is_empty();
     for (id, t) in &st.threads {
         let Some(&idx) = proj_idx.get(t.project.as_str()) else { continue };
-        if (has_kids && kids.contains(id.as_str())) || st.run_hidden(id) { continue }
+        if (has_kids && kids.contains(id.as_str())) || st.run_hidden_fast(id, has_runs) { continue }
         let b = &mut buckets[idx];
         // Side.latest: a thread's last move for its project's place; settling by hand counts
         let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };

@@ -103,6 +103,8 @@ pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, world: RwLock<World>, world_
     /// the threads that run with infinite context (recall::on_threads), as last folded, and the memory tree's engine (Bots::start installs it)
     pub(crate) recall_on: std::sync::RwLock<std::collections::HashSet<String>>, pub(crate) recall: std::sync::OnceLock<Arc<super::recall::Recall>>,
     pub(crate) view_meta_cache: std::sync::Mutex<Option<super::api::ViewMetaCached>>,
+    /// Per-room cache for `room_news_unlocked`: room_id -> (lines_len, last_line, seen, unread, last_at).
+    pub(super) room_news_cache: std::sync::Mutex<std::collections::HashMap<String, (usize, usize, u64, usize, u64)>>,
     #[cfg(test)] pub(crate) quiet: super::mail::run::Quiet,
     #[cfg(test)] pub(crate) world_acquires: std::sync::atomic::AtomicUsize }
 /// the state lane's star-nudge count for a human prompt (statehost::policies()?.star_prompt): the events to commit with the prompt and, on the fifth, the offer for its connection
@@ -176,7 +178,7 @@ impl Bots {
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened
         let init_seen = w.lines_seen();
-        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         { let g = b.world.read().await; b.refresh_threads(&g); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
             // Fast pre-check without acquiring `bots.world` when fewer than 5,000 lines have been folded since the last save.

@@ -1230,6 +1230,11 @@ impl PebbleIndex {
     }
 
     #[inline]
+    pub fn has_any_open_ask(&self) -> bool {
+        !self.open_asks_by_thread.is_empty()
+    }
+
+    #[inline]
     pub fn has_open_ask(&self, thread: &str) -> bool {
         !self.open_asks_by_thread.is_empty() && self.open_asks_by_thread.contains_key(thread)
     }
@@ -1263,8 +1268,13 @@ impl PebbleIndex {
     }
 
     #[inline]
+    pub fn has_any_active_task(&self) -> bool {
+        !self.active_task_ids_by_parent.is_empty()
+    }
+
+    #[inline]
     pub fn has_active_task(&self, parent: &str) -> bool {
-        !self.tasks_by_parent.is_empty() && self.tasks_by_parent.get(parent).map_or(false, |(_, act)| *act > 0)
+        !self.active_task_ids_by_parent.is_empty() && self.active_task_ids_by_parent.contains_key(parent)
     }
 
     pub fn task_all_children(&self, parent: &str) -> Option<&HashMap<String, usize>> {
@@ -1415,6 +1425,22 @@ impl PebbleIndex {
         self.threads_by_project.get(project)
     }
 
+    #[inline]
+    pub fn has_any_task_parent(&self) -> bool { !self.task_parents_by_child.is_empty() }
+    #[inline]
+    pub fn has_any_auth_wait(&self) -> bool { !self.auth_wait.is_empty() }
+    #[inline]
+    pub fn has_any_autosettle_unread(&self) -> bool { !self.autosettle_unread.is_empty() }
+    #[inline]
+    pub fn has_any_order_wait(&self) -> bool { !self.order_wait.is_empty() }
+    #[inline]
+    pub fn has_any_provider_resume(&self) -> bool { !self.provider_resume.is_empty() }
+    #[inline]
+    pub fn has_any_pagehost(&self) -> bool { !self.pagehost.is_empty() }
+    #[inline]
+    pub fn has_any_active_bg(&self) -> bool { !self.active_bg.is_empty() }
+    #[inline]
+    pub fn has_any_active_watch(&self) -> bool { !self.active_watch.is_empty() }
     #[inline]
     pub fn has_auth_wait(&self, thread: &str) -> bool { !self.auth_wait.is_empty() && self.auth_wait.contains(thread) }
     #[inline]

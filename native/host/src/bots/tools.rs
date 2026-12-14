@@ -471,33 +471,59 @@ impl Bots {
         match text { Some(t) => t, None => { let st = self.state_folded(); super::plane::read_snap(&st, &pw, &rooms, now, idle) } }
     }
     pub(super) async fn room_news_unlocked(&self, now: u64) -> Vec<super::plane::RoomNews> {
-        let items: Vec<(String, String, Vec<usize>)> = {
-            let w = self.world_read().await;
-            rooms(&w).into_iter().map(|r| (r.id.clone(), r.name.clone(), w.room_lines.get(&r.id).cloned().unwrap_or_default())).collect()
-        };
         let seen_map = self.hub.settings_with_prefix("room.seen.").await;
         let default_seen = now.saturating_sub(86400);
-        let mut last_idxs: Vec<usize> = Vec::with_capacity(items.len());
-        let mut last_pos: Vec<Option<usize>> = Vec::with_capacity(items.len());
-        for (_, _, lines) in &items {
-            if let Some(&l) = lines.last().filter(|&&l| l > 0) {
-                last_pos.push(Some(last_idxs.len()));
-                last_idxs.push(l - 1);
-            } else {
-                last_pos.push(None);
+        enum Slot {
+            Hit(super::plane::RoomNews),
+            Miss { id: String, name: String, lines: Vec<usize>, seen: u64 },
+        }
+        let slots: Vec<Slot> = {
+            let w = self.world_read().await;
+            let cache = self.room_news_cache.lock().unwrap();
+            let mut key_buf = String::with_capacity(48);
+            rooms(&w).into_iter().map(|r| {
+                let lines = w.room_lines.get(&r.id).map(Vec::as_slice).unwrap_or(&[]);
+                let len = lines.len();
+                let last_line = lines.last().copied().unwrap_or(0);
+                key_buf.clear();
+                key_buf.push_str("room.seen.");
+                key_buf.push_str(&r.id);
+                let seen = seen_map
+                    .get(key_buf.as_str())
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .unwrap_or(default_seen);
+                if let Some(&(c_len, c_last, c_seen, c_unread, c_at)) = cache.get(&r.id) {
+                    if c_len == len && c_last == last_line && (c_seen == seen || (c_unread == 0 && c_at <= seen && seen >= c_seen)) {
+                        return Slot::Hit(super::plane::RoomNews { id: r.id.clone(), name: r.name.clone(), unread: c_unread, at: c_at });
+                    }
+                }
+                Slot::Miss { id: r.id.clone(), name: r.name.clone(), lines: lines.to_vec(), seen }
+            }).collect()
+        };
+        let mut last_idxs: Vec<usize> = Vec::new();
+        let mut last_pos: Vec<Option<usize>> = Vec::with_capacity(slots.len());
+        for s in &slots {
+            if let Slot::Miss { lines, .. } = s {
+                if let Some(&l) = lines.last().filter(|&&l| l > 0) {
+                    last_pos.push(Some(last_idxs.len()));
+                    last_idxs.push(l - 1);
+                    continue;
+                }
             }
+            last_pos.push(None);
         }
         let newest_raw = if last_idxs.is_empty() {
             Vec::new()
         } else {
             self.hub.store.get_many(&last_idxs).unwrap_or_default()
         };
-        let mut out = Vec::with_capacity(items.len());
-        for ((id, name, lines), pos) in items.into_iter().zip(last_pos) {
-            let seen = seen_map
-                .get(&format!("room.seen.{id}"))
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(default_seen);
+        let mut updates: Vec<(String, (usize, usize, u64, usize, u64))> = Vec::new();
+        let mut out = Vec::with_capacity(slots.len());
+        for (slot, pos) in slots.into_iter().zip(last_pos) {
+            let Slot::Miss { id, name, lines, seen } = slot else {
+                if let Slot::Hit(rn) = slot { out.push(rn); }
+                continue;
+            };
             let (mut unread, mut last) = (0, 0);
             if let Some(p) = pos {
                 let mut need_older = false;
@@ -531,39 +557,60 @@ impl Bots {
                     }
                 }
             }
+            let last_line = lines.last().copied().unwrap_or(0);
+            updates.push((id.clone(), (lines.len(), last_line, seen, unread, last)));
             out.push(super::plane::RoomNews { id, name, unread, at: last });
+        }
+        if !updates.is_empty() {
+            let mut cache = self.room_news_cache.lock().unwrap();
+            if cache.len() > out.len() * 2 + 64 { cache.clear(); }
+            for (k, v) in updates { cache.insert(k, v); }
         }
         out
     }
 
     /// What notify_person reads of the thread (NO.Turn.of.state, NO.Policy.person): the message its turn answers (not one still queued) as (text, at), and the person's last
-    /// message's id. Uses `PolicyState`'s O(1) `person_id` when available so threads with no recent direct person message never scan their entire history.
+    /// message's id. Uses `PolicyState`'s O(1) `person_id` and `ThreadMeta::recent_user_seqs` (1 `store.get_many` call) when available so long threads with >32 trailing
+    /// `ActivityLogged` entries never hydrate their entire history.
     async fn turn_of(&self, thread: &str) -> ((String, u64), String) {
         let queued = self.inbox.queued(thread).await;
         let mut turn: Option<(String, u64)> = None;
         let mut person: Option<String> = crate::statehost::with_state_of(&self.hub, |st| {
             st.ext.sum.get(thread).map(|s| s.person_id.clone()).unwrap_or_default()
         });
-        let ents_snap = { let m = self.hub.model().await; m.thread_ents_snap(thread, 0) };
-        let resolved = ents_snap.resolve();
-        let first_ents = resolved.latest_context_ents(32);
-        if let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, &first_ents, true) {
-            for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
-                if turn.is_none() && !queued.contains(&r.id) { turn = Some((r.text.clone(), r.at)) }
-                if person.is_none() && policy_direct(&r.id, &r.text) { person = Some(r.id.clone()) }
-                if turn.is_some() && person.is_some() { break }
-            }
-        }
-        if (turn.is_none() || person.is_none()) && first_ents.len() == 32 {
-            let all_ents = resolved.latest_context_ents(usize::MAX);
-            for chunk in all_ents.get(32..).unwrap_or(&[]).chunks(64) {
-                let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, chunk, true) else { break };
+        let recent_user_seqs = { let m = self.hub.model().await; m.recent_user_seqs(thread) };
+        if !recent_user_seqs.is_empty() {
+            let ents: Vec<crate::model::Ent> = recent_user_seqs.into_iter().map(|seq| crate::model::Ent { seq, ord: 0 }).collect();
+            if let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, &ents, true) {
                 for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
                     if turn.is_none() && !queued.contains(&r.id) { turn = Some((r.text.clone(), r.at)) }
                     if person.is_none() && policy_direct(&r.id, &r.text) { person = Some(r.id.clone()) }
                     if turn.is_some() && person.is_some() { break }
                 }
-                if turn.is_some() && person.is_some() { break }
+            }
+        }
+        if turn.is_none() || person.is_none() {
+            let ents_snap = { let m = self.hub.model().await; m.thread_ents_snap(thread, 0) };
+            let resolved = ents_snap.resolve();
+            let first_ents = resolved.latest_context_ents(32);
+            if let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, &first_ents, true) {
+                for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
+                    if turn.is_none() && !queued.contains(&r.id) { turn = Some((r.text.clone(), r.at)) }
+                    if person.is_none() && policy_direct(&r.id, &r.text) { person = Some(r.id.clone()) }
+                    if turn.is_some() && person.is_some() { break }
+                }
+            }
+            if (turn.is_none() || person.is_none()) && first_ents.len() == 32 {
+                let all_ents = resolved.latest_context_ents(usize::MAX);
+                for chunk in all_ents.get(32..).unwrap_or(&[]).chunks(64) {
+                    let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, chunk, true) else { break };
+                    for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
+                        if turn.is_none() && !queued.contains(&r.id) { turn = Some((r.text.clone(), r.at)) }
+                        if person.is_none() && policy_direct(&r.id, &r.text) { person = Some(r.id.clone()) }
+                        if turn.is_some() && person.is_some() { break }
+                    }
+                    if turn.is_some() && person.is_some() { break }
+                }
             }
         }
         (turn.unwrap_or_default(), person.unwrap_or_default())
@@ -822,6 +869,114 @@ mod perf_tests {
         assert_eq!((r12.unread, r12.at), (1, now - 5));
         let r00 = news.iter().find(|n| n.id == "r-00").unwrap();
         assert_eq!((r00.unread, r00.at), (0, now - 100));
+
+        // Second call on unchanged rooms must hit room_news_cache with 0 store.get_many calls.
+        hub.store.reset_get_many_calls();
+        let news2 = bots.room_news_unlocked(now).await;
+        assert_eq!(hub.store.get_many_calls(), 0, "unchanged rooms must not hit store.get_many");
+        assert_eq!(news2.len(), 40);
+        assert_eq!(news2.iter().find(|n| n.id == "r-05").map(|n| (n.unread, n.at)), Some((2, now - 10)));
+
+        // Updating room.seen.r-05 or posting to r-00 invalidates only those 2 rooms (38 unchanged rooms stay cached):
+        // at most 3 store.get_many calls (settings_with_prefix + 2-room newest batch + r-00 older chunk).
+        hub.commit_many(&[
+            json!({"$":"SettingSet","key":"room.seen.r-05","value":format!("{}", now - 10),"at":now}),
+            json!({"$":"RoomPosted","room":"r-00","id":"p-new-0","from":"bot2","text":"hi","at":now}),
+        ]).await.unwrap();
+        hub.store.reset_get_many_calls();
+        let news3 = bots.room_news_unlocked(now).await;
+        let calls3 = hub.store.get_many_calls();
+        assert!(calls3 <= 3, "only changed rooms should hit store.get_many, got {calls3}");
+        assert_eq!(news3.iter().find(|n| n.id == "r-05").map(|n| (n.unread, n.at)), Some((0, now - 10)));
+        assert_eq!(news3.iter().find(|n| n.id == "r-00").map(|n| (n.unread, n.at)), Some((1, now)));
+    }
+
+    #[tokio::test]
+    async fn turn_of_10k_trailing_activities_single_get_many_parity_and_bench() {
+        let dir = crate::plat::tmp::dir("bots-turn-of-10k-activities");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let _pol = crate::statehost::start_unshared(hub.clone());
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+
+        // Build a 10,200+ entry thread where the newest user message is followed by 150 trailing ActivityLogged entries
+        // (and 10,000 older ActivityLogged entries before it). Previously, `first_ents(32)` missed the user message and
+        // fell back to `all_ents.chunks(64)`, triggering ~159 sequential `store.get_many` calls.
+        let mut evs = Vec::with_capacity(10_200);
+        evs.push(json!({"$":"ThreadCreated","id":"t-long","project":"","title":"LongBot","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}));
+        evs.push(json!({"$":"MessagePosted","thread":"t-long","msg":"u-direct","role":"user","text":"run nightly checks","at":10}));
+        for i in 0..10_000u64 {
+            evs.push(json!({"$":"ActivityLogged","thread":"t-long","act":format!("a-old-{i}"),"kind":"tool","text":"step","at":20 + i}));
+        }
+        evs.push(json!({"$":"MessagePosted","thread":"t-long","msg":"u-routine-1","role":"user","text":"[routine: r1] check status","at":20_000}));
+        for i in 0..150u64 {
+            evs.push(json!({"$":"ActivityLogged","thread":"t-long","act":format!("a-tail-{i}"),"kind":"tool","text":"tail step","at":20_001 + i}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        // 1. Measure old fallback scan (first_ents(32) + all_ents[32..].chunks(64) on cold cache).
+        // Simulate old behavior where person_id wasn't found in first_ents(32) or full chunk scan ran.
+        hub.store.reset_get_many_calls();
+        let t_old = std::time::Instant::now();
+        let ents_snap = { let m = hub.model().await; m.thread_ents_snap("t-long", 0) };
+        let resolved = ents_snap.resolve();
+        let all_ents = resolved.latest_context_ents(usize::MAX);
+        let mut old_turn: Option<(String, u64)> = None;
+        let mut old_person: Option<String> = None;
+        for chunk in all_ents.chunks(64) {
+            let rows = crate::model::hydrate_rows(&hub.store, chunk, true).unwrap();
+            for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
+                if old_turn.is_none() { old_turn = Some((r.text.clone(), r.at)); }
+                if old_person.is_none() && policy_direct(&r.id, &r.text) { old_person = Some(r.id.clone()); }
+                if old_turn.is_some() && old_person.is_some() { break; }
+            }
+            if old_turn.is_some() && old_person.is_some() { break; }
+        }
+        let old_calls = hub.store.get_many_calls();
+        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
+        assert!(old_calls >= 150, "old full chunk scan should make >=150 get_many calls, got {old_calls}");
+
+        // 2. Measure new `turn_of` on a fresh Hub (cold row cache!) with the same log.
+        let hub2 = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let _pol2 = crate::statehost::start_unshared(hub2.clone());
+        let bots2 = Bots::start_with(hub2.clone(), Arc::new(NoInbox)).await;
+        hub2.store.reset_get_many_calls();
+        let t_new = std::time::Instant::now();
+        let (new_turn, new_person) = bots2.turn_of("t-long").await;
+        let new_calls = hub2.store.get_many_calls();
+        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(new_calls, 1, "new turn_of must make exactly 1 store.get_many call on cold cache, got {new_calls}");
+        assert_eq!(new_turn, old_turn.unwrap_or_default());
+        assert_eq!(new_person, old_person.unwrap_or_default());
+        assert_eq!(new_turn, ("[routine: r1] check status".to_string(), 20_000));
+        assert_eq!(new_person, "u-direct");
+
+        // 3. Verify MessageDeleted prunes recent_user_seqs cleanly and falls back to the previous user message.
+        hub2.commit(&json!({"$":"MessageDeleted","thread":"t-long","msg":"u-routine-1","at":20_500})).await.unwrap();
+        let (after_del_turn, after_del_person) = bots2.turn_of("t-long").await;
+        assert_eq!(after_del_turn, ("run nightly checks".to_string(), 10));
+        assert_eq!(after_del_person, "u-direct");
+
+        // 4. Verify legacy checkpoint fallback (empty recent_user_seqs) still finds exact turn + person.
+        {
+            let mut m = hub2.model.write().await;
+            if let Some(th) = m.threads.get_mut("t-long") {
+                th.recent_user_seqs.clear();
+            }
+        }
+        let (legacy_turn, legacy_person) = bots2.turn_of("t-long").await;
+        assert_eq!(legacy_turn, ("run nightly checks".to_string(), 10));
+        assert_eq!(legacy_person, "u-direct");
+
+        eprintln!(
+            "PERF_TURN_OF_10K (10,152 entries, 150 trailing activities): old_scan={old_ms:.3}ms ({old_calls} get_many) | new_turn_of={new_ms:.3}ms ({new_calls} get_many) ({:.1}x)",
+            old_ms / new_ms.max(0.001)
+        );
     }
 
     #[tokio::test]

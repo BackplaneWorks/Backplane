@@ -45,6 +45,11 @@ pub struct Th<'a> { t: &'a MergedThread<'a>, word: &'static str, show: bool, nee
 /// An archived thread is gone from every list unless it asks the person (Needs you shows it, so the ask is never hidden).
 #[inline]
 fn listed(f: &Th) -> bool { (!f.t.archived || f.word == "needs") && !f.t.src.is_some_and(|st| page_host_quiet_of(st, &f.t.id, f.t.thread)) }
+#[inline]
+fn listed_pre(f: &Th, has_pagehost: bool) -> bool {
+    (!f.t.archived || f.word == "needs")
+        && (!has_pagehost || !f.t.src.is_some_and(|st| page_host_quiet_of(st, &f.t.id, f.t.thread)))
+}
 /// A thread a project's page made only to carry its panes (`sidebar.pagehost.<id>`: a rail press on the page of a project with no thread,
 /// `viewer.rail {project, ensure}` and the desktop's page) and that nobody has written in yet: it is in no list, so looking at a project's
 /// files leaves no "New thread" row behind. Its first message makes it a thread like any other.
@@ -96,7 +101,7 @@ fn facts_here<'a>(t: &'a MergedThread<'a>) -> Th<'a> {
     facts_here_fast(t, uber, &mut kbuf)
 }
 #[inline]
-fn facts_here_fast<'a>(t: &'a MergedThread<'a>, uber: Option<&str>, kbuf: &mut String) -> Th<'a> {
+fn facts_here_fast_pre<'a>(t: &'a MergedThread<'a>, uber: Option<&str>, pre: Option<&StateFactsPre>, kbuf: &mut String) -> Th<'a> {
     match t.src {
         Some(st) => {
             let th_opt = t.thread.or_else(|| st.threads.get(t.id.as_ref()));
@@ -104,23 +109,40 @@ fn facts_here_fast<'a>(t: &'a MergedThread<'a>, uber: Option<&str>, kbuf: &mut S
                 return Th { t, word: "idle", show: false, needs: false, kid: false, settled: false };
             };
             let id = t.id.as_ref();
-            let w = status_of_thread(st, id, th);
+            let w = match pre {
+                Some(p) => status_of_thread_pre(st, id, th, p),
+                None => status_of_thread(st, id, th),
+            };
             let se = settled_of_thread(th);
             // a delegated child hangs under its parent: it is listed alone only when it asks the person (O(1) via PebbleIndex)
-            let kid = st.pebble.has_non_bot_task_parent(id, st);
-            let member = !st.swarm_of.is_empty() && crate::state::visible::swarm_member(st, id); // (its live swarm's row carries it)
+            let kid = pre.map_or(true, |p| p.has_task_parents) && st.pebble.has_non_bot_task_parent(id, st);
+            let member = pre.map_or(!st.swarm_of.is_empty(), |p| p.has_live_swarm) && crate::state::visible::swarm_member(st, id); // (its live swarm's row carries it)
+            // Fast path for plain `done`/`idle` threads (~99% of a 9k-thread hub): neither abnormal nor live.
+            if w == "done" || w == "idle" {
+                let show = if member || th.deleted || th.archived || !th.pinned {
+                    false
+                } else {
+                    !st.run_hidden_fast(id, pre.map_or(!st.runs.is_empty(), |p| p.has_runs))
+                };
+                return Th { t, word: w, show, needs: false, kid: kid || member, settled: se };
+            }
             let abnormal_w = crate::state::visible::abnormal(w);
             let lk = if abnormal_w && !se { looked_of_thread(st, id, th) } else { false };
             let is_own = if abnormal_w && !lk && !se { crate::state::visible::own_fast(st, id, uber, kbuf) } else { false };
+            let has_runs = pre.map_or(!st.runs.is_empty(), |p| p.has_runs);
             let show = if member || th.deleted { false }
-                else if w == "needs" { !st.run_hidden(id) }
+                else if w == "needs" { !st.run_hidden_fast(id, has_runs) }
                 else if th.archived { false }
-                else if th.pinned || live(w) || (abnormal_w && is_own) { !st.run_hidden(id) }
+                else if th.pinned || live(w) || (abnormal_w && is_own) { !st.run_hidden_fast(id, has_runs) }
                 else { false };
             Th { t, word: w, show, needs: !member && needs_you(w, is_own, lk, se), kid: kid || member, settled: se }
         }
         None => { let w = word_of(&t.status); Th { t, word: w, show: visible_word(w, t.pinned), needs: w == "needs", kid: false, settled: w == "done" || w == "idle" } }
     }
+}
+#[inline]
+fn facts_here_fast<'a>(t: &'a MergedThread<'a>, uber: Option<&str>, kbuf: &mut String) -> Th<'a> {
+    facts_here_fast_pre(t, uber, None, kbuf)
 }
 
 /// The words a row says beside its title (one wording on every client).
@@ -1685,10 +1707,17 @@ pub fn build_and_jump_cached_with_chats(
     let need_groups = cached_groups_to.is_none();
     let (sections, built_groups_to, built_chats, facts_build, facts_flags, facts_jump_overrides, swarm_cache, swarms_by_proj) = {
         prof!("present.sections");
-        let hidden_map: HashMap<&str, u64> = st.settings_prefix("sidebar.hide.")
-            .filter_map(|(k, v)| k.strip_prefix("sidebar.hide.").and_then(|id| v.parse::<u64>().ok().filter(|&at| at > 0).map(|at| (id, at))))
-            .collect();
+        let has_remote_projects = rows.iter().any(|p| p.ids.iter().any(|(m, _)| !m.is_empty()));
+        let hidden_map: HashMap<&str, u64> = if has_remote_projects {
+            st.settings_prefix("sidebar.hide.")
+                .filter_map(|(k, v)| k.strip_prefix("sidebar.hide.").and_then(|id| v.parse::<u64>().ok().filter(|&at| at > 0).map(|at| (id, at))))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         let uber_local = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
+        let pre_local = StateFactsPre::of(st);
+        let mut remote_pres: Vec<(*const State, StateFactsPre, Option<&str>)> = Vec::new();
         let mut kbuf = String::with_capacity(48);
         let mut fb: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
         let mut fflags: Vec<ProjFlags> = Vec::with_capacity(rows.len());
@@ -1697,14 +1726,25 @@ pub fn build_and_jump_cached_with_chats(
             let mut b_vec: Vec<Th> = Vec::with_capacity(p.threads.len());
             let mut pf = ProjFlags::default();
             let mut j_vec: Option<Vec<Th>> = None;
-            let has_away = p.machines.iter().any(|m| m["dim"] == true);
+            let has_away = has_remote_projects && p.machines.iter().any(|m| m["dim"] == true);
             for t in &p.threads {
-                let uber = match t.src {
-                    Some(ts) if std::ptr::eq(ts, st) => uber_local,
-                    Some(ts) => ts.bots_nav.get(get(ts, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty()),
-                    None => None,
+                let (uber, pre_opt) = match t.src {
+                    Some(ts) if std::ptr::eq(ts, st) => (uber_local, Some(pre_local)),
+                    Some(ts) => {
+                        let ptr = ts as *const State;
+                        if let Some(&(_, rp, ru)) = remote_pres.iter().find(|(p, _, _)| *p == ptr) {
+                            (ru, Some(rp))
+                        } else {
+                            let rp = StateFactsPre::of(ts);
+                            let ru = ts.bots_nav.get(get(ts, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
+                            remote_pres.push((ptr, rp, ru));
+                            (ru, Some(rp))
+                        }
+                    }
+                    None => (None, None),
                 };
-                let mut unhid = facts_here_fast(t, uber, &mut kbuf);
+                let has_pagehost = pre_opt.map_or(false, |p| p.has_pagehost);
+                let mut unhid = facts_here_fast_pre(t, uber, pre_opt.as_ref(), &mut kbuf);
                 if !t.machine.is_empty() {
                     let away = has_away && p.machines.iter().any(|m| m["name"].as_str() == Some(t.machine.as_ref()) && m["dim"] == true);
                     let w_unhid = far_word(unhid.word, away, c.now.saturating_sub(t.activity));
@@ -1724,7 +1764,7 @@ pub fn build_and_jump_cached_with_chats(
                     } else {
                         Th { t: unhid.t, word: unhid.word, show: unhid.show, needs: unhid.needs, kid: unhid.kid, settled: unhid.settled }
                     };
-                    if listed(&b_th) {
+                    if listed_pre(&b_th, has_pagehost) {
                         if b_th.needs { pf.has_needs = true; }
                         if !b_th.needs && b_th.show && !b_th.kid && live(b_th.word) { pf.has_running = true; }
                         if (b_th.show && !b_th.kid) || b_th.needs || matches!(b_th.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
@@ -1732,9 +1772,9 @@ pub fn build_and_jump_cached_with_chats(
                         b_vec.push(b_th);
                     }
                     if let Some(jv) = j_vec.as_mut() {
-                        if listed(&unhid) { jv.push(unhid); }
+                        if listed_pre(&unhid, has_pagehost) { jv.push(unhid); }
                     }
-                } else if listed(&unhid) {
+                } else if listed_pre(&unhid, has_pagehost) {
                     if let Some(jv) = j_vec.as_mut() {
                         jv.push(Th { t: unhid.t, word: unhid.word, show: unhid.show, needs: unhid.needs, kid: unhid.kid, settled: unhid.settled });
                     }
@@ -1776,10 +1816,8 @@ pub(crate) fn perf_breakdown(st: &State, rows: &[MergedProject], bub: &Value, c:
     let mut t_jump = 0.0f64;
     for i in 0..iters {
         let t0 = std::time::Instant::now();
-        let hidden_map: HashMap<&str, u64> = st.settings_prefix("sidebar.hide.")
-            .filter_map(|(k, v)| k.strip_prefix("sidebar.hide.").and_then(|id| v.parse::<u64>().ok().filter(|&at| at > 0).map(|at| (id, at))))
-            .collect();
         let uber_local = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
+        let pre_local = StateFactsPre::of(st);
         let mut kbuf = String::with_capacity(48);
         let mut fb: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
         let mut fflags: Vec<ProjFlags> = Vec::with_capacity(rows.len());
@@ -1788,8 +1826,8 @@ pub(crate) fn perf_breakdown(st: &State, rows: &[MergedProject], bub: &Value, c:
             let mut b_vec: Vec<Th> = Vec::with_capacity(p.threads.len());
             let mut pf = ProjFlags::default();
             for t in &p.threads {
-                let unhid = facts_here_fast(t, uber_local, &mut kbuf);
-                if listed(&unhid) {
+                let unhid = facts_here_fast_pre(t, uber_local, Some(&pre_local), &mut kbuf);
+                if listed_pre(&unhid, pre_local.has_pagehost) {
                     if unhid.needs { pf.has_needs = true; }
                     if !unhid.needs && unhid.show && !unhid.kid && live(unhid.word) { pf.has_running = true; }
                     if (unhid.show && !unhid.kid) || unhid.needs || matches!(unhid.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
@@ -1800,7 +1838,6 @@ pub(crate) fn perf_breakdown(st: &State, rows: &[MergedProject], bub: &Value, c:
             fb.push(b_vec);
             fflags.push(pf);
         }
-        let _ = hidden_map;
         t_facts += t0.elapsed().as_secs_f64() * 1000.0;
 
         let t1 = std::time::Instant::now();
@@ -1944,6 +1981,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
       }
       let mut recent: Vec<(u64, bool, RecentItem)> = vec![];
       let has_swarms = !st.swarm_of.is_empty();
+      let has_unread = states.iter().any(|(s, _)| s.pebble.has_any_autosettle_unread());
       let mut kbuf = String::with_capacity(64);
       for (p, ths) in rows.iter().zip(facts_of) {
           for f in ths {
@@ -1952,7 +1990,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
               if age > UNREAD_KEEP { break }
               if f.t.archived || (any_active_snooze && snoozed(f, c.now)) || (has_swarms && st.swarm_of.contains_key(f.t.id.as_ref())) { continue }
               // a result the person has not read stays (UNREAD_KEEP) and is listed first; a read one leaves after two days
-              let un = unread_fast(f, uber, &mut kbuf);
+              let un = has_unread && unread_fast(f, uber, &mut kbuf);
               if !un && !super::home::is_recent(f.word, f.t.activity, c.now, f.kid) { continue }
               if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
               recent.push((f.t.activity + if un { 1 << 40 } else { 0 }, un, RecentItem::Thread { p, f, unread: un }));
