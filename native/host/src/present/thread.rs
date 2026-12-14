@@ -1797,7 +1797,10 @@ pub fn thread_object_checked_with_models_defer(
         o.insert(k.clone(), v.clone());
     }
     // the viewer panel the thread has open (Board, Schematic, 3D; other pages are not ported)
-    let (mut viewer, deferred_viewer_mech) = super::viewer::viewer_json_with_defer(st, &STATIC_PARTS.1, session, defer_entries).ok_or("viewer.page-not-ported")?;
+    let (mut viewer, deferred_viewer_mech) = {
+        prof!("present.viewer");
+        super::viewer::viewer_json_with_defer(st, &STATIC_PARTS.1, session, defer_entries).ok_or("viewer.page-not-ported")?
+    };
     // the rail's live signals that the hub's info carries: the files the thread changed, a loaded browser page, its terminals (present/rail.rs)
     if viewer["rail"].is_array() {
         let (_, url) = super::identity_context::browser(hub_info, thread);

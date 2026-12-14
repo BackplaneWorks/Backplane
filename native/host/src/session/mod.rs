@@ -403,7 +403,7 @@ impl Hub {
                 res
             })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
         let presented = match presented { Ok(v) => v, Err(e) => { eprintln!("view unavailable: target {err_kind} action {err_action:?}{err_field}: {e:#}"); return vec![unavailable(&id)] } }; // (content-free: kind, action and the presenter's reason)
-        let (mut pol, presented_snap, snap_bots_in_body, presented_picker_agents, presented_thread_entries, presented_viewer_mech) = (presented.value, presented.snap, presented.snap_bots_in_body, presented.picker_agents, presented.thread_entries, presented.viewer_mech);
+        let (mut pol, presented_snap, snap_bots_in_body, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page) = (presented.value, presented.snap, presented.snap_bots_in_body, presented.picker_agents, presented.thread_entries, presented.viewer_mech, presented.project_page);
         // the policy's verdicts on the request: a refused native-sidebar-page action (Hub.thin.act.native) and a target that does not exist
         // (an unknown bot, room or project: STALE_VIEW), answered before anything is stored
         if let Some(code) = policy_error(&pol) { return vec![error(&id, code)] }
@@ -425,7 +425,7 @@ impl Hub {
             Box::pin(self.enrich_shown(o, presented_snap.as_deref())).await;
         }
         if let (Some(w), Some(o)) = (window, result.as_object_mut()) { if o.contains_key("window") { o.insert("window".into(), (*w).clone()); } }
-        let result = Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech);
+        let result = Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page);
         let mut answer_map = Map::with_capacity(4);
         answer_map.insert("t".into(), Value::String("reply".into()));
         answer_map.insert("id".into(), id.clone());
@@ -871,6 +871,7 @@ impl Hub {
         picker_agents: Option<(u64, std::sync::Arc<Value>)>,
         thread_entries: Option<crate::presenter::DeferredEntries>,
         viewer_mech: Option<crate::presenter::DeferredViewerMech>,
+        project_page: Option<(u64, std::sync::Arc<Value>)>,
     ) -> Value {
         prof!("view.delta");
         let offered = p["viewDelta"]["version"] == json!(1);
@@ -888,6 +889,9 @@ impl Hub {
                 }
                 if let Some(vm) = viewer_mech.as_ref() {
                     crate::present::screen::hydrate_viewer_mech_in_place(sm, vm);
+                }
+                if let Some((_, pp)) = project_page.as_ref() {
+                    crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
                 }
             }
             return result;
@@ -917,6 +921,8 @@ impl Hub {
                 new_thread_entries: thread_entries.as_ref(),
                 old_viewer_mech: old_s.viewer_mech.as_ref(),
                 new_viewer_mech: viewer_mech.as_ref(),
+                old_project_page: old_s.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                new_project_page: project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
             };
             crate::delta::diff_with_snaps(&old_s.body, &body, &ctx)
         }) {
@@ -927,7 +933,7 @@ impl Hub {
             }
             None if crate::delta::draft_is_long(&draft) => {
                 let hydrated;
-                let whole_src = if snap.is_some() || picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some() {
+                let whole_src = if snap.is_some() || picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some() || project_page.is_some() {
                     let mut b = body.clone();
                     if let Some(sm) = b.get_mut("shown").and_then(Value::as_object_mut) {
                         if let Some(sf) = snap.as_deref() {
@@ -941,6 +947,9 @@ impl Hub {
                         }
                         if let Some(vm) = viewer_mech.as_ref() {
                             crate::present::screen::hydrate_viewer_mech_in_place(sm, vm);
+                        }
+                        if let Some((_, pp)) = project_page.as_ref() {
+                            crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
                         }
                     }
                     hydrated = b;
@@ -968,6 +977,9 @@ impl Hub {
                         if let Some(vm) = viewer_mech.as_ref() {
                             crate::present::screen::hydrate_viewer_mech_in_place(sm, vm);
                         }
+                        if let Some((_, pp)) = project_page.as_ref() {
+                            crate::present::screen::hydrate_project_page_in_place(sm, pp.as_ref());
+                        }
                     }
                     meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token));
                     o.insert("viewDelta".into(), Value::Object(meta));
@@ -976,7 +988,7 @@ impl Hub {
             }
         };
         c.sent.retain(|s| s.token != token);
-        c.sent.insert(0, crate::hub::SentBody { token, body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech });
+        c.sent.insert(0, crate::hub::SentBody { token, body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page });
         while c.sent.len() > SENT_KEEP {
             if let Some(evicted) = c.sent.pop() {
                 crate::present::screen::drop_off_thread(evicted);

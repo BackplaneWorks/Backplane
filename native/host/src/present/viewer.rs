@@ -327,7 +327,9 @@ fn files_kind(kind: &str) -> bool { matches!(kind, "files" | "image" | "pdf" | "
 /// The tab the rail's Review opens on: Checks while its badge counts failing checks (the press follows the signal), else the tab
 /// it was left on (`@rp.last`, session/pages.rs), else the BOM.
 fn review_page(session: &Value, sel: &str, root: &str) -> &'static str {
-    if !sel.contains('~') && crate::files::kicad::checkrun::open_findings(root).0 > 0 { return "checks" }
+    if !sel.contains('~') && cached_resolve_pro(root).is_some_and(|pro| crate::files::kicad::checkrun::open_findings_for_pro(&pro).0 > 0) {
+        return "checks";
+    }
     review_tab(s(&session["drafts"], &format!("@rp.last:{sel}")))
 }
 fn review_tab(last: &str) -> &'static str { match last { "checks" => "checks", "comments" => "comments", "release" => "release", _ => "bom" } }
@@ -1415,6 +1417,7 @@ pub struct RailSources {
     pub mech: bool,
     pub gerbers: bool,
     pub altium: bool,
+    pub pro: String,
     pub pcb: String,
     pub sch: String,
     pub gerber_set: String,
@@ -1570,6 +1573,25 @@ pub(crate) fn forget_root_scan(root: &str) {
     root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(root);
 }
 
+pub(crate) fn cached_project_files(root: &str) -> crate::files::kicad::project::Files {
+    if root.is_empty() {
+        return crate::files::kicad::project::read(root);
+    }
+    cached_root_scan(root).files
+}
+
+fn cached_resolve_pro(path: &str) -> Option<String> {
+    if path.trim().is_empty() {
+        return None;
+    }
+    let p = std::path::Path::new(path);
+    if p.is_absolute() && p.is_dir() {
+        let pro = cached_project_files(&crate::files::kicad::canonical::design_root(path)).pro;
+        return (!pro.is_empty()).then_some(pro);
+    }
+    crate::files::kicad::embed::resolve_pro(path).ok()
+}
+
 pub fn rail_sources(root: &str) -> RailSources {
     prof!("present.viewer.sources");
     rail_sources_for(root, "", "", "", "")
@@ -1605,7 +1627,7 @@ fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &
         board, schematic, docs, root_sheet,
         mech, gerbers: newest.is_some(), newest,
         altium: crate::files::kicad::project::is_altium(&files),
-        pcb: files.pcb, sch: files.sch, gerber_set,
+        pro: files.pro, pcb: files.pcb, sch: files.sch, gerber_set,
         backends,
     }
 }
@@ -1837,7 +1859,7 @@ pub fn viewer_json_with_defer(st: &State, template: &Value, session: &Value, def
             simulation: !no_project && v["simFrame"].is_string(), altium: !no_project && sources.altium,
             no_project, page, diff: !no_project && pages::diff_on(session, sel),
             present: &present,
-            findings: if !no_project && (sources.board || sources.schematic) { crate::files::kicad::checkrun::open_findings(&root) } else { (0, false) },
+            findings: if !no_project && (sources.board || sources.schematic) { crate::files::kicad::checkrun::open_findings_for_pro(&sources.pro) } else { (0, false) },
         };
         let has = json!({"board":input.board, "schematic":input.schematic, "mech":input.mech, "gerbers":input.gerbers});
         let rail_val = rail::rail(input);
@@ -2359,7 +2381,11 @@ fn hub_kicad_guard(
 ) -> super::layout::KicadGuard {
     let (hub_rt, hub_dialog_open) = if !linked && !root.is_empty() {
         let rt = crate::files::kicad::embed::runtime_picture(root, picked_board_abs);
-        let pro = crate::files::kicad::embed::resolve_pro(if picked_board_abs.is_empty() { root } else { picked_board_abs }).ok();
+        let pro = if picked_board_abs.is_empty() {
+            cached_resolve_pro(root)
+        } else {
+            crate::files::kicad::embed::resolve_pro(picked_board_abs).ok()
+        };
         let dlg = pro
             .as_deref()
             .map(crate::files::kicad::embed::session_state)
@@ -2532,7 +2558,7 @@ fn memory_layout(st: &State, root: &str) -> Option<super::layout::Layout> {
 fn tile_resolvable(root: &str, t: &super::layout::Tile, resolver: &super::layout::VersionSourceMap, budget: &crate::files::rv::ProbeBudget) -> bool {
     use super::layout::{PageKind, VersionResolver};
     let root_p = std::path::Path::new(root);
-    let own = crate::files::kicad::project::read(root);
+    let own = cached_project_files(root);
     // the project's own file for a page (relative to the root; "" when it has none)
     let default_rel = |kind: PageKind| -> String {
         let abs = match kind { PageKind::Board | PageKind::Solid3d => own.pcb.clone(), PageKind::Schematic | PageKind::Simulation => own.sch.clone(),
@@ -2602,7 +2628,7 @@ fn hierarchy_of(top: &str, root: &str) -> std::collections::BTreeSet<String> {
 pub(crate) fn owning_top(root: &str, rel: &str) -> String {
     if rel.is_empty() || root.is_empty() { return String::new() }
     let abs = lexical(&format!("{}/{rel}", root.trim_end_matches(['/', '\\'])));
-    let own = lexical(&crate::files::kicad::project::read(root).sch);
+    let own = lexical(&cached_project_files(root).sch);
     if abs == own || (!own.is_empty() && hierarchy_of(&own, root).contains(&abs)) { return String::new() }
     let beside = |f: &str| f.strip_suffix(".kicad_sch").is_some_and(|stem| std::path::Path::new(&format!("{stem}.kicad_pcb")).is_file());
     if beside(&abs) { return abs }
@@ -2626,7 +2652,7 @@ pub(crate) fn owning_top(root: &str, rel: &str) -> String {
 /// its opaque tile id; a source several tiles draw is listed for each of them (the hub subscribes it once and answers each tile with the keys it draws from).
 /// `force` marks the focused tile's sources: a Retry re-reads those only. A default source's path is "" and a named one's the file, as one `kicad.watch` carries it.
 pub(crate) fn watch_sources(l: &super::layout::Layout, root: &str, linked: bool, force: bool) -> Vec<Value> {
-    let (pcb, sch) = if linked { (String::new(), String::new()) } else { let f = crate::files::kicad::project::read(root); (f.pcb, f.sch) };
+    let (pcb, sch) = if linked { (String::new(), String::new()) } else { let f = cached_project_files(root); (f.pcb, f.sch) };
     let ctx = super::layout::WatchContext { root: root.to_string(), default_pcb: pcb, default_sch: sch };
     let resolver = project_version_resolver(root);
     let mut out = vec![];
@@ -3288,7 +3314,7 @@ fn check_versions(l: &super::layout::Layout, root: &str, linked: bool) -> Result
     if linked || root.is_empty() { return Ok(()) }
     let resolver = project_version_resolver(root);
     let budget = probe_budget();
-    let own = crate::files::kicad::project::read(root);
+    let own = cached_project_files(root);
     let rel_for = |kind: PageKind, src: &str| -> String {
         if !src.is_empty() { return src.to_string() }
         let abs = match kind { PageKind::Board | PageKind::Solid3d => own.pcb.clone(), PageKind::Schematic | PageKind::Simulation => own.sch.clone(), _ => String::new() };
@@ -3658,7 +3684,7 @@ pub fn split_sources(session: &Value, root: &str, linked: bool, path: &str) -> (
     let pick = if named.is_empty() { chosen_board(&session["drafts"], sel, root) } else { named };
     if !pick.is_empty() { let sch = schematic_for_board(&pick); return (pick, sch) }
     if linked || root.is_empty() { return (String::new(), String::new()) }
-    let f = crate::files::kicad::project::read(root);
+    let f = cached_project_files(root);
     (super::layout::sanitize_rel(root, &f.pcb), super::layout::sanitize_rel(root, &f.sch))
 }
 
@@ -3793,7 +3819,7 @@ pub fn viewer_show_action(
             // on a thread of another machine the sheet goes to that machine (`on`)
             if nk == "schematic" && sch_path {
                 let shown = vo.patch["drafts"][format!("@view.file:{sel}")].as_str().unwrap_or("").to_string();
-                let shown = if shown.is_empty() { if linked { String::new() } else { crate::files::kicad::project::read(&root).sch } } else { shown };
+                let shown = if shown.is_empty() { if linked { String::new() } else { cached_project_files(&root).sch } } else { shown };
                 if abs != shown && !owned {
                     let mut after = base.clone(); patch::merge(&mut after, &vo.patch);
                     match sheet_action_for(st, hub, &after, client_id, locale, &abs) {
@@ -3867,7 +3893,7 @@ fn frame_switch_preserves_design_mode_and_unknown_documents_stay_distinct() {
 }
 
 pub(crate) fn has_management(root: &str) -> bool {
-    let files = crate::files::kicad::project::read(root);
+    let files = cached_project_files(root);
     !root.is_empty() && !crate::files::kicad::project::is_altium(&files)
         && [files.pcb, files.sch].iter().any(|p| std::path::Path::new(p).is_file())
 }
@@ -3875,7 +3901,7 @@ pub(crate) fn has_management(root: &str) -> bool {
 /// Both doors name the same live management publication. A comparison's BOM is
 /// a read-only report whose two labels come from the versions sent to review.bom.
 pub(crate) fn design_panels(project: &str, versions: &str) -> Value {
-    let Ok(project) = crate::files::kicad::embed::resolve_pro(project) else { return Value::Null };
+    let Some(project) = cached_resolve_pro(project) else { return Value::Null };
     panel_scope(&project, versions)
 }
 

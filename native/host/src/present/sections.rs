@@ -2382,7 +2382,54 @@ pub fn folder_gone(p: &MergedProject) -> &'static str {
 pub fn page(st: &State, rows: &[MergedProject], key: &str, c: &Ctx, done_open: bool) -> Value {
     prof!("present.sections.page");
     let Some(p) = rows.iter().find(|p| p.key == key) else { return Value::Null };
-    let ths: Vec<Th> = p.threads.iter().map(|t| facts(st, p, t, c.now)).filter(listed).collect();
+    let has_remote = p.threads.iter().any(|t| !t.machine.is_empty());
+    let hidden_map: HashMap<&str, u64> = if has_remote {
+        st.settings_prefix("sidebar.hide.")
+            .filter_map(|(k, v)| k.strip_prefix("sidebar.hide.").and_then(|id| v.parse::<u64>().ok().filter(|&at| at > 0).map(|at| (id, at))))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    let has_away = has_remote && p.machines.iter().any(|m| m["dim"] == true);
+    let uber_local = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
+    let pre_local = StateFactsPre::of(st);
+    let mut remote_pres: Vec<(*const State, StateFactsPre, Option<&str>)> = Vec::new();
+    let mut kbuf = String::with_capacity(48);
+    let mut ths: Vec<Th> = Vec::with_capacity(p.threads.len());
+    for t in &p.threads {
+        let (uber, pre_opt) = match t.src {
+            Some(ts) if std::ptr::eq(ts, st) => (uber_local, Some(pre_local)),
+            Some(ts) => {
+                let ptr = ts as *const State;
+                if let Some(&(_, rp, ru)) = remote_pres.iter().find(|(p, _, _)| *p == ptr) {
+                    (ru, Some(rp))
+                } else {
+                    let rp = StateFactsPre::of(ts);
+                    let ru = ts.bots_nav.get(get(ts, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
+                    remote_pres.push((ptr, rp, ru));
+                    (ru, Some(rp))
+                }
+            }
+            None => (None, None),
+        };
+        let mut f = facts_here_fast_pre(t, uber, pre_opt.as_ref(), &mut kbuf);
+        if !t.machine.is_empty() {
+            let away = has_away && p.machines.iter().any(|m| m["name"].as_str() == Some(t.machine.as_ref()) && m["dim"] == true);
+            let hid = !hidden_map.is_empty() && hidden_map.get(t.id.as_ref()).copied().unwrap_or(0) >= t.activity.max(1);
+            let w = if hid { "idle" } else { far_word(f.word, away, c.now.saturating_sub(t.activity)) };
+            if w != f.word {
+                f.word = w;
+                f.show = visible_word(w, t.pinned);
+                f.needs = false;
+            }
+        }
+        let has_pagehost = pre_opt.map_or(false, |pr| pr.has_pagehost);
+        if listed_pre(&f, has_pagehost) {
+            ths.push(f);
+        }
+    }
+    let older_open = c.open.contains("page-older");
+    let done_keep = if !done_open { 0 } else if older_open { PAGE + JUMP } else { PAGE };
     let (mut running, mut needs, mut recent, mut done) = (vec![], vec![], vec![], vec![]);
     for x in swarms_of(p, c) {
         if x.settled { done.push(x.row) }
@@ -2391,16 +2438,27 @@ pub fn page(st: &State, rows: &[MergedProject], key: &str, c: &Ctx, done_open: b
         else { recent.push(x.row) }
     }
     done.extend(ended_swarms_of(p, c));
+    let mut done_total = done.len();
+    if done.len() > done_keep { done.truncate(done_keep); }
     for f in &ths {
-        let r = thread_row(c.hub, c.now, p, f);
-        if f.needs { needs.push(r) } else if matches!(f.word, "running" | "monitoring" | "limit") { running.push(r) }
-        else if f.settled || (f.word == "done" && !f.show) { done.push(r) } else { recent.push(r) }
+        if f.needs {
+            needs.push(thread_row(c.hub, c.now, p, f));
+        } else if matches!(f.word, "running" | "monitoring" | "limit") {
+            running.push(thread_row(c.hub, c.now, p, f));
+        } else if f.settled || (f.word == "done" && !f.show) {
+            done_total += 1;
+            if done.len() < done_keep {
+                done.push(thread_row(c.hub, c.now, p, f));
+            }
+        } else if recent.len() < PAGE {
+            recent.push(thread_row(c.hub, c.now, p, f));
+        }
     }
     let all = Groups::of(st, rows); let gid = all.of_project(st, p);
     // Done lists its newest PAGE rows; the rest are behind "Older (m)" under it (`page-older`), so a long project hides none of its threads
-    let n = done.len(); recent.truncate(PAGE); done.truncate(PAGE + JUMP);
+    let n = done_total; recent.truncate(PAGE); done.truncate(PAGE + JUMP);
     let older: Vec<Value> = if done.len() > PAGE { done.split_off(PAGE) } else { vec![] };
-    let (m, older_open) = (n.saturating_sub(PAGE), c.open.contains("page-older"));
+    let m = n.saturating_sub(PAGE);
     let mut head = super::merged::row_json(p);
     head["pinned"] = json!(pinned_at(st, &p.key) > 0); head["group"] = json!(gid); head["groupName"] = json!(all.name(st, &gid)); head["menu"] = project_menu(st, p, &gid, &all, c.now);
     head["newThread"] = json!(p.here.clone().unwrap_or_default());
@@ -2415,7 +2473,7 @@ pub fn page(st: &State, rows: &[MergedProject], key: &str, c: &Ctx, done_open: b
         json!({"id":"recent","title":"Recent","rows":recent}),
         json!({"id":"done","title":format!("Done ({n})"),"count":n,"fold":true,"open":done_open,"toggle":"page-done","rows":if done_open { done } else { vec![] }})];
     if m > 0 { sections.push(json!({"id":"older","title":format!("Older ({m})"),"count":if done_open { m } else { 0 },"fold":true,"open":older_open,"toggle":"page-older","rows":if done_open && older_open { older } else { vec![] }})); }
-    json!({"key":p.key,"project":head,"sections":sections,"moveTo":move_targets(st, rows)})
+    json!({"key":p.key,"project":head,"sections":sections,"moveTo":move_targets_from(&all)})
 }
 
 // ---- Ctrl+K ---------------------------------------------------------------------------------------------------------------

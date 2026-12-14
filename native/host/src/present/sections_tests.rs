@@ -1432,3 +1432,63 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     let jump_ms = (both_ms - sec_ms).max(0.0);
     eprintln!("SECTIONS_JUMP_8K_BENCH (8400 threads, 84 projs, 40 swarms, 20k settings): CachedMerged(from+hydrate)={cm_ms:.2}ms sections={sec_ms:.2}ms jump={jump_ms:.2}ms both={both_ms:.2}ms");
 }
+
+#[test]
+fn sections_page_hoisted_parity_and_truncation() {
+    let mut st = State::new();
+    let mut far_st = State::new();
+    st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Main Board","root":"/tmp/main-board","at":NOW - 5000}));
+    st.apply(&json!({"$":"ProjectCreated","id":"p2","title":"Aux Board","root":"/tmp/aux-board","at":NOW - 4900}));
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.group.name.g1","value":"Hardware","at":NOW - 4800}));
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.group.of.p1","value":"g1","at":NOW - 4800}));
+    // 1 running, 1 needs, 5 recent, 85 done (triggers PAGE=60 + Older=25)
+    st.apply(&tc("t_run", "p1", NOW - 10));
+    st.apply(&turn("t_run", "running", NOW - 5));
+    st.apply(&tc("t_need", "p1", NOW - 20));
+    st.apply(&ask("q1", "t_need", "question"));
+    for i in 0..5usize {
+        let id = format!("t_rec_{i}");
+        st.apply(&tc(&id, "p1", NOW - 30 - i as u64));
+    }
+    for i in 0..85usize {
+        let id = format!("t_done_{i:03}");
+        st.apply(&tc(&id, "p1", NOW - 200 - i as u64));
+        st.apply(&turn(&id, "completed", NOW - 200 - i as u64));
+        st.apply(&json!({"$":"ThreadSettled","id":id,"manual":true,"at":NOW - 190 - i as u64}));
+    }
+    // Remote project copy with 1 hidden far thread and 1 active far thread
+    far_st.apply(&json!({"$":"ProjectCreated","id":"m1~p1","title":"Main Board","root":"/tmp/main-board","at":NOW - 5000}));
+    far_st.apply(&json!({"$":"ThreadCreated","id":"m1~tf1","project":"m1~p1","title":"Far Run","at":NOW - 15}));
+    far_st.apply(&json!({"$":"TurnChanged","thread":"m1~tf1","state":"running","at":NOW - 12}));
+    far_st.apply(&json!({"$":"ThreadCreated","id":"m1~tf_hid","project":"m1~p1","title":"Far Hid","at":NOW - 16}));
+    far_st.apply(&json!({"$":"TurnChanged","thread":"m1~tf_hid","state":"running","at":NOW - 14}));
+    st.apply(&set("sidebar.hide.m1~tf_hid", &(NOW - 10).to_string(), NOW - 10));
+
+    let far = vec![("mac".to_string(), &far_st)];
+    let origin = |id: &str| if id == "m1~p1" { "desk/p1".to_string() } else { String::new() };
+    let rows = merged_projects(&st, &far, &|_| false, &origin, "desk", &[]);
+    let key = rows.iter().find(|r| r.here.as_deref() == Some("p1")).unwrap().key.clone();
+
+    let open_empty = HashSet::new();
+    let c_closed = Ctx { hub: "h", now: NOW, query: "", open: &open_empty, selected: "t_run" };
+    let p_closed = page(&st, &rows, &key, &c_closed, false);
+    assert_eq!(p_closed["moveTo"], move_targets(&st, &rows), "moveTo must match move_targets");
+    assert_eq!(p_closed["sections"][0]["rows"].as_array().unwrap().len(), 2, "local + remote running (hidden far thread excluded)");
+    assert_eq!(p_closed["sections"][1]["rows"].as_array().unwrap().len(), 1, "needs");
+    assert_eq!(p_closed["sections"][2]["rows"].as_array().unwrap().len(), 6, "5 local recent + 1 hidden far idle thread");
+    assert_eq!(p_closed["sections"][3]["count"], 85);
+    assert!(p_closed["sections"][3]["rows"].as_array().unwrap().is_empty(), "done rows empty when collapsed");
+    assert_eq!(p_closed["sections"][4]["id"], "older");
+    assert_eq!(p_closed["sections"][4]["count"], 0, "older count 0 when done collapsed");
+
+    let p_done = page(&st, &rows, &key, &c_closed, true);
+    assert_eq!(p_done["sections"][3]["rows"].as_array().unwrap().len(), 60, "PAGE done rows when expanded");
+    assert_eq!(p_done["sections"][4]["count"], 25);
+    assert!(p_done["sections"][4]["rows"].as_array().unwrap().is_empty(), "older rows empty until page-older open");
+
+    let open_older: HashSet<String> = ["page-older".to_string()].into();
+    let c_older = Ctx { hub: "h", now: NOW, query: "", open: &open_older, selected: "t_run" };
+    let p_older = page(&st, &rows, &key, &c_older, true);
+    assert_eq!(p_older["sections"][3]["rows"].as_array().unwrap().len(), 60);
+    assert_eq!(p_older["sections"][4]["rows"].as_array().unwrap().len(), 25, "all 25 older rows present when expanded");
+}

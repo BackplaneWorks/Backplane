@@ -145,6 +145,7 @@ pub struct SentBody {
     pub picker_agents: Option<(u64, Arc<Value>)>,
     pub thread_entries: Option<crate::presenter::DeferredEntries>,
     pub viewer_mech: Option<crate::presenter::DeferredViewerMech>,
+    pub project_page: Option<(u64, Arc<Value>)>,
 }
 
 pub struct Conn { pub local_view_socket: bool, pub sent: Vec<SentBody>, pub client: u64, pub gen: String, pub view_id: String, pub target: Value, pub cbor: bool, pub lastrev: u64 }

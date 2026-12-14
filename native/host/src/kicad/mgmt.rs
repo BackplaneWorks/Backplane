@@ -170,6 +170,7 @@ mod tests {
             assert_eq!(panel["bom"]["project"], pro.to_str().unwrap());
             assert_eq!(panel["checks"]["refresh"], "kicad.checks.run");
         }
+        crate::present::viewer::forget_root_scan(root);
         assert!(has_management(root));
         assert_eq!(design_panels(root, ""), design_panels(d.join("a.kicad_sch").to_str().unwrap(), ""));
         let live = design_panels(root, "");
