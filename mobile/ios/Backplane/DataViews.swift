@@ -2241,75 +2241,81 @@ struct DataThreadView: View {
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("data.thread.ctx")
                 }
-                HStack(spacing: 8) {
-                    if client.has("picker") || thread?.chip.isEmpty == false {
-                        let pv = (thread?.provider).flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
-                        let modelLabel = DThread.modelChip(chip)
-                        Button { modelSheet = true } label: {
-                            HStack(spacing: 6) {
-                                if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
-                                Text(modelLabel).dui(13, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                            }
-                            .padding(.horizontal, 10).frame(minHeight: 40).dbox(fill: BackplaneDesign.panel)
-                        }
-                            .buttonStyle(.plain).accessibilityLabel(Tr.ios_model_label(model: modelLabel)).accessibilityIdentifier("data.thread.model")
-                    }
-                    Spacer(minLength: 4)
-                    if client.has("voice"), client.voice.always || client.voice.alwaysWanted {
-                        // always on: one tap stops it, the same to listen again
-                        let (what, stops) = client.voice.always ? (client.voice.alwaysPaused.isEmpty ? "Listening" : "Paused", true) : ("Always on", false)
-                        Button { client.voice.alwaysToggle() } label: {
-                            HStack(spacing: 4) {
-                                Rectangle().fill(stops ? (client.voice.alwaysPaused.isEmpty ? BackplaneDesign.bad : BackplaneDesign.dim) : BackplaneDesign.faint).frame(width: 8, height: 8)
-                                Text(Tr.t(what)).dui(12).foregroundStyle(BackplaneDesign.dim)
-                                Text(Tr.t(stops ? "Stop" : "Listen")).dui(12, weight: .semibold).foregroundStyle(stops ? BackplaneDesign.bad : BackplaneDesign.accent)
-                            }.padding(.horizontal, 8).frame(minHeight: 40).dbox(fill: BackplaneDesign.panel)
-                        }.buttonStyle(.plain).accessibilityIdentifier("voice.always")
-                    }
-                    if client.has("voice") {
-                        let on = client.voice.listening(id)
-                        // a tap starts or stops; held (0.4 s) it is hold-to-talk: letting go stops, and the message goes once its last words are in
-                        Image(systemName: on ? "mic.fill" : "mic").font(.system(size: 16)).foregroundStyle(on ? BackplaneDesign.bad : BackplaneDesign.dim).frame(width: 40, height: 40).dbox(fill: BackplaneDesign.panel)
-                            .contentShape(Rectangle())
-                            .onTapGesture { micPress() }
-                            .onLongPressGesture(minimumDuration: 0.4, perform: { if !on { micPress(); holdStarted = true } }, onPressingChanged: { pressing in
-                                if !pressing && holdStarted { holdStarted = false; client.voice.sendOnEnd(id); micPress() }
-                            })
-                            .accessibilityAddTraits(.isButton).accessibilityLabel(Tr.t(on ? "Stop dictation" : "Dictate")).accessibilityIdentifier("data.mic")
-                    }
-                    // "+" menu: Attach photo/camera/file, Draw, and Plan mode
-                    Menu {
-                        if client.canSendImages && pending.count < 4 {
-                            Button(Tr.t("Choose a photo"), systemImage: "photo") { photoLibrary = true }
-                            if UIImagePickerController.isSourceTypeAvailable(.camera) { Button(Tr.t("Take a photo"), systemImage: "camera") { camera = true } }
-                            Button(Tr.t("Choose a file"), systemImage: "doc") { choosingFile = true }.accessibilityIdentifier("data.attach.file")
-                            Button(Tr.t("Draw"), systemImage: "pencil.tip") { drawing = true }.accessibilityIdentifier("data.draw")
-                        }
-                        if client.has("plan"), let pm {
-                            Menu {
-                                Button(Tr.k("settings.lang.off")) { Task { try? await client.setPlanMode(id, target: .off) } }
-                                Button(Tr.k("gpui.planmode.scope.once")) { Task { try? await client.setPlanMode(id, target: .once) } }
-                                Button(Tr.k("gpui.planmode.scope.always")) { Task { try? await client.setPlanMode(id, target: .always) } }
-                            } label: {
-                                Label(planActive ? planPhaseLabel(pm) : Tr.k("gpui.mgmt.plan.tab"), systemImage: planActive ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
-                            }.accessibilityIdentifier("data.composer.plan")
-                        }
-                    } label: {
-                        Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(planActive ? borderColor : BackplaneDesign.dim).frame(width: 40, height: 40).dbox(planActive ? borderColor : BackplaneDesign.line, fill: BackplaneDesign.panel)
-                    }
-                    .accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.attach")
-                    let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty
-                    if running && blank {
-                        Button(Tr.t("Stop")) { Task { await client.interrupt(id) } }.buttonStyle(DButton(danger: true)).accessibilityLabel(Tr.t("Stop")).accessibilityIdentifier("thread.send")
-                    } else {
-                        let sendLbl = client.commandOf(text)?.label ?? (planPrimary ? Tr.k("gpui.mgmt.plan.tab") : Tr.t("Send"))
-                        Button(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl) { send() }.buttonStyle(DButton(primary: true)).disabled(blank || !uploading.isEmpty).accessibilityIdentifier("thread.send")
-                    }
-                }.dChromeCap()
+                composerActions(pm, planActive: planActive, borderColor: borderColor, planPrimary: planPrimary)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
         }
         .background(BackplaneDesign.background)
+    }
+    // Extracted from composer so SwiftUI Debug builds keep DataThreadView.composer's stack frame small (#2412)
+    private func composerActions(_ pm: DPlanMode?, planActive: Bool, borderColor: Color, planPrimary: Bool) -> AnyView {
+        AnyView(
+            HStack(spacing: 8) {
+                if client.has("picker") || thread?.chip.isEmpty == false {
+                    let pv = (thread?.provider).flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
+                    let modelLabel = DThread.modelChip(chip)
+                    Button { modelSheet = true } label: {
+                        HStack(spacing: 6) {
+                            if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
+                            Text(modelLabel).dui(13, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                        }
+                        .padding(.horizontal, 10).frame(minHeight: 40).dbox(fill: BackplaneDesign.panel)
+                    }
+                        .buttonStyle(.plain).accessibilityLabel(Tr.ios_model_label(model: modelLabel)).accessibilityIdentifier("data.thread.model")
+                }
+                Spacer(minLength: 4)
+                if client.has("voice"), client.voice.always || client.voice.alwaysWanted {
+                    // always on: one tap stops it, the same to listen again
+                    let (what, stops) = client.voice.always ? (client.voice.alwaysPaused.isEmpty ? "Listening" : "Paused", true) : ("Always on", false)
+                    Button { client.voice.alwaysToggle() } label: {
+                        HStack(spacing: 4) {
+                            Rectangle().fill(stops ? (client.voice.alwaysPaused.isEmpty ? BackplaneDesign.bad : BackplaneDesign.dim) : BackplaneDesign.faint).frame(width: 8, height: 8)
+                            Text(Tr.t(what)).dui(12).foregroundStyle(BackplaneDesign.dim)
+                            Text(Tr.t(stops ? "Stop" : "Listen")).dui(12, weight: .semibold).foregroundStyle(stops ? BackplaneDesign.bad : BackplaneDesign.accent)
+                        }.padding(.horizontal, 8).frame(minHeight: 40).dbox(fill: BackplaneDesign.panel)
+                    }.buttonStyle(.plain).accessibilityIdentifier("voice.always")
+                }
+                if client.has("voice") {
+                    let on = client.voice.listening(id)
+                    // a tap starts or stops; held (0.4 s) it is hold-to-talk: letting go stops, and the message goes once its last words are in
+                    Image(systemName: on ? "mic.fill" : "mic").font(.system(size: 16)).foregroundStyle(on ? BackplaneDesign.bad : BackplaneDesign.dim).frame(width: 40, height: 40).dbox(fill: BackplaneDesign.panel)
+                        .contentShape(Rectangle())
+                        .onTapGesture { micPress() }
+                        .onLongPressGesture(minimumDuration: 0.4, perform: { if !on { micPress(); holdStarted = true } }, onPressingChanged: { pressing in
+                            if !pressing && holdStarted { holdStarted = false; client.voice.sendOnEnd(id); micPress() }
+                        })
+                        .accessibilityAddTraits(.isButton).accessibilityLabel(Tr.t(on ? "Stop dictation" : "Dictate")).accessibilityIdentifier("data.mic")
+                }
+                // "+" menu: Attach photo/camera/file, Draw, and Plan mode
+                Menu {
+                    if client.canSendImages && pending.count < 4 {
+                        Button(Tr.t("Choose a photo"), systemImage: "photo") { photoLibrary = true }
+                        if UIImagePickerController.isSourceTypeAvailable(.camera) { Button(Tr.t("Take a photo"), systemImage: "camera") { camera = true } }
+                        Button(Tr.t("Choose a file"), systemImage: "doc") { choosingFile = true }.accessibilityIdentifier("data.attach.file")
+                        Button(Tr.t("Draw"), systemImage: "pencil.tip") { drawing = true }.accessibilityIdentifier("data.draw")
+                    }
+                    if client.has("plan"), let pm {
+                        Menu {
+                            Button(Tr.k("settings.lang.off")) { Task { try? await client.setPlanMode(id, target: .off) } }
+                            Button(Tr.k("gpui.planmode.scope.once")) { Task { try? await client.setPlanMode(id, target: .once) } }
+                            Button(Tr.k("gpui.planmode.scope.always")) { Task { try? await client.setPlanMode(id, target: .always) } }
+                        } label: {
+                            Label(planActive ? planPhaseLabel(pm) : Tr.k("gpui.mgmt.plan.tab"), systemImage: planActive ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
+                        }.accessibilityIdentifier("data.composer.plan")
+                    }
+                } label: {
+                    Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(planActive ? borderColor : BackplaneDesign.dim).frame(width: 40, height: 40).dbox(planActive ? borderColor : BackplaneDesign.line, fill: BackplaneDesign.panel)
+                }
+                .accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.attach")
+                let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty
+                if running && blank {
+                    Button(Tr.t("Stop")) { Task { await client.interrupt(id) } }.buttonStyle(DButton(danger: true)).accessibilityLabel(Tr.t("Stop")).accessibilityIdentifier("thread.send")
+                } else {
+                    let sendLbl = client.commandOf(text)?.label ?? (planPrimary ? Tr.k("gpui.mgmt.plan.tab") : Tr.t("Send"))
+                    Button(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl) { send() }.buttonStyle(DButton(primary: true)).disabled(blank || !uploading.isEmpty).accessibilityIdentifier("thread.send")
+                }
+            }.dChromeCap()
+        )
     }
     // Reply's strip over the box (the desktop's `reply-strip`): who wrote it and its first line, a tap goes to it, × drops it
     private func replyStrip(_ r: DReplyRef) -> some View {
