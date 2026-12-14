@@ -1075,23 +1075,58 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
                     .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-sheet".into(), file.clone())); cx.notify(); }))));
         }
     }
-    // (Split's panes, slots 1 and 2, name it in their bar instead: a card there covered the drawing beside it)
-    if let Some(card) = pv.card.clone().filter(|_| slot == 0) {
-        // compact (0.14's probe chip spirit): the part or net in the head, then the few rows that say what it is; every row in the tooltip
-        let words = probe_words(&card);
-        let full = std::iter::once(trs(&card.title)).chain(card.rows.iter().map(|(k, v)| format!("{}: {v}", trs(k)))).collect::<Vec<_>>().join("\n");
-        let mut box_ = div().id(SharedString::from(format!("pick-card-{slot}"))).absolute().left_2().bottom_2().max_w(px(280.)).flex().flex_col().gap(px(2.)).px_2().py_1().text_size(crate::scale::tpx(11.)).border_1().border_color(c("accent")).bg(c("panel")).occlude()
-            .tooltip(crate::keys::tip(&full, "", light))
-            .child(div().flex().items_center().gap_2().child(div().id(SharedString::from(format!("pick-name-{slot}"))).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::BOLD).cursor_pointer().child(words.join(" · ")).tooltip(crate::keys::tip(&trs("Bring it into view"), "", light))
-                    .on_click(cx.listener(move |this, _, _, cx| { super::plotview::bring_into_view(this, slot); cx.notify(); })))
-                /* i18n-ok: Esc is a key name */ .child(div().id(SharedString::from(format!("pick-close-{slot}"))).flex_none().p(px(2.)).cursor_pointer().hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip(&trs("Clear"), "Esc", light)).child(crate::art::icon("x", 12., c("dim")))
-                    .on_click(cx.listener(move |this, _, _, cx| { let pv = this.screens.pv(slot); pv.card = None; pv.picked = None; pv.lit.clear(); super::plotview::keep_probe(this, None); cx.notify(); }))));
-        for (k, v) in card_rows(&card) { box_ = box_.child(div().flex().gap_2().child(div().w(crate::scale::tpx(58.)).flex_none().text_color(c("dim")).child(trs(&k))).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(v))); }
-        area = area.child(box_);
+    // Legacy Split's panes (slots 1 and 2) show the probe chip in their top bar; standalone (slot 0) and docked tiles (slot >= 3) show the bottom-left inspector card.
+    if let Some(card) = pv.card.clone().filter(|_| shows_pick_card(slot)) {
+        area = area.child(pick_card_overlay(cx, light, &slot.to_string(), Some(slot), &card));
     }
     col = col.child(area.when(slot == 0 && !editing, |d| main_body(d)));
     if hb { col = col.child(super::histbar::bar_el(cx, light, pv, &vkey)); }
     col.into_any_element()
+}
+
+/// Whether plot canvas `slot` renders its own floating bottom-left part/net inspector card.
+/// Standalone pages (slot 0) and docked/tiled side-by-side panes (slot >= 3) show it; legacy Split panes (1, 2) use `split_bar`.
+pub(super) fn shows_pick_card(slot: usize) -> bool { slot == 0 || slot >= 3 }
+
+/// Resolve the part/net inspector card to overlay on a 3D board view (preferring a richer 2D card matching the probed ref when available).
+pub(super) fn solid_probe_card(viewer: &Value, mounted_cards: impl IntoIterator<Item = super::plot::Card>) -> Option<super::plot::Card> {
+    fn card_ref(c: &super::plot::Card) -> Option<&str> {
+        c.rows.iter().find(|r| r.0 == "ref" || r.0 == "symbol").map(|r| r.1.as_str())
+    }
+    let base = super::plotview::probed_card(viewer)?;
+    let want_ref = card_ref(&base).map(str::to_owned);
+    let mut best = base;
+    for cand in mounted_cards {
+        if want_ref.as_deref().is_some() && card_ref(&cand) == want_ref.as_deref() && cand.rows.len() > best.rows.len() {
+            best = cand;
+        }
+    }
+    Some(best)
+}
+
+/// Shared bottom-left part/net inspector overlay for 2D board/schematic panes and 3D board panes.
+pub(super) fn pick_card_overlay(cx: &mut Context<Backplane>, light: bool, id_suffix: &str, slot: Option<usize>, card: &super::plot::Card) -> Stateful<Div> {
+    let c = |n: &str| theme::color(light, n);
+    let words = probe_words(card);
+    let full = std::iter::once(trs(&card.title)).chain(card.rows.iter().map(|(k, v)| format!("{}: {v}", trs(k)))).collect::<Vec<_>>().join("\n");
+    let mut name = div().id(SharedString::from(format!("pick-name-{id_suffix}"))).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::BOLD).child(words.join(" · "));
+    if let Some(s) = slot {
+        name = name.cursor_pointer().tooltip(crate::keys::tip(&trs("Bring it into view"), "", light))
+            .on_click(cx.listener(move |this, _, _, cx| { super::plotview::bring_into_view(this, s); cx.notify(); }));
+    }
+    let mut box_ = div().id(SharedString::from(format!("pick-card-{id_suffix}"))).absolute().left_2().bottom_2().max_w(px(280.)).flex().flex_col().gap(px(2.)).px_2().py_1().text_size(crate::scale::tpx(11.)).border_1().border_color(c("accent")).bg(c("panel")).occlude()
+        .tooltip(crate::keys::tip(&full, "", light))
+        .child(div().flex().items_center().gap_2().child(name)
+            /* i18n-ok: Esc is a key name */ .child(div().id(SharedString::from(format!("pick-close-{id_suffix}"))).flex_none().p(px(2.)).cursor_pointer().hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip(&trs("Clear"), "Esc", light)).child(crate::art::icon("x", 12., c("dim")))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    for pv in this.screens.plots.mounted() { pv.card = None; pv.picked = None; pv.lit.clear(); }
+                    super::plotview::keep_probe(this, None);
+                    cx.notify();
+                }))));
+    for (k, v) in card_rows(card) {
+        box_ = box_.child(div().flex().gap_2().child(div().w(crate::scale::tpx(58.)).flex_none().text_color(c("dim")).child(trs(&k))).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(v)));
+    }
+    box_
 }
 
 /// Board or schematic: the plot the hub sent for this file.
@@ -1596,6 +1631,12 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
             let bar = if open == "mech" { tools.insert(0, mech_view_tool(cx, true)); mech_header(cx, light, viewer, pv, h, tools) } else {
                 if let Some(board) = crate::viewers::boards::pane_tool(cx, light, viewer, &pv.boards) { tools.insert(0, board); }
                 pane_header(light, h.identity, tools, h.controls)
+            };
+            let probe_card = (open == "3d" && ready).then(|| solid_probe_card(viewer, pv.card.clone())).flatten();
+            let model = if let Some(card) = probe_card {
+                div().relative().flex_1().min_h_0().flex().flex_col().child(model).child(pick_card_overlay(cx, light, "3d", None, &card)).into_any_element()
+            } else {
+                model
             };
             div().size_full().flex().flex_col().child(bar).child(measured_body(model)).into_any_element()
         }
@@ -2288,5 +2329,19 @@ mod tests {
         }
         assert_eq!(shown("", "/p/x.kicad_sch").map(|x| x.0), Some("schematic".into()));
         assert_eq!(shown("nonsense", "/p/readme.txt"), None);
+    }
+    #[test] fn pick_card_shows_in_docked_tiles_and_3d_prefers_richer_card() {
+        assert!(shows_pick_card(0), "standalone board/schematic shows inspector card");
+        assert!(!shows_pick_card(1) && !shows_pick_card(2), "legacy split uses top bar chip");
+        assert!(shows_pick_card(3) && shows_pick_card(7), "docked side-by-side tiles show inspector card");
+
+        let viewer = j(r#"{"probe":"footprint R6;ref=R6"}"#);
+        let bare = solid_probe_card(&viewer, std::iter::empty()).expect("3D click yields card");
+        assert_eq!(probe_words(&bare), vec!["R6"]);
+
+        let rich = super::super::plot::card("pad 1;ref=R6;value=220kR;net=VBAT;footprint=R_0402").unwrap();
+        let got = solid_probe_card(&viewer, [rich]).expect("richer mounted card wins for matching ref");
+        assert!(got.rows.iter().any(|(k, v)| k == "value" && v == "220kR"));
+        assert!(solid_probe_card(&j("{}"), std::iter::empty()).is_none());
     }
 }

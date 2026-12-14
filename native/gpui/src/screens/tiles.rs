@@ -225,7 +225,12 @@ pub(crate) fn page(app: &mut Backplane, cx: &mut Context<Backplane>, light: bool
             if focused && kind == "review" { review_panel.take() } else { None }) {
             page
         } else if let Some(solid) = app.screens.tile_solid(id) {
-            solid.clone().into_any_element()
+            let probe_card = (kind == "3d").then(|| super::viewer::solid_probe_card(viewer, app.screens.plots.mounted_cards())).flatten();
+            if let Some(card) = probe_card {
+                div().relative().size_full().child(solid.clone()).child(super::viewer::pick_card_overlay(cx, light, id, None, &card)).into_any_element()
+            } else {
+                solid.clone().into_any_element()
+            }
         } else {
             panestate::view(light,&PaneState::loading(if kind == "mech" { panestate::loading_for_mech(super::viewer::mech_native(thread)) } else { panestate::loading_for(kind,false) }),None)
         };

@@ -1285,11 +1285,18 @@ pub fn probe_part(app: &mut Backplane, r: &str) {
     keep_probe(app, Some(&card));
     super::xprobe::tapped(app, &card);
 }
+/// The active probe card (preferring the window's just-sent probe within 3 s over the hub's older copy).
+pub fn probed_card(viewer: &serde_json::Value) -> Option<super::plot::Card> {
+    let sent = PROBE_SENT.lock().unwrap().clone().filter(|s| s.1.elapsed() < std::time::Duration::from_secs(3)).map(|s| s.0);
+    let text = sent.unwrap_or_else(|| viewer["probe"].as_str().unwrap_or("").to_string());
+    if text.is_empty() { return None }
+    super::plot::card(&text)
+}
 /// The part the probe names, for the 3D model to light ("" none): the one this window just told the hub while the hub's copy is on its way, else the hub's.
 pub fn probed_part(app: &Backplane) -> String {
-    let sent = PROBE_SENT.lock().unwrap().clone().filter(|s| s.1.elapsed() < std::time::Duration::from_secs(3)).map(|s| s.0);
-    let text = sent.unwrap_or_else(|| app.data["thread"]["viewer"]["probe"].as_str().unwrap_or("").to_string());
-    super::plot::card(&text).and_then(|c| c.rows.iter().find(|x| x.0 == "ref" || x.0 == "symbol").map(|x| x.1.clone())).unwrap_or_default()
+    probed_card(&app.data["thread"]["viewer"])
+        .and_then(|c| c.rows.iter().find(|x| x.0 == "ref" || x.0 == "symbol").map(|x| x.1.clone()))
+        .unwrap_or_default()
 }
 /// The probe this window just told the hub (and when): until the hub's copy says the same (or 3 s pass), the hub's older probe is not drawn over it.
 static PROBE_SENT: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
