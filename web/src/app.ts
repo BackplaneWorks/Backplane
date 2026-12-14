@@ -866,6 +866,11 @@ function mountApp(): void {
   }, crewHost);
 
   const chat = new ChatView(centerEl, {
+    hub,
+    onOpenSideTerminal: () => {
+      if (activeRailKind !== "terminal") openViewer("terminal");
+    },
+    onFocusComposer: () => { composer.focus(); },
     onLoadOlder: () => { void loadOlderEntries(); },
     onGoToEntry: (id) => { void goToEntry(id); },
     onOpenLink: (href, project) => { void handleMessageLink(href, project); },
