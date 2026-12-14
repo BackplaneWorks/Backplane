@@ -145,6 +145,9 @@ struct SidebarSnapKey {
     mpick: String,
     side_sel: String,
     open_bools: Vec<(String, bool)>,
+    ppage: String,
+    look: String,
+    runon: Vec<(String, String)>,
 }
 
 impl SidebarSnapKey {
@@ -164,6 +167,9 @@ impl SidebarSnapKey {
         mpick: &str,
         side_sel: &str,
         open_bools: &[(&str, bool)],
+        ppage: &str,
+        look: &str,
+        runon: &[(&str, &str)],
     ) -> bool {
         if self.mode != mode
             || self.target_id != target_id
@@ -175,7 +181,10 @@ impl SidebarSnapKey {
             || self.native_key != native_key
             || self.query != query
             || self.mpick != mpick
+            || self.ppage != ppage
+            || self.look != look
             || self.open_bools.len() != open_bools.len()
+            || self.runon.len() != runon.len()
         {
             return false;
         }
@@ -188,6 +197,9 @@ impl SidebarSnapKey {
             return false;
         }
         if !self.open_bools.iter().zip(open_bools.iter()).all(|((k1, v1), (k2, v2))| v1 == v2 && k1 == k2) {
+            return false;
+        }
+        if !self.runon.iter().zip(runon.iter()).all(|((k1, v1), (k2, v2))| k1 == k2 && v1 == v2) {
             return false;
         }
         self.world == *world
@@ -206,6 +218,7 @@ struct SidebarCoreKey {
     mpick: String,
     side_sel: String,
     open_bools: Vec<(String, bool)>,
+    ppage: String,
 }
 
 /// The 14 `shown` keys cached in `SidebarSnap` and shared via `Arc<SnapFields>` across `RecentCache` and `Conn.sent`.
@@ -421,6 +434,8 @@ struct SidebarSnap {
     key: SidebarSnapKey,
     view_id: String,
     fields: Arc<SnapFields>,
+    /// Base `sections::page(...)` output when `@ppage` is active; hydrated with live `usage` and `page_rail` on hit.
+    project_page: Option<Value>,
     local: Value,
     _reg_keep: Arc<Vec<super::merged::RegProject>>,
 }
@@ -430,6 +445,7 @@ struct SidebarCore {
     valid_until: u64,
     key: SidebarCoreKey,
     fields: Arc<CoreFields>,
+    project_page: Option<Value>,
     _reg_keep: Arc<Vec<super::merged::RegProject>>,
 }
 
@@ -592,6 +608,13 @@ fn cap_rendered_ago(shown: &Value, st: &State, far: &[(String, &State)], hub: &s
     if let Some(arr) = shown.get("legacy").and_then(Value::as_array) {
         visit_thread_rows(arr, until);
     }
+    if let Some(secs) = shown.get("projectPage").and_then(|v| v.get("sections")).and_then(Value::as_array) {
+        for sec in secs {
+            if let Some(rows) = sec.get("rows").and_then(Value::as_array) {
+                visit_thread_rows(rows, until);
+            }
+        }
+    }
 }
 
 /// Earliest `now_s` strictly greater than `now` at which any time-dependent label or threshold
@@ -728,8 +751,34 @@ fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown
     until
 }
 
-fn has_runon_draft(drafts: &Value) -> bool {
-    drafts.as_object().is_some_and(|o| o.iter().any(|(k, v)| k.starts_with("@runon.") && v.as_str().is_some_and(|s| !s.is_empty())))
+fn collect_runon_drafts(drafts: &Value) -> Vec<(&str, &str)> {
+    let Some(o) = drafts.as_object() else { return Vec::new() };
+    let mut out: Vec<(&str, &str)> = o.iter()
+        .filter_map(|(k, v)| {
+            k.strip_prefix("@runon.")?;
+            let s = v.as_str().filter(|s| !s.is_empty())?;
+            Some((k.as_str(), s))
+        })
+        .collect();
+    if out.len() > 1 {
+        out.sort_unstable();
+    }
+    out
+}
+
+fn hydrate_project_page(base_pp: &Value, st: &State, side_sel: &str, hub_info: &Value) -> Value {
+    let mut pp = base_pp.clone();
+    let pid = text(&pp["project"], "newThread").to_string();
+    if let Some(proj) = pp.get_mut("project").and_then(Value::as_object_mut) {
+        proj.insert("usage".into(), super::keys::project_usage(st, &pid));
+    }
+    if let Some(pr) = st.projects.get(&pid).filter(|pr| !pr.removed) {
+        let (rail, host) = page_rail(st, &pid, &pr.root, side_sel, hub_info);
+        pp["hostQuiet"] = json!(super::sections::page_host_quiet(st, &host));
+        pp["rail"] = rail;
+        pp["host"] = json!(host);
+    }
+    pp
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1911,25 +1960,26 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
     let del=text(&session["drafts"],"@del");
     let deleting=if del.is_empty() { Value::Null }else{json!({"id":if del.contains('|'){del.to_string()}else{format!("{hub}|{del}")},"title":"Delete thread","body":st.threads.get(del.strip_prefix(&format!("{hub}|" )).unwrap_or(del)).map(|t|t.title.as_str()).unwrap_or(""),"yes":"Delete","no":"Cancel"})};
 
-    // Tier 3 (SidebarSnapCache): when world state, sidebar inputs, and `now_s` are identical and no per-project
-    // draft override (`@ppage`, `@look`, `@runon.*`) or `native-sidebar-page` action is active, reuse the entire
+    // Tier 3 (SidebarSnapCache): when world state, sidebar inputs (including `@ppage`, `@look`, `@runon.*`),
+    // and `now_s` are identical and no `native-sidebar-page` action is active, reuse the entire
     // rendered sidebar + sections + jump + rooms + bots + legacy + local without re-running `merged_projects_in`,
     // `sidebar::plan`, or `sections::build_and_jump`.
+    let ppage_draft = text(&session["drafts"], "@ppage");
+    let look_draft = text(&session["drafts"], "@look");
     let snap_eligible = env.cache.is_some()
         && env.world_key.is_some()
         && env.reg_keep.is_some()
-        && action != "native-sidebar-page"
-        && text(&session["drafts"], "@ppage").is_empty()
-        && text(&session["drafts"], "@look").is_empty()
-        && !has_runon_draft(&session["drafts"]);
+        && action != "native-sidebar-page";
     let cur_view_id = text(p, "viewId");
     let mut open_bools_ref: Vec<(&str, bool)> = Vec::new();
+    let mut runon_ref: Vec<(&str, &str)> = Vec::new();
     let mut local_override_ref: Option<(&str, &str, &str)> = None;
     let cached_snap: Option<Arc<SidebarSnap>> = if snap_eligible {
         open_bools_ref = session["open"].as_object().into_iter().flatten()
             .filter_map(|(k, v)| v.as_bool().map(|b| (k.as_str(), b)))
             .collect();
         open_bools_ref.sort_unstable();
+        runon_ref = collect_runon_drafts(&session["drafts"]);
         let local_ctx = text(&p["local"], "local.native.sidebar.context");
         let local_pages = text(&p["local"], "local.native.sidebar.pages");
         let local_budget = text(&p["local"], "local.native.sidebar.budget");
@@ -1951,6 +2001,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                     && s.key.matches_parts(
                         world_ref, hub, gen_s, ep_s, tk_s, ti_s, nk_s,
                         local_override_ref, mode, &query, &mpick, side_sel, &open_bools_ref,
+                        ppage_draft, look_draft, &runon_ref,
                     )
             })?;
             let last = c.sidebar.len() - 1;
@@ -1978,6 +2029,9 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             mpick: mpick.clone(),
             side_sel: side_sel.to_string(),
             open_bools: open_bools_ref.iter().map(|(k, b)| ((*k).to_string(), *b)).collect(),
+            ppage: ppage_draft.to_string(),
+            look: look_draft.to_string(),
+            runon: runon_ref.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
         })
     } else {
         None
@@ -2028,6 +2082,9 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         sm.insert("sideTabs".into(), get_f("sideTabs"));
         sm.insert("jump".into(), get_f("jump"));
         sm.insert("groupsTo".into(), get_f("groupsTo"));
+        if let Some(base_pp) = &s.project_page {
+            sm.insert("projectPage".into(), hydrate_project_page(base_pp, st, side_sel, hub_info));
+        }
         if sf.contains_key("activeSettled") { sm.insert("activeSettled".into(), get_f("activeSettled")); }
         if sf.contains_key("conversationHistory") { sm.insert("conversationHistory".into(), get_f("conversationHistory")); }
         if sf.contains_key("olderProjects") { sm.insert("olderProjects".into(), get_f("olderProjects")); }
@@ -2044,6 +2101,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             mpick: sk.mpick.clone(),
             side_sel: sk.side_sel.clone(),
             open_bools: sk.open_bools.clone(),
+            ppage: sk.ppage.clone(),
         });
         let cached_core: Option<Arc<SidebarCore>> = core_key.as_ref().and_then(|ck| {
             env.cache.and_then(|cm| cm.lock().ok().and_then(|mut c| {
@@ -2241,6 +2299,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         };
         let mut shared_core: Option<Arc<CoreFields>> = None;
         let mut core_valid_until: Option<u64> = None;
+        let mut project_page_base: Option<Value> = None;
         let mut shown = if let (Some(core), Some(cached_jump_val), Some(cached_groups_val)) = (&cached_core, cached_jump.as_ref(), cached_groups_to.as_ref()) {
             // Tier 2.5 HIT: reuse `sections`, `sideTabs`, `bots`, `machines`, `active`, `activeSettled`,
             // `legacy`, `conversationHistory`, and `olderProjects` directly from `Arc<CoreFields>`!
@@ -2285,6 +2344,10 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             sm.insert("sideTabs".into(), get_c("sideTabs"));
             sm.insert("jump".into(), cached_jump_val.clone());
             sm.insert("groupsTo".into(), cached_groups_val.clone());
+            if let Some(base_pp) = &core.project_page {
+                project_page_base = Some(base_pp.clone());
+                sm.insert("projectPage".into(), hydrate_project_page(base_pp, st, side_sel, hub_info));
+            }
             if cf.contains_key("activeSettled") { sm.insert("activeSettled".into(), get_c("activeSettled")); }
             if cf.contains_key("conversationHistory") { sm.insert("conversationHistory".into(), get_c("conversationHistory")); }
             if cf.contains_key("olderProjects") { sm.insert("olderProjects".into(), get_c("olderProjects")); }
@@ -2450,7 +2513,10 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
               shown["groupsTo"] = groups_to_val;
           }
           let key=text(&session["drafts"],"@ppage");
-          if !key.is_empty() { shown["projectPage"]=super::sections::page(st,rows,key,&c,open.contains("page-done"));
+          if !key.is_empty() {
+            let base_pp = super::sections::page(st,rows,key,&c,open.contains("page-done"));
+            project_page_base = Some(base_pp.clone());
+            shown["projectPage"] = base_pp;
             // the page's own rail (present/rail.rs `page`): this project's entries and the thread that carries its panes, whatever thread was on show before
             let pid=text(&shown["projectPage"]["project"],"newThread").to_string();
             if let Some(pr)=st.projects.get(&pid).filter(|pr|!pr.removed) { let (rail,host)=page_rail(st,&pid,&pr.root,side_sel,hub_info); shown["projectPage"]["hostQuiet"]=json!(super::sections::page_host_quiet(st,&host)); shown["projectPage"]["rail"]=rail; shown["projectPage"]["host"]=json!(host); } } }
@@ -2545,6 +2611,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                         valid_until,
                         key: ck,
                         fields: Arc::clone(&cf),
+                        project_page: project_page_base.clone(),
                         _reg_keep: Arc::clone(reg),
                     });
                     let evicted_core = cm.lock().ok().and_then(|mut guard| {
@@ -2610,6 +2677,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                 key: sk,
                 view_id: cur_view_id.to_string(),
                 fields: Arc::clone(&snap_fields),
+                project_page: project_page_base,
                 local: ns_local.clone(),
                 _reg_keep: Arc::clone(reg),
             });
@@ -6295,7 +6363,7 @@ mod selected_thread_tests {
         // 5. Newly added NON_SIDEBAR_PREFIXES must not bump sidebar_rev
         let sr_ns = st.sidebar_rev;
         for (i, k) in [
-            "ride.t1", "effort.t1", "speed.t1", "autosettle.seed.t1", "title.person.t1",
+            "ride.t1", "ridden.t1", "wait.t1", "effort.t1", "speed.t1", "autosettle.seed.t1", "title.person.t1",
             "ask.sel.t1", "plan.once.t1", "plan.ask.once.t1", "limit.claude.t1",
             "skills.agents.p1", "mcp.servers",
         ].iter().enumerate() {
@@ -7334,5 +7402,171 @@ mod selected_thread_tests {
             hit_full_ms / hit_def_ms.max(0.0001),
             delta_full_ms / delta_def_ms.max(0.0001),
         );
+    }
+
+    #[test]
+    fn sidebar_snap_cache_hits_with_ppage_look_and_runon_drafts_byte_identical() {
+        let now_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/work/alpha","at":now_s - 200}));
+        st.apply(&json!({"$":"ProjectCreated","id":"p2","title":"Beta","root":"/work/beta","at":now_s - 150}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Main work","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":now_s - 100}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"completed","at":now_s - 90}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t2","project":"p2","title":"Other work","env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":now_s - 80}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t2","state":"completed","at":now_s - 70}));
+
+        let m = crate::mirror::Mirrors::default();
+        let reg: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let far_vec: Vec<(String, &State)> = vec![];
+        let marks: HashMap<String, Value> = HashMap::new();
+        let (join, mm_fresh) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+        let cm = super::super::merged::CachedMerged::from_merged(&mm_fresh, &st, &far_vec);
+        let un = Unified { far: &join.far, marks: &marks, here: "laptop", rows: &join.rows };
+        let ppage_key = join.rows.get("p1").and_then(|r| r["key"].as_str()).unwrap_or("p1").to_string();
+        let wk = WorldKey::of(&st, &far_vec, &m, &reg);
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let hub_info = json!({});
+
+        let make_req = |drafts: Value| json!({
+            "nativeSidebar": 1, "hub": "H", "viewId": "v1", "generation": "1", "epoch": "1", "now": now_s * 1000,
+            "client": {"kind": "desktop"}, "target": {"kind": "thread", "id": "t1"}, "noOverlay": true,
+            "nativeKey": "00112233445566778899aabbccddeeff", "session": {"sel": "t1", "open": {}, "drafts": drafts}, "local": {},
+            "window": {"remaining": 0}, "page": {"thread": "t1", "rows": []},
+        });
+
+        let cases = [
+            ("runon", json!({"@runon.p1": "remote-a"})),
+            ("look", json!({"@look": "p1"})),
+            ("ppage", json!({"@ppage": ppage_key})),
+            ("all_three", json!({"@ppage": ppage_key, "@look": "p2", "@runon.p1": "remote-a", "@runon.p2": "here"})),
+        ];
+
+        for (label, drafts) in cases {
+            let req = make_req(drafts);
+            let env_def = ViewEnv {
+                hub_info: Some(&hub_info),
+                cache: Some(&cache),
+                world_key: Some(&wk),
+                reg_keep: Some(&reg),
+                mirrors: Some(&m),
+                cached_merged: Some(&cm),
+                defer_snap: true,
+                ..ViewEnv::default()
+            };
+            let env_cached = ViewEnv { defer_snap: false, ..env_def };
+            let env_uncached = ViewEnv {
+                hub_info: Some(&hub_info),
+                cached_merged: Some(&cm),
+                defer_snap: false,
+                ..ViewEnv::default()
+            };
+            let first = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env_def).unwrap();
+            let first_id = first.snap.as_ref().map(|s| s.id).unwrap_or(0);
+            assert_ne!(first_id, 0, "{label}: SidebarSnapCache must be eligible and populate snap.id");
+            let second_def = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env_def).unwrap();
+            let second_id = second_def.snap.as_ref().map(|s| s.id).unwrap_or(0);
+            assert_eq!(second_id, first_id, "{label}: second call must HIT SidebarSnapCache");
+
+            let second_full = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env_cached).unwrap();
+            let uncached = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env_uncached).unwrap();
+            assert_eq!(
+                serde_json::to_string(&second_full.value).unwrap(),
+                serde_json::to_string(&uncached.value).unwrap(),
+                "{label}: SidebarSnapCache hit must be byte-for-byte identical to uncached"
+            );
+        }
+
+        // Verify live `UsageSet` (which does NOT bump `sidebar_rev`) still refreshes `projectPage.project.usage` on cache HIT!
+        let sr_before = st.sidebar_rev;
+        st.apply(&json!({"$":"UsageSet","thread":"t1","used":12345,"window":200000,"at":now_s}));
+        assert_eq!(st.sidebar_rev, sr_before, "UsageSet must not bump sidebar_rev");
+        let req_pp = make_req(json!({"@ppage": ppage_key}));
+        let env_cached = ViewEnv {
+            hub_info: Some(&hub_info),
+            cache: Some(&cache),
+            world_key: Some(&wk),
+            reg_keep: Some(&reg),
+            mirrors: Some(&m),
+            cached_merged: Some(&cm),
+            defer_snap: false,
+            ..ViewEnv::default()
+        };
+        let env_uncached = ViewEnv {
+            hub_info: Some(&hub_info),
+            cached_merged: Some(&cm),
+            defer_snap: false,
+            ..ViewEnv::default()
+        };
+        let hit_after_usage = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_pp, env_cached).unwrap();
+        let uncached_after_usage = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_pp, env_uncached).unwrap();
+        assert_eq!(
+            serde_json::to_string(&hit_after_usage.value).unwrap(),
+            serde_json::to_string(&uncached_after_usage.value).unwrap(),
+            "projectPage on SidebarSnapCache hit must reflect live UsageSet changes"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_present_unified_with_runon_look_ppage() {
+        let now_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        for p in 0..40 {
+            let pid = format!("p{p}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p}"),"root":format!("/work/p{p}"),"at":now_s - 5000 + p as u64}));
+            for t in 0..25 {
+                let tid = format!("t{p}_{t}");
+                let at = now_s - 1000 + (p * 25 + t) as u64;
+                st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Task {t}"),"env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":at}));
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at}));
+            }
+        }
+        let m = crate::mirror::Mirrors::default();
+        let reg: Arc<Vec<super::super::merged::RegProject>> = Arc::new(vec![]);
+        let far_vec: Vec<(String, &State)> = vec![];
+        let marks: HashMap<String, Value> = HashMap::new();
+        let (join, mm_fresh) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+        let cm = super::super::merged::CachedMerged::from_merged(&mm_fresh, &st, &far_vec);
+        let un = Unified { far: &join.far, marks: &marks, here: "laptop", rows: &join.rows };
+        let ppage_key = join.rows.get("p0").and_then(|r| r["key"].as_str()).unwrap_or("p0").to_string();
+        let wk = WorldKey::of(&st, &far_vec, &m, &reg);
+        let hub_info = json!({});
+        let req = json!({
+            "nativeSidebar": 1, "hub": "H", "viewId": "v1", "generation": "1", "epoch": "1", "now": now_s * 1000,
+            "client": {"kind": "desktop"}, "target": {"kind": "thread", "id": "t0_0"}, "noOverlay": true,
+            "nativeKey": "00112233445566778899aabbccddeeff",
+            "session": {"sel": "t0_0", "open": {}, "drafts": {"@runon.p0": "here", "@look": "p1", "@ppage": ppage_key}},
+            "local": {}, "window": {"remaining": 0}, "page": {"thread": "t0_0", "rows": []},
+        });
+
+        // Uncached / miss
+        let miss_iters = 20;
+        let t_miss = std::time::Instant::now();
+        for _ in 0..miss_iters {
+            let env = ViewEnv { hub_info: Some(&hub_info), cached_merged: Some(&cm), defer_snap: true, ..ViewEnv::default() };
+            std::hint::black_box(recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap());
+        }
+        let miss_ms = t_miss.elapsed().as_secs_f64() * 1e3 / miss_iters as f64;
+
+        // Cached / SidebarSnapCache hit
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let env = ViewEnv {
+            hub_info: Some(&hub_info), cache: Some(&cache), world_key: Some(&wk),
+            reg_keep: Some(&reg), mirrors: Some(&m), cached_merged: Some(&cm), defer_snap: true, ..ViewEnv::default()
+        };
+        let first = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap();
+        let first_id = first.snap.as_ref().map(|s| s.id).unwrap_or(0);
+        assert_ne!(first_id, 0);
+        let hit_iters = 200;
+        let t_hit = std::time::Instant::now();
+        for _ in 0..hit_iters {
+            let res = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap();
+            assert_eq!(res.snap.as_ref().map(|s| s.id).unwrap_or(0), first_id);
+            std::hint::black_box(res);
+        }
+        let hit_ms = t_hit.elapsed().as_secs_f64() * 1e3 / hit_iters as f64;
+        eprintln!("PERF_SIDEBAR_DRAFTS (1000 threads, @runon+@look+@ppage): miss={miss_ms:.3}ms -> hit={hit_ms:.3}ms ({:.1}x)", miss_ms / hit_ms.max(0.0001));
     }
 }

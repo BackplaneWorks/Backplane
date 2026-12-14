@@ -331,6 +331,8 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "peer.ver.",
         "presence.",
         "ride.",
+        "ridden.",
+        "wait.",
         "effort.",
         "speed.",
         "autosettle.seed.",
