@@ -153,7 +153,7 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
     let a = x.get("at");
     let c = pl.at(pt(a));
     let (size, shape, drill) = (x.get("size"), x.arg(2), x.get("drill").f(0));
-    let (w, h, ang) = (size.f(0), size.f(1), rad(-a.f(2)));
+    let (w, h, ang) = (size.f(0), size.f(1), rad(a.f(2)));
     let fr = Place::new(c.x, c.y, ang);
     // a custom pad: its anchor (a circle or a rectangle, options' anchor) and its primitives, in the pad's frame, on its layer
     let layer = layer_id(x.get("layers").arg(0));
@@ -396,5 +396,44 @@ mod tests {
         normalize_winding(&mut pour);
         let a = signed_area2(&pour);
         assert!((a - 2.0 * (100.0 - 4.0)).abs() < 1e-3, "fractured pour must keep outer minus hole area (96*2=192), got {a}");
+    }
+    /// #2466: KiCad pad `(at x y angle)` uses the same positive-CCW (x toward -y) convention as
+    /// footprint `(at x y angle)`. Non-cardinal rotations like 45° and 135° must turn rect,
+    /// roundrect, oval, and custom pads in the same sense as the footprint so pins point outwards.
+    #[test] fn pads_at_45_degrees_follow_footprint_rotation() {
+        // Footprint rotated +45° (x toward -y): pad at local (5, 0) sits at (+3.5355, -3.5355)
+        // with absolute angle 45°, so a 2.0 x 0.4 horizontal pad must align along (+1, -1).
+        let fp = b"(footprint \"QFN\" (layer \"F.Cu\") (at 0 0 45) \
+            (pad \"1\" smd rect (at 5 0 45) (size 2.0 0.4) (layers \"F.Cu\") (uuid \"r45\")) \
+            (pad \"2\" smd roundrect (at 5 0 45) (size 2.0 0.4) (layers \"F.Cu\") (roundrect_rratio 0.25) (uuid \"rr45\")) \
+            (pad \"3\" smd oval (at 5 0 45) (size 2.0 0.4) (layers \"F.Cu\") (uuid \"ov45\")) \
+            (pad \"4\" smd rect (at 0 5 135) (size 2.0 0.4) (layers \"F.Cu\") (uuid \"r135\")))";
+        let mut o = vec![];
+        form(&mut o, &parse(fp), 0, 0);
+        let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+        let assert_radial_extent = |ps: &[Pt], cx: f32, cy: f32, ux: f32, uy: f32, label: &str| {
+            let max_along = ps.iter().map(|p| ((p.x - cx) * ux + (p.y - cy) * uy).abs()).fold(0.0f32, f32::max);
+            let max_perp = ps.iter().map(|p| ((p.x - cx) * (-uy) + (p.y - cy) * ux).abs()).fold(0.0f32, f32::max);
+            assert!((max_along - 1.0).abs() < 1e-3, "{label}: long half-extent along radial axis should be ~1.0, got {max_along} (perp={max_perp})");
+            assert!((max_perp - 0.2).abs() < 1e-3, "{label}: short half-extent across radial axis should be ~0.2, got {max_perp} (along={max_along})");
+        };
+        let rect45 = o.iter().find(|i| i.key.ends_with("/r45")).expect("rect 45");
+        let Prim::Poly { ps, .. } = &rect45.prim else { panic!("expected poly") };
+        assert_radial_extent(ps, 5.0 * inv_sqrt2, -5.0 * inv_sqrt2, inv_sqrt2, -inv_sqrt2, "rect 45");
+
+        let rr45 = o.iter().find(|i| i.key.ends_with("/rr45")).expect("roundrect 45");
+        let Prim::Poly { ps, .. } = &rr45.prim else { panic!("expected poly") };
+        assert_radial_extent(ps, 5.0 * inv_sqrt2, -5.0 * inv_sqrt2, inv_sqrt2, -inv_sqrt2, "roundrect 45");
+
+        let ov45 = o.iter().find(|i| i.key.ends_with("/ov45")).expect("oval 45");
+        let Prim::Seg { a, b, .. } = &ov45.prim else { panic!("expected seg") };
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        assert!(dx > 1.0 && dy < -1.0 && (dx + dy).abs() < 1e-3, "oval 45 segment must run along (+1, -1), got ({dx}, {dy})");
+
+        // Local (0, 5) on a +45° footprint lands at (+3.5355, +3.5355); a pad rotated 135°
+        // aligns along (-1/sqrt2, -1/sqrt2), collinear with the radial axis from the origin.
+        let rect135 = o.iter().find(|i| i.key.ends_with("/r135")).expect("rect 135");
+        let Prim::Poly { ps, .. } = &rect135.prim else { panic!("expected poly") };
+        assert_radial_extent(ps, 5.0 * inv_sqrt2, 5.0 * inv_sqrt2, -inv_sqrt2, -inv_sqrt2, "rect 135");
     }
 }

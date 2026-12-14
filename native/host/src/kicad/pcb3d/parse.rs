@@ -4,7 +4,7 @@
 //! Conventions (see mod.rs): mm, x right, y down, angles in degrees, positive turns x towards -y (KiCad's own). A footprint's
 //! children are stored in its frame (already flipped for a back footprint) and are placed by its position and angle; a pad's `(at x y a)`
 //! angle is absolute (the footprint's angle is already in it: PAD::SetOrientation, pcb_io_kicad_sexpr_parser.cpp), so a pad turns by `a`
-//! alone. (board.rs's 2D reader builds the pad frame with `rad(-a)`, which turns the other way; only a rect at 45 or 135 degrees shows it.)
+//! alone (matching `bp-kicad-core/src/board.rs`'s 2D pad frame `rad(a)`).
 use super::super::board as b2;
 use super::super::sexpr::{self, Sx};
 use super::super::strokefont;
