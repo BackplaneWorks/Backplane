@@ -250,9 +250,12 @@ pub struct Frame { pub key: String, pub fam: String, pub bbox: [f32; 4], pub edg
 /// The chunks this client holds per source (a delta names its `base` source; a Split watches a schematic and a board at once), the newest frame
 /// (`frame`, the one Board and Schematic draw) and each source's own (`frames`, what a Split's panes draw).
 #[derive(Default)]
-/* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ pub struct Store { pub sheets: Vec<Sheet>, /** each sheet file's references (Hier.refs), for "C39 is on the sheet ..." */ pub sheet_refs: Vec<(String, Vec<String>)>, held: std::collections::HashMap<String, Vec<Arc<Chunk>>>, held_key: String, pub frame: Option<Frame>, pub frames: std::collections::HashMap<String, Frame>, /** source keys currently waiting on a Retry with their start time (cleared only by a frame for that exact key, or after 15 s) */ pub retrying: std::collections::HashMap<String, std::time::Instant> }
+/* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ pub struct Store { pub sheets: Vec<Sheet>, /** each sheet file's references (Hier.refs), for "C39 is on the sheet ..." */ pub sheet_refs: Vec<(String, Vec<String>)>, held: std::collections::HashMap<String, Vec<Arc<Chunk>>>, held_key: String, pub frame: Option<Frame>, pub frames: std::collections::HashMap<String, Frame>, /** `frames`' keys, the newest last (bounded at MAX_FRAMES) */ order: VecDeque<String>, /** source keys currently waiting on a Retry with their start time (cleared only by a frame for that exact key, or after 15 s) */ pub retrying: std::collections::HashMap<String, std::time::Instant> }
 
 const MAX_SOURCES: usize = 64;
+/// The most sources whose last frame is kept to draw again at once (a thread switched back to): their chunks are shared with the chunk cache,
+/// so a kept frame costs its list of chunk pointers and whatever chunks only it still holds.
+pub(crate) const MAX_FRAMES: usize = 12;
 
 fn source_family(key: &str) -> (&str, &str) {
     let mut it = key.splitn(3, '|');
@@ -260,7 +263,28 @@ fn source_family(key: &str) -> (&str, &str) {
 }
 
 impl Store {
-    pub fn reset(&mut self) { self.held.clear(); self.held_key.clear(); self.frame = None; self.frames.clear(); self.retrying.clear(); }
+    pub fn reset(&mut self) { self.held.clear(); self.held_key.clear(); self.frame = None; self.frames.clear(); self.order.clear(); self.retrying.clear(); }
+    /// Keep `f` as its source's last frame, the oldest other source's let go past MAX_FRAMES (never the frame on show).
+    fn keep(&mut self, key: String, f: Frame) {
+        self.order.retain(|k| *k != key);
+        self.order.push_back(key.clone());
+        self.frames.insert(key, f);
+        while self.order.len() > MAX_FRAMES {
+            let shown = self.frame.as_ref().map(|f| f.key.as_str());
+            let Some(i) = self.order.iter().position(|k| Some(k.as_str()) != shown) else { break };
+            if let Some(old) = self.order.remove(i) { self.frames.remove(&old); }
+        }
+    }
+    /// A thread switched to shows `key`: its last frame is drawn at once when this window still holds it (the hub's watch of it follows and its
+    /// frame replaces this one: stale while it revalidates, as the thread cache is). A failed frame (`none`) is not shown again: its page asks
+    /// afresh. True when the frame on show changed.
+    pub fn show_kept(&mut self, key: &str) -> bool {
+        if key.is_empty() || self.frame.as_ref().is_some_and(|f| f.key == key) { return false }
+        let Some(f) = self.frames.get(key).filter(|f| f.none.is_empty() && !f.chunks.is_empty()).cloned() else { return false };
+        self.order.retain(|k| k != key); self.order.push_back(key.to_string());
+        self.frame = Some(f);
+        true
+    }
     /// Drop displayed frames the acknowledged watch set no longer streams.
     /// Keeps `held` delta bases intact (bounded by `MAX_SOURCES`) because the hub's `watch.rs`
     /// carries the previous source's chunks as `base` across step/Live switches, and keeps
@@ -268,6 +292,7 @@ impl Store {
     /// blink to "Loading…".
     pub fn retain_keys(&mut self, keys: &[String]) {
         self.frames.retain(|key, _| keys.contains(key));
+        self.order.retain(|key| keys.contains(key));
         self.retrying.retain(|key, _| keys.contains(key));
         if self.frame.as_ref().is_some_and(|frame| {
             !keys.contains(&frame.key) && {
@@ -285,7 +310,7 @@ impl Store {
         self.retrying.remove(&key);
         self.held.remove(&key); if self.held_key == key { self.held_key.clear(); }
         let f = Frame { key: key.clone(), fam, none: why.to_string(), retryable, ..Default::default() };
-        if !key.is_empty() { self.frames.insert(key, f.clone()); } else { self.held.clear(); self.frames.clear(); }
+        if !key.is_empty() { self.keep(key, f.clone()); } else { self.held.clear(); self.frames.clear(); self.order.clear(); }
         self.frame = Some(f);
     }
     /// A frame the client will not take (over its size limit): said, not left on Loading.
@@ -350,7 +375,7 @@ impl Store {
         let f = Frame { key: key.clone(), fam, bbox: four("box"), edge: four("edge"), thick: o.get("thick").and_then(C::int).unwrap_or(1600) as f32, chunks: cs, none: String::new(), retryable: None,
             note: o.get("note").and_then(C::text).unwrap_or("").to_string(), warn: o.get("warn").and_then(C::int).unwrap_or(0) != 0 };
         self.retrying.remove(&key);
-        self.frames.insert(key, f.clone()); self.frame = Some(f);
+        self.frame = Some(f.clone()); self.keep(key, f);
         Ok(())
     }
 }
@@ -569,6 +594,26 @@ impl View {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    fn drawn(key: &str) -> Frame { Frame { key: key.into(), chunks: vec![Arc::new(Chunk::default())], ..Default::default() } }
+    /// Thread switch: a source drawn before is drawn again at once from its kept frame; the one on show is never the one let go; a failed
+    /// frame is not shown again; past MAX_FRAMES the oldest other source goes.
+    #[test] fn a_source_drawn_before_is_shown_again_at_once_and_kept_frames_are_bounded() {
+        let mut st = Store::default();
+        st.keep("0|/p|".into(), drawn("0|/p|")); st.frame = Some(drawn("0|/p|"));
+        st.keep("1|/p|".into(), drawn("1|/p|")); st.frame = Some(drawn("1|/p|"));
+        assert!(st.show_kept("0|/p|"), "the board's frame again");
+        assert_eq!(st.frame.as_ref().unwrap().key, "0|/p|");
+        assert!(!st.show_kept("0|/p|"), "already on show");
+        assert!(!st.show_kept("1|/q|"), "never drawn: the page waits for the hub");
+        st.keep("1|/q|".into(), Frame { key: "1|/q|".into(), none: "No schematic".into(), ..Default::default() });
+        assert!(!st.show_kept("1|/q|"), "a failed frame asks afresh");
+        for i in 0..MAX_FRAMES + 5 { st.keep(format!("0|/x{i}|"), drawn(&format!("0|/x{i}|"))); }
+        assert_eq!(st.frames.len(), MAX_FRAMES);
+        assert!(st.frames.contains_key("0|/p|"), "the frame on show stays kept");
+        assert!(!st.frames.contains_key("0|/x0|"), "the oldest went");
+        st.retain_keys(&["0|/p|".into()]);
+        assert_eq!((st.frames.len(), st.order.len()), (1, 1));
+    }
     fn head(o: &mut Vec<u8>, major: u8, n: usize) { let m = major << 5; if n < 24 { o.push(m | n as u8) } else if n < 256 { o.extend([m | 24, n as u8]) } else if n < 65536 { o.push(m | 25); o.extend((n as u16).to_be_bytes()) } else { o.push(m | 26); o.extend((n as u32).to_be_bytes()) } }
     fn text(o: &mut Vec<u8>, s: &str) { head(o, 3, s.len()); o.extend(s.as_bytes()) }
     fn varint(o: &mut Vec<u8>, mut n: u32) { loop { let b = (n & 127) as u8; n >>= 7; if n == 0 { o.push(b); break } o.push(b | 128) } }

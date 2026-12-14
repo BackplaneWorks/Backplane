@@ -574,7 +574,10 @@ fn legacy_view_inner(st: &State, hub: &str, session: &Value, kind: &str, now_ms:
     let sel = s(session, "sel");
     let d = &session["drafts"];
     let force_retry = kind == "retry";
-    let (kind, part) = if force_retry {
+    // RESUME (selection_watch): the page on show watched again as Retry builds it (its board, sheet, Gerbers set, far `on`), but only when that is not
+    // what the connection watches already, never forced (the hub's kept plot is sent, not re-read) and never rate-limited
+    let again = force_retry || kind == RESUME;
+    let (kind, part) = if again {
         if !simple(st, session, sel) { return None }
         let cur = s(d, &format!("@view:{sel}"));
         if cur.is_empty() { return Some(ViewOut { patch: json!({}), before: vec![], boards_look: false }) }
@@ -599,13 +602,13 @@ fn legacy_view_inner(st: &State, hub: &str, session: &Value, kind: &str, now_ms:
     let prev = s(d, &format!("@view:{sel}"));
     if !(prev.is_empty() || shows(prev)) { return None }
     // Files pressed while the Files tab is on show closes it (every other press opens its kind, and "" closes): the hub decides, never the button
-    let kind = if !force_retry && !no_files_toggle && kind == "files" && files_kind(prev) { "" } else { kind };
+    let kind = if !again && !no_files_toggle && kind == "files" && files_kind(prev) { "" } else { kind };
     let root = root_of(st, sel);
     // what the hub is asked to watch: the kind and path View.ask sends (Mech's part is a 3D model; a split watches three sources)
     // Mech opened from the rail (no part named) shows the part chosen last in this thread, as it was left
     let kept_part = s(d, &format!("@mech.part:{sel}")).to_string();
     let part = if kind == "mech" && part.is_empty() { kept_part.as_str() } else { part };
-    let kept_sheet = if force_retry { s(d, &format!("@view.sheet:{sel}")).to_string() } else { String::new() };
+    let kept_sheet = if again { s(d, &format!("@view.sheet:{sel}")).to_string() } else { String::new() };
     // (a board picked in the Boards menu stays the one shown on Board, Schematic, 3D and Split: its file is the source)
     let chosen = chosen_board(d, sel, &root);
     let mut gerbers_no_board = false;
@@ -653,7 +656,7 @@ fn legacy_view_inner(st: &State, hub: &str, session: &Value, kind: &str, now_ms:
     drafts.insert(format!("@view.gerbers:{sel}"), json!(if gerbers { "1" } else { "" }));
     // vs board starts on one layer's differences (F.Cu, the others dimmed) unless a layer is already in focus: the list picks another
     if gerbers_vs_board && !gerbers_no_board && !Focus::read(s(d, "@view.focus.board")).on() { drafts.insert("@view.focus.board".into(), json!(Focus { active: 12, mode: 1 }.show())); }
-    if !force_retry { drafts.insert(format!("@view.sheet:{sel}"), json!("")); }
+    if !again { drafts.insert(format!("@view.sheet:{sel}"), json!("")); }
     if kind == "mech" { drafts.insert(format!("@mech.part:{sel}"), json!(rel_in(&root, part))); } // another page leaves Mech's choice as it is
     for k in ["@pick", "@card", "@pick.rid"] { drafts.insert(k.into(), json!("")); }
     if want != at || (force_retry && !want.is_empty()) {
@@ -670,7 +673,22 @@ fn legacy_view_inner(st: &State, hub: &str, session: &Value, kind: &str, now_ms:
     }
     let mut out = json!({"rid": rid, "drafts": drafts});
     patch::merge(&mut out, &pages::leave(session, sel));
-    Some(ViewOut { patch: out, before, boards_look: !force_retry && drawing(kind) && kind != "mech" && !drawing(prev) })
+    Some(ViewOut { patch: out, before, boards_look: !again && drawing(kind) && kind != "mech" && !drawing(prev) })
+}
+
+/// The `kind` legacy_view_inner takes for selection_watch (never a kind a client can send: it starts with a control character).
+const RESUME: &str = "\u{1}resume";
+/// A thread selected (not the one this session drew last) whose page on show is a single drawing (Board, Schematic, 3D, Split, Mech, Gerbers): its watch,
+/// when the connection watches anything else. The connection holds ONE watch, the last thread's; without this the page waited for a frame that was
+/// never asked for ("Loading the schematic…", then Retry) or drew the last thread's source when the two shared a key. A stored layout of several
+/// tiles is `selection_set`'s; a versioned tile, Diff or Review on show, or a page that is not a drawing sends nothing. None: nothing to send.
+pub fn selection_watch(st: &State, hub: &str, session: &Value) -> Option<ViewOut> {
+    let sel = s(session, "sel");
+    if sel.is_empty() || !drawing(s(&session["drafts"], &format!("@view:{sel}"))) { return None }
+    if !pages::kind_of(session, sel).is_empty() || pages::diff_on(session, sel) { return None }
+    if parse_stored_layout(&session["drafts"], sel).is_some_and(|l| l.tiles().len() >= 2 || l.focus.as_deref().and_then(|id| l.tile(id)).is_some_and(is_tile_versioned)) { return None }
+    let o = legacy_view_inner(st, hub, session, RESUME, 0, false)?;
+    (!o.before.is_empty()).then_some(o)
 }
 
 /// Where the hub keeps a board's probe (0.14's Probe.key "probe:<root>|<board>"): the board picked, else the project's own; the same for every page of it.
@@ -4102,6 +4120,51 @@ mod tests {
         let m = super::super::layout::MIN_TILE_PX;
         assert_eq!(limits["outer"],json!([[m,m],[m,(m+super::super::layout::SPLIT_GUTTER_PX/2.)*4.]]));
         assert_eq!(limits["inner"],json!([[m,m],[m,m]]));
+    }
+
+    /// Thread switch with viewers open: two threads of one project, one on Board and one on Schematic. The connection holds ONE watch (the last
+    /// thread's), so selecting the other thread watches its page again, unforced (the hub's kept plot is sent), its sheet kept; selecting it again
+    /// with that watch in place sends nothing; Diff or Review on show, a closed viewer and a stored layout of several tiles send nothing.
+    #[test] fn a_thread_selected_with_a_single_page_open_watches_that_page_again() {
+        let _shows = shows_shared();
+        let d = crate::plat::tmp::dir("selection-watch");
+        let root = d.to_string_lossy().replace('\\', "/");
+        std::fs::write(format!("{root}/a.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::write(format!("{root}/a.kicad_sch"), "(kicad_sch)").unwrap();
+        std::fs::write(format!("{root}/a.kicad_pro"), "{}").unwrap();
+        let mut st = State::new();
+        st.apply_line(&json!({"$":"ProjectCreated","id":"p","title":"Board","root":root,"at":1}).to_string());
+        for t in ["ta", "tb"] { st.apply_line(&json!({"$":"ThreadCreated","id":t,"project":"p","title":t,"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}).to_string()); }
+        let r = root_of(&st, "tb");
+        let watches = |o: &ViewOut| o.before.iter().filter_map(|c| serde_json::from_str::<Value>(c["text"].as_str()?).ok()).filter(|m| m["m"] == "kicad.watch").map(|m| m["p"].clone()).collect::<Vec<_>>();
+        // ta drew its board last; tb (Schematic, on a sub-sheet) is selected
+        let mut sess = json!({"sel":"tb","rid":7,"drafts":{"@view:ta":"board","@view:tb":"schematic","@view.sheet:tb":"sub.kicad_sch","@view.at":format!("0|{r}|")},"panel":false,"info":{}});
+        let o = selection_watch(&st, "h", &sess).expect("tb's schematic is watched");
+        let w = watches(&o);
+        assert_eq!(w.len(), 1, "{:?}", o.before);
+        assert_eq!((w[0]["kind"].as_str(), w[0]["root"].as_str(), w[0]["path"].as_str()), (Some("schematic"), Some(r.as_str()), Some("sub.kicad_sch")));
+        assert!(w[0].get("force").is_none(), "a switch is no Retry: the kept plot is sent, not re-read");
+        assert!(!o.boards_look);
+        crate::session::patch::merge(&mut sess, &o.patch);
+        assert_eq!(sess["drafts"]["@view.at"], format!("1|{r}|sub.kicad_sch"));
+        assert_eq!(sess["drafts"]["@view.sheet:tb"], "sub.kicad_sch", "the sheet on show stays");
+        assert_eq!(sess["rid"], 8);
+        assert!(selection_watch(&st, "h", &sess).is_none(), "already watched: nothing more");
+        // back to ta: its board again
+        sess["sel"] = json!("ta");
+        let w = watches(&selection_watch(&st, "h", &sess).expect("ta's board"));
+        assert_eq!((w[0]["kind"].as_str(), w[0]["path"].as_str()), (Some("board"), Some("")));
+        // nothing open, Diff or Review over the page, a layout of several tiles: not this function's
+        let mut none = sess.clone(); none["drafts"]["@view:ta"] = json!("");
+        assert!(selection_watch(&st, "h", &none).is_none());
+        let mut files = sess.clone(); files["drafts"]["@view:ta"] = json!("files");
+        assert!(selection_watch(&st, "h", &files).is_none(), "Files draws no plot");
+        let mut diff = sess.clone(); diff["info"]["view.kind:ta"] = json!("diff");
+        assert!(selection_watch(&st, "h", &diff).is_none());
+        let two = json!({"version":1,"root":{"type":"split","id":"s1","axis":"row","ratio":0.5,"a":{"type":"tile","id":"x1","kind":"board","source":""},"b":{"type":"tile","id":"x2","kind":"schematic","source":""}},"focus":"x1","maximized":null});
+        assert_eq!(parse_stored_layout(&json!({"@view.layout:ta": two.to_string()}), "ta").map(|l| l.tiles().len()), Some(2), "the fixture is a stored layout");
+        let mut tiled = sess.clone(); tiled["drafts"]["@view.layout:ta"] = json!(two.to_string());
+        assert!(selection_watch(&st, "h", &tiled).is_none(), "selection_set's");
     }
 
     /// Windows QA F2 (0.17): a thread's worktree board was on show (watched as `0|<worktree>|<file>`); the project then got its `.kicad_pro`,
