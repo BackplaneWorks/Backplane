@@ -23,6 +23,14 @@ pub const BEARER_VAR: &str = "BACKPLANE_MCP_BEARER_TOKEN";
 pub fn split_key(url: &str) -> (&str, &str) { match url.split_once("?k=") { Some((u, k)) => (u, k), None => (url, "") } }
 /// What Codex's env carries for the thread's MCP key (nothing when the url has none).
 pub fn bearer_env(url: &str) -> Vec<(String, String)> { let k = split_key(url).1; if k.is_empty() { vec![] } else { vec![(BEARER_VAR.to_string(), k.to_string())] } }
+/// Codex MCP approval policy for Backplane's own MCP server (`mcp_servers.backplane`):
+/// Backplane enforces its own approval gates server-side, while `codex exec` has no interactive terminal
+/// prompt and otherwise cancels MCP tool calls ("interactive approval is unavailable in exec mode").
+/// In `approval-required` (`read-only`) threads, `"writes"` still lets read-only tools annotated with
+/// `readOnlyHint: true` (e.g. `solidcraft_status`) run without failing while blocking mutating tools.
+pub fn backplane_mcp_approval(runtime: &str) -> &'static str {
+    if runtime == "approval-required" { "writes" } else { "approve" }
+}
 /// Codex profile TOML (`$CODEX_HOME/<profile>.config.toml`): carries `developer_instructions`, reasoning settings,
 /// and all MCP server configs off the command line so argv stays tiny on every OS (never hits Windows' 32K limit).
 pub fn profile_toml(a: &ArgsIn) -> String {
@@ -35,7 +43,11 @@ pub fn profile_toml(a: &ArgsIn) -> String {
     // the key is not in argv or the config file (F-009): the bare endpoint here, the key in the env var Codex sends as `Authorization: Bearer` (`bearer_env`)
     lines.push(format!("mcp_servers.backplane.url = {}", Value::String(split_key(a.mcp_url).0.into())));
     lines.push(format!("mcp_servers.backplane.bearer_token_env_var = \"{BEARER_VAR}\""));
-    if !a.pcbparts.is_empty() { lines.push(format!("mcp_servers.pcbparts.url = {}", Value::String(a.pcbparts.into()))); }
+    lines.push(format!("mcp_servers.backplane.default_tools_approval_mode = \"{}\"", backplane_mcp_approval(a.runtime)));
+    if !a.pcbparts.is_empty() {
+        lines.push(format!("mcp_servers.pcbparts.url = {}", Value::String(a.pcbparts.into())));
+        lines.push("mcp_servers.pcbparts.default_tools_approval_mode = \"approve\"".into());
+    }
     let mut i = 0;
     while i < a.extra.len() {
         if a.extra[i] == "-c" && i + 1 < a.extra.len() {
@@ -77,7 +89,11 @@ pub fn args(a: &ArgsIn) -> Vec<String> {
     // the key is not in argv (F-009): the bare endpoint here, the key in the env var Codex sends as `Authorization: Bearer` (`bearer_env`)
     v.push("-c".into()); v.push(format!("mcp_servers.backplane.url=\"{}\"", split_key(a.mcp_url).0));
     v.push("-c".into()); v.push(format!("mcp_servers.backplane.bearer_token_env_var=\"{BEARER_VAR}\""));
-    if !a.pcbparts.is_empty() { v.push("-c".into()); v.push(format!("mcp_servers.pcbparts.url=\"{}\"", a.pcbparts)); }
+    v.push("-c".into()); v.push(format!("mcp_servers.backplane.default_tools_approval_mode=\"{}\"", backplane_mcp_approval(a.runtime)));
+    if !a.pcbparts.is_empty() {
+        v.push("-c".into()); v.push(format!("mcp_servers.pcbparts.url=\"{}\"", a.pcbparts));
+        v.push("-c".into()); v.push("mcp_servers.pcbparts.default_tools_approval_mode=\"approve\"".into());
+    }
     v.extend(a.extra.iter().cloned());
     v.push("-c".into()); v.push(format!("developer_instructions={}", Value::String(a.prompt.into())));
     v.push(a.text.into()); v
@@ -277,6 +293,21 @@ mod tests {
         assert!(!vp.iter().any(|x| x.contains("developer_instructions") || x.contains("mcp_servers") || x == "hi"), "{vp:?}");
         let bp = args_with_profile(&ArgsIn { session: "S", runtime: "full-access", ..a }, "bp-2"); assert_eq!(&bp[..7], ["exec", "-p", "bp-2", "resume", "S", "--json", "--skip-git-repo-check"]);
         let toml = profile_toml(&a); assert!(toml.contains("developer_instructions = \"P\\\"q\"") && toml.contains("mcp_servers.backplane.url = \"http://u\"") && toml.contains("model_reasoning_effort = \"high\"") && toml.contains("features.apps = false"));
+    }
+    #[test] fn backplane_mcp_approval_prevents_exec_mode_cancellation() {
+        let base = ArgsIn { model: "m", session: "", runtime: "auto-accept-edits", effort: "", think: false, images: &[], mcp_url: "http://u", pcbparts: "https://p", prompt: "P", text: "hi", extra: &[] };
+        for rt in ["auto-accept-edits", "auto", "full-access", ""] {
+            let a = ArgsIn { runtime: rt, ..base };
+            let v = args(&a);
+            assert!(v.windows(2).any(|w| w == ["-c", "mcp_servers.backplane.default_tools_approval_mode=\"approve\""]), "args runtime={rt:?}: {v:?}");
+            assert!(v.windows(2).any(|w| w == ["-c", "mcp_servers.pcbparts.default_tools_approval_mode=\"approve\""]), "args pcbparts runtime={rt:?}: {v:?}");
+            let toml = profile_toml(&a);
+            assert!(toml.contains("mcp_servers.backplane.default_tools_approval_mode = \"approve\""), "toml runtime={rt:?}: {toml}");
+            assert!(toml.contains("mcp_servers.pcbparts.default_tools_approval_mode = \"approve\""), "toml pcbparts runtime={rt:?}: {toml}");
+        }
+        let ro = ArgsIn { runtime: "approval-required", ..base };
+        assert!(args(&ro).windows(2).any(|w| w == ["-c", "mcp_servers.backplane.default_tools_approval_mode=\"writes\""]));
+        assert!(profile_toml(&ro).contains("mcp_servers.backplane.default_tools_approval_mode = \"writes\""));
     }
     #[test] fn resume_never_passes_short_sandbox_flag_and_preserves_sandbox_mode() {
         let base = ArgsIn { model: "m", session: "S", runtime: "auto-accept-edits", effort: "high", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", text: "follow up", extra: &[] };
