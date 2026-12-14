@@ -66,6 +66,7 @@ export interface EntryAttachment {
   previewUrl?: string;
 }
 import { attachedFileUrl, isVideoAttachment } from "./video-attach";
+import { mediaCard, mediaKindOf, ownLineMediaCards } from "./inline-media";
 
 export interface EntryAttachedFile {
   name: string;
@@ -2236,24 +2237,19 @@ export class ChatView {
       row.appendChild(body);
     }
 
+    const openPath = this.cb.onOpenLink ? (path: string) => this.cb.onOpenLink?.(path) : undefined;
     if (hasAtts && entry.attachments) {
       const atts = document.createElement("div");
       atts.className = "bp-entry-images";
       for (const a of entry.attachments) {
-        const isVid = isVideoAttachment(a.mime, a.name || a.path);
-        if (isVid && a.previewUrl) {
-          const vid = document.createElement("video");
-          vid.className = "bp-reply-video";
-          vid.controls = true;
-          vid.playsInline = true;
-          vid.preload = "metadata";
-          vid.src = a.previewUrl;
-          vid.setAttribute("aria-label", a.name || "video");
-          atts.appendChild(vid);
-        } else if (isVid) {
+        const media = mediaKindOf(a.mime, a.name || a.path);
+        const src = a.previewUrl || (media && a.path ? attachedFileUrl(a.path, true) : "");
+        if (media && src) {
+          atts.appendChild(mediaCard({ kind: media, src, name: a.name || a.path || media, path: a.path, onOpen: openPath }).el);
+        } else if (media) {
           const pill = document.createElement("span");
           pill.className = "bp-tool-pill bp-video-pill";
-          pill.textContent = `▶ ${a.name || a.path || "video"}`;
+          pill.textContent = `${media === "video" ? "▶" : "♪"} ${a.name || a.path || media}`;
           atts.appendChild(pill);
         } else if (a.previewUrl) {
           const img = document.createElement("img");
@@ -2262,6 +2258,7 @@ export class ChatView {
           img.decoding = "async";
           img.src = a.previewUrl;
           img.alt = a.name || "attachment";
+          if (a.path && openPath) this.makeImageOpenable(img, a.path, openPath);
           atts.appendChild(img);
         } else if (a.path || a.name) {
           const pill = document.createElement("span");
@@ -2277,23 +2274,9 @@ export class ChatView {
       const filesWrap = document.createElement("div");
       filesWrap.className = "bp-entry-images";
       for (const f of entry.attached) {
-        if (isVideoAttachment(undefined, f.path || f.name)) {
-          const card = document.createElement("div");
-          card.className = "bp-video-card";
-          const vid = document.createElement("video");
-          vid.className = "bp-reply-video";
-          vid.controls = true;
-          vid.playsInline = true;
-          vid.preload = "metadata";
-          vid.src = attachedFileUrl(f.path, true);
-          vid.setAttribute("aria-label", f.name || "video");
-          const cap = document.createElement("a");
-          cap.className = "bp-tool-pill bp-video-pill";
-          cap.href = attachedFileUrl(f.path, false);
-          cap.download = f.name || "";
-          cap.textContent = f.name || f.path;
-          card.append(vid, cap);
-          filesWrap.appendChild(card);
+        const media = mediaKindOf(undefined, f.path || f.name);
+        if (media) {
+          filesWrap.appendChild(mediaCard({ kind: media, src: attachedFileUrl(f.path, true), name: f.name || f.path, path: f.path, onOpen: openPath }).el);
         } else {
           const link = document.createElement("a");
           link.className = "bp-tool-pill";
@@ -2306,6 +2289,13 @@ export class ChatView {
       if (filesWrap.childElementCount > 0) row.appendChild(filesWrap);
     }
 
+    // a video or sound an agent names by its absolute path on a line of its own plays in place
+    if (hasBody && !entry.live && entry.kind !== "user") {
+      const attachedPaths = new Set((entry.attached ?? []).map((f) => f.path));
+      const cards = ownLineMediaCards(entry.text || "", openPath, attachedPaths);
+      if (cards) row.appendChild(cards);
+    }
+
     if (entry.images && entry.images.length > 0) {
       const imgs = document.createElement("div");
       imgs.className = "bp-entry-images";
@@ -2315,6 +2305,7 @@ export class ChatView {
         img.loading = "lazy";
         img.decoding = "async";
         img.alt = p;
+        if (openPath) this.makeImageOpenable(img, p, openPath);
         const cacheKey = `${entry.id}|${p}`;
         const cached = this.imageCache.get(cacheKey);
         if (cached) img.src = cached;
@@ -2334,6 +2325,16 @@ export class ChatView {
 
     row.appendChild(this.makeEntryActions(entry, entry.kind === "user", prevUserAt));
     return { fp, el: row, liveBody };
+  }
+
+  /** A picture in the timeline opens in the right viewer on a press (Enter or Space from the keyboard). */
+  private makeImageOpenable(img: HTMLImageElement, path: string, open: (path: string) => void): void {
+    img.classList.add("is-openable");
+    img.tabIndex = 0;
+    img.setAttribute("role", "button");
+    img.title = t("viewer.open.in.viewer", "Open in the viewer");
+    img.addEventListener("click", () => open(path));
+    img.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(path); } });
   }
 
   private renderFoldRun(run: EntryItem[]): HTMLElement {

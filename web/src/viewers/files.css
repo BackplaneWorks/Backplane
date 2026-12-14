@@ -203,3 +203,66 @@ html.light .fx-ic-img { color: #a3399a; } html.light .fx-ic-code-javascript { co
   .bp-fx-dirty { display: none; }
   .bp-fx-status .bp-fx-st:not(.bp-fx-cur):not(.bp-fx-saved) { display: none; }
 }
+
+/* ---- The media player (viewers/media-player.ts): one bar for video and audio, inline in the timeline and in the Files viewer. */
+.bp-mp { position: relative; display: flex; flex-direction: column; min-width: 0; background: var(--panel); border: 1px solid var(--line); color: var(--text); outline: none; }
+.bp-mp:focus-visible { border-color: var(--accent); }
+.bp-mp-stage { position: relative; display: grid; place-items: center; min-height: 0; background: #000; cursor: pointer; overflow: hidden; }
+.bp-mp.is-audio .bp-mp-stage { display: none; }
+.bp-mp-el { display: block; max-width: 100%; max-height: 100%; }
+.bp-mp.is-video:not(.is-compact) { height: 100%; border: 0; }
+.bp-mp.is-video:not(.is-compact) .bp-mp-stage { flex: 1; }
+.bp-mp.is-video:not(.is-compact) .bp-mp-el { width: 100%; height: 100%; object-fit: contain; }
+.bp-mp.is-compact.is-video { width: min(480px, 100%); }
+.bp-mp.is-compact.is-video .bp-mp-el { width: 100%; max-height: 320px; object-fit: contain; }
+.bp-mp.is-compact.is-audio { width: min(420px, 100%); }
+.bp-mp:fullscreen { width: 100vw; height: 100vh; border: 0; }
+.bp-mp:fullscreen .bp-mp-stage { flex: 1; }
+.bp-mp:fullscreen .bp-mp-el { width: 100%; height: 100%; max-height: none; object-fit: contain; }
+.bp-mp-big { position: absolute; width: 52px; height: 52px; display: grid; place-items: center; background: rgba(0,0,0,.55); color: #fff; border: 1px solid rgba(255,255,255,.35); pointer-events: none; opacity: 0; transition: opacity .12s; }
+.bp-mp-big svg { width: 24px; height: 24px; }
+.bp-mp.is-paused .bp-mp-big { opacity: 1; }
+.bp-mp-spin { position: absolute; width: 26px; height: 26px; border: 2px solid rgba(255,255,255,.25); border-top-color: #fff; border-radius: 50%; animation: bp-mp-spin .8s linear infinite; pointer-events: none; }
+.bp-mp-spin[hidden] { display: none; animation: none; }
+@keyframes bp-mp-spin { to { transform: rotate(360deg); } }
+.bp-mp-name { padding: 7px 10px 0; font: 12px var(--mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-mp-bar { display: flex; align-items: center; gap: 2px; flex: none; min-width: 0; height: 34px; padding: 0 6px; background: var(--panel); border-top: 1px solid var(--line); }
+.bp-mp.is-audio .bp-mp-bar { border-top: 0; }
+.bp-mp-b { flex: none; display: grid; place-items: center; min-width: 26px; height: 26px; padding: 0 4px; border: 0; background: none; color: var(--dim); font: 11px var(--mono); cursor: pointer; text-decoration: none; }
+.bp-mp-b:hover { background: var(--raise); color: var(--text); }
+.bp-mp-b:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.bp-mp-b.is-on { color: var(--accent); }
+.bp-mp-play { color: var(--text); }
+.bp-mp-time { flex: none; padding: 0 6px 0 2px; font: 11px var(--mono); color: var(--dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bp-mp-seek, .bp-mp-vol { -webkit-appearance: none; appearance: none; height: 26px; margin: 0; background: transparent; cursor: pointer; outline: none; --mp-at: 0%; --mp-buf: 0%; }
+.bp-mp-seek { flex: 1; min-width: 40px; }
+.bp-mp-vol { flex: none; width: 58px; }
+.bp-mp-seek::-webkit-slider-runnable-track, .bp-mp-vol::-webkit-slider-runnable-track { height: 4px;
+  background: linear-gradient(to right, var(--accent) 0 var(--mp-at), color-mix(in srgb, var(--text) 38%, transparent) var(--mp-at) max(var(--mp-at), var(--mp-buf)), color-mix(in srgb, var(--text) 14%, transparent) max(var(--mp-at), var(--mp-buf)) 100%); }
+.bp-mp-seek::-moz-range-track, .bp-mp-vol::-moz-range-track { height: 4px;
+  background: linear-gradient(to right, var(--accent) 0 var(--mp-at), color-mix(in srgb, var(--text) 38%, transparent) var(--mp-at) max(var(--mp-at), var(--mp-buf)), color-mix(in srgb, var(--text) 14%, transparent) max(var(--mp-at), var(--mp-buf)) 100%); }
+.bp-mp-seek::-webkit-slider-thumb, .bp-mp-vol::-webkit-slider-thumb { -webkit-appearance: none; width: 4px; height: 14px; margin-top: -5px; background: var(--text); border: 0; border-radius: 0; }
+.bp-mp-seek::-moz-range-thumb, .bp-mp-vol::-moz-range-thumb { width: 4px; height: 14px; background: var(--text); border: 0; border-radius: 0; }
+.bp-mp-seek:focus-visible::-webkit-slider-thumb, .bp-mp-vol:focus-visible::-webkit-slider-thumb { background: var(--accent); }
+.bp-mp-speedwrap { position: relative; flex: none; }
+.bp-mp-speed { min-width: 38px; }
+.bp-mp-menu { position: absolute; right: 0; bottom: 30px; z-index: 30; display: flex; flex-direction: column; min-width: 68px; padding: 3px; background: var(--raise); border: 1px solid var(--rule); box-shadow: 0 6px 22px rgba(0,0,0,.35); }
+.bp-mp-menu[hidden] { display: none; }
+.bp-mp-mi { height: 22px; padding: 0 8px; border: 0; background: none; color: var(--text); font: 11px var(--mono); text-align: right; cursor: pointer; }
+.bp-mp-mi:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.bp-mp-mi.is-on { color: var(--accent); }
+.bp-mp.is-compact .bp-mp-vol { width: 44px; }
+@container (max-width: 380px) { .bp-mp-vol, .bp-mp-pip { display: none; } }
+.bp-mp { container-type: inline-size; }
+@media (max-width: 520px) { .bp-mp.is-compact .bp-mp-vol, .bp-mp.is-compact .bp-mp-pip { display: none; } }
+
+/* Media in the timeline (inline-media.ts) */
+.bp-entry-media { margin-top: 6px; }
+.bp-media-card { display: flex; flex-direction: column; gap: 3px; max-width: 100%; min-width: 0; }
+.bp-media-card.is-video { width: min(480px, 100%); }
+.bp-media-card.is-audio { width: min(420px, 100%); }
+.bp-media-cap { font: 11px var(--mono); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-media-note { padding: 8px 10px; border: 1px solid var(--line); background: var(--panel); color: var(--dim); font-size: 12px; }
+.bp-media-note a { color: var(--accent); }
+.bp-reply-img.is-openable { cursor: zoom-in; }
+.bp-reply-img.is-openable:hover, .bp-reply-img.is-openable:focus-visible { border-color: var(--accent); outline: none; }
