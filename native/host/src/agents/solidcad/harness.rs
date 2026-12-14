@@ -199,6 +199,9 @@ pub fn listed(def: &Value) -> Option<Value> {
         if desc.len() > DESC_MAX { let cut = (0..=DESC_MAX).rev().find(|i| desc.is_char_boundary(*i)).unwrap_or(0); d["description"] = json!(format!("{}… (more: {PREFIX}skill_reference)", &desc[..cut])); }
     }
     if let Some(o) = d.as_object_mut() { o.remove("title"); o.remove("outputSchema"); }
+    if matches!(class(name, &json!({})), Class::Read | Class::Look) && d.get("annotations").is_none() {
+        d["annotations"] = json!({"readOnlyHint": true, "destructiveHint": false});
+    }
     // every learned tool takes `design` (the project file it acts on; the harness opens it first and strips it), except the ones that
     // name a file themselves
     if !matches!(name, "open" | "new" | "import") {
@@ -318,6 +321,16 @@ mod tests {
         assert!(d["inputSchema"]["properties"]["design"].is_object(), "a learned tool takes the file it acts on");
         assert!(listed(&json!({"name":"open","inputSchema":{"type":"object","properties":{"path":{}}}})).unwrap()["inputSchema"]["properties"].get("design").is_none());
         assert_eq!(upstream("solidcraft_measure"), Some("measure")); assert_eq!(upstream("solidcraft_look"), None); assert_eq!(upstream("kicad_edit"), None);
+        let ro = listed(&json!({"name":"measure","description":"Measure","inputSchema":{"type":"object"}})).unwrap();
+        assert_eq!(ro["annotations"]["readOnlyHint"], json!(true));
+        assert!(d.get("annotations").is_none(), "mutating/export tool is not marked read-only");
+        let own = super::super::own_defs();
+        for name in ["solidcraft_status", "solidcraft_summary", "solidcraft_look"] {
+            let t = own.iter().find(|v| v["name"] == name).unwrap();
+            assert_eq!(t["annotations"]["readOnlyHint"], json!(true), "{name} should carry readOnlyHint");
+        }
+        let call = own.iter().find(|v| v["name"] == "solidcraft_call").unwrap();
+        assert!(call.get("annotations").is_none(), "solidcraft_call is not read-only");
     }
 
     #[test]
