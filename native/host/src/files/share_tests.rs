@@ -45,7 +45,13 @@ fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::canonical(&form
         assert_eq!(ctype(name), want, "{name}");
         assert!(inline_ok(want), "{want} should be allowed inline for playback");
     }
-    assert_eq!(ctype("a.mkv"), "video/x-matroska");
+    assert_eq!(ctype("a.mkv"), "video/x-matroska"); assert!(inline_ok("video/x-matroska"));
+    // a sound plays in place too; a page or a script never does
+    for (name, want) in [("a.mp3", "audio/mpeg"), ("a.WAV", "audio/wav"), ("a.ogg", "audio/ogg"), ("a.opus", "audio/ogg; codecs=opus"), ("a.flac", "audio/flac"), ("a.m4a", "audio/mp4"), ("a.aac", "audio/aac")] {
+        assert_eq!(ctype(name), want, "{name}");
+        assert!(inline_ok(want), "{want} should be allowed inline for playback");
+    }
+    assert_eq!(ctype("a.avif"), "image/avif"); assert_eq!(ctype("a.tiff"), "image/tiff"); assert_eq!(ctype("a.ico"), "image/x-icon");
 }
 fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
 

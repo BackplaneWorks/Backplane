@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   badgeOf, cellValue, compareCells, dragPayload, fuzzy, fuzzyFilter, handoffOf, iconOf, languageOf, menuFor, nameProblem, parseCsv,
-  revealLabel, scopeLabel, sepOf, sortedOrder, viewerOf,
+  isTextKind, revealLabel, scopeLabel, sepOf, sortedOrder, viewModes, viewerOf,
 } from "../src/viewers/files-model";
 
 describe("files-model: which viewer a file opens in", () => {
@@ -22,6 +22,26 @@ describe("files-model: which viewer a file opens in", () => {
     expect(handoffOf("x.circuit.tsx")).toEqual({ kind: "board", label: "Open in Electronics" });
     expect(handoffOf("mech/case.sc")?.kind).toBe("mech");
     expect(handoffOf("notes.md")).toBeNull();
+  });
+  test("media, data, archives, fonts and plain bytes each get their viewer", () => {
+    for (const n of ["a.mkv", "b.MOV", "c.webm", "d.m4v"]) expect(viewerOf(n)).toBe("video");
+    for (const n of ["a.wav", "b.mp3", "c.ogg", "d.flac", "e.m4a", "f.aac", "g.opus"]) expect(viewerOf(n)).toBe("audio");
+    for (const n of ["a.tiff", "b.avif", "c.ico", "d.bmp", "e.gif"]) expect(viewerOf(n)).toBe("image");
+    for (const n of ["a.zip", "b.tar", "c.tar.gz", "d.tgz", "e.docx", "f.gz"]) expect(viewerOf(n)).toBe("archive");
+    for (const n of ["a.ttf", "b.otf", "c.woff2"]) expect(viewerOf(n)).toBe("font");
+    for (const n of ["a.json", "b.jsonl", "c.geojson"]) expect(viewerOf(n)).toBe("json");
+    expect(viewerOf("index.html")).toBe("html");
+    for (const n of ["a.7z", "b.exe", "c.so", "d.wasm", "e.sqlite"]) expect(viewerOf(n)).toBe("binary");
+    // project settings stay text: they are edited, not browsed
+    expect(viewerOf("main.kicad_pro")).toBe("code");
+    expect(viewerOf("case.3mf")).toBe("mech");
+    expect(viewModes("markdown")?.view).toBe("Preview");
+    expect(viewModes("json")?.view).toBe("Tree");
+    expect(viewModes("image", "logo.svg")?.view).toBe("Picture");
+    expect(viewModes("image", "logo.png")).toBeNull();
+    expect(viewModes("video")).toBeNull();
+    expect([isTextKind("json"), isTextKind("csv"), isTextKind("html"), isTextKind("archive")]).toEqual([true, true, false, false]);
+    expect(iconOf("a.mp3", false).glyph).toBe("♪");
   });
   test("languages, KiCad and SolidCraft text as s-expressions", () => {
     expect(languageOf("a.rs")).toBe("rust");
