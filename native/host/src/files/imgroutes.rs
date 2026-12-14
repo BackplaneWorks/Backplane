@@ -50,8 +50,9 @@ pub async fn find_snapshot(hub: &Arc<Hub>, retained: Option<&Arc<AtomicUsize>>, 
             let found = tokio::task::spawn_blocking(move || find_message(&hub2, &e)).await.ok().flatten();
             let Some((owner, text)) = found else { remember_miss(entry, path); return None };
             if owner_deleted(hub, &owner).await || !mimg::message_allowed(&text, path) { remember_miss(entry, path); return None }
+            let roots = super::share::ensure_roots(hub).await;
             let (h, e, p) = (hub.cfg.home.clone(), entry.to_string(), path.to_string());
-            match tokio::task::spawn_blocking(move || mimg::snapshot(&h, &e, &p, &owner).ok()).await { Ok(Some(s)) => s, _ => { remember_miss(entry, path); return None } }
+            match tokio::task::spawn_blocking(move || mimg::snapshot_with_roots(&h, &roots, &e, &p, &owner).ok()).await { Ok(Some(s)) => s, _ => { remember_miss(entry, path); return None } }
         }
     };
     if let Some(owner) = &s.thread { if owner_deleted(hub, owner).await { return None } }
@@ -92,7 +93,8 @@ async fn retain_loop(hub: Arc<Hub>, retained: Arc<AtomicUsize>) {
             let to = (seen + CHUNK).min(now);
             let lines = hub.store.range(seen, to).unwrap_or_default(); seen = to;
             let home = hub.cfg.home.clone();
-            let _ = tokio::task::spawn_blocking(move || { for l in lines { retain_line(&home, &l) } }).await;
+            let roots = super::share::ensure_roots(&hub).await;
+            let _ = tokio::task::spawn_blocking(move || { for l in lines { retain_line_with_roots(&home, &roots, &l) } }).await;
             retained.store(seen, Ordering::Release);
         }
     }
@@ -146,12 +148,15 @@ const MISS_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 fn missed(entry: &str, path: &str) -> bool { MISSES.lock().unwrap().get(&(entry.to_string(), path.to_string())).map_or(false, |t| t.elapsed() < MISS_FOR) }
 fn remember_miss(entry: &str, path: &str) { let mut m = MISSES.lock().unwrap(); if m.len() >= 1024 { m.retain(|_, t| t.elapsed() < MISS_FOR); if m.len() >= 1024 { m.clear() } } m.insert((entry.to_string(), path.to_string()), std::time::Instant::now()); }
 pub fn retain_line(home: &std::path::Path, line: &str) {
+    retain_line_with_roots(home, &[], line);
+}
+pub fn retain_line_with_roots(home: &std::path::Path, roots: &[std::path::PathBuf], line: &str) {
     if line.contains("\"MessagePosted\"") && line.contains("assistant") {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         if v["$"] != "MessagePosted" || v["role"] != "assistant" { return }
         let (thread, msg, text) = (v["thread"].as_str().unwrap_or(""), v["msg"].as_str().unwrap_or(""), v["text"].as_str().unwrap_or(""));
         if msg.is_empty() || !mimg::may(text) { return }
-        for p in mimg::paths(text) { let _ = mimg::snapshot(home, msg, &p, thread); }
+        for p in mimg::paths(text) { let _ = mimg::snapshot_with_roots(home, roots, msg, &p, thread); }
     } else if line.contains("\"RoomPosted\"") {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         if v["$"] != "RoomPosted" || v["guard"] == true { return }
@@ -159,7 +164,7 @@ pub fn retain_line(home: &std::path::Path, line: &str) {
         if id.is_empty() || !mimg::may(text) { return }
         let th = v["thread"].as_str().unwrap_or("");
         let owner = if !th.is_empty() { th.to_string() } else { format!("room:{}", v["room"].as_str().unwrap_or("")) };
-        for p in mimg::paths(text) { let _ = mimg::snapshot(home, id, &p, &owner); }
+        for p in mimg::paths(text) { let _ = mimg::snapshot_with_roots(home, roots, id, &p, &owner); }
     }
 }
 
@@ -281,5 +286,53 @@ mod tests {
         hub.commit(&json!({"$":"RoomPosted","id":"rp2","room":"r1","from":"opus","thread":"t1","text":format!("live {pa}"),"at":6})).await.unwrap();
         for _ in 0..100 { if mimg::lookup(&home, "rp2", &pa).is_ok() { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
         assert!(mimg::lookup(&home, "rp2", &pa).is_ok(), "live RoomPosted should snapshot");
+    }
+
+    #[tokio::test] async fn symlink_to_shared_project_image_serves_and_keeps_snapshot() {
+        let home = crate::plat::tmp::canonical("misym");
+        let proj = crate::plat::tmp::canonical("misym-proj");
+        let old = crate::plat::tmp::canonical("misym-old");
+        let outside = crate::plat::tmp::canonical("misym-out");
+        let shared = proj.join("renders/board.png");
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        let v1 = png();
+        let mut v2 = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 8, 0, 0, 0, 8, 8, 6, 0, 0, 0];
+        v2.extend([1u8; 16]);
+        std::fs::write(&shared, &v1).unwrap();
+        let secret = outside.join("secret.png");
+        std::fs::write(&secret, &v1).unwrap();
+        let ok_link = old.join("preview.png");
+        let bad_link = old.join("escape.png");
+        crate::plat::fs::symlink(&shared, &ok_link).unwrap();
+        crate::plat::fs::symlink(&secret, &bad_link).unwrap();
+        let (ok_p, bad_p) = (ok_link.to_string_lossy().into_owned(), bad_link.to_string_lossy().into_owned());
+        let ev = |v: Value| v.to_string();
+        std::fs::write(home.join("events.jsonl"), [
+            ev(json!({"$":"ProjectCreated","id":"p1","title":"p","root":proj.to_string_lossy(),"at":1})),
+            ev(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2})),
+            ev(json!({"$":"MessagePosted","thread":"t1","msg":"sym-old","role":"assistant","text":format!("board\n{ok_p}"),"at":3})),
+            ev(json!({"$":"MessagePosted","thread":"t1","msg":"sym-bad","role":"assistant","text":format!("bad\n{bad_p}"),"at":4})),
+        ].join("\n") + "\n").unwrap();
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.17.2".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        start(&hub);
+        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap();
+        let tok = "0123456789abcdef-test-token";
+
+        // Scanned message with symlink pointing into shared project serves 200 OK
+        let r = get(&hub, tok, "sym-old", &ok_p).await;
+        assert_eq!((r.status, r.body.as_slice()), ("200 OK", v1.as_slice()));
+        // Updating the render later does not alter the earlier message's snapshot
+        std::fs::write(&shared, &v2).unwrap();
+        let r_after = get(&hub, tok, "sym-old", &ok_p).await;
+        assert_eq!((r_after.status, r_after.body.as_slice()), ("200 OK", v1.as_slice()));
+        // Live commit via retain_loop snapshots the updated render through the symlink
+        hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"sym-live","role":"assistant","text":format!("updated\n{ok_p}"),"at":5})).await.unwrap();
+        for _ in 0..100 { if mimg::lookup(&home, "sym-live", &ok_p).is_ok() { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
+        let r_live = get(&hub, tok, "sym-live", &ok_p).await;
+        assert_eq!((r_live.status, r_live.body.as_slice()), ("200 OK", v2.as_slice()));
+        // Symlink pointing outside shared roots is still refused
+        let r_bad = get(&hub, tok, "sym-bad", &bad_p).await;
+        assert_eq!(r_bad.status, "404 Not Found");
     }
 }
