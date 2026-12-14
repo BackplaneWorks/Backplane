@@ -236,6 +236,8 @@ pub fn is_guard_for_home(pid: u32, home: &Path) -> bool {
 
 /// The hub program in a build folder.
 pub fn hub_exe(dir: &Path) -> std::path::PathBuf { dir.join(if cfg!(windows) { "backplane-hub.exe" } else { "backplane-hub" }) }
+/// The desktop app program in a build folder.
+pub fn app_exe(dir: &Path) -> std::path::PathBuf { dir.join(if cfg!(windows) { "backplane-gpui.exe" } else { "backplane-gpui" }) }
 
 /// Ask politely, then insist. The child is reaped either way.
 pub fn stop_child(c: &mut Child, wait_ms: u64) -> Option<ExitStatus> {

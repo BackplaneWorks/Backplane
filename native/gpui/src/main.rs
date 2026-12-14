@@ -837,8 +837,16 @@ fn main()->anyhow::Result<()> {
             if config.pending { // no --url: this device's own hub, or the chooser
                 let mut c=config.clone();c.launched=true;let saved=launch::load();
                 let env=std::env::var_os("BACKPLANE_HOME").filter(|h|!h.is_empty()).map(std::path::PathBuf::from);
-                // this computer's hub is the one this client was started on, when it kept one; only a client never given one falls through to launch.json
-                if let (Some((url,tf)),true)=(hubs::local_target(&hubs::load()),env.is_none()) {c.hub=url.replacen("http://","ws://",1);c.token_file=tf;c.pending=false;cx.open_window(opts,move|window,cx|cx.new(|cx|Backplane::new(window,cx,c,started))).unwrap_or_else(window_failed);}
+                // this computer's hub is the one this client was started on, when it kept one; if that local hub is stopped, fall through to First/ensure_hub so it boots automatically instead of sitting on "Hub disconnected"
+                if let (Some((url,tf)),true)=(hubs::local_target(&hubs::load()),env.is_none()) {
+                    if launch::answering_url(&url) {
+                        c.hub=url.replacen("http://","ws://",1);c.token_file=tf;c.pending=false;
+                        cx.open_window(opts,move|window,cx|cx.new(|cx|Backplane::new(window,cx,c,started))).unwrap_or_else(window_failed);
+                    } else {
+                        let auto=launch::home_of_token(&tf).or_else(||(!saved.home.is_empty()).then(||saved.home.clone().into()));
+                        cx.open_window(opts,move|window,cx|cx.new(|cx|screens::first::First::new(window,cx,c,started,auto))).unwrap_or_else(window_failed);
+                    }
+                }
                 else if !saved.url.is_empty()&&env.is_none() {c.hub=saved.url.replacen("http://","ws://",1);c.token_file=saved.token_file.into();c.pending=false;c.paired=true;/* a hub the chooser paired with: its 401 means this device was revoked */cx.open_window(opts,move|window,cx|cx.new(|cx|Backplane::new(window,cx,c,started))).unwrap_or_else(window_failed);}
                 else {let auto=env.or_else(||(!saved.home.is_empty()).then(||saved.home.clone().into()));cx.open_window(opts,move|window,cx|cx.new(|cx|screens::first::First::new(window,cx,c,started,auto))).unwrap_or_else(window_failed);}
             } else {

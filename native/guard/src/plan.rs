@@ -129,10 +129,10 @@ pub fn lost_parts(before: &[String], now: &[String]) -> Vec<String> { now.iter()
 
 /// What a person or a client may ask for.
 #[derive(Clone, PartialEq, Debug)]
-pub enum Action { Restart, Safe, Rollback, Use(String), Update(String), Stop }
+pub enum Action { Restart, Safe, Rollback, Use(String), Update(String), Stop, OpenApp }
 impl Action {
     pub fn parse(s: &str, build: &str) -> Option<Action> {
-        match s { "restart" | "normal" => Some(Action::Restart), "safe" => Some(Action::Safe), "rollback" => Some(Action::Rollback), "stop" => Some(Action::Stop), "use" if !build.is_empty() => Some(Action::Use(build.into())), "update" if !build.is_empty() => Some(Action::Update(build.into())), _ => None }
+        match s { "restart" | "normal" => Some(Action::Restart), "safe" => Some(Action::Safe), "rollback" => Some(Action::Rollback), "stop" => Some(Action::Stop), "open-app" => Some(Action::OpenApp), "use" if !build.is_empty() => Some(Action::Use(build.into())), "update" if !build.is_empty() => Some(Action::Update(build.into())), _ => None }
     }
 }
 
@@ -144,6 +144,7 @@ pub struct Candidate { pub build: String, pub control: bool }
 /// again, and a client that keeps asking cannot hold the hub down. The person at the machine is not limited.
 pub fn refuse_remote(a: &Action, recent_remote: &[u64], now: u64, target: Option<&Candidate>) -> Option<String> {
     if *a == Action::Stop { return Some("stopping the hub is only possible at its machine: nothing could bring it back from here".into()) }
+    if *a == Action::OpenApp { return Some("opening the desktop app is only possible at its machine".into()) }
     if recent_remote.iter().filter(|t| now.saturating_sub(**t) < 300).count() >= 3 { return Some("three restarts in five minutes from other devices: wait, or use `backplane hub` at the machine".into()) }
     if let Action::Rollback | Action::Use(_) | Action::Update(_) = a {
         match target { None => return Some("no build to go back to".into()), Some(c) if !c.control => return Some(format!("{} has no remote control: going back to it from here would lock you out", c.build)), _ => {} }
@@ -340,6 +341,8 @@ mod tests {
     }
     #[test] fn actions_parse() {
         assert_eq!(Action::parse("restart", ""), Some(Action::Restart)); assert_eq!(Action::parse("normal", ""), Some(Action::Restart));
+        assert_eq!(Action::parse("open-app", ""), Some(Action::OpenApp));
+        assert!(refuse_remote(&Action::OpenApp, &[], 1000, None).is_some(), "open-app is local-only");
         assert_eq!(Action::parse("use", "b"), Some(Action::Use("b".into()))); assert_eq!(Action::parse("use", ""), None); assert_eq!(Action::parse("x", ""), None);
     }
     #[test] fn a_migration_or_a_fold_holds_the_proof_back() {
