@@ -56,7 +56,8 @@ use K::*;
 pub const METHODS: &[&str] = &["turn.start", "turn.interrupt", "ask.answer", "queue.move", "queue.remove", "queue.resume", "queue.steer", "queue.edit",
     "thread.settle", "thread.unsettle", "thread.back", "thread.rename", "thread.btw", "thread.modes", "thread.planonce", "thread.provider", "thread.effort", "thread.speed", "thread.context", "thread.context.mcp", "bots.space", "bots.routine_run",
     "thread.create", "thread.fork", "thread.archive", "thread.unarchive", "thread.pin", "thread.unpin",
-    "project.add", "project.new", "project.remove", "fs.list", "fs.mkdir", "fs.find", "thread.detach", "todos.edit", "kicad.open", "viewer.state", "boards.list",
+    "project.add", "project.new", "project.remove", "fs.list", "fs.mkdir", "fs.find", "thread.detach", "todos.edit", "viewer.state", "boards.list",
+    // never `kicad.open` (the viewer's "Open the KiCad app instead" opens a synced mirror in local KiCad via kicad/remote.rs::open_for_thread, #2378)
     // the viewers of a thread whose project is there: its Diff and its Files (listing, and a file's bytes to show here)
     "git.diff", "files.dir", "files.get", "viewer.documents", "file.piece",
     // its side explorer's badges and edits (load, guarded save, trash, duplicate, new file, rename): done on that machine, to its files;
@@ -288,5 +289,8 @@ mod tests {
         assert_eq!(params_link(&json!({"room":"r1","text":"hi"})), "", "a room here stays here");
     }
     #[test] fn far_settingset_has_no_table() { assert!(table("SettingSet").is_none()); }
+    #[test] fn far_kicad_open_stays_local_for_mirror() {
+        assert!(!may("kicad.open"), "kicad.open must run locally so kicad/remote.rs::open_for_thread opens local KiCad on the synced mirror");
+    }
     #[test] fn far_item_roundtrip() { let i = it(7); assert_eq!(Item::of(&i.json()), i); let _ = id_("a", "b"); }
 }
