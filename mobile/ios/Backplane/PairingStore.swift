@@ -16,7 +16,19 @@ enum PairingStore {
          kSecAttrAccount as String: account]
     }
 
+    enum LoadResult: Equatable {
+        case loaded([String])
+        case unavailable(OSStatus)
+    }
+
     static func load() -> [String] {
+        switch loadResult() {
+        case .loaded(let links): return links
+        case .unavailable: return []
+        }
+    }
+
+    static func loadResult() -> LoadResult {
         let d = UserDefaults.standard
         // left there by an older build, or by a save the Keychain refused:
         // newer than what the Keychain holds
@@ -25,17 +37,21 @@ enum PairingStore {
                 d.removeObject(forKey: "links")
                 d.removeObject(forKey: "link")
             }
-            return old
+            return .loaded(old)
         }
         var q = query
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
         let status = SecItemCopyMatching(q as CFDictionary, &out)
-        if status != errSecSuccess, status != errSecItemNotFound { NSLog("pairing: keychain read %d", Int(status)) }
-        guard status == errSecSuccess, let data = out as? Data,
-              let links = try? JSONDecoder().decode([String].self, from: data) else { return [] }
-        return links
+        if status == errSecItemNotFound { return .loaded([]) }
+        if status != errSecSuccess {
+            NSLog("pairing: keychain read %d", Int(status))
+            return .unavailable(status)
+        }
+        guard let data = out as? Data,
+              let links = try? JSONDecoder().decode([String].self, from: data) else { return .loaded([]) }
+        return .loaded(links)
     }
 
     // false when the Keychain refused (the links then stay where they were)

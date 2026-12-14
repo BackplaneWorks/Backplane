@@ -40,6 +40,8 @@ struct DataSwarmView: View {
     @State private var stopping = false
     @State private var adding = false
     @State private var removing: DSwarmMember?
+    @State private var atEnd = true
+    @State private var userScrolling = false
     private var state: String { board.room.state.isEmpty ? "active" : board.room.state }
     private var projectRoute: DProjectRoute? {
         guard !board.room.project.isEmpty else { return nil }
@@ -132,8 +134,13 @@ struct DataSwarmView: View {
                     ForEach(board.posts) { p in DataSwarmPost(post: p, claims: board.claims, hubHasCopy: client.has("copy"), allowRelativePaths: !board.room.project.isEmpty).id(p.id) }
                 }.padding(.horizontal, 12).padding(.vertical, 10)
             }
-            .defaultScrollAnchor(.bottom)
-            .onChange(of: board.posts.last?.id) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .bottom) } } }
+            .modifier(DStick(atEnd: $atEnd, userScrolling: $userScrolling, initialAnchorBottom: true))
+            .onChange(of: board.posts.last?.id) { _, id in
+                if let id, ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: false) {
+                    var tx = Transaction(); tx.disablesAnimations = true
+                    withTransaction(tx) { proxy.scrollTo(id, anchor: .bottom) }
+                }
+            }
         }
     }
 

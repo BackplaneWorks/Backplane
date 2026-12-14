@@ -102,10 +102,15 @@ struct DataRoot: View {
         // a newly paired (or forgotten) hub starts again on the list
         .onChange(of: client.links.isEmpty) { _, _ in path = NavigationPath() }
         .onChange(of: client.link) { _, _ in path = NavigationPath() }
-        .onChange(of: client.deletedOpenThread) { _, tid in
+        .onChange(of: client.deletedOpenThread, initial: true) { _, tid in
             if !tid.isEmpty {
                 path = NavigationPath()
                 client.deletedOpenThread = ""
+            }
+        }
+        .onChange(of: client.restoredThreadId) { _, tid in
+            if path.isEmpty, let tid, !tid.isEmpty, let restored = client.consumeRestoredThread(), !restored.isEmpty {
+                path.append(restored)
             }
         }
     }
@@ -234,6 +239,7 @@ struct DataThreadsView: View {
     @State private var execFocusPending = 0
     private var sectioned: Bool { client.has("sections") && !client.sections.isEmpty }
     private var showBanner: Bool {
+        if !client.hasCachedSidebar && !client.failure.isEmpty { return true }
         guard client.restartLine != .none else { return false }
         if case .note = client.restartLine { return true }
         return !client.hasCachedSidebar || (client.conn == .offline && client.hasAttemptedConnect)
@@ -331,7 +337,7 @@ struct DataThreadsView: View {
             if !client.locks.isEmpty && !sectioned { DataLocksStrip(client: client, path: $path) } // (the sections leave the hub's locks out: backend work)
             if client.has("search"), !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 DataSearchResults(client: client, query: query, open: { path.append($0) }, openAt: { path.append($0) })
-            } else if !client.hasCachedSidebar && client.failure.isEmpty && client.conn != .offline {
+            } else if !client.hasCachedSidebar && client.conn != .offline {
                 DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…"))
             } else if sectioned { tabs } else { list }
         }
@@ -1414,20 +1420,70 @@ struct DataNewThreadSheet: View {
 
 // MARK: one thread
 
+private final class DScrollGeomBox {
+    var visibleMinY: Double = 0
+    var visibleMaxY: Double = 0
+    var visibleHeight: Double = 0
+    var contentHeight: Double = 0
+}
+
 // The list's one bottom anchor (it opens at the end unless restoring a saved mid-scroll anchor, and keeps the end in view as rows grow),
-// and on iOS 18 whether the reader is at the end.
-private struct DStick: ViewModifier {
+// and on iOS 18 whether the reader is at the end or actively dragging/decelerating.
+struct DStick: ViewModifier {
     @Binding var atEnd: Bool
-    var anchorBottom: Bool = true
+    @Binding var userScrolling: Bool
+    var initialAnchorBottom: Bool = true
     var suppressAtEndUpdates: Bool = false
+    var onUserDragStart: (() -> Void)? = nil
+    var onScrollIdle: ((Double, Double) -> Void)? = nil
+    @State private var geom = DScrollGeomBox()
+
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
-            content.defaultScrollAnchor(anchorBottom ? .bottom : .top)
-                .onScrollGeometryChange(for: Bool.self) { g in g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 80 } action: { _, v in
+            content
+                .defaultScrollAnchor(initialAnchorBottom ? .bottom : .top)
+                .onScrollPhaseChange { _, newPhase in
+                    let active = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
+                    if userScrolling != active { userScrolling = active }
+                    if newPhase == .tracking || newPhase == .interacting {
+                        onUserDragStart?()
+                    } else if newPhase == .idle {
+                        if !suppressAtEndUpdates {
+                            let settledAtEnd = ThreadScrollLogic.isAtEnd(
+                                contentHeight: geom.contentHeight,
+                                visibleMaxY: geom.visibleMaxY,
+                                visibleHeight: geom.visibleHeight,
+                                previouslyAtEnd: atEnd,
+                                userScrolling: false
+                            )
+                            if atEnd != settledAtEnd { atEnd = settledAtEnd }
+                        }
+                        onScrollIdle?(geom.visibleMinY, geom.contentHeight)
+                    }
+                }
+                .onScrollGeometryChange(for: Bool.self) { g in
+                    let ch = Double(g.contentSize.height)
+                    let vh = Double(g.visibleRect.height)
+                    let vmin = Double(g.visibleRect.minY)
+                    let vmax = Double(g.visibleRect.maxY)
+                    geom.contentHeight = ch
+                    geom.visibleHeight = vh
+                    geom.visibleMinY = vmin
+                    geom.visibleMaxY = vmax
+                    return ThreadScrollLogic.isAtEnd(
+                        contentHeight: ch,
+                        visibleMaxY: vmax,
+                        visibleHeight: vh,
+                        previouslyAtEnd: atEnd,
+                        userScrolling: userScrolling
+                    )
+                } action: { _, v in
                     guard !suppressAtEndUpdates else { return }
                     if atEnd != v { atEnd = v }
                 }
-        } else { content.defaultScrollAnchor(anchorBottom ? .bottom : .top) }
+        } else {
+            content.defaultScrollAnchor(initialAnchorBottom ? .bottom : .top)
+        }
     }
 }
 
@@ -1502,9 +1558,14 @@ struct DataThreadView: View {
     @State private var noChoice = DNewThreadChoice()
     @State private var openRuns: Set<String> = []
     @State private var atEnd: Bool
+    @State private var userScrolling = false
+    @State private var userHasScrolled = false
     @State private var anchorEntryId: String?
     @State private var restoringAnchor: Bool
+    private let initialAnchorBottom: Bool
     @State private var fullWindowReady = false
+    @State private var expandingInitialWindow = false
+    @State private var restoreTask: Task<Void, Never>?
     @State private var order: DOrder?
     @State private var review: DReviewBar?
     @State private var reviewing = false
@@ -1540,6 +1601,7 @@ struct DataThreadView: View {
         client.ensureThreadLoadedFromDisk(id)
         let saved = client.scrollAnchors[id]
         let wantsRestore = saved != nil && !(saved!.atEnd) && !(saved!.entryId?.isEmpty ?? true)
+        self.initialAnchorBottom = !wantsRestore
         _atEnd = State(initialValue: !wantsRestore)
         _anchorEntryId = State(initialValue: wantsRestore ? saved?.entryId : nil)
         _restoringAnchor = State(initialValue: wantsRestore)
@@ -1633,16 +1695,11 @@ struct DataThreadView: View {
                         // the message a find or a search hit went to
                         .background { if mark == e.id { Rectangle().fill(BackplaneDesign.accent.opacity(0.12)).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.accent).frame(width: 2) }.padding(-4).accessibilityElement().accessibilityLabel(Tr.k("ios.thread.marked")).accessibilityIdentifier("data.thread.marked") } }
                         .id(e.id)
-                        .onAppear {
-                            if !atEnd && !restoringAnchor {
-                                anchorEntryId = e.id
-                                client.updateScrollAnchor(id, entryId: e.id, atEnd: false)
-                            }
-                        }
                     case .fold(let f): DataFoldRow(fold: f, open: Binding(get: { openRuns.contains(f.id) }, set: { if $0 { openRuns.insert(f.id) } else { openRuns.remove(f.id) } })).equatable().id("fold:" + f.id)
                     }
                 }
                 if list.isEmpty && client.loadedThreads.contains(id) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
+                else if list.isEmpty { DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…")).padding(.top, 40) }
                 if thread?.state == "working" { DWorkingRow() }
                 Color.clear.frame(height: 1).id("end")
             }
@@ -1653,39 +1710,94 @@ struct DataThreadView: View {
     private var conversation: some View {
         ScrollViewReader { proxy in
             messageList
-                .modifier(DStick(atEnd: $atEnd, anchorBottom: anchorEntryId == nil, suppressAtEndUpdates: restoringAnchor))
+                .modifier(DStick(
+                    atEnd: $atEnd,
+                    userScrolling: $userScrolling,
+                    initialAnchorBottom: initialAnchorBottom,
+                    suppressAtEndUpdates: restoringAnchor || expandingInitialWindow,
+                    onUserDragStart: {
+                        userHasScrolled = true
+                        if restoringAnchor {
+                            restoreTask?.cancel()
+                            restoreTask = nil
+                            restoringAnchor = false
+                        }
+                        expandingInitialWindow = false
+                    },
+                    onScrollIdle: { visibleMinY, contentHeight in
+                        guard !restoringAnchor else { return }
+                        if atEnd {
+                            anchorEntryId = nil
+                            client.updateScrollAnchor(id, entryId: nil, atEnd: true)
+                        } else if let est = ThreadScrollLogic.estimateAnchorEntryId(
+                            visibleMinY: visibleMinY,
+                            contentHeight: contentHeight,
+                            entryIds: list.map(\.id)
+                        ) {
+                            anchorEntryId = est
+                            client.updateScrollAnchor(id, entryId: est, atEnd: false)
+                        }
+                    }
+                ))
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: list.first?.id) { _, _ in
                     if let target = ThreadScrollAnchor.prependTarget(prevFirstId: prependAnchor, newIds: DataFold.rows(list, running: running).map(\.id)) {
                         prependAnchor = nil
-                        proxy.scrollTo(target, anchor: .top)
+                        var tx = Transaction(); tx.disablesAnimations = true
+                        withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
                     }
                 }
                 .onChange(of: atEnd) { _, isAtEnd in
-                    guard !restoringAnchor else { return }
+                    guard !restoringAnchor, !expandingInitialWindow else { return }
                     if isAtEnd {
                         anchorEntryId = nil
                         client.updateScrollAnchor(id, entryId: nil, atEnd: true)
                     } else {
                         client.markLocalAction("scroll")
-                        client.updateScrollAnchor(id, entryId: anchorEntryId ?? list.last?.id, atEnd: false)
                     }
                 }
-                .onChange(of: list.last?.id) { _, _ in if atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: list.last?.id) { _, _ in
+                    if ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: restoringAnchor) {
+                        var tx = Transaction(); tx.disablesAnimations = true
+                        withTransaction(tx) { proxy.scrollTo("end", anchor: .bottom) }
+                    }
+                }
                 .onChange(of: list.count) { _, _ in
-                    if !atEnd, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
+                    let hasTarget = anchorEntryId.map { target in list.contains(where: { $0.id == target }) } ?? false
+                    if ThreadScrollLogic.shouldPinRestoredAnchor(
+                        atEnd: atEnd,
+                        anchorEntryId: anchorEntryId,
+                        restoringAnchor: restoringAnchor,
+                        expandingInitialWindow: expandingInitialWindow,
+                        userHasScrolled: userHasScrolled,
+                        containsAnchor: hasTarget
+                    ), let target = anchorEntryId {
                         var tx = Transaction(); tx.disablesAnimations = true
                         withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
-                    } else if client.pendingAsk.isEmpty, atEnd && !restoringAnchor {
-                        proxy.scrollTo("end", anchor: .bottom)
+                    } else if ThreadScrollLogic.shouldAutoScrollToBottom(
+                        atEnd: atEnd,
+                        userScrolling: userScrolling,
+                        restoringAnchor: restoringAnchor,
+                        hasPendingAsk: !client.pendingAsk.isEmpty
+                    ) {
+                        var tx = Transaction(); tx.disablesAnimations = true
+                        withTransaction(tx) { proxy.scrollTo("end", anchor: .bottom) }
+                    }
+                    if expandingInitialWindow {
+                        DispatchQueue.main.async { expandingInitialWindow = false }
                     }
                     toAsk(proxy)
                 }
                 .onAppear {
                     if restoringAnchor, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
-                        proxy.scrollTo(target, anchor: .top)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            proxy.scrollTo(target, anchor: .top)
+                        var tx = Transaction(); tx.disablesAnimations = true
+                        withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
+                        restoreTask?.cancel()
+                        restoreTask = Task {
+                            try? await Task.sleep(for: .milliseconds(150))
+                            guard !Task.isCancelled, !userHasScrolled else { return }
+                            var tx2 = Transaction(); tx2.disablesAnimations = true
+                            withTransaction(tx2) { proxy.scrollTo(target, anchor: .top) }
                             restoringAnchor = false
                         }
                     } else {
@@ -1693,7 +1805,12 @@ struct DataThreadView: View {
                     }
                     toAsk(proxy)
                 }
-                .onChange(of: list.last?.text.count) { _, _ in if atEnd && !restoringAnchor { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: list.last?.text.count) { _, _ in
+                    if ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: restoringAnchor) {
+                        var tx = Transaction(); tx.disablesAnimations = true
+                        withTransaction(tx) { proxy.scrollTo("end", anchor: .bottom) }
+                    }
+                }
                 // Search in thread: to the message, loading earlier pages until it is here (a few at most)
                 .task(id: findGo) {
                     guard let m = findGo else { return }
@@ -1914,7 +2031,7 @@ struct DataThreadView: View {
         .onAppear {
             threadAppeared()
         }
-        .onDisappear { client.closeThread(id); client.voice.open("") }
+        .onDisappear { restoreTask?.cancel(); restoreTask = nil; client.closeThread(id); client.voice.open("") }
         .task(id: at) { if let at { try? await Task.sleep(for: .milliseconds(300)); findGo = at } }
         // the find bar: the hub's `find` a moment after typing stops, the newest match first
         .task(id: findOpen ? findQ : "") {
@@ -1932,7 +2049,10 @@ struct DataThreadView: View {
         text = client.drafts[id] ?? ""; client.openThread(id); client.voice.open(id)
         DispatchQueue.main.async {
             client.shown(id, hadCopy: had)
-            if !fullWindowReady { fullWindowReady = true }
+            if !fullWindowReady {
+                if (client.entries[id] ?? []).count > 12 { expandingInitialWindow = true }
+                fullWindowReady = true
+            }
             #if DEBUG || BP_MEASURE
             if ProcessInfo.processInfo.environment["BACKPLANE_AUTO_ACTION"] == "1" {
                 client.send(id, "Offline queued check-in")
@@ -2243,7 +2363,7 @@ struct DataThreadView: View {
         guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty || !pendingFiles.isEmpty, uploading.isEmpty else { return }
         if client.commandOf(t) != nil { run(t); return }
         let images = pending; let files = pendingFiles
-        text = ""; pending = []; pendingFiles = []; atEnd = true
+        text = ""; pending = []; pendingFiles = []; userScrolling = false; userHasScrolled = false; atEnd = true
         // a dictated draft goes marked as spoken (the agent is told; edited when typed in)
         var refs: [DWordRef] = []
         if client.has("skillrefs") { for w in SkillPills.pillTokens(t) { if let r = refKnown[w.word], !refs.contains(where: { $0.word == r.word }) { refs.append(r) } } }
@@ -2748,22 +2868,107 @@ struct DataEntryRow: View {
     }
 }
 
-/// Reply by a swipe right, as messaging apps do: the arrow shows as the message is pulled; let go past it, Reply (ReplyDraft.swipe). The list still scrolls.
+@available(iOS 18, *)
+private struct DReplyPanGesture: UIGestureRecognizerRepresentable {
+    let hasRef: Bool
+    let onChanged: (CGFloat) -> Void
+    let onEnded: (CGSize) -> Void
+    let onCancelled: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var hasRef: Bool
+        init(hasRef: Bool) { self.hasRef = hasRef }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: pan.view)
+            return ThreadScrollLogic.shouldBeginReplySwipe(velocityX: Double(v.x), velocityY: Double(v.y), hasReplyRef: hasRef)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            false
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            if let scroll = otherGestureRecognizer.view as? UIScrollView,
+               otherGestureRecognizer === scroll.panGestureRecognizer,
+               scroll.contentSize.width > scroll.bounds.width + 1 {
+                return true
+            }
+            return false
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator(hasRef: hasRef)
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = false
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.hasRef = hasRef
+        recognizer.isEnabled = hasRef
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let t = recognizer.translation(in: recognizer.view)
+        switch recognizer.state {
+        case .began, .changed:
+            onChanged(max(0, min(80, t.x)))
+        case .ended:
+            onEnded(CGSize(width: t.x, height: t.y))
+        case .cancelled, .failed:
+            onCancelled()
+        default:
+            break
+        }
+    }
+}
+
+/// Reply by a swipe right, as messaging apps do: the arrow shows as the message is pulled; let go past it, Reply (ReplyDraft.swipe).
+/// On iOS 18+, uses a velocity-gated UIKit UIPanGestureRecognizer so vertical ScrollView drags fail immediately and never fight or stall scrolling.
 struct DReplySwipe: ViewModifier {
     let ref: DReplyRef?
     let reply: (DReplyRef) -> Void
     @State private var pull: CGFloat = 0
-    func body(content: Content) -> some View {
-        content.offset(x: pull).overlay(alignment: .leading) {
-            if pull > 0 { Image(systemName: "arrowshape.turn.up.left").font(.system(size: 14)).foregroundStyle(pull >= 60 ? BackplaneDesign.accent : BackplaneDesign.faint).opacity(min(1, pull / 60)).offset(x: pull / 2 - 14) }
+    @ViewBuilder func body(content: Content) -> some View {
+        if let ref {
+            let base = content.offset(x: pull).overlay(alignment: .leading) {
+                if pull > 0 { Image(systemName: "arrowshape.turn.up.left").font(.system(size: 14)).foregroundStyle(pull >= 60 ? BackplaneDesign.accent : BackplaneDesign.faint).opacity(min(1, pull / 60)).offset(x: pull / 2 - 14) }
+            }
+            if #available(iOS 18, *) {
+                base.gesture(DReplyPanGesture(
+                    hasRef: true,
+                    onChanged: { dx in pull = dx },
+                    onEnded: { t in
+                        if ReplyDraft.swipe(dx: t.width, dy: t.height) {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            reply(ref)
+                        }
+                        withAnimation(.easeOut(duration: 0.15)) { pull = 0 }
+                    },
+                    onCancelled: {
+                        if pull != 0 { withAnimation(.easeOut(duration: 0.15)) { pull = 0 } }
+                    }
+                ))
+            } else {
+                base.simultaneousGesture(DragGesture(minimumDistance: 30).onChanged { g in
+                    guard g.translation.width > 24, abs(g.translation.height) < g.translation.width / 2.5 else { if pull != 0 { pull = 0 }; return }
+                    pull = min(80, g.translation.width)
+                }.onEnded { g in
+                    if ReplyDraft.swipe(dx: g.translation.width, dy: g.translation.height) { UIImpactFeedbackGenerator(style: .light).impactOccurred(); reply(ref) }
+                    withAnimation(.easeOut(duration: 0.15)) { pull = 0 }
+                })
+            }
+        } else {
+            content
         }
-        .simultaneousGesture(DragGesture(minimumDistance: 20).onChanged { g in
-            guard ref != nil, g.translation.width > 0, abs(g.translation.height) < g.translation.width / 2 else { if pull != 0 { pull = 0 }; return }
-            pull = min(80, g.translation.width)
-        }.onEnded { g in
-            if let r = ref, ReplyDraft.swipe(dx: g.translation.width, dy: g.translation.height) { UIImpactFeedbackGenerator(style: .light).impactOccurred(); reply(r) }
-            withAnimation(.easeOut(duration: 0.15)) { pull = 0 }
-        })
     }
 }
 
