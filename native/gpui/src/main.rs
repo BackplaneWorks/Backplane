@@ -524,6 +524,7 @@ impl Backplane {
         let current=screens::drafts::leaving(&self.drafts,&self.selected,&self.input.read(cx).content,page_open);
         let text=screens::drafts::switch(&mut self.drafts,&self.selected,&raw,&current);
         self.thread_switch(&raw);
+        let left=self.selected.clone();self.voice_leave(&left,&raw,cx);
         self.selected=raw.clone();
         self.input.update(cx,|input,cx|input.set(text,cx));
         // Stale-while-revalidate: the thread on screen goes into a small cache; a thread seen before is drawn from it at once and the hub's picture
