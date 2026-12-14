@@ -91,11 +91,29 @@ fn usage_tail(provider: &str, reading: &str) -> String {
     if used > 0 { if window == 0 { format!(" · ctx {}", tokens(used)) } else { format!(" · ctx {}% of {}", used * 100 / window, tokens(window)) } }
     else if provider == "claude" { String::new() } else { " · ctx n/a".into() }
 }
-/// A window that names the models it binds (`model`: one word, `models`: several, each matched inside the lower-cased model id `model`): whether `model` is one of them.
-/// None: the window names none (the provider's rules decide). Failover reads windows the same way (settings/fallback.rs `applies`).
+/// Upstream provider a multi-provider CLI window (such as Oh My Pi's `omp usage --json`) belongs to, when scoped to one.
+/// Reads the explicit `"provider"` field or falls back to the `<provider>/<id>` prefix in `"scope"` for stored readings.
+pub fn window_sub_provider(w: &Value) -> Option<&str> {
+    w["provider"]
+        .as_str()
+        .or_else(|| w["scope"].as_str().and_then(|sc| sc.split_once('/')).map(|(p, _)| p))
+        .filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("omp"))
+}
+/// A window that names the models or upstream provider it binds (`provider` / `<provider>/<id>` scope, `model`: one word, `models`: several,
+/// each matched inside the lower-cased model id `model`): whether `model` is one of them.
+/// None: the window names none (the provider's rules decide). Failover and quota read windows the same way (settings/fallback.rs `applies`, agents/quota.rs).
 pub fn binds(w: &Value, model: &str) -> Option<bool> {
-    if let Some(ms) = w["models"].as_array().filter(|m| !m.is_empty()) { return Some(ms.iter().filter_map(Value::as_str).any(|m| !m.is_empty() && model.contains(&m.to_lowercase()))) }
-    w["model"].as_str().filter(|m| !m.is_empty()).map(|m| model.contains(m))
+    let sub = window_sub_provider(w);
+    if let Some(provider) = sub {
+        if !model.split_once('/').is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(provider)) {
+            return Some(false);
+        }
+    }
+    let matches = |m: &str| !m.is_empty() && model.contains(&m.to_lowercase());
+    if let Some(ms) = w["models"].as_array().filter(|m| !m.is_empty()) {
+        return Some(ms.iter().filter_map(Value::as_str).any(matches));
+    }
+    w["model"].as_str().filter(|m| !m.is_empty()).map(matches).or(sub.map(|_| true))
 }
 /// Allowance.chip, simplified: the least remaining percent across the provider's reported windows that apply to the model ("72% left"), or "" when no
 /// window has a current reading (the client says so, never a made-up percentage). A window whose reset has passed is not a current reading.
@@ -373,7 +391,9 @@ fn combo_inner(snapshot: &Value, provider: &str, model: &str, effort: &str, spee
                 _ => w["name"].as_str().unwrap_or(o).to_string(),
             },
         });
+        let sub_provider = window_sub_provider(w).is_some();
         let applies = match binds(w, &ml) { Some(b) => b, None => !matches!(scope, "opus" | "seven_day_opus") || ml.contains("opus") } && (!matches!(scope, "sonnet" | "seven_day_sonnet") || ml.contains("sonnet"));
+        if sub_provider && !applies { return None }
         let reset = w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now_s);
         let l = ((100.0 - used).floor()).max(0.0) as u64;
         Some(json!({"label":label,"left":l,"tone":tone(Some(l)),"applies":applies,"resets_at":reset,"resets":reset.map(|r| super::thread::clock(r, now_s, zone)).unwrap_or_default()}))
@@ -1492,6 +1512,54 @@ mod tests {
         let sonnet = combo_of(&st, "t3", 100);
         assert_eq!(sonnet["windows"][2]["applies"], false);
         assert_eq!(sonnet["full"], "Sonnet 4.5 · auto · alex · 80% left");
+    }
+    #[test] fn omp_sub_provider_windows_do_not_bleed_into_local_or_other_provider_models() {
+        let now = 1_794_175_561;
+        let utc = super::super::tz::Rule::utc();
+        // Includes legacy stored `omp-usage` windows (only `<provider>/<id>` scope) and explicit `provider` windows.
+        let snap = json!({
+            "provider": "omp",
+            "state": "ok",
+            "source": "omp-usage",
+            "windows": [
+                {"scope": "zai/zai:credits:5h", "label": "zai 5 Hours", "used_percent": 100.0, "resets_at": now + 3600},
+                {"scope": "zai/zai:credits:weekly", "label": "zai Weekly", "used_percent": 45.0, "resets_at": now + 86400},
+                {"scope": "anthropic/5h", "provider": "anthropic", "label": "anthropic 5-hour", "used_percent": 20.0, "resets_at": now + 3600},
+                {"scope": "anthropic/7d-opus", "provider": "anthropic", "label": "anthropic weekly", "used_percent": 75.0, "models": ["claude-opus"], "resets_at": now + 86400}
+            ]
+        });
+
+        // Local/LAN OpenAI-compatible model under omp must show neither red 0% nor z.ai tooltip windows.
+        assert_eq!(allowance_text(&snap, "omp", "local/qwen4-35b-a3b", now), "");
+        let local = combo(&snap, "omp", "local/qwen4-35b-a3b", "", "", ("default", "", false), &utc, now);
+        assert_eq!(local["left"], Value::Null);
+        assert_eq!(local["tone"], "");
+        assert_eq!(local["full"], "local/qwen4-35b-a3b · auto");
+        assert_eq!(local["windows"], json!([]));
+        assert_eq!(local["tip"], "");
+
+        // Bare or unset model on omp also does not inherit unrelated upstream provider windows.
+        assert_eq!(allowance_text(&snap, "omp", "", now), "");
+        assert_eq!(allowance_text(&snap, "omp", "qwen4-35b-a3b", now), "");
+
+        assert_eq!(allowance_text(&snap, "omp", "claude-opus", now), "");
+
+        // A model on zai DOES receive zai's windows (and not anthropic's).
+        assert_eq!(allowance_text(&snap, "omp", "zai/glm-4.5", now), "0% left · shared");
+        let zai = combo(&snap, "omp", "zai/glm-4.5", "", "", ("default", "", false), &utc, now);
+        assert_eq!(zai["left"], json!(0));
+        assert_eq!(zai["tone"], "bad");
+        assert_eq!(zai["windows"].as_array().unwrap().len(), 2);
+        assert!(zai["tip"].as_str().unwrap().contains("zai 5 Hours"));
+        assert!(!zai["tip"].as_str().unwrap().contains("anthropic"));
+
+        // A model on anthropic receives only matching anthropic windows.
+        let anth_opus = combo(&snap, "omp", "anthropic/claude-opus-4-6", "", "", ("default", "", false), &utc, now);
+        assert_eq!(anth_opus["left"], json!(25));
+        assert_eq!(anth_opus["windows"].as_array().unwrap().len(), 2);
+        let anth_sonnet = combo(&snap, "omp", "anthropic/claude-sonnet-4-6", "", "", ("default", "", false), &utc, now);
+        assert_eq!(anth_sonnet["left"], json!(80));
+        assert_eq!(anth_sonnet["windows"].as_array().unwrap().len(), 1);
     }
     /// a choice list without the fields the helper did not have (`note`, `efforts`)
     fn strip(v: &Value) -> Value { Value::Array(v.as_array().unwrap().iter().map(|c| json!({"label":c["label"],"value":c["value"],"on":c["on"]})).collect()) }
