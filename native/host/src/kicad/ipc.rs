@@ -42,9 +42,41 @@ pub const BEGIN_COMMIT_TIMEOUT_MS: u64 = 15_000;
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(90);
 const PROBE_PING_TIMEOUT_MS: u64 = 3_000;
 
+/// Heavy KiCad IPC commands whose duration scales with board complexity (refills, saves, commits, bulk writes, DRC/ERC).
+pub fn is_heavy_command(ty: &str) -> bool {
+    matches!(
+        ty.rsplit('.').next().unwrap_or(ty),
+        "RefillZones" | "SaveDocument" | "EndCommit" | "ImportNetlist" | "RunDrc" | "RunErc"
+            | "CreateItems" | "UpdateItems" | "DeleteItems" | "PlaceFootprints" | "OpenDocument"
+    )
+}
+
+fn parse_env_secs(name: &str) -> Option<u64> {
+    std::env::var(name).ok().and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n > 0)
+}
+
+/// Timeout in milliseconds for an IPC command given optional ordinary (`ipc_secs`) and heavy (`heavy_secs`) overrides.
+/// Defaults remain unchanged (`BeginCommit`: 15 s, all others: 30 s) unless overridden.
+pub fn timeout_ms_with(ty: &str, ipc_secs: Option<u64>, heavy_secs: Option<u64>) -> u64 {
+    if ty.rsplit('.').next() == Some("BeginCommit") {
+        return BEGIN_COMMIT_TIMEOUT_MS;
+    }
+    if is_heavy_command(ty) {
+        if let Some(s) = heavy_secs.or(ipc_secs) {
+            return s.clamp(5, 900) * 1_000;
+        }
+        return REQUEST_TIMEOUT_MS;
+    }
+    if let Some(s) = ipc_secs {
+        return s.clamp(5, 600) * 1_000;
+    }
+    REQUEST_TIMEOUT_MS
+}
+
 /// Timeout in milliseconds for an IPC command (`BeginCommit` is an in-memory sub-millisecond op and gets a tighter bound).
+/// Honors optional `BACKPLANE_KICAD_IPC_TIMEOUT_SECS` (ordinary) and `BACKPLANE_KICAD_HEAVY_TIMEOUT_SECS` (heavy) overrides.
 pub fn timeout_ms_for(ty: &str) -> u64 {
-    if ty.rsplit('.').next() == Some("BeginCommit") { BEGIN_COMMIT_TIMEOUT_MS } else { REQUEST_TIMEOUT_MS }
+    timeout_ms_with(ty, parse_env_secs("BACKPLANE_KICAD_IPC_TIMEOUT_SECS"), parse_env_secs("BACKPLANE_KICAD_HEAVY_TIMEOUT_SECS"))
 }
 
 /// True when `reply` is a transport/dial connection error (not a KiCad API status refusal).
@@ -1783,6 +1815,23 @@ fn shown_version(manifest: &str, full: &str) -> String { if manifest.is_empty() 
 
 #[cfg(test)]
 mod tests {
+    #[test] fn timeout_ms_with_keeps_defaults_and_separates_ordinary_vs_heavy_overrides() {
+        use super::{is_heavy_command, timeout_ms_with, BEGIN_COMMIT_TIMEOUT_MS, REQUEST_TIMEOUT_MS};
+        assert_eq!(timeout_ms_with("kiapi.common.commands.BeginCommit", None, None), BEGIN_COMMIT_TIMEOUT_MS);
+        assert_eq!(timeout_ms_with("kiapi.common.commands.GetItems", None, None), REQUEST_TIMEOUT_MS);
+        assert_eq!(timeout_ms_with("kiapi.board.commands.RefillZones", None, None), REQUEST_TIMEOUT_MS);
+        assert!(is_heavy_command("kiapi.board.commands.RefillZones") && is_heavy_command("SaveDocument") && !is_heavy_command("GetItems"));
+        // Separate limits: heavy commands get heavy override while ordinary commands keep ordinary override (or default).
+        assert_eq!(timeout_ms_with("kiapi.common.commands.GetItems", Some(45), Some(180)), 45_000);
+        assert_eq!(timeout_ms_with("kiapi.board.commands.RefillZones", Some(45), Some(180)), 180_000);
+        assert_eq!(timeout_ms_with("kiapi.board.commands.RefillZones", None, Some(240)), 240_000);
+        assert_eq!(timeout_ms_with("kiapi.common.commands.GetItems", None, Some(240)), REQUEST_TIMEOUT_MS);
+        // Heavy commands inherit ordinary override when no separate heavy override is set; bounds clamp safely.
+        assert_eq!(timeout_ms_with("SaveDocument", Some(90), None), 90_000);
+        assert_eq!(timeout_ms_with("SaveDocument", None, Some(5000)), 900_000);
+        assert_eq!(timeout_ms_with("GetItems", Some(1), None), 5_000);
+        assert_eq!(timeout_ms_with("BeginCommit", Some(120), Some(300)), BEGIN_COMMIT_TIMEOUT_MS);
+    }
     #[test] fn served_by_counts_what_was_sent_and_a_commit_stays_on_its_kicad() {
         use super::{dispatch, unpin, Served, SERVED, EMBEDDED, HEADLESS};
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
