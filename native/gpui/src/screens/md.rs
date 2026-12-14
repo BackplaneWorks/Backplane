@@ -96,7 +96,8 @@ pub fn linkify_scoped(text: &str, allow_relative: bool) -> Vec<Span> {
         let mut word = &rest[..end];
         while word.ends_with(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']')) { word = &word[..word.len() - 1]; }
         let min = if kind == 1 { if rest.starts_with("backplane://") { 13 } else { 9 } } else { 3 };
-        if word.len() < min || (kind == 2 && !word[1..].contains(|c: char| c.is_alphanumeric())) { let ch = rest.chars().next().unwrap(); plain.push(ch); i += ch.len_utf8(); continue; }
+        let tail = word.chars().next().map_or("", |c| &word[c.len_utf8()..]);
+        if word.len() < min || (kind == 2 && !tail.contains(|c: char| c.is_alphanumeric())) { let ch = rest.chars().next().unwrap(); plain.push(ch); i += ch.len_utf8(); continue; }
         flush(&mut plain, &mut out);
         out.push(Span { text: word.to_string(), style: Style { link: Some(Link { href: word.to_string(), file: kind == 2 }), ..Style::default() } });
         i += word.len();
@@ -677,6 +678,15 @@ mod link_tests {
         assert!(s.iter().any(|sp| sp.text == "r1796852300-4217245" && sp.style.code && sp.style.link == Some(Link { href: "backplane://room/r1796852300-4217245".into(), file: false })));
         assert!(s.iter().any(|sp| sp.text == "git-123" && sp.style.code && sp.style.link.is_none()));
         assert!(matches!(&bs[1], Block::Code(c, _, false) if c == "t1796871676-94\nr1796852300-4217245"));
+    }
+    #[test] fn a_design_word_that_starts_with_a_non_ascii_letter_does_not_panic() {
+        let kr = "보드: C:/Users/user/Documents/설계 자료/board/main.kicad_pcb";
+        let spans = linkify_scoped(kr, true);
+        assert_eq!(plain(&spans), kr, "every character is kept");
+        assert_eq!(links(kr), vec![("자료/board/main.kicad_pcb".to_string(), true)]);
+        for sample in ["設計.kicad_sch", "é/x.step", "자.kicad_pcb", "😀/a.stl"] {
+            assert_eq!(plain(&linkify_scoped(sample, true)), sample, "no panic and every char kept for {sample}");
+        }
     }
 }
 
