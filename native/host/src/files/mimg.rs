@@ -121,19 +121,24 @@ pub fn image_type(b: &[u8]) -> Result<&'static str, &'static str> {
     if ext.is_empty() || !(w > 0 && h > 0 && w.saturating_mul(h) <= MI_PIXELS) { return Err("Unsupported or oversized image") }
     Ok(ext)
 }
-/// mi_regular + mi_read: a regular file (not a link), 1..=24 MiB, opened without following, unchanged while read.
-pub fn read_image(file: &Path) -> Result<Vec<u8>, &'static str> {
-    let before = std::fs::symlink_metadata(file).map_err(|_| "Image unavailable")?;
-    if !before.is_file() || before.file_type().is_symlink() || before.len() == 0 || before.len() > MI_BYTES { return Err("Image unavailable") }
-    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(crate::plat::fs::O_NONBLOCK | crate::plat::fs::O_NOFOLLOW).open(file).map_err(|_| "Image unavailable")?;
-    let st = f.metadata().map_err(|_| "Image unavailable")?;
-    if !st.is_file() || st.dev() != before.dev() || st.ino() != before.ino() || st.len() != before.len() { return Err("Image changed") }
+/// Read a verified regular-file handle once, enforcing the size cap and unchanged metadata across the read.
+fn read_opened_image(mut f: std::fs::File, st: &std::fs::Metadata) -> Result<Vec<u8>, &'static str> {
+    if !st.is_file() || st.len() == 0 || st.len() > MI_BYTES { return Err("Image unavailable") }
     let mut b = Vec::with_capacity(st.len() as usize);
     f.by_ref().take(st.len() + 1).read_to_end(&mut b).map_err(|_| "Image truncated")?;
     if b.len() as u64 != st.len() { return Err("Image truncated") }
     let after = f.metadata().map_err(|_| "Image changed")?;
     if after.len() != st.len() || after.mtime() != st.mtime() || after.mtime_nsec() != st.mtime_nsec() || after.ctime() != st.ctime() || after.ctime_nsec() != st.ctime_nsec() { return Err("Image changed") }
     Ok(b)
+}
+/// mi_regular + mi_read: a regular file (not a link), 1..=24 MiB, opened without following, unchanged while read.
+pub fn read_image(file: &Path) -> Result<Vec<u8>, &'static str> {
+    let before = std::fs::symlink_metadata(file).map_err(|_| "Image unavailable")?;
+    if !before.is_file() || before.file_type().is_symlink() || before.len() == 0 || before.len() > MI_BYTES { return Err("Image unavailable") }
+    let f = std::fs::OpenOptions::new().read(true).custom_flags(crate::plat::fs::O_NONBLOCK | crate::plat::fs::O_NOFOLLOW).open(file).map_err(|_| "Image unavailable")?;
+    let st = f.metadata().map_err(|_| "Image unavailable")?;
+    if !st.is_file() || st.dev() != before.dev() || st.ino() != before.ino() || st.len() != before.len() { return Err("Image changed") }
+    read_opened_image(f, &st)
 }
 /// mi_dir: <home>/message-images, private (0700, ours).
 fn snapshot_dir(home: &Path) -> Result<PathBuf, &'static str> {
@@ -227,12 +232,26 @@ pub fn set_thread(home: &Path, entry: &str, src: &str, thread: &str) -> bool {
     let ok = (|| { use std::io::Write; let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?; f.write_all(j.to_string().as_bytes())?; crate::plat::fs::rename(&tmp, &rf) })();
     let _ = std::fs::remove_file(&tmp); ok.is_ok()
 }
-fn snapshot_with(home: &Path, entry: &str, src: &str, thread: &str, normalize: impl Fn(PathBuf) -> PathBuf) -> Result<Snap, &'static str> {
+fn read_source_bytes(link: impl FnOnce() -> Result<std::fs::File, &'static str>, src: &str, normalize: &impl Fn(PathBuf) -> PathBuf) -> Result<Vec<u8>, &'static str> {
+    match source_with(src, normalize) {
+        Ok(file) => {
+            let b = read_image(&file)?;
+            if source_with(src, normalize)? != file { return Err("") }
+            Ok(b)
+        }
+        Err("Image symlink") => {
+            let file = link()?;
+            let md = file.metadata().map_err(|_| "Image unavailable")?;
+            read_opened_image(file, &md)
+        }
+        Err(e) => Err(e),
+    }
+}
+fn snapshot_inner(home: &Path, link: impl FnOnce() -> Result<std::fs::File, &'static str>, entry: &str, src: &str, thread: &str, normalize: impl Fn(PathBuf) -> PathBuf) -> Result<Snap, &'static str> {
     if entry.is_empty() || entry.len() > 1024 { return Err("") }
     let dir = snapshot_dir(home)?; let rf = dir.join(ref_name(entry, src));
     if rf.exists() { return lookup(home, entry, src) }
-    let file = source_with(src, &normalize)?; let b = read_image(&file)?;
-    if source_with(src, &normalize)? != file { return Err("") }
+    let b = read_source_bytes(link, src, &normalize)?;
     let ext = image_type(&b)?; let name = format!("{}.{ext}", sha_hex(&b)); let out = dir.join(&name);
     match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&out) {
         Ok(mut f) => { use std::io::Write; f.write_all(&b).map_err(|_| "")? }
@@ -246,9 +265,17 @@ fn snapshot_with(home: &Path, entry: &str, src: &str, thread: &str, normalize: i
     r.map_err(|_| "")?;
     Ok(Snap { path: out, thread: Some(thread.to_string()) })
 }
+#[cfg(all(unix, test))]
+fn snapshot_with(home: &Path, entry: &str, src: &str, thread: &str, normalize: impl Fn(PathBuf) -> PathBuf) -> Result<Snap, &'static str> {
+    snapshot_inner(home, || Err("Image symlink"), entry, src, thread, normalize)
+}
 /// mi_snapshot: the snapshot file for (entry, source), made if it is not there yet; Err when it cannot be had.
 pub fn snapshot(home: &Path, entry: &str, src: &str, thread: &str) -> Result<Snap, &'static str> {
-    snapshot_with(home, entry, src, thread, normalize_source_path)
+    snapshot_inner(home, || Err("Image symlink"), entry, src, thread, normalize_source_path)
+}
+/// The hub can supply a checked file handle when the named image is a symlink.
+pub(super) fn snapshot_with_link(home: &Path, entry: &str, src: &str, thread: &str, link: impl FnOnce() -> Result<std::fs::File, &'static str>) -> Result<Snap, &'static str> {
+    snapshot_inner(home, link, entry, src, thread, normalize_source_path)
 }
 
 #[cfg(test)]
