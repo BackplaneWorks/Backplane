@@ -130,12 +130,27 @@ pub fn link_from(id: &str) -> &str {
     match id.strip_prefix("t:") { Some(r) if r.contains(':') => r.split(':').next().unwrap_or(""), _ => "" }
 }
 
+/// Maximum number of recent `MessagePosted(role="user")` log seqs kept on `ThreadMeta`.
+const RECENT_USER_SEQS_CAP: usize = 32;
+
+fn push_recent_user_seq(seqs: &mut Vec<u32>, seq: u32) {
+    if seqs.last() == Some(&seq) { return; }
+    if seqs.len() >= RECENT_USER_SEQS_CAP {
+        let drop_n = seqs.len() - RECENT_USER_SEQS_CAP + 1;
+        seqs.drain(..drop_n);
+    }
+    seqs.push(seq);
+}
+
 /// What the hub needs to know of a thread without reading its entries (agents: where to run; views: its state).
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ThreadMeta { pub project: String, pub title: String, pub env: String, pub branch: String, pub worktree: String, pub provider: String, pub model: String,
     pub session: String, pub last_user_msg: String, pub last_entry: String, pub turn: String, pub pending: u64, pub created: u64, pub activity: u64, pub archived: bool, pub deleted: bool,
     /// the log line (1-based) of the thread's newest TurnChanged; 0 before its first turn. What `message.delete` reads to tell the messages of a running turn.
-    #[serde(default)] pub turn_seq: u32 }
+    #[serde(default)] pub turn_seq: u32,
+    /// Bounded tail (oldest-first, up to 32) of 1-based log line seqs of `MessagePosted(role="user")` on this thread (own + sent).
+    /// Lets `bots/tools.rs::turn_of` hydrate recent user messages in a single `store.get_many` call without scanning thousands of `ActivityLogged` entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub recent_user_seqs: Vec<u32> }
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ProjectMeta { pub title: String, pub root: String, pub removed: bool }
 
@@ -808,16 +823,27 @@ impl Model {
             "MessageDeleted" => { let (th, msg) = (t(&e.thread), t(&e.msg)); if !th.is_empty() && !msg.is_empty() { self.dead.push((th, msg, seq)) } return }
             _ => return,
         };
+        let is_user_msg = &*e.t == "MessagePosted" && e.role.as_deref() == Some("user");
         if let Some(th) = self.threads.get_mut(&thread) {
             th.activity = e.at.unwrap_or(th.activity); th.last_entry = id.clone();
-            if &*e.t == "MessagePosted" && e.role.as_deref() == Some("user") { th.last_user_msg = id.clone(); }
+            if is_user_msg {
+                th.last_user_msg = id.clone();
+                push_recent_user_seq(&mut th.recent_user_seqs, seq);
+            }
         }
         self.next_ord += 1;
         let ent = Ent { seq, ord: self.next_ord };
         self.all.push(seq);
         let from = link_from(&id).to_string();
         self.own.entry(thread.clone()).or_default().push(ent);
-        if !from.is_empty() && from != thread { self.sent.entry(from).or_default().push(ent); }
+        if !from.is_empty() && from != thread {
+            if is_user_msg {
+                if let Some(fth) = self.threads.get_mut(&from) {
+                    push_recent_user_seq(&mut fth.recent_user_seqs, seq);
+                }
+            }
+            self.sent.entry(from).or_default().push(ent);
+        }
     }
 
     /// Takes every waiting `MessageDeleted` out of the indexes: the thread's `MessagePosted` lines of that id logged before the delete (a message
@@ -840,12 +866,18 @@ impl Model {
             own_kept.retain(|e| !gone.contains(&e.seq));
             self.own_mat.insert(thread.clone());
             self.own.insert(thread.clone(), own_kept);
+            if let Some(th) = self.threads.get_mut(&thread) {
+                th.recent_user_seqs.retain(|s| !gone.contains(s));
+            }
             let from = link_from(&msg);
             if !from.is_empty() && from != thread {
                 let mut sent_kept = self.read_sent(from);
                 sent_kept.retain(|e| !gone.contains(&e.seq));
                 self.sent_mat.insert(from.to_string());
                 self.sent.insert(from.to_string(), sent_kept);
+                if let Some(fth) = self.threads.get_mut(from) {
+                    fth.recent_user_seqs.retain(|s| !gone.contains(s));
+                }
             }
             // the thread's newest entry and the person's newest message, when the deleted one was either
             let (was_last, was_user) = self.threads.get(&thread).map_or((false, false), |th| (th.last_entry == msg, th.last_user_msg == msg));
@@ -944,6 +976,14 @@ impl Model {
         }
     }
 
+    /// Newest-first 1-based log line seqs of recent `MessagePosted(role="user")` entries on `thread` (up to 32).
+    /// Empty if the thread has no user messages yet or was loaded from a pre-`recent_user_seqs` checkpoint.
+    pub fn recent_user_seqs(&self, thread: &str) -> Vec<u32> {
+        self.threads
+            .get(thread)
+            .map(|t| t.recent_user_seqs.iter().rev().copied().collect())
+            .unwrap_or_default()
+    }
     /// Pure in-memory snapshot of a thread's `own` and `sent` index slices + `Arc<DiskModel>`,
     /// taken under a brief `model.read()` guard so all `model.bin` `pread`s run outside the lock.
     pub(crate) fn thread_ents_snap(&self, thread: &str, before: u64) -> ThreadEntsSnap {

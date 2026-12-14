@@ -616,8 +616,15 @@ impl State {
         !owner.is_empty() && self.uber_is(owner) && thread.starts_with(&format!("mailcoord-{owner}-"))
     }
     /// Run.is: an internal mailroom run or private coordination lane (never shown in user-facing project lists, sidebar, or search).
+    /// Note: `is_mail_run_id` already covers all `mailcoord-*` ids (including `private_thread`).
+    #[inline]
     pub fn run_hidden(&self, thread: &str) -> bool {
-        is_mail_run_id(thread) || (!self.runs.is_empty() && self.runs.contains_key(thread)) || self.private_thread(thread)
+        self.run_hidden_fast(thread, !self.runs.is_empty())
+    }
+    /// Fast `run_hidden` with hoisted `!self.runs.is_empty()` for tight per-thread loops.
+    #[inline]
+    pub fn run_hidden_fast(&self, thread: &str, has_runs: bool) -> bool {
+        is_mail_run_id(thread) || (has_runs && self.runs.contains_key(thread))
     }
     /// BotSet's thread: a task delegated by a bot's thread is not hidden under it (O(1) via PebbleIndex)
     pub fn bot_threads_has(&self, thread: &str) -> bool { self.pebble.is_bot_thread(thread) }

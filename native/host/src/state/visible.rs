@@ -53,6 +53,78 @@ pub fn status(st: &State, id: &str) -> &'static str {
     let Some(t) = st.threads.get(id) else { return "idle" };
     status_of_thread(st, id, t)
 }
+/// Precomputed empty-collection flags hoisted outside per-thread loops (`present/sections.rs::facts_here_fast_pre`).
+#[derive(Clone, Copy)]
+pub struct StateFactsPre {
+    pub any_wants_person: bool,
+    pub any_limit_held: bool,
+    pub has_fallback_held: bool,
+    pub has_provider_resume: bool,
+    pub any_owns_work: bool,
+    pub has_task_parents: bool,
+    pub has_live_swarm: bool,
+    pub has_runs: bool,
+    pub has_pagehost: bool,
+}
+
+impl StateFactsPre {
+    pub fn of(st: &State) -> Self {
+        let has_fallback_held = !st.queue.is_empty()
+            && st.queue.values().any(|q| q.iter().any(|(m, _)| m.starts_with("fallback:held:")));
+        let has_provider_resume = st.pebble.has_any_provider_resume();
+        let has_live_swarm = !st.swarm_of.is_empty()
+            && st.rooms_nav.values().any(|r| r.swarm_live());
+        Self {
+            any_wants_person: st.pebble.has_any_open_ask()
+                || st.pebble.has_any_auth_wait()
+                || st.pebble.has_any_secret_ask(),
+            any_limit_held: has_fallback_held || has_provider_resume,
+            has_fallback_held,
+            has_provider_resume,
+            any_owns_work: st.pebble.has_any_active_bg()
+                || st.pebble.has_any_active_watch()
+                || st.pebble.has_any_active_task()
+                || st.pebble.has_any_order_wait(),
+            has_task_parents: st.pebble.has_any_task_parent(),
+            has_live_swarm,
+            has_runs: !st.runs.is_empty(),
+            has_pagehost: st.pebble.has_any_pagehost(),
+        }
+    }
+}
+
+/// `status` when the caller already has `&Thread` and hoisted `StateFactsPre`, avoiding redundant
+/// HashMap lookups on empty collections across 9,000+ threads.
+#[inline]
+pub fn status_of_thread_pre(st: &State, id: &str, t: &crate::state::Thread, pre: &StateFactsPre) -> &'static str {
+    if t.deleted { return "idle" }
+    if t.pending > 0
+        || (pre.any_wants_person
+            && (st.pebble.has_open_ask(id) || st.pebble.has_auth_wait(id) || st.pebble.has_secret_ask(id)))
+    {
+        return "needs";
+    }
+    if pre.any_limit_held {
+        if (pre.has_fallback_held && st.queue.get(id).map_or(false, |q| q.iter().any(|(m, _)| m.starts_with("fallback:held:"))))
+            || (pre.has_provider_resume && st.pebble.has_provider_resume(id))
+        {
+            return "limit";
+        }
+    }
+    match t.turn {
+        Turn::Running => return "running",
+        Turn::Failed => return "failed",
+        Turn::Interrupted => {
+            if st.pebble.has_carry_wait(id) { return "running" }
+            if st.pebble.has_sidebar_cut(id) { return "cut" }
+            return "interrupted";
+        }
+        Turn::Completed | Turn::Idle => {}
+    }
+    if pre.any_owns_work && owns_work(st, id) { return "monitoring" }
+    if t.turn == Turn::Completed { "done" } else { "idle" }
+}
+
 /// `status` when the caller already has `&Thread`, avoiding repeated HashMap lookups in `st.threads`.
 #[inline]
 pub fn status_of_thread(st: &State, id: &str, t: &crate::state::Thread) -> &'static str {

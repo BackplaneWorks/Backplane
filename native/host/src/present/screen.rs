@@ -229,13 +229,16 @@ pub const SNAP_SHOWN_KEYS: &[&str] = &[
 /// The 3 `shown` keys cached in `InvariantEntry` (tier 2).
 pub const INV_SHOWN_KEYS: &[&str] = &["rooms", "groupsTo", "jump"];
 /// The 9 target/view-independent `shown` keys cached in `SidebarCore` (tier 2.5).
-const CORE_SHOWN_KEYS: &[&str] = &[
+pub const CORE_SHOWN_KEYS: &[&str] = &[
     "bots", "machines", "sections", "sideTabs",
     "active", "activeSettled", "legacy", "conversationHistory", "olderProjects",
 ];
 
+static NEXT_CORE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// Immutable tier-2.5 core sidebar values shared via `Arc` between `SidebarCore` and `SnapFields`.
 pub struct CoreFields {
+    pub id: u64,
     pub fields: serde_json::Map<String, Value>,
     pub first_bot_name: Option<String>,
 }
@@ -248,7 +251,8 @@ impl CoreFields {
             .and_then(|b| b["name"].as_str())
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        Self { fields, first_bot_name }
+        let id = NEXT_CORE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self { id, fields, first_bot_name }
     }
 }
 

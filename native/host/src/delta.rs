@@ -234,6 +234,9 @@ fn diff_node<'a>(
 ) -> bool {
     if *fuel == 0 { return false }
     *fuel -= 1;
+    if snap_ctx.is_none() && std::ptr::eq(o, n) {
+        return true;
+    }
     match (o, n) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(a), Value::Bool(b)) => {
@@ -266,6 +269,12 @@ fn diff_node<'a>(
                 let same_snap_id = in_shown && snap_ctx.is_some_and(|sc| {
                     matches!((sc.old_snap, sc.new_snap), (Some(os), Some(ns)) if os.id != 0 && os.id == ns.id)
                 });
+                let same_core = in_shown && !same_snap_id && snap_ctx.is_some_and(|sc| {
+                    matches!(
+                        (sc.old_snap.and_then(|s| s.core.as_deref()), sc.new_snap.and_then(|s| s.core.as_deref())),
+                        (Some(oc), Some(nc)) if (oc.id != 0 && oc.id == nc.id) || std::ptr::eq(oc, nc)
+                    )
+                });
                 let skip_inv = in_shown && snap_ctx.is_some_and(|sc| sc.skip_inv);
                 for ((ka, x), (kb, y)) in a.iter().zip(b.iter()) {
                     if ka != kb {
@@ -287,8 +296,19 @@ fn diff_node<'a>(
                             if skip_inv && crate::present::screen::INV_SHOWN_KEYS.contains(&kstr) {
                                 continue;
                             }
+                            if same_core
+                                && crate::present::screen::CORE_SHOWN_KEYS.contains(&kstr)
+                                && !(kstr == "bots" && (sc.old_bots_in_body || sc.new_bots_in_body))
+                                && !sc.old_snap.is_some_and(|s| s.fields.contains_key(kstr))
+                                && !sc.new_snap.is_some_and(|s| s.fields.contains_key(kstr))
+                            {
+                                continue;
+                            }
                             let rx = resolve_snap_val(kstr, x, sc.old_snap, sc.old_bots_in_body);
                             let ry = resolve_snap_val(kstr, y, sc.new_snap, sc.new_bots_in_body);
+                            if kstr != "thread" && std::ptr::eq(rx, ry) {
+                                continue;
+                            }
                             let next_snap = if kstr == "thread" && sc.has_any_thread_defer() {
                                 Some(sc)
                             } else {
@@ -917,5 +937,109 @@ mod tests {
         let ops_open = diff_with_snaps(&recent, &new_def, &ctx_enter).unwrap();
         assert_eq!(ops_open, diff(&recent, &new_full_diff).unwrap());
         assert_eq!(apply(&ops_open, &recent), new_full_diff);
+    }
+
+    #[test]
+    fn diff_with_snaps_core_fields_o1_skip_parity_and_bench() {
+        use crate::present::screen::{CoreFields, SnapFields, CORE_SHOWN_KEYS};
+        use std::sync::Arc;
+
+        // Build a realistic large CoreFields payload (~80 projects + 200 thread rows across sections/active/legacy).
+        let big_rows: Vec<Value> = (0..120).map(|i| json!({
+            "id": format!("h|t{i}"), "title": format!("Thread item {i}"), "word": "done",
+            "say": "Done", "status": "finished", "state": "idle", "ago": "2h", "activity": 1700000000 + i,
+            "project": format!("Project {}", i % 20), "projectKey": format!("local:/work/p{}", i % 20),
+            "detail": "Completed cleanly with tests green", "menu": [{"id":"pin","label":"Pin","action":"row-pin","value":format!("h|t{i}")}]
+        })).collect();
+        let mut core_map = serde_json::Map::new();
+        core_map.insert("bots".into(), json!([{"id":"b0","name":"Bub","status":"idle"}]));
+        core_map.insert("machines".into(), json!([{"name":"laptop","here":true}]));
+        core_map.insert("sections".into(), json!([{"id":"recent","kind":"threads","title":"Recent","count":big_rows.len(),"rows":big_rows}]));
+        core_map.insert("sideTabs".into(), json!([{"id":"crew"},{"id":"focus"},{"id":"projects"}]));
+        core_map.insert("active".into(), json!(big_rows));
+        core_map.insert("activeSettled".into(), json!([]));
+        core_map.insert("legacy".into(), json!({"projects": big_rows}));
+        core_map.insert("conversationHistory".into(), json!([]));
+        core_map.insert("olderProjects".into(), json!({"count": 50}));
+        let core = Arc::new(CoreFields { id: 42, fields: core_map.clone(), first_bot_name: Some("Bub".into()) });
+
+        let mut old_fields = serde_json::Map::new();
+        old_fields.insert("projects".into(), json!([{"id":"p0","open":false}]));
+        let mut new_fields = serde_json::Map::new();
+        new_fields.insert("projects".into(), json!([{"id":"p0","open":true}]));
+
+        // Distinct SnapFields.id (SidebarSnapCache MISS) sharing the exact same Arc<CoreFields> (Tier 2.5 HIT).
+        let old_snap = SnapFields { id: 101, inv_id: 7, fields: old_fields.clone(), core: Some(Arc::clone(&core)), inv: None, first_bot_name: Some("Bub".into()) };
+        let new_snap = SnapFields { id: 102, inv_id: 7, fields: new_fields.clone(), core: Some(Arc::clone(&core)), inv: None, first_bot_name: Some("Bub".into()) };
+
+        let make_shown = |projects: Value, thread_title: &str, inline_core: Option<&serde_json::Map<String, Value>>, bots_override: Option<Value>| -> Value {
+            let mut sm = serde_json::Map::new();
+            for &k in CORE_SHOWN_KEYS {
+                let v = if k == "bots" {
+                    bots_override.clone().unwrap_or_else(|| inline_core.and_then(|c| c.get(k).cloned()).unwrap_or(Value::Null))
+                } else {
+                    inline_core.and_then(|c| c.get(k).cloned()).unwrap_or(Value::Null)
+                };
+                sm.insert(k.into(), v);
+            }
+            sm.insert("projects".into(), projects);
+            sm.insert("thread".into(), json!({"id": "t0", "title": thread_title}));
+            json!({"shown": Value::Object(sm)})
+        };
+
+        let old_full = make_shown(old_fields["projects"].clone(), "Old title", Some(&core_map), None);
+        let new_full = make_shown(new_fields["projects"].clone(), "New title", Some(&core_map), None);
+        let old_def = make_shown(Value::Null, "Old title", None, None);
+        let new_def = make_shown(Value::Null, "New title", None, None);
+
+        // 1. Parity: same CoreFields (different SnapFields.id) -> exact same ops as full diff
+        let ctx_core = SnapDiffCtx {
+            old_snap: Some(&old_snap), new_snap: Some(&new_snap),
+            old_bots_in_body: false, new_bots_in_body: false, skip_inv: true,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: None, new_viewer_mech: None,
+        };
+        let ops_fast = diff_with_snaps(&old_def, &new_def, &ctx_core).unwrap();
+        let ops_full = diff(&old_full, &new_full).unwrap();
+        assert_eq!(ops_fast, ops_full, "CoreFields O(1) skip must match full diff byte-for-byte");
+        assert_eq!(apply(&ops_fast, &old_full), new_full);
+
+        // 2. Edge case: new_bots_in_body = true must NOT skip "bots" even when same_core is true
+        let custom_bots = json!([{"id":"b0","name":"Bub","status":"running"}]);
+        let new_full_bots = make_shown(new_fields["projects"].clone(), "New title", Some(&core_map), Some(custom_bots.clone()));
+        let new_def_bots = make_shown(Value::Null, "New title", None, Some(custom_bots));
+        let ctx_bots = SnapDiffCtx { new_bots_in_body: true, ..ctx_core };
+        let ops_bots = diff_with_snaps(&old_def, &new_def_bots, &ctx_bots).unwrap();
+        assert_eq!(ops_bots, diff(&old_full, &new_full_bots).unwrap());
+        assert_eq!(apply(&ops_bots, &old_full), new_full_bots);
+
+        // 3. Edge case: new_snap.fields overriding a CORE_SHOWN_KEYS key ("sections") must NOT skip it
+        let mut new_fields_ov = new_fields.clone();
+        new_fields_ov.insert("sections".into(), json!([{"id":"recent","kind":"threads","title":"Recent","count":0,"rows":[]}]));
+        let new_snap_ov = SnapFields { id: 103, inv_id: 7, fields: new_fields_ov.clone(), core: Some(Arc::clone(&core)), inv: None, first_bot_name: Some("Bub".into()) };
+        let mut new_full_ov = new_full.clone();
+        new_full_ov["shown"]["sections"] = new_fields_ov["sections"].clone();
+        let ctx_ov = SnapDiffCtx { new_snap: Some(&new_snap_ov), ..ctx_core };
+        let ops_ov = diff_with_snaps(&old_def, &new_def, &ctx_ov).unwrap();
+        assert_eq!(ops_ov, diff(&old_full, &new_full_ov).unwrap());
+        assert_eq!(apply(&ops_ov, &old_full), new_full_ov);
+
+        // 4. Benchmark: full diff vs CoreFields O(1) skip
+        let iters = 200usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = diff(&old_full, &new_full).unwrap();
+        }
+        let full_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = diff_with_snaps(&old_def, &new_def, &ctx_core).unwrap();
+        }
+        let fast_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "PERF_DELTA_CORE_SKIP (120 rows x 3 core keys): full_diff={full_ms:.4}ms | core_o1_skip={fast_ms:.4}ms ({:.1}x)",
+            full_ms / fast_ms.max(0.0001)
+        );
     }
 }
