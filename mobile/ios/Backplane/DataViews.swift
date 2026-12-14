@@ -1832,6 +1832,30 @@ struct DataThreadView: View {
                     }
                     findGo = nil
                 }
+                .overlay(alignment: .bottomTrailing) {
+                    if !atEnd && !list.isEmpty {
+                        Button {
+                            atEnd = true
+                            restoringAnchor = false
+                            anchorEntryId = nil
+                            client.updateScrollAnchor(id, entryId: nil, atEnd: true)
+                            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(BackplaneDesign.text)
+                                .frame(width: 36, height: 36)
+                                .background(BackplaneDesign.raised, in: Circle())
+                                .overlay(Circle().strokeBorder(BackplaneDesign.line, lineWidth: 1))
+                                .shadow(color: Color.black.opacity(0.18), radius: 4, y: 2)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 14).padding(.bottom, 10)
+                        .accessibilityLabel(Tr.t("Jump to the end"))
+                        .accessibilityIdentifier("data.thread.bottom")
+                        .transition(.opacity)
+                    }
+                }
         }
     }
 
