@@ -551,11 +551,16 @@ fn panel_json(p: &Proj, mut v: Value) -> Value {
     v["groups"] = Value::Array(fd::groups_within(&all, 48_000));
     v
 }
+/// Like `open_findings`, when the canonical `.kicad_pro` path is already resolved (skips `embed::resolve_pro` disk walk).
+pub fn open_findings_for_pro(pro: &str) -> (usize, bool) {
+    if pro.is_empty() { return (0, false) }
+    with(pro, |p| { let c = fd::counts(&all_findings(p, "")); (c.error + c.warning, c.error > 0) }).unwrap_or((0, false))
+}
 /// The rail's Review badge (present/rail.rs): the Checks panel's own count (errors and warnings) and whether one is an error; (0, false) for
 /// a project with no result. `project` is a project file or its folder.
 pub fn open_findings(project: &str) -> (usize, bool) {
     let Ok(pro) = embed::resolve_pro(project) else { return (0, false) };
-    with(&pro, |p| { let c = fd::counts(&all_findings(p, "")); (c.error + c.warning, c.error > 0) }).unwrap_or((0, false))
+    open_findings_for_pro(&pro)
 }
 pub fn info_key(pro: &str) -> String { format!("kicad.checks.{}", ks::digest(pro)) }
 
@@ -1690,6 +1695,48 @@ mod tests {
             run_pipe_leak_case("default", None);
         }
 
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn open_findings_for_pro_matches_open_findings() {
+        let d = crate::plat::tmp::canonical("checkrun-open-findings-pro");
+        let pro = d.join("board.kicad_pro");
+        let pcb = d.join("board.kicad_pcb");
+        let sch = d.join("board.kicad_sch");
+        std::fs::write(&pro, "{}").unwrap();
+        std::fs::write(&pcb, "(kicad_pcb)").unwrap();
+        std::fs::write(&sch, "(kicad_sch)").unwrap();
+        let root_str = d.to_string_lossy().to_string();
+        let pro_str = pro.to_string_lossy().to_string();
+
+        // Empty / missing paths
+        assert_eq!(open_findings_for_pro(""), (0, false));
+        assert_eq!(open_findings(""), (0, false));
+        assert_eq!(open_findings_for_pro("/nonexistent/does-not-exist.kicad_pro"), (0, false));
+        assert_eq!(open_findings("/nonexistent/does-not-exist"), (0, false));
+
+        // Valid project with no findings yet
+        assert_eq!(open_findings_for_pro(&pro_str), open_findings(&root_str));
+        assert_eq!(open_findings_for_pro(&pro_str), (0, false));
+
+        // Inject 1 error + 2 warnings for this project
+        {
+            let mut m = state().lock().unwrap();
+            let mut proj = Proj::default();
+            proj.drc.findings = vec![
+                Finding { source: "drc".into(), severity: "error".into(), rule: "r1".into(), title: "e1".into(), ..Default::default() },
+                Finding { source: "drc".into(), severity: "warning".into(), rule: "r2".into(), title: "w1".into(), ..Default::default() },
+                Finding { source: "drc".into(), severity: "warning".into(), rule: "r3".into(), title: "w2".into(), ..Default::default() },
+            ];
+            m.insert(pro_str.clone(), proj);
+        }
+        assert_eq!(open_findings_for_pro(&pro_str), (3, true));
+        assert_eq!(open_findings(&root_str), (3, true));
+        assert_eq!(open_findings_for_pro(&pro_str), open_findings(&root_str));
+
+        // Cleanup state + temp dir
+        state().lock().unwrap().remove(&pro_str);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

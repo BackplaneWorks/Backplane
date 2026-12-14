@@ -373,6 +373,13 @@ pub fn hydrate_viewer_mech_in_place(shown: &mut serde_json::Map<String, Value>, 
     }
 }
 
+/// Replace the `Value::Null` placeholder in `shown["projectPage"]` in-place, preserving exact key order.
+pub fn hydrate_project_page_in_place(shown: &mut serde_json::Map<String, Value>, project_page: &Value) {
+    if let Some(slot) = shown.get_mut("projectPage") {
+        *slot = project_page.clone();
+    }
+}
+
 /// True when `local.native.sidebar.budget` is default/empty and `local.native.sidebar.pages` has no
 /// active non-zero offset (so `NativeSidebar::prepare` always produces offset 0 with default limits
 /// regardless of `local.native.sidebar.context`).
@@ -438,8 +445,8 @@ struct SidebarSnap {
     key: SidebarSnapKey,
     view_id: String,
     fields: Arc<SnapFields>,
-    /// Base `sections::page(...)` output when `@ppage` is active; hydrated with live `usage` and `page_rail` on hit.
-    project_page: Option<Value>,
+    /// Base `sections::page(...)` output + monotonic base_id when `@ppage` is active; hydrated with live `usage` and `page_rail` on hit.
+    project_page: Option<(u64, Arc<Value>)>,
     local: Value,
     _reg_keep: Arc<Vec<super::merged::RegProject>>,
 }
@@ -449,9 +456,32 @@ struct SidebarCore {
     valid_until: u64,
     key: SidebarCoreKey,
     fields: Arc<CoreFields>,
-    project_page: Option<Value>,
+    project_page: Option<(u64, Arc<Value>)>,
     _reg_keep: Arc<Vec<super::merged::RegProject>>,
 }
+
+#[derive(Clone, PartialEq, Eq)]
+struct HydratedProjectPageKey {
+    base_id: u64,
+    state_id: u64,
+    usage_global_rev: u64,
+    usage_proj_rev: u64,
+    has_project: bool,
+    host: String,
+    host_quiet: bool,
+    rail_flags: u8,
+    findings: (usize, bool),
+    diff_files: usize,
+    terminal: String,
+}
+
+struct HydratedProjectPageEntry {
+    key: HydratedProjectPageKey,
+    id: u64,
+    value: Arc<Value>,
+}
+
+const HYDRATED_PPAGE_CAP: usize = 8;
 
 const SIDEBAR_SNAP_CAP: usize = 16;
 const SIDEBAR_CORE_CAP: usize = 16;
@@ -484,6 +514,7 @@ struct RecentCache {
     invariant: Option<Arc<InvariantEntry>>,
     core: Vec<Arc<SidebarCore>>,
     sidebar: Vec<Arc<SidebarSnap>>,
+    hydrated_ppage: Vec<HydratedProjectPageEntry>,
 }
 
 fn palette_pages_cached() -> Value {
@@ -531,7 +562,7 @@ fn cap_wait(now: u64, until: &mut u64, w: &super::sections::Wait) {
     }
 }
 
-fn cap_rendered_ago(shown: &Value, st: &State, far: &[(String, &State)], hub: &str, now: u64, until: &mut u64) {
+fn cap_rendered_ago(shown: &Value, project_page: Option<&Value>, st: &State, far: &[(String, &State)], hub: &str, now: u64, until: &mut u64) {
     let cap = |until: &mut u64, t: u64| {
         if t > now && t < *until { *until = t; }
     };
@@ -612,7 +643,7 @@ fn cap_rendered_ago(shown: &Value, st: &State, far: &[(String, &State)], hub: &s
     if let Some(arr) = shown.get("legacy").and_then(Value::as_array) {
         visit_thread_rows(arr, until);
     }
-    if let Some(secs) = shown.get("projectPage").and_then(|v| v.get("sections")).and_then(Value::as_array) {
+    if let Some(secs) = project_page.or_else(|| shown.get("projectPage")).and_then(|v| v.get("sections")).and_then(Value::as_array) {
         for sec in secs {
             if let Some(rows) = sec.get("rows").and_then(Value::as_array) {
                 visit_thread_rows(rows, until);
@@ -624,7 +655,7 @@ fn cap_rendered_ago(shown: &Value, st: &State, far: &[(String, &State)], hub: &s
 /// Earliest `now_s` strictly greater than `now` at which any time-dependent label or threshold
 /// inside `SidebarSnap` (`ago`, bot talking/resting, snooze, wait, swarm stale, recent/active/quiet cutoffs)
 /// could change without a state mutation. Capped at `now + 60`.
-fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown: &Value, hub: &str, now: u64) -> u64 {
+fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown: &Value, project_page: Option<&Value>, hub: &str, now: u64) -> u64 {
     if crate::net::homemove::moving_note(setting(st, "home.moving"), now).is_some() {
         return now.saturating_add(1);
     }
@@ -674,7 +705,7 @@ fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown
         }
     }
     // Rendered `ago` labels & project `age` labels only (avoids birthday-paradox `now + 1` churn from ~8k unrendered threads).
-    cap_rendered_ago(shown, st, far, hub, now, &mut until);
+    cap_rendered_ago(shown, project_page, st, far, hub, now, &mut until);
     if until <= min_until {
         return until;
     }
@@ -770,20 +801,121 @@ fn collect_runon_drafts(drafts: &Value) -> Vec<(&str, &str)> {
     out
 }
 
-fn hydrate_project_page(base_pp: &Value, st: &State, side_sel: &str, hub_info: &Value) -> Value {
+fn hydrate_project_page_cached(
+    base_id: u64,
+    base_pp: &Value,
+    st: &State,
+    side_sel: &str,
+    hub_info: &Value,
+    cache: Option<&std::sync::Mutex<RecentCache>>,
+) -> (u64, Arc<Value>) {
     prof!("present.unified.ppage");
+    let pid = text(&base_pp["project"], "newThread");
+    let usage_proj_rev = if pid.is_empty() { 0 } else { st.usage_proj_rev(pid) };
+    let pr = if pid.is_empty() { None } else { st.projects.get(pid).filter(|pr| !pr.removed) };
+    let (host, host_quiet, rail_flags, findings, diff_files, terminal) = if let Some(pr) = pr {
+        let host = super::rail::host(
+            st.pebble.project_threads(pid).into_iter().flatten()
+                .filter_map(|id| st.threads.get(id).filter(|t| !t.archived && !t.deleted).map(|t| (id.as_str(), t.activity))),
+            side_sel,
+        );
+        let root = crate::files::kicad::canonical::design_root(&pr.root);
+        let src = super::viewer::rail_sources(&root);
+        let findings = if src.board || src.schematic {
+            crate::files::kicad::checkrun::open_findings_for_pro(&src.pro)
+        } else {
+            (0, false)
+        };
+        let (diff_files, browser_open, terminal) = if !host.is_empty() {
+            let (_, url) = super::identity_context::browser(hub_info, &host);
+            (
+                super::rail::diff_files(hub_info, &host),
+                !url.is_empty() && url != "about:blank",
+                super::rail::terminal(hub_info, &host),
+            )
+        } else {
+            (0, false, String::new())
+        };
+        let mut flags = 0u8;
+        if src.board { flags |= 1 << 0; }
+        if src.schematic { flags |= 1 << 1; }
+        if src.mech { flags |= 1 << 2; }
+        if src.gerbers { flags |= 1 << 3; }
+        if src.altium { flags |= 1 << 4; }
+        if browser_open { flags |= 1 << 5; }
+        let host_quiet = super::sections::page_host_quiet(st, &host);
+        (host, host_quiet, flags, findings, diff_files, terminal)
+    } else {
+        (String::new(), false, 0u8, (0, false), 0, String::new())
+    };
+    let key = HydratedProjectPageKey {
+        base_id,
+        state_id: st.state_id.0,
+        usage_global_rev: st.usage_global_rev,
+        usage_proj_rev,
+        has_project: pr.is_some(),
+        host,
+        host_quiet,
+        rail_flags,
+        findings,
+        diff_files,
+        terminal,
+    };
+    if base_id != 0 {
+        if let Some(cm) = cache {
+            if let Ok(mut guard) = cm.lock() {
+                if let Some(pos) = guard.hydrated_ppage.iter().position(|e| e.key == key) {
+                    let last = guard.hydrated_ppage.len() - 1;
+                    if pos != last {
+                        let e = guard.hydrated_ppage.remove(pos);
+                        guard.hydrated_ppage.push(e);
+                    }
+                    let e = guard.hydrated_ppage.last().unwrap();
+                    return (e.id, Arc::clone(&e.value));
+                }
+            }
+        }
+    }
     let mut pp = base_pp.clone();
-    let pid = text(&pp["project"], "newThread").to_string();
     if let Some(proj) = pp.get_mut("project").and_then(Value::as_object_mut) {
-        proj.insert("usage".into(), super::keys::project_usage(st, &pid));
+        proj.insert("usage".into(), super::keys::project_usage(st, pid));
     }
-    if let Some(pr) = st.projects.get(&pid).filter(|pr| !pr.removed) {
-        let (rail, host) = page_rail(st, &pid, &pr.root, side_sel, hub_info);
-        pp["hostQuiet"] = json!(super::sections::page_host_quiet(st, &host));
+    if key.has_project {
+        let mut rail = super::rail::rail(super::rail::RailInput {
+            board: (key.rail_flags & (1 << 0)) != 0,
+            schematic: (key.rail_flags & (1 << 1)) != 0,
+            mech: (key.rail_flags & (1 << 2)) != 0,
+            gerbers: (key.rail_flags & (1 << 3)) != 0,
+            altium: (key.rail_flags & (1 << 4)) != 0,
+            findings: key.findings,
+            ..Default::default()
+        });
+        if !key.host.is_empty() {
+            super::rail::live(&mut rail, key.diff_files, (key.rail_flags & (1 << 5)) != 0, &key.terminal);
+        }
+        pp["hostQuiet"] = json!(key.host_quiet);
         pp["rail"] = rail;
-        pp["host"] = json!(host);
+        pp["host"] = json!(key.host);
     }
-    pp
+    let id = next_cache_id();
+    let arc = Arc::new(pp);
+    if base_id != 0 {
+        if let Some(cm) = cache {
+            if let Ok(mut guard) = cm.lock() {
+                guard.hydrated_ppage.retain(|e| e.key != key);
+                if guard.hydrated_ppage.len() >= HYDRATED_PPAGE_CAP {
+                    let evicted = guard.hydrated_ppage.remove(0);
+                    drop_arc_off_thread(Some(evicted.value));
+                }
+                guard.hydrated_ppage.push(HydratedProjectPageEntry {
+                    key,
+                    id,
+                    value: Arc::clone(&arc),
+                });
+            }
+        }
+    }
+    (id, arc)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -837,7 +969,7 @@ fn settings_view_flags(params: &Value) -> (bool, bool) {
 impl Recent {
     fn view_inner(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
         prof!("present.recent");
-        let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None };
+        let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None };
         if params["target"]["kind"]=="bot" && params["nativeSidebar"]==json!(1) && !params["botPage"].is_object() && !text(&params["target"],"id").contains('~') { return Some(plain(json!({"stale":true}))) } // an unknown bot: STALE_VIEW
         if params["target"]["kind"]=="room" && params["nativeSidebar"]==json!(1) && !params["roomPage"].is_object() { return Some(plain(json!({"stale":true}))) } // an unknown room: STALE_VIEW
         if !mine(params) { return refused("target.or-native-sidebar") }
@@ -1072,6 +1204,7 @@ fn room_menu(id: &str, mine: bool) -> Value {
 /// A project's page rail and its host (`viewer.rail {project}` answers the same for the phones and the web, data/ext.rs): the entries of the
 /// project's own folder, never the thread's that was on show before the page, and the project's thread that carries the page's panes (the one
 /// selected while it is the project's, else its most recent; "" when it has none) with that thread's live signals.
+#[cfg(test)]
 fn page_rail(st: &State,pid: &str,root: &str,sel: &str,info: &Value) -> (Value,String) {
     let host=super::rail::host(
         st.pebble.project_threads(pid).into_iter().flatten()
@@ -1081,7 +1214,7 @@ fn page_rail(st: &State,pid: &str,root: &str,sel: &str,info: &Value) -> (Value,S
     let root=crate::files::kicad::canonical::design_root(root);
     let src=super::viewer::rail_sources(&root);
     let mut rail=super::rail::rail(super::rail::RailInput { board:src.board, schematic:src.schematic, mech:src.mech, gerbers:src.gerbers, altium:src.altium,
-        findings:if src.board || src.schematic { crate::files::kicad::checkrun::open_findings(&root) } else { (0,false) }, ..Default::default() });
+        findings:if src.board || src.schematic { crate::files::kicad::checkrun::open_findings_for_pro(&src.pro) } else { (0,false) }, ..Default::default() });
     if !host.is_empty() { let (_,url)=super::identity_context::browser(info,&host);
         super::rail::live(&mut rail,super::rail::diff_files(info,&host),!url.is_empty() && url!="about:blank",&super::rail::terminal(info,&host)); }
     (rail,host)
@@ -1426,7 +1559,7 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
 }
 fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a State)],un: &Unified,pre_merged: Option<&[super::merged::MergedProject<'a>]>,p: &Value,env: ViewEnv<'_>) -> Option<crate::presenter::Presented> {
     prof!("present.unified");
-    let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None };
+    let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None };
     let hub_info = env.hub_info(p);
     if text(p,"action")=="proj-go" { match find_go(st,p) { Some(c)=>return recent_unified(st,far,un,&c).map(plain), None=>{ let mut c=p.clone(); c["action"]=json!("proj-find-q"); c["value"]=json!(""); return recent_unified(st,far,un,&c).map(plain) } } }
     // a file clicked in a message or a note (present/filelink.rs): its project's thread and the viewer tab that draws it, never the system's app;
@@ -2047,7 +2180,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         None
     };
 
-    let (mut shown, ns_local, out_snap, snap_bots_in_body, snap_id, inv_id) = if let Some(s) = cached_snap {
+    let (mut shown, ns_local, out_snap, snap_bots_in_body, snap_id, inv_id, out_project_page) = if let Some(s) = cached_snap {
         let sf = &s.fields;
         let get_f = |k: &str| -> Value {
             if defer_snap { Value::Null } else { sf.get(k).cloned().unwrap_or(Value::Null) }
@@ -2092,15 +2225,22 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         sm.insert("sideTabs".into(), get_f("sideTabs"));
         sm.insert("jump".into(), get_f("jump"));
         sm.insert("groupsTo".into(), get_f("groupsTo"));
-        if let Some(base_pp) = &s.project_page {
-            sm.insert("projectPage".into(), hydrate_project_page(base_pp, st, side_sel, hub_info));
+        let mut out_project_page: Option<(u64, Arc<Value>)> = None;
+        if let Some((base_id, base_pp)) = &s.project_page {
+            let (pp_id, pp_arc) = hydrate_project_page_cached(*base_id, base_pp.as_ref(), st, side_sel, hub_info, env.cache);
+            if defer_snap {
+                sm.insert("projectPage".into(), Value::Null);
+                out_project_page = Some((pp_id, pp_arc));
+            } else {
+                sm.insert("projectPage".into(), (*pp_arc).clone());
+            }
         }
         if sf.contains_key("activeSettled") { sm.insert("activeSettled".into(), get_f("activeSettled")); }
         if sf.contains_key("conversationHistory") { sm.insert("conversationHistory".into(), get_f("conversationHistory")); }
         if sf.contains_key("olderProjects") { sm.insert("olderProjects".into(), get_f("olderProjects")); }
         let snap_arc = if defer_snap { Some(Arc::clone(sf)) } else { None };
         let local_out = patch_local_view_id(&s.local, &s.view_id, cur_view_id);
-        (Value::Object(sm), local_out, snap_arc, bots_in_body, sf.id, sf.inv_id)
+        (Value::Object(sm), local_out, snap_arc, bots_in_body, sf.id, sf.inv_id, out_project_page)
     } else {
         // Tier 2.5 (SidebarCoreCache): view-, target-, generation-, epoch-, and native-key-independent core.
         let core_key: Option<SidebarCoreKey> = snap_key.as_ref().map(|sk| SidebarCoreKey {
@@ -2309,7 +2449,8 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         };
         let mut shared_core: Option<Arc<CoreFields>> = None;
         let mut core_valid_until: Option<u64> = None;
-        let mut project_page_base: Option<Value> = None;
+        let mut project_page_base: Option<(u64, Arc<Value>)> = None;
+        let mut out_project_page: Option<(u64, Arc<Value>)> = None;
         let mut shown = if let (Some(core), Some(cached_jump_val), Some(cached_groups_val)) = (&cached_core, cached_jump.as_ref(), cached_groups_to.as_ref()) {
             // Tier 2.5 HIT: reuse `sections`, `sideTabs`, `bots`, `machines`, `active`, `activeSettled`,
             // `legacy`, `conversationHistory`, and `olderProjects` directly from `Arc<CoreFields>`!
@@ -2354,9 +2495,15 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             sm.insert("sideTabs".into(), get_c("sideTabs"));
             sm.insert("jump".into(), cached_jump_val.clone());
             sm.insert("groupsTo".into(), cached_groups_val.clone());
-            if let Some(base_pp) = &core.project_page {
-                project_page_base = Some(base_pp.clone());
-                sm.insert("projectPage".into(), hydrate_project_page(base_pp, st, side_sel, hub_info));
+            if let Some((base_id, base_pp)) = &core.project_page {
+                project_page_base = Some((*base_id, Arc::clone(base_pp)));
+                let (pp_id, pp_arc) = hydrate_project_page_cached(*base_id, base_pp.as_ref(), st, side_sel, hub_info, env.cache);
+                if defer_snap {
+                    sm.insert("projectPage".into(), Value::Null);
+                    out_project_page = Some((pp_id, pp_arc));
+                } else {
+                    sm.insert("projectPage".into(), (*pp_arc).clone());
+                }
             }
             if cf.contains_key("activeSettled") { sm.insert("activeSettled".into(), get_c("activeSettled")); }
             if cf.contains_key("conversationHistory") { sm.insert("conversationHistory".into(), get_c("conversationHistory")); }
@@ -2524,12 +2671,17 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
           }
           let key=text(&session["drafts"],"@ppage");
           if !key.is_empty() {
-            let base_pp = super::sections::page(st,rows,key,&c,open.contains("page-done"));
-            project_page_base = Some(base_pp.clone());
-            shown["projectPage"] = base_pp;
-            // the page's own rail (present/rail.rs `page`): this project's entries and the thread that carries its panes, whatever thread was on show before
-            let pid=text(&shown["projectPage"]["project"],"newThread").to_string();
-            if let Some(pr)=st.projects.get(&pid).filter(|pr|!pr.removed) { let (rail,host)=page_rail(st,&pid,&pr.root,side_sel,hub_info); shown["projectPage"]["hostQuiet"]=json!(super::sections::page_host_quiet(st,&host)); shown["projectPage"]["rail"]=rail; shown["projectPage"]["host"]=json!(host); } } }
+            let base_pp = Arc::new(super::sections::page(st,rows,key,&c,open.contains("page-done")));
+            let base_id = next_cache_id();
+            let (pp_id, pp_arc) = hydrate_project_page_cached(base_id, base_pp.as_ref(), st, side_sel, hub_info, env.cache);
+            project_page_base = Some((base_id, base_pp));
+            if defer_snap {
+                shown["projectPage"] = Value::Null;
+                out_project_page = Some((pp_id, pp_arc));
+            } else {
+                shown["projectPage"] = (*pp_arc).clone();
+            }
+          } }
         // the Active view: what needs the person first, then the recently settled folded under "Settled N" (a search shows them)
         let plan = plan_opt.as_ref().unwrap();
         if mode=="active" {
@@ -2582,12 +2734,13 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             let new_snap_id = next_cache_id();
             let valid_until = {
                 prof!("present.unified.valid_until");
+                let pp_val = project_page_base.as_ref().map(|(_, v)| v.as_ref());
                 if let Some(mut vu) = core_valid_until {
                     // Core valid_until already checked all 8k threads + sections + bots + legacy; only cap against `projects`.
-                    cap_rendered_ago(&shown, st, far, hub, now_s, &mut vu);
+                    cap_rendered_ago(&shown, pp_val, st, far, hub, now_s, &mut vu);
                     vu
                 } else {
-                    sidebar_valid_until(st, far, un, &shown, hub, now_s)
+                    sidebar_valid_until(st, far, un, &shown, pp_val, hub, now_s)
                 }
             };
             let has_shared_inv = shared_inv.is_some();
@@ -2714,7 +2867,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             }
             snap_id = new_snap_id;
         }
-        (shown, ns_local, out_snap, bots_in_body, snap_id, inv_id)
+        (shown, ns_local, out_snap, bots_in_body, snap_id, inv_id, out_project_page)
     };
     // the query in force, said back once the box has been used (the client takes it when it is not what it sent: Enter clears it)
     if session["drafts"].as_object().map_or(false,|d|d.contains_key("@f.pq")) { shown["search"]=json!({"query":query,"hint":"Search\u{2026}"}); }
@@ -2795,6 +2948,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         picker_agents: out_picker_agents,
         thread_entries: out_thread_entries,
         viewer_mech: out_viewer_mech,
+        project_page: out_project_page,
     })
 }
 
@@ -4790,6 +4944,8 @@ mod selected_thread_tests {
                 new_thread_entries: pr.thread_entries.as_ref(),
                 old_viewer_mech: first.viewer_mech.as_ref(),
                 new_viewer_mech: pr.viewer_mech.as_ref(),
+                old_project_page: first.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                new_project_page: pr.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
             };
             let ops = crate::delta::diff_with_snaps(&body1, &body2, &ctx).unwrap();
             d_diff += t.elapsed();
@@ -5067,6 +5223,8 @@ mod selected_thread_tests {
             new_thread_entries: def_hit.thread_entries.as_ref(),
             old_viewer_mech: def_miss.viewer_mech.as_ref(),
             new_viewer_mech: def_hit.viewer_mech.as_ref(),
+            old_project_page: def_miss.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            new_project_page: def_hit.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
         };
         let ops_snap = crate::delta::diff_with_snaps(&def_miss.value, &def_hit.value, &ctx_same).unwrap();
         let ops_full = crate::delta::diff(&full_miss, &full_draft).unwrap();
@@ -5089,6 +5247,8 @@ mod selected_thread_tests {
             new_thread_entries: def_page.thread_entries.as_ref(),
             old_viewer_mech: def_miss.viewer_mech.as_ref(),
             new_viewer_mech: def_page.viewer_mech.as_ref(),
+            old_project_page: def_miss.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            new_project_page: def_page.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
         };
         let ops_page = crate::delta::diff_with_snaps(&def_miss.value, &def_page.value, &ctx_page).unwrap();
         let ops_page_full = crate::delta::diff(&full_miss, &full_page).unwrap();
@@ -5144,6 +5304,8 @@ mod selected_thread_tests {
                 new_thread_entries: p_def.thread_entries.as_ref(),
                 old_viewer_mech: def_miss.viewer_mech.as_ref(),
                 new_viewer_mech: p_def.viewer_mech.as_ref(),
+                old_project_page: def_miss.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                new_project_page: p_def.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
             };
             let ops_s = crate::delta::diff_with_snaps(&def_miss.value, &p_def.value, &ctx).unwrap();
             let _ = crate::delta::ops_into_json(ops_s, "");
@@ -5871,6 +6033,8 @@ mod selected_thread_tests {
                 new_thread_entries: def_next.thread_entries.as_ref(),
                 old_viewer_mech: base_def.viewer_mech.as_ref(),
                 new_viewer_mech: def_next.viewer_mech.as_ref(),
+                old_project_page: base_def.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                new_project_page: def_next.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
             };
             let ops_s = crate::delta::diff_with_snaps(&base_def.value, &def_next.value, &ctx).unwrap();
             std::hint::black_box(ops_s);
@@ -5966,6 +6130,9 @@ mod selected_thread_tests {
                 }
                 if let Some(vm) = &pr.viewer_mech {
                     hydrate_viewer_mech_in_place(sm, vm);
+                }
+                if let Some((_, pp)) = &pr.project_page {
+                    hydrate_project_page_in_place(sm, pp.as_ref());
                 }
             }
             v
@@ -6240,6 +6407,8 @@ mod selected_thread_tests {
             new_thread_entries: s2_de.as_ref(),
             old_viewer_mech: s1_vm.as_ref(),
             new_viewer_mech: s2_vm.as_ref(),
+            old_project_page: None,
+            new_project_page: None,
         };
         let ops_def = crate::delta::diff_with_snaps(&s1_def_wrap, &s2_def_wrap, &s_ctx).unwrap();
         let ops_full = crate::delta::diff(&s1_full_wrap, &s2_full_wrap).unwrap();
@@ -6260,6 +6429,8 @@ mod selected_thread_tests {
                 new_thread_entries: de2.as_ref(),
                 old_viewer_mech: s1_vm.as_ref(),
                 new_viewer_mech: vm2.as_ref(),
+                old_project_page: None,
+                new_project_page: None,
             };
             let _ = crate::delta::diff_with_snaps(&s1_def_wrap, &w2, &ctx).unwrap();
         }
@@ -6450,7 +6621,7 @@ mod selected_thread_tests {
         let marks: HashMap<String, Value> = HashMap::new();
         let rows: HashMap<String, Value> = HashMap::new();
         let un = Unified { far: &far_map, marks: &marks, here: "laptop", rows: &rows };
-        let vu = sidebar_valid_until(&st, &far_vec, &un, &json!({}), "h", base_s);
+        let vu = sidebar_valid_until(&st, &far_vec, &un, &json!({}), None, "h", base_s);
         // t-old-settled was settled at base_s - 259_150, so its 259_200 cutoff expires at base_s + 50 (< base_s + 60)
         assert_eq!(vu, base_s + 50, "sidebar_valid_until must cap at ancient thread's recent settled_at + 259_200");
 
@@ -6573,7 +6744,7 @@ mod selected_thread_tests {
         let t0 = std::time::Instant::now();
         let mut last_vu = 0u64;
         for _ in 0..vu_iters {
-            last_vu = sidebar_valid_until(&st, &far_vec, &un, &json!({}), "h", base_s);
+            last_vu = sidebar_valid_until(&st, &far_vec, &un, &json!({}), None, "h", base_s);
         }
         let vu_ms = t0.elapsed().as_secs_f64() * 1000.0 / vu_iters as f64;
         assert!(last_vu > base_s);
@@ -7132,7 +7303,7 @@ mod selected_thread_tests {
 
         let t0 = std::time::Instant::now();
         for _ in 0..sec_iters {
-            let _ = sidebar_valid_until(&st, &far_vec, &un, &warm_pres.value["shown"], "h", base_s);
+            let _ = sidebar_valid_until(&st, &far_vec, &un, &warm_pres.value["shown"], None, "h", base_s);
         }
         let valid_until_ms = t0.elapsed().as_secs_f64() * 1000.0 / sec_iters as f64;
 
@@ -7386,6 +7557,7 @@ mod selected_thread_tests {
             old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: Some(&def_vm), new_viewer_mech: Some(&def_vm),
+            old_project_page: None, new_project_page: None,
         };
         let ops_def = crate::delta::diff_with_snaps(&def_body_1, &def_body_2, &ctx).unwrap();
         let ops_full = crate::delta::diff(&full_body_1, &full_body_2).unwrap();
@@ -7781,5 +7953,205 @@ mod selected_thread_tests {
         eprintln!(
             "PERF_9500_TAIL: usage_200kids(miss={usage_miss_ms:.3}ms -> hit={usage_hit_ms:.3}ms) | usage_500kids_realmix(miss={usage_500_miss_ms:.3}ms -> hit={usage_500_hit_ms:.3}ms) | project_usage_9.5k(miss={pusage_miss_ms:.3}ms -> hit={pusage_hit_ms:.3}ms) | join_miss_9.5k={join_miss_ms:.3}ms | unified_ppage(hit={unified_hit_pp_ms:.3}ms, miss={unified_miss_pp_ms:.3}ms)"
         );
+    }
+
+    #[test]
+    fn hydrate_project_page_cache_invalidation_and_delta_parity() {
+        let d = crate::plat::tmp::canonical("ppage-cache-inval");
+        let root = d.to_string_lossy().to_string();
+        std::fs::write(d.join("board.kicad_pro"), "{}").unwrap();
+        std::fs::write(d.join("board.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::write(d.join("board.kicad_sch"), "(kicad_sch)").unwrap();
+        super::super::viewer::forget_root_scan(&root);
+
+        let now = 1_780_000_000u64;
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Main PCB","root":root,"at":now - 1000}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Route power","at":now - 200}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"Review BOM","at":now - 100}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.pagehost.t2","value":"1","at":now - 100}));
+        let rows = super::super::merged::merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+        let key = rows[0].key.clone();
+        let open = HashSet::new();
+        let c = super::super::sections::Ctx { hub: "h", now, query: "", open: &open, selected: "t1" };
+        let base_pp = super::super::sections::page(&st, &rows, &key, &c, false);
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let info0 = json!({});
+
+        // 1. Hit returns same monotonic id and Arc pointer
+        let (id1, v1) = hydrate_project_page_cached(100, &base_pp, &st, "t1", &info0, Some(&cache));
+        let (id2, v2) = hydrate_project_page_cached(100, &base_pp, &st, "t1", &info0, Some(&cache));
+        assert_eq!(id1, id2);
+        assert!(Arc::ptr_eq(&v1, &v2), "cache hit must reuse Arc<Value> with zero clones");
+        assert_eq!(v1["host"], "t1");
+        assert_eq!(v1["hostQuiet"], false);
+
+        // 2. UsageSet invalidates cache and refreshes projectPage.project.usage
+        st.apply(&json!({"$":"SettingSet","key":"tok.tm.t1","value":"claude|claude-sonnet-4-5\t1/1000/500/0/0/0/1000/1/1/0/0","at":now - 50}));
+        let (id_usage, v_usage) = hydrate_project_page_cached(100, &base_pp, &st, "t1", &info0, Some(&cache));
+        assert_ne!(id_usage, id1, "usage change must invalidate hydrated ppage cache");
+        assert_ne!(v_usage["project"]["usage"], v1["project"]["usage"]);
+
+        // 3. host change (different side_sel) invalidates cache (t2 has pagehost=1 -> hostQuiet=true)
+        let (id_host, v_host) = hydrate_project_page_cached(100, &base_pp, &st, "t2", &info0, Some(&cache));
+        assert_ne!(id_host, id_usage, "host change must invalidate hydrated ppage cache");
+        assert_eq!(v_host["host"], "t2");
+        assert_eq!(v_host["hostQuiet"], true);
+
+        // 4. hostQuiet change (host starts running) invalidates cache
+        st.apply(&json!({"$":"TurnChanged","thread":"t2","state":"running","at":now - 10}));
+        let (id_quiet, v_quiet) = hydrate_project_page_cached(100, &base_pp, &st, "t2", &info0, Some(&cache));
+        assert_ne!(id_quiet, id_host, "hostQuiet change must invalidate hydrated ppage cache");
+        assert_eq!(v_quiet["hostQuiet"], false);
+
+        // 5. rail live signal change (hub_info rail.diff / rail.term) invalidates cache
+        let info_diff = json!({"rail.diff": "{\"t2\":3}", "rail.term": "{\"t2\":\"run\"}"});
+        let (id_rail, v_rail) = hydrate_project_page_cached(100, &base_pp, &st, "t2", &info_diff, Some(&cache));
+        assert_ne!(id_rail, id_quiet, "rail live signal change must invalidate hydrated ppage cache");
+        assert_ne!(v_rail["rail"], v_quiet["rail"]);
+
+        // 6. base_id change invalidates cache
+        let (id_base, _) = hydrate_project_page_cached(101, &base_pp, &st, "t2", &info_diff, Some(&cache));
+        assert_ne!(id_base, id_rail, "base_id change must invalidate hydrated ppage cache");
+
+        // 7. Delta parity between deferred and full projectPage
+        let full_a = json!({"shown": {"sections": [], "projectPage": (*v_quiet).clone()}});
+        let full_b = json!({"shown": {"sections": [], "projectPage": (*v_rail).clone()}});
+        let def_a = json!({"shown": {"sections": [], "projectPage": null}});
+        let def_b = json!({"shown": {"sections": [], "projectPage": null}});
+        let ctx_change = crate::delta::SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: None, new_viewer_mech: None,
+            old_project_page: Some((id_quiet, v_quiet.as_ref())),
+            new_project_page: Some((id_rail, v_rail.as_ref())),
+        };
+        let ops_def = crate::delta::diff_with_snaps(&def_a, &def_b, &ctx_change).unwrap();
+        let ops_full = crate::delta::diff(&full_a, &full_b).unwrap();
+        assert_eq!(ops_def, ops_full);
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn perf_ppage_kicad_scan_bench() {
+        let d = crate::plat::tmp::canonical("perf-ppage-kicad-scan-bench");
+        let root = d.to_string_lossy().to_string();
+        // Realistic hardware project tree with nested dirs + KiCad project files
+        let board_dir = d.join("boards").join("controller");
+        std::fs::create_dir_all(&board_dir).unwrap();
+        std::fs::write(board_dir.join("controller.kicad_pro"), "{}").unwrap();
+        std::fs::write(board_dir.join("controller.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::write(board_dir.join("controller.kicad_sch"), "(kicad_sch)").unwrap();
+        for dir_i in 0..12usize {
+            let sub = d.join(format!("firmware/mod_{dir_i}/src"));
+            std::fs::create_dir_all(&sub).unwrap();
+            for f_i in 0..8usize {
+                std::fs::write(sub.join(format!("file_{f_i}.rs")), "// stub\n").unwrap();
+            }
+        }
+        super::super::viewer::forget_root_scan(&root);
+
+        let now = 1_780_000_000u64;
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p0","title":"Controller PCB","root":root,"at":now - 50_000}));
+        for pi in 1..80usize {
+            st.apply(&json!({"$":"ProjectCreated","id":format!("p{pi}"),"title":format!("Project {pi}"),"root":format!("/tmp/p{pi}"),"at":now - 40_000 + pi as u64}));
+        }
+        for ti in 0..400usize {
+            let tid = format!("t{ti:04}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p0","title":format!("Thread {ti}"),"at":now - 10_000 + ti as u64}));
+            if ti < 360 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":now - 9_000 + ti as u64}));
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":now - 8_000 + ti as u64}));
+            }
+        }
+        let rows = super::super::merged::merged_projects(&st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+        let key = rows.iter().find(|r| r.here.as_deref() == Some("p0")).unwrap().key.clone();
+        let open = HashSet::new();
+        let c = super::super::sections::Ctx { hub: "h", now, query: "", open: &open, selected: "t0399" };
+        let base_pp = super::super::sections::page(&st, &rows, &key, &c, false);
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let info = json!({});
+
+        // Warm caches
+        let _ = super::super::viewer::rail_sources(&root);
+        let (pp_id, pp_arc) = hydrate_project_page_cached(1, &base_pp, &st, "t0399", &info, Some(&cache));
+
+        let iters = 200usize;
+        // 1. Uncached open_findings(&root) vs cached page_rail (open_findings_for_pro)
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::files::kicad::checkrun::open_findings(&root));
+        }
+        let uncached_findings_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(page_rail(&st, "p0", &root, "t0399", &info));
+        }
+        let cached_page_rail_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // 2. Uncached hydrate (deep clone + uncached open_findings) vs hydrate_project_page_cached hit
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let mut pp = base_pp.clone();
+            if let Some(proj) = pp.get_mut("project").and_then(Value::as_object_mut) {
+                proj.insert("usage".into(), super::super::keys::project_usage(&st, "p0"));
+            }
+            let _ = crate::files::kicad::checkrun::open_findings(&root);
+            let (rail, host) = page_rail(&st, "p0", &root, "t0399", &info);
+            pp["hostQuiet"] = json!(super::super::sections::page_host_quiet(&st, &host));
+            pp["rail"] = rail;
+            pp["host"] = json!(host);
+            std::hint::black_box(pp);
+        }
+        let hydrate_before_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(hydrate_project_page_cached(1, &base_pp, &st, "t0399", &info, Some(&cache)));
+        }
+        let hydrate_after_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // 3. sections::page (400 threads, 80 projects)
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::super::sections::page(&st, &rows, &key, &c, false));
+        }
+        let sections_page_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // 4. view.delta with projectPage open: full delta::diff vs deferred O(1) skip (distinct allocations)
+        let full_body_1 = json!({"shown": {"sections": [], "projectPage": (*pp_arc).clone()}});
+        let full_body_2 = full_body_1.clone();
+        let def_body_1 = json!({"shown": {"sections": [], "projectPage": null}});
+        let def_body_2 = def_body_1.clone();
+        let ctx_skip = crate::delta::SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: None, new_viewer_mech: None,
+            old_project_page: Some((pp_id, pp_arc.as_ref())),
+            new_project_page: Some((pp_id, pp_arc.as_ref())),
+        };
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::delta::diff(&full_body_1, &full_body_2).unwrap());
+        }
+        let delta_before_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::delta::diff_with_snaps(&def_body_1, &def_body_2, &ctx_skip).unwrap());
+        }
+        let delta_after_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        eprintln!(
+            "PERF_PPAGE_KICAD_BENCH: open_findings_uncached={uncached_findings_us:.1}us | page_rail_cached={cached_page_rail_us:.1}us | hydrate_ppage(before={hydrate_before_us:.1}us -> after={hydrate_after_us:.1}us, {:.1}x) | sections_page_400th_80proj={sections_page_us:.1}us | delta_ppage(before={delta_before_us:.1}us -> after={delta_after_us:.1}us, {:.1}x)",
+            hydrate_before_us / hydrate_after_us.max(0.1),
+            delta_before_us / delta_after_us.max(0.1),
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

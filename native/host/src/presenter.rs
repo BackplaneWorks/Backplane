@@ -19,6 +19,7 @@ pub struct Presented {
     pub picker_agents: Option<(u64, Arc<Value>)>,
     pub thread_entries: Option<DeferredEntries>,
     pub viewer_mech: Option<DeferredViewerMech>,
+    pub project_page: Option<(u64, Arc<Value>)>,
 }
 
 pub trait Presenter: Send + Sync {
@@ -31,7 +32,7 @@ pub trait Presenter: Send + Sync {
     fn view_presented<'a>(&'a self, params: &'a Value) -> Fut<'a, Presented> {
         Box::pin(async move {
             let value = self.view(params).await?;
-            Ok(Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None })
+            Ok(Presented { value, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None })
         })
     }
     fn ping(&self) -> Fut<'_, ()>;
