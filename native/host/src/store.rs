@@ -126,6 +126,7 @@ impl IdxStore {
 }
 
 struct Inner {
+    id: u64,
     path: PathBuf,
     w: std::sync::Mutex<W>,
     compact_lock: std::sync::Mutex<()>,
@@ -238,8 +239,10 @@ impl Store {
         let bad = arch_bad + hot_bad;
         let idx_store = IdxStore { gen: 0, archive, hot_read: Some(hot_read), disk, tail };
         let init_len = idx_store.len();
+        static NEXT_STORE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Ok(Store {
             inner: Arc::new(Inner {
+                id: NEXT_STORE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 path: path.to_path_buf(),
                 w: std::sync::Mutex::new(W { file: Some(file), size, torn: torn_bytes > 0, hot_bad }),
                 compact_lock: std::sync::Mutex::new(()),
@@ -442,6 +445,7 @@ impl Store {
         }
     }
     pub fn path(&self) -> &Path { &self.inner.path }
+    pub fn instance_id(&self) -> u64 { self.inner.id }
     pub fn get(&self, i: usize) -> Result<String> {
         prof!("store.get");
         if self.is_held(i) {

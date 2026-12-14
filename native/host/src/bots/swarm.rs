@@ -10,7 +10,169 @@ use crate::api::{Caller, Fut, RpcHandler};
 use crate::hub::Hub;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, Weak};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+/// Two-generation bounded cache of parsed `RoomPosted` JSON events keyed by `(store_id, 0-based line)`.
+#[derive(Default)]
+struct SwarmEventCache {
+    new: HashMap<(u64, usize), Arc<Value>>,
+    old: HashMap<(u64, usize), Arc<Value>>,
+}
+impl SwarmEventCache {
+    const MAX: usize = 4096;
+    fn get(&mut self, key: (u64, usize)) -> Option<Arc<Value>> {
+        if let Some(v) = self.new.get(&key) { return Some(Arc::clone(v)) }
+        let v = self.old.remove(&key)?;
+        self.put(key, Arc::clone(&v));
+        Some(v)
+    }
+    fn put(&mut self, key: (u64, usize), val: Arc<Value>) {
+        if self.new.len() >= Self::MAX {
+            self.old = std::mem::take(&mut self.new);
+        }
+        self.new.insert(key, val);
+    }
+}
+static SWARM_EVENT_CACHE: OnceLock<Mutex<SwarmEventCache>> = OnceLock::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PostRenderKey {
+    store_id: u64,
+    line: usize,
+    proj_hash: u64,
+    is_far_room: bool,
+}
+
+struct CachedPostRender {
+    proj_root: String,
+    copy: Option<Value>,
+    blocks: Option<Value>,
+    mimg_paths: Option<Value>,
+    thread_images: Option<Value>,
+    /// `None` = not computed yet; `Some(None)` = empty; `Some(Some(v))` = non-empty `linkFiles`.
+    link_files: Option<Option<Value>>,
+}
+
+/// Two-generation bounded cache of immutable rendered fields for swarm posts.
+#[derive(Default)]
+struct SwarmPostCache {
+    new: HashMap<PostRenderKey, Arc<CachedPostRender>>,
+    old: HashMap<PostRenderKey, Arc<CachedPostRender>>,
+}
+impl SwarmPostCache {
+    const MAX: usize = 2048;
+    fn get(&mut self, key: PostRenderKey, proj_root: &str) -> Option<Arc<CachedPostRender>> {
+        if let Some(v) = self.new.get(&key) {
+            if v.proj_root == proj_root { return Some(Arc::clone(v)) }
+        }
+        if let Some(v) = self.old.get(&key) {
+            if v.proj_root == proj_root {
+                let v = self.old.remove(&key)?;
+                self.put(key, Arc::clone(&v));
+                return Some(v);
+            }
+        }
+        None
+    }
+    fn put(&mut self, key: PostRenderKey, val: Arc<CachedPostRender>) {
+        if self.new.len() >= Self::MAX {
+            self.old = std::mem::take(&mut self.new);
+        }
+        self.new.insert(key, val);
+    }
+}
+static SWARM_POST_CACHE: OnceLock<Mutex<SwarmPostCache>> = OnceLock::new();
+
+fn hash_str(s: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+fn render_post_fields(e: &Value, proj_root: &str, is_far_room: bool, need_link_files: bool) -> CachedPostRender {
+    let text = e["text"].as_str().unwrap_or("");
+    let guard = e["guard"] == true;
+    let c = crate::md::copy::spans(text);
+    let copy = if c.is_empty() { None } else { Some(json!(c)) };
+    let (blocks, mimg_paths, thread_images, link_files) = if guard {
+        (None, None, None, Some(None))
+    } else {
+        let mut blks = crate::present::thread::md_blocks(text);
+        if proj_root.is_empty() {
+            crate::md::links::filter_file_links(&mut blks, &|_| false);
+        } else if !is_far_room {
+            let roots = [proj_root];
+            crate::md::links::filter_file_links(&mut blks, &|href| crate::present::filelink::rel_exists_in_roots(&roots, href));
+        }
+        let (mp, ti) = if crate::files::mimg::may(text) {
+            let imgs = crate::files::mimg::paths(text);
+            if imgs.is_empty() {
+                (None, None)
+            } else {
+                let id = e["id"].as_str().unwrap_or("");
+                let ti_vec = crate::present::thread::images_for_paths(id, &imgs);
+                (Some(json!(imgs)), Some(json!(ti_vec)))
+            }
+        } else {
+            (None, None)
+        };
+        let lf = if need_link_files {
+            let v = crate::files::share::linkable(text);
+            Some(if v.is_empty() { None } else { Some(json!(v)) })
+        } else {
+            None
+        };
+        (Some(json!(blks)), mp, ti, lf)
+    };
+    CachedPostRender { proj_root: proj_root.to_string(), copy, blocks, mimg_paths, thread_images, link_files }
+}
+
+fn get_or_render_post(store_id: u64, line: usize, e: &Value, proj_root: &str, proj_hash: u64, is_far_room: bool, need_link_files: bool) -> Arc<CachedPostRender> {
+    let key = PostRenderKey { store_id, line, proj_hash, is_far_room };
+    let cache = SWARM_POST_CACHE.get_or_init(Default::default);
+    let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).get(key, proj_root);
+    if let Some(hit) = hit {
+        if !need_link_files || hit.link_files.is_some() {
+            return hit;
+        }
+        // Upgrade a Board-cached entry with `link_files` for RoomPage without re-running markdown/copy/mimg.
+        let text = e["text"].as_str().unwrap_or("");
+        let lf = crate::files::share::linkable(text);
+        let upgraded = Arc::new(CachedPostRender {
+            proj_root: hit.proj_root.clone(),
+            copy: hit.copy.clone(),
+            blocks: hit.blocks.clone(),
+            mimg_paths: hit.mimg_paths.clone(),
+            thread_images: hit.thread_images.clone(),
+            link_files: Some(if lf.is_empty() { None } else { Some(json!(lf)) }),
+        });
+        cache.lock().unwrap_or_else(|e| e.into_inner()).put(key, Arc::clone(&upgraded));
+        return upgraded;
+    }
+    let rendered = Arc::new(render_post_fields(e, proj_root, is_far_room, need_link_files));
+    cache.lock().unwrap_or_else(|e| e.into_inner()).put(key, Arc::clone(&rendered));
+    rendered
+}
+
+#[cfg(test)]
+pub(crate) fn clear_swarm_post_caches() {
+    if let Some(c) = SWARM_EVENT_CACHE.get() {
+        let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
+        g.new.clear(); g.old.clear();
+    }
+    if let Some(c) = SWARM_POST_CACHE.get() {
+        let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
+        g.new.clear(); g.old.clear();
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum BoardMode {
+    Agent,
+    Board,
+    RoomPage { now: u64 },
+}
 
 type Res = (bool, Value);
 fn fail(m: &str) -> Res { (false, json!({"error":m})) }
@@ -319,10 +481,7 @@ impl Bots {
             let lines = w.room_lines.get(room).cloned().unwrap_or_default();
             (r, hk, heard, joined, lines)
         };
-        let mut out: Vec<Value> = vec![];
-        for l in lines.iter().rev().take(200) { let Ok(raw) = self.hub.store.get(l - 1) else { continue }; let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
-            if !heard.is_empty() && gs(&e, "id") == heard { break } out.push(e) }
-        out.reverse();
+        let mut out: Vec<Value> = self.read_room_events(&lines, 200, &heard).into_iter().map(|(_, e)| (*e).clone()).collect();
         // a member that joined later hears what came after it joined (the board before is its room_read)
         if heard.is_empty() { if let Some(i) = out.iter().position(|e| gs(e, "id") == joined) { out.drain(..=i); } }
         let mut posts: Vec<Value> = out.into_iter().filter(|e| gs(e, "thread") != th && gs(e, "held").is_empty()).collect();
@@ -487,7 +646,7 @@ impl Bots {
         self.release_held_lines(r, &lines);
     }
     fn release_held_lines(&self, r: &Room, lines: &[usize]) {
-        let posts: Vec<Value> = lines.iter().rev().take(200).filter_map(|l| self.hub.store.get(l - 1).ok()).filter_map(|raw| serde_json::from_str::<Value>(&raw).ok()).collect::<Vec<_>>().into_iter().rev().collect();
+        let posts: Vec<Value> = self.read_room_events(lines, 200, "").into_iter().map(|(_, e)| (*e).clone()).collect();
         let held = held_since_resume(&posts); // (called before the resume is committed: what was held since the last one)
         if held.is_empty() { return }
         let mut m = self.swarm.released.lock().unwrap();
@@ -761,6 +920,69 @@ impl Bots {
         }
     }
 
+    /// Batch-read up to `limit` newest `RoomPosted` events from `lines` (1-based store line numbers),
+    /// stopping before `stop_id` if non-empty, returned oldest-first as `(0-based line, Arc<Value>)`.
+    fn read_room_events(&self, lines: &[usize], limit: usize, stop_id: &str) -> Vec<(usize, Arc<Value>)> {
+        if lines.is_empty() || limit == 0 { return vec![] }
+        let store_id = self.hub.store.instance_id();
+        let cache = SWARM_EVENT_CACHE.get_or_init(Default::default);
+        let mut out: Vec<(usize, Arc<Value>)> = Vec::with_capacity(limit.min(lines.len()));
+        let mut cursor = lines.len();
+        while cursor > 0 && out.len() < limit {
+            let need = limit - out.len();
+            let start = cursor.saturating_sub(need);
+            // Reverse slice of candidate 0-based line indices (newest first).
+            let cand: Vec<usize> = lines[start..cursor].iter().rev().filter(|&&l| l > 0).map(|&l| l - 1).collect();
+            cursor = start;
+            if cand.is_empty() { continue }
+            let mut resolved: Vec<Option<Arc<Value>>> = vec![None; cand.len()];
+            let mut missing_pos: Vec<(usize, usize)> = Vec::new();
+            {
+                let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+                for (pos, &idx) in cand.iter().enumerate() {
+                    if let Some(v) = g.get((store_id, idx)) {
+                        resolved[pos] = Some(v);
+                    } else {
+                        missing_pos.push((pos, idx));
+                    }
+                }
+            }
+            if !missing_pos.is_empty() {
+                let idxs: Vec<usize> = missing_pos.iter().map(|&(_, idx)| idx).collect();
+                let raws: Vec<Option<String>> = match self.hub.store.get_many(&idxs) {
+                    Ok(v) => v.into_iter().map(Some).collect(),
+                    Err(_) => idxs.iter().map(|&i| self.hub.store.get(i).ok()).collect(),
+                };
+                let mut to_cache: Vec<(usize, Arc<Value>)> = Vec::with_capacity(missing_pos.len());
+                for ((pos, idx), raw_opt) in missing_pos.into_iter().zip(raws) {
+                    if let Some(raw) = raw_opt {
+                        if let Ok(e) = serde_json::from_str::<Value>(&raw) {
+                            let arc = Arc::new(e);
+                            resolved[pos] = Some(Arc::clone(&arc));
+                            to_cache.push((idx, arc));
+                        }
+                    }
+                }
+                if !to_cache.is_empty() {
+                    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+                    for (idx, arc) in to_cache {
+                        g.put((store_id, idx), arc);
+                    }
+                }
+            }
+            let mut stopped = false;
+            for (idx, val_opt) in cand.into_iter().zip(resolved) {
+                let Some(e) = val_opt else { continue };
+                if !stop_id.is_empty() && gs(&e, "id") == stop_id { stopped = true; break }
+                out.push((idx, e));
+                if out.len() >= limit { break }
+            }
+            if stopped { break }
+        }
+        out.reverse();
+        out
+    }
+
     /// Snapshot extracted from `World` for `board_from` so `room_page` acquires `bots.world` only once.
     pub(super) fn board_snap(w: &World, room: &str) -> Option<BoardSnap> {
         let r = w.room(room)?.clone();
@@ -778,11 +1000,13 @@ impl Bots {
         Some(self.board_from(room, snap, since, limit, for_agent).await)
     }
     pub(super) async fn board_from(&self, room: &str, snap: BoardSnap, since: &str, limit: usize, for_agent: bool) -> Value {
+        let mode = if for_agent { BoardMode::Agent } else { BoardMode::Board };
+        self.board_from_mode(room, snap, since, limit, mode).await
+    }
+    pub(super) async fn board_from_mode(&self, room: &str, snap: BoardSnap, since: &str, limit: usize, mode: BoardMode) -> Value {
         let BoardSnap { r, members, lines, cl, need_rec, proj_root, used } = snap;
-        let mut posts: Vec<Value> = vec![];
-        for l in lines.iter().rev() { let Ok(raw) = self.hub.store.get(l - 1) else { continue }; let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
-            if !since.is_empty() && gs(&e, "id") == since { break } posts.push(e); if posts.len() >= limit { break } }
-        posts.reverse();
+        let for_agent = matches!(mode, BoardMode::Agent);
+        let raw_posts = self.read_room_events(&lines, limit, since);
         let color: HashMap<String, String> = members.iter().map(|(m, _, meta)| (m.clone(), meta["color"].as_str().unwrap_or("").to_string())).collect();
         let mut ms = vec![];
         for (i, (m, n, meta)) in members.iter().enumerate() {
@@ -792,31 +1016,56 @@ impl Bots {
                 "model":info.as_ref().map(|x| x.model.clone()).unwrap_or_else(|| meta["model"].as_str().unwrap_or("").into()),"state":info.as_ref().map_or(if thread.is_empty() { "bot" } else { "removed" }, |x| x.word()),"title":info.map(|x| x.title).unwrap_or_default()}));
         }
         // a post held while the swarm was paused and released by a resume after it is no longer held (it was delivered)
-        let resumed = posts.iter().rposition(resumes);
-        let posts: Vec<Value> = posts.into_iter().enumerate().map(|(i, mut e)| { if resumed.map_or(false, |at| i < at) && e["guard"] != true && !gs(&e, "held").is_empty() && gs(&e, "held") != "backstop" { e["held"] = json!(""); e["released"] = json!(true) } e })
-            .map(|e| { let th = gs(&e, "thread"); let key = if th.is_empty() { String::new() } else { format!("{THREAD}{th}") };
+        let resumed = raw_posts.iter().rposition(|(_, e)| resumes(e));
+        let n_posts = raw_posts.len();
+        let store_id = self.hub.store.instance_id();
+        let is_far_room = room.contains('~');
+        let proj_hash = hash_str(&proj_root);
+        let posts: Vec<Value> = raw_posts.into_iter().enumerate().map(|(i, (line_idx, e_arc))| {
+            let e = e_arc.as_ref();
+            let guard = e["guard"] == true;
+            let raw_held = gs(e, "held");
+            let was_released_by_resume = resumed.map_or(false, |at| i < at) && !guard && !raw_held.is_empty() && raw_held != "backstop";
+            let held_val = if was_released_by_resume { json!("") } else { e.get("held").cloned().unwrap_or(json!("")) };
+            let released_val = was_released_by_resume || e["released"] == true;
+            let th = gs(e, "thread");
+            let key = if th.is_empty() { String::new() } else { format!("{THREAD}{th}") };
             let mut p = json!({"id":e["id"],"from":e["from"],"thread":th,"color":color.get(&key).cloned().unwrap_or_default(),"text":e["text"],"tags":e.get("tags").cloned().unwrap_or(json!([])),"reply":e.get("reply").cloned().unwrap_or(json!("")),
-                "mentions":e.get("mentions").cloned().unwrap_or(json!([])),"files":e.get("files").cloned().unwrap_or(json!([])),"guard":e["guard"] == true,"held":e.get("held").cloned().unwrap_or(json!("")),"released":e["released"] == true,"at":e["at"]});
+                "mentions":e.get("mentions").cloned().unwrap_or(json!([])),"files":e.get("files").cloned().unwrap_or(json!([])),"guard":guard,"held":held_val,"released":released_val,"at":e["at"]});
             // what a client draws a copy button (and Run in terminal) for: the post's code (md/copy.rs), rendered Markdown blocks, and images for data/1 clients
-            if !for_agent {
-                let text = e["text"].as_str().unwrap_or("");
-                let c = crate::md::copy::spans(text); if !c.is_empty() { p["copy"] = json!(c); }
-                if e["guard"] != true {
-                    let mut blocks = crate::present::thread::md_blocks(text);
-                    if proj_root.is_empty() {
-                        crate::md::links::filter_file_links(&mut blocks, &|_| false);
-                    } else if !room.contains('~') {
-                        let roots = [proj_root.as_str()];
-                        crate::md::links::filter_file_links(&mut blocks, &|href| crate::present::filelink::rel_exists_in_roots(&roots, href));
+            match mode {
+                BoardMode::Agent => {
+                    let o = p.as_object_mut().unwrap();
+                    o.retain(|k, v| !matches!(k.as_str(), "color") && !(v == &json!("") || v == &json!([]) || v == &json!(false)));
+                }
+                BoardMode::Board => {
+                    let cached = get_or_render_post(store_id, line_idx, e, &proj_root, proj_hash, is_far_room, false);
+                    if let Some(c) = &cached.copy { p["copy"] = c.clone(); }
+                    if !guard {
+                        if let Some(b) = &cached.blocks { p["blocks"] = b.clone(); }
+                        if let Some(imgs) = &cached.mimg_paths { p["images"] = imgs.clone(); }
                     }
-                    p["blocks"] = json!(blocks);
-                    if crate::files::mimg::may(text) {
-                        let imgs = crate::files::mimg::paths(text);
-                        if !imgs.is_empty() { p["images"] = json!(imgs); }
+                }
+                BoardMode::RoomPage { now } => {
+                    let cached = get_or_render_post(store_id, line_idx, e, &proj_root, proj_hash, is_far_room, true);
+                    if let Some(c) = &cached.copy { p["copy"] = c.clone(); }
+                    if !guard {
+                        if let Some(b) = &cached.blocks { p["blocks"] = b.clone(); }
+                    }
+                    let at = e["at"].as_u64().unwrap_or(0);
+                    p["ago"] = json!(super::api::ago(now, at));
+                    p["mine"] = json!(e["from"] == "you" && !guard);
+                    if !guard {
+                        if i + 30 >= n_posts {
+                            if let Some(imgs) = &cached.thread_images { p["images"] = imgs.clone(); }
+                        }
+                        if let Some(Some(lf)) = &cached.link_files { p["linkFiles"] = lf.clone(); }
                     }
                 }
             }
-            if for_agent { let o = p.as_object_mut().unwrap(); o.retain(|k, v| !matches!(k.as_str(), "color") && !(v == &json!("") || v == &json!([]) || v == &json!(false))); } p }).collect();
+            let _ = for_agent;
+            p
+        }).collect();
         let claims: Vec<Value> = cl.into_iter().map(|(p, c)| json!({"post":p,"thread":c["thread"],"files":c["files"],"state":c["state"]})).collect();
         // what it wants of the person, as its row in Needs you says it (present/swarm_need.rs)
         let need_now = { let ms: Vec<need::Member> = ms.iter().filter(|m| !gs(m, "thread").is_empty()).map(|m| need::Member { thread: gs(m, "thread"), name: gs(m, "name"), provider: gs(m, "provider"), failed: m["state"] == "failed", asking: m["state"] == "waiting" }).collect();

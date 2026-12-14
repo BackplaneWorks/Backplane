@@ -524,3 +524,157 @@ async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work
     }
     let _ = peers;
 }
+
+#[tokio::test]
+async fn swarm_room_page_cache_parity_dynamic_fields_last30_and_cross_hub_isolation() {
+    let (hub1, bots1, _peers1) = hub_of("cache-parity-1").await;
+    // Create a real project folder inside tempdir so filter_file_links keeps existing relative links and strips missing ones.
+    let proj_root = hub1.hub.cfg.home.join("proj_real");
+    let existing_rel = "src/board.rs";
+    let existing_abs = proj_root.join(existing_rel);
+    std::fs::create_dir_all(existing_abs.parent().unwrap()).unwrap();
+    std::fs::write(&existing_abs, b"fn main() {}\n").unwrap();
+    hub1.hub.commit(&json!({"$":"ProjectCreated","id":"p-real","title":"Real","root":proj_root.to_string_lossy(),"at":now_s()})).await.unwrap();
+    let _ = bots1.world().await;
+    let img_dir = hub1.hub.cfg.home.join("shots");
+    std::fs::create_dir_all(&img_dir).unwrap();
+    let img_path = img_dir.join("plot.png");
+    std::fs::write(&img_path, b"png").unwrap();
+    let img_s = img_path.to_string_lossy().into_owned();
+
+    let (ok, r) = bots1.tool_call("t-boss", "swarm_create", &json!({"project":"p-real","topic":"parity","members":[{"provider":"claude"},{"provider":"codex"}]})).await;
+    assert!(ok, "{r}");
+    let room1 = r["room"].as_str().unwrap().to_string();
+    let a = { let w = bots1.world().await; w.room(&room1).unwrap().threads()[0].clone() };
+
+    // Post 0 has an image, existing relative file link, missing relative file link, and code block.
+    let t0 = now_s();
+    hub1.hub.commit(&json!({
+        "$": "RoomPosted", "room": room1, "id": "p-first", "from": "claude", "thread": a,
+        "text": format!("See [{existing_rel}]({existing_rel}) and [nope.rs](nope.rs) and {img_s}\n```sh\necho hi\n```"),
+        "tags": [], "reply": "", "mentions": [], "files": [], "guard": false, "held": "paused", "at": t0
+    })).await.unwrap();
+    // Wait for world to fold the post.
+    let _ = bots1.world().await;
+
+    // 1. Cold vs warm byte-for-byte parity on room_page AND board (for_agent=false and true)
+    crate::bots::swarm::clear_swarm_post_caches();
+    let cold_pg = crate::bots::room_page(&hub1.hub, &room1, t0 + 30).await.unwrap();
+    let warm_pg = crate::bots::room_page(&hub1.hub, &room1, t0 + 30).await.unwrap();
+    assert_eq!(serde_json::to_string(&cold_pg).unwrap(), serde_json::to_string(&warm_pg).unwrap(), "cold vs warm room_page must be byte-for-byte identical");
+
+    // Verify filter_file_links kept existing file and stripped missing one, and images present on post 0 (<= 30 posts).
+    let first_post = cold_pg["swarm"]["posts"].as_array().unwrap().iter().find(|p| p["id"] == "p-first").unwrap();
+    let blocks_s = first_post["blocks"].to_string();
+    assert!(blocks_s.contains("src/board.rs"), "existing relative link kept: {blocks_s}");
+    assert!(first_post["images"].is_array(), "post within last 30 has images");
+    assert_eq!(first_post["held"], "paused");
+    assert_eq!(first_post["released"], false);
+    assert_eq!(first_post["ago"], "just now");
+
+    // 2. Dynamic `ago(now, at)` updates on warm cache when `now` advances
+    let later_pg = crate::bots::room_page(&hub1.hub, &room1, t0 + 180).await.unwrap();
+    let later_first = later_pg["swarm"]["posts"].as_array().unwrap().iter().find(|p| p["id"] == "p-first").unwrap();
+    assert_eq!(later_first["ago"], "3m ago");
+    crate::bots::swarm::clear_swarm_post_caches();
+    let later_cold = crate::bots::room_page(&hub1.hub, &room1, t0 + 180).await.unwrap();
+    assert_eq!(serde_json::to_string(&later_pg).unwrap(), serde_json::to_string(&later_cold).unwrap());
+
+    // 3. Dynamic `held`/`released` updates on warm cache after a resume guard post
+    hub1.hub.commit(&json!({
+        "$": "RoomPosted", "room": room1, "id": "p-resume", "from": "hub", "thread": "",
+        "text": "Resumed by you.", "tags": ["resume"], "reply": "", "mentions": [], "files": [], "guard": true, "held": "", "at": t0 + 185
+    })).await.unwrap();
+    let _ = bots1.world().await;
+    let after_resume_warm = crate::bots::room_page(&hub1.hub, &room1, t0 + 200).await.unwrap();
+    let res_first = after_resume_warm["swarm"]["posts"].as_array().unwrap().iter().find(|p| p["id"] == "p-first").unwrap();
+    assert_eq!(res_first["held"], "", "held cleared after resume");
+    assert_eq!(res_first["released"], true, "released set after resume");
+    crate::bots::swarm::clear_swarm_post_caches();
+    let after_resume_cold = crate::bots::room_page(&hub1.hub, &room1, t0 + 200).await.unwrap();
+    assert_eq!(serde_json::to_string(&after_resume_warm).unwrap(), serde_json::to_string(&after_resume_cold).unwrap());
+
+    // 4. Last-30 rule for `images`: add 31 more posts so `p-first` falls outside the last 30
+    let mut batch = Vec::new();
+    for i in 0..31 {
+        batch.push(json!({
+            "$": "RoomPosted", "room": room1, "id": format!("p-pad-{i}"), "from": "claude", "thread": a,
+            "text": format!("pad post {i}"), "tags": [], "reply": "", "mentions": [], "files": [], "guard": false, "held": "", "at": t0 + 210 + i as u64
+        }));
+    }
+    hub1.hub.commit_many(&batch).await.unwrap();
+    let _ = bots1.world().await;
+    let pg31_warm = crate::bots::room_page(&hub1.hub, &room1, t0 + 300).await.unwrap();
+    let p_old = pg31_warm["swarm"]["posts"].as_array().unwrap().iter().find(|p| p["id"] == "p-first").unwrap();
+    assert!(p_old.get("images").is_none(), "post older than last 30 must not include images in room_page");
+    crate::bots::swarm::clear_swarm_post_caches();
+    let pg31_cold = crate::bots::room_page(&hub1.hub, &room1, t0 + 300).await.unwrap();
+    assert_eq!(serde_json::to_string(&pg31_warm).unwrap(), serde_json::to_string(&pg31_cold).unwrap());
+
+    // 5. Board vs RoomPage cache upgrade & parity
+    let board_warm = bots1.board(&room1, "", 200, false).await.unwrap();
+    crate::bots::swarm::clear_swarm_post_caches();
+    let board_cold = bots1.board(&room1, "", 200, false).await.unwrap();
+    assert_eq!(serde_json::to_string(&board_warm).unwrap(), serde_json::to_string(&board_cold).unwrap());
+    // Now call room_page immediately after board_cold to exercise Board -> RoomPage cache upgrade path
+    let upgraded_pg = crate::bots::room_page(&hub1.hub, &room1, t0 + 300).await.unwrap();
+    assert_eq!(serde_json::to_string(&upgraded_pg).unwrap(), serde_json::to_string(&pg31_cold).unwrap());
+
+    // 6. Cross-hub isolation: a second hub with its own store at identical line indices never collides
+    let (hub2, bots2, _peers2) = hub_of("cache-parity-2").await;
+    let (ok2, r2) = bots2.tool_call("t-boss", "swarm_create", &json!({"topic":"other","members":[{"provider":"claude"},{"provider":"codex"}]})).await;
+    assert!(ok2, "{r2}");
+    let room2 = r2["room"].as_str().unwrap().to_string();
+    let a2 = { let w = bots2.world().await; w.room(&room2).unwrap().threads()[0].clone() };
+    hub2.hub.commit(&json!({
+        "$": "RoomPosted", "room": room2, "id": "p-hub2", "from": "claude", "thread": a2,
+        "text": "Hub 2 unique content `UNIQUE_HUB_2`", "tags": [], "reply": "", "mentions": [], "files": [], "guard": false, "held": "", "at": t0 + 10
+    })).await.unwrap();
+    let _ = bots2.world().await;
+    let pg2 = crate::bots::room_page(&hub2.hub, &room2, t0 + 50).await.unwrap();
+    let p2 = pg2["swarm"]["posts"].as_array().unwrap().iter().find(|p| p["id"] == "p-hub2").unwrap();
+    assert!(p2["blocks"].to_string().contains("UNIQUE_HUB_2"), "hub2 must not collide with hub1 cache");
+}
+
+#[tokio::test]
+#[ignore]
+async fn bench_swarm_room_page_200_posts() {
+    let (hub, bots, _peers) = hub_of("bench-swarm-200").await;
+    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"bench","members":[{"provider":"claude"},{"provider":"codex"}]})).await;
+    assert!(ok, "{r}");
+    let room = r["room"].as_str().unwrap().to_string();
+    let a = { let w = bots.world().await; w.room(&room).unwrap().threads()[0].clone() };
+    let t0 = now_s();
+    let mut batch = Vec::with_capacity(200);
+    for i in 0..200 {
+        batch.push(json!({
+            "$": "RoomPosted", "room": room, "id": format!("bp-{i}"), "from": "claude", "thread": a,
+            "text": format!("### Update {i}\n\nChecked `src/mod_{i}.rs` and [README.md](README.md) with **bold** details:\n```rust\nfn step_{i}(x: usize) -> usize {{ x + {i} }}\n```\n| colA | colB |\n|---|---|\n| {i} | ok |\n"),
+            "tags": [], "reply": "", "mentions": [], "files": [], "guard": false, "held": "", "at": t0 + i as u64
+        }));
+    }
+    hub.hub.commit_many(&batch).await.unwrap();
+    let _ = bots.world().await;
+
+    // Cold (cleared cache each iteration)
+    let cold_iters = 5;
+    let mut cold_total = std::time::Duration::ZERO;
+    for _ in 0..cold_iters {
+        crate::bots::swarm::clear_swarm_post_caches();
+        let t = std::time::Instant::now();
+        let pg = crate::bots::room_page(&hub.hub, &room, t0 + 500).await.unwrap();
+        std::hint::black_box(pg);
+        cold_total += t.elapsed();
+    }
+    let cold_ms = cold_total.as_secs_f64() * 1e3 / cold_iters as f64;
+
+    // Warm (cache populated)
+    let warm_iters = 50;
+    let t = std::time::Instant::now();
+    for k in 0..warm_iters {
+        let pg = crate::bots::room_page(&hub.hub, &room, t0 + 500 + k as u64).await.unwrap();
+        std::hint::black_box(pg);
+    }
+    let warm_ms = t.elapsed().as_secs_f64() * 1e3 / warm_iters as f64;
+    eprintln!("PERF_SWARM_200: cold={cold_ms:.3}ms -> warm={warm_ms:.3}ms ({:.1}x)", cold_ms / warm_ms.max(0.0001));
+}

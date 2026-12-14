@@ -83,7 +83,7 @@ pub(crate) fn routine_running(turn_running: bool, last: u64, now: u64) -> bool {
 pub(crate) fn turn_running(thread: &str) -> bool {
     !thread.is_empty() && crate::statehost::policies().and_then(|p| p.with_state(|st| st.threads.get(thread).map(|t| t.turn == crate::state::Turn::Running))).flatten().unwrap_or(false)
 }
-fn ago(now: u64, at: u64) -> String { if at == 0 { return "never".into() } let s = now.saturating_sub(at); if s < 60 { "just now".into() } else if s < 3600 { format!("{}m ago", s / 60) } else if s < 86400 { format!("{}h ago", s / 3600) } else { format!("{}d ago", s / 86400) } }
+pub(super) fn ago(now: u64, at: u64) -> String { if at == 0 { return "never".into() } let s = now.saturating_sub(at); if s < 60 { "just now".into() } else if s < 3600 { format!("{}m ago", s / 60) } else if s < 86400 { format!("{}h ago", s / 3600) } else { format!("{}d ago", s / 86400) } }
 
 /// MBots.bot.m for a bot here, without what the presenter adds from its own state (mood, note): its header, tabs and the page of `tab` (BU.tab.of: the tab asked for when the bot has it, else Chat).
 /// `chat` is the thread its Chat shows. None for a bot that is not known; one of a linked machine is read from its mirror (`far_page`).
@@ -400,14 +400,13 @@ pub async fn room_page(hub: &Arc<Hub>, room: &str, now: u64) -> Option<Value> {
         return Some(json!({"kind":"room","id":room,"name":name,"title":name,"members":members.join(", "),"posts":posts,"mark":mark,"ephemeral":life.0,"closed":life.1,"keep":false}))
     }
     let b = of(hub)?;
-    let (name, members, life, swarm, proj_root, lines, board_snap) = {
+    let (name, members, life, swarm, lines, board_snap) = {
         let w = b.world_read().await;
         let r = w.room(room).filter(|r| !r.deleted)?;
-        let pr = w.projects.get(&r.project).filter(|(_, root, rem)| !rem && !root.is_empty()).map(|(_, root, _)| root.clone()).unwrap_or_default();
         let sw = r.swarm();
         let lines = if sw { vec![] } else { w.room_lines.get(room).cloned().unwrap_or_default() };
         let snap = if sw { super::rpc::Bots::board_snap(&w, room) } else { None };
-        (r.name.clone(), super::swarm::names(&w, r).into_iter().map(|x| x.1).collect::<Vec<_>>(), (r.ephemeral, r.closed), sw, pr, lines, snap)
+        (r.name.clone(), super::swarm::names(&w, r).into_iter().map(|x| x.1).collect::<Vec<_>>(), (r.ephemeral, r.closed), sw, lines, snap)
     };
     let posts: Vec<Value> = if swarm { vec![] } else {
         room_posts_from_lines(hub, &lines, 200).into_iter().map(|p| { let from = p["from"].as_str().unwrap_or("").to_string();
@@ -416,39 +415,11 @@ pub async fn room_page(hub: &Arc<Hub>, room: &str, now: u64) -> Option<Value> {
     // Life.keep: a bots' exchange opened by its id offers Keep (a linked machine's is kept there)
     let mut pg = json!({"kind":"room","id":room,"name":name,"title":name,"members":members.join(", "),"posts":posts,"ephemeral":life.0,"closed":life.1,"keep":life.0});
     // a swarm's room (docs/SWARM.md): its board as the swarm page draws it (members with live state and colour, posts with tags, claims) and the controls it offers
-    if swarm { if let Some(snap) = board_snap { let mut sw = b.board_from(room, snap, "", 200, false).await;
+    if swarm { if let Some(snap) = board_snap { let mut sw = b.board_from_mode(room, snap, "", 200, super::swarm::BoardMode::RoomPage { now }).await;
         let st = sw["room"]["state"].as_str().unwrap_or("").to_string();
         let acts: Vec<Value> = match st.as_str() { "active" => vec![json!({"label":"Pause","action":"swarm-act","value":"pause"}), json!({"label":"Stop","action":"swarm-act","value":"stop"})],
             "paused" => vec![json!({"label":"Resume","action":"swarm-act","value":"resume"}), json!({"label":"Stop","action":"swarm-act","value":"stop"})], _ => vec![] };
         sw["actions"] = json!(acts); sw["ended"] = json!(st == "done" || st == "stopped");
-        let n_posts = sw["posts"].as_array().map_or(0, |a| a.len());
-        for (i, p) in sw["posts"].as_array_mut().into_iter().flatten().enumerate() {
-            let at = p["at"].as_u64().unwrap_or(0);
-            let guard = p["guard"] == true;
-            if let Some(m) = p.as_object_mut() { m.remove("images"); }
-            p["ago"] = json!(ago(now, at));
-            p["mine"] = json!(p["from"] == "you" && !guard);
-            if !guard {
-                let text = p["text"].as_str().unwrap_or("").to_string();
-                let id = p["id"].as_str().unwrap_or("").to_string();
-                if !p["blocks"].is_array() {
-                    let mut blocks = crate::present::thread::md_blocks(&text);
-                    if proj_root.is_empty() {
-                        crate::md::links::filter_file_links(&mut blocks, &|_| false);
-                    } else if !room.contains('~') {
-                        let roots = [proj_root.as_str()];
-                        crate::md::links::filter_file_links(&mut blocks, &|href| crate::present::filelink::rel_exists_in_roots(&roots, href));
-                    }
-                    p["blocks"] = json!(blocks);
-                }
-                if i + 30 >= n_posts && crate::files::mimg::may(&text) {
-                    let imgs = crate::present::thread::images(&id, &text);
-                    if !imgs.is_empty() { p["images"] = json!(imgs); }
-                }
-                let lf = crate::files::share::linkable(&text);
-                if !lf.is_empty() { p["linkFiles"] = json!(lf); }
-            }
-        }
         pg["swarm"] = sw; } }
     Some(pg)
 }
