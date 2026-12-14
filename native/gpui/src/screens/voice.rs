@@ -22,7 +22,10 @@ pub struct Voice { pub views: HashMap<String, Value>, marks: HashMap<String, usi
     pub always_wanted: bool,
     /// what the hub knows of each thread's dictated draft (its `meta` frame), and whether the person typed in it since; the message just sent by voice
     /// (its thread, id, words and when), whose bubble offers Undo for a moment
-    meta: HashMap<String, Value>, typed: std::collections::HashSet<String>, pub recent: Option<(String, String, String, std::time::Instant)> }
+    meta: HashMap<String, Value>, typed: std::collections::HashSet<String>, pub recent: Option<(String, String, String, std::time::Instant)>,
+    /// the mic pressed in a thread while another thread's dictation was still ending (the hub has one session at a time): that thread and when,
+    /// started once the other one's strip goes off (`due`)
+    after: Option<(String, std::time::Instant)> }
 /// How long a message sent by voice offers Undo on its bubble.
 pub const UNDO_ON_BUBBLE: std::time::Duration = std::time::Duration::from_secs(4);
 /// Held this long, the mic chip is hold-to-talk: letting go stops and sends.
@@ -46,6 +49,19 @@ pub fn undo_text(taken: &str, now: &str, mark: usize) -> (String, usize) {
 }
 /// An edit held after a send waits at most this long for the box to empty; past it the send did not go and the edits are written at the end.
 const HOLD: std::time::Duration = std::time::Duration::from_secs(3);
+/// A dictation waiting for another thread's to end starts only this soon after its press; later, the press is forgotten.
+pub const AFTER: std::time::Duration = std::time::Duration::from_secs(8);
+fn on_in(views: &HashMap<String, Value>, t: &str) -> bool { views.get(t).map_or(false, |v| v["on"] == true) }
+/// Another thread opened: the one left stops dictating when it was (a click or hold-to-talk session; always on follows the open thread instead).
+pub fn stops_on_leave(views: &HashMap<String, Value>, from: &str, to: &str, always: bool) -> bool { !always && !from.is_empty() && from != to && on_in(views, from) }
+/// The mic pressed in `thread`: another thread still dictating (the hub refuses a second session), which is stopped first. None in always on.
+pub fn other_on(views: &HashMap<String, Value>, thread: &str, always: bool) -> Option<String> {
+    if always { return None } views.iter().find(|(t, v)| t.as_str() != thread && v["on"] == true).map(|(t, _)| t.clone())
+}
+/// A press waiting for another dictation to end starts now: no thread is dictating any more, it is for the open thread and it is recent.
+pub fn due(after: Option<&(String, std::time::Instant)>, views: &HashMap<String, Value>, selected: &str) -> bool {
+    after.map_or(false, |(t, at)| t == selected && at.elapsed() < AFTER) && !views.values().any(|v| v["on"] == true)
+}
 /// Whether an edit frame was made before this client's last send while dictating (the hub's `cut` count is behind ours): it belongs to nothing now.
 pub fn stale(f: &Value, mine: u64) -> bool { f["cut"].as_u64().map_or(false, |c| c < mine) }
 
@@ -87,6 +103,8 @@ impl Win {
                 if !on && self.screens.voice.send_on_end.remove(&thread) { self.voice_command(&thread, &json!({"cmd": "send", "cut": 0}), cx); }
                 if f["view"]["ask"]["fixing"] == true { self.voice_fix_open(s(&f["view"]["ask"]["field"], "value").to_string(), cx); } else { self.screens.voice.fix = None; }
                 self.screens.voice.views.insert(thread, f["view"].clone());
+                // the thread left has stopped: the mic pressed in the open one meanwhile starts now
+                if !on && due(self.screens.voice.after.as_ref(), &self.screens.voice.views, &self.selected) { self.screens.voice.after = None; self.voice_press(cx); }
             }
             "level" => self.screens.voice.level = f["v"].as_u64().unwrap_or(0) as u32,
             "edit" => {
@@ -251,10 +269,24 @@ impl Win {
     }
     /// The person typed in the open thread: `draft_changed` calls this with the old and new text.
     pub fn voice_typed(&mut self, old: &str, new: &str) { let t = self.selected.clone(); if let Some(m) = self.screens.voice.marks.get_mut(&t) { *m = shift(old, new, *m); } if self.screens.voice.meta.contains_key(&t) { self.screens.voice.typed.insert(t); } }
+    /// Another thread opens (`select_id`, before `selected` changes): dictation in the one left stops. Its last words are still written into that
+    /// thread's kept draft (`voice_put`), never into the box of the one opened; nothing is sent and nothing starts in the new thread.
+    pub fn voice_leave(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        let v = &mut self.screens.voice; if v.after.as_ref().is_some_and(|a| a.0 != to) { v.after = None }
+        if !stops_on_leave(&v.views, from, to, v.always) { return }
+        v.press = None; v.send_on_end.remove(from); v.countdown.take_if(|c| c.0 == from);
+        self.voice_mic_end(); rpc(self, json!({"op": "stop", "thread": from})); cx.notify();
+    }
     /// The mic chip: start listening into the open thread, or stop.
     pub fn voice_press(&mut self, cx: &mut Context<Self>) {
         let thread = self.selected.clone(); if thread.is_empty() { return }
         if self.screens.voice.views.get(&thread).map_or(false, |v| v["on"] == true) { self.voice_mic_end(); rpc(self, json!({"op": "stop", "thread": thread})); return }
+        // pressed again while waiting: it does not start after all
+        if self.screens.voice.after.as_ref().is_some_and(|a| a.0 == thread) { self.screens.voice.after = None; self.screens.voice.send_on_end.remove(&thread); return cx.notify() }
+        // another thread is still dictating (or its last words are still coming): it stops, and this one starts when it has
+        if let Some(o) = other_on(&self.screens.voice.views, &thread, self.screens.voice.always) {
+            self.voice_mic_end(); rpc(self, json!({"op": "stop", "thread": o})); self.screens.voice.after = Some((thread, std::time::Instant::now())); return cx.notify()
+        }
         let i = self.input.read(cx); let text = i.content.to_string(); let head = i.editor().head(); let caret = text[..head.min(text.len())].chars().count();
         self.screens.voice.marks.insert(thread.clone(), caret); self.screens.voice.cuts.remove(&thread); self.screens.voice.seqs.remove(&thread); self.screens.voice.held.remove(&thread);
         let src = if self.voice_mic_begin() { "client" } else { "hub" };
@@ -423,6 +455,31 @@ mod tests {
             assert_eq!(runb(c["text"].as_str().unwrap(), u(&c["mark"]), u(&e["del"]), e["ins"].as_str().unwrap(), u(&e["adv"]), u(&e["to"]), e["back"].as_u64().unwrap_or(0) as usize), (w["text"].as_str().unwrap().to_string(), u(&w["mark"]), u(&w["caret"])), "{}", c["name"]);
         }
         for c in f["shift"].as_array().unwrap() { assert_eq!(shift(c["old"].as_str().unwrap(), c["new"].as_str().unwrap(), u(&c["mark"])), u(&c["want"]), "{}", c["name"]); }
+    }
+    fn views(on: &[&str], off: &[&str]) -> HashMap<String, Value> { on.iter().map(|t| (t.to_string(), json!({"on": true}))).chain(off.iter().map(|t| (t.to_string(), json!({"on": false})))).collect() }
+    #[test] fn opening_another_thread_stops_dictation_in_the_one_left() {
+        let v = views(&["a"], &["b"]);
+        assert!(stops_on_leave(&v, "a", "b", false), "dictating in A, B opens: A stops");
+        assert!(!stops_on_leave(&v, "a", "a", false), "the same thread again: it goes on");
+        assert!(!stops_on_leave(&v, "b", "a", false), "B was not dictating: nothing to stop");
+        assert!(!stops_on_leave(&v, "a", "b", true), "always on follows the open thread instead");
+        assert!(!stops_on_leave(&v, "", "b", false));
+        assert!(!stops_on_leave(&views(&[], &["a"]), "a", "b", false), "A already ended");
+    }
+    #[test] fn the_mic_in_the_new_thread_waits_for_the_old_one_to_end_then_starts_there() {
+        // A is still ending (its strip is on) when the mic is pressed in B: A is stopped, B waits
+        let mut v = views(&["a"], &[]);
+        assert_eq!(other_on(&v, "b", false), Some("a".into()));
+        assert_eq!(other_on(&v, "a", false), None, "its own thread is a stop, not this");
+        assert_eq!(other_on(&v, "b", true), None, "always on: left to the hub");
+        let after = ("b".to_string(), std::time::Instant::now());
+        assert!(!due(Some(&after), &v, "b"), "A has not ended yet");
+        v.insert("a".into(), json!({"on": false}));
+        assert!(due(Some(&after), &v, "b"), "A ended: B starts, in B");
+        assert!(!due(Some(&after), &v, "c"), "C opened meanwhile: nothing starts there");
+        assert!(!due(None, &v, "b"), "no press waiting: nothing starts by itself");
+        let old = ("b".to_string(), std::time::Instant::now() - AFTER - std::time::Duration::from_millis(1));
+        assert!(!due(Some(&old), &v, "b"), "a press long ago is forgotten");
     }
     #[test] fn a_mark_past_the_end_is_the_end() { assert_eq!(run("ab", 9, 3, "c", 1, 1), ("abc".into(), 3, 3)); }
     #[test] fn typing_before_the_mark_moves_it_and_after_it_does_not() {

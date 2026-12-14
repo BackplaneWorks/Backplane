@@ -353,6 +353,13 @@ draw: the strip's one word, the note, the fixes, the word to clarify), `level`
 (0..100, four times a second), `edit` and `draft`. Nothing is sent to the agent
 until the person sends it. The session ends with its client.
 
+Opening another thread stops the session in the one left (desktop: `voice_leave`;
+always on is not stopped, it follows the open thread). The last words still go
+into that thread's kept draft, never into the box now on screen; nothing is sent
+and nothing starts in the new thread. The hub has one session at a time, so a
+mic pressed in the new thread while the old one is still ending stops that one
+and starts once its strip goes off (within 8 s; pressed again, it does not).
+
 Each segment goes into the draft where the caret was and reads on from what is
 there (`words::put`): a space before it unless the draft ends in a space, a new
 line or a bracket, one after it when a word follows. Mid-sentence, its first
