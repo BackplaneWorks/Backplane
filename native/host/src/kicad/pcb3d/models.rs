@@ -27,9 +27,10 @@ const ROUNDS: usize = 5;
 
 // ---------- Env and resolution ----------
 
-/// The variables a model path is expanded with.
+/// The variables a model path is expanded with, plus all discovered KiCad 3D model root directories
+/// (so models installed in a secondary KiCad version dir still resolve if the primary lacks them).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Env { vars: BTreeMap<String, String> }
+pub struct Env { vars: BTreeMap<String, String>, extra_3d_dirs: Vec<PathBuf> }
 
 fn is_model_var(n: &str) -> Option<u32> {
     let rest = n.strip_prefix("KICAD")?.strip_suffix("_3DMODEL_DIR")?;
@@ -59,6 +60,23 @@ impl Env {
             "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/share/kicad/3dmodels", "/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels",
             "/Applications/KiCad.app/Contents/SharedSupport/3dmodels"].iter().map(PathBuf::from).collect();
         if !home.is_empty() { dirs.push(PathBuf::from(&home).join(".local/share/flatpak/app/org.kicad.KiCad/current/active/files/share/kicad/3dmodels")) }
+        #[cfg(windows)]
+        {
+            let mut win_dirs: Vec<(Vec<u64>, PathBuf)> = vec![];
+            for env_var in ["ProgramFiles", "ProgramW6432"] {
+                if let Some(root) = std::env::var_os(env_var) {
+                    let kicad = PathBuf::from(root).join("KiCad");
+                    for e in std::fs::read_dir(&kicad).into_iter().flatten().flatten() {
+                        let d = e.path().join("share").join("kicad").join("3dmodels");
+                        if d.is_dir() { win_dirs.push((version_key(&e.file_name().to_string_lossy()), d)) }
+                    }
+                    let flat = kicad.join("share").join("kicad").join("3dmodels");
+                    if flat.is_dir() { win_dirs.push((vec![0], flat)) }
+                }
+            }
+            win_dirs.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, d) in win_dirs { dirs.push(d); }
+        }
         if let Some(c) = kicad_cli.and_then(|c| c.parent()) { dirs.insert(0, c.join("..").join("share").join("kicad").join("3dmodels")) }
         Env::build(std::env::vars().collect(), &roots, &dirs, prefer.as_deref())
     }
@@ -82,12 +100,31 @@ impl Env {
                 if let Some(s) = v.as_str() { if !s.is_empty() { vars.entry(k.clone()).or_insert_with(|| s.to_string()); } }
             }
         }
-        if let Some(d) = dirs.iter().find(|d| d.is_dir()) {
+        let mut extra_3d_dirs: Vec<PathBuf> = vec![];
+        for d in dirs.iter().filter(|d| d.is_dir()) {
+            if !extra_3d_dirs.contains(d) { extra_3d_dirs.push(d.clone()); }
+        }
+        if let Some(d) = extra_3d_dirs.first() {
             let d = d.to_string_lossy().into_owned();
             for n in 6..=10 { vars.entry(format!("KICAD{n}_3DMODEL_DIR")).or_insert_with(|| d.clone()); }
             vars.entry("KISYS3DMOD".into()).or_insert(d);
         }
-        Env { vars }
+        Env { vars, extra_3d_dirs }
+    }
+    /// All distinct existing 3D model root dirs (explicit `KICAD*_3DMODEL_DIR` vars + all discovered system dirs).
+    fn all_3d_dirs(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = vec![];
+        let mut push = |p: PathBuf| {
+            if !p.as_os_str().is_empty() && p.is_dir() && !out.contains(&p) { out.push(p); }
+        };
+        let mut kv: Vec<(u32, &str)> = self.vars.iter()
+            .filter_map(|(k, v)| (!v.is_empty()).then(|| is_model_var(k).map(|n| (n, v.as_str()))).flatten())
+            .collect();
+        kv.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_, v) in kv { push(PathBuf::from(v)); }
+        if let Some(v) = self.vars.get("KISYS3DMOD").filter(|v| !v.is_empty()) { push(PathBuf::from(v)); }
+        for d in &self.extra_3d_dirs { push(d.clone()); }
+        out
     }
 }
 
@@ -110,20 +147,240 @@ fn expand_at(raw: &str, board_dir: &Path, env: &Env, depth: u8) -> Option<String
     Some(out)
 }
 
+fn check_model_file(c: &Path) -> Option<PathBuf> {
+    if is_wrl(c) {
+        for e in ["step", "stp", "STEP", "STP"] {
+            let s = c.with_extension(e);
+            if s.is_file() { return Some(s) }
+        }
+    }
+    if c.is_file() { return Some(c.to_path_buf()) }
+    None
+}
+
+/// Extract the relative tail after a `${KICADn_3DMODEL_DIR}/` or `${KISYS3DMOD}/` prefix, if present.
+fn strip_kicad_3d_var(raw: &str) -> Option<&str> {
+    let rest = raw.strip_prefix("${").or_else(|| raw.strip_prefix("$("))?;
+    let end = rest.find(['}', ')'])?;
+    let var = &rest[..end];
+    if is_model_var(var).is_none() && var != "KISYS3DMOD" { return None }
+    let tail = rest[end + 1..].trim_start_matches(['/', '\\']);
+    (!tail.is_empty()).then_some(tail)
+}
+
+/// When a board moved deeper into versioned subfolders (e.g. `hardware/v5/wearable/native`), a `${KIPRJMOD}/../../libraries/...`
+/// reference may be off by 1–2 parent levels. Probe up to 4 ancestors above `board_dir` for the same tail path.
+fn probe_moved_project_rel(raw: &str, board_dir: &Path) -> Option<PathBuf> {
+    let after_var = raw.strip_prefix("${KIPRJMOD}")
+        .or_else(|| raw.strip_prefix("$(KIPRJMOD)"))
+        .map(|s| s.trim_start_matches(['/', '\\']))
+        .unwrap_or(raw);
+    let mut tail = after_var;
+    let mut ups = 0usize;
+    while let Some(r) = tail.strip_prefix("../").or_else(|| tail.strip_prefix("..\\")) {
+        tail = r;
+        ups += 1;
+    }
+    if ups == 0 || tail.is_empty() { return None }
+    let mut cur = board_dir;
+    for _ in 0..5 {
+        let Some(parent) = cur.parent() else { break };
+        cur = parent;
+        if let Some(hit) = check_model_file(&cur.join(tail)) { return Some(hit) }
+    }
+    None
+}
+
+/// Parse strict KiCad SMD package dimensional signature `(pins, body_wx_h, pitch)` from a stem like
+/// `HVQFN-40-1EP_6x6mm_P0.5mm_EP4.1x4.1mm` or `Texas_X2SON-4_1x1mm_P0.65mm`.
+fn pkg_dim_sig(stem: &str) -> Option<(u32, String, String)> {
+    let mut pins: Option<u32> = None;
+    let mut dims: Option<String> = None;
+    let mut pitch: Option<String> = None;
+    for tok in stem.split('_') {
+        let low = tok.to_ascii_lowercase();
+        if dims.is_none() && low.ends_with("mm") && low.contains('x') && !low.starts_with("ep") && !low.starts_with('p') {
+            let core = low.trim_end_matches("mm");
+            if let Some((a, b)) = core.split_once('x') {
+                if !a.is_empty() && !b.is_empty()
+                    && a.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+                    && b.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+                {
+                    dims = Some(format!("{a}x{b}mm"));
+                    continue;
+                }
+            }
+        }
+        if pitch.is_none() && low.starts_with('p') && low.ends_with("mm") && low.len() > 3 {
+            let core = &low[1..low.len() - 2];
+            if core.bytes().all(|c| c.is_ascii_digit() || c == b'.') {
+                pitch = Some(format!("p{core}mm"));
+                continue;
+            }
+        }
+        if pins.is_none() {
+            // e.g. HVQFN-40-1EP, QFN-40, UDFN-4-1EP, X2SON-4, UQFN-16
+            let segs: Vec<&str> = tok.split('-').collect();
+            for s in segs.iter().skip(1) {
+                if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(n) = s.parse::<u32>() {
+                        if (2..=512).contains(&n) { pins = Some(n); break }
+                    }
+                }
+            }
+        }
+    }
+    Some((pins?, dims?, pitch?))
+}
+
+/// Safe exact-dimension fallback inside standard KiCad `*.3dshapes` folders: when a footprint asks for e.g.
+/// `Package_DFN_QFN.3dshapes/HVQFN-40-1EP_6x6mm_P0.5mm_EP4.1x4.1mm.step`, match a sibling `.step`/`.stp` in the same
+/// library (or paired leadless `Package_DFN_QFN` <-> `Package_SON`) with identical `(pins, WxHmm, pitch)`.
+fn match_exact_dim_in_3dshapes(target: &Path) -> Option<PathBuf> {
+    let dir = target.parent()?;
+    let dir_name = dir.file_name()?.to_str()?;
+    if !dir_name.to_ascii_lowercase().ends_with(".3dshapes") { return None }
+    let stem = target.file_stem()?.to_str()?;
+    let want = pkg_dim_sig(stem)?;
+    let mut search_dirs = vec![];
+    if dir.is_dir() { search_dirs.push(dir.to_path_buf()); }
+    if let Some(root) = dir.parent() {
+        let pair = match dir_name {
+            "Package_DFN_QFN.3dshapes" => Some("Package_SON.3dshapes"),
+            "Package_SON.3dshapes" => Some("Package_DFN_QFN.3dshapes"),
+            _ => None,
+        };
+        if let Some(p) = pair {
+            let d = root.join(p);
+            if d.is_dir() { search_dirs.push(d); }
+        }
+    }
+    let want_ep = stem.to_ascii_lowercase().contains("-1ep") || stem.to_ascii_lowercase().contains("_ep");
+    let mut best: Option<(u8, PathBuf)> = None;
+    for d in search_dirs {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_file() { continue }
+            let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+            let ext_rank = match ext.as_str() { "step" | "stp" => 2u8, "wrl" => 1u8, _ => continue };
+            let Some(cs) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+            if pkg_dim_sig(cs).as_ref() != Some(&want) { continue }
+            let cs_low = cs.to_ascii_lowercase();
+            let ep_bonus = u8::from((cs_low.contains("-1ep") || cs_low.contains("_ep")) == want_ep);
+            let same_dir_bonus = u8::from(d == dir);
+            let score = (same_dir_bonus << 2) | (ext_rank << 1) | ep_bonus;
+            if best.as_ref().map_or(true, |(bs, bp)| score > *bs || (score == *bs && p < *bp)) {
+                best = Some((score, p));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Safe family fallback for standard horizontal USB-C receptacles in `Connector_USB.3dshapes`
+/// (e.g. `USB_C_Receptacle_HRO_TYPE-C-31-M-12.step` -> `USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal.step`).
+fn match_usbc_in_3dshapes(target: &Path) -> Option<PathBuf> {
+    let dir = target.parent()?;
+    if !dir.is_dir() || !dir.file_name()?.to_str()?.eq_ignore_ascii_case("Connector_USB.3dshapes") { return None }
+    let stem = target.file_stem()?.to_str()?;
+    let low = stem.to_ascii_lowercase();
+    if !low.starts_with("usb_c_receptacle_") || low.contains("vertical") || low.contains("midmnt") { return None }
+    let Ok(rd) = std::fs::read_dir(dir) else { return None };
+    let mut best: Option<(u8, PathBuf)> = None;
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_file() { continue }
+        let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext_rank = match ext.as_str() { "step" | "stp" => 2u8, "wrl" => 1u8, _ => continue };
+        let Some(cs) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+        let cl = cs.to_ascii_lowercase();
+        if !cl.starts_with("usb_c_receptacle_") || cl.contains("vertical") || cl.contains("midmnt") { continue }
+        let kind_rank = if cl.contains("16p") && cl.contains("horizontal") { 3u8 }
+            else if cl.contains("horizontal") { 2u8 }
+            else if cl.contains("usb4085") { 1u8 }
+            else { 0u8 };
+        let score = (ext_rank << 3) | kind_rank;
+        if best.as_ref().map_or(true, |(bs, bp)| score > *bs || (score == *bs && p < *bp)) {
+            best = Some((score, p));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
 /// A model reference to the file to convert: variables expanded, a relative path from the board's folder (else under the 3D model dir),
 /// a STEP of the same stem preferred over a `.wrl` (as kicad-cli's `--subst-models`), else the file as named. None: no such file.
 pub fn resolve(raw: &str, board_dir: &Path, env: &Env) -> Option<PathBuf> {
-    let s = expand(raw.trim(), board_dir, env)?;
+    let raw = raw.trim();
+    let s = expand(raw, board_dir, env)?;
     if s.is_empty() { return None }
     let p = PathBuf::from(&s);
     let mut cands = vec![];
-    if p.is_absolute() { cands.push(p) } else {
+    if p.is_absolute() { cands.push(p.clone()) } else {
         cands.push(board_dir.join(&p));
         if let Some(m) = env.get("KICAD10_3DMODEL_DIR") { cands.push(Path::new(m).join(&p)) }
     }
-    for c in cands {
-        if is_wrl(&c) { for e in ["step", "stp", "STEP", "STP"] { let s = c.with_extension(e); if s.is_file() { return Some(s) } } }
-        if c.is_file() { return Some(c) }
+    // Also check secondary installed KiCad 3dmodels roots if the reference uses a KiCad 3D var or relative library path.
+    let lib_tail = strip_kicad_3d_var(raw).map(PathBuf::from).or_else(|| (!p.is_absolute()).then(|| p.clone()));
+    if let Some(tail) = &lib_tail {
+        for d in env.all_3d_dirs() {
+            let cand = d.join(tail);
+            if !cands.contains(&cand) { cands.push(cand); }
+        }
+    }
+    for c in &cands {
+        if let Some(hit) = check_model_file(c) { return Some(hit) }
+    }
+    if let Some(hit) = probe_moved_project_rel(raw, board_dir) { return Some(hit) }
+    for c in &cands {
+        if let Some(hit) = match_exact_dim_in_3dshapes(c).or_else(|| match_usbc_in_3dshapes(c)).or_else(|| match_micro_smd_alias(c, env)) { return Some(hit) }
+    }
+    None
+}
+/// Safe alias for ultra-compact 1.0x0.6mm DFN1006 / SOT-883 / DPY0002A packages whose KiCad 10 3D body lives under `Diode_SMD.3dshapes/D_SOD-882.step`.
+fn match_micro_smd_alias(target: &Path, env: &Env) -> Option<PathBuf> {
+    let stem = target.file_stem()?.to_str()?.to_ascii_lowercase();
+    let is_1006 = stem == "sot-883"
+        || stem.starts_with("sot-883_")
+        || stem.contains("dfn1006")
+        || stem.contains("dpy0002a")
+        || stem.contains("sod-882")
+        || stem.contains("sod882");
+    if !is_1006 { return None }
+    for root in env.all_3d_dirs() {
+        if let Some(hit) = check_model_file(&root.join("Diode_SMD.3dshapes").join("D_SOD-882.step")) {
+            return Some(hit);
+        }
+    }
+    None
+}
+/// Safe fallback inference for common standard SMD footprints that carry no `(model ...)` tag at all
+/// (e.g. custom library copies of SOD-882/DFN1006 diodes, 3225/2016 SMD crystals, 2x3mm DFN-8 chargers, 0402 LEDs, tactile switches).
+/// Returns `(resolved_step_path, extra_rotate_deg)` only when the corresponding KiCad 3D STEP file exists on disk.
+pub fn infer_footprint_model(fp_name: &str, reference: &str, value: &str, env: &Env) -> Option<(PathBuf, [f64; 3])> {
+    let fp = fp_name.to_ascii_lowercase();
+    let val = value.to_ascii_lowercase();
+    let r = reference.trim();
+    let prefix: String = r.bytes().take_while(|b| b.is_ascii_alphabetic()).map(|b| (b as char).to_ascii_uppercase()).collect();
+    let rel: &str = if fp.contains("sod882") || fp.contains("sod-882") || fp.contains("dfn1006") || fp.contains("ptvs5v5d1blyl") || val.contains("ptvs5v5d1blyl") {
+        "Diode_SMD.3dshapes/D_SOD-882.step"
+    } else if matches!(prefix.as_str(), "Y" | "X" | "XT") && (fp.contains("abm8") || fp.contains("3225")) {
+        "Crystal.3dshapes/Crystal_SMD_3225-4Pin_3.2x2.5mm.step"
+    } else if matches!(prefix.as_str(), "Y" | "X" | "XT") && (fp.contains("abm12") || fp.contains("2016")) {
+        "Crystal.3dshapes/Crystal_SMD_2016-4Pin_2.0x1.6mm.step"
+    } else if matches!(prefix.as_str(), "U" | "IC") && (fp.contains("mcp73832_mc") || (fp.contains("dfn-8") && fp.contains("2x3"))) {
+        "Package_DFN_QFN.3dshapes/DFN-8-1EP_2x3mm_P0.5mm_EP0.61x2.2mm.step"
+    } else if matches!(prefix.as_str(), "D" | "LED") && (fp.contains("xl-0401") || fp.contains("led_0402")) {
+        "LED_SMD.3dshapes/LED_0402_1005Metric.step"
+    } else if prefix == "SW" && (fp.contains("evqp7") || fp.contains("evqpu")) {
+        "Button_Switch_SMD.3dshapes/Panasonic_EVQPUJ_EVQPUA.step"
+    } else {
+        return None;
+    };
+    for root in env.all_3d_dirs() {
+        if let Some(hit) = check_model_file(&root.join(rel)) {
+            return Some((hit, [0.0, 0.0, 0.0]));
+        }
     }
     None
 }
@@ -164,7 +421,7 @@ pub fn embedded(bytes: &[u8], dir: &Path) -> HashMap<String, PathBuf> {
             } else { packed };
             let _ = std::fs::create_dir_all(dir);
             let tmp = dir.join(format!(".{}.{}.part", file.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
-            if std::fs::write(&tmp, &data).is_err() || std::fs::rename(&tmp, &file).is_err() { let _ = std::fs::remove_file(&tmp); continue }
+            if std::fs::write(&tmp, &data).is_err() || crate::plat::fs::rename(&tmp, &file).is_err() { let _ = std::fs::remove_file(&tmp); continue }
         }
         out.insert(name.to_string(), file);
     }
@@ -372,10 +629,25 @@ fn run(opts: Opts, cache: &Cache, mut misses: Vec<Job>, tools: &[Mesher], stop: 
 }
 
 fn nice_cmd(program: &str, nice: i32) -> std::process::Command {
-    let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "nice");
-    c.args(["-n", &nice.clamp(0, 19).to_string(), program]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).current_dir("/");
-    // a group of its own: FreeCAD's AppImage forks a helper that holds its FUSE mount, and a stop must take that down too (`end`)
-    #[cfg(unix)] { use std::os::unix::process::CommandExt; c.process_group(0); }
+    #[cfg(unix)]
+    let mut c = {
+        use std::os::unix::process::CommandExt;
+        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "nice");
+        c.args(["-n", &nice.clamp(0, 19).to_string(), program]);
+        // a group of its own: FreeCAD's AppImage forks a helper that holds its FUSE mount, and a stop must take that down too (`end`)
+        c.process_group(0);
+        c
+    };
+    #[cfg(windows)]
+    let mut c = {
+        use std::os::windows::process::CommandExt;
+        const BELOW_NORMAL: u32 = 0x0000_4000;
+        let _ = nice;
+        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, program);
+        c.creation_flags(crate::plat::proc::NO_WINDOW | BELOW_NORMAL);
+        c
+    };
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).current_dir(std::path::MAIN_SEPARATOR_STR);
     c
 }
 /// A worker ended: first left to exit by itself (it may be writing its last model), then its whole group asked to stop, then made to.
@@ -695,6 +967,38 @@ mod tests {
         assert_eq!(resolve("${KICAD10_3DMODEL_DIR}/a.3dshapes/r.step", &board, &old), Some(lib.join("a.3dshapes/r.step")), "another version's dir stands in");
         let _ = std::fs::remove_dir_all(&d);
     }
+    #[test] fn resolve_finds_moved_project_models_secondary_dirs_and_exact_dim_packages() {
+        let d = dir("smartres");
+        let lib10 = d.join("kicad10/3dmodels");
+        let lib9 = d.join("kicad9/3dmodels");
+        let board = d.join("hardware/v5/wearable/native");
+        std::fs::create_dir_all(&board).unwrap();
+
+        // 1) Moved/versioned board: ${KIPRJMOD}/../../libraries/3d/X.step actually sits one level up at hardware/libraries/3d/X.step
+        let imu = d.join("hardware/libraries/3d/LSM6DSV16X_PLACEHOLDER.step");
+        touch(&imu);
+        // 2) Secondary KiCad 3dmodels root holds a file absent from primary
+        let legacy = lib9.join("Legacy.3dshapes/Part.step");
+        touch(&legacy);
+        // 3) Exact-dimension same-library & paired QFN/SON package match
+        let qfn40 = lib10.join("Package_DFN_QFN.3dshapes/QFN-40-1EP_6x6mm_P0.5mm_EP4.6x4.6mm.step");
+        let udfn4 = lib10.join("Package_DFN_QFN.3dshapes/UDFN-4-1EP_1x1mm_P0.65mm_EP0.48x0.48mm.step");
+        let other = lib10.join("Package_DFN_QFN.3dshapes/QFN-32-1EP_5x5mm_P0.5mm.step");
+        touch(&qfn40); touch(&udfn4); touch(&other);
+
+        let env = Env::build(vec![], &[], &[lib10.clone(), lib9.clone()], None);
+        assert_eq!(resolve("${KIPRJMOD}/../../libraries/3d/LSM6DSV16X_PLACEHOLDER.step", &board, &env), Some(imu));
+        assert_eq!(resolve("${KICAD10_3DMODEL_DIR}/Legacy.3dshapes/Part.step", &board, &env), Some(legacy));
+        assert_eq!(resolve("${KICAD10_3DMODEL_DIR}/Package_DFN_QFN.3dshapes/HVQFN-40-1EP_6x6mm_P0.5mm_EP4.1x4.1mm.step", &board, &env), Some(qfn40));
+        assert_eq!(resolve("${KICAD10_3DMODEL_DIR}/Package_SON.3dshapes/Texas_X2SON-4_1x1mm_P0.65mm.step", &board, &env), Some(udfn4));
+        // 4) USB-C horizontal receptacle family fallback
+        let usbc = lib10.join("Connector_USB.3dshapes/USB_C_Receptacle_GCT_USB4105-xx-A_16P_TopMnt_Horizontal.step");
+        touch(&usbc);
+        assert_eq!(resolve("${KICAD10_3DMODEL_DIR}/Connector_USB.3dshapes/USB_C_Receptacle_HRO_TYPE-C-31-M-12.step", &board, &env), Some(usbc));
+        // Wrong dimensions must NEVER match another package
+        assert_eq!(resolve("${KICAD10_3DMODEL_DIR}/Package_DFN_QFN.3dshapes/UQFN-16_1.8x2.6mm_P0.4mm.step", &board, &env), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
     #[test] fn env_layers_process_then_kicad_common_then_defaults() {
         let d = dir("env"); let cfg = d.join("kicad"); let m = d.join("models"); std::fs::create_dir_all(&m).unwrap();
         for (v, val) in [("9.0", "/old"), ("10.0", "/new")] {
@@ -916,6 +1220,32 @@ mod tests {
         let t1 = Instant::now(); let n = Mutex::new(0);
         convert(&c, jobs, &tools, &AtomicBool::new(false), |_, r| { assert!(r.is_ok()); *n.lock().unwrap() += 1 });
         eprintln!("warm {:.3}s", secs(t1)); assert_eq!(*n.lock().unwrap(), 4);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn infer_footprint_model_maps_common_unmodeled_smd_packages() {
+        let d = dir("infer-fp");
+        let diode = d.join("Diode_SMD.3dshapes/D_SOD-882.step");
+        let xtal3225 = d.join("Crystal.3dshapes/Crystal_SMD_3225-4Pin_3.2x2.5mm.step");
+        let xtal2016 = d.join("Crystal.3dshapes/Crystal_SMD_2016-4Pin_2.0x1.6mm.step");
+        let dfn8 = d.join("Package_DFN_QFN.3dshapes/DFN-8-1EP_2x3mm_P0.5mm_EP0.61x2.2mm.step");
+        let led0402 = d.join("LED_SMD.3dshapes/LED_0402_1005Metric.step");
+        let sw = d.join("Button_Switch_SMD.3dshapes/Panasonic_EVQPUJ_EVQPUA.step");
+        for f in [&diode, &xtal3225, &xtal2016, &dfn8, &led0402, &sw] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, b"ISO-10303-21;").unwrap();
+        }
+        let mut env = Env::default();
+        env.vars.insert("KICAD10_3DMODEL_DIR".into(), d.to_string_lossy().into_owned());
+        assert_eq!(infer_footprint_model("ultralift:SOD882_K1", "D10", "BAT54L", &env).unwrap().0, diode);
+        assert_eq!(infer_footprint_model("ultralift:PTVS5V5D1BLYL", "D1", "PTVS5V5D1BLYL", &env).unwrap().0, diode);
+        assert_eq!(infer_footprint_model("ultralift:ABM8-272-T3", "Y1", "12MHz", &env).unwrap().0, xtal3225);
+        assert_eq!(infer_footprint_model("ultralift:ABM12_117", "Y2", "27.12MHz", &env).unwrap().0, xtal2016);
+        assert_eq!(infer_footprint_model("ultralift:MCP73832_MC", "U1", "MCP73832", &env).unwrap().0, dfn8);
+        assert_eq!(infer_footprint_model("ultralift:XL-0401SURC", "D4", "Red", &env).unwrap().0, led0402);
+        assert_eq!(infer_footprint_model("ultralift:EVQP7M01P", "SW1", "BOOTSEL", &env).unwrap().0, sw);
+        assert!(infer_footprint_model("ultralift:V8_Probe_D1", "TP4", "VBUS", &env).is_none());
         let _ = std::fs::remove_dir_all(&d);
     }
 

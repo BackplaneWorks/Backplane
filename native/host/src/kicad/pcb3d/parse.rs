@@ -147,8 +147,15 @@ fn norm_deg(a: f64) -> f64 { a - 360.0 * ((a + 179.999) / 360.0).floor() }
 /// Text as strokes (the 2D reader's rules: hide flags, the keep-upright turn of footprint text, justification, mirror).
 fn draw(acc: &mut Acc, s: &str, p: P2, a: f64, x: &Sx, up: bool) {
     let layer = x.get("layer");
-    if s.is_empty() || flag(x, "hide") || flag(x.get("effects"), "hide") || !Acc::wants(layer.arg(0)) || layer.args().iter().any(|c| c.text() == "knockout") { return }
-    let (fx, ly) = (x.get("effects"), layer.arg(0));
+    let ly = layer.arg(0);
+    // Footprint text (Reference, Value, Datasheet URLs, Descriptions) on Fab/CrtYd is NOT physical body geometry
+    // and must never inflate `fp.fab` or `fp.courtyard` bounding boxes into oversized fallback bricks.
+    if s.is_empty() || flag(x, "hide") || flag(x.get("effects"), "hide")
+        || !Acc::wants(ly)
+        || matches!(ly, "F.Fab" | "B.Fab" | "F.CrtYd" | "B.CrtYd")
+        || layer.args().iter().any(|c| c.text() == "knockout")
+    { return }
+    let fx = x.get("effects");
     let (font, j) = (fx.get("font"), fx.get("justify"));
     let (h, w, th) = (nf(font.get("size"), 0), nf(font.get("size"), 1), nf(font.get("thickness"), 0));
     let pen = if th > 0.0 { th } else { h / 8.0 };

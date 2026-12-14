@@ -704,7 +704,12 @@ impl Plots {
                     let env = pcb3d::models::Env::system((!cli.is_empty()).then(|| std::path::Path::new(&cli)));
                     let dir = pcb3d::stream::board_dir(&abs);
                     let emb = pcb3d::models::embedded(&bytes, &pcb3d::models::Cache::standard().embedded_dir()); // KiCad 9's models inside the board
-                    let p = pcb3d::stream::plan(&made.board, made.seat, &|raw: &str| pcb3d::models::resolve_in(raw, &dir, &env, &emb));
+                    let p = pcb3d::stream::plan_with_infer(
+                        &made.board,
+                        made.seat,
+                        &|raw: &str| pcb3d::models::resolve_in(raw, &dir, &env, &emb),
+                        &|fp| pcb3d::models::infer_footprint_model(&fp.name, &fp.reference, &fp.value, &env),
+                    );
                     plotgen::write_infos(&infos.to_string_lossy(), &pcb3d::stream::note(&made.board, &p));
                     Some(Arc::new((p, tris)))
                 };
