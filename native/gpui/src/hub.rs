@@ -1046,6 +1046,10 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                                     let hashes = crate::screens::plot::kept_chunk_hashes();
                                     if let Some(obj) = request["p"].as_object_mut() { obj.insert("keptChunks".into(), json!(hashes)); }
                                 }
+                                if request["p"]["force"] != true && request["p"].get("keptModels").is_none() {
+                                    let models = crate::screens::kept_models();
+                                    if let Some(obj) = request["p"].as_object_mut() { obj.insert("keptModels".into(), json!(models)); }
+                                }
                             }
                             v.outgoing.insert(rpc_id,method=="view.action"&&is_post(&m));insert_bounded(&mut v.rpc_names,64,rpc_id,m.clone());
                             // The send action's canonical command is named by the hub; ACK all sends from this action.

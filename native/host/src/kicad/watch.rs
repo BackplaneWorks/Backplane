@@ -116,7 +116,22 @@ fn own_file(kind: u32, root: &str) -> String { let f = project::read(root); if k
 /// `mech_warming`: the projects whose Mech parts are being meshed ahead (warm_mech)
 /// `waiting`: the clients whose view shows "no board/schematic yet", `wait_busy` while their projects are being looked at
 /// `warming`: each board's prewarm converting now, by its file: its stop, set when the board's 3D view starts its own parts (start_parts)
-struct State { srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, client_kept_chunks: HashMap<u64, std::collections::HashSet<u64>>, sets: HashMap<u64, Option<String>>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, wait_busy: bool, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, String>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
+struct State { srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, client_kept_chunks: HashMap<u64, std::collections::HashSet<u64>>, sets: HashMap<u64, Option<String>>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, wait_busy: bool, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, String>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
+
+/// How many 3D models one client stopped watching are remembered as sent (a thread switched away from and back to: the desktop keeps a few).
+pub const LEFT_MODELS: usize = 4;
+/// The models of `had` this client stopped watching are remembered as sent, the oldest past LEFT_MODELS forgotten.
+fn leave_models(left: &mut Vec<(String, Vec<u8>, usize)>, had: Vec<(String, Vec<u8>, usize)>) {
+    for h in had { left.retain(|l| l.0 != h.0); left.push(h); }
+    let over = left.len().saturating_sub(LEFT_MODELS); left.drain(..over);
+}
+/// What this client was sent of `ky` before it stopped watching it, taken up again when the client still holds that model (`holds`) and the
+/// source's model is still the one sent (`now`: its current mesh, None when none is made yet: sent again). Else nothing: everything is sent.
+fn take_left(left: &mut Vec<(String, Vec<u8>, usize)>, ky: &str, holds: bool, now: Option<&[u8]>) -> Option<(Vec<u8>, usize)> {
+    let i = left.iter().position(|l| l.0 == ky)?;
+    let (_, mesh, parts_at) = left.remove(i);
+    (holds && now == Some(mesh.as_slice())).then_some((mesh, parts_at))
+}
 
 /// The most distinct sources one client's `kicad.watch.set` holds.
 pub const MAX_WATCH_SOURCES: usize = 12;
@@ -225,6 +240,11 @@ impl Plots {
     /// watches the board's plot beside the model. `kept` names the model the client has cached: its key ("" for any of this view's) and id (0: none).
     /// Returns the keys of the plots this view shows, so a client can drop what arrives late for the view it left.
     pub fn watch(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, kind: Option<u32>, root: &str, path: &str, tree: &str, kept: (&str, u64), force: bool) -> Vec<String> {
+        self.watch_holding(hub, client, kind, root, path, tree, kept, force, &[])
+    }
+    /// `watch`, with the 3D sources the client says it still holds the models of (`keptModels`): one it was sent before it watched another is
+    /// not sent again (its parts neither), while the hub's model is the one it was sent.
+    pub fn watch_holding(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, kind: Option<u32>, root: &str, path: &str, tree: &str, kept: (&str, u64), force: bool, holds: &[String]) -> Vec<String> {
         if !root.is_empty() { crate::present::viewer::refresh_gerber_sets_for_root(root); }
         // A connection that holds a layout's set (`watch_set`) keeps it: a plain watch of this thread (the desktop's follow of a Mech key, a page's own) is
         // folded in as one more member and never drops a sibling, a plain stop is ignored; only the presenter's own leave (`release_set`, before it) clears the set.
@@ -257,7 +277,11 @@ impl Plots {
           let mut had: Vec<(String, Vec<u8>, usize)> = if fold { vec![] } else if force { st.subs.remove(&client); vec![] } else { st.subs.remove(&client).unwrap_or_default().into_iter().filter(|s| !s.mesh.is_empty()).map(|s| (s.key, s.mesh, s.parts_at)).collect() };
           for (i, (k, ky, f)) in views.into_iter().enumerate() {
               let carries = !force && i == 0 && !solid_kind(k);
-              let (mesh, parts_at) = had.iter().position(|h| h.0 == ky).map(|i| { let h = had.swap_remove(i); (h.1, h.2) }).unwrap_or_default();
+              let (mesh, parts_at) = had.iter().position(|h| h.0 == ky).map(|i| { let h = had.swap_remove(i); (h.1, h.2) })
+                  .or_else(|| { if force || !solid_kind(k) { return None }
+                      let now = st.srcs.get(&ky).and_then(|s| s.plot.as_ref()).and_then(|p| p.solid.as_ref()).map(|so| so.d.clone());
+                      st.left.get_mut(&client).and_then(|l| take_left(l, &ky, holds.iter().any(|h| *h == ky), now.as_deref())) })
+                  .unwrap_or_default();
               let held_already = fold && st.subs.get(&client).is_some_and(|v| v.iter().any(|s| s.key == ky));
               let room = st.subs.get(&client).map_or(0, |v| v.len()) < MAX_WATCH_SOURCES;
               let (kc, wch) = if force { (Default::default(), false) } else { (st.client_kept_chunks.get(&client).cloned().unwrap_or_default(), true) };
@@ -271,6 +295,8 @@ impl Plots {
               else if !s.busy && !super::tscircuit::is_source(&s.file) && !is_version(&s.file) && s.stamp.as_ref() != Some(&stamp_in(&s.file, rt)) { s.plot = None } // Pv.fresh: a plot of an older file is not sent
               todo.push(ky);
           }
+          // the models this client stopped watching (another thread's page): remembered as sent, for when it comes back to them
+          if !had.is_empty() { leave_models(st.left.entry(client).or_default(), had); }
           self.gc(&mut st);
           if !st.polling { st.polling = true; let me = self.clone(); let hub = hub.clone(); tokio::spawn(async move { me.poll(hub).await }); } }
         for ky in todo { self.fan_one(hub, &ky, Some(client)) }
@@ -412,9 +438,9 @@ impl Plots {
     /// and parts again (`kept` still names a model it has). A phone drops the last view's model and parts when it switches views; the hub
     /// keeping them as sent left Split after 3D (and 3D after Split) on a bare board, or on "Loading 3D" until the board changed.
     /// The sources stay (no gc here): the watch that follows takes them up again.
-    pub fn forget(&self, client: u64) { let mut st = self.st.lock().unwrap(); st.subs.remove(&client); st.sets.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); }
+    pub fn forget(&self, client: u64) { let mut st = self.st.lock().unwrap(); st.subs.remove(&client); st.left.remove(&client); st.sets.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); }
     fn drop_subs(&self, client: u64) {
-        let mut st = self.st.lock().unwrap(); st.subs.remove(&client); st.sets.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); st.waiting.remove(&client); self.gc(&mut st);
+        let mut st = self.st.lock().unwrap(); st.subs.remove(&client); st.left.remove(&client); st.sets.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); st.waiting.remove(&client); self.gc(&mut st);
     }
     /// The views waiting for a project's first board or schematic: each whose file is there now is watched as if it had just been opened
     /// (same key, so the client's "none" gives way to the drawing). The folders are read on a blocking thread, one look at a time.
@@ -963,7 +989,7 @@ impl Plots {
             { let mut st = self.st.lock().unwrap();
               // clients that went away
               let gone: Vec<u64> = st.subs.keys().chain(st.waiting.keys()).copied().filter(|c| !hub.is_attached(*c)).collect();
-              for c in gone { st.subs.remove(&c); st.client_kept_chunks.remove(&c); st.sets.remove(&c); st.sheet_sent.retain(|(cl, _), _| *cl != c); st.waiting.remove(&c); }
+              for c in gone { st.subs.remove(&c); st.left.remove(&c); st.client_kept_chunks.remove(&c); st.sets.remove(&c); st.sheet_sent.retain(|(cl, _), _| *cl != c); st.waiting.remove(&c); }
               self.gc(&mut st);
               if st.subs.is_empty() && st.waiting.is_empty() { st.polling = false; return }
               let watched: std::collections::HashSet<String> = st.subs.values().flatten().map(|s| s.key.clone()).collect();
@@ -1172,7 +1198,11 @@ impl RpcHandler for KicadRpc {
                         self.0.set_kept_chunks(who.client, hashes);
                     }
                     let keys = if kind == "split" { self.0.watch_split(hub, who.client, &root, &path, &tree, &board, force) }
-                    else { self.0.watch(hub, who.client, kind_of(&kind), &root, &path, &tree, kept_of(&k), force) };
+                    else {
+                        // keptModels: the 3D sources whose models the client still holds (the desktop's few kept 3D pages)
+                        let holds: Vec<String> = p.get("keptModels").and_then(Value::as_array).into_iter().flatten().take(16).filter_map(|v| v.as_str().map(str::to_string)).collect();
+                        self.0.watch_holding(hub, who.client, kind_of(&kind), &root, &path, &tree, kept_of(&k), force, &holds)
+                    };
                     if crate::session::finish_watch(who.client, ticket, p) { hub.bump_views(); }
                     vec![json!({"t":"reply","id":id,"ok":true,"result":{"keys":keys}})]
                 }
@@ -1262,6 +1292,26 @@ impl RpcHandler for KicadRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A thread switched away from and back to: the 3D model this client was sent is not sent again while the client still holds it and the
+    /// hub's model is the one sent; a client that dropped it, a model made again, or one past LEFT_MODELS is sent whole.
+    #[test] fn a_model_left_by_a_switch_is_not_sent_again_while_the_client_holds_it() {
+        let m = |b: u8| vec![b; 8];
+        let mut left = vec![];
+        leave_models(&mut left, vec![("2|/a|".into(), m(1), 5)]);
+        assert_eq!(take_left(&mut left, "2|/a|", true, Some(&m(1))), Some((m(1), 5)), "held and unchanged: its 5 part frames count as sent");
+        assert!(left.is_empty(), "taken once (it is watched again)");
+        leave_models(&mut left, vec![("2|/a|".into(), m(1), 5)]);
+        assert_eq!(take_left(&mut left, "2|/a|", false, Some(&m(1))), None, "the client let it go: sent again");
+        leave_models(&mut left, vec![("2|/a|".into(), m(1), 5)]);
+        assert_eq!(take_left(&mut left, "2|/a|", true, Some(&m(2))), None, "the board changed meanwhile");
+        leave_models(&mut left, vec![("2|/a|".into(), m(1), 5)]);
+        assert_eq!(take_left(&mut left, "2|/a|", true, None), None, "no model made yet");
+        for i in 0..LEFT_MODELS + 2 { leave_models(&mut left, vec![(format!("2|/m{i}|"), m(i as u8), 0)]); }
+        assert_eq!(left.len(), LEFT_MODELS);
+        assert!(take_left(&mut left, "2|/m0|", true, Some(&m(0))).is_none(), "the oldest went");
+        leave_models(&mut left, vec![(format!("2|/m{}|", LEFT_MODELS + 1), m(9), 3)]);
+        assert_eq!(left.iter().filter(|l| l.0 == format!("2|/m{}|", LEFT_MODELS + 1)).count(), 1, "left again: one record");
+    }
     /// watch.wait.adapt: a change puts the pace back to fast at once; quiet grows it by half up to POLL_MAX; it never dips below fast.
     #[test] fn a_quiet_poll_waits_longer_and_a_change_resets_it() {
         let mut w = POLL_MS;

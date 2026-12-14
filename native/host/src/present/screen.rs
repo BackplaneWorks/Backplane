@@ -2064,6 +2064,8 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         let stayed=text(&session["drafts"],"@view.on")==thread;
         if !stayed && !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("kicad.watch.set"))) {
             if let Some((c,rid))=super::viewer::selection_set(st,hub,&session) { cmds.push(c); session["rid"]=json!(rid); }
+            // a single page (Board, Schematic, 3D...) is watched again too: the connection's one watch was the last thread's
+            else if let Some(o)=super::viewer::selection_watch(tst,hub,&session) { crate::session::patch::merge(&mut session,&o.patch); cmds.extend(o.before); }
         }
         session["drafts"]["@view.on"]=json!(thread);
         // the page on show was watched from a folder the thread's design is no longer shown from (it became a hardware project: viewer::rewatch_moved)

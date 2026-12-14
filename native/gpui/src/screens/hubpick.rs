@@ -66,6 +66,7 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
             this.screens.attacher.target = new_target.clone();
             this.screens.attacher.show("");
             this.screens.browser = None;
+            this.screens.browser_kept.clear();
             this.screens.browser_tabs.clear();
             this.screens.browser_drive.clear();
             this.screens.images = Default::default();

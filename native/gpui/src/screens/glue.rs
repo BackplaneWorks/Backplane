@@ -547,6 +547,7 @@ impl Backplane {
         self.screens.plots.sync_tiles(&thread["viewer"]);
         self.sync_solid_slot();
         self.sync_tile_solids(cx);
+        self.show_kept_plot();
         self.draft_from_hub(cx);
         // the pressed rail kind gives way when the hub marks it (or after PRESS_WAIT): a streamed picture arriving first does not flicker it back
         if let Some(p) = self.screens.rail_pending.clone() {
@@ -645,6 +646,13 @@ impl Backplane {
         }).detach();
     }
 
+    /// The Board or Schematic page on show draws its source's last frame at once when the window holds it (a thread switched back to): the
+    /// hub's frame follows its watch and replaces it. Not under Diff, Gerbers or a layout of tiles (those draw per tile, `frame_for`).
+    fn show_kept_plot(&mut self) {
+        let thread = &self.data["thread"];
+        let v = &thread["viewer"];
+        if let Some(key) = kept_plot_key(v, thread["diff"].is_object()) { self.screens.plot.show_kept(key); }
+    }
     fn sync_solid_slot(&mut self) {
         let thread = &self.data["thread"];
         let viewer = &thread["viewer"];
@@ -673,7 +681,7 @@ impl Backplane {
         let slot = key.unwrap();
         self.screens.solid_order.retain(|key| key != &slot);
         self.screens.solid_order.push_back(slot.clone());
-        while self.screens.solid_order.len() > 2 {
+        while self.screens.solid_order.len() > SOLIDS_KEPT {
             if let Some(i) = self.screens.solid_order.iter().position(|key| Some(key) != self.screens.solid_slot.as_ref() && !self.screens.plots.watches(key)) {
                 let old = self.screens.solid_order.remove(i).unwrap();
                 if let Some(page) = self.screens.solids.remove(&old) { self.screens.retired_solids.push(page); }
@@ -686,6 +694,7 @@ impl Backplane {
             self.screens.solids.insert(slot.clone(), page);
             self.sync_tile_solids(cx);
         }
+        set_kept_models(self.screens.solids.keys().cloned().collect());
         self.screens.solids[&slot].update(cx, |p, _| { p.accept(bytes); });
         cx.notify();
     }
@@ -697,8 +706,20 @@ impl Backplane {
                 && viewer["layout"]["maximized"].as_str().is_none_or(|max| max == id)));
         let open = docked_browser || viewer["open"].as_str() == Some("browser") || (self.data["bot"]["kind"] == "bot" && self.data["bot"]["tab"] == "browser");
         let owner = browser_owner(&self.data, &self.selected);
-        if let Some((o, page)) = &self.screens.browser { if *o != owner || !open { let page = page.clone(); page.update(cx, |p, cx| p.set_visible(false, cx)); if *o != owner { self.screens.browser = None; } } }
+        if let Some((o, page)) = &self.screens.browser { if *o != owner || !open { let page = page.clone(); page.update(cx, |p, cx| p.set_visible(false, cx)); if *o != owner {
+            // another thread's: kept hidden for a switch back (the oldest kept page goes past BROWSER_KEPT)
+            if let Some(left) = self.screens.browser.take() { keep_browser(&mut self.screens.browser_kept, left); }
+        } } }
         if !open || owner.is_empty() { return; }
+        if self.screens.browser.is_none() {
+            if let Some((o, page)) = take_browser(&mut self.screens.browser_kept, &owner) {
+                // (its tabs and who drives it may have moved while it was hidden: what the window holds now, as a new page gets)
+                let tabs = self.screens.browser_tabs.get(&o).cloned();
+                let taken = self.screens.browser_drive.get(&o).is_some_and(|m| !m.is_empty());
+                page.update(cx, |p, cx| { if let Some(t) = tabs { p.set_tabs(&t, cx); } p.set_taken(taken, cx); });
+                self.screens.browser = Some((o, page));
+            }
+        }
         if self.screens.browser.is_none() {
             let Some(t) = self.screens.attacher.target.clone() else { return };
             let (base, tok) = (t.base(), t.token.clone());
@@ -723,6 +744,28 @@ impl Backplane {
             p.set_start(&start, cx); p.set_light(light, cx); p.set_visible(true, cx) }); }
     }
 
+}
+
+/// How many 3D models (their meshes, on the GPU while drawn) the window keeps by source: the one on show and those of the threads switched
+/// from last, so a switch back draws at once instead of receiving and uploading the model again. (Was 2: a third 3D thread always reloaded.)
+pub(crate) const SOLIDS_KEPT: usize = 4;
+static KEPT_MODELS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The 3D sources whose models this window holds (its kept 3D pages), told to the hub with each `kicad.watch` (`keptModels`): a model it
+/// sent before is then not sent again when a thread is switched back to (kicad/watch.rs take_left).
+pub(crate) fn kept_models() -> Vec<String> { KEPT_MODELS.lock().unwrap().clone() }
+fn set_kept_models(keys: Vec<String>) { *KEPT_MODELS.lock().unwrap() = keys; }
+/// How many hidden Browser pages of other threads are kept (each may hold an embedded browser: a few, not one per thread).
+pub(crate) const BROWSER_KEPT: usize = 2;
+/// A page left by a thread switch goes to the back of the kept pages; past BROWSER_KEPT the oldest is let go.
+pub(crate) fn keep_browser<P>(kept: &mut std::collections::VecDeque<(String, P)>, left: (String, P)) {
+    kept.retain(|(o, _)| *o != left.0);
+    kept.push_back(left);
+    while kept.len() > BROWSER_KEPT { kept.pop_front(); }
+}
+/// The kept page of `owner`, taken out of the kept ones (it is the one on show now).
+pub(crate) fn take_browser<P>(kept: &mut std::collections::VecDeque<(String, P)>, owner: &str) -> Option<(String, P)> {
+    let i = kept.iter().position(|(o, _)| o == owner)?;
+    kept.remove(i)
 }
 
 /// Who owns the page the Browser tab shows: a bot's id on a bot's screen, else the thread's own id (as the hub's `BT.World.page` names it),
@@ -972,5 +1015,37 @@ mod echo_tests {
         let echo = json!({"id":"local-echo-1","kind":"user","text":"hi","localMsg":"u100-1","localState":"sending"});
         let arrived = vec![json!({"id":"a","kind":"user","text":"old"}), json!({"id":"u100-1","kind":"user","text":"hi","stamp":"14:33"})];
         assert_eq!(ids(&keep_echoes(arrived, &[echo], &held_ids)), ["a", "u100-1"]);
+    }
+}
+
+/// The source a single Board or Schematic page draws from `plot.frame` (its `key`), when a kept frame may stand in for it: not under Diff,
+/// on Gerbers, or in a layout of tiles. Pure, tested.
+pub(crate) fn kept_plot_key(viewer: &Value, diff_on: bool) -> Option<&str> {
+    if diff_on || viewer["gerbers"] == true || super::viewer::is_tiled(viewer) { return None }
+    if !matches!(viewer["open"].as_str(), Some("board" | "schematic")) { return None }
+    viewer["key"].as_str().filter(|k| !k.is_empty())
+}
+
+#[cfg(test)]
+mod kept_plot_tests {
+    use serde_json::json;
+    #[test] fn browser_pages_of_threads_switched_away_from_are_kept_a_few_and_taken_back() {
+        let mut kept = std::collections::VecDeque::new();
+        for o in ["a", "b", "c"] { super::keep_browser(&mut kept, (o.to_string(), o.len())); }
+        assert_eq!(kept.iter().map(|k| k.0.as_str()).collect::<Vec<_>>(), ["b", "c"], "past BROWSER_KEPT the oldest goes");
+        assert_eq!(super::take_browser(&mut kept, "b").map(|k| k.0), Some("b".into()), "a switch back takes its page");
+        assert!(super::take_browser(&mut kept, "b").is_none(), "once: it is on show now");
+        super::keep_browser(&mut kept, ("c".into(), 9));
+        assert_eq!(kept.len(), 1, "a page kept again replaces its old entry");
+    }
+    #[test] fn only_a_single_board_or_schematic_page_draws_a_kept_frame() {
+        let k = |v: serde_json::Value, diff: bool| super::kept_plot_key(&v, diff).map(str::to_string);
+        assert_eq!(k(json!({"open":"schematic","key":"1|/p|"}), false).as_deref(), Some("1|/p|"));
+        assert_eq!(k(json!({"open":"board","key":"0|/p|"}), false).as_deref(), Some("0|/p|"));
+        assert_eq!(k(json!({"open":"board","key":"0|/p|"}), true), None, "Diff over it");
+        assert_eq!(k(json!({"open":"board","key":"0|/p|","gerbers":true}), false), None);
+        assert_eq!(k(json!({"open":"board","key":"0|/p|","tiled":true}), false), None, "tiles draw per tile");
+        assert_eq!(k(json!({"open":"3d","key":"2|/p|"}), false), None);
+        assert_eq!(k(json!({"open":"board","key":""}), false), None);
     }
 }
