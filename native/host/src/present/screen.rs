@@ -436,9 +436,31 @@ struct SidebarCore {
 const SIDEBAR_SNAP_CAP: usize = 16;
 const SIDEBAR_CORE_CAP: usize = 16;
 
+#[derive(Clone, PartialEq, Eq)]
+struct RoomsCacheKey {
+    rooms_rev: u64,
+    far_revs: Vec<(String, u64)>,
+    hub: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ChatsCacheKey {
+    chats_rev: u64,
+    hub: String,
+    selected_chat: String,
+}
+
+struct ChatsCacheEntry {
+    key: ChatsCacheKey,
+    valid_until: u64,
+    value: Value,
+}
+
 #[derive(Default)]
 struct RecentCache {
     join: Option<(JoinKey, Arc<super::merged::Join>, Arc<super::merged::CachedMerged>, Arc<Vec<super::merged::RegProject>>)>,
+    rooms: Option<(RoomsCacheKey, Value)>,
+    chats: Option<ChatsCacheEntry>,
     invariant: Option<Arc<InvariantEntry>>,
     core: Vec<Arc<SidebarCore>>,
     sidebar: Vec<Arc<SidebarSnap>>,
@@ -2044,7 +2066,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         let open: HashSet<String>=session["open"].as_object().into_iter().flatten().filter(|(_,v)|v.as_bool()==Some(true)).map(|(k,_)|k.clone()).collect();
         // a search unfolds the older projects too (Side.unfolded)
         let opts=sidebar::Opts { hub,now:now_s,selected:side_sel,open:&open,older_open:flag(&session,"old-projects") || !query.is_empty(),query:&query };
-        let plan_opt = (!skip_plan).then(|| sidebar::plan(st,&opts));
+        let plan_opt = (!skip_plan).then(|| sidebar::plan_for_mode(st, &opts, mode == "active"));
         let fopen: HashSet<String>;
         let fopts;
         let fplans: Vec<(&str,&State,sidebar::Plan)>=if skip_plan || far.is_empty() { vec![] } else {
@@ -2188,7 +2210,25 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                     )
                 }
             }
-            None => (Value::Array(rooms(st, far, un, hub)), None, None, 0, None),
+            None => {
+                let rkey = RoomsCacheKey {
+                    rooms_rev: st.rooms_rev,
+                    far_revs: far.iter().map(|(m, f)| (m.clone(), f.rooms_rev)).collect(),
+                    hub: hub.to_string(),
+                };
+                let rooms_val = env.cache
+                    .and_then(|cm| cm.lock().ok().and_then(|c| c.rooms.as_ref().filter(|(k, _)| *k == rkey).map(|(_, v)| v.clone())))
+                    .unwrap_or_else(|| {
+                        let v = Value::Array(rooms(st, far, un, hub));
+                        if let Some(cm) = env.cache {
+                            if let Ok(mut c) = cm.lock() {
+                                c.rooms = Some((rkey, v.clone()));
+                            }
+                        }
+                        v
+                    });
+                (rooms_val, None, None, 0, None)
+            }
         };
         let pages = {
             let mut pm = serde_json::Map::with_capacity(5);
@@ -2316,7 +2356,36 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                   arr.retain(|r| r["name"].as_str().unwrap_or("").to_lowercase().contains(&ql));
               }
           }
-          let (sections_val, jump_val, groups_to_val) = super::sections::build_and_jump_cached_with_groups(st, rows, &bub, &c, cached_jump, cached_groups_to);
+          let chats_key = if query.is_empty() && env.cache.is_some() {
+              let sel_chat = if st.threads.get(side_sel).is_some_and(|t| t.project == crate::sidebar::CHATS) {
+                  side_sel.to_string()
+              } else {
+                  String::new()
+              };
+              Some(ChatsCacheKey { chats_rev: st.chats_rev, hub: hub.to_string(), selected_chat: sel_chat })
+          } else {
+              None
+          };
+          let cached_chats_val: Option<Value> = chats_key.as_ref().and_then(|ck| {
+              env.cache.and_then(|cm| cm.lock().ok().and_then(|c| {
+                  c.chats.as_ref().filter(|e| e.key == *ck && now_s < e.valid_until).map(|e| e.value.clone())
+              }))
+          });
+          let (sections_val, jump_val, groups_to_val, built_chats) = super::sections::build_and_jump_cached_with_chats(st, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val);
+          if let (Some(ck), Some(bc), Some(cm)) = (chats_key, built_chats, env.cache) {
+              let mut valid_until = u64::MAX;
+              for cid in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
+                  if let Some(t) = st.threads.get(cid) {
+                      valid_until = valid_until.min(ago_next_change(now_s, t.activity));
+                  }
+                  if let Some(&u) = st.snooze_until.get(cid) {
+                      if u > now_s { valid_until = valid_until.min(u); }
+                  }
+              }
+              if let Ok(mut guard) = cm.lock() {
+                  guard.chats = Some(ChatsCacheEntry { key: ck, valid_until, value: bc });
+              }
+          }
           shown["sections"]=sections_val;
           // the sidebar's tabs (Focus, Projects, Crew) and their counts; Crew counts the bots that ask or failed
           let crew_asks=shown["bots"].as_array().map_or(0,|b|b.iter().filter(|r|matches!(r["mood"].as_str(),Some("wait"|"error"))).count() as u64);
@@ -6996,8 +7065,17 @@ mod selected_thread_tests {
         }
         let unified_miss_ms = t0.elapsed().as_secs_f64() * 1000.0 / u_iters as f64;
 
+        let hit_iters = 200usize;
+        let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap();
+        let t0 = std::time::Instant::now();
+        for _ in 0..hit_iters {
+            let _ = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap();
+        }
+        let unified_hit_ms = t0.elapsed().as_secs_f64() * 1000.0 / hit_iters as f64;
+        let sec_bd = super::super::sections::perf_breakdown(&st, &rows_warm, &bub, &ctx, sec_iters);
+
         eprintln!(
-            "PERF_REALISTIC_9K ({} threads, {} settings): sections={sections_ms:.3}ms | sections+jump={sections_jump_ms:.3}ms | keys={keys_ms:.3}ms | usage_and_chip={usage_ms:.3}ms | hydrate+drop={hydrate_drop_ms:.3}ms | plan+legacy={plan_legacy_ms:.3}ms | projects_loop={projects_loop_ms:.3}ms | bots+rooms={bots_rooms_ms:.3}ms | valid_until={valid_until_ms:.3}ms | unified.miss={unified_miss_ms:.3}ms",
+            "PERF_REALISTIC_9K ({} threads, {} settings): sections={sections_ms:.3}ms ({sec_bd}) | sections+jump={sections_jump_ms:.3}ms | keys={keys_ms:.3}ms | usage_and_chip={usage_ms:.3}ms | hydrate+drop={hydrate_drop_ms:.3}ms | plan+legacy={plan_legacy_ms:.3}ms | projects_loop={projects_loop_ms:.3}ms | bots+rooms={bots_rooms_ms:.3}ms | valid_until={valid_until_ms:.3}ms | unified.miss={unified_miss_ms:.3}ms | unified.hit={unified_hit_ms:.3}ms",
             st.threads.len(), st.settings.len()
         );
     }
@@ -7048,6 +7126,21 @@ mod selected_thread_tests {
         assert_eq!(st.sidebar_rev, sr + 1, "no-op autosettle.output must not bump sidebar_rev");
         st.apply(&json!({"$":"SettingSet","key":"autosettle.read.t-done","value":"m-done-1","at":base_s + 4}));
         assert!(!st.pebble.is_autosettle_unread("t-done"));
+
+        // Verify RecallNoted and other non-sidebar events do not bump sidebar_rev or join_rev.
+        let sr_before_ev = st.sidebar_rev;
+        let jr_before_ev = st.join_rev;
+        for ev in [
+            json!({"$":"RecallNoted","thread":"t-run","note":"ctx","at":base_s + 2}),
+            json!({"$":"RecallView","thread":"t-run","at":base_s + 2}),
+            json!({"$":"MessageAttached","thread":"t-run","msg":"m1","at":base_s + 2}),
+            json!({"$":"QueueEdited","thread":"t-run","msg":"q1","text":"hi","at":base_s + 2}),
+            json!({"$":"QueueMoved","thread":"t-run","msg":"q1","to":0,"at":base_s + 2}),
+        ] {
+            st.apply(&ev);
+        }
+        assert_eq!(st.sidebar_rev, sr_before_ev, "RecallNoted and non-sidebar events must not bump sidebar_rev");
+        assert_eq!(st.join_rev, jr_before_ev, "RecallNoted and non-sidebar events must not bump join_rev");
 
         // 2. PebbleIndex stalled parity (incremental vs rebuild)
         assert!(!crate::signal::stalled(&st, "t-run"));

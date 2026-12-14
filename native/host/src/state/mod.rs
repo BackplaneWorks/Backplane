@@ -159,6 +159,13 @@ pub struct State {
     /// (`@bot`, `>thread`, `%project`, `#room`, `$skill`, `summary.*`) change.
     #[serde(skip)]
     pub ref_rev: u64,
+    /// Fine-grained monotonic counter bumped only when `rooms_nav` changes (`RoomSet` / `RoomDeleted`).
+    #[serde(skip)]
+    pub rooms_rev: u64,
+    /// Fine-grained monotonic counter bumped when Quick Chats (`project == "chats"`) or the project list
+    /// used by their "Move to project..." menus may have changed.
+    #[serde(skip)]
+    pub chats_rev: u64,
 }
 
 fn is_enrich_setting(k: &str) -> bool {
@@ -438,6 +445,23 @@ fn event_affects_sidebar(kind: &str) -> bool {
             | "DeployAsked"
             | "DeployBuilt"
             | "ModesSet"
+            | "RecallNoted"
+            | "RecallView"
+            | "MessageAttached"
+            | "MessageDeleted"
+            | "RoomPostDeleted"
+            | "MailFile"
+            | "QueueEdited"
+            | "QueueMoved"
+            | "FocusBriefLogged"
+            | "FocusCalendarBlockLogged"
+            | "FocusCommitmentActed"
+            | "FocusCommitmentSet"
+            | "FocusDecisionActed"
+            | "FocusDecisionSet"
+            | "FocusOvernightLaunched"
+            | "FocusPillarSaved"
+            | "FocusPillarSet"
     )
 }
 
@@ -576,6 +600,13 @@ impl State {
         };
         if bump_sidebar {
             self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+            // Bump `chats_rev` conservatively whenever a sidebar-affecting setting might touch Quick Chats
+            // (a global setting or a setting whose thread belongs to `chats`).
+            let touches_non_chat_thread = k.rsplit_once('.').and_then(|(_, tid)| self.threads.get(tid))
+                .is_some_and(|t| t.project != "chats");
+            if !touches_non_chat_thread {
+                self.chats_rev = self.chats_rev.wrapping_add(1);
+            }
         }
         if setting_affects_ref(k) {
             self.ref_rev = self.ref_rev.wrapping_add(1);
@@ -608,8 +639,23 @@ impl State {
                 if event_affects_join(kind) {
                     self.join_rev = self.join_rev.wrapping_add(1);
                 }
+                if matches!(kind, "RoomSet" | "RoomDeleted") {
+                    self.rooms_rev = self.rooms_rev.wrapping_add(1);
+                }
                 if !sidebar_skip && event_affects_sidebar(kind) {
                     self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+                    let touches_chat = match kind {
+                        "ProjectCreated" | "ProjectRemoved" | "RoomSet" | "RoomDeleted"
+                        | "UberSet" | "BotSet" | "BotDeleted" | "AskOpened" | "AskClosed"
+                        | "TaskDelegated" | "TaskStateSet" | "ThreadProjectSet" => true,
+                        _ => {
+                            let tid = s(e, "thread").or_else(|| s(e, "id")).unwrap_or("");
+                            tid.is_empty() || self.threads.get(tid).map_or(true, |t| t.project == "chats")
+                        }
+                    };
+                    if touches_chat {
+                        self.chats_rev = self.chats_rev.wrapping_add(1);
+                    }
                 }
                 if event_affects_ref(kind) {
                     self.ref_rev = self.ref_rev.wrapping_add(1);

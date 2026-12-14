@@ -1322,7 +1322,7 @@ impl PebbleIndex {
 
     #[inline]
     pub fn has_thread_parent(&self, child: &str) -> bool {
-        self.thread_parent.contains_key(child)
+        !self.thread_parent.is_empty() && self.thread_parent.contains_key(child)
     }
 
     pub fn thread_parents(&self) -> impl Iterator<Item = (&str, &str)> {
@@ -1357,27 +1357,27 @@ impl PebbleIndex {
 
     #[inline]
     pub fn has_nonempty_bg(&self, thread: &str) -> bool {
-        self.nonempty_bg.contains(thread)
+        !self.nonempty_bg.is_empty() && self.nonempty_bg.contains(thread)
     }
 
     #[inline]
     pub fn has_watching_watch(&self, thread: &str) -> bool {
-        self.watching_watch.contains(thread)
+        !self.watching_watch.is_empty() && self.watching_watch.contains(thread)
     }
 
     #[inline]
     pub fn has_nonempty_watch(&self, thread: &str) -> bool {
-        self.nonempty_watch.contains(thread)
+        !self.nonempty_watch.is_empty() && self.nonempty_watch.contains(thread)
     }
 
     #[inline]
     pub fn active_task_count(&self, parent: &str) -> usize {
-        self.tasks_by_parent.get(parent).map_or(0, |(_, act)| *act)
+        if self.tasks_by_parent.is_empty() { 0 } else { self.tasks_by_parent.get(parent).map_or(0, |(_, act)| *act) }
     }
 
     #[inline]
     pub fn is_task_child(&self, child: &str) -> bool {
-        self.task_parents_by_child.contains_key(child)
+        !self.task_parents_by_child.is_empty() && self.task_parents_by_child.contains_key(child)
     }
 
     /// True if `child` has at least one task whose parent exists in `st.threads` and is not a bot thread.
@@ -1392,7 +1392,7 @@ impl PebbleIndex {
 
     #[inline]
     pub fn is_bot_thread(&self, thread: &str) -> bool {
-        self.thread_to_bot.contains_key(thread)
+        !self.thread_to_bot.is_empty() && self.thread_to_bot.contains_key(thread)
     }
 
     #[inline]
@@ -1444,9 +1444,9 @@ impl PebbleIndex {
     #[inline]
     pub fn has_active_watch(&self, thread: &str) -> bool { !self.active_watch.is_empty() && self.active_watch.contains(thread) }
     #[inline]
-    pub fn looked_at(&self, thread: &str) -> u64 { self.looked_at.get(thread).copied().unwrap_or(0) }
+    pub fn looked_at(&self, thread: &str) -> u64 { if self.looked_at.is_empty() { 0 } else { self.looked_at.get(thread).copied().unwrap_or(0) } }
     #[inline]
-    pub fn read_at(&self, thread: &str) -> u64 { self.read_at.get(thread).copied().unwrap_or(0) }
+    pub fn read_at(&self, thread: &str) -> u64 { if self.read_at.is_empty() { 0 } else { self.read_at.get(thread).copied().unwrap_or(0) } }
     #[inline]
     pub fn looked_since(&self) -> u64 { self.looked_since }
     #[inline]

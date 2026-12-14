@@ -1012,3 +1012,91 @@ async fn ask_on(h: &Arc<Hub>, c: &mut crate::hub::Conn, m: &str, p: Value) -> (V
     assert!(entries_cold_ms < 250.0, "entries_of too slow: {entries_cold_ms:.2}ms");
     assert!(switch_ms < 250.0, "thread.provider(switch) too slow: {switch_ms:.2}ms");
 }
+
+#[tokio::test]
+async fn entries_for_handoff_byte_for_byte_parity_and_speed() {
+    let h = hub("handoff-parity").await;
+    let why = "This thread was worked on with claude until now; you (codex) take it over. Its conversation so far, oldest first:";
+
+    // 1. Empty thread
+    h.commit(&json!({"$":"ThreadCreated","id":"t-empty","project":"p1","title":"Empty","provider":"claude","at":1})).await.unwrap();
+    let full = super::entries_of(&h, "t-empty").await;
+    let fast = super::entries_for_handoff(&h, "t-empty", usize::MAX).await;
+    assert_eq!(
+        super::plan::hand_text(why, &full.entries, "t-empty"),
+        super::plan::hand_text_with_tail(why, &fast.entries, fast.handoff.as_ref(), "t-empty"),
+        "empty thread mismatch"
+    );
+
+    // 2. Short thread (<16k chars)
+    h.commit(&json!({"$":"ThreadCreated","id":"t-short","project":"p1","title":"Short","provider":"claude","at":2})).await.unwrap();
+    h.commit_many(&[
+        json!({"$":"MessagePosted","thread":"t-short","msg":"m1","role":"user","text":"hello world","at":3}),
+        json!({"$":"MessagePosted","thread":"t-short","msg":"m2","role":"assistant","text":"hi back","at":4}),
+    ]).await.unwrap();
+    let full = super::entries_of(&h, "t-short").await;
+    let fast = super::entries_for_handoff(&h, "t-short", usize::MAX).await;
+    assert!(fast.handoff.is_none());
+    assert_eq!(
+        super::plan::hand_text(why, &full.entries, "t-short"),
+        super::plan::hand_text_with_tail(why, &fast.entries, fast.handoff.as_ref(), "t-short"),
+        "short thread mismatch"
+    );
+
+    // 3. Exact 16,000-char boundary: 4 user messages of 3993 chars each -> "User: " (6) + 3993 = 3999, +1 = 4000 * 4 = 16000
+    h.commit(&json!({"$":"ThreadCreated","id":"t-exact","project":"p1","title":"Exact","provider":"claude","at":5})).await.unwrap();
+    let body3993 = "x".repeat(3993);
+    let exact_evs: Vec<Value> = (0..4).map(|i| {
+        json!({"$":"MessagePosted","thread":"t-exact","msg":format!("ex-{i}"),"role":"user","text":body3993,"at":10 + i})
+    }).collect();
+    h.commit_many(&exact_evs).await.unwrap();
+    let full = super::entries_of(&h, "t-exact").await;
+    let fast = super::entries_for_handoff(&h, "t-exact", usize::MAX).await;
+    assert_eq!(
+        super::plan::hand_text(why, &full.entries, "t-exact"),
+        super::plan::hand_text_with_tail(why, &fast.entries, fast.handoff.as_ref(), "t-exact"),
+        "exact 16k boundary mismatch"
+    );
+
+    // 4. Huge threads (>600 entries, >16k chars) with first user msg at index 0, index 5, head-only, or absent
+    for (tid, first_user_idx) in [
+        ("t-huge-u0", Some(0usize)),
+        ("t-huge-u5", Some(5usize)),
+        ("t-huge-uhead", Some(620usize)),
+        ("t-huge-none", None),
+    ] {
+        h.commit(&json!({"$":"ThreadCreated","id":tid,"project":"p1","title":tid,"provider":"claude","at":100})).await.unwrap();
+        let mut evs = Vec::with_capacity(640);
+        for i in 0..640usize {
+            let at = 200 + i as u64;
+            if Some(i) == first_user_idx {
+                evs.push(json!({"$":"MessagePosted","thread":tid,"msg":format!("{tid}-u-{i}"),"role":"user","text":format!("FIRST_USER_AT_{i} {}", "u".repeat(120)),"at":at}));
+            } else if i % 3 == 0 {
+                evs.push(json!({"$":"MessagePosted","thread":tid,"msg":format!("{tid}-a-{i}"),"role":"assistant","text":format!("assistant turn {i} {}", "a".repeat(260)),"at":at}));
+            } else {
+                evs.push(json!({"$":"ActivityLogged","thread":tid,"act":format!("{tid}-g-{i}"),"tone":"info","kind":"tool","summary":format!("tool step {i} {}", "t".repeat(180)),"at":at}));
+            }
+        }
+        h.commit_many(&evs).await.unwrap();
+        let t_fast = std::time::Instant::now();
+        let fast = super::entries_for_handoff(&h, tid, usize::MAX).await;
+        let fast_ms = t_fast.elapsed().as_secs_f64() * 1000.0;
+        let full = super::entries_of(&h, tid).await;
+        let want = super::plan::hand_text(why, &full.entries, tid);
+        let got = super::plan::hand_text_with_tail(why, &fast.entries, fast.handoff.as_ref(), tid);
+        assert_eq!(got, want, "byte-for-byte mismatch for {tid}");
+        assert!(fast.handoff.is_some(), "{tid} should have bounded handoff tail");
+        assert!(fast.entries.len() < full.entries.len(), "{tid} should hydrate far fewer entries than full ({} vs {})", fast.entries.len(), full.entries.len());
+
+        // End-to-end thread.provider (seen == 0) must emit identical TurnQueued text.
+        let t_rpc = std::time::Instant::now();
+        let (ev_sw, r_sw) = ask(&h, "thread.provider", json!({"thread":tid,"provider":"codex","model":"gpt-5"})).await;
+        let rpc_ms = t_rpc.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(r_sw["ok"], true, "{r_sw}");
+        let tq = ev_sw.iter().find(|e| e["$"] == "TurnQueued").expect("TurnQueued emitted");
+        assert_eq!(tq["text"].as_str().unwrap(), want, "thread.provider TurnQueued mismatch for {tid}");
+        if tid == "t-huge-u0" {
+            eprintln!("BENCH entries_for_handoff(640)={fast_ms:.2}ms (hydrated {}/{}) thread.provider(seen=0)={rpc_ms:.2}ms", fast.entries.len(), full.entries.len());
+        }
+    }
+}
