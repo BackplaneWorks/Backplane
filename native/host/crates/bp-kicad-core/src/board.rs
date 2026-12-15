@@ -159,6 +159,44 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
     let c = pl.at(pt(a));
     let (size, shape, d) = (x.get("size"), x.arg(2), x.get("drill"));
     let (w, h, ang) = (size.f(0), size.f(1), rad(a.f(2)));
+    let (dw, dh) = if d.arg(0) == "oval" { (d.f(1), d.f(2)) } else { let r = d.f(0); (r, r) };
+    let hole = if dw > 0.0 && dh > 0.0 {
+        let hprim = if (dw - dh).abs() <= 1e-4 {
+            Prim::Circ { c, r: dw / 2.0, w: 0.0, fill: true }
+        } else {
+            let dfr = Place::new(c.x, c.y, ang);
+            let horiz = dw >= dh;
+            let (big, small) = if horiz { (dw, dh) } else { (dh, dw) };
+            let half = (big - small) / 2.0;
+            let (p, q) = if horiz { (Pt { x: -half, y: 0.0 }, Pt { x: half, y: 0.0 }) } else { (Pt { x: 0.0, y: -half }, Pt { x: 0.0, y: half }) };
+            Prim::Seg { a: dfr.at(p), b: dfr.at(q), w: small }
+        };
+        Some((format!("{key}/h"), hprim))
+    } else { None };
+    // The dark knockout alone disappears against the canvas. Trace the drill
+    // on the drawing layer, with no copper or copper offset for an NPTH.
+    if x.arg(1) == "np_thru_hole" {
+        if let Some((k, drill)) = hole {
+            let stroke = (dw.min(dh) * 0.06).clamp(0.10, 0.20);
+            let r = (dw.min(dh) + stroke) * 0.5;
+            let ring = if let Prim::Seg { a, b, .. } = drill {
+                let angle = fl::atan2(b.y - a.y, b.x - a.x);
+                let mut ps = Vec::with_capacity(26);
+                for (center, start) in [(b, angle - fl::PI * 0.5), (a, angle + fl::PI * 0.5)] {
+                    for i in 0..=12 {
+                        let t = start + fl::PI * i as f32 / 12.0;
+                        ps.push(Pt { x: center.x + r * fl::cos(t), y: center.y + r * fl::sin(t) });
+                    }
+                }
+                Prim::Poly { ps, w: stroke, fill: false }
+            } else {
+                Prim::Circ { c, r, w: stroke, fill: false }
+            };
+            out.push(Item { key, sig, layer: layer_id("Dwgs.User"), prim: ring, info: info.clone() });
+            out.push(Item { key: k, sig, layer: 24, prim: drill, info });
+        }
+        return;
+    }
     // KiCad serializes the copper offset inside drill. PAD::ShapePos rotates
     // it about the hole, which remains at the pad position.
     let pad_off = if d.get("offset").name().is_empty() { x.get("offset") } else { d.get("offset") };
@@ -212,20 +250,6 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
         let (hw, hh) = (w / 2.0, h / 2.0);
         Prim::Poly { ps: vec![fr.at(Pt { x: -hw, y: -hh }), fr.at(Pt { x: hw, y: -hh }), fr.at(Pt { x: hw, y: hh }), fr.at(Pt { x: -hw, y: hh })], w: 0.0, fill: true }
     };
-    let (dw, dh) = if d.arg(0) == "oval" { (d.f(1), d.f(2)) } else { let r = d.f(0); (r, r) };
-    let hole = if dw > 0.0 && dh > 0.0 {
-        let hprim = if (dw - dh).abs() <= 1e-4 {
-            Prim::Circ { c, r: dw / 2.0, w: 0.0, fill: true }
-        } else {
-            let dfr = Place::new(c.x, c.y, ang);
-            let horiz = dw >= dh;
-            let (big, small) = if horiz { (dw, dh) } else { (dh, dw) };
-            let half = (big - small) / 2.0;
-            let (p, q) = if horiz { (Pt { x: -half, y: 0.0 }, Pt { x: half, y: 0.0 }) } else { (Pt { x: 0.0, y: -half }, Pt { x: 0.0, y: half }) };
-            Prim::Seg { a: dfr.at(p), b: dfr.at(q), w: small }
-        };
-        Some((format!("{key}/h"), hprim))
-    } else { None };
     out.push(Item { key, sig, layer, prim, info: info.clone() });
     if let Some((k, hprim)) = hole { out.push(Item { key: k, sig, layer: 24, prim: hprim, info }) }
 }
@@ -375,6 +399,32 @@ mod tests {
         let poly = pads.iter().find_map(|i| match &i.prim { Prim::Poly { ps, fill: true, .. } => Some(ps.clone()), _ => None }).expect("the polygon");
         assert!((poly[0].x - 11.0).abs() < 1e-4 && (poly[0].y - 20.0).abs() < 1e-4, "{poly:?}");
         let far = poly[1]; assert!((far.x - 11.0).abs() < 1e-4 && (far.y - 18.0).abs() < 1e-4, "turned +90° CCW in Y-down: {far:?}");
+    }
+    #[test] fn npth_mounting_hole_draws_visible_outline_ring_and_hole_knockout() {
+        let fp = b"(footprint \"MH\" (layer \"B.Cu\") (transform (translate 10 20) (rotate 0) (scale 1 1)) \
+            (pad \"\" np_thru_hole circle (at 0 0) (size 2.65 2.65) (drill 2.65) (layers \"*.Cu\" \"*.Mask\") (uuid \"gp2\")))";
+        let mut o = vec![]; form(&mut o, &parse(fp), 0, 0);
+        assert!(o.iter().all(|i| i.layer != layer_id("*.Cu")), "NPTH must not emit fake copper");
+        let ring = o.iter().find(|i| i.layer == layer_id("Dwgs.User")).expect("NPTH outline ring on Dwgs.User");
+        assert!(matches!(ring.prim, Prim::Circ { c, r, w, fill: false } if (c.x - 10.0).abs() < 1e-4 && (c.y - 20.0).abs() < 1e-4 && r > 1.325 && w >= 0.10));
+        let hole = o.iter().find(|i| i.layer == 24).expect("NPTH hole knockout on layer 24");
+        assert!(matches!(hole.prim, Prim::Circ { r, fill: true, .. } if (r - 1.325).abs() < 1e-4));
+
+        // Oval / slotted NPTH mounting hole draws a closed stadium outline ring + slotted drill knockout.
+        let slot = b"(footprint \"Slot\" (layer \"F.Cu\") (at 5 5) \
+            (pad \"\" np_thru_hole oval (at 0 0 90) (size 4.0 2.0) (drill oval 4.0 2.0 (offset 1 0)) (layers \"*.Cu\" \"*.Mask\") (uuid \"s1\")))";
+        let mut os = vec![]; form(&mut os, &parse(slot), 0, 0);
+        let sring = os.iter().find(|i| i.layer == layer_id("Dwgs.User")).expect("slotted NPTH ring");
+        assert!(matches!(&sring.prim, Prim::Poly { ps, fill: false, .. } if ps.len() >= 24));
+        let shole = os.iter().find(|i| i.layer == 24).expect("slotted NPTH hole");
+        assert!(matches!(shole.prim, Prim::Seg { w, .. } if (w - 2.0).abs() < 1e-4));
+        if let Prim::Poly { ps, .. } = &sring.prim {
+            let extents = |f: fn(&Pt) -> f32| ps.iter().map(f).fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            let (x0, x1) = extents(|p| p.x);
+            let (y0, y1) = extents(|p| p.y);
+            assert!((x0 - 3.94).abs() < 1e-4 && (x1 - 6.06).abs() < 1e-4);
+            assert!((y0 - 2.94).abs() < 1e-4 && (y1 - 7.06).abs() < 1e-4);
+        }
     }
     #[test] fn pad_rotation_offset_and_oval_drill_match_kicad_convention() {
         // 45° rect pad: KiCad positive angle turns +x toward -y (CCW on screen)
