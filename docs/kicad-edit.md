@@ -212,7 +212,7 @@ Parts are named by reference; lengths are millimetres, angles degrees, layers as
 
 | Op | What it does |
 |---|---|
-| `{find: {kind, ...match}}` | The rows of a kind. Board: footprint, pad, track, arc, via, zone, text, shape, net. Schematic: symbol, wire, label, junction, no_connect, sheet (a sheet symbol's row: `id, name, file, at, size, page, pins: {name: [x, y]}, sheet`). `fields: true` adds a part's fields, `raw: true` gives KiCad's own items, `limit` (200). |
+| `{find: {kind, ...match}}` | The rows of a kind. Board: footprint, pad, track, arc, via, zone, text, shape, net. Schematic: symbol, wire, label, text, junction, no_connect, sheet (a sheet symbol's row: `id, name, file, at, size, page, pins: {name: [x, y]}, sheet`). `fields: true` adds a part's fields, `raw: true` gives KiCad's own items, `limit` (200). |
 | `{move: refs, by: [dx, dy]}` | Also `to: [x, y]` and `rot`. |
 | `{set: refs, footprint: "Lib:Name"}` | A board: the footprint exchanged (above), answered with the pads' new places. A schematic: the symbols' Footprint. |
 | `{set: refs or {kind, ...match}, ...row keys}` | Change what the row shows: `value`, `fields: {MPN: ...}`, `at`, `rot`, a zone's `clearance`, `min_width`, `name`, `priority`, a track's `width`, `layer`, `net`. `raw: {...}` merges into KiCad's own item; a symbol's `definition` is refused (its library symbol is not changed by an update: delete and add). |
@@ -224,7 +224,7 @@ Parts are named by reference; lengths are millimetres, angles degrees, layers as
 | `{route: nets or parts, width, layers, vias, via: {size, drill}, ripup}` | Route what is unconnected on those nets (above). Answers per net: width, length, vias, layers; `failed` with why; `already_connected`. |
 | `{place: {ref: "U1.26", ...}, within, pad}` | Each part next to that pin (above). Answers its place, rotation, side and the pad's distance. |
 | `{place_footprint: {lib: "Lib:FP", at: [x, y], rot?, layer?, ref?, value?, fields?}}` | Board only: place one footprint (or a list) from a library at `(x, y)` in mm with optional rotation, layer (`F.Cu`/`B.Cu`), ref, value, and fields. Waits out any library load in flight. |
-| `{reload_library: "MyLib" or ["A", "B"] or {type?, scope?, nickname?, all?} or true}` | Reload specific symbol/footprint library tables (`ReloadLibrary`) after editing local `.kicad_sym`/`.kicad_mod` files, or load all libraries (`true`/`"all"`/`{all: true}` -> `LoadAllLibraries`). Does not save or run DRC/ERC. |
+| `{reload_library: "MyLib" or ["A", "B"] or {type?, scope?, nickname?, all?} or true}` | Reload specific symbol/footprint library tables (`ReloadLibrary`) after editing local `.kicad_sym`/`.kicad_mod` files, or load all libraries (`true`/`"all"`/`{all: true}` -> `LoadAllLibraries`). Nicknames resolve in the project first, with global fallback for missing entries. Give `scope: "global"` or `scope: "project"` to restrict lookup to one table. Does not save or run DRC/ERC. |
 | `{import_netlist: true or "path.net" or "path.kicad_sch" or {path?, schematic?, netlist?, dry_run?, match_mode?, delete_extra_footprints?, update_footprints?, transfer_groups?, override_locks?}}` | Board only: import a netlist into the board (`ImportNetlist`). Passing `true`, `{}` or a `.kicad_sch` exports a KiCad S-expression netlist via `kicad-cli sch export netlist` first and cleans up the temp file. |
 | `{page_settings: "A3" or {size?, user_size?: [w, h], orientation?: "landscape"\|"portrait", portrait?, drawing_sheet?, sheet?}}` | Update paper size (`A5`..`A0`, `USLetter`, `USLegal`, `USLedger`, `ANSI_A`..`ANSI_E`, `User`), orientation, or drawing sheet (`GetPageSettings` + merge + `SetPageSettings`). |
 | `{title_block: {title?, rev?, date?, company?, comments?: [...] or {"1": ...}, comment1..comment9?, sheet?}}` | Update title block metadata (`GetTitleBlockInfo` + merge + `SetTitleBlockInfo`), preserving untouched fields. |
@@ -248,11 +248,31 @@ A row is what an agent reads and, with the same keys, what `set` writes:
 | symbol | `id, ref, value, at, rot, lib, unit, sheet` (+ `fields`) |
 | wire | `id, from, to, type` |
 | label | `id, text, at, type` |
+| text | `id, text, at, size, rot, justify` and board `layer` |
+| shape | `id, layer, shape_type, width, fill` and geometry below |
 
 How an item is written back: the hub reads KiCad's own item, changes what the op names and sends it whole, so a field's
 text style, a zone's outline and every setting the row does not show stay as they were. A zone goes without its fills
 (KiCad refills it), a footprint without its body unless a field in it changed, a symbol without its library body; a
 symbol is updated on its own sheet, so one `set` reaches every sheet of a hierarchy.
+
+## Board graphics and text
+
+```json
+{"add":[
+  {"shape":{"shape_type":"rounded_rect","from":[20,20],"to":[50,40],"radius":2,"layer":"Edge.Cuts"}},
+  {"text":{"text":"REV A","at":[25,25],"size":1,"justify":"left","layer":"F.SilkS"}}
+]}
+```
+
+Use `from` and `to` for a `segment` or opposite corners of a `rect`. A `rounded_rect` adds a corner
+`radius`. Use half the shorter dimension for a slot. An `arc` takes `from`, `mid` and `to`, a `circle`
+takes `center` and `radius`, and a `poly` takes an array of `points` and closes automatically.
+The default stroke `width` is 0.05 mm and `fill` defaults to false. Use `set` to edit the same
+geometry keys on an existing shape. For example, `{"set":{"kind":"shape","id":"…"},"width":0.1}`.
+
+Text takes a scalar size or `[width,height]` in mm, `rot` in degrees and `justify` of `left`,
+`center` or `right`. Board text defaults to F.SilkS. Omit the layer for schematic notes.
 
 ## Schematic capture
 
