@@ -208,7 +208,12 @@ def shift_z_info():
     before = {w["xid"] for w in windows_of_kicad()}
     n = seq(); x("chord", "ctrl", "shift", "z"); ed = wait_edits(n)
     new = [w.get("title") or "?" for w in windows_of_kicad() if w["xid"] not in before]
-    x("key", "Escape"); time.sleep(0.3); x("key", "Escape"); time.sleep(0.3)
+    x("key", "Escape"); time.sleep(0.6)
+    if new:
+        # Copper Zone Properties returns focus to Backplane under i3. A second
+        # Escape there hides the entire viewer, losing the remaining rows.
+        x("click", *canvas_point(0.06, 0.92)); time.sleep(0.5)
+    x("key", "Escape"); time.sleep(0.3)
     if ed:
         checks_idle(n, 15)
     what = f"edits {ed}" + (f", new windows {new}" if new else "") + (" (the PCB editor's Draw Filled Zones, ended with Escape)" if editor == "pcb" and not ed else "")

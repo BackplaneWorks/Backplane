@@ -107,7 +107,21 @@ rows = {}
 for l in open(sys.argv[1]):
     if l.startswith("ROW "):
         p = l.rstrip("\n").split(" ", 4); rows[(p[1], p[2])] = (p[3], p[4] if len(p) > 4 else "")
-ids = [r["id"] for r in json.load(open(sys.argv[2]))["rows"]]
+cases = json.load(open(sys.argv[2]))["rows"]
+# A driver interruption can omit a row without reporting a failure. Include
+# every required missing row in the same checks as the reported results.
+with open(sys.argv[1], "a") as report:
+    for case in cases:
+        gate = case["gating"]
+        if not (gate["linux"] if isinstance(gate, dict) else gate):
+            continue
+        rid = case["id"]
+        for editor in ("pcb", "sch"):
+            if editor == "sch" and rid in ("per_actor_undo", "props_typing"):
+                continue
+            if (editor, rid) not in rows:
+                print("ROW", editor, rid, "nothing driver omitted this row", file=report)
+ids = [case["id"] for case in cases]
 print(f'{"row":<16}{"PCB":<9}{"schematic":<9}')
 for i in ids:
     pv = rows.get(("pcb", i), rows.get(("pcb", "all"), ("not run", "")))[0]
