@@ -6,6 +6,7 @@
 //! The rules here are pure (rows, selectors, the raw messages an op becomes) and tested without a KiCad; [`run`] drives them
 //! over any `call(type, message)`, which the MCP layer gives it as the same gated `kicad_ipc` every other call goes through
 //! (the document's one-writer lock, the approval refusals, the co-editing actor name, the save's commit to main).
+mod graphics;
 use serde_json::{json, Map, Value};
 use std::{future::Future, pin::Pin};
 pub mod batch;
@@ -524,7 +525,10 @@ pub fn kind_types(kind: &str) -> Option<(&'static [&'static str], bool)> {
         _ => return None,
     })
 }
-pub const KINDS: &str = "board: footprint, pad, track, arc, via, zone, text, shape, net; schematic: symbol, wire, label, junction, no_connect, sheet";
+fn kind_types_for(kind: &str, board: bool) -> Option<(&'static [&'static str], bool)> {
+    if kind == "text" && !board { Some((&["KOT_SCH_TEXT"], false)) } else { kind_types(kind) }
+}
+pub const KINDS: &str = "board: footprint, pad, track, arc, via, zone, text, shape, net; schematic: symbol, wire, label, text, junction, no_connect, sheet";
 
 fn fields_of(kind: &str, raw: &Value) -> Value {
     let mut m = Map::new();
@@ -536,6 +540,7 @@ fn fields_of(kind: &str, raw: &Value) -> Value {
 pub fn row(kind: &str, raw: &Value, with_fields: bool) -> Value {
     let id = raw["id"]["value"].as_str().unwrap_or("");
     let mut r = match kind {
+        "shape" | "text" => graphics::row(kind, raw),
         "footprint" => json!({"id": id, "ref": text3(&raw["reference_field"]), "value": text3(&raw["value_field"]), "at": xy(&raw["position"]), "rot": raw["orientation"]["value_degrees"].as_f64().unwrap_or(0.0), "layer": layer_name(raw["layer"].as_str().unwrap_or(""))}),
         "track" | "arc" => json!({"id": id, "from": xy(&raw["start"]), "to": xy(&raw["end"]), "width": mm(&raw["width"]["value_nm"]), "layer": layer_name(raw["layer"].as_str().unwrap_or("")), "net": raw["net"]["name"].as_str().unwrap_or("")}),
         "via" => json!({"id": id, "at": xy(&raw["position"]), "size": mm(&raw["pad_stack"]["copper_layers"][0]["size"]["x_nm"]), "drill": mm(&raw["pad_stack"]["drill"]["diameter"]["x_nm"]), "net": raw["net"]["name"].as_str().unwrap_or("")}),
@@ -597,6 +602,7 @@ pub fn matches(sel: &Value, row: &Value) -> bool {
         "kind" | "fields" | "raw" | "limit" => true,
         "sheet" => row.get("sheet").map_or(true, |s| same(want, s) || want.as_str().is_some_and(|w| s.as_str().is_some_and(|s| s.trim_matches('/') == w.trim_matches('/')))),
         "near" => { let (Some((x, y)), r) = (pair(want), want[2].as_f64().unwrap_or(0.5)) else { return false };
+            if row.get("shape_type").is_some() { return graphics::near(row, x, y, r) }
             // a track or wire is near along its whole length, anything else at its place
             match (pair(&row["from"]), pair(&row["to"])) {
                 (Some((ax, ay)), Some((bx, by))) => { let (dx, dy) = (bx - ax, by - ay); let l2 = dx * dx + dy * dy; let t = if l2 == 0.0 { 0.0 } else { (((x - ax) * dx + (y - ay) * dy) / l2).clamp(0.0, 1.0) };
@@ -604,6 +610,7 @@ pub fn matches(sel: &Value, row: &Value) -> bool {
                 _ => pair(&row["at"]).is_some_and(|(a, b)| ((a - x).powi(2) + (b - y).powi(2)).sqrt() <= r + 1e-9),
             } }
         "id" => same(want, &row["id"]),
+        "layer" if want.as_str().is_some_and(|l| l.starts_with("BL_")) => same(&json!(layer_name(want.as_str().unwrap())), &row["layer"]),
         _ => row.get(k).is_some_and(|got| same(want, got)),
     })
 }
@@ -667,6 +674,7 @@ fn raw_by_lib(it: &Value) -> bool {
 }
 /// Apply a row's keys to the raw item (`set`). Says whether a footprint's body (its `definition`) changed, so the update may leave it out.
 pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> {
+    if matches!(kind, "shape" | "text") { graphics::apply(kind, raw, with)?; return Ok(false) }
     let Some(o) = with.as_object() else { return Err("with is an object of row keys".into()) };
     let mut body = false;
     for (k, v) in o {
@@ -739,12 +747,14 @@ fn slim(kind: &str, mut raw: Value, body: bool) -> Value {
 }
 
 /// The raw items one `add` entry becomes (board or schematic).
-pub fn build(item: &Value) -> Result<Vec<Value>, String> {
+pub fn build(item: &Value) -> Result<Vec<Value>, String> { build_for(item, true) }
+fn build_for(item: &Value, board: bool) -> Result<Vec<Value>, String> {
     if item["@type"].is_string() { return Ok(vec![item.clone()]) }
     if item["sheet"].is_object() { return Ok(vec![build_sheet(&item["sheet"])?]) }
-    let Some((k, v)) = item.as_object().and_then(|o| o.iter().find(|(k, _)| k.as_str() != "sheet")) else { return Err("an item to add is {track|via|zone|wire|label|junction|no_connect|symbol|sheet: ...} or KiCad's own item with @type".into()) };
+    let Some((k, v)) = item.as_object().and_then(|o| o.iter().find(|(k, _)| k.as_str() != "sheet")) else { return Err("an item to add is {track|via|zone|shape|text|wire|label|junction|no_connect|symbol|sheet: ...} or KiCad's own item with @type".into()) };
     let text = |key: &str| v[key].as_str().unwrap_or("").to_string();
     Ok(match k.as_str() {
+        "shape" | "text" => vec![graphics::build(k, v, board)?],
         "track" => vec![json!({"@type": format!("{BT}Track"), "start": point(&v["from"], "from")?, "end": point(&v["to"], "to")?, "width": {"value_nm": nm(v["width"].as_f64().ok_or("track.width in mm")?)},
             "layer": layer_enum(v["layer"].as_str().ok_or("track.layer, e.g. F.Cu")?), "net": {"name": text("net")}})],
         "via" => { let (size, drill) = (v["size"].as_f64().ok_or("via.size in mm")?, v["drill"].as_f64().ok_or("via.drill in mm")?);
@@ -828,7 +838,7 @@ pub fn build(item: &Value) -> Result<Vec<Value>, String> {
             apply("zone", &mut z, &Value::Object(settings))?;
             vec![z]
         }
-        other => return Err(format!("cannot add `{other}`: track, via, zone, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type")),
+        other => return Err(format!("cannot add `{other}`: track, via, zone, shape, text, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type")),
     })
 }
 /// What a call is told whose `path` is not there and that does not ask for it to be made (`create`).
@@ -1568,6 +1578,7 @@ const SHOWN: usize = 24;
 /// The row kind of one of KiCad's own items, by its type.
 fn kind_of(raw: &Value) -> &'static str {
     match raw["@type"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("") {
+        "BoardGraphicShape" => "shape", "BoardText" | "SchematicText" => "text",
         "Track" => "track", "Arc" => "arc", "Via" => "via", "Zone" => "zone", "FootprintInstance" => "footprint", "SchematicSymbolInstance" => "symbol", "SchematicLine" => "wire",
         "LocalLabel" | "GlobalLabel" | "HierarchicalLabel" => "label", "Junction" => "junction", "NoConnectMarker" | "NoConnect" => "no_connect", "SheetSymbol" => "sheet", _ => "",
     }
@@ -1610,7 +1621,7 @@ impl Run<'_> {
     /// Every raw item of a kind, with the sheet it is on (Null on a board; a symbol's own path).
     async fn items(&mut self, kind: &str) -> Result<Vec<(Value, Value)>, String> {
         if let Some(v) = self.cache.get(kind) { return Ok(v.clone()) }
-        let (types, board) = kind_types(kind).ok_or(format!("unknown kind `{kind}` ({KINDS})"))?;
+        let (types, board) = kind_types_for(kind, self.board).ok_or(format!("unknown kind `{kind}` ({KINDS})"))?;
         if board != self.board { return Err(format!("`{kind}` is a {} kind; this document is the {}", if board { "board" } else { "schematic" }, if self.board { "board" } else { "schematic" })) }
         let mut out = vec![];
         if self.board || kind == "symbol" {
@@ -2123,7 +2134,7 @@ impl Run<'_> {
                 }
                 self.begin().await?; let mut ids = std::mem::take(&mut sheets_made); let mut by: Vec<(Value, Vec<Value>)> = vec![]; let mut quiet = 0usize;
                 for it in &list { let sheet = self.sheet(if it["sheet"].is_null() { &op["sheet"] } else { &it["sheet"] }).await?;
-                    let raws = match self.templates.get(&it.to_string()) { Some(t) if !self.field_fixes => vec![placed(t, &it["symbol"])], _ => build(it)? }; match by.iter_mut().find(|(s, _)| *s == sheet) { Some((_, v)) => v.extend(raws), None => by.push((sheet, raws)) } }
+                    let raws = match self.templates.get(&it.to_string()) { Some(t) if !self.field_fixes => vec![placed(t, &it["symbol"])], _ => build_for(it, self.board)? }; match by.iter_mut().find(|(s, _)| *s == sheet) { Some((_, v)) => v.extend(raws), None => by.push((sheet, raws)) } }
                 for (sheet, raws) in by {
                     let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&sheet), "items": raws})).await?;
                     if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
@@ -3234,6 +3245,7 @@ mod tests {
                 "OpenDocument" => { *self.open.lock().unwrap() = true; json!({"document": {"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}}) }
                 "GetItems" => match msg["types"][0].as_str().unwrap_or("") {
                     "KOT_PCB_FOOTPRINT" => json!({"items": [fp("R1", "10k", 1000000, 2000000), fp("R2", "10k", 3000000, 2000000), fp("C1", "1u", 5000000, 5000000)]}),
+                    "KOT_PCB_SHAPE" => json!({"items":[{"@type":format!("{BT}BoardGraphicShape"),"id":{"value":"edge1"},"layer":"BL_Edge_Cuts","shape":{"segment":{"start":{},"end":to_xy(10.,0.)}}}]}),
                     "KOT_PCB_TRACE" => json!({"items": [{"id": {"value": "t1"}, "start": {"x_nm": "146200000", "y_nm": "112400000"}, "end": {"x_nm": "153800000", "y_nm": "112400000"}, "width": {"value_nm": "200000"}, "layer": "BL_F_Cu", "net": {"name": "GND"}}]}),
                     "KOT_SCH_SYMBOL" => json!({"items": [{"id": {"value": "s1"}, "path": {"path": [{"value": "root"}, {"value": "sub"}], "path_human_readable": "/sub/"}, "position": {}, "reference_field": {"text": {"text": "R1"}}, "value_field": {"text": {"text": "10K"}}}]}),
                     "KOT_PCB_ZONE" => self.zones.clone().unwrap_or_else(|| json!({"items": [{"id": {"value": "z1"}, "copper_settings": {"net": {"name": "+1V8"}}, "filled_polygons": [1, 2]}]})),
@@ -3910,6 +3922,17 @@ mod tests {
         assert!(writes(&json!([{"close": true}])));
     }
 
+    #[test] fn shape_find_set_delete_use_the_same_kiid() {
+        let f = fake(None);
+        let result = go_on(&f, "/p/b.kicad_pcb", json!({"ops":[
+            {"find":{"kind":"shape","layer":"Edge.Cuts"}},
+            {"set":{"kind":"shape","id":["edge1"]},"width":0.25},
+            {"delete":{"kind":"shape","id":"edge1"}}
+        ]})).unwrap();
+        assert!(result.to_string().contains("edge1"));
+        assert_eq!(sent(&f,"UpdateItems")["items"][0]["shape"]["attributes"]["stroke"]["width"]["value_nm"], "250000");
+        assert_eq!(sent(&f,"DeleteItems")["item_ids"],json!([{"value":"edge1"}]));
+    }
     #[test] fn reload_only_falls_back_for_missing_implicit_project_names() {
         assert!(reload_library_msg(&json!({"scope":"both"}), true).is_err());
         let f = fake(None);
