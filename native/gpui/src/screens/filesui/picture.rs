@@ -3,7 +3,7 @@
 use super::{image_meta_line, viewer};
 use crate::{Backplane, i18n::trs, screens::images::{self, Geom, Images, Slot, Zoom}, theme};
 use gpui::{prelude::*, *};
-use std::{cell::Cell, rc::Rc};
+use std::{cell::{Cell, OnceCell}, rc::Rc};
 
 #[derive(Default)]
 pub(super) struct View {
@@ -13,6 +13,7 @@ pub(super) struct View {
     zoom: Zoom,
     drag: Option<Point<Pixels>>,
     frame: Rc<Cell<Option<Frame>>>,
+    focus: OnceCell<FocusHandle>,
 }
 
 #[derive(Clone, Copy)]
@@ -85,7 +86,8 @@ impl View {
         let owner = thread["id"].as_str().unwrap_or("");
         let project = thread["project"]["id"].as_str().unwrap_or("");
         if self.owner != owner || self.project != project || (!url.is_empty() && self.url != url) {
-            *self = Self { owner: owner.into(), project: project.into(), url: url.into(), ..Self::default() };
+            let focus = std::mem::take(&mut self.focus);
+            *self = Self { owner: owner.into(), project: project.into(), url: url.into(), focus, ..Self::default() };
         } else if url.is_empty() {
             self.drag = None;
         }
@@ -116,13 +118,18 @@ impl View {
 
     pub(super) fn tools(&self, cx: &Context<Backplane>, light: bool, ready: bool) -> Div {
         let c = |n: &str| theme::color(light, n);
+        let focus = self.focus.get().cloned();
         let button = |id: &'static str, label: String, gesture| {
             // The reader can choose Fit while the next sheet is drawing.
             let enabled = ready || matches!(gesture, Gesture::Fit);
+            let focus = focus.clone();
             viewer::tall(div().id(id)).px_2().border_1().border_color(c("line")).bg(c("raise"))
                 .text_size(crate::scale::tpx(11.)).child(label)
                 .when(!enabled, |d| d.opacity(0.35))
-                .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| act(this, gesture, cx))))
+                .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(f) = &focus { window.focus(f); }
+                    act(this, gesture, cx);
+                })))
         };
         let pct = self.frame.get().filter(|_| ready).map(|f| format!("{}%", self.zoom.percent(&f.geom)));
         div().flex_none().flex().items_center().gap_1().whitespace_nowrap()
@@ -159,10 +166,19 @@ impl View {
             Some(image)
         }, |_, image, window, cx| { if let Some(mut image) = image { image.paint(window, cx); } }).size_full();
 
+        let focus = self.focus.get_or_init(|| cx.focus_handle()).clone();
+        let f_left = focus.clone();
+        let f_mid = focus.clone();
         let area = viewport()
             .when(pannable, |d| d.cursor(if self.drag.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| act(this, if e.click_count == 2 { Gesture::Fit } else { Gesture::Down(e.position) }, cx)))
-            .on_mouse_down(MouseButton::Middle, cx.listener(|this, e: &MouseDownEvent, _, cx| act(this, Gesture::Down(e.position), cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                window.focus(&f_left);
+                act(this, if e.click_count == 2 { Gesture::Fit } else { Gesture::Down(e.position) }, cx);
+            }))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                window.focus(&f_mid);
+                act(this, Gesture::Down(e.position), cx);
+            }))
             .on_mouse_up(MouseButton::Middle, cx.listener(|this, _, _, cx| act(this, Gesture::Release, cx)))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| act(this, Gesture::Release, cx)))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
@@ -177,6 +193,11 @@ impl View {
             }))
             .child(picture);
         column()
+            .track_focus(&focus)
+            /* i18n-ok: key context */ .key_context("FileImagePreview")
+            .on_action(cx.listener(|this, _: &images::ZoomIn, _, cx| act(this, Gesture::Zoom(images::STEP, None), cx)))
+            .on_action(cx.listener(|this, _: &images::ZoomOut, _, cx| act(this, Gesture::Zoom(1. / images::STEP, None), cx)))
+            .on_action(cx.listener(|this, _: &images::ZoomFit, _, cx| act(this, Gesture::Fit, cx)))
             .child(div().flex_none().px_3().pt_3().text_size(crate::scale::tpx(11.)).text_color(theme::color(light, "dim")).child(meta))
             .child(area).into_any_element()
     }
