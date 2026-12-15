@@ -291,6 +291,25 @@ impl Guard {
         if matches!(a, Action::Rollback) && target.is_none() { self.answer(&id, false, "no build to go back to"); return Move::Nothing }
         match a {
             Action::Stop => { self.answer(&id, true, "stopping"); return Move::Exit }
+            Action::OpenApp => {
+                let app = self.b.as_ref()
+                    .map(|b| sys::app_exe(&b.dir(&b.current())))
+                    .filter(|p| p.is_file())
+                    .unwrap_or_else(|| sys::app_exe(&self.dir_of(&self.build)));
+                if !app.is_file() {
+                    self.answer(&id, false, &format!("no desktop app in {}", self.dir_of(&self.build).display()));
+                    return Move::Nothing;
+                }
+                let mut c = Command::new(&app);
+                c.env("BACKPLANE_HOME", &self.o.home);
+                sys::detach(&mut c);
+                c.env_remove("BACKPLANE_AGENT_OWNER").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+                match c.spawn() {
+                    Ok(_) => self.answer(&id, true, "opened"),
+                    Err(e) => self.answer(&id, false, &format!("cannot open {}: {e}", app.display())),
+                }
+                return Move::Nothing;
+            }
             Action::Restart => { self.mode = Mode::Normal; self.skip.clear(); self.answer(&id, true, "restarting") }
             Action::Safe => { self.mode = Mode::Safe; self.answer(&id, true, "restarting in safe mode") }
             Action::Rollback => {
