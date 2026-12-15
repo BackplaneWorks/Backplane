@@ -1021,6 +1021,7 @@ struct Actor {
     recent_tools: VecDeque<(String, bool)>,
     /// When this actor became completely idle (for idle process reaping and ephemeral actor retirement, #2258).
     idle_since: Option<Instant>,
+    thinking: ThinkingRun,
     /// In-process Claude scheduled jobs (`CronCreate`) / wakeups (`ScheduleWakeup`) owned by `live_proc`.
     sched: lines::Sched,
 }
@@ -1172,8 +1173,46 @@ async fn next_batch(rx: &mut mpsc::Receiver<String>) -> Option<Vec<String>> {
 async fn recv_opt(r: &mut Option<mpsc::Receiver<String>>) -> Option<Vec<String>> { match r { Some(rx) => next_batch(rx).await, None => std::future::pending().await } }
 async fn exit_opt(r: &mut Option<oneshot::Receiver<Exit>>) -> Result<Exit, oneshot::error::RecvError> { match r { Some(rx) => rx.await, None => std::future::pending().await } }
 
+/// Report prolonged thinking once per uninterrupted run. A thinking delta
+/// proves the process is alive, so leave interruption to the person.
+#[derive(Default)]
+struct ThinkingRun { since: Option<Instant>, warned: bool }
+
+impl ThinkingRun {
+    fn observe(&mut self, line: &Value, now: Instant, limit: u64) -> bool {
+        use crate::state::fam::watchdog::{line_is_output, line_is_thinking_only};
+        if line_is_thinking_only(line) {
+            let start = *self.since.get_or_insert(now);
+            if limit > 0 && !self.warned && now.duration_since(start).as_secs() >= limit {
+                self.warned = true;
+                return true;
+            }
+        } else if line_is_output(line) || line["type"] == "result" || line["subtype"] == "task_progress"
+            || line["event"]["content_block"]["type"] == "tool_use" {
+            *self = Self::default();
+        }
+        false
+    }
+}
+
+#[test]
+fn thinking_warning_needs_continuous_output_and_rearms_after_progress() {
+    let mut run = ThinkingRun::default();
+    let t = Instant::now();
+    let think = json!({"type":"stream_event","event":{"delta":{"thinking":"a"}}});
+    let text = json!({"type":"stream_event","event":{"delta":{"text":"hello"}}});
+    assert!(!run.observe(&think, t, 5));
+    assert!(!run.observe(&text, t + Duration::from_secs(4), 5));
+    assert!(!run.observe(&think, t + Duration::from_secs(5), 5));
+    assert!(run.observe(&think, t + Duration::from_secs(10), 5));
+    assert!(!run.observe(&think, t + Duration::from_secs(16), 5));
+    assert!(!run.observe(&text, t + Duration::from_secs(17), 5));
+    assert!(!run.observe(&think, t + Duration::from_secs(18), 0));
+    assert!(!run.observe(&think, t + Duration::from_secs(80), 0));
+}
+
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, sched: lines::Sched::default() } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default() } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -1935,6 +1974,7 @@ impl Actor {
 
     /// Claude: the process (started if it is not the right one) takes the message on its input.
     async fn claude_send(&mut self, t: &world::T, cwd: &str, msg: &str, text: &str, agent_text: &str, now: u64) {
+        self.thinking = ThinkingRun::default();
         if crate::copy::turn_gated(self.pressed) { return } // Copy.turns: nothing but a person's turn writes to an agent on a copy
         let th = self.th.clone(); let (cwd, msg, text, mut agent_text) = (cwd.to_string(), msg.to_string(), text.to_string(), agent_text.to_string());
         // the thread's MCP servers are part of the key: a list changed in Settings > MCP (or by an agent) starts Claude again at its next turn, on the same session
@@ -2301,11 +2341,16 @@ impl Actor {
         let st = &self.ag.stats; st.lines.fetch_add(ls.len() as u64, Relaxed); st.max_batch_lines.fetch_max(ls.len() as u64, Relaxed);
         let ls = lines::merge(ls); let pace = lines::streaming(&ls); let at = now_s(); self.heard = Instant::now();
         let mut events: Vec<Value> = vec![]; let mut clear = false; let mut lost = false; let mut sends: Vec<String> = vec![]; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
+        let think_limit = std::env::var("BACKPLANE_THINK_STALL_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
         for l in ls {
             if l.trim().is_empty() { continue }
             let Ok(v) = serde_json::from_str::<Value>(&crate::store::clean(&l)) else { self.ag.stats.bad_lines.fetch_add(1, Relaxed); continue };
             if self.interrupt_deadline.is_some() && interrupt_acked(&v) { self.interrupt_deadline = None }
             if v["type"] == "system" && v["subtype"] == "init" { self.resumed.clear() } // the session it resumed (or made) exists
+            if self.cx.running && self.thinking.observe(&v, Instant::now(), think_limit) {
+                events.push(json!({"$":"ActivityLogged","thread":self.th,"act":hub_id("ts", at, self.ag.seq()),"tone":"warn","kind":"thinking-stall",
+                    "summary":format!("The agent has been thinking for {think_limit} seconds without a new tool call or reply."),"at":at}));
+            }
             record_assistant_tools(&mut self.recent_tools, &v);
             if claude_mcp_connected(&v) { self.mcp_disconnected = false }
             else if !self.mcp_disconnected {
