@@ -124,6 +124,10 @@ pub fn sum_keeps(fresh: bool, cur: &str, id: &str) -> bool { fresh || cur.is_emp
 
 pub const STEPS: [&str; 6] = ["Details", "Files", "Quote", "Pay", "Made", "Shipped"];
 pub fn card_at(st: &str) -> usize { match st { "delivered" => 6, "shipped" => 5, "paid" | "placed" => 4, _ => 3 } }
+/// Whether an order in quote state `st` may be cancelled/dismissed without `force` (anything not actively paid/placed/shipped at a fab).
+pub fn can_cancel_state(st: &str) -> bool { !matches!(st, "paid" | "placed" | "shipped") }
+/// Whether an order in quote state `st` is in a terminal state whose card may be dismissed.
+pub fn is_terminal_state(st: &str) -> bool { matches!(st, "delivered" | "refunded" | "pilot" | "expired" | "failed") }
 pub fn card_said(st: &str, pay: bool, tracking: &str, unavail: bool) -> String {
     if unavail && matches!(st, "ready" | "quoted") { return UNAVAILABLE_LINE.into() }
     match st {
@@ -149,6 +153,8 @@ pub fn card(name: &str, asked: bool, files: bool, waiting: bool, running: bool, 
     if shown && lead_days > 0 { o["lead_days"] = json!(lead_days); }
     if shown && !warns.is_empty() { o["estimate_warnings"] = json!(warns); }
     if i == 3 && q["unavailable"].as_bool().unwrap_or(false) && matches!(st, "ready" | "quoted") { o["requote"] = json!(true) }
+    if i < 4 { o["cancellable"] = json!(true); }
+    if i >= 3 && is_terminal_state(st) { o["dismissable"] = json!(true); }
     o
 }
 
