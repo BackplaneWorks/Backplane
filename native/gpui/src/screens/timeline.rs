@@ -179,6 +179,9 @@ impl Registry {
         }
         self.blocks.iter().position(|b| b.id == id && b.idx == idx)
     }
+    fn links(&self, id: &str, idx: usize) -> &[(Range<usize>, Link)] {
+        self.at(id, idx).map_or(&[], |o| self.blocks[o].links.as_slice())
+    }
     fn key(&self, p: Pos) -> Option<KPos> { let b = self.blocks.get(p.block)?; Some(KPos { entry: b.id.clone(), idx: b.idx, off: p.off.min(b.text.len()) }) }
     fn ord(&self, k: &KPos) -> Option<Pos> { self.blocks.iter().position(|b| b.id == k.entry && b.idx == k.idx).map(|block| Pos { block, off: k.off }) }
     /// Make `s` (ordinals of this frame) the selection.
@@ -493,15 +496,18 @@ impl Element for SelText {
         let mut out = vec![(window.insert_hitbox(bounds, HitboxBehavior::Normal), CursorStyle::IBeam)];
         let Some(styled) = self.styled.as_ref() else { return out };
         let layout = styled.layout().clone(); let lh = layout.line_height();
-        let links: Vec<(Range<usize>, String)> = { let r = self.reg.borrow(); r.at(&self.id, self.idx).map(|o| r.blocks[o].links.iter().map(|(r, l)| (r.clone(), l.href.clone())).collect()).unwrap_or_default() };
-        for (r, href) in links {
+        let registry = self.reg.borrow();
+        for (r, link) in registry.links(&self.id, self.idx) {
             if let (Some(pa), Some(pb)) = (layout.position_for_index(r.start), layout.position_for_index(r.end)) {
                 let rect = if pa.y == pb.y { Bounds::from_corners(pa, point(pb.x, pb.y + lh)) } else { Bounds::from_corners(point(bounds.left(), pa.y), point(bounds.right(), pb.y + lh)) };
                 // (check mode: where each link is, for the e2e drivers that click one)
-                /* i18n-ok: an e2e rect name */ crate::art::report(&format!("link:{}", href.replace(['"', '\\'], "")), if pa.y == pb.y { rect } else { Bounds::from_corners(pa, point(bounds.right(), pa.y + lh)) }, window.scale_factor());
+                if crate::art::rects_on() {
+                    /* i18n-ok: an e2e rect name */ crate::art::report(&format!("link:{}", link.href.replace(['"', '\\'], "")), if pa.y == pb.y { rect } else { Bounds::from_corners(pa, point(bounds.right(), pa.y + lh)) }, window.scale_factor());
+                }
                 out.push((window.insert_hitbox(rect, HitboxBehavior::Normal), CursorStyle::PointingHand));
             }
         }
+        drop(registry);
         // a code span's copy button (and Run in terminal for a command), placed without overlapping following text, while the pointer is over it or a button has the keyboard
         if self.chips.is_empty() { return out }
         let plain_text: &str = &self.plain;
@@ -901,8 +907,8 @@ fn flow_range_rects(lines: &[FlowLine], r: &Range<usize>, lh: Pixels) -> Vec<Bou
 /// Selectable, wrapping paragraph element that renders resolved `&provider/model` references as
 /// inline bordered chips while keeping raw text selection/copy (`&provider/model`) and link hits intact.
 pub struct FlowText {
-    raw_text: String,
-    hard_lines: Vec<HardLine>,
+    text_len: usize,
+    hard_lines: Rc<Vec<HardLine>>,
     light: bool,
     reg: Reg,
     id: String,
@@ -913,12 +919,12 @@ pub struct FlowText {
 }
 
 impl FlowText {
-    pub fn new(reg: &Reg, raw_text: &str, segs: Vec<UserSeg>, light: bool) -> Self {
+    pub fn new(reg: &Reg, raw_text: &str, segs: &[UserSeg], light: bool) -> Self {
         let mut r = reg.borrow_mut();
         let mut at = 0usize;
         let mut links = Vec::new();
         let mut shaded = Vec::new();
-        for seg in &segs {
+        for seg in segs {
             match seg {
                 UserSeg::Span(sp) => {
                     if let Some(l) = &sp.style.link { links.push((at..at + sp.text.len(), l.clone())); }
@@ -934,8 +940,8 @@ impl FlowText {
         let (id, idx) = (r.entry_id.clone(), r.next_idx());
         r.push_block(Info { text: raw_text.to_string(), entry, id: id.clone(), idx, links, copy_spans: vec![], layout: None, more: More::default() });
         drop(r);
-        let hard_lines = split_hard_lines(&segs);
-        Self { raw_text: raw_text.to_string(), hard_lines, light, reg: reg.clone(), id, idx, shaded, measured: Rc::new(RefCell::new(None)), layout: None }
+        let hard_lines = Rc::new(split_hard_lines(segs));
+        Self { text_len: raw_text.len(), hard_lines, light, reg: reg.clone(), id, idx, shaded, measured: Rc::new(RefCell::new(None)), layout: None }
     }
 
     fn build(hard_lines: &[HardLine], light: bool, wrap_w: Option<f32>, style: &TextStyle, window: &Window) -> BuiltFlow {
@@ -1140,17 +1146,13 @@ impl Element for FlowText {
             }).collect();
             FlowLine { top, height: vl.height, text_y: vl.text_y, range: vl.range, has_chip: vl.has_chip, items }
         }).collect();
-        let layout = FlowLayout { bounds, line_height: built.lh, text_len: self.raw_text.len(), lines };
+        let layout = FlowLayout { bounds, line_height: built.lh, text_len: self.text_len, lines };
 
         let mut out = vec![(window.insert_hitbox(bounds, HitboxBehavior::Normal), CursorStyle::IBeam)];
-        let links: Vec<(Range<usize>, String)> = {
-            let r = self.reg.borrow();
-            r.at(&self.id, self.idx).map(|o| r.blocks[o].links.iter().map(|(r, l)| (r.clone(), l.href.clone())).collect()).unwrap_or_default()
-        };
-        for (r, href) in links {
-            let rects = flow_range_rects(&layout.lines, &r, layout.line_height);
-            if let Some(first) = rects.first() {
-                /* i18n-ok: an e2e rect name */ crate::art::report(&format!("link:{}", href.replace(['"', '\\'], "")), *first, window.scale_factor());
+        for (r, link) in self.reg.borrow().links(&self.id, self.idx) {
+            let rects = flow_range_rects(&layout.lines, r, layout.line_height);
+            if crate::art::rects_on() && let Some(first) = rects.first() {
+                /* i18n-ok: an e2e rect name */ crate::art::report(&format!("link:{}", link.href.replace(['"', '\\'], "")), *first, window.scale_factor());
             }
             for rect in rects {
                 out.push((window.insert_hitbox(rect, HitboxBehavior::Normal), CursorStyle::PointingHand));
@@ -1241,7 +1243,7 @@ pub fn user_text_with_pills_cached(cache: &mut ParseCache, id: &str, reg: &Reg, 
         let spans: Vec<Span> = segs.iter().filter_map(|seg| match seg { UserSeg::Span(sp) => Some(sp.clone()), _ => None }).collect();
         return (text(reg, light, spans, Kind::Body), false);
     }
-    (FlowText::new(reg, s, (*segs).clone(), light).into_any_element(), true)
+    (FlowText::new(reg, s, &segs, light).into_any_element(), true)
 }
 
 /// An invisible overlay that records where its parent was painted, for the check harness's control rectangles.
@@ -1257,7 +1259,7 @@ fn list_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, key: 
     let mut col = div().flex().flex_col().gap_1();
     if level == 0 { col = col.pl(px(8.)); }
     for (i, it) in items.iter().enumerate() {
-        let mark = match it.checked { Some(true) => "☑".to_string(), Some(false) => "☐".to_string(), None if *ordered => format!("{}.", start + i as u64), None => ["•", "◦", "▪"][level % 3].to_string() };
+        let mark = match it.checked { Some(true) => "☑".to_string(), Some(false) => "☐".to_string(), None if *ordered => format!("{}.", u128::from(*start) + i as u128), None => ["•", "◦", "▪"][level % 3].to_string() };
         let mut body = div().flex_1().min_w_0().flex().flex_col().gap_1();
         if !it.spans.is_empty() || it.sub.is_empty() { body = body.child(text(reg, light, it.spans.clone(), Kind::Body)); }
         for (k, s) in it.sub.iter().enumerate() { body = body.child(list_el(cx, reg, light, s, &format!("{key}-{i}-{k}"), if matches!(s, Block::List { .. }) { level + 1 } else { level }, media)); }
@@ -2263,6 +2265,21 @@ mod tests {
     }
     fn info(id: &str, idx: usize, text: &str) -> Info { Info { text: text.into(), entry: id[1..].parse().unwrap_or(0), id: id.into(), idx, links: vec![], copy_spans: vec![], layout: None, more: More::default() } }
     fn frame(r: &mut Registry, blocks: &[(&str, usize, &str)]) { r.begin(); for (id, idx, t) in blocks { r.blocks.push(info(id, *idx, t)); } r.resolve(); }
+    #[test] fn cached_pill_flow_keeps_unicode_link_offsets_and_selection_text() {
+        let reg: Reg = Default::default();
+        let text = "板 @bot\nhttps://example.com/板";
+        let pills = [RefChip { word: "@bot".into(), kind: "bot".into(), ..Default::default() }];
+        let segs = ParseCache::default().get_user_segments("msg", text, &pills, true);
+        let flow = FlowText::new(&reg, text, &segs, false);
+        let registry = reg.borrow();
+        assert_eq!(flow.text_len, text.len());
+        assert_eq!(flow.hard_lines.len(), 2);
+        assert_eq!(registry.blocks[0].text, text);
+        let links = registry.links(&flow.id, flow.idx);
+        assert_eq!(links.len(), 1);
+        assert_eq!(&text[links[0].0.clone()], "https://example.com/板");
+        assert!(registry.links("missing", 0).is_empty());
+    }
     #[test] fn a_code_span_is_shaded_by_paint_under_the_selection_not_by_its_run() {
         // the person selected a list item over an inline command and saw no highlight on the command: its run's own background covered it
         let sp = |t: &str, code: bool, bold: bool| Span { text: t.into(), style: md::Style { code, bold, ..Default::default() } };
