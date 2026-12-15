@@ -12,8 +12,6 @@ const board = project + '/ecc83-pp.kicad_pcb';
 const standins = work + '/bin';
 for (const d of ['project','user/.config/kicad','user/.cache','user/.local/share','user/.local/state'])
     mkdirSync(work+'/'+d,{recursive:true});
-copyFileSync(new URL('../files/fixtures/plot/ecc83-pp.kicad_pcb',import.meta.url),board);
-const original = readFileSync(board);
 makeStandins(standins);
 writeFileSync(standins+'/claude',String.raw`#!/usr/bin/env python3
 import json,sys,os
@@ -48,15 +46,20 @@ try {
     assert(url,'stand-in did not receive a tool URL');
     let id=0;
     async function edit(op) {
-        const args={path:board,ops:[op],show:false,check:false};
+        const args=op ? {path:board,ops:[op],show:false,check:false}
+                      : {path:board.replace(/pcb$/, 'sch'),create:true,ops:[],show:false,check:false};
         const res=await fetch(url,{method:'POST',headers:{'content-type':'application/json',accept:'application/json'},
             body:JSON.stringify({jsonrpc:'2.0',method:'tools/call',id:++id,params:{name:'kicad_edit',arguments:args}})});
         const {result}=await res.json();
         assert(!result.isError,JSON.stringify(result));
         const answer=JSON.parse(result.content[0].text);
+        if (!op) return;
         assert(!answer.saved,JSON.stringify(answer));
         return answer.results[0];
     }
+    await edit();
+    copyFileSync(new URL('../files/fixtures/plot/ecc83-pp.kicad_pcb',import.meta.url),board);
+    const original = readFileSync(board);
     const net='Net-(P3-P1)';
     const ids=async()=> (await edit({find:{kind:'track',net}})).rows.map(r=>r.id).sort();
     const before=await ids();
