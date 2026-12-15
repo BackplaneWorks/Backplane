@@ -1972,6 +1972,10 @@ mod tests {
             if let Some(Value::Array(asks)) = o.get_mut("asks") {
                 for a in asks { if let Some(ao) = a.as_object_mut() { ao.remove("revise"); ao.remove("revisePre"); ao.remove("raw"); } }
             }
+            if let Some(ord) = o.get_mut("order").and_then(Value::as_object_mut) {
+                ord.remove("cancellable");
+                ord.remove("dismissable");
+            }
         }, _ => {} }
         v
     }

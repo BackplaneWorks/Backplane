@@ -65,7 +65,7 @@ pub fn default_catalog_query(l: &Value) -> String {
     let val = s(l, "value").trim();
     let pkg = package(s(l, "footprint")).unwrap_or_default();
     match (val.is_empty(), pkg.is_empty()) {
-        (false, false) => format!("{val} {pkg}"),
+        (false, false) => format!("{val} {pkg}"), // i18n-ok: value + package search query
         (false, true) => val.to_string(),
         (true, false) => pkg,
         (true, true) => s(l, "fab").trim().to_string(),
@@ -457,7 +457,7 @@ fn open_catalog_search(app: &mut Backplane, l: &Value, cx: &mut Context<Backplan
     let q = default_catalog_query(l);
     if app.screens.mgmt.bom.catalog.input.is_none() {
         let f = cx.new(|cx| Composer::with_context(cx, "AskInput"));
-        f.update(cx, |i, _| i.set_placeholder(&trs("Search fab catalog (MPN, value, LCSC)…")));
+        f.update(cx, |i, _| i.set_placeholder(&trs("Search fab catalog (MPN, value, Fab PN)…")));
         cx.subscribe(&f, |this, _, ev: &ComposerEvent, cx| {
             if matches!(ev, ComposerEvent::Submit) { run_catalog_search(this, cx); }
         }).detach();
@@ -760,7 +760,7 @@ fn line_editor(app: &mut Backplane, l: &Value, light: bool, cx: &mut Context<Bac
             .child(chip("bom-cat-nofee", no_fee, trs("No-fee (Basic/Pref)")).on_click(cx.listener(|this, _, _, cx| { this.screens.mgmt.bom.catalog.no_fee_only = !this.screens.mgmt.bom.catalog.no_fee_only; run_catalog_search(this, cx); })))
             .child(chip("bom-cat-instock", in_stock, trs("In stock")).on_click(cx.listener(|this, _, _, cx| { this.screens.mgmt.bom.catalog.in_stock_only = !this.screens.mgmt.bom.catalog.in_stock_only; run_catalog_search(this, cx); })));
         if let Some(pkg) = line_pkg {
-            filters = filters.child(chip("bom-cat-pkg", same_pkg, format!("{}: {pkg}", trs("Pkg"))).on_click(cx.listener(|this, _, _, cx| { this.screens.mgmt.bom.catalog.same_package = !this.screens.mgmt.bom.catalog.same_package; run_catalog_search(this, cx); })));
+            filters = filters.child(chip("bom-cat-pkg", same_pkg, format!("{}: {pkg}", trs("Pkg"))).on_click(cx.listener(|this, _, _, cx| { this.screens.mgmt.bom.catalog.same_package = !this.screens.mgmt.bom.catalog.same_package; run_catalog_search(this, cx); }))); // i18n-ok: translated label + package code
         }
         box_el = box_el.child(filters);
         if loading {

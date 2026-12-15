@@ -2680,7 +2680,7 @@ mod tests {
         let note = |l: &str| rows.iter().find(|r| r["label"] == l).unwrap()["note"].as_str().unwrap().to_string();
         assert!(note("Top threads by spend").contains("DDR3 routing [Opus 5.5/xhigh/Fast] (100%)"), "{}", note("Top threads by spend"));
         assert!(note("By model").contains("Opus 5.5 (100%): 10 turns · 160k tok · $5.00"), "{}", note("By model"));
-        assert_eq!(note("Plan guardrails"), "Quota stop: 5-hour 80% · Default task budget: $5.");
+        assert_eq!(note("Plan guardrails"), "Quota stop: 5-hour 80% · Default task budget: $5 · Subagent effort: inherit.");
     }
     #[test] fn plan_guardrail_presets_set_all_four_keys_and_light_active_chip() {
         let sent = |o: &Out| -> Vec<(String, String)> {
