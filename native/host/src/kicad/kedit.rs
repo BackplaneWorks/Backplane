@@ -2502,13 +2502,19 @@ impl Run<'_> {
                 // before that commit ends fails with `ISC_NONEXISTENT` (`board()->ResolveItem`).
                 if any_post {
                     let m = self.message.clone();
-                    self.end("CMA_COMMIT", &m).await?;
-                    self.cache.clear();
                     let placed_ids: Vec<Value> = staged.iter().map(|(it, _, _)| it["id"].clone()).collect();
                     let placed_id_strs: Vec<String> = placed_ids
                         .iter()
                         .filter_map(|id| id["value"].as_str().filter(|s| !s.is_empty()).map(str::to_string))
                         .collect();
+                    if let Err(ce) = self.end("CMA_COMMIT", &m).await {
+                        self.ambiguous_retained = placed_id_strs;
+                        return Err(format!(
+                            "commit of staged footprint placement failed ({ce}); placed footprint(s) [{}] may remain on the board — inspect the board before retrying",
+                            self.ambiguous_retained.join(", ")
+                        ));
+                    }
+                    self.cache.clear();
                     let mut updated = Ok(());
                     for (item, post, body) in &staged {
                         if post.is_empty() { continue }
@@ -2768,33 +2774,49 @@ pub async fn run_with_timeouts_err(
                         }
                     }
                     let ct = report.as_ref().map(|rep| rep.committed_through).unwrap_or(0);
-                    let message = match r.split_state {
-                        batch::SplitState::SheetsInOp { op: split, .. } => {
-                            let at = format!("op {split} ({})", verb(&ops[split - 1]));
-                            let kept = format!("The new sheets of {at} and the changes before them");
-                            if !want_save {
-                                format!("op {} ({}): {e}. {kept} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}. Do not add those sheets again. [committed_through: {ct}]", i + 1, verb(op))
-                            } else {
-                                format!("op {} ({}): {e}. {kept} were already {saved_text}; what else {at} adds and the later ops were dropped{ran}. Do not add those sheets again: send the rest, with sheet: \"name\" for what goes in one. [committed_through: {ct}]", i + 1, verb(op))
+                    let message = if replay_unsafe {
+                        let prior = if !want_save {
+                            "committed in KiCad (not saved: save is false)".to_string()
+                        } else {
+                            saved_text.clone()
+                        };
+                        format!(
+                            "op {} ({}): {e}. Earlier changes through op {ct} were already {prior}; state of op {} ({}) is uncertain (retained_ids: [{}]) — inspect the document before retrying{ran}. [committed_through: {ct}]",
+                            i + 1,
+                            verb(op),
+                            i + 1,
+                            verb(op),
+                            retained_ids.join(", ")
+                        )
+                    } else {
+                        match r.split_state {
+                            batch::SplitState::SheetsInOp { op: split, .. } => {
+                                let at = format!("op {split} ({})", verb(&ops[split - 1]));
+                                let kept = format!("The new sheets of {at} and the changes before them");
+                                if !want_save {
+                                    format!("op {} ({}): {e}. {kept} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}. Do not add those sheets again. [committed_through: {ct}]", i + 1, verb(op))
+                                } else {
+                                    format!("op {} ({}): {e}. {kept} were already {saved_text}; what else {at} adds and the later ops were dropped{ran}. Do not add those sheets again: send the rest, with sheet: \"name\" for what goes in one. [committed_through: {ct}]", i + 1, verb(op))
+                                }
                             }
-                        }
-                        batch::SplitState::ThroughOp(split) => {
-                            let at = format!("op {split} ({})", verb(&ops[split - 1]));
-                            if !want_save {
-                                format!("op {} ({}): {e}. The changes through {at} were already committed in KiCad (not saved: save is false); the later ops were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
-                            } else {
-                                format!("op {} ({}): {e}. The changes through {at} were already {saved_text}; the later ops were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                            batch::SplitState::ThroughOp(split) => {
+                                let at = format!("op {split} ({})", verb(&ops[split - 1]));
+                                if !want_save {
+                                    format!("op {} ({}): {e}. The changes through {at} were already committed in KiCad (not saved: save is false); the later ops were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                                } else {
+                                    format!("op {} ({}): {e}. The changes through {at} were already {saved_text}; the later ops were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                                }
                             }
-                        }
-                        batch::SplitState::BeforeOp(split) => {
-                            let at = format!("op {split} ({})", verb(&ops[split - 1]));
-                            if !want_save {
-                                format!("op {} ({}): {e}. The changes before {at} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
-                            } else {
-                                format!("op {} ({}): {e}. The changes before {at} were already {saved_text}; {at}'s own and the later ones were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                            batch::SplitState::BeforeOp(split) => {
+                                let at = format!("op {split} ({})", verb(&ops[split - 1]));
+                                if !want_save {
+                                    format!("op {} ({}): {e}. The changes before {at} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                                } else {
+                                    format!("op {} ({}): {e}. The changes before {at} were already {saved_text}; {at}'s own and the later ones were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                                }
                             }
+                            batch::SplitState::None => unreachable!(),
                         }
-                        batch::SplitState::None => unreachable!(),
                     };
                     let kept_results = results.into_iter().take(ct).collect();
                     return Err(batch::RunError {
