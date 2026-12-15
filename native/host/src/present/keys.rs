@@ -790,13 +790,24 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     tok_td_buf.push_str(tok); tok_td_buf.push_str("td."); tok_td_buf.push_str(id);
     let today_s = get_s(&tok_td_buf);
     let day = crate::state::fam::day_of(now);
+    let combo = combo_of(st, id, now);
+    let binding_win = combo["windows"].as_array().into_iter().flatten()
+        .filter(|w| w["applies"] != false && w["left"].as_u64().is_some())
+        .min_by_key(|w| w["left"].as_u64().unwrap_or(100));
+    let quota_left = binding_win.and_then(|w| w["left"].as_u64()).or_else(|| combo["left"].as_u64());
+    let quota_window = binding_win.and_then(|w| w["label"].as_str()).unwrap_or("");
+    let quota_reset = binding_win.and_then(|w| w["resets"].as_str()).unwrap_or("");
+    let quota_stop_on = crate::agents::quota::parse_pct(get_s(crate::agents::quota::FIVE_HOUR_KEY)).ok().flatten().is_some()
+        || crate::agents::quota::parse_pct(get_s(crate::agents::quota::WEEKLY_KEY)).ok().flatten().is_some();
+    let effort_s = get_p(&mut kbuf, "effort.", id);
     let x = ts::In { provider: &t.provider, model: &t.model, usage: usage_s, last: last_s, tv: self_tv, speed: speed_s, tier: tier_s,
         models: models_s, live: &lv, ring: ring_s, today: today_s, day: &day,
         began: sess.began, handed: (sess.handed, &sess.why), now, running: t.turn == crate::state::Turn::Running, bot,
         tasks: (kid_tv_sum, kids.len(), kid_mix),
         mix: self_mix,
         last_dur_ms,
-        price_fn: Some(&crate::agents::prices::estimate) };
+        price_fn: Some(&crate::agents::prices::estimate),
+        effort: effort_s, quota_left, quota_window, quota_reset, quota_stop_on };
     let mut out = ts::usage(&x);
     let spent_nano = ts::totals(self_tv).1;
     let b = if crate::agents::budget::enabled(get_s(crate::agents::budget::ENABLED_KEY)) {
@@ -1662,5 +1673,22 @@ mod tests {
         assert_ne!(st.usage_global_rev, ug1, "tok.epoch must bump usage_global_rev");
         let (_, c_lead_ep) = usage_and_chip(&st, "lead", now);
         assert_eq!(c_lead_ep, "", "new epoch has no turns yet");
+    }
+    #[test] fn usage_wires_live_quota_effort_and_speed_into_spend_insights() {
+        let mut st = State::new();
+        for l in [
+            r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"DDR3","provider":"claude","model":"claude-opus-5-5","at":1}"#,
+            r#"{"$":"SettingSet","key":"effort.t1","value":"xhigh","at":2}"#,
+            r#"{"$":"SettingSet","key":"turn.tier.t1","value":"fast","at":2}"#,
+            r#"{"$":"SettingSet","key":"tok.t.t1","value":"4/40000/120000/0/10000/0/1200000000/4/4","at":2}"#,
+            r#"{"$":"SettingSet","key":"allowance.claude","value":"{\"provider\":\"claude\",\"windows\":[{\"scope\":\"five_hour\",\"used_percent\":88.0,\"resets_at\":1700003600}]}","at":2}"#,
+        ] { st.apply_line(l); }
+        let u = usage(&st, "t1", 1_700_000_000);
+        let ins = u["insights"].as_array().unwrap();
+        assert!(ins.iter().any(|i| i["title"].as_str().unwrap().contains("Fast speed")), "{ins:?}");
+        assert!(ins.iter().any(|i| i["title"].as_str().unwrap().contains("5-hour quota low (12% left)")), "{ins:?}");
+        assert!(ins.iter().any(|i| i["title"].as_str().unwrap().contains("High reasoning effort (xhigh)")), "{ins:?}");
+        assert!(u["efficiency"]["line"].as_str().unwrap().contains("/turn"), "{}", u["efficiency"]);
     }
 }
