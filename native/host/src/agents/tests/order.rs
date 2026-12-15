@@ -167,7 +167,12 @@ fn posted(ev: &[Value], msg: &str) -> usize { ev.iter().filter(|e| is(e, "Messag
     let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}"); let ask = ask_of(&r, from).await;
     let m: Value = serde_json::from_str(&std::fs::read_to_string(o.join("manifest.json")).unwrap()).unwrap(); assert_eq!(m["parts"][0]["options"]["finish"], "hasl_lead_free");
     let from = len(&r.hub).await; rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await;
-    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["msg"] == "q:q_fake1")).await;
+    // The message precedes the saved card. Send notes once the hub finishes posting the quote.
+    let ev = until(&r.hub, from, 20, |ev| {
+        ev.iter().any(|e| is(e, "MessagePosted") && e["msg"] == "q:q_fake1")
+            && ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.wait.{T1}") && e["value"] == "")
+    }).await;
+    assert!(ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.quote.{T1}") && e["value"].as_str().is_some_and(|v| v.contains("q_fake1"))));
     assert!(f.lock().unwrap().upload.contains("hasl_lead_free"), "the server gets the finish");
     let sp = ev.iter().find(|e| is(e, "SettingSet") && e["key"] == format!("order.specs.{T1}")).expect("the specs are kept for the card")["value"].as_str().unwrap().to_string(); assert!(sp.contains("Lead-free HASL"), "{sp}");
     // Buy now with notes: sent with the quote's token first, then the link
