@@ -290,6 +290,9 @@ fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_
 
 // Sessions ------------------------------------------------------------------------------------------------------------------
 
+pub(super) fn any_session_live() -> bool {
+    sessions().lock().unwrap().values().any(|s| s.is_live() || s.state == "starting")
+}
 fn sessions() -> &'static Mutex<HashMap<String, Session>> { static S: OnceLock<Mutex<HashMap<String, Session>>> = OnceLock::new(); S.get_or_init(Default::default) }
 fn with<R>(root: &str, f: impl FnOnce(&mut Session) -> R) -> R {
     let mut m = sessions().lock().unwrap();

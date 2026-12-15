@@ -114,8 +114,9 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
                 .filter(|(_, project)| !project.removed)
                 .map(|(id, project)| (id.clone(), project.root.clone())).collect();
             let configured = hub.setting("tscircuit.path").await.unwrap_or_default();
+            let home = hub.cfg.home.clone();
             let status = tokio::task::spawn_blocking(move || {
-                let probe = |root: &str| crate::files::kicad::project::cli_status(std::path::Path::new(root), &configured);
+                let probe = |root: &str| crate::files::kicad::project::cli_status(&home, std::path::Path::new(root), &configured);
                 let mut values = std::collections::BTreeMap::new();
                 values.insert(String::new(), probe(""));
                 for (id, root) in projects { values.insert(id, probe(&root)); }

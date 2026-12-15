@@ -5,3 +5,5 @@ pub mod svc;
 pub mod fleet;
 pub mod boathub;
 pub mod log_level;
+pub(crate) mod bundles;
+pub(crate) mod tsci;

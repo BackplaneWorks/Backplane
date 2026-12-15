@@ -124,6 +124,7 @@ enum Msg {
     Retire { project: String, reply: oneshot::Sender<Value> },
     Retired { project: String, launch_gen: u64, ok: bool, why: String, reply: oneshot::Sender<Value> },
     Info(oneshot::Sender<String>),
+    Busy(oneshot::Sender<bool>),
     Argv { project: String, env: Env, reply: oneshot::Sender<String> },
     ReadySock { project: String, reply: oneshot::Sender<Option<(String, u64)>> },
     Invalidate { project: String, launch_gen: u64, why: String, reply: oneshot::Sender<bool> },
@@ -658,6 +659,7 @@ impl Actor {
             }
             Msg::Retire { project, reply } => self.retire(project, reply),
             Msg::Retired { project, launch_gen, ok, why, reply } => self.retired(project, launch_gen, ok, why, reply),
+            Msg::Busy(r) => { self.reap_dead(); let _ = r.send(ks::count(&self.srvs) > 0); }
             Msg::Info(r) => { self.reap_dead(); let _ = r.send(ks::lines(&self.srvs)); }
             Msg::Argv { project, env, reply } => { let d = self.sock_dir(&project); let _ = reply.send(ks::argv(&env.cli, &project, &d, self.hub_pid, &env.caps).join(" ")); }
             Msg::ReadySock { project, reply } => {
@@ -740,7 +742,7 @@ pub fn servers() -> String { IPC.get().map(|i| i.lines.lock().unwrap().clone()).
 fn newest_in(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut v: Vec<(String, PathBuf)> = dirs.iter().flat_map(|d| std::fs::read_dir(d).map(|r| r.flatten().filter_map(|e| e.file_name().into_string().ok().map(|n| (n, d.clone()))).collect::<Vec<_>>()).unwrap_or_default()).collect();
     v.sort_by(|a, b| match (ks::version_ge(&a.0, &b.0), ks::version_ge(&b.0, &a.0)) { (true, true) => std::cmp::Ordering::Equal, (true, false) => std::cmp::Ordering::Less, _ => std::cmp::Ordering::Greater });
-    v.into_iter().flat_map(|(n, d)| [d.join(&n).join("bin").join("kicad-cli"), d.join(n).join("bin").join("kicad-cli.exe")]).collect()
+    v.into_iter().filter(|(n, d)| !n.starts_with('.') && crate::update::bundles::visible(&d.join(n))).flat_map(|(n, d)| [d.join(&n).join("bin").join("kicad-cli"), d.join(n).join("bin").join("kicad-cli.exe")]).collect()
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ProbeKey {
@@ -1408,6 +1410,16 @@ async fn explain_begin_commit_timeout_gui(gui: &super::embed::GuiRoute, pro: &st
             err_of(&ping)
         )
     }
+}
+/// An unresponsive actor is not evidence that its servers are idle.
+pub(super) async fn busy() -> bool {
+    let Some(i) = IPC.get() else { return false };
+    busy_on(i).await
+}
+async fn busy_on(i: &Ipc) -> bool {
+    let (t, r) = oneshot::channel();
+    if i.tx.send(Msg::Busy(t)).is_err() { return true }
+    !matches!(tokio::time::timeout(Duration::from_secs(2), r).await, Ok(Ok(false)))
 }
 async fn info_on(i: &Ipc) -> String {
     let (t, r) = oneshot::channel();
@@ -2164,6 +2176,7 @@ mod tests {
         let spawn = frx.recv().await.unwrap();
         assert_eq!(spawn["op"], "spawn");
         let launch_gen = spawn["gen"].as_u64().unwrap();
+        assert!(busy_on(&ipc).await, "the updater must wait even during IPC startup");
         tx.send(Msg::Line(1, json!({"event":"line","key":project,"gen":launch_gen,"text":format!("KiCad API server listening at ipc://{sock}")}))).unwrap();
         for _ in 0..2 {
             let req = frx.recv().await.unwrap();
@@ -2176,6 +2189,7 @@ mod tests {
         assert_eq!(arx.await.unwrap().reply["ok"], json!(true));
         assert_eq!(info_on(&ipc).await, format!("{project}|ready|"));
 
+        assert!(busy_on(&ipc).await, "ready IPC must hold a staged update");
         // Process dies without delivering an exit event yet -> Info / Ask reaps it immediately.
         alive.lock().unwrap().insert(project.clone(), false);
         let info = info_on(&ipc).await;
@@ -2183,6 +2197,7 @@ mod tests {
         #[cfg(unix)]
         assert!(!std::path::Path::new(&sock).exists(), "stale socket should be removed on process exit");
 
+        assert!(!busy_on(&ipc).await, "once the child exited the update can activate");
         // Next request sees stopped state and launches a fresh server instead of talking to dead socket.
         alive.lock().unwrap().insert(project.clone(), true);
         let (atx2, _arx2) = oneshot::channel();

@@ -459,7 +459,7 @@ impl Agents {
                 "3d" | "pcb3d" | "mech" => (2, "mech"),
                 _ => return Err("Choose board, schematic, or 3d for this circuit".into()),
             };
-            let cli = self.hub.setting("tscircuit.path").await.unwrap_or_default();
+            let cli = crate::update::tsci::prepare(&self.hub, &root).await;
             let rev = crate::files::kicad::tscircuit::project_revision(&root).await?;
             let artifact = crate::files::kicad::tscircuit::artifact(&self.hub.cfg.home, &root, path, &rev, kind, &cli).await?;
             if let Some(o) = args.as_object_mut() {

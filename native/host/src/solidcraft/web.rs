@@ -135,6 +135,18 @@ pub(crate) fn test_over() -> &'static Mutex<HashMap<PathBuf, PathBuf>> {
     OVER.get_or_init(Default::default)
 }
 
+fn serving() -> &'static Mutex<HashMap<PathBuf, WebBundle>> {
+    static SERVING: OnceLock<Mutex<HashMap<PathBuf, WebBundle>>> = OnceLock::new();
+    SERVING.get_or_init(Default::default)
+}
+fn serving_bundle(home: &Path) -> Option<WebBundle> {
+    let mut serving = serving().lock().unwrap();
+    if let Some(bundle) = serving.get(home) { return Some(bundle.clone()) }
+    let bundle = find(home)?;
+    serving.insert(home.to_owned(), bundle.clone());
+    Some(bundle)
+}
+
 /// Resolves an installed `solidcraft-web` bundle for `home` (`BACKPLANE_SOLIDCRAFT_WEB`, then `<web_parent>/<version>`).
 pub fn find(home: &Path) -> Option<WebBundle> {
     #[cfg(test)]
@@ -353,6 +365,7 @@ pub async fn fetch(
     mut say: impl FnMut(&str, u64, u64),
 ) -> Result<PathBuf, String> {
     check_pin(p)?;
+    let _lock = crate::update::bundles::lock(parent)?;
     let t = ki::tools().map_err(sc)?;
     std::fs::create_dir_all(parent.join(".partial"))
         .map_err(|e| format!("Could not make {}: {e}", parent.display()))?;
@@ -457,6 +470,7 @@ async fn say_install(hub: &Arc<Hub>, running_now: bool, state: &str, note: &str,
     )
     .await;
     publish(hub).await;
+    hub.bump_views();
 }
 
 pub async fn install(hub: &Arc<Hub>, consent: bool) -> Result<Value, String> {
@@ -530,7 +544,10 @@ pub async fn install(hub: &Arc<Hub>, consent: bool) -> Result<Value, String> {
                     })
                     .await;
                 }
-                say_install(&hub2, false, "done", "", WEB_PIN.size, WEB_PIN.size).await;
+                let note = if serving().lock().unwrap().get(&hub2.cfg.home).is_some_and(|b| b.dir != dir) {
+                    "Verified. Available after Backplane restarts"
+                } else { "" };
+                say_install(&hub2, false, "done", note, WEB_PIN.size, WEB_PIN.size).await;
             }
             Err(why) => {
                 eprintln!("solidcraft-web: install failed: {why}");
@@ -1518,7 +1535,9 @@ pub async fn serve_asset_with<W: AsyncWrite + Unpin>(
         return w.flush().await;
     }
     let home = hub.cfg.home.clone();
-    let Some(bundle) = tokio::task::spawn_blocking(move || find(&home))
+    // The page requests its hashed JS, worker and WASM separately. Once a
+    // page has been served keep its asset tree stable until hub restart.
+    let Some(bundle) = tokio::task::spawn_blocking(move || serving_bundle(&home))
         .await
         .ok()
         .flatten()
@@ -1843,19 +1862,14 @@ impl RpcHandler for WebRpc {
 pub fn start(hub: &Arc<Hub>) {
     hub.register_rpc(Arc::new(WebRpc));
     let hub = hub.clone();
-    tokio::spawn(async move {
-        publish(&hub).await;
-        if !cfg!(test) && !crate::copy::on() && std::env::var_os("BACKPLANE_NO_AUTO_UPGRADE").is_none() {
-            let h = hub.cfg.home.clone();
-            let old = tokio::task::spawn_blocking(move || {
-                find(&h).filter(|b| needs_upgrade(Some(b), WEB_PIN.version)).map(|b| b.version)
-            }).await.ok().flatten();
-            if let Some(v) = old {
-                eprintln!("solidcraft-web: upgrading managed bundle {v} -> {}", WEB_PIN.version);
-                let _ = install(&hub, true).await;
-            }
-        }
-    });
+    tokio::spawn(async move { publish(&hub).await; });
+}
+
+pub(crate) async fn upgrade(hub: &Arc<Hub>) {
+    let home = hub.cfg.home.clone();
+    if running(&home) || std::env::var_os("BACKPLANE_SOLIDCRAFT_WEB").is_some_and(|v| !v.is_empty()) { return }
+    let old = tokio::task::spawn_blocking(move || needs_upgrade(find(&home).as_ref(), WEB_PIN.version)).await;
+    if matches!(old, Ok(true)) { let _ = install(hub, true).await; }
 }
 
 #[cfg(test)]
@@ -1871,6 +1885,18 @@ mod tests {
         std::fs::write(dir.join("loading-111.css"), "body{}").unwrap();
         std::fs::write(dir.join("loading-logo.svg"), "<svg></svg>").unwrap();
         std::fs::write(dir.join("sw.js"), "// upstream sw").unwrap();
+    }
+
+    #[test]
+    fn an_open_page_keeps_its_own_asset_tree() {
+        let home = crate::plat::tmp::dir("web-session");
+        let base = web_parent(&home);
+        make_bundle(&base.join("0.9.0"));
+        let original = serving_bundle(&home).unwrap();
+        make_bundle(&base.join(WEB_PIN.version));
+        assert_eq!(find(&home).unwrap().version, WEB_PIN.version);
+        assert_eq!(serving_bundle(&home).unwrap(), original);
+        assert_eq!(original.version, "0.9.0");
     }
 
     #[test]
