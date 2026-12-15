@@ -258,7 +258,7 @@ fn zone_conn_name(s: &str) -> &str {
 /// Whether the ops change anything (a call of finds, library reloads, dry-run netlist imports and raw reads alone does not).
 pub fn writes(ops: &Value) -> bool {
     ops.as_array().into_iter().flatten().any(|o| match verb(o) {
-        "find" | "check" | "reload_library" | "" => false,
+        "find" | "corridor" | "check" | "reload_library" | "" => false,
         "import_netlist" => o["import_netlist"]["dry_run"].as_bool() != Some(true),
         "ipc" => !super::ipc::is_read(&full_type(o["ipc"]["type"].as_str().unwrap_or(""))),
         _ => true,
@@ -1585,8 +1585,9 @@ fn kind_of(raw: &Value) -> &'static str {
     }
 }
 
-const ALL_OPS: &str = "find, move, set, flip, add, delete, route, place, place_footprint, check, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
-fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "flip", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "place", "place_footprint", "check", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
+const ALL_OPS: &str = "find, move, set, flip, add, delete, route, corridor, place, place_footprint, check, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
+mod route;
+fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "flip", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "corridor", "place", "place_footprint", "check", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
 /// A selector from an op's target: an object as it is; text or a list of texts are references of the document's parts.
 fn selector(target: &Value, board: bool) -> Value {
     if target.is_object() { let mut t = target.clone(); if t["kind"].is_null() { t["kind"] = json!(if board { "footprint" } else { "symbol" }) } t }
@@ -1989,7 +1990,7 @@ impl Run<'_> {
         if self.closed { return Err("the document was closed by an earlier op".into()) }
         // what the check's `new` is about: the nets a route names, the parts placed, moved or set by reference, a new track's net; anything else
         // (a delete, a rule, a selector) has no such list, and then every new finding is this edit's
-        match verb(op) { "find" | "route" | "place" | "check" | "reload_library" | "revert" | "close" => {}
+        match verb(op) { "find" | "corridor" | "route" | "place" | "check" | "reload_library" | "revert" | "close" => {}
             "import_netlist" => if op["import_netlist"]["dry_run"].as_bool() != Some(true) { self.touch_all = true },
             "place_footprint" => for it in match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } {
                 match it["ref"].as_str().or(it["reference"].as_str()) { Some(r) if !r.is_empty() => self.touched.push(r.to_string()), _ => self.touch_all = true }
@@ -2187,6 +2188,12 @@ impl Run<'_> {
                 }
                 Ok(json!({"deleted": n}))
             }
+            "corridor" => {
+                if !self.board { return Err("corridor needs a board".into()) }
+                self.settle(i).await?;
+                let (board, classes) = self.model().await?;
+                super::kroute::corridor::measure(&board, &classes, &op["corridor"])
+            }
             "route" => {
                 use super::kroute as kr;
                 let pats: Vec<String> = match &op["route"] { Value::String(s) => vec![s.clone()], Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(), _ => vec![] };
@@ -2205,12 +2212,10 @@ impl Run<'_> {
                     for o in board.items.iter().filter(|o| matches!(o.kind, kr::Kind::Track | kr::Kind::Via) && !o.net.is_empty() && o.net != pad.net && o.layers & pad.layers != 0) {
                         if !crossing.contains(&o.net) && (pts.iter().any(|q| o.shape.dist(*q) < need - 1e-6) || pad.shape.dist(o.shape.anchor(pts[0])) < need - 1e-6) { crossing.push(o.net.clone()) } } } }
                 for n in &crossing { if !nets.contains(n) { nets.push(n.clone()) } }
-                // ripup: the nets' own tracks and vias go first, and they are routed afresh
-                let mut ripped = 0usize; let rip: Vec<String> = if op["ripup"].as_bool().unwrap_or(false) { nets.clone() } else { crossing.clone() };
-                if !rip.is_empty() { let nets = &rip; let mut ids = vec![];
-                    for k in ["track", "arc", "via"] { for (raw, _) in self.items(k).await? { if raw["net"]["name"].as_str().is_some_and(|n| nets.iter().any(|x| x == n)) { ids.push(raw["id"].clone()) } } }
-                    if !ids.is_empty() { ripped = ids.len(); self.begin().await?; self.refill_all = true; self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&Value::Null), "item_ids": ids})).await?; }
-                    board.items.retain(|it| !(matches!(it.kind, kr::Kind::Track | kr::Kind::Via) && nets.contains(&it.net))) }
+                let atomic = op.get("atomic").map(|v| v.as_bool().ok_or("route atomic must be boolean")).transpose()?.unwrap_or(false);
+                let rip = if op["ripup"].as_bool().unwrap_or(false) { nets.clone() } else { crossing.clone() };
+                let plan = self.stage_ripup(&mut board, &rip).await?;
+                let ripped = plan.ids.len();
                 let layers = op["layers"].as_array().into_iter().flatten().map(|l| { let l = l.as_str().unwrap_or(""); board.layer(l).ok_or(format!("no copper layer `{l}`: {}", board.layers.join(", "))) }).collect::<Result<Vec<_>, _>>()?;
                 let via = op["via"]["size"].as_f64().zip(op["via"]["drill"].as_f64()); let vias = op["vias"].as_bool().unwrap_or(true);
                 let width = |n: &str| op["width"].as_f64().unwrap_or_else(|| mm(&classes[n]["board"]["track_width"]["value_nm"]));
@@ -2229,7 +2234,7 @@ impl Run<'_> {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(budget).min(route_limit);
                 type Res = Vec<(String, Result<kr::Routed, (kr::Routed, String)>)>;
                 let (res, wof, budgeted, unrouted) = tokio::time::timeout(route_limit + std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || { let mut order = nets; let all = order.clone();
-                    let mut best: Option<Res> = None; let mut budgeted = false; let mut attempted: std::collections::HashSet<String> = Default::default();
+                    let mut best: Option<Res> = None; let mut budgeted = false;
                     let out_of = |d: Option<std::time::Instant>| d.map_or(false, |d| std::time::Instant::now() >= d);
                     // how many nets a pass has routed, then how few it failed: a budget cut mid-pass keeps the most-routed attempt
                     let score = |r: &Res| (r.iter().filter(|x| x.1.is_ok()).count(), std::cmp::Reverse(r.iter().filter(|x| x.1.is_err()).count()));
@@ -2238,7 +2243,6 @@ impl Run<'_> {
                         // a net with no way on the signal layers is tried once more with the plane layers too
                         for n in &order {
                             if out_of(Some(deadline)) { cut = true; break }
-                            attempted.insert(n.clone());
                             let snap = b.clone(); let o = kr::Opts { width: wof[n], layers: layers.clone(), vias, via, planes: false, deadline: Some(deadline) };
                             let r = match kr::route_net(&mut b, n, &o) { Err(_) if layers.is_empty() && b.planes != 0 => { b = snap; kr::route_net(&mut b, n, &kr::Opts { planes: true, ..o }) } r => r };
                             res.push((n.clone(), r));
@@ -2251,11 +2255,12 @@ impl Run<'_> {
                         if cut { budgeted = true; break 'passes } // (the pass's routed nets went into best above)
                         if order.len() < 2 { break }
                         if n == 0 || next == order { break } order = next }
-                    let unrouted: Vec<String> = all.into_iter().filter(|n| !attempted.contains(n)).collect();
-                    (best.unwrap_or_default(), wof, budgeted, unrouted) })).await
+                    let best = best.unwrap_or_default();
+                    let unrouted: Vec<String> = all.into_iter().filter(|n| !best.iter().any(|(net, _)| net == n)).collect();
+                    (best, wof, budgeted, unrouted) })).await
                     .map_err(|_| format!("board routing timed out after {} (try routing fewer nets per kicad_edit call)", fmt_dur(route_limit)))?
                     .map_err(|e| format!("the router stopped: {e}"))?;
-                let (mut items, mut routed, mut failed) = (vec![], vec![], vec![]); self.touched.extend(wof.keys().cloned());
+                let (mut items, mut routed, mut failed) = (vec![], vec![], vec![]);
                 for (net, r) in res { let (r, why) = match r { Ok(r) => (r, None), Err((r, e)) => (r, Some(e)) };
                     for (a, z, l) in &r.tracks { items.push(json!({"@type": format!("{BT}Track"), "start": to_xy(a.0, a.1), "end": to_xy(z.0, z.1), "width": {"value_nm": nm(wof[&net])}, "layer": layer_enum(&copper[*l]), "net": {"name": net}})) }
                     for (p, s) in &r.vias { let (a, z) = (layer_enum(&copper[s.from]), layer_enum(&copper[s.to]));
@@ -2268,10 +2273,23 @@ impl Run<'_> {
                     // where it went (the viewer's Follow brings itself there; the person reads it as the extent of the new copper)
                     { let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN]; for (a, z, _) in &r.tracks { for p in [a, z] { b = [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)] } } for (p, _) in &r.vias { b = [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)] }
                       if b[0] <= b[2] { row["box"] = json!([b[0], b[1], b[2], b[3]]) } }
-                    match why { None => routed.push(row), Some(e) => failed.push(json!({"net": net, "why": e})) } }
+                    row["tracks"] = json!(r.tracks.len());
+                    match why {
+                        None => routed.push(row),
+                        Some(e) => {
+                            row["why"] = json!(e);
+                            if let Some(fields) = r.diagnostics.as_object() { row.as_object_mut().unwrap().extend(fields.clone()) }
+                            failed.push(row)
+                        }
+                    }
+                }
+                if atomic && (budgeted || !failed.is_empty() || !unrouted.is_empty()) {
+                    return Ok(plan.skipped(&routed, &failed, &unrouted, &crossing, budgeted))
+                }
+                self.touched.extend(wof.keys().cloned());
                 // a part's nets (its pads moved: a footprint was exchanged): what is left of an old track past where it still joins something is
                 // cut back to there, or taken away when it joins nothing (KiCad calls it a dangling track)
-                let mut trimmed = 0usize;
+                let (mut gone, mut cut): (Vec<Value>, Vec<Value>) = (vec![], vec![]);
                 if !self.vacated.is_empty() {
                     let mut open: Vec<(String, kr::P)> = self.vacated.iter().map(|v| (v.0.clone(), kr::P(v.1, v.2))).collect();
                     let pt = |v: &Value| kr::P(mm(&v["x_nm"]), mm(&v["y_nm"]));
@@ -2279,7 +2297,6 @@ impl Run<'_> {
                         .map(|r| { let (a, z, w, l) = (pt(&r["start"]), pt(&r["end"]), mm(&r["width"]["value_nm"]), format!("{}|{}", r["net"]["name"].as_str().unwrap_or(""), r["layer"].as_str().unwrap_or(""))); (r, a, z, w, l, true) }).collect();
                     let new: Vec<(kr::P, kr::P, f64, String)> = items.iter().filter(|i| i["@type"].as_str().is_some_and(|t| t.ends_with(".Track"))).map(|i| (pt(&i["start"]), pt(&i["end"]), mm(&i["width"]["value_nm"]), format!("{}|{}", i["net"]["name"].as_str().unwrap_or(""), i["layer"].as_str().unwrap_or("")))).collect();
                     let vias: Vec<(kr::P, f64, String)> = items.iter().filter(|i| i["@type"].as_str().is_some_and(|t| t.ends_with(".Via"))).map(|i| (pt(&i["position"]), mm(&i["pad_stack"]["copper_layers"][0]["size"]["x_nm"]) / 2.0, i["net"]["name"].as_str().unwrap_or("").to_string())).collect();
-                    let (mut gone, mut cut): (Vec<Value>, Vec<Value>) = (vec![], vec![]);
                     for _ in 0..40 { let mut changed = false;
                         for k in 0..old.len() { if !old[k].5 { continue } let (a, z, w, key) = (old[k].1, old[k].2, old[k].3, old[k].4.clone()); let net = key.split('|').next().unwrap_or("").to_string();
                             // only a track with an end where a pad stood (or where a track taken away for that ended)
@@ -2299,18 +2316,18 @@ impl Run<'_> {
                                 old[k].1 = na; old[k].2 = nz; old[k].0["start"] = to_xy(na.0, na.1); old[k].0["end"] = to_xy(nz.0, nz.1); cut.retain(|c: &Value| c["id"] != old[k].0["id"]); cut.push(old[k].0.clone()); changed = true }
                         }
                         if !changed { break } }
-                    cut.retain(|c| !gone.contains(&c["id"])); trimmed = gone.len() + cut.len(); self.vacated.clear();
-                    if trimmed > 0 { self.begin().await?; self.refill_all = true;
-                        if !cut.is_empty() { let r = self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(&Value::Null), "items": cut})).await?; if let Some(bad) = status_bad(&r, "updated_items") { return Err(bad) } }
-                        if !gone.is_empty() { self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&Value::Null), "item_ids": gone})).await?; } }
+                    cut.retain(|c| !gone.contains(&c["id"]));
                 }
+                let trimmed = gone.len() + cut.len();
+                self.vacated.clear();
                 // a new track that ends part way along another of its net: that one is broken there, as KiCad's own router breaks a track at a
                 // junction (an end on the middle of a track is a dangling end to KiCad's check)
                 let mut broken: Vec<Value> = vec![];
                 if !items.is_empty() {
                     let pt = |v: &Value| kr::P(mm(&v["x_nm"]), mm(&v["y_nm"])); let is_track = |i: &Value| i["@type"].as_str().is_some_and(|t| t.ends_with(".Track"));
                     let ends: Vec<(kr::P, String, String)> = items.iter().filter(|i| is_track(i)).flat_map(|i| [(pt(&i["start"]), i["net"]["name"].as_str().unwrap_or("").to_string(), i["layer"].as_str().unwrap_or("").to_string()), (pt(&i["end"]), i["net"]["name"].as_str().unwrap_or("").to_string(), i["layer"].as_str().unwrap_or("").to_string())]).collect();
-                    let mut lines: Vec<(Value, bool)> = self.items("track").await?.into_iter().map(|(r, _)| (r, true)).filter(|(r, _)| ends.iter().any(|e| r["net"]["name"] == e.1.as_str())).collect();
+                    let mut lines: Vec<(Value, bool)> = self.items("track").await?.into_iter().map(|(r, _)| (r, true)).filter(|(r, _)| !rip.iter().any(|n| r["net"]["name"] == n.as_str()) && !gone.contains(&r["id"]) && ends.iter().any(|e| r["net"]["name"] == e.1.as_str()))
+                        .map(|(r, old)| (cut.iter().find(|v| v["id"] == r["id"]).cloned().unwrap_or(r), old)).collect();
                     lines.extend(items.iter().filter(|i| is_track(i)).cloned().map(|i| (i, false)));
                     let mut k = 0; let mut extra: Vec<Value> = vec![]; let mut changed: Vec<usize> = vec![];
                     while k < lines.len() { let (a, z) = (pt(&lines[k].0["start"]), pt(&lines[k].0["end"]));
@@ -2323,13 +2340,30 @@ impl Run<'_> {
                     let n_new = items.iter().filter(|i| is_track(i)).count(); let old_n = lines.len() - n_new - extra.len();
                     let mut fresh: Vec<Value> = lines[old_n..old_n + n_new].iter().map(|l| l.0.clone()).collect(); fresh.extend(extra); fresh.extend(items.iter().filter(|i| !is_track(i)).cloned()); items = fresh;
                 }
-                if !items.is_empty() { self.begin().await?; self.refill_all = true;
-                    if !broken.is_empty() { let r = self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(&Value::Null), "items": broken})).await?; if let Some(bad) = status_bad(&r, "updated_items") { return Err(bad) } }
-                    let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&Value::Null), "items": items})).await?; if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) } }
+                // All writes share one commit. A split of a trimmed track supersedes its trim.
+                let deferred = self.deferred;
+                self.route_delete(&plan.ids).await?;
+                self.route_delete(&gone).await?;
+                cut.retain(|v| !broken.iter().any(|t| t["id"] == v["id"]));
+                broken.extend(cut);
+                if !broken.is_empty() {
+                    self.begin().await?; self.refill_all = true;
+                    let r = self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(&Value::Null), "items": broken})).await?;
+                    route::check_items(&r, "updated_items", broken.len())?;
+                    self.deferred += r["updated_items"].as_array().into_iter().flatten().filter(|i| i["status"]["code"] == "ISC_DEFERRED").count();
+                }
+                if !items.is_empty() {
+                    self.begin().await?; self.refill_all = true;
+                    let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&Value::Null), "items": items})).await?;
+                    route::check_items(&r, "created_items", items.len())?;
+                    if !failed.is_empty() { route::partial_ids(&mut failed, &items, &r) }
+                }
                 // nets that were already whole are counted, not listed
                 let whole = routed.iter().filter(|r| r["length"] == 0.0).count(); routed.retain(|r| r["length"] != 0.0);
                 let routed_total = routed.len();
                 let mut out = if routed_total > CAP_ITEMS { routed.truncate(CAP_ITEMS); json!({"routed": routed, "routed_total": routed_total, "routed_truncated": routed_total - CAP_ITEMS}) } else { json!({"routed": routed}) };
+                if atomic { out["atomic"] = json!(true); out["applied"] = json!(true); }
+                if self.deferred > deferred { out["deferred"] = json!(self.deferred - deferred); }
                 if ripped > 0 { out["ripped_up"] = json!(ripped) }
                 if !crossing.is_empty() {
                     let ct = crossing.len();
