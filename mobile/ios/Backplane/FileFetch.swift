@@ -121,7 +121,7 @@ enum FileFetch {
 enum DHTMLReportPreview {
     static let maxBytes = 8 * 1024 * 1024
     static let cspMeta = #"<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline' blob: data:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">"#
-    private static let headTag = try! NSRegularExpression(pattern: "<head\\b[^>]*>", options: [.caseInsensitive])
+    private static let doctype = try! NSRegularExpression(pattern: "^\\s*<!doctype\\b[^>]*>", options: [.caseInsensitive])
 
     static func isHTMLPath(_ path: String) -> Bool {
         let e = (path as NSString).pathExtension.lowercased()
@@ -132,11 +132,13 @@ enum DHTMLReportPreview {
         isHTMLPath(path) && !data.isEmpty && data.count <= maxBytes && !data.contains(0)
     }
 
-    /// Injects a strict no-network Content-Security-Policy meta tag before any inline scripts run.
+    /// Puts a strict no-network Content-Security-Policy meta tag ahead of everything the file can run. A meta policy only binds
+    /// what the parser reaches after it, so it goes first in the document (right after a leading doctype, which keeps standards
+    /// mode), never after the file's own `<head>`: a script the file puts before its `<head>` would otherwise run unrestricted.
     static func isolatedHTML(from data: Data) -> String {
-        let raw = String(decoding: data, as: UTF8.self)
-        let ns = raw as NSString
-        if let m = headTag.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)),
+        var raw = String(decoding: data, as: UTF8.self)
+        if raw.hasPrefix("\u{FEFF}") { raw.removeFirst() }
+        if let m = doctype.firstMatch(in: raw, range: NSRange(location: 0, length: (raw as NSString).length)),
            let r = Range(m.range, in: raw) {
             return String(raw[..<r.upperBound]) + "\n" + cspMeta + "\n" + String(raw[r.upperBound...])
         }
