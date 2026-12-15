@@ -361,3 +361,15 @@ html.light .fx-ic-img { color: #a3399a; } html.light .fx-ic-code-javascript { co
 .bp-mp-bar { flex-wrap: wrap; height: auto; padding: 0 6px 3px; row-gap: 0; }
 .bp-mp-seek { order: -1; flex: 0 0 100%; height: 18px; }
 .bp-mp-mute { margin-left: auto; }
+
+/* narrow panes: bars keep one line, the hex header scrolls with its rows, an archive's preview goes under its list */
+.bp-fx-hex .bp-fx-imgbar > .bp-dim, .bp-fx-hexkind, .bp-fx-arc .bp-fx-csvcount, .bp-fx-json .bp-fx-jsonpath { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.bp-fx-hexgo, .bp-fx-arc .bp-fx-csvfind, .bp-fx-json .bp-fx-csvfind { flex: 0 1 200px; min-width: 96px; width: auto; }
+.bp-fx-hexhead { position: sticky; top: 0; z-index: 1; min-width: max-content; box-sizing: border-box; }
+.bp-fx-hexrow { gap: 14px; }
+.bp-fx-arc { container-type: inline-size; }
+@container (max-width: 640px) {
+  .bp-fx-arc.has-pane .bp-fx-arcsplit { flex-direction: column; }
+  .bp-fx-arc.has-pane .bp-fx-arclist { flex: 0 0 38%; border-right: 0; border-bottom: 1px solid var(--line); }
+  .bp-fx-arc.has-pane .bp-fx-arcmeta { display: inline; }
+}

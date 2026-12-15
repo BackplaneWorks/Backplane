@@ -107,7 +107,7 @@ async function inflate(data: Uint8Array, format: "deflate-raw" | "gzip", cap: nu
 
 // ------------------------------------------------------------------ hex
 
-const HEX_ROW = 20, HEX_PAGE = 64 * 1024, HEX_MAX_PX = 8_000_000;
+const HEX_ROW = 20, HEX_HEAD = 23, HEX_PAGE = 64 * 1024, HEX_MAX_PX = 8_000_000;
 
 /** Hex and ASCII, any size: only the rows on show are read and drawn. */
 export function mountHexView(host: HTMLElement, src: ByteSource, hooks: RichHooks, what = ""): RichView {
@@ -128,8 +128,9 @@ export function mountHexView(host: HTMLElement, src: ByteSource, hooks: RichHook
   const spacer = el("div", "bp-fx-hexspace");
   const rows = el("div", "bp-fx-hexrows");
   spacer.append(rows);
-  scroller.append(spacer);
-  wrap.append(bar, head, scroller);
+  // the header rides inside the scroller (sticky), so it moves sideways with the rows in a narrow pane
+  scroller.append(head, spacer);
+  wrap.append(bar, scroller);
   host.append(wrap);
 
   let size = 0, total = 0, digits = 8;
@@ -150,9 +151,10 @@ export function mountHexView(host: HTMLElement, src: ByteSource, hooks: RichHook
     }
     return null;
   };
+  const visibleRows = (): number => Math.max(1, Math.floor((scroller.clientHeight - HEX_HEAD) / HEX_ROW));
   const firstRow = (): number => {
-    const vis = Math.max(1, Math.floor(scroller.clientHeight / HEX_ROW));
-    const span = spacer.offsetHeight - scroller.clientHeight;
+    const vis = visibleRows();
+    const span = scroller.scrollHeight - scroller.clientHeight;
     if (span <= 0) return 0;
     // past the tallest element a browser lays out, the scrollbar is a share of the file, not a pixel count
     return Math.max(0, Math.min(total - vis, Math.round((scroller.scrollTop / span) * (total - vis))));
@@ -164,7 +166,7 @@ export function mountHexView(host: HTMLElement, src: ByteSource, hooks: RichHook
     if (!force && first === last) return;
     last = first;
     // the rows ride the viewport: whole rows only, so the last one never spills past the spacer
-    const n = Math.max(1, Math.floor(scroller.clientHeight / HEX_ROW));
+    const n = visibleRows();
     rows.style.transform = `translateY(${scroller.scrollTop}px)`;
     const frag = document.createDocumentFragment();
     for (let r = first; r < Math.min(total, first + n); r++) {
@@ -186,8 +188,8 @@ export function mountHexView(host: HTMLElement, src: ByteSource, hooks: RichHook
   ro.observe(scroller);
   const gotoOffset = (off: number) => {
     const row = Math.max(0, Math.min(total - 1, Math.floor(off / 16)));
-    const vis = Math.max(1, Math.floor(scroller.clientHeight / HEX_ROW));
-    const span = spacer.offsetHeight - scroller.clientHeight;
+    const vis = visibleRows();
+    const span = scroller.scrollHeight - scroller.clientHeight;
     scroller.scrollTop = total > vis ? (row / (total - vis)) * span : 0;
     paint(true);
   };
@@ -650,6 +652,16 @@ export function mountHtmlView(host: HTMLElement, html: string, opts: { resolve(s
       const e = n as Element;
       const tag = e.localName.toLowerCase();
       if (HTML_DROP.has(tag) || !NS_OK.has(e.namespaceURI || "") || (tag === "foreignobject")) { dropped++; continue; }
+      if (tag === "img") {
+        // a picture from outside the project is not fetched: its alt text stands in
+        const v = (e.getAttribute("src") || "").trim();
+        if (!/^data:image\/(png|jpeg|gif|webp|bmp|avif);/i.test(v) && (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(v) || !v)) {
+          dropped++;
+          const alt = e.getAttribute("alt");
+          if (alt) to.appendChild(document.createTextNode(`[${alt}]`));
+          continue;
+        }
+      }
       const made = e.namespaceURI === "http://www.w3.org/1999/xhtml"
         ? document.createElement(tag.includes("-") ? "div" : tag === "form" ? "div" : tag)
         : document.createElementNS(e.namespaceURI, e.localName);

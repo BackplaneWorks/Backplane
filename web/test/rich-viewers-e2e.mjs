@@ -255,7 +255,7 @@ try {
           assert.equal(await html.locator('script').count(), 0);
           assert.equal(await html.locator('h1').evaluate(e => getComputedStyle(e).color), 'rgb(31, 111, 209)', 'the page keeps its own inline styles');
           assert.equal(await html.locator('img[alt="chart"]').evaluate(i => i.complete && i.naturalWidth), 320, 'a picture of the project shows');
-          assert.equal(await html.locator('img[alt="remote"]').getAttribute('src'), null, 'nothing outside the project is fetched');
+          assert.equal(await html.locator('img[alt="remote"]').count(), 0, 'nothing outside the project is fetched');
           assert.equal(await html.locator('td').first().evaluate(e => getComputedStyle(e).backgroundColor), 'rgb(238, 238, 255)', 'the page keeps its own style sheet');
           assert.equal(await html.locator('[onclick]').count(), 0);
           await shot(page, '07-files-html-preview');
