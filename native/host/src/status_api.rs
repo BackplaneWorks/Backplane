@@ -360,20 +360,29 @@ async fn build_snapshot(
     thread_rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let threads = thread_rows.into_iter().map(|(_, _, v)| v).collect();
 
+    let proj_ids: Vec<String> = aggs.keys().cloned().collect();
+    let proj_meta = crate::bots::projindex::status_meta_for(hub, &proj_ids).await;
+
     let mut proj_rows: Vec<(u64, String, Value)> = aggs
         .into_iter()
         .map(|(id, a)| {
+            let (st, goal) = proj_meta.get(&id).cloned().unwrap_or_default();
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".into(), json!(id));
+            obj.insert("title".into(), json!(a.title));
+            obj.insert("threadCount".into(), json!(a.thread_count));
+            obj.insert("running".into(), json!(a.running));
+            obj.insert("waiting".into(), json!(a.waiting));
+            obj.insert("updatedAt".into(), json!(a.updated_at.max(if st.last_state_at > 0 { ms(st.last_state_at) } else { 0 })));
+            obj.insert("disposition".into(), json!(st.disposition()));
+            if !goal.is_empty() { obj.insert("goal".into(), json!(goal)); }
+            if !st.next_action.is_empty() { obj.insert("nextAction".into(), json!(st.next_action)); }
+            if !st.last_state.is_empty() { obj.insert("lastState".into(), json!(st.last_state)); }
+            if st.last_state_at > 0 { obj.insert("lastStateAt".into(), json!(ms(st.last_state_at))); }
             (
-                a.updated_at,
-                id.clone(),
-                json!({
-                    "id": id,
-                    "title": a.title,
-                    "threadCount": a.thread_count,
-                    "running": a.running,
-                    "waiting": a.waiting,
-                    "updatedAt": a.updated_at,
-                }),
+                a.updated_at.max(if st.last_state_at > 0 { ms(st.last_state_at) } else { 0 }),
+                id,
+                Value::Object(obj),
             )
         })
         .collect();
@@ -559,6 +568,8 @@ mod tests {
             json!({"$": "ThreadCreated", "id": "t-ask", "project": "p-alpha", "title": "Fab approval", "env": "local", "branch": "main", "worktree": "", "provider": "claude", "model": "", "at": 1030}),
             json!({"$": "AskOpened", "id": "ask-1", "thread": "t-ask", "kind": "approval", "tool": "order_quote", "detail": "secret detail", "options": "", "at": 1031}),
             json!({"$": "ThreadCreated", "id": "t-beta", "project": "p-beta", "title": "Hidden thread", "env": "local", "branch": "main", "worktree": "", "provider": "claude", "model": "", "at": 1040}),
+            json!({"$": "ProjectStateSet", "id": "p-alpha", "disposition": "priority", "goal": "Ship rev B PCB", "next_action": "Review Gerber export", "last_state": "Route power: DRC clean", "last_state_at": 1050, "by": "person", "at": 1050}),
+            json!({"$": "ProjectStateSet", "id": "p-beta", "disposition": "snoozed", "next_action": "BETA_SECRET_ACTION", "by": "person", "at": 1051}),
         ])
         .await
         .unwrap();
@@ -627,7 +638,7 @@ mod tests {
         assert_eq!(code, 200, "summary failed: {summary}");
         assert!(head.contains("Cache-Control: no-store"));
         let raw_summary = summary.to_string();
-        assert!(!raw_summary.contains("p-beta") && !raw_summary.contains("Beta Secret") && !raw_summary.contains("Hidden thread"), "must not leak out-of-scope project: {raw_summary}");
+        assert!(!raw_summary.contains("p-beta") && !raw_summary.contains("Beta Secret") && !raw_summary.contains("Hidden thread") && !raw_summary.contains("BETA_SECRET_ACTION"), "must not leak out-of-scope project: {raw_summary}");
         assert!(!raw_summary.contains("TOP_SECRET_TRANSCRIPT_DO_NOT_LEAK"), "must never leak message transcripts");
         assert!(!raw_summary.contains("/secret/path/alpha"), "must never leak filesystem root paths");
 
@@ -638,6 +649,11 @@ mod tests {
         assert_eq!(projs[0]["threadCount"], 2);
         assert_eq!(projs[0]["running"], 1);
         assert_eq!(projs[0]["waiting"], 1);
+        assert_eq!(projs[0]["disposition"], "priority");
+        assert_eq!(projs[0]["goal"], "Ship rev B PCB");
+        assert_eq!(projs[0]["nextAction"], "Review Gerber export");
+        assert_eq!(projs[0]["lastState"], "Route power: DRC clean");
+        assert_eq!(projs[0]["lastStateAt"], 1_050_000);
 
         let threads = summary["threads"].as_array().unwrap();
         assert_eq!(threads.len(), 2);

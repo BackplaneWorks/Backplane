@@ -181,6 +181,7 @@ impl Bots {
         let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened
         let init_seen = w.lines_seen();
         let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        super::projindex::register_hub(&hub, &b);
         { let g = b.world.read().await; b.refresh_threads(&g); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
             // Fast pre-check without acquiring `bots.world` when fewer than 5,000 lines have been folded since the last save.
@@ -629,7 +630,7 @@ impl RpcHandler for Rpc {
                 "bots.space" => { let text = space_msg(gs(p, "action"), gs(p, "value")); b.say(id, gs(p, "bot"), &text, "", "", None).await }
                 "bots.uber" => b.uber(id, gs(p, "bot")).await,
                 // the projects with their state, and a change to one's disposition, next action, goal or state line, for the person's clients and tools
-                "bots.projects" => { let projects = super::projindex::list_json(&*b.world_read().await, true); vec![json!({"t":"reply","id":id,"ok":true,"projects":projects})] }
+                "bots.projects" => match b.projects_json(true, gs(p, "disposition")).await { Ok(projects) => vec![json!({"t":"reply","id":id,"ok":true,"projects":projects})], Err(e) => vec![err(id, &e)] },
                 "bots.project_state" => { let _tx = b.tx_lock().await; match b.project_state_set("person", p, now_s()).await { Ok(project) => vec![json!({"t":"reply","id":id,"ok":true,"project":project})], Err(e) => vec![err(id, &e)] } }
                 "bots.routine" => b.routine(id, p).await,
                 "bots.routine_delete" => { let _tx = b.tx_lock().await; let evs = { let w = b.world_read().await; let now = now_s(); w.also(now, vec![json!({"$":"RoutineDeleted","id":gs(p, "routine"),"at":now})]) }; b.commit_reply(id, evs).await }

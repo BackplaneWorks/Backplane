@@ -60,7 +60,7 @@ impl Mailroom for Room {
             let (mems, chat): (Vec<crate::bots::world::Mem>, bool) = {
                 let w = b.world_read().await;
                 let Some(bot) = w.run_bot(thread) else { return String::new() };
-                (w.mems.values().filter(|m| m.bot == bot.id).cloned().collect(), w.triage_thread() == thread)
+                (w.mems.values().filter(|m| m.bot == bot.id).cloned().collect(), w.triage_thread() == thread || w.private_is(thread))
             };
             let refs: Vec<&crate::bots::world::Mem> = mems.iter().collect();
             let memory = super::route::mem_block(&refs, text, now_s());

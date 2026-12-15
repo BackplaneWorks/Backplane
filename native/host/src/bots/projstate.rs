@@ -30,15 +30,25 @@ pub struct ProjectState {
 impl ProjectState {
     pub fn disposition(&self) -> &'static str { DISPOSITIONS.iter().copied().find(|d| *d == self.disposition).unwrap_or("active") }
     /// Fold a `ProjectStateSet`: only the fields the event names change; an unknown disposition changes nothing; "" clears a text.
+    /// Defense-in-depth: `by == "auto"` never touches manual fields (`disposition`, `next_action`, `goal`) and enforces monotonic `last_state_at`.
     pub fn apply(&mut self, e: &Value) {
         let at = e.get("at").and_then(Value::as_u64).unwrap_or(0);
         let text = |k: &str| e.get(k).and_then(Value::as_str);
-        let mut manual = false;
-        if let Some(d) = text("disposition").filter(|d| DISPOSITIONS.contains(d)) { self.disposition = d.into(); manual = true }
-        if let Some(t) = text("next_action") { self.next_action = flat(t, TEXT_MAX); manual = true }
-        if let Some(t) = text("goal") { self.goal = flat(t, TEXT_MAX); manual = true }
-        if manual { self.set_at = at }
-        if let Some(t) = text(LAST_STATE) { self.last_state = flat(t, STATE_MAX); self.last_state_at = e.get("last_state_at").and_then(Value::as_u64).unwrap_or(at) }
+        let auto = text("by") == Some("auto");
+        if !auto {
+            let mut manual = false;
+            if let Some(d) = text("disposition").filter(|d| DISPOSITIONS.contains(d)) { self.disposition = d.into(); manual = true }
+            if let Some(t) = text("next_action") { self.next_action = flat(t, TEXT_MAX); manual = true }
+            if let Some(t) = text("goal") { self.goal = flat(t, TEXT_MAX); manual = true }
+            if manual { self.set_at = self.set_at.max(at) }
+        }
+        if let Some(t) = text(LAST_STATE) {
+            let ls_at = e.get("last_state_at").and_then(Value::as_u64).unwrap_or(at);
+            if !auto || ls_at >= self.last_state_at {
+                self.last_state = flat(t, STATE_MAX);
+                self.last_state_at = ls_at;
+            }
+        }
     }
     /// The fields that say something, for `project_list` (a project nobody touched adds none: its row is `{id, name, folder}` as before).
     pub fn json_into(&self, o: &mut Map<String, Value>) {
@@ -102,9 +112,12 @@ pub fn gist(text: &str, max: usize) -> String {
     fallback
 }
 
-/// One safe line: line breaks and control characters become spaces, runs of space collapse, secrets are taken out, at most `max` characters.
+/// Unicode bidi formatting/override/isolate controls that can spoof rendered lines.
+fn is_bidi(c: char) -> bool { matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') }
+
+/// One safe line: bidi controls are stripped, line breaks and control characters become spaces, runs of space collapse, secrets are taken out, at most `max` characters.
 pub fn flat(text: &str, max: usize) -> String {
-    let clean: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let clean: String = text.chars().filter(|c| !is_bidi(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     // `hide`: the word before was `Bearer`, or a key that names a secret with its value still to come (`password: x`)
     let mut out: Vec<String> = Vec::new(); let mut hide = false;
     for w in clean.split_whitespace() {
@@ -160,6 +173,12 @@ mod tests {
         // a line from elsewhere with a disposition nobody knows changes nothing
         s.apply(&json!({"$":EVENT,"id":"p","disposition":"on-fire","at":50}));
         assert_eq!((s.disposition(), s.set_at), ("snoozed", 40));
+        // defense-in-depth: an auto event cannot touch manual fields even if malformed, and stale/out-of-order auto events are ignored
+        s.apply(&json!({"$":EVENT,"id":"p","disposition":"archived","next_action":"clobber","goal":"clobber","last_state":"stale auto","last_state_at":15,"by":"auto","at":15}));
+        assert_eq!((s.disposition(), s.next_action.as_str(), s.goal.as_str(), s.last_state.as_str(), s.last_state_at, s.set_at), ("snoozed", "", "ship rev B", "Layout: routed the DDR lanes", 20, 40));
+        // a newer auto event still updates last_state without touching manual fields
+        s.apply(&noted_ev("p", "Layout: DRC clean", 25));
+        assert_eq!((s.disposition(), s.last_state.as_str(), s.last_state_at), ("snoozed", "Layout: DRC clean", 25));
     }
     #[test] fn a_set_is_checked_before_it_is_logged() {
         assert_eq!(set_ev("p", &json!({}), "person", 1).unwrap_err(), "give at least one of disposition, next_action, goal, last_state");
@@ -203,5 +222,6 @@ mod tests {
         let plain = "merged 42e98cb61e into main: see native/host/src/bots/projstate.rs and https://example.com/docs/a-long-page-name-with-2-dashes (token budget: 6000)";
         assert_eq!(flat(plain, 400), plain);
         assert_eq!(flat("a\u{0}b\r\n\tc\u{1b}[31m", 50), "a b c [31m");
+        assert_eq!(flat("Ro\u{202e}uter\u{2066}X\u{2069}\u{200e}", 50), "RouterX", "bidi control chars are stripped");
     }
 }

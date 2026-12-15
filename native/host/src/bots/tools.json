@@ -360,13 +360,24 @@
  },
  {
   "name": "project_list",
-  "description": "List the person's projects (id, name, folder). With `state` true, each also has the fields it holds: disposition (a project with none is active), next_action, goal, last_state and last_state_at. Start work in one with thread_launch and its `project`; thread_list, thread_read, thread_send and thread_wait reach threads in any of them.",
+  "description": "List the person's projects (id, name, folder). With `state` true or a `disposition` filter, each also has disposition, last_active, running (when >0), goal (falling back to cached .backplane/intent.md), next_action, and last_state/last_state_at. Start work in one with thread_launch and its `project`; thread_list, thread_read, thread_send and thread_wait reach threads in any of them.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "state": {
      "type": "boolean",
-     "description": "Also give each project's disposition, next action, goal and state line"
+     "description": "Also give each project's disposition, last_active, goal, next_action and last_state"
+    },
+    "disposition": {
+     "type": "string",
+     "enum": [
+      "priority",
+      "active",
+      "snoozed",
+      "settled",
+      "archived"
+     ],
+     "description": "Filter projects to this disposition (implies state: true)"
     }
    },
    "required": []
