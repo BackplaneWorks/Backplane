@@ -205,7 +205,7 @@ impl Agents {
         use crate::files::kicad::kedit;
         // `file`: the KiCad that has the project could not open the document, so this edit goes to the file through the headless KiCad
         // beside it (`started`: this edit started that KiCad, retired after)
-        struct Via<'a> { ag: &'a Arc<Agents>, thread: &'a str, path: &'a str, person: std::sync::Mutex<Value>, caps: Vec<String>, file: std::sync::atomic::AtomicBool, started: std::sync::atomic::AtomicBool }
+        struct Via<'a> { ag: &'a Arc<Agents>, thread: &'a str, path: &'a str, person: std::sync::Mutex<Value>, caps: Vec<String>, rt_root: String, rt_version: String, file: std::sync::atomic::AtomicBool, started: std::sync::atomic::AtomicBool }
         impl kedit::Call for Via<'_> {
             fn call<'b>(&'b self, ty: &'b str, msg: Value) -> kedit::Fut<'b> { Box::pin(async move {
                 use std::sync::atomic::Ordering::SeqCst;
@@ -249,6 +249,7 @@ impl Agents {
             fn exists(&self, path: &str) -> Option<bool> { Some(std::path::Path::new(&kc::route(path)).symlink_metadata().is_ok()) }
             fn routed(&self, path: &str) -> String { kc::route(path) }
             fn make_dir(&self, dir: &str) { let _ = std::fs::create_dir_all(kc::route(dir)); }
+            fn kicad_runtime(&self) -> (String, String) { (self.rt_root.clone(), self.rt_version.clone()) }
         }
         let path = a["path"].as_str().unwrap_or("");
         if !crate::plat::fs::is_abs(path) { return fail("path must be the absolute path of the board (.kicad_pcb) or schematic (.kicad_sch) to edit") }
@@ -335,7 +336,8 @@ impl Agents {
             if a["show"].as_bool().unwrap_or(true) && self.viewer_show(thread, path, "", false, false).await.0 { v["shown"] = json!(true) }
             return (true, v)
         }
-        let via = Via { ag: self, thread, path, person: std::sync::Mutex::new(Value::Null), caps: crate::files::kicad::ipc::runtime(&self.hub).await.caps, file: false.into(), started: false.into() };
+        let rt = crate::files::kicad::ipc::runtime(&self.hub).await;
+        let via = Via { ag: self, thread, path, person: std::sync::Mutex::new(Value::Null), caps: rt.caps, rt_root: rt.root, rt_version: rt.version, file: false.into(), started: false.into() };
         let spill_dir = std::path::PathBuf::from(&self.hub.cfg.home).join("cache").join("kicad-edit");
         // which KiCad served this call's requests, counted as they are sent (ipc::SERVED, this call's own)
         use crate::files::kicad::ipc::{Served, SERVED};

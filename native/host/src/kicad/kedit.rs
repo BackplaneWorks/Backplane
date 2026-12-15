@@ -149,6 +149,8 @@ pub trait Call: Sync {
     fn routed(&self, path: &str) -> String { path.to_string() }
     /// A new sheet's folder, made before KiCad is to write the sheet's file there (KiCad makes one level at most).
     fn make_dir(&self, _dir: &str) {}
+    /// The KiCad runtime's `(root, version)` for library table discovery (`lib_inspect` / `lib_search`).
+    fn kicad_runtime(&self) -> (String, String) { (String::new(), String::new()) }
 }
 /// KiCad's task gate (a check or refill is running: AS_BUSY "a task is running: ...") is waited out, asked again every BUSY_STEP for at most
 /// BUSY_WAIT, so a check that happens to run does not fail a whole edit. Any other refusal (an open dialog, which the answer names) is the answer.
@@ -219,6 +221,7 @@ impl Call for Patient<'_> {
     fn exists(&self, path: &str) -> Option<bool> { self.c.exists(path) }
     fn routed(&self, path: &str) -> String { self.c.routed(path) }
     fn make_dir(&self, dir: &str) { self.c.make_dir(dir) }
+    fn kicad_runtime(&self) -> (String, String) { self.c.kicad_runtime() }
 }
 /// A route's net name against a board net: as written, or a root-sheet net without its sheet's "/" ("N1" for "/N1", the name the
 /// person and the schematic's label give it).
@@ -2036,8 +2039,17 @@ impl Run<'_> {
             _ => self.touch_all = true }
         match verb(op) {
             v @ ("lib_inspect" | "lib_search") => {
-                let idx = super::klib::LibIndex::for_path(&self.path, "", "");
-                super::klib::run_op(&idx, v, &op[v], self.board)
+                let (rt_root, rt_ver) = self.c.kicad_runtime();
+                let doc_path = self.c.routed(&self.path);
+                let arg = op[v].clone();
+                let verb_s = v.to_string();
+                let board = self.board;
+                tokio::task::spawn_blocking(move || {
+                    let idx = super::klib::LibIndex::for_path(&doc_path, &rt_root, &rt_ver);
+                    super::klib::run_op(&idx, &verb_s, &arg, board)
+                })
+                .await
+                .map_err(|e| e.to_string())?
             }
             "find" => {
                 let sel = if let Ok(Some(psel)) = attrs::pad_selector(&op["find"], self.board) { psel }
