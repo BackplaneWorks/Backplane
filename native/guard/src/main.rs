@@ -22,6 +22,7 @@ use std::{fs::{self, File}, path::PathBuf, process::{Command, Stdio}, time::Dura
 use store::{Dir, now};
 
 const USAGE: &str = "usage: backplane                            the desktop app of the build that runs
+       backplane open [--home DIR]          open the desktop app (via the running guard when one runs)
        backplane --headless [--home DIR] [--port N] [--foreground]   the hub alone, for phones and other computers, in the background
        backplane pair [--machine | --join ADDRESS CODE | --requests | --approve ID | --deny ID]   pair a device or a machine (backplane pair --help)
        backplane cloud login | status | logout | connect | link | unlink   sign in to Backplane's cloud service, reach your remote hub, link this one (backplane cloud --help)
@@ -198,15 +199,60 @@ fn hub(a: &[String]) -> i32 {
 
 /// `backplane` with no arguments opens the desktop app of the build that runs (`<prefix>/builds/<CURRENT>/backplane-gpui`, deploy/install.sh.in's layout).
 /// 0.14's `backplane` opened its app, and the link and menu entry an updated 0.14 install keeps still call this name.
-fn open_app() -> i32 {
+fn default_hub_home() -> PathBuf {
+    let user = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
+    match std::env::consts::OS {
+        "macos" => user.join("Library/Application Support/Backplane/hub"),
+        "windows" => user.join("AppData").join("Roaming").join("Backplane").join("hub"),
+        _ => user.join(".backplane/hub"),
+    }
+}
+
+/// `backplane open [--home DIR]`: if a guard is running for the hub home, ask it to launch the desktop app
+/// (so the GUI opens in the guard's interactive desktop session, e.g. from SSH or an agent shell);
+/// otherwise fall back to launching the desktop app directly.
+fn open_cmd(a: &[String]) -> i32 {
+    let mut home: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < a.len() {
+        match a[i].as_str() {
+            "--home" => home = Some(value(a, &mut i).into()),
+            "-h" | "--help" => { print!("{USAGE}"); return 0 }
+            _ => { eprint!("{USAGE}"); return 2 }
+        }
+        i += 1;
+    }
+    let cli = Cli { home, url: String::new(), token_file: None, now: false, json: false, words: vec![] };
+    let home = home_of(&cli).unwrap_or_else(default_hub_home);
+    let d = Dir::of(&home);
+    if guard_up(&d) {
+        let id = format!("c{}-{}", now(), std::process::id());
+        if let Err(e) = d.ask("open-app", "", "local", &id) { eprintln!("cannot reach the guard: {e}"); return 1 }
+        for _ in 0..50 {
+            let lr = d.json("status.json")["lastRequest"].clone();
+            if lr["id"] == id.as_str() {
+                println!("{}", lr["text"].as_str().unwrap_or(""));
+                return if lr["ok"] == true { 0 } else { 1 };
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!("the guard did not answer: is it stuck? `backplane hub status`");
+        return 1;
+    }
+    open_app(Some(&home))
+}
+
+fn open_app(home: Option<&std::path::Path>) -> i32 {
     let me = match std::env::current_exe() { Ok(p) => p, Err(e) => { eprintln!("{e}"); return 1 } };
     let prefix = me.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let cur = fs::read_to_string(prefix.join("CURRENT")).unwrap_or_default().trim().to_string();
     let app = prefix.join("builds").join(&cur).join(if cfg!(windows) { "backplane-gpui.exe" } else { "backplane-gpui" });
     if cur.is_empty() || !app.is_file() { eprint!("{USAGE}"); return 2 }
-    #[cfg(unix)] { use std::os::unix::process::CommandExt; let e = Command::new(&app).exec(); eprintln!("cannot open {}: {e}", app.display()); 1 }
+    let mut command = Command::new(&app);
+    if let Some(home) = home { command.env("BACKPLANE_HOME", home); }
+    #[cfg(unix)] { use std::os::unix::process::CommandExt; let e = command.exec(); eprintln!("cannot open {}: {e}", app.display()); 1 }
     // Windows: start the app and end at once, so the console this program has (the Start-menu shortcut opens it minimised) closes with it
-    #[cfg(not(unix))] { Command::new(&app).spawn().map_or_else(|e| { eprintln!("cannot open {}: {e}", app.display()); 1 }, |_| 0) }
+    #[cfg(not(unix))] { command.spawn().map_or_else(|e| { eprintln!("cannot open {}: {e}", app.display()); 1 }, |_| 0) }
 }
 
 /// `backplane --headless`: the hub alone, no window (a server, or a desktop whose phones should reach it with the app closed), as 0.14's
@@ -254,12 +300,13 @@ fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let code = match a.first().map(String::as_str) {
         Some("hub") => hub(&a[1..]),
+        Some("open") => open_cmd(&a[1..]),
         Some("--headless") => headless(&a),
         Some("pair") => pair::run(&a[1..]),
         Some("cloud") => cloud::run(&a[1..]),
         Some("builds") => keep::keep(&a[1..]),
         Some("--version") => { println!("backplane {}", env!("CARGO_PKG_VERSION")); 0 }
-        None => open_app(),
+        None => open_app(None),
         _ => { eprint!("{USAGE}"); 2 }
     };
     std::process::exit(code)

@@ -85,6 +85,22 @@ fn running_guard_port(home: &Path) -> Option<u16> {
 fn answering(port: u16) -> bool {
     ureq::get(&format!("http://127.0.0.1:{port}/hello")).timeout(Duration::from_secs(2)).call().is_ok()
 }
+/// Extract the TCP port from a loopback hub URL (`http://127.0.0.1:3800`, `ws://localhost:3800/...`).
+pub(crate) fn url_port(url: &str) -> Option<u16> {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let authority = rest.split('/').next().unwrap_or("");
+    authority.rsplit_once(':')?.1.parse::<u16>().ok().filter(|&p| p > 0)
+}
+/// Fast loopback reachability check for a remembered local hub before skipping `First`/`ensure_hub`.
+pub(crate) fn answering_url(url: &str) -> bool {
+    url_port(url).is_some_and(|port| {
+        ureq::get(&format!("http://127.0.0.1:{port}/hello")).timeout(Duration::from_millis(500)).call().is_ok()
+    })
+}
+/// Infer a local hub's home directory from its remembered token file (`<home>/token`).
+pub(crate) fn home_of_token(token_file: &Path) -> Option<PathBuf> {
+    token_file.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf)
+}
 fn free_port(first: u16, last: u16) -> Option<u16> { (first..=last).find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok()) }
 
 /// The hub program beside this one, or the one `BACKPLANE_HUB_BIN` names.
@@ -411,5 +427,18 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "unguarded Command::new without launch::no_window / launch::detached: {bad:?}");
+    }
+
+    #[test]
+    fn url_port_and_home_of_token_parse_local_hub_targets() {
+        assert_eq!(url_port("http://127.0.0.1:3800"), Some(3800));
+        assert_eq!(url_port("ws://localhost:3801/ws"), Some(3801));
+        assert_eq!(url_port("http://127.0.0.1:0"), None);
+        assert_eq!(url_port("http://127.0.0.1"), None);
+        assert_eq!(
+            home_of_token(Path::new("/home/u/.backplane/hub/token")),
+            Some(PathBuf::from("/home/u/.backplane/hub"))
+        );
+        assert_eq!(home_of_token(Path::new("token")), None);
     }
 }
