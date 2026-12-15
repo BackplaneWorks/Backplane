@@ -72,9 +72,20 @@ check(DHTMLReportPreview.isPreviewable(path: "report.html", data: sampleHTML), "
 check(!DHTMLReportPreview.isPreviewable(path: "report.html", data: Data([0, 1, 2])), "reject NUL bytes")
 check(!DHTMLReportPreview.isPreviewable(path: "report.html", data: Data(repeating: 65, count: DHTMLReportPreview.maxBytes + 1)), "reject >8MB html")
 let isolated = DHTMLReportPreview.isolatedHTML(from: sampleHTML)
-check(isolated.contains("<HEAD>\n\(DHTMLReportPreview.cspMeta)\n<title>R</title>"), "CSP injected right after <head>")
+check(isolated.hasPrefix("<!doctype html>\n\(DHTMLReportPreview.cspMeta)\n<html><HEAD>"), "CSP injected right after the doctype")
 let noHead = DHTMLReportPreview.isolatedHTML(from: Data("<div>hi</div>".utf8))
-check(noHead.hasPrefix(DHTMLReportPreview.cspMeta), "CSP prepended when no <head>")
+check(noHead.hasPrefix(DHTMLReportPreview.cspMeta), "CSP prepended when no doctype")
+// the policy comes before any script the file holds, wherever the file puts its <head> (or a decoy one)
+func cspFirst(_ html: String) -> Bool {
+    let out = DHTMLReportPreview.isolatedHTML(from: Data(html.utf8))
+    guard let csp = out.range(of: DHTMLReportPreview.cspMeta) else { return false }
+    if let script = out.range(of: "<script", options: .caseInsensitive), script.lowerBound < csp.lowerBound { return false }
+    return out.components(separatedBy: DHTMLReportPreview.cspMeta).count == 2
+}
+check(cspFirst("<!DOCTYPE html><html><script>fetch('https://example.com')</script><head><title>R</title></head><body></body></html>"), "script before <head> is still after the CSP")
+check(cspFirst("<script>1</script><!doctype html><head></head>"), "script before a late doctype is still after the CSP")
+check(cspFirst("<!-- <head> --><script>1</script><html><head></head></html>"), "decoy <head> in a comment does not move the CSP")
+check(cspFirst("\u{FEFF}  <!doctype html>\n<html><body><script>1</script></body></html>"), "BOM and leading space before the doctype")
 check(DHTMLReportPreview.allowsNavigation(url: nil) && DHTMLReportPreview.allowsNavigation(url: URL(string: "about:blank")), "allow initial about:blank")
 check(!DHTMLReportPreview.allowsNavigation(url: URL(string: "https://example.com")) && !DHTMLReportPreview.allowsNavigation(url: URL(string: "file:///etc/passwd")), "block external and file navigations")
 
