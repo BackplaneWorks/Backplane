@@ -653,7 +653,7 @@ mod reaper {
     use std::io::Write;
     static PIPE: std::sync::Mutex<Option<std::process::ChildStdin>> = std::sync::Mutex::new(None);
     fn send(line: &str) -> bool {
-        let mut g = PIPE.lock().unwrap();
+        let mut g = PIPE.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none() {
             let Ok(exe) = std::env::current_exe() else { return false };
             let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, exe);
@@ -681,7 +681,7 @@ mod reaper {
         ok
     }
     pub fn add(pid: u32) { if pid > 0 && !send(&format!("+{pid}\n")) { send(&format!("+{pid}\n")); } }
-    pub fn remove(pid: u32) { if pid > 0 { let mut g = PIPE.lock().unwrap(); if let Some(w) = g.as_mut() { let _ = w.write_all(format!("-{pid}\n").as_bytes()).and_then(|_| w.flush()); } } }
+    pub fn remove(pid: u32) { if pid > 0 { let mut g = PIPE.lock().unwrap_or_else(|e| e.into_inner()); if let Some(w) = g.as_mut() { let _ = w.write_all(format!("-{pid}\n").as_bytes()).and_then(|_| w.flush()); } } }
 }
 /// Linux: PDEATHSIG; Windows: the agent's Job Object dies with the hub (plat::proc::adopt).
 #[cfg(any(target_os = "linux", windows))]
@@ -813,7 +813,9 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     let pid = child.id().unwrap_or(0);
     crate::plat::proc::adopt(pid, true); crate::memscope::cap_job(pid, "agent"); // Windows: its Job Object's memory limit (Linux: its scope)
     watch_group(pid);
-    let mut stdin = child.stdin.take().expect("piped"); let stdout = child.stdout.take().expect("piped"); let mut stderr = child.stderr.take().expect("piped");
+    // a child without its pipes (never seen: `make` asks for all three) is ended and the start fails, rather than a panic that leaves it running unwatched
+    let (Some(mut stdin), Some(stdout), Some(mut stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+        crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); let _ = child.start_kill(); unwatch_group(pid); return Err(std::io::Error::other("the agent started without its pipes")) };
     let (in_tx, mut in_rx) = mpsc::channel::<String>(IN_QUEUE);
     let (out_tx, out_rx) = mpsc::channel::<String>(OUT_QUEUE);
     let (exit_tx, exit_rx) = oneshot::channel();
@@ -870,7 +872,7 @@ impl Stopping {
             self.armed = false;
             self.kill_deadline = Some(std::time::Instant::now() + KILL_WAIT_CAP);
         }
-        let rem = self.kill_deadline.unwrap().saturating_duration_since(std::time::Instant::now());
+        let rem = self.kill_deadline.map_or(KILL_WAIT_CAP, |d| d.saturating_duration_since(std::time::Instant::now()));
         let ok = tokio::time::timeout(rem, &mut *exit).await.is_ok();
         self.exit = None;
         self.exited = ok;

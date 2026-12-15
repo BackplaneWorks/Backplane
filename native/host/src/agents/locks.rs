@@ -46,7 +46,7 @@ impl Agents {
     }
     /// Take the flock for `id`, not blocking. false: someone outside holds it. A file that cannot be opened holds nobody back: the hub's own record still serialises.
     fn guard_take(&self, name: &str, id: &str) -> bool {
-        let mut g = self.guards.lock().unwrap();
+        let mut g = self.guards.lock().unwrap_or_else(|e| e.into_inner());
         if g.get(name).is_some_and(|(h, _)| h == id) { return true }
         g.remove(name);
         let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(self.lock_file(name)) else { return true };
@@ -54,9 +54,9 @@ impl Agents {
         g.insert(name.to_string(), (id.to_string(), f)); true
     }
     /// The unlock acts on the open file, so a stray process that inherited it from a job holds nothing back.
-    fn guard_drop(&self, name: &str, id: &str) { let mut g = self.guards.lock().unwrap(); if g.get(name).is_some_and(|(h, _)| h == id) { if let Some((_, f)) = g.remove(name) { let _ = f.unlock(); } } }
+    fn guard_drop(&self, name: &str, id: &str) { let mut g = self.guards.lock().unwrap_or_else(|e| e.into_inner()); if g.get(name).is_some_and(|(h, _)| h == id) { if let Some((_, f)) = g.remove(name) { let _ = f.unlock(); } } }
     /// A descriptor of the flock for a job to inherit.
-    pub fn guard_file(&self, name: &str, id: &str) -> Option<std::fs::File> { self.guards.lock().unwrap().get(name).filter(|(h, _)| h == id).and_then(|(_, f)| f.try_clone().ok()) }
+    pub fn guard_file(&self, name: &str, id: &str) -> Option<std::fs::File> { self.guards.lock().unwrap_or_else(|e| e.into_inner()).get(name).filter(|(h, _)| h == id).and_then(|(_, f)| f.try_clone().ok()) }
 
     /// The lock a job holds or waits for.
     pub async fn lock_of(&self, id: &str) -> Option<(String, Lock)> {
@@ -223,7 +223,7 @@ impl Agents {
                 if n != l { self.commit_events(vec![change(&name, &n, now)]).await }
                 if n.holder.is_some() && !n.ready { self.lock_grant(&name, &mut tells).await; continue }
                 let Some(h) = n.holder.clone() else { continue };
-                if h.kind != "work" && !self.guards.lock().unwrap().contains_key(&name) && !self.guard_take(&name, &h.id) { let o = who_holds(&self.lock_file(&name), now); if n.outside.is_none() && o.is_some() { n.outside = o; self.commit_events(vec![change(&name, &n, now)]).await } } // a restart lost the flock of a thread's lock
+                if h.kind != "work" && !self.guards.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&name) && !self.guard_take(&name, &h.id) { let o = who_holds(&self.lock_file(&name), now); if n.outside.is_none() && o.is_some() { n.outside = o; self.commit_events(vec![change(&name, &n, now)]).await } } // a restart lost the flock of a thread's lock
                 if super::design::doc_lock_idle(self, &name, &h, now, &mut tells).await { continue } // a document's lock goes with its holder's turn
                 if h.kind != "client" { self.lock_lease(&name, &n, &h, now, &mut tells).await }
             }

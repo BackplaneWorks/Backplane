@@ -69,7 +69,8 @@ impl Book {
     fn save(&self, store: &crate::store::Store) { if crate::ckpt::due("wakes", self.at) { crate::ckpt::save_json(&Self::path(store), store, self.at, crate::ckpt::stamps::WAKES, self); crate::ckpt::saved("wakes", self.at) } }
     fn apply(&mut self, line: &str) {
         let Some(t) = crate::session::event_type(line) else { return };
-        if !matches!(t, "WakeSet" | "WakeDropped" | "SettingSet" | "ThreadDeleted") { return }
+        if !matches!(t, "WakeSet" | "WakeDropped" | "SettingSet") { return }
+        if t == "SettingSet" && !line.contains("wake.seen.") { return }
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         let g = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         match t {
@@ -96,7 +97,7 @@ impl Wakes {
     pub async fn start(ag: Arc<Agents>) -> Arc<Wakes> {
         let w = Arc::new(Wakes { ag: ag.clone(), book: Mutex::new(Book::load(&ag.hub.store).unwrap_or_default()), tailing: tokio::sync::Mutex::new(()) });
         w.catch_up();
-        { let me = w.clone(); crate::ckpt::register(move |store| me.book.lock().unwrap().save(store)); }
+        { let me = w.clone(); crate::ckpt::register(move |store| me.book.lock().unwrap_or_else(|e| e.into_inner()).save(store)); }
         ag.add_tools(Arc::new(WakeTools(w.clone())));
         if crate::copy::on() { return w } // the book is read for wake_list; nothing follows the log, nothing fires
         let me = w.clone(); let mut rx = ag.hub.subscribe();
@@ -106,7 +107,7 @@ impl Wakes {
         w
     }
     fn catch_up(&self) {
-        let store = &self.ag.hub.store; let total = store.len(); let mut b = self.book.lock().unwrap();
+        let store = &self.ag.hub.store; let total = store.len(); let mut b = self.book.lock().unwrap_or_else(|e| e.into_inner());
         while b.at < total { let e = (b.at + 4096).min(total); match store.range(b.at, e) { Ok(ls) => { let from = b.at; for (i, l) in ls.iter().enumerate() { store.fold(from + i, l, |l| b.apply(l)) } } Err(_) => break } b.at = e; }
     }
     /// New log lines: fold them, and fire for the turn ends and asks among them.
@@ -114,30 +115,33 @@ impl Wakes {
         if crate::copy::on() { return }
         let _one = self.tailing.lock().await; // one reader at a time: two would fire the same lines twice
         let store = &self.ag.hub.store; let total = store.len();
-        let from = self.book.lock().unwrap().at; if from >= total { return }
+        let from = self.book.lock().unwrap_or_else(|e| e.into_inner()).at; if from >= total { return }
         let lines = match store.range(from, total) { Ok(l) => l, Err(_) => return };
         let mut ends: Vec<(String, u8, u64, Option<(String, u64)>)> = vec![]; let mut gone: Vec<String> = vec![];
-        for l in &lines {
-            self.book.lock().unwrap().apply(l);
-            let Some(t) = crate::session::event_type(l) else { continue };
-            if !matches!(t, "TurnChanged" | "AskOpened" | "ThreadDeleted") { continue }
-            let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
-            let g = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string(); let at = v.get("at").and_then(Value::as_u64).unwrap_or(0);
-            match t {
-                "TurnChanged" => { let e = match g("state").as_str() { "completed" => 1, "failed" => 2, "interrupted" => 3, _ => 0 }; if e > 0 { ends.push((g("thread"), e, at, None)) } }
-                "AskOpened" => ends.push((g("thread"), 0, at, Some((g("id"), at)))),
-                _ => gone.push(g("id")),
+        {
+            let mut b = self.book.lock().unwrap_or_else(|e| e.into_inner());
+            for (i, l) in lines.iter().enumerate() {
+                store.fold(from + i, l, |l| b.apply(l)); // as catch_up: a line that breaks the fold is quarantined, the tail goes on
+                let Some(t) = crate::session::event_type(l) else { continue };
+                if !matches!(t, "TurnChanged" | "AskOpened" | "ThreadDeleted") { continue }
+                let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+                let g = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string(); let at = v.get("at").and_then(Value::as_u64).unwrap_or(0);
+                match t {
+                    "TurnChanged" => { let e = match g("state").as_str() { "completed" => 1, "failed" => 2, "interrupted" => 3, _ => 0 }; if e > 0 { ends.push((g("thread"), e, at, None)) } }
+                    "AskOpened" => ends.push((g("thread"), 0, at, Some((g("id"), at)))),
+                    _ => gone.push(g("id")),
+                }
             }
+            b.at = total;
         }
-        self.book.lock().unwrap().at = total;
-        for th in gone { let ids: Vec<String> = self.book.lock().unwrap().by(&th).iter().map(|w| w.id.clone()).collect(); if !ids.is_empty() { let at = now_s(); self.ag.commit_events(ids.into_iter().map(|id| json!({"$":"WakeDropped","id":id,"at":at})).collect()).await } }
+        for th in gone { let ids: Vec<String> = self.book.lock().unwrap_or_else(|e| e.into_inner()).by(&th).iter().map(|w| w.id.clone()).collect(); if !ids.is_empty() { let at = now_s(); self.ag.commit_events(ids.into_iter().map(|id| json!({"$":"WakeDropped","id":id,"at":at})).collect()).await } }
         for (th, end, _, _) in &ends { if *end > 0 { plan_once_end(&self.ag, th).await } }
         for (th, end, at, ask) in ends { self.fire(&th, end, at, ask).await }
     }
     async fn fire(&self, th: &str, end: u8, at: u64, ask: Option<(String, u64)>) {
         if crate::guard::safe() { return } // the wake stays in the book for the normal start that follows
         if crate::copy::on() { return }
-        let subs: Vec<Wake> = self.book.lock().unwrap().on("thread", th).into_iter().cloned().collect(); if subs.is_empty() { return }
+        let subs: Vec<Wake> = self.book.lock().unwrap_or_else(|e| e.into_inner()).on("thread", th).into_iter().cloned().collect(); if subs.is_empty() { return }
         let (title, reply, idle, live, asked) = { let w = self.ag.world().await;
             let t = w.threads.get(th); let idle = end > 0 && w.ready(th) && !w.running(th);
             let asked = ask.as_ref().map(|(id, _)| w.asks.get(id).map(|a| { let d: String = a.detail.chars().take(600).collect(); let h = if a.tool.is_empty() { a.kind.clone() } else { format!("{} ({})", a.kind, a.tool) }; if d.is_empty() { h } else { format!("{h}: {d}") } }).unwrap_or_default());
@@ -145,7 +149,7 @@ impl Wakes {
         let sig = signals(end, at, th, ask.as_ref().map(|(i, t)| (i.as_str(), *t)), idle);
         for s in subs {
             if !live.get(&s.id).copied().unwrap_or(false) { continue }
-            let matches: Vec<&(&'static str, String)> = sig.iter().filter(|(e, k)| s.events.iter().any(|x| x == e) && self.book.lock().unwrap().seen.get(&format!("wake.seen.{}.{e}", s.id)).map(String::as_str) != Some(k.as_str())).collect();
+            let matches: Vec<&(&'static str, String)> = sig.iter().filter(|(e, k)| s.events.iter().any(|x| x == e) && self.book.lock().unwrap_or_else(|e| e.into_inner()).seen.get(&format!("wake.seen.{}.{e}", s.id)).map(String::as_str) != Some(k.as_str())).collect();
             if matches.is_empty() { continue }
             let evs: Vec<String> = matches.iter().map(|(e, _)| e.to_string()).collect();
             let text = format!("thread \"{title}\" ({th}) {}", if end > 0 { format!("ended its turn ({}). Its last reply: {reply}", super::launch::word(end, "")) } else { format!("opened an ask: {}", asked.clone().unwrap_or_default()) });
@@ -175,13 +179,13 @@ impl Wakes {
     async fn call(&self, by: &str, name: &str, a: &Value) -> (bool, Value) {
         self.tail().await; // the book is the log as of now (a drop committed with a message is seen)
         match name {
-            "wake_list" => { (true, json!({"wakes": self.book.lock().unwrap().by(by).iter().map(|w| w.json()).collect::<Vec<_>>()})) }
+            "wake_list" => { (true, json!({"wakes": self.book.lock().unwrap_or_else(|e| e.into_inner()).by(by).iter().map(|w| w.json()).collect::<Vec<_>>()})) }
             "wake_cancel" => {
                 if crate::copy::on() { return fail(COPY_LINE) }
                 let id = a.get("id").and_then(Value::as_str).unwrap_or("");
-                let own = !id.is_empty() && self.book.lock().unwrap().wakes.get(id).map_or(false, |w| w.by == by);
+                let own = !id.is_empty() && self.book.lock().unwrap_or_else(|e| e.into_inner()).wakes.get(id).map_or(false, |w| w.by == by);
                 if !own { return fail("no such wake subscription owned by this thread") }
-                self.ag.commit_events(vec![json!({"$":"WakeDropped","id":id,"at":now_s()})]).await; self.book.lock().unwrap().wakes.remove(id);
+                self.ag.commit_events(vec![json!({"$":"WakeDropped","id":id,"at":now_s()})]).await; self.book.lock().unwrap_or_else(|e| e.into_inner()).wakes.remove(id);
                 (true, json!({"id":id,"cancelled":true}))
             }
             _ => self.on(by, a).await,
@@ -195,11 +199,11 @@ impl Wakes {
         if !SERVED.contains(&kind) { return fail(&format!("wake on a {kind} is not served by the Rust hub yet")) }
         { let w = self.ag.world().await; if kind == "thread" && !w.threads.get(target).map_or(false, |t| !t.deleted) { return fail("no such local target thread") }
           if kind == "thread" && w.launched.get(target).map_or(false, |(l, on)| *on && l == by) { return (true, json!({"id":format!("launch:{target}"),"existing":true,"delivery":"existing launched-thread report pipeline; no extra subscription"})) } }
-        if let Some(w) = self.book.lock().unwrap().on(kind, target).into_iter().find(|w| w.by == by && w.events.join(",") == events.join(",")) { return (true, json!({"id":w.id,"existing":true})) }
+        if let Some(w) = self.book.lock().unwrap_or_else(|e| e.into_inner()).on(kind, target).into_iter().find(|w| w.by == by && w.events.join(",") == events.join(",")) { return (true, json!({"id":w.id,"existing":true})) }
         let now = now_s(); let id = hub_id("w", now, self.ag.seq_n());
         let once = a.get("once").and_then(Value::as_bool).unwrap_or(true); let note = a.get("note").and_then(Value::as_str).unwrap_or("");
         let ev = json!({"$":"WakeSet","id":id,"by":by,"kind":kind,"target":target,"events":events,"once":once,"note":note,"at":now});
-        self.book.lock().unwrap().apply(&ev.to_string());
+        self.book.lock().unwrap_or_else(|e| e.into_inner()).apply(&ev.to_string());
         self.ag.commit_events(vec![ev]).await;
         (true, Wake { id, by: by.into(), kind: kind.into(), target: target.into(), events, once, note: note.into(), created: now }.json())
     }
@@ -237,6 +241,32 @@ mod tests {
         b.apply(r#"{"$":"SettingSet","key":"wake.seen.w1.end","value":"k","at":6}"#);
         assert_eq!(b.on("thread", "t").len(), 1); assert_eq!(b.by("a")[0].created, 5); assert_eq!(b.seen["wake.seen.w1.end"], "k");
         b.apply(r#"{"$":"WakeDropped","id":"w1","at":7}"#); assert!(b.on("thread", "t").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod poison_tests {
+    use super::*;
+    /// The hub outlives a panic by design (guard.rs); so must what the panic held. One task that panics with the book, the watched-work switches or the lock
+    /// files in hand used to leave them poisoned: every later wake tool, work tool and lock tick panicked in turn, until a restart.
+    #[tokio::test] async fn a_panic_holding_the_book_or_the_work_switches_does_not_end_the_tools() {
+        let home = crate::plat::tmp::dir("wake-poison");
+        std::fs::write(home.join("events.jsonl"), "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"p\",\"root\":\"/tmp\",\"at\":1}\n{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"a\",\"provider\":\"claude\",\"model\":\"opus\",\"at\":2}\n{\"$\":\"ThreadCreated\",\"id\":\"t2\",\"project\":\"p1\",\"title\":\"b\",\"provider\":\"claude\",\"model\":\"opus\",\"at\":3}\n").unwrap();
+        let hub = crate::hub::Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let ag = Agents::start_with(hub, crate::agents::proc::Cli::standin(&home)).await.unwrap();
+        let w = Wakes::start(ag.clone()).await;
+        let (w2, ag2, ag3) = (w.clone(), ag.clone(), ag.clone());
+        assert!(std::thread::spawn(move || { let _g = w2.book.lock().unwrap(); panic!("with the book") }).join().is_err());
+        assert!(std::thread::spawn(move || { let _g = ag2.works.lock().unwrap(); panic!("with the switches") }).join().is_err());
+        assert!(std::thread::spawn(move || { let _g = ag3.guards.lock().unwrap(); panic!("with the lock files") }).join().is_err());
+        assert!(w.book.is_poisoned() && ag.works.is_poisoned() && ag.guards.is_poisoned());
+        let (ok, r) = w.call("t1", "wake_on", &json!({"kind":"thread","target":"t2"})).await; assert!(ok, "{r}"); let id = r["id"].as_str().unwrap().to_string();
+        let (ok, r) = w.call("t1", "wake_list", &json!({})).await; assert!(ok && r["wakes"].as_array().unwrap().len() == 1, "{r}");
+        let (ok, r) = w.call("t1", "wake_cancel", &json!({"id":id})).await; assert!(ok, "{r}");
+        let (ok, r) = ag.tool_work_watch("t1", &json!({"kind":"file","target":home.join("never").to_string_lossy()})).await; assert!(ok, "{r}");
+        let (ok, r) = ag.tool_work_unwatch("t1", &json!({"id":r["id"]})).await; assert!(ok, "{r}");
+        assert!(ag.guard_file("build", "nobody").is_none());
+        ag.shutdown();
     }
 }
 
