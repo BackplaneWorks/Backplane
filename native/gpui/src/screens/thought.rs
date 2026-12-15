@@ -25,11 +25,11 @@ pub fn keyed(head: Stateful<Div>, key: &str, value: String, light: bool, cx: &mu
 }
 
 /// The thought `e`; `body` its Markdown blocks once open (drawn by the timeline).
-pub fn row(app: &mut Backplane, cx: &mut Context<Backplane>, light: bool, e: &Value, body: Vec<AnyElement>) -> AnyElement {
+pub fn row(controls: &mut Vec<CtlEntry>, cx: &mut Context<Backplane>, light: bool, e: &Value, body: Vec<AnyElement>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let (id, text, value, open) = (string(e, "id"), string(e, "text"), string(e, "value"), e["open"] == true);
-    let line = head_line(&text);
-    app.screens.parts.rows_ctl.push(CtlEntry { id: format!("think:{id}"), label: line.clone(), ctl: Ctl::Fold(value.clone()) });
+    let (id, text, value, open) = (string(e, "id"), e["text"].as_str().unwrap_or_default(), string(e, "value"), e["open"] == true);
+    let line = head_line(text);
+    controls.push(CtlEntry { id: format!("think:{id}"), label: line.clone(), ctl: Ctl::Fold(value.clone()) });
     let head = with_rect(div().id(SharedString::from(format!("t-{id}"))), || format!("think:{id}")).w_full().min_w_0().flex().items_center().gap_2().px_1().py_1()
         .border_1().border_color(transparent_black()).font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")))
         .child(div().flex_shrink_0().flex().items_center().child(ic(light, if open { "chevron-down" } else { "chevron-right" }, 12., "faint")))
