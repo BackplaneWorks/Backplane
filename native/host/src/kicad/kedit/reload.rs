@@ -14,7 +14,11 @@ pub(super) async fn execute(c: &dyn Call, spec: &Value, board: bool) -> Result<V
     let mut msg = msg;
     let mut r = brief(match c.call(&ty, msg.clone()).await {
         // Cold headless servers register the library adapter when its KIFACE loads.
-        Err(e) if ty.ends_with("ReloadLibrary") && e.contains("AS_UNHANDLED") => {
+        Err(e)
+            if ty.ends_with("ReloadLibrary")
+                && c.served() != Some(super::super::ipc::EMBEDDED)
+                && (e.contains("AS_UNHANDLED") || e.contains("no handler available")) =>
+        {
             c.call(
                 &format!("{C}LoadAllLibraries"),
                 json!({"type":[msg["type"]]}),
