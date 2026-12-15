@@ -210,7 +210,7 @@ def shift_z_info():
     opened = [w for w in windows_of_kicad() if w["xid"] not in before]
     new = [w.get("title") or "?" for w in opened]
     # i3 can give Backplane the keyboard while the modal dialog is up.
-    # Target the dialog before Escape and let the canvas regain focus after it closes.
+    # Target the dialog before Escape. Clicking the canvas would start a new zone.
     zone = next((w for w in opened if w.get("title") == "Copper Zone Properties"), None)
     if zone:
         subprocess.run([sys.executable, os.path.join(HERE, "wm_ctl.py"), "activate", str(zone["xid"])], check=True)
@@ -223,12 +223,11 @@ def shift_z_info():
             time.sleep(0.1)
         else:
             raise FrameGone("Copper Zone Properties stayed open")
-        x("click", *canvas_point(0.06, 0.92)); time.sleep(0.5)
     else:
         x("key", "Escape"); time.sleep(0.3)
     if ed:
         checks_idle(n, 15)
-    what = f"edits {ed}" + (f", new windows {new}" if new else "") + (" (the PCB editor's Draw Filled Zones, ended with Escape)" if editor == "pcb" and not ed else "")
+    what = f"edits {ed}" + (f", new windows {new}" if new else "") + (" (the PCB editor's Draw Filled Zones, Escape sent)" if editor == "pcb" and not ed else "")
     row("redo_shift_z", "info", f"not redo on Linux (stock: Ctrl+Y; macOS: Cmd+Shift+Z): {what}")
 
 
@@ -282,21 +281,18 @@ def table(docfile):
         row("cut_paste", "works" if c > 0 and d == 0 else ("wrong" if ed else "nothing"), f"edits {ed}")
     else:
         row("cut_paste", "nothing", "not judged: the cut did nothing")
-    # delete, undo, redo (Ctrl+Y), undo, redo (Ctrl+Shift+Z), undo
+    # delete, undo, redo (Ctrl+Y), undo
     dv = delete_with("delete", "Delete")
     if dv == "works":
         uv = undo_row()
         if uv == "works":
             if redo_row("redo", ("ctrl", "y")) == "works":
                 restore()
-            shift_z_info()
         else:
             row("redo", "nothing", "not judged: undo did not work")
-            shift_z_info()
     else:
         for r in ("undo", "redo"):
             row(r, "nothing", "not judged: Delete deleted nothing")
-        shift_z_info()
         uv = "nothing"
     # backspace: only on a full board (after a working undo, or when Delete did nothing and the board is whole)
     if uv == "works" or dv != "works":
@@ -672,11 +668,31 @@ def redo_probe():
 
 if __name__ == "__main__":
     cmd = sys.argv[1]
-    if not frame():
+    if cmd == "shift-z-info":
+        for _ in range(50):
+            if frame():
+                break
+            time.sleep(0.2)
+        else:
+            row("redo_shift_z", "info", "editor unavailable")
+            sys.exit(0)
+    elif not frame():
         print(f"ROW {editor} all nothing no {TITLE[editor]} frame shown", flush=True)
         sys.exit(1)
     if cmd == "table":
         table(sys.argv[6])
+    elif cmd == "shift-z-info":
+        # Recreate the post-undo state after the required rows. On Linux
+        # Ctrl+Shift+Z starts Draw Filled Zones, which takes the next click.
+        x("click", *canvas_point(0.06, 0.92)); time.sleep(0.5)
+        select_all()
+        n = seq(); x("key", "Delete")
+        if sums(wait_edits(n))[1] > 0:
+            checks_idle(n)
+            restore()
+            shift_z_info()
+        else:
+            row("redo_shift_z", "info", "could not prepare a deletion for undo")
     elif cmd == "actor-before":
         actor_before()
     elif cmd == "selall-probe":

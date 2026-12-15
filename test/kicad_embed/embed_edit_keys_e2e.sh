@@ -3,7 +3,7 @@
 # real X key events (XTest) with the keyboard in the embedded PCB canvas, then the schematic canvas: Ctrl+A, Ctrl+F, Ctrl+C/Ctrl+V,
 # Ctrl+X/Ctrl+V, Delete, Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, BackSpace, Ctrl+S, per-actor undo, and undo with the checks' markers selected (the person's Ctrl+Z after an agent's commit
 # through the hub's kicad_ipc takes back the person's edit, never the agent's). Judged from KiCad's own edit events, its selection, its
-# windows and the files on disk (lib/edit_keys_drive.py), never pixels. Every row gates. Copies only (seed_project.py), fork mode.
+# windows and the files on disk (lib/edit_keys_drive.py), never pixels. Ctrl+Shift+Z is informational on Linux. Copies only (seed_project.py), fork mode.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=lib/env_xvfb.sh
@@ -99,7 +99,16 @@ else
   echo "ROW sch all nothing the pane's Schematic tab (kicad-tab:SCH) was not found" | tee -a "$ROWS"
 fi
 
-# the table, and the gate: every row works
+# Keep the two informational chords after the required checks. In particular,
+# the PCB draw tool can consume the next canvas click even after its dialog closes.
+run_kd shift-z-info sch "$OUT" "$SOCK" "$KPID" "$SCH"
+AT=$(ctl_at kicad-tab:PCB)
+if [ -n "$AT" ]; then
+  python3 "$XINPUT_PY" click $AT
+  run_kd shift-z-info pcb "$OUT" "$SOCK" "$KPID" "$PCB"
+fi
+
+# the table, and the gate: every required row works
 echo "=== edit keys, Linux embedded (works / nothing / wrong)"
 python3 - "$ROWS" "$HERE/lib/edit_keys_table.json" <<'PY'
 import json, sys
