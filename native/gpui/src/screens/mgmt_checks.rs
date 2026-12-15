@@ -331,16 +331,16 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     let (more, open) = app.screens.mgmt.checks.with(|u| (u.more.clone(), u.open.clone()));
 
     // the top row: each check's state, Run, the severity filter and the words
-    let mut top = div().flex_shrink_0().min_h(crate::scale::tpx(super::head::ROW_H)).flex().items_center().gap_2().px_2().border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(11.));
+    let mut top = div().flex_shrink_0().min_h(crate::scale::tpx(super::head::ROW_H)).flex().flex_wrap().items_center().gap_2().px_2().border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(11.));
     for (name, k) in [("DRC", "drc"), ("ERC", "erc")] { // i18n-ok: the checks' names
         let (t, col) = state_text(name, &d[k]);
         if !t.is_empty() { top = top.child(div().id(SharedString::from(format!("checks-state-{k}"))).flex_shrink_0().max_w(px(260.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c(col)).child(t)); }
     }
-    let mut sevs = div().flex_shrink_0().flex().border_1().border_color(c("line"));
+    let mut sevs = div().max_w_full().flex().flex_wrap().border_1().border_color(c("line"));
     let sev_only = app.screens.mgmt.checks.with(|u| u.sev.clone());
     for (k, label) in [("", "gpui.mgmt.checks.all"), ("error", "gpui.mgmt.checks.errors"), ("warning", "gpui.mgmt.checks.warnings"), ("excluded", "gpui.mgmt.checks.excluded")] {
         let on = sev_only == k;
-        sevs = sevs.child(crate::ui::with_rect(div().id(SharedString::from(format!("checks-sev-{k}"))), move || format!("mgmt:checks:sev:{k}")).px(px(6.)).cursor_pointer()
+        sevs = sevs.child(crate::ui::with_rect(div().id(SharedString::from(format!("checks-sev-{k}"))), move || format!("mgmt:checks:sev:{k}")).flex_shrink_0().px(px(6.)).cursor_pointer()
             .when(on, |x| x.bg(c("raise")).text_color(c("text"))).when(!on, |x| x.text_color(c("dim")).hover(|x| x.bg(c("panel"))))
             .child(tf(label, &[])).on_click(cx.listener(move |this, _, _, cx| { this.screens.mgmt.checks.with(|u| u.sev = k.to_string()); cx.notify(); })));
     }

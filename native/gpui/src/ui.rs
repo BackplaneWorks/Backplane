@@ -200,12 +200,11 @@ fn rail_badge_tone(tone: &str) -> &'static str { match tone { "accent" => "accen
 fn rail_badge(light: bool, text: &str, tone: &str) -> Div {
     let tone = rail_badge_tone(tone);
     let ink = theme::color(light, tone);
-    // at the icon's top right corner (the icon is the row's middle 18 px, 3 px down): beside it, never over its strokes, and a count of
-    // two digits still ends 8 px inside the rail's edge
-    let at = div().absolute().top(px(0.)).left(crate::scale::tpx(45.));
+    // The rail is always 72 px wide. Keep the badge beside the icon when the text grows.
+    let at = div().absolute().top(px(0.)).left(px(45.));
     if text.is_empty() { return at.size(crate::scale::tpx(6.)).bg(ink); }
-    let at = at.h(crate::scale::tpx(13.)).min_w(crate::scale::tpx(13.)).px(crate::scale::tpx(3.)).flex().items_center().justify_center()
-        .border_1().border_color(ink).text_size(crate::scale::tpx(9.)).line_height(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD);
+    let at = at.h(crate::scale::tpx(13.)).min_w(crate::scale::tpx(13.)).px(crate::scale::tpx_max(3., 3.)).flex().items_center().justify_center()
+        .border_1().border_color(ink).text_size(crate::scale::tpx_max(9., 11.)).line_height(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD);
     match tone {
         "bad" => at.bg(ink).text_color(theme::color(light, "bg")),
         "warn" => at.bg(theme::color(light, "panel")).text_color(ink),
