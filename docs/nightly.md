@@ -24,7 +24,8 @@ newer nightly with this fix). This is alpha: nightly is for people who choose it
 - Nothing is built when main has not moved since the last nightly; the newest 14 nightlies are kept, older ones deleted with their tags.
 - The tag is made by the workflow's own token, which starts no workflow, so a nightly tag never starts a tag release (and `release.yml`'s `push.tags`
   also excludes `!v*-nightly.*`). The repository tag ruleset **Protect release tags** (`refs/tags/v*`) must exclude `refs/tags/v*-nightly.*` so
-  `GITHUB_TOKEN` can push new nightly tags and prune old ones.
+  `GITHUB_TOKEN` can push new nightly tags and prune old ones. `nightly.yml`'s plan job checks that before anything is built
+  (`scripts/check-tag-ruleset.py`, #2224): a ruleset that would refuse the tag fails the run in seconds, not after the builds.
 
 ## When and where it builds
 

@@ -10,7 +10,14 @@
 # in a minute, a clock set back, a build uploaded from elsewhere) gives that number plus one. An upload that cannot read either stops.
 # check and upload take the Mac's own heavy lock (lockf -k /tmp/bp-mac-heavy.lockf), like scripts/mac-build.sh. BP_MEASURE is never set here: that
 # flag takes a pairing link from the environment, and an archive must not.
-# scripts/ios-testflight-auto.sh runs `upload` by itself when main's iOS sources change.
+# Two things run `upload` by themselves when main's iOS sources change: .github/workflows/testflight.yml on the Mac's own runner (IOS_ARCHIVE_LOCAL=1:
+# this machine is the Mac, nothing goes over ssh), and scripts/ios-testflight-auto.sh from the machine that builds main. They cannot upload the same
+# thing twice: the Mac remembers what it uploaded last (the git trees of mobile/ios and i18n, and the version; ~/bp-gpui-ios/last-upload), and an
+# upload of exactly that again says "already uploaded" with the build it went out as, and exits 0. IOS_ARCHIVE_FORCE=1 uploads anyway.
+# After an upload the archive's dSYMs are kept on the Mac (~/bp-gpui-ios/dsyms/Backplane-<version>-<build>.dSYMs.zip, the newest 20; the line
+# "dsyms PATH" says where), for symbolicating a crash log by hand; App Store Connect gets the symbols with the upload itself (mobile/ios/build.sh).
+# IOS_SIGNING_ENV (with IOS_ARCHIVE_LOCAL=1): a signing.env to use for this run instead of the Mac's ~/backplane-ios/signing.env (testflight.yml
+# writes one from the repo's secrets when they are set); it is taken out of the build folder again when the run ends.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -117,35 +124,87 @@ if [ "$MODE" != builds ]; then
   fi
 fi
 
-M=${MAC_SSH:-$ROOT/build/gpui/mac-ssh}
-if [ ! -x "$M" ]; then
-  common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
-  [ -n "$common" ] && [ -x "$(dirname "$common")/build/gpui/mac-ssh" ] && M="$(dirname "$common")/build/gpui/mac-ssh"
+# on_mac CMD: run a command line on the Mac (its stdin is ours). mac_dir: where the Mac's copy of mobile/ios is, as rsync names it.
+if [ "${IOS_ARCHIVE_LOCAL:-0}" = 1 ]; then
+  [ "$(uname -s)" = Darwin ] || { echo "ios-archive: IOS_ARCHIVE_LOCAL=1 is for the Mac itself (this is $(uname -s))" >&2; exit 1; }
+  on_mac() { sh -c "$1"; }
+  mac_dir=$HOME/bp-gpui-ios/ios/
+else
+  M=${MAC_SSH:-$ROOT/build/gpui/mac-ssh}
+  if [ ! -x "$M" ]; then
+    common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+    [ -n "$common" ] && [ -x "$(dirname "$common")/build/gpui/mac-ssh" ] && M="$(dirname "$common")/build/gpui/mac-ssh"
+  fi
+  [ -x "$M" ] || M=ssh
+  on_mac() { "$M" hs-mac-mini "$1"; }
+  mac_dir=hs-mac-mini:bp-gpui-ios/ios/
+  export RSYNC_RSH="$M"
 fi
-[ -x "$M" ] || M=ssh
+# a signing.env for this run only (local mode); "-" stands for none, so the argument is never empty on its way to the Mac's shell
+SIGNING=-
+if [ -n "${IOS_SIGNING_ENV:-}" ]; then
+  [ "${IOS_ARCHIVE_LOCAL:-0}" = 1 ] || { echo "ios-archive: IOS_SIGNING_ENV needs IOS_ARCHIVE_LOCAL=1" >&2; exit 2; }
+  case "$IOS_SIGNING_ENV" in /*) ;; *) echo "ios-archive: IOS_SIGNING_ENV must be an absolute path" >&2; exit 2 ;; esac
+  case "$IOS_SIGNING_ENV" in *[!A-Za-z0-9._/-]*) echo "ios-archive: IOS_SIGNING_ENV has a character outside A-Za-z0-9._/-" >&2; exit 2 ;; esac
+  [ -f "$IOS_SIGNING_ENV" ] || { echo "ios-archive: no file $IOS_SIGNING_ENV" >&2; exit 2; }
+  SIGNING=$IOS_SIGNING_ENV
+fi
 
-"$M" hs-mac-mini 'mkdir -p ~/bp-gpui-ios/ios && cat > ~/bp-gpui-ios/asc_builds.py' < scripts/mobile/asc_builds.py
+on_mac 'mkdir -p ~/bp-gpui-ios/ios && cat > ~/bp-gpui-ios/asc_builds.py' < scripts/mobile/asc_builds.py
 if [ "$MODE" = builds ]; then
   shift
   for arg in "$@"; do case "$arg" in *[!A-Za-z0-9=-]*) echo "ios-archive: bad argument: $arg" >&2; exit 2 ;; esac; done
-  exec "$M" hs-mac-mini "python3 ~/bp-gpui-ios/asc_builds.py $*"
+  [ "$SIGNING" = - ] || set -- "$@" --env "$SIGNING"
+  on_mac "python3 ~/bp-gpui-ios/asc_builds.py $*"
+  exit $?
 fi
 
-RSYNC_RSH="$M" rsync -rlpgoD --checksum --delete --exclude build --exclude signing.env --exclude Backplane/SolidCraftWeb.bundle mobile/ios/ hs-mac-mini:bp-gpui-ios/ios/
+# What is being uploaded, for the Mac's "already uploaded" check: the committed trees of the app's sources and the version. A tree with
+# uncommitted changes there has no name, so it is never taken for an earlier upload.
+KEY=-
+if [ "$MODE" = upload ] && git -C "$ROOT" diff --quiet HEAD -- mobile/ios i18n 2>/dev/null && [ -z "$(git -C "$ROOT" status --porcelain -- mobile/ios i18n 2>/dev/null)" ]; then
+  t1=$(git -C "$ROOT" rev-parse -q --verify HEAD:mobile/ios 2>/dev/null || true); t2=$(git -C "$ROOT" rev-parse -q --verify HEAD:i18n 2>/dev/null || true)
+  [ -z "$t1" ] || [ -z "$t2" ] || KEY=$t1.$t2.$VER
+fi
+FORCE=0; [ "${IOS_ARCHIVE_FORCE:-0}" != 1 ] || FORCE=1
 
-"$M" hs-mac-mini "lockf -k /tmp/bp-mac-heavy.lockf sh -s -- $MODE $VER" <<'REMOTE'
+rsync -rlpgoD --checksum --delete --exclude build --exclude signing.env --exclude Backplane/SolidCraftWeb.bundle mobile/ios/ "$mac_dir"
+
+on_mac "lockf -k /tmp/bp-mac-heavy.lockf sh -s -- $MODE $VER $KEY $FORCE $SIGNING" <<'REMOTE'
 set -u
 MODE=$1
 VER=$2
+KEY=$3
+FORCE=$4
+SIGNING=$5
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 cd ~/bp-gpui-ios/ios || exit 1
-[ -f signing.env ] || cp ~/backplane-ios/signing.env signing.env
+log=
+asc_env=
+if [ "$SIGNING" != - ]; then
+  # this run's own signing.env: used, and taken out again whatever happens (the Mac's own, if it has one, comes back for the next run)
+  trap 'rm -f signing.env "$log"' EXIT
+  cp "$SIGNING" signing.env || exit 1
+  asc_env="--env $SIGNING"
+else
+  trap 'rm -f "$log"' EXIT
+  [ -f signing.env ] || cp ~/backplane-ios/signing.env signing.env || { echo "ios-archive: no signing.env on this Mac (docs/ios-build.md), and none given" >&2; exit 1; }
+fi
+if [ "$MODE" = upload ] && [ "$KEY" != - ] && [ "$FORCE" != 1 ] && [ -f ~/bp-gpui-ios/last-upload ]; then
+  # "<key> <build>", written after the last upload that App Store Connect took
+  read -r was_key was_n < ~/bp-gpui-ios/last-upload || true
+  case "$was_n" in ''|*[!0-9]*) was_n= ;; esac
+  if [ "$was_key" = "$KEY" ] && [ -n "$was_n" ]; then
+    echo "already uploaded: these sources at this version went to App Store Connect as build $was_n (IOS_ARCHIVE_FORCE=1 uploads again)"
+    echo "version $VER, build number $was_n"
+    exit 0
+  fi
+fi
 mkdir -p build
 if [ "${SKIP_SOLIDCRAFT_WEB_BUNDLE:-0}" != 1 ]; then
   sh ./stage-solidcraft-web.sh || exit 1
 fi
 log=$(mktemp build/ios-archive.XXXXXX)
-trap 'rm -f "$log"' EXIT
 case "$MODE" in
 check)
   s=$(date +%s)
@@ -159,7 +218,8 @@ check)
   ;;
 upload)
   n=$(date +%Y%m%d%H%M)
-  held=$(python3 ~/bp-gpui-ios/asc_builds.py --max 2>/dev/null | tail -1)
+  # shellcheck disable=SC2086  # asc_env is "--env PATH" or nothing
+  held=$(python3 ~/bp-gpui-ios/asc_builds.py --max $asc_env 2>/dev/null | tail -1)
   mine=$(cat ~/bp-gpui-ios/last-build-number 2>/dev/null)
   case "$held" in ''|*[!0-9]*) held= ;; esac
   case "$mine" in ''|*[!0-9]*) mine= ;; esac
@@ -168,8 +228,24 @@ upload)
   MARKETING_VERSION="$VER" BUILD_NUMBER="$n" sh build.sh archive </dev/null >"$log" 2>&1
   rc=$?
   tail -30 "$log"
-  [ "$rc" -eq 0 ] && printf '%s\n' "$n" > ~/bp-gpui-ios/last-build-number && echo "version $VER, build number $n"
-  exit "$rc"
+  [ "$rc" -eq 0 ] || exit "$rc"
+  printf '%s\n' "$n" > ~/bp-gpui-ios/last-build-number
+  [ "$KEY" = - ] || printf '%s %s\n' "$KEY" "$n" > ~/bp-gpui-ios/last-upload
+  # the dSYMs of exactly this build, kept for symbolicating a crash log by hand (the newest 20 stay)
+  if [ -d build/Backplane.xcarchive/dSYMs ] && [ -n "$(ls -A build/Backplane.xcarchive/dSYMs 2>/dev/null)" ]; then
+    mkdir -p ~/bp-gpui-ios/dsyms
+    z=$HOME/bp-gpui-ios/dsyms/Backplane-$VER-$n.dSYMs.zip
+    if ditto -c -k --keepParent build/Backplane.xcarchive/dSYMs "$z"; then
+      echo "dsyms $z"
+      ls -t ~/bp-gpui-ios/dsyms/*.dSYMs.zip 2>/dev/null | tail -n +21 | while read -r old; do rm -f "$old"; done
+    else
+      echo "ios-archive: could not keep the dSYMs (the upload itself is done)" >&2
+    fi
+  else
+    echo "ios-archive: the archive has no dSYMs (the upload itself is done)" >&2
+  fi
+  echo "version $VER, build number $n"
+  exit 0
   ;;
 *)
   echo "unknown mode: $MODE" >&2

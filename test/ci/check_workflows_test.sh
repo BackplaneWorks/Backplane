@@ -5,7 +5,8 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 
-python3 - "$ROOT" <<'PY'
+# CHECK_WORKFLOWS_ROOT: check the .github of another tree (test/ci/check_workflows_mutation_test.sh: copies with one thing broken)
+python3 - "${CHECK_WORKFLOWS_ROOT:-$ROOT}" <<'PY'
 import glob
 import os
 import re
@@ -22,6 +23,26 @@ except ImportError:
     yaml = None
 
 errors = []
+
+# anything that can only be one of our machines
+SELF_HOSTED_TOKENS = ("self-hosted", "bp-mac", "bp-win", "bp-linux", "backplane", "RELEASE_", "NIGHTLY_", "TESTFLIGHT_")
+# where a routed job may run: our labels from the plan job's outputs, or GitHub's image
+ROUTED = [
+    r"\$\{\{ fromJSON\(needs\.plan\.outputs\.on_(linux|macos|windows) \|\| '\"[a-z0-9.-]+\"'\) \}\}",
+    r"\$\{\{ fromJSON\(matrix\.runner \|\| format\('\"\{0\}\"', matrix\.os\)\) \}\}",
+    r"\$\{\{ fromJSON\(inputs\.runner \|\| format\('\"\{0\}\"', inputs\.os\)\) \}\}",
+]
+# the workflows that name our runners outright, and so may never be started by anything a stranger can cause
+OURS_ONLY = {"testflight.yml"}
+UNTRUSTED_EVENTS = {"pull_request", "pull_request_target", "workflow_run", "issue_comment", "issues", "discussion", "discussion_comment", "fork", "watch"}
+
+def events(doc):
+    t = doc.get("on", doc.get(True))
+    if isinstance(t, dict):
+        return set(t)
+    if isinstance(t, list):
+        return set(t)
+    return {t} if isinstance(t, str) else set()
 
 for path in files:
     rel = os.path.relpath(path, root)
@@ -62,14 +83,17 @@ for path in files:
         elif "concurrency:" not in text or "cancel-in-progress:" not in text:
             errors.append(f"{rel}: pull_request workflow must define concurrency and cancel-in-progress")
 
-        # 3. Public-repo security invariant: PR workflows must NEVER target self-hosted runners
+        # 3. Public-repo security invariant: a workflow a pull request starts never names one of our runners. ci.yml (and ci-hub.yml, which it
+        #    calls) may take the labels scripts/ci-plan.py hands out, in exactly the forms below; nothing else may.
         for lineno, line in enumerate(text.splitlines(), 1):
             stripped = line.strip()
             if stripped.startswith("#"):
                 continue
             if re.match(r"runs-on\s*:", stripped):
-                if any(tok in stripped for tok in ("self-hosted", "bp-mac", "bp-win", "bp-linux", "RELEASE_", "NIGHTLY_")):
-                    errors.append(f"{rel}:{lineno}: PR workflow must never run on self-hosted runners: {stripped}")
+                if any(tok in stripped for tok in SELF_HOSTED_TOKENS):
+                    errors.append(f"{rel}:{lineno}: PR workflow must never name a self-hosted runner: {stripped}")
+                if "fromJSON" in stripped and os.path.basename(path) != "ci.yml":
+                    errors.append(f"{rel}:{lineno}: only ci.yml routes jobs with scripts/ci-plan.py: {stripped}")
 
     # 4. No duplicate entries inside dorny/paths-filter blocks
     if doc is not None and isinstance(doc.get("jobs"), dict):
@@ -93,6 +117,62 @@ for path in files:
                                             errors.append(f"{rel}: job {jname} filter '{fname}' has duplicate path '{p}'")
                                         seen.add(p)
 
+# 5. The routing forms, the plan job, and the workflows that are ours only (needs PyYAML, as CI has)
+if yaml is not None:
+    docs = {os.path.basename(p): yaml.safe_load(open(p, encoding="utf-8")) for p in files}
+    for name, doc in docs.items():
+        ev = events(doc)
+        # pull_request_target runs with the base repository's token and secrets on a stranger's say-so: not in this repository
+        if "pull_request_target" in ev:
+            errors.append(f"{name}: pull_request_target is not used in this repository")
+        for jname, job in (doc.get("jobs") or {}).items():
+            ro = job.get("runs-on") if isinstance(job, dict) else None
+            if ro is None:
+                continue
+            flat = " ".join(map(str, ro)) if isinstance(ro, list) else str(ro)
+            literal = any(tok in flat for tok in ("self-hosted", "backplane", "TESTFLIGHT_"))
+            if literal and name not in OURS_ONLY:
+                errors.append(f"{name}: job {jname} names a self-hosted runner outright; only {sorted(OURS_ONLY)} may")
+            if "fromJSON" in flat:
+                if name not in ("ci.yml", "ci-hub.yml"):
+                    errors.append(f"{name}: job {jname}: only ci.yml and ci-hub.yml route with scripts/ci-plan.py")
+                elif not any(re.fullmatch(r, flat) for r in ROUTED):
+                    errors.append(f"{name}: job {jname}: runs-on is not one of the routed forms: {flat}")
+    for name in OURS_ONLY:
+        doc = docs.get(name)
+        if doc is None:
+            errors.append(f"{name}: missing")
+            continue
+        bad = events(doc) & UNTRUSTED_EVENTS
+        if bad:
+            errors.append(f"{name}: runs on our signing machine and must not be started by {sorted(bad)}")
+        for jname, job in (doc.get("jobs") or {}).items():
+            if "github.repository == 'BackplaneWorks/Backplane'" not in str(job.get("if", "")):
+                errors.append(f"{name}: job {jname} must be limited to this repository (if: github.repository == ...)")
+    ci = docs.get("ci.yml") or {}
+    plan = (ci.get("jobs") or {}).get("plan") or {}
+    if plan.get("runs-on") != "ubuntu-latest":
+        errors.append("ci.yml: the plan job decides who gets our runners and must itself run on ubuntu-latest")
+    for jname, job in (ci.get("jobs") or {}).items():
+        # what reaches matrix.runner and ci-hub.yml's `runner` input is the plan job's output and nothing else
+        for inc in ((job.get("strategy") or {}).get("matrix") or {}).get("include") or []:
+            v = inc.get("runner")
+            if v is not None and not re.fullmatch(r"\$\{\{ needs\.plan\.outputs\.on_(linux|macos|windows) \}\}", str(v)):
+                errors.append(f"ci.yml: job {jname}: matrix `runner` must be a plan output: {v}")
+        w = job.get("with") or {}
+        v = w.get("runner")
+        if job.get("uses") and v is not None and not re.fullmatch(r"\$\{\{ needs\.plan\.outputs\.on_(linux|macos|windows) \}\}", str(v)):
+            errors.append(f"ci.yml: job {jname}: `runner` passed to {job['uses']} must be a plan output: {v}")
+        if jname not in ("plan", "check") and "plan" not in (job.get("needs") or []) and job.get("uses"):
+            errors.append(f"ci.yml: job {jname} must need plan")
+    check = (ci.get("jobs") or {}).get("check") or {}
+    missing = set(ci.get("jobs") or {}) - {"check"} - set(check.get("needs") or [])
+    if missing:
+        errors.append(f"ci.yml: the check job must need every other job; missing: {sorted(missing)}")
+    hub = docs.get("ci-hub.yml") or {}
+    if events(hub) != {"workflow_call"}:
+        errors.append("ci-hub.yml: must be started by workflow_call only (it runs where its caller says)")
+
 if errors:
     for e in errors:
         print(f"FAIL: {e}", file=sys.stderr)
@@ -101,34 +181,5 @@ if errors:
 print(f"check_workflows_test: ok ({len(files)} workflow files validated)")
 PY
 
-# 5. Verify scripts/runner-guard.sh refuses PRs and non-release workflows, and accepts release/nightly
-guard="$ROOT/scripts/runner-guard.sh"
-repo="BackplaneWorks/Backplane"
-
-expect_deny() {
-  local ev="$1" ref="$2"
-  if env -i GITHUB_REPOSITORY="$repo" GITHUB_EVENT_NAME="$ev" GITHUB_WORKFLOW_REF="$repo/.github/workflows/$ref" sh "$guard" >/dev/null 2>&1; then
-    echo "FAIL: runner-guard.sh unexpectedly allowed $ev $ref" >&2
-    exit 1
-  fi
-}
-
-expect_allow() {
-  local ev="$1" ref="$2"
-  if ! env -i GITHUB_REPOSITORY="$repo" GITHUB_EVENT_NAME="$ev" GITHUB_WORKFLOW_REF="$repo/.github/workflows/$ref" sh "$guard" >/dev/null 2>&1; then
-    echo "FAIL: runner-guard.sh unexpectedly refused $ev $ref" >&2
-    exit 1
-  fi
-}
-
-expect_deny  pull_request        "release.yml@refs/pull/1/merge"
-expect_deny  pull_request_target "release.yml@refs/heads/main"
-expect_deny  push                "ci.yml@refs/heads/main"
-expect_deny  workflow_dispatch   "ci.yml@refs/heads/main"
-expect_allow schedule            "nightly.yml@refs/heads/main"
-expect_allow workflow_dispatch   "nightly.yml@refs/heads/main"
-expect_allow push                "release.yml@refs/tags/v0.16.6"
-expect_allow workflow_dispatch   "release.yml@refs/heads/main"
-expect_allow workflow_dispatch   "release.yml@refs/heads/release/0.16.6"
-
-echo "runner-guard checks: ok"
+# 6. The guards on the runners themselves: every role, a fork's pull request, a bot's, an unreadable payload (sh, and PowerShell when pwsh is here)
+sh "$ROOT/test/runner-guard.sh"

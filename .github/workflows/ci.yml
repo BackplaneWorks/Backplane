@@ -1,10 +1,22 @@
 name: ci
+# What runs for a pull request and for every push to main (docs/ci.md). `plan` decides two things, and every other job reads them: which stacks the
+# change touches (a pull request runs those; main runs everything), and whose machines the heavy jobs use (ours when the run is trusted and the
+# repo variable CI_RUNNERS names the system, GitHub's otherwise). `check` is the one result to wait for.
 on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      runners:
+        description: "Whose machines: auto (ours where CI_RUNNERS says, GitHub's otherwise), hosted (GitHub's only), self-hosted (ours only, or fail)"
+        type: choice
+        default: auto
+        options:
+          - auto
+          - hosted
+          - self-hosted
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -17,75 +29,62 @@ env:
 permissions:
   contents: read
 jobs:
-  changes:
+  # Always on GitHub's machine: it runs for every pull request, a fork's too, and it is what keeps a fork's jobs off our labels. (That is a courtesy:
+  # a fork can rewrite this file. The wall is on each runner, scripts/runner-guard.sh, which reads GitHub's own event payload and refuses a fork.)
+  plan:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
-      host: ${{ steps.f.outputs.host }}
-      gpui: ${{ steps.f.outputs.gpui }}
-      browser: ${{ steps.f.outputs.browser }}
-      guard: ${{ steps.f.outputs.guard }}
-      android: ${{ steps.f.outputs.android }}
-      windows: ${{ steps.f.outputs.windows }}
-      ios: ${{ steps.f.outputs.ios }}
+      host: ${{ steps.p.outputs.host }}
+      gpui: ${{ steps.p.outputs.gpui }}
+      browser: ${{ steps.p.outputs.browser }}
+      guard: ${{ steps.p.outputs.guard }}
+      android: ${{ steps.p.outputs.android }}
+      windows: ${{ steps.p.outputs.windows }}
+      ios: ${{ steps.p.outputs.ios }}
+      on_linux: ${{ steps.p.outputs.on_linux }}
+      on_macos: ${{ steps.p.outputs.on_macos }}
+      on_windows: ${{ steps.p.outputs.on_windows }}
     steps:
+      # only the planner, and one commit back: a pull request's merge commit has the base as its first parent, so the diff is the change
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
-        id: f
         with:
-          filters: |
-            host:
-              - 'native/host/**'
-              - 'skills/**'
-              - 'assets/**'
-              - '.github/workflows/ci.yml'
-            gpui:
-              - 'native/gpui/**'
-              - 'native/guard/src/appkeep.rs'
-              - 'assets/**'
-              - 'i18n/**'
-              - '.github/workflows/ci.yml'
-            browser:
-              - 'native/gpui/**'
-              - 'test/cef/**'
-              - 'scripts/check-linux-archive.sh'
-              - 'test/ci/check_linux_archive_test.sh'
-              - '.github/workflows/ci.yml'
-            guard:
-              - 'native/guard/**'
-              - 'native/host/src/update/**'
-              - 'native/host/vendor/ed25519-compact/**'
-              - '.github/workflows/ci.yml'
-            android:
-              - 'mobile/android/**'
-              - 'test/mobile/**'
-              - 'i18n/**'
-              - 'scripts/i18n-android.py'
-              - 'scripts/check-android-i18n.py'
-              - 'scripts/i18n-check.py'
-              - '.github/workflows/ci.yml'
-            windows:
-              - 'native/host/**'
-              - 'native/gpui/**'
-              - 'skills/**'
-              - 'assets/**'
-              - 'test/windows/**'
-              - '.github/workflows/ci.yml'
-            ios:
-              - 'mobile/ios/**'
-              - 'scripts/mobile/ios-unit-tests.sh'
-              - 'i18n/**'
-              - 'scripts/i18n-check.py'
-              - 'scripts/i18n-ios.py'
-              - 'scripts/check-ios-i18n.py'
-              - 'test/mobile/**'
-              - 'test/fixtures/voice-edits.json'
-              - '.github/workflows/ci.yml'
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci-plan.py
+          sparse-checkout-cone-mode: false
+      - id: p
+        env:
+          RUNNERS: ${{ vars.CI_RUNNERS }}
+          PR_RUNNERS: ${{ vars.CI_PR_RUNNERS }}
+          PREFER: ${{ inputs.runners }}
+          # optional (a fine-grained token, Administration: read): with it a machine that is off sends its jobs to GitHub's instead of a queue.
+          # A fork's run never has it, and never needs it.
+          STATUS_TOKEN: ${{ secrets.CI_RUNNER_STATUS_TOKEN }}
+        run: |
+          set -uo pipefail
+          args=(--event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --event-path "$GITHUB_EVENT_PATH" --runners "$RUNNERS" --pr-runners "$PR_RUNNERS" --prefer "$PREFER")
+          # the change, from git (no API quota); when it cannot be listed every stack runs
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/paths"; then
+            args+=(--paths "$RUNNER_TEMP/paths")
+          fi
+          if [ -n "$STATUS_TOKEN" ] && [ -n "$RUNNERS" ]; then
+            if GH_TOKEN=$STATUS_TOKEN gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" > "$RUNNER_TEMP/runners.json" 2>/dev/null; then
+              args+=(--online "$RUNNER_TEMP/runners.json")
+            else
+              echo "::warning::could not list the runners: taking CI_RUNNERS at its word"
+            fi
+          fi
+          python3 scripts/ci-plan.py "${args[@]}" | tee -a "$GITHUB_OUTPUT"
+          exit "${PIPESTATUS[0]}"
 
-  # `backplane`, the guard: it has to work where the hub is restarted from, so it runs on all three systems (docs/HUB-RESILIENCE.md).
+  # No paths filter: every pull request and push. Light, so always on GitHub's machine.
   author:
     if: github.event.action != 'closed'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,8 +96,12 @@ jobs:
       # F-012/F-015: every external action in .github/ is pinned to a 40-character commit SHA (this job has no paths filter: every PR and push)
       - name: GitHub Actions pinned to commit SHAs
         run: sh test/ci/check_action_pins_test.sh && sh scripts/check-action-pins.sh
-      - name: Workflow hygiene and CI security guardrails
-        run: bash test/ci/check_workflows_test.sh
+      - name: Workflow hygiene, CI security guardrails, and the runner guards (sh and PowerShell)
+        run: bash test/ci/check_workflows_test.sh && bash test/ci/check_workflows_mutation_test.sh
+      - name: The CI plan, the runner setup scripts, the TestFlight upload, the nightly's tag ruleset check
+        run: bash test/ci/ci_plan_test.sh && bash test/ci/runner_setup_test.sh && bash test/ci/testflight_test.sh && bash test/ci/check_tag_ruleset_test.sh
+      - name: actionlint and shellcheck on the CI, TestFlight and nightly workflows
+        run: sh scripts/lint-workflows.sh
       - name: Linux archive check regression tests
         run: sh test/ci/check_linux_archive_test.sh
       - name: Every commit has an approved author and committer
@@ -110,314 +113,128 @@ jobs:
           if [ -n "$BASE" ]; then range="$BASE..HEAD"
           elif [ -n "$BEFORE" ] && [ "$BEFORE" != "$z" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then range="$BEFORE..HEAD"
           else range="-n 1 HEAD"; fi
+          # shellcheck disable=SC2086  # a range or `-n 1 HEAD`: two words on purpose
           scripts/check-author.sh $range
 
+  # `backplane`, the guard: it has to work where the hub is restarted from, so it runs on all three systems (docs/HUB-RESILIENCE.md).
+  # A small crate: GitHub's machines, three at once.
   guard:
-    needs: changes
-    if: needs.changes.outputs.guard == 'true'
+    needs: plan
+    if: needs.plan.outputs.guard == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     name: guard ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
         with:
           workspaces: native/guard
+          cache-key: guard-${{ matrix.os }}
+          nextest: false
+          mold: false
       - name: guard tests
         working-directory: native/guard
         run: cargo test --locked
 
-  # Build each OS's hub test suite once into a nextest archive, then fan out per-OS test shards immediately (no cross-OS matrix barrier).
-  hub-build-linux:
-    needs: changes
-    if: needs.changes.outputs.host == 'true'
-    name: hub build ubuntu-latest
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native/host
-          shared-key: hub-ubuntu-latest
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
-        with:
-          tool: nextest
-      - name: build test archive
-        working-directory: native/host
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hub-archive"
-          cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: hub-tests-ubuntu-latest
-          path: ${{ runner.temp }}/hub-archive
-          retention-days: 1
-
+  # The hub's tests, one call per system (ci-hub.yml): the suite built once into a nextest archive, then its shards from that archive.
   hub-linux:
-    needs: [changes, hub-build-linux]
-    if: needs.changes.outputs.host == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: [1, 2, 3, 4]
-    name: hub ubuntu-latest ${{ matrix.partition }}/4
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: hub-tests-ubuntu-latest
-          path: ${{ runner.temp }}/hub-archive
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
-        with:
-          tool: nextest
-      - name: tests
-        working-directory: native/host
-        shell: bash
-        run: |
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition hash:${{ matrix.partition }}/4
-
-  hub-build-windows:
-    needs: changes
-    if: needs.changes.outputs.host == 'true'
-    name: hub build windows-latest
-    runs-on: windows-latest
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native/host
-          shared-key: hub-windows-latest
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
-        with:
-          tool: nextest
-      - name: enable lld-link
-        shell: bash
-        run: |
-          lld=""
-          if command -v lld-link >/dev/null 2>&1; then
-            lld=$(command -v lld-link)
-          else
-            for d in "/c/Program Files/LLVM/bin" /c/Program\ Files/Microsoft\ Visual\ Studio/*/*/VC/Tools/Llvm/x64/bin; do
-              if [ -x "$d/lld-link.exe" ]; then
-                echo "$d" >> "$GITHUB_PATH"
-                lld="$d/lld-link.exe"
-                break
-              fi
-            done
-          fi
-          if [ -n "$lld" ]; then
-            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
-            echo "Windows linker: lld-link ($lld)"
-          else
-            echo "Windows linker: lld-link not found; falling back to MSVC link.exe"
-          fi
-      - name: build test archive
-        working-directory: native/host
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hub-archive"
-          # Windows: bp-sh goes beside the test binaries (the hub runs every sh through it: src/bin/bp-sh.rs)
-          cargo build --locked --bin bp-sh
-          cp target/debug/bp-sh.exe "$RUNNER_TEMP/hub-archive/bp-sh.exe"
-          cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: hub-tests-windows-latest
-          path: ${{ runner.temp }}/hub-archive
-          retention-days: 1
-
+    needs: plan
+    if: needs.plan.outputs.host == 'true'
+    uses: ./.github/workflows/ci-hub.yml
+    with:
+      os: ubuntu-latest
+      runner: ${{ needs.plan.outputs.on_linux }}
   hub-windows:
-    needs: [changes, hub-build-windows]
-    if: needs.changes.outputs.host == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: [1, 2, 3, 4, 5, 6]
-    name: hub windows-latest ${{ matrix.partition }}/6
-    runs-on: windows-latest
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: hub-tests-windows-latest
-          path: ${{ runner.temp }}/hub-archive
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
-        with:
-          tool: nextest
-      - name: tests
-        working-directory: native/host
-        shell: bash
-        run: |
-          mkdir -p target/debug
-          cp "$RUNNER_TEMP/hub-archive/bp-sh.exe" target/debug/bp-sh.exe
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --retries 1 --partition hash:${{ matrix.partition }}/6 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)"
-
-  hub-build-macos:
-    needs: changes
-    if: needs.changes.outputs.host == 'true'
-    name: hub build macos-latest
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native/host
-          shared-key: hub-macos-latest
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
-        with:
-          tool: nextest
-      - name: build test archive
-        working-directory: native/host
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hub-archive"
-          cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: hub-tests-macos-latest
-          path: ${{ runner.temp }}/hub-archive
-          retention-days: 1
-
+    needs: plan
+    if: needs.plan.outputs.host == 'true'
+    uses: ./.github/workflows/ci-hub.yml
+    with:
+      os: windows-latest
+      runner: ${{ needs.plan.outputs.on_windows }}
+      shards: "[1, 2, 3, 4, 5, 6]"
   hub-macos:
-    needs: [changes, hub-build-macos]
-    if: needs.changes.outputs.host == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        partition: [1, 2, 3, 4]
-    name: hub macos-latest ${{ matrix.partition }}/4
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: hub-tests-macos-latest
-          path: ${{ runner.temp }}/hub-archive
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
-        with:
-          tool: nextest
-      - name: tests
-        working-directory: native/host
-        shell: bash
-        run: |
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition hash:${{ matrix.partition }}/4
+    needs: plan
+    if: needs.plan.outputs.host == 'true'
+    uses: ./.github/workflows/ci-hub.yml
+    with:
+      os: macos-latest
+      runner: ${{ needs.plan.outputs.on_macos }}
 
   window:
-    needs: changes
-    if: needs.changes.outputs.gpui == 'true'
+    needs: plan
+    if: needs.plan.outputs.gpui == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            runner: ${{ needs.plan.outputs.on_linux }}
+          - os: macos-latest
+            runner: ${{ needs.plan.outputs.on_macos }}
+          - os: windows-latest
+            runner: ${{ needs.plan.outputs.on_windows }}
     name: window ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON(matrix.runner || format('"{0}"', matrix.os)) }}
+    timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false
+        if: runner.os == 'Windows'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
-      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
-        if: runner.os == 'Linux'
+          persist-credentials: false
+      # our Linux runner has these from its setup (scripts/runners/setup-linux.sh), and no sudo
       - name: system libraries
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libasound2-dev libwayland-dev libvulkan-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/rust-env
         with:
           workspaces: native/gpui
-          shared-key: gpui-${{ matrix.os }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
-        with:
-          tool: nextest
-      - name: enable lld-link
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          lld=""
-          if command -v lld-link >/dev/null 2>&1; then
-            lld=$(command -v lld-link)
-          else
-            for d in "/c/Program Files/LLVM/bin" /c/Program\ Files/Microsoft\ Visual\ Studio/*/*/VC/Tools/Llvm/x64/bin; do
-              if [ -x "$d/lld-link.exe" ]; then
-                echo "$d" >> "$GITHUB_PATH"
-                lld="$d/lld-link.exe"
-                break
-              fi
-            done
-          fi
-          if [ -n "$lld" ]; then
-            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
-            echo "Windows linker: lld-link ($lld)"
-          else
-            echo "Windows linker: lld-link not found; falling back to MSVC link.exe"
-          fi
+          cache-key: gpui-${{ matrix.os }}
       - name: tests
         working-directory: native/gpui
         shell: bash
         run: |
-          cargo nextest run --locked --no-fail-fast
+          ${BP_HEAVY:-} cargo nextest run --locked --no-fail-fast
 
   # The embedded Chromium on Linux (test/cef/lifecycle_e2e.sh): the client built with feature cef, a hub, a private Xvfb with i3 and lavapipe, real X input.
   # An https page and a file:// page load, navigation and back, typing and wheel scrolling, the Browser tab closed and reopened and its page dropped and
   # made again with no CEF helper left over, and quitting leaves none of the helpers it ran. Then a window beside a link to libcef.so only (link_only_e2e.sh).
   browser-linux:
-    needs: changes
-    if: needs.changes.outputs.browser == 'true'
+    needs: plan
+    if: needs.plan.outputs.browser == 'true'
     name: browser ubuntu-22.04
-    runs-on: ubuntu-22.04
+    runs-on: ${{ fromJSON(needs.plan.outputs.on_linux || '"ubuntu-22.04"') }}
     timeout-minutes: 75
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
-      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+          persist-credentials: false
       - name: system libraries
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libasound2-dev libwayland-dev libvulkan-dev \
             xvfb i3 mesa-vulkan-drivers libvulkan1 libnss3 libatk-bridge2.0-0 libgbm1 libxkbcommon-x11-0 libxtst6 libx11-6 binutils > /dev/null
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: 1.4.4 }
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/rust-env
         with:
           workspaces: |
             native/host
             native/gpui
-          shared-key: browser-linux-debug
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-key: browser-linux-debug
+          nextest: false
       - name: build
         run: |
           # debug profile with CARGO_PROFILE_DEV_DEBUG=0 (~100s vs ~316s for --profile fast which compiles deps at opt-level=3/"s")
@@ -429,11 +246,11 @@ jobs:
           # the CEF runtime beside the client, as a dev build and the archive carry it. The cef crate's build script copies it there only when it
           # runs: with rust-cache restoring the build, it does not, and the cache keeps only build/ (every run since the job began failed here).
           # So it comes from the cef-dll-sys build dir, as release.yml takes it (scripts/cef-runtime-files.sh fails naming any file missing).
-          G=native/gpui/target/debug; R=$(dirname "$(find $G/build -path '*cef-dll-sys*' -name libcef.so | head -1)")
+          G=native/gpui/target/debug; R=$(dirname "$(find "$G/build" -path '*cef-dll-sys*' -name libcef.so | head -1)")
           [ -f "$G/libcef.so" ] || { [ -f "$R/libcef.so" ] || { echo "::error::libcef.so is neither beside the client nor in the cef-dll-sys build dir"; exit 1; }; sh scripts/cef-runtime-files.sh "$R" "$G" linux; }
-          for f in libcef.so icudtl.dat resources.pak v8_context_snapshot.bin locales/en-US.pak; do [ -e $G/$f ] || { echo "::error::$f missing beside the client"; exit 1; }; done
+          for f in libcef.so icudtl.dat resources.pak v8_context_snapshot.bin locales/en-US.pak; do [ -e "$G/$f" ] || { echo "::error::$f missing beside the client"; exit 1; }; done
           export BACKPLANE_CEF=$PWD/$G E2E_ASSETS=$PWD/assets OUT=$RUNNER_TEMP/cef-life
-          sh test/cef/lifecycle_e2e.sh $G/backplane-gpui native/host/target/debug/backplane-hub 2>&1 | grep -v '^GPUI_METRIC' | tee lifecycle.txt; test ${PIPESTATUS[0]} = 0
+          sh test/cef/lifecycle_e2e.sh "$G/backplane-gpui" native/host/target/debug/backplane-hub 2>&1 | grep -v '^GPUI_METRIC' | tee lifecycle.txt; test "${PIPESTATUS[0]}" = 0
       - name: link only
         run: BACKPLANE_CEF=$PWD/native/gpui/target/debug sh test/cef/link_only_e2e.sh native/gpui/target/debug/backplane-gpui native/host/target/debug/backplane-hub
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -448,45 +265,25 @@ jobs:
           retention-days: 5
 
   # A hub on a temp home and the GPUI client connected to it, on the runner's desktop (WARP, no GPU): test/windows/smoke.sh.
+  # GitHub's machine: it needs a desktop session, and our Windows runner is a service without one.
   windows-smoke:
-    needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
     name: windows smoke
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
         with:
           workspaces: |
             native/host
             native/gpui
-          shared-key: windows-smoke
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: enable lld-link
-        shell: bash
-        run: |
-          lld=""
-          if command -v lld-link >/dev/null 2>&1; then
-            lld=$(command -v lld-link)
-          else
-            for d in "/c/Program Files/LLVM/bin" /c/Program\ Files/Microsoft\ Visual\ Studio/*/*/VC/Tools/Llvm/x64/bin; do
-              if [ -x "$d/lld-link.exe" ]; then
-                echo "$d" >> "$GITHUB_PATH"
-                lld="$d/lld-link.exe"
-                break
-              fi
-            done
-          fi
-          if [ -n "$lld" ]; then
-            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
-            echo "Windows linker: lld-link ($lld)"
-          else
-            echo "Windows linker: lld-link not found; falling back to MSVC link.exe"
-          fi
+          cache-key: windows-smoke
+          nextest: false
       - name: build
         shell: bash
         run: |
@@ -497,12 +294,16 @@ jobs:
         shell: bash
         run: HUB=native/host/target/debug/backplane-hub.exe GPUI=native/gpui/target/debug/backplane-gpui.exe test/windows/smoke.sh
 
+  # GitHub's machine: a few minutes with Gradle's own cache, and our Linux runner carries no Android SDK.
   android:
-    needs: changes
-    if: needs.changes.outputs.android == 'true'
+    needs: plan
+    if: needs.plan.outputs.android == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
@@ -513,15 +314,19 @@ jobs:
         run: ./gradlew --no-daemon --build-cache --parallel testDebugUnitTest assembleDebug
 
   # The phone app: Xcode builds it for the simulator (no signing), then the Swift unit tests (swiftc, no app) run.
-  # On the Xcode 27 image (iOS 27 SDK), the SDK TestFlight uploads are built with on hs-mac-mini; macos-latest still carries Xcode 26.
+  # On GitHub's: the Xcode 27 image (iOS 27 SDK), the SDK TestFlight uploads are built with; macos-latest still carries Xcode 26. On our Mac: its
+  # Xcode, and DerivedData stays on its disk (BP_CI_CACHE), so nothing is restored or saved.
   ios:
-    needs: changes
-    if: needs.changes.outputs.ios == 'true'
-    runs-on: xcode-27
+    needs: plan
+    if: needs.plan.outputs.ios == 'true'
+    runs-on: ${{ fromJSON(needs.plan.outputs.on_macos || '"xcode-27"') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: ios-dd-cache
+        if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: mobile/ios/build/dd
@@ -532,16 +337,38 @@ jobs:
       - name: simulator build
         working-directory: mobile/ios
         run: |
-          xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd \
+          dd=build/dd; heavy=
+          if [ -n "${BP_CI_CACHE:-}" ]; then dd="$BP_CI_CACHE/ios-dd/$RUNNER_NAME"; mkdir -p "$dd"; heavy="lockf -k /tmp/bp-mac-heavy.lockf"; fi
+          $heavy xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$dd" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
             COMPILER_INDEX_STORE_ENABLE=NO \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" build
-          rm -rf build/dd/Logs build/dd/Index.noindex
-      - if: github.ref == 'refs/heads/main' && steps.ios-dd-cache.outputs.cache-hit != 'true'
+          rm -rf "$dd/Logs" "$dd/Index.noindex"
+      - if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.ios-dd-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: mobile/ios/build/dd
           key: ${{ steps.ios-dd-cache.outputs.cache-primary-key }}
       - name: unit tests
         run: scripts/mobile/ios-unit-tests.sh
+
+  # The one result to wait for (and the one name a ruleset needs): green only when every job passed, or was skipped because `plan` said the change
+  # does not touch it. always(): a cancelled or failed job must still give a failing check, and a skipped job reports success to a ruleset.
+  check:
+    if: always() && github.event.action != 'closed'
+    needs: [plan, author, guard, hub-linux, hub-windows, hub-macos, window, browser-linux, windows-smoke, android, ios]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: every job passed, or was skipped for a reason
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # the stack whose flag lets each job skip; plan and author never skip
+          echo "$NEEDS" | jq -e '.plan.outputs as $stack
+            | {guard: "guard", "hub-linux": "host", "hub-windows": "host", "hub-macos": "host", window: "gpui", "browser-linux": "browser",
+               "windows-smoke": "windows", android: "android", ios: "ios"} as $gate
+            | all(to_entries[]; .value.result == "success"
+                or (.value.result == "skipped" and ($gate[.key] != null) and $stack[$gate[.key]] == "false"))' > /dev/null
