@@ -274,7 +274,7 @@ export function mountInlineTerminalCard(
     scrollback: 2048,
     fontSize: 12,
     lineHeight: 1.35,
-    fontFamily: '"Noto Sans Mono CJK JP", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace',
+    fontFamily: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Noto Sans Mono CJK JP", monospace',
     theme: inlineXtermTheme(opts.initialLight),
     convertEol: false,
   }) as XtermRuntime;
