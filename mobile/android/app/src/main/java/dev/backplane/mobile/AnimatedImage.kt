@@ -1,17 +1,22 @@
 package dev.backplane.mobile
 
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.widget.ImageView
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.viewinterop.AndroidView
 import java.nio.ByteBuffer
@@ -43,22 +48,15 @@ internal fun AnimatedPic(
     bytes: ByteArray,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Fit,
-    maxSidePx: Int = 0,
+    maxSidePx: Int = PictureDecode.VIEWER,
 ) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && GifFormat.isGif(bytes)) {
         val drawable: Drawable? = remember(bytes, maxSidePx) {
             runCatching {
                 val src = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
                 ImageDecoder.decodeDrawable(src) { decoder, info, _ ->
-                    if (maxSidePx > 0) {
-                        val w = info.size.width
-                        val h = info.size.height
-                        val longest = maxOf(w, h)
-                        if (longest > maxSidePx) {
-                            val f = maxSidePx.toFloat() / longest
-                            decoder.setTargetSize((w * f).toInt().coerceAtLeast(1), (h * f).toInt().coerceAtLeast(1))
-                        }
-                    }
+                    val n = PictureDecode.sample(info.size.width, info.size.height, maxSidePx)
+                    if (n != null && n > 1) decoder.setTargetSampleSize(n)
                 }
             }.getOrNull()
         }
@@ -91,6 +89,16 @@ internal fun AnimatedPic(
             return
         }
     }
-    val bmp = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-    if (bmp != null) Image(bmp, null, modifier, contentScale = contentScale)
+    var bmp by remember(bytes, maxSidePx) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(bytes, maxSidePx) { mutableStateOf(false) }
+    LaunchedEffect(bytes, maxSidePx) {
+        bmp = PictureDecode.bitmap(bytes, maxSidePx)
+        failed = bmp == null
+    }
+    val image = bmp
+    when {
+        image != null -> Image(image, null, modifier, contentScale = contentScale)
+        failed -> Text(Msg.android_picture_bad, modifier)
+        else -> Box(modifier)
+    }
 }

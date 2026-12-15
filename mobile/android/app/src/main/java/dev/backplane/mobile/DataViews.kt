@@ -933,13 +933,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                     if (partition.inboxEmpty) {
                                         if (!(execFocusEnabled && execFocusPending > 0)) {
                                             item("inbox.clear") {
-                                                InboxAllClearCard(
-                                                    bub = uberBot,
-                                                    quickProjects = emptyList(),
-                                                    openBub = open,
-                                                    openProject = { showSec(it) },
-                                                    openBench = { if (!isPaneOpen("projects")) togglePane("projects") },
-                                                )
+                                                InboxAllClearRow(uberBot, open)
                                             }
                                         }
                                         inboxItems(quietInbox(partition.inbox), open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
@@ -1879,7 +1873,7 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
             MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy"), e.live), allowRelativePaths = threadAllowsRelativePaths(tid))
             // the pictures the reply names (the hub lists them as attachments or `images`), tap for the full size
             e.attachments.forEach { Spacer(Modifier.height(6.dp)); PicById(it.id, 240, zoom = true) }
-            e.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(e.id, it, 240) }
+            e.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(e.id, it, 240, tid) }
             // the footer: the time, Reply; a long-press on it (the text keeps its own selection) is Reply and Copy
             if (!e.live) { var menu by remember { mutableStateOf(false) }
                 Row(Modifier.padding(top = 4.dp).combinedClickable(onClick = {}, onLongClick = { if (rr != null || canDel) menu = true }), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2574,7 +2568,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
 }
 
 @Composable private fun Pic(b: ByteArray, size: Int) {
-    AnimatedPic(b, Modifier.heightIn(max = size.dp).widthIn(max = (size * 1.5).toInt().dp).clip(RoundedCornerShape(8.dp)).border(BorderStroke(1.dp, dcs.outlineVariant), RoundedCornerShape(8.dp)), maxSidePx = 1400)
+    AnimatedPic(b, Modifier.heightIn(max = size.dp).widthIn(max = (size * 1.5).toInt().dp).clip(RoundedCornerShape(8.dp)).border(BorderStroke(1.dp, dcs.outlineVariant), RoundedCornerShape(8.dp)), maxSidePx = PictureDecode.PREVIEW)
 }
 @Composable private fun PicZoomable(bytes: ByteArray, size: Int, zoom: Boolean) {
     var full by remember(bytes) { mutableStateOf(false) }
@@ -2588,12 +2582,25 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     if (bytes == null) { Box(Modifier.size(size.dp, (size / 2).dp).background(dcs.surfaceVariant)); return }
     PicZoomable(bytes, size, zoom)
 }
-@Composable internal fun PicByReply(entry: String, path: String, size: Int) {
-    var b by remember(entry, path) { mutableStateOf<ByteArray?>(null) }
-    LaunchedEffect(entry, path) { b = DataClient.replyImage(entry, path) }
-    val bytes = b
-    if (bytes == null) { Box(Modifier.size(size.dp, (size / 2).dp).background(dcs.surfaceVariant)); return }
-    PicZoomable(bytes, size, zoom = true)
+@Composable internal fun PicByReply(entry: String, path: String, size: Int, thread: String? = null) {
+    val owner = DataClient.link
+    var picture by remember(owner, thread, entry, path) { mutableStateOf<DataClient.ReplyPicture?>(null) }
+    var failed by remember(owner, thread, entry, path) { mutableStateOf(false) }
+    LaunchedEffect(owner, thread, entry, path, DataClient.conn) {
+        if (picture == null && DataClient.conn == DataClient.Conn.ONLINE) {
+            picture = DataClient.replyImage(entry, path, thread)
+            failed = picture == null
+        }
+    }
+    val p = picture
+    when {
+        p != null -> Column {
+            if (p.live) DMono(Msg.history_file_tip, dcs.onSurfaceVariant, 12)
+            PicZoomable(p.bytes, size, zoom = true)
+        }
+        failed -> DText(Msg.android_picture_bad, dcs.onSurfaceVariant, 13)
+        else -> Box(Modifier.size(size.dp, (size / 2).dp).background(dcs.surfaceVariant))
+    }
 }
 
 // ---- improvements (the same as iOS's): a GitHub issue draft opens in the browser, or the text starts a thread on the hub

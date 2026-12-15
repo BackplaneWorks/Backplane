@@ -292,7 +292,9 @@ private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx:
 }
 
 private object MdPics {
-    val cache = LruCache<String, ImageBitmap>(24)
+    val cache = object : LruCache<String, ImageBitmap>(12 shl 20) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
     val http = okhttp3.OkHttpClient()
     suspend fun load(url: String, tid: String?): ImageBitmap? {
         cache.get(url)?.let { return it }
@@ -316,7 +318,7 @@ private object MdPics {
                 else -> null
             }
         } ?: return null
-        val bmp = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() } ?: return null
+        val bmp = PictureDecode.bitmap(bytes, PictureDecode.PREVIEW) ?: return null
         cache.put(url, bmp); return bmp
     }
 }
