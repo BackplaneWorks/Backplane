@@ -59,6 +59,7 @@ pub struct Drag { to: [f32; 2], moves: usize }
 
 impl Drag {
     fn events(&self, start: [f32; 2], scale: f32) -> Vec<PlatformInput> {
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         let at = |xy: [f32; 2]| point(px(xy[0] / scale), px(xy[1] / scale));
         let button = MouseButton::Left;
         let mut events = vec![PlatformInput::MouseDown(MouseDownEvent { button, position: at(start), click_count: 1, ..Default::default() })];
@@ -265,7 +266,7 @@ struct TilePaints {
 impl TilePaints {
     fn observe(&mut self, slot: Option<usize>, count: u64) -> u64 {
         let previous = if slot == self.slot && count >= self.previous { self.previous } else { 0 };
-        self.total += count - previous;
+        self.total = self.total.saturating_add(count.saturating_sub(previous));
         self.previous = count;
         self.slot = slot;
         self.total
@@ -370,11 +371,10 @@ impl Backplane {
             } else {
                 let kind = rects.keys().find_map(|k| k.strip_prefix("tile-page:")).unwrap_or("");
                 let inventory = tile_inventory(kind, self.screens.pick_slot, &rects);
-                let mut tiles = inventory["tiles"].as_array().unwrap().clone();
+                let mut tiles = inventory["tiles"].as_array().cloned().unwrap_or_default();
                 let facts = &self.data["thread"]["viewer"]["identity"];
                 tiles.retain_mut(|tile| {
-                    let id = tile["id"].as_str().unwrap();
-                    let page = tile["kind"].as_str().unwrap();
+                    let (Some(id), Some(page)) = (tile["id"].as_str(), tile["kind"].as_str()) else { return false };
                     let Some([x,y,w,h]) = rects.get(&format!("tile-body:{id}")) else { return false };
                     let identity = if facts["page"] != kind { &Value::Null }
                         else if kind == "split" { facts["panes"].as_array().and_then(|p| p.iter().find(|p| p["page"] == page)).unwrap_or(&Value::Null) }
@@ -399,7 +399,7 @@ impl Backplane {
                     }
                     true
                 });
-                (tiles, inventory["splitters"].as_array().unwrap().clone())
+                (tiles, inventory["splitters"].as_array().cloned().unwrap_or_default())
             };
             tiles_metric(started, tiles, splitters);
             let ctl = HEADER.with_borrow(|registry| {
@@ -419,7 +419,7 @@ impl Backplane {
             // G4c: the thread on show and its viewer's page and source, on change (an e2e sees where a link went)
             { static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
               let v = &self.data["thread"]["viewer"]; let shown = json!({"thread": self.selected, "open": v["open"], "key": crate::screens::viewer::shown_key(v), "page": self.project_page});
-              let t = shown.to_string(); let mut g = LAST.lock().unwrap(); if *g != t { *g = t; metric(started, "shown", shown); } }
+              let t = shown.to_string(); let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner()); if *g != t { *g = t; metric(started, "shown", shown); } }
             // G4b: every probed rectangle (menus' items, header tools, rows' pins: pressable things that are not controls), on change
             let mut probes: Vec<(&String, &[f32; 4])> = rects.iter().collect(); probes.sort_by(|a, b| a.0.cmp(b.0));
             let ptext = serde_json::to_string(&probes).unwrap_or_default();
@@ -507,11 +507,8 @@ impl Backplane {
             Goal::Shot { .. } | Goal::WaitSettled { .. } => true,
         };
         if !done { return; }
-        if matches!(p.goal, Goal::WaitSettled { .. }) {
-            let (kind, tag, timeout_ms, polling, t0, seq) = match &p.goal {
-                Goal::WaitSettled { kind, tag, timeout_ms, polling } => (kind.clone(), tag.clone(), *timeout_ms, *polling, p.started, p.seq),
-                _ => unreachable!(),
-            };
+        if let Goal::WaitSettled { kind, tag, timeout_ms, polling } = &p.goal {
+            let (kind, tag, timeout_ms, polling, t0, seq) = (kind.clone(), tag.clone(), *timeout_ms, *polling, p.started, p.seq);
             let state = match self.viewer_settled(&kind, cx) {
                 Some(st) => st,
                 None if (t0.elapsed().as_millis() as u64) < timeout_ms => {
@@ -531,7 +528,7 @@ impl Backplane {
                 None => "timeout",
             };
             let vstate = self.viewer_state_json(cx);
-            self.pending.as_mut().unwrap().armed = true;
+            if let Some(p) = &mut self.pending { p.armed = true; }
             window.on_next_frame(move |_, cx| {
                 metric(started, "settled", json!({"tag": tag, "kind": kind, "state": state, "settled": state != "timeout", "viewer": vstate}));
                 let _ = this.update(cx, |t, cx| { if t.pending.as_ref().map_or(false, |p| p.seq == seq) { t.pending = None; t.pump(cx); } });
@@ -539,11 +536,8 @@ impl Backplane {
             cx.notify();
             return;
         }
-        if matches!(p.goal, Goal::Shot { .. }) {
-            let (name, settle, dir, timeout_ms, polling, t0, seq) = match &p.goal {
-                Goal::Shot { name, settle, dir, timeout_ms, polling } => (name.clone(), settle.clone(), dir.clone(), *timeout_ms, *polling, p.started, p.seq),
-                _ => unreachable!(),
-            };
+        if let Goal::Shot { name, settle, dir, timeout_ms, polling } = &p.goal {
+            let (name, settle, dir, timeout_ms, polling, t0, seq) = (name.clone(), settle.clone(), dir.clone(), *timeout_ms, *polling, p.started, p.seq);
             let state = match settle.as_deref() {
                 None => "early",
                 Some(want) => match self.viewer_settled(want, cx) {
@@ -566,7 +560,7 @@ impl Backplane {
                 },
             };
             let vstate = self.viewer_state_json(cx);
-            self.pending.as_mut().unwrap().armed = true;
+            if let Some(p) = &mut self.pending { p.armed = true; }
             let done_file = dir.join(format!("{name}.done"));
             window.on_next_frame(move |_, cx| {
                 metric(started, "shot-ready", json!({"name": name, "state": state, "settled": state != "timeout" && state != "early", "viewer": vstate}));
@@ -594,7 +588,7 @@ impl Backplane {
             return;
         }
         let (label, t0, seq) = (p.label.clone(), p.started, p.seq);
-        self.pending.as_mut().unwrap().armed = true;
+        if let Some(p) = &mut self.pending { p.armed = true; }
         if let Some((id, action)) = self.click_info.take() { self.m("click", json!({"id": id, "changed": true, "action": action})); }
         // where the result came from: the hub, the cache of a thread seen before, or rows drawn locally while the hub answers
         let source = if self.popup_local() { "local" } else { self.thread_source };
@@ -688,9 +682,9 @@ impl Backplane {
                     // the plot canvas's own CPU per paint while the record was open (culling, path building, tessellation, submission), not the rasterizer's time
                     let mut ms = std::mem::take(&mut self.screens.plots[0].paint_ms);
                     if !ms.is_empty() {
-                        ms.sort_by(|a, b| a.partial_cmp(b).unwrap()); let p = |q: f32| ms[((ms.len() - 1) as f32 * q).round() as usize];
+                        ms.sort_by(f32::total_cmp); let p = |q: f32| ms[((ms.len() - 1) as f32 * q).round() as usize];
                         let sp = std::mem::take(&mut self.screens.plots[0].split);
-                        let part = |k: usize| { let mut v: Vec<f32> = sp.iter().map(|x| x[k]).collect(); v.sort_by(|a, b| a.partial_cmp(b).unwrap()); if v.is_empty() { (0.0, 0.0) } else { (v[(v.len() - 1) / 2], v[((v.len() - 1) as f32 * 0.95).round() as usize]) } };
+                        let part = |k: usize| { let mut v: Vec<f32> = sp.iter().map(|x| x[k]).collect(); v.sort_by(f32::total_cmp); if v.is_empty() { (0.0, 0.0) } else { (v[(v.len() - 1) / 2], v[((v.len() - 1) as f32 * 0.95).round() as usize]) } };
                         let (lp, tess, sub) = (part(0), part(1), part(2));
                         self.m("plot_paint", json!({"name": name, "n": ms.len(), "p50_ms": p(0.5), "p95_ms": p(0.95), "max_ms": p(1.0), "loop_cull_build_p50_p95_ms": [lp.0, lp.1], "tessellate_p50_p95_ms": [tess.0, tess.1], "paint_path_p50_p95_ms": [sub.0, sub.1]}));
                     }
@@ -725,7 +719,8 @@ impl Backplane {
                 self.timeline.scroll_by(px(n) - if at_end { self.timeline.viewport_bounds().size.height } else { px(0.) }); self.ui_epoch += 1; cx.notify();
             }
             Step::NetSleep(secs) => {
-                self.reconnected = false; self.begin_for(format!("net_sleep:{secs}"), Goal::Reconnected, secs.max(0.0) as u64 + 15, cx);
+                let wait_s = if secs.is_finite() { secs.clamp(0.0, 3600.0) as u64 } else { 0 };
+                self.reconnected = false; self.begin_for(format!("net_sleep:{secs}"), Goal::Reconnected, wait_s.saturating_add(15), cx);
                 let _ = self.tx.try_send(crate::hub::Command::Sleep(secs));
             }
             Step::Unsupported(k) => { self.m("input", json!({"step": k, "ok": false, "error": "not_implemented"})); self.pump(cx); }
@@ -867,7 +862,7 @@ impl Backplane {
             /* i18n-ok: scripted e2e input and its metrics, not drawn */ Step::ViewerWindow(a) => {
                 match a.as_str() { "dock" => self.viewer_dock(cx), "show" => self.viewer_show_window(cx), "wm-close" => self.viewer_wm_close(cx), "palette" => { self.palette_open(cx); self.screens.detach.palette_here = true; }
                     // {"viewer_window":"palette:<text>"}: typed into the palette's own field (a `type` step writes the composer)
-                    q if q.starts_with("palette:") => { if let Some(i) = self.screens.palette.input.clone() { let t = q["palette:".len()..].to_string(); i.update(cx, |c, cx| c.set(t, cx)); } } _ => self.viewer_popout(None, cx) }
+                    q if q.starts_with("palette:") => { if let (Some(i), Some(rest)) = (self.screens.palette.input.clone(), q.strip_prefix("palette:")) { let t = rest.to_string(); i.update(cx, |c, cx| c.set(t, cx)); } } _ => self.viewer_popout(None, cx) }
                 self.m("viewer_window", json!({"step": a})); cx.notify(); self.begin(format!("viewer_window:{a}"), Goal::Frame, cx);
             }
             /* i18n-ok: scripted e2e input and its metrics, not drawn */ Step::Escape => { self.win_op = Some("escape"); cx.notify(); self.begin("escape".into(), Goal::Frame, cx); }
@@ -976,10 +971,12 @@ impl Backplane {
                 let mut tapped = false; // whether `tap_at` really ran at an in-bounds point (absent geometry or an off-canvas point does not tap)
                 if let (Some(v), Some(b)) = (view, bounds) {
                     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-                    let (sx, sy) = v.to_px(x_mm * 1000., y_mm * 1000., w, h);
-                    let inside = sx >= 0. && sy >= 0. && sx <= w && sy <= h;
-                    at_px = json!({"x": f32::from(b.origin.x) + sx, "y": f32::from(b.origin.y) + sy, "fx": sx / w, "fy": sy / h, "inside": inside});
-                    if inside { crate::screens::plotview::tap_at(self, slot, &key, offs, (f32::from(b.origin.x) + sx, f32::from(b.origin.y) + sy), Some(v), Some(b)); tapped = true; }
+                    if w > 0. && h > 0. {
+                        let (sx, sy) = v.to_px(x_mm * 1000., y_mm * 1000., w, h);
+                        let inside = sx >= 0. && sy >= 0. && sx <= w && sy <= h;
+                        at_px = json!({"x": f32::from(b.origin.x) + sx, "y": f32::from(b.origin.y) + sy, "fx": sx / w, "fy": sy / h, "inside": inside});
+                        if inside { crate::screens::plotview::tap_at(self, slot, &key, offs, (f32::from(b.origin.x) + sx, f32::from(b.origin.y) + sy), Some(v), Some(b)); tapped = true; }
+                    }
                 }
                 let got = self.screens.pv(slot).picked.is_some();
                 /* i18n-ok: test-mode script metric */ self.m("tap", json!({"mm": [x_mm, y_mm], "slot": slot, "tapped": tapped, "picked": got && tapped, "at": at_px}));
@@ -1715,5 +1712,28 @@ mod tests {
         let block = &stripped[start..end];
         assert!(!block.contains("request_animation_frame"), "first_frame on_next_frame callback must not call request_animation_frame():\n{block}");
         assert!(block.contains("window.refresh()"), "first_frame on_next_frame callback should call window.refresh():\n{block}");
+    }
+    #[test] fn drag_events_sanitizes_zero_and_non_finite_scale() {
+        let drag = Drag { to: [200.0, 100.0], moves: 2 };
+        for bad_scale in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+            let evs = drag.events([100.0, 50.0], bad_scale);
+            assert_eq!(evs.len(), 4);
+            for ev in evs {
+                let pos = match ev {
+                    PlatformInput::MouseDown(e) => e.position,
+                    PlatformInput::MouseMove(e) => e.position,
+                    PlatformInput::MouseUp(e) => e.position,
+                    _ => panic!("unexpected event"),
+                };
+                assert!(f32::from(pos.x).is_finite() && f32::from(pos.y).is_finite());
+            }
+        }
+    }
+    #[test] fn tile_paints_observe_accumulates_and_saturates() {
+        let mut tp = TilePaints::default();
+        assert_eq!(tp.observe(Some(0), 5), 5);
+        assert_eq!(tp.observe(Some(0), 8), 8);
+        assert_eq!(tp.observe(Some(1), 2), 10);
+        assert_eq!(tp.observe(Some(1), u64::MAX), u64::MAX);
     }
 }
