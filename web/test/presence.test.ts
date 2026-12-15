@@ -86,7 +86,7 @@ describe("presence banner", () => {
   test("every fleet key is said whole in each language", () => {
     const args = [{ k: "current", v: "2" }, { k: "total", v: "3" }, { k: "version", v: "0.18.2" }, { k: "next", v: "Laptop" }, { k: "machine", v: "Laptop" }, { k: "until", v: "14:02" }, { k: "this", v: "0.18.1" }, { k: "min", v: "0.18.3" }];
     const keys = Object.keys(CATALOGS.en).filter((k) => k.startsWith("fleet."));
-    expect(keys.length).toBe(15);
+    expect(keys.length).toBe(37);
     for (const lang of ["en", "es", "ja"]) {
       setLocale(lang);
       for (const k of keys) {

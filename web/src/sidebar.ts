@@ -557,6 +557,7 @@ export function crewTopPlan(moods: string[], max = 3): { faces: number[]; more: 
 }
 
 export interface SidebarCallbacks {
+  onOpenSettings?: () => void;
   onSelectThread: (threadId: string) => void;
   onNewThread: (projectId: string) => void;
   /** A project's name: its home. False (or no handler): this hub has none, and the name folds the project as before. */
