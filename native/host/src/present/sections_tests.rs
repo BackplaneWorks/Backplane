@@ -1508,3 +1508,42 @@ fn sections_page_hoisted_parity_and_truncation() {
     assert_eq!(p_older["sections"][3]["rows"].as_array().unwrap().len(), 60);
     assert_eq!(p_older["sections"][4]["rows"].as_array().unwrap().len(), 25, "all 25 older rows present when expanded");
 }
+
+#[test]
+fn section_timestamps_near_max_do_not_wrap_into_the_past() {
+    for state in ["paid", "placed", "shipped"] {
+        let wait = order_wait(state, u64::MAX - 1).unwrap();
+        assert_eq!(wait.until, u64::MAX);
+        assert!(!wait.due(NOW));
+    }
+    let s = one(&[set(SWEPT, &format!("{}\u{1f}p1", u64::MAX - 1), NOW)]);
+    assert_eq!(swept(&s, NOW), Some(vec!["p1".to_owned()]));
+}
+
+#[test]
+fn thread_section_moves_rows_and_preserves_wire_order() {
+    let rows = vec![json!({"id":"t1","title":"Board","menu":[{"id":"open"}]})];
+    let expected = json!({"id":"running","kind":"threads","title":"Running","count":rows.len(),"rows":rows});
+    let buffer = rows.as_ptr();
+    let section = thread_section("running", "Running", rows);
+    assert_eq!(section["rows"].as_array().unwrap().as_ptr(), buffer);
+    assert_eq!(serde_json::to_vec(&section).unwrap(), serde_json::to_vec(&expected).unwrap());
+}
+
+#[test]
+#[ignore = "manual comparison of section assembly, including destruction"]
+fn bench_thread_section_assembly() {
+    let rows: Vec<_> = (0..60).map(|i| json!({
+        "id":format!("t{i}"), "title":"Board", "word":"running",
+        "menu":[{"id":"open","label":"Open"},{"id":"move","label":"Move"}]
+    })).collect();
+    let measure = |assemble: fn(Vec<Value>) -> Value| {
+        let inputs = vec![rows.clone(); 200];
+        let start = std::time::Instant::now();
+        for input in inputs { std::hint::black_box(assemble(input)); }
+        start.elapsed()
+    };
+    let old = measure(|rows| json!({"id":"running","kind":"threads","title":"Running","count":rows.len(),"rows":rows}));
+    let new = measure(|rows| thread_section("running", "Running", rows));
+    eprintln!("200 sections of 60 rows each: serialize={old:?}, move={new:?}");
+}
