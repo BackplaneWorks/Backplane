@@ -634,7 +634,6 @@ pub fn apply_pads_on_footprints(
                 matched_pairs.push((fp_ref.clone(), pad_num));
                 let mut after = pad_row_single(&fp_ref, item);
                 if let Some(o) = after.as_object_mut() {
-                    o.remove("id");
                     if o.get("pin").and_then(Value::as_str) == Some("") {
                         o.remove("pin");
                     }
@@ -684,36 +683,54 @@ pub fn apply_pads_on_footprints(
 }
 
 /// Inspect KiCad's `UpdateItems` response (`updated_items`) after updating owning footprints for a
-/// pad `set`, matching the mutated `(ref, pad)` pairs back to KiCad's serialized pads and flagging
-/// any requested fields (`size`, `shape`, `teardrop`, `mask_margin`, `paste_margin`, `net`) that
-/// KiCad did not persist.
+/// pad `set`, indexing KiCad's serialized pads by pad KIID (falling back to ordered `(ref, pad)`
+/// only when a pad has no KIID) so multi-pad pins (e.g. multiple shield tabs sharing one pad
+/// number) never collide. Flags any requested fields (`size`, `shape`, `teardrop`, `mask_margin`,
+/// `paste_margin`, `net`) that KiCad did not persist, and marks missing/deferred readbacks
+/// explicitly instead of presenting expected values as confirmed actuals.
 pub fn extract_pad_readback(
     updated_items: &[Value],
     expected_rows: &[Value],
     with: &Value,
 ) -> (Vec<Value>, Vec<String>) {
-    let mut actual_map: std::collections::HashMap<(String, String), Value> =
+    let mut actual_by_id: std::collections::HashMap<String, Value> =
         std::collections::HashMap::new();
+    let mut actual_by_ref_pad: std::collections::HashMap<
+        (String, String),
+        std::collections::VecDeque<Value>,
+    > = std::collections::HashMap::new();
+    let mut any_deferred = false;
+
     for entry in updated_items {
         if entry["status"]["code"].as_str() == Some("ISC_DEFERRED") {
+            any_deferred = true;
             continue;
         }
         let item = &entry["item"];
         if !item["definition"]["items"].is_array() {
             continue;
         }
-        for mut pr in pad_rows(item) {
+        for pr in pad_rows(item) {
+            let pid = pr["id"].as_str().unwrap_or("").to_string();
             let r = pr["ref"].as_str().unwrap_or("").to_string();
             let p = pr["pad"].as_str().unwrap_or("").to_string();
-            if let Some(o) = pr.as_object_mut() {
-                o.remove("id");
-                if o.get("pin").and_then(Value::as_str) == Some("") {
-                    o.remove("pin");
-                }
+            if !pid.is_empty() {
+                actual_by_id.insert(pid, pr);
+            } else {
+                actual_by_ref_pad.entry((r, p)).or_default().push_back(pr);
             }
-            actual_map.insert((r, p), pr);
         }
     }
+
+    let strip_output = |mut v: Value| -> Value {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("id");
+            if o.get("pin").and_then(Value::as_str) == Some("") {
+                o.remove("pin");
+            }
+        }
+        v
+    };
 
     let check_keys: Vec<&str> = with
         .as_object()
@@ -733,27 +750,51 @@ pub fn extract_pad_readback(
     let mut out = Vec::with_capacity(expected_rows.len());
     let mut warnings = Vec::new();
     for exp in expected_rows {
-        let key = (
-            exp["ref"].as_str().unwrap_or("").to_string(),
-            exp["pad"].as_str().unwrap_or("").to_string(),
-        );
-        if let Some(act) = actual_map.get(&key) {
+        let exp_id = exp["id"].as_str().unwrap_or("");
+        let r = exp["ref"].as_str().unwrap_or("").to_string();
+        let p = exp["pad"].as_str().unwrap_or("").to_string();
+        let id_tag = if exp_id.is_empty() {
+            String::new()
+        } else {
+            format!(" ({exp_id})")
+        };
+
+        let found = if !exp_id.is_empty() {
+            actual_by_id.get(exp_id).cloned()
+        } else {
+            actual_by_ref_pad
+                .get_mut(&(r.clone(), p.clone()))
+                .and_then(|q| q.pop_front())
+        };
+
+        if let Some(act) = found {
             for &ck in &check_keys {
                 if let Some(want) = exp.get(ck) {
                     let got = act.get(ck);
                     if !got.is_some_and(|g| same(want, g)) {
                         warnings.push(format!(
-                            "{}.{}: `{ck}` requested {want}, KiCad readback has {}",
-                            key.0,
-                            key.1,
+                            "{r}.{p}{id_tag}: `{ck}` requested {want}, KiCad readback has {}",
                             got.map(Value::to_string).unwrap_or_else(|| "none".into())
                         ));
                     }
                 }
             }
-            out.push(act.clone());
+            out.push(strip_output(act));
         } else {
-            out.push(exp.clone());
+            let mut row = strip_output(exp.clone());
+            if any_deferred {
+                row["deferred"] = json!(true);
+                row["unconfirmed"] = json!(true);
+                warnings.push(format!(
+                    "{r}.{p}{id_tag}: update deferred (co-edit in progress); readback pending until the edit merges"
+                ));
+            } else {
+                row["unconfirmed"] = json!(true);
+                warnings.push(format!(
+                    "{r}.{p}{id_tag}: missing from KiCad UpdateItems readback (not confirmed)"
+                ));
+            }
+            out.push(row);
         }
     }
     (out, warnings)
@@ -2317,5 +2358,94 @@ mod tests {
         assert_eq!(final_sym["attributes"]["exclude_from_bill_of_materials"], true);
         assert_eq!(final_sym["fields_autoplaced"], false);
         assert_eq!(final_sym["value_field"]["visible"], false);
+    }
+
+    #[test]
+    fn pad_readback_indexes_by_kiid_for_duplicate_pad_numbers_and_flags_missing_or_deferred() {
+        // Connector J1 has two shield tabs sharing pad number "SH" with distinct KIIDs.
+        let j1 = json!({
+            "@type": format!("{BT}FootprintInstance"),
+            "id": {"value": "fp-j1"},
+            "position": {"x_nm": "10000000", "y_nm": "10000000"},
+            "layer": "BL_F_Cu",
+            "reference_field": {"name": "Reference", "text": {"text": {"text": "J1"}}},
+            "value_field": {"name": "Value", "text": {"text": {"text": "USB_C"}}},
+            "definition": {
+                "items": [
+                    {
+                        "@type": format!("{BT}Pad"),
+                        "id": {"value": "pad-sh-a"},
+                        "number": "SH",
+                        "type": "PT_SMD",
+                        "net": {"name": "GND"},
+                        "position": {"x_nm": "8000000", "y_nm": "10000000"},
+                        "pad_stack": {
+                            "type": "PST_NORMAL",
+                            "layers": ["BL_F_Cu"],
+                            "copper_layers": [{"layer": "BL_F_Cu", "shape": "PSS_RECTANGLE", "size": {"x_nm": "1000000", "y_nm": "2000000"}}]
+                        }
+                    },
+                    {
+                        "@type": format!("{BT}Pad"),
+                        "id": {"value": "pad-sh-b"},
+                        "number": "SH",
+                        "type": "PT_SMD",
+                        "net": {"name": "GND"},
+                        "position": {"x_nm": "12000000", "y_nm": "10000000"},
+                        "pad_stack": {
+                            "type": "PST_NORMAL",
+                            "layers": ["BL_F_Cu"],
+                            "copper_layers": [{"layer": "BL_F_Cu", "shape": "PSS_RECTANGLE", "size": {"x_nm": "1000000", "y_nm": "2000000"}}]
+                        }
+                    }
+                ]
+            }
+        });
+
+        // Edit ONLY the second shield pad (`pad-sh-b`) by KIID.
+        let sel = pad_selector(&json!({"kind": "pad", "id": "pad-sh-b"}), true)
+            .unwrap()
+            .unwrap();
+        let with = json!({"size": [1.5, 2.5], "shape": "oval"});
+        let (mod_fps, expected) = apply_pads_on_footprints(vec![(j1.clone(), Value::Null)], &sel, &with).unwrap();
+        assert_eq!(expected.len(), 1);
+        assert_eq!(expected[0]["id"], "pad-sh-b");
+
+        // 1. Confirmed readback matches pad-sh-b by KIID (does NOT confuse it with pad-sh-a) and strips `id` from output.
+        let (actual, warns) = extract_pad_readback(
+            &[json!({"status": {"code": "ISC_OK"}, "item": mod_fps[0].0})],
+            &expected,
+            &with,
+        );
+        assert!(warns.is_empty(), "{warns:?}");
+        assert_eq!(actual.len(), 1);
+        assert_eq!(actual[0]["size"], json!([1.5, 2.5]));
+        assert_eq!(actual[0]["shape"], "oval");
+        assert!(actual[0].get("id").is_none());
+        assert!(actual[0].get("unconfirmed").is_none());
+
+        // 2. If KiCad ignored pad-sh-b's resize (returning original j1), readback flags pad-sh-b specifically.
+        let (actual_bad, warns_bad) = extract_pad_readback(
+            &[json!({"status": {"code": "ISC_OK"}, "item": j1})],
+            &expected,
+            &with,
+        );
+        assert_eq!(actual_bad[0]["size"], json!([1.0, 2.0]));
+        assert!(warns_bad.iter().any(|w| w.contains("pad-sh-b") && w.contains("size")), "{warns_bad:?}");
+
+        // 3. ISC_DEFERRED must NOT silently present expected as confirmed actual.
+        let (actual_def, warns_def) = extract_pad_readback(
+            &[json!({"status": {"code": "ISC_DEFERRED"}, "item": {}})],
+            &expected,
+            &with,
+        );
+        assert_eq!(actual_def[0]["deferred"], true);
+        assert_eq!(actual_def[0]["unconfirmed"], true);
+        assert!(warns_def.iter().any(|w| w.contains("deferred")), "{warns_def:?}");
+
+        // 4. Missing item in UpdateItems response must NOT silently present expected as confirmed actual.
+        let (actual_miss, warns_miss) = extract_pad_readback(&[], &expected, &with);
+        assert_eq!(actual_miss[0]["unconfirmed"], true);
+        assert!(warns_miss.iter().any(|w| w.contains("missing")), "{warns_miss:?}");
     }
 }
