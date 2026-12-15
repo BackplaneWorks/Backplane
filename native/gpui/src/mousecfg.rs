@@ -1,5 +1,5 @@
 //! The viewers' mouse bindings as the person set them (Settings, Mouse and trackpad; the table is host/src/mouse.rs, shared by path). The hub's
-//! data carries the three settings; `apply` keeps them here, so a viewer page, which holds no hub data, asks `plot()` or `solid()` on each event.
+//! data carries the settings; `apply` keeps them here, so a viewer page, which holds no hub data, asks `plot()` or `solid()` on each event.
 //! This is the one place a viewer learns what an input means: no viewer names a mouse button of its own (tests below grep for it).
 use crate::mouse::{Button, Kind, Mods, Scheme};
 use gpui::{Modifiers, MouseButton};
@@ -7,14 +7,21 @@ use std::sync::Mutex;
 
 /// The three buttons a viewer listens to; the table decides what each does.
 pub const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
-static SET: Mutex<(String, String, bool)> = Mutex::new((String::new(), String::new(), false));
+static SET: Mutex<(String, String, bool, bool)> = Mutex::new((String::new(), String::new(), false, true));
 /// What the Back and Forward buttons do (`mouse.nav`), from the same object.
 static NAV: Mutex<crate::mouse::Nav> = Mutex::new(crate::mouse::Nav::History);
 
-/// Take the hub's `mouse` object ({"2d", "3d", "invert", "nav"}); nothing there leaves what was.
+/// Take the hub's `mouse` object ({"2d", "3d", "invert", "natural", "nav"}); nothing there leaves what was.
 pub fn apply(m: &serde_json::Value) {
     if !m.is_object() { return }
-    if let Ok(mut s) = SET.lock() { *s = (m["2d"].as_str().unwrap_or("").to_string(), m["3d"].as_str().unwrap_or("").to_string(), crate::mouse::inverted(m["invert"].as_str().unwrap_or(""))); }
+    if let Ok(mut s) = SET.lock() {
+        *s = (
+            m["2d"].as_str().unwrap_or("").to_string(),
+            m["3d"].as_str().unwrap_or("").to_string(),
+            crate::mouse::inverted(m["invert"].as_str().unwrap_or("")),
+            crate::mouse::natural_scroll(m["natural"].as_str().unwrap_or("")),
+        );
+    }
     if let Ok(mut n) = NAV.lock() { *n = crate::mouse::Nav::parse(m["nav"].as_str().unwrap_or("")); }
 }
 /// What a mouse's Back and Forward buttons do outside a web page.
@@ -23,7 +30,11 @@ pub fn nav() -> crate::mouse::Nav { NAV.lock().map_or(crate::mouse::Nav::History
 pub fn nav_pages() -> bool { nav() != crate::mouse::Nav::Off }
 /// The two of them, for the one listener each place has.
 pub const NAV_BUTTONS: [MouseButton; 2] = [MouseButton::Navigate(gpui::NavigationDirection::Back), MouseButton::Navigate(gpui::NavigationDirection::Forward)];
-pub fn scheme(kind: Kind) -> Scheme { let t = SET.lock().map(|s| if kind == Kind::Plot { s.0.clone() } else { s.1.clone() }).unwrap_or_default(); Scheme::parse(kind, &t) }
+pub fn scheme(kind: Kind) -> Scheme {
+    let (bindings, natural) = SET.lock().map(|s| (if kind == Kind::Plot { s.0.clone() } else { s.1.clone() }, s.3))
+        .unwrap_or_else(|_| (String::new(), true));
+    Scheme { natural, ..Scheme::parse(kind, &bindings) }
+}
 pub fn plot() -> Scheme { scheme(Kind::Plot) }
 pub fn solid() -> Scheme { scheme(Kind::Solid) }
 /// The person's zoom direction.
@@ -50,11 +61,11 @@ mod tests {
         }
     }
     #[test] fn a_hub_object_sets_the_schemes() {
-        apply(&serde_json::json!({"2d": "legacy", "3d": "kicad;wheel=pan", "invert": "on"}));
-        assert_eq!(plot().base, crate::mouse::Preset::Legacy); assert!(invert());
+        apply(&serde_json::json!({"2d": "legacy", "3d": "kicad;wheel=pan", "invert": "on", "natural": "off"}));
+        assert_eq!(plot().base, crate::mouse::Preset::Legacy); assert!(invert()); assert!(!plot().natural && !solid().natural);
         assert_eq!(solid().wheels[0], crate::mouse::Action::Pan);
-        apply(&serde_json::json!({"2d": "", "3d": "", "invert": ""}));
-        assert_eq!(plot().base, crate::mouse::Preset::Kicad); assert!(!invert());
+        apply(&serde_json::json!({"2d": "", "3d": "", "invert": "", "natural": ""}));
+        assert_eq!(plot().base, crate::mouse::Preset::Kicad); assert!(!invert()); assert!(plot().natural && solid().natural);
         // the Back and Forward buttons: the history unless the hub says otherwise (an older hub sends no `nav`)
         assert_eq!(nav(), crate::mouse::Nav::History); assert!(nav_pages());
         apply(&serde_json::json!({"nav": "threads"})); assert_eq!(nav(), crate::mouse::Nav::Threads); assert!(nav_pages());

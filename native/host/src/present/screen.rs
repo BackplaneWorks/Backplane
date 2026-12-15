@@ -2208,7 +2208,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         sm.insert("bots".into(), bots_val);
         sm.insert("theme".into(), Value::String(setting(st, "ui.theme").into()));
         sm.insert("notifySound".into(), Value::Bool(crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str))));
-        sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"nav":setting(st,crate::mouse::NAV_KEY)}));
+        sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"natural":setting(st,crate::mouse::NATURAL_SCROLL_KEY),"nav":setting(st,crate::mouse::NAV_KEY)}));
         sm.insert("browserStart".into(), Value::String(crate::settings::browser_start::url(setting(st, crate::settings::browser_start::KEY))));
         sm.insert("renaming".into(), renaming);
         sm.insert("deleting".into(), deleting);
@@ -2480,7 +2480,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             sm.insert("bots".into(), bots_val);
             sm.insert("theme".into(), Value::String(setting(st, "ui.theme").into()));
             sm.insert("notifySound".into(), Value::Bool(crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str))));
-            sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"nav":setting(st,crate::mouse::NAV_KEY)}));
+            sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"natural":setting(st,crate::mouse::NATURAL_SCROLL_KEY),"nav":setting(st,crate::mouse::NAV_KEY)}));
             sm.insert("browserStart".into(), Value::String(crate::settings::browser_start::url(setting(st, crate::settings::browser_start::KEY))));
             sm.insert("renaming".into(), renaming);
             sm.insert("deleting".into(), deleting);
@@ -2530,7 +2530,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             sm.insert("bots".into(), Value::Array(bots(st, far, un, hub, opts.now)));
             sm.insert("theme".into(), Value::String(setting(st, "ui.theme").into()));
             sm.insert("notifySound".into(), Value::Bool(crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str))));
-            sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"nav":setting(st,crate::mouse::NAV_KEY)}));
+            sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"natural":setting(st,crate::mouse::NATURAL_SCROLL_KEY),"nav":setting(st,crate::mouse::NAV_KEY)}));
             sm.insert("browserStart".into(), Value::String(crate::settings::browser_start::url(setting(st, crate::settings::browser_start::KEY))));
             sm.insert("renaming".into(), renaming);
             sm.insert("deleting".into(), deleting);
@@ -3298,9 +3298,9 @@ mod state_tests {
     }
     #[test] fn the_mouse_settings_reach_the_picture_in_the_lean_copy() {
         let mut st=State::new(); st.lean=true;
-        for (k,v) in [("mouse.2d","legacy"),("mouse.3d","kicad;wheel=pan"),("mouse.invert","on"),("mouse.nav","threads")] { event(&mut st,json!({"$":"SettingSet","key":k,"value":v,"at":4})); }
+        for (k,v) in [("mouse.2d","legacy"),("mouse.3d","kicad;wheel=pan"),("mouse.invert","on"),("mouse.natural","off"),("mouse.nav","threads")] { event(&mut st,json!({"$":"SettingSet","key":k,"value":v,"at":4})); }
         let v=recent(&st,&params()).unwrap();
-        assert_eq!(v["shown"]["mouse"],json!({"2d":"legacy","3d":"kicad;wheel=pan","invert":"on","nav":"threads"}));
+        assert_eq!(v["shown"]["mouse"],json!({"2d":"legacy","3d":"kicad;wheel=pan","invert":"on","natural":"off","nav":"threads"}));
     }
     #[test] fn recent_lean_navigation_fields_follow_edits_and_deletions() {
         let mut st=State::new(); st.lean=true;
