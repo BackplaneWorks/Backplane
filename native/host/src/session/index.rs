@@ -226,23 +226,28 @@ pub fn verify_candidates(
         return (out, false);
     }
     let mut count: HashMap<&str, usize> = HashMap::new();
-    for c in candidates {
-        if per.map_or(false, |cap| count.get(c.thread.as_str()).copied().unwrap_or(0) >= cap) {
-            continue;
+    for chunk in candidates.chunks(32) {
+        let batch: Vec<_> = chunk.iter().filter(|c| !per.is_some_and(|cap| count.get(c.thread.as_str()).copied().unwrap_or(0) >= cap)).collect();
+        if batch.is_empty() { continue }
+        let idxs: Vec<_> = batch.iter().map(|c| c.line as usize).collect();
+        let lines = store.get_many(&idxs).unwrap_or_else(|_| idxs.iter().map(|&i| store.get(i).unwrap_or_default()).collect());
+        for (c, line) in batch.into_iter().zip(lines) {
+            if per.map_or(false, |cap| count.get(c.thread.as_str()).copied().unwrap_or(0) >= cap) {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            let text = said(&v, c.user, words);
+            if !has_all(&text.to_lowercase(), words) { continue }
+            if out.len() >= limit { return (out, true) }
+            *count.entry(c.thread.as_str()).or_default() += 1;
+            out.push(Found {
+                thread: c.thread.clone(),
+                msg: v["msg"].as_str().unwrap_or("").to_string(),
+                role: if c.user { "user" } else { "assistant" }.into(),
+                text: text.into_owned(),
+                at: c.at as u64,
+            });
         }
-        let Ok(line) = store.get(c.line as usize) else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-        let text = said(&v, c.user, words);
-        if !has_all(&text.to_lowercase(), words) { continue }
-        if out.len() >= limit { return (out, true) }
-        *count.entry(c.thread.as_str()).or_default() += 1;
-        out.push(Found {
-            thread: c.thread.clone(),
-            msg: v["msg"].as_str().unwrap_or("").to_string(),
-            role: if c.user { "user" } else { "assistant" }.into(),
-            text: text.into_owned(),
-            at: c.at as u64,
-        });
     }
     (out, false)
 }
