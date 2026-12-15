@@ -1180,14 +1180,12 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_drag_cannot_follow_a_project_symlink_outside_the_checkout() {
-        let root = std::env::temp_dir().join(format!("bp-drag-{}", std::process::id()));
-        std::fs::create_dir(&root).unwrap();
+        let root = crate::tmp::dir("bp-drag");
         let folder = root.join("project");
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(root.join("private"), "outside").unwrap();
         std::os::unix::fs::symlink("../private", folder.join("link")).unwrap();
         assert_eq!(drag_path(folder.to_str().unwrap(), "link"), None);
-        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn drag_exports_only_existing_paths_in_the_checkout() {
