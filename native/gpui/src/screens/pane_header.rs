@@ -277,7 +277,7 @@ fn listener_key(entity: WeakEntity<Backplane>, press: Press) -> impl Fn(&KeyDown
     }
 }
 
-fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press, menu: bool, board_width: f32, compact_layers: bool) -> AnyElement {
+fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press, menu: bool, board_width: f32, compact_layers: bool, room: f32) -> AnyElement {
     let c = |name| theme::color(light, name);
     let d = viewer::tall(div().id(SharedString::from(tool.id.clone())))
         .px_2().gap_1().text_size(crate::scale::tpx(12.))
@@ -290,11 +290,22 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
     let d = if matches!(press, Press::Browser(_)) && !menu {
         d.border_color(c("bg")).bg(c("bg"))
             .when(tool.icon.is_some(), |d| d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center())
-            .when(tool.icon.is_none(), |d| d.px_1().child(tool.label.clone()))
+            .when(tool.icon.is_none(), |d| {
+                let hand = tool.id == "br-hand";
+                let tiny = room < 310.;
+                let owner = if hand { t("secret.you") } else { t("model.col.agent") };
+                d.px_1().justify_center()
+                    .when(hand, |d| d.bg(c("accent")).text_color(c("on-accent")))
+                    .when(!hand, |d| d.bg(c("panel")).border_color(c("line")))
+                    .child(div().size(px(6.)).rounded_full().bg(c(if hand { "on-accent" } else { "accent" })))
+                    .when(tiny, |d| d.w(px(24.)))
+                    .when(room >= 382., |d| d.child(owner).child("·"))
+                    .when(!tiny, |d| d.child(tool.label.clone()))
+            })
             .tooltip(crate::keys::tip(&tool.label, "", light))
             .when(tool.enabled, |d| d.focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
                 .on_key_down(listener_key(entity.clone(), press.clone()))
-                .cursor_pointer().hover(|s| s.bg(c("raise"))).on_click(listener(entity, press)))
+                .cursor_pointer().hover(|s| s.border_color(c("dim"))).on_click(listener(entity, press)))
     } else if tool.id == "layers-btn" && compact_layers && !menu {
         d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center()
             .child(crate::art::icon("layers", 15., c(if tool.active { "accent" } else { "text" })))
@@ -399,7 +410,7 @@ fn board_room(room:f32, close:f32, more:f32, gap:f32, title:f32) -> (f32,f32) {
 /// useful room. Reserve the overflow trigger and handoff before allocating it.
 fn browser_address_room(available: f32, button: f32, gap: f32) -> f32 {
     let free = available - button - 5. * gap;
-    if free >= 148. + button { (free - button).min(168.) } else { free.max(64.) }
+    (free - button - gap).clamp(60., 180.)
 }
 
 fn priority(id: &str, pane_action: bool) -> u8 {
@@ -521,7 +532,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
         let short = if path == basename { full.clone() } else { identity.text(&format!("…/{basename}")) };
         let measure = |s: &str| f32::from(w.text_system().shape_line(s.to_owned().into(), crate::scale::tpx(12.), &[w.text_style().to_run(s.len())], None).width).ceil();
         let picker_width = if identity.picker.is_some() { 16. } else { 0. };
-        let compact_browser = page == "browser" && bounds.size.width < crate::scale::tpx(480.);
+        let compact_browser = page == "browser";
         let title_min = if compact_browser { 0. } else if tile_focus.is_some() {
             measure(&identity.text(&readable_source(basename)))
         } else { measure(&short).min(f32::from(crate::scale::tpx(150.))) } + picker_width;
@@ -540,7 +551,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
         } else { (260., title_min) };
         let address_min = if compact_browser {
             let handoff = tools.iter().find(|t| matches!(t.id.as_str(), "br-take" | "br-hand"))
-                .map_or(0., |t| measure(&t.label) + 12.);
+                .map_or(0., |t| if room < 310. { 24. } else { measure(&t.label) + 24. });
             browser_address_room(room - close_width - handoff, more, gap)
         } else { f32::from(crate::scale::tpx(160.)) };
         let mut widths = vec![];
@@ -556,7 +567,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
                 _ => None,
             };
             let inline = match tool.action.body {
-                ToolBody::Button(ref entity, ref press) => face(light, &tool, entity, press, false, board_width, compact_layers),
+                ToolBody::Button(ref entity, ref press) => face(light, &tool, entity, press, false, board_width, compact_layers, room),
                 ToolBody::Status(el) => el,
             };
             let wrapper = div().child(inline).when(id.ends_with(":add-beside"), |d| with_rect(d, || id.clone()));
@@ -642,11 +653,25 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
                 continue;
             }
             popups.extend(popup);
+            let (label, glyph) = if page == "browser" {
+                match id.as_str() {
+                    "br-back" => (label, "chevron-left"),
+                    "br-fwd" => (label, "chevron-right"),
+                    "br-reload" => { let stop = label == trs("Stop"); (label, if stop { "x" } else { "undo" }) },
+                    _ if id.ends_with(":add-beside") => (t("gpui.split"), "layout-panel-left"),
+                    _ => (label, ""),
+                }
+            } else { (label, "") };
             let mut row = with_rect(with_rect(div().id(SharedString::from(format!("menu-{id}"))), || format!("pane-menu-row:{page}:{id}")),
                 || format!("pane-tool:{page}:{id}")).w_full().px_2().py_1().text_size(crate::scale::tpx(12.))
+                .when(!glyph.is_empty(), |r| r.flex().items_center().gap_2().child(crate::art::icon(glyph, 14., c("dim"))))
                 .when(active, |r| r.text_color(c("accent")).child("✓ ")).child(label);
             if let Some((entity, press)) = action {
                 let index = actions.len();
+                if page == "browser" && index < 9 {
+                    row = row.flex().items_center().min_w(px(160.))
+                        .child(div().flex_1()).child(div().text_color(c("dim")).child((index+1).to_string()));
+                }
                 actions.push((entity.clone(), press.clone()));
                 let state = state.clone();
                 row = row.when(selected == Some(index), |r| r.bg(c("raise"))).cursor_pointer().hover(|r| r.bg(c("raise")))
@@ -664,6 +689,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
             }
             let toggle = state.clone();
             let keys = state.clone();
+            let browser = page == "browser";
             let rect = trigger_rect.clone();
             let button = with_rect(div().id("pane-more"), || format!("pane-more:{page}"))
                 .when(docked, |d| with_rect(with_rect(d, || format!("{scope}:more")), || format!("pane-tool:{page}:{scope}:more")))
@@ -680,6 +706,11 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
                             (Some(i), "down") => Some((i + 1) % n),
                             (Some(i), "up") => Some((i + n - 1) % n),
                             (Some(i), "enter" | "space") => { activate = actions.get(i); None }
+                            (Some(_), key) if browser && key.len() == 1 && matches!(key.as_bytes()[0], b'1'..=b'9') => {
+                                activate = actions.get(usize::from(key.as_bytes()[0] - b'1'));
+                                if activate.is_none() { return false; }
+                                None
+                            }
                             (Some(_), "escape") => None,
                             (Some(_), "tab") => { s.0 = None; cx.notify(); return false; }
                             _ => return false,
@@ -746,7 +777,7 @@ mod tests {
                 ("br-url", address + 2.), ("br-hand", 68.)].map(|(id, w)| (priority(id, false), w));
             let (show, _) = header_room(room, 52., 0., 24., 2., &widths);
             assert!(show[3] && show[4]);
-            assert_eq!(show[0], room >= 342.);
+            assert!(show[0]);
         }
     }
 

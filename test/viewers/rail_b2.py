@@ -221,8 +221,8 @@ def measure(image, shot, title, size, crop):
     identity, tools, close = rects
     checks["identity_painted"] = bool(identity and contains(bounds, identity) and label in labels
                                       and identity_pixels(image, identity, label, height))
-    if page == "browser" and size == "minimum":
-        # The compact browser uses its address as identity. A menu-only
+    if page == "browser":
+        # The browser uses its address as identity. A menu-only
         # address, a blank field or a sliver too small to read must fail.
         address = probes.get("pane-tool:browser:br-url")
         checks["identity_painted"] = bool(address and address["w"] >= 110

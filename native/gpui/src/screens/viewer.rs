@@ -685,11 +685,11 @@ pub(crate) fn browser_header(app: &Backplane, cx: &mut Context<Backplane>, light
 fn make_header(cx: &mut Context<Backplane>, light: bool, thread: &Value, target: Option<&super::attach::Target>, page: &str, diff: bool) -> Header {
     let facts = &thread["viewer"]["identity"];
     let identity = Identity::new(page, if facts["page"] == page { facts } else { &Value::Null });
-    Header { identity, controls: Controls { tools: header_actions(cx, light, thread, target, diff),
+    Header { identity, controls: Controls { tools: header_actions(cx, light, thread, target, diff, page),
         close: viewer_close(cx, light, Some(page)).into_any_element() } }
 }
 
-fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: Option<&super::attach::Target>, diff_on: bool) -> Vec<Tool> {
+fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: Option<&super::attach::Target>, diff_on: bool, page: &str) -> Vec<Tool> {
     let viewer = &thread["viewer"];
     let gerbers = viewer["gerbers"] == true;
     let addr = target.map(|t| t.addr.as_str());
@@ -701,6 +701,8 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
     if super::badge::place_text(&thread["mark"], "").is_some() {
         tools.push(status("viewer-from", super::badge::from_machine(&thread["mark"], &source(viewer, diff_on)), "dim"));
     }
+    // Keep the remote machine attribution, but never offer design actions on a web page.
+    if page == "browser" { return tools }
     if is_altium(viewer) {
         if has_design(viewer) && !gerbers && !diff_on {
             tools.push(hint(command(cx, "altium-open", t("gpui.c.altium.open"), false, "kicad-open", shown_key(viewer)), t("gpui.c.altium.open.tip"), ""));
