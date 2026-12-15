@@ -41,6 +41,10 @@ jobs:
           fetch-tags: true
           filter: blob:none
           persist-credentials: false
+      # Before anything is archived: the app's unit tests and the catalog checks ci.yml's ios job runs (scripts/mobile/ios-unit-tests.sh). A tag or
+      # a run by hand on a tree that fails them stops here, and no build number is spent on it.
+      - name: unit tests and catalog checks
+        run: lockf -k /tmp/bp-mac-heavy.lockf sh scripts/mobile/ios-unit-tests.sh
       # The signing material. Either the Mac has it (the keychain and ~/backplane-ios/signing.env, docs/ios-build.md: nothing secret leaves the
       # Mac, and no secret is needed here), or the four secrets are set and a signing.env for this run alone is written from them. No value is
       # ever printed, and the files are deleted in the last step whatever happens.

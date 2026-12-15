@@ -121,11 +121,19 @@ What changed, and what it removes:
 - **A superseded run stops.** `cancel-in-progress` for pull requests only (a new push cancels the old run; closing a pull request cancels its run);
   never on main, never for the nightly, a release or TestFlight.
 - **No work twice.** The three copies of the hub build-and-shard jobs are one reusable workflow (`ci-hub.yml`); the toolchain, cache, nextest and
-  Windows-linker steps that were repeated in seven jobs are one composite action. `ci.yml` went from 547 lines to 372, and with both new files the
-  three are about what the one was. The hub's test archive is zstd already and is now uploaded uncompressed (`compression-level: 0`). Every job has a
-  timeout.
-- **Shards run side by side on our hardware too.** `setup-linux.sh` registers one runner per 8 cores (4 here), so the hub's four Linux shards and
-  the window tests run at once.
+  Windows-linker steps that were repeated in seven jobs are one composite action. `ci.yml` went from 547 lines to 366, and with both new files the
+  three are about what the one was. Every job has a timeout.
+- **The hub's tests take the shape of the machine.** On GitHub's small machines the suite is built once into a nextest archive and its shards run
+  side by side from it (uploaded uncompressed, `compression-level: 0`: it is zstd already). On our machine that would be work for nothing: an
+  archive packed, uploaded to GitHub and downloaded again by four or six jobs that sit on the same disk, and as many checkouts. So `ci-hub.yml`
+  has one job for our machines (`local`): one checkout, `cargo nextest run` in place on the warm `target/`, no artifact. nextest spreads the tests
+  over the cores itself. The workflow check holds both halves to that (`test/ci/check_workflows_test.sh`, rule 7).
+- **Nothing fetched that is there.** `rust-env` installs cargo-nextest only when it is not on `PATH`; our runners keep it from their first job.
+- **apt in the background.** On GitHub's Linux image the `window` and browser jobs' system libraries install while the toolchain and the Rust cache
+  come (`rust-env`'s `apt` input); the action's last step waits and shows the log. `apt-get update` is tried three times. Our runner has the
+  packages from its setup.
+- **Our runners side by side.** `setup-linux.sh` registers one runner per 8 cores (4 here), so the hub's tests, the window tests, the guard and
+  the browser job run at once.
 
 ## What was taken from T3 Code
 
@@ -137,12 +145,13 @@ Read from `pingdotgg/t3code` at commit `6592bfc5e8fc3ef9e168e0a714ed82449e1a68db
 | The change is read from git, not the REST API ("every job that runs this shares the repository's 1,000 requests/hour GITHUB_TOKEN quota"), with `fetch-depth: 2` and a sparse checkout of the planner alone | `.github/actions/ci-changes/action.yml:43-62`, `ci.yml:40-52` | `plan` replaces `dorny/paths-filter`: `git diff --no-renames HEAD^1 HEAD`, sparse checkout of `scripts/ci-plan.py` |
 | Detection fails open, and "main keeps a full run as the backstop for anything the gate misses" | `ci.yml:21-22`, `ci-changes/action.yml:54`, `.github/scripts/ci-changes.cjs:1` | no path list means every stack; a push to main runs every stack |
 | The decision script is plain code that local checks share | `.github/scripts/ci-changes.cjs:1-2` | `scripts/ci-plan.py` runs by hand and has its own test |
-| Same concurrency group, cancelling for pull requests only | `ci.yml:12-14` | already ours; kept, and now also the rule the workflow check enforces |
+| Same concurrency group, cancelling for pull requests only | `ci.yml:12-14` | already `ci.yml`'s; `browser-e2e.yml` cancelled main's runs too and no longer does; the workflow check now refuses `cancel-in-progress: true` wherever a push starts the workflow |
 | Caches restored everywhere but saved from main only, "so pull requests never evict each other's entries"; a stacked pull request only restores | `ci.yml:534`, `.github/actions/setup-ci-deps/action.yml:145-159` | hosted caches keep `save-if: main`; on our machines the question disappears (local disk) |
 | Jobs with secrets are limited to same-repository pull requests: `github.event.pull_request.head.repo.full_name == github.repository` | `.github/workflows/web-preview.yml:32-36`, `mobile-eas-preview.yml:14`, `setup-ci-deps/action.yml:164` | the same test decides who gets our machines, in `ci-plan.py` and again, where a fork cannot edit it, in the runner guard |
 | The expensive system runs only when its sources change ("the macOS lint (~6.7x a Linux minute) runs only for native mobile sources") | `ci.yml:17-19` | per-stack flags; the macOS and iOS jobs are the first to move to our own Mac |
 | Machines sized to the job, and the runner is an input of reusable workflows | `runs-on: blacksmith-2vcpu/8vcpu/32vcpu-…` throughout; `runs-on: ${{ inputs.runner }}` at `.github/workflows/release-desktop.yml:133` | `ci-hub.yml` takes where it runs as an input; `plan`/`check` stay on the smallest hosted image |
-| Long test suites are sharded across machines | `ci.yml:403` (`test_web`), `ci.yml:465-480` (`test_server`) | the nextest archive and hash shards were ours already; now the shards also have four local runners |
+| Long test suites are sharded across machines | `ci.yml:403` (`test_web`), `ci.yml:465-480` (`test_server`) | the nextest archive and hash shards were ours already, and stay for GitHub's machines; one of ours runs the suite in a single job instead |
+| System packages install while other setup runs: "Runs in the background while Vite+ installs; the step before the build waits for it" | `ci.yml:145`, waited for at `ci.yml:185` and `ci.yml:341` | `rust-env`'s `apt` input: started first, waited for last, three tries at `apt-get update` |
 | A timeout on every job | `ci.yml:26` and each job | every `ci.yml` job has one |
 | Shared setup is a composite action | `.github/actions/setup-ci-deps/action.yml` | `.github/actions/rust-env` |
 | A delivery is recorded only after the store took it ("The tag means 'delivered', so it follows the submit") | `.github/workflows/mobile-eas-production-build.yml:168` | the Mac records an upload (`last-upload`) only after App Store Connect took it; a failed archive is retried by the next run |
@@ -159,6 +168,8 @@ tree), and `pull_request_target` helpers (not used here at all, and the workflow
   burst of merges becomes one upload of the last tip.
 - **Where**: the Mac's signing runner (`backplane-signing`). The workflow is off until the repo variable `TESTFLIGHT_RUNNER` names that label:
   `gh variable set TESTFLIGHT_RUNNER -b backplane-signing -R BackplaneWorks/Backplane`. The runner is a launchd agent, so it stays on.
+- **Tests first**: `scripts/mobile/ios-unit-tests.sh` (the three catalog checks and the app's unit tests, what `ci.yml`'s ios job runs) before
+  anything is archived. A tag or a run by hand on a tree that fails them stops there and spends no build number.
 - **What it runs**: `scripts/ios-archive.sh upload` with `IOS_ARCHIVE_LOCAL=1` (this machine is the Mac; nothing goes over ssh). It waits on the
   Mac's build lock, archives, signs, and exports with `destination=upload` (`mobile/ios/build.sh archive`).
 - **Version and build number**: the version is the release tag's, or on main the hub's (`native/host/Cargo.toml` and the release tags). The build

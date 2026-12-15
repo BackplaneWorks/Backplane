@@ -1,6 +1,9 @@
 name: ci hub
-# One system's hub tests, called by ci.yml once per system: the suite is built once into a nextest archive, then its shards run side by side from
-# that archive, with no cross-system barrier. The caller says where it runs (scripts/ci-plan.py: our machine or GitHub's).
+# One system's hub tests, called by ci.yml once per system; the caller says where (scripts/ci-plan.py: our machine or GitHub's).
+#   GitHub's machines (small, as many as asked for): the suite is built once into a nextest archive (`build`), then its shards run side by side
+#     from that archive (`test`), with no cross-system barrier.
+#   our machine (many cores, few runners): one job (`local`) builds and runs the whole suite in place. No archive is made, uploaded or
+#     downloaded, and there is one checkout instead of five or seven; nextest spreads the tests over the cores itself.
 on:
   workflow_call:
     inputs:
@@ -26,8 +29,9 @@ env:
   RUST_BACKTRACE: short
 jobs:
   build:
+    if: inputs.runner == ''
     name: hub build ${{ inputs.os }}
-    runs-on: ${{ fromJSON(inputs.runner || format('"{0}"', inputs.os)) }}
+    runs-on: ${{ inputs.os }}
     timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false
@@ -50,7 +54,7 @@ jobs:
             cargo build --locked --bin bp-sh
             cp target/debug/bp-sh.exe "$RUNNER_TEMP/hub-archive/bp-sh.exe"
           fi
-          ${BP_HEAVY:-} cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
+          cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hub-tests-${{ inputs.os }}
@@ -59,12 +63,13 @@ jobs:
           compression-level: 0   # the archive is zstd already: zipping it again only costs time
   test:
     needs: build
+    if: inputs.runner == ''
     strategy:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(inputs.shards) }}
     name: hub ${{ inputs.os }} ${{ matrix.shard }}/${{ strategy.job-total }}
-    runs-on: ${{ fromJSON(inputs.runner || format('"{0}"', inputs.os)) }}
+    runs-on: ${{ inputs.os }}
     timeout-minutes: 45
     steps:
       - run: git config --global core.autocrlf false
@@ -92,4 +97,33 @@ jobs:
             cp "$RUNNER_TEMP/hub-archive/bp-sh.exe" target/debug/bp-sh.exe
             more=(--retries 1 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)")
           fi
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition "hash:$SHARD" "${more[@]}"
+          # ${more[@]+...}: macOS's bash 3.2 calls an empty array unset
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition "hash:$SHARD" ${more[@]+"${more[@]}"}
+  local:
+    if: inputs.runner != ''
+    name: hub ${{ inputs.os }} (our machine)
+    runs-on: ${{ fromJSON(inputs.runner || format('"{0}"', inputs.os)) }}
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.autocrlf false
+        if: runner.os == 'Windows'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
+        with:
+          workspaces: native/host
+          cache-key: hub-${{ inputs.os }}
+      - name: build and test
+        working-directory: native/host
+        shell: bash
+        run: |
+          set -euo pipefail
+          more=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Windows: bp-sh beside the test binaries (the hub runs every sh through it: src/bin/bp-sh.rs), and the tests GitHub's shards skip
+            cargo build --locked --bin bp-sh
+            more=(--retries 1 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)")
+          fi
+          # ${more[@]+...}: macOS's bash 3.2 calls an empty array unset
+          ${BP_HEAVY:-} cargo nextest run --locked --workspace --no-fail-fast ${more[@]+"${more[@]}"}

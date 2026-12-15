@@ -10,6 +10,11 @@ inputs:
   cache-key:
     description: The shared key of the hosted cache (jobs that build the same thing share one)
     required: true
+  apt:
+    description: >-
+      Linux packages the build needs, space separated. On GitHub's machine they install in the background while the toolchain and the cache
+      come, and the last step here waits for them. Our runner has them from its setup (scripts/runners/setup-linux.sh) and installs nothing.
+    default: ""
   nextest:
     description: Install cargo-nextest
     default: "true"
@@ -19,6 +24,21 @@ inputs:
 runs:
   using: composite
   steps:
+    # In the background: apt takes 20 to 40 s on GitHub's image, and nothing below needs its packages until the build. A mirror mid-sync
+    # can fail an update; it is tried three times. The last step of this action waits for it and shows its log.
+    - name: start installing system libraries
+      if: inputs.apt != '' && runner.os == 'Linux' && runner.environment == 'github-hosted'
+      shell: bash
+      env:
+        APT: ${{ inputs.apt }}
+      run: |
+        (
+          set +e
+          update() { sudo apt-get update -qq -o Acquire::Languages=none; }
+          # shellcheck disable=SC2086  # a list of package names
+          { update || { sleep 10 && update; } || { sleep 10 && update; }; } && sudo apt-get install -y -qq --no-install-recommends $APT
+          echo "$?" > "$RUNNER_TEMP/apt-status"
+        ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
     - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       with:
         toolchain: stable
@@ -54,8 +74,13 @@ runs:
         done
         # the Mac is shared with scripts/mac-build.sh: a heavy step waits its turn on the same lock (${BP_HEAVY:-} before the command)
         [ "$RUNNER_OS" != macOS ] || echo "BP_HEAVY=lockf -k /tmp/bp-mac-heavy.lockf" >> "$GITHUB_ENV"
-    - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+    # our runners keep cargo-nextest in their own CARGO_HOME from the first job on: nothing to fetch after that
+    - id: have
       if: inputs.nextest == 'true'
+      shell: bash
+      run: if command -v cargo-nextest >/dev/null 2>&1; then echo "nextest=true" >> "$GITHUB_OUTPUT"; fi
+    - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+      if: inputs.nextest == 'true' && steps.have.outputs.nextest != 'true'
       with:
         tool: nextest
     - name: enable lld-link
@@ -80,3 +105,12 @@ runs:
         else
           echo "Windows linker: lld-link not found; falling back to MSVC link.exe"
         fi
+    - name: finish installing system libraries
+      if: inputs.apt != '' && runner.os == 'Linux' && runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        # give up before the job's own timeout, so a stuck install still shows its log
+        for _ in $(seq 600); do [ -s "$RUNNER_TEMP/apt-status" ] && break; sleep 1; done
+        cat "$RUNNER_TEMP/apt.log"
+        [ -s "$RUNNER_TEMP/apt-status" ] || { echo "::error::apt did not finish in 10 minutes"; exit 1; }
+        exit "$(cat "$RUNNER_TEMP/apt-status")"
