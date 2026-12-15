@@ -17,11 +17,25 @@ pub enum Rebuilt { Ran(bool), Merged }
 
 /// Reads a view sent to a linked machine, waiting for its answer: (client, request id) -> (method, view, target).
 static FAR_READS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(u64, String), (String, String, Value)>>> = std::sync::LazyLock::new(Default::default);
+
+#[inline]
+fn lock_or_recover<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+#[inline]
+fn read_or_recover<T>(m: &std::sync::RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    m.read().unwrap_or_else(|e| e.into_inner())
+}
+#[inline]
+fn write_or_recover<T>(m: &std::sync::RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    m.write().unwrap_or_else(|e| e.into_inner())
+}
+
 pub struct Hub {
     pub cfg: Cfg, pub auth: Auth, pub epoch: String, pub presenter: Arc<dyn Presenter>,
     pub store: Store, pub model: RwLock<Model>, gen: AtomicU64, pub changed: broadcast::Sender<u64>, pub frames: broadcast::Sender<Value>, pub native_key: String,
     commits: tokio::sync::mpsc::UnboundedSender<Commit>,
-    rpc: std::sync::RwLock<Vec<(&'static str, Arc<dyn RpcHandler>)>>, http: std::sync::RwLock<Vec<(&'static str, Arc<dyn HttpHandler>)>>,
+    rpc: std::sync::RwLock<std::collections::HashMap<&'static str, Arc<dyn RpcHandler>>>, http: std::sync::RwLock<Vec<(&'static str, Arc<dyn HttpHandler>)>>,
     observers: std::sync::RwLock<Vec<Arc<dyn Observer>>>, transforms: std::sync::RwLock<Vec<Arc<dyn Transform>>>, far: std::sync::OnceLock<Arc<dyn FarView>>, far_router: std::sync::OnceLock<Arc<dyn crate::api::FarRouter>>, far_mcp: std::sync::OnceLock<Arc<dyn crate::api::FarMcp>>, mirror_feed: std::sync::OnceLock<Arc<dyn crate::api::MirrorFeed>>, mirror_gate: tokio::sync::Mutex<()>, mirrors: crate::mirror::Mirrors, rebuild_run: tokio::sync::Mutex<()>, rebuild_again: std::sync::atomic::AtomicBool, pairing: std::sync::OnceLock<Arc<dyn Pairing>>, auth_route: std::sync::OnceLock<Arc<dyn AuthRoute>>,
     live: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// The person's messages on their way into a thread (agents/mod.rs `deliver_k`): taken by the hub, not yet logged by the thread's agent, which
@@ -71,13 +85,14 @@ impl SettingCache {
         if val.len() > Self::MAX_VAL_BYTES {
             return;
         }
-        let sz = key.len() + val.len() + 64;
+        let key_len = key.len();
+        let sz = key_len + val.len() + 64;
         if self.new.len() >= Self::MAX_ENTRIES || self.bytes + sz > Self::MAX_BYTES {
             self.old = std::mem::take(&mut self.new);
             self.bytes = 0;
         }
         if let Some((_, prev)) = self.new.insert(key, (seq, val)) {
-            self.bytes = self.bytes.saturating_sub(prev.len() + 64);
+            self.bytes = self.bytes.saturating_sub(key_len + prev.len() + 64);
         }
         self.bytes += sz;
     }
@@ -181,13 +196,19 @@ impl Hub {
         crate::startup::mark("presenter folded");
         tokio::spawn(Hub::writer(hub.clone(), crx));
         // the presenter's process died (kill -9, a crash): restart it and fold the log into it again from the writer task
-        { let hub = hub.clone(); tokio::spawn(async move { loop {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            if hub.presenter.is_down() {
-                if let Some(why) = hub.presenter.why_down() { eprintln!("{why}; restarting it") }
-                match hub.rebuild_presenter().await { Rebuilt::Ran(true) => eprintln!("presenter restarted; folded the log and the mirrors again"), Rebuilt::Ran(false) => tokio::time::sleep(std::time::Duration::from_secs(2)).await, Rebuilt::Merged => {} }
-            }
-        } }); }
+        if !hub.presenter.absent() {
+            let weak = Arc::downgrade(&hub);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    let Some(hub) = weak.upgrade() else { break };
+                    if hub.presenter.is_down() {
+                        if let Some(why) = hub.presenter.why_down() { eprintln!("{why}; restarting it") }
+                        match hub.rebuild_presenter().await { Rebuilt::Ran(true) => eprintln!("presenter restarted; folded the log and the mirrors again"), Rebuilt::Ran(false) => tokio::time::sleep(std::time::Duration::from_secs(2)).await, Rebuilt::Merged => {} }
+                    }
+                }
+            });
+        }
         Ok(hub)
     }
 
@@ -216,13 +237,13 @@ impl Hub {
                 if wrote_machine_rule.as_deref() == Some(k.as_str()) { return None }
                 let name = k.strip_prefix("tz.rule.")?.to_string();
                 if crate::settings::zone::utc(&name) { return None }
-                let line = self.store.get(seq as usize - 1).ok()?;
+                let line = seq.checked_sub(1).and_then(|i| self.store.get(i as usize).ok())?;
                 let val = serde_json::from_str::<Value>(&line).ok()?.get("value")?.as_str()?.to_string();
                 (val == "UTC0").then_some((k, name))
             }).collect();
             for zkey in ["tz.machine", "person.tz", "person.tz.device"] {
                 let Some(seq) = m.setting_seq(zkey) else { continue };
-                let Some(name) = self.store.get(seq as usize - 1).ok()
+                let Some(name) = seq.checked_sub(1).and_then(|i| self.store.get(i as usize).ok())
                     .and_then(|l| serde_json::from_str::<Value>(&l).ok())
                     .and_then(|v| v["value"].as_str().map(str::to_string))
                     .filter(|n| !n.is_empty() && !crate::settings::zone::utc(n)) else { continue };
@@ -244,7 +265,7 @@ impl Hub {
         let missing = { let m = self.model.try_read().map_err(|_| anyhow::anyhow!("model busy at start"))?;
             let mut ids: Vec<&String> = m.projects.iter().filter(|(_, p)| !p.removed && !p.root.is_empty() && !std::path::Path::new(&p.root).exists()).map(|(i, _)| i).collect(); ids.sort();
             if ids.is_empty() { String::new() } else { format!(" {} ", ids.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ")) } };
-        let current = match self.model.try_read() { Ok(m) => m.setting_seq("projects.missing").and_then(|s| self.store.get(s as usize - 1).ok()).and_then(|l| serde_json::from_str::<Value>(&l).ok()).and_then(|v| v["value"].as_str().map(str::to_string)).unwrap_or_default(), Err(_) => missing.clone() };
+        let current = match self.model.try_read() { Ok(m) => m.setting_seq("projects.missing").and_then(|s| s.checked_sub(1)).and_then(|i| self.store.get(i as usize).ok()).and_then(|l| serde_json::from_str::<Value>(&l).ok()).and_then(|v| v["value"].as_str().map(str::to_string)).unwrap_or_default(), Err(_) => missing.clone() };
         if missing != current { evs.push(json!({"$":"SettingSet","key":"projects.missing","value":missing,"at":at})); }
         if evs.is_empty() { return Ok(()) }
         let lines: Vec<String> = evs.iter().map(|e| e.to_string()).collect();
@@ -270,11 +291,11 @@ impl Hub {
     pub fn info_arc(&self) -> Arc<Value> {
         let mgen = crate::settings::models::generation();
         let igen = self.info_gen.load(Relaxed);
-        if let Some((mg, ig, ref v)) = *self.info_cache.lock().unwrap() {
+        if let Some((mg, ig, ref v)) = *lock_or_recover(&self.info_cache) {
             if mg == mgen && ig == igen { return v.clone() }
         }
         let built = Arc::new(self.info());
-        *self.info_cache.lock().unwrap() = Some((mgen, igen, built.clone()));
+        *lock_or_recover(&self.info_cache) = Some((mgen, igen, built.clone()));
         built
     }
     fn info(&self) -> Value {
@@ -286,7 +307,7 @@ impl Hub {
             "kicad.api":"0","kicad.caps":"","kicad.why":"","kicad.min":"10.99.0-bp.4","kicad.can_install":"","kicad.ipc.servers":"",
             "browser.engine.live":"","browser.engine.err":""}) else { return Value::Null };
         crate::wire::side_by_side_info(&mut o);
-        for (k, v) in self.extra_info.lock().unwrap().iter() { o.insert(k.clone(), json!(v)); }
+        for (k, v) in lock_or_recover(&self.extra_info).iter() { o.insert(k.clone(), json!(v)); }
         Value::Object(o)
     }
 
@@ -296,7 +317,7 @@ impl Hub {
     pub async fn set_info(&self, key: &str, value: &str) -> bool {
         if key.is_empty() || key.len() > 128 || value.len() > 64 * 1024 { return false }
         {
-            let mut m = self.extra_info.lock().unwrap();
+            let mut m = lock_or_recover(&self.extra_info);
             if value.is_empty() { if m.remove(key).is_none() { return true } }
             else {
                 if m.get(key).map(String::as_str) == Some(value) { return true }
@@ -321,7 +342,9 @@ impl Hub {
         }
         let frame = json!({"t":"info","info":{key:value}});
         self.push_all(&frame);
-        let _ = self.presenter.fold(&json!({"t":"info","info":{key:value},"now":now_ms()})).await;
+        if !self.presenter.absent() {
+            let _ = self.presenter.fold(&json!({"t":"info","info":{key:value},"now":now_ms()})).await;
+        }
         true
     }
 
@@ -428,23 +451,27 @@ impl Hub {
     }
     async fn write_raw(hub: &Arc<Hub>, c: Commit) {
         let (lines, done) = (c.raw, c.done);
-        let store = hub.store.clone(); let owned = lines.clone();
+        let store = hub.store.clone();
         let t0 = std::time::Instant::now();
-        let wrote = tokio::task::spawn_blocking(move || store.append_many(&owned.iter().map(String::as_str).collect::<Vec<_>>())).await;
+        let wrote = tokio::task::spawn_blocking(move || {
+            let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let res = store.append_many(&refs);
+            (lines, res)
+        }).await;
         let t_sync = t0.elapsed().as_millis() as u64;
         match wrote {
-            Ok(Ok(first_idx)) => {
+            Ok((lines, Ok(first_idx))) => {
                 { let mut m = prof_lock!("model.write", hub.model.write().await); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
-                RAW_TIMES.store((t_sync << 32) | (t0.elapsed().as_millis() as u64 - t_sync).min(u32::MAX as u64), Relaxed);
+                RAW_TIMES.store((t_sync << 32) | (t0.elapsed().as_millis() as u64).saturating_sub(t_sync).min(u32::MAX as u64), Relaxed);
                 // (parsed only for a presenter that keeps the log: the hub's own takes none, and a client's write waits while this runs)
                 if hub.need_resync.swap(false, Relaxed) { if let Err(e) = hub.fold_log().await { eprintln!("presenter resync failed: {e:#}"); hub.need_resync.store(true, Relaxed); } }
                 else if hub.presenter.wants_log() { let all: Vec<Value> = lines.iter().filter_map(|l| serde_json::from_str::<Value>(&crate::store::clean(l)).ok()).collect(); for ch in all.chunks(200) { let _ = hub.presenter.fold(&json!({"t":"changes","items":ch,"now":now_ms()})).await; } }
                 { let all: Vec<Value> = lines.iter().map(|l| serde_json::from_str::<Value>(&crate::store::clean(l)).unwrap_or(Value::Null)).collect();
-                  let obs: Vec<Arc<dyn Observer>> = hub.observers.read().unwrap().clone(); for o in obs { let first = (first_idx + 1) as u32; let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| o.imported(&hub, &all, first))); } }
+                  let obs: Vec<Arc<dyn Observer>> = read_or_recover(&hub.observers).clone(); for o in obs { let first = (first_idx + 1) as u32; let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| o.imported(&hub, &all, first))); } }
                 let n = hub.store.len() as u64; hub.signal_seq.store(n, Relaxed); let _ = hub.changed.send(n);
                 let _ = done.send(Ok((first_idx + lines.len()) as u64));
             }
-            Ok(Err(e)) => { let _ = done.send(Err(anyhow::anyhow!("{e:#}"))); }
+            Ok((_, Err(e))) => { let _ = done.send(Err(anyhow::anyhow!("{e:#}"))); }
             Err(e) => { let _ = done.send(Err(anyhow::anyhow!("{e}"))); }
         }
     }
@@ -465,12 +492,13 @@ impl Hub {
             }
             prof!("commit.batch"); prof_only! { bp_prof::gauge("commit.queue", batch.len() as f64); bp_prof::count("commit.events", batch.iter().map(|c| c.events.len() as u64).sum()); }
             // the policies get the batch before it is written: their events join the same write and fsync (Shelve.auto.fix)
-            let transforms: Vec<Arc<dyn Transform>> = hub.transforms.read().unwrap().clone();
+            let transforms: Vec<Arc<dyn Transform>> = read_or_recover(&hub.transforms).clone();
             let base = hub.store.len() as u64 + 1; // the 1-based line of the batch's first event (only this task appends)
             if !transforms.is_empty() {
                 prof!("commit.transforms");
                 let mut seq = base;
                 for c in batch.iter_mut() {
+                    if c.events.is_empty() { continue }
                     for t in &transforms {
                         let evs = std::mem::take(&mut c.events);
                         let kept = evs.clone();
@@ -482,35 +510,59 @@ impl Hub {
             // `_end` is a policy-side end marker (agents lane): it never reaches the log or a client, whether a transform ran, panicked or none is registered
             // shift_remove keeps the field order of the log line
             for c in batch.iter_mut() { for e in c.events.iter_mut() { if let Some(o) = e.as_object_mut() { o.shift_remove("_end"); } } }
-            let lines: Vec<String> = batch.iter().flat_map(|c| c.events.iter().map(|e| serde_json::to_string(e).unwrap_or_default())).collect();
-            let store = hub.store.clone(); let owned = lines.clone();
-            let wrote = tokio::task::spawn_blocking(move || { prof!("io.append"); store.append_many(&owned.iter().map(String::as_str).collect::<Vec<_>>()) }).await;
+            let total_events: usize = batch.iter().map(|c| c.events.len()).sum();
+            let mut lines: Vec<String> = Vec::with_capacity(total_events);
+            for c in &batch {
+                for e in &c.events {
+                    lines.push(serde_json::to_string(e).unwrap_or_default());
+                }
+            }
+            let store = hub.store.clone();
+            let wrote = tokio::task::spawn_blocking(move || {
+                prof!("io.append");
+                let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+                let res = store.append_many(&refs);
+                (lines, res)
+            }).await;
             match wrote {
-                Ok(Ok(first_idx)) => {
+                Ok((lines, Ok(first_idx))) => {
                     { let mut m = prof_lock!("model.write", hub.model.write().await); prof!("commit.model_apply"); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
-                    let all: Vec<Value> = batch.iter().flat_map(|c| c.events.iter().cloned()).collect();
-                    { prof!("commit.observers"); let obs: Vec<Arc<dyn Observer>> = hub.observers.read().unwrap().clone(); for o in obs { let first = (first_idx + 1) as u32; let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| o.committed(&hub, &all, first))); } }
+                    let mut all: Vec<Value> = Vec::with_capacity(total_events);
+                    let mut waiters: Vec<(usize, tokio::sync::oneshot::Sender<Result<u64>>)> = Vec::with_capacity(batch.len());
+                    for c in batch {
+                        waiters.push((c.events.len(), c.done));
+                        all.extend(c.events);
+                    }
+                    { prof!("commit.observers"); let obs: Vec<Arc<dyn Observer>> = read_or_recover(&hub.observers).clone(); for o in obs { let first = (first_idx + 1) as u32; let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| o.committed(&hub, &all, first))); } }
+                    let affects_signal = all.iter().any(signal_affects);
                     // after a presenter restart the whole log (this batch included) is folded instead of the batch
                     if hub.need_resync.swap(false, Relaxed) { if let Err(e) = hub.fold_log().await { eprintln!("presenter resync failed: {e:#}"); hub.need_resync.store(true, Relaxed); } }
-                    else { prof!("commit.presenter_fold"); let _ = hub.presenter.fold(&json!({"t":"changes","items":all,"now":now_ms()})).await; }
-                    let n = hub.store.len() as u64; if all.iter().any(signal_affects) { hub.signal_seq.store(n, Relaxed); } let _ = hub.changed.send(n);
+                    else if !hub.presenter.absent() {
+                        prof!("commit.presenter_fold");
+                        let mut frame = Map::with_capacity(3);
+                        frame.insert("t".into(), Value::String("changes".into()));
+                        frame.insert("items".into(), Value::Array(all));
+                        frame.insert("now".into(), Value::from(now_ms()));
+                        let _ = hub.presenter.fold(&Value::Object(frame)).await;
+                    }
+                    let n = hub.store.len() as u64; if affects_signal { hub.signal_seq.store(n, Relaxed); } let _ = hub.changed.send(n);
                     let mut upto = first_idx;
-                    for c in batch { upto += c.events.len(); let _ = c.done.send(Ok(upto as u64)); }
+                    for (count, done) in waiters { upto += count; let _ = done.send(Ok(upto as u64)); }
                 }
-                Ok(Err(e)) => { for t in &transforms { t.commit_failed(base) } let m = format!("{e:#}"); for c in batch { let _ = c.done.send(Err(anyhow::anyhow!(m.clone()))); } }
-                Err(e) => { for t in &transforms { t.commit_failed(base) } let m = format!("{e}"); for c in batch { let _ = c.done.send(Err(anyhow::anyhow!(m.clone()))); } }
+                Ok((_, Err(e))) => { for t in &transforms { let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.commit_failed(base))); } let m = format!("{e:#}"); for c in batch { let _ = c.done.send(Err(anyhow::anyhow!(m.clone()))); } }
+                Err(e) => { for t in &transforms { let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.commit_failed(base))); } let m = format!("{e}"); for c in batch { let _ = c.done.send(Err(anyhow::anyhow!(m.clone()))); } }
             }
         }
     }
 
     // ---- the published interface (see api.rs, docs/HUB-API.md) ----
     /// Later registrations win over earlier ones for the same method.
-    pub fn register_rpc(&self, h: Arc<dyn RpcHandler>) { let mut v = self.rpc.write().unwrap(); for m in h.methods() { v.retain(|(n, _)| n != m); v.push((m, h.clone())) } }
+    pub fn register_rpc(&self, h: Arc<dyn RpcHandler>) { let mut m = write_or_recover(&self.rpc); for method in h.methods() { m.insert(*method, h.clone()); } }
     /// Runs before every batch is written (api.rs `Transform`), after the secret mask, in registration order. Once this returns, no batch
     /// is written without passing it: read `store.len()` AFTER registering to know where your replay ends.
-    pub fn register_transform(&self, t: Arc<dyn Transform>) { self.transforms.write().unwrap().push(t) }
+    pub fn register_transform(&self, t: Arc<dyn Transform>) { write_or_recover(&self.transforms).push(t) }
     /// Sees every committed batch (api.rs `Observer`).
-    pub fn register_observer(&self, o: Arc<dyn Observer>) { self.observers.write().unwrap().push(o) }
+    pub fn register_observer(&self, o: Arc<dyn Observer>) { write_or_recover(&self.observers).push(o) }
     /// Runs `t` every `every_s` seconds from now; what it returns is committed (api.rs `Ticker`). Call inside the runtime.
     pub fn register_ticker(&self, t: Arc<dyn Ticker>) {
         let hub = self.arc();
@@ -559,28 +611,44 @@ impl Hub {
     /// log stream. That state lives only in the presenter: a presenter restart loses the mirrors, so the caller re-feeds them. The presenter shows them in the sidebar and thread views as it shows local ones.
     pub async fn fold_mirror(&self, link: &str, events: &[Value]) { let _g = self.mirror_gate.lock().await; self.fold_mirror_held(link, events).await }
     /// (the caller holds `mirror_gate`)
-    pub async fn fold_mirror_held(&self, link: &str, events: &[Value]) { self.mirrors.fold(link, events); let _ = self.presenter.fold(&json!({"t":"changes","items":events,"now":now_ms()})).await; }
-    pub fn register_http(&self, h: Arc<dyn HttpHandler>) { let mut v = self.http.write().unwrap(); for r in h.routes() { v.retain(|(n, _)| n != r); v.push((r, h.clone())) } }
+    pub async fn fold_mirror_held(&self, link: &str, events: &[Value]) {
+        self.mirrors.fold(link, events);
+        if !self.presenter.absent() {
+            let _ = self.presenter.fold(&json!({"t":"changes","items":events,"now":now_ms()})).await;
+        }
+    }
+    pub fn register_http(&self, h: Arc<dyn HttpHandler>) { let mut v = write_or_recover(&self.http); for r in h.routes() { v.retain(|(n, _)| n != r); v.push((r, h.clone())) } }
     /// Every registered HTTP route prefix (the public door's test walks them all).
-    pub fn http_routes(&self) -> Vec<&'static str> { self.http.read().unwrap().iter().map(|(p, _)| *p).collect() }
-    pub fn rpc_for(&self, method: &str) -> Option<Arc<dyn RpcHandler>> { self.rpc.read().unwrap().iter().find(|(n, _)| *n == method).map(|(_, h)| h.clone()) }
-    pub fn http_for(&self, route: &str) -> Option<Arc<dyn HttpHandler>> { self.http.read().unwrap().iter().filter(|(p, _)| route == *p || route.starts_with(&format!("{p}/"))).max_by_key(|(p, _)| p.len()).map(|(_, h)| h.clone()) }
+    pub fn http_routes(&self) -> Vec<&'static str> { read_or_recover(&self.http).iter().map(|(p, _)| *p).collect() }
+    pub fn rpc_for(&self, method: &str) -> Option<Arc<dyn RpcHandler>> { read_or_recover(&self.rpc).get(method).cloned() }
+    pub fn http_for(&self, route: &str) -> Option<Arc<dyn HttpHandler>> { read_or_recover(&self.http).iter().filter(|(p, _)| route == *p || route.strip_prefix(*p).is_some_and(|rest| rest.starts_with('/'))).max_by_key(|(p, _)| p.len()).map(|(_, h)| h.clone()) }
     pub fn arc(&self) -> Arc<Hub> { self.me.get().and_then(|w| w.upgrade()).expect("hub is alive") }
     /// Send an unsolicited frame (a plot, a notice) to one connection; false when it has gone.
     pub fn push(&self, client: u64, frame: Value) -> bool { let n = frame_bytes(&frame); self.enqueue(client, Out::Value(frame), n, false) }
     /// A frame that may be skipped: false (and nothing queued) when the client's outbox is more than half full or it has gone. `bytes` is its size.
     pub fn push_budgeted(&self, client: u64, frame: Value, bytes: usize) -> bool { self.enqueue(client, Out::Value(frame), bytes, true) }
     /// A droppable frame to every connection that has room (terminal output...): skipped, never dropping a client. Returns how many took it.
-    pub fn push_all_budgeted(&self, frame: &Value, bytes: usize) -> usize { let ids = self.clients(); ids.into_iter().filter(|id| self.enqueue(*id, Out::Value(frame.clone()), bytes, true)).count() }
+    pub fn push_all_budgeted(&self, frame: &Value, bytes: usize) -> usize {
+        let cap = self.outbox_max.load(Relaxed) / 2;
+        let m = lock_or_recover(&self.outboxes);
+        let mut sent = 0usize;
+        for s in m.values() {
+            let held = s.pending.load(Relaxed);
+            if held > 0 && held + bytes > cap { continue }
+            s.pending.fetch_add(bytes, Relaxed);
+            if s.tx.send((Out::Value(frame.clone()), bytes)).is_ok() { sent += 1; }
+        }
+        sent
+    }
     /// The ids of the connections with an outbox now.
-    pub fn clients(&self) -> Vec<u64> { self.outboxes.lock().unwrap().keys().copied().collect() }
+    pub fn clients(&self) -> Vec<u64> { lock_or_recover(&self.outboxes).keys().copied().collect() }
     /// Bytes queued for the client and not yet read by its connection (0 when it has gone).
-    pub fn outbox_pending(&self, client: u64) -> usize { self.outboxes.lock().unwrap().get(&client).map_or(0, |s| s.pending.load(Relaxed)) }
+    pub fn outbox_pending(&self, client: u64) -> usize { lock_or_recover(&self.outboxes).get(&client).map_or(0, |s| s.pending.load(Relaxed)) }
     /// Tests: the byte bound.
     pub fn set_outbox_max(&self, n: usize) { self.outbox_max.store(n, Relaxed) }
     fn enqueue(&self, client: u64, out: Out, bytes: usize, droppable: bool) -> bool {
         let max = self.outbox_max.load(Relaxed); let cap = if droppable { max / 2 } else { max };
-        let mut m = self.outboxes.lock().unwrap();
+        let mut m = lock_or_recover(&self.outboxes);
         let Some(s) = m.get(&client) else { return false };
         // one frame larger than the cap still goes to an empty outbox (a whole model on open): memory stays at the cap plus one frame
         let held = s.pending.load(Relaxed);
@@ -595,13 +663,25 @@ impl Hub {
     /// Bytes as one binary WebSocket frame, not re-encoded (plot frames). False when the connection has gone.
     pub fn push_raw(&self, client: u64, bytes: Vec<u8>) -> bool { let n = bytes.len(); self.enqueue(client, Out::Raw(bytes), n, false) }
     /// ... to every connection.
-    pub fn push_all(&self, frame: &Value) { let ids: Vec<u64> = self.outboxes.lock().unwrap().keys().copied().collect(); let n = frame_bytes(frame); for id in ids { self.enqueue(id, Out::Value(frame.clone()), n, false); } }
-    pub fn attach(&self, client: u64) -> Outbox { let (tx, rx) = tokio::sync::mpsc::unbounded_channel(); let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0)); self.outboxes.lock().unwrap().insert(client, Slot { tx, pending: pending.clone() }); Outbox { rx, pending } }
+    pub fn push_all(&self, frame: &Value) {
+        let cap = self.outbox_max.load(Relaxed);
+        let mut m = lock_or_recover(&self.outboxes);
+        if m.is_empty() { return }
+        let n = frame_bytes(frame);
+        m.retain(|_, s| {
+            let held = s.pending.load(Relaxed);
+            if held > 0 && held + n > cap { return false }
+            s.pending.fetch_add(n, Relaxed);
+            let _ = s.tx.send((Out::Value(frame.clone()), n));
+            true
+        });
+    }
+    pub fn attach(&self, client: u64) -> Outbox { let (tx, rx) = tokio::sync::mpsc::unbounded_channel(); let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0)); lock_or_recover(&self.outboxes).insert(client, Slot { tx, pending: pending.clone() }); Outbox { rx, pending } }
     /// True while the connection's outbox exists (it has not gone away).
-    pub fn is_attached(&self, client: u64) -> bool { self.outboxes.lock().unwrap().contains_key(&client) }
+    pub fn is_attached(&self, client: u64) -> bool { lock_or_recover(&self.outboxes).contains_key(&client) }
     /// Threads currently shown on any attached, focused client within `alerts::WINDOW_S`.
     pub fn viewed_threads(&self, now: u64) -> std::collections::HashSet<String> { crate::settings::alerts::viewed(&self.desks.live(self), now) }
-    pub fn detach(&self, client: u64) { crate::settings::accounts_hub::revoke_client(client); crate::settings::signin_remote::forget(client); self.outboxes.lock().unwrap().remove(&client); self.desks.forget(client); if let Some(p) = self.pairing.get() { p.forget(client) } crate::session::forget(client); crate::files::kicad::watch::client_gone(client); if let (Some(r), Some(h)) = (self.far_router.get(), self.me.get().and_then(|w| w.upgrade())) { r.client_gone(&h, client); } }
+    pub fn detach(&self, client: u64) { crate::settings::accounts_hub::revoke_client(client); crate::settings::signin_remote::forget(client); lock_or_recover(&self.outboxes).remove(&client); lock_or_recover(&FAR_READS).retain(|(c, _), _| *c != client); self.desks.forget(client); if let Some(p) = self.pairing.get() { p.forget(client) } crate::session::forget(client); crate::files::kicad::watch::client_gone(client); if let (Some(r), Some(h)) = (self.far_router.get(), self.me.get().and_then(|w| w.upgrade())) { r.client_gone(&h, client); } }
     /// Installs the pairing registry and the /auth routes (net lane). Call it BEFORE the listener accepts: until then, devices-v1.json read once at start
     /// decides and no /auth route exists. Afterwards the registry decides every request.
     pub fn set_pairing(&self, p: Arc<dyn Pairing>, r: Arc<dyn AuthRoute>) { self.auth.set_pairing(p.clone()); let _ = self.pairing.set(p); let _ = self.auth_route.set(r); }
@@ -619,7 +699,7 @@ impl Hub {
             Some(p) => !token.is_empty() && p.resolve(token, client, "/ws") == token && p.active(client) }
     }
     /// Ends the connections a revoke named.
-    pub fn close_clients(&self, ids: &[u64]) { let o = self.outboxes.lock().unwrap(); for id in ids { if let Some(t) = o.get(id) { let _ = t.tx.send((Out::Close, 0)); } } }
+    pub fn close_clients(&self, ids: &[u64]) { let o = lock_or_recover(&self.outboxes); for id in ids { if let Some(t) = o.get(id) { let _ = t.tx.send((Out::Close, 0)); } } }
     /// Read access to the model: threads, projects, entry indexes, pages.
     pub async fn model(&self) -> impl std::ops::Deref<Target = Model> + Send + Sync + '_ { prof_lock!("model.read", self.model.read().await) }
     /// Lock-free hydrated page: snapshots disk handle + in-memory delta under a brief `model.read` guard,
@@ -657,12 +737,12 @@ impl Hub {
             Err(disk) => disk.setting_seq(key)?,
         };
         if seq == 0 { return None; }
-        if let Some(cval) = self.setting_cache.lock().unwrap().get(key, seq) {
+        if let Some(cval) = lock_or_recover(&self.setting_cache).get(key, seq) {
             return Some(cval);
         }
         let v: Value = serde_json::from_str(&self.store.get(seq as usize - 1).ok()?).ok()?;
         let val = v["value"].as_str().map(str::to_string)?;
-        self.setting_cache.lock().unwrap().put(key.to_string(), seq, val.clone());
+        lock_or_recover(&self.setting_cache).put(key.to_string(), seq, val.clone());
         Some(val)
     }
     /// Fast in-memory setting lookup for keys kept by the lean policy state (`lean_keeps`),
@@ -739,7 +819,7 @@ impl Hub {
         let mut miss_seqs: Vec<u32> = Vec::new();
         let mut idxs: Vec<usize> = Vec::new();
         {
-            let mut cache = self.setting_cache.lock().unwrap();
+            let mut cache = lock_or_recover(&self.setting_cache);
             for (k, seq) in seqs {
                 if seq == 0 { continue; }
                 if let Some(cval) = cache.get(&k, seq) {
@@ -777,7 +857,7 @@ impl Hub {
             }
         }
         if !fetched.is_empty() {
-            let mut cache = self.setting_cache.lock().unwrap();
+            let mut cache = lock_or_recover(&self.setting_cache);
             for (k, seq, val) in fetched {
                 cache.put(k, seq, val);
             }
@@ -793,35 +873,43 @@ impl Hub {
     /// Streamed text of a running turn, not yet an event: shown to views as the thread's live reply.
     pub async fn live_delta(&self, thread: &str, text: &str) -> Result<()> {
         let masked = crate::settings::mask::mask_cow(text); let text: &str = &masked; // settings lane: Hub.tagged (a secret split across two chunks is a known limit, settings/mask.rs)
-        self.live.lock().unwrap().entry(thread.to_string()).or_default().push_str(text);
-        let _ = self.frames.send(json!({"t":"delta","thread":thread,"text":text}));
-        self.presenter.fold(&json!({"t":"delta","thread":thread,"text":text,"now":now_ms()})).await?;
+        lock_or_recover(&self.live).entry(thread.to_string()).or_default().push_str(text);
+        if self.frames.receiver_count() > 0 {
+            let _ = self.frames.send(json!({"t":"delta","thread":thread,"text":text}));
+        }
+        if !self.presenter.absent() {
+            self.presenter.fold(&json!({"t":"delta","thread":thread,"text":text,"now":now_ms()})).await?;
+        }
         let _ = self.changed.send(self.store.len() as u64);
         Ok(())
     }
     /// The stream for `thread` ended (its MessagePosted follows or has been committed).
     pub async fn live_end(&self, thread: &str) -> Result<()> {
-        self.live.lock().unwrap().remove(thread);
-        let _ = self.frames.send(json!({"t":"delta_end","thread":thread}));
-        self.presenter.fold(&json!({"t":"delta_end","thread":thread,"now":now_ms()})).await?;
+        lock_or_recover(&self.live).remove(thread);
+        if self.frames.receiver_count() > 0 {
+            let _ = self.frames.send(json!({"t":"delta_end","thread":thread}));
+        }
+        if !self.presenter.absent() {
+            self.presenter.fold(&json!({"t":"delta_end","thread":thread,"now":now_ms()})).await?;
+        }
         let _ = self.changed.send(self.store.len() as u64);
         Ok(())
     }
     /// The live text of every streaming thread (for a client that joins mid-turn).
     /// The text a thread's agent is streaming now ("" when none): the thread view draws it as the reply being written.
     /// A person's message on its way into `thread` (id, text as the agent gets it, seconds): shown until its own row is logged.
-    pub fn incoming_add(&self, thread: &str, msg: &str, text: &str, at: u64) { self.incoming.lock().unwrap().entry(thread.to_string()).or_default().push((msg.to_string(), text.to_string(), at)); self.bump_views(); }
+    pub fn incoming_add(&self, thread: &str, msg: &str, text: &str, at: u64) { lock_or_recover(&self.incoming).entry(thread.to_string()).or_default().push((msg.to_string(), text.to_string(), at)); self.bump_views(); }
     pub fn incoming_done(&self, thread: &str, msg: &str) {
-        let mut m = self.incoming.lock().unwrap();
+        let mut m = lock_or_recover(&self.incoming);
         if let Some(v) = m.get_mut(thread) { v.retain(|(i, _, _)| i != msg); if v.is_empty() { m.remove(thread); } }
         drop(m); self.bump_views();
     }
-    pub fn incoming(&self, thread: &str) -> Vec<(String, String, u64)> { self.incoming.lock().unwrap().get(thread).cloned().unwrap_or_default() }
-    pub fn live_text(&self, thread: &str) -> String { self.live.lock().unwrap().get(thread).cloned().unwrap_or_default() }
+    pub fn incoming(&self, thread: &str) -> Vec<(String, String, u64)> { lock_or_recover(&self.incoming).get(thread).cloned().unwrap_or_default() }
+    pub fn live_text(&self, thread: &str) -> String { lock_or_recover(&self.live).get(thread).cloned().unwrap_or_default() }
     /// How much text each streaming thread has so far. Streamed text only grows until its stream ends, so a view that drew `n` bytes of a thread is current while this still says `n`.
-    pub fn live_lens(&self) -> Vec<(String, usize)> { self.live.lock().unwrap().iter().map(|(a, b)| (a.clone(), b.len())).collect() }
-    pub fn live_text_len(&self, thread: &str) -> usize { self.live.lock().unwrap().get(thread).map_or(0, String::len) }
-    pub fn live_snapshot(&self) -> Vec<(String, String)> { self.live.lock().unwrap().iter().map(|(a, b)| (a.clone(), b.clone())).collect() }
+    pub fn live_lens(&self) -> Vec<(String, usize)> { lock_or_recover(&self.live).iter().map(|(a, b)| (a.clone(), b.len())).collect() }
+    pub fn live_text_len(&self, thread: &str) -> usize { lock_or_recover(&self.live).get(thread).map_or(0, String::len) }
+    pub fn live_snapshot(&self) -> Vec<(String, String)> { lock_or_recover(&self.live).iter().map(|(a, b)| (a.clone(), b.clone())).collect() }
     /// The `live` frame a joining client gets: every streaming thread's text so far.
     pub fn live_frame(&self) -> Value {
         let mut v = self.live_snapshot(); v.sort();
@@ -840,12 +928,12 @@ impl Hub {
             _ => Some(v),
         }
     }
-    pub fn info_frame(&self) -> Value { let mut i = serde_json::Map::new(); i.insert("pair".into(), json!("")); i.insert("pair.qr".into(), json!("")); for (k, v) in self.extra_info.lock().unwrap().iter() { i.insert(k.clone(), json!(v)); } json!({"t":"info","info":Value::Object(i)}) }
+    pub fn info_frame(&self) -> Value { let mut i = serde_json::Map::new(); i.insert("pair".into(), json!("")); i.insert("pair.qr".into(), json!("")); for (k, v) in lock_or_recover(&self.extra_info).iter() { i.insert(k.clone(), json!(v)); } json!({"t":"info","info":Value::Object(i)}) }
     /// Live module info keys (`hub.offer`, `kicad.update` and `kicad.install` (set once at hub start: a client that joins later has
     /// only this, lane K's clean-box update run), `editor.kicad.*`, `kicad.checks.*`, `kicad.coedit.*`, `browser.tabs.*`) for a joining `view=1` client, without `pair`/`pair.qr` or startup environment noise.
     pub fn view_info_frame(&self) -> Option<Value> {
         let mut i = serde_json::Map::new();
-        for (k, v) in self.extra_info.lock().unwrap().iter() {
+        for (k, v) in lock_or_recover(&self.extra_info).iter() {
             if !v.is_empty() && (k == "hub.offer" || k == "hub.back" || k == crate::settings::provider_notice::INFO_KEY || k == crate::enterprise::policy::INFO_KEY || k == "enterprise.status" || k == "kicad.update" || k == "kicad.install" || k.starts_with("editor.kicad.") || k.starts_with("editor.solidcraft.") || k == "tscircuit.runtime" || k == "solidcraft.runtime" || k == "solidcraft.install" || k == "solidcraft.web" || k == "solidcraft.web.install" || k.starts_with("kicad.reload.") || k.starts_with("kicad.sel.") || k.starts_with("kicad.coedit.") || k.starts_with("kicad.progress.") || k.starts_with("kicad.checks.") || k.starts_with("browser.tabs.") || k.starts_with("drive.")) {
                 i.insert(k.clone(), json!(v));
             }
@@ -871,18 +959,18 @@ impl Hub {
 
     /// One inbound request -> the frames to send back, in order.
     pub async fn request(&self, c: &mut Conn, msg: &Value) -> Vec<Value> {
+        let method = msg.get("m").and_then(Value::as_str).unwrap_or("");
         // a view session that names the accounts wire version may manage accounts (settings/accounts_hub.rs `note_request`)
-        crate::settings::accounts_hub::note_request(&c.gen, c.client, !c.view_id.is_empty() || msg.get("m").and_then(Value::as_str).map_or(false, |m| m.starts_with("view.")), msg);
-        let out = prof_trace!({ let n = bp_prof::intern("rpc", msg.get("m").and_then(Value::as_str).unwrap_or("")); bp_prof::note_site(n, file!(), line!(), module_path!()); n }, self.request_one(c, msg)).await;
+        crate::settings::accounts_hub::note_request(&c.gen, c.client, !c.view_id.is_empty() || method.starts_with("view."), msg);
+        let out = prof_trace!({ let n = bp_prof::intern("rpc", method); bp_prof::note_site(n, file!(), line!(), module_path!()); n }, self.request_one(c, msg)).await;
         // a read sent to a linked machine is answered later (net/rpc.rs pushes it): kept, so it is recorded for the view when it comes (`far_replied`)
-        if out.is_empty() && !c.view_id.is_empty() && matches!(msg.get("m").and_then(Value::as_str).unwrap_or(""), "git.diff" | "git.status" | "git.act" | "git.revert" | "files.dir" | "boards.list" | "history.refs")
+        if out.is_empty() && !c.view_id.is_empty() && matches!(method, "git.diff" | "git.status" | "git.act" | "git.revert" | "files.dir" | "boards.list" | "history.refs")
             && !crate::net::far::params_link(msg.get("p").unwrap_or(&Value::Null)).is_empty() {
             let key = (c.client, msg.get("id").map(Value::to_string).unwrap_or_default());
-            let mut g = FAR_READS.lock().unwrap(); if g.len() > 256 { g.clear(); }
-            g.insert(key, (msg["m"].as_str().unwrap_or("").to_string(), c.view_id.clone(), c.target.clone()));
+            let mut g = lock_or_recover(&FAR_READS); if g.len() > 256 { g.clear(); }
+            g.insert(key, (method.to_string(), c.view_id.clone(), c.target.clone()));
         }
         // the Files tab and its kin are reads of the hub for a hub-drawn view: the policy applies the reply (Fm.reply, Pdf.got, Mech.after ...) on the view's next request
-        let method = msg.get("m").and_then(Value::as_str).unwrap_or("");
         // the intent written: the reply brings the composer back (pages::apply_reads), on the very next view request
         if method == "fab.intent" && !c.view_id.is_empty() { if let Some(r) = out.first().filter(|r| r["t"] == "reply") { crate::session::record_reply_bound(c.client, method, r, &c.view_id, &c.target); } }
         if matches!(method, "files.dir" | "pdf.page" | "mech.list" | "mech.render" | "boards.list" | "history.refs") && !c.view_id.is_empty() {
@@ -896,15 +984,15 @@ impl Hub {
             if let Some(r) = out.first().filter(|r| r["t"] == "reply") { crate::session::record_reply_bound_m(c.client, "history.refs", method, r, &c.view_id, &c.target); }
         }
         // the Settings pages' status reads (secret box, API keys/voice): the policy applies the hub's own answer to the view's Ui (settings::read_of)
-        if !c.view_id.is_empty() { if let (Some(m), Some(id), Some(f)) = (msg.get("m").and_then(Value::as_str), msg.get("id").and_then(Value::as_u64), out.first()) { if let Some((kind, ok, body)) = crate::settings::read_of(m, f) { crate::session::record_read(c.client, &c.view_id, kind, id, ok, body); } } }
+        if !c.view_id.is_empty() && !method.is_empty() { if let (Some(id), Some(f)) = (msg.get("id").and_then(Value::as_u64), out.first()) { if let Some((kind, ok, body)) = crate::settings::read_of(method, f) { crate::session::record_read(c.client, &c.view_id, kind, id, ok, body); } } }
         // the view actor folds the answer of a request its own commands sent (session/actor.rs: @rp.req, @telemetry.req)
-        if !msg.get("m").and_then(Value::as_str).unwrap_or("").starts_with("view.") { if let Some(id) = msg.get("id").and_then(Value::as_u64) { let m = msg.get("m").and_then(Value::as_str).unwrap_or(""); if crate::session::is_job(m) { crate::session::replied_late(c.client, id) } else { crate::session::replied(c.client, id) } } }
+        if !method.starts_with("view.") { if let Some(id) = msg.get("id").and_then(Value::as_u64) { if crate::session::is_job(method) { crate::session::replied_late(c.client, id) } else { crate::session::replied(c.client, id) } } }
         out
     }
     async fn request_one(&self, c: &mut Conn, msg: &Value) -> Vec<Value> { self.request_one_r(c, msg, true).await }
     /// A linked machine answered a read this client's view sent (`request` kept it): recorded as the view's read, as a reply here would be.
     pub fn far_replied(&self, client: u64, frame: &Value) {
-        let Some((m, view, target)) = FAR_READS.lock().unwrap().remove(&(client, frame.get("id").map(Value::to_string).unwrap_or_default())) else { return };
+        let Some((m, view, target)) = lock_or_recover(&FAR_READS).remove(&(client, frame.get("id").map(Value::to_string).unwrap_or_default())) else { return };
         if frame["t"] != "reply" { return }
         if matches!(m.as_str(), "files.dir" | "boards.list" | "history.refs") { crate::session::record_reply(client, &m, frame) } else { crate::session::record_reply_bound_m(client, "history.refs", &m, frame, &view, &target) }
         if let Some(id) = frame.get("id").and_then(Value::as_u64) { crate::session::replied_late(client, id) }
@@ -981,7 +1069,7 @@ impl Hub {
     /// events are the JS hub's first two for it (MessagePosted, TurnQueued); the agent turn is M5.
     async fn turn_start(&self, id: &Value, p: &Value) -> Vec<Value> {
         let (thread, text) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("text").and_then(Value::as_str).unwrap_or(""));
-        if thread.is_empty() || !self.model.read().await.threads.contains_key(thread) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown thread"})] }
+        if thread.is_empty() || !self.model().await.threads.contains_key(thread) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown thread"})] }
         let at = now_ms() / 1000;
         let msg = p.get("msg").and_then(Value::as_str).filter(|m| !m.is_empty()).map(str::to_string).unwrap_or_else(|| format!("m{at}-{}", id.as_u64().unwrap_or(0)));
         // `agentText`: what the agent is told when it differs from what the person sees (the phone data API adds the paths of attached images); `attachments`: their metadata, kept on the message
@@ -1584,5 +1672,113 @@ mod write_tests {
             "MODEL_DISK_LOCKFREE_BENCH: reader_cycles={ops} model_write_avg={avg_ms:.3}ms model_write_max={max_ms:.3}ms"
         );
         assert!(max_ms < 25.0, "model.write() wait spiked to {max_ms:.2}ms during DiskModel page/tail/has_recent_message");
+    }
+
+    #[tokio::test]
+    async fn hub_hardening_poison_recovery_far_reads_cleanup_and_setting_cache_bytes() {
+        // 1. SettingCache overwrite accounting never leaks key length into self.bytes
+        let mut sc = SettingCache::default();
+        let k = "a".repeat(128);
+        let v1 = "v".repeat(256);
+        let v2 = "w".repeat(256);
+        sc.put(k.clone(), 1, v1);
+        let b1 = sc.bytes;
+        for seq in 2..=50u32 {
+            sc.put(k.clone(), seq, v2.clone());
+        }
+        assert_eq!(sc.bytes, b1, "repeated overwrites of same-size value must keep exact byte accounting");
+        assert_eq!(sc.get(&k, 50).as_deref(), Some(v2.as_str()));
+
+        // 2. Poisoned mutex recovery: poisoning extra_info/outboxes/live never panics callers
+        let dir = crate::plat::tmp::dir("hub-poison-recover");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.17.1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::present::NotPorted),
+        ).await.unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = hub.extra_info.lock().unwrap();
+            panic!("simulate panic while holding extra_info");
+        }));
+        assert!(hub.extra_info.is_poisoned());
+        assert!(hub.set_info("test.recovered", "ok").await);
+        assert_eq!(hub.info_now()["test.recovered"], "ok");
+
+        // 3. detach cleans up FAR_READS for that client without wiping other clients
+        {
+            let mut g = lock_or_recover(&FAR_READS);
+            g.insert((99001, "1".into()), ("git.diff".into(), "v1".into(), json!({})));
+            g.insert((99002, "1".into()), ("git.diff".into(), "v2".into(), json!({})));
+        }
+        hub.detach(99001);
+        {
+            let mut g = lock_or_recover(&FAR_READS);
+            assert!(!g.contains_key(&(99001, "1".into())), "detached client's FAR_READS must be removed");
+            assert!(g.remove(&(99002, "1".into())).is_some(), "other client's FAR_READS must stay intact");
+        }
+
+        // 4. Absent presenter skips fold() on commit, live_delta, live_end, set_info
+        hub.live_delta("t1", "hello ").await.unwrap();
+        hub.live_delta("t1", "world").await.unwrap();
+        assert_eq!(hub.live_text("t1"), "hello world");
+        hub.live_end("t1").await.unwrap();
+        assert_eq!(hub.live_text("t1"), "");
+    }
+
+    #[tokio::test]
+    async fn hub_hotpath_rpc_http_push_and_live_delta_bench() {
+        struct DummyRpc(&'static [&'static str]);
+        impl crate::api::RpcHandler for DummyRpc {
+            fn methods(&self) -> &'static [&'static str] { self.0 }
+            fn call<'a>(&'a self, _h: &'a Arc<Hub>, _c: &'a Caller, id: &'a Value, _m: &'a str, _p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
+                let id = id.clone();
+                Box::pin(async move { vec![json!({"t":"reply","id":id,"ok":true})] })
+            }
+        }
+        struct DummyHttp(&'static [&'static str]);
+        impl crate::api::HttpHandler for DummyHttp {
+            fn routes(&self) -> &'static [&'static str] { self.0 }
+            fn call<'a>(&'a self, _h: &'a Arc<Hub>, _r: &'a crate::auth::Req) -> crate::api::Fut<'a, crate::api::HttpReply> {
+                Box::pin(async { crate::api::HttpReply::text("200 OK", "ok") })
+            }
+        }
+        let dir = crate::plat::tmp::dir("hub-hotpath-bench");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.17.1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::present::NotPorted),
+        ).await.unwrap();
+        hub.register_rpc(Arc::new(DummyRpc(&["a.1", "a.2", "a.3", "a.4", "a.5", "b.1", "b.2", "b.3", "target.rpc"])));
+        hub.register_http(Arc::new(DummyHttp(&["/api", "/api/v1", "/files", "/far/rpc", "/auth/pair"])));
+
+        // Verify exact + prefix matching semantics of zero-alloc http_for
+        assert!(hub.http_for("/api/v1/items").is_some());
+        assert!(hub.http_for("/api").is_some());
+        assert!(hub.http_for("/api2/items").is_none());
+        assert!(hub.rpc_for("target.rpc").is_some());
+        assert!(hub.rpc_for("missing.rpc").is_none());
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..10_000 {
+            assert!(hub.rpc_for("target.rpc").is_some());
+            assert!(hub.http_for("/api/v1/items").is_some());
+        }
+        let dispatch_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..5_000 {
+            hub.live_delta("t-stream", "tok ").await.unwrap();
+        }
+        hub.live_end("t-stream").await.unwrap();
+        let stream_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        let frame = json!({"t":"info","info":{"k":"v"}});
+        let t2 = std::time::Instant::now();
+        for _ in 0..10_000 {
+            hub.push_all(&frame);
+        }
+        let push_empty_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+        eprintln!(
+            "HUB_HOTPATH_BENCH: 10k_rpc+http={dispatch_ms:.2}ms 5k_live_delta={stream_ms:.2}ms 10k_push_all_empty={push_empty_ms:.2}ms"
+        );
     }
 }
