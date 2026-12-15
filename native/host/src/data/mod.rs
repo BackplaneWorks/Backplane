@@ -1351,7 +1351,12 @@ impl Subs {
         Value::Object(part)
     }
 
-    fn threads(&self, th: &str) -> Vec<u64> { self.subs.iter().filter(|(_, t)| *t == Topic::Thread(th.into())).map(|(i, _)| *i).collect() }
+    fn watches(&self, th: &str) -> bool {
+        self.subs.iter().any(|(_, t)| matches!(t, Topic::Thread(id) if id == th))
+    }
+    fn threads(&self, th: &str) -> Vec<u64> {
+        self.subs.iter().filter_map(|(i, t)| matches!(t, Topic::Thread(id) if id == th).then_some(*i)).collect()
+    }
     /// the subscriptions to one subagent's view, `(sub, key)` for thread `th`; `key` None: every one of the thread's
     fn sub_views(&self, th: &str, key: Option<&str>) -> Vec<(u64, String)> { self.subs.iter().filter_map(|(i, t)| match t { Topic::Sub(x, k) if x == th && key.map_or(true, |w| w == k) => Some((*i, k.clone())), _ => None }).collect() }
     fn lists(&self) -> Vec<u64> { self.subs.iter().filter(|(_, t)| *t == Topic::Lists).map(|(i, _)| *i).collect() }
@@ -1374,13 +1379,29 @@ async fn post_before(hub: &Hub, th: &str, id: &str, start: usize) -> Option<Valu
     row_entry(r, bot_chat(th))
 }
 
+/// A bot reply belongs to the turn at the subscriber's cursor. Later entries
+/// can fill the entire tail while this socket is catching up.
+async fn bot_turn_before(hub: &Hub, th: &str, start: usize) -> crate::present::thread::Turnk {
+    let snap = {
+        let model = hub.model().await;
+        let ahead = (model.lines as usize).saturating_sub(start);
+        model.tail_ents_snap(th, ahead.saturating_add(48))
+    };
+    let ents = snap.resolve(); // newest first, one-based seq
+    let first = ents.partition_point(|e| e.seq as usize > start);
+    let before = &ents[first..];
+    let rows = crate::model::Model::hydrate_tail(&hub.store, &before[..before.len().min(48)]);
+    crate::present::thread::turn_of(&rows)
+}
+
 /// The pushes for new log lines, for the lists and threads this connection subscribed to.
 async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> Vec<Value> {
     if subs.subs.is_empty() { return vec![] }
+    let lists = subs.lists();
     let mut out = vec![]; let (mut upsert, mut gone, mut projects): (Vec<String>, Vec<String>, Vec<(String, bool)>) = (vec![], vec![], vec![]);
     let (mut worked, mut locks_moved, mut bots_moved): (Vec<String>, bool, bool) = (vec![], false, false); let mut swarms: Vec<String> = vec![];
     // Bot.backend: per bot conversation, whether the turn now being written is the person's (the lines before this batch come from the model)
-    let base = hub.store.len().saturating_sub(lines.len()) as u64; let mut last_in: HashMap<String, crate::present::thread::Turnk> = HashMap::new();
+    let mut last_in: HashMap<String, crate::present::thread::Turnk> = HashMap::new();
     let mut viewed: Vec<(u64, String, String)> = vec![];
     for l in lines {
         let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
@@ -1407,10 +1428,17 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             }
             "SettingSet" if s(&e, "key") == crate::settings::models::FAVORITES_KEY => {
                 let favs = crate::settings::models::parse_favorite_keys(s(&e, "value"));
-                for sub in subs.lists() { out.push(d(sub, "favorites", json!({"favorites": favs}))); }
+                for &sub in &lists { out.push(d(sub, "favorites", json!({"favorites": favs}))); }
             }
             "ProjectCreated" | "ProjectRenamed" => projects.push((s(&e, "id").to_string(), true)),
             "ProjectRemoved" => projects.push((s(&e, "id").to_string(), false)),
+            // List subscribers still get the row below. Keep the stream cursor in sync
+            // across unsubscribe/resubscribe without formatting an unseen entry.
+            "MessagePosted" if !subs.watches(&th) => {
+                if s(&e, "role") == "assistant" {
+                    if let Some(stream) = subs.live.get_mut(&th) { stream.finished(); }
+                }
+            }
             "MessagePosted" => {
                 let (id, role) = (s(&e, "msg"), s(&e, "role"));
                 // as a page has it: a quote's Buy now link ready to open, and the hub's note to the agent marked so no phone shows it
@@ -1426,8 +1454,12 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 if kind == "user" { with_attached(&mut en, &said) }
                 let bot = bot_chat(&th);
                 let backend = bot && {
-                    if !last_in.contains_key(&th) { let rows: Vec<crate::model::Row> = hub.tail(&th, 48).await.into_iter().filter(|r| r.seq <= base).collect(); last_in.insert(th.clone(), crate::present::thread::turn_of(&rows)); }
-                    let t = last_in.get_mut(&th).unwrap(); t.step(id, role, s(&e, "text")) && role == "assistant" && !crate::present::thread::told_row(id)
+                    use std::collections::hash_map::Entry;
+                    let t = match last_in.entry(th.clone()) {
+                        Entry::Occupied(t) => t.into_mut(),
+                        Entry::Vacant(t) => t.insert(bot_turn_before(hub, &th, start).await),
+                    };
+                    t.step(id, role, s(&e, "text")) && role == "assistant" && !crate::present::thread::told_row(id)
                 };
                 if crate::present::thread::hidden(bot, id, role, s(&e, "text")) || backend { en["agentOnly"] = json!(true) }
                 if let Some(a) = e.get("attachments") { en["attachments"] = a.clone() }
@@ -1441,7 +1473,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 if let Some(n) = replaced { en["replaces"] = json!(Streams::id(&th, n)) }
                 if replaced.is_some() || kind != "assistant" || !s(&e, "text").trim().is_empty() { entry = Some(en) }
             }
-            "MessageAttached" if !subs.threads(&th).is_empty() => {
+            "MessageAttached" if subs.watches(&th) => {
                 // This replaces the whole bubble. The post normally travels in this batch, even
                 // for a subscriber that sees it before the send result is cached.
                 let id = s(&e, "msg"); let at = ms(e["at"].as_u64().unwrap_or(0));
@@ -1451,18 +1483,18 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 // Without a whole entry, an image-only replacement would erase the caption.
                 if let Some(en) = &mut entry { en["at"] = json!(at); en["attachments"] = e["attachments"].clone() }
             }
-            "ActivityLogged" => entry = {
+            "ActivityLogged" if subs.watches(&th) => entry = {
                 let (tone, kind, sum) = (s(&e, "tone"), s(&e, "kind"), s(&e, "summary"));
                 if crate::present::thread::snap_line(sum).is_some() { restore_push(hub, &th, s(&e, "act")).await } // the turn's snapshot: no row; its message gains Restore to before this
                 else if tone == "warn" && !noise_shows(hub, &th, s(&e, "act")).await { None } // the same warning again
                 else { act_entry(&th, s(&e, "act"), tone, kind, sum, ms(e["at"].as_u64().unwrap_or(0))) }
             },
-            "AskOpened" => entry = Some(ask_entry_for(hub, &e, None).await),
+            "AskOpened" if subs.watches(&th) => entry = Some(ask_entry_for(hub, &e, None).await),
             // the only alert a phone hears on its socket: what the uberbot's gate let through (push), and its clear
-            "PushSent" => { for sub in subs.lists() { out.push(d(sub, "notify", ext::notify_of(&e))) } }
-            "PushCleared" => { for sub in subs.lists() { out.push(d(sub, "clear", json!({"keys":e["keys"],"badge":e["badge"]}))) } }
+            "PushSent" => { for &sub in &lists { out.push(d(sub, "notify", ext::notify_of(&e))) } }
+            "PushCleared" => { for &sub in &lists { out.push(d(sub, "clear", json!({"keys":e["keys"],"badge":e["badge"]}))) } }
             // the whole ask again, answered (an AskClosed names only the ask: its thread and question come from its AskOpened)
-            "AskClosed" => { let id = s(&e, "id"); entry = Some(match &opened { Some(o) => ask_entry(o, Some(s(&e, "answer"))), None => json!({"id":format!("ask:{id}"),"kind":"ask","text":"","at":ms(e["at"].as_u64().unwrap_or(0)),"ask":{"id":id,"state":"answered","question":"","options":[],"answered":s(&e,"answer")}}) }); }
+            "AskClosed" if subs.watches(&th) => { let id = s(&e, "id"); entry = Some(match &opened { Some(o) => ask_entry(o, Some(s(&e, "answer"))), None => json!({"id":format!("ask:{id}"),"kind":"ask","text":"","at":ms(e["at"].as_u64().unwrap_or(0)),"ask":{"id":id,"state":"answered","question":"","options":[],"answered":s(&e,"answer")}}) }); }
             // an agent asked for a secret, or the ask ended: the phone reads the list again (`secret.asks`). Only a name and a thread: no value ever passes here
             "SettingSet" if s(&e, "key").starts_with("secret.ask.") => {
                 let t: Value = serde_json::from_str(s(&e, "value")).unwrap_or(Value::Null); let at = s(&t, "thread").to_string();
@@ -1471,7 +1503,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             }
             // a message or a room's post was deleted (session/msgdel.rs): an open thread drops the entry; every list hears of the room's (a room has no subscription of its own)
             "MessageDeleted" => { for sub in subs.threads(&th) { out.push(d(sub, "entry.removed", json!({"thread":th,"id":s(&e, "msg")}))) } }
-            "RoomPostDeleted" => { for sub in subs.lists() { out.push(d(sub, "room.post.removed", json!({"room":s(&e, "room"),"id":s(&e, "id")}))) } }
+            "RoomPostDeleted" => { for &sub in &lists { out.push(d(sub, "room.post.removed", json!({"room":s(&e, "room"),"id":s(&e, "id")}))) } }
             "TurnChanged" => { for sub in subs.threads(&th) { out.push(d(sub, "turn", json!({"thread":th,"state":turn_word(s(&e, "state"))}))) }
                 if let Some(r) = swarm_of(&th) { if !swarms.contains(&r) { swarms.push(r) } } },
             // a swarm's board or members moved (docs/SWARM.md): the phone reads `swarm.get {since}` again
@@ -1486,19 +1518,33 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
     for (sub, th, k) in &viewed { let v = hub.sub_view_for(th, k).await;
         match subs.sub_held.get_mut(sub) { Some(held) => { let body = open::sub_parts(th, k, &v, held); if !is_empty_parts(&body) { out.push(d(*sub, "sub.d", body)) } }
             None => out.push(d(*sub, "sub", json!({"thread":th,"key":k,"view":v}))) } }
-    for th in &worked { let subs_now = ext::work_now(hub, th).await; for sub in subs.threads(th) { out.push(d(sub, "work", json!({"thread":th,"subs":subs_now}))) } }
-    if bots_moved { for sub in subs.lists() { out.push(d(sub, "bots", json!({}))) } }
-    if locks_moved { let l = ext::locks_now(hub).await; for sub in subs.lists() { out.push(d(sub, "locks", json!({"locks":l}))) } }
-    for r in &swarms { for sub in subs.lists() { out.push(d(sub, "swarm", json!({"room":r}))) } }
+    for th in &worked {
+        let targets = subs.threads(th);
+        if targets.is_empty() { continue }
+        let subs_now = ext::work_now(hub, th).await;
+        for sub in targets { out.push(d(sub, "work", json!({"thread":th,"subs":subs_now}))) }
+    }
+    if bots_moved { for &sub in &lists { out.push(d(sub, "bots", json!({}))) } }
+    if locks_moved && !lists.is_empty() { let l = ext::locks_now(hub).await; for &sub in &lists { out.push(d(sub, "locks", json!({"locks":l}))) } }
+    for r in &swarms { for &sub in &lists { out.push(d(sub, "swarm", json!({"room":r}))) } }
+    // Only list subscriptions consume project counts. A thread-only connection
+    // can skip the full project snapshot, and unrelated changes need no model read.
+    if lists.is_empty() {
+        upsert.retain(|th| subs.watches(th));
+        gone.retain(|th| subs.watches(th));
+        projects.clear();
+    }
     if upsert.is_empty() && gone.is_empty() && projects.is_empty() { return out }
     let (snaps, moved, projs) = {
         let g = hub.model().await;
         let snaps = ThreadSnap::capture_many(hub.store.path(), &g, upsert.iter().map(String::as_str));
         let mut moved: Vec<String> = vec![];
-        for th in upsert.iter() {
-            if let Some(t) = g.threads.get(th) {
-                if !projects.iter().any(|(i, _)| *i == t.project) && !moved.contains(&t.project) {
-                    moved.push(t.project.clone());
+        if !lists.is_empty() {
+            for th in &upsert {
+                if let Some(t) = g.threads.get(th) {
+                    if !projects.iter().any(|(i, _)| *i == t.project) && !moved.contains(&t.project) {
+                        moved.push(t.project.clone());
+                    }
                 }
             }
         }
@@ -1513,14 +1559,14 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
     let asks = open_ask_counts(hub);
     for th in &upsert { if let Some(s) = snaps.get(th) {
         let t = thread_json_from_snap(hub, th, s, &asks);
-        let targets: Vec<u64> = if run_hidden(th) { subs.threads(th) } else { subs.lists().into_iter().chain(subs.threads(th)).collect() };
+        let targets: Vec<u64> = if run_hidden(th) { subs.threads(th) } else { lists.iter().copied().chain(subs.threads(th)).collect() };
         for sub in targets { out.push(d(sub, "thread", json!({"thread":t}))) }
     } }
     // pushed only when a count moved (a message in a thread leaves them as they were)
     for pid in &moved { if let Some(pj) = merged_row(hub, &projs, &asks, pid) { let key = (pj["threadCount"].as_u64().unwrap_or(0), pj["settledCount"].as_u64().unwrap_or(0));
-        if subs.counts.insert(pid.clone(), key) != Some(key) { for sub in subs.lists() { out.push(d(sub, "project", json!({"project":pj}))) } } } }
-    for th in &gone { for sub in subs.lists().into_iter().chain(subs.threads(th)) { out.push(d(sub, "thread.removed", json!({"id":th}))) } }
-    for (id, alive) in &projects { for sub in subs.lists() { match alive.then(|| merged_row(hub, &projs, &asks, id)).flatten() { Some(p) => out.push(d(sub, "project", json!({"project":p}))), None => out.push(d(sub, "project.removed", json!({"id":id}))) } } }
+        if subs.counts.insert(pid.clone(), key) != Some(key) { for &sub in &lists { out.push(d(sub, "project", json!({"project":pj}))) } } } }
+    for th in &gone { for sub in lists.iter().copied().chain(subs.threads(th)) { out.push(d(sub, "thread.removed", json!({"id":th}))) } }
+    for (id, alive) in &projects { for &sub in &lists { match alive.then(|| merged_row(hub, &projs, &asks, id)).flatten() { Some(p) => out.push(d(sub, "project", json!({"project":p}))), None => out.push(d(sub, "project.removed", json!({"id":id}))) } } }
     out
 }
 /// The pushes for the linked machines' threads, which no log line of this hub announces: their mirrors are read again every few seconds, and what moved is pushed
@@ -1761,6 +1807,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     // Subscribe before taking the hello snapshot so live notice/log changes during setup are never missed.
     let (mut changes, mut frames) = (hub.changed.subscribe(), hub.frames.subscribe());
     let mut seen = hub.store.len();
+    let mut catching_up = false;
     let (hub_offer, notice, migrating) = if browser.is_some() {
         (String::new(), Value::Null, Value::Null)
     } else {
@@ -1875,12 +1922,15 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&r, json_mode)).await? { return Ok(()) }
                 }
             }
-            n = changes.recv() => {
+            // A backlog belongs to this socket. Re-enter select between pages so
+            // inbound requests and heartbeats can run without waking every client.
+            n = async { if catching_up { Ok(0) } else { changes.recv().await } } => {
                 if let Err(tokio::sync::broadcast::error::RecvError::Closed) = n { return Ok(()) }
                 let len = hub.store.len();
                 let mut sent = false;
                 if len > seen {
-                    let lines = hub.store.range(seen, len.min(seen + 2000)).unwrap_or_default();
+                    let lines = hub.store.range(seen, len.min(seen + 2000))?;
+                    anyhow::ensure!(!lines.is_empty(), "data log made no progress at {seen} of {len}");
                     let pushes = deltas(&hub, seen, &lines, &mut subs).await;
                     seen += lines.len();
                     let inv_changed = lines.iter().any(|l| l.contains("\"accounts.inventory\""));
@@ -1916,7 +1966,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                         if !browser_alive(&hub, reg, device_id, conn.client, false).await { let _ = tx.send(Message::Close(None)).await; return Ok(()) }
                     }
                 }
-                if len > seen { let _ = hub.changed.send(len as u64); } // (more than one pass: wake again)
+                catching_up = len > seen;
             }
             f = frames.recv() => {
                 if let Ok(f) = f {
