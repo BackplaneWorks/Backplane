@@ -6311,6 +6311,11 @@ web.browser.empty	No browser page yet. An agent opens one when it needs the web.
 web.browser.unavailable	Browser screen unavailable. Check hub connection and retry.	ブラウザ画面を表示できません。ハブの接続を確認して再試行してください。	Pantalla no disponible. Comprueba la conexión al hub y vuelve a intentarlo.
 web.browser.interrupted	Hub connection interrupted — waiting to reconnect…	ハブとの接続が切れました。再接続を待っています…	Se interrumpió la conexión al hub. Esperando para reconectar…
 web.browser.dismiss	Dismiss download	ダウンロードの通知を閉じる	Ocultar descarga
+gpui.plot.ctx.send.item	Send {target} to chat…	{target} をチャットに送る…	Enviar {target} al chat…
+gpui.plot.ctx.reroute.net	Ask AI to reroute {net}…	AIに {net} の再配線を依頼…	Pedir a la IA reenrutar {net}…
+gpui.plot.ctx.send.region	Send visible area to chat…	表示範囲をチャットに送る…	Enviar área visible al chat…
+gpui.plot.ctx.copy.info	Copy location & info	位置と情報をコピー	Copiar ubicación e info
+gpui.kicad.unattached	KiCad started, but its window could not attach into this pane (the hub and Backplane may be running on different Windows desktops or privilege levels). Open KiCad as a separate app, or restart Backplane normally.	KiCad は起動しましたが、ウィンドウをこのペインに組み込めませんでした（ハブと Backplane が異なる Windows デスクトップまたは権限レベルで実行されている可能性があります）。KiCad を別アプリとして開くか、Backplane を通常どおり再起動してください。	KiCad se inició, pero su ventana no pudo acoplarse a este panel (el hub y Backplane pueden ejecutarse en distintos escritorios o niveles de privilegio de Windows). Abre KiCad como aplicación separada o reinicia Backplane normalmente.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -10197,4 +10202,10 @@ web.browser.dismiss	Dismiss download	ダウンロードの通知を閉じる	Ocu
 
     /// mobile.handoff.moved = ‹ Moved from {machine} · {title}
     static func mobile_handoff_moved(machine: String, title: String) -> String { f("mobile.handoff.moved", ["machine": machine, "title": title]) }
+
+    /// gpui.plot.ctx.send.item = Send {target} to chat…
+    static func gpui_plot_ctx_send_item(target: String) -> String { f("gpui.plot.ctx.send.item", ["target": target]) }
+
+    /// gpui.plot.ctx.reroute.net = Ask AI to reroute {net}…
+    static func gpui_plot_ctx_reroute_net(net: String) -> String { f("gpui.plot.ctx.reroute.net", ["net": net]) }
 }

@@ -897,67 +897,67 @@ pub fn format_plot_chat_context(
     view_mm: [f32; 4],
     region_only: bool,
 ) -> String {
-    let kind_name = if is_schematic { "Schematic" } else { "PCB" };
-    let subject = if region_only || card.is_none() { "Region" } else { "Selection" };
+    let kind_name = if is_schematic { "Schematic" } else { "PCB" }; // i18n-ok: structured agent prompt context
+    let subject = if region_only || card.is_none() { "Region" } else { "Selection" }; // i18n-ok: structured agent prompt context
     let head = if file.is_empty() {
-        format!("{kind_name} {subject}:")
+        format!("{kind_name} {subject}:") // i18n-ok: structured agent prompt context
     } else {
-        format!("{kind_name} {subject} ({file}):")
+        format!("{kind_name} {subject} ({file}):") // i18n-ok: structured agent prompt context
     };
     let mut lines = vec![head];
     if !region_only {
         if let Some(c) = card {
             if !c.title.trim().is_empty() {
-                lines.push(format!("- Item: {}", c.title.trim()));
+                lines.push(format!("- Item: {}", c.title.trim())); // i18n-ok: structured agent prompt context
             }
             for (k, v) in &c.rows {
                 let (k, v) = (k.trim(), v.trim());
                 if k.is_empty() || v.is_empty() { continue }
                 let label = match k {
-                    "net" => "Net",
-                    "layer" => "Layer",
-                    "width" => "Width",
-                    "size" => "Size",
-                    "drill" => "Drill",
-                    "ref" => "Ref",
-                    "symbol" => "Symbol",
-                    "pin" => "Pin",
-                    "value" => "Value",
-                    "footprint" => "Footprint",
-                    "type" => "Type",
+                    "net" => "Net", // i18n-ok: structured agent prompt context
+                    "layer" => "Layer", // i18n-ok: structured agent prompt context
+                    "width" => "Width", // i18n-ok: structured agent prompt context
+                    "size" => "Size", // i18n-ok: structured agent prompt context
+                    "drill" => "Drill", // i18n-ok: structured agent prompt context
+                    "ref" => "Ref", // i18n-ok: structured agent prompt context
+                    "symbol" => "Symbol", // i18n-ok: structured agent prompt context
+                    "pin" => "Pin", // i18n-ok: structured agent prompt context
+                    "value" => "Value", // i18n-ok: structured agent prompt context
+                    "footprint" => "Footprint", // i18n-ok: structured agent prompt context
+                    "type" => "Type", // i18n-ok: structured agent prompt context
                     _ => k,
                 };
                 let needs_mm = matches!(k, "width" | "size" | "drill") && v.parse::<f64>().is_ok();
-                lines.push(if needs_mm { format!("- {label}: {v} mm") } else { format!("- {label}: {v}") });
+                lines.push(if needs_mm { format!("- {label}: {v} mm") } else { format!("- {label}: {v}") }); // i18n-ok: structured agent prompt context
             }
         }
         if let Some(p) = pick {
             if p.kind == 1 && p.pts.len() >= 4 {
                 let (x0, y0) = (p.pts[0] / 1000.0, p.pts[1] / 1000.0);
                 let (x1, y1) = (p.pts[p.pts.len() - 2] / 1000.0, p.pts[p.pts.len() - 1] / 1000.0);
-                lines.push(format!("- Segment: ({x0:.2}, {y0:.2}) -> ({x1:.2}, {y1:.2}) mm (clicked {:.2}, {:.2} mm)", click_mm.0, click_mm.1));
+                lines.push(format!("- Segment: ({x0:.2}, {y0:.2}) -> ({x1:.2}, {y1:.2}) mm (clicked {:.2}, {:.2} mm)", click_mm.0, click_mm.1)); // i18n-ok: structured agent prompt context
             } else if p.kind == 2 && p.pts.len() >= 2 {
-                lines.push(format!("- Position: ({:.2}, {:.2}) mm", p.pts[0] / 1000.0, p.pts[1] / 1000.0));
+                lines.push(format!("- Position: ({:.2}, {:.2}) mm", p.pts[0] / 1000.0, p.pts[1] / 1000.0)); // i18n-ok: structured agent prompt context
             } else {
-                lines.push(format!("- Clicked: ({:.2}, {:.2}) mm", click_mm.0, click_mm.1));
+                lines.push(format!("- Clicked: ({:.2}, {:.2}) mm", click_mm.0, click_mm.1)); // i18n-ok: structured agent prompt context
             }
         } else {
-            lines.push(format!("- Clicked: ({:.2}, {:.2}) mm", click_mm.0, click_mm.1));
+            lines.push(format!("- Clicked: ({:.2}, {:.2}) mm", click_mm.0, click_mm.1)); // i18n-ok: structured agent prompt context
         }
     } else {
         if let Some(c) = card {
             if let Some(net) = c.rows.iter().find(|r| r.0 == "net").map(|r| r.1.as_str()).filter(|s| !s.is_empty()) {
-                lines.push(format!("- Selected net: {net}"));
+                lines.push(format!("- Selected net: {net}")); // i18n-ok: structured agent prompt context
             }
             if let Some(r) = c.rows.iter().find(|r| r.0 == "ref" || r.0 == "symbol").map(|r| r.1.as_str()).filter(|s| !s.is_empty()) {
-                lines.push(format!("- Selected ref: {r}"));
+                lines.push(format!("- Selected ref: {r}")); // i18n-ok: structured agent prompt context
             }
         }
-        lines.push(format!("- Clicked: ({:.2}, {:.2}) mm", click_mm.0, click_mm.1));
+        lines.push(format!("- Clicked: ({:.2}, {:.2}) mm", click_mm.0, click_mm.1)); // i18n-ok: structured agent prompt context
     }
     let (vx0, vx1) = (view_mm[0].min(view_mm[2]), view_mm[0].max(view_mm[2]));
     let (vy0, vy1) = (view_mm[1].min(view_mm[3]), view_mm[1].max(view_mm[3]));
-    lines.push(format!("- View region: x=[{vx0:.2}, {vx1:.2}] mm, y=[{vy0:.2}, {vy1:.2}] mm"));
+    lines.push(format!("- View region: x=[{vx0:.2}, {vx1:.2}] mm, y=[{vy0:.2}, {vy1:.2}] mm")); // i18n-ok: structured agent prompt context
     lines.join("\n")
 }
 
@@ -976,23 +976,23 @@ pub fn plot_ctx_menu_items(
         let net = c.rows.iter().find(|r| r.0 == "net").map(|r| r.1.trim()).filter(|s| !s.is_empty());
         let rref = c.rows.iter().find(|r| r.0 == "ref" || r.0 == "symbol").map(|r| r.1.trim()).filter(|s| !s.is_empty());
         let target = match (c.title.trim(), net, rref) {
-            (t, Some(n), Some(r)) if !t.is_empty() => format!("{t} ({r} · {n})"),
+            (t, Some(n), Some(r)) if !t.is_empty() => format!("{t} ({r} · {n})"), // i18n-ok: technical designator/net identifier
             (t, Some(n), None) if !t.is_empty() => format!("{t} ({n})"),
             (t, None, Some(r)) if !t.is_empty() => format!("{t} ({r})"),
             (t, _, _) if !t.is_empty() => t.to_string(),
             _ => "selection".into(),
         };
-        items.push(super::ctxmenu::item(&format!("Send {target} to chat\u{2026}"), super::ctxmenu::LOCAL_ASK_AI, &full_ctx, false));
+        items.push(super::ctxmenu::item(&crate::i18n::tf("gpui.plot.ctx.send.item", &[("target", target.as_str().into())]), super::ctxmenu::LOCAL_ASK_AI, &full_ctx, false));
         if !is_schematic {
             if let Some(n) = net {
-                let prompt = format!("{full_ctx}\nPlease rip up and cleanly reroute net {n} around this area:");
-                items.push(super::ctxmenu::item(&format!("Ask AI to reroute {n}\u{2026}"), super::ctxmenu::LOCAL_ASK_AI, &prompt, false));
+                let prompt = format!("{full_ctx}\nPlease rip up and cleanly reroute net {n} around this area:"); // i18n-ok: prompt sent to agent
+                items.push(super::ctxmenu::item(&crate::i18n::tf("gpui.plot.ctx.reroute.net", &[("net", n.into())]), super::ctxmenu::LOCAL_ASK_AI, &prompt, false));
             }
         }
     }
     let region_ctx = format_plot_chat_context(is_schematic, file, card, pick, click_mm, view_mm, true);
-    items.push(super::ctxmenu::item("Send visible area to chat\u{2026}", super::ctxmenu::LOCAL_ASK_AI, &region_ctx, false));
-    items.push(super::ctxmenu::item("Copy location & info", super::ctxmenu::LOCAL_COPY, &full_ctx, false));
+    items.push(super::ctxmenu::item(&crate::i18n::t("gpui.plot.ctx.send.region"), super::ctxmenu::LOCAL_ASK_AI, &region_ctx, false));
+    items.push(super::ctxmenu::item(&crate::i18n::t("gpui.plot.ctx.copy.info"), super::ctxmenu::LOCAL_COPY, &full_ctx, false));
     items
 }
 

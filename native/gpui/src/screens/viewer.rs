@@ -611,9 +611,9 @@ pub const BOARDS_ROOM: f32 = 266.0;
 /// Explicit two-segment `[ Viewer | KiCad ]` mode switcher so the user always sees both modes and which one is active
 /// (instead of a single button whose label flipped from "Open in KiCad" to "View"). Preserves `ui:Edit` and `ui:View` probe IDs.
 pub(crate) fn kicad_mode_labels(editing: bool, pending: bool) -> (&'static str, &'static str, &'static str) {
-    let kicad = if !editing && pending { "Opening…" } else { "KiCad" };
+    let kicad = if !editing && pending { "Opening…" } else { "KiCad" }; // i18n-ok: translated via trs() at call site
     let log_kind = if editing { "view" } else if pending { "opening" } else { "edit" };
-    ("Viewer", kicad, log_kind)
+    ("Viewer", kicad, log_kind) // i18n-ok: translated via trs() at call site
 }
 
 fn kicad_mode_switcher(cx: &mut Context<Backplane>, light: bool, editing: bool, pending: bool) -> AnyElement {
