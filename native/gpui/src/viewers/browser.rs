@@ -488,6 +488,7 @@ impl Bar {
             NewTab => { self.toolbar("tabs", serde_json::json!({"new": true})); self.text.clear(); self.edit = true; self.fresh = false; window.focus(&self.bar_focus); }
             Select(id) => self.toolbar("tabs", serde_json::json!({"selectId": id})), Close(id) => self.toolbar("tabs", serde_json::json!({"closeId": id})),
             FocusBar => { window.focus(&self.bar_focus); self.text = self.url.clone(); self.edit = true; self.fresh = true; }
+            TakeOver => { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); }
             HandBack => { self.taken = false; self.rpc(serde_json::json!({"bot": self.owner, "op": "handback"})); }
         }
     }
@@ -553,7 +554,7 @@ impl Bar {
         let focused = self.bar_focus.is_focused(window); let bounds = self.bounds.clone();
         let tabs: Vec<chrome::TabView> = self.tabs.iter().map(|(id, title, url, on)| chrome::TabView { id: id.clone(), title: title.clone(), url: url.clone(), active: *on }).collect();
         let value = if focused && self.edit { self.text.clone() } else { self.url.clone() };
-        let (strip, chrome) = chrome::render(owner, &tabs, chrome::NavIn { light, value, focused, taken: self.taken && !self.offline, have: !self.tabs.is_empty(), loading: false, can_back: !self.offline, can_forward: !self.offline, bar_focus: &self.bar_focus }, cx,
+        let (header, strip) = chrome::render(owner, &tabs, chrome::NavIn { light, value, focused, taken: self.taken && !self.offline, have: !self.tabs.is_empty() && !self.offline, loading: false, can_back: !self.offline, can_forward: !self.offline, bar_focus: &self.bar_focus }, window, cx,
             |this: &mut BrowserPage, a, w, cx| { this.bar.act(a, w); cx.notify(); }, |this, e, w, cx| { this.bar.key(e, w, cx); cx.notify(); });
         let view = div().id("browser-frame").flex_1().relative().overflow_hidden().track_focus(&self.focus).key_context("BrowserView")
             .child(canvas(move |b, _, _| { *bounds.lock().unwrap() = Some(b); b }, |_, _, _, _| {}).absolute().size_full())
@@ -597,7 +598,7 @@ impl Bar {
             }))
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| { let dy = match e.delta { ScrollDelta::Pixels(p) => -f32::from(p.y), ScrollDelta::Lines(l) => -l.y * 40.0 }; let dx = match e.delta { ScrollDelta::Pixels(p) => -f32::from(p.x), ScrollDelta::Lines(l) => -l.x * 40.0 }; this.bar.input(serde_json::json!({"op": "scroll", "dx": dx, "dy": dy})); }))
             .key_context("Viewer").on_key_down(cx.listener(|this, e, w, cx| this.bar.key(e, w, cx)));
-        div().size_full().flex().flex_col().bg(c("bg")).child(strip).child(chrome).child(crate::screens::viewer::main_body(view)).into_any_element()
+        div().size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).child(crate::screens::viewer::main_body(view)).into_any_element()
     }
 }
 

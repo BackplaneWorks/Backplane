@@ -311,6 +311,7 @@ impl CefPage {
             Select(i) => { if let Ok(i) = i.parse::<usize>() { if i < self.tabs.len() { self.active = i; self.image = None; if let Some(t) = self.tab() { t.hidden(false); t.resize(1, 1, 1.0); } } } cx.notify(); }
             Close(i) => { if let Some(t) = i.parse::<usize>().ok().and_then(|i| self.tabs.get(i)) { t.close(); } }
             FocusBar => { window.focus(&self.bar_focus); self.bar_edit = true; self.bar_text = self.tab().map(|t| t.st.lock().unwrap().url.clone()).unwrap_or_default(); self.fresh = true; cx.notify(); }
+            TakeOver => { self.take_over(); cx.notify(); }
             HandBack => self.hand_back(cx),
         }
     }
@@ -410,18 +411,18 @@ impl Render for CefPage {
         let tabs: Vec<super::chrome::TabView> = self.tabs.iter().enumerate().map(|(i, t)| { let st = t.st.lock().unwrap(); super::chrome::TabView { id: i.to_string(), title: st.title.clone(), url: st.url.clone(), active: i == self.active } }).collect();
         let cur_url = self.tab().map(|t| t.st.lock().unwrap().url.clone()).unwrap_or_default();
         let value = if bar_focused && self.bar_edit { self.bar_text.clone() } else if cur_url == "about:blank" { String::new() } else { cur_url };
-        let (strip, chrome) = super::chrome::render(self.header_owner.as_ref(), &tabs, super::chrome::NavIn { light: self.light, value, focused: bar_focused, taken: self.taken, have: !self.tabs.is_empty(), loading, can_back: back, can_forward: fwd, bar_focus: &self.bar_focus }, cx,
+        let (header, strip) = super::chrome::render(self.header_owner.as_ref(), &tabs, super::chrome::NavIn { light: self.light, value, focused: bar_focused, taken: self.taken, have: !self.tabs.is_empty(), loading, can_back: back, can_forward: fwd, bar_focus: &self.bar_focus }, window, cx,
             |this: &mut CefPage, a, w, cx| this.act(a, w, cx), |this, e, w, cx| this.key_down(e, w, cx));
         let c = |n: &str| crate::theme::color(self.light, n);
-        // windowed: nothing gpui draws shows over Chromium's window, so the load error and the download line go at the end of the tab strip
-        // (never in a row of their own: the page would move whenever one appeared)
-        let strip = if windowed && (!err.is_empty() || !status.is_empty()) {
-            div().flex().flex_row().items_center().bg(c("panel")).child(div().flex_1().min_w_0().child(strip))
-                .child(div().flex_none().max_w(px(360.)).overflow_hidden().whitespace_nowrap().px_2().text_size(crate::scale::tpx(12.))
-                    .text_color(if err.is_empty() { rgb(0xd7dbe3) } else { rgb(0xf06a6a) }).child(crate::i18n::trs(if err.is_empty() { &status } else { &err }))).into_any_element()
-        } else { strip };
-        div().id("cef-page").size_full().flex().flex_col().bg(c("bg")).child(strip).child(chrome)
-
+        // A native Chromium child covers overlays. Never shrink the address
+        // or push handoff out of reach for a long download/error message.
+        let notice = (windowed && (!err.is_empty() || !status.is_empty())).then(|| {
+            let text = crate::i18n::trs(if err.is_empty() { &status } else { &err });
+            div().id("cef-notice").flex_none().min_w_0().bg(c("panel")).px_2().text_size(crate::scale::tpx(12.))
+                .overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c(if err.is_empty() { "text" } else { "bad" }))
+                .tooltip(crate::keys::tip_raw(&text, "", self.light)).child(text)
+        });
+        div().id("cef-page").size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).children(notice)
             .child(div().id("cef-view").flex_1().relative().overflow_hidden().cursor(cursor_of(cursor)).track_focus(&focus).key_context("CefPage")
                 .child(canvas(move |b, window, _| {
                     *bounds.lock().unwrap() = Some(b);

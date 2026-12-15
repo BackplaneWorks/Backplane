@@ -29,7 +29,7 @@ TOOL_ORDER = {
     "split": ["?boards-btn", "split-pick-sch", "split-pick-pcb", "split-pick-3d", "?split-probe"],
     "3d": ["?boards-btn", "solid-fit", "solid-iso", "solid-top", "solid-bottom", "solid-front", "solid-right", "solid-back", "solid-left", "solid-snap", "?solid-probe-clear"],
     "mech": ["mech-refresh", "solid-fit", "solid-iso", "solid-top", "solid-bottom", "solid-front", "solid-right", "solid-back", "solid-left", "solid-snap", "?solid-probe-clear"],
-    "browser": ["br-back", "br-fwd", "br-reload", "br-url", "?br-hand"],
+    "browser": ["br-back", "br-fwd", "br-reload", "br-url", "?br-take", "?br-hand"],
     "diff": ["git-commit_push", "git-commit_push_pr", "revert-ask"],
     "review": ["rv-0", "rv-1", "rv-2", "rv-3"],
     "files": ["fm-up", "fm-new", "fm-upload", "fm-zip"],
@@ -221,6 +221,12 @@ def measure(image, shot, title, size, crop):
     identity, tools, close = rects
     checks["identity_painted"] = bool(identity and contains(bounds, identity) and label in labels
                                       and identity_pixels(image, identity, label, height))
+    if page == "browser" and size == "minimum":
+        # The compact browser uses its address as identity. A menu-only
+        # address, a blank field or a sliver too small to read must fail.
+        address = probes.get("pane-tool:browser:br-url")
+        checks["identity_painted"] = bool(address and address["w"] >= 110
+            and contains(bounds, box(address)) and painted(image, box(address)))
     checks["close_painted"] = bool(close and contains(bounds, close) and close_pixels(image, close))
     checks["order"] = bool(all(rects) and identity[2] <= tools[0] <= tools[2] <= close[0]
                            and bounds[1] <= tools[1] <= tools[3] <= bounds[3])
