@@ -60,22 +60,56 @@ pub enum ComposerEvent {
     Recall(i32),
 }
 
+fn floor_char_boundary(s: &str, i: usize) -> usize {
+    let mut o = i.min(s.len());
+    while o > 0 && !s.is_char_boundary(o) { o -= 1; }
+    o
+}
+fn caret_line_of(text: &str, head: usize) -> usize {
+    text.as_bytes()[..head.min(text.len())].iter().filter(|&&b| b == b'\n').count()
+}
+fn row_for_offset(rows: &[Row], offset: usize) -> Option<&Row> {
+    let idx = rows.partition_point(|r| r.start <= offset);
+    idx.checked_sub(1).and_then(|i| rows.get(i))
+}
 /// The draft's pills (its reference words: `@bot`, `>thread`, `$skill`...): each one's place in the text and the colours of its sigil and of the rest of
 /// the word (the pill's box is painted behind the text, in prepaint).
 #[derive(Clone, Default)]
 pub struct Chips { pub pills: Vec<(Range<usize>, gpui::Hsla, gpui::Hsla)> }
 /// The runs of one logical line that starts at `start` of the text: a pill's sigil and the rest of its word in their colours, everything else as `base`.
+/// `pills` must be sorted by `r.start`; `cursor` advances monotonically across lines so shaping a multi-line file is O(lines + spans) instead of O(lines * spans).
 /// Colours only: the layout measures the same line with no pills and must find the same widths.
-fn chip_runs(line: &str, start: usize, base: &TextRun, chips: &Chips) -> Vec<TextRun> {
-    let mut spans: Vec<(usize, usize, gpui::Hsla)> = vec![];
-    for (r, mark, name) in &chips.pills {
-        if r.start >= start && r.end <= start + line.len() && !r.is_empty() && (r.len() > 1 || mark == name) { let a = r.start - start; let cut = line[a..].chars().next().map_or(1, char::len_utf8); spans.push((a, a + cut, *mark)); spans.push((a + cut, r.end - start, *name)); }
+fn chip_runs(line: &str, start: usize, base: &TextRun, pills: &[(Range<usize>, gpui::Hsla, gpui::Hsla)], cursor: &mut usize) -> Vec<TextRun> {
+    let line_end = start.saturating_add(line.len());
+    while *cursor < pills.len() && pills[*cursor].0.end <= start { *cursor += 1; }
+    let mut spans: Vec<(usize, usize, gpui::Hsla)> = Vec::new();
+    let mut idx = *cursor;
+    while idx < pills.len() {
+        let (r, mark, name) = &pills[idx];
+        if r.start >= line_end { break; }
+        idx += 1;
+        if r.start >= start && r.end <= line_end && !r.is_empty() && (r.len() > 1 || mark == name) {
+            let a = r.start - start;
+            let b = r.end - start;
+            if !line.is_char_boundary(a) || !line.is_char_boundary(b) || a >= b { continue; }
+            if mark == name {
+                spans.push((a, b, *mark));
+            } else {
+                let cut = line[a..b].chars().next().map_or(0, char::len_utf8);
+                let mid = (a + cut).min(b);
+                if mid > a { spans.push((a, mid, *mark)); }
+                if b > mid { spans.push((mid, b, *name)); }
+            }
+        }
     }
-    spans.sort_by_key(|s| s.0);
-    let (mut runs, mut at) = (vec![], 0);
+    if spans.is_empty() { return vec![TextRun { len: line.len(), ..base.clone() }]; }
+    let (mut runs, mut at) = (Vec::with_capacity(spans.len() * 2 + 1), 0usize);
     for (i, e, color) in spans {
+        let i = i.max(at);
+        if e <= i { continue; }
         if i > at { runs.push(TextRun { len: i - at, ..base.clone() }); }
-        runs.push(TextRun { len: e - i, color, ..base.clone() }); at = e;
+        runs.push(TextRun { len: e - i, color, ..base.clone() });
+        at = e;
     }
     if at < line.len() { runs.push(TextRun { len: line.len() - at, ..base.clone() }); }
     if runs.is_empty() { runs.push(TextRun { len: line.len(), ..base.clone() }); }
@@ -97,11 +131,20 @@ impl Row {
 
 /// Shape every logical line of `text` for `width`, with the input method's composition underlined.
 fn shape_rows(window: &mut Window, text: &str, base: &TextRun, marked: Option<&Range<usize>>, font_size: Pixels, width: Option<Pixels>, lh: Pixels, chips: &Chips) -> Vec<Row> {
-    let (mut rows, mut start, mut top) = (Vec::new(), 0usize, px(0.));
+    let sorted_storage;
+    let pills: &[(Range<usize>, gpui::Hsla, gpui::Hsla)] = if chips.pills.windows(2).all(|w| w[0].0.start <= w[1].0.start) {
+        &chips.pills
+    } else {
+        let mut v = chips.pills.clone();
+        v.sort_by_key(|(r, _, _)| r.start);
+        sorted_storage = v;
+        &sorted_storage
+    };
+    let (mut rows, mut start, mut top, mut pill_cursor) = (Vec::new(), 0usize, px(0.), 0usize);
     for l in text.split('\n') {
         let line = if l.is_empty() { None } else {
             let m = marked.and_then(|m| { let (a, b) = (m.start.max(start), m.end.min(start + l.len())); (a < b).then(|| a - start..b - start) });
-            let runs = if m.is_none() && !chips.pills.is_empty() { chip_runs(l, start, base, chips) } else { runs_for(l.len(), base, m.as_ref()) };
+            let runs = if m.is_none() && !pills.is_empty() { chip_runs(l, start, base, pills, &mut pill_cursor) } else { runs_for(l.len(), base, m.as_ref()) };
             window.text_system().shape_text(SharedString::from(l.to_string()), font_size, &runs, width, None).ok().and_then(|v| v.into_iter().next())
         };
         let row = Row { start, len: l.len(), top, line };
@@ -199,13 +242,15 @@ impl Composer {
     pub fn drop_selection(&mut self, cx: &mut Context<Self>) { self.elsewhere = true; if !self.ed.selection().is_empty() { let h = self.ed.head(); self.ed.set_selection(h..h); cx.notify(); } }
     /// Insert a selected excerpt formatted as a Markdown blockquote at the caret/selection as one undoable edit.
     pub fn insert_quote(&mut self, selected: &str, cx: &mut Context<Self>) {
-        let start = self.ed.selection().start;
-        let ins = format_quote_insert(&self.ed.text()[..start], selected);
+        let t = self.ed.text();
+        let start = floor_char_boundary(t, self.ed.selection().start);
+        let ins = format_quote_insert(&t[..start], selected);
         if !ins.is_empty() { self.edit(cx, |e| e.insert(&ins)); }
     }
     pub fn insert_context(&mut self, context: &str, cx: &mut Context<Self>) {
-        let start = self.ed.selection().start;
-        let ins = format_context_insert(&self.ed.text()[..start], context);
+        let t = self.ed.text();
+        let start = floor_char_boundary(t, self.ed.selection().start);
+        let ins = format_context_insert(&t[..start], context);
         if !ins.is_empty() { self.edit(cx, |e| e.insert(&ins)); }
     }
     /// For the right-click menu: (a selection that may be cut or copied, any text to select).
@@ -295,27 +340,26 @@ impl Composer {
     fn vertical(&mut self, dir: i32, extend: bool, cx: &mut Context<Self>) {
         let at = self.point_of(self.ed.head());
         let target = at.map(|p| point(p.x, p.y + self.line_height * (dir as f32 + 0.5) - self.line_height * 0.5));
-        match target {
-            Some(t) if self.index_at_local(t).is_some() => {
-                let i = self.index_at_local(t).unwrap();
-                // at the first or last row the key goes to the document edge, as in a textarea; below the last row the hit test gives 0, not a place on that row
-                let below = self.rows.last().map_or(false, |r| t.y >= r.top + r.height(self.line_height));
-                let to = if dir < 0 && t.y < px(0.) { 0 } else if dir > 0 && (below || i == self.ed.head()) { self.ed.text().len() } else { i };
-                self.edit(cx, |e| e.place(to, extend));
-            }
-            _ => self.edit(cx, |e| if dir < 0 { e.up(extend) } else { e.down(extend) }),
+        if let Some((t, i)) = target.and_then(|t| self.index_at_local(t).map(|i| (t, i))) {
+            // at the first or last row the key goes to the document edge, as in a textarea; below the last row the hit test gives 0, not a place on that row
+            let below = self.rows.last().map_or(false, |r| t.y >= r.top + r.height(self.line_height));
+            let to = if dir < 0 && t.y < px(0.) { 0 } else if dir > 0 && (below || i == self.ed.head()) { self.ed.text().len() } else { i };
+            self.edit(cx, |e| e.place(to, extend));
+        } else {
+            self.edit(cx, |e| if dir < 0 { e.up(extend) } else { e.down(extend) });
         }
     }
     /// Position of a byte offset in the text's own coordinates (before scroll).
     fn point_of(&self, offset: usize) -> Option<Point<Pixels>> {
-        let row = self.rows.iter().rev().find(|r| r.start <= offset)?;
+        let row = row_for_offset(&self.rows, offset)?;
         let p = row.pos(offset - row.start, self.line_height);
         Some(point(p.x, row.top + p.y))
     }
     fn index_at_local(&self, p: Point<Pixels>) -> Option<usize> {
         if self.rows.is_empty() { return None; }
         if p.y < px(0.) { return Some(0); }
-        let row = self.rows.iter().rev().find(|r| r.top <= p.y).unwrap_or(&self.rows[0]);
+        let idx = self.rows.partition_point(|r| r.top <= p.y).saturating_sub(1);
+        let row = &self.rows[idx];
         Some(row.start + row.hit(point(p.x, p.y - row.top), self.line_height))
     }
     fn index_at(&self, window_pos: Point<Pixels>) -> usize {
@@ -379,7 +423,7 @@ impl Composer {
     }
 
     // ---- utf16 for the input method
-    fn to16(&self, offset: usize) -> usize { let t = self.ed.text(); let mut o = offset.min(t.len()); while !t.is_char_boundary(o) { o -= 1; } t[..o].encode_utf16().count() }
+    fn to16(&self, offset: usize) -> usize { let t = self.ed.text(); t[..floor_char_boundary(t, offset)].encode_utf16().count() }
     fn from16(&self, offset: usize) -> usize {
         let (mut u8, mut u16) = (0, 0);
         for ch in self.ed.text().chars() { if u16 >= offset { break; } u16 += ch.len_utf16(); u8 += ch.len_utf8(); }
@@ -406,7 +450,7 @@ impl EntityInputHandler for Composer {
     fn replace_and_mark_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, sel: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
         let r8 = r.map(|r| self.r8(&r));
         // the selection is relative to the new text, in utf16
-        let sel8 = sel.map(|s| { let t: String = text.to_string(); let f = |o: usize| { let (mut b, mut u) = (0, 0); for ch in t.chars() { if u >= o { break; } u += ch.len_utf16(); b += ch.len_utf8(); } b }; f(s.start)..f(s.end) });
+        let sel8 = sel.map(|s| { let f = |o: usize| { let (mut b, mut u) = (0, 0); for ch in text.chars() { if u >= o { break; } u += ch.len_utf16(); b += ch.len_utf8(); } b }; f(s.start)..f(s.end) });
         self.settled(cx, false, |e| e.ime(r8, text, true, sel8));
     }
     fn bounds_for_range(&mut self, r: Range<usize>, bounds: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
@@ -496,14 +540,14 @@ impl gpui::Element for Element_ {
         let head = input.ed.head();
         let follow_sig = (super::blink::sig(&input.content, head, input.ed.selection().start), bounds.size);
         let follow = input.followed != Some(follow_sig);
-        let caret_y = if !follow { None } else if empty { Some(px(0.)) } else { rows.iter().rev().find(|r| r.start <= head).map(|r| r.top + r.pos(head - r.start, lh).y) };
+        let caret_y = if !follow { None } else if empty { Some(px(0.)) } else { row_for_offset(&rows, head).map(|r| r.top + r.pos(head - r.start, lh).y) };
         // a box squeezed under one row (a parent with a fixed height) never scrolls: that flipped the text 1-2 px every frame
         let view = bounds.size.height.max(lh);
         let scroll = view_scroll(input.scroll_y, caret_y, lh, view, total);
         // a one-row box: sideways to the caret (on a change only, as above); a box of more rows wraps and never scrolls sideways
         let sx = if input.max_lines > 1.0 || empty { px(0.) } else {
             let text_w = rows.iter().map(Row::width).fold(px(0.), |a, b| a.max(b));
-            let caret_x = if follow { rows.iter().rev().find(|r| r.start <= head).map_or(px(0.), |r| r.pos(head - r.start, lh).x) } else { input.scroll_x + bounds.size.width / 2. };
+            let caret_x = if follow { row_for_offset(&rows, head).map_or(px(0.), |r| r.pos(head - r.start, lh).x) } else { input.scroll_x + bounds.size.width / 2. };
             scroll_x(input.scroll_x, caret_x, text_w, bounds.size.width)
         };
         let origin = point(bounds.left() - sx, bounds.top() - scroll);
@@ -514,7 +558,7 @@ impl gpui::Element for Element_ {
         let out = px(PILL_OUT * crate::scale::s());
         let mut pill_quads = Vec::new();
         for (r, missing) in &marks {
-            let Some(row) = rows.iter().rev().find(|w| w.start <= r.start) else { continue };
+            let Some(row) = row_for_offset(&rows, r.start) else { continue };
             let (pa, pb) = (row.pos(r.start - row.start, lh), row.pos(r.end - row.start, lh));
             // a pill a soft wrap put at a row's start: its first place is given as the end of the row above, so its box starts where its word does
             let after = row.pos(r.start + 1 - row.start, lh);
@@ -527,7 +571,7 @@ impl gpui::Element for Element_ {
         // the caret at a pill's edge stands just outside its box
         let caret_dx = |at: usize| marks.iter().find_map(|(r, _)| if r.end == at { Some(out + px(1.)) } else if r.start == at { Some(-out - px(2.)) } else { None }).unwrap_or(px(0.));
         if empty || range.is_empty() {
-            let at = if empty { Some(point(px(0.), px(0.))) } else { rows.iter().rev().find(|r| r.start <= head).map(|r| { let p = r.pos(head - r.start, lh); point(p.x, r.top + p.y) }) };
+            let at = if empty { Some(point(px(0.), px(0.))) } else { row_for_offset(&rows, head).map(|r| { let p = r.pos(head - r.start, lh); point(p.x, r.top + p.y) }) };
             if let Some(p) = at { carets.push(fill(Bounds::new(point(origin.x + p.x + if empty { px(0.) } else { caret_dx(head) }, origin.y + p.y), size(px(2.), lh)), accent)); }
         } else {
             let c = super::select::highlight(light); let w = bounds.size.width;
@@ -552,7 +596,7 @@ impl gpui::Element for Element_ {
         if !empty && !input.marks.is_empty() {
             let tint: gpui::Hsla = gpui::Hsla::from(theme::color(light, "warn")).opacity(0.28);
             for m in &input.marks {
-                let Some(r) = rows.iter().rev().find(|w| w.start <= m.start) else { continue };
+                let Some(r) = row_for_offset(&rows, m.start) else { continue };
                 if m.end > r.start + r.len { continue }
                 let (pa, pb) = (r.pos(m.start - r.start, lh), r.pos(m.end - r.start, lh));
                 if pa.y == pb.y { pill_quads.push(fill(Bounds::from_corners(point(origin.x + pa.x, origin.y + r.top + pa.y), point(origin.x + pb.x.max(pa.x + px(2.)), origin.y + r.top + pa.y + lh)), tint)); }
@@ -571,15 +615,15 @@ impl gpui::Element for Element_ {
         let gutter = px(self.input.read(cx).gutter * crate::scale::s());
         if gutter > px(0.) {
             // line numbers: the first row of each logical line, right-aligned in the padding the parent left, the caret's line brighter
-            let (light, head, text) = { let i = self.input.read(cx); (i.light, i.ed.head(), i.content.clone()) };
+            let (light, caret_line) = { let i = self.input.read(cx); (i.light, caret_line_of(i.ed.text(), i.ed.head())) };
             let style = window.text_style();
             let fs = style.font_size.to_pixels(window.rem_size()) * 0.9;
-            let caret_line = text[..head.min(text.len())].matches('\n').count();
             let gm = Bounds::from_corners(point(bounds.left() - gutter, bounds.top()), point(bounds.left(), bounds.bottom()));
             window.with_content_mask(Some(ContentMask { bounds: gm }), |window| {
                 for (n, r) in pre.rows.iter().enumerate() {
                     let y = origin.y + r.top;
-                    if y + lh < bounds.top() || y > bounds.bottom() { continue }
+                    if y + lh < bounds.top() { continue }
+                    if y > bounds.bottom() { break }
                     let label: SharedString = (n + 1).to_string().into();
                     let color = theme::color(light, if n == caret_line { "dim" } else { "faint" });
                     let run = TextRun { len: label.len(), font: style.font(), color: color.into(), background_color: None, underline: None, strikethrough: None };
@@ -592,7 +636,12 @@ impl gpui::Element for Element_ {
         window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
             for q in pre.sel.drain(..) { window.paint_quad(q); }
             for q in pre.pills.drain(..) { window.paint_quad(q); }
-            for r in &pre.rows { if let Some(l) = &r.line { let _ = l.paint(point(origin.x, origin.y + r.top), lh, TextAlign::Left, Some(bounds), window, cx); } }
+            for r in &pre.rows {
+                let y = origin.y + r.top;
+                if y + r.height(lh) < bounds.top() { continue }
+                if y > bounds.bottom() { break }
+                if let Some(l) = &r.line { let _ = l.paint(point(origin.x, y), lh, TextAlign::Left, Some(bounds), window, cx); }
+            }
             if focus.is_focused(window) && self.input.read(cx).blink.shown() { for q in pre.carets.drain(..) { window.paint_quad(q); } }
         });
         // the blink: solid after an edit or a move, then the platform's phases; one repaint per phase change, only while focused
@@ -914,5 +963,69 @@ mod tests {
         assert_eq!(scroll_x(px(0.), t, t, b), px(302.), "End: the end at the right edge, the caret after it in view, no empty space");
         assert_eq!(scroll_x(px(500.), px(390.), t, b), px(302.), "a shorter text never leaves space after its end");
         let s = scroll_x(px(0.), t, t, b); assert!(t - s >= px(0.) && t - s + px(2.) <= b, "the caret at the end is drawn inside the box");
+    }
+    #[test] fn chip_runs_handles_utf8_misaligned_and_overlapping_spans_without_panicking() {
+        let base = TextRun { len: 0, font: gpui::font("monospace"), color: gpui::white(), background_color: None, underline: None, strikethrough: None };
+        let mark = gpui::red();
+        let name = gpui::blue();
+        // Multibyte line: "é@bot 日" (é is 2 bytes [0..2], @bot is [2..6], space [6..7], 日 is 3 bytes [7..10])
+        let line = "é@bot 日";
+        let pills = vec![
+            (1..3, mark, name),       // misaligned start inside 'é' -> skipped safely
+            (2..6, mark, name),       // valid pill "@bot" -> 1-byte '@' in mark, 3-byte "bot" in name
+            (4..7, name, name),       // overlapping span -> clamped to non-overlapping tail [6..7]
+            (7..10, name, name),      // syntax span (mark == name) on multibyte char -> single 3-byte run
+            (8..9, name, name),       // misaligned 1-byte inside '日' -> skipped safely
+        ];
+        let mut cursor = 0;
+        let runs = chip_runs(line, 0, &base, &pills, &mut cursor);
+        let total: usize = runs.iter().map(|r| r.len).sum();
+        assert_eq!(total, line.len());
+        assert!(runs.iter().all(|r| r.len > 0));
+        // Confirm "@bot" split into '@' (1 byte, mark) + "bot" (3 bytes, name) and "日" stayed a single 3-byte run
+        assert_eq!(runs.iter().map(|r| (r.len, r.color)).collect::<Vec<_>>(), vec![
+            (2, gpui::white()),
+            (1, mark),
+            (3, name),
+            (1, name),
+            (3, name),
+        ]);
+    }
+    #[test] fn floor_char_boundary_and_caret_line_handle_multibyte_offsets() {
+        let s = "αβ\nγδ\nε";
+        // 'α' is [0..2], 'β' is [2..4], '\n' is [4..5], 'γ' is [5..7]
+        assert_eq!(floor_char_boundary(s, 1), 0);
+        assert_eq!(floor_char_boundary(s, 3), 2);
+        assert_eq!(floor_char_boundary(s, 999), s.len());
+        assert_eq!(caret_line_of(s, 1), 0);
+        assert_eq!(caret_line_of(s, 6), 1);
+        assert_eq!(caret_line_of(s, 999), 2);
+    }
+    #[test] fn chip_runs_cursor_scales_linearly_across_multiline_syntax() {
+        let base = TextRun { len: 0, font: gpui::font("monospace"), color: gpui::white(), background_color: None, underline: None, strikethrough: None };
+        let c = gpui::blue();
+        let mut text = String::new();
+        let mut pills = Vec::new();
+        for _ in 0..2000 {
+            let start = text.len();
+            text.push_str("let alpha = beta + gamma + delta;\n");
+            pills.push((start..start + 3, c, c));
+            pills.push((start + 4..start + 9, c, c));
+            pills.push((start + 12..start + 16, c, c));
+            pills.push((start + 19..start + 24, c, c));
+        }
+        let mut cursor = 0;
+        let mut start = 0;
+        let mut total_runs = 0;
+        for line in text.split('\n') {
+            if !line.is_empty() {
+                let runs = chip_runs(line, start, &base, &pills, &mut cursor);
+                assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), line.len());
+                total_runs += runs.len();
+            }
+            start += line.len() + 1;
+        }
+        assert_eq!(total_runs, 2000 * 8);
+        assert!(cursor >= pills.len() - 4);
     }
 }
