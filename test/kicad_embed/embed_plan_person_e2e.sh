@@ -249,6 +249,16 @@ print(next((l.get("status", "?") for l in ls if l.get("layer") == sys.argv[1]), 
   # the Plan panel's Approve (plan.approve: KiCad's ApprovePlan as the person), with plan view on
   step_ok "Q6 the Plan panel's Approve" || true
   PA=$(panel '"layer":"F.Cu","approve":true')
+  sleep 2
+  # A layer with a rejected corridor must approve only its pending items.
+  P=$(plan_info)
+  check "the panel approves c-r without changing the rejection of c-q" "$(python3 -c '
+import json,sys
+it={i["id"]:i["state"] for l in json.loads(sys.argv[1])["layers"] for i in l["items"]}
+print(int(json.loads(sys.argv[2])["ok"] and it["c-q"]=="rejected" and it["c-r"]=="approved"))' "$P" "$PA" 2>/dev/null || echo 0)" "$(echo "$PA" | cut -c1-200)"
+  # The person explicitly reconsiders c-q before approving the entire layer.
+  panel '"ids":["c-q"],"approve":true' >/dev/null
+  PA=$(panel '"layer":"F.Cu","approve":true')
   sleep 2; LF=$(layer_status F.Cu); shot q6_layers
   check "the Plan panel's Approve (ApprovePlan as the person) approves F.Cu in plan view" "$([ "$LF" = approved ] && echo 1 || echo 0)" "F.Cu: $LF; plan.approve: $(echo "$PA" | cut -c1-200)"
 else

@@ -830,6 +830,22 @@ pub async fn update(hub: &Arc<Hub>, pcb: &str, base: Option<u64>, ops: &[Value])
     Ok(json!({"revision": res.0, "applied": res.1, "saved": true}))
 }
 
+/// KiCad's layer command also approves previously rejected items. Only send it for a
+/// known layer without protected decisions. Otherwise name exactly the pending items,
+/// and verify the same scope that was sent to KiCad.
+fn live_bulk_approval<'a>(plan: &Value, layer: &'a str) -> (&'a str, Vec<String>) {
+    let mut whole = !layer.is_empty() && plan["layers"].as_array().into_iter().flatten().any(|l| l["layer"] == layer);
+    let mut pending = Vec::new();
+    for it in items(plan).into_iter().filter(|it| layer.is_empty() || it.layer == layer) {
+        match it.status.as_str() {
+            "proposed" | "edited" => pending.push(it.id),
+            "approved" => (),
+            _ => whole = false,
+        }
+    }
+    if whole { (layer, vec![]) } else { ("", pending) }
+}
+
 /// The person's decision (the Plan panel, a phone): `plan.approve {pro|path, layer?, ids?, approve}` -> KiCad's ApprovePlan as the person.
 pub async fn approve(hub: &Arc<Hub>, pcb: &str, layer: &str, ids: &[String], yes: bool) -> Result<Value, String> {
     // a starting floorplan is saved before it is judged
@@ -844,28 +860,21 @@ pub async fn approve(hub: &Arc<Hub>, pcb: &str, layer: &str, ids: &[String], yes
         if !gids.is_empty() && ids.is_empty() { events::settle(hub, pcb).await; return Ok(json!({"changed": changed, "saved": true})) }
         if items(&panel::plan_now(hub, pcb).await.0).is_empty() { events::settle(hub, pcb).await; return Ok(json!({"changed": changed, "saved": true})) }
     }
+    let mut verify_layer = layer;
+    let mut verify_ids = ids.to_vec();
     let msg = json!({"board": spec(pcb), "layer": layer, "ids": ids, "approve": yes});
     let pro = crate::files::kicad::project::read(&Path::new(pcb).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).pro;
     let o = match crate::files::kicad::embed::gui_route(&pro) {
         Some(r) => {
-            // For bulk approval on a live KiCad board, pass explicit pending IDs so KiCad
-            // never silently overturns items the person already rejected or that failed routing.
             let live_msg = if yes && ids.is_empty() {
-                if let Ok(live_plan) = read_plan(hub, None, pcb, false).await {
-                    let pending: Vec<String> = items(&live_plan)
-                        .into_iter()
-                        .filter(|it| matches!(it.status.as_str(), "proposed" | "edited"))
-                        .filter(|it| layer.is_empty() || it.layer == layer)
-                        .map(|it| it.id)
-                        .collect();
-                    if pending.is_empty() {
-                        events::settle(hub, pcb).await;
-                        return Ok(json!({"changed": []}));
-                    }
-                    json!({"board": spec(pcb), "layer": "", "ids": pending, "approve": true})
-                } else {
-                    msg.clone()
+                // A failed read must never fall back to an unfiltered layer approval.
+                let live_plan = read_plan(hub, None, pcb, false).await?;
+                (verify_layer, verify_ids) = live_bulk_approval(&live_plan, layer);
+                if verify_layer.is_empty() && verify_ids.is_empty() {
+                    events::settle(hub, pcb).await;
+                    return Ok(json!({"changed": []}));
                 }
+                json!({"board": spec(pcb), "layer": verify_layer, "ids": verify_ids, "approve": true})
             } else {
                 msg.clone()
             };
@@ -893,7 +902,7 @@ pub async fn approve(hub: &Arc<Hub>, pcb: &str, layer: &str, ids: &[String], yes
     events::settle(hub, pcb).await;
     // KiCad said yes: the plan must say so too (a runtime that accepts and records nothing, as bp.12.1 did, is told, never a silent success)
     if let Ok(p) = read_plan(hub, None, pcb, false).await {
-        let left = not_recorded(&p, layer, ids);
+        let left = not_recorded(&p, verify_layer, &verify_ids);
         if !left.is_empty() { return Err(format!("KiCad accepted the {} but the plan did not record it: {} still awaiting approval. Update KiCad.", if yes { "approval" } else { "rejection" }, left.join(", "))) }
     }
     Ok(o)
@@ -1256,6 +1265,26 @@ mod tests {
         assert_eq!(refused("KiCad is showing the dialog 'Footprint Chooser (15451 items loaded)'; only reads and item edits are served until it is closed"),
             "KiCad is showing the dialog 'Footprint Chooser (15451 items loaded)': close it in KiCad, then approve again.");
         assert_eq!(refused("no answer"), "KiCad refused: no answer");
+    }
+    #[test] fn live_approval_preserves_prior_decisions_and_verifies_the_sent_scope() {
+        let mut p = json!({"layers": [{"layer":"F.Cu","status":"proposed"}],
+            "corridors": [{"id":"keep","layer":"F.Cu","status":"rejected"},
+                          {"id":"approve","layer":"F.Cu","status":"proposed"}],
+            "planes": [{"id":"other","layer":"B.Cu","status":"failed"}]});
+        let (layer, ids) = live_bulk_approval(&p, "F.Cu");
+        assert_eq!(layer, "");
+        assert_eq!(ids, ["approve"]);
+        assert_eq!(not_recorded(&p, layer, &ids), ["approve"]);
+        p["corridors"][1]["status"] = json!("approved");
+        assert!(not_recorded(&p, layer, &ids).is_empty());
+        assert_eq!(live_bulk_approval(&p, "F.Cu"), ("", vec![]));
+        p["corridors"][0]["status"] = json!("approved");
+        assert_eq!(live_bulk_approval(&p, "F.Cu"), ("F.Cu", vec![]));
+        assert_eq!(live_bulk_approval(&p, "unknown"), ("", vec![]));
+        p["corridors"][1]["status"] = json!("edited");
+        assert_eq!(live_bulk_approval(&p, ""), ("", vec!["approve".into()]));
+        p["corridors"][0]["status"] = json!("failed");
+        assert_eq!(live_bulk_approval(&p, "F.Cu"), ("", vec!["approve".into()]));
     }
     #[test] fn plan_approval_not_recorded_is_told() {
         let p = json!({"layers": [{"layer": "F.Cu", "status": "proposed"}, {"layer": "B.Cu", "status": "approved"}],
