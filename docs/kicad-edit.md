@@ -132,6 +132,20 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   named in place of a net stands for the nets on its pads, and another net's track lying on one of those pads is taken
   up with its net and routed again, and an old track's end where a pad stood before the exchange is cut back to where it
   still joins something (what a footprint exchange leaves).
+  With `{route: ["D+", "D-"], ripup: true, atomic: true}`, a failed net or expired search budget skips
+  all copper changes for this route, including ripups, trims and automatically added crossing nets.
+  The result has `applied: false` and a per-net `would_change` list. Earlier ops retain their normal
+  commit boundaries. The default `atomic: false` keeps partial routes and reports created KIIDs and lengths
+  in `failed[].partial`. A failed grid search reports the closest frontier, up to three blockers with
+  clearance deficits at rejected steps, and `pad_escape_impossible` when the search exhausted a single
+  source pad without leaving it. Grid safety margins can reject a step with zero physical deficit.
+- **`corridor`** measures a straight cross-section in mm without editing the board.
+  For example, `{corridor: {from: [139.6, 20], to: [139.6, 21], layer: "In2.Cu", nets: ["D+", "D-"]}}`
+  measures the opening around the midpoint. Use `net` for one representative net. The larger resolved
+  pair width and gap apply unless overridden by `width` and `gap`. The result includes `flanks`,
+  `available_mm`, `required_mm` (two widths, the gap and both outer clearances) and `deficit_mm`.
+  Extend the cut into each obstacle to identify both flanks. A free end uses the net clearance.
+  This estimate uses the router's geometry and net classes. It cannot certify a route or check custom rules.
 - **`place`.** A part goes next to a pin: its pad on the pin's net lands within `within` mm, at one of the four
   rotations square to the pin's part, at the nearest place where its courtyard overlaps no other and its pads keep
   their clearance. A courtyard that overlaps is pushed out the shortest way and centred in a slot between two parts; a
