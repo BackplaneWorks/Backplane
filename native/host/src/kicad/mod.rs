@@ -75,6 +75,7 @@ pub mod parts;
 pub mod parthist;
 pub mod lifepanel;
 pub mod libtables;
+pub mod klib;
 
 use crate::hub::Hub;
 use std::sync::Arc;

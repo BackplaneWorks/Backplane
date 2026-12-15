@@ -159,7 +159,10 @@ impl Agents {
         let short = ty.rsplit('.').next().unwrap_or("").to_string();
         if !doc_kind.is_empty() && msg.to_string().contains("\"$") {
             let gui = crate::files::kicad::embed::gui_route(&crate::files::kicad::ipc::pro_of(path)).is_some();
-            let doc = match self.kicad_call(thread, path, "kiapi.common.commands.GetOpenDocuments", json!({"type": doc_kind})).await { Ok(v) => v["message"]["documents"].get(0).cloned(), Err(_) => None };
+            let doc = match self.kicad_call(thread, path, "kiapi.common.commands.GetOpenDocuments", json!({"type": doc_kind})).await {
+                Ok(v) => v["message"]["documents"].as_array().and_then(|docs| match_open_document(docs, path, doc_kind)),
+                Err(_) => None,
+            };
             match doc { Some(d) => kedit::fill(&mut msg, &d),
                 // the person's KiCad has the project but not this document: Backplane opens its editor there (never the person)
                 None if gui => match crate::files::kicad::embed::gui_route(&crate::files::kicad::ipc::pro_of(path)) {
@@ -188,7 +191,11 @@ impl Agents {
     }
     /// The open document of `path`'s kind (its specifier), opened if it is not.
     async fn kicad_open(self: &Arc<Self>, thread: &str, path: &str, kind: &str) -> Result<Value, String> {
-        if let Ok(v) = self.kicad_call(thread, path, "kiapi.common.commands.GetOpenDocuments", json!({"type": kind})).await { if let Some(d) = v["message"]["documents"].get(0) { return Ok(d.clone()) } }
+        if let Ok(v) = self.kicad_call(thread, path, "kiapi.common.commands.GetOpenDocuments", json!({"type": kind})).await {
+            if let Some(d) = v["message"]["documents"].as_array().and_then(|docs| match_open_document(docs, path, kind)) {
+                return Ok(d);
+            }
+        }
         Ok(self.kicad_call(thread, path, "kiapi.common.commands.OpenDocument", json!({"type": kind, "path": path})).await?["message"]["document"].clone())
     }
     /// The MCP tool `kicad_edit` (kicad/kedit.rs): a whole edit in one call, each of its commands through [`Self::kicad_call`].
@@ -248,6 +255,11 @@ impl Agents {
         // plan_apply becomes the ordinary ops that draw the plan, in this call's one commit
         use crate::files::kicad::sch_tool;
         let all_ops: Vec<Value> = a["ops"].as_array().cloned().unwrap_or_default();
+        // Structured library inspection/search (P1-7): pure read-only, answered offline when sent on its own
+        if !all_ops.is_empty() && !creating && all_ops.iter().all(crate::files::kicad::klib::is_lib_op) {
+            let routed = kc::route(path);
+            return crate::files::kicad::klib::run_offline(&self.hub, &routed, &all_ops).await;
+        }
         let offline = all_ops.iter().filter(|o| sch_tool::offline_verb(o).is_some()).count();
         if offline > 0 {
             if offline != all_ops.len() || creating { return fail("pins, localsym, plan_check, audit, nets and render are answered without opening the document: send them in a call of their own, with no other ops and no create") }
@@ -751,4 +763,133 @@ fn chrono_stamp() -> String {
 fn open_commits() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     static S: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
     S.get_or_init(Default::default)
+}
+
+/// Pick the open document matching `path` from a `GetOpenDocuments` response (P3-2).
+///
+/// For PCB documents (`DOCTYPE_PCB` or `.kicad_pcb`), matches `board_filename` (and prefers
+/// matching `project.path` when present) so two `.kicad_pcb` files inside one `.kicad_pro`
+/// never silently target the wrong board. For schematics (`DOCTYPE_SCHEMATIC`), preserves
+/// hierarchical sheet selection by returning the open project schematic document.
+pub fn match_open_document(docs: &[Value], path: &str, kind: &str) -> Option<Value> {
+    if docs.is_empty() {
+        return None;
+    }
+    let is_pcb = kind == "DOCTYPE_PCB" || path.ends_with(".kicad_pcb");
+    if !is_pcb {
+        return docs.first().cloned();
+    }
+    let base_of = |p: &str| -> &str {
+        p.trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+    };
+    let dir_of = |p: &str| -> &str {
+        let trimmed = p.trim_end_matches(['/', '\\']);
+        match trimmed.rfind(['/', '\\']) {
+            Some(0) => "/",
+            Some(i) => trimmed[..i].trim_end_matches(['/', '\\']),
+            None => "",
+        }
+    };
+    let want_file = base_of(path);
+    if want_file.is_empty() {
+        return docs.first().cloned();
+    }
+    let any_named = docs
+        .iter()
+        .any(|d| d["board_filename"].as_str().is_some_and(|s| !s.is_empty()));
+    if !any_named {
+        return docs.first().cloned();
+    }
+    let norm_dir = |p: &str| -> String {
+        p.replace('\\', "/").trim_end_matches('/').to_string()
+    };
+    let want_dir = norm_dir(dir_of(path));
+    let mut name_match: Option<&Value> = None;
+    for d in docs {
+        let Some(bf) = d["board_filename"].as_str().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if base_of(bf) != want_file {
+            continue;
+        }
+        let proj_dir = norm_dir(d["project"]["path"].as_str().unwrap_or(""));
+        if !want_dir.is_empty() && !proj_dir.is_empty() && proj_dir == want_dir {
+            return Some(d.clone());
+        }
+        if name_match.is_none() {
+            name_match = Some(d);
+        }
+    }
+    name_match.cloned()
+}
+
+#[cfg(test)]
+mod match_doc_tests {
+    use super::*;
+
+    #[test]
+    fn two_pcbs_in_one_project_match_by_exact_filename() {
+        let main_doc = json!({
+            "type": "DOCTYPE_PCB",
+            "board_filename": "main.kicad_pcb",
+            "project": {"name": "dual", "path": "/proj/dual"}
+        });
+        let aux_doc = json!({
+            "type": "DOCTYPE_PCB",
+            "board_filename": "aux.kicad_pcb",
+            "project": {"name": "dual", "path": "/proj/dual"}
+        });
+
+        // Only main.kicad_pcb is open; asking for aux.kicad_pcb must NOT return main.kicad_pcb
+        assert_eq!(
+            match_open_document(&[main_doc.clone()], "/proj/dual/aux.kicad_pcb", "DOCTYPE_PCB"),
+            None,
+            "must not silently target main.kicad_pcb when aux.kicad_pcb is requested"
+        );
+
+        // Both open: each path selects its exact board regardless of order
+        let both = vec![main_doc.clone(), aux_doc.clone()];
+        assert_eq!(
+            match_open_document(&both, "/proj/dual/aux.kicad_pcb", "DOCTYPE_PCB"),
+            Some(aux_doc.clone())
+        );
+        assert_eq!(
+            match_open_document(&both, "/proj/dual/main.kicad_pcb", "DOCTYPE_PCB"),
+            Some(main_doc.clone())
+        );
+    }
+
+    #[test]
+    fn prefers_matching_project_dir_when_filenames_collide() {
+        let a = json!({
+            "type": "DOCTYPE_PCB",
+            "board_filename": "board.kicad_pcb",
+            "project": {"name": "a", "path": "/work/a"}
+        });
+        let b = json!({
+            "type": "DOCTYPE_PCB",
+            "board_filename": "board.kicad_pcb",
+            "project": {"name": "b", "path": "/work/b"}
+        });
+        assert_eq!(
+            match_open_document(&[a.clone(), b.clone()], "/work/b/board.kicad_pcb", "DOCTYPE_PCB"),
+            Some(b)
+        );
+    }
+
+    #[test]
+    fn schematic_preserves_hierarchical_sheet_selection() {
+        let sch = json!({
+            "type": "DOCTYPE_SCHEMATIC",
+            "project": {"name": "dual", "path": "/proj/dual"}
+        });
+        // Sub-sheet path resolves to the open project schematic document
+        assert_eq!(
+            match_open_document(&[sch.clone()], "/proj/dual/power_supply.kicad_sch", "DOCTYPE_SCHEMATIC"),
+            Some(sch)
+        );
+    }
 }
