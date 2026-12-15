@@ -154,30 +154,60 @@ pub fn enrich_sections(row: &mut Value, st: Option<&State>, id: &str, word: &str
 }
 /// Like `enrich_sections`, but omits `detail` and `next` for non-selected failed/stopped rows in `Needs you` (which strip those keys).
 pub fn enrich_sections_no_detail(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str) {
-    let reply = st.and_then(|s| s.ext.sum.get(id)).map_or("", |x| x.last_reply.as_str());
+    let model = st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str());
+    enrich_sections_no_detail_with_model(row, st, id, word, origin, model);
+}
+pub fn enrich_sections_no_detail_with_model(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, model: &str) {
     let settled = !matches!(word, "running" | "monitoring");
-    row["refs"] = json!(if settled { refs(reply, origin) } else { vec![] });
-    row["checks"] = json!("");
-    row["model"] = json!(st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str()));
+    let refs_val = if settled {
+        let reply = st.and_then(|s| s.ext.sum.get(id)).map_or("", |x| x.last_reply.as_str());
+        if reply.is_empty() { Value::Array(Vec::new()) } else { json!(refs(reply, origin)) }
+    } else {
+        Value::Array(Vec::new())
+    };
+    if let Some(o) = row.as_object_mut() {
+        o.insert("refs".into(), refs_val);
+        o.insert("checks".into(), Value::String(String::new()));
+        o.insert("model".into(), Value::String(model.into()));
+    }
 }
 /// Fast enrichment for `Recently finished` (`concise`) rows: only computes `detail` and `model` (skipping `refs`, `checks`, and `next`, which `concise` discards).
 pub fn enrich_concise(row: &mut Value, st: Option<&State>, id: &str, word: &str) {
-    row["detail"] = json!(st.map_or(String::new(), |s| detail(s, id, word)));
-    row["refs"] = json!([]);
-    row["checks"] = json!("");
-    row["next"] = json!("");
-    row["model"] = json!(st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str()));
+    let model = st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str());
+    enrich_concise_with_model(row, st, id, word, model);
+}
+pub fn enrich_concise_with_model(row: &mut Value, st: Option<&State>, id: &str, word: &str, model: &str) {
+    if let Some(o) = row.as_object_mut() {
+        o.insert("detail".into(), Value::String(st.map_or_else(String::new, |s| detail(s, id, word))));
+        o.insert("refs".into(), Value::Array(Vec::new()));
+        o.insert("checks".into(), Value::String(String::new()));
+        o.insert("next".into(), Value::String(String::new()));
+        o.insert("model".into(), Value::String(model.into()));
+    }
+}
+pub fn enrich_sections_with_model(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, model: &str) {
+    enrich_inner_with_model(row, st, id, word, origin, false, Some(model));
 }
 fn enrich_inner(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, with_checks: bool) {
+    enrich_inner_with_model(row, st, id, word, origin, with_checks, None);
+}
+fn enrich_inner_with_model(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, with_checks: bool, pre_model: Option<&str>) {
     let reply = st.and_then(|s| s.ext.sum.get(id)).map_or("", |x| x.last_reply.as_str());
     // what a turn in flight said before it is not how this turn went: links, checks and asks are a finished (or stopped) thread's
     let settled = !matches!(word, "running" | "monitoring");
-    row["detail"] = json!(st.map_or(String::new(), |s| detail(s, id, word)));
-    row["refs"] = json!(if settled { refs(reply, origin) } else { vec![] });
-    row["checks"] = json!(if with_checks && settled { checks(reply) } else { "" });
-    let nx = if settled && word != "needs" { next(reply) } else { String::new() };
-    row["next"] = json!(if nx == row["detail"].as_str().unwrap_or("") { String::new() } else { nx });
-    row["model"] = json!(st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str()));
+    let det = st.map_or_else(String::new, |s| detail(s, id, word));
+    let refs_val = if settled && !reply.is_empty() { json!(refs(reply, origin)) } else { Value::Array(Vec::new()) };
+    let chk = if with_checks && settled && !reply.is_empty() { checks(reply) } else { "" };
+    let nx = if settled && word != "needs" && !reply.is_empty() { next(reply) } else { String::new() };
+    let nx = if nx == det { String::new() } else { nx };
+    let model = pre_model.unwrap_or_else(|| st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str()));
+    if let Some(o) = row.as_object_mut() {
+        o.insert("detail".into(), Value::String(det));
+        o.insert("refs".into(), refs_val);
+        o.insert("checks".into(), Value::String(chk.into()));
+        o.insert("next".into(), Value::String(nx));
+        o.insert("model".into(), Value::String(model.into()));
+    }
 }
 
 /// Whether a thread is listed in Recently finished: its turn completed (`done`) within RECENT. One the person settled is still listed (settling
