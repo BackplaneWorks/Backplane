@@ -346,7 +346,7 @@ pub(crate) fn ic(light: bool, name: &'static str, size: f32, tok: &str) -> AnyEl
 /// is something the person has to read to the end to act on ("Design files not committed to main: …" was cut after "Author i").
 fn act_whole(tone: &str) -> bool { tone.contains("error") || tone.contains("restart") || tone.contains("warn") }
 /// An activity row that is likely drawn cut (more than one line, or long): its whole text is its tooltip.
-fn act_cut(text: &str) -> bool { text.trim_end().contains('\n') || text.chars().count() > 80 }
+fn act_cut(text: &str) -> bool { text.chars().nth(80).is_some() || text.trim_end().contains('\n') }
 /// Whether the activity row `e` is one of a run of tool calls the person opened (the hub marks each with its run's id, present/thread.rs `act`): it
 /// shows the whole of its text. The call that runs now (`now`) and a subagent's row keep their one line.
 fn run_row(e: &Value) -> bool { e["run"].as_str().is_some_and(|r| !r.is_empty()) && e["now"] != true && string(e, "sub").is_empty() }
@@ -359,6 +359,8 @@ fn run_row(e: &Value) -> bool { e["run"].as_str().is_some_and(|r| !r.is_empty())
             json!({"kind": "act", "text": "make", "run": "t1", "now": true}), json!({"kind": "act", "text": "explore", "run": "t1", "sub": "k"})] { assert!(!super::run_row(&e), "{e}") }
     }
     #[test] fn a_long_or_many_line_row_shows_all_of_it_under_the_pointer() {
+        assert!(!super::act_cut(&"界".repeat(80)));
+        assert!(super::act_cut(&"界".repeat(81)));
         assert!(super::act_cut("cat <<EOF\nline\nEOF") && super::act_cut(&"x".repeat(81)));
         assert!(!super::act_cut("grep -n go board.kicad_pcb # 1") && !super::act_cut("done\n"));
     }
@@ -432,10 +434,20 @@ fn reply_chip(cx: &mut Context<Backplane>, light: bool, replying: &Value) -> Opt
             .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("reply-drop".into(), String::new())); cx.notify(); }))).into_any_element())
 }
 
+// Compare the first 60 Unicode scalars without allocating a prefix on every row.
+fn matches_stream(text: &str, streamed: &str) -> bool {
+    let streamed = streamed.trim();
+    let end = streamed.char_indices().nth(60).map_or(streamed.len(), |(i, _)| i);
+    text.trim_start().starts_with(&streamed[..end])
+}
+
 /// Copy and Reply under a message (a reply puts its first line over the composer and the whole text ahead of what is sent, for the agent).
 fn msg_tools(cx: &mut Context<Backplane>, light: bool, id: &str, text: &str, del: Option<AnyElement>) -> Div {
     let c = |n: &str| theme::color(light, n);
-    let (copy, reply, rid) = (text.to_string(), format!("{id}\u{1f}{text}"), id.to_string());
+    // Share the message across both handlers. Only a click needs the wire payload.
+    let copy = std::rc::Rc::<str>::from(text);
+    let reply = copy.clone();
+    let rid = id.to_string();
     let btn = |tag: &str, label: &'static str| div().id(SharedString::from(format!("{tag}-{rid}"))).px_1().cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("faint")).hover(|s| s.text_color(c("text"))).child(trs(label));
     // Copy message: the copyable primitive's copy (the exact text, its check and "Copied" for a moment)
     let cid = SharedString::from(format!("msg-{rid}")); let done = crate::screens::copyable::just_copied(&cid);
@@ -444,7 +456,7 @@ fn msg_tools(cx: &mut Context<Backplane>, light: bool, id: &str, text: &str, del
         /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
         .relative().child(crate::art::probe_rect(format!("msgcopy:{rid}"))).on_click(move |_, window, cx| { cx.stop_propagation(); crate::screens::copyable::copy(&cid, &copy, window, cx) });
     /* i18n-ok: drawn through trs in btn */ div().flex().gap_2().child(copy_btn)
-        /* i18n-ok: drawn through trs in btn */ .child(btn("reply", "Reply").on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("reply".into(), reply.clone())); cx.notify(); })))
+        /* i18n-ok: drawn through trs in btn */ .child(btn("reply", "Reply").on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("reply".into(), format!("{rid}\u{1f}{reply}"))); cx.notify(); })))
         .children(del)
 }
 
@@ -644,20 +656,20 @@ impl Backplane {
         let id = string(e, "id");
         reg.borrow_mut().enter(ei, &id);
         let kind = e["kind"].as_str().unwrap_or("");
-        let text = string(e, "text");
+        let text = e["text"].as_str().unwrap_or_default();
         let stamp = string(e, "stamp");
         // a reply whose stream was on screen takes the streamed row's place as it is: no fade, no slide
-        let was_streamed = kind == "assistant" && !id.starts_with('@') && !self.screens.streamed.is_empty() && { let a: String = self.screens.streamed.trim().chars().take(60).collect(); text.trim_start().starts_with(&a) };
+        let was_streamed = kind == "assistant" && !id.starts_with('@') && !self.screens.streamed.is_empty() && matches_stream(text, &self.screens.streamed);
         let allow_rel = {
-            let pid = string(&self.data["thread"]["project"], "id");
+            let pid = self.data["thread"]["project"]["id"].as_str().unwrap_or_default();
             !pid.is_empty() && pid != "chats" && pid != "scratch" && self.data["bot"]["kind"].as_str().unwrap_or("").is_empty()
         };
         let row: AnyElement = match kind {
             "user" => {
                 // the message's reference words (`@bot >thread %project #room &model ~machine $skill`): a pill in each one's place
                 let pills: Vec<crate::screens::md::RefChip> = e["refs"].as_array().into_iter().flatten().filter_map(crate::screens::md::RefChip::of).collect();
-                let (body, has_pills) = crate::screens::timeline::user_text_with_pills_cached(&mut self.screens.parsed, &id, &reg, light, &text, &pills, allow_rel);
-                let wide = crate::screens::timeline::bubble_full_width_with_chips(&text, &e["attachments"], has_pills);
+                let (body, has_pills) = crate::screens::timeline::user_text_with_pills_cached(&mut self.screens.parsed, &id, &reg, light, text, &pills, allow_rel);
+                let wide = crate::screens::timeline::bubble_full_width_with_chips(text, &e["attachments"], has_pills);
                 let atts = crate::screens::timeline::attachments(cx, light, &e["attachments"], &id, self.screens.attacher.target.as_ref(), &self.screens.images);
                 // Local delivery state for un-ACKed optimistic/outbox bubbles ("sending" | "queued" | "failed").
                 // Any `local-echo-*` without a hub stamp also falls back to "sending" so an un-ACKed bubble never looks silently delivered.
@@ -676,7 +688,7 @@ impl Backplane {
                 let tools: AnyElement = if is_local {
                     let cid = SharedString::from(format!("msg-{id}"));
                     let done = crate::screens::copyable::just_copied(&cid);
-                    let copy = text.clone();
+                    let copy = text.to_owned();
                     let copy_btn = div().id(SharedString::from(format!("copy-{id}"))).px_1().cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c(if done { "ok" } else { "faint" })).hover(|s| s.text_color(c("text")))
                         .flex().items_center().gap_1().child(crate::art::icon(if done { "check" } else { "copy" }, 11., c(if done { "ok" } else { "faint" })))
                         /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
@@ -700,7 +712,7 @@ impl Backplane {
                     }
                     row.into_any_element()
                 } else {
-                    msg_tools(cx, light, &id, &text, del).into_any_element()
+                    msg_tools(cx, light, &id, text, del).into_any_element()
                 };
                 let spoken = (!is_local).then(|| crate::screens::voice::bubble_mark(cx, light, &self.screens.voice, &id, &e["voice"])).flatten();
                 // Restore to before this (the hub's `restore`: the snapshot before the turn this message started): on hover; its confirm shows the snapshot
@@ -739,13 +751,13 @@ impl Backplane {
             }
             "fold" => {
                 let value = string(e, "value");
-                self.screens.parts.rows_ctl.push(CtlEntry { id: format!("fold:{id}"), label: text.clone(), ctl: Ctl::Fold(value.clone()) });
+                self.screens.parts.rows_ctl.push(CtlEntry { id: format!("fold:{id}"), label: text.to_owned(), ctl: Ctl::Fold(value.clone()) });
                 // the label is one clipped line beside the chevron, never wider than the row; the chevron is centred on it
                 div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(
                     with_rect(div().id(SharedString::from(format!("f-{id}"))), || format!("fold:{id}")).w_full().min_w_0().overflow_hidden().flex().items_center().gap_2().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
                         .hover(|s| s.bg(c("raise")))
                         .child(div().flex_shrink_0().flex().items_center().child(ic(light, if e["open"] == true { "chevron-down" } else { "chevron-right" }, 14., "dim")))
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(trs(&text)))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(trs(text)))
                         // a click opens and shuts it, and the keyboard too: Tab to it, Enter or Space (screens/thought.rs)
                         .map(|d| crate::screens::thought::keyed(d, &id, value, light, cx))).into_any_element()
             }
@@ -760,21 +772,21 @@ impl Backplane {
             "assistant" if e["push"].is_object() => {
                 let streaming = e["streaming"] == true;
                 let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, streaming, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
-                let tools = if streaming { div().into_any_element() } else { msg_tools(cx, light, &id, &text, del).into_any_element() };
+                let tools = if streaming { div().into_any_element() } else { msg_tools(cx, light, &id, text, del).into_any_element() };
                 let mut rich = crate::screens::mailpush::Rich { reg: &reg, parsed: &mut self.screens.parsed, images: &self.screens.images, target: self.screens.attacher.target.as_ref() };
                 crate::screens::mailpush::card(cx, light, &mut rich, e, &id, &stamp, tools)
             }
             "assistant" => {
                 let mut col = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().flex().flex_col().gap_2();
                 match e["blocks"].as_array() {
-                    Some(blocks) if !blocks.is_empty() => { let parsed = self.screens.parsed.get(&id, &text, blocks); for el in crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) { col = col.child(el); } }
-                    _ => { col = col.child(crate::screens::timeline::user_text_scoped(&reg, light, &text, &[], allow_rel)); }
+                    Some(blocks) if !blocks.is_empty() => { let parsed = self.screens.parsed.get(&id, text, blocks); for el in crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) { col = col.child(el); } }
+                    _ => { col = col.child(crate::screens::timeline::user_text_scoped(&reg, light, text, &[], allow_rel)); }
                 }
                 if let Some(im) = crate::screens::timeline::images(cx, light, &e["images"], &id, self.screens.attacher.target.as_ref(), &self.screens.images) { col = col.child(im); }
                 // the reply being streamed: no Copy/Reply until its message lands
-                let streaming = e["streaming"] == true; if streaming { self.screens.streamed = text.clone(); }
+                let streaming = e["streaming"] == true; if streaming { text.clone_into(&mut self.screens.streamed); }
                 let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, streaming, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
-                let tools = if streaming { div() } else { msg_tools(cx, light, &id, &text, del) };
+                let tools = if streaming { div() } else { msg_tools(cx, light, &id, text, del) };
                 // s04: a reply inside a turn has no stamp of its own; its time (`hover`) shows while the pointer is on it
                 let hover = string(e, "hover"); let group = SharedString::from(format!("msg-{id}"));
                 // (after Copy and Reply, so the hidden time leaves no gap in front of them)
@@ -809,14 +821,14 @@ impl Backplane {
                 let mut body_col = div().w_full().min_w_0().flex().flex_col().gap_2();
                 match e["blocks"].as_array() {
                     Some(blocks) if !blocks.is_empty() => {
-                        let parsed = self.screens.parsed.get(&id, &text, blocks);
+                        let parsed = self.screens.parsed.get(&id, text, blocks);
                         for el in crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) { body_col = body_col.child(el); }
                     }
-                    _ => { body_col = body_col.child(crate::screens::timeline::user_text_scoped(&reg, light, &text, &[], allow_rel)); }
+                    _ => { body_col = body_col.child(crate::screens::timeline::user_text_scoped(&reg, light, text, &[], allow_rel)); }
                 }
                 let cid = SharedString::from(format!("msg-{id}"));
                 let done = crate::screens::copyable::just_copied(&cid);
-                let copy = text.clone();
+                let copy = text.to_owned();
                 let copy_btn = div().id(SharedString::from(format!("copy-{id}"))).px_1().cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c(if done { "ok" } else { "faint" })).hover(|s| s.text_color(c("text")))
                     .flex().items_center().gap_1().child(crate::art::icon(if done { "check" } else { "copy" }, 11., c(if done { "ok" } else { "faint" })))
                     /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
@@ -846,10 +858,9 @@ impl Backplane {
                 .child(div().size(px(6.)).flex_shrink_0().bg(c("accent"))).child(div().text_color(c("accent")).child(string(e, "label"))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string())).into_any_element(),
             // a thought (#1325): folded to its first line, opened by a click or Enter on it (screens/thought.rs), as a run of tool calls is
             _ if e["folds"] == true && !text.is_empty() => {
-                let body = match e["blocks"].as_array() { Some(b) if e["open"] == true && !b.is_empty() => { let parsed = self.screens.parsed.get(&id, &text, b); crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) }
-                    _ if e["open"] == true => vec![crate::screens::timeline::user_text_scoped(&reg, light, &text, &[], allow_rel)], _ => vec![] };
-                let e = e.clone();
-                crate::screens::thought::row(self, cx, light, &e, body)
+                let body = match e["blocks"].as_array() { Some(b) if e["open"] == true && !b.is_empty() => { let parsed = self.screens.parsed.get(&id, text, b); crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) }
+                    _ if e["open"] == true => vec![crate::screens::timeline::user_text_scoped(&reg, light, text, &[], allow_rel)], _ => vec![] };
+                crate::screens::thought::row(&mut self.screens.parts.rows_ctl, cx, light, e, body)
             }
             // an activity: its kind faint, what it did on one line (a heredoc's first line, "…"), as 0.14's .act; an error, a warning or a restart says all of it
             _ if !text.is_empty() => {
@@ -859,18 +870,18 @@ impl Backplane {
                 let tone = string(e, "tone"); let in_run = run_row(e); let whole = act_whole(&tone) || in_run;
                 let body = match e["blocks"].as_array() {
                     Some(b) if !b.is_empty() => {
-                        let parsed = self.screens.parsed.get(&id, &text, b);
+                        let parsed = self.screens.parsed.get(&id, text, b);
                         div().flex_1().min_w_0().flex().flex_col().gap_1().when(tone.contains("error") && !tone.contains("restart"), |d| d.text_color(c("bad"))).children(crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &format!("act-{id}"), &self.screens.images, self.screens.attacher.target.as_ref()))
                     }
                     _ => {
-                        let line = if in_run { text.clone() } else if whole { crate::i18n::trs(&text) } else { let mut l = text.lines().next().unwrap_or("").to_string(); if text.trim_end().contains('\n') { l.push_str(" …"); } l };
+                        let line = if in_run { text.to_owned() } else if whole { crate::i18n::trs(text) } else { let mut l = text.lines().next().unwrap_or("").to_string(); if text.trim_end().contains('\n') { l.push_str(" …"); } l };
                         // selectable as a message is; drawn cut to one line, a copy that runs to its end gives all of it (`line_text`)
-                        let line = crate::screens::timeline::line_text(&reg, light, line, if whole { "" } else { &text });
+                        let line = crate::screens::timeline::line_text(&reg, light, line, if whole { "" } else { text });
                         div().flex_1().min_w_0().when(!whole, |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis()).when(tone.contains("error") && !tone.contains("restart"), |d| d.text_color(c("bad"))).child(line)
                     }
                 };
                 // a long or many-line row drawn on one line: all of it under the pointer
-                let tip = (!whole && e["blocks"].as_array().map_or(true, |b| b.is_empty()) && act_cut(&text)).then(|| text.chars().take(2000).collect::<String>());
+                let tip = (!whole && e["blocks"].as_array().map_or(true, |b| b.is_empty()) && act_cut(text)).then(|| text.chars().take(2000).collect::<String>());
                 div().id(SharedString::from(format!("e-{id}"))).w_full().flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(div().flex_shrink_0().text_color(c("faint")).child(crate::i18n::trs(&string(e, "label")))).child(body)
                     .when_some(tip, |d, t| d.tooltip(crate::keys::tip_raw(&t, "", light))).into_any_element()
             }
@@ -2308,6 +2319,16 @@ fn emit_rail_inventory_if_changed(started: std::time::Instant, data: &Value, can
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn streamed_prefix_counts_characters_and_trims_like_the_original() {
+        let prefix = "🦀é".repeat(30);
+        let stream = format!("  {prefix}界  ");
+        assert!(super::matches_stream(&format!("\n{prefix}!"), &stream));
+        assert!(!super::matches_stream(&"🦀é".repeat(29), &stream));
+        assert!(super::matches_stream("  café!", " café "));
+        assert!(!super::matches_stream("cafe", "café"));
+    }
+
     #[test]
     fn translated_rail_labels_fit_as_a_group_at_both_text_scales() {
         // Fixed test font advances in em, independent of the machine's font installation.
