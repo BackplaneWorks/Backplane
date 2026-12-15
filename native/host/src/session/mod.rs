@@ -109,9 +109,52 @@ const WINDOW_PAGE_CACHE_CAP: usize = 16;
 static WINDOW_PAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<Arc<CachedWindowPage>>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::with_capacity(WINDOW_PAGE_CACHE_CAP)));
 
-fn window_page_cache_get(key: &WindowPageKey) -> Option<Arc<CachedWindowPage>> {
-    let mut g = WINDOW_PAGE_CACHE.lock().ok()?;
-    let idx = g.iter().position(|e| e.key == *key)?;
+struct WindowPageKeyRef<'a> {
+    store_path: &'a std::path::Path,
+    thread: &'a str,
+    before: u64,
+    bot: bool,
+    epoch: &'a str,
+    target_kind: &'a str,
+    target_id: &'a str,
+    anchor_id: &'a str,
+    anchor_offset: Option<u64>,
+    stamp: crate::model::ThreadPageStamp,
+}
+
+impl WindowPageKeyRef<'_> {
+    fn matches(&self, k: &WindowPageKey) -> bool {
+        k.before == self.before
+            && k.bot == self.bot
+            && k.anchor_offset == self.anchor_offset
+            && k.stamp == self.stamp
+            && k.thread == self.thread
+            && k.target_id == self.target_id
+            && k.target_kind == self.target_kind
+            && k.anchor_id == self.anchor_id
+            && k.epoch == self.epoch
+            && k.store_path.as_path() == self.store_path
+    }
+
+    fn to_owned(&self) -> WindowPageKey {
+        WindowPageKey {
+            store_path: self.store_path.to_path_buf(),
+            thread: self.thread.to_string(),
+            before: self.before,
+            bot: self.bot,
+            epoch: self.epoch.to_string(),
+            target_kind: self.target_kind.to_string(),
+            target_id: self.target_id.to_string(),
+            anchor_id: self.anchor_id.to_string(),
+            anchor_offset: self.anchor_offset,
+            stamp: self.stamp,
+        }
+    }
+}
+
+fn window_page_cache_get(key: &WindowPageKeyRef<'_>) -> Option<Arc<CachedWindowPage>> {
+    let mut g = WINDOW_PAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let idx = g.iter().position(|e| key.matches(&e.key))?;
     let last = g.len() - 1;
     if idx != last {
         let item = g.remove(idx);
@@ -121,7 +164,8 @@ fn window_page_cache_get(key: &WindowPageKey) -> Option<Arc<CachedWindowPage>> {
 }
 
 fn window_page_cache_put(entry: Arc<CachedWindowPage>) {
-    let evicted = WINDOW_PAGE_CACHE.lock().ok().and_then(|mut g| {
+    let evicted = {
+        let mut g = WINDOW_PAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(pos) = g.iter().position(|e| e.key == entry.key) {
             let old = g.remove(pos);
             g.push(entry);
@@ -134,7 +178,7 @@ fn window_page_cache_put(entry: Arc<CachedWindowPage>) {
                 None
             }
         }
-    });
+    };
     crate::present::screen::drop_arc_off_thread(evicted);
 }
 
@@ -232,33 +276,56 @@ pub(crate) fn shown_thread(client: u64, target: &Value) -> String { actor::shown
 static SUB_LOG_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, (usize, Value)>>> = std::sync::Mutex::new(None);
 static SUB_LOG_HOST: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
 
+/// Slice `s` into UTF-8 chunks of at most `max_chars` Unicode scalar values without allocating a `Vec<char>`.
+fn split_str_by_chars(s: &str, max_chars: usize) -> Vec<&str> {
+    if s.is_empty() || max_chars == 0 {
+        return Vec::new();
+    }
+    let mut parts = Vec::with_capacity(s.len() / max_chars.max(1) + 1);
+    let mut start = 0usize;
+    let mut count = 0usize;
+    for (idx, _) in s.char_indices() {
+        if count == max_chars {
+            parts.push(&s[start..idx]);
+            start = idx;
+            count = 0;
+        }
+        count += 1;
+    }
+    if start < s.len() {
+        parts.push(&s[start..]);
+    }
+    parts
+}
+
 enum SubLogSnap {
     Ready(Value),
-    Hydrate { held_as: String, count: usize, ents: Vec<crate::model::Ent> },
+    Hydrate { held_as: String, count: usize, snap: crate::model::TailEntsSnap },
 }
 
 impl Hub {
     /// A view of the uberbot (or another bot, or its chat thread) whose home moved away: the same one on the machine that holds it now
     /// (`<link>~<id>`, net/homemove.rs), or back here; the reply names it as `nextTarget`, so a window that had Bub's chat open opens it there.
     async fn follow_home(&self, p: &Value) -> Option<Value> {
-        let (kind, id) = (p["target"]["kind"].as_str().unwrap_or("").to_string(), p["target"]["id"].as_str().unwrap_or("").to_string());
-        if id.is_empty() || !matches!(kind.as_str(), "bot" | "thread") { return None }
+        let kind = p["target"]["kind"].as_str().unwrap_or("");
+        let id = p["target"]["id"].as_str().unwrap_or("");
+        if id.is_empty() || !matches!(kind, "bot" | "thread") { return None }
         // and back: a view of the far copy once the home came back here, when that machine no longer has it
-        if crate::net::far::is(&id) {
-            let local = crate::net::far::local(&id); let me = self.arc();
-            let here = if kind == "bot" { (match crate::bots::api::of(&me) { Some(b) => b.world_read().await.bot(&local).map_or(false, |x| !x.deleted), None => false }) && !self.mirrors().has_bot(&crate::net::far::link(&id), &local) }
-                else { self.model().await.threads.get(&local).map_or(false, |t| !t.deleted && t.project.is_empty()) && !self.far().map_or(false, |f| f.has(&id)) };
+        if crate::net::far::is(id) {
+            let local = crate::net::far::local(id); let me = self.arc();
+            let here = if kind == "bot" { (match crate::bots::api::of(&me) { Some(b) => b.world_read().await.bot(&local).map_or(false, |x| !x.deleted), None => false }) && !self.mirrors().has_bot(&crate::net::far::link(id), &local) }
+                else { self.model().await.threads.get(&local).map_or(false, |t| !t.deleted && t.project.is_empty()) && !self.far().map_or(false, |f| f.has(id)) };
             return (here && self.setting_lean("home.at").await.unwrap_or_default().is_empty()).then(|| json!({"kind": kind, "id": local}))
         }
         let at = self.setting_lean("home.at").await.unwrap_or_default(); if at.is_empty() { return None }
         let link = serde_json::from_str::<Value>(&at).ok().and_then(|v| v["link"].as_str().map(str::to_string)).filter(|l| !l.is_empty())?;
         let moved = if kind == "bot" {
             let me = self.arc();
-            let gone = match crate::bots::api::of(&me) { Some(b) => b.world_read().await.bot(&id).map_or(true, |x| x.deleted), None => true };
-            (gone && self.mirrors().has_bot(&link, &id)).then(|| crate::net::far::id(&link, &id))
+            let gone = match crate::bots::api::of(&me) { Some(b) => b.world_read().await.bot(id).map_or(true, |x| x.deleted), None => true };
+            (gone && self.mirrors().has_bot(&link, id)).then(|| crate::net::far::id(&link, id))
         } else {
-            let project = self.model().await.threads.get(&id).map(|t| t.project.clone()); let far = self.far();
-            crate::net::homemove::moved_thread(&at, &id, project.as_deref(), &|x| far.as_ref().map_or(false, |f| f.has(x)))
+            let project = self.model().await.threads.get(id).map(|t| t.project.clone()); let far = self.far();
+            crate::net::homemove::moved_thread(&at, id, project.as_deref(), &|x| far.as_ref().map_or(false, |f| f.has(x)))
         };
         moved.map(|to| json!({"kind": kind, "id": to}))
     }
@@ -363,7 +430,7 @@ impl Hub {
         if let (Some(_th), true) = (shown.as_deref(), has_page) {
             let log = match sub_log_ready {
                 Some(SubLogSnap::Ready(v)) => v,
-                Some(SubLogSnap::Hydrate { held_as, count, ents }) => self.hydrate_sub_log(held_as, count, ents).await,
+                Some(SubLogSnap::Hydrate { held_as, count, snap }) => self.hydrate_sub_log(held_as, count, snap).await,
                 None => Value::Null,
             };
             if let Some(o) = params.as_object_mut() { o.insert("subLog".into(), log); }
@@ -393,9 +460,6 @@ impl Hub {
         actor::set_local(&mut params, actor::local_in(c.client, &view_id, m, &p["target"]));
         // the picture is built on the blocking pool: the Rust screens are synchronous (tens of ms of sidebar for a big home, and a wait on the policies'
         // lock while a commit holds it), and on a runtime worker they held up every other connection's reads and writes scheduled there
-        let err_kind = params["target"]["kind"].as_str().unwrap_or("?").to_string();
-        let err_action = params["action"].as_str().unwrap_or("").to_string();
-        let err_field = field_of(&params);
         let presented = { let pr = self.presenter.clone(); let rt = tokio::runtime::Handle::current();
             match tokio::task::spawn_blocking(prof_carry!(move || {
                 let _page_guard = crate::present::thread::CachedPageGuard::set(cached_page_for_presenter);
@@ -405,7 +469,16 @@ impl Hub {
                 rt.spawn_blocking(move || drop(params));
                 res
             })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
-        let presented = match presented { Ok(v) => v, Err(e) => { eprintln!("view unavailable: target {err_kind} action {err_action:?}{err_field}: {e:#}"); return vec![unavailable(&id)] } }; // (content-free: kind, action and the presenter's reason)
+        let presented = match presented {
+            Ok(v) => v,
+            Err(e) => {
+                let err_kind = p["target"]["kind"].as_str().unwrap_or("?");
+                let err_action = p["action"].as_str().unwrap_or("");
+                let err_field = field_of(p);
+                eprintln!("view unavailable: target {err_kind} action {err_action:?}{err_field}: {e:#}");
+                return vec![unavailable(&id)];
+            }
+        }; // (content-free: kind, action and the presenter's reason)
         let (mut pol, presented_snap, snap_bots_in_body, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page) = (presented.value, presented.snap, presented.snap_bots_in_body, presented.picker_agents, presented.thread_entries, presented.viewer_mech, presented.project_page);
         // the policy's verdicts on the request: a refused native-sidebar-page action (Hub.thin.act.native) and a target that does not exist
         // (an unknown bot, room or project: STALE_VIEW), answered before anything is stored
@@ -418,8 +491,7 @@ impl Hub {
         actor::local_out(c.client, &view_id, &p["target"], &mut pol);
         actor::apply_in_place(c.client, &view_id, p, &mut pol);
         actor::mask_page_reply(p, &mut pol);
-        let target = p["target"].clone();
-        if m == "view.open" { c.view_id = view_id.clone(); c.target = target.clone(); }
+        if m == "view.open" { c.view_id = view_id.clone(); c.target = p["target"].clone(); }
         c.lastrev = rev;
         // a view.open keeps the bodies held: the next thread's picture is ops from the last one (the sidebar and chrome are the same), not the whole of it again
         let mut result = { prof!("view.assemble"); self.assemble(p, &view_id, rev, pol) };
@@ -452,15 +524,23 @@ impl Hub {
         };
         if fits { return vec![answer] }
         // segment: everything but `shown` travels as view.control parts, then the picture
-        let mut rest = Map::new();
-        for (k, v) in answer["result"].as_object().unwrap() { if k != "shown" { rest.insert(k.clone(), v.clone()); } }
+        let mut rest = match answer {
+            Value::Object(mut m) => match m.remove("result") {
+                Some(Value::Object(r)) => r,
+                _ => Map::new(),
+            },
+            _ => Map::new(),
+        };
+        let shown_val = rest.remove("shown");
         let control = serde_json::to_string(&Value::Object(rest)).unwrap_or_default();
-        let chars: Vec<char> = control.chars().collect();
-        let n = chars.chunks(CONTROL_CHARS).count();
-        let mut out: Vec<Value> = chars.chunks(CONTROL_CHARS).enumerate()
-            .map(|(i, part)| json!({"t":"view.control","id":id,"part":i,"last":i + 1 == n,"text":part.iter().collect::<String>()})).collect();
-        let mut picture = Map::new();
-        if let Some(s) = answer["result"].get("shown") { picture.insert("shown".into(), s.clone()); }
+        let parts = split_str_by_chars(&control, CONTROL_CHARS);
+        let n = parts.len();
+        let mut out: Vec<Value> = Vec::with_capacity(n + 1);
+        for (i, part) in parts.into_iter().enumerate() {
+            out.push(json!({"t":"view.control","id":id,"part":i,"last":i + 1 == n,"text":part}));
+        }
+        let mut picture = Map::with_capacity(2);
+        if let Some(s) = shown_val { picture.insert("shown".into(), s); }
         picture.insert("controlId".into(), id.clone());
         let mut pic_reply = Map::with_capacity(4);
         pic_reply.insert("t".into(), Value::String("reply".into()));
@@ -503,7 +583,7 @@ impl Hub {
             .or_else(|| snap.and_then(|s| s.first_bot_name.as_deref()));
         let hub_path = self.store.path();
         {
-            let cache = ENRICH_CACHE.lock().unwrap();
+            let cache = ENRICH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(hit) = cache.iter().find(|c| {
                 c.hub_key.as_path() == hub_path
                     && c.policy_rev == policy_rev
@@ -612,7 +692,7 @@ impl Hub {
             (home_val, presence_val, fleet_val, sm, conflicts, !is_moving && !pairing_active && !draining)
         };
         if cacheable {
-            let mut cache = ENRICH_CACHE.lock().unwrap();
+            let mut cache = ENRICH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             cache.retain(|c| c.hub_key != hub_key);
             if cache.len() >= 16 { cache.remove(0); }
             cache.push(EnrichCached {
@@ -652,7 +732,7 @@ impl Hub {
             let m = self.model().await;
             let n = m.count(&key);
             if n == 0 { return Value::Null }
-            let held = SUB_LOG_CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&held_as)).filter(|(k, _)| *k == n).map(|(_, v)| v.clone());
+            let held = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| c.get(&held_as)).filter(|(k, _)| *k == n).map(|(_, v)| v.clone());
             match held {
                 Some(v) => (n, Some(v), None),
                 None => (n, None, Some(m.tail_ents_snap(&key, crate::present::panels::SUB_WINDOW))),
@@ -663,21 +743,22 @@ impl Hub {
                 let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
                 json!({"host": host, "calls": v})
             }
-            None => {
-                let ents = tail_snap.map(|s| s.resolve()).unwrap_or_default();
-                self.hydrate_sub_log(held_as, n, ents).await
-            }
+            None => match tail_snap {
+                Some(snap) => self.hydrate_sub_log(held_as, n, snap).await,
+                None => Value::Null,
+            },
         }
     }
 
-    async fn hydrate_sub_log(&self, held_as: String, n: usize, ents: Vec<crate::model::Ent>) -> Value {
+    async fn hydrate_sub_log(&self, held_as: String, n: usize, snap: crate::model::TailEntsSnap) -> Value {
         let store = self.store.clone();
         let v = tokio::task::spawn_blocking(prof_carry!(move || {
+            let ents = snap.resolve();
             let rows: Vec<(String, String, String, u64)> = crate::model::Model::hydrate_tail(&store, &ents).into_iter().map(|r| (r.role, r.akind, r.text, r.at)).collect();
             crate::present::panels::sub_log(&rows)
         })).await.unwrap_or(Value::Null);
         {
-            let mut c = SUB_LOG_CACHE.lock().unwrap();
+            let mut c = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             let c = c.get_or_insert_with(Default::default);
             if c.len() > 64 { c.clear() }
             c.insert(held_as, (n, v.clone()));
@@ -715,129 +796,190 @@ impl Hub {
         // a thread of a linked machine: its page and context come from the mirror (net/farstore.rs), not from this hub's model
         let far = self.far().filter(|f| f.has(thread));
         let bot = if far.is_some() { crate::data::far_bot(self, thread) } else { crate::data::bot_chat(thread) }; // (a bot of a linked machine: its mirror's state says)
-        let sub_key = crate::agents::bg::log(thread);
-        let held_as = format!("{}|{thread}", self.store.path().display());
-        let anchor_id = p.get("anchor").and_then(|a| a.get("id")).and_then(Value::as_str).unwrap_or("").to_string();
-        let anchor_offset = p.get("anchor").and_then(|a| a.get("offset")).and_then(Value::as_u64);
-        let target_kind = t.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
-        let target_id = t.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-        let mut cache_key_opt: Option<WindowPageKey> = None;
-        let (page, ctx_ents, older_picks, sub_snap) = match &far {
-            Some(f) => (f.page(thread, before, 32)?, None, None, None),
-            None => {
-                let (cached_hit, ents_snap_opt, sub_raw) = {
-                    let m = self.model().await;
-                    if !m.threads.contains_key(thread) { return None }
-                    let stamp = m.thread_page_stamp(thread);
-                    let wkey = WindowPageKey {
-                        store_path: self.store.path().to_path_buf(),
-                        thread: thread.to_string(),
-                        before,
-                        bot,
-                        epoch: self.epoch.clone(),
-                        target_kind,
-                        target_id,
-                        anchor_id,
-                        anchor_offset,
-                        stamp,
-                    };
-                    let hit = window_page_cache_get(&wkey);
-                    let sub_n = m.count(&sub_key);
-                    let sub_raw = if sub_n == 0 {
-                        None
-                    } else if let Some(cached) = SUB_LOG_CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&held_as)).filter(|(k, _)| *k == sub_n).map(|(_, v)| v.clone()) {
-                        Some(Err(cached))
-                    } else {
-                        Some(Ok((held_as, sub_n, m.tail_ents_snap(&sub_key, crate::present::panels::SUB_WINDOW))))
-                    };
-                    if hit.is_some() {
-                        (hit, None, sub_raw)
-                    } else {
-                        cache_key_opt = Some(wkey);
-                        (None, Some(m.display_snap(thread, before)), sub_raw)
-                    }
-                };
-                let sub_snap = match sub_raw {
-                    Some(Err(calls)) => {
-                        let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
-                        Some(SubLogSnap::Ready(json!({"host": host, "calls": calls})))
-                    }
-                    Some(Ok((held_as, count, snap))) => Some(SubLogSnap::Hydrate { held_as, count, ents: snap.resolve() }),
-                    None => None,
-                };
-                if let Some(hit) = cached_hit {
-                    return Some(WindowForOut {
-                        window: Arc::clone(&hit.window),
-                        page_json: Arc::clone(&hit.page_json),
-                        bb: hit.bb,
-                        fp_bb: hit.fp_bb,
-                        rows_fp: hit.rows_fp,
-                        sub_log_ready: sub_snap,
-                    });
-                }
-                // Resolve disk slices off `model.read()`, reading `own` and `sent` at most once even on `view.page` + bot threads.
-                let (resolved, picks) = ents_snap_opt.unwrap().pick(32);
-                let ctx_e = if before != 0 { Some(resolved.latest_context_ents(128)) } else { None };
-                let older_p = if bot {
-                    picks.picks.iter().min_by_key(|e| e.ord).copied().map(|oldest| resolved.page_picks_before_ent(oldest, 32))
-                } else {
-                    None
-                };
-                let page = crate::model::Model::hydrate_page(&self.store, picks).ok()?;
-                (page, ctx_e, older_p, sub_snap)
-            }
-        };
-        // Bot.backend: only bot conversations have backend turns; skip the extra page read for regular threads.
-        let bb = if bot {
-            match older_picks {
-                Some(op) => {
-                    let mut rows = crate::model::Model::hydrate_page(&self.store, op).ok().map(|p| p.rows).unwrap_or_default();
-                    rows.retain(|r| r.thread == thread);
-                    rows.sort_by(|a, b| b.seq.cmp(&a.seq));
-                    crate::present::thread::last_input_backend(&rows)
-                }
-                None => self.backend_before(far.as_ref(), thread, &page).await,
-            }
-        } else {
-            false
-        };
-        let mut req = Map::new(); req.insert("target".into(), t.clone());
-        req.insert("backendBefore".into(), json!(bb));
-        if let Some(a) = p.get("anchor") { req.insert("anchor".into(), a.clone()); }
-        let req = Value::Object(req);
-        // an older page still names the thread's latest human prompt and assistant text
-        let ctx = if before == 0 {
-            vec![]
-        } else if let Some(f) = &far {
-            f.latest_context(thread)
-        } else if let Some(ents) = ctx_ents {
-            let rows = crate::model::Model::hydrate_latest_context(&self.store, &ents).unwrap_or_default();
-            let has_u = rows.iter().any(|r| r.kind == "msg" && r.role == "user");
-            let has_a = rows.iter().any(|r| r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty());
-            if (has_u && has_a) || ents.len() < 128 {
-                rows
+        if let Some(f) = &far {
+            let page = f.page(thread, before, 32)?;
+            let bb = if bot { self.backend_before(Some(f), thread, &page).await } else { false };
+            let mut req = Map::with_capacity(3);
+            req.insert("target".into(), t.clone());
+            req.insert("backendBefore".into(), json!(bb));
+            if let Some(a) = p.get("anchor") { req.insert("anchor".into(), a.clone()); }
+            let req = Value::Object(req);
+            let ctx = if before == 0 { vec![] } else { f.latest_context(thread) };
+            let w = if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) {
+                w
             } else {
-                let snap = { let m = self.model().await; m.thread_ents_snap(thread, 0) };
-                let all_ents = snap.resolve().latest_context_ents(usize::MAX);
-                crate::model::Model::hydrate_latest_context(&self.store, &all_ents).unwrap_or_default()
+                if !self.presenter.wants_log() { return None }
+                let bin = self.window_bin.get()?;
+                crate::window::compute(bin, &std::env::temp_dir(), thread, &self.epoch, before, &page, &ctx, &req).await?
+            };
+            let mut pj = page_json(thread, before, page);
+            pj["backendBefore"] = json!(bb);
+            let fp_bb = bot && bb;
+            let rows_fp = crate::present::thread::fingerprint_rows(pj["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]), fp_bb);
+            return Some(WindowForOut {
+                window: Arc::new(w),
+                page_json: Arc::new(pj),
+                bb,
+                fp_bb,
+                rows_fp,
+                sub_log_ready: None,
+            });
+        }
+        let sub_key = crate::agents::bg::log(thread);
+        let anchor_id = p.get("anchor").and_then(|a| a.get("id")).and_then(Value::as_str).unwrap_or("");
+        let anchor_offset = p.get("anchor").and_then(|a| a.get("offset")).and_then(Value::as_u64);
+        let target_kind = t.get("kind").and_then(Value::as_str).unwrap_or("");
+        let target_id = t.get("id").and_then(Value::as_str).unwrap_or("");
+        let (cached_hit, cache_key_opt, ents_snap_opt, sub_raw) = {
+            let m = self.model().await;
+            if !m.threads.contains_key(thread) { return None }
+            let stamp = m.thread_page_stamp(thread);
+            let wkey_ref = WindowPageKeyRef {
+                store_path: self.store.path(),
+                thread,
+                before,
+                bot,
+                epoch: &self.epoch,
+                target_kind,
+                target_id,
+                anchor_id,
+                anchor_offset,
+                stamp,
+            };
+            let hit = window_page_cache_get(&wkey_ref);
+            let sub_n = m.count(&sub_key);
+            let sub_raw = if sub_n == 0 {
+                None
+            } else {
+                let held_as = format!("{}|{thread}", self.store.path().display());
+                if let Some(cached) = SUB_LOG_CACHE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .and_then(|c| c.get(&held_as))
+                    .filter(|(k, _)| *k == sub_n)
+                    .map(|(_, v)| v.clone())
+                {
+                    Some(Err(cached))
+                } else {
+                    Some(Ok((held_as, sub_n, m.tail_ents_snap(&sub_key, crate::present::panels::SUB_WINDOW))))
+                }
+            };
+            if hit.is_some() {
+                (hit, None, None, sub_raw)
+            } else {
+                (None, Some(wkey_ref.to_owned()), Some(m.display_snap(thread, before)), sub_raw)
             }
-        } else {
-            vec![]
         };
-        // the Rust window first (present::window), computed here because the model lock is async and a presenter Screen cannot take it
-        let w = if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) {
-            w
-        } else {
-            // what Rust does not answer (None) is the helper's, and only while the policy helper runs: the window helper is a child process the policy's V needs. A hub without the helper
-            // starts nothing for any target, whatever BACKPLANE_WINDOW_BIN says (wants_log is false while the helper is not running): the native refusal stands
-            if !self.presenter.wants_log() { return None }
-            let bin = self.window_bin.get()?;
-            crate::window::compute(bin, &std::env::temp_dir(), thread, &self.epoch, before, &page, &ctx, &req).await?
+        let sub_snap = match sub_raw {
+            Some(Err(calls)) => {
+                let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
+                Some(SubLogSnap::Ready(json!({"host": host, "calls": calls})))
+            }
+            Some(Ok((held_as, count, snap))) => Some(SubLogSnap::Hydrate { held_as, count, snap }),
+            None => None,
         };
-        let mut pj = page_json(thread, before, page);
-        pj["backendBefore"] = json!(bb);
-        let fp_bb = bot && bb;
-        let rows_fp = crate::present::thread::fingerprint_rows(pj["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]), fp_bb);
+        if let Some(hit) = cached_hit {
+            return Some(WindowForOut {
+                window: Arc::clone(&hit.window),
+                page_json: Arc::clone(&hit.page_json),
+                bb: hit.bb,
+                fp_bb: hit.fp_bb,
+                rows_fp: hit.rows_fp,
+                sub_log_ready: sub_snap,
+            });
+        }
+        let ents_snap = ents_snap_opt?;
+        // Resolve disk slices + hydrate page/context + compute window off the tokio async worker thread.
+        let store = self.store.clone();
+        let thread_owned = thread.to_string();
+        let epoch_owned = self.epoch.clone();
+        let mut req_map = Map::with_capacity(3);
+        req_map.insert("target".into(), t.clone());
+        if let Some(a) = p.get("anchor") { req_map.insert("anchor".into(), a.clone()); }
+        let blocking = tokio::task::spawn_blocking(prof_carry!(move || {
+            let (resolved, picks) = ents_snap.pick(32);
+            let ctx_e = if before != 0 { Some(resolved.latest_context_ents(128)) } else { None };
+            let older_p = if bot {
+                picks.picks.iter().min_by_key(|e| e.ord).copied().map(|oldest| resolved.page_picks_before_ent(oldest, 32))
+            } else {
+                None
+            };
+            let page = crate::model::Model::hydrate_page(&store, picks).ok()?;
+            let bb = if bot {
+                match older_p {
+                    Some(op) => {
+                        let mut rows = crate::model::Model::hydrate_page(&store, op).ok().map(|p| p.rows).unwrap_or_default();
+                        rows.retain(|r| r.thread == thread_owned);
+                        rows.sort_by(|a, b| b.seq.cmp(&a.seq));
+                        crate::present::thread::last_input_backend(&rows)
+                    }
+                    None => false,
+                }
+            } else {
+                false
+            };
+            let (ctx, need_full_ctx) = if let Some(ents) = ctx_e {
+                let rows = crate::model::Model::hydrate_latest_context(&store, &ents).unwrap_or_default();
+                let has_u = rows.iter().any(|r| r.kind == "msg" && r.role == "user");
+                let has_a = rows.iter().any(|r| r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty());
+                if (has_u && has_a) || ents.len() < 128 {
+                    (rows, false)
+                } else {
+                    (rows, true)
+                }
+            } else {
+                (vec![], false)
+            };
+            req_map.insert("backendBefore".into(), json!(bb));
+            let req = Value::Object(req_map);
+            if need_full_ctx {
+                return Some(Err((page, bb, req)));
+            }
+            let w = crate::present::window::window_in(&page, &ctx, &epoch_owned, before, &req, bot);
+            if let Some(w) = w {
+                let mut pj = page_json(&thread_owned, before, page);
+                pj["backendBefore"] = json!(bb);
+                let fp_bb = bot && bb;
+                let rows_fp = crate::present::thread::fingerprint_rows(pj["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]), fp_bb);
+                Some(Ok((w, pj, bb, fp_bb, rows_fp)))
+            } else {
+                Some(Err((page, bb, req)))
+            }
+        }))
+        .await
+        .ok()??;
+        let (w, pj, bb, fp_bb, rows_fp) = match blocking {
+            Ok(done) => done,
+            Err((page, bb, req)) => {
+                let ctx = if before != 0 {
+                    let snap = { let m = self.model().await; m.thread_ents_snap(thread, 0) };
+                    let store = self.store.clone();
+                    tokio::task::spawn_blocking(prof_carry!(move || {
+                        let all_ents = snap.resolve().latest_context_ents(usize::MAX);
+                        crate::model::Model::hydrate_latest_context(&store, &all_ents).unwrap_or_default()
+                    }))
+                    .await
+                    .unwrap_or_default()
+                } else {
+                    vec![]
+                };
+                let w = if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) {
+                    w
+                } else {
+                    // what Rust does not answer (None) is the helper's, and only while the policy helper runs: the window helper is a child process the policy's V needs. A hub without the helper
+                    // starts nothing for any target, whatever BACKPLANE_WINDOW_BIN says (wants_log is false while the helper is not running): the native refusal stands
+                    if !self.presenter.wants_log() { return None }
+                    let bin = self.window_bin.get()?;
+                    crate::window::compute(bin, &std::env::temp_dir(), thread, &self.epoch, before, &page, &ctx, &req).await?
+                };
+                let mut pj = page_json(thread, before, page);
+                pj["backendBefore"] = json!(bb);
+                let fp_bb = bot && bb;
+                let rows_fp = crate::present::thread::fingerprint_rows(pj["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]), fp_bb);
+                (w, pj, bb, fp_bb, rows_fp)
+            }
+        };
         let window_arc = Arc::new(w);
         let pj_arc = Arc::new(pj);
         if let Some(wkey) = cache_key_opt {
@@ -899,17 +1041,17 @@ impl Hub {
             return result;
         }
         let token = rev.to_string();
-        let base = p["viewDelta"]["token"].as_str().unwrap_or("").to_string();
-        let mut body = Map::new();
+        let base = p["viewDelta"]["token"].as_str().unwrap_or("");
+        let mut body = Map::with_capacity(4);
         if let Some(obj) = result.as_object_mut() {
             for k in ["shown", "session", "window", "overlay"] {
                 if let Some(v) = obj.remove(k) { body.insert(k.into(), v); }
             }
         }
         let body = Value::Object(body);
-        let draft = p["session"]["drafts"][p["session"]["sel"].as_str().unwrap_or("")].as_str().unwrap_or("").to_string();
+        let draft = p["session"]["drafts"][p["session"]["sel"].as_str().unwrap_or("")].as_str().unwrap_or("");
         let old = if base.is_empty() { None } else { c.sent.iter().find(|s| s.token == base) };
-        let mut meta = Map::new(); meta.insert("version".into(), json!(1));
+        let mut meta = Map::with_capacity(4); meta.insert("version".into(), json!(1));
         let out = match old.and_then(|old_s| {
             let ctx = crate::delta::SnapDiffCtx {
                 old_snap: old_s.snap.as_deref(),
@@ -929,11 +1071,11 @@ impl Hub {
             crate::delta::diff_with_snaps(&old_s.body, &body, &ctx)
         }) {
             Some(ops) => {
-                meta.insert("base".into(), json!(base)); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::ops_into_json(ops, &draft));
+                meta.insert("base".into(), json!(base)); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::ops_into_json(ops, draft));
                 if let Some(o) = result.as_object_mut() { o.insert("viewDelta".into(), Value::Object(meta)); }
                 result
             }
-            None if crate::delta::draft_is_long(&draft) => {
+            None if crate::delta::draft_is_long(draft) => {
                 let hydrated;
                 let whole_src = if snap.is_some() || picker_agents.is_some() || thread_entries.is_some() || viewer_mech.is_some() || project_page.is_some() {
                     let mut b = body.clone();
@@ -959,7 +1101,7 @@ impl Hub {
                 } else {
                     &body
                 };
-                meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::whole_ops(whole_src, &draft));
+                meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::whole_ops(whole_src, draft));
                 if let Some(o) = result.as_object_mut() { o.insert("viewDelta".into(), Value::Object(meta)); }
                 result
             }
@@ -1001,7 +1143,7 @@ impl Hub {
 
     /// Hub.thin.result: identity fields in front, in the order the JS hub gives them.
     fn assemble(&self, p: &Value, view_id: &str, rev: u64, mut pol: Value) -> Value {
-        let mut o = Map::new();
+        let mut o = Map::with_capacity(16);
         let remote_ready = pol.get("remoteReady").and_then(Value::as_bool).unwrap_or(false);
         o.insert("remoteReady".into(), json!(remote_ready));
         o.insert("viewRevision".into(), json!(rev.to_string()));
@@ -1150,6 +1292,24 @@ mod read_tests {
         assert!(acknowledges("view.open", false));
         assert!(!acknowledges("view.open", true));
         for m in ["view.update", "view.page", "view.action", "view.search", "view.message"] { assert!(!acknowledges(m, false), "{m}") }
+    }
+
+    #[test] fn split_str_by_chars_matches_vec_char_chunks_for_utf8() {
+        assert!(split_str_by_chars("", 5).is_empty());
+        assert!(split_str_by_chars("abc", 0).is_empty());
+        for sample in [
+            "abcdef",
+            "héllo🌍world🚀日本語テスト!",
+            "a",
+            "🦀🦀🦀🦀🦀",
+        ] {
+            for limit in [1, 2, 3, 5, 64] {
+                let got = split_str_by_chars(sample, limit);
+                let chars: Vec<char> = sample.chars().collect();
+                let want: Vec<String> = chars.chunks(limit).map(|c| c.iter().collect()).collect();
+                assert_eq!(got, want.iter().map(String::as_str).collect::<Vec<_>>(), "sample={sample:?} limit={limit}");
+            }
+        }
     }
 
     #[test] fn composer_popup_computes_all_sigils_and_slash_sub_30ms() {
