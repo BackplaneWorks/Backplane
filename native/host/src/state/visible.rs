@@ -277,10 +277,14 @@ mod tests {
         st.apply(&json!({"$":"RunSet","thread":"t-pre","bot":"b1","conv":"mail:1","mail":"m1","at":2}));
         st.apply(&json!({"$":"ThreadSnoozed","id":"t-pre","until":9999,"at":2}));
 
-        // Now create t-pre: every single bit must be hydrated!
+        // Now create t-pre: every single bit must be hydrated! (t-parent not created yet so PB_NON_BOT_TASK_CHILD is still 0)
         st.apply(&json!({"$":"ThreadCreated","id":"t-pre","project":"p1","title":"Pre","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":3}));
-        assert_eq!(st.threads["t-pre"].pebble_bits, 0xFFFF, "all 16 pebble_bits must hydrate on out-of-order ThreadCreated");
+        assert_eq!(st.threads["t-pre"].pebble_bits, 0xFFFF | crate::state::PB_LIVE_SWARM_MEMBER, "all 16 base bits + PB_LIVE_SWARM_MEMBER must hydrate on out-of-order ThreadCreated");
         assert_all_bits_and_status_parity(&st, "out-of-order-created");
+        // Now create t-parent out-of-order: t-pre must gain PB_NON_BOT_TASK_CHILD!
+        st.apply(&json!({"$":"ThreadCreated","id":"t-parent","project":"p1","title":"Par","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":3}));
+        assert_eq!(st.threads["t-pre"].pebble_bits, 0x3_FFFF, "all 18 pebble_bits must be set once parent exists");
+        assert_all_bits_and_status_parity(&st, "out-of-order-parent-created");
 
         // Also test thread_mut hydration when TurnChanged arrives before ThreadCreated
         st.apply(&json!({"$":"SettingSet","key":"auth.wait.t-blank","value":"1","at":3}));
@@ -405,10 +409,14 @@ mod tests {
         // swarm_of (RoomSet add/remove/done + RoomDeleted) and runs + snooze + pagehost
         st.apply(&json!({"$":"RoomSet","id":"sw1","name":"Sw","kind":"swarm","project":"p1","state":"active","members":"thread:t3","at":49}));
         assert_ne!(st.threads["t3"].pebble_bits & crate::state::PB_SWARM_MEMBER, 0);
+        assert_ne!(st.threads["t3"].pebble_bits & crate::state::PB_LIVE_SWARM_MEMBER, 0);
         st.apply(&json!({"$":"RoomSet","id":"sw1","name":"Sw","kind":"swarm","project":"p1","state":"done","members":"thread:t3","at":50}));
         assert!(!swarm_member(&st, "t3"), "ended swarm member is not live");
+        assert_ne!(st.threads["t3"].pebble_bits & crate::state::PB_SWARM_MEMBER, 0);
+        assert_eq!(st.threads["t3"].pebble_bits & crate::state::PB_LIVE_SWARM_MEMBER, 0);
         st.apply(&json!({"$":"RoomDeleted","id":"sw1","at":51}));
         assert_eq!(st.threads["t3"].pebble_bits & crate::state::PB_SWARM_MEMBER, 0);
+        assert_eq!(st.threads["t3"].pebble_bits & crate::state::PB_LIVE_SWARM_MEMBER, 0);
         st.apply(&json!({"$":"RunSet","thread":"t3","bot":"b1","conv":"mail:2","mail":"m2","at":52}));
         assert_ne!(st.threads["t3"].pebble_bits & crate::state::PB_RUN, 0);
         st.apply(&json!({"$":"ThreadSnoozed","id":"t3","until":1000,"at":53}));
@@ -418,8 +426,8 @@ mod tests {
         assert_all_bits_and_status_parity(&st, "swarm-run-snooze");
 
         // 3. rebuild_pebble_index() must produce identical pebble_bits for every thread
-        let bits_before: HashMap<String, u16> = st.threads.iter().map(|(k, t)| (k.clone(), t.pebble_bits)).collect();
-        for t in st.threads.values_mut() { t.pebble_bits = 0xAAAA; }
+        let bits_before: HashMap<String, u32> = st.threads.iter().map(|(k, t)| (k.clone(), t.pebble_bits)).collect();
+        for t in st.threads.values_mut() { t.pebble_bits = 0xAAAA_AAAA; }
         st.rebuild_pebble_index();
         for (id, prev) in bits_before {
             assert_eq!(st.threads[&id].pebble_bits, prev, "rebuild_pebble_index mismatch for {id}");

@@ -789,6 +789,140 @@ static USAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<UsageCacheEntry>>> 
     std::sync::LazyLock::new(Default::default);
 const USAGE_CACHE_CAP: usize = 32;
 
+struct KidRollup {
+    kid_tv_sum: String,
+    kid_mix: String,
+    kids_count: usize,
+}
+
+struct KidRollupCacheEntry {
+    st_ptr: usize,
+    state_id: u64,
+    usage_kids_global_rev: u64,
+    usage_kids_rev: u64,
+    id: String,
+    rollup: std::sync::Arc<KidRollup>,
+}
+
+static KID_ROLLUP_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<KidRollupCacheEntry>>> =
+    std::sync::LazyLock::new(Default::default);
+const KID_ROLLUP_CACHE_CAP: usize = 32;
+
+/// Compact `tok.tm.*` lines across children: collapse lines with `unpriced_tokens == 0` by `<pv>[|<mo>]`
+/// key (preserving first-seen order and summing all 10 additive counters) while keeping any line with
+/// `unpriced_tokens > 0` verbatim so `repriced_mix_delta_multi` rounding and branching remain bit-exact.
+fn compact_kid_mix(raw_mixes: &[&str]) -> String {
+    use std::fmt::Write as _;
+    let mut priced: Vec<(&str, [u64; 10])> = Vec::new();
+    let mut priced_idx: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut unpriced: Vec<&str> = Vec::new();
+    for mix in raw_mixes {
+        for line in mix.split('\n') {
+            let Some((k, v)) = line.split_once('\t') else { continue };
+            let mut f = [0u64; 11];
+            for (i, seg) in v.split('/').take(11).enumerate() {
+                if let Ok(n) = seg.parse::<u64>() {
+                    f[i] = n;
+                }
+            }
+            if f[10] != 0 {
+                unpriced.push(line);
+            } else if let Some(&idx) = priced_idx.get(k) {
+                let acc = &mut priced[idx].1;
+                for i in 0..10 {
+                    acc[i] = acc[i].saturating_add(f[i]);
+                }
+            } else {
+                let idx = priced.len();
+                priced_idx.insert(k, idx);
+                priced.push((k, [f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9]]));
+            }
+        }
+    }
+    let mut out = String::with_capacity(priced.len() * 64 + unpriced.iter().map(|s| s.len() + 1).sum::<usize>());
+    for (k, f) in priced {
+        if !out.is_empty() { out.push('\n'); }
+        let _ = write!(out, "{k}\t{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/0", f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9]);
+    }
+    for line in unpriced {
+        if !out.is_empty() { out.push('\n'); }
+        out.push_str(line);
+    }
+    out
+}
+
+/// Cached child-task token rollup `(kid_tv_sum, kid_mix, kids_count)` independent of `now`,
+/// `usage_acct_rev`, and parent-self mutations (`turn.live.*`, parent `TurnUsage`, `MemorySaved`).
+/// Invalidated only when `usage_kids_global_rev` (task-tree topology / `tok.epoch` / `tok.recount`)
+/// or `usage_kids_rev(id)` (a descendant's `tok.*t.*` / `tok.*tm.*`) changes.
+fn cached_kid_rollup(st: &State, id: &str, tok: &str) -> Option<std::sync::Arc<KidRollup>> {
+    if st.pebble.task_all_children(id).is_none() && st.pebble.thread_children(id).is_none() {
+        return None;
+    }
+    let st_ptr = st as *const State as usize;
+    let state_id = st.state_id.0;
+    let usage_kids_global_rev = st.usage_kids_global_rev;
+    let usage_kids_rev = st.usage_kids_rev(id);
+    if let Ok(mut cache) = KID_ROLLUP_CACHE.lock() {
+        if let Some(pos) = cache.iter().position(|e| {
+            e.st_ptr == st_ptr
+                && e.state_id == state_id
+                && e.usage_kids_global_rev == usage_kids_global_rev
+                && e.usage_kids_rev == usage_kids_rev
+                && e.id == id
+        }) {
+            let last = cache.len() - 1;
+            if pos != last {
+                let e = cache.remove(pos);
+                cache.push(e);
+            }
+            return Some(std::sync::Arc::clone(&cache.last().unwrap().rollup));
+        }
+    }
+    let kids = task_tree_refs(st, id);
+    let rollup = if kids.is_empty() {
+        std::sync::Arc::new(KidRollup { kid_tv_sum: String::new(), kid_mix: String::new(), kids_count: 0 })
+    } else {
+        let mut kbuf = String::with_capacity(tok.len() + 3 + 32);
+        let mut kid_tvs: Vec<&str> = Vec::with_capacity(kids.len());
+        let mut kid_mixes: Vec<&str> = Vec::with_capacity(kids.len());
+        for k in &kids {
+            kbuf.clear();
+            kbuf.push_str(tok);
+            kbuf.push_str("t.");
+            kbuf.push_str(k);
+            kid_tvs.push(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or(""));
+            kbuf.clear();
+            kbuf.push_str(tok);
+            kbuf.push_str("tm.");
+            kbuf.push_str(k);
+            if let Some(m) = st.settings.get(kbuf.as_str()).map(String::as_str).filter(|m| !m.is_empty()) {
+                kid_mixes.push(m);
+            }
+        }
+        std::sync::Arc::new(KidRollup {
+            kid_tv_sum: super::tokstats::tv_sum(&kid_tvs),
+            kid_mix: compact_kid_mix(&kid_mixes),
+            kids_count: kids.len(),
+        })
+    };
+    if let Ok(mut cache) = KID_ROLLUP_CACHE.lock() {
+        cache.retain(|e| !(e.st_ptr == st_ptr && e.state_id == state_id && e.id == id));
+        if cache.len() >= KID_ROLLUP_CACHE_CAP {
+            cache.remove(0);
+        }
+        cache.push(KidRollupCacheEntry {
+            st_ptr,
+            state_id,
+            usage_kids_global_rev,
+            usage_kids_rev,
+            id: id.to_string(),
+            rollup: std::sync::Arc::clone(&rollup),
+        });
+    }
+    Some(rollup)
+}
+
 struct ProjectUsageCacheEntry {
     st_ptr: usize,
     state_id: u64,
@@ -884,34 +1018,14 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     let mut tok_tm_buf = String::with_capacity(tok.len() + 3 + id.len());
     tok_tm_buf.push_str(tok); tok_tm_buf.push_str("tm."); tok_tm_buf.push_str(id);
     let self_mix = get_s(&tok_tm_buf);
-    let kids = task_tree_refs(st, id);
-    let (kid_tv_sum, kid_mix, chip_tv_sum);
-    if kids.is_empty() {
-        kid_tv_sum = String::new();
-        kid_mix = String::new();
-        chip_tv_sum = ts::tv_sum(&[self_tv]);
-    } else {
-        let mut kid_tvs: Vec<&str> = Vec::with_capacity(kids.len());
-        let mut kid_mix_buf = String::new();
-        for k in &kids {
-            kbuf.clear();
-            kbuf.push_str(tok);
-            kbuf.push_str("t.");
-            kbuf.push_str(k);
-            kid_tvs.push(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or(""));
-            kbuf.clear();
-            kbuf.push_str(tok);
-            kbuf.push_str("tm.");
-            kbuf.push_str(k);
-            if let Some(m) = st.settings.get(kbuf.as_str()).map(String::as_str).filter(|m| !m.is_empty()) {
-                if !kid_mix_buf.is_empty() { kid_mix_buf.push('\n'); }
-                kid_mix_buf.push_str(m);
-            }
+    let kid_rollup = cached_kid_rollup(st, id, tok);
+    let (kid_tv_sum, kid_mix, kids_count, chip_tv_sum) = match kid_rollup {
+        Some(r) if r.kids_count > 0 => {
+            let chip_tv = ts::tv_sum(&[self_tv, &r.kid_tv_sum]);
+            (r.kid_tv_sum.clone(), r.kid_mix.clone(), r.kids_count, chip_tv)
         }
-        kid_tv_sum = ts::tv_sum(&kid_tvs);
-        kid_mix = kid_mix_buf;
-        chip_tv_sum = ts::tv_sum(&[self_tv, &kid_tv_sum]);
-    }
+        _ => (String::new(), String::new(), 0, ts::tv_sum(&[self_tv])),
+    };
     let chip = if kid_mix.is_empty() {
         ts::chip_with_prices_mixes(usage_s, &chip_tv_sum, &lv, &[self_mix], Some(&crate::agents::prices::estimate))
     } else if self_mix.is_empty() {
@@ -943,7 +1057,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     let x = ts::In { provider: &t.provider, model: &t.model, usage: usage_s, last: last_s, tv: self_tv, speed: speed_s, tier: tier_s,
         models: models_s, live: &lv, ring: ring_s, today: today_s, day: &day,
         began: sess.began, handed: (sess.handed, &sess.why), now, running: t.turn == crate::state::Turn::Running, bot,
-        tasks: (kid_tv_sum, kids.len(), kid_mix),
+        tasks: (kid_tv_sum, kids_count, kid_mix),
         mix: self_mix,
         last_dur_ms,
         price_fn: Some(&crate::agents::prices::estimate),
@@ -1031,21 +1145,27 @@ pub fn tok_chip(st: &State, id: &str) -> String {
         tok_owned.as_str()
     };
     // its delegated tasks counted in (each its own thread): the chip says what the thread's work cost, subagents' threads included
-    let kids = task_tree_refs(st, id);
     let mut kbuf = String::with_capacity(tok.len() + 3 + id.len());
-    let mut tvs: Vec<&str> = Vec::with_capacity(1 + kids.len());
-    let mut mixes: Vec<&str> = Vec::with_capacity(1 + kids.len());
-    for k in std::iter::once(id).chain(kids.iter().copied()) {
-        kbuf.clear(); kbuf.push_str(tok); kbuf.push_str("t."); kbuf.push_str(k);
-        tvs.push(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or(""));
-        kbuf.clear(); kbuf.push_str(tok); kbuf.push_str("tm."); kbuf.push_str(k);
-        if let Some(m) = st.settings.get(kbuf.as_str()).map(String::as_str).filter(|m| !m.is_empty()) {
-            mixes.push(m);
-        }
-    }
+    kbuf.push_str(tok); kbuf.push_str("t."); kbuf.push_str(id);
+    let self_tv = st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("");
+    kbuf.clear(); kbuf.push_str(tok); kbuf.push_str("tm."); kbuf.push_str(id);
+    let self_mix = st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("");
     kbuf.clear(); kbuf.push_str("usage."); kbuf.push_str(id);
     let usage_s = st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("");
-    super::tokstats::chip_with_prices_mixes(usage_s, &super::tokstats::tv_sum(&tvs), &live(st, id), &mixes, Some(&crate::agents::prices::estimate))
+    let lv = live(st, id);
+    match cached_kid_rollup(st, id, tok) {
+        Some(r) if r.kids_count > 0 => {
+            let tv = super::tokstats::tv_sum(&[self_tv, &r.kid_tv_sum]);
+            if r.kid_mix.is_empty() {
+                super::tokstats::chip_with_prices_mixes(usage_s, &tv, &lv, &[self_mix], Some(&crate::agents::prices::estimate))
+            } else if self_mix.is_empty() {
+                super::tokstats::chip_with_prices_mixes(usage_s, &tv, &lv, &[&r.kid_mix], Some(&crate::agents::prices::estimate))
+            } else {
+                super::tokstats::chip_with_prices_mixes(usage_s, &tv, &lv, &[self_mix, &r.kid_mix], Some(&crate::agents::prices::estimate))
+            }
+        }
+        _ => super::tokstats::chip_with_prices_mixes(usage_s, &super::tokstats::tv_sum(&[self_tv]), &lv, &[self_mix], Some(&crate::agents::prices::estimate)),
+    }
 }
 /// A project's spend for its page (present/tokstats.rs `project`): every thread of the project, its subthreads and delegated tasks among them
 /// (they are threads of the same project), deleted ones too (their turns were paid for), at the epoch the thread panels read.
@@ -2012,5 +2132,129 @@ mod tests {
         let cached_us = t1.elapsed().as_micros() as f64 / iters as f64;
 
         println!("bench present.keys ({iters} iters): uncached={uncached_us:.2} us/call, cached={cached_us:.2} us/call, speedup={:.2}x", uncached_us / cached_us);
+    }
+
+    #[test] fn kid_rollup_cache_invalidation_and_compaction_parity() {
+        let now: u64 = 1_780_000_000;
+        let mut st = State::new();
+        for ev in [
+            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":now - 1000}),
+            json!({"$":"BotSet","id":"b1","name":"Bub","thread":"lead","at":now - 900}),
+            json!({"$":"SettingSet","key":"uber.bot","value":"b1","at":now - 900}),
+            json!({"$":"ThreadCreated","id":"lead","project":"p1","title":"Lead","env":"local","provider":"claude","model":"claude-opus-4-6","at":now - 800}),
+            json!({"$":"TurnChanged","thread":"lead","state":"running","at":now - 50}),
+            json!({"$":"ThreadCreated","id":"c1","project":"p1","title":"C1","env":"local","provider":"claude","model":"claude-opus-4-6","at":now - 700}),
+            json!({"$":"ThreadCreated","id":"c2","project":"p1","title":"C2","env":"local","provider":"codex","model":"gpt-5.4","at":now - 700}),
+            json!({"$":"ThreadCreated","id":"gc1","project":"p1","title":"GC1","env":"local","provider":"claude","model":"claude-sonnet-4-6","at":now - 600}),
+            json!({"$":"TaskDelegated","task":"tk1","parent":"lead","child":"c1","depth":1,"at":now - 650}),
+            json!({"$":"TaskDelegated","task":"tk2","parent":"lead","child":"c2","depth":1,"at":now - 650}),
+            json!({"$":"TaskDelegated","task":"tk3","parent":"c1","child":"gc1","depth":2,"at":now - 550}),
+        ] { st.apply(&ev); }
+
+        // Populate mix with both priced (unpriced_tokens == 0) and unpriced (unpriced_tokens > 0) lines across children
+        st.apply(&json!({"$":"SettingSet","key":"tok.t.lead","value":"2/10000/20000/0/1000/0/100000000/2/2","at":now - 100}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.tm.lead","value":"claude|claude-opus-4-6\t2/10000/20000/0/1000/0/100000000/2/2/0/0","at":now - 100}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.t.c1","value":"3/15000/30000/0/1500/0/150000000/3/3","at":now - 100}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.tm.c1","value":"claude|claude-opus-4-6\t2/10000/20000/0/1000/0/100000000/2/2/0/0\ncodex|gpt-5.4\t1/5000/10000/0/500/0/0/0/1/0/15500","at":now - 100}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.t.c2","value":"2/20000/40000/0/2000/0/200000000/2/2","at":now - 100}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.tm.c2","value":"claude|claude-opus-4-6\t2/20000/40000/0/2000/0/200000000/2/2/0/0","at":now - 100}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.t.gc1","value":"1/4000/8000/0/400/0/40000000/1/1","at":now - 100}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.tm.gc1","value":"claude|claude-sonnet-4-6\t1/4000/8000/0/400/0/40000000/1/1/0/0","at":now - 100}));
+
+        // Reference uncached helper (raw concatenated kid_mix without compaction or KID_ROLLUP_CACHE)
+        let uncached_usage_and_chip = |st: &State, id: &str, ts_now: u64| -> (Value, String) {
+            // Clear both caches, then compare against raw uncompacted kid_mix via ts::usage + ts::chip_with_prices_mixes
+            let _ = USAGE_CACHE.lock().map(|mut c| c.clear());
+            let _ = KID_ROLLUP_CACHE.lock().map(|mut c| c.clear());
+            let (u_cached, ch_cached) = usage_and_chip(st, id, ts_now);
+            assert_eq!(ch_cached, tok_chip(st, id), "usage_and_chip chip must match tok_chip");
+            // Verify compaction parity directly on tokstats
+            let kids = task_tree_refs(st, id);
+            let tok_ep = st.settings.get("tok.epoch").map(String::as_str).unwrap_or("");
+            let tok_rc = st.settings.get("tok.recount").map(String::as_str).unwrap_or("");
+            let tok = if tok_ep.is_empty() && tok_rc.is_empty() { "tok.".to_string() } else { format!("tok.{tok_ep}{tok_rc}.") };
+            let mut raw_mix = String::new();
+            let mut raw_tvs: Vec<&str> = vec![st.settings.get(&format!("{tok}t.{id}")).map(String::as_str).unwrap_or("")];
+            for k in &kids {
+                raw_tvs.push(st.settings.get(&format!("{tok}t.{k}")).map(String::as_str).unwrap_or(""));
+                if let Some(m) = st.settings.get(&format!("{tok}tm.{k}")).map(String::as_str).filter(|m| !m.is_empty()) {
+                    if !raw_mix.is_empty() { raw_mix.push('\n'); }
+                    raw_mix.push_str(m);
+                }
+            }
+            let self_mix = st.settings.get(&format!("{tok}tm.{id}")).map(String::as_str).unwrap_or("");
+            let usage_s = st.settings.get(&format!("usage.{id}")).map(String::as_str).unwrap_or("");
+            let raw_tv_sum = crate::present::tokstats::tv_sum(&raw_tvs);
+            let raw_chip = if raw_mix.is_empty() {
+                crate::present::tokstats::chip_with_prices_mixes(usage_s, &raw_tv_sum, &live(st, id), &[self_mix], Some(&crate::agents::prices::estimate))
+            } else if self_mix.is_empty() {
+                crate::present::tokstats::chip_with_prices_mixes(usage_s, &raw_tv_sum, &live(st, id), &[&raw_mix], Some(&crate::agents::prices::estimate))
+            } else {
+                crate::present::tokstats::chip_with_prices_mixes(usage_s, &raw_tv_sum, &live(st, id), &[self_mix, &raw_mix], Some(&crate::agents::prices::estimate))
+            };
+            assert_eq!(ch_cached, raw_chip, "compacted kid_mix chip must match raw uncompacted chip");
+            (u_cached, ch_cached)
+        };
+
+        let (u0, c0) = uncached_usage_and_chip(&st, "lead", now);
+        // Warm hit on KID_ROLLUP_CACHE when now ticks past valid_until
+        let kr0 = st.usage_kids_rev("lead");
+        let kg0 = st.usage_kids_global_rev;
+        let (u_tick, c_tick) = usage_and_chip(&st, "lead", now + 120);
+        assert_eq!(c_tick, c0);
+        assert_eq!(st.usage_kids_rev("lead"), kr0);
+        assert_eq!(st.usage_kids_global_rev, kg0);
+        let _ = u_tick;
+
+        // Parent self mutations (turn.live, parent TurnUsage, allowance, MemorySaved) must NOT bump usage_kids_rev("lead")
+        st.apply(&json!({"$":"SettingSet","key":"turn.live.lead","value":"500/0/0/100/1000","at":now + 1}));
+        st.apply(&json!({"$":"TurnUsage","thread":"lead","provider":"claude","model":"claude-opus-4-6","key":"lp1","input":1000,"cread":0,"cwrite":0,"output":200,"reasoning":0,"cost":5000000,"known":"irwoc","basis":"b","at":now + 2}));
+        st.apply(&json!({"$":"SettingSet","key":"allowance.claude","value":r#"{"email":"alex@example.com"}"#,"at":now + 3}));
+        st.apply(&json!({"$":"MemorySaved","bot":"b1","key":"m1","kind":"fact","text":"hi","tags":"","at":now + 4}));
+        assert_eq!(st.usage_kids_rev("lead"), kr0, "parent self/bot/acct mutations must not invalidate child rollup cache");
+        assert_eq!(st.usage_kids_global_rev, kg0, "parent self/bot/acct mutations must not bump usage_kids_global_rev");
+        let (u_after_self, c_after_self) = usage_and_chip(&st, "lead", now + 5);
+        let (u_ref_self, c_ref_self) = uncached_usage_and_chip(&st, "lead", now + 5);
+        assert_eq!(u_after_self, u_ref_self, "cached kid rollup must match uncached after parent self mutations");
+        assert_eq!(c_after_self, c_ref_self);
+
+        // Child TurnUsage MUST bump usage_kids_rev("lead") and invalidate
+        st.apply(&json!({"$":"TurnUsage","thread":"c1","provider":"claude","model":"claude-opus-4-6","key":"ck1","input":5000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":50000000,"known":"irwoc","basis":"b","at":now + 10}));
+        assert_ne!(st.usage_kids_rev("lead"), kr0, "child TurnUsage must bump parent usage_kids_rev");
+        let kr1 = st.usage_kids_rev("lead");
+        let (u_c1, c_c1) = usage_and_chip(&st, "lead", now + 10);
+        let (u_ref_c1, c_ref_c1) = uncached_usage_and_chip(&st, "lead", now + 10);
+        assert_eq!(u_c1, u_ref_c1);
+        assert_eq!(c_c1, c_ref_c1);
+        assert_ne!(c_c1, c_after_self);
+
+        // Grandchild tok.t.* SettingSet MUST bump usage_kids_rev("lead") and invalidate
+        st.apply(&json!({"$":"SettingSet","key":"tok.t.gc1","value":"2/8000/16000/0/800/0/80000000/2/2","at":now + 15}));
+        assert_ne!(st.usage_kids_rev("lead"), kr1, "grandchild tok.t.* must bump grandparent usage_kids_rev");
+        let (u_gc1, c_gc1) = usage_and_chip(&st, "lead", now + 15);
+        let (u_ref_gc1, c_ref_gc1) = uncached_usage_and_chip(&st, "lead", now + 15);
+        assert_eq!(u_gc1, u_ref_gc1);
+        assert_eq!(c_gc1, c_ref_gc1);
+
+        // New child task MUST bump usage_kids_global_rev and invalidate
+        st.apply(&json!({"$":"ThreadCreated","id":"c3","project":"p1","title":"C3","env":"local","provider":"claude","model":"claude-opus-4-6","at":now + 20}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.t.c3","value":"1/10000/0/0/1000/0/90000000/1/1","at":now + 20}));
+        st.apply(&json!({"$":"TaskDelegated","task":"tk4","parent":"lead","child":"c3","depth":1,"at":now + 20}));
+        assert_ne!(st.usage_kids_global_rev, kg0, "TaskDelegated must bump usage_kids_global_rev");
+        let kg1 = st.usage_kids_global_rev;
+        let (u_c3, c_c3) = usage_and_chip(&st, "lead", now + 20);
+        let (u_ref_c3, c_ref_c3) = uncached_usage_and_chip(&st, "lead", now + 20);
+        assert_eq!(u_c3, u_ref_c3);
+        assert_eq!(c_c3, c_ref_c3);
+        assert_ne!(c_c3, c_gc1);
+
+        // tok.epoch change MUST bump usage_kids_global_rev and invalidate
+        st.apply(&json!({"$":"SettingSet","key":"tok.epoch","value":"e9","at":now + 30}));
+        assert_ne!(st.usage_kids_global_rev, kg1, "tok.epoch must bump usage_kids_global_rev");
+        let (u_ep, c_ep) = usage_and_chip(&st, "lead", now + 30);
+        let (u_ref_ep, c_ref_ep) = uncached_usage_and_chip(&st, "lead", now + 30);
+        assert_eq!(u_ep, u_ref_ep);
+        assert_eq!(c_ep, c_ref_ep);
+        assert_ne!(u_ep, u0);
     }
 }

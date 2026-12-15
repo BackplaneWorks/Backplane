@@ -116,7 +116,7 @@ pub struct ThreadSigilHit<'a> {
 /// Thread bit change reported by `PebbleIndex::on_setting` so `State` can sync `Thread::pebble_bits` with zero extra allocations.
 pub enum BitSync<'a> {
     None,
-    One(&'a str, u16, bool),
+    One(&'a str, u32, bool),
     Secret { old: Option<String>, new: Option<String> },
 }
 
@@ -1498,7 +1498,7 @@ impl PebbleIndex {
     }
     /// Populate the PebbleIndex-backed bits of `Thread::pebble_bits` across `threads` in O(sparse sets).
     pub fn apply_thread_bits(&self, threads: &mut HashMap<String, Thread>) {
-        fn set_all(threads: &mut HashMap<String, Thread>, ids: &HashSet<String>, bit: u16) {
+        fn set_all(threads: &mut HashMap<String, Thread>, ids: &HashSet<String>, bit: u32) {
             for id in ids {
                 if let Some(t) = threads.get_mut(id) { t.pebble_bits |= bit; }
             }
@@ -1521,8 +1521,12 @@ impl PebbleIndex {
             }
         }
         set_all(threads, &self.order_wait, super::PB_ORDER_WAIT);
-        for id in self.task_parents_by_child.keys() {
-            if let Some(t) = threads.get_mut(id) { t.pebble_bits |= super::PB_TASK_CHILD; }
+        for (id, parents) in &self.task_parents_by_child {
+            let has_non_bot = parents.values().any(|p| threads.contains_key(p) && !self.is_bot_thread(p));
+            if let Some(t) = threads.get_mut(id) {
+                t.pebble_bits |= super::PB_TASK_CHILD;
+                if has_non_bot { t.pebble_bits |= super::PB_NON_BOT_TASK_CHILD; }
+            }
         }
         set_all(threads, &self.pagehost, super::PB_PAGEHOST);
     }

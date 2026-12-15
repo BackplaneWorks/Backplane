@@ -348,6 +348,8 @@ pub struct CachedMergedProject {
     pub color: String,
     pub css: &'static str,
     pub settings_of: Option<(u16, String)>,
+    /// True when every thread in `threads` is a local live thread (`state_idx == Some(0)`, `machine_idx == 0`, `status_idx == 0`).
+    pub all_local: bool,
 }
 pub struct CachedMerged {
     pub id_arena: String,
@@ -381,6 +383,7 @@ impl CachedMerged {
         let projects = list.iter().map(|p| {
             let mut threads = Vec::with_capacity(p.threads.len());
             let mut max_th = 0u64;
+            let mut all_local = true;
             for t in &p.threads {
                 let state_idx = t.src.and_then(&state_idx_of);
                 let id_str = t.id.as_ref();
@@ -398,6 +401,9 @@ impl CachedMerged {
                 };
                 let machine_idx = intern(&mut machines_table, t.machine.as_ref());
                 let status_idx = intern(&mut status_table, t.status.as_ref());
+                if state_idx != Some(0) || machine_idx != 0 || status_idx != 0 {
+                    all_local = false;
+                }
                 if t.activity > max_th { max_th = t.activity; }
                 threads.push(CachedMergedThread {
                     state_idx,
@@ -430,6 +436,7 @@ impl CachedMerged {
                 color: p.color.clone(),
                 css: p.css,
                 settings_of,
+                all_local,
             }
         }).collect();
         Self { id_arena, machines_table, status_table, projects, has_multi_far_only, far_revs }
@@ -440,6 +447,7 @@ impl CachedMerged {
             if idx == 0 { Some(st) } else { far.get((idx - 1) as usize).map(|(_, f)| *f) }
         };
         let arena = self.id_arena.as_str();
+        let local_threads = &st.threads;
         let mut projects_sorted = true;
         let mut prev_proj_act = u64::MAX;
         let mut prev_proj_key: Option<&str> = None;
@@ -450,38 +458,68 @@ impl CachedMerged {
             let mut threads_sorted = true;
             let mut prev_act = u64::MAX;
             let mut prev_id = "";
-            for t in &p.threads {
-                let id = &arena[t.id_off as usize..(t.id_off as usize + t.id_len as usize)];
-                let src = t.state_idx.and_then(&state_of);
-                let thread = src.and_then(|s| s.threads.get(id));
-                let (title, activity, pinned, archived) = match thread {
-                    Some(th) => (Cow::Borrowed(th.title.as_str()), th.activity.max(th.created), th.pinned, th.archived),
-                    None => (
-                        Cow::Borrowed(&arena[t.title_off as usize..(t.title_off as usize + t.title_len as usize)]),
-                        t.activity,
-                        t.pinned,
-                        t.archived,
-                    ),
-                };
-                if activity > max_th { max_th = activity; }
-                if threads_sorted && !threads.is_empty() && (activity > prev_act || (activity == prev_act && id < prev_id)) {
-                    threads_sorted = false;
+            if p.all_local {
+                for t in &p.threads {
+                    let off = t.id_off as usize;
+                    let id = &arena[off..(off + t.id_len as usize)];
+                    let thread = local_threads.get(id);
+                    let (title, activity, pinned, archived) = match thread {
+                        Some(th) => (Cow::Borrowed(th.title.as_str()), th.activity.max(th.created), th.pinned, th.archived),
+                        None => (Cow::Borrowed(""), t.activity, t.pinned, t.archived),
+                    };
+                    if activity > max_th { max_th = activity; }
+                    if threads_sorted && !threads.is_empty() && (activity > prev_act || (activity == prev_act && id < prev_id)) {
+                        threads_sorted = false;
+                    }
+                    prev_act = activity;
+                    prev_id = id;
+                    threads.push(MergedThread {
+                        machine: Cow::Borrowed(""),
+                        id: Cow::Borrowed(id),
+                        title,
+                        activity,
+                        pinned,
+                        archived,
+                        src: Some(st),
+                        thread,
+                        status: Cow::Borrowed(""),
+                    });
                 }
-                prev_act = activity;
-                prev_id = id;
-                let machine = self.machines_table.get(t.machine_idx as usize).map_or("", String::as_str);
-                let status = self.status_table.get(t.status_idx as usize).map_or("", String::as_str);
-                threads.push(MergedThread {
-                    machine: Cow::Borrowed(machine),
-                    id: Cow::Borrowed(id),
-                    title,
-                    activity,
-                    pinned,
-                    archived,
-                    src,
-                    thread,
-                    status: Cow::Borrowed(status),
-                });
+            } else {
+                for t in &p.threads {
+                    let off = t.id_off as usize;
+                    let id = &arena[off..(off + t.id_len as usize)];
+                    let src = t.state_idx.and_then(&state_of);
+                    let thread = src.and_then(|s| s.threads.get(id));
+                    let (title, activity, pinned, archived) = match thread {
+                        Some(th) => (Cow::Borrowed(th.title.as_str()), th.activity.max(th.created), th.pinned, th.archived),
+                        None => (
+                            Cow::Borrowed(&arena[t.title_off as usize..(t.title_off as usize + t.title_len as usize)]),
+                            t.activity,
+                            t.pinned,
+                            t.archived,
+                        ),
+                    };
+                    if activity > max_th { max_th = activity; }
+                    if threads_sorted && !threads.is_empty() && (activity > prev_act || (activity == prev_act && id < prev_id)) {
+                        threads_sorted = false;
+                    }
+                    prev_act = activity;
+                    prev_id = id;
+                    let machine = self.machines_table.get(t.machine_idx as usize).map_or("", String::as_str);
+                    let status = self.status_table.get(t.status_idx as usize).map_or("", String::as_str);
+                    threads.push(MergedThread {
+                        machine: Cow::Borrowed(machine),
+                        id: Cow::Borrowed(id),
+                        title,
+                        activity,
+                        pinned,
+                        archived,
+                        src,
+                        thread,
+                        status: Cow::Borrowed(status),
+                    });
+                }
             }
             if !threads_sorted {
                 threads.sort_unstable_by(|a, b| b.activity.cmp(&a.activity).then(a.id.as_ref().cmp(b.id.as_ref())));
@@ -547,8 +585,28 @@ pub fn all_off<'a, 'b>(list: &'b [MergedProject<'a>]) -> Vec<&'b MergedProject<'
 /// A merged row as JSON (data/1 `projects.list`'s merged fields, and what the sections draw): `key, name, origin, folder, here, ids, machines,
 /// lastActivity, icon, color, css, threadCount`. Threads are not in it (they page separately).
 pub fn row_json(p: &MergedProject) -> Value {
-    json!({"key":p.key,"name":p.name,"origin":p.origin,"folder":p.folder,"here":p.here,"ids":p.ids.iter().map(|(m, i)| json!({"machine":m,"id":i})).collect::<Vec<_>>(),
-        "machines":&*p.machines,"lastActivity":p.last_activity,"icon":p.icon,"color":p.color,"css":p.css,"threadCount":p.threads.iter().filter(|t| !t.archived).count()})
+    row_json_with_count(p, p.threads.iter().filter(|t| !t.archived).count())
+}
+pub fn row_json_with_count(p: &MergedProject, thread_count: usize) -> Value {
+    let mut m = serde_json::Map::with_capacity(12);
+    m.insert("key".into(), Value::String(p.key.clone()));
+    m.insert("name".into(), Value::String(p.name.clone()));
+    m.insert("origin".into(), Value::String(p.origin.clone()));
+    m.insert("folder".into(), Value::String(p.folder.clone()));
+    m.insert("here".into(), match &p.here { Some(h) => Value::String(h.clone()), None => Value::Null });
+    m.insert("ids".into(), Value::Array(p.ids.iter().map(|(mc, i)| {
+        let mut im = serde_json::Map::with_capacity(2);
+        im.insert("machine".into(), Value::String(mc.clone()));
+        im.insert("id".into(), Value::String(i.clone()));
+        Value::Object(im)
+    }).collect()));
+    m.insert("machines".into(), Value::Array((*p.machines).clone()));
+    m.insert("lastActivity".into(), json!(p.last_activity));
+    m.insert("icon".into(), Value::String(p.icon.into()));
+    m.insert("color".into(), Value::String(p.color.clone()));
+    m.insert("css".into(), Value::String(p.css.into()));
+    m.insert("threadCount".into(), json!(thread_count));
+    Value::Object(m)
 }
 
 #[cfg(test)]
