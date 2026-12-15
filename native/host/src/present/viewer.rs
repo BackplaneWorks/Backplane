@@ -1518,7 +1518,17 @@ struct RootStamp {
     extra: Vec<(std::path::PathBuf, Option<std::time::SystemTime>)>,
 }
 
+/// How often a cached root is re-stamped at most. Every picture of a thread with a viewer asks for its root's sources; the stamp is
+/// 10+ `stat` calls, cheap on Linux and slow on Windows (Defender, network folders), so a burst of pictures shares one stamp.
+/// Tests stamp on every call, so a file written by a test is seen by its next picture.
+const ROOT_STAMP_MIN: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 0 } else { 250 });
+
+#[cfg(test)]
+thread_local!(static ROOT_STAMP_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 fn path_mtime(p: &std::path::Path) -> Option<std::time::SystemTime> {
+    #[cfg(test)]
+    ROOT_STAMP_STATS.with(|c| c.set(c.get() + 1));
     std::fs::metadata(p).ok().and_then(|m| m.modified().ok())
 }
 
@@ -1554,6 +1564,8 @@ struct CachedRootScan {
     stamp: RootStamp,
     extra_dirs: Vec<std::path::PathBuf>,
     at: std::time::Instant,
+    /// when the stamp was last compared with the disk (ROOT_STAMP_MIN)
+    checked: std::time::Instant,
     refreshing: bool,
 }
 
@@ -1602,36 +1614,73 @@ fn scan_root_uncached(root: &str) -> CachedRootScan {
         stamp,
         extra_dirs,
         at: std::time::Instant::now(),
+        checked: std::time::Instant::now(),
         refreshing: false,
     }
 }
 
-fn cached_root_scan(root: &str) -> RootScan {
-    let bgen = crate::files::kicad::project::backend_gen();
-    let mut spawn_refresh = false;
-    {
-        let mut guard = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = guard.get_mut(root) {
-            if entry.backend_gen == bgen {
-                let stale = entry.at.elapsed() >= ROOT_SCAN_TTL
-                    || entry.stamp != root_stamp(root, &entry.extra_dirs);
-                if stale && !entry.refreshing {
-                    entry.refreshing = true;
-                    spawn_refresh = true;
-                }
-                let scan = entry.scan.clone();
-                drop(guard);
-                if spawn_refresh {
-                    let root_owned = root.to_string();
-                    let _ = std::thread::Builder::new().name("viewer-sources-refresh".into()).spawn(move || {
-                        let fresh = scan_root_uncached(&root_owned);
-                        let mut g = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
-                        g.insert(root_owned, fresh);
-                    });
-                }
-                return scan;
-            }
+fn cached_root_scan(root: &str) -> RootScan { cached_root_scan_every(root, ROOT_STAMP_MIN) }
+
+fn spawn_root_refresh(root: &str) {
+    let root_owned = root.to_string();
+    // a scan that panics, or no thread to be had: the entry must not stay `refreshing` for good, or it would serve this scan until
+    // the hub restarts
+    struct Unmark(Option<String>);
+    impl Drop for Unmark {
+        fn drop(&mut self) {
+            let Some(root) = self.0.take() else { return };
+            if let Some(e) = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).get_mut(&root) { e.refreshing = false; }
         }
+    }
+    let spawned = std::thread::Builder::new().name("viewer-sources-refresh".into()).spawn(move || {
+        let mut unmark = Unmark(Some(root_owned.clone()));
+        let fresh = scan_root_uncached(&root_owned);
+        let mut g = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(root_owned, fresh);
+        unmark.0 = None;
+    });
+    if spawned.is_err() { drop(Unmark(Some(root.to_string()))); }
+}
+
+/// What a hit on `entry` owes the disk: `None` nothing (a refresh is under way, or it was stamped within `stamp_min`), `Some(None)` a
+/// refresh (older than ROOT_SCAN_TTL; the entry is marked), `Some(Some(..))` a comparison of its stamp, made by the caller outside the lock.
+fn root_scan_due(entry: &mut CachedRootScan, stamp_min: std::time::Duration) -> Option<Option<(RootStamp, Vec<std::path::PathBuf>, std::time::Instant)>> {
+    if entry.refreshing { return None }
+    if entry.at.elapsed() >= ROOT_SCAN_TTL { entry.refreshing = true; return Some(None) }
+    if entry.checked.elapsed() < stamp_min { return None }
+    entry.checked = std::time::Instant::now();
+    Some(Some((entry.stamp.clone(), entry.extra_dirs.clone(), entry.at)))
+}
+
+/// The root's cached scan, refreshed behind the caller when it is older than ROOT_SCAN_TTL or its stamp no longer matches the disk.
+/// The stamp is compared at most once per `stamp_min`, and outside the cache's lock: the `stat` calls of one root (slow on a
+/// network folder) never hold up the pictures of the others.
+fn cached_root_scan_every(root: &str, stamp_min: std::time::Duration) -> RootScan {
+    let bgen = crate::files::kicad::project::backend_gen();
+    let hit = {
+        let mut guard = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
+        match guard.get_mut(root) {
+            Some(entry) if entry.backend_gen == bgen => match root_scan_due(entry, stamp_min) {
+                None => return entry.scan.clone(),
+                Some(check) => Some((entry.scan.clone(), check)),
+            },
+            _ => None,
+        }
+    };
+    if let Some((scan, check)) = hit {
+        let refresh = match check {
+            None => true,
+            Some((stamp, extra_dirs, at)) => stamp != root_stamp(root, &extra_dirs) && {
+                // the entry this stamp was read from may have been replaced meanwhile (a refresh, forget_root_scan)
+                let mut guard = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
+                match guard.get_mut(root) {
+                    Some(entry) if entry.at == at && !entry.refreshing => { entry.refreshing = true; true }
+                    _ => false,
+                }
+            },
+        };
+        if refresh { spawn_root_refresh(root); }
+        return scan;
     }
     let fresh = scan_root_uncached(root);
     let scan = fresh.scan.clone();
@@ -5031,6 +5080,41 @@ mod tests {
         assert_eq!(page(&template, "schematic", "/p", &drafts, "t1", &RailSources::default(), &mut ShownGerbers::default())["key"], "1|/p|/p/amp.kicad_sch");
         assert_eq!(page(&template, "schematic", "/p", &drafts, "t2", &RailSources::default(), &mut ShownGerbers::default())["key"], "1|/p|", "another thread's sheet is not this one's");
         assert_eq!(page(&template, "board", "/p", &drafts, "t1", &RailSources::default(), &mut ShownGerbers::default())["key"], "0|/p|");
+    }
+
+    /// A burst of pictures of one root shares one stamp of the disk (ROOT_STAMP_MIN), a change on disk is still seen and scanned behind
+    /// the caller, and an entry under refresh is served as it is. The decision is tested on an entry of the test's own: the cache is the
+    /// process's, and a parallel test may empty it (clear_rail_sources_cache) or push this root out (ROOT_SCAN_CAP).
+    #[test] fn root_scan_stamps_the_disk_once_per_interval_and_still_sees_a_change_bench() {
+        let d = crate::plat::tmp::dir("root-stamp"); let root = d.to_string_lossy().into_owned();
+        std::fs::write(d.join("p.kicad_pro"), "{}").unwrap();
+        let stats = || ROOT_STAMP_STATS.with(|c| c.get());
+        let long = std::time::Duration::from_secs(3600); let zero = std::time::Duration::ZERO;
+        let mut e = scan_root_uncached(&root);
+        let s0 = stats(); assert!(s0 >= 10, "a scan stamps the root's folders: {s0}");
+        for _ in 0..100 { assert!(root_scan_due(&mut e, long).is_none()); }
+        assert_eq!(stats(), s0, "inside the interval a hit touches no file");
+        let Some(Some((stamp, extra, at))) = root_scan_due(&mut e, zero) else { panic!("a due entry is compared with the disk") };
+        assert!(at == e.at && stamp == root_stamp(&root, &extra), "nothing changed: no refresh");
+        assert!(!e.refreshing && root_scan_due(&mut e, long).is_none(), "and the comparison is not asked again inside the interval");
+        std::fs::create_dir(d.join("mech")).unwrap();
+        assert!(stamp != root_stamp(&root, &extra), "a new folder changes the stamp");
+        e.refreshing = true; assert!(root_scan_due(&mut e, zero).is_none(), "an entry under refresh is served as it is");
+        e.refreshing = false; e.at = std::time::Instant::now().checked_sub(ROOT_SCAN_TTL).unwrap();
+        assert!(matches!(root_scan_due(&mut e, long), Some(None)) && e.refreshing, "an old entry is refreshed whatever the interval, and marked");
+        // through the cache: a board appears and a later picture has it, without the caller scanning
+        let _ = cached_root_scan_every(&root, zero);
+        std::fs::write(d.join("p.kicad_pcb"), "(kicad_pcb)").unwrap();
+        if !crate::files::kicad::project::read(&root).pcb.is_empty() {
+            let t0 = std::time::Instant::now();
+            while cached_root_scan_every(&root, zero).files.pcb.is_empty() { assert!(t0.elapsed() < std::time::Duration::from_secs(30), "the refreshed scan has the board"); std::thread::sleep(std::time::Duration::from_millis(5)); }
+        }
+        // before/after: every hit stamps (the old behaviour, less its lock) against one stamp per interval
+        let n = 20_000u32;
+        let t = std::time::Instant::now(); for _ in 0..n { std::hint::black_box(cached_root_scan_every(&root, zero)); } let old_us = t.elapsed().as_secs_f64() * 1e6 / f64::from(n);
+        let t = std::time::Instant::now(); for _ in 0..n { std::hint::black_box(cached_root_scan_every(&root, long)); } let new_us = t.elapsed().as_secs_f64() * 1e6 / f64::from(n);
+        eprintln!("ROOT_SCAN_STAMP_BENCH (warm hit, {} stats per stamp): every-call={old_us:.2}us -> throttled={new_us:.2}us ({:.1}x)", e.stamp.mtimes.len() + e.extra_dirs.len(), old_us / new_us.max(0.001));
+        forget_root_scan(&root);
     }
 
     #[test] fn split_pane_empty_reports_only_missing_sources_and_ignores_far_machines() {
