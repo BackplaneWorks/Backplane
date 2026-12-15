@@ -8,6 +8,7 @@
 //! (the document's one-writer lock, the approval refusals, the co-editing actor name, the save's commit to main).
 use serde_json::{json, Map, Value};
 use std::{future::Future, pin::Pin};
+pub mod batch;
 
 const C: &str = "kiapi.common.commands.";
 const B: &str = "kiapi.board.commands.";
@@ -1492,11 +1493,10 @@ pub fn full_type(ty: &str) -> String {
 // ---- the driver ------------------------------------------------------------------------------------------------------------
 
 struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed: bool, commit: Option<Value>, sheets: Option<Vec<(String, Value)>>, refill: Vec<Value>, wrote: bool, cache: std::collections::HashMap<String, Vec<(Value, Value)>>,
-    /// The commit's name, the op (1-based) whose `find` ended a commit early, and each new symbol as KiCad itself places it (by its add entry's text).
-    message: String, split: usize, templates: std::collections::HashMap<String, Value>,
-    /// The root schematic's folder, the files of the sheets this call made (absolute), and whether the commit that ended early ended after
-    /// its op's new sheets (they are kept with what came before) rather than before the op.
-    dir: String, new_sheets: Vec<String>, split_incl: bool,
+    /// The commit's name, any earlier commit split state, and each new symbol as KiCad itself places it (by its add entry's text).
+    message: String, split_state: batch::SplitState, templates: std::collections::HashMap<String, Value>,
+    /// The root schematic's folder and the files of the sheets this call made (absolute).
+    dir: String, new_sheets: Vec<String>,
     /// The new symbols of this call by reference (their templates: where their pins are), the parts it added or exchanged (the answer names
     /// their nets), whether LoadAllLibraries was sent (once; headless it starts a load, the live editor refuses it), and how long apart a
     /// library's status is asked while it loads.
@@ -1690,14 +1690,22 @@ impl Run<'_> {
     async fn place_from_library(&mut self, ty: &str, msg: Value) -> Result<Value, String> {
         let nick = msg["lib_id"]["library_nickname"].as_str().unwrap_or("").to_string();
         let lt = if ty.ends_with("PlaceSymbolFromLibrary") { "LT_SYMBOL" } else { "LT_FOOTPRINT" };
+        let lib_deadline = (std::time::Instant::now() + self.timeouts.lib_wait).min(self.deadline);
         let mut wait = LibWait::default();
         loop {
+            if std::time::Instant::now() >= lib_deadline {
+                return Err(format!("library load for `{nick}` timed out after {}", fmt_dur(self.timeouts.lib_wait)));
+            }
             let made = self.c.call(ty, msg.clone()).await;
             let e = match made { Ok(v) => return Ok(v["item"].clone()), Err(e) if e.contains("not found") => e, Err(e) => return Err(e) };
             if !self.lib_kicked { self.lib_kicked = true; let _ = self.c.call(&format!("{C}LoadAllLibraries"), json!({})).await; }
             let seen = self.c.call(&format!("{C}GetLibraryStatuses"), json!({"types": ["LT_SYMBOL", "LT_FOOTPRINT"], "scope": "LTS_BOTH"})).await.ok().map(|r| lib_seen(&r, &nick, lt));
             match wait.next(&nick, seen) {
-                LibStep::Wait => tokio::time::sleep(self.lib_step).await,
+                LibStep::Wait => {
+                    let rem = lib_deadline.saturating_duration_since(std::time::Instant::now());
+                    if rem.is_zero() { return Err(format!("{e}; library load for `{nick}` timed out after {}", fmt_dur(self.timeouts.lib_wait))); }
+                    tokio::time::sleep(self.lib_step.min(rem)).await;
+                }
                 LibStep::Retry => {}
                 LibStep::Fail(why) => return Err(if why.is_empty() { e } else { format!("{e}; {why}") }),
             }
@@ -1824,7 +1832,7 @@ impl Run<'_> {
     }
     /// KiCad shows a commit's changes only once it ends: what reads the document after a change (a find, a route, a placement) ends the commit so far.
     async fn settle(&mut self, i: usize) -> Result<(), String> {
-        if self.commit.is_some() { let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.split = i + 1; self.split_incl = false; self.cache.clear() }
+        if self.commit.is_some() { let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.split_state = batch::SplitState::BeforeOp(i + 1); self.cache.clear() }
         Ok(())
     }
     /// The folder of the file a sheet is drawn in (Null: the root schematic's): where a new sheet's `file` is looked for, as KiCad resolves it
@@ -1877,7 +1885,7 @@ impl Run<'_> {
                 let mut rw = row("sheet", &it, false); if let Some(o) = rw.as_object_mut() { o.remove("id"); if o.get("page").is_some_and(|p| p == "") { o.remove("page"); } } out.push(rw); made.push((n.parent.clone(), it)) }
         }
         // the hierarchy has them once the commit ends: what comes next in this call draws in them
-        let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.split = i + 1; self.split_incl = true; self.cache.clear(); self.sheets = None;
+        let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.split_state = batch::SplitState::SheetsInOp(i + 1); self.cache.clear(); self.sheets = None;
         // each symbol's Sheetfile as it was asked (the sheet keeps the file it was made with): a commit of its own, so nothing that fails
         // later in the call can leave a whole path in the schematic
         self.begin().await?;
@@ -2139,18 +2147,29 @@ impl Run<'_> {
                 Ok(out)
             }
             "delete" => {
-                let t = &op["delete"];
-                let ids: Vec<(Value, Value)> = if t.is_object() { let sel = selector(t, self.board); if sel.as_object().is_some_and(|o| o.len() < 2) { return Err("delete needs more than a kind: say which (id, ref, net, near, ...)".into()) }
+                let spec = batch::parse_delete(op, self.board)?;
+                let ids: Vec<(Value, Value)> = match spec.target {
+                    batch::DeleteTarget::Selector(sel) => {
                         // what this call added a moment ago is in the document only once its commit has ended (#1192: add then delete by ref)
                         self.settle(i).await?;
-                        self.pick(&sel).await?.into_iter().map(|(raw, sheet)| (raw["id"].clone(), sheet)).collect() }
-                    else { let sheet = self.sheet(&op["sheet"]).await?; match t { Value::Array(a) => a.iter().map(|i| (json!({"value": i}), sheet.clone())).collect(), i => vec![(json!({"value": i}), sheet)] } };
-                if ids.is_empty() { return Err(format!("nothing matches {t}")) }
-                self.begin().await?; let n = ids.len(); let mut by: Vec<(Value, Vec<Value>)> = vec![];
+                        self.pick(&sel).await?.into_iter().map(|(raw, sheet)| (raw["id"].clone(), sheet)).collect()
+                    }
+                    batch::DeleteTarget::Ids(list) => {
+                        let sheet = self.sheet(&op["sheet"]).await?;
+                        list.into_iter().map(|id| (json!({"value": id}), sheet.clone())).collect()
+                    }
+                };
+                if ids.is_empty() {
+                    if spec.optional { return Ok(json!({"deleted": 0})) }
+                    return Err(format!("nothing matches {}", &op["delete"]))
+                }
+                self.begin().await?; let mut by: Vec<(Value, Vec<Value>)> = vec![];
                 for (id, sheet) in ids { match by.iter_mut().find(|(s, _)| *s == sheet) { Some((_, v)) => v.push(id), None => by.push((sheet, vec![id])) } }
+                let mut n = 0usize;
                 for (sheet, ids) in by {
+                    let sent_n = ids.len();
                     let r = self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&sheet), "item_ids": ids})).await?;
-                    if let Some(bad) = r["deleted_items"].as_array().into_iter().flatten().find(|d| !matches!(d["status"].as_str().unwrap_or("IDS_OK"), "IDS_OK" | "IDS_DEFERRED")) { return Err(format!("{} {}", bad["status"].as_str().unwrap_or(""), bad["id"]["value"].as_str().unwrap_or(""))) }
+                    n += batch::check_delete_response(&r, sent_n, spec.optional)?;
                 }
                 Ok(json!({"deleted": n}))
             }
@@ -2460,21 +2479,55 @@ impl Run<'_> {
             }
             "place_footprint" => {
                 if !self.board { return Err("place_footprint is for a board (.kicad_pcb)".into()) }
-                let list = match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] };
-                if list.is_empty() { return Err("place_footprint needs at least one footprint entry".into()) }
+                let (entries, any_post) = batch::prepare_place_footprint_batch(&op["place_footprint"], self.header(&Value::Null))?;
+                // If an earlier op left an open commit and this op needs a post-placement UpdateItems
+                // commit boundary, settle earlier ops first so `split_state` stays exact on failure.
+                if any_post { self.settle(i).await?; }
                 self.begin().await?;
-                let mut placed_rows = vec![];
-                for entry in &list {
-                    let (msg, post) = place_footprint_msg(entry, self.header(&Value::Null))?;
-                    let lib = format!("{}:{}", msg["lib_id"]["library_nickname"].as_str().unwrap_or(""), msg["lib_id"]["entry_name"].as_str().unwrap_or(""));
-                    let mut item = self.place_from_library(&format!("{B}PlaceFootprintFromLibrary"), msg).await.map_err(|e| format!("footprint {lib}: {e}"))?;
-                    if !post.is_empty() {
-                        let body = apply("footprint", &mut item, &Value::Object(post.clone()))?;
+                let mut staged: Vec<(Value, Map<String, Value>, bool)> = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let mut item = self.place_from_library(&format!("{B}PlaceFootprintFromLibrary"), entry.msg).await.map_err(|e| format!("footprint {}: {e}", entry.lib))?;
+                    let body = if !entry.post.is_empty() {
+                        apply("footprint", &mut item, &Value::Object(entry.post.clone()))?
+                    } else {
+                        false
+                    };
+                    staged.push((item, entry.post, body));
+                }
+                // KiCad's `PlaceFootprintFromLibrary` stages new footprints inside `BOARD_COMMIT` without
+                // inserting them into `board()` until `EndCommit(CMA_COMMIT)`. Calling `UpdateItems`
+                // before that commit ends fails with `ISC_NONEXISTENT` (`board()->ResolveItem`).
+                if any_post {
+                    let m = self.message.clone();
+                    self.end("CMA_COMMIT", &m).await?;
+                    self.cache.clear();
+                    let placed_ids: Vec<Value> = staged.iter().map(|(it, _, _)| it["id"].clone()).collect();
+                    let mut updated = Ok(());
+                    for (item, post, body) in &staged {
+                        if post.is_empty() { continue }
                         if self.field_fixes && post.keys().all(|k| matches!(k.as_str(), "value" | "ref")) {
                             self.only = post.keys().map(|k| if k == "value" { "value_field" } else { "reference_field" }).collect();
                         }
-                        self.update("footprint", vec![(item.clone(), Value::Null, body)]).await?;
+                        if let Err(e) = self.update("footprint", vec![(item.clone(), Value::Null, *body)]).await {
+                            updated = Err(e);
+                            break;
+                        }
                     }
+                    if let Err(e) = updated {
+                        let _ = self.end("CMA_DROP", "").await;
+                        if !placed_ids.is_empty() && self.begin().await.is_ok() {
+                            let _ = self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&Value::Null), "item_ids": placed_ids})).await;
+                            let _ = self.end("CMA_COMMIT", &m).await;
+                            self.cache.clear();
+                        }
+                        return Err(e);
+                    }
+                    self.end("CMA_COMMIT", &m).await?;
+                    self.split_state = batch::SplitState::ThroughOp(i + 1);
+                    self.cache.clear();
+                }
+                let mut placed_rows = Vec::with_capacity(staged.len());
+                for (item, post, _) in staged {
                     let mut r = row("footprint", &item, post.contains_key("fields"));
                     if let Some(rf) = r["ref"].as_str().filter(|s| !s.is_empty()) { self.added.push(rf.to_string()); }
                     let pads: Vec<Value> = pad_rows(&item).into_iter().map(|mut p| { if let Some(o) = p.as_object_mut() { o.remove("id"); o.remove("pin"); } p }).collect();
@@ -2545,8 +2598,34 @@ pub async fn run_with_timeouts(
     timeouts: Timeouts,
     spill_dir: Option<&std::path::Path>,
 ) -> Result<Value, String> {
-    let ops = match &a["ops"] { Value::Array(o) if !o.is_empty() => o.clone(), _ => return Err(format!("ops is a list of edits: {ALL_OPS}")) };
-    if let Some((i, _)) = ops.iter().enumerate().find(|(_, o)| verb(o).is_empty()) { return Err(format!("op {}: an op is one of {ALL_OPS}", i + 1)) }
+    run_with_timeouts_err(c, path, a, timeouts, spill_dir)
+        .await
+        .map_err(|e| e.message)
+}
+
+/// [`run_with_timeouts`] returning a structured [`batch::RunError`] so callers (e.g. `tool_kicad_edit`)
+/// can expose `committed_through` and resumable `dropped_ops` on partial-commit failures.
+pub async fn run_with_timeouts_err(
+    c: &dyn Call,
+    path: &str,
+    a: &Value,
+    timeouts: Timeouts,
+    spill_dir: Option<&std::path::Path>,
+) -> Result<Value, batch::RunError> {
+    let ops = match &a["ops"] {
+        Value::Array(o) if !o.is_empty() => o.clone(),
+        _ => return Err(batch::RunError::plain(format!("ops is a list of edits: {ALL_OPS}"))),
+    };
+    let board = if path.ends_with(".kicad_pcb") {
+        true
+    } else if path.ends_with(".kicad_sch") {
+        false
+    } else {
+        return Err(batch::RunError::plain(
+            "path is the board (.kicad_pcb) or the schematic (.kicad_sch) to edit".into(),
+        ));
+    };
+    batch::validate_ops(&ops, board, path).map_err(batch::RunError::plain)?;
     let started = std::time::Instant::now();
     let deadline = started + timeouts.total;
     let want_timings = timing_log_enabled(a);
@@ -2565,17 +2644,19 @@ pub async fn run_with_timeouts(
     let c: &dyn Call = &patient;
     // If every op is `close`, avoid opening a document that is already closed.
     let doc = if ops.iter().all(|o| verb(o) == "close") {
-        let ty = if path.ends_with(".kicad_pcb") { "DOCTYPE_PCB" } else if path.ends_with(".kicad_sch") { "DOCTYPE_SCHEMATIC" } else { return Err("path is the board (.kicad_pcb) or the schematic (.kicad_sch) to edit".into()) };
+        let ty = if board { "DOCTYPE_PCB" } else { "DOCTYPE_SCHEMATIC" };
         match c.call(&format!("{C}GetOpenDocuments"), json!({"type": ty})).await.ok().and_then(|r| r["documents"].get(0).cloned()) {
             Some(d) => d,
             None => return Ok(json!({"results": ops.iter().map(|_| json!({"closed": path, "already_closed": true})).collect::<Vec<_>>()})),
         }
     } else {
-        Run::open(c, path).await.map_err(|e| if ipc_timed_out(&e) { format!("document open: {e}") } else { e })?
+        Run::open(c, path)
+            .await
+            .map_err(|e| batch::RunError::plain(if ipc_timed_out(&e) { format!("document open: {e}") } else { e }))?
     };
-    let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board: path.ends_with(".kicad_pcb"), closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
-        message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split: 0, templates: Default::default(), timeouts: timeouts.clone(), deadline,
-        dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![], split_incl: false };
+    let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board, closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
+        message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, templates: Default::default(), timeouts: timeouts.clone(), deadline,
+        dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![] };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
     let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "find" | "reload_library" | "revert" | "close" | ""));
     let checking = will_save && a["save"].as_bool().unwrap_or(true) && a["check"].as_bool().unwrap_or(true);
@@ -2615,29 +2696,65 @@ pub async fn run_with_timeouts(
             Ok(v) => results.push(v),
             Err(e) => {
                 let _ = tokio::time::timeout(timeouts.cleanup, r.end("CMA_DROP", "")).await;
-                let ran: Vec<&str> = ops[..i].iter().map(verb).filter(|v| matches!(*v, "netclass" | "rule" | "refill" | "reload_library" | "import_netlist" | "page_settings" | "title_block" | "revert" | "close" | "ipc")).collect();
-                let ran = if ran.is_empty() { String::new() } else { format!(" (already applied, not undone: {})", ran.join(", ")) };
+                let ran_vec: Vec<String> = ops[..i]
+                    .iter()
+                    .map(verb)
+                    .filter(|v| matches!(*v, "netclass" | "rule" | "refill" | "reload_library" | "import_netlist" | "page_settings" | "title_block" | "revert" | "close" | "ipc"))
+                    .map(str::to_string)
+                    .collect();
+                let ran = if ran_vec.is_empty() { String::new() } else { format!(" (already applied, not undone: {})", ran_vec.join(", ")) };
                 // an op that needed the changes so far in the document (a find, a delete or set of what this call added, a symbol's placement)
                 // ended that commit: what came before it stays, and is saved so the file and the document agree
-                if r.split > 0 && !r.closed {
-                    let at = format!("op {} ({})", r.split, verb(&ops[r.split - 1]));
-                    // (new sheets end the commit after themselves: they are kept with what came before them)
-                    if r.split_incl {
-                        let kept = format!("The new sheets of {at} and the changes before them");
-                        if !a["save"].as_bool().unwrap_or(true) { return Err(format!("op {} ({}): {e}. {kept} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}. Do not add those sheets again.", i + 1, verb(op))) }
-                        let saved = match r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc})).await { Ok(s) if s["not_saved"].is_string() => format!("committed, and KiCad had nothing to save ({})", s["not_saved"].as_str().unwrap_or("")), Ok(_) => "committed and are saved".to_string(), Err(se) => format!("committed in KiCad but the save failed ({se}): they are not on disk") };
-                        return Err(format!("op {} ({}): {e}. {kept} were already {saved}; what else {at} adds and the later ops were dropped{ran}. Do not add those sheets again: send the rest, with sheet: \"name\" for what goes in one.", i + 1, verb(op)));
-                    }
-                    if !a["save"].as_bool().unwrap_or(true) { return Err(format!("op {} ({}): {e}. The changes before {at} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}.", i + 1, verb(op))) }
-                    let saved = match tokio::time::timeout(timeouts.save, r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc}))).await {
-                        Ok(Ok(s)) if s["not_saved"].is_string() => format!("committed, and KiCad had nothing to save ({})", s["not_saved"].as_str().unwrap_or("")),
-                        Ok(Ok(_)) => "committed and are saved".to_string(),
-                        Ok(Err(se)) => format!("committed in KiCad but the save failed ({se}): they are not on disk"),
-                        Err(_) => format!("committed in KiCad but the save timed out after {}: they may not be on disk", fmt_dur(timeouts.save)),
+                if r.split_state != batch::SplitState::None && !r.closed {
+                    let want_save = a["save"].as_bool().unwrap_or(true);
+                    let (saved_text, saved_ok) = if !want_save {
+                        (String::new(), Some(false))
+                    } else {
+                        match tokio::time::timeout(timeouts.save, r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc}))).await {
+                            Ok(Ok(s)) if s["not_saved"].is_string() => (format!("committed, and KiCad had nothing to save ({})", s["not_saved"].as_str().unwrap_or("")), Some(true)),
+                            Ok(Ok(_)) => ("committed and are saved".to_string(), Some(true)),
+                            Ok(Err(se)) => (format!("committed in KiCad but the save failed ({se}): they are not on disk"), Some(false)),
+                            Err(_) => (format!("committed in KiCad but the save timed out after {}: they may not be on disk", fmt_dur(timeouts.save)), Some(false)),
+                        }
                     };
-                    return Err(format!("op {} ({}): {e}. The changes before {at} were already {saved}; {at}'s own and the later ones were dropped{ran}.", i + 1, verb(op)));
+                    let report = batch::build_split_report(&ops, i, r.split_state, saved_ok, ran_vec);
+                    let ct = report.as_ref().map(|rep| rep.committed_through).unwrap_or(0);
+                    let message = match r.split_state {
+                        batch::SplitState::SheetsInOp(split) => {
+                            let at = format!("op {split} ({})", verb(&ops[split - 1]));
+                            let kept = format!("The new sheets of {at} and the changes before them");
+                            if !want_save {
+                                format!("op {} ({}): {e}. {kept} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}. Do not add those sheets again. [committed_through: {ct}]", i + 1, verb(op))
+                            } else {
+                                format!("op {} ({}): {e}. {kept} were already {saved_text}; what else {at} adds and the later ops were dropped{ran}. Do not add those sheets again: send the rest, with sheet: \"name\" for what goes in one. [committed_through: {ct}]", i + 1, verb(op))
+                            }
+                        }
+                        batch::SplitState::ThroughOp(split) => {
+                            let at = format!("op {split} ({})", verb(&ops[split - 1]));
+                            if !want_save {
+                                format!("op {} ({}): {e}. The changes through {at} were already committed in KiCad (not saved: save is false); the later ops were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                            } else {
+                                format!("op {} ({}): {e}. The changes through {at} were already {saved_text}; the later ops were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                            }
+                        }
+                        batch::SplitState::BeforeOp(split) => {
+                            let at = format!("op {split} ({})", verb(&ops[split - 1]));
+                            if !want_save {
+                                format!("op {} ({}): {e}. The changes before {at} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                            } else {
+                                format!("op {} ({}): {e}. The changes before {at} were already {saved_text}; {at}'s own and the later ones were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                            }
+                        }
+                        batch::SplitState::None => unreachable!(),
+                    };
+                    let kept_results = results.into_iter().take(ct).collect();
+                    return Err(batch::RunError {
+                        message,
+                        split: report,
+                        partial_results: kept_results,
+                    });
                 }
-                return Err(format!("op {} ({}): {e}. Nothing was saved; this call's item changes were dropped{ran}.", i + 1, verb(op)));
+                return Err(batch::RunError::plain(format!("op {} ({}): {e}. Nothing was saved; this call's item changes were dropped{ran}.", i + 1, verb(op))));
             }
         }
     }
@@ -2648,11 +2765,11 @@ pub async fn run_with_timeouts(
     let commit_t0 = std::time::Instant::now();
     let message = r.message.clone();
     r.end("CMA_COMMIT", &message).await.map_err(|e| {
-        if ipc_timed_out(&e) && !e.contains("request not sent") {
+        batch::RunError::plain(if ipc_timed_out(&e) && !e.contains("request not sent") {
             format!("commit timed out ({e}): KiCad may have already applied these edits in the open editor, and saving has not been confirmed — inspect the document before retrying")
         } else {
             e
-        }
+        })
     })?;
     patient.post_commit.store(true, std::sync::atomic::Ordering::Relaxed);
     let commit_ms = commit_t0.elapsed().as_millis() as u64;
@@ -2709,7 +2826,7 @@ pub async fn run_with_timeouts(
         // what was set on symbols is read back from the saved sheet files, never taken on the API's word (a sub-sheet's symbol most of all)
         if r.deferred == 0 { if let Some(ref texts) = saved_texts {
             let wrong: Vec<String> = r.expect.iter().filter(|(rf, n, v)| !file_prop(texts, rf, n, v)).map(|(rf, n, _)| format!("{rf} {n}")).collect();
-            if !wrong.is_empty() { return Err(format!("saved, but the schematic's files do not show: {}. KiCad did not take those; read them with find and set them again.", wrong.join(", "))) }
+            if !wrong.is_empty() { return Err(batch::RunError::plain(format!("saved, but the schematic's files do not show: {}. KiCad did not take those; read them with find and set them again.", wrong.join(", ")))) }
         } }
         // the parts this call added, with the net each pin is now on (the saved schematic's own netlist)
         if out["saved"].is_string() && !r.board && !r.added.is_empty() {
@@ -3734,14 +3851,14 @@ mod tests {
         assert_eq!(sent(&f, "SetPageSettings")["page_settings"], json!({"page_size": "PS_A3", "orientation": "PO_PORTRAIT"}));
         assert_eq!(sent(&f, "SetTitleBlockInfo")["title_block"], json!({"title": "Sensor Board", "revision": "1.2", "company": "Old Co", "comment1": "Rev note"}));
 
-        // place_footprint places from library, updates ref/value in the same commit, refills zones, and saves
+        // place_footprint places from library, commits the staged footprint before updating ref/value (P3-1), refills zones, and saves
         let f = fake(None);
         let out = go(&f, json!({"ops": [{"place_footprint": {"lib": "R_SMD:R_0603", "at": [12.5, 34.0], "rot": 90, "layer": "F.Cu", "ref": "R42", "value": "10k"}}]})).unwrap();
         assert_eq!(out["saved"], "/p/b.kicad_pcb");
         assert_eq!(out["results"][0]["placed"][0]["ref"], "R42");
         assert_eq!(out["results"][0]["placed"][0]["value"], "10k");
         assert_eq!(out["results"][0]["placed"][0]["at"], json!([12.5, 34.0]));
-        assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "BeginCommit", "PlaceFootprintFromLibrary", "UpdateItems", "EndCommit", "RefillZones", "SaveDocument"]);
+        assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "BeginCommit", "PlaceFootprintFromLibrary", "EndCommit", "BeginCommit", "UpdateItems", "EndCommit", "RefillZones", "SaveDocument"]);
         let pf = sent(&f, "PlaceFootprintFromLibrary");
         assert_eq!(pf["lib_id"], json!({"library_nickname": "R_SMD", "entry_name": "R_0603"}));
         assert_eq!(pf["orientation"], json!({"value_degrees": 90.0}));
@@ -4194,5 +4311,215 @@ mod tests {
         go(&f, json!({"ops": [{"add": [{"zone": {"net": "GND", "layer": "B.Cu", "outline": [[0, 0], [20, 0], [20, 20]]}}]}], "save": false})).unwrap();
         assert!(names(&f).contains(&"CreateItems".to_string()));
         assert!(names(&f).contains(&"RefillZones".to_string()));
+    }
+
+    #[test] fn p1_6_precommit_validation_optional_delete_and_resumable_split_report() {
+        // 1. Pre-commit batch validation catches late-op schema/typo errors before ANY KiCad IPC call.
+        let f = fake(None);
+        let e = go(&f, json!({"ops": [
+            {"import_netlist": true},
+            {"move": "R1", "by": [1, 0]},
+            {"set": "R2", "exclude_from_bom": true}
+        ]})).unwrap_err();
+        assert!(e.starts_with("op 3 (set):") && e.contains("exclude_from_bom"), "{e}");
+        assert!(names(&f).is_empty(), "pre-commit validation must send zero IPC calls: {:?}", names(&f));
+
+        let f = fake(None);
+        let e = go(&f, json!({"ops": [
+            {"move": "R1", "by": [1, 0]},
+            {"delete": {"kind": "shape", "limit": 1, "optional": true}}
+        ]})).unwrap_err();
+        assert!(e.contains("delete needs more than a kind"), "{e}");
+        assert!(names(&f).is_empty(), "unsafe delete must fail before any IPC call: {:?}", names(&f));
+
+        // 2. `delete {optional: true}` returns `{deleted: 0}` on 0-match without aborting the batch.
+        let f = fake(None);
+        let out = go_on(&f, "/p/b.kicad_sch", json!({"ops": [
+            {"add": [{"symbol": {"lib": "Device:R", "ref": "R9", "at": [1, 2]}}]},
+            {"delete": {"kind": "junction", "near": [0, 0, 5000], "optional": true}},
+            {"delete": {"kind": "symbol", "ref": "NOPE"}, "optional": true},
+            {"set": "R1", "value": "4.7k"}
+        ]})).unwrap();
+        assert_eq!(out["results"][1], json!({"deleted": 0}));
+        assert_eq!(out["results"][2], json!({"deleted": 0}));
+        assert_eq!(out["results"][3]["updated"][0]["value"], json!("4.7k"));
+        assert!(!names(&f).contains(&"DeleteItems".to_string()), "zero-match optional delete sends no DeleteItems");
+
+        // `delete {optional: true}` by raw UUID skips IDS_NONEXISTENT cleanly and counts actual deletes.
+        struct PartialDel;
+        impl Call for PartialDel {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                Box::pin(async move {
+                    Ok(match ty.rsplit('.').next().unwrap_or("") {
+                        "GetOpenDocuments" => json!({"documents": [{"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}]}),
+                        "BeginCommit" => json!({"id": {"value": "c1"}}),
+                        "DeleteItems" => json!({"deleted_items": [
+                            {"id": msg["item_ids"][0], "status": "IDS_OK"},
+                            {"id": msg["item_ids"][1], "status": "IDS_NONEXISTENT"}
+                        ]}),
+                        _ => json!({}),
+                    })
+                })
+            }
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let out = rt.block_on(run(&PartialDel, "/p/b.kicad_pcb", &json!({"ops": [{"delete": ["u1", "u2"], "optional": true}]}))).unwrap();
+        assert_eq!(out["results"][0], json!({"deleted": 1}));
+        let err = rt.block_on(run(&PartialDel, "/p/b.kicad_pcb", &json!({"ops": [{"delete": ["u1", "u2"]}]}))).unwrap_err();
+        assert!(err.contains("IDS_NONEXISTENT"), "{err}");
+
+        // 3. Resumable split report (`committed_through` + `dropped_ops` + `attach_to_json`).
+        let f = fake(None);
+        let ops = json!([
+            {"add": [{"symbol": {"lib": "Device:R", "ref": "R9", "at": [1, 2]}}]},
+            {"delete": {"kind": "symbol", "ref": "R1"}},
+            {"set": ["Q99"], "value": "1k"},
+            {"set": ["R1"], "value": "2k"}
+        ]);
+        let run_err = rt.block_on(run_with_timeouts_err(&f, "/p/b.kicad_sch", &json!({"ops": ops}), Timeouts::default(), None)).unwrap_err();
+        assert!(run_err.message.contains("committed_through: 1"), "{}", run_err.message);
+        let rep = run_err.split.as_ref().expect("split report expected");
+        assert_eq!(rep.committed_through, 1);
+        assert_eq!(rep.failed_op, 3);
+        assert_eq!(rep.saved, Some(true));
+        assert_eq!(rep.dropped_op_indices, vec![2, 3, 4]);
+        assert_eq!(rep.dropped_ops, ops.as_array().unwrap()[1..].to_vec());
+        let mut tool_json = json!({"error": run_err.message, "served_by": "headless"});
+        run_err.attach_to_json(&mut tool_json);
+        assert_eq!(tool_json["committed_through"], json!(1));
+        assert_eq!(tool_json["failed_op"], json!(3));
+        assert_eq!(tool_json["committed_saved"], json!(true));
+        assert_eq!(tool_json["dropped_op_indices"], json!([2, 3, 4]));
+        assert_eq!(tool_json["dropped_ops"].as_array().unwrap().len(), 3);
+    }
+
+    #[test] fn p3_1_place_footprint_after_import_netlist_commits_before_update_items() {
+        // Strict fake enforcing KiCad's real BOARD_COMMIT visibility rule:
+        // `PlaceFootprintFromLibrary` inside an open `BeginCommit` stages the new footprint in
+        // `staged` only; `board()->ResolveItem` (`UpdateItems`) returns `ISC_NONEXISTENT` until
+        // `EndCommit(CMA_COMMIT)` moves `staged` into `committed`!
+        struct StrictBoard {
+            in_commit: std::sync::Mutex<bool>,
+            staged: std::sync::Mutex<Vec<String>>,
+            committed: std::sync::Mutex<Vec<String>>,
+            log: std::sync::Mutex<Vec<String>>,
+            fail_update: bool,
+        }
+        impl StrictBoard {
+            fn new(fail_update: bool) -> Self {
+                Self {
+                    in_commit: false.into(),
+                    staged: vec![].into(),
+                    committed: vec![].into(),
+                    log: vec![].into(),
+                    fail_update,
+                }
+            }
+        }
+        impl Call for StrictBoard {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                Box::pin(async move {
+                    let short = ty.rsplit('.').next().unwrap_or(ty).to_string();
+                    self.log.lock().unwrap().push(short.clone());
+                    Ok(match short.as_str() {
+                        "GetOpenDocuments" => json!({"documents": [{"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}]}),
+                        "ImportNetlist" => json!({"error_count": 0, "warning_count": 0, "new_footprint_count": 1, "report": "OK"}),
+                        "BeginCommit" => {
+                            *self.in_commit.lock().unwrap() = true;
+                            json!({"id": {"value": "c1"}})
+                        }
+                        "PlaceFootprintFromLibrary" => {
+                            let uuid = "3381aaaa-0000-0000-0000-000000000001".to_string();
+                            if *self.in_commit.lock().unwrap() {
+                                self.staged.lock().unwrap().push(uuid.clone());
+                            } else {
+                                self.committed.lock().unwrap().push(uuid.clone());
+                            }
+                            json!({"item": {
+                                "id": {"value": uuid},
+                                "@type": format!("{BT}FootprintInstance"),
+                                "position": msg["position"],
+                                "orientation": msg.get("orientation").cloned().unwrap_or(json!({"value_degrees": 0.0})),
+                                "layer": msg["layer"],
+                                "reference_field": {"text": {"text": {"text": "REF**"}}},
+                                "value_field": {"text": {"text": {"text": msg["lib_id"]["entry_name"]}}},
+                                "definition": {"id": msg["lib_id"], "items": []}
+                            }})
+                        }
+                        "EndCommit" => {
+                            *self.in_commit.lock().unwrap() = false;
+                            let mut st = self.staged.lock().unwrap();
+                            if msg["action"] == "CMA_COMMIT" {
+                                self.committed.lock().unwrap().extend(st.drain(..));
+                            } else {
+                                st.clear();
+                            }
+                            json!({})
+                        }
+                        "UpdateItems" => {
+                            let committed = self.committed.lock().unwrap();
+                            let mut out = vec![];
+                            for it in msg["items"].as_array().into_iter().flatten() {
+                                let id = it["id"]["value"].as_str().unwrap_or("");
+                                if self.fail_update {
+                                    out.push(json!({"status": {"code": "ISC_INVALID_DATA", "error_message": "simulated update failure"}, "item": it}));
+                                } else if committed.iter().any(|c| c == id) {
+                                    out.push(json!({"status": {"code": "ISC_OK"}, "item": it}));
+                                } else {
+                                    out.push(json!({"status": {"code": "ISC_NONEXISTENT", "error_message": format!("an item with UUID {id} does not exist")}, "item": it}));
+                                }
+                            }
+                            json!({"updated_items": out})
+                        }
+                        "DeleteItems" => {
+                            let mut committed = self.committed.lock().unwrap();
+                            for id in msg["item_ids"].as_array().into_iter().flatten() {
+                                let s = id["value"].as_str().unwrap_or("");
+                                committed.retain(|c| c != s);
+                            }
+                            json!({"deleted_items": msg["item_ids"].as_array().unwrap().iter().map(|i| json!({"id": i, "status": "IDS_OK"})).collect::<Vec<_>>()})
+                        }
+                        _ => json!({}),
+                    })
+                })
+            }
+            fn export_netlist<'a>(&'a self, _sch: &'a str) -> Fut<'a> {
+                Box::pin(async { Ok(json!("/tmp/test-p3-1.net")) })
+            }
+        }
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        // Exact P3-1 repro: `import_netlist` + `place_footprint` (with `ref` + `value`) in one call!
+        let board = StrictBoard::new(false);
+        let out = rt.block_on(run(&board, "/p/b.kicad_pcb", &json!({"ops": [
+            {"import_netlist": true},
+            {"place_footprint": {"lib": "TwistLock:TL6_Target", "at": [10.0, 20.0], "ref": "J1", "value": "TL6"}}
+        ]}))).unwrap();
+        assert_eq!(out["results"][1]["placed"][0]["ref"], json!("J1"));
+        assert_eq!(out["results"][1]["placed"][0]["value"], json!("TL6"));
+        assert_eq!(board.committed.lock().unwrap().len(), 1);
+        let calls = board.log.lock().unwrap().clone();
+        let place_i = calls.iter().position(|c| c == "PlaceFootprintFromLibrary").unwrap();
+        let end_i = calls[place_i..].iter().position(|c| c == "EndCommit").unwrap() + place_i;
+        let upd_i = calls.iter().position(|c| c == "UpdateItems").unwrap();
+        assert!(end_i < upd_i, "placement commit must end before UpdateItems: {calls:?}");
+
+        // Without post-placement updates (`ref`/`value`/`fields`), stays in a single commit.
+        let board_plain = StrictBoard::new(false);
+        rt.block_on(run(&board_plain, "/p/b.kicad_pcb", &json!({"ops": [
+            {"place_footprint": {"lib": "TwistLock:TL6_Target", "at": [10.0, 20.0]}}
+        ]}))).unwrap();
+        let plain_calls = board_plain.log.lock().unwrap().clone();
+        assert!(!plain_calls.contains(&"UpdateItems".to_string()));
+        assert_eq!(plain_calls.iter().filter(|c| *c == "BeginCommit").count(), 1);
+
+        // If UpdateItems fails after committing placement, the just-placed footprint is cleaned up via DeleteItems.
+        let board_fail = StrictBoard::new(true);
+        let err = rt.block_on(run(&board_fail, "/p/b.kicad_pcb", &json!({"ops": [
+            {"place_footprint": {"lib": "TwistLock:TL6_Target", "at": [10.0, 20.0], "ref": "J1"}}
+        ]}))).unwrap_err();
+        assert!(err.contains("ISC_INVALID_DATA"), "{err}");
+        assert!(board_fail.committed.lock().unwrap().is_empty(), "failed post-update must roll back placed footprint");
     }
 }
