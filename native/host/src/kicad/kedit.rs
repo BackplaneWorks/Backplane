@@ -7,6 +7,7 @@
 //! over any `call(type, message)`, which the MCP layer gives it as the same gated `kicad_ipc` every other call goes through
 //! (the document's one-writer lock, the approval refusals, the co-editing actor name, the save's commit to main).
 mod graphics;
+mod reload;
 use serde_json::{json, Map, Value};
 use std::{future::Future, pin::Pin};
 pub mod batch;
@@ -2427,48 +2428,9 @@ impl Run<'_> {
             "refill" => { self.wrote = true; self.end("CMA_COMMIT", "").await?; let zs = match &op["refill"] { Value::Array(a) => a.iter().map(|i| json!({"value": i})).collect(), _ => vec![] };
                 self.c.call(&format!("{B}RefillZones"), json!({"board": self.doc, "zones": zs})).await?; Ok(json!({"refilled": true})) }
             "reload_library" => {
-                let (ty, msg) = reload_library_msg(&op["reload_library"], self.board)?;
-                // KiCad checks the entire list before reloading any entry. A mixed
-                // project/global list must therefore be retried one nickname at a time.
-                let missing = |r: &Value| (r["code"] == "LCS_NOT_FOUND" || r["code"] == 2)
-                    && !r["error_message"].as_str().unwrap_or("").contains("not enabled");
-                let mut msg = msg;
-                let mut r = brief(self.c.call(&ty, msg.clone()).await?);
-                if op["reload_library"].get("scope").is_none() && missing(&r) && msg["nickname"].is_array() {
-                    let names = msg["nickname"].as_array().unwrap();
-                    if names.len() == 1 {
-                        msg["scope"] = json!("LTS_GLOBAL");
-                        r = brief(self.c.call(&ty, msg.clone()).await?);
-                    } else {
-                        let mut results = vec![];
-                        for name in names {
-                            let mut one = json!({"type":msg["type"], "scope":"LTS_PROJECT", "nickname":[name]});
-                            let mut status = brief(self.c.call(&ty, one.clone()).await?);
-                            if missing(&status) {
-                                one["scope"] = json!("LTS_GLOBAL");
-                                status = brief(self.c.call(&ty, one.clone()).await?);
-                            }
-                            results.push(json!({"nickname":name,"scope":one["scope"],"status":status}));
-                        }
-                        self.lib_kicked = false;
-                        self.templates.clear();
-                        return Ok(json!({"type":msg["type"],"results":results}));
-                    }
-                }
                 self.lib_kicked = false;
                 self.templates.clear();
-                let mut out = if ty.ends_with("LoadAllLibraries") {
-                    json!({"reloaded": "all"})
-                } else {
-                    let mut o = json!({"reloaded": msg.get("nickname").cloned().unwrap_or(json!("all")), "type": msg["type"], "scope": msg["scope"]});
-                    if let Some(m) = r.as_object() { for (k, v) in m { o[k.as_str()] = v.clone(); } }
-                    o
-                };
-                if ty.ends_with("LoadAllLibraries") {
-                    if let Some(t) = msg.get("type") { out["type"] = t.clone(); }
-                    if let Some(m) = r.as_object() { for (k, v) in m { out[k.as_str()] = v.clone(); } }
-                }
-                Ok(out)
+                reload::execute(self.c, &op["reload_library"], self.board).await
             }
             "import_netlist" => {
                 if !self.board { return Err("import_netlist is for a board (.kicad_pcb)".into()) }
