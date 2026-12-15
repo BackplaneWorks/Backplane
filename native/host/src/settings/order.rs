@@ -273,26 +273,16 @@ pub fn unknown_fab_options(kind: &str, options: &Value) -> Vec<String> {
     bad
 }
 
-/// Whether a manifest file path has an accepted manufacturing file extension (Gerbers, drills,
-/// BOM/positions CSV, CAD models, or archives) rather than spreadsheets/documents like `.xlsx`.
+/// Whether the order server takes a file of this name. It is the server's own list, kept the same here so the answer comes before the person is asked
+/// to send: a Gerber or drill file by its extension (`.gbr`, `.gbrjob`, `.drl`, `.xln`, `.exc`, `.txt`, `.nc`, `.cnc`, and `.g` with one to three
+/// letters or digits after it: `.gtl`, `.g2`, `.gm1`, `.gko`, `.gta`, `.gd1`...), or one of `.zip`, `.csv`, `.step`, `.stp`, `.dxf`, `.json`, `.md`.
+/// A file the server takes must never be refused here (the order could not be made at all), and one it refuses should be (it would fail after Send).
 pub fn is_accepted_order_file(path: &str) -> bool {
-    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if matches!(
-        ext.as_str(),
-        "gbr" | "gtl" | "gbl" | "gto" | "gbo" | "gts" | "gbs" | "gtp" | "gbp" | "gko"
-            | "drl" | "xln" | "exc" | "txt" | "gbrjob" | "csv" | "pos" | "bom" | "cpl"
-            | "xy" | "mnt" | "mnb" | "step" | "stp" | "dxf" | "stl" | "3mf" | "obj"
-            | "iges" | "igs" | "zip" | "json"
-    ) {
-        return true;
-    }
-    // Protel inner copper / mechanical / plane layers: .g1..g30, .gm1..gm16, .gp1..gp16
-    if let Some(n) = ext.strip_prefix("gm").or_else(|| ext.strip_prefix("gp")).or_else(|| ext.strip_prefix('g')) {
-        if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) {
-            return true;
-        }
-    }
-    false
+    // the extension as the server reads it: of the last path component, and none for a dot file (".gbr" is a name, not an extension)
+    let name = path.rsplit('/').next().unwrap_or("");
+    let ext = match name.rfind('.') { Some(i) if i > 0 => name[i + 1..].to_ascii_lowercase(), _ => return false };
+    if matches!(ext.as_str(), "gbr" | "gbrjob" | "drl" | "xln" | "exc" | "txt" | "nc" | "cnc" | "zip" | "csv" | "step" | "stp" | "dxf" | "json" | "md") { return true }
+    ext.strip_prefix('g').is_some_and(|r| (1..=3).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
 }
 
 /// Fail-early client validation of `manifest.json` before asking the person to send files:
@@ -315,7 +305,7 @@ pub fn validate_manifest(m: &Value, files: &[String]) -> Vec<String> {
     }
     for f in files {
         if !is_accepted_order_file(f) {
-            problems.push(format!("file type not accepted: {f} (only Gerber/drill, BOM/positions CSV, CAD models, and .zip archives may be sent for a quote)"));
+            problems.push(format!("file type not accepted: {f} (a quote takes Gerber and drill files, .zip, .csv, .step, .stp, .dxf, .json and .md)"));
         }
     }
     problems
@@ -747,6 +737,10 @@ mod tests {
         assert!(is_accepted_order_file("main/gerbers.zip"));
         assert!(!is_accepted_order_file("main/gerbers/Required_impedance_control.xlsx"));
         assert!(!is_accepted_order_file("main/notes.pdf"));
+        // the order server's list, name for name (its `is_gerber` and `OTHER_EXT`): what it takes is never refused here, what it refuses is
+        for ok in ["b.gbr", "b.gbrjob", "b.GTL", "b.gbl", "b.gto", "b.gbo", "b.gts", "b.gbs", "b.gtp", "b.gbp", "b.gko", "b.gml", "b.gta", "b.gba", "b.gd1", "b.gg1", "b.gpt", "b.gpb", "b.g2", "b.g30", "b.gp1", "b.gm16",
+            "b.drl", "b.xln", "b.exc", "drill.txt", "b.nc", "b.cnc", "g.zip", "bom.csv", "p.step", "p.STP", "p.dxf", "overprint-print-review.json", "README.md", "a.b/c.gtl"] { assert!(is_accepted_order_file(&format!("main/{ok}")), "{ok}") }
+        for bad in ["p.stl", "p.3mf", "p.obj", "p.iges", "p.igs", "b.pos", "b.bom", "b.cpl", "b.xy", "b.mnt", "b.mnb", "f.xlsx", "n.pdf", "run.sh", "b.g", "b.gabcd", "b.g-1", "b.gé", "noext", ".gbr", "a.gtl/noext", "b.fcbo", "b.fcts"] { assert!(!is_accepted_order_file(&format!("main/{bad}")), "{bad}") }
 
         let bad = json!({"parts": [{"name": "Main", "kind": "pcb", "options": {"layers": 4, "via_fill": "epoxy_filled", "stackup": "example"}}]});
         let probs = validate_manifest(&bad, &["main/gerbers/board-F_Cu.gtl".into(), "main/gerbers/Required_impedance_control.xlsx".into()]);
