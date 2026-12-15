@@ -147,6 +147,126 @@ pub(crate) fn accounts_inventory_cached(raw: &str) -> Option<Arc<Value>> {
     accounts_inventory_cached_with_id(raw).1
 }
 
+thread_local! {
+    static ALLOWANCE_JSON_CACHE: std::cell::RefCell<Vec<(String, Arc<Value>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PICKER_CACHE: std::cell::RefCell<Vec<PickerCacheEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct PickerCacheEntry {
+    agents_id: u64,
+    inv_id: u64,
+    provider: String,
+    catalog_bound: String,
+    model: String,
+    effort: String,
+    usage: String,
+    speed_want: String,
+    ent_pol_raw: String,
+    favorites_raw: String,
+    value: Value,
+}
+
+/// Thread-local bounded cache (8 entries) for parsed `allowance.<provider>` JSON settings.
+fn allowance_json_cached(raw: &str) -> Option<Arc<Value>> {
+    if raw.is_empty() {
+        return None;
+    }
+    const CAP: usize = 8;
+    ALLOWANCE_JSON_CACHE.with(|cell| {
+        let mut g = cell.borrow_mut();
+        if let Some(pos) = g.iter().position(|(k, _)| k == raw) {
+            let last = g.len() - 1;
+            if pos != last {
+                let entry = g.remove(pos);
+                g.push(entry);
+            }
+            return Some(Arc::clone(&g.last().unwrap().1));
+        }
+        let parsed = serde_json::from_str::<Value>(raw).ok()?;
+        let arc = Arc::new(parsed);
+        if g.len() >= CAP {
+            g.remove(0);
+        }
+        g.push((raw.to_string(), Arc::clone(&arc)));
+        Some(arc)
+    })
+}
+
+/// Thread-local bounded cache (16 entries) for the assembled `picker` JSON (`picker_with` -> `with_speed` -> `apply_to_picker` -> `with_favorites`),
+/// keyed on every input that affects its output so repeated `present.keys` calls skip rebuilding the model/effort/provider/speed lists.
+#[allow(clippy::too_many_arguments)]
+fn picker_cached(
+    st: &State,
+    agents_id: u64,
+    catalog_inv_id: u64,
+    provider: &str,
+    catalog_bound: &str,
+    model: &str,
+    effort_s: &str,
+    usage_s: &str,
+    speed_want: &str,
+    mine_ref: Option<&Value>,
+) -> Value {
+    const CAP: usize = 16;
+    let ent_pol_raw = st.settings.get("enterprise.policy").map(String::as_str).unwrap_or("");
+    let favorites_raw = st.settings.get(crate::settings::models::FAVORITES_KEY).map(String::as_str).unwrap_or("");
+    if let Some(hit) = PICKER_CACHE.with(|cell| {
+        let mut g = cell.borrow_mut();
+        if let Some(pos) = g.iter().position(|e| {
+            e.agents_id == agents_id
+                && e.inv_id == catalog_inv_id
+                && e.provider == provider
+                && e.catalog_bound == catalog_bound
+                && e.model == model
+                && e.effort == effort_s
+                && e.usage == usage_s
+                && e.speed_want == speed_want
+                && e.ent_pol_raw == ent_pol_raw
+                && e.favorites_raw == favorites_raw
+        }) {
+            let last = g.len() - 1;
+            if pos != last {
+                let entry = g.remove(pos);
+                g.push(entry);
+            }
+            return Some(g.last().unwrap().value.clone());
+        }
+        None
+    }) {
+        return hit;
+    }
+    let p = with_speed(picker_with(provider, model, effort_s, usage_s, mine_ref), mine_ref, provider, model, speed_want);
+    let ent_pol = crate::enterprise::policy::from_state_cached(st);
+    let p = crate::enterprise::policy::apply_to_picker(p, &ent_pol, provider);
+    let val = with_favorites(p, favorites_raw);
+    PICKER_CACHE.with(|cell| {
+        let mut g = cell.borrow_mut();
+        if g.len() >= CAP {
+            g.remove(0);
+        }
+        g.push(PickerCacheEntry {
+            agents_id,
+            inv_id: catalog_inv_id,
+            provider: provider.to_string(),
+            catalog_bound: catalog_bound.to_string(),
+            model: model.to_string(),
+            effort: effort_s.to_string(),
+            usage: usage_s.to_string(),
+            speed_want: speed_want.to_string(),
+            ent_pol_raw: ent_pol_raw.to_string(),
+            favorites_raw: favorites_raw.to_string(),
+            value: val.clone(),
+        });
+    });
+    val
+}
+
+#[cfg(test)]
+fn clear_thread_local_caches() {
+    ALLOWANCE_JSON_CACHE.with(|cell| cell.borrow_mut().clear());
+    PICKER_CACHE.with(|cell| cell.borrow_mut().clear());
+}
+
 #[derive(serde::Deserialize, Default)]
 struct BoundAccountId<'a> {
     #[serde(default)]
@@ -1103,37 +1223,42 @@ pub fn keys_with_defer(
     } else {
         profiles_arr.and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(thread_bound.as_str())))
     };
-    let mine_arc: Option<Arc<Value>> = if let Some(info) = models.as_deref() {
+    let (mine_arc, catalog_inv_id, catalog_bound): (Option<Arc<Value>>, u64, String) = if let Some(info) = models.as_deref() {
         if matches!(provider, "claude" | "codex") {
             if !thread_bound.is_empty() {
-                thread_profile
+                match thread_profile
                     .filter(|p| p["provider"] == provider)
                     .and_then(|pr| info_with_catalog_cached(agents_id, inv_id, info, provider, &thread_bound, pr))
+                {
+                    Some(arc) => (Some(arc), inv_id, thread_bound.clone()),
+                    None => (None, 0, String::new()),
+                }
             } else {
                 let dflt_b = parse_bound_id(get_k(&mut kbuf, "account.default.", provider));
                 if dflt_b.is_empty() {
-                    None
+                    (None, 0, String::new())
                 } else {
-                    profiles_arr
+                    match profiles_arr
                         .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(dflt_b.as_ref()) && p["provider"] == provider))
                         .and_then(|pr| info_with_catalog_cached(agents_id, inv_id, info, provider, dflt_b.as_ref(), pr))
+                    {
+                        Some(arc) => (Some(arc), inv_id, dflt_b.into_owned()),
+                        None => (None, 0, String::new()),
+                    }
                 }
             }
         } else {
-            None
+            (None, 0, String::new())
         }
     } else {
-        None
+        (None, 0, String::new())
     };
     let mine_ref = mine_arc.as_deref().or_else(|| models.as_deref());
     let model = crate::settings::models::sanitize_model(provider, &t.model, mine_ref);
     let effort_s = get_k(&mut kbuf, "effort.", id).to_string();
     let usage_s = get_k(&mut kbuf, "usage.", id).to_string();
     let speed_want = get_k(&mut kbuf, "speed.", id).to_string();
-    let p = with_speed(picker_with(provider, &model, &effort_s, &usage_s, mine_ref), mine_ref, provider, &model, &speed_want);
-    let ent_pol = crate::enterprise::policy::from_state_cached(st);
-    let p = crate::enterprise::policy::apply_to_picker(p, &ent_pol, provider);
-    m.insert("picker".into(), with_favorites(p, st.settings.get(crate::settings::models::FAVORITES_KEY).map(String::as_str).unwrap_or("")));
+    m.insert("picker".into(), picker_cached(st, agents_id, catalog_inv_id, provider, &catalog_bound, &model, &effort_s, &usage_s, &speed_want, mine_ref));
     let out_agents = if defer_picker_agents {
         m.insert("pickerAgents".into(), Value::Null);
         Some((agents_id, agents_arc))
@@ -1146,10 +1271,10 @@ pub fn keys_with_defer(
     m.insert("planOnce".into(), json!(!get_k(&mut kbuf, "plan.once.", id).is_empty()));
     m.insert("planMode".into(), plan_mode(st, id));
     // Single allowance & account resolution without cloning `p["allowance"]` or re-scanning `inv["profiles"]`.
-    let owned_default_allow: Value;
+    let owned_default_allow: Option<Arc<Value>>;
     let (allow_ref, assume_provider_ok): (&Value, bool) = if thread_bound.is_empty() {
-        owned_default_allow = serde_json::from_str(get_k(&mut kbuf, "allowance.", provider)).unwrap_or(Value::Null);
-        (&owned_default_allow, false)
+        owned_default_allow = allowance_json_cached(get_k(&mut kbuf, "allowance.", provider));
+        (owned_default_allow.as_deref().unwrap_or(&Value::Null), false)
     } else if let Some(pr) = thread_profile {
         let a = &pr["allowance"];
         if a.is_object() { (a, true) } else { (a, false) }
@@ -1690,5 +1815,134 @@ mod tests {
         assert!(ins.iter().any(|i| i["title"].as_str().unwrap().contains("5-hour quota low (12% left)")), "{ins:?}");
         assert!(ins.iter().any(|i| i["title"].as_str().unwrap().contains("High reasoning effort (xhigh)")), "{ins:?}");
         assert!(u["efficiency"]["line"].as_str().unwrap().contains("/turn"), "{}", u["efficiency"]);
+    }
+
+    #[test] fn picker_and_allowance_caches_match_uncached_byte_for_byte() {
+        let now: u64 = 1_780_000_000;
+        let models_json = json!({
+            "probed": true,
+            "claude": ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"],
+            "codex": ["gpt-5.4", "gpt-5.4-mini"],
+            "about": {
+                "claude": {
+                    "cli": "/usr/bin/claude",
+                    "labels": {"claude-opus-4-6": "Opus 4.6", "claude-sonnet-4-6": "Sonnet 4.6"},
+                    "efforts": {"claude-opus-4-6": ["low", "medium", "high", "max"], "claude-sonnet-4-6": ["low", "medium", "high"]}
+                },
+                "codex": {
+                    "cli": "/usr/bin/codex",
+                    "labels": {"gpt-5.4": "GPT-5.4"},
+                    "efforts": {"gpt-5.4": ["low", "medium", "high", "xhigh"]}
+                }
+            }
+        }).to_string();
+
+        let mut st = State::new();
+        for l in [
+            r#"{"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","provider":"claude","model":"claude-opus-4-6","at":10}"#,
+        ] { st.apply_line(l); }
+
+        let assert_parity = |st: &State, label: &str| {
+            // Warm cache with a call, then take cached result
+            let (warm, _) = keys_with_defer(st, "t1", now, "", Some(&models_json), None, true).unwrap();
+            let (cached, _) = keys_with_defer(st, "t1", now, "", Some(&models_json), None, true).unwrap();
+            // Clear caches and compute uncached
+            clear_thread_local_caches();
+            let (uncached, _) = keys_with_defer(st, "t1", now, "", Some(&models_json), None, true).unwrap();
+            let s_warm = serde_json::to_string(&warm).unwrap();
+            let s_cached = serde_json::to_string(&cached).unwrap();
+            let s_uncached = serde_json::to_string(&uncached).unwrap();
+            assert_eq!(s_cached, s_uncached, "cached vs uncached mismatch at step: {label}");
+            assert_eq!(s_warm, s_uncached, "warm vs uncached mismatch at step: {label}");
+        };
+
+        // 1. Baseline
+        st.settings.insert("allowance.claude".into(), json!({"provider":"claude","email":"alex@example.com","windows":[{"scope":"five_hour","used_permille":250,"resets_at":now+3600}]}).to_string());
+        assert_parity(&st, "baseline");
+
+        // 2. Effort change
+        st.settings.insert("effort.t1".into(), "high".into());
+        assert_parity(&st, "effort=high");
+
+        // 3. Speed change
+        st.settings.insert("speed.t1".into(), "fast".into());
+        assert_parity(&st, "speed=fast");
+
+        // 4. Usage context reading change
+        st.settings.insert("usage.t1".into(), "45000/200000".into());
+        assert_parity(&st, "usage=45000/200000");
+
+        // 5. Favorites change
+        st.settings.insert(crate::settings::models::FAVORITES_KEY.into(), r#"["claude/claude-opus-4-6","codex/gpt-5.4"]"#.into());
+        assert_parity(&st, "favorites");
+
+        // 6. Model change
+        st.threads.get_mut("t1").unwrap().model = "claude-sonnet-4-6".into();
+        assert_parity(&st, "model=sonnet");
+
+        // 7. Allowance change
+        st.settings.insert("allowance.claude".into(), json!({"provider":"claude","email":"sam@example.com","windows":[{"scope":"five_hour","used_permille":810,"resets_at":now+1800}]}).to_string());
+        assert_parity(&st, "allowance updated");
+
+        // 8. Saved account catalog override change
+        st.settings.insert("accounts.inventory".into(), json!({"profiles":[{"id":"acc1","provider":"claude","label":"Work","catalog":[{"id":"claude-custom-1","label":"Custom 1","efforts":["low","high"]}]}]}).to_string());
+        st.settings.insert("account.thread.t1.claude".into(), r#"{"id":"acc1"}"#.into());
+        assert_parity(&st, "saved account catalog");
+        // Verify custom catalog model actually appears in cached picker
+        let (k, _) = keys_with_defer(&st, "t1", now, "", Some(&models_json), None, true).unwrap();
+        assert!(serde_json::to_string(&k["picker"]).unwrap().contains("claude-custom-1"));
+
+        // 9. Enterprise policy change (cached picker from step 8 must miss and recompute with revoked policy)
+        st.settings.insert("enterprise.policy".into(), r#"{"enforced":true,"status":"revoked","error":"session revoked"}"#.into());
+        assert_parity(&st, "enterprise policy revoked");
+    }
+
+    #[test] #[ignore] fn bench_present_keys_cached_vs_uncached() {
+        let now: u64 = 1_780_000_000;
+        // Realistic models payload with dozens of models across providers
+        let claude_models: Vec<String> = (0..12).map(|i| format!("claude-model-{i}")).collect();
+        let codex_models: Vec<String> = (0..12).map(|i| format!("gpt-5.{i}")).collect();
+        let open_models: Vec<String> = (0..40).map(|i| format!("provider/model-{i}")).collect();
+        let models_json = json!({
+            "probed": true,
+            "claude": claude_models,
+            "codex": codex_models,
+            "opencode": open_models,
+            "about": {
+                "claude": {"cli": "/usr/bin/claude", "labels": {}, "efforts": {}},
+                "codex": {"cli": "/usr/bin/codex", "labels": {}, "efforts": {}},
+                "opencode": {"cli": "/usr/bin/opencode", "labels": {}, "efforts": {}}
+            }
+        }).to_string();
+        let mut st = State::new();
+        for l in [
+            r#"{"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","provider":"claude","model":"claude-model-0","at":10}"#,
+        ] { st.apply_line(l); }
+        st.settings.insert("effort.t1".into(), "high".into());
+        st.settings.insert("speed.t1".into(), "fast".into());
+        st.settings.insert("usage.t1".into(), "45000/200000".into());
+        st.settings.insert("allowance.claude".into(), json!({"provider":"claude","email":"alex@example.com","windows":[{"scope":"five_hour","used_permille":250,"resets_at":now+3600},{"scope":"seven_day","used_permille":410,"resets_at":now+86400}]}).to_string());
+
+        // Warm picker_agents_of_arc so we measure PickerCache + AllowanceCache delta cleanly
+        let _ = keys_with_defer(&st, "t1", now, "", Some(&models_json), None, true).unwrap();
+        let iters = 5_000u32;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            clear_thread_local_caches();
+            let _ = std::hint::black_box(keys_with_defer(&st, "t1", now, "", Some(&models_json), None, true));
+        }
+        let uncached_us = t0.elapsed().as_micros() as f64 / iters as f64;
+
+        let _ = keys_with_defer(&st, "t1", now, "", Some(&models_json), None, true).unwrap();
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = std::hint::black_box(keys_with_defer(&st, "t1", now, "", Some(&models_json), None, true));
+        }
+        let cached_us = t1.elapsed().as_micros() as f64 / iters as f64;
+
+        println!("bench present.keys ({iters} iters): uncached={uncached_us:.2} us/call, cached={cached_us:.2} us/call, speedup={:.2}x", uncached_us / cached_us);
     }
 }

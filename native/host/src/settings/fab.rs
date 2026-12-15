@@ -26,7 +26,7 @@ pub fn goal(text: &str) -> String {
     text.split('\n').find(|l| text_line(l)).map(|l| l.trim().to_string()).unwrap_or_default()
 }
 
-/// Od.find: `*.fab.json` up to five folders down, not under extra/ or mfg/, no hidden folder, no node_modules, sorted bytewise, 40 at most.
+/// Od.find: `*.fab.json` up to five folders down, not under extra/ or mfg/, no hidden folder, no node_modules or target, sorted bytewise, 40 at most.
 pub fn find_fab(root: &Path) -> Vec<String> {
     fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -35,7 +35,7 @@ pub fn find_fab(root: &Path) -> Vec<String> {
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
             if name.starts_with('.') { continue } // -not -path '*/.*': a hidden file or folder anywhere in the path
-            if ft.is_dir() { if depth < 5 && name != "node_modules" && p != "extra" && p != "mfg" && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) } }
+            if ft.is_dir() { if depth < 5 && name != "node_modules" && name != "target" && p != "extra" && p != "mfg" && !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, depth + 1, out) } }
             else if name.ends_with(".fab.json") && !p.starts_with("extra/") && !p.starts_with("mfg/") { out.push(p) }
         }
     }
@@ -266,10 +266,16 @@ pub async fn look_project(hub: &Arc<Hub>, project: &str) -> Value {
     let root = { let m = hub.model().await; m.projects.get(project).filter(|p| !p.removed).map(|p| std::path::PathBuf::from(&p.root)) };
     let home = hub.cfg.home.clone();
     let r2 = root.clone();
-    let mut c = tokio::task::spawn_blocking(move || look_kept(&home, r2.as_deref(), "", false, "", &[])).await.unwrap_or_else(|_| card("", "", &[], 0, &Value::Null, false, &[], "", ""));
+    let mut c = tokio::task::spawn_blocking(prof_carry!(move || look_kept(&home, r2.as_deref(), "", false, "", &[]))).await.unwrap_or_else(|_| card("", "", &[], 0, &Value::Null, false, &[], "", ""));
     c["project"] = json!(project);
     // commits the remote lacks, with the page's Push (#1171: the hub pushes on its own only when `git.auto_push` is on)
-    if let Some(r) = root.as_deref().and_then(|r| r.to_str()) { if let Some((n, up)) = crate::files::kicad::canonical::unpushed(r).await { if n > 0 { c["unpushed"] = json!({"count": n, "upstream": up}); } } }
+    if let Some(r) = root.as_deref().and_then(|r| r.to_str()) {
+        let up = {
+            prof!("fab.unpushed");
+            crate::files::kicad::canonical::unpushed(r).await
+        };
+        if let Some((n, up)) = up { if n > 0 { c["unpushed"] = json!({"count": n, "upstream": up}); } }
+    }
     // Buy it on the project's page: what the header of the thread it buys from offers (present/ready.rs `page_button`), from that thread's own card
     let src = crate::statehost::policies().and_then(|q| q.with_state(|st| crate::present::ready::page_source(st, project))).flatten();
     if let Some(th) = src {
@@ -288,9 +294,10 @@ pub async fn look(hub: &Arc<Hub>, thread: &str) -> Value {
     let cwd = crate::files::root_of(hub, thread).await;
     let home = hub.cfg.home.clone();
     let (th, buy, est_on, server) = (thread.to_string(), o.buy_threads.clone(), o.estimates, o.server.clone());
-    tokio::task::spawn_blocking(move || look_kept(&home, cwd.as_deref(), &th, est_on, &server, &buy)).await.unwrap_or_else(|_| card(thread, "", &[], 0, &Value::Null, true, &[], "", ""))
+    tokio::task::spawn_blocking(prof_carry!(move || look_kept(&home, cwd.as_deref(), &th, est_on, &server, &buy))).await.unwrap_or_else(|_| card(thread, "", &[], 0, &Value::Null, true, &[], "", ""))
 }
 pub fn look_in(home: &Path, cwd: Option<&Path>, thread: &str, est_on: bool, server: &str, buy: &[String]) -> Value {
+    prof!("fab.look_in");
     let Some(cwd) = cwd else { return card(thread, "", &[], 0, &Value::Null, est_on, &[], "", "") };
     let intent = std::fs::read_to_string(cwd.join(".backplane/intent.md")).unwrap_or_default();
     let files: Vec<(String, String)> = find_fab(cwd).into_iter().map(|p| { let t = std::fs::read_to_string(cwd.join(&p)).unwrap_or_default(); (p, t) }).collect();
@@ -308,13 +315,13 @@ pub fn look_in(home: &Path, cwd: Option<&Path>, thread: &str, est_on: bool, serv
     let net = est_on && !crate::copy::on();
     let own = kicad::boards::own(&all); // only these are something to order; `boards` is what the viewer's picker offers
     let est = if ps.is_empty() {
-        if net && !own.is_empty() { let (c, b) = curl(home, &format!("{server}/v1/health"), &["Accept: application/json".into()], None); health_got(&c, &b) } else { Value::Null }
+        if net && !own.is_empty() { cached_estimate(home, server, "health", None) } else { Value::Null }
     } else if net {
         // a board's finish is priced as it will be ordered: the fab file's, else its KiCad stackup's, else lead-free HASL (never the server's own default)
         let body = json!({"parts": ps.iter().map(|p| { let mut m = Map::new(); for k in ["name", "kind", "qty", "options", "features"] { m.insert(k.into(), p[k].clone()); }
             let kind = p["kind"].as_str().unwrap_or("");
             if crate::fab::finish::takes(kind) { if let Some(o) = crate::fab::finish::fill(kind, &p["options"], board_finish(cwd, p, &kf.pcb)) { m.insert("options".into(), o); } } Value::Object(m) }).collect::<Vec<_>>()}).to_string();
-        let (c, b) = curl(home, &format!("{server}/v1/estimate"), &["Content-Type: application/json".into(), format!("X-Backplane-Install: {}", install_id(home))], Some(&body)); est_got(&c, &b)
+        cached_estimate(home, server, "estimate", Some(&body))
     } else { Value::Null };
     card(thread, intent.trim(), &ps, if ps.is_empty() { own.len() } else { 0 }, &est, est_on, &boards, &bd, &order)
 }
@@ -328,14 +335,57 @@ pub fn look_in(home: &Path, cwd: Option<&Path>, thread: &str, est_on: bool, serv
 // A time within RACY of the read is not trusted (a coarse clock could hide a change made in the same tick), as git does with its index.
 
 const ESTIMATE_KEEP: std::time::Duration = std::time::Duration::from_secs(600);
+const ESTIMATE_CACHE_MAX: usize = 64;
 const RACY: std::time::Duration = std::time::Duration::from_secs(2);
 const KEPT_MAX: usize = 64;
 type Stamp = Option<(std::time::SystemTime, u64)>;
 struct Kept { card: Value, seen: Vec<(PathBuf, Stamp)>, at: std::time::Instant, estimated: bool }
 static KEPT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Kept>>> = std::sync::LazyLock::new(Default::default);
+struct EstimateEntry { value: Value, at: std::time::Instant }
+static ESTIMATE_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, EstimateEntry>>> = std::sync::LazyLock::new(Default::default);
+
+/// Content-addressed cache for `/v1/health` and `/v1/estimate` responses, keyed by `(server, endpoint_kind, request_body)`.
+/// Never racy (keyed on serialized request content, not folder mtimes); only non-error responses are cached so Retry still retries failures.
+fn cached_estimate(home: &Path, server: &str, kind: &'static str, body: Option<&str>) -> Value {
+    let key = format!("{server}\x00{kind}\x00{}", body.unwrap_or(""));
+    {
+        let cache = ESTIMATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = cache.get(&key) {
+            if e.at.elapsed() < ESTIMATE_KEEP {
+                return e.value.clone();
+            }
+        }
+    }
+    let val = match kind {
+        "health" => {
+            let (c, b) = {
+                prof!("fab.curl");
+                curl(home, &format!("{server}/v1/health"), &["Accept: application/json".into()], None)
+            };
+            health_got(&c, &b)
+        }
+        _ => {
+            let (c, b) = {
+                prof!("fab.curl");
+                curl(home, &format!("{server}/v1/estimate"), &["Content-Type: application/json".into(), format!("X-Backplane-Install: {}", install_id(home))], body)
+            };
+            est_got(&c, &b)
+        }
+    };
+    if !val.is_null() && val["error"].as_str().map_or(true, str::is_empty) {
+        let mut cache = ESTIMATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= ESTIMATE_CACHE_MAX && !cache.contains_key(&key) {
+            if let Some(old) = cache.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone()) {
+                cache.remove(&old);
+            }
+        }
+        cache.insert(key, EstimateEntry { value: val.clone(), at: std::time::Instant::now() });
+    }
+    val
+}
 
 fn stamp(p: &Path) -> Stamp { std::fs::metadata(p).ok().map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), if m.is_dir() { 0 } else { m.len() })) }
-/// Every folder a card's walks may enter below `root`: the walks' common limits (five deep, no hidden folder, no node_modules), so a folder any of them reads is here.
+/// Every folder a card's walks may enter below `root`: the walks' common limits (five deep, no hidden folder, no node_modules or target), so a folder any of them reads is here.
 fn folders(root: &Path, out: &mut Vec<PathBuf>) {
     fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         out.push(dir.to_path_buf());
@@ -343,7 +393,7 @@ fn folders(root: &Path, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
-            if name.starts_with('.') || name == "node_modules" || !e.file_type().map_or(false, |t| t.is_dir()) || crate::plat::tcc_protected_dir(&e.path()) { continue }
+            if name.starts_with('.') || name == "node_modules" || name == "target" || !e.file_type().map_or(false, |t| t.is_dir()) || crate::plat::tcc_protected_dir(&e.path()) { continue }
             walk(&e.path(), depth + 1, out)
         }
     }
@@ -636,11 +686,132 @@ mod tests {
         let r = tmp("tcc");
         put(r.join("Library/Application Support/AddressBook/bad.fab.json"), "{}");
         put(r.join("Pictures/Photos Library.photoslibrary/bad.fab.json"), "{}");
+        put(r.join("target/debug/bad.fab.json"), "{}");
         put(r.join("boards/good.fab.json"), "{}");
         assert_eq!(find_fab(&r), vec!["boards/good.fab.json"]);
         let mut dirs = vec![];
         folders(&r, &mut dirs);
-        assert!(!dirs.iter().any(|p| p.to_string_lossy().contains("AddressBook") || p.to_string_lossy().contains("photoslibrary")), "folders() must not descend into TCC dirs: {dirs:?}");
+        assert!(!dirs.iter().any(|p| p.to_string_lossy().contains("AddressBook") || p.to_string_lossy().contains("photoslibrary") || p.file_name().and_then(|n| n.to_str()) == Some("target")), "folders() must not descend into TCC or target dirs: {dirs:?}");
         let _ = std::fs::remove_dir_all(&r);
+    }
+    #[test] fn estimate_cache_avoids_recalling_server_on_kept_miss_and_racy_but_not_on_change_or_error() {
+        let (home, work) = (tmp("estcache-home"), tmp("estcache-work"));
+        put(work.join("amp.fab.json"), r#"{"name":"Amp","kind":"pcb","qty":2,"features":{"width_mm":40}}"#);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fail_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (a2, f2) = (asked.clone(), fail_next.clone());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                use std::io::{Read, Write};
+                let mut b = [0u8; 65536];
+                let n = c.read(&mut b).unwrap_or(0);
+                let req = String::from_utf8_lossy(&b[..n]);
+                a2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if f2.load(std::sync::atomic::Ordering::SeqCst) {
+                    let body = r#"{"error":"temporary outage"}"#;
+                    let _ = write!(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                } else if req.starts_with("GET /v1/health") {
+                    let body = r#"{"ok":true,"version":"1","pricing":true}"#;
+                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                } else {
+                    let body = if req.contains("\"qty\":5") {
+                        r#"{"label":"from $9","parts":[{"name":"Amp","kind":"pcb","from":9,"problems":[]}]}"#
+                    } else {
+                        r#"{"label":"from $5","parts":[{"name":"Amp","kind":"pcb","from":5,"problems":[]}]}"#
+                    };
+                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                }
+            }
+        });
+        // 1. Within RACY (KEPT refuses to cache): first call hits server, second call hits ESTIMATE_CACHE
+        let long_racy = std::time::Duration::from_secs(3600);
+        let (c1, hit1) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
+        assert!(!hit1);
+        assert_eq!(c1["label"], "last estimate: from $5");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let (c2, hit2) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
+        assert!(!hit2, "KEPT must miss under racy window");
+        assert_eq!(c2, c1);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "ESTIMATE_CACHE must serve unchanged parts without calling curl");
+
+        // 2. Unrelated directory touch busts KEPT (even with racy=0), but ESTIMATE_CACHE still hits
+        let none = std::time::Duration::ZERO;
+        let _ = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], none);
+        put(work.join("src/unrelated.txt"), "hello");
+        let (c3, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], none);
+        assert_eq!(c3["label"], "last estimate: from $5");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "unrelated file change must not re-call estimate server");
+
+        // 3. Changing the part body misses ESTIMATE_CACHE and fetches the new price
+        put(work.join("amp.fab.json"), r#"{"name":"Amp","kind":"pcb","qty":5,"features":{"width_mm":40}}"#);
+        let (c4, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
+        assert_eq!(c4["label"], "last estimate: from $9");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "changed part body must miss ESTIMATE_CACHE");
+
+        // 4. Error responses are never cached in ESTIMATE_CACHE, so Retry succeeds once server recovers
+        fail_next.store(true, std::sync::atomic::Ordering::SeqCst);
+        put(work.join("amp.fab.json"), r#"{"name":"Amp","kind":"pcb","qty":7,"features":{"width_mm":40}}"#);
+        let (err_card, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
+        assert_eq!(err_card["error"], "temporary outage");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+        fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
+        let (ok_card, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
+        assert_eq!(ok_card["error"], "");
+        assert_eq!(ok_card["label"], "last estimate: from $5");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 4, "failed estimate must not be cached");
+
+        // 5. Health endpoint (board present, no fab.json) is also cached across KEPT misses
+        std::fs::remove_file(work.join("amp.fab.json")).unwrap();
+        put(work.join("boards/b/b.kicad_pro"), "{}");
+        put(work.join("boards/b/b.kicad_pcb"), "(kicad_pcb)");
+        let (h1, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
+        assert_eq!(h1["error"], "");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 5);
+        let (h2, _) = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
+        assert_eq!(h2, h1);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 5, "healthy /v1/health response must hit ESTIMATE_CACHE");
+
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&work);
+    }
+    #[test] #[ignore] fn bench_fab_look_cached_vs_uncached() {
+        let (home, work) = (tmp("estbench-home"), tmp("estbench-work"));
+        put(work.join("amp.fab.json"), r#"{"name":"Amp","kind":"pcb","qty":2,"features":{"width_mm":40}}"#);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                use std::io::{Read, Write};
+                let mut b = [0u8; 65536];
+                let _ = c.read(&mut b);
+                let body = r#"{"label":"from $5","parts":[{"name":"Amp","kind":"pcb","from":5,"problems":[]}]}"#;
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let long_racy = std::time::Duration::from_secs(3600);
+        let uncached_iters = 20u32;
+        let t0 = std::time::Instant::now();
+        for _ in 0..uncached_iters {
+            ESTIMATE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            let _ = std::hint::black_box(look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy));
+        }
+        let uncached_us = t0.elapsed().as_micros() as f64 / uncached_iters as f64;
+
+        // Warm ESTIMATE_CACHE, keep KEPT missing via long_racy (simulating active agent writes)
+        let _ = look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy);
+        let cached_iters = 500u32;
+        let t1 = std::time::Instant::now();
+        for _ in 0..cached_iters {
+            let _ = std::hint::black_box(look_kept_racy(&home, Some(&work), "t1", true, &url, &[], long_racy));
+        }
+        let cached_us = t1.elapsed().as_micros() as f64 / cached_iters as f64;
+
+        println!("bench fab.look (racy/KEPT-miss): uncached_curl={uncached_us:.1} us/call, estimate_cache_hit={cached_us:.1} us/call, speedup={:.1}x", uncached_us / cached_us);
+        let _ = std::fs::remove_dir_all(&home);
+        let _ = std::fs::remove_dir_all(&work);
     }
 }
