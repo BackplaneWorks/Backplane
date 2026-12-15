@@ -238,7 +238,33 @@ fail() { echo "$*" >&2; exit 1; }
 if command -v curl >/dev/null 2>&1; then get() { curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 30 -o "$1" "$2"; }
 elif command -v wget >/dev/null 2>&1; then get() { wget -q --https-only --connect-timeout=30 --read-timeout=30 -O "$1" "$2"; }
 else fail 'curl or wget is needed to download FreeCAD, and neither was found'; fi
-case "$sys" in Linux-*) ext=AppImage ;; macOS-*) ext=dmg ;; *) fail "No FreeCAD download for $sys" ;; esac
+# FreeCAD 26.3 dropped the Python suffix and offers several macOS deployment targets.
+# Pick the newest compatible minimum OS, independently of the order of GitHub's assets.
+asset_for() {
+  awk -v sys="$1" -v major="$2" '
+    BEGIN { best=-1 }
+    /^"name":"FreeCAD_[0-9.]+-(Linux|macOS[0-9]*)-(x86_64|aarch64|arm64)(-py[0-9]+)?[.](AppImage|dmg)"$/ {
+      name=substr($0,9,length($0)-9)
+      platform=name
+      sub(/^FreeCAD_[0-9.]+-/, "", platform)
+      if (platform ~ /^Linux-/ && platform !~ /[.]AppImage$/) next
+      if (platform ~ /^macOS/ && platform !~ /[.]dmg$/) next
+      sub(/(-py[0-9]+)?[.](AppImage|dmg)$/, "", platform)
+      min_os=0
+      if (match(platform, /^macOS[0-9]+/)) {
+        min_os=substr(platform,6,RLENGTH-5)+0
+        sub(/^macOS[0-9]+/, "macOS", platform)
+      }
+      if (platform==sys && min_os<=major && min_os>best) { chosen=name; best=min_os }
+    }
+    END { print chosen }'
+}
+major=0
+case "$sys" in
+  Linux-*) ext=AppImage ;;
+  macOS-*) ext=dmg; version=$(sw_vers -productVersion); major=${version%%.*} ;;
+  *) fail "No FreeCAD download for $sys" ;;
+esac
 mkdir -p "$dest"
 tmp=$(mktemp -d "$dest/.partial.XXXXXX"); mnt=
 cleanup() { if [ -n "$mnt" ]; then hdiutil detach "$mnt" -quiet >/dev/null 2>&1 || true; fi; rm -rf "$tmp"; }
@@ -248,7 +274,7 @@ get "$tmp/rel.json" https://api.github.com/repos/FreeCAD/FreeCAD/releases/latest
 # the API answers on one line: one field per line, then the tag, the asset's name and the digest that follows it
 tr ',{}' '\n\n\n' < "$tmp/rel.json" | tr -d ' \r' > "$tmp/fields"
 tag=$(sed -n 's/^"tag_name":"\([^"]*\)".*/\1/p' "$tmp/fields" | head -n 1)
-asset=$(sed -n 's/^"name":"\(FreeCAD_[^"]*-'"$sys"'-[^"]*\.'"$ext"'\)"$/\1/p' "$tmp/fields" | head -n 1)
+asset=$(asset_for "$sys" "$major" < "$tmp/fields")
 [ -n "$tag" ] && [ -n "$asset" ] || fail "The latest FreeCAD release has no download for $sys"
 case "$tag$asset" in *[!A-Za-z0-9._-]*) fail 'Unexpected FreeCAD release name' ;; esac
 want=$(awk -v n="\"name\":\"$asset\"" '$0==n { f=1 } f && index($0, "\"digest\":\"sha256:") == 1 { sub(/^"digest":"sha256:/, ""); sub(/".*/, ""); print; exit }' "$tmp/fields")
@@ -1146,6 +1172,32 @@ mod tests {
             let out = String::from_utf8_lossy(&o.stdout); assert!(!o.status.success() && out.trim() == "Run in a terminal: sudo apt-get install -y git", "{out}{}", String::from_utf8_lossy(&o.stderr));
         }
     }
+    #[cfg(unix)]
+    #[test] fn freecad_download_matches_the_architecture_and_macos_minimum() {
+        let select = FREECAD_SH.split_once("major=0").unwrap().0;
+        let fields = r#""name":"FreeCAD_26.3-Linux-x86_64.AppImage.zsync"
+"name":"FreeCAD_26.3-Linux-aarch64.AppImage"
+"name":"FreeCAD_26.3-Linux-x86_64.AppImage"
+"name":"FreeCAD_26.3-macOS15-arm64.dmg"
+"name":"FreeCAD_26.3-macOS11-arm64.dmg"
+"name":"FreeCAD_26.3-macOS10-x86_64.dmg""#;
+        for (sys, major, data, expected) in [
+            ("Linux-x86_64", "0", fields, "FreeCAD_26.3-Linux-x86_64.AppImage"),
+            ("Linux-aarch64", "0", fields, "FreeCAD_26.3-Linux-aarch64.AppImage"),
+            ("macOS-arm64", "26", fields, "FreeCAD_26.3-macOS15-arm64.dmg"),
+            ("macOS-arm64", "15", fields, "FreeCAD_26.3-macOS15-arm64.dmg"),
+            ("macOS-arm64", "14", fields, "FreeCAD_26.3-macOS11-arm64.dmg"),
+            ("macOS-arm64", "10", fields, ""),
+            ("macOS-x86_64", "15", fields, "FreeCAD_26.3-macOS10-x86_64.dmg"),
+            ("Linux-x86_64", "0", r#""name":"FreeCAD_1.1.4-Linux-x86_64-py311.AppImage""#, "FreeCAD_1.1.4-Linux-x86_64-py311.AppImage"),
+        ] {
+            let script = format!("{select}\nasset_for \"$1\" \"$2\" <<'FIELDS'\n{data}\nFIELDS");
+            let result = std::process::Command::new("sh").args(["-c", &script, "sh", sys, major]).output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            assert_eq!(String::from_utf8_lossy(&result.stdout).trim(), expected);
+        }
+    }
+
     /// winget first where it answers; without it the pinned installer, never only a page (the 0.16.0 blocker on Windows Server 2022).
     #[test] fn windows_freecad_is_winget_when_present_and_the_pinned_installer_when_not() {
         assert_eq!(plan("freecad", "windows", "x64", true, false), Some(Plan::Winget("FreeCAD.FreeCAD")));

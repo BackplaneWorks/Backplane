@@ -225,6 +225,11 @@ pub fn current(text: &str, plan: &Plan) -> bool {
     if section(text) == Some(plan.section.as_str()) { return true }
     if plan.insert_first && fab_after_own(text) { return false }
     let mut have = fab_rules_in(text); let mut want: Vec<(String, String, f64)> = live_rules(text, plan).0.into_iter().map(|r| (r.name.clone(), r.constraint.clone(), r.min)).collect();
+    // KiCad serializes CRCT_TEXT_THICKNESS as line_width in version 2 rules.
+    // Only the fab's silkscreen rule has this spelling difference.
+    for (name, constraint, _) in &mut have {
+        if name == "fab: silkscreen text line" && constraint == "line_width" { *constraint = "text_thickness".into(); }
+    }
     let key = |x: &(String, String, f64)| format!("{}|{}", x.0, x.1);
     have.sort_by_key(key); want.sort_by_key(key);
     !want.is_empty() && have.len() == want.len() && have.iter().zip(&want).all(|(a, b)| a.0 == b.0 && a.1 == b.1 && (a.2 - b.2).abs() < 1e-6)
@@ -356,6 +361,11 @@ mod tests {
         let live: String = pl.rules.iter().map(|r| format!("(rule \"{}\"\n\t# {}\n\t(constraint {} (min {}mm)))\n", r.name, r.comment, r.constraint, r.min)).collect();
         let file = format!("{HAND}{live}");
         assert!(present(&file) && current(&file, &pl), "{file}");
+        let v2 = file.replace("(constraint text_thickness ", "(constraint line_width ");
+        assert_ne!(file, v2);
+        assert!(current(&v2, &pl));
+        assert!(!current(&v2.replace("(constraint line_width (min ", "(constraint line_width (min 9"), &pl));
+        assert!(!current(&v2.replace("(constraint track_width ", "(constraint line_width "), &pl));
         assert!(!current(HAND, &pl) && !present(HAND));
         assert!(own_rules(&file).iter().all(|r| !r.0.starts_with(PREFIX)), "the fab's rules are not the person's");
     }
