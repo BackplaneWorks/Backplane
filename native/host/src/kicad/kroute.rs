@@ -5,6 +5,8 @@
 //! Pure: KiCad's items in, tracks and vias (or a place) out, tested without a KiCad. What it routes is checked by KiCad's own DRC in
 //! the same call (kedit's `check`), so a rule this model does not know (a custom rule, a courtyard) is a finding in the answer, never
 //! a silent violation. Copper zones of other nets are not obstacles: they are refilled around what was routed.
+mod diagnostics;
+pub mod corridor;
 use super::kedit::mm;
 use serde_json::Value;
 use std::collections::{BinaryHeap, HashMap};
@@ -101,6 +103,8 @@ pub struct Item { pub shape: Shape, /** bit i: the board's i-th copper layer */ 
 pub struct Span { pub from: usize, pub to: usize, pub ty: String, pub size: f64, pub drill: f64, /** how many vias of this kind the board has (a kind the board hardly uses costs a route more) */ pub n: usize, /** one of the board's own vias of this kind (KiCad's item): a new one is made like it (filled, capped, tented as the board's are) */ pub like: Value }
 #[derive(Clone, Debug, Default)]
 pub struct Board {
+    /// KIIDs of the original items in order. New, uncommitted copper has no KIID.
+    pub ids: Vec<std::sync::Arc<str>>,
     /// copper layers, top to bottom, as KiCad shows them ("F.Cu")
     pub layers: Vec<String>, pub items: Vec<Item>,
     /// a net's zone outlines per layer (its pour connects what stands in it)
@@ -139,6 +143,23 @@ fn outline(shape: &Value) -> Vec<Vec<P>> {
 fn nodes(line: &Value) -> Vec<P> { line["nodes"].as_array().into_iter().flatten().filter(|n| n["point"].is_object()).map(|n| pt(&n["point"])).collect() }
 
 impl Board {
+    fn identify(&mut self, raw: &Value) {
+        if self.ids.len() < self.items.len() {
+            self.ids.resize(self.items.len(), raw["id"]["value"].as_str().unwrap_or("").into());
+        }
+    }
+
+    /// Drop only the items actually staged for deletion (never a graphic on the same net).
+    pub fn stage_ripup(&mut self, ids: &std::collections::HashSet<&str>) {
+        let mut i = 0;
+        self.items.retain(|_| {
+            let keep = self.ids.get(i).is_none_or(|id| !ids.contains(id.as_ref()));
+            i += 1;
+            keep
+        });
+        self.ids.retain(|id| !ids.contains(id.as_ref()));
+    }
+
     /// The board from KiCad's own items: enabled layers (BL_ names), footprints, tracks, arcs, vias, zones and board-level shapes;
     /// `rules` is GetBoardDesignRules' `constraints`, `classes` GetNetClassForNets' `classes`.
     pub fn from_raw(enabled: &[String], fps: &[Value], tracks: &[Value], arcs: &[Value], vias: &[Value], zones: &[Value], shapes: &[Value], rules: &Value, classes: &Value) -> Board {
@@ -163,7 +184,7 @@ impl Board {
                 if ty.ends_with(".Pad") {
                     let st = &it["pad_stack"]; let c = pt(&it["position"]); let cl = &st["copper_layers"][0]; let (sx, sy) = (mm(&cl["size"]["x_nm"]) / 2.0, mm(&cl["size"]["y_nm"]) / 2.0);
                     let deg = st["angle"]["value_degrees"].as_f64().unwrap_or(0.0); let pty = it["type"].as_str().unwrap_or(""); let hole = mm(&st["drill"]["diameter"]["x_nm"]) / 2.0;
-                    if pty == "PT_NPTH" { b.items.push(Item { shape: Shape::Circle(c, hole.max(sx.min(sy))), layers: all, net: String::new(), kind: Kind::Hole, of: Default::default(), smd: false }); continue }
+                    if pty == "PT_NPTH" { b.items.push(Item { shape: Shape::Circle(c, hole.max(sx.min(sy))), layers: all, net: String::new(), kind: Kind::Hole, of: Default::default(), smd: false }); b.identify(it); continue }
                     let shape = match cl["shape"].as_str().unwrap_or("") {
                         "PSS_CIRCLE" => Shape::Circle(c, sx),
                         "PSS_OVAL" => { let (s, co) = deg.to_radians().sin_cos(); let (l, r) = if sx >= sy { (sx - sy, sy) } else { (sy - sx, sx) }; let d = if sx >= sy { P(l * co, -l * s) } else { P(l * s, l * co) }; Shape::Capsule(P(c.0 - d.0, c.1 - d.1), P(c.0 + d.0, c.1 + d.1), r) }
@@ -180,12 +201,13 @@ impl Board {
                         _ => {}
                     }
                 }
+                b.identify(it);
             }
             for (side, pts) in yard { b.courtyards.push((r.clone(), side, hull(&pts))) }
         }
-        for t in tracks { if let Some(i) = idx(t["layer"].as_str().unwrap_or("")) { b.items.push(Item { shape: Shape::Capsule(pt(&t["start"]), pt(&t["end"]), mm(&t["width"]["value_nm"]) / 2.0), layers: 1 << i, net: net(t), kind: Kind::Track, of: Default::default(), smd: false }) } }
+        for t in tracks { if let Some(i) = idx(t["layer"].as_str().unwrap_or("")) { b.items.push(Item { shape: Shape::Capsule(pt(&t["start"]), pt(&t["end"]), mm(&t["width"]["value_nm"]) / 2.0), layers: 1 << i, net: net(t), kind: Kind::Track, of: Default::default(), smd: false }) } b.identify(t); }
         for t in arcs { if let Some(i) = idx(t["layer"].as_str().unwrap_or("")) { for w in arc_pts(pt(&t["start"]), pt(&t["mid"]), pt(&t["end"]), 8).windows(2) {
-            b.items.push(Item { shape: Shape::Capsule(w[0], w[1], mm(&t["width"]["value_nm"]) / 2.0), layers: 1 << i, net: net(t), kind: Kind::Track, of: Default::default(), smd: false }) } } }
+            b.items.push(Item { shape: Shape::Capsule(w[0], w[1], mm(&t["width"]["value_nm"]) / 2.0), layers: 1 << i, net: net(t), kind: Kind::Track, of: Default::default(), smd: false }) } } b.identify(t); }
         let mut seen: HashMap<(usize, usize, String, i64, i64), (usize, Value)> = HashMap::new();
         for v in vias {
             let st = &v["pad_stack"]; let (a, z) = (idx(st["drill"]["start_layer"].as_str().unwrap_or("")).unwrap_or(0), idx(st["drill"]["end_layer"].as_str().unwrap_or("")).unwrap_or(layers.len().max(1) - 1)); let (a, z) = (a.min(z), a.max(z));
@@ -195,6 +217,7 @@ impl Board {
                 .fold(0.0_f64, f64::max);
             let size = if raw_size > 0.0 { raw_size } else { (drill + 0.1).max(0.2) };
             b.items.push(Item { shape: Shape::Circle(pt(&v["position"]), size / 2.0), layers: (a..=z).fold(0, |m, i| m | 1 << i), net: net(v), kind: Kind::Via, of: Default::default(), smd: false });
+            b.identify(v);
             let e = seen.entry((a, z, v["type"].as_str().unwrap_or("VT_THROUGH").into(), (size * 1e6).round() as i64, (drill * 1e6).round() as i64)).or_insert((0, Value::Null)); e.0 += 1; if e.1.is_null() { e.1 = v.clone() }
         }
         // of each kind the size the board uses most; of sizes used alike often (within a quarter of the commonest) the larger, which every rule of the board allows
@@ -210,8 +233,9 @@ impl Board {
                 for i in 0..layers.len() { if ls & 1 << i != 0 { for p in z["outline"]["polygons"].as_array().into_iter().flatten() { b.fills.push((i, z["copper_settings"]["net"]["name"].as_str().unwrap_or("").into(), nodes(&p["outline"]))) } } }
             } else { let k = &z["rule_area_settings"];
                 for (flag, kind) in [("keepout_tracks", Kind::KeepTracks), ("keepout_vias", Kind::KeepVias)] { if k[flag].as_bool().unwrap_or(false) { for p in z["outline"]["polygons"].as_array().into_iter().flatten() { b.items.push(Item { shape: Shape::Poly(nodes(&p["outline"])), layers: ls, net: String::new(), kind, of: Default::default(), smd: false }) } } } }
+            b.identify(z);
         }
-        for s in shapes { if s["layer"] == "BL_Edge_Cuts" { edge(&s["shape"], &mut b.items) } else { copper(s, &mut b.items) } }
+        for s in shapes { if s["layer"] == "BL_Edge_Cuts" { edge(&s["shape"], &mut b.items) } else { copper(s, &mut b.items) } b.identify(s); }
         // a plane layer: an inner layer with a zone and under 2% of the board's tracks
         let total = b.items.iter().filter(|i| i.kind == Kind::Track).count().max(1);
         for i in 1..layers.len().saturating_sub(1) { if zoned & 1 << i != 0 && b.items.iter().filter(|x| x.kind == Kind::Track && x.layers == 1 << i).count() * 50 < total { b.planes |= 1 << i } }
@@ -329,7 +353,7 @@ pub struct Opts { pub width: f64, /** copper layers to route on (indices); empty
     /// copper inside the caller's tool limit instead of being killed whole). None: no budget.
     pub deadline: Option<std::time::Instant> }
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Routed { pub tracks: Vec<(P, P, usize)>, pub vias: Vec<(P, Span)>, pub length: f64 }
+pub struct Routed { pub diagnostics: Value, pub tracks: Vec<(P, P, usize)>, pub vias: Vec<(P, Span)>, pub length: f64 }
 
 const TRACK: u8 = 1; const VIA: u8 = 2; const POUR: u8 = 4; const OWNPAD: u8 = 8; const UVIA: u8 = 16; const NEAR: u8 = 32; const COURT: u8 = 64;
 /// How much room a track is given over its clearance where there is room (a cell nearer than this to other copper costs more).
@@ -365,8 +389,8 @@ fn find(u: &mut Vec<usize>, mut i: usize) -> usize { while u[i] != i { u[i] = u[
 pub fn route_net(b: &mut Board, net: &str, o: &Opts) -> Result<Routed, (Routed, String)> {
     let mut out = Routed::default();
     for _ in 0..64 {
-        if o.deadline.map_or(false, |d| std::time::Instant::now() >= d) { return Err((out, "the time budget ran out (the copper routed is kept; ask again for the rest)".into())) }
-        match step(b, net, o) { Ok(None) => return Ok(out), Err(e) => return Err((out, e)),
+        if o.deadline.map_or(false, |d| std::time::Instant::now() >= d) { return Err((out, "the time budget ran out".into())) }
+        match step(b, net, o, &mut out.diagnostics) { Ok(None) => return Ok(out), Err(e) => return Err((out, e)),
             Ok(Some(r)) => { for (a, z, l) in &r.tracks { b.items.push(Item { shape: Shape::Capsule(*a, *z, o.width / 2.0), layers: 1 << l, net: net.into(), kind: Kind::Track, of: Default::default(), smd: false }) }
                 for (p, s) in &r.vias { b.items.push(Item { shape: Shape::Circle(*p, s.size / 2.0), layers: (s.from..=s.to).fold(0, |m, i| m | 1 << i), net: net.into(), kind: Kind::Via, of: Default::default(), smd: false }) }
                 out.length += r.length; out.tracks.extend(r.tracks); out.vias.extend(r.vias) } }
@@ -378,7 +402,7 @@ fn name(it: &Item, layers: &[String]) -> String {
     match it.kind { Kind::Pad => format!("{}.{}", it.of.0, it.of.1), Kind::Via => { let c = it.shape.anchor(P(0.0, 0.0)); format!("the via at {:.3},{:.3}", c.0, c.1) }, _ => { let c = it.shape.anchor(P(0.0, 0.0)); format!("the track near {:.3},{:.3} on {l}", c.0, c.1) } }
 }
 /// One connection: from the net's first group of joined copper to the nearest other group. None: the net is all one group.
-fn step(b: &Board, net: &str, o: &Opts) -> Result<Option<Routed>, String> {
+fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Option<Routed>, String> {
     let own: Vec<usize> = (0..b.items.len()).filter(|i| b.items[*i].net == net && matches!(b.items[*i].kind, Kind::Pad | Kind::Track | Kind::Via)).collect();
     if own.len() < 2 { return if own.is_empty() { Err(format!("no pad, track or via is on net `{net}`")) } else { Ok(None) } }
     let clr = b.net_clearance(net); let nl = b.layers.len();
@@ -456,7 +480,8 @@ fn step(b: &Board, net: &str, o: &Opts) -> Result<Option<Routed>, String> {
         // start: every free cell of the source group, as a move in no direction yet (kept as all eight directions at once)
         for l in 0..nl { if route & 1 << l == 0 { continue } for c in 0..n { let id = gr.own[l * n + c]; if id != 0 && roots[id as usize - 1] == src && gr.block[l * n + c] & TRACK == 0 {
             for d in 0..8 { let s = (l * n + c) * 8 + d; cost[s] = 0.0; heap.push(Node(est(gr.at(c)), s as u32)) } } } }
-        if heap.is_empty() { last = format!("{what}: the net's copper there has no room for a {} mm track at {clr} mm clearance", o.width); continue }        let (mut goal, mut pops) = (None, 0usize);
+        let no_start = heap.is_empty();
+        let (mut goal, mut pops) = (None, 0usize);
         while let Some(Node(f, s)) = heap.pop() {
             let s = s as usize; let (lc, d) = (s / 8, s % 8); let (l, c) = (lc / n, lc % n); let gc = cost[s];
             if f > gc + est(gr.at(c)) + 1e-3 { continue }
@@ -484,7 +509,12 @@ fn step(b: &Board, net: &str, o: &Opts) -> Result<Option<Routed>, String> {
                     // a via costs its detour's worth, more the more layers it drills through
                     let nc = gc + 1.0 + 0.4 * (sp.to - sp.from) as f32 + rare[si] + if sp.ty != "VT_MICRO" && gr.block[c] & COURT != 0 { 3.0 } else { 0.0 }; for nd in 0..8 { let s2 = (l2 * n + c) * 8 + nd; if nc < cost[s2] { cost[s2] = nc; from[s2] = s as u32; how[s2] = si as u8 + 1; heap.push(Node(nc + est(gr.at(c)), s2 as u32)) } } } }
         }
-        let Some(goal) = goal else { last = if timed_out { format!("{what}: the time budget ran out before a way was found") }
+        let Some(goal) = goal else {
+            // Diagnose only a failed search. No obstacle maps or per-node logging in A*.
+            *diagnostics = diagnostics::failure(b, net, o.width, &gr, &cost, &own, &roots, est,
+                no_start, !timed_out && pops <= 8_000_000);
+            last = if no_start { format!("{what}: the net's copper there has no room for a {} mm track at {clr} mm clearance", o.width) }
+            else if timed_out { format!("{what}: the time budget ran out before a way was found") }
             else { format!("{what}: no way for a {} mm track at {clr} mm clearance{}", o.width, if spans.is_empty() { " without vias" } else { "" }) }; continue };
         // the way back, as (point, layer)
         let mut path: Vec<(P, usize)> = vec![]; let mut via_at: HashMap<usize, usize> = HashMap::new(); let mut s = goal;
@@ -540,6 +570,8 @@ fn step(b: &Board, net: &str, o: &Opts) -> Result<Option<Routed>, String> {
         }
         return Ok(Some(r));
     }
+    if timed_out { return Err("the time budget ran out before a way was found".into()) }
+    if diagnostics["pad_escape_impossible"] == true { last.push_str("; pad escape impossible on every allowed layer") }
     Err(last)
 }
 
@@ -677,8 +709,31 @@ mod tests {
         let mut b = board(items.clone());
         let r = route_net(&mut b, "A", &opts()).unwrap();
         assert_eq!(r.vias.len(), 2, "{r:?}"); assert!(r.tracks.iter().any(|t| t.2 == 1)); assert!(clean(&b, "A", &r, 0.2));
-        let e = route_net(&mut board(items), "A", &Opts { vias: false, ..opts() }).unwrap_err().1;
+        let mut blocked = board(items);
+        blocked.ids = vec!["a".into(), "b".into(), "wall".into()];
+        let (partial,e) = route_net(&mut blocked, "A", &Opts { vias: false, ..opts() }).unwrap_err();
+        let d = partial.diagnostics;
+        assert_eq!(d["blockers"][0]["id"], "wall", "{d}");
+        assert_eq!(d["blockers"][0]["layer"], "F.Cu");
+        assert_eq!(d["pad_escape_impossible"], false);
+        assert!(d["frontier"]["at"][0].as_f64().unwrap() < 2.);
         assert!(e.contains("R1.1 and R2.1") && e.contains("without vias"), "{e}");
+    }
+    #[test] fn blocked_source_reports_only_three_nearest_obstacles() {
+        let mut items = vec![pad("U1","1","A",P(0.,0.),0.1,0.1,0.),pad("U1","2","A",P(4.,0.),0.1,0.1,0.)];
+        for (x,y) in [(0.3,0.),(-0.3,0.),(0.,0.3),(0.,-0.3)] {
+            items.push(pad("U2","3","GND",P(x,y),0.1,0.1,0.));
+        }
+        let mut b=board(items);
+        b.ids=(0..6).map(|i|i.to_string().into()).collect();
+        let (partial,why)=route_net(&mut b,"A",&opts()).unwrap_err();
+        let d=partial.diagnostics;
+        assert!(why.contains("pad escape impossible"),"{why} {d}");
+        assert_eq!(d["pad_escape_impossible"],true);
+        assert_eq!(d["blockers"].as_array().unwrap().len(),3,"{d}");
+        assert_eq!(d["blockers"][0]["ref"],"U2");
+        assert_eq!(d["blockers"][0]["pad"],"3");
+        assert!(d["blockers"][0]["deficit_mm"].as_f64().unwrap()>0.);
     }
     /// Route.budget: a deadline in the past stops the router at once with its word, one far off changes nothing, and a budget cut
     /// mid-net keeps the copper the earlier connections routed (Err's first field, which kicad_edit commits).
