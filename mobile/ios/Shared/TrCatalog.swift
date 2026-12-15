@@ -6291,6 +6291,26 @@ gpui.theme.warm	Warm	ウォーム	Cálido
 gpui.theme.choices	Dark and Light keep the original colors. Follow the hub uses its theme.	従来の配色はダークまたはライトで選べます。ハブに従うとハブのテーマが適用されます。	Oscuro y Claro conservan los colores originales. Si sigues al hub, se usa su tema.
 settings.limits.budgets.label	Budgets and limits	予算と上限	Presupuestos y límites
 settings.limits.budgets.note	Enforce swarm budgets (posts, turns, tokens), room post caps, per-task spend budgets, and unattended usage stops. Off disables all of them on this hub.	スウォーム予算（投稿・ターン・トークン）、ルーム投稿上限、タスクごとの支出予算、無人使用上限を適用します。オフにするとこのハブですべて無効になります。	Aplica presupuestos de swarm (publicaciones, turnos, tokens), límites de publicaciones en salas, presupuestos por tarea y paradas de uso desatendido. Desactivado los deshabilita todos en este hub.
+web.browser.navigation	Browser navigation	ブラウザのナビゲーション	Navegación del navegador
+web.browser.address	Page address	ページのアドレス	Dirección de la página
+web.browser.go	Navigate	移動	Ir a la página
+web.browser.more	More browser controls	その他のブラウザ操作	Más controles del navegador
+web.browser.type	Type text or press Enter/Tab/Arrows…	テキストを入力するか Enter、Tab、矢印キーを押す…	Escribe o pulsa Intro, Tab o las flechas…
+web.browser.text	Text to send to the page	ページに送るテキスト	Texto para enviar a la página
+web.browser.keyboard	Send keys to page	ページにキー入力を送信	Enviar teclas a la página
+web.browser.frame	Hub browser screen	ハブのブラウザ画面	Pantalla del navegador del hub
+web.browser.loading	Loading browser screen…	ブラウザ画面を読み込み中…	Cargando la pantalla del navegador…
+web.browser.retry	Reload browser screen	ブラウザ画面を再読み込み	Recargar pantalla del navegador
+web.browser.close	Close tab	タブを閉じる	Cerrar pestaña
+web.browser.paused	Reconnecting to remote hub… Controls paused.	リモートハブに再接続中… 操作を一時停止しています。	Reconectando al hub remoto… Controles en pausa.
+web.browser.you	You have control. Click, scroll, type or paste directly on the page.	操作権があります。ページを直接クリック、スクロール、入力、貼り付けできます。	Tienes el control. Haz clic, desplázate, escribe o pega directamente en la página.
+web.browser.agent	Take over to interact with the page and send keys.	操作権を取得すると、ページの操作やキー入力ができます。	Toma el control para interactuar con la página y enviar teclas.
+web.browser.offline	Remote hub offline — waiting to reconnect…	リモートハブがオフラインです。再接続を待っています…	Hub remoto sin conexión. Esperando para reconectar…
+web.browser.reconnect	Remote hub offline — reconnecting…	リモートハブがオフラインです。再接続中…	Hub remoto sin conexión. Reconectando…
+web.browser.empty	No browser page yet. An agent opens one when it needs the web.	まだページはありません。ウェブが必要になるとエージェントが開きます。	Aún no hay ninguna página. El agente abrirá una cuando necesite acceder a la web.
+web.browser.unavailable	Browser screen unavailable. Check hub connection and retry.	ブラウザ画面を表示できません。ハブの接続を確認して再試行してください。	Pantalla no disponible. Comprueba la conexión al hub y vuelve a intentarlo.
+web.browser.interrupted	Hub connection interrupted — waiting to reconnect…	ハブとの接続が切れました。再接続を待っています…	Se interrumpió la conexión al hub. Esperando para reconectar…
+web.browser.dismiss	Dismiss download	ダウンロードの通知を閉じる	Ocultar descarga
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
