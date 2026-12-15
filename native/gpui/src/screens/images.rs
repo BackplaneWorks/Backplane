@@ -30,6 +30,25 @@ struct State { items: HashMap<String, Entry>, queue: VecDeque<Job>, workers: usi
     /// the pictures kept smaller than they came (`shrink`), with their own size: zoom and Save image as fetch those again whole
     shrunk: HashMap<String, (u32, u32)> }
 
+impl State {
+    /// Retire the least recently drawn images that were not drawn in the current frame until the cache is within `budget` bytes.
+    /// One pass: the total is summed once and the candidates sorted once (it was summed and searched again for every image let go).
+    fn evict(&mut self, budget: usize) {
+        let mut total = self.items.values().fold(0usize, |a, e| a.saturating_add(e.bytes));
+        if total <= budget { return }
+        let tick = self.tick;
+        let mut old: Vec<(u64, String, usize)> = self.items.iter().filter(|(_, e)| e.used < tick && e.bytes > 0).map(|(k, e)| (e.used, k.clone(), e.bytes)).collect();
+        old.sort_unstable();
+        for (_, k, bytes) in old {
+            if total <= budget { break }
+            total = total.saturating_sub(bytes);
+            if let Some(Entry { slot: Slot::Ready(i), .. }) = self.items.remove(&k) { self.retired.push(i); }
+            if let Some(r) = self.decoded.remove(&k) { self.retired_decoded.push(r); }
+            self.shrunk.remove(&k);
+        }
+    }
+}
+
 /// Shared by the render and the fetch workers.
 #[derive(Clone, Default)]
 pub struct Images { s: Arc<(Mutex<State>, Condvar)> }
@@ -50,6 +69,8 @@ fn is_svg(b: &[u8]) -> bool {
     let t = head.trim_start_matches('\u{feff}').trim_start();
     /* i18n-ok: file signatures */ (t.starts_with("<svg") || t.starts_with("<?xml") || t.starts_with("<!--") || t.starts_with("<!doctype svg")) && t.contains("<svg")
 }
+/// The largest side an SVG may say it has and still be given a size (layout reserves a box of it).
+const SVG_MAX_SIDE: f32 = 1_000_000.;
 /// An SVG's size: its `width` and `height` in pixels, else its viewBox's.
 fn svg_dims(b: &[u8]) -> Option<(u32, u32)> {
     let head = String::from_utf8_lossy(&b[..b.len().min(4096)]).into_owned();
@@ -60,11 +81,13 @@ fn svg_dims(b: &[u8]) -> Option<(u32, u32)> {
             if before && rest.starts_with('=') { let rest = rest[1..].trim_start(); let q = rest.chars().next()?; if q == '"' || q == '\'' { return rest[1..].split(q).next().map(String::from) } } at = i + name.len(); }
         None
     };
-    let num = |v: Option<String>| v.and_then(|v| { let v = v.trim().trim_end_matches("px"); v.parse::<f32>().ok() }).filter(|x| *x > 0.);
+    let num = |v: Option<String>| v.and_then(|v| { let v = v.trim().trim_end_matches("px"); v.parse::<f32>().ok() }).filter(|x| x.is_finite() && *x > 0.);
     let (w, h) = (num(attr("width")), num(attr("height")));
     let vb: Vec<f32> = attr("viewBox").map(|v| v.split([' ', ',']).filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
-    let (w, h) = match (w, h, vb.as_slice()) { (Some(w), Some(h), _) => (w, h), (Some(w), None, [_, _, vw, vh]) => (w, w * vh / vw), (None, Some(h), [_, _, vw, vh]) => (h * vw / vh, h), (None, None, [_, _, vw, vh]) => (*vw, *vh), _ => return None };
-    (w >= 1. && h >= 1.).then(|| (w.round() as u32, h.round() as u32))
+    let vb = match vb.as_slice() { [_, _, vw, vh] if vw.is_finite() && vh.is_finite() && *vw > 0. && *vh > 0. => Some((*vw, *vh)), _ => None };
+    let (w, h) = match (w, h, vb) { (Some(w), Some(h), _) => (w, h), (Some(w), None, Some((vw, vh))) => (w, w * vh / vw), (None, Some(h), Some((vw, vh))) => (h * vw / vh, h), (None, None, Some((vw, vh))) => (vw, vh), _ => return None };
+    // a zero-wide viewBox or an absurd width gives infinity, which `as u32` would keep as 4,294,967,295 px: no size rather than that one
+    (w.is_finite() && h.is_finite() && w >= 1. && h >= 1. && w <= SVG_MAX_SIDE && h <= SVG_MAX_SIDE).then(|| (w.round() as u32, h.round() as u32))
 }
 
 /// A GET request for a path on the hub, with the token appended to the query (except `/s/` shares, which carry their own token).
@@ -186,13 +209,15 @@ pub fn svg_raster(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let opt = usvg::Options { fontdb: FONTS.clone(), ..Default::default() };
     let tree = usvg::Tree::from_data(bytes, &opt).ok()?;
     let size = tree.size();
+    if !size.width().is_finite() || !size.height().is_finite() || size.width() <= 0. || size.height() <= 0. { return None; }
     let k = SVG_SCALE.min(4096. / size.width().max(size.height()).max(1.));
-    let (w, h) = ((size.width() * k).ceil() as u32, (size.height() * k).ceil() as u32);
-    let mut pix = tiny_skia::Pixmap::new(w.max(1), h.max(1))?;
+    let (w, h) = ((size.width() * k).ceil().max(1.) as u32, (size.height() * k).ceil().max(1.) as u32);
+    let mut pix = tiny_skia::Pixmap::new(w, h)?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(k, k), &mut pix.as_mut());
-    let mut buf = Vec::with_capacity((w * h * 4) as usize);
+    let cap = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    let mut buf = Vec::with_capacity(cap);
     for p in pix.pixels() { let c = p.demultiply(); buf.extend_from_slice(&[c.blue(), c.green(), c.red(), c.alpha()]); }
-    let frame = image::RgbaImage::from_raw(w.max(1), h.max(1), buf)?;
+    let frame = image::RgbaImage::from_raw(w, h, buf)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(frame)])))
 }
 fn fetch(t: &Target, url: &str) -> Option<Arc<Image>> {
@@ -201,7 +226,12 @@ fn fetch(t: &Target, url: &str) -> Option<Arc<Image>> {
     let mut buf = Vec::new(); s.take((MAX_BYTES + 8192) as u64).read_to_end(&mut buf).ok()?;
     let (status, body) = split(&buf)?;
     if status != 200 || body.len() > MAX_BYTES { return None; }
-    Some(Arc::new(Image::from_bytes(sniff(body)?, body.to_vec())))
+    let format = sniff(body)?;
+    let off = body.as_ptr() as usize - buf.as_ptr() as usize;
+    let len = body.len();
+    buf.copy_within(off.., 0);
+    buf.truncate(len);
+    Some(Arc::new(Image::from_bytes(format, buf)))
 }
 
 /// Pixel size of an image from its header: PNG's IHDR, a JPEG's start-of-frame, a GIF's screen, WebP's VP8/VP8L/VP8X chunk.
@@ -218,7 +248,10 @@ pub fn dims(b: &[u8]) -> Option<(u32, u32)> {
             let m = *b.get(i)?; i += 1;
             if (0xC0..=0xCF).contains(&m) && !matches!(m, 0xC4 | 0xC8 | 0xCC) { let h = ((*b.get(i + 3)? as u32) << 8) | *b.get(i + 4)? as u32; let w = ((*b.get(i + 5)? as u32) << 8) | *b.get(i + 6)? as u32; break (w, h); }
             if m == 0xD8 || m == 0x01 || (0xD0..=0xD7).contains(&m) { continue; }
-            i += ((*b.get(i)? as usize) << 8) | *b.get(i + 1)? as usize;
+            if m == 0xD9 || m == 0xDA { return None; }
+            let len = ((*b.get(i)? as usize) << 8) | *b.get(i + 1)? as usize;
+            if len < 2 { return None; }
+            i = i.checked_add(len)?;
         }
     }
     /* i18n-ok: file signatures and an HTTP request */ else if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
@@ -234,6 +267,14 @@ pub fn dims(b: &[u8]) -> Option<(u32, u32)> {
 /// The size a picture is drawn at: its own pixels, shrunk to fit `max_w` x `max_h` with its aspect kept, never enlarged. Layout reserves exactly this box.
 pub fn fit(w: u32, h: u32, max_w: f32, max_h: f32) -> (f32, f32) {
     let (w, h) = (w as f32, h as f32); let k = (max_w / w).min(max_h / h).min(1.0); ((w * k).max(1.0), (h * k).max(1.0))
+}
+
+/// Estimated decoded memory footprint (BGRA pixels x frames) using saturating math so crafted headers cannot overflow.
+fn decoded_bytes(img: &Image, frames: usize) -> usize {
+    dims(&img.bytes).map_or_else(
+        || img.bytes.len().saturating_mul(4),
+        |(w, h)| (w as usize).saturating_mul(h as usize).saturating_mul(4).saturating_mul(frames),
+    )
 }
 
 /// Only a path on the hub, no whitespace or control characters (nothing that could add to the request line).
@@ -300,23 +341,11 @@ impl Images {
         !gone.is_empty() || !gone_decoded.is_empty()
     }
     pub fn loading(&self) -> bool { self.s.0.lock().map_or(false, |st| st.items.values().any(|e| matches!(e.slot, Slot::Loading))) }
-    pub fn bytes(&self) -> usize { self.s.0.lock().map_or(0, |st| st.items.values().map(|e| e.bytes).sum()) }
+    pub fn bytes(&self) -> usize { self.s.0.lock().map_or(0, |st| st.items.values().fold(0usize, |a, e| a.saturating_add(e.bytes))) }
     /// Retires least-recently-used images not drawn in the current frame down to `budget_bytes`
     /// (called on thread switches so off-screen decoded bitmaps and GPU atlas tiles are released promptly).
     pub fn evict_stale(&self, budget_bytes: usize) {
-        let Ok(mut st) = self.s.0.lock() else { return };
-        let tick = st.tick;
-        while st.items.values().map(|e| e.bytes).sum::<usize>() > budget_bytes {
-            let old = st.items.iter().filter(|(_, e)| e.used < tick && e.bytes > 0).min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone());
-            match old {
-                Some(k) => {
-                    if let Some(Entry { slot: Slot::Ready(i), .. }) = st.items.remove(&k) { st.retired.push(i); }
-                    if let Some(r) = st.decoded.remove(&k) { st.retired_decoded.push(r); }
-                    st.shrunk.remove(&k);
-                }
-                None => break,
-            }
-        }
+        if let Ok(mut st) = self.s.0.lock() { st.evict(budget_bytes); }
     }
     fn work(&self) {
         loop {
@@ -332,19 +361,21 @@ impl Images {
             let smaller = match (&came, &img) { (Some(c), Some(i)) if !Arc::ptr_eq(c, i) => dims(&c.bytes), _ => None };
             drop(came);
             let Ok(mut st) = self.s.0.lock() else { return };
-            match smaller { Some(d) => { st.shrunk.insert(job.key.clone(), d); } None => { st.shrunk.remove(&job.key); } }
             let frames = painted.as_ref().map_or(1, |r| r.frame_count().max(1));
-            if let Some(r) = painted { st.decoded.insert(job.key.clone(), r); }
             // what it costs once drawn: GPUI's decoded copy (BGRA, times frames for animated GIFs), whatever the file's own size
-            let bytes = img.as_ref().map_or(0, |i| dims(&i.bytes).map_or(i.bytes.len() * 4, |(w, h)| (w as usize * h as usize * 4).saturating_mul(frames)));
-            if let Some(e) = st.items.get_mut(&job.key) { e.slot = img.map_or(Slot::Failed, Slot::Ready); e.bytes = bytes; }
+            let bytes = img.as_ref().map_or(0, |i| decoded_bytes(i, frames));
+            if st.items.contains_key(&job.key) {
+                match smaller { Some(d) => { st.shrunk.insert(job.key.clone(), d); } None => { st.shrunk.remove(&job.key); } }
+                if let Some(r) = painted {
+                    if let Some(old) = st.decoded.insert(job.key.clone(), r) { st.retired_decoded.push(old); }
+                } else if let Some(old) = st.decoded.remove(&job.key) {
+                    st.retired_decoded.push(old);
+                }
+                if let Some(e) = st.items.get_mut(&job.key) { e.slot = img.map_or(Slot::Failed, Slot::Ready); e.bytes = bytes; }
+            }
             st.done += 1;
             // over the byte cap: drop the least recently drawn images that were not drawn in the current frame
-            let tick = st.tick;
-            while st.items.values().map(|e| e.bytes).sum::<usize>() > CACHE_BYTES {
-                let old = st.items.iter().filter(|(_, e)| e.used < tick && e.bytes > 0).min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone());
-                match old { Some(k) => { if let Some(Entry { slot: Slot::Ready(i), .. }) = st.items.remove(&k) { st.retired.push(i); } if let Some(r) = st.decoded.remove(&k) { st.retired_decoded.push(r); } st.shrunk.remove(&k); } None => break }
-            }
+            st.evict(CACHE_BYTES);
         }
     }
 }
@@ -392,7 +423,7 @@ impl Zoom {
     /// To scale `k1` (held to the limits), keeping the picture's point under `at` (from the area's centre) where it is; landing on the fit is fitted.
     pub fn to(self, k1: f32, at: (f32, f32), g: &Geom) -> Zoom {
         let (lo, hi) = g.limits(); let fit = g.fit(); let k0 = self.scale(g);
-        if !k1.is_finite() || k0 <= 0. { return self }
+        if !k1.is_finite() || !at.0.is_finite() || !at.1.is_finite() || !lo.is_finite() || !hi.is_finite() || lo > hi || k0 <= 0. { return self }
         let k1 = k1.clamp(lo, hi);
         if (k1 - fit).abs() <= fit * 1e-3 { return Zoom::default() }
         let r = k1 / k0; let off = if self.fitted() { (0., 0.) } else { self.off };
@@ -415,7 +446,7 @@ impl Zoom {
         let fit = g.fit(); self.to(if (g.actual - fit).abs() <= fit * 1e-3 { fit * 2. } else { g.actual }, at, g)
     }
     /// Moved by `d` px (a drag, a scroll); a fitted picture stays put.
-    pub fn pan(self, d: (f32, f32), g: &Geom) -> Zoom { if self.fitted() { return self } Zoom { k: self.k, off: (self.off.0 + d.0, self.off.1 + d.1) }.clamped(g) }
+    pub fn pan(self, d: (f32, f32), g: &Geom) -> Zoom { if self.fitted() || !d.0.is_finite() || !d.1.is_finite() { return self } Zoom { k: self.k, off: (self.off.0 + d.0, self.off.1 + d.1) }.clamped(g) }
     /// Kept on screen: centred along a side where it is smaller than the area, else never leaving a gap at an edge.
     pub fn clamped(self, g: &Geom) -> Zoom {
         let k = self.scale(g);
@@ -662,6 +693,13 @@ mod tests {
         assert_eq!(dims(b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"90\" height=\"20\" role=\"img\">"), Some((90, 20)));
         assert_eq!(dims(b"<svg stroke-width=\"2\" viewBox=\"0 0 400 200\" width=\"200\">"), Some((200, 100)));
         assert_eq!(dims(b"<svg><g/></svg>"), None);
+        // a zero-wide viewBox or an absurd width gives infinity, and negative viewBox dimensions must not cancel out
+        assert_eq!(dims(b"<svg viewBox=\"0 0 0 200\" width=\"200\">"), None);
+        assert_eq!(dims(b"<svg viewBox=\"0 0 -100 -50\" width=\"200\">"), None);
+        assert_eq!(dims(b"<svg width=\"1e30\" height=\"20\">"), None);
+        assert_eq!(dims(b"<svg width=\"NaN\" height=\"inf\">"), None);
+        // attribute values are cut at byte offsets: text of more than one byte around them does not panic
+        assert_eq!(dims("<svg aria-label=\"é\" width=\"é\" height='20' viewBox=\"0 0 40 20\">".as_bytes()), Some((40, 20)));
         let blue = svg_raster(b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"><rect width=\"4\" height=\"2\" fill=\"#1f6feb\"/></svg>").unwrap();
         assert_eq!(blue.size(0), gpui::size(gpui::DevicePixels(8), gpui::DevicePixels(4)), "drawn at twice its size");
         assert_eq!(&blue.as_bytes(0).unwrap()[..4], &[0xeb, 0x6f, 0x1f, 0xff], "BGRA: blue stays blue");
@@ -888,5 +926,45 @@ mod tests {
         assert_eq!(im.bytes(), 4 << 20);
         assert!(im.peek("/old").is_none());
         assert!(im.peek("/cur").is_some());
+    }
+
+    #[test]
+    fn eviction_lets_go_of_the_oldest_first_and_stops_once_under_the_budget() {
+        let im = Images::default();
+        let dummy = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3, 4]));
+        {
+            let mut st = im.s.0.lock().unwrap();
+            st.tick = 9;
+            for (k, used) in [("/a", 1), ("/b", 2), ("/c", 3), ("/now", 9)] { st.items.insert(k.into(), Entry { slot: Slot::Ready(dummy.clone()), used, bytes: 4 << 20 }); }
+            st.items.insert("/loading".into(), Entry { slot: Slot::Loading, used: 0, bytes: 0 });
+        }
+        im.evict_stale(9 << 20);
+        assert!(im.peek("/a").is_none() && im.peek("/b").is_none(), "the two oldest go");
+        assert!(im.peek("/c").is_some() && im.peek("/now").is_some() && im.peek("/loading").is_some(), "no more than needed, never one still loading");
+        assert_eq!(im.s.0.lock().unwrap().retired.len(), 2);
+        // nothing but this frame's pictures left: over the budget it stays, and the call ends
+        im.frame(); let _ = (im.peek("/c"), im.peek("/now")); im.evict_stale(0);
+        assert_eq!(im.bytes(), 8 << 20);
+    }
+
+    #[test]
+    fn malformed_jpeg_and_huge_png_headers_do_not_overflow_or_misread_scan_data() {
+        // JPEG segment with len < 2 must be rejected, and SOS (0xDA) stops before entropy-coded bytes that look like SOF0
+        let bad_len = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01, 0xFF, 0xC0, 0, 17, 8, 0x01, 0x00, 0x01, 0x00, 3];
+        assert_eq!(dims(&bad_len), None);
+        let sos_fake_sof = [0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x04, 0x00, 0x00, 0xFF, 0xC0, 0, 17, 8, 0x01, 0x00, 0x01, 0x00, 3];
+        assert_eq!(dims(&sos_fake_sof), None);
+        // Crafted PNG IHDR claiming 0x8000_0000 x 0x8000_0000: w * h * 4 = 2^64 would overflow usize without saturating math
+        let mut huge_png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+        huge_png.extend(0x8000_0000u32.to_be_bytes());
+        huge_png.extend(0x8000_0000u32.to_be_bytes());
+        let img = Image::from_bytes(ImageFormat::Png, huge_png);
+        assert_eq!(decoded_bytes(&img, 1), usize::MAX);
+        // Non-finite zoom/pan inputs never poison Zoom state
+        let g = g();
+        let z = Zoom::default().actual((0., 0.), &g);
+        assert_eq!(z.pan((f32::NAN, 10.), &g), z);
+        assert_eq!(z.pan((10., f32::INFINITY), &g), z);
+        assert_eq!(z.to(1.0, (f32::NAN, 0.), &g), z);
     }
 }

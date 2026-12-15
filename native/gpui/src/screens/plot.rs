@@ -20,23 +20,26 @@ fn chunk_cache() -> &'static Mutex<ChunkCache> {
 
 fn cache_chunk(hash: &str, chunk: &Arc<Chunk>) {
     if hash.len() != 16 { return; }
-    let mut g = chunk_cache().lock().unwrap();
-    if !g.map.contains_key(hash) {
-        g.order.push_back(hash.to_string());
-        while g.order.len() > MAX_CHUNK_CACHE {
-            if let Some(old) = g.order.pop_front() { g.map.remove(&old); }
-        }
+    let mut g = chunk_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(slot) = g.map.get_mut(hash) {
+        *slot = chunk.clone();
+        return;
     }
-    g.map.insert(hash.to_string(), chunk.clone());
+    let key = hash.to_string();
+    g.order.push_back(key.clone());
+    while g.order.len() > MAX_CHUNK_CACHE {
+        if let Some(old) = g.order.pop_front() { g.map.remove(&old); }
+    }
+    g.map.insert(key, chunk.clone());
 }
 
 fn get_cached_chunk(hash: &str) -> Option<Arc<Chunk>> {
-    chunk_cache().lock().unwrap().map.get(hash).cloned()
+    chunk_cache().lock().unwrap_or_else(|e| e.into_inner()).map.get(hash).cloned()
 }
 
 /// Persistent 16-hex chunk hashes held across board switches (`keptChunks` on `kicad.watch`).
 pub fn kept_chunk_hashes() -> Vec<String> {
-    chunk_cache().lock().unwrap().map.keys().cloned().collect()
+    chunk_cache().lock().unwrap_or_else(|e| e.into_inner()).map.keys().cloned().collect()
 }
 
 /// A CBOR value as far as plots use it (no tags: a frame's dictionary words are plain keys 1 and 31 for "t" and "key").
@@ -60,8 +63,8 @@ pub fn decode(b: &[u8]) -> Option<C> {
             Some(match ai {
                 0..=23 => ai as usize,
                 24 => { let v = *self.b.get(self.i)? as usize; self.i += 1; v }
-                25 => { let v = (*self.b.get(self.i)? as usize) << 8 | *self.b.get(self.i + 1)? as usize; self.i += 2; v }
-                26 => { let s = self.b.get(self.i..self.i + 4)?; self.i += 4; u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize }
+                25 => { let s = self.b.get(self.i..self.i.checked_add(2)?)?; self.i += 2; ((s[0] as usize) << 8) | s[1] as usize }
+                26 => { let s = self.b.get(self.i..self.i.checked_add(4)?)?; self.i += 4; u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize }
                 _ => return None,
             })
         }
@@ -77,6 +80,7 @@ pub fn decode(b: &[u8]) -> Option<C> {
                 3 => { let s = self.b.get(self.i..self.i.checked_add(n)?)?; self.i += n; C::Text(String::from_utf8_lossy(s).into_owned()) }
                 4 => { if n > self.b.len() { return None; } let mut a = Vec::with_capacity(n.min(4096)); for _ in 0..n { a.push(self.item(depth + 1)?); } C::Arr(a) }
                 5 => {
+                    if n > self.b.len() { return None; }
                     let mut m = BTreeMap::new();
                     for _ in 0..n {
                         let k = match self.item(depth + 1)? { C::Text(s) => s, C::U(1) => "t".into(), C::U(31) => "key".into(), C::U(k) => k.to_string(), _ => return None };
@@ -139,16 +143,41 @@ impl Chunk {
         let mut v = Varints { b: data, i: 0, ok: true };
         let (mut px, mut py) = (0i32, 0i32);
         let mut cb = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        let mut pts: Vec<f32> = Vec::new();
         while v.more() {
             let info = v.next();
-            let mut pts: Vec<f32> = Vec::new();
-            let mut point = |v: &mut Varints| { px = px.wrapping_add(v.signed()); py = py.wrapping_add(v.signed()); (px as f32, py as f32) };
+            if !v.ok { break; }
+            pts.clear();
             let mut is_poly = false;
-            if mode == 2 { let (x, y) = point(&mut v); pts = vec![x, y]; c.caps.extend([x, y, x, y, r]); }
-            else {
+            if mode == 2 {
+                let dx = v.signed();
+                let dy = v.signed();
+                if !v.ok { break; }
+                px = px.wrapping_add(dx);
+                py = py.wrapping_add(dy);
+                let (x, y) = (px as f32, py as f32);
+                pts.extend([x, y]);
+                c.caps.extend([x, y, x, y, r]);
+            } else {
                 let n = v.next() as usize;
-                for _ in 0..n.min(1 << 20) { if !v.more() { break; } let (x, y) = point(&mut v); pts.extend([x, y]); }
-                if mode == 0 { normalize_poly_winding(&mut pts); fan(&pts, &mut c.tris); if pts.len() >= 6 { c.polys.push(pts.clone()); is_poly = true; } } else { path(&pts, r, &mut c.caps); }
+                if !v.ok { break; }
+                let count = n.min(1 << 20);
+                for _ in 0..count {
+                    if !v.more() { break; }
+                    let dx = v.signed();
+                    let dy = v.signed();
+                    if !v.ok { break; }
+                    px = px.wrapping_add(dx);
+                    py = py.wrapping_add(dy);
+                    pts.extend([px as f32, py as f32]);
+                }
+                if mode == 0 {
+                    normalize_poly_winding(&mut pts);
+                    fan_normalized(&pts, &mut c.tris);
+                    if pts.len() >= 6 { c.polys.push(pts.clone()); is_poly = true; }
+                } else {
+                    path(&pts, r, &mut c.caps);
+                }
             }
             if !pts.is_empty() {
                 let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -159,8 +188,10 @@ impl Chunk {
                 let r = if mode == 0 { 0. } else { r };
                 let pbox = [x0 - r, y0 - r, x1 + r, y1 + r];
                 cb = [cb[0].min(pbox[0]), cb[1].min(pbox[1]), cb[2].max(pbox[2]), cb[3].max(pbox[3])];
-                c.pieces.push(Piece { info, bbox: pbox, at: c.pts.len() as u32, n: (pts.len() / 2) as u32, kind });
-                c.pts.extend_from_slice(&pts);
+                if let (Ok(at), Ok(n_pts)) = (u32::try_from(c.pts.len()), u32::try_from(pts.len() / 2)) {
+                    c.pieces.push(Piece { info, bbox: pbox, at, n: n_pts, kind });
+                    c.pts.extend_from_slice(&pts);
+                }
             }
         }
         if cb[0] <= cb[2] && cb[1] <= cb[3] { c.bbox = cb; c.has_bbox = true; }
@@ -170,6 +201,8 @@ impl Chunk {
 
 fn path(p: &[f32], r: f32, caps: &mut Vec<f32>) {
     if p.len() == 2 { caps.extend([p[0], p[1], p[0], p[1], r]); return; }
+    if p.len() < 4 { return; }
+    caps.reserve((p.len() / 2 - 1) * 5);
     let mut k = 2;
     while k + 1 < p.len() { caps.extend([p[k - 2], p[k - 1], p[k], p[k + 1], r]); k += 2; }
 }
@@ -199,14 +232,13 @@ pub fn normalize_poly_winding(p: &mut [f32]) {
         }
     }
 }
-/// A polygon as a triangle fan, turned counter-clockwise.
-fn fan(p: &[f32], tris: &mut Vec<f32>) {
+/// A polygon already normalized to non-negative signed area (`normalize_poly_winding`) as a triangle fan.
+fn fan_normalized(p: &[f32], tris: &mut Vec<f32>) {
     let n = p.len() / 2;
     if n < 3 { return; }
-    let area = poly_signed_area2(p);
+    tris.reserve((n - 2) * 6);
     for k in 1..n - 1 {
-        let (a, b) = if area >= 0.0 { (k, k + 1) } else { (k + 1, k) };
-        tris.extend([p[0], p[1], p[2 * a], p[2 * a + 1], p[2 * b], p[2 * b + 1]]);
+        tris.extend([p[0], p[1], p[2 * k], p[2 * k + 1], p[2 * (k + 1)], p[2 * (k + 1) + 1]]);
     }
 }
 
@@ -275,34 +307,42 @@ impl Store {
         let refs = match o.get("cs") { Some(C::Arr(a)) => a, _ => &none };
         // `base` names the source this delta is against: held chunks of another source are not what its indexes mean; none named is the last source applied
         let base = o.get("base").and_then(C::text).unwrap_or("");
-        let from = if base.is_empty() { self.held_key.clone() } else { base.to_string() };
-        let held: Vec<Arc<Chunk>> = self.held.get(&from).cloned().unwrap_or_default();
         let stale_base = !base.is_empty() && !self.held.contains_key(base);
         let mut cs: Vec<Arc<Chunk>> = Vec::with_capacity(refs.len());
         let mut to_cache: Vec<(String, Arc<Chunk>)> = Vec::new();
-        for r in refs {
-            match r {
-                C::U(k) if !stale_base && *k >= 0 && (*k as usize) < held.len() => cs.push(held[*k as usize].clone()),
-                C::Text(h) => match get_cached_chunk(h) {
-                    Some(c) => cs.push(c),
-                    /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ None => { self.fail(key, fam, "Invalid geometry reference. Retry to reload this view.", Some(true)); return Err("missing cached chunk hash"); }
-                },
-                C::Map(_) => {
-                    let ch = Arc::new(Chunk::decode(r));
-                    if let Some(h) = r.get("h").and_then(C::text) { to_cache.push((h.to_string(), ch.clone())); }
-                    cs.push(ch);
+        let mut err: Option<(&'static str, &'static str)> = None;
+        {
+            let from = if base.is_empty() { self.held_key.as_str() } else { base };
+            let held: &[Arc<Chunk>] = self.held.get(from).map_or(&[], Vec::as_slice);
+            for r in refs {
+                match r {
+                    C::U(k) if !stale_base && *k >= 0 && (*k as usize) < held.len() => cs.push(held[*k as usize].clone()),
+                    C::Text(h) => match get_cached_chunk(h) {
+                        Some(c) => cs.push(c),
+                        /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ None => { err = Some(("Invalid geometry reference. Retry to reload this view.", "missing cached chunk hash")); break; }
+                    },
+                    C::Map(_) => {
+                        let ch = Arc::new(Chunk::decode(r));
+                        if let Some(h) = r.get("h").and_then(C::text) { to_cache.push((h.to_string(), ch.clone())); }
+                        cs.push(ch);
+                    }
+                    /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ _ => { err = Some(("Invalid geometry reference. Retry to reload this view.", "invalid geometry reference")); break; }
                 }
-                /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ _ => { self.fail(key, fam, "Invalid geometry reference. Retry to reload this view.", Some(true)); return Err("invalid geometry reference"); }
             }
+        }
+        if let Some((why, code)) = err {
+            self.fail(key, fam, why, Some(true));
+            return Err(code);
         }
         // Insert newly decoded chunks AFTER resolving all `C::Text(h)` references in this frame so FIFO eviction
         // can never evict a chunk that appears later in the same frame's `cs` array.
         for (h, ch) in to_cache { cache_chunk(&h, &ch); }
         let four = |k: &str| -> [f32; 4] { match o.get(k) { Some(C::Arr(a)) if a.len() >= 4 => [0, 1, 2, 3].map(|i| a[i].int().unwrap_or(0) as f32), _ => [0.; 4] } };
         if self.held.len() >= MAX_SOURCES && !self.held.contains_key(&key) {
+            let from = if base.is_empty() { self.held_key.as_str() } else { base };
             // Evict one older source that is neither the current base nor the incoming key,
             // instead of wiping the entire held map (which would break delta bases on Live/step switches).
-            if let Some(evict) = self.held.keys().find(|k| *k != &key && *k != &from && *k != &self.held_key).cloned() {
+            if let Some(evict) = self.held.keys().find(|k| k.as_str() != key.as_str() && k.as_str() != from && k.as_str() != self.held_key.as_str()).cloned() {
                 self.held.remove(&evict);
             }
         }
@@ -339,7 +379,10 @@ fn inside(pts: &[f32], x: f32, y: f32) -> bool {
 }
 /// Distance from (x, y) to a piece: 0 inside a fill, to the edge otherwise; to the stroke's centre line less its radius; to a dot less its radius.
 fn distance(c: &Chunk, p: &Piece, x: f32, y: f32) -> f32 {
-    let pts = &c.pts[p.at as usize..p.at as usize + p.n as usize * 2];
+    let start = p.at as usize;
+    let Some(end) = (p.n as usize).checked_mul(2).and_then(|len| start.checked_add(len)) else { return f32::MAX };
+    let Some(pts) = c.pts.get(start..end) else { return f32::MAX };
+    if pts.len() < 2 { return f32::MAX; }
     match p.kind {
         2 => (((x - pts[0]).powi(2) + (y - pts[1]).powi(2)).sqrt() - c.r).max(0.),
         0 => { if inside(pts, x, y) { return 0. } let n = pts.len() / 2; (0..n).map(|i| { let j = (i + 1) % n; seg_dist(x, y, pts[2 * i], pts[2 * i + 1], pts[2 * j], pts[2 * j + 1]) }).fold(f32::MAX, f32::min) }
@@ -350,25 +393,35 @@ fn distance(c: &Chunk, p: &Piece, x: f32, y: f32) -> f32 {
 /// always beat background copper pours (`>= ZONE_AREA`), then one the tap is directly on beats one it is only near (a trace clicked beside a part's
 /// outline or text is the trace), then the smallest wins, then the one drawn on top.
 pub fn hit(f: &Frame, x: f32, y: f32, tol: f32, off: u32) -> Option<Pick> {
-    let mut best: Option<(Pick, (bool, bool, std::cmp::Reverse<u64>, u32))> = None;
+    if !x.is_finite() || !y.is_finite() || !tol.is_finite() || tol < 0. { return None; }
+    let mut best: Option<(usize, &Piece, u64, (bool, bool, std::cmp::Reverse<u64>, u32))> = None;
     for (ci, c) in f.chunks.iter().enumerate() {
         if c.layer < 32 && (off >> c.layer) & 1 == 1 { continue }
         if c.has_bbox && (x < c.bbox[0] - tol || x > c.bbox[2] + tol || y < c.bbox[1] - tol || y > c.bbox[3] + tol) { continue }
         for p in &c.pieces {
             let b = p.bbox;
             if x < b[0] - tol || x > b[2] + tol || y < b[1] - tol || y > b[3] + tol { continue }
-            let d = distance(c, p, x, y);
-            if d > tol { continue }
             let area = (((b[2] - b[0]).max(1.) * (b[3] - b[1]).max(1.)) / 100.).min(4e9) as u64;
             let non_zone = !(p.kind == 0 && area >= ZONE_AREA);
+            // Upper bound on this piece's rank (even at distance 0): skip expensive geometry checks when already dominated.
+            let upper = (non_zone, non_zone, std::cmp::Reverse(area), c.layer);
+            if best.as_ref().is_some_and(|(_, _, _, r)| upper < *r) { continue }
+            let d = distance(c, p, x, y);
+            if d > tol { continue }
             let on = non_zone && d <= tol * 0.25;
             let rank = (non_zone, on, std::cmp::Reverse(area), c.layer);
-            if best.as_ref().map_or(true, |(_, r)| rank >= *r) {
-                best = Some((Pick { chunk: ci, info: p.info, layer: c.layer, area, kind: p.kind, pts: c.pts[p.at as usize..p.at as usize + p.n as usize * 2].to_vec(), r: c.r }, rank));
+            if best.as_ref().map_or(true, |(_, _, _, r)| rank >= *r) {
+                best = Some((ci, p, area, rank));
             }
         }
     }
-    best.map(|(p, _)| p)
+    best.and_then(|(ci, p, area, _)| {
+        let c = &f.chunks[ci];
+        let start = p.at as usize;
+        let end = (p.n as usize).checked_mul(2).and_then(|len| start.checked_add(len))?;
+        let pts = c.pts.get(start..end)?.to_vec();
+        Some(Pick { chunk: ci, info: p.info, layer: c.layer, area, kind: p.kind, pts, r: c.r })
+    })
 }
 
 /// The versions history.refs lists (the Compare menu): where the repository is, its top folder, and a row (kind, label, commit) for HEAD, the branch point, branches, tags and commits.
@@ -448,7 +501,13 @@ impl View {
     pub fn max_scale(fitted: f32) -> f32 { (fitted * 200.).max(2.0) }
     /// Zoom by `factor` keeping the plot point under the pointer fixed; bounded to 1/60 .. max(200x fitted, 2.0 px/um).
     pub fn zoom(&self, factor: f32, px: f32, py: f32, w: f32, h: f32, fitted: f32) -> View {
-        let scale = (self.scale * factor).clamp(fitted / 60., Self::max_scale(fitted));
+        if !factor.is_finite() || factor <= 0. || !self.scale.is_finite() || self.scale <= 0. || !fitted.is_finite() || fitted <= 0. || !px.is_finite() || !py.is_finite() || !w.is_finite() || !h.is_finite() {
+            return *self;
+        }
+        let lo = fitted / 60.;
+        let hi = Self::max_scale(fitted);
+        if !lo.is_finite() || !hi.is_finite() || lo > hi { return *self; }
+        let scale = (self.scale * factor).clamp(lo, hi);
         let (x, y) = self.to_plot(px, py, w, h);
         View {
             cx: (x as f64 - (px as f64 - w as f64 * 0.5) / scale as f64) as f32,
@@ -456,7 +515,10 @@ impl View {
             scale,
         }
     }
-    pub fn pan(&self, dx: f32, dy: f32) -> View { View { cx: self.cx - dx / self.scale, cy: self.cy - dy / self.scale, scale: self.scale } }
+    pub fn pan(&self, dx: f32, dy: f32) -> View {
+        if !dx.is_finite() || !dy.is_finite() || !self.scale.is_finite() || self.scale <= 0. { return *self; }
+        View { cx: self.cx - dx / self.scale, cy: self.cy - dy / self.scale, scale: self.scale }
+    }
 }
 
 #[cfg(test)]
@@ -750,5 +812,85 @@ mod tests {
         assert!(poly_signed_area2(&poly) < 0.0);
         normalize_poly_winding(&mut poly);
         assert!(poly_signed_area2(&poly) > 0.0, "normalized teardrop must have positive signed area");
+    }
+
+    #[test]
+    fn truncated_varint_and_non_finite_view_or_hit_never_panic() {
+        // Truncated varint mid-point: info=1, n=2, point 0=(10,20), point 1 has dx=5 then truncated dy
+        let mut d = Vec::new();
+        varint(&mut d, 1);
+        varint(&mut d, 2);
+        signed(&mut d, 10);
+        signed(&mut d, 20);
+        signed(&mut d, 5);
+        d.push(0x80); // truncated varint for dy
+        let mut m = BTreeMap::new();
+        for (k, v) in [("l", 1i64), ("c", 1), ("a", 255), ("m", 1), ("w", 10)] { m.insert(k.to_string(), C::U(v)); }
+        m.insert("d".into(), C::Bytes(d));
+        let ch = Chunk::decode(&C::Map(m));
+        assert_eq!(ch.pts, vec![10., 20.], "partial point at EOF must be discarded");
+
+        // Non-finite / non-positive View::zoom and View::pan must preserve state without panicking
+        let v = View::fit([0., 0., 2000., 1000.], 940., 500.);
+        assert_eq!(v.zoom(f32::NAN, 100., 80., 940., 500., v.scale), v);
+        assert_eq!(v.zoom(2., 100., 80., 940., 500., f32::NAN), v);
+        assert_eq!(v.zoom(2., 100., 80., 940., 500., 0.), v);
+        assert_eq!(v.zoom(-1., 100., 80., 940., 500., v.scale), v);
+        assert_eq!(v.pan(f32::NAN, 10.), v);
+        assert_eq!(v.pan(10., f32::INFINITY), v);
+
+        // Non-finite hit coordinates / negative tol / out-of-bounds piece slice must not panic
+        let bad_chunk = Chunk {
+            layer: 1,
+            r: 10.,
+            pieces: vec![Piece { info: 1, bbox: [0., 0., 100., 100.], at: 99, n: 4, kind: 1 }],
+            pts: vec![0., 0.],
+            ..Default::default()
+        };
+        let bad_frame = Frame { chunks: vec![Arc::new(bad_chunk)], ..Default::default() };
+        assert!(hit(&bad_frame, 10., 10., 50., 0).is_none());
+        assert!(hit(&bad_frame, f32::NAN, 10., 50., 0).is_none());
+        assert!(hit(&bad_frame, 10., 10., -1., 0).is_none());
+    }
+
+    #[test]
+    fn hit_pruning_matches_exhaustive_pick_on_real_board() {
+        let mut s = Store::default();
+        s.receive(BOARD).unwrap();
+        let f = s.frame.as_ref().unwrap();
+        let [x0, y0, x1, y1] = f.bbox;
+        let tol = 500.;
+        // Exhaustive reference without upper-bound pruning
+        let naive = |x: f32, y: f32| -> Option<(usize, u32)> {
+            let mut best: Option<((usize, u32), (bool, bool, std::cmp::Reverse<u64>, u32))> = None;
+            for (ci, c) in f.chunks.iter().enumerate() {
+                for p in &c.pieces {
+                    let b = p.bbox;
+                    if x < b[0] - tol || x > b[2] + tol || y < b[1] - tol || y > b[3] + tol { continue }
+                    let d = distance(c, p, x, y);
+                    if d > tol { continue }
+                    let area = (((b[2] - b[0]).max(1.) * (b[3] - b[1]).max(1.)) / 100.).min(4e9) as u64;
+                    let non_zone = !(p.kind == 0 && area >= ZONE_AREA);
+                    let on = non_zone && d <= tol * 0.25;
+                    let rank = (non_zone, on, std::cmp::Reverse(area), c.layer);
+                    if best.as_ref().map_or(true, |(_, r)| rank >= *r) {
+                        best = Some(((ci, p.info), rank));
+                    }
+                }
+            }
+            best.map(|(id, _)| id)
+        };
+        let mut hits = 0usize;
+        for gy in 0..16 {
+            for gx in 0..16 {
+                let x = x0 + (x1 - x0) * (gx as f32 + 0.5) / 16.;
+                let y = y0 + (y1 - y0) * (gy as f32 + 0.5) / 16.;
+                let got = hit(f, x, y, tol, 0).map(|p| (p.chunk, p.info));
+                let want = naive(x, y);
+                assert_eq!(got, want, "mismatch at ({x}, {y})");
+                if got.is_some() { hits += 1; }
+            }
+        }
+        assert!(hits > 10, "expected real board hits across sample grid, got {hits}");
     }
 }
