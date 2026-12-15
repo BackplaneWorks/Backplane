@@ -524,7 +524,7 @@ fn api_say(x: &str) -> String {
 
 // ---- attachments and images ----
 /// Att.split: the lines at the end of a message that are `[attachment: <path>]` (blank lines between them allowed) are its attachments; the rest is the body
-fn att_split(text: &str) -> (String, Vec<String>) {
+pub(crate) fn att_split(text: &str) -> (String, Vec<String>) {
     let lines: Vec<&str> = text.split('\n').collect();
     let (mut paths, mut end) = (Vec::new(), lines.len());
     while end > 0 {
