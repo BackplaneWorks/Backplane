@@ -311,6 +311,32 @@ struct ActiveMirror {
 struct State {
     active: HashMap<String, ActiveMirror>,
     statuses: HashMap<String, RemoteStatus>,
+    /// In-flight remote lock releases keyed by normalized `.kicad_pro`, so a fast
+    /// stop→reattach waits for the old holder's unlock RPC before acquiring a new lock.
+    releasing: HashMap<String, watch::Receiver<bool>>,
+}
+
+struct ReleaseGuard {
+    key: String,
+    tx: watch::Sender<bool>,
+}
+
+impl Drop for ReleaseGuard {
+    fn drop(&mut self) {
+        state_lock().releasing.remove(&self.key);
+        let _ = self.tx.send(true);
+    }
+}
+
+async fn wait_release_if_inflight(key: &str) {
+    loop {
+        let rx = state_lock().releasing.get(key).cloned();
+        let Some(mut rx) = rx else { break };
+        if *rx.borrow() {
+            break;
+        }
+        let _ = rx.changed().await;
+    }
 }
 
 fn state() -> &'static Mutex<State> {
@@ -469,6 +495,9 @@ pub async fn prepare_attach(
 ) -> Result<(String, Value), String> {
     let dir = remote::cache_dir(&hub.cfg.home, &target.link, &target.project_id);
     let cached_pro = resolve_mirror_pro(&dir, &target.rel).ok();
+    if let Some(ref p) = cached_pro {
+        wait_release_if_inflight(&norm_key(p)).await;
+    }
     let unsaved = cached_pro
         .as_deref()
         .map(super::embed::unsaved_docs_for)
@@ -552,77 +581,69 @@ async fn activate_with_lock(
     pre_lock: Option<(String, (bool, String))>,
 ) -> RemoteStatus {
     let key = norm_key(pro);
+    wait_release_if_inflight(&key).await;
     let existing = {
         let st = state_lock();
         st.active
             .get(&key)
             .map(|a| (a.locked, a.holder.clone(), a.lock_holder.clone(), a.last_reload_at))
     };
-    let (locked, holder, lock_holder, last_reload_at, already_running) = match existing {
+    let (locked, holder, lock_holder, last_reload_at) = match existing {
         Some((true, h, lh, lr)) if !h.is_empty() => {
             if let Some((ph, (true, _))) = pre_lock {
                 if ph != h {
                     release_remote_lock(hub, link, project_id, &ph).await;
                 }
             }
-            (true, h, lh, lr, true)
+            (true, h, lh, lr)
         }
         Some((_, h, _, lr)) => {
             if let Some((ph, (held, owner))) = pre_lock {
-                (held, ph, owner, lr, true)
+                (held, ph, owner, lr)
             } else {
                 let holder = if h.is_empty() { make_holder(project_id) } else { h };
                 let (held, owner) = acquire_remote_lock(hub, link, project_id, &holder).await;
-                (held, holder, owner, lr, true)
+                (held, holder, owner, lr)
             }
         }
         None => {
             if let Some((ph, (held, owner))) = pre_lock {
-                (held, ph, owner, 0, false)
+                (held, ph, owner, 0)
             } else {
                 let holder = make_holder(project_id);
                 let (held, owner) = acquire_remote_lock(hub, link, project_id, &holder).await;
-                (held, holder, owner, 0, false)
+                (held, holder, owner, 0)
             }
         }
     };
 
     let conflicts = load_sync_meta(dir).map(|m| m.conflicts).unwrap_or_default();
-    let sync_state = if !conflicts.is_empty() {
-        "conflict"
-    } else if !locked && !lock_holder.is_empty() {
-        "locked"
-    } else {
-        "synced"
-    };
-    let status = RemoteStatus {
-        link: link.to_string(),
-        project: project_id.to_string(),
-        pro: pro.to_string(),
-        dir: dir.to_string_lossy().into_owned(),
-        state: sync_state.into(),
-        locked,
-        lock_holder: lock_holder.clone(),
-        conflicts,
-        last_sync_at: now_s(),
-        last_reload_at,
-        last_error: String::new(),
-    };
-
+    let mut locked = locked;
+    let mut lock_holder = lock_holder;
     let stop = Arc::new(Notify::new());
     let stop_flag = Arc::new(AtomicBool::new(false));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut spawn_gen = 0u64;
+    let mut extra_lock_to_release: Option<String> = None;
+    let now = now_s();
     let should_spawn = {
         let mut st = state_lock();
         if let Some(a) = st.active.get_mut(&key) {
             a.reattach_seq = a.reattach_seq.wrapping_add(1);
-            a.locked = locked;
-            a.holder = holder.clone();
-            a.lock_holder = lock_holder.clone();
             a.stop_flag.store(false, Ordering::Release);
             a.stop.notify_one();
-            !already_running
+            if a.locked && !a.holder.is_empty() {
+                if locked && holder != a.holder {
+                    extra_lock_to_release = Some(holder.clone());
+                }
+                locked = true;
+                lock_holder = a.lock_holder.clone();
+            } else {
+                a.locked = locked;
+                a.holder = holder.clone();
+                a.lock_holder = lock_holder.clone();
+            }
+            false
         } else {
             spawn_gen = next_gen();
             st.active.insert(
@@ -637,7 +658,7 @@ async fn activate_with_lock(
                     holder: holder.clone(),
                     locked,
                     lock_holder: lock_holder.clone(),
-                    last_sync_at: status.last_sync_at,
+                    last_sync_at: now,
                     last_reload_at,
                     stop: stop.clone(),
                     stop_flag: stop_flag.clone(),
@@ -646,6 +667,29 @@ async fn activate_with_lock(
             );
             true
         }
+    };
+    if let Some(extra) = extra_lock_to_release {
+        release_remote_lock(hub, link, project_id, &extra).await;
+    }
+    let sync_state = if !conflicts.is_empty() {
+        "conflict"
+    } else if !locked && !lock_holder.is_empty() {
+        "locked"
+    } else {
+        "synced"
+    };
+    let status = RemoteStatus {
+        link: link.to_string(),
+        project: project_id.to_string(),
+        pro: pro.to_string(),
+        dir: dir.to_string_lossy().into_owned(),
+        state: sync_state.into(),
+        locked,
+        lock_holder,
+        conflicts,
+        last_sync_at: now,
+        last_reload_at,
+        last_error: String::new(),
     };
     publish_status(hub, &status).await;
 
@@ -1054,7 +1098,7 @@ fn spawn_sync_loop(
                 }
             }
 
-            if alive && !sig_changed && !steady && !stop_requested {
+            if alive && !sig_changed && (!steady || retry_blocked) && !stop_requested {
                 pace.on_quiet();
             } else {
                 pace.reset();
@@ -1075,17 +1119,28 @@ fn spawn_sync_loop(
                         Some(a) if a.reattach_seq != seen_reattach_seq || is_session_alive(&pro) => {
                             // A fresh attach arrived while we were preparing to exit; stay alive.
                             stop_requested = false;
+                            stop_flag.store(false, Ordering::Release);
                             exit_since = None;
                             pace.reset();
                             continue;
                         }
-                        Some(_) => st.active.remove(&key),
+                        Some(_) => {
+                            let a = st.active.remove(&key);
+                            if let Some(a) = a {
+                                let (tx, rx) = watch::channel(false);
+                                st.releasing.insert(key.clone(), rx);
+                                Some((a, ReleaseGuard { key: key.clone(), tx }))
+                            } else {
+                                None
+                            }
+                        }
                         None => None,
                     }
                 };
-                if let Some(a) = removed {
+                if let Some((a, release_guard)) = removed {
                     let _ = a.shutdown.send(true);
                     release_remote_lock(&hub, &link, &project_id, &holder).await;
+                    drop(release_guard);
                     let conflicts = load_sync_conflicts_async(a.dir.clone()).await;
                     if state_lock().active.get(&key).is_none() {
                         let status = RemoteStatus {
@@ -2220,5 +2275,27 @@ mod tests {
         }
         assert!(rig.locks.0.lock().unwrap().is_empty());
         assert_eq!(status_for(&pro)["state"], "stopped");
+    }
+
+    #[tokio::test]
+    async fn wait_release_if_inflight_blocks_until_release_guard_drops() {
+        let key = norm_key("/tmp/release-guard-test/board.kicad_pro");
+        let (tx, rx) = watch::channel(false);
+        state_lock().releasing.insert(key.clone(), rx);
+        let guard = ReleaseGuard { key: key.clone(), tx };
+
+        let waiter_key = key.clone();
+        let waiter = tokio::spawn(async move {
+            wait_release_if_inflight(&waiter_key).await;
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!waiter.is_finished(), "reattach must wait while prior unlock RPC is in flight");
+
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("waiter must resume once ReleaseGuard drops")
+            .unwrap();
+        assert!(!state_lock().releasing.contains_key(&key));
     }
 }
