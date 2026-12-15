@@ -395,10 +395,14 @@ fn validate_set_key(kind: &str, field_mode: bool, board: bool, k: &str, val: &Va
     if field_mode {
         return match k {
             "field" => {
-                if val.as_str().is_some_and(|s| !s.is_empty()) {
+                let ok = val.as_str().is_some_and(|s| !s.trim().is_empty())
+                    || val
+                        .as_array()
+                        .is_some_and(|a| !a.is_empty() && a.iter().all(|x| x.as_str().is_some_and(|s| !s.trim().is_empty())));
+                if ok {
                     Ok(())
                 } else {
-                    Err("field must be a non-empty field name".into())
+                    Err("field must be a non-empty field name or list of field names".into())
                 }
             }
             "at" => point(val, "at").map(|_| ()),
@@ -409,23 +413,39 @@ fn validate_set_key(kind: &str, field_mode: bool, board: bool, k: &str, val: &Va
                     Err(format!("{k} is a number (degrees)"))
                 }
             }
-            "visible" => {
+            "visible" | "bold" | "italic" => {
                 if val.is_boolean() {
                     Ok(())
                 } else {
-                    Err("visible must be boolean".into())
+                    Err(format!("{k} must be boolean"))
                 }
             }
-            "justify" => {
-                let ok = val.as_str().is_some_and(|s| !s.is_empty())
-                    || val
-                        .as_array()
-                        .is_some_and(|a| !a.is_empty() && a.len() <= 2 && a.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty())));
-                if ok {
+            "show_name" => {
+                if board {
+                    Err("board footprint fields do not have show_name".into())
+                } else if val.is_boolean() {
                     Ok(())
                 } else {
-                    Err("justify is alignment text (e.g. left, center, right)".into())
+                    Err("show_name must be boolean".into())
                 }
+            }
+            "layer" => {
+                if !board {
+                    Err("schematic symbol fields do not have a PCB layer".into())
+                } else if val.as_str().is_some_and(|s| !s.is_empty()) {
+                    Ok(())
+                } else {
+                    Err("field.layer must be text".into())
+                }
+            }
+            "justify" => attrs::parse_justify(val).map(|_| ()),
+            "halign" | "horizontal_alignment" => {
+                let s = val.as_str().ok_or_else(|| format!("field.{k} must be text"))?;
+                attrs::parse_justify(&json!({"h": s})).map(|_| ())
+            }
+            "valign" | "vertical_alignment" => {
+                let s = val.as_str().ok_or_else(|| format!("field.{k} must be text"))?;
+                attrs::parse_justify(&json!({"v": s})).map(|_| ())
             }
             "text" | "value" => {
                 if val.is_string() {
@@ -441,7 +461,7 @@ fn validate_set_key(kind: &str, field_mode: bool, board: bool, k: &str, val: &Va
                     Err("size is positive mm or [w, h]".into())
                 }
             }
-            _ => Err(format!("field placement has no settable `{k}` (use at, rot, visible, justify, text, size, or raw)")),
+            _ => Err(format!("field placement has no settable `{k}` (use at, rot, visible, justify, halign, valign, text, size, bold, italic, show_name, layer, or raw)")),
         };
     }
 
@@ -453,17 +473,17 @@ fn validate_set_key(kind: &str, field_mode: bool, board: bool, k: &str, val: &Va
         ("pad", "shape") => {
             if val.as_str().is_some_and(|s| !s.is_empty()) { Ok(()) } else { Err("pad.shape is text".into()) }
         }
-        ("pad", "roundrect_ratio" | "corner_rounding_ratio" | "chamfer_ratio" | "mask_margin" | "solder_mask_margin" | "paste_margin" | "solder_paste_margin" | "paste_margin_ratio" | "rot" | "angle") => {
+        ("pad", "roundrect_ratio" | "corner_rounding_ratio" | "chamfer_ratio" | "mask_margin" | "solder_mask_margin" | "paste_margin" | "solder_paste_margin" | "paste_margin_ratio" | "solder_paste_margin_ratio" | "rot" | "angle") => {
             if val.as_f64().is_some_and(f64::is_finite) { Ok(()) } else { Err(format!("pad.{k} must be a number")) }
         }
-        ("pad", "clearance") => {
-            if is_nonneg_num(val) { Ok(()) } else { Err("pad.clearance is nonnegative mm".into()) }
+        ("pad", "clearance" | "copper_clearance") => {
+            if is_nonneg_num(val) { Ok(()) } else { Err(format!("pad.{k} is nonnegative mm")) }
         }
         ("pad", "drill") => {
-            if is_nonneg_num_or_pair(val) { Ok(()) } else { Err("pad.drill is nonnegative mm or [w, h]".into()) }
+            if is_pos_num_or_pair(val) { Ok(()) } else { Err("pad.drill is positive mm or [w, h]".into()) }
         }
         ("pad", "teardrop") => {
-            if val.is_boolean() || val.is_object() { Ok(()) } else { Err("pad.teardrop is boolean or settings object".into()) }
+            if val.is_boolean() || val.is_object() || val.is_string() { Ok(()) } else { Err("pad.teardrop is boolean, text, or settings object".into()) }
         }
         ("pad", "net") => {
             if val.is_string() { Ok(()) } else { Err("pad.net is text".into()) }
@@ -797,15 +817,21 @@ pub fn validate_ops(ops: &[Value], board: bool, path: &str) -> Result<(), String
 
         let res: Result<(), String> = match v {
             "find" => {
-                let sel = if let Some(k) = op["find"].as_str() {
-                    json!({"kind": k})
-                } else if op["find"].is_object() {
-                    selector(&op["find"], board)
-                } else {
-                    return Err(format!(
-                        "op {} (find): find takes a kind string or selector object",
-                        i + 1
-                    ));
+                let sel = match attrs::pad_selector(&op["find"], board) {
+                    Ok(Some(psel)) => psel,
+                    Err(e) => return Err(format!("op {} (find): {e}", i + 1)),
+                    Ok(None) => {
+                        if let Some(k) = op["find"].as_str() {
+                            json!({"kind": k})
+                        } else if op["find"].is_object() {
+                            selector(&op["find"], board)
+                        } else {
+                            return Err(format!(
+                                "op {} (find): find takes a kind string or selector object",
+                                i + 1
+                            ));
+                        }
+                    }
                 };
                 let kind = sel["kind"].as_str().unwrap_or("");
                 valid_kind_for(kind, board)?;
