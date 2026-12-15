@@ -1704,10 +1704,17 @@ struct DataThreadView: View {
                 if thread?.state == "working" { DWorkingRow() }
                 Color.clear.frame(height: 1).id("end")
             }
-        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
+            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
         }
+        // reaching the top by hand asks for one earlier page (#2427): once per arrival (the observer reports only the change to "near the top"),
+        // and never from the first layout or an anchor being restored, where the list passes through the top on its own
+        .modifier(DTopLoadObserver {
+            guard ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: userHasScrolled, atEnd: atEnd, restoringAnchor: restoringAnchor, hasOlder: client.older[id] != nil) else { return }
+            prependAnchor = DataFold.rows(list, running: running).first?.id
+            client.loadOlder(id)
+        })
         .modifier(DInitialFillObserver(enabled: fullWindowReady && atEnd && client.loadedThreads.contains(id) && client.older[id] != nil) { contentH, viewH in
-            if ThreadScrollAnchor.shouldAutoFillViewport(
+            if ThreadScrollLogic.shouldAutoFillViewport(
                 contentHeight: contentH, viewportHeight: viewH,
                 hasOlder: client.older[id] != nil, loaded: client.loadedThreads.contains(id),
                 fullWindowReady: fullWindowReady, pagesFetched: initialFillPages
@@ -2697,24 +2704,28 @@ struct DataWorkPanel: View {
 }
 
 enum ThreadScrollAnchor {
-    /// Maximum automatic older-page fetches on thread open to fill an under-full viewport (#2425).
-    static let maxInitialFillPages = 5
-
     /// Returns the row id to anchor on after older rows prepend ahead of `prevFirstId`.
     static func prependTarget(prevFirstId: String?, newIds: [String]) -> String? {
         guard let prev = prevFirstId, !prev.isEmpty, let idx = newIds.firstIndex(of: prev), idx > 0 else { return nil }
         return prev
     }
+}
 
-    /// Whether an open thread should automatically fetch an earlier page because folded/short entries
-    /// leave the viewport under-filled while older history is still available (#2425).
-    static func shouldAutoFillViewport(
-        contentHeight: Double, viewportHeight: Double,
-        hasOlder: Bool, loaded: Bool, fullWindowReady: Bool, pagesFetched: Int
-    ) -> Bool {
-        guard hasOlder, loaded, fullWindowReady, pagesFetched < maxInitialFillPages else { return false }
-        guard viewportHeight > 0, contentHeight > 0 else { return false }
-        return contentHeight < viewportHeight
+/// Calls `onArrive` each time the `ScrollView` comes near its top (iOS 18+): a Bool, so resting at the top or scrolling elsewhere
+/// calls nothing, and the next call needs the reader to leave the top and come back (#2427).
+private struct DTopLoadObserver: ViewModifier {
+    let onArrive: () -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: Bool.self) { geo in
+                ThreadScrollLogic.isNearTop(offsetY: Double(geo.contentOffset.y), topInset: Double(geo.contentInsets.top),
+                    contentHeight: Double(geo.contentSize.height), viewportHeight: Double(geo.containerSize.height))
+            } action: { _, near in
+                if near { onArrive() }
+            }
+        } else {
+            content
+        }
     }
 }
 

@@ -131,5 +131,28 @@ check(
     "diagonal thumb scroll rejected"
 )
 
+// 9. Reaching the top by hand loads one earlier page (#2427).
+check(ThreadScrollLogic.isNearTop(offsetY: 12, topInset: 0, contentHeight: 1600, viewportHeight: 700), "near the top of a scrollable list")
+check(ThreadScrollLogic.isNearTop(offsetY: -20, topInset: 44, contentHeight: 1600, viewportHeight: 700), "top inset counted")
+check(!ThreadScrollLogic.isNearTop(offsetY: 300, topInset: 0, contentHeight: 1600, viewportHeight: 700), "mid-list is not near the top")
+check(!ThreadScrollLogic.isNearTop(offsetY: 0, topInset: 0, contentHeight: 400, viewportHeight: 700), "a list shorter than the viewport is never near the top")
+check(ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: true, atEnd: false, restoringAnchor: false, hasOlder: true), "a reader who scrolled to the top loads earlier")
+check(!ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: false, atEnd: false, restoringAnchor: false, hasOlder: true), "first layout at the top loads nothing")
+check(!ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: true, atEnd: false, restoringAnchor: true, hasOlder: true), "anchor restore loads nothing")
+check(!ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: true, atEnd: true, restoringAnchor: false, hasOlder: true), "pinned to the end loads nothing")
+check(!ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: true, atEnd: false, restoringAnchor: false, hasOlder: false), "no older history loads nothing")
+
+// 10. An opened thread whose folded rows under-fill the viewport fetches earlier pages, up to a cap (#2425).
+func fill(_ content: Double, older: Bool = true, loaded: Bool = true, ready: Bool = true, pages: Int = 0) -> Bool {
+    ThreadScrollLogic.shouldAutoFillViewport(contentHeight: content, viewportHeight: 700, hasOlder: older, loaded: loaded, fullWindowReady: ready, pagesFetched: pages)
+}
+check(fill(320), "under-filled viewport with older history fetches")
+check(!fill(900), "filled viewport stops fetching")
+check(!fill(320, older: false), "no older history stops fetching")
+check(!fill(320, loaded: false), "unloaded thread waits")
+check(!fill(320, ready: false), "initial window still expanding waits")
+check(!fill(320, pages: ThreadScrollLogic.maxInitialFillPages), "page cap bounds the fetches")
+check(!fill(0), "unmeasured content waits")
+
 print("ThreadScrollLogicTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
