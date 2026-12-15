@@ -1319,6 +1319,9 @@ impl Backplane {
             }
             "mech" => {
                 if diff_on || open != "mech" { return None; }
+                if crate::screens::viewer::mech_native(th) {
+                    return solid_state(v["key"].as_str().filter(|key| !key.is_empty())?);
+                }
                 self.screens.solidcraft.as_ref().and_then(|p| p.read(cx).settled())
             }
             "split" => {

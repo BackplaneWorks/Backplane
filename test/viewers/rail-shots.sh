@@ -508,6 +508,9 @@ if use_embed == "1" and kcli:
     ev.append({"$": "SettingSet", "key": "kicad.path", "value": kcli, "at": now})
 # RAIL_SEED_EVENTS=<jsonl>: more events for the thread (a conversation to shoot beside the viewer), "$NOW" in an `at` is now
 import os
+# The standard Mech score checks the built-in viewer's model key and paint count.
+if not os.environ.get("RAIL_SCRIPT_FILE") and not os.environ.get("RAIL_B2_SIZE"):
+    ev.append({"$": "SettingSet", "key": "viewer.mech", "value": "backplane", "at": now})
 seed = os.environ.get("RAIL_SEED_EVENTS", "")
 if seed:
     for i, line in enumerate(open(seed, encoding="utf-8")):
