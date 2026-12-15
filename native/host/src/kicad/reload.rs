@@ -23,6 +23,7 @@ pub struct Pending { pub conflicts: BTreeSet<String>, pub last: Option<(String, 
 impl Pending {
     /// An event from the fork: a conflict is waiting; a reload (by itself, or the person's Reload) clears that file.
     pub fn on(mut self, event: &str, file: &str) -> Self {
+        if file.trim().is_empty() { return self }
         let nf = norm_file(file);
         match event {
             "conflict" => {
@@ -45,17 +46,80 @@ pub fn kind(ev: &Value) -> Option<&'static str> {
     match (ev["type"].as_str().unwrap_or(""), ev["type"].as_i64().unwrap_or(0)) { ("ET_DOCUMENT_RELOADED", _) | (_, 15) => Some("reloaded"), ("ET_RELOAD_CONFLICT", _) | (_, 16) => Some("conflict"), _ => None }
 }
 
-static STATE: OnceLock<Mutex<HashMap<String, Pending>>> = OnceLock::new();
-fn state() -> &'static Mutex<HashMap<String, Pending>> { STATE.get_or_init(Default::default) }
+#[derive(Default)]
+struct Entry {
+    pending: Pending,
+    at: u64,
+    dirty: bool,
+    publishing: bool,
+}
+
+static STATE: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
+fn state() -> &'static Mutex<HashMap<String, Entry>> { STATE.get_or_init(Default::default) }
 static HUB: Mutex<Option<Weak<Hub>>> = Mutex::new(None);
 
-pub fn start(hub: &Arc<Hub>) { *HUB.lock().unwrap() = Some(Arc::downgrade(hub)); hub.register_rpc(Arc::new(ReloadRpc)); }
+pub fn start(hub: &Arc<Hub>) { *HUB.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(hub)); hub.register_rpc(Arc::new(ReloadRpc)); }
+
+/// Spawn at most one serialized publisher task per project so rapid `conflict` -> `reloaded` bursts
+/// coalesce and never overwrite a newer resolved state with an older out-of-order `hub.set_info`.
+fn drain_publish(pro: String, hub: Arc<Hub>) {
+    let key = format!("kicad.reload.{}", ks::digest(&pro));
+    tokio::spawn(async move {
+        loop {
+            let payload = {
+                let mut m = state().lock().unwrap_or_else(|e| e.into_inner());
+                let Some(e) = m.get_mut(&pro) else { break };
+                if !e.dirty {
+                    e.publishing = false;
+                    break;
+                }
+                e.dirty = false;
+                e.pending.to_json(&pro, e.at).to_string()
+            };
+            hub.set_info(&key, &payload).await;
+        }
+    });
+}
 
 fn publish(pro: &str, event: &str, file: &str) {
-    let p = { let mut m = state().lock().unwrap(); let n = m.remove(pro).unwrap_or_default().on(event, file); m.insert(pro.to_string(), n.clone()); n };
-    let Some(hub) = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return };
-    let (pro, v) = (pro.to_string(), p.to_json(pro, crate::hub::now_ms()));
-    tokio::spawn(async move { hub.set_info(&format!("kicad.reload.{}", ks::digest(&pro)), &v.to_string()).await; });
+    if file.trim().is_empty() || !matches!(event, "conflict" | "reloaded" | "kept") { return }
+    let hub = HUB.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(Weak::upgrade);
+    let spawn = {
+        let mut m = state().lock().unwrap_or_else(|e| e.into_inner());
+        let e = m.entry(pro.to_string()).or_default();
+        e.pending = std::mem::take(&mut e.pending).on(event, file);
+        e.at = crate::hub::now_ms();
+        if hub.is_some() {
+            e.dirty = true;
+            if e.publishing { false } else { e.publishing = true; true }
+        } else {
+            false
+        }
+    };
+    if spawn {
+        if let Some(hub) = hub { drain_publish(pro.to_string(), hub); }
+    }
+}
+
+/// Clear any pending reload conflicts for `pro` (e.g. when its embedded KiCad session exits).
+pub fn clear_project(pro: &str) {
+    let hub = HUB.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(Weak::upgrade);
+    let spawn = {
+        let mut m = state().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(e) = m.get_mut(pro) else { return };
+        if e.pending.conflicts.is_empty() && e.pending.last.is_none() { return }
+        e.pending = Pending::default();
+        e.at = crate::hub::now_ms();
+        if hub.is_some() {
+            e.dirty = true;
+            if e.publishing { false } else { e.publishing = true; true }
+        } else {
+            false
+        }
+    };
+    if spawn {
+        if let Some(hub) = hub { drain_publish(pro.to_string(), hub); }
+    }
 }
 /// From the fork's events loop (embed.rs): true when the event was a reload one (handled here).
 pub fn on_event(pro: &str, ev: &Value) -> bool {
@@ -99,5 +163,60 @@ mod tests {
     #[test] fn only_the_forks_reload_events_are_ours() {
         assert_eq!(kind(&json!({"type": "ET_RELOAD_CONFLICT"})), Some("conflict")); assert_eq!(kind(&json!({"type": 15})), Some("reloaded"));
         assert_eq!(kind(&json!({"type": "ET_SELECTION_CHANGED"})), None);
+    }
+    #[test] fn empty_file_paths_are_ignored() {
+        let p = Pending::default().on("conflict", "").on("conflict", "   ");
+        assert!(p.conflicts.is_empty(), "empty paths must never enter conflicts");
+        assert!(p.last.is_none());
+    }
+    #[tokio::test] async fn rapid_conflict_then_reload_publishes_final_resolved_state_in_order() {
+        use crate::{hub::Cfg, presenter::Canned};
+        let home = crate::plat::tmp::dir("reload-order");
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        start(&hub);
+        let pro = "/tmp/reload-order-proj/board.kicad_pro";
+        let key = format!("kicad.reload.{}", ks::digest(pro));
+        for i in 0..20 {
+            let f = format!("/tmp/reload-order-proj/s{i}.kicad_pcb");
+            publish(pro, "conflict", &f);
+            publish(pro, "reloaded", &f);
+        }
+        let dl = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut last_val = Value::Null;
+        while tokio::time::Instant::now() < dl {
+            if let Some(raw) = hub.log_info().get(&key).and_then(Value::as_str) {
+                if let Ok(v) = serde_json::from_str::<Value>(raw) {
+                    last_val = v;
+                    if last_val["conflicts"].as_array().is_some_and(|a| a.is_empty())
+                        && last_val["last"]["file"] == "/tmp/reload-order-proj/s19.kicad_pcb"
+                        && last_val["last"]["event"] == "reloaded" {
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(last_val["conflicts"], json!([]), "final published state must have no stale conflicts: {last_val}");
+        assert_eq!(last_val["last"]["file"], "/tmp/reload-order-proj/s19.kicad_pcb");
+        assert_eq!(last_val["last"]["event"], "reloaded");
+
+        // Now add a conflict and verify clear_project clears it and publishes empty conflicts.
+        publish(pro, "conflict", "/tmp/reload-order-proj/a.kicad_pcb");
+        clear_project(pro);
+        let dl = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while tokio::time::Instant::now() < dl {
+            if let Some(raw) = hub.log_info().get(&key).and_then(Value::as_str) {
+                if let Ok(v) = serde_json::from_str::<Value>(raw) {
+                    last_val = v;
+                    if last_val["conflicts"].as_array().is_some_and(|a| a.is_empty()) && last_val["last"].is_null() {
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(last_val["conflicts"], json!([]), "clear_project must clear conflicts: {last_val}");
+        assert!(last_val["last"].is_null(), "clear_project must clear last: {last_val}");
     }
 }
