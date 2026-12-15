@@ -765,6 +765,169 @@ mod tests {
             );
             assert!(bad_head.starts_with("HTTP/1.1 400 "), "{bad_path}: {bad_head}");
         }
+
+        // 8. Browser revoked while save body is in flight must be rejected with 401 and must not overwrite file
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let h_rev = hub.clone();
+        let srv = tokio::spawn(async move { serve(h_rev, server, authority).await });
+        client
+            .write_all(
+                format!(
+                    "POST /solidcraft-web/save?thread=t1&path=mech%2Fpart.sc HTTP/1.1\r\nHost: {authority}\r\n\
+                     Origin: https://{authority}\r\nTailscale-User-Login: person@example.com\r\n\
+                     Cookie: __Host-bp_web={session_cookie}\r\nContent-Length: 10\r\n\r\nhello"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        // Give serve_request a moment to parse headers and enter read_exact_body, then revoke before sending remaining bytes
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let device_id = reg.list()["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["kind"] == "browser")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(reg.revoke(&device_id)["ok"], true);
+        client.write_all(b"world").await.unwrap();
+        let mut rev_resp = Vec::new();
+        client.read_to_end(&mut rev_resp).await.unwrap();
+        let _ = srv.await;
+        let (rev_head, _) = split_resp(rev_resp);
+        assert!(rev_head.starts_with("HTTP/1.1 401 "), "revoked mid-upload must be 401: {rev_head}");
+        assert_eq!(
+            std::fs::read(proj.join("mech/part.sc")).unwrap(),
+            b"updated-sc-bin",
+            "revoked mid-upload must not overwrite file"
+        );
+    }
+
+    #[test]
+    fn loopback_host_and_svg_media_type_edge_cases() {
+        assert!(is_loopback_host("127.0.0.1:49231", 49231));
+        assert!(is_loopback_host("localhost:49231", 49231));
+        for bad in [
+            "127.0.0.1:049231",
+            "127.0.0.1:+49231",
+            "localhost:049231",
+            "localhost:+49231",
+            "127.0.0.1:",
+            "127.0.0.1:99999",
+            "evil.example.test:49231",
+        ] {
+            assert!(!is_loopback_host(bad, 49231), "must reject {bad}");
+        }
+        assert!(is_svg_content_type("image/svg+xml"));
+        assert!(is_svg_content_type("IMAGE/SVG+XML; charset=utf-8"));
+        assert!(is_svg_content_type(" image/svg+xml ; charset=UTF-8"));
+        assert!(!is_svg_content_type("image/png"));
+        assert!(!is_svg_content_type("text/plain"));
+    }
+
+    #[tokio::test]
+    async fn read_exact_body_rejects_lying_content_length_without_full_allocation() {
+        use std::time::Duration;
+        // Empty stream claiming 24 MiB must fail cleanly on EOF without allocating 24 MiB.
+        let mut empty = std::io::Cursor::new(Vec::<u8>::new());
+        let err = read_exact_body(&mut empty, Vec::new(), 24 << 20, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("truncated"), "{err}");
+
+        // Pre-buffered exact body returns immediately without reading.
+        let mut empty2 = std::io::Cursor::new(Vec::<u8>::new());
+        let got = read_exact_body(&mut empty2, b"hello".to_vec(), 5, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(got, b"hello");
+
+        // Split buffered + stream body succeeds and stops at exact length.
+        let mut rest = std::io::Cursor::new(b"world-extra".to_vec());
+        let got = read_exact_body(&mut rest, b"hello-".to_vec(), 11, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(got, b"hello-world");
+    }
+
+    #[tokio::test]
+    async fn svg_protected_asset_never_emits_duplicate_content_disposition() {
+        use serde_json::json;
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        struct InlineSvgHttp;
+        impl crate::api::HttpHandler for InlineSvgHttp {
+            fn routes(&self) -> &'static [&'static str] { &["/blob"] }
+            fn call<'a>(
+                &'a self,
+                _hub: &'a Arc<crate::hub::Hub>,
+                _req: &'a Req,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::api::HttpReply> + Send + 'a>> {
+                Box::pin(async move {
+                    crate::api::HttpReply {
+                        status: "200 OK",
+                        ctype: "image/svg+xml; charset=utf-8".into(),
+                        extra: "Content-Disposition: inline; filename=\"x.svg\"\r\nETag: \"abc\"\r\n".into(),
+                        body: b"<svg/>".to_vec(),
+                    }
+                })
+            }
+        }
+
+        let dir = crate::plat::tmp::dir("webingress-svg-disp");
+        std::fs::write(dir.join("token"), "tok").unwrap();
+        std::fs::write(
+            dir.join("events.jsonl"),
+            "{\"$\":\"SettingSet\",\"key\":\"web.enabled\",\"value\":\"1\",\"at\":1700000040}\n",
+        )
+        .unwrap();
+        let cfg = crate::hub::Cfg {
+            home: dir.to_path_buf(),
+            version: "0.16.4".into(),
+            commit: "test".into(),
+            listen: "127.0.0.1:0".into(),
+            os: "linux".into(),
+            arch: "x64".into(),
+        };
+        let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) }))
+            .await
+            .unwrap();
+        hub.register_http(Arc::new(InlineSvgHttp));
+        let (reg, _routes) = crate::net::start::open(&hub.cfg.home, "127.0.0.1", 0).unwrap();
+        let (req_json, poll_cookie) = reg.browser_request("person@example.com", "Browser").unwrap();
+        assert!(reg.browser_decide(req_json["id"].as_str().unwrap(), true));
+        let cookie = reg.browser_wait("person@example.com", &poll_cookie).await.unwrap().unwrap();
+        let authority = "web.example.test:8443";
+        let sha = "a".repeat(64);
+
+        let (mut client, server) = tokio::io::duplex(16 * 1024);
+        let h2 = hub.clone();
+        let srv = tokio::spawn(async move { serve(h2, server, authority).await });
+        client
+            .write_all(
+                format!(
+                    "GET /blob/{sha} HTTP/1.1\r\nHost: {authority}\r\n\
+                     Tailscale-User-Login: person@example.com\r\nCookie: __Host-bp_web={cookie}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        let mut resp = Vec::new();
+        client.read_to_end(&mut resp).await.unwrap();
+        let _ = srv.await;
+        let idx = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(resp.len());
+        let head = String::from_utf8_lossy(&resp[..idx]);
+        let disp_lines: Vec<&str> = head
+            .lines()
+            .filter(|l| starts_with_ignore_ascii_case(l, "content-disposition:"))
+            .collect();
+        assert_eq!(disp_lines, vec!["Content-Disposition: attachment"], "head:\n{head}");
+        assert!(head.contains("ETag: \"abc\""), "ETag should still be forwarded:\n{head}");
     }
 }
 
@@ -899,18 +1062,60 @@ pub(crate) enum ProxyMode {
     Loopback(u16),
 }
 
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack.len() >= prefix.len()
+        && haystack.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+fn is_svg_content_type(ctype: &str) -> bool {
+    ctype
+        .split(';')
+        .next()
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("image/svg+xml"))
+}
+
+fn is_loopback_host(host: &str, port: u16) -> bool {
+    let Some(rest) = host.strip_prefix("127.0.0.1:").or_else(|| host.strip_prefix("localhost:")) else {
+        return false;
+    };
+    !rest.is_empty()
+        && (rest.len() == 1 || !rest.starts_with('0'))
+        && rest.bytes().all(|b| b.is_ascii_digit())
+        && rest.parse::<u16>().ok() == Some(port)
+}
+
+async fn read_exact_body<R>(
+    reader: &mut R,
+    mut body: Vec<u8>,
+    len: usize,
+    timeout: std::time::Duration,
+) -> anyhow::Result<Vec<u8>>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    if body.len() > len {
+        anyhow::bail!("request body exceeds content-length");
+    }
+    let remaining = len - body.len();
+    if remaining == 0 {
+        return Ok(body);
+    }
+    body.reserve(remaining.min(64 * 1024));
+    let mut limited = reader.take(remaining as u64);
+    tokio::time::timeout(timeout, limited.read_to_end(&mut body)).await??;
+    if body.len() != len {
+        anyhow::bail!("truncated request body");
+    }
+    Ok(body)
+}
+
 fn normalize_proxy_authority(req: &mut Req, authority: &str, mode: ProxyMode) -> bool {
     let host_ok = match mode {
         ProxyMode::Direct => return true,
         ProxyMode::Unix => single_header(req, "host") == Some("localhost"),
-        ProxyMode::Loopback(port) => {
-            let ip_host = format!("127.0.0.1:{port}");
-            let local_host = format!("localhost:{port}");
-            matches!(
-                single_header(req, "host"),
-                Some(h) if h == authority || h == ip_host || h == local_host
-            )
-        }
+        ProxyMode::Loopback(port) => single_header(req, "host")
+            .is_some_and(|h| h == authority || is_loopback_host(h, port)),
     };
     if !host_ok
         || single_header(req, "x-forwarded-host") != Some(authority)
@@ -936,7 +1141,7 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
     use serde_json::json;
     use std::time::Duration;
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(2048);
     let parsed = tokio::time::timeout(Duration::from_secs(5), async {
         let mut chunk = [0u8; 2048];
         while bytes.len() < 16384 {
@@ -1033,33 +1238,38 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
             return Ok(());
         }
     } else if matches!(req.method.as_str(), "POST" | "PUT") && req.route() == "/solidcraft-web/save" {
-        let device = crate::net::start::registry(&hub.cfg.home).and_then(|r| crate::auth::browser_device(&r, &req, &login));
+        let registry = crate::net::start::registry(&hub.cfg.home);
+        let device = registry.as_ref().and_then(|r| crate::auth::browser_device(r, &req, &login));
         let size = single_header(&req, "content-length").and_then(|v| v.parse::<usize>().ok());
-        if device.is_none() {
-            asset_json_response("401 Unauthorized", json!({"state":"unpaired"}))
-        } else if req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding")) || size.is_none() {
-            asset_json_response("411 Length Required", json!({"ok":false,"error":"Content-Length required"}))
-        } else if let Some(len) = size.filter(|&n| n <= crate::files::ops::MAX_WRITE && n >= bytes.len() - end) {
-            let mut body = bytes.split_off(end);
-            let buffered = body.len();
-            body.resize(len, 0);
-            tokio::time::timeout(Duration::from_secs(30), reader.read_exact(&mut body[buffered..])).await??;
-            let r = crate::solidcraft::web::handle_save(&hub, &req, body).await;
-            crate::wire::response_for(r.status, &r.ctype, &r.extra, &r.body)
-        } else if size.is_some_and(|n| n > crate::files::ops::MAX_WRITE) {
-            asset_json_response("413 Payload Too Large", json!({"ok":false,"error":"file too large"}))
+        if let (Some(device), Some(reg)) = (device, registry) {
+            if req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding")) || size.is_none() {
+                asset_json_response("411 Length Required", json!({"ok":false,"error":"Content-Length required"}))
+            } else if let Some(len) = size.filter(|&n| n <= crate::files::ops::MAX_WRITE && n >= bytes.len() - end) {
+                let body = read_exact_body(&mut reader, bytes.split_off(end), len, Duration::from_secs(30)).await?;
+                if hub.setting("web.enabled").await.as_deref() != Some("1")
+                    || crate::auth::browser_device(&reg, &req, &login).as_ref() != Some(&device)
+                {
+                    asset_json_response("401 Unauthorized", json!({"state":"unpaired"}))
+                } else {
+                    let r = crate::solidcraft::web::handle_save(&hub, &req, body).await;
+                    crate::wire::response_for(r.status, &r.ctype, &r.extra, &r.body)
+                }
+            } else if size.is_some_and(|n| n > crate::files::ops::MAX_WRITE) {
+                asset_json_response("413 Payload Too Large", json!({"ok":false,"error":"file too large"}))
+            } else {
+                asset_json_response("400 Bad Request", json!({"ok":false,"error":"invalid request"}))
+            }
         } else {
-            asset_json_response("400 Bad Request", json!({"ok":false,"error":"invalid request"}))
+            asset_json_response("401 Unauthorized", json!({"state":"unpaired"}))
         }
     } else if req.method == "POST" && req.route() == "/attach" {
         let device = crate::net::start::registry(&hub.cfg.home).and_then(|r| crate::auth::browser_device(&r, &req, &login));
         let size = single_header(&req, "content-length").and_then(|v| v.parse::<u64>().ok());
         if device.is_none() {
             asset_json_response("401 Unauthorized", json!({"state":"unpaired"}))
-        } else if req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding")) || size.is_none() {
+        } else if req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding")) {
             asset_json_response("411 Length Required", json!({"ok":false,"error":"Content-Length required"}))
-        } else {
-            let len = size.unwrap();
+        } else if let Some(len) = size {
             let thread = crate::files::fm::from_uri(&req.param("thread"));
             let key = crate::files::fm::from_uri(&req.param("key"));
             let name = crate::files::fm::from_uri(&req.param("name"));
@@ -1077,6 +1287,8 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
                 let (status, v) = crate::files::attach::receive(&hub.cfg.home, &thread, &key, &name, len, &lim, crate::api::STREAM_MAX, &mut stream).await;
                 asset_json_response(status, v)
             }
+        } else {
+            asset_json_response("411 Length Required", json!({"ok":false,"error":"Content-Length required"}))
         }
     } else if req.method == "GET" && (req.target == "/" || req.target.starts_with("/assets/")) {
         let paired = crate::net::start::registry(&hub.cfg.home)
@@ -1109,15 +1321,21 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
                 "{cache}{}Cross-Origin-Resource-Policy: same-origin\r\n",
                 crate::files::serve::MEDIA_SECURITY_HEADERS
             );
+            let is_svg = is_svg_content_type(&result.ctype);
+            let is_ring = req.route().starts_with("/ring/audio/");
             for line in result.extra.lines() {
-                let lower = line.to_ascii_lowercase();
-                let is_ring = req.route().starts_with("/ring/audio/");
-                if lower.starts_with("content-disposition:") || (is_blob && lower.starts_with("etag:")) || (is_ring && (lower.starts_with("accept-ranges:") || lower.starts_with("content-range:"))) {
-                    headers.push_str(line.trim_end());
+                let trimmed = line.trim_end();
+                if (!is_svg && starts_with_ignore_ascii_case(trimmed, "content-disposition:"))
+                    || (is_blob && starts_with_ignore_ascii_case(trimmed, "etag:"))
+                    || (is_ring
+                        && (starts_with_ignore_ascii_case(trimmed, "accept-ranges:")
+                            || starts_with_ignore_ascii_case(trimmed, "content-range:")))
+                {
+                    headers.push_str(trimmed);
                     headers.push_str("\r\n");
                 }
             }
-            if result.ctype.eq_ignore_ascii_case("image/svg+xml") {
+            if is_svg {
                 headers.push_str("Content-Disposition: attachment\r\n");
             }
             crate::wire::response_for(result.status, &result.ctype, &headers, &result.body)
@@ -1130,10 +1348,7 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
             if size.is_some_and(|n| n > 1 << 20) { "413 Payload Too Large" }
             else if let Some(len) = size.filter(|&n| n >= bytes.len() - end
                 && !req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))) {
-                let mut body = bytes.split_off(end);
-                let buffered = body.len();
-                body.resize(len, 0);
-                tokio::time::timeout(Duration::from_secs(5), reader.read_exact(&mut body[buffered..])).await??;
+                let body = read_exact_body(&mut reader, bytes.split_off(end), len, Duration::from_secs(5)).await?;
                 if hub.setting("web.enabled").await.as_deref() != Some("1")
                     || crate::auth::browser_device(&reg, &req, &login).as_ref() != Some(&device) { "401 Unauthorized" }
                 else if let (Some(service), Some(key)) = (hub.voice_service.get(), single_header(&req, "x-voice-session")) {
@@ -1155,10 +1370,7 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
         let size = single_header(&req, "content-length").and_then(|v| v.parse::<usize>().ok());
         if let Some(len) = size.filter(|&n| n <= 4096 && n >= bytes.len() - end
             && !req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))) {
-            req.body = bytes.split_off(end);
-            let buffered = req.body.len();
-            req.body.resize(len, 0);
-            tokio::time::timeout(Duration::from_secs(5), reader.read_exact(&mut req.body[buffered..])).await??;
+            req.body = read_exact_body(&mut reader, bytes.split_off(end), len, Duration::from_secs(5)).await?;
             pair_response(&hub, &req, &login).await
         } else {
             json_response("400 Bad Request", json!({"state":"invalid_request"}), "")
