@@ -1437,7 +1437,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       } else if (page === "review") {
         activePane = mountReviewPane(stage, api, threadId);
       } else if (page === "browser") {
-        activePane = mountBrowserPane(stage, api, threadId);
+        activePane = mountBrowserPane(stage, api, threadId, header);
       } else if (page === "terminal") {
         setOverlay("loading", "Loading terminal…");
         const termUrl = "/assets/terminal.js";

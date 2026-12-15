@@ -167,3 +167,18 @@ export class SerialQueue {
     return next;
   }
 }
+
+/** The read-only address label. Editing always uses the exact URL from the hub. */
+export function browserAddress(value: string): [string, string] {
+  const match = /^(https?:\/\/)([^/?#]+)(.*)$/.exec(value);
+  if (!match) return [value, ""];
+  const authority = match[2]!;
+  const host = authority.slice(authority.lastIndexOf("@") + 1);
+  if (!host) return [value, ""];
+  return [(match[1] === "http://" ? "http://" : "") + host, match[3]!];
+}
+
+/** Preserve explicit disclosure across title/URL updates. A change in tab count resets it. */
+export function browserTabsOpen(previous: number, next: number, open: boolean): boolean {
+  return next === previous ? open : next > 1;
+}
