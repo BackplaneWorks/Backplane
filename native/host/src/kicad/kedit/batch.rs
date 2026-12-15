@@ -251,113 +251,6 @@ fn is_field_target(op: &Value, verb_key: &str) -> bool {
             .is_some_and(|o| o.get("field").is_some())
 }
 
-// Temporary local check until rebased onto `zombie-graphics`, where this delegates directly
-// to `build_for(it, board).map(|_| ())`.
-fn validate_shape_or_text_add(kind: &str, v: &Value, board: bool) -> Result<(), String> {
-    let Some(o) = v.as_object() else {
-        return Err(format!("{kind} needs an object"));
-    };
-    if kind == "text" {
-        if !o.get("text").is_some_and(Value::is_string) {
-            return Err("text needs text".into());
-        }
-        point(o.get("at").ok_or("text needs at")?, "at")?;
-        if let Some(rot) = o.get("rot") {
-            if !rot.as_f64().is_some_and(f64::is_finite) {
-                return Err("text.rot is degrees".into());
-            }
-        }
-        if let Some(sz) = o.get("size") {
-            if !is_pos_num_or_pair(sz) {
-                return Err("text.size is positive mm or [w, h]".into());
-            }
-        }
-        if let Some(j) = o.get("justify") {
-            if !matches!(j.as_str(), Some("left" | "center" | "right")) {
-                return Err("justify is left, center or right".into());
-            }
-        }
-        if let Some(l) = o.get("layer") {
-            if !board {
-                return Err("schematic text has no layer".into());
-            }
-            if !l.as_str().is_some_and(|s| !s.is_empty()) {
-                return Err("layer must be text".into());
-            }
-        }
-        return Ok(());
-    }
-    if !board {
-        return Err("shape requires a board".into());
-    }
-    let ty = o
-        .get("shape_type")
-        .or_else(|| o.get("type"))
-        .and_then(Value::as_str)
-        .ok_or("shape needs shape_type")?;
-    if !o.get("layer").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
-        return Err("shape needs layer".into());
-    }
-    match ty {
-        "segment" => {
-            point(o.get("from").ok_or("segment needs from")?, "from")?;
-            point(o.get("to").ok_or("segment needs to")?, "to")?;
-        }
-        "rect" => {
-            let (x, y) = pair(o.get("from").ok_or("rect needs from")?).ok_or("from is [x, y] in mm")?;
-            let (u, v2) = pair(o.get("to").ok_or("rect needs to")?).ok_or("to is [x, y] in mm")?;
-            if (u - x).abs().min((v2 - y).abs()) == 0.0 {
-                return Err("rectangle needs two dimensions".into());
-            }
-        }
-        "rounded_rect" | "slot" => {
-            let (x, y) = pair(o.get("from").ok_or("rounded_rect needs from")?).ok_or("from is [x, y] in mm")?;
-            let (u, v2) = pair(o.get("to").ok_or("rounded_rect needs to")?).ok_or("to is [x, y] in mm")?;
-            let rad = o.get("radius").and_then(Value::as_f64).filter(|n| *n > 0.0).ok_or("radius is positive mm")?;
-            let span = (u - x).abs().min((v2 - y).abs());
-            if span == 0.0 || 2.0 * rad > span + 1e-9 {
-                return Err("rectangle needs two dimensions and radius at most half the shorter side".into());
-            }
-        }
-        "circle" => {
-            point(o.get("center").ok_or("circle needs center")?, "center")?;
-            if !o.get("radius").is_some_and(is_pos_num) {
-                return Err("circle needs positive radius".into());
-            }
-        }
-        "arc" => {
-            point(o.get("from").ok_or("arc needs from")?, "from")?;
-            point(o.get("mid").ok_or("arc needs mid")?, "mid")?;
-            point(o.get("to").ok_or("arc needs to")?, "to")?;
-        }
-        "poly" => {
-            let pts = o.get("points").and_then(Value::as_array).ok_or("poly needs points")?;
-            let mut parsed: Vec<(f64, f64)> = pts
-                .iter()
-                .map(|p| pair(p).ok_or_else(|| "poly points are [x, y] in mm".to_string()))
-                .collect::<Result<_, _>>()?;
-            if parsed.first() == parsed.last() && parsed.len() > 1 {
-                parsed.pop();
-            }
-            if parsed.len() < 3 || parsed.windows(2).any(|w| w[0] == w[1]) {
-                return Err("poly needs distinct corners".into());
-            }
-        }
-        _ => return Err("shape_type is segment, rect, rounded_rect, slot, circle, arc or poly".into()),
-    }
-    if let Some(w) = o.get("width") {
-        if !is_nonneg_num(w) {
-            return Err("width is nonnegative mm".into());
-        }
-    }
-    if let Some(f) = o.get("fill") {
-        if !f.is_boolean() {
-            return Err("fill is boolean".into());
-        }
-    }
-    Ok(())
-}
-
 fn validate_add_entry(
     it: &Value,
     board: bool,
@@ -415,7 +308,9 @@ fn validate_add_entry(
             }
             build(it)?;
         }
-        "shape" | "text" => validate_shape_or_text_add(k, v, board)?,
+        "shape" | "text" => {
+            build_for(it, board)?;
+        }
         "wire" => {
             if board {
                 return Err("`wire` is for a schematic (.kicad_sch); use `track` on a board".into());
@@ -2018,5 +1913,63 @@ mod tests {
         }))
         .unwrap_err();
         assert!(e.contains("gap must be positive"), "{e}");
+    }
+
+    #[test]
+    fn validate_ops_delegates_shape_and_text_add_to_build_for() {
+        // Valid board rounded_rect + board text
+        validate_ops(
+            &[
+                json!({"add": {"shape": {"shape_type": "rounded_rect", "layer": "Edge.Cuts", "from": [0, 0], "to": [20, 10], "radius": 2}}}),
+                json!({"add": {"text": {"text": "REV A", "at": [10, 5], "layer": "F.SilkS", "size": 1.2, "justify": "center"}}}),
+            ],
+            true,
+            "/p/b.kicad_pcb",
+        )
+        .unwrap();
+
+        // Valid schematic text (no layer)
+        validate_ops(
+            &[json!({"add": {"text": {"text": "NOTE", "at": [10, 10], "size": 1.27}}})],
+            false,
+            "/p/b.kicad_sch",
+        )
+        .unwrap();
+
+        // Unknown text property is caught by build_for / graphics::apply
+        let e = validate_ops(
+            &[json!({"add": {"text": {"text": "REV A", "at": [10, 5], "bogus": 1}}})],
+            true,
+            "/p/b.kicad_pcb",
+        )
+        .unwrap_err();
+        assert!(e.contains("invalid text property bogus"), "{e}");
+
+        // Schematic text with layer is rejected by build_for / graphics::apply
+        let e = validate_ops(
+            &[json!({"add": {"text": {"text": "NOTE", "at": [10, 10], "layer": "F.SilkS"}}})],
+            false,
+            "/p/b.kicad_sch",
+        )
+        .unwrap_err();
+        assert!(e.contains("invalid text property layer"), "{e}");
+
+        // Shape on schematic rejected
+        let e = validate_ops(
+            &[json!({"add": {"shape": {"shape_type": "rect", "layer": "Edge.Cuts", "from": [0, 0], "to": [10, 10]}}})],
+            false,
+            "/p/b.kicad_sch",
+        )
+        .unwrap_err();
+        assert!(e.contains("shape requires a board"), "{e}");
+
+        // Unknown shape property rejected by build_for / graphics::apply
+        let e = validate_ops(
+            &[json!({"add": {"shape": {"shape_type": "rect", "layer": "Edge.Cuts", "from": [0, 0], "to": [10, 10], "bogus": true}}})],
+            true,
+            "/p/b.kicad_pcb",
+        )
+        .unwrap_err();
+        assert!(e.contains("invalid rectangle shape property bogus"), "{e}");
     }
 }
