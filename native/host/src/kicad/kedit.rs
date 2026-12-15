@@ -38,13 +38,15 @@ pub const IPC_RESULT_MAX_CHARS: usize = 8_000;
 /// Max characters for the top-level `nets` summary on schematic edits.
 pub const NETS_MAX_CHARS: usize = 6_000;
 
-/// Per-step and overall wall-clock timeouts for `kicad_edit`, keeping every step bounded well under the 300 s MCP timeout.
+/// Per-step and overall wall-clock timeouts for `kicad_edit`, with defaults below the 300 s MCP timeout.
 #[derive(Clone, Debug)]
 pub struct Timeouts {
-    /// Overall wall-clock budget for the entire `kicad_edit` call.
+    /// Operation budget. Post-commit refill and save share up to 60 s of additional time.
     pub total: std::time::Duration,
     /// Timeout for a single IPC command (open, get, commit, update, create, delete, refill, etc.).
     pub ipc: std::time::Duration,
+    /// Optional transport override plus response headroom for heavy commands.
+    pub heavy: Option<std::time::Duration>,
     /// Max wait for KiCad's task gate (`AS_BUSY`) per IPC call.
     pub busy_wait: std::time::Duration,
     /// Poll interval while waiting on KiCad's task gate.
@@ -68,6 +70,7 @@ impl Default for Timeouts {
     fn default() -> Self {
         Self {
             total: std::time::Duration::from_secs(210),
+            heavy: None,
             ipc: std::time::Duration::from_secs(45),
             busy_wait: std::time::Duration::from_secs(45),
             busy_step: BUSY_STEP,
@@ -91,6 +94,9 @@ impl Timeouts {
         let mut secs = |name: &str, lo: u64, hi: u64| -> Option<std::time::Duration> {
             get(name).and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n > 0).map(|n| std::time::Duration::from_secs(n.clamp(lo, hi)))
         };
+        let wire = secs("BACKPLANE_KICAD_HEAVY_TIMEOUT_SECS", 5, 900)
+            .or_else(|| secs("BACKPLANE_KICAD_IPC_TIMEOUT_SECS", 5, 900));
+        t.heavy = wire.map(|d| d + std::time::Duration::from_secs(5));
         if let Some(d) = secs("BACKPLANE_KEDIT_TOTAL_TIMEOUT_SECS", 30, 1800) { t.total = d; }
         if let Some(d) = secs("BACKPLANE_KEDIT_IPC_TIMEOUT_SECS", 5, 600) { t.ipc = d; }
         if let Some(d) = secs("BACKPLANE_KEDIT_ROUTE_TIMEOUT_SECS", 5, 900) { t.route = d; }
@@ -102,6 +108,10 @@ impl Timeouts {
 fn timing_log_enabled(a: &Value) -> bool {
     a["timings"].as_bool() == Some(true)
         || std::env::var("BACKPLANE_KICAD_TIMING_LOG").ok().is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+}
+
+fn ipc_timed_out(e: &str) -> bool {
+    e.contains("timed out") || e.contains("KiCad did not answer")
 }
 
 fn fmt_dur(d: std::time::Duration) -> String {
@@ -149,6 +159,7 @@ struct Patient<'a> {
     step: std::time::Duration,
     wait: std::time::Duration,
     ipc: std::time::Duration,
+    heavy: Option<std::time::Duration>,
     save: std::time::Duration,
     total: std::time::Duration,
     deadline: std::time::Instant,
@@ -160,26 +171,27 @@ impl Call for Patient<'_> {
     fn call<'b>(&'b self, ty: &'b str, msg: Value) -> Fut<'b> { Box::pin(async move {
         let short = ty.rsplit('.').next().unwrap_or(ty);
         let step_max = if short == "SaveDocument" { self.save } else { self.ipc };
+        let step_max = match self.heavy {
+            Some(heavy) if super::ipc::is_heavy_command(short) => step_max.max(heavy),
+            _ => step_max,
+        };
         let after_commit = self.post_commit.load(std::sync::atomic::Ordering::Relaxed)
             && matches!(short, "RefillZones" | "GetItems" | "SaveDocument");
-        let busy_until = if after_commit {
-            std::time::Instant::now() + self.wait
-        } else {
-            (std::time::Instant::now() + self.wait).min(self.deadline)
-        };
+        let grace = std::time::Duration::from_secs(if after_commit { 60 } else { 0 });
+        let hard = self.deadline + grace;
+        let busy_until = (std::time::Instant::now() + self.wait).min(hard);
         loop {
-            let now = std::time::Instant::now();
-            if !after_commit && now >= self.deadline {
-                return Err(format!("kicad_edit timed out after {} before IPC call {short}", fmt_dur(self.total)));
+            let remaining = hard.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(format!("kicad_edit timed out after {} before IPC call {short} (BACKPLANE_KEDIT_TOTAL_TIMEOUT_SECS, request not sent)", fmt_dur(self.total + grace)));
             }
-            let limit = if after_commit {
-                step_max
-            } else {
-                step_max.min(self.deadline.saturating_duration_since(now))
-            };
+            let limit = step_max.min(remaining);
             let res = match tokio::time::timeout(limit, self.c.call(ty, msg.clone())).await {
                 Ok(r) => r,
-                Err(_) => return Err(format!("IPC call {short} timed out after {}", fmt_dur(limit))),
+                Err(_) => {
+                    let why = if remaining <= step_max { " (BACKPLANE_KEDIT_TOTAL_TIMEOUT_SECS budget reached)" } else { "" };
+                    return Err(format!("IPC call {short} timed out after {}{why}", fmt_dur(limit)));
+                }
             };
             match res {
                 Err(e) if task_busy(&e) && std::time::Instant::now() < busy_until => {
@@ -2389,6 +2401,7 @@ pub async fn run_with_timeouts(
         step: timeouts.busy_step,
         wait: timeouts.busy_wait,
         ipc: timeouts.ipc,
+        heavy: timeouts.heavy,
         save: timeouts.save,
         total: timeouts.total,
         deadline,
@@ -2403,7 +2416,7 @@ pub async fn run_with_timeouts(
             None => return Ok(json!({"results": ops.iter().map(|_| json!({"closed": path, "already_closed": true})).collect::<Vec<_>>()})),
         }
     } else {
-        Run::open(c, path).await.map_err(|e| if e.contains("timed out") || e.contains("KiCad did not answer") { format!("document open: {e}") } else { e })?
+        Run::open(c, path).await.map_err(|e| if ipc_timed_out(&e) { format!("document open: {e}") } else { e })?
     };
     let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board: path.ends_with(".kicad_pcb"), closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
         message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split: 0, templates: Default::default(), timeouts: timeouts.clone(), deadline,
@@ -2480,7 +2493,7 @@ pub async fn run_with_timeouts(
     let commit_t0 = std::time::Instant::now();
     let message = r.message.clone();
     r.end("CMA_COMMIT", &message).await.map_err(|e| {
-        if e.contains("timed out") || e.contains("KiCad did not answer") {
+        if ipc_timed_out(&e) && !e.contains("request not sent") {
             format!("commit timed out ({e}): KiCad may have already applied these edits in the open editor, and saving has not been confirmed — inspect the document before retrying")
         } else {
             e
@@ -2489,38 +2502,29 @@ pub async fn run_with_timeouts(
     patient.post_commit.store(true, std::sync::atomic::Ordering::Relaxed);
     let commit_ms = commit_t0.elapsed().as_millis() as u64;
     let refill_t0 = std::time::Instant::now();
-    let mut refill_timeout: Option<String> = None;
-    if r.refill_all {
-        r.refill.clear();
-        if let Err(e) = r.refill_every_zone().await {
-            if e.contains("timed out") || e.contains("KiCad did not answer") {
-                refill_timeout = Some(format!("zone refill: {e}"));
-            } else {
-                return Err(e);
-            }
+    let refill: Result<(), String> = async {
+        if r.refill_all {
+            r.refill.clear();
+            r.refill_every_zone().await?;
         }
-    }
-    if refill_timeout.is_none() && !r.refill.is_empty() {
-        let zs = std::mem::take(&mut r.refill);
-        if let Err(e) = r.c.call(&format!("{B}RefillZones"), json!({"board": r.doc, "zones": zs})).await {
-            if e.contains("timed out") || e.contains("KiCad did not answer") {
-                refill_timeout = Some(format!("zone refill: {e}"));
-            } else {
-                return Err(e);
-            }
+        if !r.refill.is_empty() {
+            let zs = std::mem::take(&mut r.refill);
+            r.c.call(&format!("{B}RefillZones"), json!({"board": r.doc, "zones": zs})).await?;
         }
-    }
+        Ok(())
+    }.await;
     let refill_ms = refill_t0.elapsed().as_millis() as u64;
     let mut out = json!({"results": results});
-    if let Some(refill_err) = refill_timeout {
+    if let Err(e) = refill {
+        let refill_err = format!("zone refill: {e}");
         if want_timings {
             out["timings_ms"] = json!({"ops": ops_ms, "route": route_ms, "commit": commit_ms, "refill": refill_ms, "save": 0, "total": started.elapsed().as_millis() as u64});
         }
         out["committed"] = json!(true);
-        out["refill_timed_out"] = json!(true);
+        if ipc_timed_out(&e) { out["refill_timed_out"] = json!(true); }
         out["refill_error"] = json!(refill_err.clone());
         out["saved"] = json!(false);
-        out["not_saved"] = json!(format!("{refill_err}. The edit is already committed in the open editor, but saving has not been confirmed — do not send this call again; refill zones and save."));
+        out["not_saved"] = json!(format!("{refill_err}. The edit is already committed in the open editor, but saving has not been confirmed — do not send this call again. Send {{refill: []}} alone to refill and save."));
         cap_response(&mut out, RESPONSE_MAX_CHARS, spill_dir);
         return Ok(out);
     }
@@ -3797,6 +3801,7 @@ mod tests {
         }
         let fast_timeouts = || Timeouts {
             total: std::time::Duration::from_millis(600),
+            heavy: None,
             ipc: std::time::Duration::from_millis(60),
             busy_wait: std::time::Duration::from_millis(60),
             busy_step: std::time::Duration::from_millis(10),
@@ -3880,17 +3885,46 @@ mod tests {
         let out = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &track_op, tight_post, None)).unwrap();
         assert_eq!(out["saved"], "/p/b.kicad_pcb", "post-commit refill + save must finish even past tight op deadline: {out}");
     }
+    #[test] fn transport_and_refusal_errors_preserve_commit_outcomes() {
+        struct Failure(&'static str, &'static str, Fake);
+        impl Call for Failure {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                if ty.ends_with(self.0) { return Box::pin(async move { Err(self.1.into()) }) }
+                self.2.call(ty, msg)
+            }
+        }
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let args = json!({"ops":[{"add":{"track":{"from":[1,2],"to":[3,2],"width":0.2,"layer":"F.Cu","net":"GND"}}}], "check":false, "timings":true});
+        let run = |c: &Failure| rt.block_on(run_with_timeouts(c, "/p/b.kicad_pcb", &args, Timeouts::default(), None));
+        let timeout = "KiCad did not answer in 30 s";
+        for error in [timeout, "KiCad answered AS_BAD_REQUEST: refused"] {
+            let c = Failure("RefillZones", error, fake(None));
+            let out = run(&c).unwrap();
+            assert_eq!(out["committed"], true);
+            assert_eq!(out["saved"], false);
+            assert!(out["refill_error"].as_str().unwrap().contains(error));
+            assert_eq!(out["refill_timed_out"].as_bool(), (error == timeout).then_some(true));
+            assert_eq!(out["results"].as_array().unwrap().len(), 1);
+            assert_eq!(out["timings_ms"]["save"], 0);
+            assert!(!c.2.log.lock().unwrap().iter().any(|(ty, _)| ty.ends_with("SaveDocument")));
+        }
+        assert!(run(&Failure("EndCommit", timeout, fake(None))).unwrap_err().contains("may have already applied"));
+        let unsent = "KiCad did not answer in 30 s (request not sent)";
+        assert_eq!(run(&Failure("EndCommit", unsent, fake(None))).unwrap_err(), unsent);
+    }
     #[test] fn timeouts_from_lookup_and_optional_timings_breakdown() {
         let def = Timeouts::default();
         let unchanged = Timeouts::from_lookup(|_| None);
         assert_eq!((unchanged.total, unchanged.ipc, unchanged.route, unchanged.save), (def.total, def.ipc, def.route, def.save));
         let custom = Timeouts::from_lookup(|k| match k {
+            "BACKPLANE_KICAD_HEAVY_TIMEOUT_SECS" => Some("180".into()),
             "BACKPLANE_KEDIT_TOTAL_TIMEOUT_SECS" => Some("480".into()),
             "BACKPLANE_KEDIT_IPC_TIMEOUT_SECS" => Some("120".into()),
             "BACKPLANE_KEDIT_ROUTE_TIMEOUT_SECS" => Some("300".into()),
             "BACKPLANE_KEDIT_SAVE_TIMEOUT_SECS" => Some("150".into()),
             _ => None,
         });
+        assert_eq!(custom.heavy.unwrap().as_secs(), 185);
         assert_eq!(custom.total.as_secs(), 480);
         assert_eq!(custom.ipc.as_secs(), 120);
         assert_eq!(custom.route.as_secs(), 300);
