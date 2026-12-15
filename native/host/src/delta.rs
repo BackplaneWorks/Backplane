@@ -38,9 +38,23 @@ fn materialize_path(at: &[StepRef<'_>]) -> Vec<Step> {
     }).collect()
 }
 
-fn keyed_ref(b: &[Value]) -> bool {
-    let mut seen: std::collections::HashSet<(u8, &str)> = std::collections::HashSet::with_capacity(b.len());
-    b.iter().all(|v| ident_ref(v).is_some_and(|id| seen.insert(id)))
+fn extract_unique_idents(b: &[Value]) -> Option<Vec<(u8, &str)>> {
+    let mut ids: Vec<(u8, &str)> = Vec::with_capacity(b.len());
+    if b.len() <= 8 {
+        for v in b {
+            let id = ident_ref(v)?;
+            if ids.contains(&id) { return None; }
+            ids.push(id);
+        }
+    } else {
+        let mut seen: std::collections::HashSet<(u8, &str)> = std::collections::HashSet::with_capacity(b.len());
+        for v in b {
+            let id = ident_ref(v)?;
+            if !seen.insert(id) { return None; }
+            ids.push(id);
+        }
+    }
+    Some(ids)
 }
 
 /// Context for resolving elided `shown.<key>`, `shown.thread.pickerAgents`,
@@ -92,6 +106,9 @@ fn resolve_snap_val<'a>(
             if let Some(v) = s.get(key) {
                 return v;
             }
+        }
+        if key == "settingsPages" && body_val.is_null() {
+            return crate::present::screen::palette_pages_ref();
         }
     }
     body_val
@@ -232,6 +249,108 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
     }
 }
 
+/// Tight inner-loop diff for subtrees with no `SnapDiffCtx` or `skip_shown` (99.9% of JSON nodes).
+fn diff_plain<'a>(
+    o: &'a Value,
+    n: &'a Value,
+    at: &mut Vec<StepRef<'a>>,
+    ops: &mut Vec<Op>,
+    fuel: &mut usize,
+) -> bool {
+    if *fuel == 0 { return false }
+    *fuel -= 1;
+    if std::ptr::eq(o, n) {
+        return true;
+    }
+    match (o, n) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => {
+            if a != b { ops.push(Op::Set(materialize_path(at), n.clone())); }
+            true
+        }
+        (Value::Number(a), Value::Number(b)) => {
+            if a != b { ops.push(Op::Set(materialize_path(at), n.clone())); }
+            true
+        }
+        (Value::String(a), Value::String(b)) => {
+            if a != b { ops.push(Op::Set(materialize_path(at), n.clone())); }
+            true
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            if a.len() == b.len() {
+                let ops_mark = ops.len();
+                let fuel_mark = *fuel;
+                let mut matched = true;
+                for ((ka, x), (kb, y)) in a.iter().zip(b.iter()) {
+                    if ka != kb {
+                        matched = false;
+                        break;
+                    }
+                    at.push(StepRef::Key(ka.as_str()));
+                    if !diff_plain(x, y, at, ops, fuel) { return false }
+                    at.pop();
+                }
+                if !matched {
+                    ops.truncate(ops_mark);
+                    *fuel = fuel_mark;
+                    ops.push(Op::Set(materialize_path(at), n.clone()));
+                }
+            } else {
+                ops.push(Op::Set(materialize_path(at), n.clone()));
+            }
+            true
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            if a.len() == b.len() {
+                let ops_mark = ops.len();
+                let fuel_mark = *fuel;
+                let mut same_idents = true;
+                for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+                    if ident_ref(x) != ident_ref(y) {
+                        same_idents = false;
+                        break;
+                    }
+                    at.push(StepRef::At(i));
+                    if !diff_plain(x, y, at, ops, fuel) { return false }
+                    at.pop();
+                }
+                if same_idents {
+                    return true;
+                }
+                ops.truncate(ops_mark);
+                *fuel = fuel_mark;
+            }
+            if let Some(new_ids) = extract_unique_idents(b) {
+                let mut old_pos: std::collections::HashMap<(u8, &str), usize> = std::collections::HashMap::with_capacity(a.len());
+                for (i, v) in a.iter().enumerate() {
+                    if let Some(id) = ident_ref(v) { old_pos.entry(id).or_insert(i); }
+                }
+                let mut specs = Vec::with_capacity(b.len());
+                let mut reused: Vec<(usize, usize)> = Vec::with_capacity(b.len());
+                for (j, (x, id)) in b.iter().zip(new_ids).enumerate() {
+                    match old_pos.get(&id).copied() {
+                        Some(i) => { specs.push(Spec::Old(i)); reused.push((i, j)); }
+                        None => specs.push(Spec::New(x.clone())),
+                    }
+                }
+                ops.push(Op::Rebuild(materialize_path(at), specs));
+                for (i, j) in reused {
+                    at.push(StepRef::At(j));
+                    if !diff_plain(&a[i], &b[j], at, ops, fuel) { return false }
+                    at.pop();
+                }
+            } else {
+                ops.push(Op::Rebuild(materialize_path(at), unkeyed(a, b)));
+            }
+            true
+        }
+        _ => {
+            ops.push(Op::Set(materialize_path(at), n.clone()));
+            true
+        }
+    }
+}
+
 fn diff_node<'a>(
     o: &'a Value,
     n: &'a Value,
@@ -241,11 +360,11 @@ fn diff_node<'a>(
     skip_shown: &[&str],
     snap_ctx: Option<&SnapDiffCtx<'a>>,
 ) -> bool {
+    if snap_ctx.is_none() && skip_shown.is_empty() {
+        return diff_plain(o, n, at, ops, fuel);
+    }
     if *fuel == 0 { return false }
     *fuel -= 1;
-    if snap_ctx.is_none() && std::ptr::eq(o, n) {
-        return true;
-    }
     match (o, n) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(a), Value::Bool(b)) => {
@@ -494,15 +613,14 @@ fn diff_node<'a>(
                 ops.truncate(ops_mark);
                 *fuel = fuel_mark;
             }
-            if keyed_ref(b) {
+            if let Some(new_ids) = extract_unique_idents(b) {
                 let mut old_pos: std::collections::HashMap<(u8, &str), usize> = std::collections::HashMap::with_capacity(a.len());
                 for (i, v) in a.iter().enumerate() {
                     if let Some(id) = ident_ref(v) { old_pos.entry(id).or_insert(i); }
                 }
                 let mut specs = Vec::with_capacity(b.len());
-                let mut reused: Vec<(usize, usize)> = Vec::new();
-                for (j, x) in b.iter().enumerate() {
-                    let id = ident_ref(x).unwrap();
+                let mut reused: Vec<(usize, usize)> = Vec::with_capacity(b.len());
+                for (j, (x, id)) in b.iter().zip(new_ids).enumerate() {
                     match old_pos.get(&id).copied() {
                         Some(i) => { specs.push(Spec::Old(i)); reused.push((i, j)); }
                         None => specs.push(Spec::New(x.clone())),
@@ -511,7 +629,7 @@ fn diff_node<'a>(
                 ops.push(Op::Rebuild(materialize_path(at), specs));
                 for (i, j) in reused {
                     at.push(StepRef::At(j));
-                    if !diff_node(&a[i], &b[j], at, ops, fuel, &[], None) { return false }
+                    if !diff_plain(&a[i], &b[j], at, ops, fuel) { return false }
                     at.pop();
                 }
             } else {
@@ -1136,5 +1254,52 @@ mod tests {
         let ops_close = diff_with_snaps(&def1, &def_closed, &ctx_close).unwrap();
         assert_eq!(ops_close, diff(&full1, &full_closed).unwrap());
         assert_eq!(apply(&ops_close, &full1), full_closed);
+    }
+
+    #[test]
+    fn diff_with_snaps_skips_shared_rooms_arc_and_elided_settings_pages_with_exact_parity() {
+        use std::sync::Arc;
+        use crate::present::screen::{InvValues, SnapFields};
+
+        let rooms_arc = Arc::new(json!([
+            {"id": "h|r1", "name": "general", "members": ["a"], "sel": false},
+            {"id": "h|r2", "name": "design", "members": ["b"], "sel": false}
+        ]));
+        let inv1 = Arc::new(InvValues {
+            rooms: Arc::clone(&rooms_arc),
+            groups_to: json!([]),
+            jump: json!([{"id": "p1", "label": "Proj 1"}]),
+        });
+        let inv2 = Arc::new(InvValues {
+            rooms: Arc::clone(&rooms_arc), // same Arc<Value> across sidebar_rev miss!
+            groups_to: json!([]),
+            jump: json!([{"id": "p1", "label": "Proj 1"}, {"id": "p2", "label": "Proj 2"}]),
+        });
+        let snap1 = SnapFields { id: 1, inv_id: 10, fields: serde_json::Map::new(), core: None, inv: Some(inv1), first_bot_name: None };
+        let snap2 = SnapFields { id: 2, inv_id: 11, fields: serde_json::Map::new(), core: None, inv: Some(inv2), first_bot_name: None };
+
+        let pages = crate::present::screen::palette_pages_ref().clone();
+        let full1 = json!({"shown": {"rooms": (*rooms_arc).clone(), "groupsTo": [], "jump": [{"id": "p1", "label": "Proj 1"}], "settingsPages": pages}});
+        let full2 = json!({"shown": {"rooms": (*rooms_arc).clone(), "groupsTo": [], "jump": [{"id": "p1", "label": "Proj 1"}, {"id": "p2", "label": "Proj 2"}], "settingsPages": pages}});
+
+        let def1 = json!({"shown": {"rooms": null, "groupsTo": null, "jump": null, "settingsPages": null}});
+        let def2 = json!({"shown": {"rooms": null, "groupsTo": null, "jump": null, "settingsPages": null}});
+
+        let ctx = SnapDiffCtx {
+            old_snap: Some(&snap1), new_snap: Some(&snap2),
+            old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: None, new_thread_entries: None,
+            old_viewer_mech: None, new_viewer_mech: None,
+            old_project_page: None, new_project_page: None,
+        };
+        let ops = diff_with_snaps(&def1, &def2, &ctx).unwrap();
+        assert_eq!(ops, diff(&full1, &full2).unwrap());
+        assert_eq!(apply(&ops, &full1), full2);
+        // Transition from elided settingsPages (snap1) to inline settingsPages (no snap)
+        let ctx_to_inline = SnapDiffCtx { old_snap: Some(&snap1), new_snap: None, ..ctx };
+        let ops2 = diff_with_snaps(&def1, &full2, &ctx_to_inline).unwrap();
+        assert_eq!(ops2, diff(&full1, &full2).unwrap());
+        assert_eq!(apply(&ops2, &full1), full2);
     }
 }

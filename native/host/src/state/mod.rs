@@ -237,6 +237,22 @@ pub struct State {
     /// (independent of parent's own `turn.live.*`, `now`, or `usage_acct_rev`).
     #[serde(skip)]
     pub usage_kids_revs: HashMap<String, u64>,
+    /// Fine-grained monotonic counter bumped when any setting or thread field read by
+    /// `present::settings::usage` (`tok.*`, `effort.*`, `speed.*`, quota/budget guardrails,
+    /// thread title/model/provider/deleted) changes.
+    #[serde(skip)]
+    pub settings_usage_rev: u64,
+}
+
+#[inline]
+fn setting_affects_settings_usage(k: &str) -> bool {
+    k.starts_with("tok.")
+        || k.starts_with("effort.")
+        || k.starts_with("speed.")
+        || matches!(
+            k,
+            "quota.stop.five_hour_pct" | "quota.stop.weekly_pct" | "task.budget.default_usd"
+        )
 }
 
 fn is_enrich_setting(k: &str) -> bool {
@@ -678,6 +694,7 @@ impl State {
         self.ref_rev = self.ref_rev.wrapping_add(1);
         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
         self.usage_kids_global_rev = self.usage_kids_global_rev.wrapping_add(1);
+        self.settings_usage_rev = self.settings_usage_rev.wrapping_add(1);
     }
     #[inline]
     fn set_thread_bit(&mut self, id: &str, bit: u32, on: bool) {
@@ -984,6 +1001,9 @@ impl State {
         if setting_affects_ref(k) {
             self.ref_rev = self.ref_rev.wrapping_add(1);
         }
+        if setting_affects_settings_usage(k) {
+            self.settings_usage_rev = self.settings_usage_rev.wrapping_add(1);
+        }
         match classify_usage_setting(k) {
             UsageSettingTarget::None => {}
             UsageSettingTarget::Global => {
@@ -1062,6 +1082,12 @@ impl State {
                 }
                 if event_affects_ref(kind) {
                     self.ref_rev = self.ref_rev.wrapping_add(1);
+                }
+                if matches!(
+                    kind,
+                    "TurnUsage" | "ThreadCreated" | "ThreadRenamed" | "ThreadDeleted" | "ProviderSet"
+                ) {
+                    self.settings_usage_rev = self.settings_usage_rev.wrapping_add(1);
                 }
                 match kind {
                     "TurnUsage" => {
