@@ -2644,13 +2644,28 @@ try:
     # and on screen (run 18: at x=-376 after full screen, so the click meant to make Backplane active fell off the screen)
     win_move(client.pid, 20, 30); time.sleep(0.8)
     win_size(client.pid, 1000, 700); time.sleep(1.5)
-    pop = rects().get('kicad:popout')
-    print(f'pop-out button {pop} in window {next((w for w in wins() if w[0] == cw[0]), cw)[3]}', flush=True)
+    def current_probes():
+        # A folded Edit is advertised in controls at the More button. Only a
+        # probe in the latest frame is a directly clickable button or menu row.
+        for line in reversed(client_log().splitlines()):
+            if 'GPUI_METRIC ' not in line or '"rects":[' not in line: continue
+            try: rows = json.loads(line.split('GPUI_METRIC ', 1)[1])['rects']
+            except (KeyError, ValueError): continue
+            return {r['id']: r for r in rows if isinstance(r, dict) and 'id' in r}
+        return {}
+    def press_probe(name):
+        b = next((w[3] for w in wins() if w[0] == cw[0]), None)
+        r = current_probes().get(name)
+        if not b or not r: return False
+        scale = backing_scale()
+        click(b[0] + (r['x'] + r['w'] / 2) / scale, b[1] + 28 + (r['y'] + r['h'] / 2) / scale)
+        return True
     cw = next((w for w in wins() if w[0] == cw[0]), cw)
-    if pop:
-        # Backplane first (the first click on an inactive app's window only activates it, as for a person), then Pop out
-        click(cw[3][0] + 200, cw[3][1] + 28 + 300); time.sleep(0.6)
-        click(cw[3][0] + pop['x'] + pop['w'] / 2, cw[3][1] + 28 + pop['y'] + pop['h'] / 2)
+    click(cw[3][0] + 200, cw[3][1] + 28 + 300)
+    wait_for(lambda: active(client.pid), 4)
+    pop = wait_for(lambda: current_probes().get('kicad:popout'), 4)
+    print(f'pop-out button {pop} in window {cw[3]}, active={active(client.pid)}', flush=True)
+    if pop: press_probe('kicad:popout')
     newwin = wait_for(lambda: next((w for w in wins() if w[1] == client.pid and w[0] not in before_wins), None), 10)
     check(bool(pop) and bool(newwin), f'Pop out opens the editor in a window of its own ({pop})')
     if newwin:
@@ -2666,9 +2681,16 @@ try:
     # ---- Cmd+W in KiCad: the pane follows KiCad (lane B's 47b00d199) ----
     K_W, K_RETURN = 13, 36
     board = os.path.join(OUT, 'proj', 'ecc83-pp.kicad_pcb')
+    def edit_offered():
+        probes = current_probes()
+        return 'kicad-tab:PCB' not in probes and ('ui:Edit' in probes or (
+            'pane-more:board' in probes and 'ui:Edit' in rects_now()))
     def edit_again():
-        e = rects().get('ui:Edit'); cw2 = next((w for w in wins() if w[0] == cw[0]), cw)
-        if e: click(cw2[3][0] + e['x'] + e['w'] / 2, cw2[3][1] + 28 + e['y'] + e['h'] / 2)
+        if not wait_for(edit_offered, 6): return False
+        if not press_probe('ui:Edit'):
+            if not press_probe('pane-more:board'): return False
+            item = 'pane-menu-row:board:kicad-edit'
+            if not wait_for(lambda: item in current_probes(), 4) or not press_probe(item): return False
         return wait_for(kicad_frame, 60, 0.25)
     def delete_selection(tag):
         """Delete what is selected as a Mac person does: the keyboard's delete key (Backspace); forward delete if KiCad did not take it."""
@@ -2685,7 +2707,7 @@ try:
     p = last_push(); click(p[0][0] + p[0][2] * 0.1, p[0][1] + p[0][3] * 0.9); time.sleep(0.6)
     fr = kicad_frame(); key(K_W, CMD)
     gone = wait_for(lambda: not any(w[0] == (fr or [0])[0] for w in wins()), 6)
-    check(bool(gone) and bool(wait_for(lambda: rects().get('ui:Edit'), 6)), 'Cmd+W with nothing unsaved: the editor closes and the pane is back to View (Edit offered)')
+    check(bool(gone) and bool(wait_for(edit_offered, 6)), 'Cmd+W with nothing unsaved: the editor closes and the pane is back to View (Edit offered)')
     check(bool(edit_again()), 'Edit opens a fresh editor over the pane')
     # an unsaved edit, then Cancel in KiCad's prompt (Escape): the editor stays
     unsaved_edit(); before = open(board, 'rb').read()
@@ -2694,7 +2716,7 @@ try:
     # the same, then Save (Return, the prompt's default): written, closed, the pane in View
     key(K_W, CMD); time.sleep(1.5); key(K_RETURN)
     saved = wait_for(lambda: open(board, 'rb').read() != before, 8)
-    check(bool(saved) and bool(wait_for(lambda: not kicad_frame(), 6)) and bool(wait_for(lambda: rects().get('ui:Edit'), 6)), 'Cmd+W with an unsaved edit, then Save: written, the editor closes, the pane is back to View')
+    check(bool(saved) and bool(wait_for(lambda: not kicad_frame(), 6)) and bool(wait_for(edit_offered, 6)), 'Cmd+W with an unsaved edit, then Save: written, the editor closes, the pane is back to View')
     check(bool(edit_again()), 'and Edit opens it again')
     # ---- quitting Backplane with unsaved changes: KiCad keeps them, nothing is written, Edit brings them back ----
     board = os.path.join(OUT, 'proj', 'ecc83-pp.kicad_pcb'); before_bytes = open(board, 'rb').read()

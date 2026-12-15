@@ -18,8 +18,8 @@ python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
 PRO=$(find "$OUT/proj" -maxdepth 3 -name '*.kicad_pro' -not -path '*/.backplane/*' | sort | head -1)
 LCK="$(dirname "$PRO")/~$(basename "$PRO").lck"
 LIMIT=${GATE_EDIT_S:-30}
-start_xvfb_and_wm; start_hub
-kicads() { pgrep -u "$(id -u)" -f -- "--embedded.*--parent-pid.*$(basename "$PRO")" 2>/dev/null | tr '\n' ' '; }
+start_xvfb_and_wm; start_hub; HUBPID=$!
+kicads() { pgrep -u "$(id -u)" -f -- "--embedded.*--parent-pid.*$PRO" 2>/dev/null | tr '\n' ' '; }
 nkicads() { echo $(kicads) | wc -w; }
 dlg() { xwininfo -root -tree 2>/dev/null | grep -c '"File Open Warning"' || true; }
 ms() { python3 - "$1" "$2" "$3" <<'PY'
@@ -47,15 +47,31 @@ client() { # $1 log, $2 script: a client on the hub now up
   HOME="$OUT/fh" BACKPLANE_GPUI_RECTS=1 BACKPLANE_KICAD_DEBUG=1 BACKPLANE_GPUI_ASSETS="$ASSETS_DIR" "$CLIENT_BIN" --url "http://127.0.0.1:$HPORT" --token-file "$OUT/home/token" --script "$2" --exit-after 400 >"$1" 2>&1 &
   CP=$!; track_pid "$CP"
 }
-# W1: the thread selected and Edit pressed with no wait between (the warm and Edit's attach race)
-echo '[{"select":0},{"click":"rail:Board"},{"mark":"edit"},{"click":"ui:Edit"},{"kicad":{"wait_painted":120000,"kind":"PCB","tag":"ready"}},{"mark":"ready"},{"wait":300000}]' >"$OUT/s1.json"
+# W1: click Edit as soon as the control appears. Its wait counts against the same 30 s limit.
+echo '[{"select":0},{"click":"rail:Board"},{"mark":"edit"},{"click":"ui:Edit","within":10000},{"kicad":{"wait_painted":120000,"kind":"PCB","tag":"ready"}},{"mark":"ready"},{"wait":300000}]' >"$OUT/s1.json"
 client "$OUT/c1.log" "$OUT/s1.json"
 wait_for_log "$OUT/c1.log" '"name":"ready","event":"mark"' 900 || true
 sleep 3
 W1=$(ms "$OUT/c1.log" edit ready)
 check "W1 warm and Edit together: one KiCad for the project, painted within $LIMIT s" "$([ "$W1" -ge 0 ] && [ "$W1" -le $((LIMIT * 1000)) ] && [ "$(nkicads)" = 1 ] && echo 1 || echo 0)" "$W1 ms, KiCads: $(kicads)"
 # K1: KiCad killed
-OLD=$(kicads); for p in $OLD; do kill -9 "$p" 2>/dev/null || true; done
+# Only the PID reported by our client for this project, still a child of our hub.
+OLD=$(python3 - "$OUT/c1.log" "$PRO" "$HUBPID" <<'PY_PID'
+import json, sys
+from pathlib import Path
+pid = None
+for line in open(sys.argv[1], errors="ignore"):
+    if not line.startswith('GPUI_LOG {"kicad_info"'): continue
+    row = json.loads(line.split(" ", 1)[1])
+    if row.get("project") == sys.argv[2]: pid = row.get("pid")
+if not isinstance(pid, int) or pid <= 1: sys.exit("No KiCad PID for this fixture")
+proc = Path("/proc") / str(pid)
+if (proc / "stat").read_text().rsplit(")", 1)[1].split()[1] != sys.argv[3]:
+    sys.exit("KiCad is not a child of the fixture hub")
+print(pid)
+PY_PID
+)
+kill -9 "$OLD"
 echo "INFO K1: killed KiCad $OLD"
 AT=""; for _ in $(seq 120); do AT=$(rect "$OUT/c1.log" kicad:open-again); [ -n "$AT" ] && break; sleep 0.25; done
 [ -n "$AT" ] && { read -r X Y <<<"$AT"; python3 "$XINPUT_PY" click "$X" "$Y"; }
@@ -87,15 +103,14 @@ ask "mcpcall:{\"name\":\"kicad_ipc\",\"arguments\":{\"path\":\"$PCB\",\"type\":\
 LOCKN=$(grep "^MCPCALL kicad_ipc" "$OUT/standin.log" | tail -1 | grep -o 'lock_acquire kicad-[A-Za-z0-9_-]*' | head -1 | cut -d' ' -f2 || true)
 [ -n "$LOCKN" ] && ask "mcpseq:[{\"name\":\"lock_acquire\",\"arguments\":{\"name\":\"$LOCKN\"}},{\"name\":\"kicad_ipc\",\"arguments\":{\"path\":\"$PCB\",\"type\":\"kiapi.common.commands.CreateItems\",\"message\":{\"header\":{\"document\":$DOC},\"items\":[$TRACK]}}}]" 2
 echo "INFO B1: the agent's track: $(grep '^MCPCALL kicad_ipc' "$OUT/standin.log" | tail -1 | cut -c1-160)"
-HUBPID=$(pgrep -u "$(id -u)" -f -- "backplane-hub.*--home $OUT/home" | tr '\n' ' ')
-kill -9 "$CP" $HUBPID 2>/dev/null || true
-for _ in $(seq 40); do [ -z "$(pgrep -u "$(id -u)" -f -- "backplane-hub.*--home $OUT/home")" ] && break; sleep 0.25; done
+kill -9 "$CP" "$HUBPID" 2>/dev/null || true
+wait "$HUBPID" 2>/dev/null || true
 echo "INFO B1: killed the window $CP and the hub $HUBPID; KiCad then: $(kicads)"
 sleep 3
 echo "INFO B1: KiCads left running 3 s after: $(kicads) (the window's fix keeps KiCad alive: the next hub finds it)"
 mv "$OUT/hub.log" "$OUT/hub1.log"
 start_hub
-echo '[{"select":0},{"wait":2200},{"click":"rail:Board"},{"wait":2500},{"mark":"edit"},{"click":"ui:Edit"},{"kicad":{"wait_painted":120000,"kind":"PCB","tag":"ready"}},{"mark":"ready"},{"wait":5000}]' >"$OUT/s2.json"
+echo '[{"select":0},{"wait":2200},{"click":"rail:Board"},{"wait":2500},{"mark":"edit"},{"click":"ui:Edit","within":10000},{"kicad":{"wait_painted":120000,"kind":"PCB","tag":"ready"}},{"mark":"ready"},{"wait":5000}]' >"$OUT/s2.json"
 client "$OUT/c2.log" "$OUT/s2.json"
 wait_for_log "$OUT/c2.log" '"name":"ready","event":"mark"' 900 || true
 sleep 3
