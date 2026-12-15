@@ -280,6 +280,9 @@ impl Agents {
         }
         // P1-6: pure local schema/op-shape validation runs across the entire ops array BEFORE
         // `kicad_create` writes any new files to disk or any KiCad IPC command is sent.
+        if !a["ops"].is_null() && !a["ops"].is_array() {
+            return fail("ops must be a list of edits");
+        }
         if !no_ops && (path.ends_with(".kicad_pcb") || path.ends_with(".kicad_sch")) {
             if let Some(ops) = a["ops"].as_array() {
                 if let Err(e) = kedit::batch::validate_ops(ops, path.ends_with(".kicad_pcb"), path) {
@@ -366,7 +369,12 @@ impl Agents {
             }
             // the new files stay (KiCad may have them open): the next call edits them, and must not ask for them again
             Err(e) if !created.is_empty() => { self.design_record_note(thread, "save", "").await;
-                let mut out = json!({"error": format!("{} This call created {} ({} there now, with nothing the ops did not save): send the ops again without create.", e.message, names(&created).join(" and "), if created.len() == 1 { "it is" } else { "they are" }), "created": created, "served_by": served});
+                let suffix = if e.replay_unsafe || e.split.is_some() {
+                    "omit create on subsequent edits."
+                } else {
+                    "send the ops again without create."
+                };
+                let mut out = json!({"error": format!("{} This call created {} ({} there now, with nothing the ops did not save): {suffix}", e.message, names(&created).join(" and "), if created.len() == 1 { "it is" } else { "they are" }), "created": created, "served_by": served});
                 e.attach_to_json(&mut out);
                 (false, out) }
             Err(e) => {
