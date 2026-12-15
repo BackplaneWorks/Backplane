@@ -12,13 +12,17 @@ async fn state_of(bots: &Bots, id: &str) -> crate::bots::projstate::ProjectState
 
 #[tokio::test] async fn a_projects_state_goes_through_the_tools_and_survives_a_restart() {
     let (hub, bots, _r, _bub, th) = uber("projects-tools").await;
-    hub.commit_many(&[project("p1", "Router", "/work/router"), project("p2", "Dock", "/work/dock"), project("p3", "Gone", "/work/gone"), json!({"$":"ProjectRemoved","id":"p3","at":2})]).await.unwrap();
-    let plain = json!([{"id":"p1","name":"Router","folder":"/work/router"}, {"id":"p2","name":"Dock","folder":"/work/dock"}]);
+    let home = crate::plat::tmp::dir("projects-tools-roots");
+    let r_root = home.join("router"); std::fs::create_dir_all(r_root.join(".backplane")).unwrap();
+    std::fs::write(r_root.join(".backplane/intent.md"), "# Goal\nBuild a 4-port router\n").unwrap();
+    let r_str = r_root.to_string_lossy().to_string();
+    hub.commit_many(&[project("p1", "Router", &r_str), project("p2", "Dock", "/work/dock"), project("p3", "Gone", "/work/gone"), json!({"$":"ProjectRemoved","id":"p3","at":2})]).await.unwrap();
+    let plain = json!([{"id":"p1","name":"Router","folder":r_str}, {"id":"p2","name":"Dock","folder":"/work/dock"}]);
     assert_eq!(bots.tool_call(&th, "project_list", &json!({})).await, (true, plain.clone()), "untouched projects list exactly as before");
 
     let (ok, row) = bots.tool_call(&th, "project_state_set", &json!({"project":"router","disposition":"priority","next_action":"order the rev B boards"})).await;
     assert!(ok, "{row}");
-    assert_eq!(row, json!({"id":"p1","name":"Router","folder":"/work/router","disposition":"priority","next_action":"order the rev B boards"}), "by name, any case; the answer is the project's row");
+    assert_eq!(row, json!({"id":"p1","name":"Router","folder":r_str,"disposition":"priority","next_action":"order the rev B boards"}), "by name, any case; the answer is the project's row");
     let ev = states(&hub).pop().unwrap();
     assert_eq!((ev["id"].as_str(), ev["by"].as_str().map(|b| b.starts_with("bot:")), ev.get("last_state")), (Some("p1"), Some(true), None), "{ev}");
     for (args, why) in [(json!({"project":"nope","goal":"x"}), "no such project (project_list)"), (json!({"project":"p3","goal":"x"}), "no such project (project_list)"), (json!({"goal":"x"}), "name the project (project_list)"),
@@ -28,15 +32,18 @@ async fn state_of(bots: &Bots, id: &str) -> crate::bots::projstate::ProjectState
     assert_eq!(states(&hub).len(), 1, "a refused call logs nothing");
     assert_eq!(bots.tool_call("t-none", "project_state_set", &json!({"project":"p1","goal":"x"})).await, (false, json!({"error":"unknown tool"})), "a bot's tool only");
 
-    // the person's clients and tools: the same change and the same list over the hub's requests
+    // the person's clients and tools: the same change and the same list over the hub's requests (with cached intent.md goal fallback, last_active, and disposition filtering)
     let r = rpc(&hub, "bots.project_state", json!({"project":"p2","disposition":"snoozed","goal":"a dock for the bench"})).await;
     assert_eq!((r["ok"].as_bool(), r["project"]["disposition"].as_str()), (Some(true), Some("snoozed")), "{r}");
     assert_eq!(rpc(&hub, "bots.project_state", json!({"project":"p2","disposition":"x"})).await["ok"], false);
-    let want = json!([{"id":"p1","name":"Router","folder":"/work/router","disposition":"priority","next_action":"order the rev B boards"},
-        {"id":"p2","name":"Dock","folder":"/work/dock","disposition":"snoozed","goal":"a dock for the bench"}]);
+    let want = json!([{"id":"p1","name":"Router","folder":r_str,"disposition":"priority","goal":"Build a 4-port router","next_action":"order the rev B boards","last_active":0},
+        {"id":"p2","name":"Dock","folder":"/work/dock","disposition":"snoozed","goal":"a dock for the bench","last_active":0}]);
     assert_eq!(bots.tool_call(&th, "project_list", &json!({"state":true})).await, (true, want.clone()));
+    assert_eq!(bots.tool_call(&th, "project_list", &json!({"disposition":"priority"})).await, (true, json!([want[0]])), "disposition filter implies enriched state");
+    assert_eq!(bots.tool_call(&th, "project_list", &json!({"disposition":"invalid"})).await, (false, json!({"error":"disposition is one of: priority, active, snoozed, settled, archived"})));
     assert_eq!(bots.tool_call(&th, "project_list", &json!({})).await, (true, plain.clone()), "a plain call answers as it always did, whatever is set");
     assert_eq!(rpc(&hub, "bots.projects", json!({})).await["projects"], want);
+    assert_eq!(rpc(&hub, "bots.projects", json!({"disposition":"snoozed"})).await["projects"], json!([want[1]]));
     assert_eq!(states(&hub).pop().unwrap()["by"], "person");
 
     // a restart folds the same state from the log, and a checkpoint from before the field loads with no state and no step by hand
@@ -88,6 +95,10 @@ async fn state_of(bots: &Bots, id: &str) -> crate::bots::projstate::ProjectState
     assert!(s.next_action.starts_with("next ") && s.last_state.starts_with("Layout: finished step "), "{s:?}");
     let mut again = World::default(); again.sync(&hub.store).unwrap();
     assert_eq!(again.project_state["p1"], s, "what the lane holds is what the log folds to");
+    // an out-of-order / stale auto event committed to the log must not regress last_state or touch manual fields
+    let prev = s.clone();
+    hub.commit(&json!({"$":"ProjectStateSet","id":"p1","disposition":"archived","next_action":"clobber","last_state":"stale auto","last_state_at":prev.last_state_at.saturating_sub(10),"by":"auto","at":prev.last_state_at.saturating_sub(10)})).await.unwrap();
+    assert_eq!(state_of(&bots, "p1").await, prev, "stale auto event leaves state untouched");
 }
 
 #[tokio::test] async fn the_uberbots_turn_starts_with_a_bounded_index_of_every_project() {
@@ -115,7 +126,7 @@ async fn state_of(bots: &Bots, id: &str) -> crate::bots::projstate::ProjectState
     assert!(block.starts_with("<projects count=\"161\">\n") && block.ends_with("\n</projects>"), "{block}");
     assert!(block.chars().count() <= BUDGET, "{} characters for 161 projects", block.chars().count());
     let lines: Vec<&str> = block.lines().collect();
-    assert!(lines[3].starts_with("Router | priority | now | goal: A 4-port router for the lab. | state: Layout: Routed the DDR lanes | next: order rev B"), "the priority project leads, with the goal its intent file gives: {}", lines[3]);
+    assert!(lines[3].starts_with("Router [p-router] | priority | now | goal: A 4-port router for the lab. | state: Layout: Routed the DDR lanes | next: order rev B"), "the priority project leads with [id] and intent file goal: {}", lines[3]);
     assert!(lines[4].contains(" | active | "), "{}", lines[4]);
     for label in ["not shown in detail, by recency (", "snoozed (32)", "settled (32)", "archived (32)"] { assert!(block.contains(label), "{label}\n{block}") }
     assert_eq!(room.turn_block(&th, "hello").await, block, "the same state gives the same block");
@@ -125,6 +136,19 @@ async fn state_of(bots: &Bots, id: &str) -> crate::bots::projstate::ProjectState
     hub.commit(&json!({"$":"MemorySaved","bot":_bub,"key":"user.tea","kind":"user","text":"likes tea","tags":"","at":now_s()})).await.unwrap();
     let both = room.turn_block(&th, "hello").await;
     assert!(both.starts_with("<memory>\n") && both.ends_with(&format!("</memory>\n\n{block}")), "{both}");
+
+    // the uberbot's private back-office lane also receives <projects>, and its prompt documents <projects> + project_state_set
+    let priv_th = format!("mailcoord-{_bub}-1");
+    hub.commit_many(&[
+        json!({"$":"SettingSet","key":format!("mail.private.owner.{priv_th}"),"value":_bub,"at":now_s()}),
+        json!({"$":"RunSet","thread":priv_th,"bot":_bub,"conv":"c-priv","mail":"m-priv","at":now_s()}),
+    ]).await.unwrap();
+    let priv_block = room.turn_block(&priv_th, "hello").await;
+    assert!(priv_block.contains("<projects count=\"161\">\n") && priv_block.contains("Router [p-router] | priority | "), "{priv_block}");
+    let u_std = bots.bot_prompt(&th).await;
+    let u_frt = bots.bot_prompt_for_tier(&th, crate::agents::tier::ModelTier::Frontier).await;
+    assert!(u_std.contains("<projects>") && u_std.contains("project_state_set"), "{u_std}");
+    assert!(u_frt.contains("<projects>") && u_frt.contains("project_state_set"), "{u_frt}");
 
     // another bot's turn has its memory and no index
     let ada = bot(&hub, "ada").await;

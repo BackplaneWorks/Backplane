@@ -143,8 +143,15 @@ impl Bots {
             if !word.is_empty() { return match self.far_plane(thread, word, idle).await { Ok(text) => (true, json!({"text":text})), Err(e) => fail(&e) } }
             return (true, json!({"text":self.plane_text_unlocked(now, idle).await}));
         }
+        if name == "project_list" {
+            { let w = self.world_read().await; if w.run_bot(thread).is_none() { return fail("unknown tool") } }
+            return match self.projects_json(gb(a, "state", false), gs(a, "disposition")).await {
+                Ok(v) => (true, v),
+                Err(e) => fail(&e),
+            };
+        }
         if name == "room_post" && self.world_read().await.run_bot(thread).is_none() { return self.thread_tool(thread, name, a).await }
-        if matches!(name, "bot_whoami" | "room_list" | "memory_recall" | "memory_list" | "space_get" | "routine_list" | "project_list")
+        if matches!(name, "bot_whoami" | "room_list" | "memory_recall" | "memory_list" | "space_get" | "routine_list")
             || (name == "person_timezone" && gs(a, "zone").trim().is_empty())
         {
             let w = self.world_read().await;
@@ -180,7 +187,6 @@ impl Bots {
             "memory_list" => { let k = gs(a, "kind"); (true, Value::Array(mems(w, &b.id).into_iter().filter(|m| k.is_empty() || m.kind == k).map(mem_json).collect())) }
             "space_get" => (true, json!({"spec":w.spaces.get(&b.id).cloned().unwrap_or_default(),"page":w.pages.get(&b.id).map(|p| p.0.clone()).unwrap_or_default()})),
             "routine_list" => { let z = Zones { settings: &w.settings }; (true, Value::Array(routines_of(w, &b.id).into_iter().map(|r| routine_json(&z, r, now)).collect())) }
-            "project_list" => (true, super::projindex::list_json(w, gb(a, "state", false))),
             "person_timezone" => {
                 let z = Zones { settings: &w.settings };
                 let rule = person_rule(&z, now); let o = rule.off(now);
