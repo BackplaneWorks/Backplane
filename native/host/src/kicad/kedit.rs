@@ -260,7 +260,7 @@ fn zone_conn_name(s: &str) -> &str {
 /// Whether the ops change anything (a call of finds, library reloads, dry-run netlist imports and raw reads alone does not).
 pub fn writes(ops: &Value) -> bool {
     ops.as_array().into_iter().flatten().any(|o| match verb(o) {
-        "find" | "corridor" | "check" | "reload_library" | "" => false,
+        "find" | "corridor" | "check" | "reload_library" | "lib_inspect" | "lib_search" | "" => false,
         "import_netlist" => o["import_netlist"]["dry_run"].as_bool() != Some(true),
         "ipc" => !super::ipc::is_read(&full_type(o["ipc"]["type"].as_str().unwrap_or(""))),
         _ => true,
@@ -1597,9 +1597,9 @@ fn kind_of(raw: &Value) -> &'static str {
     }
 }
 
-const ALL_OPS: &str = "find, move, set, flip, add, delete, route, corridor, place, place_footprint, check, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
+const ALL_OPS: &str = "find, move, set, flip, add, delete, route, corridor, place, place_footprint, check, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc, lib_inspect, lib_search";
 mod route;
-fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "flip", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "corridor", "place", "place_footprint", "check", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
+fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "flip", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "corridor", "place", "place_footprint", "check", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close", "lib_inspect", "lib_search"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
 /// A selector from an op's target: an object as it is; text or a list of texts are references of the document's parts.
 fn selector(target: &Value, board: bool) -> Value {
     if target.is_object() { let mut t = target.clone(); if t["kind"].is_null() { t["kind"] = json!(if board { "footprint" } else { "symbol" }) } t }
@@ -1612,8 +1612,14 @@ fn status_bad(r: &Value, key: &str) -> Option<String> {
 impl Run<'_> {
     async fn open(c: &dyn Call, path: &str) -> Result<Value, String> {
         let ty = if path.ends_with(".kicad_pcb") { "DOCTYPE_PCB" } else if path.ends_with(".kicad_sch") { "DOCTYPE_SCHEMATIC" } else { return Err("path is the board (.kicad_pcb) or the schematic (.kicad_sch) to edit".into()) };
-        if let Ok(r) = c.call(&format!("{C}GetOpenDocuments"), json!({"type": ty})).await { if let Some(d) = r["documents"].get(0) { return Ok(d.clone()) } }
-        Ok(c.call(&format!("{C}OpenDocument"), json!({"type": ty, "path": path})).await?["document"].clone())
+        if let Ok(r) = c.call(&format!("{C}GetOpenDocuments"), json!({"type": ty})).await {
+            if let Some(d) = r["documents"].as_array().and_then(|docs| crate::agents::design::match_open_document(docs, path, ty)) {
+                return Ok(d);
+            }
+        }
+        let doc = c.call(&format!("{C}OpenDocument"), json!({"type": ty, "path": path})).await?["document"].clone();
+        crate::agents::design::match_open_document(std::slice::from_ref(&doc), path, ty)
+            .ok_or_else(|| format!("OpenDocument for {path} returned a different document ({})", doc["board_filename"].as_str().unwrap_or("unnamed")))
     }
     fn header(&self, sheet: &Value) -> Value { let mut d = self.doc.clone(); if !sheet.is_null() { d["sheet_path"] = sheet.clone() } json!({"document": d}) }
     async fn sheets(&mut self) -> Result<Vec<(String, Value)>, String> {
@@ -2002,7 +2008,7 @@ impl Run<'_> {
         if self.closed { return Err("the document was closed by an earlier op".into()) }
         // what the check's `new` is about: the nets a route names, the parts placed, moved or set by reference, a new track's net; anything else
         // (a delete, a rule, a selector) has no such list, and then every new finding is this edit's
-        match verb(op) { "find" | "corridor" | "route" | "place" | "check" | "reload_library" | "revert" | "close" => {}
+        match verb(op) { "find" | "corridor" | "route" | "place" | "check" | "reload_library" | "revert" | "close" | "lib_inspect" | "lib_search" => {}
             "import_netlist" => if op["import_netlist"]["dry_run"].as_bool() != Some(true) { self.touch_all = true },
             "place_footprint" => for it in match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } {
                 match it["ref"].as_str().or(it["reference"].as_str()) { Some(r) if !r.is_empty() => self.touched.push(r.to_string()), _ => self.touch_all = true }
@@ -2029,6 +2035,10 @@ impl Run<'_> {
             "add" => for it in match &op["add"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } { match it["track"]["net"].as_str().or(it["via"]["net"].as_str()).or(it["symbol"]["ref"].as_str()) { Some(n) if !n.is_empty() => self.touched.push(n.to_string()), _ => self.touch_all = true } },
             _ => self.touch_all = true }
         match verb(op) {
+            v @ ("lib_inspect" | "lib_search") => {
+                let idx = super::klib::LibIndex::for_path(&self.path, "", "");
+                super::klib::run_op(&idx, v, &op[v], self.board)
+            }
             "find" => {
                 let sel = if let Ok(Some(psel)) = attrs::pad_selector(&op["find"], self.board) { psel }
                     else if let Some(k) = op["find"].as_str() { json!({"kind": k}) }
@@ -2826,7 +2836,7 @@ pub async fn run_with_timeouts_err(
     // If every op is `close`, avoid opening a document that is already closed.
     let doc = if ops.iter().all(|o| verb(o) == "close") {
         let ty = if board { "DOCTYPE_PCB" } else { "DOCTYPE_SCHEMATIC" };
-        match c.call(&format!("{C}GetOpenDocuments"), json!({"type": ty})).await.ok().and_then(|r| r["documents"].get(0).cloned()) {
+        match c.call(&format!("{C}GetOpenDocuments"), json!({"type": ty})).await.ok().and_then(|r| r["documents"].as_array().and_then(|docs| crate::agents::design::match_open_document(docs, path, ty))) {
             Some(d) => d,
             None => return Ok(json!({"results": ops.iter().map(|_| json!({"closed": path, "already_closed": true})).collect::<Vec<_>>()})),
         }
@@ -2839,7 +2849,7 @@ pub async fn run_with_timeouts_err(
         message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, ambiguous_retained: vec![], templates: Default::default(), timeouts: timeouts.clone(), deadline,
         dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![] };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
-    let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "find" | "reload_library" | "revert" | "close" | ""));
+    let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "find" | "reload_library" | "lib_inspect" | "lib_search" | "revert" | "close" | ""));
     let checking = will_save && a["save"].as_bool().unwrap_or(true) && a["check"].as_bool().unwrap_or(true);
     let mut check_before_note: Option<String> = None;
     let before = if checking {
@@ -4793,5 +4803,47 @@ mod tests {
         assert_eq!(dj["replay_unsafe"], json!(true));
         assert_eq!(dj["retained_ids"], json!(["3381-deferred"]));
         assert!(dj.get("dropped_ops").is_none());
+    }
+
+    #[test]
+    fn two_pcbs_sharing_project_open_exact_filename_and_verify_reply() {
+        struct DualPcb {
+            wrong_open_reply: bool,
+            seen: std::sync::Mutex<Vec<String>>,
+        }
+        impl Call for DualPcb {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                Box::pin(async move {
+                    let short = ty.rsplit('.').next().unwrap_or(ty).to_string();
+                    self.seen.lock().unwrap().push(short.clone());
+                    Ok(match short.as_str() {
+                        "GetOpenDocuments" => json!({"documents": [
+                            {"type": "DOCTYPE_PCB", "board_filename": "main.kicad_pcb", "project": {"name": "dual", "path": "/p"}}
+                        ]}),
+                        "OpenDocument" => {
+                            let bf = if self.wrong_open_reply {
+                                "main.kicad_pcb"
+                            } else {
+                                msg["path"].as_str().unwrap_or("").rsplit('/').next().unwrap_or("")
+                            };
+                            json!({"document": {"type": "DOCTYPE_PCB", "board_filename": bf, "project": {"name": "dual", "path": "/p"}}})
+                        }
+                        "GetItems" => json!({"items": []}),
+                        _ => json!({}),
+                    })
+                })
+            }
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        // When main.kicad_pcb is open and aux.kicad_pcb is requested, OpenDocument is called for aux.kicad_pcb
+        let ok_call = DualPcb { wrong_open_reply: false, seen: Default::default() };
+        let res = rt.block_on(run(&ok_call, "/p/aux.kicad_pcb", &json!({"ops": [{"find": "footprint"}]})));
+        assert!(res.is_ok(), "{res:?}");
+        assert_eq!(*ok_call.seen.lock().unwrap(), vec!["GetOpenDocuments", "OpenDocument", "GetItems"]);
+
+        // If OpenDocument itself returns the wrong board, Run::open refuses before any read/write
+        let bad_call = DualPcb { wrong_open_reply: true, seen: Default::default() };
+        let err = rt.block_on(run(&bad_call, "/p/aux.kicad_pcb", &json!({"ops": [{"find": "footprint"}]}))).unwrap_err();
+        assert!(err.contains("returned a different document"), "{err}");
     }
 }
