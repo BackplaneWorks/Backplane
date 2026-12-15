@@ -34,7 +34,7 @@ Linux (x64, arm64): el mismo comando de una línea, o `backplane-v<version>-linu
 
 **Windows (x64, experimental).** Descarga `backplane-v<version>-windows-x64-native.zip`, extrae todo el archivo en una carpeta con permisos de escritura y ejecuta `backplane-gpui.exe` (`backplane.exe` es el guardián del hub). La primera ejecución ofrece instalarlo en `%LOCALAPPDATA%\Backplane` y añadir **Backplane** al menú Inicio; después, inicia Backplane desde el menú Inicio.
 
-**Teléfonos.** iOS se instala mediante una invitación de TestFlight; Android utiliza el APK incluido en la publicación. Vincula un dispositivo en Ajustes → Dispositivos → Añadir un dispositivo con un enlace de vinculación, código QR o código corto.
+**Teléfonos.** Las invitaciones públicas de TestFlight para iOS aún no están abiertas (las compilaciones son internas mientras está pendiente la revisión de App Store; mientras tanto puedes compilar e instalar desde el código fuente con Xcode — consulta [docs/ios-build.md](docs/ios-build.md)); Android utiliza el APK incluido en la publicación. Vincula un dispositivo en Ajustes → Dispositivos → Añadir un dispositivo con un enlace de vinculación, código QR o código corto.
 
 La primera ejecución pregunta en una ventana emergente por los conteos de uso anónimos; vienen activados por defecto y se desactivan desde Ajustes.
 

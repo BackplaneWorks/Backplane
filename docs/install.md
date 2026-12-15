@@ -39,7 +39,7 @@ Every archive holds the hub, the desktop client, the guard, `backplane-voice` (d
 
 ## Phones
 
-- **iOS:** install through TestFlight with an invitation.
+- **iOS:** public TestFlight invitations are not open yet (TestFlight builds are currently internal-only while App Store review is pending). Until public TestFlight or App Store distribution is live, you can build and install the app on your own iPhone from source with Xcode (a free Apple account works, with 7-day re-signing, or a paid Apple Developer account) — see [docs/ios-build.md](ios-build.md).
 - **Android:** download the signed APK from the release and install it.
 
 To pair a phone or another browser, open **Settings → Devices → Add a device** and use the pairing link, the QR code or the short code. The same menu lists paired devices and revokes them.
