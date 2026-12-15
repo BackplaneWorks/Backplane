@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal"];
 /// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
 /// none: no bot, or no machine waiting for the person's yes or not-now.
 async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
@@ -1312,7 +1312,7 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
 
 // ---- subscriptions ----
 #[derive(Clone, PartialEq)]
-enum Topic { Lists, Thread(String), Sub(String, String) }
+enum Topic { Lists, Thread(String), Browser(String), Sub(String, String) }
 #[derive(Default)]
 struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, String>>, next: u64, subs: Vec<(u64, Topic)>, live: HashMap<String, Streams>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
     /// `parts:1` subagent subscriptions: the parts each one's client holds (data/open.rs `sub_parts`), so a push carries only what moved
@@ -1332,6 +1332,22 @@ impl Streams {
     pub(crate) fn finished(&mut self) -> Option<u64> { if let Some(n) = self.ended.pop_front() { return Some(n) } let n = self.open.take()?; self.owed += 1; Some(n) }
 }
 impl Subs {
+    /// Unlike the global phone feed, page addresses and handoff state belong
+    /// only to panes that asked to watch this particular browser.
+    fn browser_info(&self, info: &Value) -> Value {
+        let mut part = serde_json::Map::new();
+        for (_, topic) in &self.subs {
+            let Topic::Browser(thread) = topic else { continue };
+            for prefix in ["browser.tabs.", "drive."] {
+                let key = format!("{prefix}{thread}");
+                if let Some(value) = info.get(&key).filter(|v| v.is_string()) {
+                    part.insert(key, value.clone());
+                }
+            }
+        }
+        Value::Object(part)
+    }
+
     fn threads(&self, th: &str) -> Vec<u64> { self.subs.iter().filter(|(_, t)| *t == Topic::Thread(th.into())).map(|(i, _)| *i).collect() }
     /// the subscriptions to one subagent's view, `(sub, key)` for thread `th`; `key` None: every one of the thread's
     fn sub_views(&self, th: &str, key: Option<&str>) -> Vec<(u64, String)> { self.subs.iter().filter_map(|(i, t)| match t { Topic::Sub(x, k) if x == th && key.map_or(true, |w| w == k) => Some((*i, k.clone())), _ => None }).collect() }
@@ -1609,14 +1625,22 @@ async fn handle_for(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value, is
         "subscribe" => match (s(&p, "topic"), s(&p, "thread")) {
             ("lists", _) => { subs.next += 1; subs.subs.push((subs.next, Topic::Lists)); Ok(json!({"sub":subs.next})) }
             ("thread", th) if hub.model().await.threads.get(th).map_or(false, |t| !t.deleted) || hub.far().map_or(false, |f| f.has(th)) => { subs.next += 1; subs.subs.push((subs.next, Topic::Thread(th.into()))); far_seed(hub, subs, th); Ok(json!({"sub":subs.next})) }
-            ("thread", _) => Err(err("unknown thread")),
+            ("browser", th) if ext::known_any(hub, &*hub.model().await, th) => {
+                subs.next += 1;
+                subs.subs.push((subs.next, Topic::Browser(th.into())));
+                let info = hub.info_arc();
+                Ok(json!({"sub":subs.next,
+                    "tabs":s(&info, &format!("browser.tabs.{th}")),
+                    "drive":s(&info, &format!("drive.{th}"))}))
+            }
+            ("browser" | "thread", _) => Err(err("unknown thread")),
             // feature "subview": one subagent's view, pushed whole (`k:"sub"` {thread, key, view}) when its log, its row or its turn moves
             ("sub", th) if !s(&p, "key").is_empty() && hub.model().await.threads.get(th).map_or(false, |t| !t.deleted) => { subs.next += 1; subs.subs.push((subs.next, Topic::Sub(th.into(), s(&p, "key").into())));
                 // `parts:1`: pushes `k:"sub.d"` with what moved (the first one everything), not the whole view each step
                 if p["parts"] == json!(1) { subs.sub_held.insert(subs.next, HashMap::new()); }
                 Ok(json!({"sub":subs.next})) }
             ("sub", _) => Err(err("unknown thread or key")),
-            _ => Err(err("topic: lists, thread or sub")),
+            _ => Err(err("topic: lists, thread, browser or sub")),
         },
         "unsubscribe" => { let n = p["sub"].as_u64().unwrap_or(0); subs.subs.retain(|(i, _)| *i != n); subs.sub_held.remove(&n); Ok(json!({})) }
         // feature "open": the thread's page and panels in one reply, by hashed parts (data/open.rs)
@@ -1923,6 +1947,11 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                                     if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "home", json!({"home": h})), json_mode)).await? { return Ok(()) }
                                 }
                             }
+                        }
+                        let pane = subs.browser_info(&v["info"]);
+                        if pane.as_object().is_some_and(|m| !m.is_empty()) {
+                            let frame = json!({"t":"info","info":pane});
+                            if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&frame, json_mode)).await? { return Ok(()) }
                         }
                         if let Some(f) = phone_info_frame(&v) {
                             if let Some(raw) = f["info"].get(crate::settings::provider_notice::INFO_KEY) {

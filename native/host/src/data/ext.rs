@@ -193,7 +193,7 @@ fn pick_request(action: &str, th: &str, value: &str) -> (&'static str, Value) {
     }
 }
 /// A thread of this hub, or one of a linked machine this hub mirrors.
-fn known_any(hub: &Hub, m: &crate::model::Model, id: &str) -> bool { known_thread(m, id) || (machines::is_far(id) && hub.far().map_or(false, |f| f.has(id))) }
+pub(super) fn known_any(hub: &Hub, m: &crate::model::Model, id: &str) -> bool { known_thread(m, id) || (machines::is_far(id) && hub.far().map_or(false, |f| f.has(id))) }
 
 fn contains(hay: &str, needle: &str) -> bool { hay.to_lowercase().contains(needle) }
 
@@ -1199,14 +1199,31 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
         }
     }.await)
 }
+/// A tab operation chooses exactly one action. The helper supplies the new
+/// page from the hub setting, never from the client.
+pub(super) fn tab_action(p: &Value) -> Option<Value> {
+    match (p.get("new"), p.get("selectId"), p.get("closeId")) {
+        (Some(Value::Bool(true)), None, None) => Some(json!({"new":true})),
+        (None, Some(Value::String(id)), None) if !id.is_empty() => Some(json!({"selectId":id})),
+        (None, None, Some(Value::String(id))) if !id.is_empty() => Some(json!({"closeId":id})),
+        _ => None,
+    }
+}
+
 /// The bots.browser requests for a phone's `browser {thread, op, ...}`. The toolbar's back, forward and reload take the page over and go
 /// on its input queue like a tap or a key (the desktop's toolbar answers later on its own socket, which a data/1 reply cannot wait for).
 pub(crate) fn browser_requests(th: &str, p: &Value) -> Result<Vec<Value>, String> {
     let mut q = p.clone(); if let Some(o) = q.as_object_mut() { o.remove("thread"); o.insert("bot".into(), json!(th)); }
     if s(p, "op") != "toolbar" { return Ok(vec![q]) }
     let cmd = s(p, "command");
-    if !matches!(cmd, "back" | "forward" | "reload") { return Err("unsupported browser toolbar command".into()) }
-    Ok(vec![json!({"bot":th,"op":"takeover"}), json!({"bot":th,"op":cmd})])
+    let mut input = match cmd {
+        "back" | "forward" | "reload" => json!({}),
+        "tabs" => tab_action(p).ok_or("invalid tab action")?,
+        _ => return Err("unsupported browser toolbar command".into()),
+    };
+    input["bot"] = json!(th);
+    input["op"] = json!(cmd);
+    Ok(vec![json!({"bot":th,"op":"takeover"}), input])
 }
 /// Frames the hub pushes to this connection that a phone's viewer reads: a plot (binary CBOR, or JSON for "none") and a browser frame's announcement.
 pub fn wants_raw(b: &[u8]) -> bool { b.len() > 7 && (0xA0..=0xB7).contains(&b[0]) && b[1] == 1 && b[2..7] == [0x64, b'p', b'l', b'o', b't'] }

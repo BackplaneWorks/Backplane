@@ -239,12 +239,16 @@ impl Driver {
     }
     async fn input(&self, bot: &str, i: &Input) {
         let (p, op) = (&i.p, i.op.as_str());
-        if !matches!(op, "click" | "mouse" | "type" | "press" | "scroll" | "navigate" | "back" | "forward" | "reload") { return }
+        if !matches!(op, "click" | "mouse" | "type" | "press" | "scroll" | "navigate" | "back" | "forward" | "reload" | "tabs") { return }
         let (vw, vh) = if matches!(op, "click" | "mouse") { self.viewport(bot).await } else { (1280, 800) };
         let (x, y) = task::scale(p.get("x").and_then(Value::as_u64).unwrap_or(0), p.get("y").and_then(Value::as_u64).unwrap_or(0), 1000, 1000, vw, vh);
         let num = |k: &str| p.get(k).filter(|v| v.is_number()).cloned();
         let button = match s(p, "button") { b @ ("right" | "middle") => Some(b), _ => None };
         let args = match op {
+            "tabs" => {
+                let home = if p["new"] == true { self.br.home_url().await } else { None };
+                toolbar_args_with_home("tabs", p, home.as_deref())
+            }
             "click" => { let mut o = json!({"x":x,"y":y}); if let Some(b) = button { o["button"] = json!(b); } o }
             "mouse" => { let t = s(p, "type"); let mut o = json!({"type": if t == "down" || t == "up" { t } else { "move" }, "x":x, "y":y}); if let Some(b) = button { o["button"] = json!(b); } o }
             "type" => json!({"text": s(p, "text")}), "press" => json!({"key": s(p, "key")}), "navigate" => json!({"url": s(p, "url")}),
