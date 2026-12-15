@@ -1355,8 +1355,7 @@ impl SolidCraftPane {
             return;
         };
         if let Some(pid) = self.info["pid"].as_u64().filter(|p| *p > 0) {
-            #[cfg(not(windows))]
-            if !nc::adopt(pid as u32, c, self.toplevel).is_empty() {
+            if !nc::adopt_window(pid as u32, c, self.toplevel).is_empty() {
                 self.placed = None;
                 cx.notify();
             }
