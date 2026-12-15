@@ -6,7 +6,7 @@ use gpui::{prelude::*, *};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Card { pub name: String, pub steps: Vec<(String, String)>, pub line: String, pub waiting: bool, pub total: String, pub customs: String, pub pay: String, pub label: String, pub requote: bool, pub lead_days: u64, pub estimate_warnings: String }
+pub struct Card { pub name: String, pub steps: Vec<(String, String)>, pub line: String, pub waiting: bool, pub total: String, pub customs: String, pub pay: String, pub label: String, pub requote: bool, pub lead_days: u64, pub estimate_warnings: String, pub cancellable: bool, pub dismissable: bool }
 
 pub fn parse(order: &Value) -> Option<Card> {
     if !order.is_object() { return None; }
@@ -18,6 +18,8 @@ pub fn parse(order: &Value) -> Option<Card> {
         pay: string(order, "pay"), label: string(order, "label"), requote: order["requote"].as_bool().unwrap_or(false),
         lead_days: order["lead_days"].as_u64().unwrap_or(0),
         estimate_warnings: string(order, "estimate_warnings"),
+        cancellable: order["cancellable"].as_bool().unwrap_or(false),
+        dismissable: order["dismissable"].as_bool().unwrap_or(false),
     })
 }
 
@@ -29,6 +31,9 @@ pub fn payable(card: &Card) -> bool { card.pay.starts_with("https://") || card.p
 /// The request a Re-quote press sends (as the composer's Send does); `thread` is the window's key, `<hub>|<id>`.
 pub fn requote_request(thread: &str) -> Value { serde_json::json!({"thread": thread.rsplit('|').next().unwrap_or(""), "text": REQUOTE_TEXT, "mode": "steer"}) }
 pub const REQUOTE_TAG: u64 = 0xF1_0000_0000;
+/// The request a Cancel / Dismiss press sends to `order.cancel`; `thread` is the window's key, `<hub>|<id>`.
+pub fn cancel_request(thread: &str) -> Value { serde_json::json!({"thread": thread.rsplit('|').next().unwrap_or("")}) }
+pub const CANCEL_TAG: u64 = 0xF1_0000_0001;
 
 pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value) -> Option<AnyElement> {
     let card = parse(order)?;
@@ -39,8 +44,22 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value) -> Option<A
         div().flex().gap_1().items_center().text_size(crate::scale::tpx(11.)).text_color(fg).when(bold, |d| d.font_weight(FontWeight::BOLD))
             .when(i > 0, |d| d.child(div().text_color(c("faint")).child("›"))).child(t).into_any_element()
     }).collect::<Vec<_>>());
+    let mut head = div().flex().items_center().justify_between().gap_2()
+        .child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).child(if card.name.is_empty() { trs("Order") } else { tf("gpui.order.named", &[("name", card.name.as_str().into())]) }));
+    if card.cancellable || card.dismissable {
+        let lbl = if card.cancellable { trs("Cancel") } else { trs("Dismiss") };
+        /* i18n-ok: a ui: id is what drivers press */ head = head.child(crate::ui::with_rect(div().id("order-cancel"), || "ui:Cancel order".to_string())
+            .px_2().py(px(2.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).bg(c("raise")).border_1().border_color(c("line"))
+            .cursor_pointer().hover(|s| s.bg(c("panel")).text_color(c("text")).border_color(c("danger")))
+            .child(lbl)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let r = cancel_request(&this.selected);
+                let _ = this.tx.try_send(crate::hub::Command::Ask("order.cancel".into(), r, CANCEL_TAG));
+                cx.notify();
+            })));
+    }
     let mut col = div().id("order-card").flex().flex_col().gap_2().p_3().bg(c("panel")).border_1().border_color(c("line"))
-        .child(div().flex().items_center().gap_2().child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).child(if card.name.is_empty() { trs("Order") } else { tf("gpui.order.named", &[("name", card.name.as_str().into())]) })))
+        .child(head)
         .child(steps)
         .child(div().text_size(crate::scale::tpx(12.)).text_color(if card.waiting { c("dim") } else { c("text") }).child(trs(&card.line)));
     if !card.total.is_empty() {
@@ -91,5 +110,13 @@ mod tests {
         assert_eq!(c_extra.lead_days, 9); assert_eq!(c_extra.estimate_warnings, "thin board");
         let mut v2 = v.clone(); v2["pay"] = "".into(); assert!(!payable(&parse(&v2).unwrap()), "no link, no button");
         v2["pay"] = "javascript:alert(1)".into(); assert!(!payable(&parse(&v2).unwrap()), "only http(s) opens");
+    }
+    #[test] fn cancel_and_dismiss_flags_parse_and_build_cancel_request() {
+        let c = parse(&serde_json::json!({"name":"Main","cancellable":true,"dismissable":false})).unwrap();
+        assert!(c.cancellable && !c.dismissable);
+        let d = parse(&serde_json::json!({"name":"Main","cancellable":false,"dismissable":true})).unwrap();
+        assert!(!d.cancellable && d.dismissable);
+        assert_eq!(cancel_request("hub|t_42"), serde_json::json!({"thread": "t_42"}));
+        assert_eq!(cancel_request("t_42"), serde_json::json!({"thread": "t_42"}));
     }
 }
