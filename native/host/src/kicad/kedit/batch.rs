@@ -1018,39 +1018,7 @@ pub fn validate_ops(ops: &[Value], board: bool, path: &str) -> Result<(), String
                 if !board {
                     return Err(format!("op {} (corridor): corridor requires a board (.kicad_pcb)", i + 1));
                 }
-                let Some(co) = op["corridor"].as_object() else {
-                    return Err(format!(
-                        "op {} (corridor): corridor is {{from: [x, y], to: [x, y], layer, net or nets: [p, n], width?, gap?}}",
-                        i + 1
-                    ));
-                };
-                point(co.get("from").ok_or("corridor.from is [x, y] in mm")?, "from")?;
-                point(co.get("to").ok_or("corridor.to is [x, y] in mm")?, "to")?;
-                if !co.get("layer").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
-                    return Err(format!("op {} (corridor): corridor.layer is required", i + 1));
-                }
-                let has_net = co.get("net").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
-                let has_nets = co
-                    .get("nets")
-                    .and_then(Value::as_array)
-                    .is_some_and(|a| a.len() == 2 && a.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty())));
-                if !has_net && !has_nets {
-                    return Err(format!(
-                        "op {} (corridor): corridor needs net (string) or nets: [pos, neg]",
-                        i + 1
-                    ));
-                }
-                if let Some(w) = co.get("width") {
-                    if !is_pos_num(w) {
-                        return Err(format!("op {} (corridor): width must be positive mm", i + 1));
-                    }
-                }
-                if let Some(g) = co.get("gap") {
-                    if !is_nonneg_num(g) {
-                        return Err(format!("op {} (corridor): gap must be non-negative mm", i + 1));
-                    }
-                }
-                Ok(())
+                validate_corridor_op(&op["corridor"])
             }
             "check" => {
                 if !board {
@@ -1252,6 +1220,51 @@ pub fn validate_ops(ops: &[Value], board: bool, path: &str) -> Result<(), String
         };
         if let Err(e) = res {
             return Err(format!("op {} ({v}): {e}", i + 1));
+        }
+    }
+    Ok(())
+}
+
+/// Pure local validation for a `corridor` op payload (P2-4).
+pub fn validate_corridor_op(v: &Value) -> Result<(), String> {
+    let Some(co) = v.as_object() else {
+        return Err(
+            "corridor is {from: [x, y], to: [x, y], layer, net or nets: [p, n], width?, gap?}"
+                .into(),
+        );
+    };
+    let from_pt = pair(co.get("from").ok_or("corridor.from is [x, y] in mm")?)
+        .ok_or("corridor.from is [x, y] in mm")?;
+    let to_pt = pair(co.get("to").ok_or("corridor.to is [x, y] in mm")?)
+        .ok_or("corridor.to is [x, y] in mm")?;
+    if (from_pt.0 - to_pt.0).hypot(from_pt.1 - to_pt.1) <= 1e-9 {
+        return Err("corridor from and to must be distinct points".into());
+    }
+    if !co
+        .get("layer")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Err("corridor.layer is required".into());
+    }
+    let has_net = co
+        .get("net")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.is_empty());
+    let has_nets = co.get("nets").and_then(Value::as_array).is_some_and(|a| {
+        a.len() == 2 && a.iter().all(|x| x.as_str().is_some_and(|s| !s.is_empty()))
+    });
+    if !has_net && !has_nets {
+        return Err("corridor needs net (string) or nets: [pos, neg]".into());
+    }
+    if let Some(w) = co.get("width") {
+        if !is_pos_num(w) {
+            return Err("width must be positive mm".into());
+        }
+    }
+    if let Some(g) = co.get("gap") {
+        if !is_pos_num(g) {
+            return Err("gap must be positive mm".into());
         }
     }
     Ok(())
@@ -1748,5 +1761,37 @@ mod tests {
         assert!(has_post2);
         assert_eq!(entries2[1].lib, "TwistLock:TL6");
         assert_eq!(entries2[1].post["ref"], json!("J1"));
+    }
+
+    #[test]
+    fn validate_corridor_requires_positive_gap_and_distinct_endpoints() {
+        validate_corridor_op(&json!({
+            "from": [139.6, 10.0],
+            "to": [139.6, 12.0],
+            "layer": "In2.Cu",
+            "nets": ["CAM2_CLK_P", "CAM2_CLK_N"],
+            "width": 0.1,
+            "gap": 0.13
+        }))
+        .unwrap();
+
+        let e = validate_corridor_op(&json!({
+            "from": [10.0, 10.0],
+            "to": [10.0, 10.0],
+            "layer": "F.Cu",
+            "net": "CLK"
+        }))
+        .unwrap_err();
+        assert!(e.contains("distinct"), "{e}");
+
+        let e = validate_corridor_op(&json!({
+            "from": [10.0, 10.0],
+            "to": [12.0, 10.0],
+            "layer": "F.Cu",
+            "net": "CLK",
+            "gap": 0.0
+        }))
+        .unwrap_err();
+        assert!(e.contains("gap must be positive"), "{e}");
     }
 }
