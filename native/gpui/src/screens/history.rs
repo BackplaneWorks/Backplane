@@ -154,12 +154,23 @@ pub fn without(mut rows: Vec<Value>, gone: &str) -> (Vec<Value>, Option<usize>) 
 /// Those belong to the newest page the rows held already end with; matched as shared rows they made a page replace every row held from its
 /// first shared row to the end, so two pages in, the newest rows were gone, the next picture shared nothing and the list started over, reading
 /// the same two pages again and again (Nov 12, after a restart resumed every thread's turn: Bub's chat stuck at its last dozen rows).
-fn page_rows(mut page: Vec<Value>) -> Vec<Value> { page.retain(anchor); page }
+fn page_rows(rows: &[Value], mut page: Vec<Value>) -> Vec<Value> {
+    page.retain(anchor);
+    // A run at the older page's boundary may end mid-fold. Its ID names the
+    // first tool, so the same closed fold on the newer page covers at least
+    // that much. Keep its label and live flag without parsing localized text.
+    if let Some(edge) = page.last_mut().filter(|e| e["kind"] == "fold" && e["open"] == false) {
+        if let Some(held) = rows.iter().find(|r| id(r) == id(edge) && r["kind"] == "fold" && r["open"] == false) {
+            edge.clone_from(held);
+        }
+    }
+    page
+}
 /// A page read for history laid into the rows held. Rows it shares are replaced by the page's, its rows above them go on top, and the rows held below
 /// the last row it shares stay. A top row held before the first shared one is the cut head of a run the older page has whole. A page with nothing
 /// shared sits above everything: it is the page just older than the rows held.
 pub fn splice(rows: Vec<Value>, page: Vec<Value>) -> Vec<Value> {
-    let page = page_rows(page);
+    let page = page_rows(&rows, page);
     let Some((first, j)) = first_shared(&rows, &page) else { return page.into_iter().chain(rows).collect() };
     let (keep_top, last, last_in_page) = splice_plan(&rows, &page, first, j);
     let tail = rows[last + 1..].to_vec();
@@ -178,7 +189,7 @@ fn splice_plan(rows: &[Value], page: &[Value], first: usize, j: usize) -> (usize
 /// `splice` and what it changed (as `changed(&rows, &spliced, 0)` says), without copying the rows held: they are moved, and only the stretch the
 /// page replaces is compared. A long thread read far back holds thousands of rows; each page that lands used to copy and compare all of them.
 pub fn splice_changed(mut rows: Vec<Value>, page: Vec<Value>) -> (Vec<Value>, Range<usize>, Range<usize>) {
-    let page = page_rows(page);
+    let page = page_rows(&rows, page);
     let Some((first, j)) = first_shared(&rows, &page) else {
         let (n, held) = (page.len(), rows.len());
         let (a, b) = if n == 0 { (held..held, held..held) } else { (0..0, 0..n) };
@@ -312,6 +323,18 @@ mod tests {
     }
     #[test] fn an_older_page_replaces_the_cut_head_of_a_run() {
         assert_eq!(ids(&splice(rows(&["fold:7", "m", "n"]), rows(&["a", "fold:1", "m"]))), ["a", "fold:1", "m", "n"]);
+    }
+    #[test] fn older_page_keeps_the_newer_closed_fold_at_its_boundary() {
+        let held = json!({"id":"fold:s","kind":"fold","text":"52 tool calls","open":false,"live":false});
+        let cut = json!({"id":"fold:s","kind":"fold","text":"12 tool calls","open":false,"live":true});
+        let rows = vec![json!({"id":"m"}), held.clone(), json!({"id":"@working:t"})];
+        let page = vec![json!({"id":"a"}), json!({"id":"m"}), cut, json!({"id":"@working:t"})];
+        let expected = splice(rows.clone(), page.clone());
+        let (merged, old, new) = splice_changed(rows, page);
+        assert_eq!(merged, expected);
+        assert_eq!(ids(&merged), ["a", "m", "fold:s", "@working:t"]);
+        assert_eq!(merged[2], held);
+        assert_eq!((old, new), (0..0, 0..1));
     }
     #[test] fn splice_changed_says_what_splice_and_changed_say() {
         let row = |id: &str, t: &str| serde_json::json!({"id": id, "text": t});
