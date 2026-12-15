@@ -728,8 +728,10 @@ def run_auto_action(name: str, last_kicad: dict, kind_out: Path, disp: str) -> N
             rec.update({"action": f"type-{tag}", "text": text})
             xin("move", str(COMPOSER_POINTER[0]), str(COMPOSER_POINTER[1]), timeout=10)
             time.sleep(0.2)
+            rec["trace_typing_start"] = x_focus_trace(disp)
             xin("type", text)
             time.sleep(0.4)
+            rec["trace_typing_end"] = x_focus_trace(disp)
             rec["ok"] = True
         elif name in ("auto-act-stale-future", "auto-act-stale-old"):
             label = name[len("auto-act-stale-"):]

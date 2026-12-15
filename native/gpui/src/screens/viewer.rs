@@ -1506,13 +1506,22 @@ pub(crate) fn pane_page(thread: &Value, local: bool) -> Option<(String, bool)> {
 }
 /// Whether page `open` draws the embedded editor when one is held for its design: Board, Schematic or 3D, no Gerber set (Backplane's own
 /// page, Edit on or not) and no Diff over it. `page` mounts the editor by it and ui.rs tells the pane by it whether the page holds it.
-pub fn editor_page(open: &str, viewer: &Value, diff_on: bool) -> bool { matches!(open, "board" | "schematic" | "3d") && viewer["gerbers"] != true && !diff_on }
+/// A held pane must respect the same document check as a new Edit. Otherwise a hub page change
+/// asks KiCad to create the missing document over the viewer. GerbView has its own source files.
+pub fn editor_page(open: &str, viewer: &Value, diff_on: bool) -> bool {
+    if diff_on || viewer["gerbers"] == true || !matches!(open, "board" | "schematic" | "3d") { return false }
+    page_document(viewer, open) != Some(false)
+        || (open == "board" && viewer["gerberFiles"].as_array().is_some_and(|files| !files.is_empty()))
+}
 /// Whether the pane draws the embedded editor for `thread` this frame (its editor held: KicadPane::in_page): the page up, as `page` draws
 /// it (a rail press the hub has not answered yet included), and `editor_page` for it. False with the viewer shut (#1199).
 pub fn holds_editor(thread: &Value) -> bool { pane_page(thread, editor_local(thread)).is_some_and(|(open, _)| editor_page(&open, &thread["viewer"], thread["diff"].is_object())) }
 /// With an editor held: whether KiCad itself is the hub's page now (its Board, Schematic or 3D), whose frames switch at once (`page`'s
 /// `local`, `pane_page`): the one rule `page` and `holds_editor` read.
-fn editor_local(thread: &Value) -> bool { thread["diff"].is_null() && matches!(thread["viewer"]["open"].as_str(), Some("board" | "schematic" | "3d")) && thread["viewer"]["gerbers"] != true }
+fn editor_local(thread: &Value) -> bool {
+    let viewer = &thread["viewer"];
+    thread["diff"].is_null() && editor_page(viewer["open"].as_str().unwrap_or(""), viewer, false)
+}
 /// The design page a rail press asked for that the editor's page follows (Board, Schematic, 3D), until the hub's picture answers it. Read
 /// against the hub's own page: read against the page drawn (the press's own kind while the hub has not answered), `pressed` took the
 /// press as answered at its first frame, and the next frame had the viewer shut again until the hub's picture came (#1199: on macOS
@@ -2041,6 +2050,22 @@ mod tests {
             assert_eq!(edit_go(&json!({}), page), EditGo::To("board"), "{page}: has absent, the board as before");
         }
         for page in ["board", "schematic", "3d"] { assert_eq!(edit_go(&v(json!({"board": false, "schematic": false})), page), EditGo::Here, "{page}"); }
+    }
+    #[test] fn held_editor_does_not_open_missing_documents() {
+        use serde_json::json;
+        for (board, schematic) in [(true, false), (false, true), (false, false), (true, true)] {
+            for (page, present) in [("board", board), ("3d", board), ("schematic", schematic)] {
+                let thread = json!({"viewer":{"open":page, "has":{"board":board, "schematic":schematic}}});
+                assert_eq!(super::holds_editor(&thread), present, "{thread}");
+                assert_eq!(super::editor_local(&thread), present, "{thread}");
+            }
+        }
+        let mut v = json!({"open":"board", "has":{"board":false}, "gerberFiles":["layer.gbr"]});
+        assert!(super::editor_page("board", &v, false));
+        assert!(!super::editor_page("3d", &v, false));
+        v["gerberFiles"] = json!([]);
+        assert!(!super::editor_page("board", &v, false));
+        assert!(super::editor_page("board", &json!({}), false));
     }
     /// #1199: whether the page holds the embedded editor, the one rule `page` mounts it by and the pane hides KiCad's frame by (macOS).
     #[test] fn the_page_holds_the_editor_only_while_it_draws_it() {

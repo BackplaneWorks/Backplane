@@ -110,6 +110,9 @@ class AutoGateTests(unittest.TestCase):
         # AFTER every existing task and check: nothing but the auto steps follows the first auto step
         first = next(i for i, s in enumerate(steps) if s == {"mark": "auto:start"})
         self.assertGreater(first, 100)
+        self.assertEqual(steps[first - 2], {"keys": "ctrl-l"})
+        done = steps.index({"mark": "auto:a:done"})
+        self.assertFalse([s for s in steps[first:done] if "keys" in s or "click" in s])
         self.assertEqual(steps[first:][-1].get("tag"), "auto-end-idle")
         self.assertFalse([s for s in steps[:first] if str(s.get("mark", "")).startswith("auto:") or str(s.get("shot", "")).startswith("auto-")])
         self.assertTrue([s for s in steps[:first] if s.get("mark") == "press:task4-dock-split"], "the docking steps come before the auto gates")

@@ -85,6 +85,10 @@ def build_auto_steps(settle_timeout_ms: int = 15000) -> list[dict]:
         {"wait": 100},
         {"click": "ui:View"},
         {"wait": 1500},
+        # View and Escape can move the keyboard out of the composer. Start with it focused,
+        # then leave focus alone through the crash, automatic attach and all three markers.
+        {"keys": "ctrl-l"},
+        {"wait": 300},
         {"mark": "auto:start"},
         {"read": "composer"},
         {"shot": "auto-act-kill", "settle": "", "timeout_ms": tmo},
