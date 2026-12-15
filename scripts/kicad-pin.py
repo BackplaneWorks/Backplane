@@ -10,7 +10,7 @@ For each platform named (default: all three):
     (the tarball's own SHA256SUMS line is the pin, never GitHub's artifact digest);
   - its manifest.json (the one root folder's) must say that platform and version; Windows and macOS must have the capability
     global-tables-seeded and a backplaneLibrary pin; macOS must say its minOs;
-  - its install.rs line (LINUX, WINDOWS, MAC) gets that version, release, asset, digest and size (bytes: what the update offer says).
+  - its install.rs line (LINUX, WINDOWS, MAC) gets that version, release, asset, digest, size in bytes and minimum macOS version.
 --feed URL reads SHA256SUMS and the assets from a staged http(s) folder instead of the release (a build before its tag; the hub installs
 from the same folder with BACKPLANE_KICAD_FEED). --check verifies and prints without writing. Nothing is written unless every platform asked for passes.
 --json FILE writes the checked pins as JSON ({platform: {version, release, asset, sha256, size, caps, min_os}}) instead of install.rs: what
@@ -103,7 +103,8 @@ def main():
         if m.get("version") != version: bad.append(f"version {m.get('version')!r}")
         if p != "linux-x86_64" and "global-tables-seeded" not in caps: bad.append("no global-tables-seeded")
         if p != "linux-x86_64" and not (m.get("backplaneLibrary") or {}).get("commit"): bad.append("no backplaneLibrary pin")
-        if p == "darwin-arm64" and not m.get("minOs"): bad.append("no minOs")
+        if p == "darwin-arm64" and not (isinstance(m.get("minOs"), str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", m["minOs"])):
+            bad.append("missing or invalid minOs")
         if bad: die(f"{asset}: manifest {', '.join(bad)}")
         lib = m.get("backplaneLibrary") or {}
         print(f"ok {p}: {asset} {os.path.getsize(path):,} bytes sha256 {got}; manifest {m.get('version')} {len(caps)} capabilities"
@@ -121,8 +122,9 @@ def main():
         rx = re.compile(rf'^pub const {const}: Package = Package \{{[^\n]*\}};$', re.M)
         if len(rx.findall(s)) != 1: die(f"install.rs: no single `pub const {const}` line")
         cli = "bin/kicad-cli.exe" if fmt == "zip" else "bin/kicad-cli"
+        minimum = [int(v) for v in feed[p]["min_os"].split(".")] if p == "darwin-arm64" else []
         line = (f'pub const {const}: Package = Package {{ platform: "{p}", version: "{version}", release: "{tag}", asset: "{asset}", '
-                f'sha256: "{digest}", format: "{fmt}", cli: "{cli}", size: {size}, caps: &[], min_os: &[] }};')
+                f'sha256: "{digest}", format: "{fmt}", cli: "{cli}", size: {size}, caps: &[], min_os: &{minimum} }};')
         s = rx.sub(lambda _: line, s)
     open(INSTALL, "w").write(s)
     left = re.findall(r'sha256: "PIN-ME[^"]*"', s)
