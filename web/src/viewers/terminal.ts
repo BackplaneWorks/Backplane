@@ -164,7 +164,7 @@ export function mountTerminalPane(
     cursorBlink: true,
     scrollback: 5000,
     fontSize: 12,
-    fontFamily: '"Noto Sans Mono CJK JP", "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace',
+    fontFamily: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Noto Sans Mono CJK JP", monospace',
     theme: xtermTheme(initialLight),
     convertEol: false,
   });

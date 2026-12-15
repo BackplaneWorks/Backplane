@@ -26,8 +26,8 @@
   --add-bg: #11331f;
   --del-bg: #32131a;
   --brand-image: url("./apple-touch-icon.png");
-  --mono: "Noto Sans Mono CJK JP", "Hiragino Sans", "Yu Gothic", ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  --sans: "Noto Sans Mono CJK JP", "Hiragino Sans", "Yu Gothic", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Noto Sans Mono CJK JP", "Hiragino Sans", "Yu Gothic", monospace;
+  --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", ui-sans-serif, Roboto, "Noto Sans", "Noto Sans CJK JP", "Hiragino Sans", "Yu Gothic", sans-serif;
   color-scheme: dark;
 }
 
