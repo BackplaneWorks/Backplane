@@ -671,7 +671,7 @@ impl<'a> SidebarLookups<'a> {
     #[inline] fn pinned_at(&self, key: &str) -> u64 { if self.pin.is_empty() { 0 } else { self.pin.get(key).copied().unwrap_or(0) } }
     #[inline] fn archived_at(&self, key: &str) -> u64 { if self.archived.is_empty() { 0 } else { self.archived.get(key).copied().unwrap_or(0) } }
     #[inline] fn made_quiet(&self, p: &MergedProject) -> bool { let at = self.archived_at(&p.key); at > 0 && p.last_activity <= at }
-    #[inline] fn is_quiet(&self, p: &MergedProject, now: u64) -> bool { self.made_quiet(p) || p.last_activity + QUIET <= now }
+    #[inline] fn is_quiet(&self, p: &MergedProject, now: u64) -> bool { self.made_quiet(p) || p.last_activity.saturating_add(QUIET) <= now }
     #[inline] fn visited_at(&self, p: &MergedProject) -> u64 {
         if self.visit.is_empty() { return 0 }
         p.here.as_deref().and_then(|id| self.visit.get(id).copied()).unwrap_or(0)
@@ -778,7 +778,7 @@ pub fn new_group_sets(key: &str, name: &str) -> Option<Vec<(String, String)>> {
 fn archived_at(st: &State, key: &str) -> u64 { num(st, &format!("sidebar.archived.{key}")) }
 /// Whether a project is in Quiet: made quiet with nothing new since, or nothing for QUIET
 fn made_quiet(st: &State, p: &MergedProject) -> bool { let at = archived_at(st, &p.key); at > 0 && p.last_activity <= at }
-fn is_quiet(st: &State, p: &MergedProject, now: u64) -> bool { made_quiet(st, p) || p.last_activity + QUIET <= now }
+fn is_quiet(st: &State, p: &MergedProject, now: u64) -> bool { made_quiet(st, p) || p.last_activity.saturating_add(QUIET) <= now }
 
 /// A project row's menu (right click on the desktop, long press on the phones), the same on every client: each item an `id` the clients know,
 /// its words, the hub action and value GPUI sends; Move to group is a submenu of the other groups and New group…; Remove asks first
@@ -863,7 +863,7 @@ pub const ORDER_STATE: &str = "order.state.";
 pub const ORDER_MADE: u64 = 10 * 86400;
 pub const ORDER_SHIPPED: u64 = 5 * 86400;
 pub fn order_wait(state: &str, at: u64) -> Option<Wait> {
-    let until = match state { "paid" | "placed" => at + ORDER_MADE, "shipped" => at + ORDER_SHIPPED, "delivered" => at, _ => return None };
+    let until = match state { "paid" | "placed" => at.saturating_add(ORDER_MADE), "shipped" => at.saturating_add(ORDER_SHIPPED), "delivered" => at, _ => return None };
     Some(Wait { on: "fab", since: at, until })
 }
 /// A thread that does nothing but watch its order (`order.wait.<thread>`, no shell, watch or subagent of its own) with no step recorded yet
@@ -883,7 +883,7 @@ fn order_of(p: &MergedProject) -> Option<Wait> {
         }
         let watches_only = st.pebble.has_order_wait(&t.id) && !st.pebble.has_nonempty_bg(&t.id) && !st.pebble.has_nonempty_watch(&t.id)
             && !st.pebble.has_any_task(&t.id) && !t.archived && t.activity > 0;
-        watches_only.then(|| Wait { on: "fab", since: t.activity, until: t.activity + ORDER_MADE })
+        watches_only.then(|| Wait { on: "fab", since: t.activity, until: t.activity.saturating_add(ORDER_MADE) })
     }).max_by_key(|w| w.since)
 }
 /// Whether all a thread does is wait on its order (`order.wait.<thread>`, no turn, shell, watch or subagent of its own).
@@ -918,10 +918,10 @@ pub fn wait_sets(st: &State, p: &MergedProject, what: &str, now: u64) -> Option<
     let key = &p.key; let k = format!("{WAIT}{key}");
     // Resume: the wait ends; one that came from an order is marked resumed, so the same order does not start it again
     if what.is_empty() { return Some(vec![(k, if order_of(p).is_some() { format!("off|{now}|0") } else { String::new() })]) }
-    if let Some(m) = WAIT_MORE.iter().find(|m| m.0 == what) { let mut w = wait_for(st, p)?; w.until = now + m.2; return Some(vec![(k, w.value())]) }
+    if let Some(m) = WAIT_MORE.iter().find(|m| m.0 == what) { let mut w = wait_for(st, p)?; w.until = now.saturating_add(m.2); return Some(vec![(k, w.value())]) }
     let kind = WAITS.iter().find(|w| w.0 == what)?;
     // a project that waits is not also put away or folded out of sight: the wait is where it is found
-    Some(vec![(k, Wait { on: kind.0, since: now, until: now + kind.2 * 86400 }.value()), (format!("sidebar.archived.{key}"), String::new())])
+    Some(vec![(k, Wait { on: kind.0, since: now, until: now.saturating_add(kind.2 * 86400) }.value()), (format!("sidebar.archived.{key}"), String::new())])
 }
 /// A wait that is due, as its row of Needs you: the project by its name, what it waited on as its label, the question as its line and the
 /// answers in the row (`actions`: Resume, or ask again in three days). A press on the row opens the project's page (`page`).
@@ -936,14 +936,14 @@ fn wait_due_row(c: &Ctx, p: &MergedProject, w: &Wait) -> Value {
 /// Whether a project is ready to settle: nothing of it shows (runs, asks, stopped unseen, a live swarm), it waits on nothing, it is not pinned
 /// or quiet already, nothing happened in it for SETTLE_AFTER and the person was not in it within ACTIVE.
 fn settle_ready_with_wait(st: &State, p: &MergedProject, shows: bool, wait: Option<&Wait>, now: u64) -> bool {
-    !shows && pinned_at(st, &p.key) == 0 && wait.is_none() && !is_quiet(st, p, now) && p.last_activity > 0 && p.last_activity + SETTLE_AFTER <= now && visited_at(st, p) + ACTIVE <= now
+    !shows && pinned_at(st, &p.key) == 0 && wait.is_none() && !is_quiet(st, p, now) && p.last_activity > 0 && p.last_activity.saturating_add(SETTLE_AFTER) <= now && visited_at(st, p).saturating_add(ACTIVE) <= now
 }
 /// The last sweep (`projects-settle`): `sidebar.swept` = `<when>\u{1f}<key>\u{1f}<key>…`, its keys while it can still be undone.
 pub const SWEPT: &str = "sidebar.swept";
 pub const SWEEP_UNDO: u64 = 600;
 fn swept(st: &State, now: u64) -> Option<Vec<String>> {
     let v = get(st, SWEPT); let mut it = v.split('\u{1f}'); let at: u64 = it.next()?.parse().ok()?;
-    (at + SWEEP_UNDO > now).then(|| it.filter(|k| !k.is_empty()).map(String::from).collect())
+    (at.saturating_add(SWEEP_UNDO) > now).then(|| it.filter(|k| !k.is_empty()).map(String::from).collect())
 }
 /// The names of the projects of these keys, by name, apart by ", " (what a sweep takes, in its button's tip).
 fn names_of(rows: &[MergedProject], keys: &[String]) -> String { let mut n: Vec<&str> = rows.iter().filter(|p| keys.contains(&p.key)).map(|p| p.name.as_str()).collect(); n.sort_by_key(|x| x.to_lowercase()); n.join(", ") }
@@ -1039,15 +1039,15 @@ impl<'a> SwarmCache<'a> {
         for s in unique {
             let ptr = s as *const State as usize;
             let has_live_swarm = s.rooms_nav.values().any(|r| r.swarm_live());
-            let live_map: HashMap<String, crate::sidebar::SwarmRow> = if has_live_swarm {
+            let mut live_map: HashMap<String, crate::sidebar::SwarmRow> = if has_live_swarm {
                 crate::sidebar::live_swarms(s).into_iter().map(|r| (r.id.clone(), r)).collect()
             } else {
                 HashMap::new()
             };
             for (room, nav) in &s.rooms_nav {
                 if nav.swarm_live() {
-                    if let Some(l) = live_map.get(room) {
-                        live_by_state_proj.entry((ptr, nav.project.as_str())).or_default().push((room, nav, l.clone()));
+                    if let Some(l) = live_map.remove(room) {
+                        live_by_state_proj.entry((ptr, nav.project.as_str())).or_default().push((room, nav, l));
                     }
                 } else if nav.swarm() {
                     ended_by_state_proj.entry((ptr, nav.project.as_str())).or_default().push((room, nav));
@@ -1324,7 +1324,7 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEn
                 {"id":"fold","label":if open { "Collapse" } else { "Expand" },"action":"folder-fold","value":fld.id},
                 {"id":"delete","label":"Delete folder","action":"folder-delete","value":fld.id,"note":"Threads move back to the project"},
             ]);
-            json!({
+            let mut folder = json!({
                 "id": fld.id,
                 "title": fld.title,
                 "project": p.key,
@@ -1332,9 +1332,10 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEn
                 "open": open,
                 "toggle": fld.id,
                 "fold": "folder-fold",
-                "threads": frows,
-                "menu": menu,
-            })
+            });
+            folder["threads"] = Value::Array(frows);
+            folder["menu"] = menu;
+            folder
         }).collect()
     } else {
         vec![]
@@ -1343,12 +1344,12 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEn
     r["id"] = json!(qid(c.hub, &pid_of(p)));
     r["title"] = json!(p.name);
     r["pinned"] = json!(lookups.pinned_at(&p.key) > 0);
-    r["threads"] = json!(rows);
+    r["threads"] = Value::Array(rows);
     if !folders_json.is_empty() {
-        r["folders"] = json!(folders_json);
+        r["folders"] = Value::Array(folders_json);
     }
     if done_count > 0 {
-        r["done"] = json!(done_rows);
+        r["done"] = Value::Array(done_rows);
         r["doneCount"] = json!(done_count);
         r["doneOpen"] = json!(done_open);
         r["doneToggle"] = json!(done_toggle);
@@ -1375,7 +1376,7 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEn
     // with every thread listed, a chevron folds them away (its counts stay, and its asks are in Needs you)
     if q.is_empty() && under > 0 { r["fold"] = json!("project-fold"); r["folded"] = json!(folded); r["under"] = json!(under); }
     else { r["fold"] = json!(""); r["folded"] = json!(false); r["under"] = json!(0); }
-    r["swarms"] = json!(live);
+    r["swarms"] = Value::Array(live);
     r["group"] = json!(gid);
     r["archived"] = json!(lookups.made_quiet(p)); r["quiet"] = json!(lookups.is_quiet(p, c.now));
     // its lifecycle: how old it is (said only when that says something), what it waits on, and whether it is ready to settle in one press
@@ -1501,6 +1502,13 @@ fn hardware(folder: &str) -> bool {
     m.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string(), (std::time::Instant::now(), v));
     v
 }
+// json! serializes embedded Values again. Move the finished rows, including their menus.
+fn thread_section(id: &str, title: &str, rows: Vec<Value>) -> Value {
+    let mut section = json!({"id":id,"kind":"threads","title":title,"count":rows.len()});
+    section["rows"] = Value::Array(rows);
+    section
+}
+
 fn fold_section(id: &str, title: &str, rows: Vec<Value>, c: &Ctx, extra: Value) -> Value {
     let sel_id = json!(qid(c.hub, c.selected));
     let has_sel = |r: &Value, k: &str| r[k].as_array().map_or(false, |t| t.iter().any(|x| x["id"] == sel_id));
@@ -1909,7 +1917,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
     // show. Seven rows of three lines pushed everything that waits off the first screen
     { let sel = json!(qid(c.hub, c.selected));
       for (_, _, r) in needs.iter_mut() { if matches!(r["want"].as_str(), Some("failed" | "stopped")) && (c.selected.is_empty() || r["id"] != sel) { if let Some(o) = r.as_object_mut() { o.remove("detail"); o.remove("next"); } } } }
-    if !needs.is_empty() { out.push(json!({"id":"needs","kind":"threads","title":"Needs you","count":needs.len(),"rows":needs.into_iter().map(|x| x.2).collect::<Vec<_>>()})); }
+    if !needs.is_empty() { out.push(thread_section("needs", "Needs you", needs.into_iter().map(|x| x.2).collect())); }
     // Running: what works now, every project's in one list (the newest first), each row naming its project. With every thread listed
     // (`sidebar.attention` off) they stay under their projects, as before
     let uber = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|t| !t.is_empty());
@@ -1940,7 +1948,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
             running.push((t.activity, chat_row_with_projects(st, c, id, t, mp, Some(tmpls))));
         }
         running.sort_by(|a, b| b.0.cmp(&a.0));
-        if !running.is_empty() { out.push(json!({"id":"running","kind":"threads","title":"Running","count":running.len(),"rows":running.into_iter().map(|x| x.1).collect::<Vec<_>>()})); }
+        if !running.is_empty() { out.push(thread_section("running", "Running", running.into_iter().map(|x| x.1).collect())); }
     }
     // Recently finished: what completed in the last two days, newest first, each row saying what it did (present/home.rs). The person reads results
     // here without opening every thread; a row leaves by age, not by being settled. Swarm members stay rolled up under their parent swarm, and the
@@ -1965,7 +1973,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
               let un = has_unread && unread_fast(f, uber, &mut kbuf);
               if !un && !super::home::is_recent(f.word, f.t.activity, c.now, f.kid) { continue }
               if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
-              recent.push((f.t.activity + if un { 1 << 40 } else { 0 }, un, RecentItem::Thread { p, f, unread: un }));
+              recent.push((f.t.activity.saturating_add(if un { 1 << 40 } else { 0 }), un, RecentItem::Thread { p, f, unread: un }));
           }
           // Keep references until after filtering and paging. A closed section
           // never needs to sort every finished swarm's members or build its JSON.
@@ -2028,12 +2036,11 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
           // shut with something unread it is "Unread n" (n unread, the first RECENT_FOLDED listed and `more` saying how many are behind
           // it); open, or with nothing unread, "Recently finished n" (without repeating "<n> unread" when every row is unread)
           let news = !open && un > 0;
-          let names = shown.iter().map(|r| text_of(r, "title")).collect::<Vec<_>>().join(", ");
-          if news { recent_peek = shown.clone(); }
-          let shown = if news { vec![] } else { shown };
+          let shown = if news { recent_peek = shown; vec![] } else { shown };
           let more = 0;
           let mut sec = json!({"id":"recent","kind":"threads","title":if news { "Unread" } else { "Recently finished" },"count":if news { un } else { n },"fold":true,"open":open,"toggle":"sec:recent",
-              "summary":if open && un > 0 && un < n { format!("{un} unread") } else if news { names } else { String::new() },"summaryTone":if open && un > 0 && un < n { "ok" } else { "" },"more":more,"rows":shown});
+              "summary":if open && un > 0 && un < n { format!("{un} unread") } else if news { recent_peek.iter().map(|r| text_of(r, "title")).collect::<Vec<_>>().join(", ") } else { String::new() },"summaryTone":if open && un > 0 && un < n { "ok" } else { "" },"more":more});
+          sec["rows"] = Value::Array(shown);
           if un > 0 && c.query.is_empty() {
               sec["headAction"] = json!({"label":"Mark all read","action":"recent-read-all","value":"*","hint":"Mark all finished results as read"});
           }
@@ -2094,7 +2101,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         if !chats.is_empty() {
             let (move_projs, tmpls) = move_projs_cache.get_or_insert_with(|| { let p = sorted_move_projects(st); let t = move_project_templates(&p); (p, t) });
             let rows: Vec<Value> = chats.into_iter().map(|(id, t)| chat_row_with_projects(st, c, id, t, move_projs, Some(tmpls))).collect();
-            let sec = json!({"id":"chats","kind":"threads","title":crate::sidebar::CHATS_TITLE,"count":rows.len(),"rows":rows});
+            let sec = thread_section("chats", crate::sidebar::CHATS_TITLE, rows);
             if c.query.is_empty() {
                 built_chats = Some(sec.clone());
             }
@@ -2161,7 +2168,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
                 (Some(ff), true) if !ff[pi].has_shows_unsnoozed => false,
                 _ => ths.iter().any(|f| (!any_active_snooze || !snoozed(f, c.now)) && ((f.show && !f.kid) || f.needs || matches!(f.word, "running" | "monitoring" | "limit"))),
             };
-        let settle_ready = !shows && pin == 0 && wait_ref.is_none() && !lookups.is_quiet(p, c.now) && p.last_activity > 0 && p.last_activity + SETTLE_AFTER <= c.now && lookups.visited_at(p) + ACTIVE <= c.now;
+        let settle_ready = !shows && pin == 0 && wait_ref.is_none() && !lookups.is_quiet(p, c.now) && p.last_activity > 0 && p.last_activity.saturating_add(SETTLE_AFTER) <= c.now && lookups.visited_at(p).saturating_add(ACTIVE) <= c.now;
         let item = ProjItem { p, ths: ths.as_slice(), sw: sw.as_slice(), wait: wait_ref, gid, settle_ready, pflags: facts_flags.map(|ff| ff[pi]) };
         if pin > 0 { pinned.push((pin, item)); continue }
         // a project that waits on the world is in Waiting, the soonest to ask first (one with no date last, the longest wait first); it stays
@@ -2185,10 +2192,10 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         // the project of the open thread is always on the bench (the person is in it now)
         if p.key == held { active.push((u64::MAX, item)); continue }
         let br = lookups.bench_rank(p);
-        if !shows && br + QUIET <= c.now && p.last_activity + QUIET <= c.now { quiet.push(item); continue }
+        if !shows && br.saturating_add(QUIET) <= c.now && p.last_activity.saturating_add(QUIET) <= c.now { quiet.push(item); continue }
         // a project of a group the person made (or of the automatic groups, when on) is in its group
         // (one with something to show, or one the person was in within ACTIVE, is on the bench all the same)
-        if item.gid.is_empty() || shows || br + ACTIVE > c.now { active.push((br, item)); continue }
+        if item.gid.is_empty() || shows || br.saturating_add(ACTIVE) > c.now { active.push((br, item)); continue }
         let gid_key = item.gid.clone();
         match groups.iter_mut().find(|g| g.0 == gid_key) { Some(g) => g.2.push(item), None => { let name = all.name(st, &gid_key); groups.push((gid_key, name, vec![item])) } }
     }
@@ -2349,7 +2356,7 @@ pub fn tabs_for(st: &State, sections: &Value, crew_asks: u64) -> Value {
 }
 
 fn move_targets_from(all: &Groups) -> Value {
-    json!(all.list().into_iter().map(|(g, n)| json!({"value":g,"label":n})).collect::<Vec<_>>())
+    Value::Array(all.list().into_iter().map(|(g, n)| json!({"value":g,"label":n})).collect())
 }
 
 /// Every group once, by name (`Groups`): what an older client's menu lists to move a project to. A row's own `menu` leaves out its group.
@@ -2453,13 +2460,24 @@ pub fn page(st: &State, rows: &[MergedProject], key: &str, c: &Ctx, done_open: b
     head["gone"] = json!(folder_gone(p));
     // what the project's threads cost, all of them (present/keys.rs `project_usage`): the page's chip and its panel
     head["usage"] = super::keys::project_usage(st, p.here.as_deref().unwrap_or(""));
+    let with_rows = |mut section: Value, rows: Vec<Value>| {
+        section["rows"] = Value::Array(rows);
+        section
+    };
     let mut sections = vec![
-        json!({"id":"running","title":"Running","rows":running}),
-        json!({"id":"needs","title":"Needs you","rows":needs}),
-        json!({"id":"recent","title":"Recent","rows":recent}),
-        json!({"id":"done","title":format!("Done ({n})"),"count":n,"fold":true,"open":done_open,"toggle":"page-done","rows":if done_open { done } else { vec![] }})];
-    if m > 0 { sections.push(json!({"id":"older","title":format!("Older ({m})"),"count":if done_open { m } else { 0 },"fold":true,"open":older_open,"toggle":"page-older","rows":if done_open && older_open { older } else { vec![] }})); }
-    json!({"key":p.key,"project":head,"sections":sections,"moveTo":move_targets_from(&all)})
+        with_rows(json!({"id":"running","title":"Running"}), running),
+        with_rows(json!({"id":"needs","title":"Needs you"}), needs),
+        with_rows(json!({"id":"recent","title":"Recent"}), recent),
+        with_rows(json!({"id":"done","title":format!("Done ({n})"),"count":n,"fold":true,"open":done_open,"toggle":"page-done"}), done),
+    ];
+    if m > 0 {
+        sections.push(with_rows(json!({"id":"older","title":format!("Older ({m})"),"count":if done_open { m } else { 0 },"fold":true,"open":older_open,"toggle":"page-older"}), older));
+    }
+    let mut page = json!({"key":p.key});
+    page["project"] = head;
+    page["sections"] = Value::Array(sections);
+    page["moveTo"] = move_targets_from(&all);
+    page
 }
 
 // ---- Ctrl+K ---------------------------------------------------------------------------------------------------------------
