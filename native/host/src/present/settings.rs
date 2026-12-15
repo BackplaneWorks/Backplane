@@ -1326,73 +1326,210 @@ fn voice(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     rows
 }
 
+/// Parse up to 8 `/`-separated `u64` fields on the stack (zero heap allocation).
+#[inline]
+fn parse_n8(v: &str) -> [u64; 8] {
+    let mut out = [0u64; 8];
+    for (i, seg) in v.split('/').take(8).enumerate() {
+        if let Ok(x) = seg.parse::<u64>() {
+            out[i] = x;
+        }
+    }
+    out
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct UsageCacheKey {
+    state_id: crate::state::StateId,
+    state_ptr: usize,
+    usage_rev: u64,
+    settings_len: usize,
+    threads_len: usize,
+    today_day: String,
+}
+
+struct UsageCacheEntry {
+    key: UsageCacheKey,
+    rows: Vec<Value>,
+}
+
+static USAGE_CACHE: std::sync::Mutex<Option<UsageCacheEntry>> = std::sync::Mutex::new(None);
+
 /// Settings > Usage: the thread totals the agents lane counts (`tok.<epoch>.t.<thread>`: "turns/in/cread/cwrite/out/reasoning/cost/costTurns/knownTurns"), added up per provider,
 /// plus spend-insight breakdowns (top threads by spend, by model, today's total, and active plan guardrails) so smaller-plan users can immediately see where tokens went.
 fn usage(st: &State) -> Vec<Value> {
-    use super::tokstats::{human, model_nice, money, num, usd};
-    let ep = format!("{}{}", set(st, "tok.epoch", ""), set(st, "tok.recount", ""));
-    let pre = if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") };
-    let mut per: std::collections::BTreeMap<String, [u64; 7]> = Default::default();
-    let mut by_model: std::collections::BTreeMap<String, (u64, u64, u64, u64)> = Default::default(); // (turns, tokens, cost_nano, cost_turns)
-    let mut threads_rank: Vec<(String, String, u64, u64, u64, u64)> = vec![]; // (title, meta, turns, tokens, cost_nano, cost_turns)
-    let mut today_tot = [0u64; 4]; // (turns, tokens, cost_nano, cost_turns)
+    if st.threads.is_empty() {
+        return vec![row("Tokens and cost", "No turns counted yet.", vec![])];
+    }
     let today_day = crate::state::fam::day_of(crate::hub::now_ms() / 1000);
-    let parse_n = |v: &str| -> Vec<u64> { v.split('/').map(|x| x.parse().unwrap_or(0)).collect() };
-    let mut add = |pv: &str, v: &str| {
-        let n = parse_n(v);
-        if n.first().copied().unwrap_or(0) == 0 { return }
-        let a = per.entry(pv.to_string()).or_default();
-        for (i, k) in [0usize, 1, 2, 3, 4, 6, 7].into_iter().enumerate() { a[i] += n.get(k).copied().unwrap_or(0); }
+    let key = UsageCacheKey {
+        state_id: st.state_id,
+        state_ptr: st as *const State as usize,
+        usage_rev: st.settings_usage_rev,
+        settings_len: st.settings.len(),
+        threads_len: st.threads.len(),
+        today_day: today_day.clone(),
     };
-    for (id, t) in st.threads.iter().filter(|(_, t)| !t.deleted) {
-        let Some(v) = st.settings.get(&format!("{pre}t.{id}")) else { continue };
-        let n = parse_n(v);
-        let turns = n.first().copied().unwrap_or(0);
-        if turns == 0 { continue }
-        let tok: u64 = [1usize, 2, 3, 4].iter().map(|k| n.get(*k).copied().unwrap_or(0)).sum();
-        let cost = n.get(6).copied().unwrap_or(0);
-        let ct = n.get(7).copied().unwrap_or(0);
-        let mix = super::tokstats::mix_lines(st.settings.get(&format!("{pre}tm.{id}")).map(String::as_str).unwrap_or(""));
-        if mix.is_empty() {
-            add(&t.provider, v);
-            let mname = if t.model.is_empty() { if t.provider.is_empty() { "Unknown".into() } else { t.provider.clone() } } else { model_nice(&t.model).0 };
-            let e = by_model.entry(mname).or_default();
-            e.0 += turns; e.1 += tok; e.2 += cost; e.3 += ct;
-        } else {
-            for (pv, mo, tv, _, _) in &mix {
-                add(pv, tv);
-                let mn = parse_n(tv);
-                let mturns = mn.first().copied().unwrap_or(0);
-                let mtok: u64 = [1usize, 2, 3, 4].iter().map(|k| mn.get(*k).copied().unwrap_or(0)).sum();
-                let mcost = mn.get(6).copied().unwrap_or(0);
-                let mct = mn.get(7).copied().unwrap_or(0);
-                let mname = if mo.is_empty() || mo == "default" { super::tokstats::agent_name(pv) } else { model_nice(mo).0 };
-                let e = by_model.entry(mname).or_default();
-                e.0 += mturns; e.1 += mtok; e.2 += mcost; e.3 += mct;
+    if let Ok(guard) = USAGE_CACHE.lock() {
+        if let Some(entry) = guard.as_ref() {
+            if entry.key == key {
+                return entry.rows.clone();
             }
         }
-        if let Some(td) = st.settings.get(&format!("{pre}td.{id}")) {
-            let mut it = td.splitn(3, '|');
-            if it.next() == Some(today_day.as_str()) {
-                let dn = parse_n(it.next().unwrap_or(""));
-                let dt = dn.first().copied().unwrap_or(0);
-                if dt > 0 {
-                    today_tot[0] += dt;
-                    today_tot[1] += [1usize, 2, 3, 4].iter().map(|k| dn.get(*k).copied().unwrap_or(0)).sum::<u64>();
-                    today_tot[2] += dn.get(6).copied().unwrap_or(0);
-                    today_tot[3] += dn.get(7).copied().unwrap_or(0);
+    }
+    let rows = usage_uncached(st, &today_day);
+    if let Ok(mut guard) = USAGE_CACHE.lock() {
+        *guard = Some(UsageCacheEntry { key, rows: rows.clone() });
+    }
+    rows
+}
+
+fn usage_uncached(st: &State, today_day: &str) -> Vec<Value> {
+    use super::tokstats::{human, model_nice, money, num, usd};
+    let ep_a = set(st, "tok.epoch", "");
+    let ep_b = set(st, "tok.recount", "");
+    let mut t_pre = String::with_capacity(8 + ep_a.len() + ep_b.len());
+    let mut tm_pre = String::with_capacity(9 + ep_a.len() + ep_b.len());
+    let mut td_pre = String::with_capacity(9 + ep_a.len() + ep_b.len());
+    t_pre.push_str("tok.");
+    tm_pre.push_str("tok.");
+    td_pre.push_str("tok.");
+    if !ep_a.is_empty() || !ep_b.is_empty() {
+        t_pre.push_str(ep_a); t_pre.push_str(ep_b); t_pre.push('.');
+        tm_pre.push_str(ep_a); tm_pre.push_str(ep_b); tm_pre.push('.');
+        td_pre.push_str(ep_a); td_pre.push_str(ep_b); td_pre.push('.');
+    }
+    t_pre.push_str("t.");
+    tm_pre.push_str("tm.");
+    td_pre.push_str("td.");
+
+    let mut per: std::collections::BTreeMap<String, [u64; 7]> = Default::default();
+    let mut by_model: std::collections::BTreeMap<String, (u64, u64, u64, u64)> = Default::default(); // (turns, tokens, cost_nano, cost_turns)
+    let mut nice_cache: std::collections::HashMap<&str, String> = std::collections::HashMap::with_capacity(16);
+    struct TopEntry<'a> {
+        id: &'a str,
+        thread: &'a crate::state::Thread,
+        title: String,
+        turns: u64,
+        tok: u64,
+        cost: u64,
+        ct: u64,
+    }
+    let mut top5: Vec<TopEntry<'_>> = Vec::with_capacity(6);
+    let mut today_tot = [0u64; 4]; // (turns, tokens, cost_nano, cost_turns)
+
+    let add_per = |per: &mut std::collections::BTreeMap<String, [u64; 7]>, pv: &str, vals: [u64; 7]| {
+        if vals[0] == 0 { return }
+        if let Some(a) = per.get_mut(pv) {
+            for i in 0..7 { a[i] += vals[i]; }
+        } else {
+            per.insert(pv.to_string(), vals);
+        }
+    };
+    let add_model = |by_model: &mut std::collections::BTreeMap<String, (u64, u64, u64, u64)>, name: &str, turns: u64, tok: u64, cost: u64, ct: u64| {
+        if let Some(e) = by_model.get_mut(name) {
+            e.0 += turns; e.1 += tok; e.2 += cost; e.3 += ct;
+        } else {
+            by_model.insert(name.to_string(), (turns, tok, cost, ct));
+        }
+    };
+
+    let mut tm_it = st.settings_prefix(&tm_pre).peekable();
+    let mut td_it = st.settings_prefix(&td_pre).peekable();
+
+    for (k_t, v) in st.settings_prefix(&t_pre) {
+        let id = &k_t[t_pre.len()..];
+        let Some(t) = st.threads.get(id) else { continue };
+        if t.deleted { continue }
+        let n = parse_n8(v);
+        let turns = n[0];
+        if turns == 0 { continue }
+        let tok: u64 = n[1] + n[2] + n[3] + n[4];
+        let cost = n[6];
+        let ct = n[7];
+
+        // Lockstep advance tm_it and td_it (same BTreeMap lexicographical order on `id`)
+        while tm_it.peek().is_some_and(|(k, _)| &k[tm_pre.len()..] < id) {
+            tm_it.next();
+        }
+        let tm_val = if tm_it.peek().is_some_and(|(k, _)| &k[tm_pre.len()..] == id) {
+            tm_it.next().map(|(_, s)| s.as_str())
+        } else {
+            None
+        };
+
+        let mut has_mix = false;
+        if let Some(tm_s) = tm_val {
+            for ml in super::tokstats::mix_iter(tm_s) {
+                has_mix = true;
+                add_per(&mut per, ml.pv, [ml.turns, ml.input, ml.cread, ml.cwrite, ml.output, ml.cost, ml.cost_turns]);
+                let mtok = ml.input + ml.cread + ml.cwrite + ml.output;
+                if ml.mo.is_empty() || ml.mo == "default" {
+                    let mname = super::tokstats::agent_name(ml.pv);
+                    add_model(&mut by_model, &mname, ml.turns, mtok, ml.cost, ml.cost_turns);
+                } else {
+                    let mname = nice_cache.entry(ml.mo).or_insert_with(|| model_nice(ml.mo).0);
+                    add_model(&mut by_model, mname.as_str(), ml.turns, mtok, ml.cost, ml.cost_turns);
                 }
             }
         }
-        let mut tags = vec![];
-        if !t.model.is_empty() { tags.push(model_nice(&t.model).0); } else if !t.provider.is_empty() { tags.push(t.provider.clone()); }
-        let eff = set(st, &format!("effort.{id}"), "");
-        if !eff.is_empty() { tags.push(eff.to_string()); }
-        let spd = set(st, &format!("speed.{id}"), "");
-        if !spd.is_empty() { tags.push(crate::agents::speed::label(spd).to_string()); }
-        let title = if t.title.trim().is_empty() { id.clone() } else { t.title.trim().chars().take(42).collect() };
-        threads_rank.push((title, tags.join("/"), turns, tok, cost, ct));
+        if !has_mix {
+            add_per(&mut per, &t.provider, [turns, n[1], n[2], n[3], n[4], cost, ct]);
+            if t.model.is_empty() {
+                let mname = if t.provider.is_empty() { "Unknown" } else { t.provider.as_str() };
+                add_model(&mut by_model, mname, turns, tok, cost, ct);
+            } else {
+                let mname = nice_cache.entry(t.model.as_str()).or_insert_with(|| model_nice(&t.model).0);
+                add_model(&mut by_model, mname.as_str(), turns, tok, cost, ct);
+            }
+        }
+
+        while td_it.peek().is_some_and(|(k, _)| &k[td_pre.len()..] < id) {
+            td_it.next();
+        }
+        if td_it.peek().is_some_and(|(k, _)| &k[td_pre.len()..] == id) {
+            if let Some((_, td)) = td_it.next() {
+                let mut it = td.splitn(3, '|');
+                if it.next() == Some(today_day) {
+                    let dn = parse_n8(it.next().unwrap_or(""));
+                    if dn[0] > 0 {
+                        today_tot[0] += dn[0];
+                        today_tot[1] += dn[1] + dn[2] + dn[3] + dn[4];
+                        today_tot[2] += dn[6];
+                        today_tot[3] += dn[7];
+                    }
+                }
+            }
+        }
+
+        // Fast-path top-5 tracking: skip title/tags/effort/speed work for threads outside the top 5
+        if top5.len() == 5 {
+            let last = &top5[4];
+            if cost < last.cost || (cost == last.cost && tok < last.tok) {
+                continue;
+            }
+        }
+        let title: String = if t.title.trim().is_empty() {
+            id.to_string()
+        } else {
+            t.title.trim().chars().take(42).collect()
+        };
+        if top5.len() == 5 {
+            let last = &top5[4];
+            if cost == last.cost && tok == last.tok && title >= last.title {
+                continue;
+            }
+        }
+        let pos = top5.iter().position(|e| {
+            cost > e.cost
+                || (cost == e.cost && (tok > e.tok || (tok == e.tok && title < e.title)))
+        }).unwrap_or(top5.len());
+        top5.insert(pos, TopEntry { id, thread: t, title, turns, tok, cost, ct });
+        if top5.len() > 5 {
+            top5.truncate(5);
+        }
     }
+
     let line = |a: &[u64; 7]| format!("{} turn{} · input {} · cache read {} · cache write {} · output {} · {}", num(a[0]), if a[0] == 1 { "" } else { "s" }, num(a[1]), num(a[2]), num(a[3]), num(a[4]), if a[6] == 0 { "cost not reported".to_string() } else { usd(a[5]) });
     if per.is_empty() { return vec![row("Tokens and cost", "No turns counted yet.", vec![])] }
     let mut all = [0u64; 7]; for a in per.values() { for i in 0..7 { all[i] += a[i]; } }
@@ -1413,13 +1550,26 @@ fn usage(st: &State) -> Vec<Value> {
         }).collect();
         v.push(row("By model", &summary.join(" | "), vec![]));
     }
-    if !threads_rank.is_empty() {
-        threads_rank.sort_by(|a, b| b.4.cmp(&a.4).then(b.3.cmp(&a.3)).then(a.0.cmp(&b.0)));
-        let top: Vec<String> = threads_rank.into_iter().take(5).map(|(title, meta, tr, tk, c, ct)| {
-            let pct = if total_tok > 0 { format!(" ({}%)", tk * 100 / total_tok) } else { String::new() };
+    if !top5.is_empty() {
+        let mut kbuf = String::with_capacity(48);
+        let top: Vec<String> = top5.into_iter().map(|e| {
+            let mut tags: Vec<String> = Vec::with_capacity(3);
+            if !e.thread.model.is_empty() {
+                tags.push(model_nice(&e.thread.model).0);
+            } else if !e.thread.provider.is_empty() {
+                tags.push(e.thread.provider.clone());
+            }
+            kbuf.clear(); kbuf.push_str("effort."); kbuf.push_str(e.id);
+            let eff = set(st, &kbuf, "");
+            if !eff.is_empty() { tags.push(eff.to_string()); }
+            kbuf.clear(); kbuf.push_str("speed."); kbuf.push_str(e.id);
+            let spd = set(st, &kbuf, "");
+            if !spd.is_empty() { tags.push(crate::agents::speed::label(spd).to_string()); }
+            let meta = tags.join("/");
+            let pct = if total_tok > 0 { format!(" ({}%)", e.tok * 100 / total_tok) } else { String::new() };
             let m = if meta.is_empty() { String::new() } else { format!(" [{meta}]") };
-            let cs = if ct == 0 { String::new() } else { format!(" · {}", money(c)) };
-            format!("{title}{m}{pct}: {} turn{} · {} tok{cs}", num(tr), if tr == 1 { "" } else { "s" }, human(tk))
+            let cs = if e.ct == 0 { String::new() } else { format!(" · {}", money(e.cost)) };
+            format!("{}{m}{pct}: {} turn{} · {} tok{cs}", e.title, num(e.turns), if e.turns == 1 { "" } else { "s" }, human(e.tok))
         }).collect();
         v.push(row("Top threads by spend", &top.join(" | "), vec![]));
     }
@@ -3288,5 +3438,165 @@ mod tests {
         let msg_all: Value = serde_json::from_str(out_all.cmds[0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(msg_all["m"], "fleet.update.start");
         assert_eq!(msg_all["p"], json!({}));
+    }
+
+    #[test] fn usage_cache_and_optimized_parity_and_invalidation() {
+        // Verify state/mod.rs guardrail key literals stay in sync with agents::{quota,budget} constants
+        assert_eq!(crate::agents::quota::FIVE_HOUR_KEY, "quota.stop.five_hour_pct");
+        assert_eq!(crate::agents::quota::WEEKLY_KEY, "quota.stop.weekly_pct");
+        assert_eq!(crate::agents::budget::DEFAULT_KEY, "task.budget.default_usd");
+
+        let mut s = State::new();
+        let today = crate::state::fam::day_of(crate::hub::now_ms() / 1000);
+        for i in 0..12usize {
+            let tid = format!("t{i:02}");
+            s.apply(&json!({"$": "ThreadCreated", "id": tid, "project": "p1", "title": if i == 3 { "".to_string() } else { format!("Thread {i:02} with a very long title that exceeds forty-two characters easily") }, "at": 100 + i as u64}));
+            s.apply(&json!({"$": "ProviderSet", "id": tid, "provider": if i % 2 == 0 { "claude" } else { "codex" }, "model": if i % 3 == 0 { "claude-opus-4-6" } else { "" }, "at": 100 + i as u64}));
+            s.apply(&json!({"$": "SettingSet", "key": format!("tok.t.{tid}"), "value": format!("{}/{}/5000/1000/2000/0/{}/{}/{}", i + 1, 1000 * (i + 1), (i as u64 + 1) * 10_000_000, i + 1, i + 1), "at": 200}));
+            if i % 3 == 1 {
+                s.apply(&json!({"$": "SettingSet", "key": format!("tok.tm.{tid}"), "value": format!("claude|claude-sonnet-4-5\t{}/1000/2000/500/500/0/{}/{}/{}/0/0\ncodex|default\t1/500/0/0/200/0/1000000/1/1/0/0", i + 1, (i as u64 + 1) * 4_000_000, i + 1, i + 1), "at": 201}));
+            }
+            if i % 4 == 0 {
+                s.apply(&json!({"$": "SettingSet", "key": format!("tok.td.{tid}"), "value": format!("{today}|2/4000/1000/500/500/0/5000000/2/2"), "at": 202}));
+            }
+            if i % 2 == 0 {
+                s.apply(&json!({"$": "SettingSet", "key": format!("effort.{tid}"), "value": "high", "at": 203}));
+            }
+            if i % 5 == 0 {
+                s.apply(&json!({"$": "SettingSet", "key": format!("speed.{tid}"), "value": "fast", "at": 204}));
+            }
+        }
+        // Deleted thread must be excluded
+        s.apply(&json!({"$": "ThreadDeleted", "id": "t11", "at": 210}));
+
+        // Reference uncached calculation matching the original algorithm
+        let ref_usage = |st: &State| -> Vec<Value> {
+            use super::super::tokstats::{human, model_nice, money, num, usd};
+            let ep = format!("{}{}", set(st, "tok.epoch", ""), set(st, "tok.recount", ""));
+            let pre = if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") };
+            let mut per: std::collections::BTreeMap<String, [u64; 7]> = Default::default();
+            let mut by_model: std::collections::BTreeMap<String, (u64, u64, u64, u64)> = Default::default();
+            let mut threads_rank: Vec<(String, String, u64, u64, u64, u64)> = vec![];
+            let mut today_tot = [0u64; 4];
+            let parse_n = |v: &str| -> Vec<u64> { v.split('/').map(|x| x.parse().unwrap_or(0)).collect() };
+            let mut add = |pv: &str, v: &str| {
+                let n = parse_n(v);
+                if n.first().copied().unwrap_or(0) == 0 { return }
+                let a = per.entry(pv.to_string()).or_default();
+                for (i, k) in [0usize, 1, 2, 3, 4, 6, 7].into_iter().enumerate() { a[i] += n.get(k).copied().unwrap_or(0); }
+            };
+            for (id, t) in st.threads.iter().filter(|(_, t)| !t.deleted) {
+                let Some(v) = st.settings.get(&format!("{pre}t.{id}")) else { continue };
+                let n = parse_n(v);
+                let turns = n.first().copied().unwrap_or(0);
+                if turns == 0 { continue }
+                let tok: u64 = [1usize, 2, 3, 4].iter().map(|k| n.get(*k).copied().unwrap_or(0)).sum();
+                let cost = n.get(6).copied().unwrap_or(0);
+                let ct = n.get(7).copied().unwrap_or(0);
+                let mix = super::super::tokstats::mix_lines(st.settings.get(&format!("{pre}tm.{id}")).map(String::as_str).unwrap_or(""));
+                if mix.is_empty() {
+                    add(&t.provider, v);
+                    let mname = if t.model.is_empty() { if t.provider.is_empty() { "Unknown".into() } else { t.provider.clone() } } else { model_nice(&t.model).0 };
+                    let e = by_model.entry(mname).or_default();
+                    e.0 += turns; e.1 += tok; e.2 += cost; e.3 += ct;
+                } else {
+                    for (pv, mo, tv, _, _) in &mix {
+                        add(pv, tv);
+                        let mn = parse_n(tv);
+                        let mturns = mn.first().copied().unwrap_or(0);
+                        let mtok: u64 = [1usize, 2, 3, 4].iter().map(|k| mn.get(*k).copied().unwrap_or(0)).sum();
+                        let mcost = mn.get(6).copied().unwrap_or(0);
+                        let mct = mn.get(7).copied().unwrap_or(0);
+                        let mname = if mo.is_empty() || mo == "default" { super::super::tokstats::agent_name(pv) } else { model_nice(mo).0 };
+                        let e = by_model.entry(mname).or_default();
+                        e.0 += mturns; e.1 += mtok; e.2 += mcost; e.3 += mct;
+                    }
+                }
+                if let Some(td) = st.settings.get(&format!("{pre}td.{id}")) {
+                    let mut it = td.splitn(3, '|');
+                    if it.next() == Some(today.as_str()) {
+                        let dn = parse_n(it.next().unwrap_or(""));
+                        if dn.first().copied().unwrap_or(0) > 0 {
+                            today_tot[0] += dn[0];
+                            today_tot[1] += [1usize, 2, 3, 4].iter().map(|k| dn.get(*k).copied().unwrap_or(0)).sum::<u64>();
+                            today_tot[2] += dn.get(6).copied().unwrap_or(0);
+                            today_tot[3] += dn.get(7).copied().unwrap_or(0);
+                        }
+                    }
+                }
+                let mut tags = vec![];
+                if !t.model.is_empty() { tags.push(model_nice(&t.model).0); } else if !t.provider.is_empty() { tags.push(t.provider.clone()); }
+                let eff = set(st, &format!("effort.{id}"), "");
+                if !eff.is_empty() { tags.push(eff.to_string()); }
+                let spd = set(st, &format!("speed.{id}"), "");
+                if !spd.is_empty() { tags.push(crate::agents::speed::label(spd).to_string()); }
+                let title = if t.title.trim().is_empty() { id.clone() } else { t.title.trim().chars().take(42).collect() };
+                threads_rank.push((title, tags.join("/"), turns, tok, cost, ct));
+            }
+            let line = |a: &[u64; 7]| format!("{} turn{} · input {} · cache read {} · cache write {} · output {} · {}", num(a[0]), if a[0] == 1 { "" } else { "s" }, num(a[1]), num(a[2]), num(a[3]), num(a[4]), if a[6] == 0 { "cost not reported".to_string() } else { usd(a[5]) });
+            if per.is_empty() { return vec![row("Tokens and cost", "No turns counted yet.", vec![])] }
+            let mut all = [0u64; 7]; for a in per.values() { for i in 0..7 { all[i] += a[i]; } }
+            let total_tok = all[1] + all[2] + all[3] + all[4];
+            let mut v: Vec<Value> = per.iter().map(|(p, a)| row(if p.is_empty() { "Unknown provider" } else { p }, &line(a), vec![])).collect();
+            v.push(row("All threads", &line(&all), vec![]));
+            if today_tot[0] > 0 {
+                let c = if today_tot[3] == 0 { "cost not reported".to_string() } else { money(today_tot[2]) };
+                v.push(row("Today", &format!("{} turn{} · {} tokens · {c}", num(today_tot[0]), if today_tot[0] == 1 { "" } else { "s" }, human(today_tot[1])), vec![]));
+            }
+            if !by_model.is_empty() {
+                let mut ms: Vec<(String, u64, u64, u64, u64)> = by_model.into_iter().map(|(m, (tr, tk, c, ct))| (m, tr, tk, c, ct)).collect();
+                ms.sort_by(|a, b| b.3.cmp(&a.3).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)));
+                let summary: Vec<String> = ms.into_iter().take(5).map(|(m, tr, tk, c, ct)| {
+                    let pct = if total_tok > 0 { format!(" ({}%)", tk * 100 / total_tok) } else { String::new() };
+                    let cs = if ct == 0 { String::new() } else { format!(" · {}", money(c)) };
+                    format!("{m}{pct}: {} turn{} · {} tok{cs}", num(tr), if tr == 1 { "" } else { "s" }, human(tk))
+                }).collect();
+                v.push(row("By model", &summary.join(" | "), vec![]));
+            }
+            if !threads_rank.is_empty() {
+                threads_rank.sort_by(|a, b| b.4.cmp(&a.4).then(b.3.cmp(&a.3)).then(a.0.cmp(&b.0)));
+                let top: Vec<String> = threads_rank.into_iter().take(5).map(|(title, meta, tr, tk, c, ct)| {
+                    let pct = if total_tok > 0 { format!(" ({}%)", tk * 100 / total_tok) } else { String::new() };
+                    let m = if meta.is_empty() { String::new() } else { format!(" [{meta}]") };
+                    let cs = if ct == 0 { String::new() } else { format!(" · {}", money(c)) };
+                    format!("{title}{m}{pct}: {} turn{} · {} tok{cs}", num(tr), if tr == 1 { "" } else { "s" }, human(tk))
+                }).collect();
+                v.push(row("Top threads by spend", &top.join(" | "), vec![]));
+            }
+            let q5 = crate::agents::quota::parse_pct(set(st, crate::agents::quota::FIVE_HOUR_KEY, "")).ok().flatten();
+            let qw = crate::agents::quota::parse_pct(set(st, crate::agents::quota::WEEKLY_KEY, "")).ok().flatten();
+            let bdg = crate::agents::budget::parse_usd_nano(set(st, crate::agents::budget::DEFAULT_KEY, ""));
+            let q_s = match (q5, qw) { (Some(a), Some(b)) => format!("5-hour {a}%, weekly {b}%"), (Some(a), None) => format!("5-hour {a}%"), (None, Some(b)) => format!("weekly {b}%"), (None, None) => "off".into() };
+            let b_s = bdg.map(crate::agents::budget::format_cap).unwrap_or_else(|| "off".into());
+            let g_note = if q5.is_none() && qw.is_none() && bdg.is_none() {
+                "Quota stop: off · Task budget: off. Set thresholds in Settings > Threads and git to pause unattended runs before draining your plan.".to_string()
+            } else {
+                format!("Quota stop: {q_s} · Default task budget: {b_s}.")
+            };
+            v.push(row("Plan guardrails", &g_note, vec![]));
+            v
+        };
+
+        let expected0 = ref_usage(&s);
+        let got_miss = usage(&s);
+        let got_hit = usage(&s);
+        assert_eq!(got_miss, expected0, "optimized usage miss must match reference");
+        assert_eq!(got_hit, expected0, "cached usage hit must match reference");
+
+        // Non-usage settings must NOT bump settings_usage_rev
+        let rev0 = s.settings_usage_rev;
+        s.apply(&json!({"$": "SettingSet", "key": "ui.theme", "value": "dark", "at": 220}));
+        s.apply(&json!({"$": "SettingSet", "key": "told.x.t00", "value": "1", "at": 221}));
+        assert_eq!(s.settings_usage_rev, rev0, "unrelated settings must not invalidate usage cache");
+
+        // Quota/budget/rename/tok mutations MUST invalidate and match reference
+        s.apply(&json!({"$": "SettingSet", "key": crate::agents::quota::FIVE_HOUR_KEY, "value": "75", "at": 230}));
+        assert_ne!(s.settings_usage_rev, rev0);
+        assert_eq!(usage(&s), ref_usage(&s), "quota change must invalidate usage cache");
+
+        let rev1 = s.settings_usage_rev;
+        s.apply(&json!({"$": "ThreadRenamed", "id": "t10", "title": "Renamed Top Thread", "at": 231}));
+        assert_ne!(s.settings_usage_rev, rev1);
+        assert_eq!(usage(&s), ref_usage(&s), "thread rename must invalidate usage cache");
     }
 }

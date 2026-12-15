@@ -158,31 +158,46 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
     let mut by: Vec<(String, Vec<Copy<'a>>)> = Vec::with_capacity(est_projs);
     let mut slot: HashMap<String, usize> = HashMap::with_capacity(est_projs);
     let mut put = |key: String, c: Copy<'a>| { let i = *slot.entry(key.clone()).or_insert_with(|| { by.push((key, vec![])); by.len() - 1 }); by[i].1.push(c) };
-    // Group live threads by project in a single O(T) pass per State instead of scanning all threads twice per project (O(P * T)).
-    let index_threads = |s: &'a State| -> HashMap<&'a str, (u64, Vec<(&'a String, &'a crate::state::Thread)>)> {
-        let mut by_p: HashMap<&'a str, (u64, Vec<(&'a String, &'a crate::state::Thread)>)> = HashMap::with_capacity(s.projects.len());
+    // Group live threads directly into pre-sized `Vec<MergedThread>` in a single O(T) pass per State
+    // (using `pebble.project_threads` lengths to avoid Vec reallocations and moving them directly into `MergedProject`).
+    let index_threads = |s: &'a State, machine: &str| -> HashMap<&'a str, (u64, Vec<MergedThread<'a>>)> {
+        let mut by_p: HashMap<&'a str, (u64, Vec<MergedThread<'a>>)> = HashMap::with_capacity(s.projects.len());
         for (pid, p) in &s.projects {
             if p.removed || pid.as_str() == crate::sidebar::SCRATCH || crate::sidebar::is_chats(pid)
                 || pid.rsplit_once('~').is_some_and(|(_, r)| r == crate::sidebar::SCRATCH)
             {
                 continue;
             }
-            by_p.insert(pid.as_str(), (0, Vec::new()));
+            let cap = s.pebble.project_threads(pid).map_or(0, |hs| hs.len());
+            by_p.insert(pid.as_str(), (0, Vec::with_capacity(cap)));
         }
+        let has_runs = !s.runs.is_empty();
+        let is_local = machine.is_empty();
         for (tid, t) in &s.threads {
             if t.deleted { continue }
             if let Some(e) = by_p.get_mut(t.project.as_str()) {
-                if s.run_hidden(tid) { continue }
+                if s.run_hidden_fast(tid, has_runs) { continue }
                 let act = t.activity.max(t.created);
                 if act > e.0 { e.0 = act; }
-                e.1.push((tid, t));
+                let m = if is_local { Cow::Borrowed("") } else { Cow::Owned(machine.to_string()) };
+                e.1.push(MergedThread {
+                    machine: m,
+                    id: Cow::Borrowed(tid.as_str()),
+                    title: Cow::Borrowed(t.title.as_str()),
+                    activity: act,
+                    pinned: t.pinned,
+                    archived: t.archived,
+                    src: Some(s),
+                    thread: Some(t),
+                    status: Cow::Borrowed(""),
+                });
             }
         }
         by_p
     };
-    let mut state_threads: HashMap<usize, HashMap<&'a str, (u64, Vec<(&'a String, &'a crate::state::Thread)>)>> = HashMap::with_capacity(1 + far.len());
-    state_threads.insert(st as *const State as usize, index_threads(st));
-    for (_, f) in far { state_threads.entry(*f as *const State as usize).or_insert_with(|| index_threads(f)); }
+    let mut state_threads: HashMap<usize, HashMap<&'a str, (u64, Vec<MergedThread<'a>>)>> = HashMap::with_capacity(1 + far.len());
+    state_threads.insert(st as *const State as usize, index_threads(st, ""));
+    for (m, f) in far { state_threads.entry(*f as *const State as usize).or_insert_with(|| index_threads(f, m)); }
     let live_act = |s: &State, id: &str, created: u64| state_threads.get(&(s as *const State as usize)).and_then(|m| m.get(id)).map_or(created, |(a, _)| *a);
     // Pre-scan sparse `project.{link,pick,color,icon}.*` settings for local `st` via `settings_prefix`
     // to avoid 4 * P 100k-entry BTreeMap lookups on every `JoinKey` miss.
@@ -275,18 +290,19 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
             None => { let c = crate::present::badge::color_eff("", "", &key).to_string(); (crate::present::badge::icon_eff("", "", &name), c.clone(), crate::present::badge::css_of(&c)) }
         };
         let mut machines = Vec::with_capacity(cs.len()); let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(cs.len());
-        let cap: usize = cs.iter().filter_map(|c| c.st.and_then(|s| state_threads.get(&(s as *const State as usize)).and_then(|m| m.get(c.id.as_str())).map(|(_, l)| l.len()))).sum();
-        let mut threads = Vec::with_capacity(cap);
+        let mut threads: Vec<MergedThread<'a>> = Vec::new();
         for c in &cs {
             if seen.insert(c.machine.as_str()) {
                 let state = if c.machine.is_empty() { "here" } else if c.st.is_none() { "off" } else if away(&c.machine) { "away" } else { "on" };
                 machines.push(chip(&c.machine, here, state));
             }
             if let Some(s) = c.st {
-                if let Some((_, list)) = state_threads.get(&(s as *const State as usize)).and_then(|m| m.get(c.id.as_str())) {
-                    for (tid, t) in list {
-                        let machine = if c.machine.is_empty() { Cow::Borrowed("") } else { Cow::Owned(c.machine.clone()) };
-                        threads.push(MergedThread { machine, id: Cow::Borrowed(tid.as_str()), title: Cow::Borrowed(t.title.as_str()), activity: t.activity.max(t.created), pinned: t.pinned, archived: t.archived, src: Some(s), thread: Some(*t), status: Cow::Borrowed("") });
+                if let Some((_, list)) = state_threads.get_mut(&(s as *const State as usize)).and_then(|m| m.get_mut(c.id.as_str())) {
+                    if threads.is_empty() {
+                        threads = std::mem::take(list);
+                    } else {
+                        threads.reserve(list.len());
+                        threads.append(list);
                     }
                 }
             }
@@ -367,8 +383,8 @@ impl CachedMerged {
             if std::ptr::eq(s, st) { return Some(0); }
             far.iter().position(|(_, f)| std::ptr::eq(*f, s)).map(|i| (i + 1) as u16)
         };
-        let arena_cap: usize = list.iter().flat_map(|p| p.threads.iter()).map(|t| t.id.len() + if t.src.is_none() { t.title.len() } else { 0 }).sum();
-        let mut id_arena = String::with_capacity(arena_cap);
+        let total_threads: usize = list.iter().map(|p| p.threads.len()).sum();
+        let mut id_arena = String::with_capacity(total_threads.saturating_mul(20));
         let mut machines_table: Vec<String> = vec![String::new()];
         let mut status_table: Vec<String> = vec![String::new()];
         let intern = |table: &mut Vec<String>, s: &str| -> u16 {
@@ -385,11 +401,28 @@ impl CachedMerged {
             let mut max_th = 0u64;
             let mut all_local = true;
             for t in &p.threads {
-                let state_idx = t.src.and_then(&state_idx_of);
                 let id_str = t.id.as_ref();
                 let id_off = id_arena.len() as u32;
                 let id_len = id_str.len().min(u16::MAX as usize) as u16;
                 id_arena.push_str(&id_str[..id_len as usize]);
+                if t.activity > max_th { max_th = t.activity; }
+                // Fast path for local live threads (99%+ of threads on single-machine hubs)
+                if t.src.is_some_and(|s| std::ptr::eq(s, st)) && t.machine.is_empty() && t.status.is_empty() {
+                    threads.push(CachedMergedThread {
+                        state_idx: Some(0),
+                        machine_idx: 0,
+                        status_idx: 0,
+                        id_off,
+                        id_len,
+                        title_off: 0,
+                        title_len: 0,
+                        activity: t.activity,
+                        pinned: t.pinned,
+                        archived: t.archived,
+                    });
+                    continue;
+                }
+                let state_idx = t.src.and_then(&state_idx_of);
                 let (title_off, title_len) = if state_idx.is_some() {
                     (0, 0)
                 } else {
@@ -404,7 +437,6 @@ impl CachedMerged {
                 if state_idx != Some(0) || machine_idx != 0 || status_idx != 0 {
                     all_local = false;
                 }
-                if t.activity > max_th { max_th = t.activity; }
                 threads.push(CachedMergedThread {
                     state_idx,
                     machine_idx,
@@ -567,15 +599,49 @@ pub struct Join { pub far: HashMap<String, String>, pub rows: HashMap<String, Va
 pub fn join_of(list: &[MergedProject], far_order: &[String]) -> Join {
     let (mut far, mut rows) = (HashMap::new(), HashMap::with_capacity(list.len()));
     let rank = |m: &str| far_order.iter().position(|n| n == m).unwrap_or(usize::MAX);
+    let pair_obj = |m: &str, i: &str| -> Value {
+        let mut o = serde_json::Map::with_capacity(2);
+        o.insert("machine".into(), Value::String(m.to_string()));
+        o.insert("id".into(), Value::String(i.to_string()));
+        Value::Object(o)
+    };
     for p in list {
+        // Fast path: single local copy (common case on single-machine hubs)
+        if p.ids.len() == 1 && p.ids[0].0.is_empty() {
+            let id = &p.ids[0].1;
+            let mut off = serde_json::Map::with_capacity(2);
+            off.insert("copies".into(), Value::Array(Vec::new()));
+            off.insert("threads".into(), Value::Array(Vec::new()));
+            let mut row = serde_json::Map::with_capacity(7);
+            row.insert("key".into(), Value::String(p.key.clone()));
+            row.insert("name".into(), Value::String(p.name.clone()));
+            row.insert("origin".into(), Value::String(p.origin.clone()));
+            row.insert("machineChips".into(), Value::Array((*p.machines).clone()));
+            row.insert("default".into(), pair_obj("", id));
+            row.insert("ids".into(), Value::Array(vec![pair_obj("", id)]));
+            row.insert("off".into(), Value::Object(off));
+            rows.insert(id.clone(), Value::Object(row));
+            continue;
+        }
         let live: Vec<&(String, String)> = p.ids.iter().filter(|(m, _)| m.is_empty() || far_order.iter().any(|n| n == m)).collect();
         let Some(owner) = live.iter().min_by(|a, b| (!a.0.is_empty(), rank(&a.0), &a.1).cmp(&(!b.0.is_empty(), rank(&b.0), &b.1))).map(|x| x.1.clone()) else { continue };
         for (_, id) in &live { if *id != owner { far.insert(id.clone(), owner.clone()); } }
-        let off_ids: Vec<Value> = if live.len() == p.ids.len() { vec![] } else { p.ids.iter().filter(|c| !live.contains(c)).map(|(m, i)| json!({"machine":m,"id":i})).collect() };
+        let off_ids: Vec<Value> = if live.len() == p.ids.len() { vec![] } else { p.ids.iter().filter(|c| !live.contains(c)).map(|(m, i)| pair_obj(m, i)).collect() };
         let off_threads: Vec<Value> = if off_ids.is_empty() { vec![] } else { p.threads.iter().filter(|t| t.src.is_none()).map(|t| json!({"machine":t.machine,"id":t.id,"title":t.title,"status":t.status,"activity":t.activity,"pinned":t.pinned})).collect() };
         // where new work on it runs by default (D6): this machine's copy, else the most recently active live machine's (`ids` is in that order)
-        let default = live.first().map(|(m, i)| json!({"machine":m,"id":i})).unwrap_or(Value::Null);
-        rows.insert(owner, json!({"key":p.key,"name":p.name,"origin":p.origin,"machineChips":&*p.machines,"default":default,"ids":live.iter().map(|(m, i)| json!({"machine":m,"id":i})).collect::<Vec<_>>(),"off":{"copies":off_ids,"threads":off_threads}}));
+        let default = live.first().map(|(m, i)| pair_obj(m, i)).unwrap_or(Value::Null);
+        let mut off = serde_json::Map::with_capacity(2);
+        off.insert("copies".into(), Value::Array(off_ids));
+        off.insert("threads".into(), Value::Array(off_threads));
+        let mut row = serde_json::Map::with_capacity(7);
+        row.insert("key".into(), Value::String(p.key.clone()));
+        row.insert("name".into(), Value::String(p.name.clone()));
+        row.insert("origin".into(), Value::String(p.origin.clone()));
+        row.insert("machineChips".into(), Value::Array((*p.machines).clone()));
+        row.insert("default".into(), default);
+        row.insert("ids".into(), Value::Array(live.iter().map(|(m, i)| pair_obj(m, i)).collect()));
+        row.insert("off".into(), Value::Object(off));
+        rows.insert(owner, Value::Object(row));
     }
     Join { far, rows }
 }
