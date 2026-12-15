@@ -278,6 +278,15 @@ impl Agents {
         for op in a["ops"].as_array().into_iter().flatten() {
             if let Some(why) = crate::files::kicad::ipc::approval_refused(&kedit::full_type(op["ipc"]["type"].as_str().unwrap_or("")), &op["ipc"]["message"]) { return fail(&why) }
         }
+        // P1-6: pure local schema/op-shape validation runs across the entire ops array BEFORE
+        // `kicad_create` writes any new files to disk or any KiCad IPC command is sent.
+        if !no_ops && (path.ends_with(".kicad_pcb") || path.ends_with(".kicad_sch")) {
+            if let Some(ops) = a["ops"].as_array() {
+                if let Err(e) = kedit::batch::validate_ops(ops, path.ends_with(".kicad_pcb"), path) {
+                    return fail(&e);
+                }
+            }
+        }
         // the person is at work in this KiCad: a change waits for the agent to have seen what they are doing, as after a kicad_ipc read's `person`
         let pro_for_gate = crate::files::kicad::ipc::pro_of(path);
         let person_dirty = crate::files::kicad::embed::unsaved_update(&pro_for_gate, |u| u).person;
@@ -314,7 +323,7 @@ impl Agents {
         // which KiCad served this call's requests, counted as they are sent (ipc::SERVED, this call's own)
         use crate::files::kicad::ipc::{Served, SERVED};
         let (r, served) = SERVED.scope(std::cell::RefCell::new(Served::default()), async {
-            let r = kedit::run_with_timeouts(&via, path, a, kedit::Timeouts::from_env(), Some(&spill_dir)).await;
+            let r = kedit::run_with_timeouts_err(&via, path, a, kedit::Timeouts::from_env(), Some(&spill_dir)).await;
             (r, SERVED.with(|s| s.borrow().word()))
         }).await;
         if kedit::writes(&a["ops"]) {
@@ -357,8 +366,14 @@ impl Agents {
             }
             // the new files stay (KiCad may have them open): the next call edits them, and must not ask for them again
             Err(e) if !created.is_empty() => { self.design_record_note(thread, "save", "").await;
-                (false, json!({"error": format!("{e} This call created {} ({} there now, with nothing the ops did not save): send the ops again without create.", names(&created).join(" and "), if created.len() == 1 { "it is" } else { "they are" }), "created": created, "served_by": served})) }
-            Err(e) => (false, json!({"error": e, "served_by": served})),
+                let mut out = json!({"error": format!("{} This call created {} ({} there now, with nothing the ops did not save): send the ops again without create.", e.message, names(&created).join(" and "), if created.len() == 1 { "it is" } else { "they are" }), "created": created, "served_by": served});
+                e.attach_to_json(&mut out);
+                (false, out) }
+            Err(e) => {
+                let mut out = json!({"error": e.message, "served_by": served});
+                e.attach_to_json(&mut out);
+                (false, out)
+            }
         }
     }
     /// What `kicad_edit`'s `create` would write for `path` (kicad/knew.rs): the new board or root schematic, and the project file when its
