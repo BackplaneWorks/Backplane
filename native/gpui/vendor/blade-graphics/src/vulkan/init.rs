@@ -776,6 +776,13 @@ impl super::Context {
     }
 
     pub(super) fn set_object_name<T: vk::Handle>(&self, object: T, name: &str) {
+        // Only emit VK_EXT_debug_utils object names when capture is enabled (matching
+        // cmd_begin/end_debug_utils_label): in Khronos Vulkan-Loader, vkSetDebugUtilsObjectNameEXT
+        // walks the process-global loader.instances list via loader_get_icd_and_device, which races
+        // with concurrent vkEnumeratePhysicalDevices on another thread (e.g. solid_gpu::prewarm).
+        if self.device.command_scope.is_none() {
+            return;
+        }
         let name_cstr = ffi::CString::new(name).unwrap();
         let name_info = vk::DebugUtilsObjectNameInfoEXT::default()
             .object_handle(object)
