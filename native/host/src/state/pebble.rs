@@ -113,6 +113,13 @@ pub struct ThreadSigilHit<'a> {
     pub duplicate_slug: bool,
 }
 
+/// Thread bit change reported by `PebbleIndex::on_setting` so `State` can sync `Thread::pebble_bits` with zero extra allocations.
+pub enum BitSync<'a> {
+    None,
+    One(&'a str, u16, bool),
+    Secret { old: Option<String>, new: Option<String> },
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct PebbleIndex {
     // --- O(1) secondary indexes for tasks, asks, bots, projects ---
@@ -660,7 +667,8 @@ impl PebbleIndex {
         }
     }
 
-    pub fn on_task(&mut self, task_id: &str, parent: &str, child: &str, terminal: bool) {
+    pub fn on_task(&mut self, task_id: &str, parent: &str, child: &str, terminal: bool) -> Option<(String, String)> {
+        let mut old_pair: Option<(String, String)> = None;
         if let Some((old_p, old_c, old_term)) = self.task_meta.remove(task_id) {
             if let Some((tot, act)) = self.tasks_by_parent.get_mut(&old_p) {
                 *tot = tot.saturating_sub(1);
@@ -711,6 +719,7 @@ impl PebbleIndex {
                     }
                 }
             }
+            old_pair = Some((old_p, old_c));
         }
         self.task_meta.insert(task_id.to_string(), (parent.to_string(), child.to_string(), terminal));
         if !parent.is_empty() {
@@ -736,12 +745,14 @@ impl PebbleIndex {
                 .or_default()
                 .insert(task_id.to_string(), parent.to_string());
         }
+        old_pair
     }
 
-    pub fn on_ask_opened(&mut self, ask_id: &str, thread: &str) {
+    pub fn on_ask_opened(&mut self, ask_id: &str, thread: &str) -> Option<String> {
+        let mut replaced: Option<String> = None;
         if let Some(old_th) = self.open_ask_by_id.insert(ask_id.to_string(), thread.to_string()) {
             if old_th == thread {
-                return;
+                return None;
             }
             if let Some(c) = self.open_asks_by_thread.get_mut(&old_th) {
                 *c = c.saturating_sub(1);
@@ -749,13 +760,15 @@ impl PebbleIndex {
                     self.open_asks_by_thread.remove(&old_th);
                 }
             }
+            replaced = Some(old_th);
         }
         if !thread.is_empty() {
             *self.open_asks_by_thread.entry(thread.to_string()).or_default() += 1;
         }
+        replaced
     }
 
-    pub fn on_ask_closed(&mut self, ask_id: &str) {
+    pub fn on_ask_closed(&mut self, ask_id: &str) -> Option<String> {
         if let Some(th) = self.open_ask_by_id.remove(ask_id) {
             if let Some(c) = self.open_asks_by_thread.get_mut(&th) {
                 *c = c.saturating_sub(1);
@@ -763,10 +776,12 @@ impl PebbleIndex {
                     self.open_asks_by_thread.remove(&th);
                 }
             }
+            return Some(th);
         }
+        None
     }
 
-    pub fn on_setting(&mut self, k: &str, v: &str) {
+    pub fn on_setting<'a>(&mut self, k: &'a str, v: &str) -> BitSync<'a> {
         if let Some(id) = k.strip_prefix("summary.") {
             let trimmed = v.trim();
             if trimmed.is_empty() {
@@ -774,19 +789,21 @@ impl PebbleIndex {
             } else {
                 self.summaries.insert(id.to_string(), trimmed.to_string());
             }
-            return;
+            return BitSync::None;
         }
         if let Some(id) = k.strip_prefix("auth.wait.") {
-            if v.is_empty() { self.auth_wait.remove(id); } else { self.auth_wait.insert(id.to_string()); }
-            return;
+            let on = !v.is_empty();
+            if on { self.auth_wait.insert(id.to_string()); } else { self.auth_wait.remove(id); }
+            return BitSync::One(id, super::PB_AUTH_WAIT, on);
         }
         if let Some(id) = k.strip_prefix("order.wait.") {
-            if v.is_empty() { self.order_wait.remove(id); } else { self.order_wait.insert(id.to_string()); }
-            return;
+            let on = !v.is_empty();
+            if on { self.order_wait.insert(id.to_string()); } else { self.order_wait.remove(id); }
+            return BitSync::One(id, super::PB_ORDER_WAIT, on);
         }
         if let Some(id) = k.strip_prefix("order.state.") {
             if v.is_empty() { self.order_state.remove(id); } else { self.order_state.insert(id.to_string(), v.to_string()); }
-            return;
+            return BitSync::None;
         }
         if let Some(child) = k.strip_prefix("thread.parent.") {
             if let Some(old_parent) = self.thread_parent.remove(child) {
@@ -801,7 +818,7 @@ impl PebbleIndex {
                 self.thread_parent.insert(child.to_string(), v.to_string());
                 self.thread_children.entry(v.to_string()).or_default().insert(child.to_string());
             }
-            return;
+            return BitSync::None;
         }
         if let Some(tid) = k.strip_prefix("liveness.") {
             let is_stalled = v.contains("true")
@@ -814,7 +831,7 @@ impl PebbleIndex {
             } else {
                 self.stalled_threads.remove(tid);
             }
-            return;
+            return BitSync::None;
         }
         if let Some(child) = k.strip_prefix("launch.") {
             if let Some(old_by) = self.launch_parent.remove(child) {
@@ -830,80 +847,91 @@ impl PebbleIndex {
                 self.launch_parent.insert(child.to_string(), by.to_string());
                 self.launch_children.entry(by.to_string()).or_default().insert(child.to_string());
             }
-            return;
+            return BitSync::None;
         }
         if let Some(id) = k.strip_prefix("provider.resume.") {
-            if v.is_empty() { self.provider_resume.remove(id); } else { self.provider_resume.insert(id.to_string()); }
-            return;
+            let on = !v.is_empty();
+            if on { self.provider_resume.insert(id.to_string()); } else { self.provider_resume.remove(id); }
+            return BitSync::One(id, super::PB_PROVIDER_RESUME, on);
         }
         if let Some(id) = k.strip_prefix("carry.wait.") {
-            if v == "1" { self.carry_wait.insert(id.to_string()); } else { self.carry_wait.remove(id); }
-            return;
+            let on = v == "1";
+            if on { self.carry_wait.insert(id.to_string()); } else { self.carry_wait.remove(id); }
+            return BitSync::One(id, super::PB_CARRY_WAIT, on);
         }
         if let Some(id) = k.strip_prefix("sidebar.cut.") {
-            if v.is_empty() { self.sidebar_cut.remove(id); } else { self.sidebar_cut.insert(id.to_string()); }
-            return;
+            let on = !v.is_empty();
+            if on { self.sidebar_cut.insert(id.to_string()); } else { self.sidebar_cut.remove(id); }
+            return BitSync::One(id, super::PB_SIDEBAR_CUT, on);
         }
         if let Some(id) = k.strip_prefix("sidebar.pagehost.") {
-            if v.is_empty() { self.pagehost.remove(id); } else { self.pagehost.insert(id.to_string()); }
-            return;
+            let on = !v.is_empty();
+            if on { self.pagehost.insert(id.to_string()); } else { self.pagehost.remove(id); }
+            return BitSync::One(id, super::PB_PAGEHOST, on);
         }
         if k == "sidebar.looked.since" {
             self.looked_since = v.parse().unwrap_or(0);
-            return;
+            return BitSync::None;
         }
         if let Some(id) = k.strip_prefix("sidebar.looked.") {
             let n: u64 = v.parse().unwrap_or(0);
             if n == 0 { self.looked_at.remove(id); } else { self.looked_at.insert(id.to_string(), n); }
-            return;
+            return BitSync::None;
         }
         if let Some(id) = k.strip_prefix("sidebar.read.") {
             let n: u64 = v.parse().unwrap_or(0);
             if n == 0 { self.read_at.remove(id); } else { self.read_at.insert(id.to_string(), n); }
-            return;
+            return BitSync::None;
         }
         if let Some(id) = k.strip_prefix("bg.") {
-            if has_active_work_line(v) { self.active_bg.insert(id.to_string()); } else { self.active_bg.remove(id); }
+            let on = has_active_work_line(v);
+            if on { self.active_bg.insert(id.to_string()); } else { self.active_bg.remove(id); }
             if has_nonempty_line(v) { self.nonempty_bg.insert(id.to_string()); } else { self.nonempty_bg.remove(id); }
-            return;
+            return BitSync::One(id, super::PB_ACTIVE_BG, on);
         }
         if let Some(id) = k.strip_prefix("watch.") {
-            if has_active_work_line(v) { self.active_watch.insert(id.to_string()); } else { self.active_watch.remove(id); }
+            let on = has_active_work_line(v);
+            if on { self.active_watch.insert(id.to_string()); } else { self.active_watch.remove(id); }
             if has_watching_line(v) { self.watching_watch.insert(id.to_string()); } else { self.watching_watch.remove(id); }
             if has_nonempty_line(v) { self.nonempty_watch.insert(id.to_string()); } else { self.nonempty_watch.remove(id); }
-            return;
+            return BitSync::One(id, super::PB_ACTIVE_WATCH, on);
         }
         if k == "locks.names" {
             self.lock_order.clear();
             for (i, name) in v.split('\n').filter(|l| !l.is_empty()).enumerate() {
                 self.lock_order.entry(name.to_string()).or_insert(i);
             }
-            return;
+            return BitSync::None;
         }
         if let Some(name) = k.strip_prefix("lock.") {
             if !name.is_empty() && !name.contains('.') {
                 self.on_lock_setting(name, v);
             }
-            return;
+            return BitSync::None;
         }
         if k.starts_with("secret.ask.") {
-            if let Some(old_th) = self.secret_ask_by_key.remove(k) {
-                if let Some(c) = self.secret_asks_by_thread.get_mut(&old_th) {
+            let old = self.secret_ask_by_key.remove(k);
+            if let Some(ref old_th) = old {
+                if let Some(c) = self.secret_asks_by_thread.get_mut(old_th) {
                     *c = c.saturating_sub(1);
                     if *c == 0 {
-                        self.secret_asks_by_thread.remove(&old_th);
+                        self.secret_asks_by_thread.remove(old_th);
                     }
                 }
             }
+            let mut new = None;
             if !v.is_empty() {
                 if let Ok(j) = serde_json::from_str::<serde_json::Value>(v) {
                     if let Some(th) = j["thread"].as_str().filter(|t| !t.is_empty()) {
                         self.secret_ask_by_key.insert(k.to_string(), th.to_string());
                         *self.secret_asks_by_thread.entry(th.to_string()).or_default() += 1;
+                        new = Some(th.to_string());
                     }
                 }
             }
+            return BitSync::Secret { old, new };
         }
+        BitSync::None
     }
 
     fn on_lock_setting(&mut self, name: &str, v: &str) {
@@ -1456,14 +1484,47 @@ impl PebbleIndex {
         }
     }
     #[inline]
-    pub fn set_autosettle_unread(&mut self, thread: &str, unread: bool) {
+    pub fn set_autosettle_unread(&mut self, thread: &str, unread: bool) -> bool {
         if unread {
             if !self.autosettle_unread.contains(thread) {
                 self.autosettle_unread.insert(thread.to_string());
+                true
+            } else {
+                false
             }
         } else {
-            self.autosettle_unread.remove(thread);
+            self.autosettle_unread.remove(thread)
         }
+    }
+    /// Populate the PebbleIndex-backed bits of `Thread::pebble_bits` across `threads` in O(sparse sets).
+    pub fn apply_thread_bits(&self, threads: &mut HashMap<String, Thread>) {
+        fn set_all(threads: &mut HashMap<String, Thread>, ids: &HashSet<String>, bit: u16) {
+            for id in ids {
+                if let Some(t) = threads.get_mut(id) { t.pebble_bits |= bit; }
+            }
+        }
+        for id in self.open_asks_by_thread.keys() {
+            if let Some(t) = threads.get_mut(id) { t.pebble_bits |= super::PB_OPEN_ASK; }
+        }
+        set_all(threads, &self.auth_wait, super::PB_AUTH_WAIT);
+        for id in self.secret_asks_by_thread.keys() {
+            if let Some(t) = threads.get_mut(id) { t.pebble_bits |= super::PB_SECRET_ASK; }
+        }
+        set_all(threads, &self.provider_resume, super::PB_PROVIDER_RESUME);
+        set_all(threads, &self.carry_wait, super::PB_CARRY_WAIT);
+        set_all(threads, &self.sidebar_cut, super::PB_SIDEBAR_CUT);
+        set_all(threads, &self.active_bg, super::PB_ACTIVE_BG);
+        set_all(threads, &self.active_watch, super::PB_ACTIVE_WATCH);
+        for (id, &(_, act)) in &self.tasks_by_parent {
+            if act > 0 {
+                if let Some(t) = threads.get_mut(id) { t.pebble_bits |= super::PB_ACTIVE_TASK; }
+            }
+        }
+        set_all(threads, &self.order_wait, super::PB_ORDER_WAIT);
+        for id in self.task_parents_by_child.keys() {
+            if let Some(t) = threads.get_mut(id) { t.pebble_bits |= super::PB_TASK_CHILD; }
+        }
+        set_all(threads, &self.pagehost, super::PB_PAGEHOST);
     }
     #[inline]
     pub fn has_order_wait(&self, thread: &str) -> bool { !self.order_wait.is_empty() && self.order_wait.contains(thread) }

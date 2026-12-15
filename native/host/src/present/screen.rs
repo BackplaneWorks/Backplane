@@ -6579,20 +6579,41 @@ mod selected_thread_tests {
         st.apply(&json!({"$":"SettingSet","key":"autosettle.quiet.t1","value":base_s.to_string(),"at":base_s}));
         assert_eq!(st.sidebar_rev, sr, "room.heard.* and autosettle.quiet.* must not bump sidebar_rev");
 
-        // 2. liveness.<visible>: initial reason bumps; heartbeats updating `last` with same reason+stalled do NOT;
-        //    changed `reason` or changed `stalled` DO bump.
+        // 2. liveness.<visible>: non-stalled writes & reason churn on every tool call do NOT bump sidebar_rev;
+        //    transitioning `stalled` (false->true or true->false) or changing `reason` WHILE stalled DO bump.
         st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":100,"nudged":0,"stalled":false,"reported":false,"reason":"agent output"}"#,"at":base_s + 1}));
-        let sr_live = st.sidebar_rev;
-        assert!(sr_live > sr, "initial liveness with non-empty reason must bump sidebar_rev");
         st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":120,"nudged":0,"stalled":false,"reported":false,"reason":"agent output"}"#,"at":base_s + 2}));
-        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":140,"nudged":1,"stalled":false,"reported":false,"reason":"agent output"}"#,"at":base_s + 3}));
-        assert_eq!(st.sidebar_rev, sr_live, "liveness heartbeats with unchanged reason+stalled must not bump sidebar_rev");
-        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":160,"nudged":1,"stalled":false,"reported":false,"reason":"running cargo test"}"#,"at":base_s + 4}));
-        let sr_reason = st.sidebar_rev;
-        assert!(sr_reason > sr_live, "liveness with changed reason on visible thread must bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":140,"nudged":1,"stalled":false,"reported":false,"reason":"shell: cargo test"}"#,"at":base_s + 3}));
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":160,"nudged":1,"stalled":false,"reported":false,"reason":"Read: src/main.rs"}"#,"at":base_s + 4}));
+        assert_eq!(st.sidebar_rev, sr, "non-stalled liveness heartbeats and reason churn must not bump sidebar_rev");
+        // Rendered sidebar JSON must be 100% identical before vs after non-stalled reason churn.
+        let far_vec0: Vec<(String, &State)> = vec![];
+        let far_map0: HashMap<String, String> = HashMap::new();
+        let marks0: HashMap<String, Value> = HashMap::new();
+        let rows0: HashMap<String, Value> = HashMap::new();
+        let un0 = Unified { far: &far_map0, marks: &marks0, here: "laptop", rows: &rows0 };
+        let req0 = json!({
+            "nativeSidebar": 1, "hub": "h", "generation": "g1", "epoch": "e1",
+            "viewId": "v1", "nativeKey": "00112233445566778899aabbccddeeff",
+            "target": {"kind": "thread", "id": "t1"}, "noOverlay": true,
+            "now": (base_s + 4) * 1000, "local": {},
+            "session": {"sel": "t1", "open": {}, "drafts": {}},
+            "window": {"remaining": 0}, "page": {"thread": "t1", "rows": []}
+        });
+        let snap_before = recent_unified_with_merged_env(&st, &far_vec0, &un0, None, &req0, ViewEnv::default()).unwrap();
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":170,"nudged":1,"stalled":false,"reported":false,"reason":"edit_file: state/mod.rs"}"#,"at":base_s + 4}));
+        assert_eq!(st.sidebar_rev, sr, "non-stalled reason change must not bump sidebar_rev");
+        let snap_after = recent_unified_with_merged_env(&st, &far_vec0, &un0, None, &req0, ViewEnv::default()).unwrap();
+        assert_eq!(snap_before, snap_after, "rendered sidebar JSON must be 100% identical when !stalled and reason changes");
         st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":180,"nudged":1,"stalled":true,"reported":false,"reason":"running cargo test"}"#,"at":base_s + 5}));
         let sr_stalled = st.sidebar_rev;
-        assert!(sr_stalled > sr_reason, "liveness with changed stalled flag on visible thread must bump sidebar_rev");
+        assert!(sr_stalled > sr, "liveness transitioning stalled false->true on visible thread must bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":190,"nudged":1,"stalled":true,"reported":false,"reason":"still hung on cargo test"}"#,"at":base_s + 5}));
+        let sr_stalled_reason = st.sidebar_rev;
+        assert!(sr_stalled_reason > sr_stalled, "liveness reason change WHILE stalled must bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":200,"nudged":1,"stalled":true,"reported":false,"reason":"still hung on cargo test"}"#,"at":base_s + 5}));
+        assert_eq!(st.sidebar_rev, sr_stalled_reason, "liveness heartbeat WHILE stalled with unchanged reason must not bump sidebar_rev");
+        let sr_stalled = sr_stalled_reason;
 
         // 3. liveness.<run_hidden>, autosettle.output.<run_hidden>, and autosettle.output.<swarm_member> must NOT bump sidebar_rev
         st.apply(&json!({"$":"SettingSet","key":"liveness.run-1","value":r#"{"last":100,"stalled":true,"reason":"stalled hidden"}"#,"at":base_s + 6}));
@@ -6600,10 +6621,18 @@ mod selected_thread_tests {
         st.apply(&json!({"$":"SettingSet","key":"autosettle.output.t-sw","value":"m99","at":base_s + 6}));
         assert_eq!(st.sidebar_rev, sr_stalled, "liveness and autosettle.output on run_hidden/swarm thread must not bump sidebar_rev");
 
-        // 4. autosettle.output.<visible> MUST bump sidebar_rev
+        // 4. autosettle.output.<visible> MUST bump sidebar_rev when unread flips false->true,
+        //    and MUST NOT bump when already unread (m100 -> m101); autosettle.read matching output MUST bump when unread flips true->false.
         st.apply(&json!({"$":"SettingSet","key":"autosettle.output.t1","value":"m100","at":base_s + 7}));
         let sr_out = st.sidebar_rev;
-        assert!(sr_out > sr_stalled, "autosettle.output on visible thread must bump sidebar_rev");
+        assert!(sr_out > sr_stalled, "autosettle.output flipping unread false->true on visible thread must bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"autosettle.output.t1","value":"m101","at":base_s + 7}));
+        assert_eq!(st.sidebar_rev, sr_out, "autosettle.output on already-unread thread must not bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"autosettle.read.t1","value":"m100","at":base_s + 7}));
+        assert_eq!(st.sidebar_rev, sr_out, "stale autosettle.read keeping unread=true must not bump sidebar_rev");
+        st.apply(&json!({"$":"SettingSet","key":"autosettle.read.t1","value":"m101","at":base_s + 7}));
+        let sr_out = st.sidebar_rev;
+        assert!(sr_out > sr_stalled + 1, "autosettle.read flipping unread true->false must bump sidebar_rev");
 
         // 5. ModesSet and non-swarm non-bot RoomPosted must NOT bump sidebar_rev; swarm/bot RoomPosted MUST
         st.apply(&json!({"$":"ModesSet","id":"t1","model":"claude-opus-4-6","runtime":"auto","interaction":"plan","at":base_s + 8}));
