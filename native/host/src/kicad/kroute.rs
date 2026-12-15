@@ -511,10 +511,10 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         }
         let Some(goal) = goal else {
             // Diagnose only a failed search. No obstacle maps or per-node logging in A*.
-            *diagnostics = diagnostics::failure(b, net, o.width, &gr, &cost, &own, &roots, est,
-                no_start, !timed_out && pops <= 8_000_000);
+            if timed_out || out_of(o.deadline) { timed_out = true; break }
+            *diagnostics = diagnostics::failure(b, net, o, &gr, &cost, &own, &roots, est,
+                route, no_start, pops <= 8_000_000);
             last = if no_start { format!("{what}: the net's copper there has no room for a {} mm track at {clr} mm clearance", o.width) }
-            else if timed_out { format!("{what}: the time budget ran out before a way was found") }
             else { format!("{what}: no way for a {} mm track at {clr} mm clearance{}", o.width, if spans.is_empty() { " without vias" } else { "" }) }; continue };
         // the way back, as (point, layer)
         let mut path: Vec<(P, usize)> = vec![]; let mut via_at: HashMap<usize, usize> = HashMap::new(); let mut s = goal;
@@ -570,7 +570,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         }
         return Ok(Some(r));
     }
-    if timed_out { return Err("the time budget ran out before a way was found".into()) }
+    if timed_out || out_of(o.deadline) { *diagnostics = Value::Null; return Err("the time budget ran out before a way was found".into()) }
     if diagnostics["pad_escape_impossible"] == true { last.push_str("; pad escape impossible on every allowed layer") }
     Err(last)
 }

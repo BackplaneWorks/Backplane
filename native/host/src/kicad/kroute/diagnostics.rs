@@ -24,21 +24,32 @@ pub(super) fn obstacle(b: &Board, i: usize, layer: usize) -> Value {
 pub(super) fn failure(
     b: &Board,
     net: &str,
-    width: f64,
+    opts: &Opts,
     gr: &Grid,
     cost: &[f32],
     own: &[usize],
     roots: &[usize],
     estimate: impl Fn(P) -> f32,
+    route: u64,
     no_start: bool,
     exhausted: bool,
 ) -> Value {
+    let expired = || {
+        opts.deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
+    };
     let n = gr.nx * gr.ny;
     let mut frontier = vec![false; gr.block.len()];
     let mut closest = f32::MAX;
     let mut at = Value::Null;
     let mut escaped = false;
     for (lc, states) in cost.chunks_exact(8).enumerate() {
+        if lc % 4096 == 0 && expired() {
+            return Value::Null;
+        }
+        if route & (1 << (lc / n)) == 0 {
+            continue;
+        }
         let id = gr.own[lc];
         let source = id != 0 && roots[id as usize - 1] == roots[0];
         if no_start {
@@ -74,18 +85,24 @@ pub(super) fn failure(
     let clr = b.net_clearance(net);
     let mut hits = vec![];
     for (i, it) in b.items.iter().enumerate() {
+        if i % 128 == 0 && expired() {
+            return Value::Null;
+        }
         if it.net == net || it.kind == Kind::KeepVias {
             continue;
         }
-        let need = b.clr(clr, it) + width / 2.;
+        let need = b.clr(clr, it) + opts.width / 2.;
         let (x0, y0, x1, y1) = gr.cells(it.shape.bbox(), need + gr.g);
         let mut best = f32::MAX;
         let mut hit = None;
         for l in 0..gr.nl {
-            if it.layers & (1 << l) == 0 {
+            if it.layers & route & (1 << l) == 0 {
                 continue;
             }
             for y in y0..=y1 {
+                if y % 64 == 0 && expired() {
+                    return Value::Null;
+                }
                 for x in x0..=x1 {
                     let c = y * gr.nx + x;
                     if !frontier[l * n + c] {
