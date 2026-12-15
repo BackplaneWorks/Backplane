@@ -30,19 +30,18 @@ out = Path(os.environ['BATCH_OUT'])
 try:
     cfg = sys.argv[sys.argv.index('--mcp-config') + 1]
     url = json.loads(cfg if cfg.lstrip().startswith('{') else Path(cfg).read_text())['mcpServers']['backplane']['url']
-    seq = 0
+    seq = [0]
 
     def edit_raw(ext, ops, create=False, stem='demo'):
-        nonlocal seq
-        seq += 1
+        seq[0] += 1
         path = str(out.parent / 'project' / 'boards' / stem / (stem + '.kicad_' + ext))
         args = {'path': path, 'ops': ops, 'create': create, 'show': False, 'check': False}
-        req = {'jsonrpc': '2.0', 'id': seq, 'method': 'tools/call', 'params': {'name': 'kicad_edit', 'arguments': args}}
+        req = {'jsonrpc': '2.0', 'id': seq[0], 'method': 'tools/call', 'params': {'name': 'kicad_edit', 'arguments': args}}
         request = urllib.request.Request(url, json.dumps(req).encode(), {'content-type': 'application/json', 'accept': 'application/json'})
         res = json.load(urllib.request.urlopen(request, timeout=180))['result']
         return bool(res.get('isError')), json.loads(res['content'][0]['text']), Path(path)
 
-    # 1. P1-6 pre-commit validation runs BEFORE `create` writes files to disk.
+    # 1. P1-6 pre-commit validation runs BEFORE create writes files to disk.
     is_err, body, bad_path = edit_raw('pcb', [{'set': 'R1', 'exclude_from_bom': True}], create=True, stem='never_created')
     assert is_err and 'exclude_from_bom' in body.get('error', ''), body
     assert not bad_path.exists(), f'pre-commit validation should prevent creating {bad_path}'
@@ -64,7 +63,7 @@ try:
     assert body['results'][1] == {'deleted': 0}, body
     assert body['results'][2]['updated'][0]['value'] == '4.7k', body
 
-    # 4. P1-6 resumable split report (`committed_through` + `dropped_ops` on MCP error JSON).
+    # 4. P1-6 resumable split report (committed_through + dropped_ops on MCP error JSON).
     is_err, body, _ = edit_raw('sch', [
         {'add': [{'symbol': {'lib': 'Device:R', 'ref': 'R2', 'value': '1k', 'at': [76.2, 50.8]}}]},
         {'find': {'kind': 'symbol', 'ref': 'R2'}},
@@ -84,7 +83,7 @@ try:
     is_err, found, _ = edit_raw('sch', [{'find': {'kind': 'symbol', 'ref': 'R2'}}])
     assert not is_err and len(found['results'][0]['rows']) == 1 and found['results'][0]['rows'][0]['value'] == '2k', found
 
-    # 5. P3-1: `import_netlist` + `place_footprint` (with `ref` + `value`) in ONE kicad_edit call!
+    # 5. P3-1: import_netlist + place_footprint (with ref + value) in ONE kicad_edit call!
     is_err, body, _ = edit_raw('pcb', [
         {'import_netlist': True},
         {'place_footprint': {'lib': 'Resistor_SMD:R_0603_1608Metric', 'at': [30.0, 30.0], 'ref': 'R99', 'value': '100k'}},
