@@ -1905,9 +1905,6 @@ pub(super) fn fold_el(cx: &mut Context<Backplane>, light: bool, page: &str, labe
     d.on_click(cx.listener(move |this, _, _, cx| toggle_adv(this, &to, cx))).into_any_element()
 }
 
-/// This device's rows, under the headings `device_section` sorts them by onto the pages of their topic: what only this computer decides.
-/// Every button is `local:<name>` with a value; none reaches the hub.
-
 thread_local! { static FRESH: std::cell::RefCell<Option<(crate::i18n::Lang, std::rc::Rc<Vec<Row>>)>> = const { std::cell::RefCell::new(None) }; }
 /// A fresh install's `device_rows` (what `mark_device` compares with), built once for the language on show: they were built again at every
 /// frame the dialog drew. Their words follow the language alone (the labels, the keys' names), so a change of it builds them anew.
@@ -1918,6 +1915,8 @@ pub fn fresh_device_rows() -> std::rc::Rc<Vec<Row>> {
         match &*f { Some((l, rows)) if *l == lang => rows.clone(), _ => { let rows = std::rc::Rc::new(device_rows(&crate::local::Local::default())); *f = Some((lang, rows.clone())); rows } }
     })
 }
+/// This device's rows, under the headings `device_section` sorts them by onto the pages of their topic: what only this computer decides.
+/// Every button is `local:<name>` with a value; none reaches the hub.
 pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
     use crate::local as lo;
     let b = |label: &str, name: &str, value: &str, on: bool| Btn { label: label.into(), action: format!("local:{name}"), value: value.into(), on };

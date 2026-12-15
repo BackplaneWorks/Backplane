@@ -59,21 +59,24 @@ pub fn smooth_normals(tris: &[[f32; 9]], keys: &[[i32; 3]]) -> Vec<[f32; 9]> { s
 /// `smooth_normals` with each triangle's B-rep face (a STEP's, from the hub's `faces`): a corner then blends the triangles of its own face
 /// only, whatever their angle, so a curve is smooth and every real edge crisp, a shallow chamfer's too. None: the angle decides (CREASE_COS).
 pub fn smooth_normals_in(tris: &[[f32; 9]], keys: &[[i32; 3]], faces: Option<&[u32]>) -> Vec<[f32; 9]> {
-    let faces = faces.filter(|f| f.len() == tris.len());
-    let n = tris.len();
+    let n = tris.len().min(keys.len() / 3);
+    let mut out = vec![[0f32; 9]; tris.len()];
+    if n == 0 { return out }
+    let faces = faces.filter(|f| f.len() >= n);
     let mut ids: HashMap<[i32; 3], u32, BuildHasherDefault<Fx>> = HashMap::with_capacity_and_hasher(n * 3 / 2 + 16, Default::default());
-    let vid: Vec<u32> = keys.iter().map(|k| { let next = ids.len() as u32; *ids.entry(*k).or_insert(next) }).collect();
+    let vid: Vec<u32> = keys[..n * 3].iter().map(|k| { let next = ids.len() as u32; *ids.entry(*k).or_insert(next) }).collect();
     let nv = ids.len(); drop(ids);
     // face normals and the angle each face makes at each of its corners
     let mut face = Vec::with_capacity(n); let mut ang = Vec::with_capacity(n * 3);
-    for t in tris {
+    for t in &tris[..n] {
         let p = [[t[0], t[1], t[2]], [t[3], t[4], t[5]], [t[6], t[7], t[8]]];
         let c = cross(sub(p[1], p[0]), sub(p[2], p[0]));
-        face.push(if dot(c, c) > 1e-24 { norm(c) } else { [0.0; 3] });
+        let c2 = dot(c, c);
+        let area2 = if c2 > 1e-24 { c2.sqrt() } else { 0.0 };
+        face.push(if area2 > 0.0 { [c[0] / area2, c[1] / area2, c[2] / area2] } else { [0.0; 3] });
         for k in 0..3 {
             let (e1, e2) = (sub(p[(k + 1) % 3], p[k]), sub(p[(k + 2) % 3], p[k]));
-            let (cr, d) = (cross(e1, e2), dot(e1, e2));
-            ang.push(dot(cr, cr).sqrt().atan2(d));
+            ang.push(area2.atan2(dot(e1, e2)));
         }
     }
     // corners around each vertex (CSR)
@@ -82,7 +85,6 @@ pub fn smooth_normals_in(tris: &[[f32; 9]], keys: &[[i32; 3]], faces: Option<&[u
     for i in 0..nv { start[i + 1] += start[i]; }
     let mut fill = start.clone(); let mut around = vec![0u32; vid.len()];
     for (c, v) in vid.iter().enumerate() { let at = &mut fill[*v as usize]; around[*at as usize] = c as u32; *at += 1; }
-    let mut out = vec![[0f32; 9]; n];
     for c in 0..vid.len() {
         let (t, k) = (c / 3, c % 3); let own = face[t];
         let v = vid[c] as usize; let list = &around[start[v] as usize..start[v + 1] as usize];
@@ -134,7 +136,12 @@ fn emit(g: &Geo, p: [(V3, V3); 3], color: u32, fade: f32, out: &mut Vec<Setup>) 
 }
 
 /// A triangle's fade (0..1): its group's in `fades`, 1 for the board (group 0) and for a mesh without groups.
-pub fn fade_of(mesh: &Mesh, fades: &[f32], i: usize) -> f32 { match mesh.groups.get(i) { Some(&g) if g > 0 => fades.get(g as usize).copied().unwrap_or(1.0).clamp(0.0, 1.0), _ => 1.0 } }
+pub fn fade_of(mesh: &Mesh, fades: &[f32], i: usize) -> f32 {
+    match mesh.groups.get(i) {
+        Some(&g) if g > 0 => { let f = fades.get(g as usize).copied().unwrap_or(1.0); if f.is_finite() { f.clamp(0.0, 1.0) } else { 1.0 } }
+        _ => 1.0,
+    }
+}
 fn project(mesh: &Mesh, fades: &[f32], lo: usize, hi: usize, g: &Geo, out: &mut Vec<Setup>) {
     for i in lo..hi {
         let (t, nm, color) = (&mesh.tris[i], &mesh.normals[i], mesh.colors[i]);
@@ -174,7 +181,9 @@ pub fn to_linear(c: u8) -> f32 { let v = c as f32 / 255.0; if v <= 0.04045 { v /
 pub fn to_srgb(x: f32) -> u8 {
     static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
     let t = TABLE.get_or_init(|| (0..4096).map(|i| { let l = i as f32 / 4095.0; let e = if l <= 0.0031308 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }; (e * 255.0 + 0.5) as u8 }).collect());
-    t[(x.clamp(0.0, 1.0) * 4095.0 + 0.5) as usize]
+    if x.is_nan() || x <= 0.0 { return 0 }
+    if x >= 1.0 { return 255 }
+    t[(x * 4095.0 + 0.5) as usize]
 }
 /// A wire colour's red, green, blue: the bytes are light already, nothing to decode.
 fn albedo(c: u32) -> [f32; 3] { [((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0] }
@@ -241,11 +250,29 @@ fn light(l: &Light, n: V3, ray: V3, c: u32) -> [f32; 3] {
 fn draw_tile(tx: i32, ty: i32, ids: &[u32], set: &[Setup], g: &Geo, ss: i32, l: &Light) -> Vec<u8> {
     let (x0t, y0t) = (tx * TILE, ty * TILE);
     let (tw, th) = (TILE.min(g.w - x0t), TILE.min(g.h - y0t));
+    let (ow, oh) = ((tw / ss) as usize, (th / ss) as usize);
+    // Pure background tile: skip 55 KB visibility buffers, `acc` allocation, and per-pixel shading
+    if ids.is_empty() {
+        let mut px = Vec::with_capacity(ow * oh * 4);
+        // (summed sample by sample in the order the shaded path sums them, so a bare tile's rows are bit for bit those of the tile beside it)
+        let inv = 1.0 / (ss * ss) as f32;
+        for oy in 0..oh {
+            let mut c = [0f32; 3];
+            for sy in 0..ss {
+                let bg = l.bg((y0t + oy as i32 * ss + sy) as f32 + 0.5);
+                for _ in 0..ss { for a in 0..3 { c[a] += bg[a]; } }
+            }
+            let pix = if ss == 1 { [to_srgb(c[2]), to_srgb(c[1]), to_srgb(c[0]), 255] } else { [to_srgb(c[2] * inv), to_srgb(c[1] * inv), to_srgb(c[0] * inv), 255] };
+            for _ in 0..ow { px.extend_from_slice(&pix); }
+        }
+        return px;
+    }
     let mut zb = [0f32; (TILE * TILE) as usize]; let mut idb = [u32::MAX; (TILE * TILE) as usize];
     // the nearest translucent layer of each sample, as the hub's renderer keeps it: only that one shows, over what is opaque
     let mut tz = [0f32; (TILE * TILE) as usize]; let mut tid = [u32::MAX; (TILE * TILE) as usize];
     // the nearest fading part of each sample (a part model arriving): over everything else, its opacity its fade
     let mut fz = [0f32; (TILE * TILE) as usize]; let mut fid = [u32::MAX; (TILE * TILE) as usize];
+    let (mut has_clear, mut has_fade) = (false, false);
     for &id in ids {
         let s = &set[id as usize]; let clear = s.color >> 24 != 0; let fading = s.fade < 1.0;
         let (bx0, bx1, by0, by1) = (s.bx0.max(x0t), s.bx1.min(x0t + tw - 1), s.by0.max(y0t), s.by1.min(y0t + th - 1));
@@ -263,7 +290,9 @@ fn draw_tile(tx: i32, ty: i32, ids: &[u32], set: &[Setup], g: &Geo, ss: i32, l: 
         let f = |i: usize, c: usize| s.v[i][c] as f32 / SUB;
         let (ex1, ey1, ex2, ey2) = (f(1, 0) - f(0, 0), f(1, 1) - f(0, 1), f(2, 0) - f(0, 0), f(2, 1) - f(0, 1));
         let (d1, d2) = (s.iz[1] - s.iz[0], s.iz[2] - s.iz[0]);
-        let inv = 1.0 / (ex1 * ey2 - ex2 * ey1);
+        let denom = ex1 * ey2 - ex2 * ey1;
+        if !denom.is_finite() || denom.abs() < 1e-20 { continue }
+        let inv = 1.0 / denom;
         let (gx, gy) = ((d1 * ey2 - d2 * ey1) * inv, (d2 * ex1 - d1 * ex2) * inv);
         let z00 = s.iz[0] + gx * (bx0 as f32 + 0.5 - f(0, 0)) + gy * (by0 as f32 + 0.5 - f(0, 1));
         for y in by0..=by1 {
@@ -273,17 +302,15 @@ fn draw_tile(tx: i32, ty: i32, ids: &[u32], set: &[Setup], g: &Geo, ss: i32, l: 
             for x in bx0..=bx1 {
                 if (e0 | e1 | e2) >= 0 {
                     let z = z00 + gx * (x - bx0) as f32 + gy * dyf; let i = row + (x - x0t) as usize;
-                    if fading { if z > fz[i] { fz[i] = z; fid[i] = id; } } else if clear { if z > tz[i] { tz[i] = z; tid[i] = id; } } else if z > zb[i] { zb[i] = z; idb[i] = id; }
+                    if fading { if z > fz[i] { fz[i] = z; fid[i] = id; has_fade = true; } }
+                    else if clear { if z > tz[i] { tz[i] = z; tid[i] = id; has_clear = true; } }
+                    else if z > zb[i] { zb[i] = z; idb[i] = id; }
                 }
                 e0 += sx[0]; e1 += sx[1]; e2 += sx[2];
             }
         }
     }
-    // shade what is visible, average the samples of each output pixel in linear light
-    let (ow, oh) = ((tw / ss) as usize, (th / ss) as usize);
-    let mut acc = vec![[0f32; 3]; ow * oh];
-    for y in 0..th { for x in 0..tw {
-        let i = (y * TILE + x) as usize; let o = (y / ss) as usize * ow + (x / ss) as usize;
+    let shade = |x: i32, y: i32, i: usize, row_bg: [f32; 3]| -> [f32; 3] {
         let surface = |id: u32| {
             let s = &set[id as usize];
             let (sxp, syp) = ((x0t + x) as f32 + 0.5, (y0t + y) as f32 + 0.5);
@@ -300,19 +327,46 @@ fn draw_tile(tx: i32, ty: i32, ids: &[u32], set: &[Setup], g: &Geo, ss: i32, l: 
             let ray = norm([(sxp - g.cx) / g.scale, -(syp - g.cy) / g.scale, 1.0]);
             light(l, norm(n), ray, s.color)
         };
-        let mut c = if idb[i] == u32::MAX { l.bg((y0t + y) as f32 + 0.5) } else { surface(idb[i]) };
-        let coat = |c: &mut [f32; 3]| if tid[i] != u32::MAX && tz[i] > zb[i] {
-            let (t, a) = (surface(tid[i]), 1.0 - (set[tid[i] as usize].color >> 24) as f32 / 255.0);
-            for k in 0..3 { c[k] += (t[k] - c[k]) * a; }
-        };
-        let fade = |c: &mut [f32; 3]| if fid[i] != u32::MAX && fz[i] > zb[i] {
-            let s = &set[fid[i] as usize]; let (t, a) = (surface(fid[i]), (1.0 - (s.color >> 24) as f32 / 255.0) * s.fade);
-            for k in 0..3 { c[k] += (t[k] - c[k]) * a; }
-        };
-        // the nearer of the coat and the fading part goes over the other
-        if fid[i] != u32::MAX && tid[i] != u32::MAX && tz[i] > fz[i] { fade(&mut c); coat(&mut c); } else { coat(&mut c); fade(&mut c); }
-        for a in 0..3 { acc[o][a] += c[a]; }
-    } }
+        let mut c = if idb[i] == u32::MAX { row_bg } else { surface(idb[i]) };
+        if has_clear || has_fade {
+            let coat = |c: &mut [f32; 3]| if has_clear && tid[i] != u32::MAX && tz[i] > zb[i] {
+                let (t, a) = (surface(tid[i]), 1.0 - (set[tid[i] as usize].color >> 24) as f32 / 255.0);
+                for k in 0..3 { c[k] += (t[k] - c[k]) * a; }
+            };
+            let fade = |c: &mut [f32; 3]| if has_fade && fid[i] != u32::MAX && fz[i] > zb[i] {
+                let s = &set[fid[i] as usize]; let (t, a) = (surface(fid[i]), (1.0 - (s.color >> 24) as f32 / 255.0) * s.fade);
+                for k in 0..3 { c[k] += (t[k] - c[k]) * a; }
+            };
+            // the nearer of the coat and the fading part goes over the other
+            if has_fade && has_clear && fid[i] != u32::MAX && tid[i] != u32::MAX && tz[i] > fz[i] { fade(&mut c); coat(&mut c); } else { coat(&mut c); fade(&mut c); }
+        }
+        c
+    };
+    // Draft frames (ss == 1): emit BGRA directly with no `acc` buffer allocation
+    if ss == 1 {
+        let mut px = Vec::with_capacity(ow * oh * 4);
+        for y in 0..th {
+            let row_bg = l.bg((y0t + y) as f32 + 0.5);
+            let row = (y * TILE) as usize;
+            for x in 0..tw {
+                let c = shade(x, y, row + x as usize, row_bg);
+                px.extend_from_slice(&[to_srgb(c[2]), to_srgb(c[1]), to_srgb(c[0]), 255]);
+            }
+        }
+        return px;
+    }
+    // shade what is visible, average the samples of each output pixel in linear light
+    let mut acc = vec![[0f32; 3]; ow * oh];
+    for y in 0..th {
+        let row_bg = l.bg((y0t + y) as f32 + 0.5);
+        let row = (y * TILE) as usize;
+        let oy = (y / ss) as usize * ow;
+        for x in 0..tw {
+            let c = shade(x, y, row + x as usize, row_bg);
+            let o = oy + (x / ss) as usize;
+            for a in 0..3 { acc[o][a] += c[a]; }
+        }
+    }
     let inv = 1.0 / (ss * ss) as f32;
     let mut px = Vec::with_capacity(ow * oh * 4);
     for c in acc { px.extend_from_slice(&[to_srgb(c[2] * inv), to_srgb(c[1] * inv), to_srgb(c[0] * inv), 255]); }
@@ -324,8 +378,12 @@ fn draw_tile(tx: i32, ty: i32, ids: &[u32], set: &[Setup], g: &Geo, ss: i32, l: 
 pub fn render(mesh: &Mesh, cam: &Camera, w: usize, h: usize, ss: usize, alive: &(dyn Fn() -> bool + Sync)) -> Option<Vec<u8>> { render_faded(mesh, &[], cam, w, h, ss, &Backdrop::DARK, alive) }
 /// `render` with each group of triangles (`Mesh::groups`) at its fade in `fades` (0 not drawn, under 1 drawn see-through over the rest, 1 as the board).
 pub fn render_faded(mesh: &Mesh, fades: &[f32], cam: &Camera, w: usize, h: usize, ss: usize, back: &Backdrop, alive: &(dyn Fn() -> bool + Sync)) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 { return None }
     let ss = ss.clamp(1, 3) as i32;
-    let (iw, ih) = (w as i32 * ss, h as i32 * ss);
+    let iw = i32::try_from(w.checked_mul(ss as usize)?).ok()?;
+    let ih = i32::try_from(h.checked_mul(ss as usize)?).ok()?;
+    let out_len = w.checked_mul(h)?.checked_mul(4)?;
+    let ntris = mesh.tris.len().min(mesh.normals.len()).min(mesh.colors.len());
     let f = 1.0 / (FOV / 2.0).tan();
     let g = Geo { eye: cam.eye(), right: cam.right, up: cam.up, fwd: cam.fwd, near: (cam.dist * 0.02).max(1e-3), cx: iw as f32 / 2.0, cy: ih as f32 / 2.0, scale: ih as f32 / 2.0 * f, w: iw, h: ih };
     let l = Light { key: norm([-0.55, 0.75, -0.65]), fill: norm([0.85, 0.25, -0.35]), rim: norm([-0.35, -0.45, 0.82]), sky_key: norm([-0.42, 0.68, 0.60]), sky_fill: norm([0.82, 0.28, 0.50]), sky_lower: norm([0.0, -0.78, 0.62]),
@@ -333,37 +391,96 @@ pub fn render_faded(mesh: &Mesh, fades: &[f32], cam: &Camera, w: usize, h: usize
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     // 1: project, in chunks over the cores
     const CHUNK: usize = 16384;
-    let nchunks = mesh.tris.len().div_ceil(CHUNK);
+    let nchunks = ntris.div_ceil(CHUNK);
     let next = AtomicUsize::new(0); let done: Mutex<Vec<(usize, Vec<Setup>)>> = Mutex::new(Vec::new());
-    std::thread::scope(|sc| { for _ in 0..threads.min(nchunks.max(1)) { sc.spawn(|| { loop {
-        let c = next.fetch_add(1, Ordering::Relaxed); if c >= nchunks || !alive() { return }
-        let mut out = Vec::with_capacity(CHUNK / 2);
-        project(mesh, fades, c * CHUNK, ((c + 1) * CHUNK).min(mesh.tris.len()), &g, &mut out);
-        done.lock().unwrap().push((c, out));
-    } }); } });
+    if nchunks > 0 {
+        std::thread::scope(|sc| { for _ in 0..threads.min(nchunks) { sc.spawn(|| { loop {
+            let c = next.fetch_add(1, Ordering::Relaxed); if c >= nchunks || !alive() { return }
+            let mut out = Vec::with_capacity(CHUNK / 2);
+            project(mesh, fades, c * CHUNK, ((c + 1) * CHUNK).min(ntris), &g, &mut out);
+            done.lock().unwrap_or_else(|e| e.into_inner()).push((c, out));
+        } }); } });
+    }
     if !alive() { return None }
-    let mut parts = done.into_inner().unwrap(); parts.sort_by_key(|p| p.0);
-    let set: Vec<Setup> = parts.into_iter().flat_map(|p| p.1).collect();
+    let mut parts = done.into_inner().unwrap_or_else(|e| e.into_inner()); parts.sort_by_key(|p| p.0);
+    let total: usize = parts.iter().map(|p| p.1.len()).sum();
+    let mut set = Vec::with_capacity(total);
+    for (_, mut chunk) in parts { set.append(&mut chunk); }
     // 2: bin into tiles
     let (tcols, trows) = ((iw + TILE - 1) / TILE, (ih + TILE - 1) / TILE);
     let mut bins: Vec<Vec<u32>> = vec![Vec::new(); (tcols * trows) as usize];
     for (i, s) in set.iter().enumerate() {
-        for ty in s.by0 / TILE..=s.by1 / TILE { for tx in s.bx0 / TILE..=s.bx1 / TILE { bins[(ty * tcols + tx) as usize].push(i as u32); } }
+        for ty in s.by0 / TILE..=s.by1 / TILE {
+            for tx in s.bx0 / TILE..=s.bx1 / TILE {
+                if let Some(bin) = bins.get_mut((ty * tcols + tx) as usize) { bin.push(i as u32); }
+            }
+        }
     }
     // 3: draw the tiles over the cores
     let next = AtomicUsize::new(0); let tiles: Mutex<Vec<(usize, Vec<u8>)>> = Mutex::new(Vec::new());
     std::thread::scope(|sc| { for _ in 0..threads { sc.spawn(|| { loop {
         let t = next.fetch_add(1, Ordering::Relaxed); if t >= bins.len() || !alive() { return }
         let px = draw_tile(t as i32 % tcols, t as i32 / tcols, &bins[t], &set, &g, ss, &l);
-        tiles.lock().unwrap().push((t, px));
+        tiles.lock().unwrap_or_else(|e| e.into_inner()).push((t, px));
     } }); } });
     if !alive() { return None }
-    let mut out = vec![0u8; w * h * 4];
+    let mut out = vec![0u8; out_len];
     let tile_px = (TILE / ss) as usize;
-    for (t, px) in tiles.into_inner().unwrap() {
+    for (t, px) in tiles.into_inner().unwrap_or_else(|e| e.into_inner()) {
         let (x0, y0) = ((t as i32 % tcols) as usize * tile_px, (t as i32 / tcols) as usize * tile_px);
-        let tw = tile_px.min(w - x0);
-        for (r, row) in px.chunks_exact(tw * 4).enumerate() { let at = ((y0 + r) * w + x0) * 4; out[at..at + tw * 4].copy_from_slice(row); }
+        let tw = tile_px.min(w.saturating_sub(x0));
+        if tw == 0 { continue }
+        for (r, row) in px.chunks_exact(tw * 4).enumerate() {
+            if y0 + r >= h { break }
+            let at = ((y0 + r) * w + x0) * 4;
+            if let Some(dst) = out.get_mut(at..at + tw * 4) { dst.copy_from_slice(row); }
+        }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_mesh() -> Mesh {
+        Mesh { tris: Vec::new(), normals: Vec::new(), colors: Vec::new(), center: [0.0; 3], radius: 1.0, groups: Vec::new(), refs: Vec::new() }
+    }
+
+    #[test] fn raster_handles_zero_dimensions_mismatched_arrays_and_nan_inputs() {
+        let m = empty_mesh();
+        let cam = Camera::fit_to([0.0; 3], 10.0, 1.0);
+        assert!(render(&m, &cam, 0, 16, 1, &|| true).is_none());
+        assert!(render(&m, &cam, 16, 0, 1, &|| true).is_none());
+        assert_eq!(to_srgb(f32::NAN), 0);
+        assert_eq!(to_srgb(-0.5), 0);
+        assert_eq!(to_srgb(1.5), 255);
+        // mismatched tris/normals/colors lengths must not panic
+        let mut bad = empty_mesh();
+        bad.tris.push([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        bad.groups.push(1);
+        assert_eq!(fade_of(&bad, &[1.0, f32::NAN], 0), 1.0);
+        assert!(render_faded(&bad, &[1.0, f32::NAN], &cam, 16, 16, 1, &Backdrop::DARK, &|| true).is_some());
+        // smooth_normals_in with mismatched keys length (shorter or longer than tris*3) must not panic
+        assert_eq!(smooth_normals_in(&bad.tris, &[[0, 0, 0]], None).len(), 1);
+        assert_eq!(smooth_normals_in(&bad.tris, &[[0, 0, 0]; 12], None).len(), 1);
+    }
+
+    #[test] fn empty_tile_fast_path_matches_backdrop_gradient_at_all_supersampling_levels() {
+        let m = empty_mesh();
+        let cam = Camera::fit_to([0.0; 3], 10.0, 1.0);
+        for ss in [1, 2, 3] {
+            let (w, h) = (64, 48);
+            let px = render_faded(&m, &[], &cam, w, h, ss, &Backdrop::LIGHT, &|| true).unwrap();
+            assert_eq!(px.len(), w * h * 4);
+            for y in [0, h / 2, h - 1] {
+                let exp = Backdrop::LIGHT.at((y as f32 + 0.5) / h as f32);
+                let at = (y * w + w / 2) * 4;
+                assert!((px[at] as i32 - exp[2] as i32).abs() <= 1, "ss={ss} y={y} b");
+                assert!((px[at + 1] as i32 - exp[1] as i32).abs() <= 1, "ss={ss} y={y} g");
+                assert!((px[at + 2] as i32 - exp[0] as i32).abs() <= 1, "ss={ss} y={y} r");
+                assert_eq!(px[at + 3], 255);
+            }
+        }
+    }
 }
