@@ -207,11 +207,6 @@ fn is_pos_num_or_pair(v: &Value) -> bool {
         || pair(v).is_some_and(|(w, h)| w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0)
 }
 
-fn is_nonneg_num_or_pair(v: &Value) -> bool {
-    is_nonneg_num(v)
-        || pair(v).is_some_and(|(w, h)| w.is_finite() && h.is_finite() && w >= 0.0 && h >= 0.0)
-}
-
 fn is_pin_ref(v: &Value) -> bool {
     v.as_str()
         .is_some_and(|s| s.split_once('.').is_some_and(|(r, p)| !r.is_empty() && !p.is_empty()))
@@ -227,21 +222,6 @@ fn validate_sch_point(v: &Value, label: &str) -> Result<(), String> {
 fn is_pad_ref_str(s: &str) -> bool {
     s.split_once('.')
         .is_some_and(|(r, p)| !r.is_empty() && !p.is_empty())
-}
-
-fn is_pad_target(target: &Value, board: bool) -> bool {
-    if !board {
-        return false;
-    }
-    match target {
-        Value::String(s) => is_pad_ref_str(s),
-        Value::Array(a) => !a.is_empty() && a.iter().all(|x| x.as_str().is_some_and(is_pad_ref_str)),
-        Value::Object(o) => {
-            o.get("kind").and_then(Value::as_str) == Some("pad")
-                || (o.get("kind").is_none() && o.get("pad").is_some())
-        }
-        _ => false,
-    }
 }
 
 fn is_field_target(op: &Value, verb_key: &str) -> bool {
@@ -466,32 +446,8 @@ fn validate_set_key(kind: &str, field_mode: bool, board: bool, k: &str, val: &Va
     }
 
     match (kind, k) {
-        // P1-3 pad set
-        ("pad", "size") => {
-            if is_pos_num_or_pair(val) { Ok(()) } else { Err("pad.size is positive mm or [w, h] in mm".into()) }
-        }
-        ("pad", "shape") => {
-            if val.as_str().is_some_and(|s| !s.is_empty()) { Ok(()) } else { Err("pad.shape is text".into()) }
-        }
-        ("pad", "roundrect_ratio" | "corner_rounding_ratio" | "chamfer_ratio" | "mask_margin" | "solder_mask_margin" | "paste_margin" | "solder_paste_margin" | "paste_margin_ratio" | "solder_paste_margin_ratio" | "rot" | "angle") => {
-            if val.as_f64().is_some_and(f64::is_finite) { Ok(()) } else { Err(format!("pad.{k} must be a number")) }
-        }
-        ("pad", "clearance" | "copper_clearance") => {
-            if is_nonneg_num(val) { Ok(()) } else { Err(format!("pad.{k} is nonnegative mm")) }
-        }
-        ("pad", "drill") => {
-            if is_pos_num_or_pair(val) { Ok(()) } else { Err("pad.drill is positive mm or [w, h]".into()) }
-        }
-        ("pad", "teardrop") => {
-            if val.is_boolean() || val.is_object() || val.is_string() { Ok(()) } else { Err("pad.teardrop is boolean, text, or settings object".into()) }
-        }
-        ("pad", "net") => {
-            if val.is_string() { Ok(()) } else { Err("pad.net is text".into()) }
-        }
-        ("pad", "at") => point(val, "at").map(|_| ()),
-        ("pad", "locked") => {
-            if val.is_boolean() { Ok(()) } else { Err("pad.locked must be boolean".into()) }
-        }
+        // P1-3 pad set: delegate directly to attrs::apply_pad on a scratch Pad so preflight and execution never diverge.
+        ("pad", k) => attrs::apply_pad(&mut json!({}), &json!({ k: val })),
 
         // Footprint
         ("footprint", "ref" | "value") => {
@@ -627,7 +583,11 @@ fn validate_set_move_flip(op: &Value, v: &str, board: bool) -> Result<(), String
     if target.is_null() {
         return Err(format!("{v} needs a target reference or selector"));
     }
-    let pad_mode = v == "set" && is_pad_target(target, board);
+    let pad_mode = if v == "set" {
+        attrs::pad_selector(target, board)?.is_some()
+    } else {
+        false
+    };
     let field_mode = matches!(v, "set" | "move") && is_field_target(op, v);
     let sel = selector(target, board);
     let kind = if pad_mode {
@@ -1997,5 +1957,29 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("invalid rectangle shape property bogus"), "{e}");
+    }
+
+    #[test]
+    fn validate_ops_delegates_pad_values_to_apply_pad_and_rejects_bad_values_preflight() {
+        // Valid pad set & find shorthand pass preflight.
+        validate_ops(
+            &[
+                json!({"set": "Q1.4", "size": [0.45, 0.8], "shape": "roundrect", "roundrect_ratio": 0.25, "teardrop": {"enabled": true, "curved_edges": true}, "mask_margin": 0.05, "paste_margin": -0.02, "net": "GND"}),
+                json!({"find": "Q1.4"}),
+            ],
+            true,
+            "/p/b.kicad_pcb",
+        )
+        .unwrap();
+
+        // Invalid pad values rejected at preflight before any commit can happen.
+        let e1 = validate_ops(&[json!({"set": "Q1.4", "shape": "bogus"})], true, "/p/b.kicad_pcb").unwrap_err();
+        assert!(e1.contains("invalid pad shape"), "{e1}");
+        let e2 = validate_ops(&[json!({"set": "Q1.4", "teardrop": {"bogus": true}})], true, "/p/b.kicad_pcb").unwrap_err();
+        assert!(e2.contains("unknown teardrop key"), "{e2}");
+        let e3 = validate_ops(&[json!({"set": "Q1.4", "roundrect_ratio": 0.9})], true, "/p/b.kicad_pcb").unwrap_err();
+        assert!(e3.contains("0.0..=0.5"), "{e3}");
+        let e4 = validate_ops(&[json!({"set": ["Q1.4", "R1"], "size": 0.5})], true, "/p/b.kicad_pcb").unwrap_err();
+        assert!(e4.contains("cannot mix pad targets"), "{e4}");
     }
 }
