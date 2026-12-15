@@ -287,7 +287,15 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
         .when(!tool.enabled, |d| d.opacity(0.35))
         .when_some(tool.action.tip.as_ref(), |d, (text, key)| d.tooltip(crate::keys::tip(text, key, light)))
         .children(tool.icon.map(|icon| crate::art::icon(icon, 13., c("text"))));
-    let d = if tool.id == "layers-btn" && compact_layers && !menu {
+    let d = if matches!(press, Press::Browser(_)) && !menu {
+        d.border_color(c("bg")).bg(c("bg"))
+            .when(tool.icon.is_some(), |d| d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center())
+            .when(tool.icon.is_none(), |d| d.px_1().child(tool.label.clone()))
+            .tooltip(crate::keys::tip(&tool.label, "", light))
+            .when(tool.enabled, |d| d.focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
+                .on_key_down(listener_key(entity.clone(), press.clone()))
+                .cursor_pointer().hover(|s| s.bg(c("raise"))).on_click(listener(entity, press)))
+    } else if tool.id == "layers-btn" && compact_layers && !menu {
         d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center()
             .child(crate::art::icon("layers", 15., c(if tool.active { "accent" } else { "text" })))
             .focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
@@ -387,10 +395,17 @@ fn board_room(room:f32, close:f32, more:f32, gap:f32, title:f32) -> (f32,f32) {
     (board,title.min((available-board).max(0.)))
 }
 
+/// At split widths keep Back alongside the address when the host still has
+/// useful room. Reserve the overflow trigger and handoff before allocating it.
+fn browser_address_room(available: f32, button: f32, gap: f32) -> f32 {
+    let free = available - button - 5. * gap;
+    if free >= 148. + button { (free - button).min(168.) } else { free.max(64.) }
+}
+
 fn priority(id: &str, pane_action: bool) -> u8 {
     if matches!(id,"boards-btn" | "mech-add") { return 0 }
-    if id == "br-hand" { return 0 }
-    if id == "br-url" { return 1 }
+    if matches!(id, "br-hand" | "br-take" | "br-url") { return 0 }
+    if matches!(id, "br-back" | "br-reload") { return 1 }
     if id == "solidcraft-full" || id == "solidcraft-pop" { return 0 }
     if id.starts_with("tile:") && id.ends_with(":fit") { 3 }
     else if id == "layers-btn" || id.starts_with("tile:") && id.ends_with(":layers") || id.starts_with("plot-fit-") || id.starts_with("rv-")
@@ -495,7 +510,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
             (None::<usize>, cx.focus_handle().tab_stop(true), std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default())))
         });
         let (selected, focus, trigger_rect) = state.read(cx).clone();
-        let gap = if corner { 0. } else if tile_focus.is_some() { 2. } else { 4. };
+        let gap = if corner { 0. } else if page == "browser" || tile_focus.is_some() { 2. } else { 4. };
         let more = f32::from(crate::scale::tpx(super::head::BTN_H));
         let (close_width, close) = measured(controls.close, w, cx);
         let grip = identity.grip.take().map(|el| measured(el, w, cx));
@@ -506,7 +521,8 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
         let short = if path == basename { full.clone() } else { identity.text(&format!("…/{basename}")) };
         let measure = |s: &str| f32::from(w.text_system().shape_line(s.to_owned().into(), crate::scale::tpx(12.), &[w.text_style().to_run(s.len())], None).width).ceil();
         let picker_width = if identity.picker.is_some() { 16. } else { 0. };
-        let title_min = if tile_focus.is_some() {
+        let compact_browser = page == "browser" && bounds.size.width < crate::scale::tpx(480.);
+        let title_min = if compact_browser { 0. } else if tile_focus.is_some() {
             measure(&identity.text(&readable_source(basename)))
         } else { measure(&short).min(f32::from(crate::scale::tpx(150.))) } + picker_width;
         let room = f32::from(bounds.size.width) - grip_room;
@@ -522,7 +538,11 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
         } else if layer_width.is_some() {
             (260., title_min.min((room - reserve - close_width - more - 2. * gap).max(0.)))
         } else { (260., title_min) };
-        let address_min = f32::from(crate::scale::tpx(110.));
+        let address_min = if compact_browser {
+            let handoff = tools.iter().find(|t| matches!(t.id.as_str(), "br-take" | "br-hand"))
+                .map_or(0., |t| measure(&t.label) + 12.);
+            browser_address_room(room - close_width - handoff, more, gap)
+        } else { f32::from(crate::scale::tpx(160.)) };
         let mut widths = vec![];
         let mut items = vec![];
         let tracking = crate::script::header_tracking();
@@ -590,7 +610,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
         let tooltip = [full, identity.detail].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
         let title = with_rect(div().id("pane-identity"), || format!("pane-identity:{page}:{text}"))
             .flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(12.)).when(tile_focus == Some(false), |d| d.text_color(c("dim")))
-            .tooltip(crate::keys::tip(&tooltip, "", light)).child(text);
+            .tooltip(crate::keys::tip(&tooltip, "", light)).when(!compact_browser, |d| d.child(text));
         let title = if let Some((entity, press, popup)) = identity.picker {
             if tracking { crate::script::header_action(&page, "mech-picker", &tooltip, false, Some(press.clone())); }
             div().id("mech-picker").relative().flex().items_center().flex_1().min_w_0().gap_1().cursor_pointer().on_click(listener(&entity, &press))
@@ -689,8 +709,8 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
     }, |_, mut row, w, cx| row.paint(w, cx));
     if corner { return inner.size_full().into_any_element(); }
     let inner = inner.absolute().top_0().bottom_0()
-        .when(tile_focus.is_some(), |d| d.left_1().right_1())
-        .when(tile_focus.is_none(), |d| d.left_3().right_3());
+        .when(tile_focus.is_some() || identity_page == "browser", |d| d.left_1().right_1())
+        .when(tile_focus.is_none() && identity_page != "browser", |d| d.left_3().right_3());
     let bar = with_rect(viewer::bar(light).relative(), || format!("pane-header:{}", identity_page)).child(inner);
     if let Some(text) = refusal {
         div().flex_shrink_0().child(bar).child(div().px_2().py_1().text_size(crate::scale::tpx(11.)).text_color(c("warn")).child(text)).into_any_element()
@@ -715,6 +735,18 @@ mod tests {
             let identity = super::embedded_identity(frame, &board);
             assert_eq!(identity.page, page);
             assert!(identity.rel.is_empty());
+        }
+    }
+
+    #[test]
+    fn browser_keeps_the_address_and_handoff_before_secondary_navigation() {
+        for room in [252., 342., 394.] {
+            let address = super::browser_address_room(room - 52. - 68., 24., 2.);
+            let widths = [("br-back", 26.), ("br-fwd", 26.), ("br-reload", 26.),
+                ("br-url", address + 2.), ("br-hand", 68.)].map(|(id, w)| (priority(id, false), w));
+            let (show, _) = header_room(room, 52., 0., 24., 2., &widths);
+            assert!(show[3] && show[4]);
+            assert_eq!(show[0], room >= 342.);
         }
     }
 

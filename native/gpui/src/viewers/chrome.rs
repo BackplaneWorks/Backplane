@@ -1,4 +1,4 @@
-//! The browser's chrome, shared by both Browser pages (the embedded Chromium and the hub-frame fallback): a tab strip that is always there, a toolbar with icon buttons
+//! The browser's chrome, shared by both Browser pages (the embedded Chromium and the hub-frame fallback): a collapsible tab strip, a toolbar with icon buttons
 //! (back, forward, reload or stop), an address field and "Hand back". Drawn only from the app's theme tokens, so light and dark match the rest of the window; the page decides
 //! what each press does (`Act`).
 use crate::{art, theme};
@@ -6,7 +6,7 @@ use gpui::{prelude::*, *};
 
 pub struct TabView { pub id: String, pub title: String, pub url: String, pub active: bool }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Act { Back, Forward, Reload, NewTab, Select(String), Close(String), FocusBar, HandBack }
+pub enum Act { Back, Forward, Reload, NewTab, Select(String), Close(String), FocusBar, TakeOver, HandBack }
 pub struct NavIn<'a> { pub light: bool, /** what the field shows: the address being typed while it has the focus, else the page's */ pub value: String,
     pub focused: bool, pub taken: bool, pub have: bool, pub loading: bool, pub can_back: bool, pub can_forward: bool, pub bar_focus: &'a FocusHandle }
 
@@ -24,12 +24,57 @@ fn icon_button(light: bool, id: String, name: &'static str, on: bool) -> Statefu
         .when(on, |d| d.cursor_pointer().hover(|s| s.bg(c("raise")).border_color(c("line")))).when(!on, |d| d.opacity(0.6))
 }
 
-/// (the tab strip, the toolbar).
-pub fn render<T: 'static>(owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[TabView], i: NavIn, cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>), key: fn(&mut T, &KeyDownEvent, &mut Window, &mut Context<T>)) -> (AnyElement, AnyElement) {
-    let strip = tab_strip(i.light, tabs, cx, on);
-    if let Some(owner) = owner {
-        let field = address(&i, cx, on, key);
-        if let Ok(header) = owner.update(cx, |app, cx| {
+/// Emphasize the host, including the port. Leave other schemes intact.
+/// Only the inactive label is shortened. Edits always use the original string.
+fn display_address(value: &str) -> (String, &str) {
+    let rest = if let Some(host) = value.strip_prefix("https://") { host }
+        else if let Some(host) = value.strip_prefix("http://") { host }
+        else { return (value.to_owned(), "") };
+    let (authority, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    if authority.is_empty() { return (value.to_owned(), "") }
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    if host.is_empty() { return (value.to_owned(), "") }
+    let prefix = if value.starts_with("http://") { "http://" } else { "" };
+    (format!("{prefix}{host}"), path)
+}
+
+/// A single page needs no persistent strip. A new tab count resets the disclosure.
+fn tabs_open(count: usize, choice: Option<(usize, bool)>) -> bool {
+    choice.filter(|(n, _)| *n == count).map_or(count > 1, |(_, open)| open)
+}
+
+fn toggle_tabs(state: &Entity<Option<(usize, bool)>>, count: usize, cx: &mut App) {
+    state.update(cx, |choice, cx| {
+        *choice = Some((count, !tabs_open(count, *choice)));
+        cx.notify();
+    });
+}
+
+pub fn render<T: 'static>(owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[TabView], i: NavIn, window: &mut Window, cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>), key: fn(&mut T, &KeyDownEvent, &mut Window, &mut Context<T>)) -> (AnyElement, AnyElement) {
+    let count = tabs.len();
+    let state = window.use_keyed_state(("browser-tab-disclosure", count), cx, |_, _| None);
+    let open = tabs_open(count, *state.read(cx));
+    let c = |name| theme::color(i.light, name);
+    let mouse = state.clone();
+    let tip = tabs.iter().find(|t| t.active).map(|t| format!("{} · {}", crate::i18n::trs("Tabs"), t.title))
+        .unwrap_or_else(|| crate::i18n::trs("New tab"));
+    let toggle = div().id("br-tabs").size(crate::scale::tpx(24.)).flex_none().flex().items_center().justify_center()
+        .cursor_pointer().focusable().tab_stop(true).focus(|s| s.bg(c("raise"))).hover(|s| s.bg(c("raise")))
+        .tooltip(crate::keys::tip(&tip, "", i.light))
+        .child(div().border_1().border_color(c(if open { "accent" } else { "dim" })).min_w(px(16.)).h(px(16.))
+            .flex().items_center().justify_center().text_size(crate::scale::tpx(11.)).text_color(c(if open { "accent" } else { "text" }))
+            .child(count.to_string()))
+        .on_click(move |_, _, cx| toggle_tabs(&mouse, count, cx))
+        .on_key_down(move |e, w, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                w.prevent_default();
+                cx.stop_propagation();
+                toggle_tabs(&state, count, cx);
+            }
+        });
+    let field = div().w_full().min_w_0().flex().items_center().gap_px().child(address(&i, cx, on, key)).child(toggle).into_any_element();
+    let header = if let Some(owner) = owner.and_then(|o| o.upgrade()) {
+        owner.update(cx, |app, cx| {
             use crate::screens::pane_header::{button, content, Press};
             let mut tools: Vec<_> = nav_tools(i.have, i.can_back, i.can_forward, i.loading, i.taken).into_iter().map(|nav| {
                 let hand_back = matches!(nav.action, Act::HandBack);
@@ -41,26 +86,29 @@ pub fn render<T: 'static>(owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[
             }).collect();
             tools.insert(3, content("br-url", crate::i18n::trs("Search or enter address"), field));
             crate::screens::viewer::browser_header(app, cx, i.light, tools)
-        }) { return (header, strip) }
-    }
-    (strip, navigation(i, cx, on, key))
+        })
+    } else {
+        // Bot pages have no viewer header, but use the same field and disclosure.
+        navigation(&i, field, cx, on)
+    };
+    let strip = if open { tab_strip(i.light, tabs, cx, on) } else { div().h_0().into_any_element() };
+    (header, strip)
 }
 
 pub fn tab_strip<T: 'static>(light: bool, tabs: &[TabView], cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>)) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let mut strip = div().h(crate::scale::tpx(32.)).flex().flex_row().items_end().bg(c("panel")).border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).px_1().gap_px().overflow_hidden();
+    let mut strip = div().id("br-tab-strip").min_w_0().flex_1().overflow_x_scroll().h(crate::scale::tpx(28.)).flex().flex_row().items_end().bg(c("panel")).border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).px_1().gap_px();
     for (n, t) in tabs.iter().enumerate() {
         let (sel, close, active) = (t.id.clone(), t.id.clone(), t.active);
         strip = strip.child(div().h(crate::scale::tpx(28.)).min_w(px(96.)).max_w(px(200.)).flex().flex_row().items_center().gap_1().pl_3().pr_1()
             .border_1().border_b_0().border_color(c(if active { "line" } else { "panel" })).bg(c(if active { "bg" } else { "panel" })).text_color(c(if active { "text" } else { "dim" }))
-            .child(div().id(("btab", n)).flex_1().h_full().flex().items_center().cursor_pointer().overflow_hidden().child(tab_label(&t.title, &t.url))
+            .child(div().id(("btab", n)).flex_1().h_full().flex().items_center().min_w_0().cursor_pointer().overflow_hidden().whitespace_nowrap().text_ellipsis().tooltip(crate::keys::tip(&t.title, "", light)).child(tab_label(&t.title, &t.url))
                 .on_click(cx.listener(move |this, _, w, cx| on(this, Act::Select(sel.clone()), w, cx))))
-            .child(div().id(("btabx", n)).w(px(20.)).h(px(20.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).child(art::icon("x", 12., c("dim")))
+            .child(div().id(("btabx", n)).tooltip(crate::keys::tip(&crate::i18n::trs("Close"), "", light)).w(px(20.)).h(px(20.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).child(art::icon("x", 12., c("dim")))
                 .on_click(cx.listener(move |this, _, w, cx| on(this, Act::Close(close.clone()), w, cx)))));
     }
-    strip = strip.child(div().id("br-new").w(px(28.)).h(px(28.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).child(art::icon("plus", 14., c("text")))
-        .on_click(cx.listener(move |this, _, w, cx| on(this, Act::NewTab, w, cx))));
-    strip.into_any_element()
+    div().flex().items_center().flex_none().bg(c("panel")).child(strip).child(div().id("br-new").flex_none().tooltip(crate::keys::tip(&crate::i18n::trs("New tab"), "", light)).w(px(28.)).h(px(28.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).child(art::icon("plus", 14., c("text")))
+        .on_click(cx.listener(move |this, _, w, cx| on(this, Act::NewTab, w, cx)))).into_any_element()
 }
 
 pub fn nav_tools(have: bool, back: bool, forward: bool, loading: bool, taken: bool) -> Vec<crate::pane_tool::PaneTool<Act>> {
@@ -76,23 +124,25 @@ pub fn nav_tools(have: bool, back: bool, forward: bool, loading: bool, taken: bo
         tool.enabled = enabled;
         tools.push(tool);
     }
-    if taken { tools.push(PaneTool::new("br-hand", crate::i18n::trs("Hand back"), Act::HandBack)); }
+    if taken { tools.push(PaneTool::new("br-hand", trs("Hand back"), Act::HandBack)); }
+    else if have { tools.push(PaneTool::new("br-take", trs("Take over"), Act::TakeOver)); }
     tools
 }
 
-pub fn navigation<T: 'static>(i: NavIn, cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>), key: fn(&mut T, &KeyDownEvent, &mut Window, &mut Context<T>)) -> AnyElement {
+fn navigation<T: 'static>(i: &NavIn, field: AnyElement, cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>)) -> AnyElement {
     let light = i.light; let c = |n: &str| theme::color(light, n);
     let mut bar = div().h(crate::scale::tpx(40.)).flex().flex_row().items_center().gap_1().px_2().bg(c("bg")).border_b_1().border_color(c("line"));
-    let mut hand_back = None;
+    let mut handoff = None;
     for tool in nav_tools(i.have, i.can_back, i.can_forward, i.loading, i.taken) {
         if let Some(icon) = tool.icon {
             bar = bar.child(icon_button(light, tool.id, icon, tool.enabled)
-                .on_click(cx.listener(move |this, _, w, cx| on(this, tool.action.clone(), w, cx))));
-        } else { hand_back = Some(tool); }
+                .tooltip(crate::keys::tip(&tool.label, "", light))
+                .when(tool.enabled, |d| d.on_click(cx.listener(move |this, _, w, cx| on(this, tool.action.clone(), w, cx)))));
+        } else { handoff = Some(tool); }
     }
     let bar = bar
-        .child(address(&i, cx, on, key))
-        .when_some(hand_back, |d, tool| d.child(div().id(SharedString::from(tool.id)).h(crate::scale::tpx(28.)).px_3().flex().items_center().cursor_pointer().bg(c("accent")).text_color(c("on-accent")).text_size(crate::scale::tpx(12.)).child(tool.label)
+        .child(div().flex_1().min_w_0().child(field))
+        .when_some(handoff, |d, tool| d.child(div().id(SharedString::from(tool.id)).h(crate::scale::tpx(28.)).px_3().flex().items_center().cursor_pointer().bg(c("accent")).text_color(c("on-accent")).text_size(crate::scale::tpx(12.)).child(tool.label)
             .on_click(cx.listener(move |this, _, w, cx| on(this, tool.action.clone(), w, cx)))));
     bar.into_any_element()
 }
@@ -100,18 +150,43 @@ pub fn navigation<T: 'static>(i: NavIn, cx: &mut Context<T>, on: fn(&mut T, Act,
 fn address<T: 'static>(i: &NavIn, cx: &Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>), key: fn(&mut T, &KeyDownEvent, &mut Window, &mut Context<T>)) -> AnyElement {
     let c = |n: &str| theme::color(i.light, n);
     let border = if i.focused { c("accent") } else { c("line") };
-    let shown = if i.value.is_empty() { crate::i18n::trs("Search or enter address") } else { i.value.clone() };
-    div().id("br-url").flex_1().h(crate::scale::tpx(28.)).px_2().flex().flex_row().items_center().gap_2().text_size(crate::scale::tpx(13.)).bg(c("panel")).border_1().border_color(border)
+    let label = div().min_w_0().whitespace_nowrap().overflow_hidden();
+    let shown = if i.value.is_empty() {
+        label.text_ellipsis().text_color(c("dim")).child(crate::i18n::trs("Search or enter address"))
+    } else if i.focused {
+        label.flex().justify_end().text_color(c("text")).child(div().flex_none().child(format!("{}▏", i.value)))
+    } else {
+        let (host, path) = display_address(&i.value);
+        label.w_full().flex().items_center()
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c("text")).child(host))
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(path.to_owned()))
+    };
+    div().id("br-url").flex_1().min_w_0().overflow_hidden().tooltip(crate::keys::tip_raw(&i.value, "", i.light)).h(crate::scale::tpx(28.)).px_2().flex().flex_row().items_center().gap_2().text_size(crate::scale::tpx(13.)).bg(c("panel")).border_1().border_color(border)
             .track_focus(i.bar_focus).key_context("BrowserBar").key_context("Viewer").cursor_text()
             .on_key_down(cx.listener(move |this, e, w, cx| key(this, e, w, cx)))
             .on_click(cx.listener(move |this, _, w, cx| on(this, Act::FocusBar, w, cx)))
-            .child(art::icon("globe", 14., c("dim")))
-            .child(div().flex_1().overflow_hidden().text_color(c(if i.value.is_empty() { "dim" } else { "text" })).child(format!("{}{}", shown, if i.focused { "▏" } else { "" }))).into_any_element()
+            .child(shown).into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::tab_label;
+    #[test] fn tabs_follow_count_until_the_person_chooses() {
+        use super::tabs_open;
+        assert!(!tabs_open(1, None));
+        assert!(tabs_open(1, Some((1, true))));
+        assert!(tabs_open(2, Some((1, false))));
+        assert!(!tabs_open(2, Some((2, false))));
+        assert!(!tabs_open(1, Some((2, true))));
+    }
+    #[test] fn address_keeps_http_and_separates_authority_from_path() {
+        use super::display_address;
+        assert_eq!(display_address("https://parts.example.org/a?q=✓"), ("parts.example.org".to_owned(), "/a?q=✓"));
+        assert_eq!(display_address("http://localhost:4000?q"), ("http://localhost:4000".to_owned(), "?q"));
+        assert_eq!(display_address("https://user@example.org/"), ("example.org".to_owned(), "/"));
+        assert_eq!(display_address("about:blank"), ("about:blank".to_owned(), ""));
+        assert_eq!(super::nav_tools(true, false, false, false, false)[3].action, super::Act::TakeOver);
+    }
     #[test] fn browser_tools_describe_the_same_actions_as_the_navigation_row() {
         use super::{nav_tools, Act};
         let tools = nav_tools(true, true, false, true, true);
