@@ -83,4 +83,32 @@ enum ThreadScrollLogic {
         guard hasReplyRef else { return false }
         return velocityX > 0 && abs(velocityX) > abs(velocityY) * 2.0
     }
+
+    /// Distance from the top edge (in points) within which a scroll counts as having reached the top (#2427).
+    static let topLoadThreshold: Double = 40
+
+    /// Whether the viewport is near the top of a conversation taller than the viewport (#2427).
+    static func isNearTop(offsetY: Double, topInset: Double, contentHeight: Double, viewportHeight: Double) -> Bool {
+        guard viewportHeight > 0, contentHeight > viewportHeight else { return false }
+        return (offsetY + topInset) <= topLoadThreshold
+    }
+
+    /// Whether arriving near the top should fetch one earlier page: only a reader who scrolled there by hand, with older history left (#2427).
+    static func shouldLoadOlderAtTop(userHasScrolled: Bool, atEnd: Bool, restoringAnchor: Bool, hasOlder: Bool) -> Bool {
+        userHasScrolled && !atEnd && !restoringAnchor && hasOlder
+    }
+
+    /// Maximum automatic older-page fetches on thread open to fill an under-full viewport (#2425).
+    static let maxInitialFillPages = 5
+
+    /// Whether an open thread should automatically fetch an earlier page because folded/short entries
+    /// leave the viewport under-filled while older history is still available (#2425).
+    static func shouldAutoFillViewport(
+        contentHeight: Double, viewportHeight: Double,
+        hasOlder: Bool, loaded: Bool, fullWindowReady: Bool, pagesFetched: Int
+    ) -> Bool {
+        guard hasOlder, loaded, fullWindowReady, pagesFetched < maxInitialFillPages else { return false }
+        guard viewportHeight > 0, contentHeight > 0 else { return false }
+        return contentHeight < viewportHeight
+    }
 }

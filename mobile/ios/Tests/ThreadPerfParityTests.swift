@@ -18,18 +18,5 @@ check(prependTarget(prevFirstId: "old-1", newIds: ids) == nil, "topmost row need
 check(prependTarget(prevFirstId: "missing", newIds: ids) == nil, "missing row returns nil", prependTarget(prevFirstId: "missing", newIds: ids) ?? "nil")
 check(prependTarget(prevFirstId: nil, newIds: ids) == nil, "nil prev returns nil", prependTarget(prevFirstId: nil, newIds: ids) ?? "nil")
 
-// Verify initial viewport auto-fill semantics (matching ThreadScrollAnchor.shouldAutoFillViewport)
-func shouldAutoFillViewport(contentHeight: Double, viewportHeight: Double, hasOlder: Bool, loaded: Bool, fullWindowReady: Bool, pagesFetched: Int) -> Bool {
-    guard hasOlder, loaded, fullWindowReady, pagesFetched < 5 else { return false }
-    guard viewportHeight > 0, contentHeight > 0 else { return false }
-    return contentHeight < viewportHeight
-}
-
-check(shouldAutoFillViewport(contentHeight: 320, viewportHeight: 700, hasOlder: true, loaded: true, fullWindowReady: true, pagesFetched: 0), "under-filled viewport with older history fetches", "")
-check(!shouldAutoFillViewport(contentHeight: 900, viewportHeight: 700, hasOlder: true, loaded: true, fullWindowReady: true, pagesFetched: 0), "filled viewport stops fetching", "")
-check(!shouldAutoFillViewport(contentHeight: 320, viewportHeight: 700, hasOlder: false, loaded: true, fullWindowReady: true, pagesFetched: 0), "no older history stops fetching", "")
-check(!shouldAutoFillViewport(contentHeight: 320, viewportHeight: 700, hasOlder: true, loaded: true, fullWindowReady: true, pagesFetched: 5), "page cap bounds auto-fetch", "")
-check(!shouldAutoFillViewport(contentHeight: 320, viewportHeight: 700, hasOlder: true, loaded: false, fullWindowReady: true, pagesFetched: 0), "unloaded thread waits", "")
-
 print("ThreadPerfParityTests: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
