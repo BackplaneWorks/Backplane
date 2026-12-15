@@ -41,7 +41,7 @@ Cada archivo contiene el hub, el cliente de escritorio, el guardián, `backplane
 
 ## Teléfonos
 
-- **iOS:** instala mediante TestFlight con una invitación.
+- **iOS:** las invitaciones públicas de TestFlight aún no están abiertas (las compilaciones son internas mientras está pendiente la revisión de App Store). Hasta que la distribución pública en TestFlight o App Store esté disponible, puedes compilar e instalar la app en tu propio iPhone desde el código fuente con Xcode (sirve una cuenta gratuita de Apple, refirmando cada 7 días, o una cuenta de pago de Apple Developer) — consulta [docs/ios-build.md](ios-build.md).
 - **Android:** descarga el APK firmado desde la publicación e instálalo.
 
 Para vincular un teléfono u otro navegador, abre **Ajustes → Dispositivos → Añadir un dispositivo** y usa el enlace de vinculación, el código QR o el código corto. El mismo menú lista los dispositivos vinculados y los revoca.

@@ -34,7 +34,7 @@ Linux (x64, arm64): the same one-liner, or `backplane-v<version>-linux-<arch>-na
 
 **Windows (x64, experimental).** Download `backplane-v<version>-windows-x64-native.zip`, extract the whole archive into a writable folder, and run `backplane-gpui.exe` (`backplane.exe` is the hub guard). Its first run offers to install to `%LOCALAPPDATA%\Backplane` and add **Backplane** to the Start menu; after that, start Backplane from the Start menu.
 
-**Phones.** iOS installs through a TestFlight invitation; Android uses the APK on the release. Pair one in Settings → Devices → Add a device with a pairing link, QR code or short code.
+**Phones.** iOS public TestFlight invites are not open yet (builds are currently internal-only while App Store review is pending; in the meantime you can build and install from source with Xcode — see [docs/ios-build.md](docs/ios-build.md)); Android uses the APK on the release. Pair one in Settings → Devices → Add a device with a pairing link, QR code or short code.
 
 The first run asks about anonymous usage counts in a popup; they are on by default and Settings turns them off.
 
