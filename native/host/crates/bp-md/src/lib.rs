@@ -130,4 +130,21 @@ mod tests {
         // Fenced code block stays untouched raw text
         assert!(s.contains(r#"{"tag":"pre","kids":[{"tag":"code","kids":[{"text":"t1796871676-94\nr1796852300-4217245"}]}]}"#), "{s}");
     }
+    #[test] fn inline_code_web_and_ip_urls_are_clickable_links() {
+        let md = "Live at `http://100.64.0.10:8765` and `https://example.ts.net:8451/ui?a=1` and `backplane://thread/t1796871676-94`.\n\nExplicit [`http://100.64.0.10:8765`](http://100.64.0.10:8765).\n\nNot `http://`, `https:///`, `http://a b`, `curl http://100.64.0.10:8765`.\n\n```\nhttp://100.64.0.10:8765\n```";
+        let mut nodes = nodes_json(&render(md));
+        links::filter_file_links(&mut nodes, &|_| false);
+        let s = serde_json::to_string(&nodes).unwrap();
+        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"http://100.64.0.10:8765"}],"copy":"url"}],"href":"http://100.64.0.10:8765","file":false}"#), "{s}");
+        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"https://example.ts.net:8451/ui?a=1"}],"copy":"url"}],"href":"https://example.ts.net:8451/ui?a=1","file":false}"#), "{s}");
+        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"backplane://thread/t1796871676-94"}],"copy":"url"}],"ref":"backplane://thread/t1796871676-94","bare":false}"#), "{s}");
+        // Negative cases stay plain code, never wrapped in <a>
+        assert!(s.contains(r#"{"tag":"code","kids":[{"text":"http://"}],"copy":"url"}"#), "{s}");
+        assert!(!s.contains(r#""href":"http://""#), "{s}");
+        assert!(!s.contains(r#""href":"https:///""#), "{s}");
+        assert!(!s.contains(r#""href":"http://a b""#), "{s}");
+        assert!(s.contains(r#"{"tag":"code","kids":[{"text":"curl http://100.64.0.10:8765"}],"copy":"cmd"}"#), "{s}");
+        // Fenced code block stays untouched
+        assert!(s.contains(r#"{"tag":"pre","kids":[{"tag":"code","kids":[{"text":"http://100.64.0.10:8765"}]}]}"#), "{s}");
+    }
 }

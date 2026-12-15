@@ -64,6 +64,16 @@ pub struct Opts {
 
 /// The copy button `id` for `text`. Its rectangle is reported as `copy:<id>` for the window tests.
 pub fn button(light: bool, id: impl Into<SharedString>, text: impl Into<SharedString>, opts: Opts, cx: &mut App) -> Stateful<Div> {
+    button_impl(light, id, text, opts, true, cx)
+}
+
+/// An inline floating copy button (shown on hover over an inline code span or file link): does not steal persistent
+/// keyboard focus on mouse click, so it disappears cleanly after copying instead of staying pinned over nearby links.
+pub fn inline_button(light: bool, id: impl Into<SharedString>, text: impl Into<SharedString>, cx: &mut App) -> Stateful<Div> {
+    button_impl(light, id, text, Opts { word: false, always: true }, false, cx)
+}
+
+fn button_impl(light: bool, id: impl Into<SharedString>, text: impl Into<SharedString>, opts: Opts, focus_on_click: bool, cx: &mut App) -> Stateful<Div> {
     let (id, text): (SharedString, SharedString) = (id.into(), text.into());
     let c = |n: &str| theme::color(light, n);
     let done = just_copied(&id);
@@ -81,7 +91,7 @@ pub fn button(light: bool, id: impl Into<SharedString>, text: impl Into<SharedSt
         .child(art::icon(if done { "check" } else { "copy" }, 13., c(if done { "ok" } else { "dim" })))
         .when(opts.word, |d| d.child(label.clone()))
         .child(probe)
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| { window.focus(&focus); cx.stop_propagation(); })
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| { if focus_on_click { window.focus(&focus); } cx.stop_propagation(); })
         .on_click(move |_, window, cx| { cx.stop_propagation(); copy(&i1, &t1, window, cx) })
         .key_context("Copyable").on_action(move |_: &CopyIt, window, cx| copy(&i2, &t2, window, cx))
 }

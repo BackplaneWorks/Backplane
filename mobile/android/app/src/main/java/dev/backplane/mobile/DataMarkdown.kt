@@ -218,7 +218,11 @@ private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx:
                 if (inLink) {
                     code()
                 } else {
-                    val codeTarget = fileUrlPath(inner)?.let { pathLink(it) } ?: if (isPathText(inner) && (allowRelativePaths || isAbsoluteOrSelfRootedPath(inner))) pathLink(inner) else null
+                    val codeTarget = webLink(inner, 0)?.takeIf {
+                        it.end == inner.length && it.url != "http://" && it.url != "https://" && !it.url.startsWith("http:///") && !it.url.startsWith("https:///")
+                    }?.url
+                        ?: fileUrlPath(inner)?.let { pathLink(it) }
+                        ?: if (isPathText(inner) && (allowRelativePaths || isAbsoluteOrSelfRootedPath(inner))) pathLink(inner) else null
                     if (codeTarget != null) {
                         link(codeTarget, p) { code() }
                         cx?.let {

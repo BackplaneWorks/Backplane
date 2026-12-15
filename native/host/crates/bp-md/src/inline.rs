@@ -29,12 +29,24 @@ fn dref(label: &str, uri: &str, bare: bool) -> Node {
     }
 }
 
+fn web_node(url: &str, kids: Vec<Node>) -> Node {
+    Node::El {
+        tag: "a",
+        attrs: vec![
+            ("class", "link".into()),
+            ("href", url.into()),
+            ("target", "_blank".into()),
+            ("rel", "noopener noreferrer".into()),
+            ("title", url.into()),
+        ],
+        kids,
+    }
+}
+
 /// Dom.link: a ref navigates, a web address opens, anything else is a file
 fn dlink(label: &str, url: &str) -> Node {
     if let Some(r) = refs::parse(url) { return dref(label, &refs::uri(&r), false) }
-    if links::is_web(url) {
-        Node::El { tag: "a", attrs: vec![("class", "link".into()), ("href", url.into()), ("target", "_blank".into()), ("rel", "noopener noreferrer".into()), ("title", url.into())], kids: vec![Node::Txt(label.into())] }
-    } else { file(url, vec![Node::Txt(label.into())]) }
+    if links::is_web(url) { web_node(url, vec![Node::Txt(label.into())]) } else { file(url, vec![Node::Txt(label.into())]) }
 }
 
 /// Md.text: a finished run of plain text, its links as anchors
@@ -50,11 +62,17 @@ fn text(acc: &[char], out: &mut Vec<Node>) {
     }
 }
 
-/// Md.code: inline code; a path or thread/room id in backticks is a link
+/// Md.code: inline code; a web/backplane address, path, or thread/room id in backticks is a link
 fn code(acc: &[char]) -> Node {
     let s = st(acc);
     let c = match super::copy::inline_kind(&s) { Some(k) => Node::El { tag: "code", attrs: vec![("copy", k.into())], kids: vec![Node::Txt(s.clone())] }, None => el("code", vec![Node::Txt(s.clone())]) };
-    if let Some(r) = refs::clickable_bare(&s) { dref_node(&refs::uri(&r), true, vec![c]) } else if let Some(route) = links::share_route(&s) { file(&route, vec![c]) } else if links::is_path(&s) || links::is_design(&s) || links::file_url(&s) { file(&s, vec![c]) } else { c }
+    let no_ws = !s.chars().any(|ch| ch.is_ascii_whitespace() || ch == '\u{b}' || matches!(ch, '<' | '>' | '"' | '`' | '\'' | '\0'));
+    if let Some(r) = no_ws.then(|| refs::parse(&s)).flatten() { dref_node(&refs::uri(&r), false, vec![c]) }
+    else if let Some(r) = refs::clickable_bare(&s) { dref_node(&refs::uri(&r), true, vec![c]) }
+    else if links::is_web_url(&s) { web_node(&s, vec![c]) }
+    else if let Some(route) = links::share_route(&s) { file(&route, vec![c]) }
+    else if links::is_path(&s) || links::is_design(&s) || links::file_url(&s) { file(&s, vec![c]) }
+    else { c }
 }
 
 /// Md.emphasis: text runs and code spans inside ** or *
