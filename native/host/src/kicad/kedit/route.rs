@@ -52,14 +52,43 @@ impl Run<'_> {
                 json!({"header":self.header(&Value::Null),"item_ids":ids}),
             )
             .await?;
-        for d in response["deleted_items"].as_array().into_iter().flatten() {
-            match d["status"].as_str().unwrap_or("IDS_OK") {
-                "IDS_OK" | "IDS_DEFERRED" => (),
+        let deleted = response["deleted_items"]
+            .as_array()
+            .ok_or("missing route deletion results")?;
+        if deleted.len() != ids.len() {
+            return Err(format!(
+                "KiCad returned {} deletion results for {} route items",
+                deleted.len(),
+                ids.len()
+            ));
+        }
+        for d in deleted {
+            match d["status"].as_str().unwrap_or("missing delete status") {
+                "IDS_OK" => (),
+                "IDS_DEFERRED" => self.deferred += 1,
                 status => return Err(format!("route delete: {status} {}", d["id"]["value"])),
             }
         }
         Ok(())
     }
+}
+
+/// A request-level refusal can omit every item result. Never accept that as
+/// successful creation after a ripup, even if no item-level status failed.
+pub(super) fn check_items(response: &Value, key: &str, count: usize) -> Result<(), String> {
+    if let Some(status) = response["status"].as_str().filter(|s| *s != "IRS_OK") {
+        return Err(format!("route {key}: {status}"));
+    }
+    if let Some(bad) = status_bad(response, key) {
+        return Err(bad);
+    }
+    let n = response[key].as_array().map_or(0, Vec::len);
+    if n != count {
+        return Err(format!(
+            "route {key}: expected {count} results, received {n}"
+        ));
+    }
+    Ok(())
 }
 
 impl Ripup {
@@ -123,6 +152,17 @@ pub(super) fn partial_ids(failed: &mut [Value], items: &[Value], response: &Valu
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn refused_create_does_not_allow_ripup_to_commit() {
+        assert!(check_items(
+            &json!({"status":"IRS_INVALID_DOCUMENT"}),
+            "created_items",
+            1
+        )
+        .is_err());
+        assert!(check_items(&json!({"status":"IRS_OK"}), "created_items", 1).is_err());
+    }
 
     // Three pads. The first two connect, the third is on the other side of
     // a wall that spans both search windows. "old" is a ripup candidate.
