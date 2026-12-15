@@ -149,6 +149,8 @@ pub fn answered(app: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Ba
     if id == super::mgmt_bom::EDIT_TAG { super::mgmt_bom::edited(app, reply, cx); return true }
     if id == super::mgmt_life::PART_TAG { super::mgmt_life::answered(app, reply, cx); return true }
     if id == super::mgmt_bom::ALTS_TAG { super::mgmt_bom::alts_answered(app, reply, cx); return true }
+    if id == super::mgmt_bom::SEARCH_TAG { super::mgmt_bom::search_answered(app, reply, cx); return true }
+    if id == super::mgmt_bom::RECHECK_TAG { super::mgmt_bom::recheck_answered(app, reply, cx); return true }
     if super::mgmt_plan_canvas::is_board_tag(id) { super::mgmt_plan_canvas::board_answered(app, id, reply, cx); return true }
     if !is_watch_tag(id) { return false }
     if !app.screens.mgmt.apply_watch_reply(id, reply) { return true }
@@ -178,6 +180,12 @@ pub fn toggle(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     eprintln!("GPUI_LOG {}", json!({"mgmt_toggle": id, "known": known, "open": st["open"]}));
     if !known { return }
     set(app, toggled(&st, id), json!({"toggle": id}), cx);
+}
+/// Open the BOM panel filtered to stock / part-number issues (used by the Order card's Review BOM button).
+pub fn open_bom_issues(app: &mut Backplane, cx: &mut Context<Backplane>) {
+    app.screens.mgmt.bom.stock_filter = super::mgmt_bom::StockFilter::Issues;
+    let st = app.screens.mgmt.state();
+    if st["open"].as_str() != Some("bom") { toggle(app, "bom", cx); } else { cx.notify(); }
 }
 pub fn dock(app: &mut Backplane, side: &str, cx: &mut Context<Backplane>) {
     let mut st = app.screens.mgmt.state(); if st.is_null() { return }
