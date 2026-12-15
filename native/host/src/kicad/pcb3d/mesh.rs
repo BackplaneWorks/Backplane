@@ -197,6 +197,9 @@ fn walls_tris(s: &Shapes) -> usize {
     s.iter().flat_map(|sh| sh.iter()).filter(|r| r.len() >= 3).map(|r| 2 * r.len()).sum()
 }
 
+// Hold while changing the process-wide arc detail or testing geometry at its default precision.
+static DETAIL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Every layer of the board, as fine as fits `MOST_TRIS` (the coarser ones run only for a board that needs them). Meshing takes turns
 /// (a lock): the detail is the process's while one board is meshed.
 pub fn layers(b: &Board) -> Vec<Layer> { layers_within(b, MOST_TRIS) }
@@ -205,8 +208,7 @@ pub const MOST_TRIS_WITH_PARTS: usize = 380_000;
 /// `layers`, as fine as fits `most` triangles: degrades solder mask relief (full relief -> copper tint without walls -> flat mask)
 /// before coarsening arcs so small boards keep full PBR relief and dense boards stay within budget for their 3D parts.
 pub fn layers_within(b: &Board, most: usize) -> Vec<Layer> {
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = DETAIL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     struct ResetDetail;
     impl Drop for ResetDetail { fn drop(&mut self) { geom::set_detail(geom::TOL, 8); } }
     let _reset = ResetDetail;
@@ -684,6 +686,7 @@ mod tests {
 
     #[test]
     fn outline_joins_out_of_order_with_an_arc() {
+        let _turn = DETAIL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 10 x 10 with the top-right corner a quarter circle of radius 3, strokes shuffled, one reversed
         let r = 3.0;
         let c = (7.0, 3.0);
