@@ -16,6 +16,7 @@ pub enum OutlineFrom { /** closed Edge.Cuts loops */ Joined, /** Edge.Cuts chain
 const KICAD_MASK: Rgba = Rgba { r: 22.0 / 255.0, g: 86.0 / 255.0, b: 48.0 / 255.0, a: 235.0 / 255.0 };
 const KICAD_SILK: Rgba = Rgba { r: 244.0 / 255.0, g: 244.0 / 255.0, b: 242.0 / 255.0, a: 1.0 };
 const KICAD_FR4: Rgba = Rgba { r: 124.0 / 255.0, g: 126.0 / 255.0, b: 82.0 / 255.0, a: 1.0 };
+const POLYIMIDE_FLEX: Rgba = Rgba { r: 204.0 / 255.0, g: 138.0 / 255.0, b: 42.0 / 255.0, a: 0.92 };
 const COPPER: Rgba = Rgba { r: 204.0 / 255.0, g: 122.0 / 255.0, b: 68.0 / 255.0, a: 1.0 };
 const GOLD: Rgba = Rgba { r: 224.0 / 255.0, g: 184.0 / 255.0, b: 64.0 / 255.0, a: 1.0 };
 const SILVER: Rgba = Rgba { r: 218.0 / 255.0, g: 218.0 / 255.0, b: 220.0 / 255.0, a: 1.0 };
@@ -266,18 +267,75 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
     let copper_rgba = COPPER;
     let barrel_rgba = fin.unwrap_or(copper_rgba);
 
+    // Rigid-flex split: when companion board_structure defines flex regions, separate rigid FR4 (0..t)
+    // from thin amber polyimide flex (fz0..fz1) and seat flex copper/silk onto the thin flex planes.
+    let flex_ctx = if b.flex_regions.is_empty() {
+        None
+    } else {
+        let mut flex_raw: Vec<Ring> = Vec::new();
+        let mut flex_holes: Vec<Ring> = Vec::new();
+        let mut thick_sum = 0.0_f64;
+        for fr in &b.flex_regions {
+            if fr.outline.len() >= 3 {
+                flex_raw.push(geom::norm(pt_ring(&fr.outline)));
+                thick_sum += fr.thickness;
+                for h in &fr.holes {
+                    if h.len() >= 3 { flex_holes.push(geom::norm(pt_ring(h))); }
+                }
+            }
+        }
+        if flex_raw.is_empty() {
+            None
+        } else {
+            let flex_mask_shapes = if flex_holes.is_empty() {
+                geom::intersect(&board_rings, &flex_raw)
+            } else {
+                let net_flex = geom::difference(&flex_raw, &flex_holes);
+                geom::intersect(&board_rings, &geom::flat(&net_flex))
+            };
+            if flex_mask_shapes.is_empty() {
+                None
+            } else {
+                let flex_rings = geom::flat(&flex_mask_shapes);
+                let rigid_shapes = geom::difference(&board_rings, &flex_rings);
+                let rigid_rings = geom::flat(&rigid_shapes);
+                let avg_th = thick_sum / b.flex_regions.len().max(1) as f64;
+                let ft = ((avg_th / WIRE).round().max(5.0) * WIRE).min((t - 2.0 * WIRE).max(5.0 * WIRE));
+                let z_mid = b.flex_regions[0].z_center.unwrap_or(t / 2.0);
+                let fz0 = (((z_mid - ft / 2.0) / WIRE).round() * WIRE).clamp(0.0, (t - ft).max(0.0));
+                let fz1 = fz0 + ft;
+                Some((rigid_shapes, rigid_rings, flex_mask_shapes, flex_rings, fz0, fz1))
+            }
+        }
+    };
+
     #[derive(Clone, Copy)]
     enum K { Laminate, Holes, Outer(Side), Silk(Side) }
     enum TaskOut { Layers(Vec<Layer>), Side(SideOut) }
     let tasks = [K::Outer(Side::Top), K::Outer(Side::Bottom), K::Laminate, K::Silk(Side::Top), K::Silk(Side::Bottom), K::Holes];
     let parts: Vec<TaskOut> = tasks.par_iter().map(|k| match *k {
         K::Laminate => {
-            let mut m = M::default();
-            m.face(&board, t, true);
-            m.face(&board, 0.0, false);
-            m.walls(&board, 0.0, t);
-            let sub = st.substrate.unwrap_or(KICAD_FR4);
-            TaskOut::Layers(vec![m.into_layer("laminate", wire(Rgba { a: 1.0, ..sub }, false))])
+            let sub = Rgba { a: 1.0, ..st.substrate.unwrap_or(KICAD_FR4) };
+            if let Some((ref rigid_s, _, ref flex_s, _, fz0, fz1)) = flex_ctx {
+                let mut mr = M::default();
+                mr.face(rigid_s, t, true);
+                mr.face(rigid_s, 0.0, false);
+                mr.walls(rigid_s, 0.0, t);
+                let mut mf = M::default();
+                mf.face(flex_s, fz1, true);
+                mf.face(flex_s, fz0, false);
+                mf.walls(flex_s, fz0, fz1);
+                TaskOut::Layers(vec![
+                    mr.into_layer("laminate", wire(sub, false)),
+                    mf.into_layer("flex_laminate", wire(POLYIMIDE_FLEX, false)),
+                ])
+            } else {
+                let mut m = M::default();
+                m.face(&board, t, true);
+                m.face(&board, 0.0, false);
+                m.walls(&board, 0.0, t);
+                TaskOut::Layers(vec![m.into_layer("laminate", wire(sub, false))])
+            }
         }
         K::Holes => {
             let mut m = M::default();
@@ -289,11 +347,8 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
         }
         K::Outer(side) => {
             let top = side == Side::Top;
-            // clipped to the board, as KiCad's 3D view and kicad-cli are: a pad off the board's edge is not drawn
-            let cu_s = geom::intersect(&geom::flat(&copper_shapes(b, side, &drill_rings)), &board_rings);
-            let cu_rings = geom::flat(&cu_s);
+            let cu_all = geom::flat(&copper_shapes(b, side, &drill_rings));
             let op = openings(b, side);
-            let ms = mask_shapes(b, side, &board_rings);
             // Shallow conformal solder mask relief (~20-30 um step over copper) so clearance gaps never read as harsh dark trenches
             let mask_base = (cu - WIRE).max(WIRE);
             let (z_lam, z_mask_lo, z_cu, z_fin, z_mask_hi) = if top {
@@ -302,19 +357,42 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
                 (0.0, -mask_base, -cu, -cu - WIRE, -cu - 2.0 * WIRE)
             };
             let c_mask = if top { st.mask_top } else { st.mask_bottom }.unwrap_or(KICAD_MASK);
+            let (cu_s, cu_flex, cu_rings, ms, flex_z) = if let Some((_, ref rigid_r, _, ref flex_r, fz0, fz1)) = flex_ctx {
+                let cu_rigid = geom::intersect(&cu_all, rigid_r);
+                let cu_fl = geom::intersect(&cu_all, flex_r);
+                let cu_rigid_rings = geom::flat(&cu_rigid);
+                let ms = mask_shapes(b, side, rigid_r.as_slice());
+                let fz = if top { (fz1, fz1 + cu, fz1 + cu + WIRE) } else { (fz0, fz0 - cu, fz0 - cu - WIRE) };
+                (cu_rigid, Some(cu_fl), cu_rigid_rings, ms, Some(fz))
+            } else {
+                // clipped to the board, as KiCad's 3D view and kicad-cli are: a pad off the board's edge is not drawn
+                let cu_s = geom::intersect(&cu_all, &board_rings);
+                let cu_rings = geom::flat(&cu_s);
+                let ms = mask_shapes(b, side, &board_rings);
+                (cu_s, None, cu_rings, ms, None)
+            };
             let ((cu_layer, cu_face_cut, fin_layer), mask) = rayon::join(
                 || {
                     let fs = if try_relief || fin.is_some() { geom::intersect(&cu_rings, &op) } else { vec![] };
+                    let ff = cu_flex.as_ref().map(|cf| if try_relief || fin.is_some() { geom::intersect(&geom::flat(cf), &op) } else { vec![] });
                     let mut mc = M::default();
                     mc.face(&cu_s, z_cu, top);
+                    if let (Some(cf), Some((_, fzc, _))) = (&cu_flex, flex_z) { mc.face(cf, fzc, top); }
                     let cu_face_cut = (mc.pos.len(), mc.idx.len());
-                    if try_relief && fin.is_none() { mc.walls(&fs, z_lam.min(z_cu), z_lam.max(z_cu)); }
+                    if try_relief && fin.is_none() {
+                        mc.walls(&fs, z_lam.min(z_cu), z_lam.max(z_cu));
+                        if let (Some(ff), Some((fz_lam, fzc, _))) = (&ff, flex_z) { mc.walls(ff, fz_lam.min(fzc), fz_lam.max(fzc)); }
+                    }
                     let cu_layer = mc.into_layer(if top { "copper_top" } else { "copper_bottom" }, wire(copper_rgba, false));
                     let fin_layer = fin.map(|fc| {
                         let mut mf = M::default();
                         mf.face(&fs, z_fin, top);
+                        if let (Some(ff), Some((_, _, fzf))) = (&ff, flex_z) { mf.face(ff, fzf, top); }
                         let fin_face_cut = (mf.pos.len(), mf.idx.len());
-                        if try_relief { mf.walls(&fs, z_lam.min(z_fin), z_lam.max(z_fin)); }
+                        if try_relief {
+                            mf.walls(&fs, z_lam.min(z_fin), z_lam.max(z_fin));
+                            if let (Some(ff), Some((fz_lam, _, fzf))) = (&ff, flex_z) { mf.walls(ff, fz_lam.min(fzf), fz_lam.max(fzf)); }
+                        }
                         (mf.into_layer(if top { "finish_top" } else { "finish_bottom" }, wire(fc, false)), fin_face_cut)
                     });
                     (cu_layer, cu_face_cut, fin_layer)
@@ -356,10 +434,20 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
         }
         K::Silk(side) => {
             let top = side == Side::Top;
-            // the board's shape, not the mask's openings: kicad-cli draws silk over a pad as the file has it (it has no option to subtract the mask)
-            let s = geom::intersect(&silk_rings(b, side), &board_rings);
+            let silk_r = silk_rings(b, side);
             let z = if top { t + cu + 3.0 * WIRE } else { -cu - 3.0 * WIRE };
-            let mut m = M::default(); m.face(&s, z, top);
+            let mut m = M::default();
+            if let Some((_, ref rigid_r, _, ref flex_r, fz0, fz1)) = flex_ctx {
+                let sr = geom::intersect(&silk_r, rigid_r);
+                let sf = geom::intersect(&silk_r, flex_r);
+                let fz = if top { fz1 + cu + 2.0 * WIRE } else { fz0 - cu - 2.0 * WIRE };
+                m.face(&sr, z, top);
+                m.face(&sf, fz, top);
+            } else {
+                // the board's shape, not the mask's openings: kicad-cli draws silk over a pad as the file has it (it has no option to subtract the mask)
+                let s = geom::intersect(&silk_r, &board_rings);
+                m.face(&s, z, top);
+            }
             let c = if top { st.silk_top } else { st.silk_bottom }.unwrap_or(KICAD_SILK);
             TaskOut::Layers(vec![m.into_layer(if top { "silk_top" } else { "silk_bottom" }, wire(c, false))])
         }
@@ -448,7 +536,7 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
         v
     }).collect();
     out.extend(side_layers);
-    let rank = |n: &str| ["laminate", "hole_walls", "copper_top", "copper_bottom", "finish_top", "finish_bottom", "mask_top", "mask_cu_top", "mask_bottom", "mask_cu_bottom", "silk_top", "silk_bottom"].iter().position(|x| *x == n).unwrap_or(99);
+    let rank = |n: &str| ["laminate", "flex_laminate", "hole_walls", "copper_top", "copper_bottom", "finish_top", "finish_bottom", "mask_top", "mask_cu_top", "mask_bottom", "mask_cu_bottom", "silk_top", "silk_bottom"].iter().position(|x| *x == n).unwrap_or(99);
     out.sort_by_key(|l| rank(l.name));
     Some(out)
 }
@@ -863,6 +951,59 @@ mod tests {
         assert!(json.contains("\"componentType\":5123") && !json.contains("\"componentType\":5125"));
         assert!(json.contains("pcb3d_copper_top"));
         for (i, _) in json.match_indices("\"type\":\"VEC3\"") { let at = json[..i].rfind("\"count\":").unwrap(); let c: usize = json[at + 8..].split(',').next().unwrap().parse().unwrap(); assert!(c <= 65535) }
+    }
+
+    #[test]
+    fn rigid_flex_regions_mesh_thin_polyimide_and_seated_copper() {
+        let meta = br#"{
+            "extensions": { "root": { "board_structure": {
+                "stacks": [
+                    { "id": "rigid4", "kind": "rigid", "layers": [], "materials": [] },
+                    { "id": "flex2", "kind": "flex",
+                      "layers": [
+                        { "global_copper_layer": 4, "material_id": "cu_flex", "z_offset_nm": 0 },
+                        { "global_copper_layer": -1, "material_id": "pi_core", "z_offset_nm": 18000 },
+                        { "global_copper_layer": 6, "material_id": "cu_flex", "z_offset_nm": 68000 }
+                      ],
+                      "materials": [
+                        { "id": "cu_flex", "thickness_nm": 18000 },
+                        { "id": "pi_core", "thickness_nm": 50000 }
+                      ]
+                    }
+                ],
+                "coverlays": [
+                    { "id": "cv_top", "region_id": "flex", "top": true, "thickness_nm": 25000, "adhesive_thickness_nm": 25000, "coverage": { "outline": [], "holes": [] } },
+                    { "id": "cv_bot", "region_id": "flex", "top": false, "thickness_nm": 25000, "adhesive_thickness_nm": 25000, "coverage": { "outline": [], "holes": [] } }
+                ],
+                "regions": [
+                    { "id": "main", "stack_id": "rigid4", "shape": { "outline": [[0,0],[10000000,0],[10000000,10000000],[0,10000000]], "holes": [] } },
+                    { "id": "flex", "stack_id": "flex2", "shape": { "outline": [[10000000,0],[20000000,0],[20000000,10000000],[10000000,10000000]], "holes": [] } }
+                ]
+            }}}
+        }"#;
+        let flex = parse::parse_board_structure(meta);
+        assert_eq!(flex.len(), 1);
+        assert!((flex[0].thickness - 0.186).abs() < 1e-3, "got {}", flex[0].thickness);
+
+        let mut b = board(20.0, 10.0);
+        b.flex_regions = flex;
+        b.copper.push((Side::Top, seg((2.0, 5.0), (18.0, 5.0))));
+        let ls = layers(&b);
+        let rigid = layer(&ls, "laminate");
+        let flex_l = layer(&ls, "flex_laminate");
+        assert!(rigid.tris() > 0 && flex_l.tris() > 0);
+        assert_ne!(rigid.color, flex_l.color, "polyimide flex should differ from rigid FR4");
+        let z_span = |l: &Layer| -> (f32, f32) {
+            l.pos.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[2]), hi.max(p[2])))
+        };
+        let (rz0, rz1) = z_span(rigid);
+        let (fz0, fz1) = z_span(flex_l);
+        assert!((rz1 - rz0) > 1.4, "rigid thickness {rz0}..{rz1}");
+        assert!((fz1 - fz0) < 0.3 && (fz1 - fz0) > 0.1, "flex thickness {fz0}..{fz1}");
+        // Top copper should have vertices both on the rigid top and on the thinner flex top
+        let cu = layer(&ls, "copper_top");
+        assert!(cu.pos.iter().any(|p| (p[2] - (rz1 + 0.04)).abs() < 0.02), "rigid copper plane");
+        assert!(cu.pos.iter().any(|p| (p[2] - (fz1 + 0.04)).abs() < 0.02), "flex copper plane");
     }
 
     /// BACKPLANE_TEST_BOARD=a.kicad_pcb:b.kicad_pcb cargo test --release pcb3d::mesh::tests::bench -- --ignored --nocapture

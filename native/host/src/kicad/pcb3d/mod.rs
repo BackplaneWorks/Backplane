@@ -130,6 +130,19 @@ impl Default for Stackup {
     fn default() -> Self { Stackup { thickness: 1.6, copper: 0.035, mask_top: None, mask_bottom: None, silk_top: None, silk_bottom: None, substrate: None, finish: Finish::None, mask_margin: 0.0 } }
 }
 
+/// A flexible substrate region from a companion `<board>.kicad_pcb.backplane.json` (`extensions.root.board_structure`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlexRegion {
+    /// outer contour in board coordinates (mm)
+    pub outline: Vec<P2>,
+    /// cutouts inside the flex region (mm)
+    pub holes: Vec<Vec<P2>>,
+    /// total thickness of this flex region (mm; computed from flex stack + coverlays, or 0.15 mm default)
+    pub thickness: f64,
+    /// optional Z center (mm) relative to the rigid laminate bottom; None centers at mid-plane of the rigid laminate
+    pub z_center: Option<f64>,
+}
+
 /// Everything of a board its 3D model is made of, board coordinates.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Board {
@@ -149,6 +162,8 @@ pub struct Board {
     /// shapes drawn on F.Mask / B.Mask: extra openings in the mask
     pub mask: Vec<(Side, Shape)>,
     pub footprints: Vec<Footprint>,
+    /// flexible substrate regions (rigid-flex boards), parsed from `<board>.kicad_pcb.backplane.json`
+    pub flex_regions: Vec<FlexRegion>,
 }
 
 /// One layer of the board's model: a material's triangles, mm, board axes (x right, y down, z up).
