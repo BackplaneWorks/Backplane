@@ -218,6 +218,20 @@ impl Call for Patient<'_> {
 /// A route's net name against a board net: as written, or a root-sheet net without its sheet's "/" ("N1" for "/N1", the name the
 /// person and the schematic's label give it).
 pub fn net_match(p: &str, n: &str) -> bool { glob(p, n) || (!p.starts_with('/') && n.starts_with('/') && !n[1..].contains('/') && glob(p, &n[1..])) }
+fn zone_dimension(key: &str, value: &Value) -> Result<f64, String> {
+    let n = value.as_f64().ok_or_else(|| format!("zone.{key} must be a number in mm"))?;
+    let min = if key == "clearance" { 0.0 } else { 0.000001 };
+    if n < min || n * 1e6 > i32::MAX as f64 { return Err(format!("zone.{key} is outside the supported range in mm")) }
+    Ok(n)
+}
+fn zone_layers(v: &Value) -> Result<Vec<String>, String> {
+    let ls = v.as_array().filter(|a| !a.is_empty()).ok_or("zone.layers needs at least one copper layer")?;
+    ls.iter().map(|l| {
+        let layer = layer_enum(l.as_str().ok_or("zone layer must be text")?);
+        if matches!(layer.as_str(), "BL_F_Cu" | "BL_B_Cu") || (1..=30).any(|i| layer == format!("BL_In{i}_Cu")) { Ok(layer) }
+        else { Err(format!("expected a copper layer, got {l}")) }
+    }).collect()
+}
 fn zone_conn_enum(s: &str) -> Result<&'static str, String> {
     match s.trim().to_ascii_lowercase().as_str() {
         "thermal" | "zcs_thermal" => Ok("ZCS_THERMAL"),
@@ -685,14 +699,14 @@ pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> 
             ("via", "drill") => raw["pad_stack"]["drill"]["diameter"] = to_xy(n()?, n()?),
             ("zone", "name") => raw["name"] = json!(s()?),
             ("zone", "net") => raw["copper_settings"]["net"] = json!({"name": s()?}),
-            ("zone", "priority") => raw["priority"] = json!(n()? as u64),
-            ("zone", "clearance") => raw["copper_settings"]["clearance"] = json!({"value_nm": nm(n()?)}),
-            ("zone", "min_width" | "min_thickness") => raw["copper_settings"]["min_thickness"] = json!({"value_nm": nm(n()?)}),
+            ("zone", "priority") => raw["priority"] = json!(v.as_u64().filter(|p| *p <= u32::MAX as u64).ok_or("zone.priority must be an unsigned integer")?),
+            ("zone", "clearance") => raw["copper_settings"]["clearance"] = json!({"value_nm": nm(zone_dimension(k, v)?)}),
+            ("zone", "min_width" | "min_thickness") => raw["copper_settings"]["min_thickness"] = json!({"value_nm": nm(zone_dimension(k, v)?)}),
             ("zone", "pad_connection" | "connection" | "zone_connection") => raw["copper_settings"]["connection"]["zone_connection"] = json!(zone_conn_enum(&s()?)?),
-            ("zone", "thermal_gap") => raw["copper_settings"]["connection"]["thermal_spokes"]["gap"] = json!({"value_nm": nm(n()?)}),
-            ("zone", "thermal_bridge_width" | "thermal_spoke_width") => raw["copper_settings"]["connection"]["thermal_spokes"]["width"] = json!({"value_nm": nm(n()?)}),
-            ("zone", "thermal_angle") => raw["copper_settings"]["connection"]["thermal_spokes"]["angle"] = json!({"value_degrees": n()?}),
-            ("zone", "layers") => raw["layers"] = json!(v.as_array().ok_or("layers is a list")?.iter().map(|l| layer_enum(l.as_str().unwrap_or(""))).collect::<Vec<_>>()),
+            ("zone", "thermal_gap") => raw["copper_settings"]["connection"]["thermal_spokes"]["gap"] = json!({"value_nm": nm(zone_dimension(k, v)?)}),
+            ("zone", "thermal_bridge_width" | "thermal_spoke_width") => raw["copper_settings"]["connection"]["thermal_spokes"]["width"] = json!({"value_nm": nm(zone_dimension(k, v)?)}),
+            ("zone", "thermal_angle") => return Err("KiCad does not apply thermal_angle to zones".into()),
+            ("zone", "layers") => raw["layers"] = json!(zone_layers(v)?),
             ("symbol", "ref") => raw["reference_field"]["text"]["text"] = json!(s()?),
             ("symbol", "value") => raw["value_field"]["text"]["text"] = json!(s()?),
             ("symbol", "rot") => raw["transform"]["orientation"] = json!(format!("SSO_{}", n()? as i64)),
@@ -726,7 +740,7 @@ fn slim(kind: &str, mut raw: Value, body: bool) -> Value {
 pub fn build(item: &Value) -> Result<Vec<Value>, String> {
     if item["@type"].is_string() { return Ok(vec![item.clone()]) }
     if item["sheet"].is_object() { return Ok(vec![build_sheet(&item["sheet"])?]) }
-    let Some((k, v)) = item.as_object().and_then(|o| o.iter().find(|(k, _)| k.as_str() != "sheet")) else { return Err("an item to add is {track|via|wire|label|junction|no_connect|symbol|sheet: ...} or KiCad's own item with @type".into()) };
+    let Some((k, v)) = item.as_object().and_then(|o| o.iter().find(|(k, _)| k.as_str() != "sheet")) else { return Err("an item to add is {track|via|zone|wire|label|junction|no_connect|symbol|sheet: ...} or KiCad's own item with @type".into()) };
     let text = |key: &str| v[key].as_str().unwrap_or("").to_string();
     Ok(match k.as_str() {
         "track" => vec![json!({"@type": format!("{BT}Track"), "start": point(&v["from"], "from")?, "end": point(&v["to"], "to")?, "width": {"value_nm": nm(v["width"].as_f64().ok_or("track.width in mm")?)},
@@ -756,25 +770,39 @@ pub fn build(item: &Value) -> Result<Vec<Value>, String> {
         "zone" => {
             let pts = v["outline"].as_array().ok_or("zone.outline is [[x, y], ...] in mm (at least 3 points)")?;
             if pts.len() < 3 { return Err("zone.outline needs at least 3 points".into()) }
-            let nodes: Vec<Value> = pts.iter().map(|p| Ok(json!({"point": point(p, "zone.outline point")?}))).collect::<Result<_, String>>()?;
-            let ls: Vec<String> = v["layers"].as_array()
-                .map(|a| a.iter().map(|l| layer_enum(l.as_str().unwrap_or("F.Cu"))).collect())
-                .filter(|v: &Vec<String>| !v.is_empty())
-                .unwrap_or_else(|| vec![layer_enum(v["layer"].as_str().unwrap_or("F.Cu"))]);
-            let is_keepout = v["keepout"].as_bool().unwrap_or(false)
-                || v["keepout_tracks"].is_boolean()
-                || v["keepout_vias"].is_boolean()
-                || v["keepout_copper"].is_boolean()
-                || v["keepout_pads"].is_boolean()
-                || v["keepout_footprints"].is_boolean();
+            let mut nodes = Vec::new();
+            for pt in pts {
+                let (x, y) = pair(pt).ok_or("zone.outline point is [x, y] in mm")?;
+                if pt.as_array().unwrap().len() != 2 || x.abs().max(y.abs()) * 1e6 > i32::MAX as f64 { return Err("invalid zone.outline point".into()) }
+                nodes.push(json!({"point": to_xy(x, y)}));
+            }
+            if nodes.first() == nodes.last() { nodes.pop(); }
+            if nodes.len() < 3 || nodes.windows(2).any(|w| w[0] == w[1]) { return Err("zone.outline needs distinct corners".into()) }
+            let ls = match (v.get("layer"), v.get("layers")) {
+                (Some(_), Some(_)) => return Err("give either zone.layer or zone.layers".into()),
+                (_, Some(ls)) => zone_layers(ls)?,
+                (Some(l), _) => zone_layers(&json!([l]))?,
+                _ => vec!["BL_F_Cu".to_string()],
+            };
+            let mut is_keepout = false;
+            let flags = ["keepout", "keepout_tracks", "keepout_vias", "keepout_copper", "keepout_pads", "keepout_footprints"];
+            for key in flags {
+                if let Some(flag) = v.get(key) {
+                    let on = flag.as_bool().ok_or_else(|| format!("zone.{key} must be boolean"))?;
+                    is_keepout |= on || key != "keepout";
+                }
+            }
+            if is_keepout && v["keepout"] == false { return Err("keepout flags conflict with keepout: false".into()) }
+            let mut settings = v.as_object().unwrap().clone();
+            settings.retain(|k, _| !matches!(k.as_str(), "layer" | "layers" | "outline") && !flags.contains(&k.as_str()));
+            if settings.contains_key("raw") { return Err("use @type for raw zone creation".into()) }
             let mut z = json!({
                 "@type": format!("{BT}Zone"),
-                "name": text("name"),
                 "layers": ls,
-                "priority": v["priority"].as_u64().unwrap_or(0),
                 "outline": {"polygons": [{"outline": {"nodes": nodes, "closed": true}}]},
             });
             if is_keepout {
+                if settings.keys().any(|k| !matches!(k.as_str(), "name" | "priority")) { return Err("a keepout cannot have copper settings".into()) }
                 z["type"] = json!("ZT_RULE_AREA");
                 z["rule_area_settings"] = json!({
                     "keepout_copper": v["keepout_copper"].as_bool().unwrap_or(true),
@@ -785,35 +813,17 @@ pub fn build(item: &Value) -> Result<Vec<Value>, String> {
                 });
             } else {
                 let clearance = v["clearance"].as_f64().unwrap_or(0.2);
-                let min_thickness = v["min_thickness"].as_f64().or_else(|| v["min_width"].as_f64()).unwrap_or(0.2);
-                let conn = v["pad_connection"].as_str()
-                    .or_else(|| v["connection"].as_str())
-                    .or_else(|| v["zone_connection"].as_str())
-                    .map(zone_conn_enum)
-                    .transpose()?
-                    .unwrap_or("ZCS_THERMAL");
-                let thermal_gap = v["thermal_gap"].as_f64().unwrap_or_else(|| clearance.max(0.25));
-                let thermal_width = v["thermal_bridge_width"].as_f64()
-                    .or_else(|| v["thermal_spoke_width"].as_f64())
-                    .unwrap_or_else(|| min_thickness.max(0.25));
-                let mut spokes = json!({
-                    "gap": {"value_nm": nm(thermal_gap)},
-                    "width": {"value_nm": nm(thermal_width)},
-                });
-                if let Some(deg) = v["thermal_angle"].as_f64() {
-                    spokes["angle"] = json!({"value_degrees": deg});
-                }
+                let min = v["min_thickness"].as_f64().or_else(|| v["min_width"].as_f64()).unwrap_or(0.2);
                 z["type"] = json!("ZT_COPPER");
                 z["copper_settings"] = json!({
-                    "net": {"name": text("net")},
-                    "clearance": {"value_nm": nm(clearance)},
-                    "min_thickness": {"value_nm": nm(min_thickness)},
-                    "connection": {
-                        "zone_connection": conn,
-                        "thermal_spokes": spokes,
-                    },
+                    "fill_mode": "ZFM_SOLID", "island_mode": "IRM_ALWAYS", "corner_smoothing": "ZCSM_NONE",
+                    "clearance": {"value_nm": nm(clearance)}, "min_thickness": {"value_nm": nm(min)},
+                    "connection": {"zone_connection": "ZCS_THERMAL", "thermal_spokes": {
+                        "gap": {"value_nm": nm(clearance.max(0.25))}, "width": {"value_nm": nm(min.max(0.25))}
+                    }}
                 });
             }
+            apply("zone", &mut z, &Value::Object(settings))?;
             vec![z]
         }
         other => return Err(format!("cannot add `{other}`: track, via, zone, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type")),
@@ -1911,7 +1921,7 @@ impl Run<'_> {
         let rows: Vec<Value> = items.iter().take(SHOWN).map(|(raw, _, _)| { let mut r = row(kind, raw, fields); if let Some(o) = r.as_object_mut() { o.remove("id"); } r }).collect();
         let only = std::mem::take(&mut self.only);
         for (raw, sheet, body) in items {
-            if kind == "zone" { self.refill.push(raw["id"].clone()) }
+            if kind == "zone" { if raw["type"] == "ZT_RULE_AREA" { self.refill_all = true } else { self.refill.push(raw["id"].clone()) } }
             // one field of a footprint, as that field's text alone (the fixed API keeps the rest of the field and of the part)
             let it = if !only.is_empty() { let mut p = json!({"@type": raw["@type"], "id": raw["id"]}); for k in &only { p[*k] = json!({"text": {"text": {"text": raw[*k]["text"]["text"]["text"]}}}) } p } else { slim(kind, raw, body) };
             match by.iter_mut().find(|(s, _)| *s == sheet) { Some((_, v)) => v.push(it), None => by.push((sheet, vec![it])) }
@@ -2009,6 +2019,7 @@ impl Run<'_> {
             }
             "add" => {
                 let mut list = match &op["add"] { Value::Array(a) => a.clone(), o => vec![o.clone()] }; let mut note = Map::new();
+                if !self.board && list.iter().any(|it| it.get("zone").is_some()) { return Err("zones require a PCB".into()) }
                 // new sheets first: what else this op adds may be drawn in them
                 let mut sheets_made = vec![];
                 if list.iter().any(|it| it["sheet"].is_object()) {
@@ -4051,7 +4062,6 @@ mod tests {
                 "min_width": 0.2,
                 "thermal_gap": 0.3,
                 "thermal_bridge_width": 0.35,
-                "thermal_angle": 45.0,
                 "outline": [[0, 0], [50, 0], [50, 40], [0, 40]]
             }
         }))
@@ -4063,7 +4073,12 @@ mod tests {
         assert_eq!(z["copper_settings"]["connection"]["zone_connection"], "ZCS_THERMAL");
         assert_eq!(z["copper_settings"]["connection"]["thermal_spokes"]["gap"]["value_nm"], nm(0.3));
         assert_eq!(z["copper_settings"]["connection"]["thermal_spokes"]["width"]["value_nm"], nm(0.35));
-        assert_eq!(z["copper_settings"]["connection"]["thermal_spokes"]["angle"]["value_degrees"], 45.0);
+        assert!(apply("zone", &mut z, &json!({"thermal_angle": 45})).is_err());
+        for bad in [json!({"layers":[]}), json!({"layer":3}), json!({"layer":"In31.Cu"}), json!({"min_width":-1}), json!({"keepout":"yes"})] {
+            let mut v = json!({"outline":[[0,0],[1,0],[1,1]]});
+            merge(&mut v, &bad);
+            assert!(build(&json!({"zone":v})).is_err(), "{bad}");
+        }
 
         let r = row("zone", &z, false);
         assert_eq!(r["pad_connection"], "thermal");
