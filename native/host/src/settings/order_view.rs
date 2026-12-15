@@ -197,6 +197,7 @@ pub fn specs_of(m: &Value, sides: &dyn Fn(&Value) -> String) -> Value {
         row("Solder mask", { let c = o["color"].as_str().unwrap_or(if pcb { "green" } else { "" }); color_words(c) });
         row("Surface finish", { let f = o["finish"].as_str().unwrap_or(if pcb { FINISH_DEFAULT } else { "" }); let w = finish_words(f); if w.is_empty() { f.to_string() } else { w.to_string() } });
         row("Copper weight", { let c = or("copper_oz", "1"); if c.is_empty() { c } else { format!("{c} oz") } });
+        if o["panelized"].as_bool() == Some(true) { row("Delivery format", "Panelized".into()) }
         row("Quantity", { let q = num(&p["qty"]); if q.is_empty() { "1".into() } else { q } });
         let asm = num(&p["assemble"]); let asm = if asm.is_empty() { "0".to_string() } else { asm };
         if asm == "0" { row("Assembled", "No".into()) } else { row("Assembled", asm); row("Assembly sides", sides(p)) }

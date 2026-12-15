@@ -200,6 +200,7 @@ pub(crate) fn server_label(server: &str) -> String {
         Some(h) => format!("{h}, NOT Backplane's built-in server: send only if you set this address yourself"),
     }
 }
+pub(crate) fn version_header() -> String { format!("X-Backplane-Version: {}", env!("CARGO_PKG_VERSION")) }
 pub(crate) fn install_id(home: &Path) -> String {
     let dir = home.join("secrets"); let f = dir.join("install-id");
     if let Ok(t) = std::fs::read_to_string(&f) { if t.trim().len() >= 16 { return t.trim().to_string() } }
@@ -360,14 +361,14 @@ fn cached_estimate(home: &Path, server: &str, kind: &'static str, body: Option<&
         "health" => {
             let (c, b) = {
                 prof!("fab.curl");
-                curl(home, &format!("{server}/v1/health"), &["Accept: application/json".into()], None)
+                curl(home, &format!("{server}/v1/health"), &["Accept: application/json".into(), version_header()], None)
             };
             health_got(&c, &b)
         }
         _ => {
             let (c, b) = {
                 prof!("fab.curl");
-                curl(home, &format!("{server}/v1/estimate"), &["Content-Type: application/json".into(), format!("X-Backplane-Install: {}", install_id(home))], body)
+                curl(home, &format!("{server}/v1/estimate"), &["Content-Type: application/json".into(), format!("X-Backplane-Install: {}", install_id(home)), version_header()], body)
             };
             est_got(&c, &b)
         }

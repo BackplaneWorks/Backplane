@@ -247,7 +247,7 @@ struct Rec { id: String, token: String, thread: String, server: String, boards: 
 /// Returns `None` for an unrecognized kind so callers do not false-positive on future kinds.
 pub fn allowed_fab_options(kind: &str) -> Option<&'static [&'static str]> {
     Some(match kind {
-        "pcb" => &["layers", "thickness_mm", "color", "finish", "copper_oz", "castellated", "gold_fingers"],
+        "pcb" => &["layers", "thickness_mm", "color", "finish", "copper_oz", "castellated", "gold_fingers", "panelized"],
         "flex" => &["layers", "thickness_mm", "coverlay", "stiffener", "emi_shield", "gold_uin", "gold_fingers"],
         "hdi" => &["layers", "thickness_mm", "steps", "laminate", "color", "finish", "via_fill", "castellated", "gold_fingers", "edge_plating"],
         "aluminum" => &["thickness_mm", "color", "finish"],
@@ -430,7 +430,7 @@ pub fn answered(ag: &Arc<Agents>, ask: &str, thread: &str, answer: &str) {
 
 // ---- sending and following ----
 
-fn heads(install: &str) -> Vec<String> { vec![format!("X-Backplane-Install: {install}"), "Accept: application/json".into()] }
+fn heads(install: &str) -> Vec<String> { vec![format!("X-Backplane-Install: {install}"), crate::settings::fab::version_header(), "Accept: application/json".into()] }
 /// Od.upload: one multipart request from the order's folder, by the checked relative paths; its URL and headers in a 0600 config, never on the command line.
 fn upload(home: &Path, server: &str, install: &str, dir: &Path, ps: &[String]) -> Value {
     let q = crate::settings::webhook::q; let sec = home.join("secrets");
@@ -448,7 +448,7 @@ fn upload(home: &Path, server: &str, install: &str, dir: &Path, ps: &[String]) -
 }
 async fn get(home: &Path, r: &Rec) -> Value {
     let (home, r) = (home.to_path_buf(), r.clone());
-    tokio::task::spawn_blocking(move || { let hs = [format!("Authorization: Bearer {}", r.token), format!("X-Backplane-Install: {}", crate::settings::fab::install_id(&home))];
+    tokio::task::spawn_blocking(move || { let hs = [format!("Authorization: Bearer {}", r.token), format!("X-Backplane-Install: {}", crate::settings::fab::install_id(&home)), crate::settings::fab::version_header()];
         let (c, b) = crate::settings::fab::curl(&home, &format!("{}/v1/quotes/{}", r.server, r.id), &hs, None); crate::settings::fab::est_got(&c, &b) }).await.unwrap_or(Value::Null)
 }
 /// Hub.order.wake: the agent hears what came of it as a system note (the conversation hides it), and a quote on its way no longer is.
@@ -640,7 +640,7 @@ async fn notes(hub: &Arc<crate::hub::Hub>, p: &Value) -> Result<Value, String> {
     if text.is_empty() { return Ok(json!({"pay": link, "notes": false})) }
     let body = json!({"notes": text}).to_string();
     let (code, out) = tokio::task::spawn_blocking(move || {
-        let hs = [format!("Authorization: Bearer {}", r.token), format!("X-Backplane-Install: {}", crate::settings::fab::install_id(&home)), "Content-Type: application/json".into(), "Accept: application/json".into()];
+        let hs = [format!("Authorization: Bearer {}", r.token), format!("X-Backplane-Install: {}", crate::settings::fab::install_id(&home)), crate::settings::fab::version_header(), "Content-Type: application/json".into(), "Accept: application/json".into()];
         crate::settings::fab::curl(&home, &format!("{}/v1/quotes/{}/notes", r.server, r.id), &hs, Some(&body))
     }).await.unwrap_or(("000".into(), String::new()));
     if code.starts_with('2') { Ok(json!({"pay": link, "notes": true})) } else { Err(notes_refused(&code, &out)) }
@@ -680,6 +680,9 @@ mod tests {
         assert_eq!(rows(0), "Copper layers=4; Thickness=1.2 mm; Solder mask=Black; Surface finish=HASL with lead; Copper weight=2 oz; Quantity=5; Assembled=2; Assembly sides=Both sides");
         assert_eq!(rows(1), "Surface finish=ENIG; Quantity=10; Assembled=No", "another kind shows only what it says");
         assert_eq!(rows(2), "Copper layers=2; Thickness=1.6 mm; Solder mask=Green; Surface finish=Lead-free HASL; Copper weight=1 oz; Quantity=5; Assembled=No", "a rigid board's defaults, never leaded");
+        let panel_sp = specs_of(&json!({"parts":[{"name":"Panel","kind":"pcb","qty":5,"options":{"layers":4,"finish":"enig","panelized":true}}]}), &|_| String::new());
+        let panel_rows = panel_sp[0]["rows"].as_array().unwrap().iter().map(|r| format!("{}={}", r["label"].as_str().unwrap(), r["value"].as_str().unwrap())).collect::<Vec<_>>().join("; ");
+        assert!(panel_rows.contains("Delivery format=Panelized"), "{panel_rows}");
         assert_eq!(sides_in_csv("Ref,Side\nR1,top\n"), "Top side"); assert_eq!(sides_in_csv("Ref,X\nR1,1\n"), "");
         // shown on the card once the quote is there, not before
         let mut q = ready(false); q["id"] = json!("q_spec"); let quoted = card("L", false, false, false, false, &sum(&q));
@@ -829,7 +832,7 @@ mod tests {
         for t in defs(true, true) { assert_eq!(t["inputSchema"]["type"], "object"); assert!(!sv(&t, "description").is_empty()); }
     }
     #[test] fn validate_manifest_catches_unsupported_pcb_options_and_xlsx_files_early() {
-        assert!(unknown_fab_options("pcb", &json!({"layers": 4, "thickness_mm": 1.6, "finish": "enig", "castellated": true})).is_empty());
+        assert!(unknown_fab_options("pcb", &json!({"layers": 4, "thickness_mm": 1.6, "finish": "enig", "castellated": true, "panelized": true})).is_empty());
         assert!(unknown_fab_options("hdi", &json!({"layers": 6, "via_fill": "epoxy_filled", "steps": 2})).is_empty());
         assert_eq!(
             unknown_fab_options("pcb", &json!({"layers": 4, "via_fill": "epoxy_filled", "impedance": true, "impedance_tolerance_pct": 10, "stackup": "example"})),
