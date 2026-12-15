@@ -59,12 +59,14 @@ pub fn render<T: 'static>(owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[
     let open = tabs_open(count, *state.read(cx));
     let c = |name| theme::color(i.light, name);
     let mouse = state.clone();
-    let tip = tabs.iter().find(|t| t.active).map(|t| format!("{} · {}", crate::i18n::trs("Tabs"), t.title))
-        .unwrap_or_else(|| crate::i18n::trs("New tab"));
+    let tip = format!("{} ({count})", crate::i18n::trs("Tabs")); // i18n-ok: localized label plus numeric count
+    let ink = c(if open { "accent" } else { "dim" });
     let toggle = div().id("br-tabs").size(crate::scale::tpx(24.)).flex_none().flex().items_center().justify_center()
         .cursor_pointer().focusable().tab_stop(true).focus(|s| s.bg(c("raise"))).hover(|s| s.bg(c("raise")))
         .tooltip(crate::keys::tip(&tip, "", i.light))
-        .child(art::icon("layers", 15., c(if open { "accent" } else { "dim" })))
+        .child(div().w(px(15.)).h(px(13.)).border_1().border_color(ink)
+            .child(div().h(px(4.)).border_b_1().border_color(ink)
+                .child(div().w(px(6.)).h_full().bg(ink))))
         .on_click(move |_, _, cx| toggle_tabs(&mouse, count, cx))
         .on_key_down(move |e, w, cx| {
             if matches!(e.keystroke.key.as_str(), "enter" | "space") {
@@ -86,6 +88,12 @@ pub fn render<T: 'static>(owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[
                 tool
             }).collect();
             tools.insert(3, content("br-url", crate::i18n::trs("Search or enter address"), field));
+            // The strip has its own +. Keep the same action within reach when collapsed.
+            if i.have && !open {
+                let mut new_tab = button(cx, "br-new", crate::i18n::trs("New tab"), Press::Browser(Act::NewTab));
+                new_tab.icon = Some("plus");
+                tools.insert(4, new_tab);
+            }
             crate::screens::viewer::browser_header(app, cx, i.light, tools)
         })
     } else {
@@ -180,19 +188,23 @@ fn address<T: 'static>(i: &NavIn, cx: &Context<T>, on: fn(&mut T, Act, &mut Wind
         let https = i.value.starts_with("https://");
         let light = i.light;
         label.size_full().child(canvas(move |bounds, w, cx| {
-            let size = crate::scale::tpx(12.);
             let width = bounds.size.width;
-            let icon = https && width >= crate::scale::tpx(105.);
-            let room = if icon { width - px(17.) } else { width };
-            let shown = fit_host(&host, |s| {
+            let size = crate::scale::tpx(if width < crate::scale::tpx(145.) { 11. } else { 12. });
+            let mut font = art::mono_font();
+            font.weight = FontWeight::BOLD;
+            let measure = |s: &str| {
                 let mut run = w.text_style().to_run(s.len());
-                run.font.weight = FontWeight::SEMIBOLD;
-                w.text_system().shape_line(s.to_owned().into(), size, &[run], None).width <= room
-            });
+                run.font = font.clone();
+                w.text_system().shape_line(s.to_owned().into(), size, &[run], None).width
+            };
+            let icon = https && (width >= crate::scale::tpx(145.) || measure(&host) + px(17.) <= width);
+            let room = if icon { width - px(17.) } else { width };
+            let shown = fit_host(&host, |s| measure(s) <= room);
+            let path = if shown == host { path } else { String::new() };
             let mut row = div().size_full().flex().items_center().text_size(size).whitespace_nowrap()
                 .when(icon, |d| d.child(div().flex_none().w(px(17.)).child(art::icon("globe", 13., theme::color(light, "dim")))))
-                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(theme::color(light, "text")).child(shown))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(theme::color(light, "dim")).child(path))
+                .child(div().flex_none().font(font).text_color(theme::color(light, "text")).child(shown))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_size(crate::scale::tpx(12.)).text_color(theme::color(light, "dim")).child(path))
                 .into_any_element();
             row.prepaint_as_root(bounds.origin, gpui::size(width.into(), bounds.size.height.into()), w, cx);
             row

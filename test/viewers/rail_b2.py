@@ -29,7 +29,7 @@ TOOL_ORDER = {
     "split": ["?boards-btn", "split-pick-sch", "split-pick-pcb", "split-pick-3d", "?split-probe"],
     "3d": ["?boards-btn", "solid-fit", "solid-iso", "solid-top", "solid-bottom", "solid-front", "solid-right", "solid-back", "solid-left", "solid-snap", "?solid-probe-clear"],
     "mech": ["mech-refresh", "solid-fit", "solid-iso", "solid-top", "solid-bottom", "solid-front", "solid-right", "solid-back", "solid-left", "solid-snap", "?solid-probe-clear"],
-    "browser": ["br-back", "br-fwd", "br-reload", "br-url", "?br-take", "?br-hand"],
+    "browser": ["br-back", "br-fwd", "br-reload", "br-url", "?br-new", "?br-take", "?br-hand"],
     "diff": ["git-commit_push", "git-commit_push_pr", "revert-ask"],
     "review": ["rv-0", "rv-1", "rv-2", "rv-3"],
     "files": ["fm-up", "fm-new", "fm-upload", "fm-zip"],
@@ -53,7 +53,7 @@ def tool_orders(reports):
             "review": ["kicad-edit"] if "kicad-edit" in observed else [],
             "files": ["kicad-edit"] if "kicad-edit" in observed else [],
         }
-        if page in {"3d", "mech", "browser"}:
+        if page in {"3d", "mech"}:
             actions[page] = [key for key in ("follow-agent", "kicad-edit") if key in observed]
         expected += actions.get(page, [])
         for result in (wide, narrow):

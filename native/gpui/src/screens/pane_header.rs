@@ -656,6 +656,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
             let (label, glyph) = if page == "browser" {
                 match id.as_str() {
                     "br-back" => (label, "chevron-left"),
+                    "br-new" => (label, "plus"),
                     "br-fwd" => (label, "chevron-right"),
                     "br-reload" => { let stop = label == trs("Stop"); (label, if stop { "x" } else { "undo" }) },
                     _ if id.ends_with(":add-beside") => (t("gpui.split"), "layout-panel-left"),
@@ -664,14 +665,10 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
             } else { (label, "") };
             let mut row = with_rect(with_rect(div().id(SharedString::from(format!("menu-{id}"))), || format!("pane-menu-row:{page}:{id}")),
                 || format!("pane-tool:{page}:{id}")).w_full().px_2().py_1().text_size(crate::scale::tpx(12.))
-                .when(!glyph.is_empty(), |r| r.flex().items_center().gap_2().child(crate::art::icon(glyph, 14., c("dim"))))
+                .when(!glyph.is_empty(), |r| r.flex().min_w(px(140.)).items_center().gap_2().child(crate::art::icon(glyph, 14., c("dim"))))
                 .when(active, |r| r.text_color(c("accent")).child("✓ ")).child(label);
             if let Some((entity, press)) = action {
                 let index = actions.len();
-                if page == "browser" && index < 9 {
-                    row = row.flex().items_center().min_w(px(160.))
-                        .child(div().flex_1()).child(div().text_color(c("dim")).child((index+1).to_string()));
-                }
                 actions.push((entity.clone(), press.clone()));
                 let state = state.clone();
                 row = row.when(selected == Some(index), |r| r.bg(c("raise"))).cursor_pointer().hover(|r| r.bg(c("raise")))
@@ -689,7 +686,6 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
             }
             let toggle = state.clone();
             let keys = state.clone();
-            let browser = page == "browser";
             let rect = trigger_rect.clone();
             let button = with_rect(div().id("pane-more"), || format!("pane-more:{page}"))
                 .when(docked, |d| with_rect(with_rect(d, || format!("{scope}:more")), || format!("pane-tool:{page}:{scope}:more")))
@@ -706,11 +702,6 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
                             (Some(i), "down") => Some((i + 1) % n),
                             (Some(i), "up") => Some((i + n - 1) % n),
                             (Some(i), "enter" | "space") => { activate = actions.get(i); None }
-                            (Some(_), key) if browser && key.len() == 1 && matches!(key.as_bytes()[0], b'1'..=b'9') => {
-                                activate = actions.get(usize::from(key.as_bytes()[0] - b'1'));
-                                if activate.is_none() { return false; }
-                                None
-                            }
                             (Some(_), "escape") => None,
                             (Some(_), "tab") => { s.0 = None; cx.notify(); return false; }
                             _ => return false,
@@ -741,6 +732,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
     if corner { return inner.size_full().into_any_element(); }
     let inner = inner.absolute().top_0().bottom_0()
         .when(tile_focus.is_some() || identity_page == "browser", |d| d.left_1().right_1())
+        .when(identity_page == "browser" && super::detach::is_detached(), |d| d.right_3())
         .when(tile_focus.is_none() && identity_page != "browser", |d| d.left_3().right_3());
     let bar = with_rect(viewer::bar(light).relative(), || format!("pane-header:{}", identity_page)).child(inner);
     if let Some(text) = refusal {
