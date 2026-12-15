@@ -52,7 +52,10 @@ fn toggle_tabs(state: &Entity<Option<(usize, bool)>>, count: usize, cx: &mut App
 
 pub fn render<T: 'static>(owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[TabView], i: NavIn, window: &mut Window, cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>), key: fn(&mut T, &KeyDownEvent, &mut Window, &mut Context<T>)) -> (AnyElement, AnyElement) {
     let count = tabs.len();
-    let state = window.use_keyed_state(("browser-tab-disclosure", count), cx, |_, _| None);
+    let state = window.use_keyed_state(("browser-tab-disclosure", cx.entity_id()), cx, |_, _| None::<(usize, bool)>);
+    if state.read(cx).is_some_and(|(previous, _)| previous != count) {
+        state.update(cx, |choice, _| *choice = None);
+    }
     let open = tabs_open(count, *state.read(cx));
     let c = |name| theme::color(i.light, name);
     let mouse = state.clone();
@@ -61,9 +64,7 @@ pub fn render<T: 'static>(owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[
     let toggle = div().id("br-tabs").size(crate::scale::tpx(24.)).flex_none().flex().items_center().justify_center()
         .cursor_pointer().focusable().tab_stop(true).focus(|s| s.bg(c("raise"))).hover(|s| s.bg(c("raise")))
         .tooltip(crate::keys::tip(&tip, "", i.light))
-        .child(div().border_1().border_color(c(if open { "accent" } else { "dim" })).min_w(px(16.)).h(px(16.))
-            .flex().items_center().justify_center().text_size(crate::scale::tpx(11.)).text_color(c(if open { "accent" } else { "text" }))
-            .child(count.to_string()))
+        .child(art::icon("layers", 15., c(if open { "accent" } else { "dim" })))
         .on_click(move |_, _, cx| toggle_tabs(&mouse, count, cx))
         .on_key_down(move |e, w, cx| {
             if matches!(e.keystroke.key.as_str(), "enter" | "space") {
@@ -72,7 +73,7 @@ pub fn render<T: 'static>(owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[
                 toggle_tabs(&state, count, cx);
             }
         });
-    let field = div().w_full().min_w_0().flex().items_center().gap_px().child(address(&i, cx, on, key)).child(toggle).into_any_element();
+    let field = div().w_full().min_w_0().flex().items_center().gap_px().child(address(&i, cx, on, key)).when(count > 0, |d| d.child(toggle)).into_any_element();
     let header = if let Some(owner) = owner.and_then(|o| o.upgrade()) {
         owner.update(cx, |app, cx| {
             use crate::screens::pane_header::{button, content, Press};
@@ -147,6 +148,24 @@ fn navigation<T: 'static>(i: &NavIn, field: AnyElement, cx: &mut Context<T>, on:
     bar.into_any_element()
 }
 
+/// Prefer whole labels, then shorten an unusually long label from the left.
+/// Never present the shortened address as the actual input value.
+fn fit_host(host: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(host) { return host.to_owned() }
+    for (start, _) in host.match_indices('.') {
+        let suffix = &host[start + 1..];
+        if !suffix.contains('.') { break }
+        let shown = format!("…{suffix}");
+        if fits(&shown) { return shown }
+    }
+    let mut start = host.len();
+    for (index, _) in host.char_indices().rev() {
+        if !fits(&format!("…{}", &host[index..])) { break }
+        start = index;
+    }
+    format!("…{}", &host[start..])
+}
+
 fn address<T: 'static>(i: &NavIn, cx: &Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>), key: fn(&mut T, &KeyDownEvent, &mut Window, &mut Context<T>)) -> AnyElement {
     let c = |n: &str| theme::color(i.light, n);
     let border = if i.focused { c("accent") } else { c("line") };
@@ -157,11 +176,30 @@ fn address<T: 'static>(i: &NavIn, cx: &Context<T>, on: fn(&mut T, Act, &mut Wind
         label.flex().justify_end().text_color(c("text")).child(div().flex_none().child(format!("{}▏", i.value)))
     } else {
         let (host, path) = display_address(&i.value);
-        label.w_full().flex().items_center()
-            .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c("text")).child(host))
-            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(path.to_owned()))
+        let path = path.to_owned();
+        let https = i.value.starts_with("https://");
+        let light = i.light;
+        label.size_full().child(canvas(move |bounds, w, cx| {
+            let size = crate::scale::tpx(12.);
+            let width = bounds.size.width;
+            let icon = https && width >= crate::scale::tpx(105.);
+            let room = if icon { width - px(17.) } else { width };
+            let shown = fit_host(&host, |s| {
+                let mut run = w.text_style().to_run(s.len());
+                run.font.weight = FontWeight::SEMIBOLD;
+                w.text_system().shape_line(s.to_owned().into(), size, &[run], None).width <= room
+            });
+            let mut row = div().size_full().flex().items_center().text_size(size).whitespace_nowrap()
+                .when(icon, |d| d.child(div().flex_none().w(px(17.)).child(art::icon("globe", 13., theme::color(light, "dim")))))
+                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(theme::color(light, "text")).child(shown))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(theme::color(light, "dim")).child(path))
+                .into_any_element();
+            row.prepaint_as_root(bounds.origin, gpui::size(width.into(), bounds.size.height.into()), w, cx);
+            row
+        }, |_, mut row, w, cx| row.paint(w, cx)).size_full())
     };
-    div().id("br-url").flex_1().min_w_0().overflow_hidden().tooltip(crate::keys::tip_raw(&i.value, "", i.light)).h(crate::scale::tpx(28.)).px_2().flex().flex_row().items_center().gap_2().text_size(crate::scale::tpx(13.)).bg(c("panel")).border_1().border_color(border)
+    div().id("br-url").flex_1().min_w_0().overflow_hidden().tooltip(crate::keys::tip_raw(&i.value, "", i.light)).h(crate::scale::tpx(28.)).px_1().flex().flex_row().items_center().gap_1().text_size(crate::scale::tpx(12.)).bg(c("panel")).border_1().border_color(border)
+            .when(i.loading, |d| d.border_b_2().border_color(c("accent")))
             .track_focus(i.bar_focus).key_context("BrowserBar").key_context("Viewer").cursor_text()
             .on_key_down(cx.listener(move |this, e, w, cx| key(this, e, w, cx)))
             .on_click(cx.listener(move |this, _, w, cx| on(this, Act::FocusBar, w, cx)))
@@ -178,6 +216,13 @@ mod tests {
         assert!(tabs_open(2, Some((1, false))));
         assert!(!tabs_open(2, Some((2, false))));
         assert!(!tabs_open(1, Some((2, true))));
+    }
+    #[test] fn compact_address_keeps_suffix_and_port() {
+        for (host, width, shown) in [("parts.example.org", 12, "…example.org"),
+            ("api.example.co.uk:443", 18, "…example.co.uk:443"), ("localhost:5000", 20, "localhost:5000"),
+            ("測試.example", 8, "…example")] {
+            assert_eq!(super::fit_host(host, |s| s.chars().count() <= width), shown);
+        }
     }
     #[test] fn address_keeps_http_and_separates_authority_from_path() {
         use super::display_address;

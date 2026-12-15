@@ -426,9 +426,22 @@ impl Render for BrowserPage {
             }
         };
         let light = self.light;
+        let opening = size.is_none() && matches!(status.as_str(), "Opening the browser…" | "Waiting for the first frame") && open_message(&self.open_error, self.opening_since.elapsed()).is_none(); // i18n-ok: state comparison only, rendered via trs above
         let bar = self.bar.render(self.header_owner.as_ref(), light, size, content, window, cx);
-        let banner = (!self.banner.is_empty()).then(|| div().px_3().py_1().text_size(crate::scale::tpx(12.)).bg(c("panel")).border_b_1().border_color(c("line")).text_color(c("warn")).child(trs(&self.banner)));
-        page_nav(div().id("browser-page").size_full(), cx).flex().flex_col().children(banner).child(div().flex_1().min_h_0().child(bar)).into_any_element()
+        let banner = (!self.banner.is_empty()).then(|| {
+            let text = trs(&self.banner);
+            div().id("browser-notice").absolute().left_2().right_2().bottom_2().occlude()
+                .flex().items_center().px_2().gap_2().bg(c("panel")).border_1().border_color(c("line"))
+                .text_size(crate::scale::tpx(12.)).text_color(c("warn")).tooltip(crate::keys::tip_raw(&text, "", light))
+                .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(text))
+                .child(div().id("browser-dismiss").size(px(24.)).flex().items_center().justify_center()
+                    .cursor_pointer().hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip(&trs("Dismiss"), "", light))
+                    .child(crate::art::icon("x", 13., c("text")))
+                    .on_click(cx.listener(|this, _, _, cx| { this.banner.clear(); cx.notify(); })))
+        });
+        page_nav(div().id("browser-page").relative().size_full(), cx).child(bar).children(banner)
+            .when(opening, |d| d.child(div().absolute().top(crate::scale::tpx(30.)).left_0().w_full().h(px(2.)).bg(c("accent"))))
+            .into_any_element()
     }
 }
 

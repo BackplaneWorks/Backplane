@@ -212,7 +212,7 @@ impl CefPage {
     fn pump(&mut self, cx: &mut Context<Self>) {
         let person = self.drain_focus_events();
         let (mut popups, mut dialogs) = (Vec::new(), Vec::new());
-        for t in &self.tabs { let mut st = t.st.lock().unwrap(); popups.append(&mut st.popup_tabs); dialogs.append(&mut st.dialogs); if !st.download.is_empty() { self.status = st.download.clone(); } self.from_page.append(&mut st.keys); }
+        for t in &self.tabs { let mut st = t.st.lock().unwrap(); popups.append(&mut st.popup_tabs); dialogs.append(&mut st.dialogs); if !st.download.is_empty() { self.status = std::mem::take(&mut st.download); } self.from_page.append(&mut st.keys); }
         for t in popups { self.tabs.push(t); self.active = self.tabs.len() - 1; self.image = None; self.bar_edit = false; }
         for d in dialogs { self.file_dialog(d, cx); }
         if person { self.take_over(); }
@@ -420,7 +420,12 @@ impl Render for CefPage {
             let text = crate::i18n::trs(if err.is_empty() { &status } else { &err });
             div().id("cef-notice").flex_none().min_w_0().bg(c("panel")).px_2().text_size(crate::scale::tpx(12.))
                 .overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c(if err.is_empty() { "text" } else { "bad" }))
-                .tooltip(crate::keys::tip_raw(&text, "", self.light)).child(text)
+                .tooltip(crate::keys::tip_raw(&text, "", self.light)).flex().items_center()
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(text))
+                .when(err.is_empty(), |d| d.child(div().id("cef-dismiss").size(px(22.)).cursor_pointer()
+                    .tooltip(crate::keys::tip(&crate::i18n::trs("Dismiss"), "", self.light))
+                    .flex().items_center().justify_center().child(crate::art::icon("x", 13., c("text")))
+                    .on_click(cx.listener(|this, _, _, cx| { this.status.clear(); cx.notify(); }))))
         });
         div().id("cef-page").size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).children(notice)
             .child(div().id("cef-view").flex_1().relative().overflow_hidden().cursor(cursor_of(cursor)).track_focus(&focus).key_context("CefPage")
