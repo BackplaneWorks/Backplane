@@ -162,11 +162,11 @@ pub fn clear_search(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool {
 }
 fn hint_str(data: &Value) -> &str {
     match data["search"]["hint"].as_str() {
-        None | Some("" | "Search projects and threads" | "Search projects") => SEARCH_HINT,
+        None | Some("" | "Search projects and threads" | "Search projects") => SEARCH_HINT, // i18n-ok: match legacy hub hints
         Some(h) => h,
     }
 }
-/* i18n-ok: the hint, drawn through trs by the composer */ pub fn hint(data: &Value) -> String { hint_str(data).to_string() }
+pub fn hint(data: &Value) -> String { hint_str(data).to_string() }
 
 /// The rows the hub's (filtered) sidebar has to draw under the Search field: projects and threads, Bub's section aside.
 pub fn side_rows(data: &Value) -> usize {
@@ -289,8 +289,8 @@ pub fn hints(f: &Folders, typed: &str, ix: Option<usize>) -> Vec<(&'static str, 
     if f.items.iter().any(walkable) { out.push(("↑↓", "select")); }
     let m = marked(f, ix);
     if let Some(i) = m {
-        let enter_label = if i.kind == "dir" && !i.project.is_empty() { "open project" }
-            else if matches!(i.kind.as_str(), "dir" | "up") { "go into" }
+        let enter_label = if i.kind == "dir" && !i.project.is_empty() { "open project" } // i18n-ok: translated by trs in the picker footer
+            else if matches!(i.kind.as_str(), "dir" | "up") { "go into" } // i18n-ok: translated by trs in the picker footer
             else { "pick" };
         out.push(("Enter", enter_label)); // i18n-ok: a key and its words, drawn through trs
     }
