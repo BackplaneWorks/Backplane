@@ -173,7 +173,14 @@ jobs:
           # On low-core hosted runners (e.g. 3-core macos-latest), running 4 simultaneous release/LTO builds thrashes CPU & RAM.
           # Stage the two small crates (guard, voice) first when cores <= 4, then build host + gpui; self-hosted / >4-core runners build all 4 at once.
           cores=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
-          if [ "$cores" -le 4 ]; then
+          # Two hosted ARM64 runners disconnected during this step. Keep the release
+          # links separate on that target to limit peak memory across Cargo processes.
+          if [ "${{ matrix.target }}" = linux-arm64 ]; then
+            (cd native/guard && cargo build --release)
+            (cd native/voice && cargo build --release --bin backplane-voice)
+            (cd native/host && cargo build --release --bin backplane-hub --bin bp-sh)
+            (cd native/gpui && cargo build --release --features cef)
+          elif [ "$cores" -le 4 ]; then
             (cd native/guard && cargo build --release) & g=$!
             (cd native/voice && cargo build --release --bin backplane-voice) & v=$!
             wait $g; rg=$?; wait $v; rv=$?; [ $((rg | rv)) -eq 0 ] || exit 1
