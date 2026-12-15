@@ -1489,23 +1489,6 @@ impl PlotView {
     }
 }
 
-#[test]
-fn cross_probe_keeps_a_part_with_an_empty_group_and_rejects_a_cleared_selection() {
-    let mut pane = PlotView::default();
-    assert!(!pane.accepts_probe_reply());
-    let mut card = super::plot::card("text;ref=R1;value=1.5K").unwrap();
-    card.src = "0|/project|".into();
-    let tag = |text: &str| format!("1|/project|\u{1}{text}");
-    pane.probe_at = tag(&card_text(&card));
-    assert!(pane.probe_at.ends_with('\u{1}'));
-    assert!(pane.accepts_probe_reply());
-    card.g = "connection".into();
-    pane.probe_at = tag(&card_text(&card));
-    assert!(pane.accepts_probe_reply());
-    pane.probe_at = tag("");
-    assert!(!pane.accepts_probe_reply());
-}
-
 /// A card as the hub's info text again ("title;k=v;..."), what the hub keeps as the probe.
 pub fn card_text(card: &super::plot::Card) -> String {
     std::iter::once(card.title.replace(';', ",")).chain(card.rows.iter().map(|(k, v)| if v.is_empty() { k.replace(';', ",") } else { format!("{}={}", k.replace(';', ","), v.replace(';', ",")) }))
@@ -1774,6 +1757,23 @@ mod tests {
     use super::*;
     use crate::viewers::layers::Masks;
     use core::prelude::v1::test;
+
+    #[test]
+    fn cross_probe_keeps_a_part_with_an_empty_group_and_rejects_a_cleared_selection() {
+        let mut pane = PlotView::default();
+        assert!(!pane.accepts_probe_reply());
+        let mut card = super::super::plot::card("text;ref=R1;value=1.5K").unwrap();
+        card.src = "0|/project|".into();
+        let tag = |text: &str| format!("1|/project|\u{1}{text}");
+        pane.probe_at = tag(&card_text(&card));
+        assert!(pane.probe_at.ends_with('\u{1}'));
+        assert!(pane.accepts_probe_reply());
+        card.g = "connection".into();
+        pane.probe_at = tag(&card_text(&card));
+        assert!(pane.accepts_probe_reply());
+        pane.probe_at = tag("");
+        assert!(!pane.accepts_probe_reply());
+    }
 
     #[test]
     fn plot_pan_moves_the_camera_with_the_button_that_started_it() {
