@@ -327,3 +327,21 @@ fn dir_handle(p: &std::path::Path) -> std::fs::File {
     assert_eq!(d.st.lock().await.teach.get("b1").drive, "teach");
     assert_eq!(woke.lock().unwrap().len(), 1, "handback during teach must not wake");
 }
+
+#[tokio::test]
+async fn browser_tab_actions_reach_the_page_in_order() {
+    let (hub, _d, log, _tmp) = setup("pane-tabs").await;
+    for mut params in [json!({"new":true}), json!({"selectId":"b"}), json!({"closeId":"a"})] {
+        params["op"] = json!("toolbar");
+        params["command"] = json!("tabs");
+        for request in crate::data::ext::browser_requests("b1", &params).unwrap() {
+            assert_eq!(rpc(&hub, "bots.browser", request).await["ok"], true);
+        }
+    }
+    assert!(wait(10, || sent(&log).iter().any(|v| v["closeId"] == "a")).await);
+    let tabs: Vec<_> = sent(&log).into_iter().filter(|v| v["op"] == "tabs").collect();
+    assert_eq!(tabs.len(), 3);
+    assert!(tabs[0]["new"].is_string());
+    assert_eq!(tabs[1]["selectId"], "b");
+    assert_eq!(tabs[2]["closeId"], "a");
+}

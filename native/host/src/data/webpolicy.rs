@@ -214,6 +214,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         // Phone pane input. Native debugger attachment is outside this interface.
         "browser" => match params["op"].as_str() {
             Some("navigate" | "click" | "type" | "press" | "scroll" | "takeover" | "handback") => Activity,
+            Some("toolbar") if params["command"] == "tabs" && super::ext::tab_action(params).is_some() => Activity,
             Some("toolbar") if matches!(params["command"].as_str(), Some("back" | "forward" | "reload")) => Activity,
             _ => Denied,
         },
@@ -367,7 +368,7 @@ mod tests {
     }
 
     #[test]
-    fn browser_pane_allows_phone_input_only() {
+    fn browser_pane_allows_page_input_and_typed_tab_actions() {
         use serde_json::json;
         for op in ["navigate", "click", "type", "press", "scroll", "takeover", "handback"] {
             assert_eq!(policy("browser", &json!({"op":op})), Policy::Activity);
@@ -375,7 +376,18 @@ mod tests {
         for command in ["back", "forward", "reload"] {
             assert_eq!(policy("browser", &json!({"op":"toolbar", "command":command})), Policy::Activity);
         }
-        for op in ["attach", "detach", "unknown", "toolbar", ""] {
+        for (args, expected) in [
+            (json!({"new":true}), Policy::Activity), (json!({"selectId":"a"}), Policy::Activity),
+            (json!({"closeId":"a"}), Policy::Activity), (json!({"closeId":""}), Policy::Denied),
+            (json!({"new":"example.org"}), Policy::Denied), (json!({"new":true,"selectId":"a"}), Policy::Denied),
+            (json!({"selectId":"a","closeId":"b"}), Policy::Denied),
+        ] {
+            let mut params = args;
+            params["op"] = json!("toolbar");
+            params["command"] = json!("tabs");
+            assert_eq!(policy("browser", &params), expected);
+        }
+        for op in ["attach", "detach", "unknown", "toolbar", "tabs", ""] {
             assert_eq!(policy("browser", &json!({"op":op})), Policy::Denied);
         }
     }

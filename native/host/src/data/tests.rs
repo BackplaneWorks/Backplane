@@ -70,10 +70,10 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_hello_capabilities_and_both_encodings() {
-    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal"]));
+    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal"]));
     let (_h, port) = up("hello").await;
     let mut ws = open(port, "&enc=json").await; let v = next(&mut ws).await;
-    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
+    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
     // the default is binary CBOR with plain string keys
     let mut c = open(port, "").await; let m = tokio::time::timeout(Duration::from_secs(5), c.next()).await.unwrap().unwrap().unwrap();
     let Message::Binary(b) = m else { panic!("binary") }; assert!(b.windows(5).any(|w| w == b"proto"), "plain keys, not the hub's dictionary");
@@ -2540,4 +2540,41 @@ async fn data_far_thread_picker_uses_owner_models_and_falls_back_gracefully() {
     let mc = ask(&mut ws, 4, "mentions.list", json!({"kind": "&", "thread": "peerC~tc"})).await;
     assert_eq!(mc["ok"], true, "{mc}");
     assert!(mc["result"]["items"].as_array().unwrap().is_empty(), "unknown peer does not leak local models: {mc}");
+}
+
+#[test]
+fn browser_pane_metadata_is_scoped_to_explicit_subscriptions() {
+    let info = json!({"browser.tabs.t1":"one", "drive.t1":"", "browser.tabs.t12":"two",
+        "drive.remote~t2":"takeover", "terms":"unused"});
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Thread("t12".into())));
+    assert_eq!(subs.browser_info(&info), json!({}));
+    subs.subs.push((2, Topic::Browser("t1".into())));
+    subs.subs.push((3, Topic::Browser("remote~t2".into())));
+    assert_eq!(subs.browser_info(&info), json!({"browser.tabs.t1":"one", "drive.t1":"", "drive.remote~t2":"takeover"}));
+    subs.subs.retain(|(i, _)| *i != 2);
+    assert_eq!(subs.browser_info(&info), json!({"drive.remote~t2":"takeover"}));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn browser_watch_seeds_the_address_and_pushes_control_changes() {
+    let (hub, port) = up("browser-watch").await;
+    hub.set_info("browser.tabs.t1", "initial").await;
+    let mut ws = open(port, "&enc=json").await;
+    next(&mut ws).await;
+    let watch = |thread| json!({"topic":"browser", "thread":thread});
+    assert_eq!(ask(&mut ws, 1, "subscribe", watch("missing")).await["ok"], false);
+    let reply = ask(&mut ws, 2, "subscribe", watch("t1")).await;
+    assert_eq!(reply["result"]["tabs"], "initial");
+    assert_eq!(reply["result"]["drive"], "");
+    hub.set_info("drive.t2", "teach").await;
+    hub.set_info("drive.t1", "takeover").await;
+    assert_eq!(next(&mut ws).await["info"], json!({"drive.t1":"takeover"}));
+    hub.set_info("drive.t1", "").await;
+    assert_eq!(next(&mut ws).await["info"], json!({"drive.t1":""}));
+    let id = reply["result"]["sub"].clone();
+    assert_eq!(ask(&mut ws, 3, "unsubscribe", json!({"sub":id})).await["ok"], true);
+    hub.set_info("browser.tabs.t1", "later").await;
+    hub.set_info("mgmt.state.t1", "ready").await;
+    assert_eq!(next(&mut ws).await["info"], json!({"mgmt.state.t1":"ready"}));
 }
