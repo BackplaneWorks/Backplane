@@ -587,6 +587,12 @@ pub async fn fetch(t: &Tools, base: &str, parent: &Path, p: &Package, log: &Path
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; if std::fs::metadata(&cli).map_or(0, |m| m.permissions().mode()) & 0o111 == 0 { return Err("KiCad launcher is not executable".into()) } }
     }
     manifest_ok(&std::fs::read_to_string(runtime.join("manifest.json")).unwrap_or_default(), p)?;
+    if !crate::update::bundles::visible(&dir) {
+        say(step, "Testing the new KiCad CLI".into());
+        let ok = tokio::task::spawn_blocking(move || super::ipc::cli_version_output_path(&cli)
+            .is_some_and(|out| out.status.success() && !out.stdout.is_empty())).await.map_err(|e| e.to_string())?;
+        if !ok { return Err("KiCad failed its startup check. Keeping the previous version".into()) }
+    }
     if dir.exists() || dir.symlink_metadata().is_ok() { return Err("Runtime destination appeared; existing installation preserved".into()) }
     std::fs::rename(&runtime, &dir).map_err(|e| format!("Could not move KiCad into {}: {e}", dir.display()))?;
     let _ = std::fs::remove_file(&pkg); if let Some(d) = pkg.parent() { let _ = std::fs::remove_dir(d); }
@@ -777,7 +783,7 @@ pub async fn run(standin: Option<&Path>, parent: &Path, p: &Package, log: &Path,
 }
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
-/// What Settings > CAD's row says: `{"state":"running"|"failed"|"done","version","note"}` in info `kicad.install`.
+/// What Settings > CAD's row says: `{"state":"running"|"failed"|"done"|"updated","version","note"}` in info `kicad.install`.
 /// An info key is not in the log, so open views are told to ask again (`bump_views`): the row moves with each step.
 async fn say(hub: &Arc<Hub>, state: &str, version: &str, note: &str) { say_bytes(hub, state, version, note, None).await }
 /// The same with the download's progress: `done`, `total` (bytes; 0 not known), `rate` (bytes a second), `eta` (seconds; 0 not known).
@@ -793,14 +799,37 @@ pub fn partial_bytes(home: &Path, p: &Package) -> u64 { std::fs::metadata(partia
 
 /// `kicad.install {consent}`: refused, or started (the reply says so; the info key says the rest).
 pub async fn install(hub: &Arc<Hub>, consent: bool) -> Result<String, String> {
+    start_install(hub, consent, false).await
+}
+
+fn managed_upgrade(places: &super::ipc::Places, env: &super::ipc::Env, p: &Package) -> bool {
+    if places.setting.as_deref().is_some_and(|s| !s.is_empty()) || places.env_cli.is_some()
+        || !older(&env.version, p) { return false }
+    let legacy = Path::new(&places.data).join("backplane/kicad");
+    [legacy, places.install.clone(), places.hub_home.join("kicad")].iter()
+        .any(|base| base.join(&env.version).join(p.cli) == Path::new(&env.cli))
+}
+
+pub(crate) async fn upgrade(hub: &Arc<Hub>) {
+    if running() { return }
+    if let Err(why) = start_install(hub, true, true).await {
+        if !running() { say(hub, "failed", package().map_or("", |p| p.version), &why).await; }
+    }
+}
+
+async fn start_install(hub: &Arc<Hub>, consent: bool, automatic: bool) -> Result<String, String> {
     if crate::copy::on() { return Err("a copy of the log installs nothing".into()) }
-    let env = super::ipc::runtime(hub).await;
-    if let Some(why) = refusal(&env.cli, &env.status, &env.version, consent, RUNNING.load(Ordering::SeqCst), package()) { return Err(why) }
-    let p = package().expect("refusal checks the package");
+    let places = super::ipc::places(&hub.cfg.home, hub.setting("kicad.path").await);
+    let env = super::ipc::pick(super::ipc::candidates(&places));
+    let pkg = package();
+    if automatic && !pkg.is_some_and(|p| managed_upgrade(&places, &env, p)) { return Ok(String::new()) }
+    if let Some(why) = refusal(&env.cli, &env.status, &env.version, consent, running(), pkg) { return Err(why) }
+    let p = pkg.expect("refusal checks the package");
     let parent = parent(&hub.cfg.home);
     // enough space for it, before anything downloads (what an earlier try left counts: the download continues it)
     let folder = folder_words(&parent, std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).as_deref(), cfg!(windows));
     if let Some(why) = space_refusal(need_bytes(p, partial_bytes(&hub.cfg.home, p)), free_bytes(&parent), &folder) { eprintln!("kicad: install refused: {why}"); return Err(why) }
+    let hold = automatic.then(|| crate::update::bundles::Hold::new(parent.join(p.version))).transpose()?;
     if RUNNING.swap(true, Ordering::SeqCst) { return Err("KiCad is being installed already".into()) }
     // a stand-in installer (tests and rigs): the same arguments, so no real KiCad is downloaded or touched
     let standin = std::env::var_os("BACKPLANE_KICAD_INSTALLER").filter(|s| !s.is_empty()).map(PathBuf::from);
@@ -825,6 +854,16 @@ pub async fn install(hub: &Arc<Hub>, consent: bool) -> Result<String, String> {
         let r = run(standin.as_deref(), &parent, p, &parent.join(".install.log"), |l| { let _ = tx.send(Ok(l)); }, |b| { let _ = tx2.send(Err(b)); }).await;
         drop(tx2);
         drop(tx); let seen = relay.await.unwrap_or_default();
+        if r.is_ok() {
+            if let Some(gate) = &hold {
+                let busy = async || super::ipc::busy().await || super::embed::any_session_live();
+                if busy().await {
+                    say(&h, "running", p.version, "Verified. Waiting for KiCad sessions to close or Backplane to restart").await;
+                    gate.wait(busy).await;
+                }
+            }
+        }
+        drop(hold);
         RUNNING.store(false, Ordering::SeqCst);
         // Settings > CAD names the new KiCad (and its Install row goes) before the install says it is done: whoever reads "done" reads the new status with it
         super::ipc::publish_cad(&h).await;
@@ -835,7 +874,9 @@ pub async fn install(hub: &Arc<Hub>, consent: bool) -> Result<String, String> {
             Ok(dir) => {
                 super::ae_theme::sync_for_runtime(p.version, "dark");
                 eprintln!("kicad: installed Backplane KiCad {} in {dir}", p.version);
-                say(&h, "done", p.version, &format!("Installed Backplane KiCad {} in {dir}", p.version)).await
+                // "done" instructs desktop clients to reopen the active pane.
+                // Background upgrades only change subsequent launches.
+                say(&h, if automatic { "updated" } else { "done" }, p.version, &format!("Installed Backplane KiCad {} in {dir}", p.version)).await
             }
             // a stopped download is not a failure for good: its own words, and its bytes (the bar stays where it got to)
             Err(why) if why.starts_with("The download stopped") => { eprintln!("kicad: download stopped: {why}"); say_bytes(&h, "failed", p.version, why, Some(Bytes { rate: 0, eta: 0, ..seen })).await }
@@ -1021,6 +1062,32 @@ cp \"$f\" \"$out\"
         let mut steps = vec![];
         let got = rt().block_on(fetch(&t, "https://x/r/", &r.join("home/kicad"), p, &r.join("log"), &mut |l| steps.push(l), &mut |_| {}));
         (got, steps)
+    }
+    #[cfg(unix)] #[test] fn automatic_upgrade_uses_only_managed_same_line_and_holds_discovery() {
+        use crate::files::kicad::ipc::{Places, pick, candidates};
+        let r = tmp("auto"); let (p, bin) = fixture_v(&r, false, "0.0.1-bp.10");
+        let parent = r.join("home/kicad");
+        let old = parent.join("0.0.1-bp.9");
+        std::fs::create_dir_all(old.join("bin")).unwrap();
+        exe(&old.join(p.cli), "#!/bin/sh\necho old\n");
+        std::fs::write(old.join("manifest.json"), r#"{"version":"0.0.1-bp.9"}"#).unwrap();
+        let places = Places { install: parent.clone(), hub_home: r.join("home"), data: r.to_string(), ..Default::default() };
+        let current = || pick(candidates(&places));
+        let env = current();
+        assert!(managed_upgrade(&places, &env, &p));
+        assert!(!managed_upgrade(&Places { setting: Some(env.cli.clone()), ..places.clone() }, &env, &p));
+        assert!(!managed_upgrade(&Places { env_cli: Some(env.cli.clone().into()), ..places.clone() }, &env, &p));
+        assert!(!managed_upgrade(&places, &super::super::ipc::Env { cli: "/usr/bin/kicad-cli".into(), ..env.clone() }, &p));
+        assert!(!managed_upgrade(&places, &env, &LINUX));
+        let gate = crate::update::bundles::Hold::new(parent.join(p.version)).unwrap();
+        let (result, steps) = fetch_run(&r, &p, &sysdirs(&bin));
+        result.unwrap();
+        assert!(steps.iter().any(|s| s.contains("Testing")));
+        assert_eq!(current().cli, env.cli);
+        drop(gate);
+        assert_eq!(current().version, p.version);
+        assert!(!managed_upgrade(&places, &current(), &p));
+        assert!(old.join(p.cli).is_file());
     }
     #[cfg(unix)] #[test] fn the_rust_fetch_installs_a_checked_package_and_says_each_step() {
         let r = tmp("rf-ok"); let (p, bin) = fixture(&r, false);

@@ -135,7 +135,7 @@ pub fn find_in(over: Option<&Path>, parent: &Path, dirs: &[PathBuf], windows: bo
     if let Some(o) = over { take(&mut r, o, "env", ""); }
     let versions: Vec<String> = std::fs::read_dir(parent).into_iter().flatten().flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with('.')).collect();
-    for v in newest_first(versions) { take(&mut r, &parent.join(&v), "managed", &v); }
+    for v in newest_first(versions) { if !crate::update::bundles::visible(&parent.join(&v)) { continue } take(&mut r, &parent.join(&v), "managed", &v); }
     for d in dirs { if r.gui.is_some() && r.cli.is_some() { break } take(&mut r, d, "system", ""); }
     r
 }
@@ -195,14 +195,15 @@ pub async fn publish(hub: &Arc<Hub>) -> Runtime {
 pub fn start(hub: &Arc<Hub>) {
     let _ = HOME.set(hub.cfg.home.clone());
     let hub = hub.clone();
-    tokio::spawn(async move {
-        let found = publish(&hub).await;
-        // Existing Backplane-managed installs (already consented) upgrade cleanly to the pinned release on startup.
-        if !cfg!(test) && !crate::copy::on() && std::env::var_os("BACKPLANE_NO_AUTO_UPGRADE").is_none() && needs_upgrade(&found, VERSION) && here().is_some() {
-            eprintln!("solidcraft: upgrading managed install {} -> {VERSION}", found.version);
-            let _ = install(&hub, true).await;
+    tokio::spawn(async move { publish(&hub).await; });
+}
+
+pub(crate) async fn upgrade(hub: &Arc<Hub>) {
+    if !running() {
+        if let Err(why) = start_install(hub, true, true).await {
+            if !running() { say_state(hub, "failed", &why, 0, 0).await; }
         }
-    });
+    }
 }
 
 // ---- The install ----------------------------------------------------------------------------------------------------------------
@@ -240,6 +241,13 @@ pub fn place(unpack: &Path, parent: &Path, p: &Pin) -> Result<PathBuf, String> {
         }
     }
     let dir = parent.join(VERSION);
+    if !crate::update::bundles::visible(&dir) {
+        let mut cmd = crate::proc::std_cmd(crate::proc::Kind::Local, root.join(p.cli));
+        cmd.arg("--version").env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+        if !crate::proc::probe_output(cmd, std::time::Duration::from_secs(30)).is_some_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains(VERSION)) {
+            return Err("SolidCraft failed its startup check. Keeping the previous version".into())
+        }
+    }
     if dir.symlink_metadata().is_ok() { return Err(format!("{} already exists; the installation there is kept", dir.display())) }
     std::fs::rename(&root, &dir).map_err(|e| format!("Could not move SolidCraft into {}: {e}", dir.display()))?;
     Ok(dir)
@@ -266,6 +274,7 @@ impl Drop for Stage { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self
 /// Download, check, unpack, place. `say(state words, bytes done, bytes in all)` as it goes. Ok(the installed folder).
 pub async fn fetch(base: &str, parent: &Path, p: &'static Pin, mut say: impl FnMut(&str, u64, u64)) -> Result<PathBuf, String> {
     check_pin(p)?;
+    let _lock = crate::update::bundles::lock(parent)?;
     let t = ki::tools().map_err(sc)?;
     std::fs::create_dir_all(parent.join(".partial")).map_err(|e| format!("Could not make {}: {e}", parent.display()))?;
     let log = parent.join(".install.log");
@@ -307,10 +316,18 @@ async fn say_state(hub: &Arc<Hub>, state: &str, note: &str, done: u64, total: u6
 /// `editor.solidcraft.install {consent:true}`: starts the install and returns at once; info `solidcraft.install` follows it
 /// (`running` with bytes, then `done` or `failed` with why), and `solidcraft.runtime` says the programs when it is done.
 pub async fn install(hub: &Arc<Hub>, consent: bool) -> Result<String, String> {
+    start_install(hub, consent, false).await
+}
+
+async fn start_install(hub: &Arc<Hub>, consent: bool, automatic: bool) -> Result<String, String> {
     let found = publish(hub).await;
     let p = here();
+    if automatic && (p.is_none() || !needs_upgrade(&found, VERSION)
+        || !path_setting().lock().unwrap().trim().is_empty()
+        || std::env::var_os("BACKPLANE_SOLIDCRAFT").is_some_and(|v| !v.is_empty())) { return Ok(String::new()) }
     if let Some(why) = refusal(consent, running(), &found, p, crate::copy::on()) { return Err(why) }
     let p = p.ok_or("no package")?;
+    let hold = automatic.then(|| crate::update::bundles::Hold::new(parent(&hub.cfg.home).join(VERSION))).transpose()?;
     if RUNNING.swap(true, Ordering::SeqCst) { return Err("SolidCraft is already being installed".into()) }
     let run = Run;
     say_state(hub, "running", "Downloading", 0, p.size).await;
@@ -330,6 +347,13 @@ pub async fn install(hub: &Arc<Hub>, consent: bool) -> Result<String, String> {
         });
         let r = fetch(&base, &par, p, |s, d, t| { let _ = tx.send((s.to_string(), d, t)); }).await;
         drop(tx); let _ = teller.await;
+        if r.is_ok() && super::embed::any_session_live() {
+            if let Some(gate) = &hold {
+                say_state(&hub, "running", "Verified. Waiting for SolidCraft sessions to close or Backplane to restart", p.size, p.size).await;
+                gate.wait(async || super::embed::any_session_live()).await;
+            }
+        }
+        drop(hold);
         match r {
             Ok(dir) => { eprintln!("solidcraft: installed in {}", dir.display()); publish(&hub).await; say_state(&hub, "done", "", p.size, p.size).await; }
             Err(why) => { eprintln!("solidcraft: install failed: {why}"); say_state(&hub, "failed", &why, 0, p.size).await; }
@@ -432,6 +456,19 @@ mod tests {
         let un3 = d.join("unpack3"); touch(&un3.join(WINDOWS_X64.root).join("solidcraft-cli.exe")); touch(&un3.join(WINDOWS_X64.root).join("solidcraft.exe"));
         std::fs::create_dir_all(d.join("m3")).unwrap();
         assert!(place(&un3, &d.join("m3"), &WINDOWS_X64).unwrap_err().contains("not a Windows program"));
+    }
+    #[cfg(unix)] #[test]
+    fn failed_upgrade_probe_never_exposes_or_replaces_a_runtime() {
+        let t = crate::plat::tmp::dir("sc-failed-upgrade");
+        let (un, parent) = (t.join("unpack"), t.join("managed"));
+        touch(&parent.join("0.9.0/bin/solidcraft-cli"));
+        touch(&un.join(LINUX_X64.root).join(LINUX_X64.cli));
+        touch(&un.join(LINUX_X64.root).join(LINUX_X64.gui));
+        let gate = crate::update::bundles::Hold::new(parent.join(VERSION)).unwrap();
+        assert!(place(&un, &parent, &LINUX_X64).unwrap_err().contains("startup check"));
+        drop(gate);
+        assert!(!parent.join(VERSION).exists());
+        assert_eq!(find_in(None, &parent, &[], false).version, "0.9.0");
     }
     /// The real thing, when asked for (`cargo test -- --ignored real_install`): the pinned asset from GitHub into a scratch folder,
     /// checked and placed, and its CLI says the pinned version.

@@ -171,9 +171,15 @@ fn read_tsci_pkg_version(pkg: &Path) -> Option<String> {
         .flatten()
 }
 
-pub fn cli_status(root: &Path, configured: &str) -> String {
+pub fn cli_status(home: &Path, root: &Path, configured: &str) -> String {
     let Some(path) = cli_path(root, configured) else {
-        return "Not found. Install in your project with npm install tscircuit.".into()
+        if configured.is_empty() {
+            if let Some(dir) = crate::update::tsci::find(home) {
+                return format!("{} · installed by Backplane", dir.file_name().unwrap_or_default().to_string_lossy())
+            }
+            return "No CLI found. With automatic updates on, Backplane installs a private copy on first use.".into()
+        }
+        return "Configured tsci executable was not found.".into()
     };
     let version = crate::plat::fs::canonicalize(&path).ok().and_then(|p| {
         p.ancestors().skip(1).take(4).find_map(|dir| read_tsci_pkg_version(&dir.join("package.json")))
@@ -535,7 +541,7 @@ mod tests {
         touch(shim.clone());
         touch(root.join("node_modules/tscircuit/package.json"));
         std::fs::write(root.join("node_modules/tscircuit/package.json"), r#"{"name":"tscircuit","version":"0.1.99"}"#).unwrap();
-        let status = cli_status(&root, shim.to_str().unwrap());
+        let status = cli_status(&root, &root, shim.to_str().unwrap());
         assert!(status.contains("0.1.99"), "status should include shim package version: {status}");
     }
 }

@@ -778,7 +778,7 @@ impl Plots {
             let before = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
             let mut parts = None;
             let out = if super::tscircuit::is_source(&file) {
-                let cli = hub.setting("tscircuit.path").await.unwrap_or_default();
+                let cli = crate::update::tsci::prepare(&hub, &root).await;
                 match super::tscircuit::artifact(&me.home, &root, &file, &before.rev, kind, &cli).await {
                     Ok(path) if kind == 1 => {
                         let infos = me.infos(&ky);

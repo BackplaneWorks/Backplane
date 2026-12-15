@@ -441,7 +441,12 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let cli = if p["editors"] == true {
                 let root = root_of(hub, s(p,"thread")).await.unwrap_or_default();
                 let configured = hub.setting("tscircuit.path").await.unwrap_or_default();
-                tokio::task::spawn_blocking(move || crate::files::kicad::project::cli_status(std::path::Path::new(&root),&configured)).await.ok()
+                let home = hub.cfg.home.clone();
+                let info = hub.info_arc();
+                tokio::task::spawn_blocking(move || {
+                    let status = crate::files::kicad::project::cli_status(&home, std::path::Path::new(&root), &configured);
+                    crate::present::settings::tsci_status(&status, &info)
+                }).await.ok()
             } else { None };
             let budget_default = setting_of(crate::agents::budget::DEFAULT_KEY);
             let quota_five_hour = setting_of(crate::agents::quota::FIVE_HOUR_KEY);

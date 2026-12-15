@@ -20,6 +20,7 @@ pub async fn artifact(home: &Path, root: &str, source: &str, revision: &str, kin
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Cli {
     Direct(PathBuf),
+    Managed(PathBuf),
     BunX(PathBuf),
     Bunx(PathBuf),
 }
@@ -27,7 +28,7 @@ enum Cli {
 impl Cli {
     fn path(&self) -> &Path {
         match self {
-            Cli::Direct(p) | Cli::BunX(p) | Cli::Bunx(p) => p,
+            Cli::Managed(p) | Cli::Direct(p) | Cli::BunX(p) | Cli::Bunx(p) => p,
         }
     }
 }
@@ -106,12 +107,12 @@ pub async fn artifact_for(home: &Path, root: &str, source: &str, revision: &str,
     let source = canonicalize_clean(source).await?;
     let root = canonicalize_clean(root).await?;
     if !source.starts_with(&root) { return Err("Circuit source is outside the project".into()) }
-    let cli = resolve_cli_with(
-        super::project::cli_path(&root, configured),
-        configured,
-        super::project::bun_path(),
-        super::project::bunx_path(),
-    )?;
+    let direct = super::project::cli_path(&root, configured);
+    let managed = if direct.is_none() && configured.is_empty() { crate::update::tsci::find(home) } else { None };
+    let cli = match managed {
+        Some(dir) => Cli::Managed(dir),
+        None => resolve_cli_with(direct, configured, super::project::bun_path(), super::project::bunx_path())?,
+    };
     let mut digest = Sha256::new();
     for field in [source.as_os_str().as_encoded_bytes(), revision.as_bytes(), cli.path().as_os_str().as_encoded_bytes()] {
         digest.update(field.len().to_le_bytes());
@@ -169,8 +170,16 @@ pub async fn checks(artifact: &Path) -> Result<serde_json::Value, String> {
 }
 
 async fn export(cli: &Cli, root: &Path, source: &Path, format: &str, output: &Path) -> Result<(), String> {
-    let mut cmd = crate::proc::tokio_cmd(crate::proc::Kind::Shell, cli.path());
+    let exe = match cli {
+        Cli::Managed(dir) => crate::update::tsci::bun(dir),
+        _ => cli.path().to_path_buf(),
+    };
+    let mut cmd = crate::proc::tokio_cmd(crate::proc::Kind::Shell, exe);
     match cli {
+        Cli::Managed(dir) => {
+            cmd.env("NODE_PATH", dir.join("node_modules"))
+                .arg("--no-install").arg(crate::update::tsci::script(dir));
+        }
         Cli::Direct(_) => {}
         Cli::BunX(_) => { cmd.args(["x", "--no-install", "tscircuit"]); }
         Cli::Bunx(_) => { cmd.args(["--no-install", "tscircuit"]); }
@@ -189,7 +198,10 @@ async fn export(cli: &Cli, root: &Path, source: &Path, format: &str, output: &Pa
         if (error.contains("Syntax Error") || stdout.contains("Syntax Error"))
             && source.extension().is_some_and(|ext| ext == "tsx")
         {
-            let bun = super::project::bun_path().unwrap_or_else(|| PathBuf::from("bun"));
+            let bun = match cli {
+                Cli::Managed(dir) => crate::update::tsci::bun(dir),
+                _ => super::project::bun_path().unwrap_or_else(|| PathBuf::from("bun")),
+            };
             let mut parser = crate::proc::tokio_cmd(crate::proc::Kind::Shell, bun);
             parser.arg("build").arg(source).args(["--no-bundle", "--target", "bun", "--outdir"])
                 .arg(output.parent().unwrap_or(root)).kill_on_drop(true);

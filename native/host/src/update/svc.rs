@@ -14,7 +14,7 @@ const EVERY: u64 = 3600;
 pub fn builds() -> Option<PathBuf> { std::env::var_os(if cfg!(test) { "BACKPLANE_TEST_BUILDS" } else { "BACKPLANE_BUILDS" }).filter(|v| !v.is_empty()).map(PathBuf::from) }
 /// `BACKPLANE_NO_UPDATE=1`, or a copy of a real log, which acts on nothing outside its home. A test build reads BACKPLANE_TEST_NO_UPDATE instead, for the same
 /// reason as `builds`: agent shells inherit BACKPLANE_NO_UPDATE=1 from the dev hub.
-fn off() -> bool { crate::copy::on() || std::env::var(if cfg!(test) { "BACKPLANE_TEST_NO_UPDATE" } else { "BACKPLANE_NO_UPDATE" }).map_or(false, |v| v == "1") }
+pub(super) fn off() -> bool { crate::copy::on() || std::env::var(if cfg!(test) { "BACKPLANE_TEST_NO_UPDATE" } else { "BACKPLANE_NO_UPDATE" }).map_or(false, |v| v == "1") }
 /// The feed. A flag or the environment may change it, never a setting: any paired client can write a setting, and this names what a hub runs next. The signature still has to match.
 pub(crate) fn feed() -> String { std::env::var("BACKPLANE_UPDATE_FEED").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| run::FEED.to_string()) }
 
@@ -38,9 +38,9 @@ pub(crate) fn curl(url: &str, out: &Path, max: u64) -> Result<(), String> { curl
 /// Listed and checked (`run::members_ok`) before anything is written, then unpacked owning nothing but what this hub owns.
 /// A zip (a Windows build, `run::stage` names it `archive.zip`) goes through Windows' own `tar.exe`, bsdtar, which reads zip and lists it the same way;
 /// Git's GNU tar, often first on PATH there, reads no zip.
-fn tar(a: &Path, d: &Path) -> Result<(), String> {
+pub(super) fn tar(a: &Path, d: &Path) -> Result<(), String> {
     let zip = a.extension().is_some_and(|e| e == "zip");
-    let prog = tar_program(zip); let z = if zip { "" } else { "z" };
+    let prog = tar_program(); let z = if zip { "" } else { "z" };
     let list = |flag: &str| -> Result<String, String> {
         let o = proc::std_cmd(Kind::Local, &prog).arg(flag).arg(a).env("LC_ALL", "C").output().map_err(|e| format!("tar: {e}"))?;
         if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).into_owned()) } else { Err("the archive would not unpack".into()) }
@@ -49,8 +49,8 @@ fn tar(a: &Path, d: &Path) -> Result<(), String> {
     let o = proc::std_cmd(Kind::Local, &prog).args(["--no-same-owner", "--no-same-permissions", &format!("-x{z}f")]).arg(a).arg("-C").arg(d).output().map_err(|e| format!("tar: {e}"))?;
     if o.status.success() { Ok(()) } else { Err("the archive would not unpack".into()) }
 }
-fn tar_program(zip: bool) -> std::ffi::OsString {
-    if cfg!(windows) && zip { if let Some(r) = std::env::var_os("SystemRoot") { return std::path::Path::new(&r).join("System32").join("tar.exe").into() } }
+fn tar_program() -> std::ffi::OsString {
+    if cfg!(windows) { if let Some(r) = std::env::var_os("SystemRoot") { return std::path::Path::new(&r).join("System32").join("tar.exe").into() } }
     "tar".into()
 }
 /// `BAD`, the guard's list: id, tab, why.
@@ -113,7 +113,7 @@ fn prune(home: &Path, b: &Path) {
 
 #[derive(Default)]
 /// `forced`: the person pressed Update now, so running turns do not hold it (they continue after the restart, as any restart's do).
-pub struct Updates { st: Mutex<Status>, working: AtomicBool, wanted: AtomicBool, forced: AtomicBool, last: Mutex<u64> }
+pub struct Updates { bundles: super::bundles::Schedule, st: Mutex<Status>, working: AtomicBool, wanted: AtomicBool, forced: AtomicBool, last: Mutex<u64> }
 impl Updates {
     fn pending_path(hub: &Hub) -> PathBuf { hub.cfg.home.join("update").join("pending") }
     async fn tell(&self, hub: &Arc<Hub>, f: impl FnOnce(&mut Status)) {
@@ -131,6 +131,7 @@ impl Updates {
 
     /// At start: what this install is, and how an update asked for before the restart ended.
     pub async fn start(self: &Arc<Self>, hub: &Arc<Hub>) {
+        self.bundles.check(hub, Self::now_s());
         let (current, channel) = (hub.cfg.version.clone(), Self::channel(hub).await);
         let Some(b) = builds() else { return self.tell(hub, |s| { s.state = "package".into(); s.current = current; s.channel = channel; }).await };
         hub.set_info("update", "managed").await;
@@ -237,6 +238,7 @@ impl Ticker for Hourly {
     fn every_s(&self) -> u64 { 60 }
     fn tick<'a>(&'a self, hub: &'a Arc<Hub>, now_s: u64) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
+            self.0.bundles.check(hub, now_s);
             // a wish waits for the turns and open dialogs to end here, not by asking the feed each minute: GitHub allows 60 unsigned calls an hour
             let last = *self.0.last.lock().unwrap();
             let silent_on = super::fleet::silent_app_on(&hub.setting(super::fleet::SETTING_SILENT_APP).await.unwrap_or_default());
@@ -263,6 +265,21 @@ mod tests {
         hub.commit(&json!({"$":"SettingSet","key":"update.channel","value":"beta","at":2})).await.unwrap(); assert_eq!(call("update.status").await["result"]["channel"], "beta");
         assert_eq!(call("update.now").await["ok"], true, "Update now answers like app.update");
         assert_eq!(call("app.update").await["ok"], true); assert!(!home.join("update").exists(), "a package install keeps no update files");
+    }
+    #[tokio::test]
+    async fn tool_schedule_resets_after_restart_even_for_a_package_hub() {
+        use crate::{hub::Cfg, presenter::Canned};
+        let home = crate::plat::tmp::dir("upd-boot");
+        let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        for _boot in 0..2 {
+            let updates = Arc::new(Updates::default());
+            updates.start(&hub).await;
+            let now = Updates::now_s();
+            assert!(!updates.bundles.claim(now), "startup already scheduled the tool check");
+            Hourly(updates.clone()).tick(&hub, now + EVERY).await;
+            assert!(!updates.bundles.claim(now + EVERY), "the hourly ticker scheduled it again");
+            assert!(!super::super::bundles::enabled(&hub).await, "unit test hubs never fetch");
+        }
     }
     #[test] fn a_test_build_ignores_the_callers_update_environment() {
         // nothing sets the TEST names, so whatever BACKPLANE_BUILDS and BACKPLANE_NO_UPDATE the caller's shell has, a test hub is a package install, updates on

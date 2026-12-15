@@ -1165,6 +1165,9 @@ fn rt_note_session(s: &Session) {
         super::remote_embed::on_session_stopped(&s.pro);
     }
 }
+pub(super) fn any_session_live() -> bool {
+    rt().lock().unwrap().entries.values().any(|e| e.session.as_ref().is_some_and(|s| matches!(s.session, "live" | "starting")))
+}
 /// Whether an embedded KiCad session for `pro` is currently starting or live.
 pub fn is_session_live(pro: &str) -> bool {
     let r = rt().lock().unwrap();
@@ -2362,6 +2365,7 @@ fn discover_desc(home: &Path, env: &Env) -> (String, bool) {
                 let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
                 dirs.sort(); dirs.reverse();
                 for d in dirs {
+                    if !crate::update::bundles::visible(&d) { continue }
                     let cand = d.join("share/backplane/api.desc");
                     if cand.is_file() { return (cand.to_string_lossy().into(), false) }
                 }

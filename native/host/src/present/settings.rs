@@ -1047,6 +1047,14 @@ fn writing(st: &State, info: &Value) -> Vec<Value> {
     ]
 }
 
+pub fn tsci_status(status: &str, info: &Value) -> String {
+    match info["tscircuit.install"].as_str().filter(|s| !s.is_empty()) {
+        Some(note) if status.starts_with("No CLI") => note.to_string(),
+        Some(note) => format!("{status} · {note}"),
+        None => status.to_string(),
+    }
+}
+
 /// Settings > CAD's Install KiCad row (0.14's `kicad-install`), only while no KiCad is found: what it would install and from where, the consent
 /// step (Install, Cancel), its progress and its failure, from info `kicad.install` (kicad/install.rs). None while KiCad is found or still looked for.
 pub fn install_row(session: &Value, info: &Value, pkg: Option<&crate::files::kicad::install::Package>) -> Option<Value> {
@@ -1166,6 +1174,17 @@ pub fn solidcraft_rows(st: &State, session: &Value, info: &Value) -> Vec<Value> 
     } else if gui.is_empty() && cli.is_empty() && !rt.is_null() && offer["available"] != true {
         v.push(row("Install SolidCraft", "No SolidCraft download is published for this computer. Install it from github.com/tangency-labs/solidcraft, then set its folder above.", vec![]));
     }
+    let web = read("solidcraft.web.install");
+    let note = g(&web, "note");
+    if !note.is_empty() {
+        let mut r = row(&format!("SolidCraft Web {}", g(&web, "version")), &note, vec![]);
+        if web["state"] == "running" {
+            if let Some(total) = web["total"].as_u64().filter(|n| *n > 0) {
+                r["progress"] = json!((web["done"].as_u64().unwrap_or(0) as f64 / total as f64).min(1.));
+            }
+        }
+        v.push(r);
+    }
     v
 }
 
@@ -1204,7 +1223,7 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     let project = session["sel"].as_str().and_then(|id| st.threads.get(id)).map_or("", |thread| thread.project.as_str());
     let statuses: Value = serde_json::from_str(info["tscircuit.runtime"].as_str().unwrap_or("")).unwrap_or(Value::Null);
     let status = statuses[project].as_str().or_else(|| statuses[""].as_str()).unwrap_or("Checking…");
-    v.push(row_f("tscircuit CLI", status,
+    v.push(row_f("tscircuit CLI", &tsci_status(status, info),
         vec![field("tsci", "Path to tsci", path)], vec![btn("Set", "tscircuit-path", "", false)]));
     v.push(head("Editor preferences"));
     let backend = set(st, "eda.backend", "auto");
@@ -2024,6 +2043,21 @@ mod tests {
         assert!(a.iter().find(|p| p["id"] == "accounts").unwrap()["aka"].as_array().unwrap().iter().any(|w| w == "Usage"));
     }
     fn st(kv: &[(&str, &str)]) -> State { let mut s = State::new(); for (k, v) in kv { s.settings.insert(k.to_string(), v.to_string()); } s }
+    #[test]
+    fn editor_updates_show_downloads_and_held_versions() {
+        let info = json!({"tscircuit.install":"tscircuit 1.2.3 · Testing the compiler",
+            "solidcraft.web.install":json!({"state":"running","version":"0.10.0","note":"Downloading","done":30,"total":100}).to_string()});
+        assert_eq!(tsci_status("No CLI found", &info), "tscircuit 1.2.3 · Testing the compiler");
+        let rows = solidcraft_rows(&State::default(), &json!({}), &info);
+        let web = rows.last().unwrap();
+        assert_eq!(web["label"],"SolidCraft Web 0.10.0");
+        assert_eq!(web["progress"], 0.3);
+        let held = json!({"kicad.status":"ok","kicad.version":"10.99.0-bp.9","kicad.cli":"managed",
+            "kicad.install":json!({"state":"running","note":"Verified. Waiting for KiCad sessions to close"}).to_string()});
+        let row = install_row(&json!({}), &held, Some(&crate::files::kicad::install::LINUX)).unwrap();
+        assert!(row["note"].as_str().unwrap().contains("Waiting"));
+    }
+
     #[test]
     fn cad_says_what_solidcraft_this_computer_has_and_asks_before_installing() {
         let offer = json!({"available": true, "window": true, "version": "0.64.0", "size": 208110782u64, "from": "github.com/tangency-labs/solidcraft", "folder": "/home/user/.backplane/solidcraft"});

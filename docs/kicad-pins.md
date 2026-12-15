@@ -40,7 +40,7 @@ This stops the bad pin from being offered or installed. It does not uninstall a 
 
 ## What the hub checks
 
-`native/host/src/kicad/pins.rs` fetches `https://github.com/BackplaneWorks/Backplane/releases/download/kicad-pins/kicad-pins.json` at start, every 6 hours (15 minutes after a failed read), and when an editor attaches at Edit. It takes a pin only if all of these hold:
+`native/host/src/kicad/pins.rs` fetches `https://github.com/BackplaneWorks/Backplane/releases/download/kicad-pins/kicad-pins.json` at start, during the [hourly tool check](bundled-updates.md), every 6 hours on its independent offer timer (15 minutes after a failed read), and when an editor attaches at Edit. The hourly and editor checks share a 15-minute cooldown. It takes a pin only if all of these hold:
 
 - The envelope `{"schema":1,"keyid","sig","doc"}` verifies with `update::rel::verify`, the same code and the same key (`release.pub`, id `6c899f869be656d3`) that check a Backplane release's manifest. Only that key is trusted. A build with feature `e2e-trust` also trusts an E2E key, and only for pins below 0.1.0. release.yml refuses a binary built with that feature.
 - `min_hub` and `expires` are required: a pin without `min_hub`, or a document without an expiry, is refused whole.
