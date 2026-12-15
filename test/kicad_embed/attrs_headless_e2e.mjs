@@ -143,10 +143,18 @@ try {
     const vx = Number(vf.text.position?.x_nm || 0) / 1e6;
     const vy = Number(vf.text.position?.y_nm || 0) / 1e6;
     assert(Math.abs(vx - 107.54) < 0.01 && Math.abs(vy - 52.5) < 0.01, `expected Value at [107.54, 52.5], got [${vx}, ${vy}]`);
-    assert.equal(vf.visible, false, JSON.stringify(vf));
+    // Proto3 omits false booleans; SchematicField.visible === false serializes as absent/false.
+    assert.equal(Boolean(vf.visible), false, JSON.stringify(vf));
+    assert.equal(Boolean(vf.allow_auto_place), false, JSON.stringify(vf));
     assert.equal(vf.text.attributes?.horizontal_alignment, 'HA_LEFT', JSON.stringify(vf));
     assert.equal(vf.text.attributes?.vertical_alignment, 'VA_TOP', JSON.stringify(vf));
     assert.equal(Number(vf.text.attributes?.angle?.value_degrees || 0), 90, JSON.stringify(vf));
+
+    // Also confirm saved `.kicad_sch` on disk has `(at 107.54 52.5 90)` and `(hide yes)`.
+    const schText = readFileSync(sch, 'utf8');
+    assert(schText.includes('(at 107.54 52.5 90)'), 'saved schematic should contain moved/rotated Value field');
+    assert(schText.includes('(hide yes)'), 'saved schematic should persist hidden Value field');
+    assert(schText.includes('(do_not_autoplace yes)'), 'saved schematic should disable autoplace on moved Value field');
 
     console.log('PASS P1-3 pad set, P1-3 symbol attributes, and P2-5 schematic field placement verified via live IPC readback');
 } catch (e) {

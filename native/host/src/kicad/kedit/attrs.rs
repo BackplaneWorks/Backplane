@@ -1276,10 +1276,8 @@ fn apply_common_text_attrs(
 fn sch_field_row(sym_ref: &str, field_name: &str, f: &Value, sheet: &str) -> Value {
     let t = &f["text"];
     let a = &t["attributes"];
-    let vis = f["visible"]
-        .as_bool()
-        .or_else(|| a["visible"].as_bool())
-        .unwrap_or(true);
+    // In proto3 KiCad omits `SchematicField.visible` when false while leaving `text.attributes.visible` true.
+    let vis = f["visible"].as_bool().unwrap_or(false);
     let mut r = json!({
         "ref": sym_ref,
         "field": field_name,
@@ -1352,6 +1350,9 @@ fn apply_sch_field_wrapper(
         &mut set_text,
         &mut moved,
     )?;
+    if moved {
+        f["allow_auto_place"] = json!(false);
+    }
     if let Some(b) = set_visible {
         f["visible"] = json!(b);
     }
@@ -1392,6 +1393,9 @@ fn apply_board_field_wrapper(
         &mut set_text,
         &mut moved,
     )?;
+    if moved {
+        f["allow_auto_place"] = json!(false);
+    }
     if let Some(b) = set_visible {
         f["visible"] = json!(b);
     }
@@ -2176,12 +2180,12 @@ mod tests {
             return;
         };
         let schema = crate::files::kicad::proto::load(&desc_path.to_string_lossy());
-        let (Some(pad_md), Some(sym_md)) = (
-            schema.message("kiapi.board.types.Pad"),
-            schema.message("kiapi.schematic.types.SchematicSymbolInstance"),
-        ) else {
-            return;
-        };
+        let pad_md = schema
+            .message("kiapi.board.types.Pad")
+            .expect("explicit api.desc must define kiapi.board.types.Pad");
+        let sym_md = schema
+            .message("kiapi.schematic.types.SchematicSymbolInstance")
+            .expect("explicit api.desc must define kiapi.schematic.types.SchematicSymbolInstance");
 
         // 1. Mutated Pad inside FootprintInstance
         let fps = vec![(sample_fp_with_pads(), Value::Null)];
