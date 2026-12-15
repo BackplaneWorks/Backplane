@@ -36,8 +36,8 @@ actions!(keys, [NewThread, NewChat, OpenDiff, OpenFiles, StopTurn, ModelPicker, 
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_SHELL: &str = "!Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage";
 /// Where F2 renames the open thread: no small text field, no shell, no web page has the keyboard. The message box may: it keeps the keyboard
 /// nearly always (a click on the timeline leaves it there) and F2 types nothing in it.
-/// Where Ctrl+=/-/0 change the text size: as `NOT_SHELL`, and not over a picture's lightbox (its own zoom, images.rs).
-/* i18n-ok: key contexts */ const ZOOM: &str = "!Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage && !Lightbox";
+/// Where Ctrl+=/-/0 change the text size: as `NOT_SHELL`, and not over a picture's lightbox (images.rs) or Files image preview (filesui/picture.rs).
+/* i18n-ok: key contexts */ const ZOOM: &str = "!Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage && !Lightbox && !FileImagePreview";
 /* i18n-ok: key contexts */ const NO_FIELD: &str = "!TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage";
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_FIELD: &str = "!TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage";
 /// The open model menu has its keys wherever the keyboard is: the window says `Picker` while it is open, and these bind at the depth of each text field, after the field's own keys, so they come first.
@@ -222,6 +222,14 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
     v.extend(crate::screens::composer::bindings());
     v.extend(crate::screens::improvements::bindings());
     v.extend(crate::screens::images::bindings());
+    /* i18n-ok: key names and a key context */ const FILE_IMG: Option<&str> = Some("FileImagePreview");
+    /* i18n-ok: key names and a key context */ v.extend([
+        KeyBinding::new("secondary-=", crate::screens::images::ZoomIn, FILE_IMG),
+        KeyBinding::new("secondary-+", crate::screens::images::ZoomIn, FILE_IMG),
+        KeyBinding::new("secondary-shift-=", crate::screens::images::ZoomIn, FILE_IMG),
+        KeyBinding::new("secondary--", crate::screens::images::ZoomOut, FILE_IMG),
+        KeyBinding::new("secondary-0", crate::screens::images::ZoomFit, FILE_IMG),
+    ]);
     let k = |id: &str| l.key(id);
     v.extend([KeyBinding::new(&k("send"), crate::Send, Some("Composer")), KeyBinding::new("ctrl-enter", crate::Send, Some("Composer")),
         KeyBinding::new(&k("close"), crate::ClosePopup, None), KeyBinding::new("secondary-c", crate::CopySelection, Some(NOT_MAC_COMPOSER)),
@@ -959,6 +967,9 @@ mod tests {
         }
         assert_eq!(d("ctrl-=", &["Terminal"]), ""); assert_eq!(d("ctrl-=", &["Viewer", "CefPage"]), "");
         assert_eq!(d("ctrl-=", &["Lightbox"]), "lightbox::ZoomIn", "the lightbox zooms its picture");
+        for k in ["ctrl-=", "ctrl-+", "ctrl-shift-="] { assert_eq!(d(k, &["Viewer", "FileImagePreview"]), "lightbox::ZoomIn", "Files image preview zooms its picture ({k})"); }
+        assert_eq!(d("ctrl--", &["Viewer", "FileImagePreview"]), "lightbox::ZoomOut");
+        assert_eq!(d("ctrl-0", &["Viewer", "FileImagePreview"]), "lightbox::ZoomFit");
         // the steps are the slider's: a stop of 5 at a time, kept between 80% and 160%, Ctrl+0 back to 100%
         let mut l = Local::default(); for _ in 0..30 { l.set("text", "+"); } assert_eq!(l.text_pct, crate::local::TEXT_PCT.1);
         l.set("text-reset", ""); assert_eq!(l.text_pct, 100); l.set("text", "-"); assert_eq!(l.text_pct, 95);
