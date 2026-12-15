@@ -4,62 +4,99 @@
 use super::world::World;
 use std::borrow::Cow;
 
+const THREAD_ID: &str = "\" (thread id ";
+
 /// Match both labels from bots/mail/funnel.rs through their own ending. A title can include
 /// brackets, line breaks and even another copied label, sometimes cut short by title_of.
-fn thread_labels(text: &str) -> Vec<std::ops::Range<usize>> {
+fn thread_labels(text: &str, envelope: bool) -> Vec<std::ops::Range<usize>> {
     const ROOM: &str = "[from the thread \"";
     const BOT: &str = "[the person mentioned you in the thread \"";
     const POST: &str = ")]";
     const READ: &str = "). Read it with thread_read, and answer there with thread_send when the message asks something of you]";
-    const ID: &str = "\" (thread id ";
-    if !text.contains(ID) { return vec![] }
-    struct Open { start: usize, close: &'static str, project: bool, keep: usize }
-    let mut open: Vec<Open> = vec![]; let mut labels = vec![];
+    if !text.contains(THREAD_ID) { return vec![] }
+    // A project can contain the other form's ending. Separate stacks find the nearest
+    // compatible opener in constant time, even for repeated mismatched endings.
+    struct Open { index: usize, project: bool }
+    let (mut rooms, mut bots) = (Vec::new(), Vec::new());
+    let mut labels: Vec<std::ops::Range<usize>> = vec![];
     let mut skip = 0;
     for (i, _) in text.match_indices(['[', '"']) {
         if i < skip { continue }
         let s = &text[i..];
         if s.starts_with('[') {
-            let (prefix, close) = if s.starts_with(ROOM) { (ROOM, POST) } else if s.starts_with(BOT) { (BOT, READ) } else { continue };
-            open.push(Open { start: i, close, project: false, keep: labels.len() });
+            let (prefix, open) = if s.starts_with(ROOM) { (ROOM, &mut rooms) } else if s.starts_with(BOT) { (BOT, &mut bots) } else { continue };
+            open.push(Open { index: labels.len(), project: false });
+            labels.push(i..i);
             skip = i + prefix.len();
             continue
         }
-        let Some(label) = open.last_mut() else { continue };
-        let tail = if label.project { &s[1..] } else {
-            let Some(id) = s.strip_prefix(ID) else { continue };
+        if rooms.is_empty() && bots.is_empty() { continue }
+        let id = s.strip_prefix(THREAD_ID);
+        let tail = if let Some(id) = id {
             let Some(n) = id.find(|c: char| c.is_whitespace() || matches!(c, ',' | ')' | ']' | '[' | '"')) else { continue };
             if n == 0 { continue }
             if let Some(project) = id[n..].strip_prefix(", project \"") {
-                label.project = true; skip = text.len() - project.len(); continue
+                // Until the suffix, the id may belong to either form (a nested opener can be cut short).
+                if let Some(room) = rooms.last_mut() { room.project = true }
+                if let Some(bot) = bots.last_mut() { bot.project = true }
+                skip = text.len() - project.len(); continue
             }
             &id[n..]
-        };
-        if !tail.starts_with(POST) && !tail.starts_with(READ) { continue }
-        while let Some(label) = open.pop() {
-            let Some(rest) = tail.strip_prefix(label.close) else { continue };
-            // Keep nested matches if an outer copy is incomplete. Otherwise mask the whole label once.
-            labels.truncate(label.keep);
-            labels.push(label.start..text.len() - rest.len());
-            break
+        } else { &s[1..] };
+        let (open, other, rest) = if let Some(rest) = tail.strip_prefix(POST) { (&mut rooms, &bots, rest) }
+            else if let Some(rest) = tail.strip_prefix(READ) { (&mut bots, &rooms, rest) } else { continue };
+        let Some(label) = open.last() else { continue };
+        if id.is_none() && !label.project { continue }
+        let range = &mut labels[label.index];
+        let end = text.len() - rest.len();
+        // Only a newline ends the leading envelope. An inline copy can have prose after it.
+        if envelope && range.start == 0 {
+            if rest.starts_with('\n') {
+                range.end = end;
+                rooms.clear(); bots.clear(); // a clipped title ends here too
+            } else if range.end == range.start { range.end = end }
+            continue
+        }
+        // An intervening opener may be a clipped title. Keep this end in reserve until
+        // we know whether the inner label itself closes around it.
+        if other.last().is_some_and(|inner| inner.index > label.index) {
+            if range.end == range.start { range.end = end }
+            continue
+        }
+        range.end = end;
+        let start = range.start;
+        open.pop();
+        if let Some(outer) = other.last() {
+            let outer = &mut labels[outer.index];
+            if outer.end > start { outer.end = outer.start }
         }
     }
+    // In opening order, keep just the bytes not already covered by an enclosing label.
+    let mut end = 0;
+    labels.retain_mut(|r| {
+        r.start = r.start.max(end);
+        if r.start >= r.end { return false }
+        end = r.end;
+        true
+    });
     labels
+}
+
+fn forwarded_text(mut t: &str) -> &str {
+    if t.starts_with("[message from you in #") { t = t.split_once("]\n").map_or(t, |(_, b)| b) }
+    if t.starts_with("[from the thread ") || t.starts_with("[the person mentioned you in the thread ") {
+        t = match thread_labels(t, true).first().filter(|r| r.start == 0) {
+            Some(label) => t[label.end..].strip_prefix('\n').unwrap_or(t),
+            None => t.split_once("]\n").map_or(t, |(_, b)| b),
+        };
+    }
+    t
 }
 
 /// Only the new words of a Reply can address someone. Keep the whole message for storage and delivery.
 /// A forwarded copy (bots/mail/funnel.rs) may have the room and thread envelopes ahead of the same reply.
 pub(crate) fn mention_text(text: &str, allow_envelopes: bool) -> Cow<'_, str> {
-    let mut t = text;
-    if allow_envelopes {
-        if t.starts_with("[message from you in #") { t = t.split_once("]\n").map_or(t, |(_, b)| b) }
-        if t.starts_with("[from the thread ") || t.starts_with("[the person mentioned you in the thread ") {
-            t = match thread_labels(t).first().filter(|r| r.start == 0) {
-                Some(label) => t[label.end..].strip_prefix('\n').unwrap_or(t),
-                None => t.split_once("]\n").map_or(t, |(_, b)| b),
-            };
-        }
-    }
+    let t = if allow_envelopes { forwarded_text(text) } else { text };
     let voice = t.starts_with(crate::voice::mark::OPEN).then(|| crate::voice::mark::split(t).0);
     // Match the chat row: split the counted quote first (it can contain its own closing tag), then trailing attachments.
     let Some((_, _, body)) = crate::session::composer::reply_split(voice.as_deref().unwrap_or(t)) else { return Cow::Borrowed(text) };
@@ -106,9 +143,9 @@ pub fn find(w: &World, sel: &str, word: &str) -> Option<(Hit, String)> {
     }
 }
 /// Mask only recipient sigils in the lookup copy. Keep the brackets and word boundaries.
-pub(crate) fn mask_thread_mentions(text: &str) -> Cow<'_, str> {
+fn mask_thread_labels(text: &str, envelope: bool) -> Cow<'_, str> {
     let mut out = String::new(); let mut at = 0;
-    for label in thread_labels(text) {
+    for label in thread_labels(text, envelope) {
         let start = label.start;
         for (i, _) in text[label].match_indices(['@', '#']) {
             out.push_str(&text[at..start + i]);
@@ -119,6 +156,22 @@ pub(crate) fn mask_thread_mentions(text: &str) -> Cow<'_, str> {
     if at == 0 { return Cow::Borrowed(text) }
     out.push_str(&text[at..]);
     Cow::Owned(out)
+}
+
+/// Room mail still checks the entire post, including exact-case names in the quote.
+/// A copied label cut short at the quote limit cannot end in the person's new words.
+pub(crate) fn mask_thread_mentions(text: &str) -> Cow<'_, str> {
+    if !text.contains(THREAD_ID) { return Cow::Borrowed(text) }
+    if !text.contains("<in_reply_to msg=") { return mask_thread_labels(text, false) }
+    let t = forwarded_text(text);
+    // Keep the raw suffix (even the voice footer) so the split gives an offset into text.
+    let t = t.strip_prefix(crate::voice::mark::OPEN).and_then(|s| s.split_once('>')).map_or(t, |(_, s)| s.trim_start());
+    let Some((_, _, body)) = crate::session::composer::reply_split(t) else { return mask_thread_labels(text, false) };
+    let (before, after) = text.split_at(text.len() - body.len());
+    match (mask_thread_labels(before, true), mask_thread_labels(after, false)) {
+        (Cow::Borrowed(_), Cow::Borrowed(_)) => Cow::Borrowed(text),
+        (a, b) => Cow::Owned(format!("{a}{b}")),
+    }
 }
 
 /// A copied room note (bots::rpc::note) can be embedded anywhere. Its sender and display name
@@ -135,7 +188,7 @@ pub(crate) fn mask_header_mentions(text: &str) -> Cow<'_, str> {
         if from.trim().is_empty() || room.trim().is_empty() { return None }
         Some(part.split_at(before.len() + FROM.len()))
     }
-    let text = mask_thread_mentions(text);
+    let text = mask_thread_labels(text, false);
     if !text.contains(FROM) { return text }
     let mut out = String::with_capacity(text.len());
     for part in text.split_inclusive([']', '\r', '\n']) {
@@ -234,6 +287,35 @@ pub fn machine_lines(ms: &[crate::session::composer::mention::MachineRow], text:
     assert_eq!(crate::bots::gate::mentions(&mask_header_mentions(&copy), &[("k".into(), "Kai".into()), ("s".into(), "Sol".into())]), ["s"]);
     assert_eq!(ids(&format!("[from the thread \"partial @Sol {room}")), ["Sol"]);
     assert_eq!(ids("[from the thread about packaging] @Sol [now]\n#bench"), ["Sol", "Bench"]);
+}
+
+#[test] fn a_room_ending_in_a_bot_project_does_not_expose_the_title() {
+    let mut w = World::default();
+    w.rooms.insert("Pack".into(), ("Pack".into(), false));
+    for name in ["Kai", "Sol"] { w.bots.insert(name.into(), (name.into(), format!("t-{name}"), false)); }
+    let label = r#"[the person mentioned you in the thread "Review #pack @Kai" (thread id t1234567890-2, project "LCD [round (7")]"). Read it with thread_read, and answer there with thread_send when the message asks something of you]"#;
+    let nested = format!(r#"[from the thread "{label} review @Kai #pack" (thread id t)]"#);
+    let names = [("Kai".into(), "Kai".into()), ("Sol".into(), "Sol".into())];
+    for (tail, expected) in [("\nKeep this estimate private.", vec![]), (" ask @Sol! [now]", vec!["Sol"])] {
+        let copy = format!("{label}{tail}");
+        for text in [crate::bots::reply::wrap("m", "OK", &copy), copy, format!("{nested}{tail}")] {
+            let words = mention_text(&text, false);
+            let ids = found(&w, "diary", &words, true).into_iter().map(|(h, _)| h.id).collect::<Vec<_>>();
+            assert_eq!(ids, expected);
+            assert_eq!(crate::bots::gate::mentions(&mask_header_mentions(&words), &names), expected);
+        }
+    }
+}
+
+#[test] fn a_forwarded_reply_starts_after_the_envelope_newline() {
+    let label = r#"[from the thread "Diary" (thread id t1234567890-2, project "LCD [round (7")]")]"#;
+    let reply = crate::bots::reply::wrap("m", "@Kai", "#pack Status only.");
+    let post = format!("{label}\n{reply}");
+    let words = mention_text(&post, true);
+    assert_eq!(words, "#pack Status only.");
+    assert!(crate::bots::gate::mentions(&mask_header_mentions(&words), &[("k".into(), "Kai".into())]).is_empty());
+    let inline = format!("{label} ask @Sol! [now]\n{reply}");
+    assert_eq!(mention_text(&inline, true), inline);
 }
 
 #[test] fn copied_room_headers_are_not_addresses() {
