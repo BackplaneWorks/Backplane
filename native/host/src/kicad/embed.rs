@@ -2472,6 +2472,8 @@ enum Msg {
     StartupReason { pro: String, gen: u64, reason: String },
     Ready { pro: String, gen: u64, sock: String, version: String, holder: u64, events_sock: String, ev_since: u64, frames: Vec<Frame>, spawn_container: u64, spawn_active: String, caps: Vec<String> },
     StartFailed { pro: String, gen: u64, why: String },
+    // The watcher reaped this child with code 1 while a cold reopen lost its first ShowFrame.
+    FirstShowExited { pro: String, gen: u64, pid: u32 },
     /// a gated request on `sock` waits on KiCad's task (`what`), or no longer ("")
     TaskWait { sock: String, what: String },
     StartPhase { pro: String, gen: u64, what: String },
@@ -2541,6 +2543,12 @@ struct Actor {
 /// run (bp-win: Defender's cloud lookups at each "did not open its IPC socket within 30 s"); the second start finds them scanned. A crash,
 /// a missing program or an unprepared folder is not retried: it would fail the same way.
 fn start_retry(why: &str, retried: bool) -> bool { !retried && why.starts_with("KiCad did not") && why.contains(" within ") }
+
+fn retry_first_show(s: &Session, pid: u32, retried: bool) -> bool {
+    !retried && pid > 0 && s.pid == pid && s.mode == "fork" && s.state == "starting"
+        && s.container != 0 && s.frames.is_empty() && s.dialogs.is_empty() && s.drawn.is_empty()
+        && !s.closing && !s.close_pending && !s.killed_by_hub && s.left.is_empty()
+}
 /// macOS: KiCad's API answers "not ready" while its UI thread waits on a system prompt. The hub is KiCad's responsible process, so the prompt
 /// names Backplane ("would like to access files in your Documents folder", a project on the Desktop or a removable volume). After
 /// MAC_PROMPT_AFTER of that with no KiCad dialog open, the start waits for the person (the pane says so, MAC_PROMPT_REASON) up to
@@ -3759,6 +3767,20 @@ impl Actor {
                     }
                 }
             }
+            Msg::FirstShowExited { pro, gen, pid } => {
+                // ChildExited follows. If this start no longer qualifies, let it report the failure normally.
+                let Some(s) = self.sessions.get_mut(&pro).filter(|s| s.gen == gen) else { return };
+                if !retry_first_show(s, pid, self.start_retried.contains(&pro)) { return }
+                let Some(env) = self.start_env.get(&pro).cloned() else { return };
+                let client = attach_clients().lock().unwrap().get(&norm_pro_key(&pro)).copied().unwrap_or(0);
+                self.start_retried.insert(pro.clone());
+                // Already reaped. Never signal the old PID. Restart keeps the original attach waiters,
+                // the current pane and frame, and advances the generation before the old exit is handled.
+                s.pid = 0;
+                eprintln!("kicad embed: {pro}: KiCad exited during the first ShowFrame (code 1), reopening once");
+                let (tx, _rx) = oneshot::channel();
+                self.restart(client, pro, env, tx);
+            }
             Msg::StartFailed { pro, gen, why } => {
                 let Some(pid) = self.sessions.get(&pro).filter(|s| s.gen == gen && s.state == "starting").map(|s| s.pid) else { return };
                 let env = self.start_env.get(&pro).cloned();
@@ -4717,6 +4739,12 @@ async fn spawn_gui_session(
         })
     };
 
+    // On a Linux reopen after a crash, bp.13.6 can exit while opening the first board.
+    // Neither a broken socket alone nor exit code 1 alone is enough to retry. Whichever
+    // arrives first waits briefly for the other. A normal startup never waits.
+    let (lost_tx, lost_rx) = oneshot::channel::<oneshot::Sender<()>>();
+    let reopening = cfg!(target_os = "linux") && sweep_locks && mode == "fork" && spawn_container != 0;
+    let exit_window = Duration::from_millis(500);
     // Wait for child exit in parallel and always notify the actor.
     {
         let done = done.clone();
@@ -4724,13 +4752,22 @@ async fn spawn_gui_session(
         let me = me.clone();
         let pro = pro.clone();
         tokio::spawn(async move {
-            let (code, how) = child.wait().await.map(|s| exit_how(&s)).unwrap_or((1, "code 1".into()));
+            let status = child.wait().await;
+            let exited_one = status.as_ref().is_ok_and(|s| s.code() == Some(1));
+            let (code, how) = status.map(|s| exit_how(&s)).unwrap_or((1, "code 1".into()));
             if pid > 0 {
                 live_pids().lock().unwrap_or_else(|e| e.into_inner()).remove(&pid);
                 crate::agents::proc::unwatch_group(pid);
                 crate::plat::proc::kill_group(pid, crate::plat::proc::KILL);
             }
             done.store(true, Ordering::SeqCst);
+            if reopening && exited_one {
+                if let Ok(Ok(ack)) = tokio::time::timeout(exit_window, lost_rx).await {
+                    if ack.send(()).is_ok() {
+                        let _ = me.send(Msg::FirstShowExited { pro: pro.clone(), gen, pid });
+                    }
+                }
+            }
             // (B) its output drained, but never waited on past a moment: a helper KiCad started (a viewer, an editor) may keep the pipes
             // open long after KiCad itself has ended, and its exit must be recorded now
             let _ = tokio::time::timeout(Duration::from_millis(1500), async { let _ = so.await; let _ = se.await; }).await;
@@ -4887,6 +4924,12 @@ async fn spawn_gui_session(
         }
         let (line, notice) = first_show_outcome(&active, t_show.elapsed().as_millis() as u64, &first.as_ref().map(|o| o.as_ref().map(|(_, _, f)| f.clone())).map_err(|e| e.clone()));
         eprintln!("kicad embed: {pro}: {line}");
+        if reopening && gf0["ok"] == true && frames.is_empty() && first.as_ref().is_err_and(|e| e == super::nng::CLOSED) {
+            let (ack, exited) = oneshot::channel();
+            if lost_tx.send(ack).is_ok() && matches!(tokio::time::timeout(exit_window, exited).await, Ok(Ok(()))) {
+                return; // the watcher owns this exit, never publish Ready for the dead editor
+            }
+        }
         // a first show that failed is said in the pane (the session's notices: "KiCad says: …"), never a blank pane with nothing said; the
         // editor's tab shows it again (a tab press asks KiCad once more)
         if let Some(n) = notice { let _ = me.send(Msg::Notice { pro: pro.clone(), gen, notice: n }); }
@@ -5519,6 +5562,20 @@ mod tests {
         assert_eq!(pane_key_from(true, "gpui-1-2", false, Some(7)), None, "that window not connected (quit, or between connections): no pane to follow into");
         assert_eq!(pane_key_from(true, "", false, Some(7)).as_deref(), Some("c7"), "a client with no cid: its attaching connection, as before");
         assert_eq!(pane_key_from(false, "gpui-1-2", true, Some(7)), None, "KiCad in no pane (parked, detached, not ready)");
+    }
+    #[test] fn only_a_still_opening_empty_pane_can_retry_its_first_show_once() {
+        let mut s = Session::new("/p/b.kicad_pro", "/p", "fork", "PCB", 1, 0);
+        s.pid = 42; s.container = 9;
+        assert!(retry_first_show(&s, 42, false));
+        assert!(!retry_first_show(&s, 42, true));
+        assert!(!retry_first_show(&s, 41, false));
+        assert!(!retry_first_show(&s.clone().detached(1), 42, false));
+        assert!(!retry_first_show(&s.clone().ready("/s", "", 1), 42, false));
+        s.close_pending = true;
+        assert!(!retry_first_show(&s, 42, false));
+        s.close_pending = false;
+        s.frames = seq_session(42).frames;
+        assert!(!retry_first_show(&s, 42, false));
     }
     #[test] fn a_start_whose_first_show_failed_says_so_in_the_pane_and_the_log() {
         let f = |kind: &str, shown: bool| Frame { kind: kind.into(), doc: String::new(), title: String::new(), modified: false, shown, realized: shown, xid: 1, min_w: 0, min_h: 0 };
