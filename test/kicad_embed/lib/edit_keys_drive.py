@@ -563,6 +563,25 @@ def xraw(*a):
     subprocess.run([sys.executable, XINPUT, *map(str, a)], check=False, capture_output=True)
 
 
+def saved_r1_value(text, events, since):
+    """Copy/paste can leave multiple R1s. Match the footprint in KiCad's edit event."""
+    import re
+    changed = set()
+    for event in events:
+        if event.get("type") != "ET_DOCUMENT_EDITED" or int(event.get("seq", 0)) <= since:
+            continue
+        edit = json.loads(event.get("detail") or "{}")
+        if edit.get("doc") == "pcb" and not edit.get("actor"):
+            changed.update(edit.get("modified") or [])
+    values = []
+    for block in text.split('(footprint "')[1:]:
+        uid = re.search(r'\(uuid "([^"]+)"', block)
+        if uid and uid[1] in changed and '(property "Reference" "R1"' in block:
+            value = re.search(r'\(property "Value" "([^"]*)"', block)
+            values.append(value[1] if value else None)
+    return values[0] if len(values) == 1 else None
+
+
 def props_typing(docfile):
     """Typing in KiCad's Properties panel while an automatic check runs: R1's Value field, its text replaced by "A" and "B" typed while
     the check runs (ET_PROGRESS seen, no ET_CHECKS_DONE yet), "C" after it reported, Enter; saved through the API: the saved board's R1
@@ -585,13 +604,11 @@ def props_typing(docfile):
     xraw("type", "C"); time.sleep(0.3); snap("props-3-typed-C"); xraw("key", "Return"); time.sleep(1.5)
     ipc("save-doc", SOCK, "pcb"); time.sleep(2)
     text = open(docfile, errors="replace").read()
-    import re
-    m = re.search(r'\(footprint "[^"]*"(?:(?!\(footprint ).)*?\(property "Reference" "R1"(?:(?!\(footprint ).)*?\(property "Value" "([^"]*)"', text, re.S)
-    val = m.group(1) if m else None
+    val = saved_r1_value(text, evs(), n)
     ipc("run-action", SOCK, "common.Control.showProperties"); time.sleep(1.5); xraw("key", "Escape")
     ev = f"typed A,B {'while the check ran' if during else 'as the check started (it had already reported)'}, C after; R1's Value saved: {val!r}"
     # works: every keystroke in the field ("ABC"), whether the check was still running at A,B (a small board's check can end first: said)
-    row("props_typing", "works" if val == "ABC" else ("wrong" if val not in (None, "1.5K") or m is None else "nothing"), ev)
+    row("props_typing", "works" if val == "ABC" else ("wrong" if val != "1.5K" else "nothing"), ev)
 
 
 def props_shot():
