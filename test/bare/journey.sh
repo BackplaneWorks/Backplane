@@ -219,13 +219,26 @@ fi
 for v in 10.0 10.99; do mkdir -p "$HH/.config/kicad/$v"
   printf '{\n  "meta": {"filename": "kicad_common.json", "version": 4},\n  "environment": {"vars": {"BARE_GATE_MARK": "/seeded/by/the/person"}}\n}\n' >"$HH/.config/kicad/$v/kicad_common.json"
   touch -d '2026-01-01 00:00:00' "$HH/.config/kicad/$v/kicad_common.json"; done
-kset() { for v in 10.0 10.99; do f=$HH/.config/kicad/$v/kicad_common.json; printf '%s %s %s %s\n' "$v" "$(sha256sum "$f" 2>/dev/null | cut -c1-16)" "$(stat -c %Y "$f" 2>/dev/null)" "$(ls "$HH/.config/kicad/$v" 2>/dev/null | tr '\n' ',')"; done; }
+# Backplane installs its three theme files for the managed runtime. Keep checking for
+# any other additions, including unexpected files in colors, and changes to the seeded settings.
+kset() {
+  local v base f
+  for v in 10.0 10.99; do
+    base="$HH/.config/kicad/$v"; f="$base/kicad_common.json"
+    printf '%s %s %s ' "$v" "$(sha256sum "$f" 2>/dev/null | cut -c1-16)" "$(stat -c %Y "$f" 2>/dev/null)"
+    if [ "$v" = 10.99 ] && [ -d "$base/colors" ] && [ ! -L "$base/colors" ] &&
+      [ "$(ls -A "$base/colors" | LC_ALL=C sort | paste -sd,)" = american-embedded-dark.json,american-embedded-light.json,backplane_dark.json ]; then
+      ls -A "$base" | grep -vx colors | tr '\n' ','
+    else ls -A "$base" | tr '\n' ','; fi
+    echo
+  done
+}
 KSET0=$(kset)
 # the person's settings after the hub has probed its runtime: at the install's end on a fresh home, just after start on a home that
 # already had one (the update mode: as soon as the hub logs its probe, "kicad: runtime ...": a shown thread warms a real KiCad within
 # seconds there, which uses the settings as it should)
 kcheck() { local KSET1; KSET1=$(kset); printf '%s\n---\n%s\n' "$KSET0" "$KSET1" >"$OUT/logs/kicad-settings.txt"
-  [ "$KSET0" = "$KSET1" ] && ok "the hub's probes left the person's KiCad settings as they were (10.0 and 10.99 kicad_common.json: same bytes, same mtime, no new file)" \
+  [ "$KSET0" = "$KSET1" ] && ok "the hub's probes left the person's KiCad settings as they were (10.0 and 10.99 kicad_common.json: same bytes, same mtime, only managed themes allowed)" \
     || { bad "the hub's probes changed the person's KiCad settings: $(diff <(echo "$KSET0") <(echo "$KSET1") | grep '^>' | tr '\n' ' ')"; cut_ 1 settings "probing KiCad rewrote the person's KiCad settings"; }; }
 T0=$(date +%s.%N)
 launch

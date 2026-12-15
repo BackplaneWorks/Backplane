@@ -365,7 +365,7 @@ mod tests {
         assert_ne!(file, v2);
         assert!(current(&v2, &pl));
         assert!(!current(&v2.replace("(constraint line_width (min ", "(constraint line_width (min 9"), &pl));
-        assert!(!current(&v2.replace("(constraint track_width ", "(constraint line_width "), &pl));
+        assert!(!current(&v2.replace("(constraint annular_width ", "(constraint line_width "), &pl));
         assert!(!current(HAND, &pl) && !present(HAND));
         assert!(own_rules(&file).iter().all(|r| !r.0.starts_with(PREFIX)), "the fab's rules are not the person's");
     }

@@ -8,8 +8,7 @@
 #   P2  the agent's next commit (default save) is saved, and the hub does not say it wrote edits of the person's (there were none);
 #       a runtime without `coedit` (no attributed edits) is told why it is refused in words that say not to send the edit again
 #   P3  each agent track is in the saved board exactly once (nothing resent twice)
-#   P4  a real edit by the person (a click on a part, R) still counts: the next agent save says it wrote the person's edits too
-#       (co-editing runtimes, docs/kicad-coedit.md), or is refused (others)
+#   P4  a real edit by the person holds the default save. An explicit save on a co-editing runtime reports both edits.
 # Copies only (seed_project.py), fork mode.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -40,10 +39,10 @@ read -r SOCK FX FY FW FH < <(python3 -c 'import json,sys; r=json.loads(sys.argv[
 echo "INFO runtime $KICAD_BIN (coedit: $COEDIT); editor frame ${FW}x${FH} at $FX,$FY"
 
 # an agent's call through the hub's MCP tool, thread t1, answered as the stand-in's MCPCALL line
-ask() { local N; N="$1-$(date +%s%N)"; local before; before=$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || echo 0)
+ask() { local N; N="$1-$(date +%s%N)"; local before; before=$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || true); before=${before:-0}
   local text; text=$(python3 -c 'import json,sys; print(json.dumps("mcpcall:" + json.dumps({"name": sys.argv[1], "arguments": json.loads(sys.argv[2])})))' "$1" "$2")
   hub_rpc "[{\"method\":\"turn.start\",\"params\":{\"thread\":\"t1\",\"text\":$text,\"msg\":\"mcl$N\"}}]" >>"$OUT/rpc.log" 2>&1 || true
-  for _ in $(seq 240); do [ "$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || echo 0)" -gt "$before" ] && break; sleep 0.25; done; sleep 2
+  for _ in $(seq 240); do [ "$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || true)" -gt "$before" ] && break; sleep 0.25; done; sleep 2
   grep "^MCPCALL $1 " "$OUT/standin.log" | tail -1 || true; }
 # one agent track committed through kicad_ipc (BeginCommit, CreateItems, EndCommit): X0 X1 (mm, at y 100) and EXTRA args of EndCommit
 track() {
@@ -108,11 +107,10 @@ python3 "$XINPUT_PY" click "$MX" "$MY"; sleep 0.6; python3 "$XINPUT_PY" key r; s
 M5=$(mod); echo "INFO after the person's rotate: KiCad modified $M5"
 python3 "$XINPUT_PY" click 400 500; sleep 0.8
 E3=$(track 140 150); S3=$(echo "$E3" | said); echo "INFO agent track 3 after the person's edit: $(echo "$S3" | cut -c1-400)"
+check "P4 a real edit by the person holds the default save" "$(echo "$S3" | grep -q '"saved":false' && echo "$S3" | grep -q 'unsaved edits in KiCad' && [ "$(count 140)" = 0 ] && echo 1 || echo 0)" "$(echo "$S3" | tail -c 300)"
 if [ "$COEDIT" = 1 ]; then
-  check "P4 a real edit by the person still counts: the save says it wrote theirs too" "$(echo "$S3" | grep -q "person's own unsaved edits" && echo 1 || echo 0)" "$(echo "$S3" | cut -c1-300)"
-else
-  check "P4 a real edit by the person still holds the agent's save" "$(echo "$S3" | grep -q 'unsaved edits' && echo 1 || echo 0)" "$(echo "$S3" | cut -c1-300)"
-  check "P4 and the refusal says not to send the edit again" "$(echo "$S3" | grep -qi 'do not send it again\|not send it again' && ! echo "$S3" | grep -q 'then ask again' && echo 1 || echo 0)" "$(echo "$S3" | cut -c1-300)"
+  E4=$(track 155 165 ',"save":true'); S4=$(echo "$E4" | said)
+  check "P4 an explicit save reports the person's edits and writes both tracks once" "$(echo "$S4" | grep -q "person's own unsaved edits" && [ "$(count 140)" = 1 ] && [ "$(count 155)" = 1 ] && echo 1 || echo 0)" "$(echo "$S4" | tail -c 300)"
 fi
 shot p2_after
 wait_for_log "$OUT/client.log" '"name":"done","event":"mark"' 10 || true
