@@ -247,6 +247,9 @@ def table(docfile):
     row("find", "works" if found and "find" in t.lower() else ("wrong" if found else "nothing"), f"new window: {t or 'none'}")
     if found:
         x("key", "Escape"); time.sleep(0.6)
+        # Find can return the keyboard to Backplane. Give it back to the
+        # canvas before focus() sends Escape, which would close the pane.
+        x("click", *canvas_point(0.06, 0.92)); time.sleep(0.5)
     # copy_paste: Ctrl+A, Ctrl+C, Escape, Ctrl+V, a click
     focus(); select_all(); x("chord", "ctrl", "c"); time.sleep(0.4); x("key", "Escape"); time.sleep(0.3)
     ed, c, d = paste_and_place(canvas_point(0.5, 0.5))

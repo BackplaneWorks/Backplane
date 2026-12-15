@@ -459,15 +459,13 @@ RPT_FP=$(python3 "$DRIVER_PY" report "$GPUI_XID" "$CONT_XID" "$FP_XID")
 FP_OK=$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); print(int(bool(r.get("in_gpui_tree")) and bool(r.get("in_container")) and (r.get("native",{}).get("painted") or 0) > 15))' "$RPT_FP")
 check "Footprint Editor opened and placed by Backplane client inside viewer pane" "$FP_OK" "$RPT_FP"
 
-click_gpui_control "$OUT/client.log" "$GPUI_XID" "rail:Board"
+click_gpui_control "$OUT/client.log" "$GPUI_XID" "kicad-tab:PCB"
 PCB_XID=$(wait_for_embedded_frame "$GPUI_XID" "$CONT_XID" "$KP" "PCB Editor" 120)
 sleep 0.4
 
 # 6. DRC Dialog: Backplane's own client/fork sets WM_TRANSIENT_FOR to GPUI top-level (zero driver set-transient!)
 # the person is in Backplane (a click on its sidebar), then DRC is asked for over the API, as an agent would: the dialog comes up on
-# top and never takes their keyboard (the lead's rule, 722ff3613); the strip says KiCad is asking, and a press on it gives the dialog the
-# keyboard, so Escape closes it. i3 focuses a new transient of the client whatever is asked (it has no focus-stealing prevention): there
-# the keyboard is the dialog's at once, the strip has nothing to say, and Escape closes it
+# top. i3 may keep the keyboard in Backplane, so click the dialog before sending Escape.
 python3 "$XINPUT_PY" click 130 700; sleep 0.6
 python3 "$IPC_PY" run-action "$API_SOCK" "pcbnew.DRCTool.runDRC" >/dev/null
 DRC_XID=$(wait_for_kicad_win "$KP" "Design Rules Checker" 60)
@@ -515,7 +513,11 @@ if [ "${KEMBED_WM:-i3}" = mutter ]; then
   python3 "$KEMBED_LIB/wm_ctl.py" close "$DRC_XID" >/dev/null 2>&1 || true; sleep 1.0
   check "(mutter) the dialog closed, the strip's line goes" "$([ -z "$(asking_at)" ] && echo 1 || echo 0)"
 else
-  echo "INFO (i3) the window manager focuses the new transient: the keyboard at $FOC; the strip's line ${ASK:+shown}${ASK:-not shown} (KiCad has the keyboard)"
+  if [[ "$FOC" == *Backplane* ]]; then
+    # The middle is known to belong to the dialog (UNDER above). Click it as a person would.
+    python3 "$XINPUT_PY" click "$DMX" "$DMY"; sleep 0.3
+  fi
+  echo "INFO (i3) DRC focus before $FOC, now $(xfocus_chain)"
 fi
 [ "${KEMBED_WM:-i3}" = mutter ] || python3 "$XINPUT_PY" key Escape; sleep 0.8
 DRC_LEFT=$(python3 "$DRIVER_PY" list-windows --match "Design Rules Checker" 2>/dev/null | grep -c '"shown": true' || true)
