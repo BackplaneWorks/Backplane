@@ -2238,13 +2238,48 @@ pub fn shutdown_all() {
     let pids: Vec<u32> = live_pids().lock().map_or_else(|e| e.into_inner().drain().collect(), |mut g| g.drain().collect());
     if pids.is_empty() { return }
     let killed = end_kicads(&pids, EXIT_GRACE);
+    // Removed from the out-of-process reaper only AFTER termination finishes so a SIGKILL to the hub mid-grace still reaps stragglers.
+    for &pid in &pids { crate::agents::proc::unwatch_group(pid); }
     eprintln!("kicad embed: shutdown ended {} KiCad(s) ({killed} needed SIGKILL)", pids.len());
 }
-/// TERM to each KiCad's group, up to `grace` for all to go, KILL to the rest; how many needed the KILL.
+/// Whether a KiCad pid has exited after TERM: on Unix, an exited-but-unreaped direct child is a zombie whose pgid still answers
+/// `kill(-p, 0)`, so poll non-reapingly with `WNOWAIT` (keeping its pid/pgid reserved) before falling back to `group_alive`.
+fn kicad_gone(pid: u32) -> bool {
+    #[cfg(unix)]
+    match crate::plat::proc::poll_child_nowait(pid) {
+        crate::plat::proc::ChildWait::Running => false,
+        crate::plat::proc::ChildWait::Exited => true,
+        crate::plat::proc::ChildWait::NotChild => !crate::plat::proc::group_alive(pid),
+    }
+    #[cfg(not(unix))]
+    { !crate::plat::proc::group_alive(pid) }
+}
+/// TERM to each KiCad's group, up to `grace` for all to go, KILL to the rest; returns how many needed the KILL.
 fn end_kicads(pids: &[u32], grace: Duration) -> usize {
-    for &pid in pids { crate::agents::proc::unwatch_group(pid); }
-    let groups: Vec<i32> = pids.iter().filter_map(|&p| i32::try_from(p).ok()).collect();
-    crate::agents::proc::end_groups(&groups, grace)
+    use crate::plat::proc::{kill, kill_group, KILL, TERM};
+    let pids: Vec<u32> = pids.iter().copied().filter(|&p| p > 1).collect();
+    if pids.is_empty() { return 0 }
+    for &p in &pids { kill_group(p, TERM); kill(p, TERM); }
+    let end = std::time::Instant::now() + grace;
+    while std::time::Instant::now() < end && !pids.iter().all(|&p| kicad_gone(p)) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut killed = 0;
+    for &p in &pids {
+        if !kicad_gone(p) {
+            killed += 1;
+            kill_group(p, KILL);
+            kill(p, KILL);
+        } else {
+            // Leader exited cleanly as an unreaped zombie: sweep any straggler sub-child in its process group while the zombie still
+            // pins pid/pgid (cannot hit a recycled pid, and leaves the zombie's own exit status intact).
+            #[cfg(unix)]
+            if crate::plat::proc::poll_child_nowait(p) == crate::plat::proc::ChildWait::Exited {
+                let _ = kill_group(p, KILL);
+            }
+        }
+    }
+    killed
 }
 
 #[derive(Clone, Debug)]
@@ -2682,7 +2717,7 @@ impl Actor {
         }
         tokio::spawn(async move {
             for _ in 0..15 {
-                if !crate::plat::proc::alive(pid) { return }
+                if !delayed_kill_allowed(tracked, spawned_unreaped(pid)) || !crate::plat::proc::alive(pid) { return }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             // reaped meanwhile (its watcher ended what was left of its group): a process alive under this pid now is another program
@@ -6964,15 +6999,24 @@ mod tests {
         let dir = crate::plat::tmp::dir("ke-exit-grace");
         let group = |script: &str| { let mut c = std::process::Command::new("sh"); c.arg("-c").arg(script).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()); crate::plat::proc::own_group(&mut c); c.spawn().unwrap() };
         let ready = |f: &Path| { let t = std::time::Instant::now(); while !f.exists() && t.elapsed() < Duration::from_secs(5) { std::thread::sleep(Duration::from_millis(10)); } assert!(f.exists(), "the stand-in started"); };
-        // ends itself 300 ms after the TERM, leaving a mark that it did (KiCad removing its locks)
-        let (up, mark) = (dir.join("up1"), dir.join("clean-exit"));
-        let mut polite = group(&format!("trap 'sleep 0.3; : > {}; exit 0' TERM; : > {}; while :; do sleep 0.05; done", mark.display(), up.display()));
+        // ends itself 300 ms after the TERM, leaving a mark that it did (KiCad removing its locks), while a TERM-deaf sub-child stays in its group
+        let (up, sub_up, sub_pid_file, mark) = (dir.join("up1"), dir.join("sub_up"), dir.join("sub_pid"), dir.join("clean-exit"));
+        let mut polite = group(&format!(
+            "(trap '' TERM; : > {}; exec sleep 30) & printf '%s' \"$!\" > {}; trap 'sleep 0.3; : > {}; exit 0' TERM; : > {}; while :; do sleep 0.05; done",
+            sub_up.display(), sub_pid_file.display(), mark.display(), up.display()
+        ));
         ready(&up);
+        ready(&sub_up);
+        let sub_pid: u32 = std::fs::read_to_string(&sub_pid_file).unwrap().trim().parse().unwrap();
+        assert!(crate::plat::proc::alive(sub_pid), "sub-child started");
         let t = std::time::Instant::now();
         assert_eq!(end_kicads(&[polite.id()], Duration::from_secs(5)), 0, "it went on the TERM: no KILL");
         assert!(mark.exists(), "its own exit ran to its end");
-        assert!(t.elapsed() < Duration::from_secs(4), "returned when it had gone, not after the whole grace: {:?}", t.elapsed());
-        let _ = polite.wait();
+        assert!(t.elapsed() < Duration::from_secs(4), "returned when it had gone (even while unreaped), not after the whole grace: {:?}", t.elapsed());
+        assert!(polite.wait().unwrap().success(), "polite child kept its clean exit status and was not reaped out from under Child");
+        let t_sub = std::time::Instant::now();
+        while crate::plat::proc::alive(sub_pid) && t_sub.elapsed() < Duration::from_secs(3) { std::thread::sleep(Duration::from_millis(20)); }
+        assert!(!crate::plat::proc::alive(sub_pid), "TERM-deaf sub-child in polite's process group was swept");
         // ignores the TERM: killed when the grace is over
         let up2 = dir.join("up2");
         let mut deaf = group(&format!("trap '' TERM; : > {}; while :; do sleep 0.05; done", up2.display()));
@@ -6980,6 +7024,8 @@ mod tests {
         assert_eq!(end_kicads(&[deaf.id()], Duration::from_millis(300)), 1, "still there after the grace: killed");
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(deaf.wait().unwrap().signal(), Some(9));
+        // 0 and 1 are never signalled
+        assert_eq!(end_kicads(&[0, 1], Duration::from_millis(50)), 0);
     }
     #[tokio::test] async fn kicads_own_quit_during_a_pending_close_is_not_undone_by_the_failed_close() {
         let mut child = sleep_child(); let pid = child.id();
