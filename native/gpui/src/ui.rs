@@ -894,7 +894,7 @@ impl Backplane {
         } else { inner.into_any_element() };
         let start_cap: Option<AnyElement> = (ei == 0
             && crate::string(&self.data["thread"], "historyOlder").is_empty()
-            && len >= 40
+            && self.data["thread"]["historyTotal"].as_u64().unwrap_or(len as u64) >= 40
             && self.screens.paging.is_none()
             && self.screens.paging_error.is_none())
             .then(|| {

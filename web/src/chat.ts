@@ -275,23 +275,33 @@ export function formatFoldDetail(text: string, maxChars = FOLD_DETAIL_MAX): stri
 
 /** Format the fold drawer header label (matching present/thread.rs `label`: tool calls, design changes, steers). */
 export function formatFoldLabel(run: EntryItem[]): string {
-  let calls = 0;
-  let steps = 0;
-  let steers = 0;
-  const kinds: string[] = [];
-  for (const e of run) {
-    if (isSteerEntry(e)) {
-      steers += 1;
-    } else if (e.kind === "step") {
-      steps += 1;
-    } else {
-      calls += 1;
-      const nm = (e.tool?.name || e.label || "").trim();
-      if (nm && !kinds.includes(nm) && kinds.length < 3) {
-        kinds.push(nm);
-      }
-    }
+  return foldLabel(summarizeFold(run));
+}
+
+interface FoldSummary {
+  calls: number;
+  steps: number;
+  steers: number;
+  kinds: string[];
+}
+
+function addToFold(summary: FoldSummary, e: EntryItem): void {
+  if (isSteerEntry(e)) summary.steers++;
+  else if (e.kind === "step") summary.steps++;
+  else {
+    summary.calls++;
+    const name = (e.tool?.name || e.label || "").trim();
+    if (name && summary.kinds.length < 3 && !summary.kinds.includes(name)) summary.kinds.push(name);
   }
+}
+
+function summarizeFold(run: EntryItem[]): FoldSummary {
+  const summary: FoldSummary = { calls: 0, steps: 0, steers: 0, kinds: [] };
+  for (const e of run) addToFold(summary, e);
+  return summary;
+}
+
+function foldLabel({ calls, steps, steers, kinds }: FoldSummary): string {
   const parts: string[] = [];
   if (calls > 0) {
     parts.push(`${calls} ${calls === 1 ? "tool call" : "tool calls"}`);
@@ -514,7 +524,7 @@ export function computeVirtualWindow(
 }
 
 type DisplayRow =
-  | { kind: "fold"; key: string; firstId: string; run: EntryItem[] }
+  | { kind: "fold"; key: string; firstId: string; run: EntryItem[]; summary: FoldSummary; revision: number }
   | { kind: "entry"; key: string; entry: EntryItem; prevUserAt?: number };
 
 interface CachedRow {
@@ -577,6 +587,9 @@ export class ChatView {
   private thread: ThreadItem | null = null;
   private entries: EntryItem[] = [];
   private displayRows: DisplayRow[] = [];
+  private entryIndices = new Map<string, number>();
+  private displayCount = 0;
+  private foldRevision = 0;
   private rowHeights = new Map<string, number>();
   private rowCache = new Map<string, CachedRow>();
   private lastWindow: VirtualWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
@@ -783,6 +796,8 @@ export class ChatView {
     this.pendingLiveIds.clear();
     this.pendingLiveScrollBottom = false;
     this.displayRows = [];
+    this.entryIndices.clear();
+    this.displayCount = 0;
     this.rowHeights.clear();
     for (const c of this.rowCache.values()) c.dispose?.();
     this.rowCache.clear();
@@ -823,7 +838,7 @@ export class ChatView {
       this.olderStatusEl.append(lbl);
       return;
     }
-    if (!this.hasMore && this.entries.length >= 40) {
+    if (!this.hasMore && this.displayCount >= 40) {
       this.olderStatusEl.className = "bp-older-status is-start";
       this.olderStatusEl.setAttribute("data-boundary", "start");
       const lbl = document.createElement("span");
@@ -972,6 +987,7 @@ export class ChatView {
   /** Diagnostic stats for tests and performance benchmarks. */
   public getVirtualStats(): {
     totalEntries: number;
+    displayCount: number;
     totalRows: number;
     mountedRows: number;
     cacheSize: number;
@@ -983,6 +999,7 @@ export class ChatView {
       : 0;
     return {
       totalEntries: this.entries.length,
+      displayCount: this.displayCount,
       totalRows: this.displayRows.length,
       mountedRows: mounted,
       cacheSize: this.rowCache.size,
@@ -1190,8 +1207,33 @@ export class ChatView {
 
   public upsertEntry(entry: EntryItem): void {
     if (isHiddenSystemNote(entry)) return;
+    let idx = this.entryIndices.get(entry.id) ?? -1;
+    // A closed tail drawer has a fixed single-line height. Append or patch it
+    // without reconciling the viewport, changing focus or measuring any rows.
+    const tail = this.displayRows[this.displayRows.length - 1];
+    if (tail?.kind === "fold" && isFoldableEntry(entry) && !entry.clientId &&
+        !this.openFolds.has(tail.firstId) && tail.run.at(-1) === this.entries.at(-1)) {
+      const offset = idx - (this.entries.length - tail.run.length);
+      if (idx === -1 || offset >= 0) {
+        if (idx === -1) {
+          this.entryIndices.set(entry.id, this.entries.length);
+          this.entries.push(entry);
+          tail.run.push(entry);
+          addToFold(tail.summary, entry);
+        } else {
+          const old = tail.run[offset];
+          this.entries[idx] = tail.run[offset] = entry;
+          if (old.kind !== entry.kind || old.label !== entry.label ||
+              old.tool?.name !== entry.tool?.name || isSteerEntry(old) !== isSteerEntry(entry)) {
+            tail.summary = summarizeFold(tail.run);
+          }
+        }
+        tail.revision = ++this.foldRevision;
+        if (this.rowCache.has(tail.key)) this.getOrBuildRow(tail);
+        return;
+      }
+    }
     const atBottom = this.isNearBottom() || (entry.kind === "user" && Boolean(entry.clientId));
-    let idx = this.entries.findIndex((e) => e.id === entry.id);
     if (idx < 0 && entry.clientId) {
       idx = this.entries.findIndex((e) => e.clientId && e.clientId === entry.clientId);
     }
@@ -1583,21 +1625,26 @@ export class ChatView {
 
   private rebuildDisplayRows(): void {
     const rows: DisplayRow[] = [];
+    this.entryIndices.clear();
+    this.displayCount = 0;
     let lastUserAt = 0;
     for (let i = 0; i < this.entries.length; i++) {
       const entry = this.entries[i];
+      this.entryIndices.set(entry.id, i);
       if (entry.kind === "user" && entry.at) lastUserAt = entry.at;
 
       if (isFoldableEntry(entry)) {
         const run: EntryItem[] = [entry];
         while (i + 1 < this.entries.length && isFoldableEntry(this.entries[i + 1])) {
           run.push(this.entries[++i]);
+          this.entryIndices.set(this.entries[i].id, i);
         }
         const firstId = run[0]?.id || "fold";
-        rows.push({ kind: "fold", key: `fold:${firstId}`, firstId, run });
+        rows.push({ kind: "fold", key: `fold:${firstId}`, firstId, run, summary: summarizeFold(run), revision: ++this.foldRevision });
         continue;
       }
 
+      this.displayCount++;
       if (entry.kind === "term" && entry.key) {
         rows.push({ kind: "entry", key: entry.id, entry });
         continue;
@@ -1643,15 +1690,7 @@ export class ChatView {
   private rowFingerprint(row: DisplayRow): string {
     if (row.kind === "fold") {
       const isOpen = this.openFolds.has(row.firstId);
-      const last = row.run[row.run.length - 1];
-      if (!isOpen) {
-        return `fold|0|${row.run.length}|${last?.id ?? ""}|${formatFoldLabel(row.run)}`;
-      }
-      let h = row.run.length;
-      for (const item of row.run) {
-        h = (Math.imul(h, 31) + fnv1a32(item.id) + (item.text?.length ?? 0)) >>> 0;
-      }
-      return `fold|1|${row.run.length}|${last?.id ?? ""}|${h.toString(36)}`;
+      return isOpen ? `open|${row.revision}` : `closed|${foldLabel(row.summary)}`;
     }
     const e = row.entry;
     const delState = this.deleteAsk.asking === e.id ? 1 : 0;
@@ -1695,7 +1734,7 @@ export class ChatView {
     }
 
     const built = row.kind === "fold"
-      ? { fp, el: this.renderFoldRun(row.run) }
+      ? { fp, el: this.renderFoldRun(row, existing?.el) }
       : this.buildEntryRow(row.entry, row.prevUserAt, fp);
 
     if (existing) existing.dispose?.();
@@ -1711,6 +1750,8 @@ export class ChatView {
   }
 
   private renderEntries(scrollToBottom: boolean): void {
+    if (this.thread && this.entries.length) this.rebuildDisplayRows();
+    else this.displayCount = 0;
     this.renderOlderStatus();
     if (!this.thread) {
       this.resetRowCaches();
@@ -1731,7 +1772,6 @@ export class ChatView {
       this.proposalModal.sync([]);
       return;
     }
-    this.rebuildDisplayRows();
     this.renderPushSummaryBar();
     if (this.displayRows.length === 0) {
       this.liveNodes.clear();
@@ -2407,79 +2447,76 @@ export class ChatView {
     img.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(path); } });
   }
 
-  private renderFoldRun(run: EntryItem[]): HTMLElement {
-    const firstId = run[0]?.id || "fold";
+  private renderFoldRun({ run, firstId, summary }: Extract<DisplayRow, { kind: "fold" }>, existing?: HTMLElement): HTMLElement {
     const isOpen = this.openFolds.has(firstId);
-    const art = document.createElement("article");
-    art.className = "bp-entry bp-entry-fold";
-    art.setAttribute("data-entry-id", `fold:${firstId}`);
-
-    const box = document.createElement("div");
-    box.className = "bp-tool-fold";
-
-    const headBtn = document.createElement("button");
-    headBtn.type = "button";
-    headBtn.className = "bp-tool-fold-head";
-    headBtn.setAttribute("data-testid", `tool-fold-${firstId}`);
-    headBtn.setAttribute("aria-expanded", isOpen ? "true" : "false");
-
-    const caret = document.createElement("span");
-    caret.className = "bp-tool-fold-caret";
+    const art = existing ?? document.createElement("article");
+    const box = existing?.querySelector<HTMLElement>(".bp-tool-fold") ?? document.createElement("div");
+    const headBtn = existing?.querySelector<HTMLButtonElement>(".bp-tool-fold-head") ?? document.createElement("button");
+    const caret = existing?.querySelector<HTMLElement>(".bp-tool-fold-caret") ?? document.createElement("span");
+    const lbl = existing?.querySelector<HTMLElement>(".bp-tool-fold-lbl") ?? document.createElement("span");
+    if (!existing) {
+      art.className = "bp-entry bp-entry-fold";
+      art.setAttribute("data-entry-id", `fold:${firstId}`);
+      box.className = "bp-tool-fold";
+      headBtn.type = "button";
+      headBtn.className = "bp-tool-fold-head";
+      headBtn.setAttribute("data-testid", `tool-fold-${firstId}`);
+      caret.className = "bp-tool-fold-caret";
+      lbl.className = "bp-tool-fold-lbl";
+      headBtn.append(caret, lbl);
+      headBtn.addEventListener("click", () => {
+        if (this.openFolds.has(firstId)) this.openFolds.delete(firstId);
+        else this.openFolds.add(firstId);
+        this.rowHeights.delete(`fold:${firstId}`);
+        const top = this.scrollEl.scrollTop;
+        this.reconcileWindow(false);
+        this.scrollEl.scrollTop = top;
+      });
+      box.appendChild(headBtn);
+      art.appendChild(box);
+    }
+    headBtn.setAttribute("aria-expanded", String(isOpen));
     caret.textContent = isOpen ? "▾" : "▸";
-
-    const lbl = document.createElement("span");
-    lbl.className = "bp-tool-fold-lbl";
-    lbl.textContent = formatFoldLabel(run);
-
-    headBtn.append(caret, lbl);
-    headBtn.addEventListener("click", () => {
-      if (this.openFolds.has(firstId)) {
-        this.openFolds.delete(firstId);
-      } else {
-        this.openFolds.add(firstId);
-      }
-      // drawn again where the reader is: opening a drawer must not jump the timeline
-      const top = this.scrollEl.scrollTop;
-      this.renderEntries(false);
-      this.scrollEl.scrollTop = top;
-    });
-    box.appendChild(headBtn);
+    lbl.textContent = foldLabel(summary);
+    const previous = box.querySelector<HTMLElement>(".bp-tool-fold-list");
+    if (!isOpen) previous?.remove();
 
     // Lazily mount the run's full rows only when expanded (PR #1807 parity)
     if (isOpen) {
-      const list = document.createElement("div");
+      const list = previous ?? document.createElement("div");
       list.className = "bp-tool-fold-list";
       list.setAttribute("data-testid", `tool-fold-list-${firstId}`);
-      for (const item of run) {
+      for (const [index, item] of run.entries()) {
         const steer = isSteerEntry(item);
-        const row = document.createElement("div");
+        const old = list.childNodes[index] as HTMLElement | undefined;
+        const row = old ?? document.createElement("div");
         row.className = "bp-tool-fold-row" + (steer ? " is-steer" : "");
         row.setAttribute("data-entry-id", item.id);
 
-        const tag = document.createElement("span");
+        const tag = old?.querySelector<HTMLElement>(".bp-tool-fold-tag") ?? document.createElement("span");
         tag.className = "bp-tool-fold-tag";
-        tag.textContent = steer
+        const name = steer
           ? "steer"
           : item.kind === "step"
             ? "step"
             : item.tool?.name || item.label || "tool";
 
+        if (tag.textContent !== name) tag.textContent = name;
         const rawDetail = steer
           ? steerBody(item.text || "")
           : item.kind === "step"
             ? item.label || item.text || ""
             : item.text || item.tool?.summary || "";
-        const detail = document.createElement("span");
+        const detail = old?.querySelector<HTMLElement>(".bp-tool-fold-detail") ?? document.createElement("span");
         detail.className = "bp-tool-fold-detail";
-        detail.textContent = formatFoldDetail(rawDetail);
+        const text = formatFoldDetail(rawDetail);
+        if (detail.textContent !== text) detail.textContent = text;
 
-        row.append(tag, detail);
-        list.appendChild(row);
+        if (!old) { row.append(tag, detail); list.appendChild(row); }
       }
-      box.appendChild(list);
+      while (list.childNodes.length > run.length) list.removeChild(list.childNodes[run.length]);
+      if (!previous) box.appendChild(list);
     }
-
-    art.appendChild(box);
     return art;
   }
 

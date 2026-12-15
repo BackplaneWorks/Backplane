@@ -113,7 +113,18 @@ pub const CUT_HEAD: usize = 2;
 /// shares further up (a run's fold id seen again, a row an older page brought back above) is not where it starts. Matching it there cut every
 /// row read for history away, the list asked for those pages again, the next picture cut them again: the thread flashed between its newest
 /// page and its history many times a second (Nov 10, both recordings of opening Bub).
-pub fn tail_from(rows: &[Value], fresh: &[Value]) -> usize { rows.len().saturating_sub(fresh.len() * 2 + 16) }
+pub fn tail_from(rows: &[Value], fresh: &[Value]) -> usize {
+    // Closing a large drawer can shrink a whole page to two rows. Its open
+    // children must not push the fold header out of the overlap search.
+    let mut budget = fresh.len() * 2 + 16;
+    for (i, row) in rows.iter().enumerate().rev() {
+        if !row["run"].is_string() {
+            budget -= 1;
+            if budget == 0 { return i }
+        }
+    }
+    0
+}
 /// The first row of `fresh` that the tail of `rows` (from `tail_from`) also holds: (its index in `rows`, its index in `fresh`).
 /// None too when the page's first shared row comes after more than CUT_HEAD rows the tail does not hold: merging there would drop them.
 fn first_shared_tail(rows: &[Value], fresh: &[Value]) -> Option<(usize, usize)> {
@@ -188,8 +199,12 @@ pub fn merge_changed(mut rows: Vec<Value>, fresh: Vec<Value>) -> Result<(Vec<Val
     let Some((i, j)) = first_shared_tail(&rows, &fresh) else { return Err(fresh); };
     let new_tail = &fresh[j..];
     let had: HashSet<&str> = rows[i..].iter().filter_map(|r| r["id"].as_str()).collect();
-    let new_ids: Vec<String> = new_tail.iter().filter_map(|r| r["id"].as_str()).filter(|id| !had.contains(id)).map(str::to_string).collect();
-    let has_stale_live = rows[..i].iter().any(|r| !anchor(r));
+    // Revealing existing tool details is not message arrival. Animating the
+    // margin of each revealed row moves the entire bottom-aligned list.
+    let new_ids: Vec<String> = new_tail.iter().filter(|r| r["kind"] != "fold" && !r["run"].is_string()).filter_map(|r| r["id"].as_str()).filter(|id| !had.contains(id)).map(str::to_string).collect();
+    // History pages discard live rows in page_rows. Only the overlapping
+    // newest page can still contain one above the shared anchor.
+    let has_stale_live = rows[tail_from(&rows, &fresh)..i].iter().any(|r| !anchor(r));
     if !has_stale_live {
         let (a, b) = changed(&rows[i..], new_tail, 0);
         rows.truncate(i);
@@ -206,6 +221,9 @@ pub fn merge_changed(mut rows: Vec<Value>, fresh: Vec<Value>) -> Result<(Vec<Val
 }
 
 fn same_row(a: &Value, b: &Value) -> bool {
+    // The fold header is one clipped line. Replace its data for painting and
+    // keyboard actions, but keep its measured height and the reader's offset.
+    if a["kind"] == "fold" && b["kind"] == "fold" && id(a) == id(b) { return true }
     match (a.as_object(), b.as_object()) {
         (Some(x), Some(y)) => {
             // Fast-reject on cheap scalar fields before deep-comparing `blocks` (which sorts alphabetically first in BTreeMap).
@@ -386,6 +404,27 @@ mod tests {
         assert_eq!(ids(&got)[..2], ["m", "h0"]); assert_eq!(ids(&got)[got.len() - 3..], ["y", "z", "n"]);
         assert_eq!(merge_point(&rows(&held), &rows(&["m", "y", "z", "n"])), Some(202));
     }
+    #[test] fn streaming_a_fold_repaints_without_remeasuring_or_replaying_arrival() {
+        let head = |n| json!({"kind":"fold","id":"fold:a","text":format!("{n} calls"),"open":false});
+        let mut held = rows(&["prompt"]);
+        held.push(head(1));
+        for n in 2..100 {
+            let (next, _, old, new, born) = merge_changed(held, vec![head(n)]).unwrap();
+            assert!(old.is_empty() && new.is_empty() && born.is_empty());
+            assert_eq!(next[1], head(n));
+            held = next;
+        }
+        let mut opened = vec![head(99)];
+        opened[0]["open"] = json!(true);
+        opened.extend((0..99).map(|i| json!({"id":format!("t{i}"),"run":"a","kind":"act"})));
+        let (held, _, old, new, born) = merge_changed(held, opened).unwrap();
+        assert_eq!((old, new), (2..2, 2..101));
+        assert!(born.is_empty());
+        let (closed, _, old, new, _) = merge_changed(held, vec![head(99)]).unwrap();
+        assert_eq!((old, new), (2..101, 2..2));
+        assert_eq!(ids(&closed), ["prompt", "fold:a"]);
+    }
+
     #[test] fn merge_changed_reports_exact_tail_diff_and_new_ids_without_cloning_history() {
         let held = rows(&["a", "b", "c", "d"]);
         // streaming update on last row only

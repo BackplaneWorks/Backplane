@@ -365,6 +365,8 @@ impl Backplane {
         const ECHO: &str = "local-echo-"; const ECHO_FOR: std::time::Duration = std::time::Duration::from_secs(20);
         let id = crate::string(&self.data["thread"], "id"); let raw = attach::raw_id(&id).to_string();
         if raw.is_empty() { self.timeline.reset(0); return; }
+        // The hub's display count excludes drawer children even when expanded.
+        self.data["thread"]["historyTotal"] = window["total"].clone();
         let older = history::next_older("", window["older"].as_str().unwrap_or(""), window["hasMore"] == true, 0, &self.screens.pages_read);
         let fresh = match self.data["thread"]["entries"].take() { Value::Array(a) => a, _ => vec![] };
         // Reconcile outbox items whose `msg` id has already landed in the hub's picture (e.g. committed just before a restart).

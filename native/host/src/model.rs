@@ -27,12 +27,14 @@ impl Row {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Page { pub ids: Vec<String>, pub below: u64, pub above: u64, pub rows: Vec<Row> }
+pub struct DisplayCounts { pub remaining: u64, pub newer: u64, pub total: u64 }
+#[derive(Debug, Clone, PartialEq)]
+pub struct Page { pub display: Option<DisplayCounts>, pub ids: Vec<u64>, pub below: u64, pub above: u64, pub rows: Vec<Row> }
 
 /// In-memory selection of entries for a page, computed under the `Model` lock in O(log N)
 /// and hydrated from `Store` / `RowCache` without holding the `Model` lock.
 #[derive(Debug, Clone)]
-pub struct PagePicks { pub picks: Vec<Ent>, pub below: u64, pub above: u64, pub ids: Vec<String> }
+pub struct PagePicks { pub display: Option<DisplayCounts>, pub picks: Vec<Ent>, pub below: u64, pub above: u64, pub ids: Vec<u64> }
 
 #[derive(Deserialize)]
 struct RowEv<'a> {
@@ -122,6 +124,8 @@ struct Ev<'a> {
     #[serde(borrow)] env: Option<Cow<'a, str>>, #[serde(borrow)] branch: Option<Cow<'a, str>>, #[serde(borrow)] worktree: Option<Cow<'a, str>>,
     #[serde(borrow)] provider: Option<Cow<'a, str>>, #[serde(borrow)] model: Option<Cow<'a, str>>, #[serde(borrow)] session: Option<Cow<'a, str>>,
     #[serde(borrow)] state: Option<Cow<'a, str>>, count: Option<u64>, archived: Option<bool>,
+    #[serde(borrow)] tone: Option<Cow<'a, str>>,
+    #[serde(borrow)] kind: Option<Cow<'a, str>>,
     #[serde(borrow)] key: Option<Cow<'a, str>>, #[serde(borrow)] value: Option<Cow<'a, str>>, #[serde(borrow)] role: Option<Cow<'a, str>>,
 }
 
@@ -373,17 +377,84 @@ impl ThreadEntsSnap {
             SeqAt::Known(s) => s,
             SeqAt::Disk(idx) => self.disk.as_ref().and_then(|d| d.all_at(idx)).map_or(TOP, |s| s as u64),
         };
-        let mut own = match (&self.disk, self.own_disk) {
-            (Some(d), Some(s)) => d.read_slice(s),
-            _ => Vec::new(),
+        let join = |slice: Option<DiskSlice>, tail: Vec<Ent>| {
+            let (Some(d), Some(s)) = (&self.disk, slice) else { return tail };
+            if s.len == 0 { return tail }
+            let mut prefix = d.read_slice(s);
+            prefix.extend(tail);
+            prefix
         };
-        own.extend_from_slice(&self.own_tail);
-        let mut sent = match (&self.disk, self.sent_disk) {
-            (Some(d), Some(s)) => d.read_slice(s),
-            _ => Vec::new(),
-        };
-        sent.extend_from_slice(&self.sent_tail);
+        let own = join(self.own_disk, self.own_tail);
+        let sent = join(self.sent_disk, self.sent_tail);
         ResolvedThreadEnts { own, sent, seq_at }
+    }
+}
+
+pub(crate) fn fold_member(tone: &str, kind: &str) -> bool {
+    matches!(tone, "tool" | "step") || (tone == "info" && kind == "steer")
+}
+
+// Bound the payload even for an uninterrupted run of thousands of tools. Align the
+// overflow boundary to the start of a block so it doesn't slide on every append.
+const DISPLAY_BLOCK: usize = 128;
+impl Page {
+    /// For a run longer than one block, start the next drawer before the
+    /// previous block leaves the page. This gives both pages a common header,
+    /// even if no message fits and the only other row is the working indicator.
+    pub(crate) fn fold_boundary(&self) -> Option<&str> {
+        if self.display.is_none() || self.ids.len() <= DISPLAY_BLOCK { return None }
+        let tail = (self.below as usize + self.rows.len()) % DISPLAY_BLOCK;
+        self.rows.get(tail.checked_sub(1)?).map(|r| r.id.as_str())
+    }
+}
+
+pub(crate) struct DisplaySnap {
+    entries: ThreadEntsSnap,
+    skipped: usize,
+    older_folds: usize,
+    newer_folds: usize,
+    folds: Vec<u32>,
+}
+
+impl DisplaySnap {
+    /// Merge only the needed suffix of the two indexes. Keep raw ordinals for history
+    /// and expansion. A drawer's children never spend the conversation's page budget.
+    pub(crate) fn pick(self, limit: usize) -> (ResolvedThreadEnts, PagePicks) {
+        let entries = self.entries.resolve();
+        let (mut i, mut j) = (before_seq(&entries.own, entries.seq_at), before_seq(&entries.sent, entries.seq_at));
+        let available = i + j + self.skipped;
+        let above = entries.own.len() - i + entries.sent.len() - j;
+        let cap = DISPLAY_BLOCK + available % DISPLAY_BLOCK;
+        let budget = limit.clamp(1, 32);
+        let reserve = cap.min(available).min(budget + self.folds.len());
+        let mut picks = Vec::with_capacity(reserve + LOOKAHEAD);
+        let mut ids = Vec::with_capacity(reserve);
+        let mut charged = 0;
+        let mut folds = self.folds.as_slice();
+        while i + j > 0 {
+            let showing = charged < budget && ids.len() < cap;
+            if !showing && picks.len() == ids.len() + LOOKAHEAD { break }
+            let ent = if j == 0 || (i > 0 && entries.own[i-1].seq >= entries.sent[j-1].seq) {
+                i -= 1;
+                entries.own[i]
+            } else {
+                j -= 1;
+                entries.sent[j]
+            };
+            picks.push(ent);
+            if showing {
+                ids.push(ent.ord as u64);
+                if folds.last() == Some(&ent.ord) { folds = &folds[..folds.len()-1]; } else { charged += 1; }
+            }
+        }
+        let newer = above.saturating_sub(self.newer_folds);
+        let count = available.saturating_sub(self.older_folds);
+        let display = Some(DisplayCounts {
+            remaining: count.saturating_sub(charged) as u64,
+            newer: newer as u64,
+            total: (count + newer) as u64,
+        });
+        (entries, PagePicks { display, picks, below: (self.skipped + i + j) as u64, above: above as u64, ids })
     }
 }
 
@@ -463,8 +534,8 @@ fn page_picks_from_slices(own: &[Ent], sent: &[Ent], before: u64, seq_at: u64, l
     let below = if picks.len() == lim { let l = picks.last().unwrap().seq as u64; (before_seq(own, l) + before_seq(sent, l)) as u64 } else { 0 };
     let above = if before != 0 { ((own.len() - a) + (sent.len() - b)) as u64 } else { 0 };
     let mut ords: Vec<u64> = picks.iter().map(|e| e.ord as u64).collect(); ords.sort_unstable_by(|x, y| y.cmp(x)); ords.dedup();
-    let ids = ords.into_iter().filter(|n| before == 0 || *n < before).take(cap).map(|n| n.to_string()).collect();
-    PagePicks { picks, below, above, ids }
+    let ids = ords.into_iter().filter(|n| before == 0 || *n < before).take(cap).collect();
+    PagePicks { display: None, picks, below, above, ids }
 }
 
 #[derive(Default)]
@@ -474,6 +545,8 @@ pub struct Model {
     pub lines: u32,
     disk: Option<std::sync::Arc<DiskModel>>,
     all: Vec<u32>,                          // tail of all[ord-1] = seq after disk.all_len
+    // Append-only activity ordinals. MessageDeleted removes messages only, never these.
+    folds: HashMap<String, Vec<u32>>,
     own: HashMap<String, Vec<Ent>>,         // thread -> tail (or materialized full) entries (seq ascending)
     sent: HashMap<String, Vec<Ent>>,        // thread -> tail (or materialized full) sent entries
     own_mat: HashSet<String>,               // threads whose `own` was materialized into RAM (after MessageDeleted)
@@ -658,7 +731,12 @@ impl Model {
     /// Snapshot the model's bytes in memory so the lock can be dropped before fingerprinting, hashing and disk I/O (`ModelSave::write`).
     pub fn prepare_save(&self, store_len: usize) -> Result<Option<ModelSave>> {
         if self.lines as usize != store_len || !self.dead.is_empty() { return Ok(None) } // a write is between the log and the model: the next round
-        let meta = serde_json::to_vec(&json!({"threads": self.threads, "projects": self.projects}))?;
+        #[derive(serde::Serialize)]
+        struct Meta<'a> {
+            threads: &'a HashMap<String, ThreadMeta>, projects: &'a HashMap<String, ProjectMeta>,
+            folds: &'a HashMap<String, Vec<u32>>,
+        }
+        let meta = serde_json::to_vec(&Meta { threads: &self.threads, projects: &self.projects, folds: &self.folds })?;
         let merged_s = self.merged_settings();
         let settings_count = merged_s.len();
         let mut settings_bin = Vec::with_capacity(settings_count * 40);
@@ -731,7 +809,7 @@ impl Model {
         }
         let mut mbuf = vec![0u8; meta_len];
         file.read_exact_at(&mut mbuf, meta_off).ok()?;
-        #[derive(Deserialize)] struct Meta { threads: HashMap<String, ThreadMeta>, projects: HashMap<String, ProjectMeta> }
+        #[derive(Deserialize)] struct Meta { threads: HashMap<String, ThreadMeta>, projects: HashMap<String, ProjectMeta>, folds: HashMap<String, Vec<u32>> }
         let mut meta: Meta = serde_json::from_slice(&mbuf).ok()?;
         meta.threads.shrink_to_fit();
         meta.projects.shrink_to_fit();
@@ -786,7 +864,7 @@ impl Model {
         if at != flen { return None }
         let disk = DiskModel { file, settings_off, settings_end, settings_count, settings_idx, all_off, all_len, own, sent };
         Some(Model { next_ord: h["next_ord"].as_u64()? as u32, lines: lines as u32, disk: Some(std::sync::Arc::new(disk)), all: vec![], own: HashMap::new(), sent: HashMap::new(), own_mat: HashSet::new(), sent_mat: HashSet::new(),
-            threads: meta.threads, projects: meta.projects, settings: BTreeMap::new(), dead: vec![] })
+            folds: meta.folds, threads: meta.threads, projects: meta.projects, settings: BTreeMap::new(), dead: vec![] })
     }
     pub fn apply_line(&mut self, seq: u32, line: &str) { self.lines = self.lines.max(seq); if let Ok(e) = serde_json::from_str::<Ev>(line) { self.apply(seq, &e) } }
 
@@ -835,6 +913,8 @@ impl Model {
         let ent = Ent { seq, ord: self.next_ord };
         self.all.push(seq);
         let from = link_from(&id).to_string();
+        let folded = e.t == "ActivityLogged" && fold_member(e.tone.as_deref().unwrap_or(""), e.kind.as_deref().unwrap_or(""));
+        if folded { self.folds.entry(thread.clone()).or_default().push(ent.ord); }
         self.own.entry(thread.clone()).or_default().push(ent);
         if !from.is_empty() && from != thread {
             if is_user_msg {
@@ -842,6 +922,7 @@ impl Model {
                     push_recent_user_seq(&mut fth.recent_user_seqs, seq);
                 }
             }
+            if folded { self.folds.entry(from.clone()).or_default().push(ent.ord); }
             self.sent.entry(from).or_default().push(ent);
         }
     }
@@ -987,6 +1068,33 @@ impl Model {
     /// Pure in-memory snapshot of a thread's `own` and `sent` index slices + `Arc<DiskModel>`,
     /// taken under a brief `model.read()` guard so all `model.bin` `pread`s run outside the lock.
     pub(crate) fn thread_ents_snap(&self, thread: &str, before: u64) -> ThreadEntsSnap {
+        self.ents_snapshot(thread, before, usize::MAX).0
+    }
+
+    /// Preview takes eight rows and the ordinary lookahead. Limit each side
+    /// independently so the newest 25 merged entries are always available.
+    pub(crate) fn preview_snap(&self, thread: &str) -> ThreadEntsSnap {
+        self.ents_snapshot(thread, 0, 8 + LOOKAHEAD).0
+    }
+
+    /// data/1 pages are limited in raw entries. Retain two pages for bot
+    /// context. The lookahead alone is enough to decide whether to page again.
+    pub(crate) fn data_snap(&self, thread: &str, before: u64) -> ThreadEntsSnap {
+        self.ents_snapshot(thread, before, if before == 0 { 2 * (32 + LOOKAHEAD) } else { usize::MAX }).0
+    }
+
+    /// The live page only needs a fixed tail, including a second lookahead page for bot turn context.
+    pub(crate) fn display_snap(&self, thread: &str, before: u64) -> DisplaySnap {
+        let (entries, skipped) = self.ents_snapshot(thread, before, if before == 0 { DISPLAY_BLOCK * 2 + 32 + 2 * LOOKAHEAD } else { usize::MAX });
+        let folds = self.folds.get(thread).map_or(&[][..], Vec::as_slice);
+        let end = if before == 0 { folds.len() } else { folds.partition_point(|&ord| (ord as u64) < before) };
+        DisplaySnap {
+            entries, skipped, older_folds: end, newer_folds: folds.len() - end,
+            folds: folds[end.saturating_sub(DISPLAY_BLOCK * 2)..end].to_vec(),
+        }
+    }
+
+    fn ents_snapshot(&self, thread: &str, before: u64, keep: usize) -> (ThreadEntsSnap, usize) {
         let bound = if before == 0 { TOP } else { before };
         let dlen = self.disk.as_ref().map_or(0, |d| d.all_len);
         let seq_at = if bound > self.next_ord as u64 {
@@ -1001,14 +1109,24 @@ impl Model {
         };
         let own_disk = if self.own_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.own.get(thread).copied()) };
         let sent_disk = if self.sent_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.sent.get(thread).copied()) };
-        ThreadEntsSnap {
-            disk: self.disk.as_ref().map(std::sync::Arc::clone),
-            seq_at,
-            own_disk,
-            own_tail: self.own.get(thread).cloned().unwrap_or_default(),
-            sent_disk,
-            sent_tail: self.sent.get(thread).cloned().unwrap_or_default(),
-        }
+        let mut skipped = 0;
+        let mut tail = |disk: Option<DiskSlice>, ram: Option<&Vec<Ent>>| {
+            let ram = ram.map_or(&[][..], Vec::as_slice);
+            let skip = ram.len().saturating_sub(keep);
+            skipped += skip;
+            let ram = ram[skip..].to_vec();
+            let disk = disk.map(|mut d| {
+                let omit = (d.len as usize).saturating_sub(keep - ram.len());
+                skipped += omit;
+                d.off += omit as u64 * 8;
+                d.len -= omit as u32;
+                d
+            });
+            (disk, ram)
+        };
+        let (own_disk, own_tail) = tail(own_disk, self.own.get(thread));
+        let (sent_disk, sent_tail) = tail(sent_disk, self.sent.get(thread));
+        (ThreadEntsSnap { disk: self.disk.clone(), seq_at, own_disk, own_tail, sent_disk, sent_tail }, skipped)
     }
 
     /// Pure in-memory snapshot of a thread's (or `@sub:<thread>` log's) `own` slice for `tail_ents` outside `model.read()`.
@@ -1055,7 +1173,7 @@ impl Model {
     /// Hydrate `PagePicks` from `Store` / `RowCache` without holding the `Model` lock.
     pub fn hydrate_page(store: &Store, p: PagePicks) -> Result<Page> {
         let rows = hydrate_rows(store, &p.picks, true)?;
-        Ok(Page { ids: p.ids, below: p.below, above: p.above, rows })
+        Ok(Page { display: p.display, ids: p.ids, below: p.below, above: p.above, rows })
     }
 
     /// ts.page / Ts.page: the thread's rows older than ordinal `before` (0: newest), `limit` capped at 32
@@ -1229,6 +1347,35 @@ mod tests {
         let s = Store::open(&_t).unwrap();
         TestStore { s, _t }
     }
+    #[test] fn display_snapshot_work_is_bounded_on_a_long_tool_run() {
+        let mut model = Model::default();
+        for i in 1..=10000 {
+            model.apply_line(i, r#"{"$":"ActivityLogged","thread":"t","act":"a","tone":"tool","kind":"shell"}"#);
+        }
+        let raw = model.data_snap("t", 0).resolve();
+        assert_eq!(raw.own.len(), 2 * (32 + LOOKAHEAD));
+        assert_eq!(raw.page_picks(0, 2).ids, [10000, 9999]);
+        let snap = model.display_snap("t", 0);
+        assert!(snap.entries.own_tail.len() < 400);
+        assert!(snap.folds.len() <= DISPLAY_BLOCK * 2);
+        let (_, page) = snap.pick(32);
+        assert_eq!(page.display.as_ref().unwrap().total, 0);
+        assert_eq!(page.below + page.picks.len() as u64, 10000);
+        assert_eq!(page.picks.len(), page.ids.len() + LOOKAHEAD);
+        for i in 10001..=10050 {
+            model.apply_line(i, r#"{"$":"ActivityLogged","thread":"t","act":"a","tone":"tool","kind":"shell"}"#);
+            assert_eq!(model.display_snap("t", 0).pick(32).1.ids.last(), page.ids.last());
+        }
+        for bounded in [false, true] {
+            let t = std::time::Instant::now();
+            for _ in 0..1000 {
+                if bounded { std::hint::black_box(model.display_snap("t", 0).pick(32)); }
+                else { std::hint::black_box(model.thread_ents_snap("t", 0).resolve().page_picks(0, 32)); }
+            }
+            eprintln!("1000 page selections, bounded={bounded}: {:?}", t.elapsed());
+        }
+    }
+
     #[test] fn link_from_matches() {
         assert_eq!(link_from("t:t3:c0"), "t3"); assert_eq!(link_from("t:t3"), ""); assert_eq!(link_from("m1"), ""); assert_eq!(link_from("tu1:2"), ""); assert_eq!(link_from("t:"), "");
     }
@@ -1267,7 +1414,7 @@ mod tests {
         for p in doc["pages"].as_array().unwrap() {
             let page = m.page(&s, p["thread"].as_str().unwrap(), p["before"].as_u64().unwrap(), 32).unwrap();
             let ctx = format!("thread {} before {}", p["thread"], p["before"]);
-            assert_eq!(json!(page.ids), p["ids"], "ids {ctx}"); assert_eq!(json!(page.below), p["below"], "below {ctx}"); assert_eq!(json!(page.above), p["above"], "above {ctx}");
+            assert_eq!(json!(page.ids.iter().map(u64::to_string).collect::<Vec<_>>()), p["ids"], "ids {ctx}"); assert_eq!(json!(page.below), p["below"], "below {ctx}"); assert_eq!(json!(page.above), p["above"], "above {ctx}");
             assert_eq!(Value::Array(page.rows.iter().map(Row::json).collect()), p["rows"], "rows {ctx}"); n += 1;
         }
         assert!(n >= 80, "{n} pages compared");

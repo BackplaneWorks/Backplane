@@ -310,11 +310,10 @@ impl Backplane {
     /// The sections' rows, in the hub's order (Bub is drawn above them by the window).
     pub(crate) fn section_rows(&self, cx: &mut Context<Self>, light: bool, tab: &str, searching: bool, rows: &mut Vec<AnyElement>, ctl: &mut Vec<CtlEntry>) {
         let c = |n: &str| theme::color(light, n);
-        let sections: Vec<Value> = self.data["sections"].as_array().cloned().unwrap_or_default();
         // the swarm page on show (its room), for the row's highlight (screens/swarm.rs draws the swarm rows)
         let open_room = if self.data["bot"]["kind"] == "room" { string(&self.data["bot"], "id") } else { String::new() };
         let from = rows.len();
-        for s in &sections {
+        for s in self.data["sections"].as_array().into_iter().flatten() {
             // only this pane's sections (screens/sidetabs.rs); a search filters each pane's own
             if s["kind"] != "bub" && super::sidetabs::tab_of(s) != tab { continue }
             match s["kind"].as_str().unwrap_or("") {

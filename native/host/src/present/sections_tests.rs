@@ -478,6 +478,22 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
     for r in sec(&v, "active")["rows"].as_array().into_iter().flatten() { println!("census: active {} running={} threads={}", r["title"], r["running"], r["threads"].as_array().map_or(0, |t| t.len())); }
 }
 
+#[test] fn finished_swarms_are_counted_closed_and_rendered_newest_first_when_open() {
+    let mut events = vec![pc("p1", "P", "/n/p", NOW - 90 * DAY), tc("a", "p1", NOW - 90 * DAY)];
+    for i in 1..=100 {
+        events.push(json!({"$":"RoomSet","id":format!("r{i}"),"name":format!("S {i}"),"members":"thread:a","kind":"swarm","project":"p1","state":"done","at":NOW-i}));
+    }
+    let s = st(&events);
+    let rows = merged_projects(&s, &[], &|_| false, &|_| String::new(), "desk", &[]);
+    let folded = build(&s, &rows, &Value::Null, &ctx(&HashSet::new()));
+    assert_eq!(sec(&folded, "recent")["count"], 100);
+    assert_eq!(sec(&folded, "recent")["rows"], json!([]));
+    let opened = build(&s, &rows, &Value::Null, &ctx(&["sec:recent".to_string()].into()));
+    let shown = sec(&opened, "recent")["rows"].as_array().unwrap();
+    assert_eq!(shown.len(), PAGE.min(100));
+    assert_eq!(shown[0]["nav"], "@room:r1");
+}
+
 #[test] fn a_live_swarm_is_one_row_under_its_project_and_in_needs_you_when_it_waits_on_the_person() {
     let room = |id: &str, state: &str, reason: &str| json!({"$":"RoomSet","id":id,"name":format!("S {id}"),"members":"thread:a\nthread:b","kind":"swarm","project":"p1","state":state,"reason":reason,"at":NOW-30});
     // an old project whose only life is a running swarm: the swarm's row, the project Active, the members never rows of their own

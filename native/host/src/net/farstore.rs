@@ -315,9 +315,9 @@ impl FarStore {
                 if !model.threads.contains_key(thread) { return false }
                 let tip = model.tip(thread);
                 if m.pages.lock().unwrap().has_fresh(thread, cap, tip) { continue }
-                (tip, model.thread_ents_snap(thread, 0))
+                (tip, model.display_snap(thread, 0))
             };
-            let picks = snap.resolve().page_picks(0, cap);
+            let (_, picks) = snap.pick(cap);
             if let Ok(page) = Model::hydrate_page(&m.events, picks) {
                 m.pages.lock().unwrap().put(thread, cap, tip, page);
                 warmed = true;
@@ -367,9 +367,9 @@ impl FarView for FarStore {
                     self.stats.hits.fetch_add(1, Ordering::Relaxed);
                     return Some(hit);
                 }
-                (tip, model.thread_ents_snap(thread, 0))
+                (tip, model.display_snap(thread, 0))
             };
-            let picks = snap.resolve().page_picks(0, cap);
+            let (_, picks) = snap.pick(cap);
             let page = Model::hydrate_page(&m.events, picks).ok()?;
             m.pages.lock().unwrap().put(thread, cap, tip, page.clone());
             self.stats.misses.fetch_add(1, Ordering::Relaxed);
@@ -378,9 +378,9 @@ impl FarView for FarStore {
         let snap = {
             let model = m.model.read().unwrap();
             if !model.threads.contains_key(thread) { return None }
-            model.thread_ents_snap(thread, before)
+            model.display_snap(thread, before)
         };
-        let picks = snap.resolve().page_picks(before, limit);
+        let (_, picks) = snap.pick(limit);
         Model::hydrate_page(&m.events, picks).ok()
     }
     fn latest_context(&self, thread: &str) -> Vec<Row> {

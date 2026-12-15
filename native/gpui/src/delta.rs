@@ -61,6 +61,19 @@ impl Bases {
         }
         self.newest.as_str()
     }
+    // A reply replaces the current token for this target. Move its JSON tree into
+    // the patcher unless another request or a different target still needs it.
+    pub fn for_update(&mut self, target: &Value, token: &str, pinned: &HashSet<&str>) -> Option<Value> {
+        let key = Self::target_key(target);
+        if pinned.contains(token) || self.by_target.get(&key).map(String::as_str) != Some(token) {
+            return self.get(token).cloned();
+        }
+        let body = self.map.remove(token)?;
+        self.order.retain(|t| t != token);
+        self.by_target.remove(&key);
+        if self.newest == token { self.newest = self.order.back().cloned().unwrap_or_default(); }
+        Some(body)
+    }
     pub fn get(&self, token: &str) -> Option<&Value> { self.map.get(token) }
 }
 
@@ -130,7 +143,7 @@ fn valid_token(v: &Value) -> Option<&str> {
 }
 /// The full result from a delta reply `r`, its token and the body to keep. Errors when the reply is
 /// malformed or names a body this client does not hold; the caller then asks for the whole view.
-pub fn picture(mut r: Value, offered: &str, request_revision: u64, bases: &Bases, draft: Option<&str>) -> Result<(Value, String, Value)> {
+pub fn picture(mut r: Value, offered: &str, request_revision: u64, lookup: impl FnOnce(&str) -> Option<Value>, draft: Option<&str>) -> Result<(Value, String, Value)> {
     let d = r.as_object_mut().and_then(|o| o.remove("viewDelta")).context("no view delta")?;
     /* i18n-ok: decoder errors, logged */ ensure!(d.is_object() && d["version"] == 1, "invalid view delta");
     let token = valid_token(&d["token"]).context("invalid token")?.to_string();
@@ -152,7 +165,7 @@ pub fn picture(mut r: Value, offered: &str, request_revision: u64, bases: &Bases
         } else {
             /* i18n-ok: decoder errors, logged */ ensure!(base == offered, "unacknowledged view delta");
         }
-        let base_body = if fresh { None } else { Some(bases.get(base).context("unknown base")?.clone()) };
+        let base_body = if fresh { None } else { Some(lookup(base).context("unknown base")?) };
         let body = apply(base_body, ops, draft)?;
         /* i18n-ok: decoder errors, logged */ ensure!(body.is_object() && body.get("shown").is_some(), "invalid view delta body");
         body
@@ -167,6 +180,28 @@ pub fn picture(mut r: Value, offered: &str, request_revision: u64, bases: &Bases
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test] fn only_an_unshared_same_target_patch_reuses_the_sidebar() {
+        let mut bases = Bases::default();
+        let thread = json!({"kind":"thread","id":"a"});
+        let other = json!({"kind":"thread","id":"b"});
+        let original = json!({"shown":{"sections":["projects"],"title":"old"}});
+        bases.keep_for(&thread, "1".into(), original.clone());
+        let ptr = bases.get("1").unwrap()["shown"]["sections"].as_array().unwrap().as_ptr();
+        for (target, pinned) in [(&thread, HashSet::from(["1"])), (&other, HashSet::new())] {
+            let copy = bases.for_update(target, "1", &pinned).unwrap();
+            assert_eq!(copy, original);
+            assert_ne!(copy["shown"]["sections"].as_array().unwrap().as_ptr(), ptr);
+            assert_eq!(bases.get("1"), Some(&original));
+        }
+        let r = json!({"viewDelta":{"version":1,"base":"1","token":"2","ops":[["s",["shown","title"],"new"]]}});
+        let (full, token, body) = picture(r, "1", 2, |k| bases.for_update(&thread,k,&HashSet::new()), None).unwrap();
+        assert_eq!(full["shown"]["title"], "new");
+        assert_eq!(body["shown"]["sections"].as_array().unwrap().as_ptr(), ptr);
+        assert!(bases.get("1").is_none());
+        bases.keep_for(&thread, token, body);
+        assert_eq!(bases.offer_for(&thread), "2");
+        assert_eq!(bases.order.len(), 1);
+    }
     #[test] fn recorded_frames_equal_whole_bodies() {
         let text = include_str!("../../../test/fixtures/delta_frames.json");
         let rec: Value = serde_json::from_str(text).unwrap();
@@ -177,7 +212,7 @@ mod tests {
             for key in ["delta", "whole"] {
                 let r = f[key].clone();
                 let rev = r["requestRevision"].as_u64().unwrap();
-                let (full, token, body) = picture(r.clone(), if key == "delta" { offered } else { "" }, rev, &bases, None).unwrap_or_else(|e| panic!("{} {key}: {e:#}", f["name"]));
+                let (full, token, body) = picture(r.clone(), if key == "delta" { offered } else { "" }, rev, |key| bases.get(key).cloned(), None).unwrap_or_else(|e| panic!("{} {key}: {e:#}", f["name"]));
                 if key == "delta" && r["viewDelta"].get("ops").is_some() { deltas += 1; }
                 bases.keep(token, body.clone());
                 if key == "whole" {
@@ -198,7 +233,7 @@ mod tests {
             let offered = f["offered"].as_str().unwrap();
             let r = f["delta"].clone();
             let rev = r["requestRevision"].as_u64().unwrap();
-            let (full, token, body) = picture(r, offered, rev, &bases, None).unwrap();
+            let (full, token, body) = picture(r, offered, rev, |key| bases.get(key).cloned(), None).unwrap();
             for k in ["shown", "window", "overlay"] {
                 // the overlay holds a copy of the shown picture, with the same draft difference
                 if k == "overlay" && f["name"].as_str().unwrap().starts_with("draft") { continue; }
@@ -213,7 +248,7 @@ mod tests {
             // continue the chain from the whole body the recording continued from
             let w = f["whole"].clone();
             let wrev = w["requestRevision"].as_u64().unwrap();
-            let (_, wtoken, wbody) = picture(w, "", wrev, &bases, None).unwrap();
+            let (_, wtoken, wbody) = picture(w, "", wrev, |key| bases.get(key).cloned(), None).unwrap();
             bases.keep(wtoken, wbody);
         }
     }
@@ -226,7 +261,7 @@ mod tests {
             json!({"viewDelta":{"version":1,"token":"5","base":"","ops":[["s",["x"],1]]}}),
             json!({"viewDelta":{"version":1,"token":"5","base":""}}),
             json!({"viewDelta":{"version":1,"token":"5","base":"","ops":[["s",[],{"shown":1}]]},"shown":{}}),
-        ] { assert!(picture(r.clone(), "", 5, &bases, None).is_err(), "{r}"); }
+        ] { assert!(picture(r.clone(), "", 5, |key| bases.get(key).cloned(), None).is_err(), "{r}"); }
         // a path that is not there, a spec out of range
         assert!(apply(Some(json!({"a":[1]})), &json!([["s",["b"],1]]), None).is_err());
         assert!(apply(Some(json!({"a":[1]})), &json!([["a",["a"],[[0,3]]]]), None).is_err());

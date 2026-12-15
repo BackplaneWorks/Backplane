@@ -183,6 +183,23 @@ impl Backplane {
         match c.spawn(){Ok(_)=>std::process::exit(0),Err(e)=>{self.status=crate::i18n::tf("gpui.could.not.restart",&[("why",e.to_string().into())]);false}}
     }
     fn before_exit(&mut self) {prof_only!{let _=bp_prof::flush_now();}if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();drop(self.screens.imp.take_recording());}
+    fn connection_status(&mut self, s: String) {
+        if s != "Connected" { self.remote_disconnected(); }
+        let back = s != self.status;
+        if back {
+            eprintln!("GPUI_LOG {}",serde_json::json!({"status":s}));
+            if s == "Connected" {
+                let _ = self.tx.try_send(Command::Rpc("bots.voice".into(),screens::settings::Secret(serde_json::json!({"op":"always"})),"voice"));
+            }
+            self.status = s;
+        }
+        if self.status == "Connected" {
+            if hub::clears_on_connect(&self.error,self.data["tour"].is_object(),back) { self.error.clear(); }
+            screens::hubbar::connected(&mut self.screens.hubbar);
+            self.send_unsent();
+            self.sync_unsent_bubbles();
+        }
+    }
     fn receive(&mut self,event:Event,cx:&mut Context<Self>) {
         let timed=perf::hooked().then(||(event.name(),Instant::now()));
         if let Some(s)=hub::status_for(&event){self.status=s.into();}
@@ -198,6 +215,8 @@ impl Backplane {
                 self.thread_source="hub";
                 if let Some((label,t0))=self.confirm.take(){self.m("input",serde_json::json!({"step":label,"ok":true,"latency_ms":(t0.elapsed().as_secs_f64()*1e6).round()/1e3,"source":"hub"}));}
                 self.apply_ms=t_apply.elapsed().as_secs_f64()*1000.0;self.timing=Some(timing);self.applied_at=Some(Instant::now());self.adopt_new(cx);self.edit_due(cx);self.edit_pending_due(cx);crate::viewers::boards::edit_due(self,cx);
+                // A shown view also acknowledges the connection. Handle both with one notification.
+                self.connection_status("Connected".into()); // i18n-ok: protocol status translated by trs when drawn
             },
             Event::Plot(b)=>self.plot_received(b,cx),
             Event::Answer(id,reply) if id==screens::unsent::TAG=>{let ok=reply["ok"]==true;let why=if ok {String::new()} else {hub::rpc_error(&reply)};if let Some(done)=self.screens.unsent.answered_out_item(ok,&why){if ok {let open=self.data["thread"]["id"].as_str().unwrap_or("");if screens::unsent::thread_matches(&done.thread,open)&&!self.data["thread"]["entries"].as_array().is_some_and(|rows|rows.iter().any(|r|r["id"].as_str()==Some(done.msg.as_str()))){self.echo_sent_msg(&done.text,Some(&done.msg));}self.voice_sent(cx);}}self.send_unsent();self.sync_unsent_bubbles();cx.notify();},
@@ -338,7 +357,7 @@ impl Backplane {
             Event::Pick(info)=>{ let slot=self.screens.pick_slot.unwrap_or(0); let card=screens::plot::card(&info); let still_picked={ let pv=self.screens.pv(slot); if pv.picked.is_some() { pv.card=card.clone(); true } else { false } }; if still_picked { if let Some(c)=card { screens::plotview::cross_probe(self,slot,&c); } } screens::plotview::flush_pending_ctx(self, slot, cx); screens::plotview::report_state(self); cx.notify(); }
             Event::Probe(slot,m) if slot>=3=>{ screens::plotview::frame_on(self,slot-3,&m); cx.notify(); }
             Event::Probe(slot,m)=>{ eprintln!("GPUI_LOG {}",serde_json::json!({"event":"probe_lit","slot":slot,"n":m.len()})); let pv=self.screens.pv(slot); if (pv.picked.is_some() || !pv.probe_at.ends_with('\u{1}')) && pv.lit.len()<20000 { pv.lit.extend(m); } cx.notify(); }
-            Event::Status(s)=>{if s!="Connected" {self.remote_disconnected();}let back=s!=self.status;if s!=self.status {eprintln!("GPUI_LOG {}",serde_json::json!({"status":s})); /* always-on dictation: the hub says whether it is wanted here */ if s=="Connected" {let _=self.tx.try_send(Command::Rpc("bots.voice".into(),screens::settings::Secret(serde_json::json!({"op":"always"})),"voice"));}}self.status=s;if self.status=="Connected"{/* (every shown view says Connected: while setup is up its refusal stays until the person presses something there, or it would be gone before it was read) */ if hub::clears_on_connect(&self.error,self.data["tour"].is_object(),back){self.error.clear();}screens::hubbar::connected(&mut self.screens.hubbar);self.send_unsent();self.sync_unsent_bubbles();}},
+            Event::Status(s)=>self.connection_status(s),
             Event::Accepted if self.sent_wait.take().is_some()=>{self.voice_sent(cx);self.timeline_to_end();},
             Event::Accepted=>{self.input.update(cx,|input,cx|input.set(String::new(),cx));let _=self.tx.try_send(Command::Draft(String::new())); /* a /give keeps its text in the hub until it took it: the box is empty now, so is that copy */ self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.voice_sent(cx);self.timeline_to_end();}, // (the file too: the box's own change comes after the map entry is gone, and would not clear it)
             Event::Older(cursor,page)=>self.older_landed(cursor,page,cx),

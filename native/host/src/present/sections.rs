@@ -1105,10 +1105,9 @@ impl<'a> SwarmCache<'a> {
         out
     }
 
-    fn ended_swarms_recent_of(&self, p: &MergedProject<'a>, c: &Ctx) -> Vec<Value> {
-        if self.ended_by_state_proj.is_empty() { return vec![] }
+    fn for_each_ended_swarm(&self, p: &'a MergedProject<'a>, mut f: impl FnMut(&'a State, &'a str, &'a String, &'a crate::state::RoomNav)) {
+        if self.ended_by_state_proj.is_empty() { return }
         let mut seen: Vec<usize> = vec![];
-        let mut out = vec![];
         let mut visit = |s: &'a State| {
             let ptr = s as *const State as usize;
             if seen.contains(&ptr) { return }
@@ -1116,41 +1115,7 @@ impl<'a> SwarmCache<'a> {
             for (machine, pid) in p.ids.iter().filter(|(_, pid)| s.projects.contains_key(pid.as_str())) {
                 let Some(rooms) = self.ended_by_state_proj.get(&(ptr, pid.as_str())) else { continue };
                 for (room, nav) in rooms {
-                    if nav.state != "done" || c.now.saturating_sub(nav.last) > super::home::RECENT { continue }
-                    if !c.query.is_empty() && !hit(&nav.name, c.query) && !hit(&p.name, c.query) { continue }
-                    out.push(json!({
-                        "id": qid(c.hub, room), "name": nav.name, "state": nav.state, "members": nav.threads.len(),
-                        "working": 0, "monitoring": false, "settled": true,
-                        "ago": crate::sidebar::ago(c.now, nav.last), "nav": format!("@room:{room}"),
-                        "kind": "swarm", "word": "done", "title": nav.name, "say": "Done", "detail": super::home::swarm_detail(s, &nav.threads),
-                        "need": Value::Null, "want": "", "label": "Done", "tone": "ok", "status": "finished", "glyph": "circle-check",
-                        "settle": "", "menu": [],
-                        "machine": machine, "mark": mark_of(p, machine),
-                        "project": p.name, "projectKey": p.key, "off": false, "activity": nav.last
-                    }));
-                }
-            }
-        };
-        if p.ids.len() <= 1 {
-            if let Some((s, _)) = &p.settings_of { visit(*s); }
-        } else {
-            for t in &p.threads { if let Some(s) = t.src { visit(s); } }
-            if let Some((s, _)) = &p.settings_of { visit(*s); }
-        }
-        out
-    }
-
-    fn for_each_ended_swarm(&self, p: &MergedProject<'a>, mut f: impl FnMut(&'a String, &'a crate::state::RoomNav)) {
-        if self.ended_by_state_proj.is_empty() { return }
-        let mut seen: Vec<usize> = vec![];
-        let mut visit = |s: &'a State| {
-            let ptr = s as *const State as usize;
-            if seen.contains(&ptr) { return }
-            seen.push(ptr);
-            for (_, pid) in p.ids.iter().filter(|(_, pid)| s.projects.contains_key(pid.as_str())) {
-                let Some(rooms) = self.ended_by_state_proj.get(&(ptr, pid.as_str())) else { continue };
-                for (room, nav) in rooms {
-                    f(room, nav);
+                    f(s, machine, room, nav);
                 }
             }
         };
@@ -1983,7 +1948,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
     let mut recent_peek: Vec<Value> = vec![];
     { enum RecentItem<'a> {
           Thread { p: &'a MergedProject<'a>, f: &'a Th<'a>, unread: bool },
-          Swarm { p: &'a MergedProject<'a>, row: Value },
+          Swarm { p: &'a MergedProject<'a>, s: &'a State, machine: &'a str, room: &'a str, nav: &'a crate::state::RoomNav },
           Chat { id: &'a str, t: &'a crate::state::Thread },
       }
       let mut recent: Vec<(u64, bool, RecentItem)> = vec![];
@@ -2002,8 +1967,13 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
               if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
               recent.push((f.t.activity + if un { 1 << 40 } else { 0 }, un, RecentItem::Thread { p, f, unread: un }));
           }
-          for r in swarm_cache.ended_swarms_recent_of(p, c) { let at = r["activity"].as_u64().unwrap_or(0);
-              recent.push((at, false, RecentItem::Swarm { p, row: r })); }
+          // Keep references until after filtering and paging. A closed section
+          // never needs to sort every finished swarm's members or build its JSON.
+          swarm_cache.for_each_ended_swarm(p, |s, machine, room, nav| {
+              if nav.state != "done" || c.now.saturating_sub(nav.last) > super::home::RECENT { return }
+              if !c.query.is_empty() && !hit(&nav.name, c.query) && !hit(&p.name, c.query) { return }
+              recent.push((nav.last, false, RecentItem::Swarm { p, s, machine, room, nav }));
+          });
       }
       for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
         let Some(t) = st.threads.get(id) else { continue };
@@ -2024,7 +1994,16 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
                       if is_un { r["unread"] = json!(true); r["label"] = json!("Unread"); }
                       r
                   }
-                  RecentItem::Swarm { p, row } => concise(with_project_mark(row, p)),
+                  RecentItem::Swarm { p, s, machine, room, nav } => concise(with_project_mark(json!({
+                        "id": qid(c.hub, room), "name": nav.name, "state": nav.state, "members": nav.threads.len(),
+                        "working": 0, "monitoring": false, "settled": true,
+                        "ago": crate::sidebar::ago(c.now, nav.last), "nav": format!("@room:{room}"),
+                        "kind": "swarm", "word": "done", "title": nav.name, "say": "Done", "detail": super::home::swarm_detail(s, &nav.threads),
+                        "need": Value::Null, "want": "", "label": "Done", "tone": "ok", "status": "finished", "glyph": "circle-check",
+                        "settle": "", "menu": [],
+                        "machine": machine, "mark": mark_of(p, machine),
+                        "project": p.name, "projectKey": p.key, "off": false, "activity": nav.last
+                    }), p)),
                   RecentItem::Chat { id, t } => { let (mp, tmpls) = move_projs_cache.get_or_insert_with(|| { let p = sorted_move_projects(st); let t = move_project_templates(&p); (p, t) }); concise(chat_row_with_projects(st, c, id, t, mp, Some(tmpls))) }
               }
           };
@@ -2571,7 +2550,7 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
                 push_cand!(JumpCand { rank, activity: x.activity, label: "", label_owned: Some(title), kind: JumpKind::LiveSwarmOwned { p, entry: x } });
             }
         }
-        swarm_cache.for_each_ended_swarm(p, |room, nav| {
+        swarm_cache.for_each_ended_swarm(p, |_, _, room, nav| {
             push_cand!(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::EndedSwarm { p, room: room.as_str(), nav } });
         });
         if let Some((pf, ov, flags_opt)) = pre_facts {
