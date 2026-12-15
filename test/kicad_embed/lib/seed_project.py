@@ -141,6 +141,15 @@ def main() -> None:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from project_copy import copy_project
         copy_project(src, proj, extra=("mfg",))
 
+    elif os.environ.get("KEMBED_EDITOR_DEMO"):
+        # Ctrl+E needs the actual U1 symbol and footprint, including their project library tables.
+        demo = os.environ["KEMBED_EDITOR_DEMO"]
+        if os.path.isdir(demo):
+            for name in ("ecc83-pp.kicad_pro", "ecc83-pp.kicad_pcb", "ecc83-pp.kicad_sch",
+                         "ecc83-pp.kicad_sym", "fp-lib-table", "sym-lib-table"):
+                shutil.copy2(os.path.join(demo, name), kdir)
+            shutil.copytree(os.path.join(demo, "footprints.pretty"), os.path.join(kdir, "footprints.pretty"))
+
     # Initialize bare origin.git + proj git repo on main so canonical.rs design_root works as in production
     subprocess.run(["git", "init", "--bare", "-b", "main", origin], check=True, stdout=subprocess.DEVNULL)
     git = lambda *a: subprocess.run(["git", "-C", proj, *a], check=True, stdout=subprocess.DEVNULL)

@@ -12,7 +12,7 @@ discover_bins
 [ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 discover_kicad
 init_isolated_dirs
-python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
+KEMBED_EDITOR_DEMO="$(dirname "$KICAD_BIN")/../share/kicad/demos/ecc83" python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
 PROJ="$OUT/proj"; PCB="$PROJ/ecc83-pp.kicad_pcb"; mkdir -p "$OUT/shots"
 start_xvfb_and_wm
 export BACKPLANE_KICAD_DEBUG=1

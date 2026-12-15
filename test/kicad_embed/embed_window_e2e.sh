@@ -336,6 +336,9 @@ print(d.histogram()[255])' "$OUT/hotkey_before.png" "$OUT/hotkey_after.png" >"$O
             sleep 0.15
           fi
           python3 "$XINPUT_PY" chord ctrl grave
+          # The keysheet covers the pane's full height at 880 px. Leave room for both
+          # edges of the cutout, after checking the smaller resize and pure move above.
+          wm_moveresize 210 30 1480 1000 >"$OUT/wm_overlay_resize.json" 2>&1
           sleep 0.2
           ;;
         agent_commit)

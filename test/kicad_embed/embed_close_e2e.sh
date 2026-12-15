@@ -30,11 +30,17 @@ pcb_frame() { python3 "$DRIVER_PY" list-windows --match "PCB Editor" 2>/dev/null
 ctl_at() { python3 - "$OUT/client.log" "$1" <<'PY'
 import json, sys
 last = None
+rects = []
 for l in open(sys.argv[1], errors="ignore"):
+    if "GPUI_METRIC " in l and '"rects":[' in l:
+        try: rects = json.loads(l.split("GPUI_METRIC ", 1)[1])["rects"]
+        except Exception: pass
     if "GPUI_METRIC " in l and '"controls":[' in l:
         try: last = json.loads(l.split("GPUI_METRIC ", 1)[1])["controls"]
         except Exception: pass
 c = next((c for c in (last or []) if c.get("id") == sys.argv[2] and c.get("rect")), None)
+rect = next((r for r in rects if r.get("id") == sys.argv[2]), None)
+if rect: c = {"rect":rect}
 print(f'{int(c["rect"]["x"] + c["rect"]["w"] / 2)} {int(c["rect"]["y"] + c["rect"]["h"] / 2)}' if c else "")
 PY
 }

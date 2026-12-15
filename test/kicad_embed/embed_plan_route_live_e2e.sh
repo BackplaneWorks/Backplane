@@ -120,9 +120,12 @@ FO=$(hub_rpc "[{\"method\":\"plan.focus\",\"params\":{\"pro\":\"$PRO\",\"id\":\"
 sleep 1; LF=$(active_layer); MF=$(in_plan_view); shot l5_focus
 echo "INFO plan.focus: $(echo "$FO" | cut -c1-300)"
 SEL=$(ask kicad_ipc "{\"path\":\"$PCB\",\"type\":\"kiapi.common.commands.GetSelection\",\"message\":{\"header\":{\"document\":$BOARD_SPEC}}}")
-# KiCad found and zoomed to c-k's nets and parts (SelectItems' answer). Back in plan view the plan tool owns the selection, so the copper
-# is no longer selected there: KiCad has no API to select a plan item (asked of the fork); a selection seen is told, not required
-check "the Plan panel's row finds and zooms to c-k's nets and parts in KiCad" "$(echo "$FO" | python3 -c 'import json,sys; o=json.loads(sys.stdin.readline() or "{}"); r=o.get("result",{}); f=r.get("found",{}); print(int(o.get("ok") is True and r.get("via")=="SelectItems" and set(f.get("nets",[]))>={"Net-(U1A-K)","Net-(U1B-K)"} and "U1" in f.get("references",[])))')" "$(echo "$FO" | cut -c1-200)"
+# A runtime with plan-select selects the corridor itself. Older versions can select only its nets and parts.
+if grep -q '"plan-select"' "$RT/manifest.json"; then
+  check "the Plan panel selected and zoomed to c-k with plan-select" "$(echo "$FO" | python3 -c 'import json,sys; o=json.load(sys.stdin); r=o.get("result",{}); print(int(o.get("ok") is True and r.get("via")=="SelectPlanItems" and r.get("selected")==["c-k"] and r.get("missing")==[] and r.get("plan_view")=="kept" and r.get("layer")=="B.Cu" and r.get("layer_active") is True))')" "$FO"
+else
+  check "the Plan panel's row finds and zooms to c-k's nets and parts in KiCad" "$(echo "$FO" | python3 -c 'import json,sys; o=json.loads(sys.stdin.readline() or "{}"); r=o.get("result",{}); f=r.get("found",{}); print(int(o.get("ok") is True and r.get("via")=="SelectItems" and set(f.get("nets",[]))>={"Net-(U1A-K)","Net-(U1B-K)"} and "U1" in f.get("references",[])))')" "$(echo "$FO" | cut -c1-200)"
+fi
 echo "INFO selection in plan view after the row: $(echo "$SEL" | grep -o 'kiapi.board.types.[A-Za-z]*' | sort -u | tr '\n' ' ')"
 check "it makes c-k's layer (B.Cu) active" "$([ "$LF" = BL_B_Cu ] && echo 1 || echo 0)" "active $SL -> $LF"
 check "plan view stays on" "$([ "$MF" = on ] && echo 1 || echo 0)" "plan view $MF; the hub says $(echo "$FO" | grep -o '"plan_view":"[a-z]*"')"

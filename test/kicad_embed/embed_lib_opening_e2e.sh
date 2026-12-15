@@ -1,7 +1,7 @@
 #!/bin/bash
 # #1389's follow-up: a library editor KiCad is opening (Ctrl+E) is said in the pane's strip until it comes (Windows' first Symbol Editor
 # waits 10-29 s on its libraries). The hub's test hook delays KiCad's editor request (BACKPLANE_TEST_EDITOR_REQUEST_DELAY_MS), so the wait
-# is seen on any platform. Checked: within the wait, the placeholder tab (never selected) and the strip's text, the pane still on the frame
+# is seen on any platform. Checked: within the wait, the placeholder tab where it fits (never selected) and the strip's text, the pane still on the frame
 # it was on; after it, the editor on show with its tab. Then the person chooses another tab during the wait: the editor is not put on show,
 # only its tab appears. Copies only (seed_project.py), fork mode.
 set -euo pipefail
@@ -15,7 +15,7 @@ discover_bins
 [ -x "$REAL_HOME/.bun/bin/bun" ] && PATH="$REAL_HOME/.bun/bin:$PATH"
 discover_kicad
 init_isolated_dirs
-python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
+KEMBED_EDITOR_DEMO="$(dirname "$KICAD_BIN")/../share/kicad/demos/ecc83" python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
 PROJ="$OUT/proj"; PCB="$PROJ/ecc83-pp.kicad_pcb"; mkdir -p "$OUT/shots"
 start_xvfb_and_wm
 export BACKPLANE_KICAD_DEBUG=1
@@ -122,6 +122,7 @@ press_ctrl_e() { local tab=$1 kind=$2 ref=$3
   python3 "$RT" key e ctrl >/dev/null
 }
 # 1. Symbol Editor: the wait is said, then the editor comes with its tab
+ctl "kicad-tab:SCH" 3
 POP0=$(rect_of kicad:popout); SCH0=$(rect_of kicad-tab:SCH)
 press_ctrl_e SCH sch U1; sleep 2.5
 R=$(rects_now); TB=$(last_tab); T=$(titles); ID=$(identity_now); POP1=$(rect_of kicad:popout); SCH1=$(rect_of kicad-tab:SCH); TXT=$(rect_of kicad:opening)
@@ -135,7 +136,11 @@ if not t: print(1)
 elif not p: print(0)
 else: print(int(int(t[2]) >= 80 and int(t[0]) + int(t[2]) <= int(p[0]) + 1))' "$TXT" "$POP1")"
 echo "INFO during the wait: tab $TB, windows [$T], opening rects: $(echo "$R" | tr ' ' '\n' | grep opening | tr '\n' ' ')"
-check "while it opens: the placeholder tab is drawn (kicad-opening:SYMBOL_EDITOR)" "$(has_rect kicad-opening:SYMBOL_EDITOR)"
+if [ "$LIB_W" -gt 0 ] && [ "$LIB_W" -lt 520 ]; then
+  check "Under 520 px the placeholder stays hidden" "$([ "$(has_rect kicad-opening:SYMBOL_EDITOR)" = 0 ] && echo 1 || echo 0)"
+else
+  check "while it opens: the placeholder tab is drawn (kicad-opening:SYMBOL_EDITOR)" "$(has_rect kicad-opening:SYMBOL_EDITOR)"
+fi
 [ "$LIB_W" -eq 0 ] && check "while it opens: the strip says so (kicad:opening)" "$(has_rect kicad:opening)"
 check "while it opens: the pane stays on the schematic (tab $TB)" "$([ "$TB" = "SCH" ] && echo 1 || echo 0)"
 shot "opening_wait"
@@ -149,7 +154,11 @@ shot "opening_done"
 # 2. Footprint Editor, and the person chooses the schematic during the wait: not put on show, its tab appears
 L=$(wc -l <"$OUT/hub.log")
 press_ctrl_e PCB pcb U1; sleep 2
-check "the footprint editor's placeholder is drawn" "$(has_rect kicad-opening:FOOTPRINT_EDITOR)"
+if [ "$LIB_W" -gt 0 ] && [ "$LIB_W" -lt 520 ]; then
+  check "Under 520 px the footprint placeholder stays hidden" "$([ "$(has_rect kicad-opening:FOOTPRINT_EDITOR)" = 0 ] && echo 1 || echo 0)"
+else
+  check "the footprint editor's placeholder is drawn" "$(has_rect kicad-opening:FOOTPRINT_EDITOR)"
+fi
 ctl "kicad-tab:SCH" 1
 sleep 7
 TB=$(last_tab); T=$(titles)
