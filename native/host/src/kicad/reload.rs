@@ -60,17 +60,37 @@ static HUB: Mutex<Option<Weak<Hub>>> = Mutex::new(None);
 
 pub fn start(hub: &Arc<Hub>) { *HUB.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(hub)); hub.register_rpc(Arc::new(ReloadRpc)); }
 
+struct PublishGuard {
+    pro: String,
+    armed: bool,
+}
+impl Drop for PublishGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut m = state().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(e) = m.get_mut(&self.pro) {
+                e.publishing = false;
+            }
+        }
+    }
+}
+
 /// Spawn at most one serialized publisher task per project so rapid `conflict` -> `reloaded` bursts
 /// coalesce and never overwrite a newer resolved state with an older out-of-order `hub.set_info`.
 fn drain_publish(pro: String, hub: Arc<Hub>) {
     let key = format!("kicad.reload.{}", ks::digest(&pro));
     tokio::spawn(async move {
+        let mut guard = PublishGuard { pro: pro.clone(), armed: true };
         loop {
             let payload = {
                 let mut m = state().lock().unwrap_or_else(|e| e.into_inner());
-                let Some(e) = m.get_mut(&pro) else { break };
+                let Some(e) = m.get_mut(&pro) else {
+                    guard.armed = false;
+                    break;
+                };
                 if !e.dirty {
                     e.publishing = false;
+                    guard.armed = false;
                     break;
                 }
                 e.dirty = false;
@@ -168,6 +188,20 @@ mod tests {
         let p = Pending::default().on("conflict", "").on("conflict", "   ");
         assert!(p.conflicts.is_empty(), "empty paths must never enter conflicts");
         assert!(p.last.is_none());
+    }
+    #[test] fn publish_guard_clears_publishing_flag_on_cancel_or_panic() {
+        let pro = "/tmp/reload-guard-proj/board.kicad_pro";
+        {
+            let mut m = state().lock().unwrap_or_else(|e| e.into_inner());
+            let e = m.entry(pro.to_string()).or_default();
+            e.publishing = true;
+        }
+        {
+            let _guard = PublishGuard { pro: pro.to_string(), armed: true };
+            // Dropping without disarming simulates task cancellation or panic mid-await.
+        }
+        let m = state().lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!m[pro].publishing, "drop guard must clear publishing so future updates are not wedged");
     }
     #[tokio::test] async fn rapid_conflict_then_reload_publishes_final_resolved_state_in_order() {
         use crate::{hub::Cfg, presenter::Canned};
