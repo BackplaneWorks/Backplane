@@ -333,11 +333,18 @@ pub fn idle_prewarm(windows: bool, keeps_focus: bool) -> bool { !windows || keep
 /// without drawing an editor. Its next visible frame can still send the request.
 #[derive(Default)]
 struct Prewarm {
+    pid: Option<u64>,
     placed: Option<std::time::Instant>,
     woke: bool,
     sent: bool,
 }
 impl Prewarm {
+    // A partial snapshot can omit the PID while the same editor is alive.
+    fn observe(&mut self, pid: Option<u64>) {
+        if pid.is_some() && pid != self.pid {
+            *self = Self { pid, ..Self::default() };
+        }
+    }
     fn due(&self, now: std::time::Instant) -> bool {
         !self.sent && self.placed.is_some_and(|t| now.duration_since(t).as_secs() >= 2)
     }
@@ -346,7 +353,9 @@ impl Prewarm {
         self.woke = true;
         true
     }
-    fn place(&mut self, now: std::time::Instant) -> bool {
+    fn place(&mut self, pid: u64, now: std::time::Instant) -> bool {
+        // The initial snapshot of a reused container can bypass set_info.
+        self.observe(Some(pid));
         self.placed.get_or_insert(now);
         if !self.due(now) { return false }
         self.sent = true;
@@ -1316,7 +1325,7 @@ impl KicadPane {
         }
         if info == self.info { return }
         if info["pid"] != self.info["pid"] {
-            self.prewarm = Prewarm::default();
+            self.prewarm.observe(info["pid"].as_u64());
             self.prewarm_guard = None;
         }
         // waiting on a KiCad that is closing: its own pictures change nothing here; once it is gone (stopped, failed, another process)
@@ -1781,7 +1790,7 @@ impl KicadPane {
         // the pre-warm's 2 s are up: a frame drawn now sends it (after_frame), even when nothing else redraws the window
         // (not where the pre-warm waits for a placement: a redraw every tick would ask nothing and only cost frames)
         let idle_ok = idle_prewarm(cfg!(windows), self.info["embed_caps"].as_array().map(|a| a.iter().any(|c| c == "prewarm-keeps-focus")).unwrap_or(false));
-        if idle_ok && on && self.prewarm.wake(std::time::Instant::now()) { cx.notify(); }
+        if idle_ok && on && self.info["pid"].is_u64() && self.prewarm.wake(std::time::Instant::now()) { cx.notify(); }
         let Some(c) = self.container else { return };
         if let Some(pid) = self.info["pid"].as_u64().filter(|p| *p > 0) {
             if self.info["mode"] == "fork" {
@@ -2168,8 +2177,8 @@ impl KicadPane {
         // before 46343fe7e (a tab switch, a resize), where the F5 guard covers the hand-in
         let idle_ok = idle_prewarm(cfg!(windows), self.info["embed_caps"].as_array().map(|a| a.iter().any(|c| c == "prewarm-keeps-focus")).unwrap_or(false));
         let replace = !self.placed.as_ref().is_some_and(|(r, w, holes)| *r == at && *w == show && *holes == over);
-        if let (true, Some(p), Some(_), Some(_), true) = (local, at, show, self.info["pid"].as_u64(), idle_ok || replace) {
-            if self.prewarm.place(std::time::Instant::now()) {
+        if let (true, Some(p), Some(_), Some(pid), true) = (local, at, show, self.info["pid"].as_u64(), idle_ok || replace) {
+            if self.prewarm.place(pid, std::time::Instant::now()) {
                 let have: Vec<&str> = self.frames.iter().map(|f| f.kind).collect();
                 self.rpc("editor.kicad.prewarm", json!({"project": self.project, "width": p.w, "height": p.h, "active": self.wanted_kind(), "have": have}));
                 if cfg!(windows) { self.prewarm_guard = Some((std::time::Instant::now(), None, 0)); self.unexplained_reposted = false; }
@@ -3446,23 +3455,35 @@ mod tests {
         let t = std::time::Instant::now();
         let later = |ms| t + std::time::Duration::from_millis(ms);
         assert!(!warm.wake(t));
-        assert!(!warm.place(t));
+        assert!(!warm.place(7, t));
         assert!(!warm.wake(later(1999)));
         assert!(warm.wake(later(2000)));
         for ms in 2001..3000 { assert!(!warm.wake(later(ms))); }
-        assert!(warm.place(later(3000)), "visible again");
-        assert!(!warm.place(later(4000)));
+        assert!(warm.place(7, later(3000)), "visible again");
+        assert!(!warm.place(7, later(4000)));
         assert!(!warm.wake(later(5000)));
     }
     #[test] fn prewarm_visible_frame_can_beat_the_idle_tick() {
         let mut warm = super::Prewarm::default();
         let t = std::time::Instant::now();
-        assert!(!warm.place(t));
+        assert!(!warm.place(7, t));
         let due = t + std::time::Duration::from_secs(2);
-        assert!(warm.place(due));
+        assert!(warm.place(7, due));
         assert!(!warm.wake(due));
-        warm = super::Prewarm::default();
-        assert!(!warm.place(due), "a restarted editor needs its own delay");
+    }
+    #[test] fn prewarm_survives_partial_info_but_restarts_for_a_new_pid() {
+        let mut warm = super::Prewarm::default();
+        let t = std::time::Instant::now();
+        let delay = std::time::Duration::from_secs(2);
+        assert!(!warm.place(7, t));
+        assert!(warm.place(7, t + delay));
+        warm.observe(None);
+        warm.observe(Some(7));
+        assert!(!warm.place(7, t + delay * 2));
+        assert!(!warm.place(7, t + delay * 3), "same process already warmed");
+        warm.observe(Some(8));
+        assert!(!warm.place(8, t + delay * 4), "restart gets its own delay");
+        assert!(warm.place(8, t + delay * 5));
     }
     #[test] fn idle_prewarm_waits_on_windows_without_prewarm_keeps_focus() {
         assert!(super::idle_prewarm(false, false), "Linux: the pre-warm starts by itself");
