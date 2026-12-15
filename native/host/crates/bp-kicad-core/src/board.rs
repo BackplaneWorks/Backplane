@@ -159,7 +159,9 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
     let c = pl.at(pt(a));
     let (size, shape, d) = (x.get("size"), x.arg(2), x.get("drill"));
     let (w, h, ang) = (size.f(0), size.f(1), rad(a.f(2)));
-    let pad_off = x.get("offset");
+    // KiCad serializes the copper offset inside drill. PAD::ShapePos rotates
+    // it about the hole, which remains at the pad position.
+    let pad_off = if d.get("offset").name().is_empty() { x.get("offset") } else { d.get("offset") };
     let pad_c = if pad_off.name().is_empty() { c } else { let o = rot(pt(pad_off), ang); Pt { x: c.x + o.x, y: c.y + o.y } };
     let fr = Place::new(pad_c.x, pad_c.y, ang);
     // a custom pad: its anchor (a circle or a rectangle, options' anchor) and its primitives, in the pad's frame, on its layer
@@ -212,12 +214,10 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
     };
     let (dw, dh) = if d.arg(0) == "oval" { (d.f(1), d.f(2)) } else { let r = d.f(0); (r, r) };
     let hole = if dw > 0.0 && dh > 0.0 {
-        let doff = d.get("offset");
-        let dc = if doff.name().is_empty() { c } else { let o = rot(pt(doff), ang); Pt { x: c.x + o.x, y: c.y + o.y } };
         let hprim = if (dw - dh).abs() <= 1e-4 {
-            Prim::Circ { c: dc, r: dw / 2.0, w: 0.0, fill: true }
+            Prim::Circ { c, r: dw / 2.0, w: 0.0, fill: true }
         } else {
-            let dfr = Place::new(dc.x, dc.y, ang);
+            let dfr = Place::new(c.x, c.y, ang);
             let horiz = dw >= dh;
             let (big, small) = if horiz { (dw, dh) } else { (dh, dw) };
             let half = (big - small) / 2.0;
@@ -386,16 +386,16 @@ mod tests {
         assert!((ps[1].x - (2.0 * c45 - 0.5 * c45)).abs() < 1e-4 && (ps[1].y - (-0.5 * c45 - 2.0 * c45)).abs() < 1e-4, "45° rect corner: {:?}", ps[1]);
 
         // Through-hole pad with copper offset and oval slotted drill rotated 90°
-        let slot = b"(footprint \"J\" (layer \"F.Cu\") (at 10 20) (pad \"1\" thru_hole oval (at 0 0 90) (size 2 1) (offset 1 0) (drill oval 1.6 0.8 (offset 0.5 0)) (layers \"*.Cu\") (uuid \"sl\")))";
+        let slot = b"(footprint \"J\" (layer \"F.Cu\") (at 10 20) (pad \"1\" thru_hole oval (at 0 0 90) (size 2 1) (drill oval 1.6 0.8 (offset 1 0)) (layers \"*.Cu\") (uuid \"sl\")))";
         let mut o = vec![]; form(&mut o, &parse(slot), 0, 0);
         assert_eq!(o.len(), 2, "copper pad + oval drill slot");
         // Copper center shifted by rot((1, 0), +90°) = (0, -1) -> (10, 19); oval long axis along -y/+y
         let Prim::Seg { a, b, w } = o[0].prim else { panic!("expected oval copper seg") };
         assert!(((a.x + b.x) * 0.5 - 10.0).abs() < 1e-4 && ((a.y + b.y) * 0.5 - 19.0).abs() < 1e-4 && (w - 1.0).abs() < 1e-4, "copper offset: {a:?} {b:?}");
-        // Oval drill slot shifted by rot((0.5, 0), +90°) = (0, -0.5) -> (10, 19.5), width 0.8, length 1.6 (half-span 0.4 along y)
+        // Oval drill slot remains at (10, 20), width 0.8, length 1.6 (half-span 0.4 along y)
         assert_eq!(o[1].layer, 24);
         let Prim::Seg { a: da, b: db, w: dw } = o[1].prim else { panic!("expected oval drill seg") };
-        assert!((da.x - 10.0).abs() < 1e-4 && (db.x - 10.0).abs() < 1e-4 && ((da.y + db.y) * 0.5 - 19.5).abs() < 1e-4 && (dw - 0.8).abs() < 1e-4, "oval drill: {da:?} {db:?} w={dw}");
+        assert!((da.x - 10.0).abs() < 1e-4 && (db.x - 10.0).abs() < 1e-4 && ((da.y + db.y) * 0.5 - 20.0).abs() < 1e-4 && ((da.y - db.y).abs() - 0.8).abs() < 1e-4 && (dw - 0.8).abs() < 1e-4, "oval drill: {da:?} {db:?} w={dw}");
     }
     #[test] fn legacy_module_and_fp_text_expand_reference_and_value() {
         let legacy = b"(module \"R_0603\" (layer \"F.Cu\") (at 5 6) (fp_text reference \"R42\" (at 0 -1) (layer \"F.SilkS\") (effects (font (size 1 1)))) (fp_text value \"4k7\" (at 0 1) (layer \"F.Fab\") (effects (font (size 1 1)))) (fp_text user \"${REFERENCE}_${VALUE}\" (at 0 3) (layer \"F.SilkS\") (effects (font (size 1 1)))) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\")))";
