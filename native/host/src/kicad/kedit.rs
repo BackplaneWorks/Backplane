@@ -3076,7 +3076,13 @@ mod tests {
         }
         // KiCad refuses the named fill: the call says so (never the empty list instead)
         let mut f = fake(Some("RefillZones")); f.served = Some(crate::files::kicad::ipc::EMBEDDED); f.zones = Some(json!({"items": [{"id": {"value": "z1"}, "type": "ZT_COPPER"}]}));
-        assert!(go(&f, track).is_err()); assert_eq!(tail(&f), ["EndCommit", "GetItems", "RefillZones"], "refused: no save after it, no second fill"); assert!(f.log.lock().unwrap().iter().filter(|(t, _)| t == "RefillZones").all(|(_, m)| m["zones"] != json!([])));
+        let out = go(&f, track).unwrap();
+        assert_eq!(out["committed"], true);
+        assert_eq!(out["saved"], false);
+        assert_eq!(out["results"].as_array().unwrap().len(), 1);
+        assert!(out["refill_error"].as_str().unwrap().contains("AS_BAD_REQUEST"));
+        assert!(out.get("refill_timed_out").is_none());
+        assert_eq!(tail(&f), ["EndCommit", "GetItems", "RefillZones"], "refused: no save after it, no second fill"); assert!(f.log.lock().unwrap().iter().filter(|(t, _)| t == "RefillZones").all(|(_, m)| m["zones"] != json!([])));
     }
     #[test] fn a_refused_save_is_not_the_calls_error() {
         let f = fake(Some("SaveDocument"));
