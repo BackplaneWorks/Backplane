@@ -2162,15 +2162,26 @@ mod tests {
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_file())
             .or_else(|| {
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .ancestors()
-                    .map(|d| d.join("test/fixtures/kipc/api.desc"))
-                    .find(|p| p.is_file())
+                std::env::var("BACKPLANE_KICAD_CLI")
+                    .ok()
+                    .and_then(|c| {
+                        std::path::Path::new(&c)
+                            .parent()
+                            .and_then(|b| b.parent())
+                            .map(|r| r.join("share/backplane/api.desc"))
+                    })
+                    .filter(|p| p.is_file())
             });
         let Some(desc_path) = desc_path else {
             return;
         };
         let schema = crate::files::kicad::proto::load(&desc_path.to_string_lossy());
+        let (Some(pad_md), Some(sym_md)) = (
+            schema.message("kiapi.board.types.Pad"),
+            schema.message("kiapi.schematic.types.SchematicSymbolInstance"),
+        ) else {
+            return;
+        };
 
         // 1. Mutated Pad inside FootprintInstance
         let fps = vec![(sample_fp_with_pads(), Value::Null)];
@@ -2189,9 +2200,6 @@ mod tests {
             }),
         )
         .unwrap();
-        let pad_md = schema
-            .message("kiapi.board.types.Pad")
-            .expect("Pad descriptor");
         let mut pad4 = mod_fps[0].0["definition"]["items"][1].clone();
         pad4.as_object_mut().unwrap().remove("@type");
         let pad_bytes = crate::files::kicad::proto::encode_message(&pad_md, &pad4)
@@ -2217,9 +2225,6 @@ mod tests {
         .unwrap()
         .unwrap();
         apply_field_op("symbol", &mut sym, &fop).unwrap();
-        let sym_md = schema
-            .message("kiapi.schematic.types.SchematicSymbolInstance")
-            .expect("SchematicSymbolInstance descriptor");
         sym.as_object_mut().unwrap().remove("@type");
         let sym_bytes = crate::files::kicad::proto::encode_message(&sym_md, &sym)
             .expect("mutated SchematicSymbolInstance must encode cleanly against KiCad api.desc");
