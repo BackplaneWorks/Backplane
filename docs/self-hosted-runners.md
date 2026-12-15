@@ -2,7 +2,7 @@
 
 Backplane runs pre-merge gates locally (`scripts/land.sh`, `scripts/mac-build.sh`, `scripts/winbuild-kicad.sh`) and routes **release and nightly** builds (`release.yml`, `nightly.yml`) to opt-in self-hosted runners via repository variables.
 
-> **Security invariant (public repository):** Self-hosted runners **never** execute `pull_request` or `pull_request_target` jobs. Every runner installs `scripts/runner-guard.sh` (Linux/macOS) or `scripts/runner-guard.ps1` (Windows) as `ACTIONS_RUNNER_HOOK_JOB_STARTED`, which refuses every job except `nightly.yml` and `release.yml` from `main`, `release/*` (manual dispatch), or `v*` tags. This invariant is also enforced in CI by `test/ci/check_workflows_test.sh`.
+> **Security invariant (public repository):** A fork's pull request never runs on a self-hosted runner, and the runners on this page (release and nightly) take no pull request at all. Every runner installs `scripts/runner-guard.sh` (Linux/macOS) or `scripts/runner-guard.ps1` (Windows) as `ACTIONS_RUNNER_HOOK_JOB_STARTED`; without a `runner-guard.roles` file it refuses every job except `nightly.yml` and `release.yml` from `main`, `release/*` (manual dispatch), or `v*` tags. The CI fleet (`ci.yml` on our Linux, macOS and Windows machines, role `ci`) and the TestFlight signing runner are separate runners with their own setup scripts: see [ci.md](ci.md). The invariants are enforced in CI by `test/ci/check_workflows_test.sh` and `test/runner-guard.sh`.
 
 ## Runner Routing Matrix
 

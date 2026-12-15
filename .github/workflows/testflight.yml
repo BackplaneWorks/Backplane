@@ -1,0 +1,121 @@
+name: testflight
+# The iOS app to TestFlight by itself (docs/ci.md, "TestFlight"): when main changes the app's sources, on a release tag, or by hand. It runs on the
+# Mac's signing runner (scripts/runners/setup-macos.sh --role signing), which takes this workflow from main or a v* tag and nothing from a pull
+# request (scripts/runner-guard.sh); there is no pull_request trigger here and there must never be one.
+# Off until the repo variable TESTFLIGHT_RUNNER names that runner's label (backplane-signing); until then scripts/ios-testflight-auto.sh, started
+# by the machine that builds main, is what uploads. Both may be on: the Mac never uploads the same sources twice (scripts/ios-archive.sh).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/ios/**'
+      - 'i18n/**'
+      - 'scripts/ios-archive.sh'
+      - 'scripts/mobile/asc_builds.py'
+      - '.github/workflows/testflight.yml'
+    tags:
+      - 'v*'
+      - '!v*-nightly.*'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Upload even when these sources already went to TestFlight
+        type: boolean
+        default: false
+# one upload at a time, never cancelled half way; GitHub keeps only the newest waiting run, so a burst of merges is one upload of the last tip
+concurrency:
+  group: testflight
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  upload:
+    if: github.repository == 'BackplaneWorks/Backplane' && vars.TESTFLIGHT_RUNNER != ''
+    runs-on: [self-hosted, macos, arm64, "${{ vars.TESTFLIGHT_RUNNER }}"]
+    timeout-minutes: 120
+    steps:
+      # all of history without the files (the version comes from the release tags), then the files of this commit only
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          filter: blob:none
+          persist-credentials: false
+      # The signing material. Either the Mac has it (the keychain and ~/backplane-ios/signing.env, docs/ios-build.md: nothing secret leaves the
+      # Mac, and no secret is needed here), or the four secrets are set and a signing.env for this run alone is written from them. No value is
+      # ever printed, and the files are deleted in the last step whatever happens.
+      - name: signing
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_B64: ${{ secrets.ASC_KEY_P8_B64 }}
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'dev.backplane.mobile' }}
+        run: |
+          set -eu
+          set=0; for v in "$ASC_KEY_ID" "$ASC_ISSUER_ID" "$ASC_KEY_P8_B64" "$IOS_TEAM_ID"; do [ -z "$v" ] || set=$((set + 1)); done
+          case "$set" in
+            0) [ -f "$HOME/backplane-ios/signing.env" ] || { echo "::error::no signing: this Mac has no ~/backplane-ios/signing.env, and the secrets ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8_B64 and IOS_TEAM_ID are not set (docs/ci.md)"; exit 1; }
+               echo "signing: this Mac's own" ;;
+            4) umask 077; d="$RUNNER_TEMP/asc"; mkdir -p "$d"
+               printf '%s' "$ASC_KEY_P8_B64" | base64 -D > "$d/AuthKey.p8"
+               grep -q "PRIVATE KEY" "$d/AuthKey.p8" || { echo "::error::ASC_KEY_P8_B64 is not a base64 .p8 key"; exit 1; }
+               for v in "$ASC_KEY_ID" "$ASC_ISSUER_ID" "$IOS_TEAM_ID" "$BUNDLE_ID"; do
+                 case "$v" in *[!A-Za-z0-9._-]*) echo "::error::a signing value has a character outside A-Za-z0-9._-"; exit 1 ;; esac
+               done
+               printf 'TEAM_ID=%s\nBUNDLE_ID=%s\nASC_KEY_ID=%s\nASC_ISSUER_ID=%s\nASC_KEY_PATH=%s\n' "$IOS_TEAM_ID" "$BUNDLE_ID" "$ASC_KEY_ID" "$ASC_ISSUER_ID" "$d/AuthKey.p8" > "$d/signing.env"
+               echo "IOS_SIGNING_ENV=$d/signing.env" >> "$GITHUB_ENV"
+               echo "signing: from the repo's secrets, for this run only" ;;
+            *) echo "::error::set all four of ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8_B64, IOS_TEAM_ID, or none ($set are set)"; exit 1 ;;
+          esac
+      # archive, sign, upload (scripts/ios-archive.sh: it waits for the Mac's build lock, picks a build number above every build App Store
+      # Connect holds, and skips sources that already went up)
+      - name: archive and upload
+        id: up
+        env:
+          IOS_ARCHIVE_LOCAL: 1
+          IOS_ARCHIVE_FORCE: ${{ inputs.force && '1' || '0' }}
+          # a release tag is the version; on main it is the hub's (Cargo.toml and the release tags)
+          BACKPLANE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -euo pipefail
+          sh scripts/ios-archive.sh upload 2>&1 | tee "$RUNNER_TEMP/upload.txt"
+          line=$(grep -E '^version [0-9.]+, build number [0-9]+$' "$RUNNER_TEMP/upload.txt" | tail -1)
+          [ -n "$line" ] || { echo "::error::the upload did not say which build it made"; exit 1; }
+          v=${line#version }; v=${v%%,*}
+          { echo "version=$v"; echo "build=${line##* }"
+            echo "dsyms=$(sed -n 's/^dsyms //p' "$RUNNER_TEMP/upload.txt" | tail -1)"
+            if grep -q '^already uploaded' "$RUNNER_TEMP/upload.txt"; then echo "fresh=false"; else echo "fresh=true"; fi; } >> "$GITHUB_OUTPUT"
+      # the symbols of exactly this build, for a crash log read by hand (App Store Connect has them too: they went with the upload)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.up.outputs.dsyms != ''
+        with:
+          name: Backplane-${{ steps.up.outputs.version }}-${{ steps.up.outputs.build }}-dSYMs
+          path: ${{ steps.up.outputs.dsyms }}
+          retention-days: 90
+          compression-level: 0
+      # Apple processes a build for some minutes after it takes it; one it refuses fails this run, one still in the works does not
+      - name: wait for Apple
+        if: steps.up.outputs.fresh == 'true'
+        env:
+          IOS_ARCHIVE_LOCAL: 1
+          BUILD: ${{ steps.up.outputs.build }}
+          VERSION: ${{ steps.up.outputs.version }}
+        run: |
+          set -uo pipefail
+          sh scripts/ios-archive.sh builds --build "$BUILD" --wait 1800 | tail -1 | tee "$RUNNER_TEMP/apple.txt"; rc=${PIPESTATUS[0]}
+          case "$rc" in
+            0) echo "Backplane $VERSION ($BUILD) is in TestFlight" >> "$GITHUB_STEP_SUMMARY" ;;
+            3) echo "::warning::Backplane $VERSION ($BUILD) is uploaded; Apple had not finished processing it after 30 minutes"
+               echo "Backplane $VERSION ($BUILD) is uploaded; Apple is still processing it" >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "::error::Apple refused Backplane $VERSION ($BUILD), or could not be asked (exit $rc): $(cat "$RUNNER_TEMP/apple.txt")"; exit 1 ;;
+          esac
+      - name: nothing new
+        if: steps.up.outputs.fresh == 'false'
+        env:
+          BUILD: ${{ steps.up.outputs.build }}
+          VERSION: ${{ steps.up.outputs.version }}
+        run: echo "These sources are already in TestFlight as Backplane $VERSION ($BUILD); nothing was uploaded" >> "$GITHUB_STEP_SUMMARY"
+      - name: remove the run's signing files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/asc"

@@ -30,10 +30,15 @@ Run a release through `scripts/release-dispatch.sh dispatch` (a dry run) or `wat
 mini's runner, and the script brings each named machine up under its lock and stops it after. Check first with
 `gh api repos/BackplaneWorks/Backplane/actions/runners`; on 2026-11-19 all four runners were offline, as they are between releases.
 
-Pre-merge gates never run on these runners (the guards below refuse pull requests). They run as scripts on our machines: `scripts/land.sh` on the
+Pre-merge gates never run on these runners (the guards below refuse pull requests, and `ci.yml` from main too: a runner that builds what ships
+shares nothing with CI, [ci.md](ci.md)). The merge gate stays a script on our machines: `scripts/land.sh` on the
 desktop, `scripts/mac-build.sh` on the mini, `scripts/winbuild-kicad.sh` on bp-winbuild (AGENTS.md, "Builds and gates").
 
-## Every self-hosted runner refuses all but the release and the nightly
+## Every release runner refuses all but the release and the nightly
+
+A runner has roles (`runner-guard.roles` beside its guard). The runners on this page have `release` and `nightly`, which is also what a runner
+without a roles file has; the CI fleet (`ci`) and the Mac's signing runner (`release nightly testflight`) are in [ci.md](ci.md). The rules below
+are those two roles'.
 
 This repo is public. A fork's pull request runs its own copy of the workflows, so it can name any runner's label. The org is on GitHub Free, so runner
 groups can't be limited to workflows. Each runner therefore has a job-started hook (`ACTIONS_RUNNER_HOOK_JOB_STARTED` in its `.env`). The hook lives on the

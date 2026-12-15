@@ -1,0 +1,95 @@
+name: ci hub
+# One system's hub tests, called by ci.yml once per system: the suite is built once into a nextest archive, then its shards run side by side from
+# that archive, with no cross-system barrier. The caller says where it runs (scripts/ci-plan.py: our machine or GitHub's).
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: GitHub's image for this system (the job names keep it; also where it runs unless `runner` says otherwise)
+        type: string
+        required: true
+      runner:
+        description: The JSON list of our runner's labels, or empty for GitHub's image
+        type: string
+        default: ""
+      shards:
+        description: The shard numbers, a JSON list
+        type: string
+        default: "[1, 2, 3, 4]"
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 10
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: short
+jobs:
+  build:
+    name: hub build ${{ inputs.os }}
+    runs-on: ${{ fromJSON(inputs.runner || format('"{0}"', inputs.os)) }}
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.autocrlf false
+        if: runner.os == 'Windows'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
+        with:
+          workspaces: native/host
+          cache-key: hub-${{ inputs.os }}
+      - name: build test archive
+        working-directory: native/host
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/hub-archive"
+          if [ "$RUNNER_OS" = Windows ]; then
+            # Windows: bp-sh goes beside the test binaries (the hub runs every sh through it: src/bin/bp-sh.rs)
+            cargo build --locked --bin bp-sh
+            cp target/debug/bp-sh.exe "$RUNNER_TEMP/hub-archive/bp-sh.exe"
+          fi
+          ${BP_HEAVY:-} cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hub-tests-${{ inputs.os }}
+          path: ${{ runner.temp }}/hub-archive
+          retention-days: 1
+          compression-level: 0   # the archive is zstd already: zipping it again only costs time
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    name: hub ${{ inputs.os }} ${{ matrix.shard }}/${{ strategy.job-total }}
+    runs-on: ${{ fromJSON(inputs.runner || format('"{0}"', inputs.os)) }}
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf false
+        if: runner.os == 'Windows'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hub-tests-${{ inputs.os }}
+          path: ${{ runner.temp }}/hub-archive
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        with:
+          tool: nextest
+      - name: tests
+        working-directory: native/host
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: |
+          set -euo pipefail
+          more=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            mkdir -p target/debug
+            cp "$RUNNER_TEMP/hub-archive/bp-sh.exe" target/debug/bp-sh.exe
+            more=(--retries 1 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)")
+          fi
+          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition "hash:$SHARD" "${more[@]}"

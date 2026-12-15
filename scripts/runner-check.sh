@@ -35,7 +35,7 @@ for r in runners:
     print(f"  {r['name']:24s} status={r['status']:8s} busy={str(r['busy']):5s} labels=[{labels}]")
 PY
 
-echo "== 3. Runner routing variables (RELEASE_*_RUNNER / NIGHTLY_*_RUNNER) =="
+echo "== 3. Runner routing variables (CI_RUNNERS, TESTFLIGHT_RUNNER, RELEASE_*_RUNNER / NIGHTLY_*_RUNNER) =="
 if ! vars_json=$(gh variable list -R "$REPO" --json name,value 2>/dev/null); then
   vars_json='[]'
 fi
@@ -43,21 +43,36 @@ python3 - "$vars_json" "$runners_json" <<'PY'
 import json, sys
 vars_list = json.loads(sys.argv[1])
 runners = json.loads(sys.argv[2]).get("runners", [])
-online_labels = set()
-for r in runners:
-    if r.get("status") == "online":
-        for l in r.get("labels", []):
-            online_labels.add(l["name"])
-
-runner_vars = [v for v in vars_list if v["name"].endswith("_RUNNER")]
-if not runner_vars:
-    print("  (none set; all release/nightly jobs route to GitHub-hosted runners)")
+online = [{l["name"].lower() for l in r.get("labels", [])} for r in runners if r.get("status") == "online"]
+online_labels = set().union(*online) if online else set()
+# the CI fleet's labels, as scripts/ci-plan.py hands them out
+CI = {"linux": {"self-hosted", "linux", "x64", "backplane"}, "macos": {"self-hosted", "macos", "arm64", "backplane"},
+      "windows": {"self-hosted", "windows", "x64", "backplane"}}
 warn = False
-for v in runner_vars:
-    state = "ONLINE" if v["value"] in online_labels else "OFFLINE (WARNING: jobs will queue!)"
-    if state.startswith("OFFLINE"):
+values = {v["name"]: v["value"] for v in vars_list}
+shown = False
+for system in values.get("CI_RUNNERS", "").replace(",", " ").split():
+    shown = True
+    want = CI.get(system.lower())
+    up = want is not None and any(want <= have for have in online)
+    state = "ONLINE" if up else ("UNKNOWN SYSTEM" if want is None else "OFFLINE (WARNING: ci.yml jobs will queue unless CI_RUNNER_STATUS_TOKEN is set)")
+    warn = warn or not up
+    print(f"  {'CI_RUNNERS: ' + system:24s} [{state}]")
+for name, value in sorted(values.items()):
+    if not name.endswith("_RUNNER"):
+        continue
+    shown = True
+    up = value.lower() in online_labels
+    warn = warn or not up
+    print(f"  {name:24s} = {value:24s} [{'ONLINE' if up else 'OFFLINE (WARNING: jobs will queue!)'}]")
+if not shown:
+    print("  (none set; every job routes to GitHub-hosted runners)")
+# one runner, one tier: a CI runner (label backplane) that also carries a release or signing label would take both kinds of job
+for r in runners:
+    have = {l["name"].lower() for l in r.get("labels", [])}
+    if "backplane" in have and any(l == "backplane-signing" or l.startswith("bp-") for l in have):
+        print(f"  WARNING: runner {r['name']} carries both a CI label and a release/signing label: {sorted(have)}")
         warn = True
-    print(f"  {v['name']:24s} = {v['value']:24s} [{state}]")
 if warn:
     sys.exit(2)
 PY

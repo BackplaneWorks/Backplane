@@ -76,8 +76,23 @@ jobs:
               fi
             fi
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"; echo "go=$go" >> "$GITHUB_OUTPUT"; echo "platforms=$PLATFORMS" >> "$GITHUB_OUTPUT"
+          { echo "tag=$tag"; echo "go=$go"; echo "platforms=$PLATFORMS"; } >> "$GITHUB_OUTPUT"
           echo "nightly $tag of ${GITHUB_SHA:0:10} (platforms: $PLATFORMS; newest version taken: $top; last nightly: ${last:-none}; go: $go)"
+      # Before an hour of builds, not after: can this run's token push the tag it will publish under, and prune old ones? A tag ruleset on
+      # refs/tags/v* that does not exclude the nightly tags refuses both (#2224: a week of nightlies built and then failed at the push).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.t.outputs.go == 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/check-tag-ruleset.py
+          sparse-checkout-cone-mode: false
+      - name: the tag ruleset lets the nightly publish
+        if: steps.t.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.t.outputs.tag }}
+        run: python3 scripts/check-tag-ruleset.py --tag "$TAG"
   # (built by release.yml, whose "no developer profiling in a release or nightly" step refuses a hub or window built with feature dev-profile:
   # scripts/check-no-dev-profile.sh. Never add `--features dev-profile` or BACKPLANE_DEV_PROFILE here.)
   release:

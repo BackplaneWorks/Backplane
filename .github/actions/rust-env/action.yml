@@ -1,0 +1,82 @@
+name: Rust build environment
+description: >-
+  The Rust toolchain, its cache and the test runner, the same steps for every Rust job in ci.yml. On GitHub's machines the cache is
+  Swatinem/rust-cache (saved from main only). On ours (scripts/runners/setup-*) nothing is uploaded or downloaded: sccache and each crate's
+  target/ stay on the machine's disk (docs/ci.md).
+inputs:
+  workspaces:
+    description: The crate directories this job builds, one a line (native/host, native/gpui, native/guard)
+    required: true
+  cache-key:
+    description: The shared key of the hosted cache (jobs that build the same thing share one)
+    required: true
+  nextest:
+    description: Install cargo-nextest
+    default: "true"
+  mold:
+    description: On Linux, link with mold
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      with:
+        toolchain: stable
+    # GitHub's machines only: it makes mold the system linker with sudo, which our runners do not have (theirs is set up once, with the machine)
+    - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
+      if: inputs.mold == 'true' && runner.os == 'Linux' && runner.environment == 'github-hosted'
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: runner.environment == 'github-hosted'
+      with:
+        workspaces: ${{ inputs.workspaces }}
+        shared-key: ${{ inputs.cache-key }}
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+    # Our machines: BP_CI_CACHE (the runner's .env) is a directory that outlives the job. sccache shares compiled dependencies between the runners of
+    # one machine; each crate's target/ is a link into a directory of this runner's own, so the next job starts warm and two runners never wait on
+    # one cargo lock. The checkout is deleted after every job (scripts/runners/job-completed.sh): only these two caches carry over.
+    - name: local caches
+      if: runner.environment == 'self-hosted'
+      shell: bash
+      env:
+        WORKSPACES: ${{ inputs.workspaces }}
+      run: |
+        set -euo pipefail
+        if [ -z "${BP_CI_CACHE:-}" ]; then echo "::notice::this runner sets no BP_CI_CACHE: building cold (scripts/runners/setup-* sets it)"; exit 0; fi
+        if command -v sccache >/dev/null 2>&1; then
+          { echo "RUSTC_WRAPPER=sccache"; echo "SCCACHE_DIR=$BP_CI_CACHE/sccache"; } >> "$GITHUB_ENV"
+        fi
+        # Windows keeps target/ in the checkout: a junction there is followed by `git clean`, and sccache alone carries most of the build
+        [ "$RUNNER_OS" != Windows ] || exit 0
+        for w in $WORKSPACES; do
+          keep="$BP_CI_CACHE/target/$RUNNER_NAME/$w"
+          mkdir -p "$keep"; rm -rf "$w/target"; ln -s "$keep" "$w/target"
+          touch "$keep"   # the cleanup hook drops a target/ no job has used for a week
+        done
+        # the Mac is shared with scripts/mac-build.sh: a heavy step waits its turn on the same lock (${BP_HEAVY:-} before the command)
+        [ "$RUNNER_OS" != macOS ] || echo "BP_HEAVY=lockf -k /tmp/bp-mac-heavy.lockf" >> "$GITHUB_ENV"
+    - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+      if: inputs.nextest == 'true'
+      with:
+        tool: nextest
+    - name: enable lld-link
+      if: runner.os == 'Windows'
+      shell: bash
+      run: |
+        lld=""
+        if command -v lld-link >/dev/null 2>&1; then
+          lld=$(command -v lld-link)
+        else
+          for d in "/c/Program Files/LLVM/bin" /c/Program\ Files/Microsoft\ Visual\ Studio/*/*/VC/Tools/Llvm/x64/bin; do
+            if [ -x "$d/lld-link.exe" ]; then
+              echo "$d" >> "$GITHUB_PATH"
+              lld="$d/lld-link.exe"
+              break
+            fi
+          done
+        fi
+        if [ -n "$lld" ]; then
+          echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          echo "Windows linker: lld-link ($lld)"
+        else
+          echo "Windows linker: lld-link not found; falling back to MSVC link.exe"
+        fi

@@ -83,6 +83,7 @@ upload() {
 }
 
 if [ "$MODE" = now ]; then fetch; t=$(tip); [ -n "$t" ] || { echo "no $RM/$BR" >&2; exit 1; }
+  export IOS_ARCHIVE_FORCE=1   # changed or not, and whether or not these sources went up before (scripts/ios-archive.sh)
   upload "$t"; rc=$?; [ "$rc" = 0 ] || printf '%s\n' "$t" > "$BAD"; exit "$rc"; fi
 
 while :; do

@@ -198,6 +198,7 @@ archive)
   <key>teamID</key><string>$TEAM_ID</string>
   $style
   <key>manageAppVersionAndBuildNumber</key><false/>
+  <key>uploadSymbols</key><true/>
 </dict></plist>
 PLIST
   rm -rf build/export
