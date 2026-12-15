@@ -683,6 +683,82 @@ pub fn apply_pads_on_footprints(
     Ok((modified_fps, updated_rows))
 }
 
+/// Inspect KiCad's `UpdateItems` response (`updated_items`) after updating owning footprints for a
+/// pad `set`, matching the mutated `(ref, pad)` pairs back to KiCad's serialized pads and flagging
+/// any requested fields (`size`, `shape`, `teardrop`, `mask_margin`, `paste_margin`, `net`) that
+/// KiCad did not persist.
+pub fn extract_pad_readback(
+    updated_items: &[Value],
+    expected_rows: &[Value],
+    with: &Value,
+) -> (Vec<Value>, Vec<String>) {
+    let mut actual_map: std::collections::HashMap<(String, String), Value> =
+        std::collections::HashMap::new();
+    for entry in updated_items {
+        if entry["status"]["code"].as_str() == Some("ISC_DEFERRED") {
+            continue;
+        }
+        let item = &entry["item"];
+        if !item["definition"]["items"].is_array() {
+            continue;
+        }
+        for mut pr in pad_rows(item) {
+            let r = pr["ref"].as_str().unwrap_or("").to_string();
+            let p = pr["pad"].as_str().unwrap_or("").to_string();
+            if let Some(o) = pr.as_object_mut() {
+                o.remove("id");
+                if o.get("pin").and_then(Value::as_str) == Some("") {
+                    o.remove("pin");
+                }
+            }
+            actual_map.insert((r, p), pr);
+        }
+    }
+
+    let check_keys: Vec<&str> = with
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, _)| match k.as_str() {
+            "size" => Some("size"),
+            "shape" => Some("shape"),
+            "teardrop" => Some("teardrop"),
+            "mask_margin" | "solder_mask_margin" => Some("mask_margin"),
+            "paste_margin" | "solder_paste_margin" => Some("paste_margin"),
+            "net" => Some("net"),
+            _ => None,
+        })
+        .collect();
+
+    let mut out = Vec::with_capacity(expected_rows.len());
+    let mut warnings = Vec::new();
+    for exp in expected_rows {
+        let key = (
+            exp["ref"].as_str().unwrap_or("").to_string(),
+            exp["pad"].as_str().unwrap_or("").to_string(),
+        );
+        if let Some(act) = actual_map.get(&key) {
+            for &ck in &check_keys {
+                if let Some(want) = exp.get(ck) {
+                    let got = act.get(ck);
+                    if !got.is_some_and(|g| same(want, g)) {
+                        warnings.push(format!(
+                            "{}.{}: `{ck}` requested {want}, KiCad readback has {}",
+                            key.0,
+                            key.1,
+                            got.map(Value::to_string).unwrap_or_else(|| "none".into())
+                        ));
+                    }
+                }
+            }
+            out.push(act.clone());
+        } else {
+            out.push(exp.clone());
+        }
+    }
+    (out, warnings)
+}
+
 // ---- P1-3: Schematic symbol & footprint attributes -----------------------------------------
 
 /// Apply one attribute key (`dnp`, `in_bom`, `on_board`, `in_pos`, `in_sim`) to a raw
@@ -2100,5 +2176,146 @@ mod tests {
         let sym_bytes = super::super::proto::encode_message(&sym_md, &sym)
             .expect("mutated SchematicSymbolInstance must encode cleanly against KiCad api.desc");
         assert!(!sym_bytes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn kedit_run_end_to_end_pad_set_readback_symbol_attrs_and_field_placement() {
+        use std::sync::Mutex;
+
+        struct MockKiCad {
+            fps: Mutex<Vec<Value>>,
+            syms: Mutex<Vec<Value>>,
+            drop_mask_margin: bool,
+            log: Mutex<Vec<(String, Value)>>,
+        }
+        impl Call for MockKiCad {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                Box::pin(async move {
+                    let short = ty.rsplit('.').next().unwrap_or("");
+                    self.log.lock().unwrap().push((short.to_string(), msg.clone()));
+                    Ok(match short {
+                        "GetOpenDocuments" => json!({"documents": [{"type": msg["type"], "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}]}),
+                        "GetSchematicHierarchy" => json!({"top_level_sheets": [{"path": {"path": [{"value": "root"}], "path_human_readable": "/"}}]}),
+                        "GetItems" => match msg["types"][0].as_str().unwrap_or("") {
+                            "KOT_PCB_FOOTPRINT" => json!({"items": self.fps.lock().unwrap().clone()}),
+                            "KOT_SCH_SYMBOL" => json!({"items": self.syms.lock().unwrap().clone()}),
+                            _ => json!({"items": []}),
+                        },
+                        "BeginCommit" => json!({"id": {"value": "c1"}}),
+                        "UpdateItems" => {
+                            let mut out = Vec::new();
+                            for raw in msg["items"].as_array().into_iter().flatten() {
+                                let mut kept = raw.clone();
+                                if self.drop_mask_margin {
+                                    if let Some(items) = kept["definition"]["items"].as_array_mut() {
+                                        for it in items {
+                                            if let Some(front) = it["pad_stack"]["front_outer_layers"].as_object_mut() {
+                                                front.remove("solder_mask_settings");
+                                            }
+                                        }
+                                    }
+                                }
+                                let id = kept["id"].clone();
+                                if kept["@type"].as_str().is_some_and(|t| t.ends_with(".FootprintInstance")) {
+                                    for f in self.fps.lock().unwrap().iter_mut() {
+                                        if f["id"] == id { *f = kept.clone(); }
+                                    }
+                                } else {
+                                    for s in self.syms.lock().unwrap().iter_mut() {
+                                        if s["id"] == id { *s = kept.clone(); }
+                                    }
+                                }
+                                out.push(json!({"status": {"code": "ISC_OK"}, "item": kept}));
+                            }
+                            json!({"updated_items": out})
+                        }
+                        _ => json!({}),
+                    })
+                })
+            }
+        }
+
+        // 1. Board pad `set` updates owning footprint body, triggers RefillZones, and reads back cleanly.
+        let mock = MockKiCad {
+            fps: Mutex::new(vec![sample_fp_with_pads()]),
+            syms: Mutex::new(vec![]),
+            drop_mask_margin: false,
+            log: Mutex::new(vec![]),
+        };
+        let out = run(
+            &mock,
+            "/p/b.kicad_pcb",
+            &json!({
+                "ops": [
+                    {"set": "Q1.4", "size": [0.45, 0.8], "shape": "rect", "teardrop": true, "mask_margin": 0.06, "paste_margin": -0.02, "net": "GND"},
+                    {"find": "Q1.4"}
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["saved"], "/p/b.kicad_pcb");
+        assert!(out["results"][0].get("warnings").is_none(), "{out}");
+        assert_eq!(out["results"][0]["updated"][0]["size"], json!([0.45, 0.8]));
+        assert_eq!(out["results"][0]["updated"][0]["shape"], "rect");
+        assert_eq!(out["results"][0]["updated"][0]["teardrop"], true);
+        assert_eq!(out["results"][0]["updated"][0]["mask_margin"], 0.06);
+        assert_eq!(out["results"][0]["updated"][0]["net"], "GND");
+        assert_eq!(out["results"][1]["rows"][0]["net"], "GND");
+        let calls: Vec<String> = mock.log.lock().unwrap().iter().map(|(c, _)| c.clone()).collect();
+        assert!(calls.contains(&"RefillZones".to_string()), "{calls:?}");
+
+        // 2. When KiCad silently drops a requested pad property, readback surfaces a warning.
+        let mock_drop = MockKiCad {
+            fps: Mutex::new(vec![sample_fp_with_pads()]),
+            syms: Mutex::new(vec![]),
+            drop_mask_margin: true,
+            log: Mutex::new(vec![]),
+        };
+        let out_drop = run(
+            &mock_drop,
+            "/p/b.kicad_pcb",
+            &json!({"ops": [{"set": "Q1.4", "mask_margin": 0.06}]}),
+        )
+        .await
+        .unwrap();
+        let warns = out_drop["results"][0]["warnings"].as_array().expect("expected readback warning");
+        assert!(warns[0].as_str().unwrap().contains("mask_margin"), "{warns:?}");
+
+        // 3. Schematic symbol attrs + inline field placement + chained relative `move` in one batch.
+        let mock_sch = MockKiCad {
+            fps: Mutex::new(vec![]),
+            syms: Mutex::new(vec![sample_symbol()]),
+            drop_mask_margin: false,
+            log: Mutex::new(vec![]),
+        };
+        let out_sch = run(
+            &mock_sch,
+            "/p/b.kicad_sch",
+            &json!({
+                "ops": [
+                    {"set": "C5", "dnp": true, "in_bom": false, "on_board": false, "in_pos": false, "in_sim": false},
+                    {"set": {"ref": "C5", "field": "Value", "at": [105.0, 52.5], "rot": 90, "visible": false, "justify": "left top"}},
+                    {"move": {"ref": "C5", "field": "Value"}, "by": [2.54, 0.0]},
+                    {"find": {"kind": "symbol", "dnp": true, "in_bom": false, "on_board": false}}
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out_sch["saved"], "/p/b.kicad_sch");
+        assert_eq!(out_sch["results"][0]["updated"][0]["dnp"], true);
+        assert_eq!(out_sch["results"][0]["updated"][0]["in_bom"], false);
+        assert_eq!(out_sch["results"][0]["updated"][0]["on_board"], false);
+        assert_eq!(out_sch["results"][1]["updated"][0]["at"], json!([105.0, 52.5]));
+        assert_eq!(out_sch["results"][1]["updated"][0]["justify"], json!(["left", "top"]));
+        assert_eq!(out_sch["results"][2]["updated"][0]["at"], json!([107.54, 52.5]));
+        assert_eq!(out_sch["results"][3]["rows"].as_array().unwrap().len(), 1);
+        // Verify earlier `dnp: true` was NOT clobbered by the subsequent field ops!
+        let final_sym = &mock_sch.syms.lock().unwrap()[0];
+        assert_eq!(final_sym["attributes"]["do_not_populate"], true);
+        assert_eq!(final_sym["attributes"]["exclude_from_bill_of_materials"], true);
+        assert_eq!(final_sym["fields_autoplaced"], false);
+        assert_eq!(final_sym["value_field"]["visible"], false);
     }
 }
