@@ -369,7 +369,8 @@ impl Backplane {
         // The hub's display count excludes drawer children even when expanded.
         self.data["thread"]["historyTotal"] = window["total"].clone();
         let older = history::next_older("", window["older"].as_str().unwrap_or(""), window["hasMore"] == true, 0, &self.screens.pages_read);
-        let fresh = match self.data["thread"]["entries"].take() { Value::Array(a) => a, _ => vec![] };
+        let mut fresh = match self.data["thread"]["entries"].take() { Value::Array(a) => a, _ => vec![] };
+        fresh.retain(history::visible_row);
         // Reconcile outbox items whose `msg` id has already landed in the hub's picture (e.g. committed just before a restart).
         self.screens.unsent.ack_seen(&id, &fresh);
         let prev_id = crate::string(&prev, "id");

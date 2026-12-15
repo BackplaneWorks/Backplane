@@ -76,22 +76,31 @@ export async function browserTasks({ temp, context, origin, rpc, thread, canary,
   await testId('slash-menu').waitFor();
   const timeline = testId('timeline');
   await testId('composer-input').fill('mode:stream Browser');
-  let firstFrameAt;
-  socket.on('framereceived', ({payload}) => {
-    if (typeof payload !== 'string') return;
-    const frame = JSON.parse(payload);
-    if (frame.k === 'text' && frame.thread === thread && frame.append?.includes('Browser0')) firstFrameAt ??= performance.now();
+  // Record every visible version of the stand-in reply, independent of wire compression.
+  await timeline.evaluate(el => {
+    window.fixtureReplyTexts = [];
+    window.fixtureReplyObserver = new MutationObserver(() => {
+      for (const body of el.querySelectorAll('.bp-entry-body')) {
+        const text = body.textContent.trim();
+        if (text.startsWith('Browser0') && window.fixtureReplyTexts.at(-1) !== text) {
+          window.fixtureReplyTexts.push(text);
+        }
+      }
+    });
+    window.fixtureReplyObserver.observe(el, {subtree:true, childList:true, characterData:true});
   });
-  const partial = timeline.getByText('Browser0', {exact:true}).waitFor({timeout:10000}).then(() => performance.now());
   const sendAt = performance.now();
   await testId('composer-send').click();
   await timeline.getByText('mode:stream Browser', {exact:true}).waitFor();
   const echoMs = performance.now() - sendAt;
-  const displayedAt = await partial;
-  assert.ok(Number.isFinite(firstFrameAt), 'missing first text frame');
-  console.log(JSON.stringify({interactiveMs:Math.round(interactiveMs), sendToEchoMs:Math.round(echoMs),
-    firstFrameToVisibleMs:Math.round(displayedAt-firstFrameAt)}));
   await timeline.getByText(replyText, { exact: true }).waitFor();
+  const displayed = await timeline.evaluate(() => {
+    window.fixtureReplyObserver.disconnect();
+    return window.fixtureReplyTexts;
+  });
+  assert.deepEqual(displayed, [replyText]);
+  console.log(JSON.stringify({interactiveMs:Math.round(interactiveMs), sendToEchoMs:Math.round(echoMs),
+    sendToReplyMs:Math.round(performance.now()-sendAt)}));
   await screenshot(page, 'paired-chat');
 
   if (nativeShot) await nativeShot('native-chat');
@@ -171,7 +180,12 @@ export async function browserTasks({ temp, context, origin, rpc, thread, canary,
       assert.equal((await call('viewer.files', {thread})).result.hasGerbers, true);
       await moveFixtureGerbers();
       assert.equal((await call('viewer.files', {thread})).result.hasGerbers, false);
-      assert.equal((await call('viewer.rail', {thread})).result.has.gerbers, false);
+      // A cached rail read starts the background rescan and returns the previous result.
+      const deadline = performance.now() + 5000;
+      while ((await call('viewer.rail', {thread})).result.has.gerbers !== false) {
+        assert.ok(performance.now() < deadline, 'rail still advertises the moved Gerbers');
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
       const watch = await call('viewer.watch', {thread, kind:'gerbers'});
       assert.equal(watch.ok, false);
       assert.match(JSON.stringify(watch.error), /no Gerbers in this project/i);

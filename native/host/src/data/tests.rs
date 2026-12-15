@@ -95,7 +95,7 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     let r = ask(&mut ws, 5, "threads.list", json!({"project":"p2"})).await; assert_eq!(r["result"]["threads"][0]["id"], "t3", "t3 is listed on its project, not lost");
     let r = ask(&mut ws, 6, "nope", json!({})).await; assert_eq!(r["ok"], false);
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_entries_newest_page_first_with_asks_and_the_live_reply() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_entries_newest_page_first_with_asks_but_no_partial_reply() {
     let (hub, port) = up("entries").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
     let r = ask(&mut ws, 1, "thread.entries", json!({"thread":"t1","limit":2})).await; let e = r["result"]["entries"].as_array().unwrap();
     let kinds: Vec<&str> = e.iter().map(|x| x["kind"].as_str().unwrap()).collect();
@@ -105,10 +105,15 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     let cursor = r["result"]["next"].as_str().unwrap().to_string();
     let r = ask(&mut ws, 2, "thread.entries", json!({"thread":"t1","before":cursor})).await; let e = r["result"]["entries"].as_array().unwrap();
     assert_eq!((e.len(), e[0]["kind"].as_str(), e[0]["text"].as_str()), (1, Some("user"), Some("hello there"))); assert!(r["result"]["next"].is_null());
-    // a late joiner gets the reply so far, marked live
+    // Reconnect while text is in flight. Neither the page nor the hashed open may include it.
     hub.live_delta("t1", "partial text").await.unwrap();
-    let r = ask(&mut ws, 3, "thread.entries", json!({"thread":"t1"})).await; let last = r["result"]["entries"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!((last["id"].as_str(), last["live"].as_bool(), last["text"].as_str()), (Some("live:t1"), Some(true), Some("partial text")));
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    for (id, method) in [(3, "thread.entries"), (5, "thread.open")] {
+        let r = ask(&mut ws, id, method, json!({"thread":"t1"})).await;
+        let entries = r["result"]["entries"].as_array().unwrap();
+        assert_eq!(entries.last().unwrap()["kind"], "ask");
+        assert!(!r.to_string().contains("partial text"));
+    }
     assert_eq!(ask(&mut ws, 4, "thread.entries", json!({"thread":"nope"})).await["ok"], false);
 }
 /// A phone's new thread is made as the desktop's +: its env follows the thread.env setting (a worktree in a git project), or the one it names.
@@ -346,7 +351,7 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     let e = user_entry("u", &nested, 1);
     assert_eq!(e["text"], block); assert_eq!(e["replyTo"]["id"], "outer");
 }
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_subscriptions_push_entries_text_turns_and_list_changes() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_subscriptions_push_completed_entries_turns_and_list_changes() {
     let (hub, port) = up("subs").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
     let lists = ask(&mut ws, 1, "subscribe", json!({"topic":"lists"})).await["result"]["sub"].as_u64().unwrap();
     let thr = ask(&mut ws, 2, "subscribe", json!({"topic":"thread","thread":"t1"})).await["result"]["sub"].as_u64().unwrap();
@@ -355,15 +360,33 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     let mut got = vec![]; for _ in 0..2 { got.push(next(&mut ws).await) }
     assert!(got.iter().any(|v| v["k"] == "turn" && v["sub"] == thr && v["state"] == "working"), "{got:?}");
     assert!(got.iter().any(|v| v["k"] == "thread" && v["sub"] == lists && v["thread"]["state"] == "asking"), "an open ask outranks a running turn: {got:?}");
-    // streamed text: the live entry first, then the appends, then the final entry replaces it
-    hub.live_delta("t1", "Hel").await.unwrap(); hub.live_delta("t1", "lo").await.unwrap();
-    async fn kind(ws: &mut Ws, k: &str) -> Value { loop { let v = next(ws).await; if v["k"] == k { return v } } } // (the thread's own state pushes come between)
-    let a = kind(&mut ws, "entry").await; assert_eq!((a["k"].as_str(), a["entry"]["id"].as_str(), a["entry"]["live"].as_bool()), (Some("entry"), Some("live:t1"), Some(true)), "{a}");
-    let t1 = kind(&mut ws, "text").await; let t2 = kind(&mut ws, "text").await; assert_eq!((t1["k"].as_str(), t1["append"].as_str(), t2["append"].as_str()), (Some("text"), Some("Hel"), Some("lo")));
+    // A completed block can precede a tool, even while the next block is streaming.
+    hub.live_delta("t1", "Hel").await.unwrap();
     hub.live_end("t1").await.unwrap();
+    hub.live_delta("t1", "Unfinished").await.unwrap();
     hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"m9","role":"assistant","text":"Hello","at":1700000101})).await.unwrap();
-    let f = loop { let v = next(&mut ws).await; if v["k"] == "entry" { break v } };
-    assert_eq!((f["entry"]["id"].as_str(), f["entry"]["replaces"].as_str(), f["entry"]["live"].is_null()), (Some("m9"), Some("live:t1"), true), "{f}");
+    hub.commit(&json!({"$":"ActivityLogged","thread":"t1","act":"a9","tone":"tool","kind":"Bash","summary":"pwd","at":1700000102})).await.unwrap();
+    async fn posted(ws: &mut Ws) -> Value {
+        loop {
+            let v = next(ws).await;
+            assert_ne!(v["k"], "text", "{v}");
+            if v["k"] == "entry" {
+                assert!(v["entry"]["live"].is_null() && v["entry"]["replaces"].is_null(), "{v}");
+                return v["entry"].clone()
+            }
+        }
+    }
+    let first = posted(&mut ws).await;
+    assert_eq!((&first["id"], &first["text"]), (&json!("m9"), &json!("Hello")));
+    assert_eq!(posted(&mut ws).await["kind"], "tool");
+    hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"m11","role":"assistant","text":"All done","at":1700000103})).await.unwrap();
+    hub.live_end("t1").await.unwrap();
+    assert_eq!(posted(&mut ws).await["text"], "All done");
+    let mut fresh = open(port, "&enc=json").await; next(&mut fresh).await;
+    let page = ask(&mut fresh, 1, "thread.open", json!({"thread":"t1"})).await;
+    let ids: Vec<_> = page["result"]["entries"].as_array().unwrap().iter()
+        .filter(|e| e["kind"] != "ask").map(|e| s(e,"id")).collect();
+    assert_eq!(ids, ["m1", "m2", "a1", "m9", "a9", "m11"]);
     // a new thread and a project reach the lists subscription
     hub.commit(&json!({"$":"ThreadCreated","id":"t9","project":"p2","title":"Brand new","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000200})).await.unwrap();
     let n = loop { let v = next(&mut ws).await; if v["k"] == "thread" && v["thread"]["id"] == "t9" { break v } }; assert_eq!(n["sub"], lists);
@@ -984,19 +1007,14 @@ impl RpcHandler for FakeStar {
     assert_eq!((push["thread"].as_str(), push["sub"].as_u64()), (Some("L1~ta"), sub["result"]["sub"].as_u64()));
 }
 
-/// A reply cut by a message: its final message replaces its own stream's entry even when it comes after the next reply began streaming, so the new reply's
-/// first words stay (they were lost before: the final message replaced the one shared `live:<thread>` entry).
-#[test] fn data_a_cut_replys_final_message_replaces_its_own_stream_not_the_next() {
-    use super::Streams;
-    let mut l = Streams::default();
-    assert_eq!(l.delta(), (0, true)); assert_eq!(l.delta(), (0, false)); // the first reply streams
-    l.end(); // it is cut: its end comes in order with the deltas
-    assert_eq!(l.delta(), (1, true), "the next reply has an entry of its own"); assert_eq!(Streams::id("t", 1), "live:t.1");
-    assert_eq!(l.finished(), Some(0), "the first reply's final message, late, replaces the first stream");
-    assert_eq!(l.delta(), (1, false)); l.end(); assert_eq!(l.finished(), Some(1));
-    // a final message before its stream's end: it replaces the open stream, and that end closes nothing else
-    assert_eq!(l.delta(), (2, true)); assert_eq!(l.finished(), Some(2)); l.end(); assert_eq!(l.delta(), (3, true)); assert_eq!(l.finished(), Some(3));
-    assert_eq!(Streams::default().finished(), None, "a final message with no stream replaces nothing");
+#[test] fn data_never_forwards_raw_agent_text_even_for_remote_threads() {
+    let mut subs = Subs::default();
+    for th in ["t1", "L1~ta"] {
+        subs.subs.push((1, Topic::Thread(th.into())));
+        assert!(live_pushes(&json!({"t":"delta","thread":th,"text":"half"}), &subs).is_empty());
+        assert!(live_pushes(&json!({"t":"delta_end","thread":th}), &subs).is_empty());
+        assert_eq!(live_pushes(&json!({"t":"queue","thread":th}), &subs).len(), 1);
+    }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_improvements_lists_the_projects_and_remembers_the_choice() {
     let roots = crate::plat::tmp::dir("improve-roots"); let (a, b) = (roots.join("alpha"), roots.join("beta"));
@@ -1734,6 +1752,7 @@ async fn viewer_layout_over_a_socket_is_per_device_pushed_and_refuses_in_code_ke
     let plain = ask(&mut ws, 2, "thread.entries", json!({"thread":"t1"})).await;
     assert_eq!(ids, plain["result"]["entries"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(), "the same page thread.entries reads");
     let mut held = serde_json::Map::new(); have_of(c, &mut held);
+    h.live_delta("t1", "still writing").await.unwrap();
     let warm = ask(&mut ws, 3, "thread.open", json!({"thread":"t1","have":held})).await; let w = &warm["result"];
     assert_eq!(w["entries"], json!([]), "{w}"); for k in ["thread", "ids", "work", "queue", "buy", "rail", "next"] { assert!(w.get(k).is_none(), "held and unchanged: no {k}: {w}") }
     assert!(warm.to_string().len() < 500, "a warm open is small: {} B", warm.to_string().len());
@@ -2596,26 +2615,23 @@ async fn unrelated_thread_deltas_bench() {
 }
 
 #[tokio::test]
-async fn data_list_keeps_thread_updates_and_finishes_unwatched_streams() {
+async fn data_list_keeps_thread_updates_and_each_subscriber_gets_one_post() {
     let (hub, _) = up("delta-targets").await;
     let mut subs = Subs::default();
     subs.subs.push((1, Topic::Lists));
     let msg = json!({"$":"MessagePosted","thread":"t1","msg":"m2","role":"assistant","text":"hello","at":1700000012}).to_string();
-    let stream = subs.live.entry("t1".into()).or_default();
-    stream.delta();
-    stream.end();
     let frames = deltas(&hub, 0, std::slice::from_ref(&msg), &mut subs).await;
     assert!(frames.iter().any(|f| f["k"] == "thread" && f["thread"]["id"] == "t1" && f["sub"] == 1));
     assert!(!frames.iter().any(|f| f["k"] == "entry"));
     subs.subs.push((2, Topic::Thread("t1".into())));
     subs.subs.push((3, Topic::Thread("t1".into())));
-    subs.live.get_mut("t1").unwrap().delta();
     let frames = deltas(&hub, 0, &[msg], &mut subs).await;
     let entries: Vec<_> = frames.iter().filter(|f| f["k"] == "entry").collect();
     assert_eq!(entries.len(), 2);
     for (i, f) in entries.iter().enumerate() {
         assert_eq!(f["sub"], i + 2);
-        assert_eq!(f["entry"]["replaces"], "live:t1.1");
+        assert_eq!(f["entry"]["text"], "hello");
+        assert!(f["entry"]["replaces"].is_null());
     }
 }
 

@@ -239,30 +239,9 @@ pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
 /// hub_frames_cbor: every frame the hub sends is binary (opcode 2, final): CBOR, never text.
 pub fn pack(_c: &Conn, v: &Value) -> Message { Message::Binary(cbor::encode(v).into()) }
 
-/// A view is told of streamed text alone at most this often: a reply reads as written at ten steps a second, and each step costs the hub a picture and the client a frame.
-pub const LIVE_EVERY: Duration = Duration::from_millis(100);
-#[derive(Debug, PartialEq)]
-pub enum Tell { Now, In(Duration), No }
-/// Whether a view whose revision is current is told (`view.changed`) because the reply being streamed in the thread it shows moved: `seen` is the
-/// text it was last given or told about, `(thread, len)` the text now, `since` the time since it was last told of text alone.
-/// Only the view showing the thread hears of it: a stream in another thread changes nothing this one draws.
-pub fn live_notice(seen: &(String, usize), thread: &str, len: usize, since: Duration) -> Tell { live_notice_every(seen, thread, len, since, LIVE_EVERY) }
-/// How long a view is left alone between two notices of streamed text alone, from what its last picture cost the hub: `LIVE_EVERY`, or `LIVE_SHARE` times
-/// that cost when it is more. A picture carries the whole reply so far, so it costs more as the reply grows, and more again on a busy machine: the steps then
-/// come further apart and the hub spends at most one part in `LIVE_SHARE` of its time on a reply being read, however long the reply and however slow the machine.
-pub const LIVE_SHARE: u32 = 8;
-pub const LIVE_SLOWEST: Duration = Duration::from_secs(2);
-pub fn live_gap(cost: Duration) -> Duration { (cost * LIVE_SHARE).clamp(LIVE_EVERY, LIVE_SLOWEST) }
 /// Coalescing window for `view.changed` notices after a log/view change: 50 ms when pictures are cheap,
 /// scaling up with the last picture's cost (capped at 500 ms) so heavy rooms/views do not starve clicks or GPU frames.
 pub fn change_gap(cost: Duration) -> Duration { cost.clamp(Duration::from_millis(50), Duration::from_millis(500)) }
-pub fn live_notice_every(seen: &(String, usize), thread: &str, len: usize, since: Duration, every: Duration) -> Tell {
-    if thread.is_empty() || (seen.0 == thread && seen.1 == len) { return Tell::No }
-    // a view that just came to this thread and has seen none of its text: nothing to tell while there is none
-    if seen.0 != thread && len == 0 { return Tell::No }
-    if since >= every { Tell::Now } else { Tell::In(every - since) }
-}
-
 /// A view stream with no credential of its own (tests, no pairing registry installed). Fails closed once one is.
 pub async fn socket(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool) -> Result<()> {
     socket_inner(hub, s, cbor_wanted, String::new(), false, None).await
@@ -289,9 +268,6 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
     let mut changes = hub.changed.subscribe();
     let mut beat = tokio::time::interval(Duration::from_millis(15000)); beat.tick().await;
     let mut due: Option<tokio::time::Instant> = None;
-    // the streamed text this view was last given or told about (its thread, how many bytes), and when it was last told of text alone
-    let (mut live, mut live_at): ((String, usize), tokio::time::Instant) = (Default::default(), tokio::time::Instant::now());
-    // what the view's last picture cost the hub: it sets how far apart the notices of streamed text come (`live_gap`)
     let mut cost = Duration::ZERO;
     // the highest revision we already notified this connection about since its last `view.*` reply: avoids spamming duplicate `view.changed` frames while a client has not yet fetched `view.update`
     let mut notified_rev: u64 = 0;
@@ -302,11 +278,10 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                 let m = m?;
                 if matches!(m, Message::Close(_)) { return Ok(()) }
                 let v = match decode(&m) { None => continue, Some(Err(reply)) => { tx.send(pack(&conn, &reply)).await?; continue } Some(Ok(v)) => v };
-                // a view request's picture carries the streamed text as it is now: read before the request, so text that comes while it is answered is still news
-                let lens = v.get("m").and_then(Value::as_str).filter(|m| m.starts_with("view.")).map(|_| hub.live_lens());
+                let view_request = v.get("m").and_then(Value::as_str).is_some_and(|m| m.starts_with("view."));
                 let asked = std::time::Instant::now();
                 for f in hub.request(&mut conn, &v).await { tx.send(pack(&conn, &f)).await?; }
-                if lens.is_some() { cost = asked.elapsed(); notified_rev = conn.lastrev; due = None; }
+                if view_request { cost = asked.elapsed(); notified_rev = conn.lastrev; due = None; }
                 else if !conn.view_id.is_empty() {
                     // A client's own mutating RPC (turn.start, bots.say, bots.post...) already committed: tell its open view right away instead of waiting `change_gap(cost)`.
                     let rev = hub.revision().await;
@@ -316,25 +291,13 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                         due = None;
                     }
                 }
-                if let Some(lens) = lens { let th = crate::session::shown_thread(conn.client, &conn.target); let n = lens.iter().find(|(t, _)| *t == th).map_or(0, |x| x.1); live = (th, n); }
             }
             n = changes.recv() => { match n { Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => if due.is_none() && !conn.view_id.is_empty() { due = Some(tokio::time::Instant::now() + change_gap(cost)) }, Err(_) => return Ok(()) } }
             _ = async { match due { Some(t) => tokio::time::sleep_until(t).await, None => std::future::pending().await } } => {
                 due = None; let rev = hub.revision().await;
-                if rev != conn.lastrev {
-                    if notified_rev <= conn.lastrev {
-                        tx.send(pack(&conn, &hub.notice(&conn, rev))).await?;
-                        notified_rev = rev;
-                    }
-                }
-                else {
-                    // streamed text is no log line, so the revision stands still while a reply is written: the view showing that thread is told as its text grows
-                    let th = crate::session::shown_thread(conn.client, &conn.target); let n = hub.live_text_len(&th); let now = tokio::time::Instant::now();
-                    match live_notice_every(&live, &th, n, now.saturating_duration_since(live_at), live_gap(cost)) {
-                        Tell::Now => { tx.send(pack(&conn, &hub.notice(&conn, rev))).await?; live = (th, n); live_at = now; }
-                        Tell::In(wait) => due = Some(now + wait),
-                        Tell::No => {}
-                    }
+                if rev != conn.lastrev && notified_rev <= conn.lastrev {
+                    tx.send(pack(&conn, &hub.notice(&conn, rev))).await?;
+                    notified_rev = rev;
                 }
             }
             f = outbox.recv() => { let Some(f) = f else { return Ok(()) }; tx.send(match f { hub::Out::Value(v) => pack(&conn, &v), hub::Out::Raw(b) => Message::Binary(b.into()), hub::Out::Close => return Ok(()) }).await?; }

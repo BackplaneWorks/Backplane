@@ -5,7 +5,7 @@ set -eu
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); MAIN=${MAIN:-$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")}; M=${M:-$MAIN/build/gpui/mac-ssh}; [ -x "$M" ] || M=ssh; D=bp-fold-check
 # DataModels.swift names types of these other pure (Foundation-only) files: they compile with it, nothing of the app's UI or socket does.
 # The sidebar's sections (DataSections.swift) sit beside their SwiftUI views, so stubs.swift stands in for the one type DataModels decodes.
-SRC="DataModels Copyable DataFold TermModels Outbox ThreadGroups Tr TrCatalog"
+SRC="DataModels FileFetch WireJSON Copyable DataFold TermModels Outbox ThreadGroups Tr TrCatalog"
 $M hs-mac-mini "rm -rf $D && mkdir -p $D"; trap '$M hs-mac-mini "rm -rf $D"' EXIT
 RSYNC_RSH=$M rsync -a $(for f in $SRC; do for d in Backplane Shared; do [ -f "$ROOT/mobile/ios/$d/$f.swift" ] && printf '%s ' "$ROOT/mobile/ios/$d/$f.swift"; done; done) $ROOT/test/mobile/fold_labels.json $ROOT/test/mobile/thought_lines.json hs-mac-mini:$D/
 $M hs-mac-mini "cd $D && cat > stubs.swift" <<'SW'
@@ -31,6 +31,14 @@ let rows = DataFold.rows([t("1"), t("2"), u, t("3")], running: true)
 if rows.map(\.id) != ["fold:1", "u", "fold:3"] { print("rows", rows.map(\.id)); bad += 1 }
 if case .fold(let f) = rows[0], f.live { print("an earlier run is not live"); bad += 1 }
 if case .fold(let f) = rows[2], !f.live { print("the last run of a running turn is live"); bad += 1 }
+let partials = DataFold.rows([
+    DEntry(id: "live:t:42:stopped", kind: "assistant", text: "Stopped", at: 1),
+    t("1"),
+    DEntry(id: "live:t.1", kind: "assistant", text: "Cached", at: 2),
+    DEntry(id: "tmp", kind: "assistant", text: "Writing", at: 3, live: true)
+], running: true)
+if partials.map(\.id) != ["live:t:42:stopped", "fold:1"] { print("partial replies", partials); bad += 1 }
+if case .fold(let f)? = partials.last, !f.live { print("partial hid the running tool"); bad += 1 }
 // a shut thought's line (#1325), held to the desktop's table
 struct Line: Decodable { var text: String; var line: String }
 for l in try JSONDecoder().decode([Line].self, from: Data(contentsOf: URL(fileURLWithPath: "thought_lines.json"))) where DataFold.thoughtLine(l.text) != l.line { print("thought want \(l.line) got \(DataFold.thoughtLine(l.text))"); bad += 1 }

@@ -48,7 +48,12 @@ enum DataFold {
 
     /// `running`: the thread's turn runs, so a run at the very end of the thread is still growing.
     static func rows(_ all: [DEntry], running: Bool) -> [DRow] {
-        let entries = all.filter { !$0.agentOnly }   // the hub's note to the agent is not the person's to read
+        // Older snapshots cleared the live flag but kept the synthetic ID.
+        // A :stopped message was committed when the turn was interrupted.
+        let entries = all.filter { e in
+            let partial = e.kind == "assistant" && (e.live || (e.id.hasPrefix("live:") && !e.id.hasSuffix(":stopped")))
+            return !e.agentOnly && !partial
+        }
         var out: [DRow] = []; var i = 0
         while i < entries.count {
             guard folds(entries[i]) else { out.append(.entry(entries[i])); i += 1; continue }

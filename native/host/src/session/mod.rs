@@ -270,9 +270,6 @@ fn policy_error(pol: &Value) -> Option<&'static str> {
 /// view.page history pages and every other request do not).
 fn acknowledges(method: &str, mirror: bool) -> bool { method == "view.open" && !mirror }
 
-/// The thread whose conversation a connection's view shows ("" when it shows none): the one whose streamed text its picture carries.
-pub(crate) fn shown_thread(client: u64, target: &Value) -> String { actor::shown_thread(client, target) }
-
 static SUB_LOG_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, (usize, Value)>>> = std::sync::Mutex::new(None);
 static SUB_LOG_HOST: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
 
@@ -420,11 +417,9 @@ impl Hub {
         } else {
             None
         };
-        // the reply the agent is streaming now (Hub::live_delta), drawn in place of "Working" until its message lands
         // the person's messages the hub took and the thread's agent has not logged yet, on the newest page only (present/thread.rs)
         if let (Some(th), true, 0) = (shown.as_deref(), has_page, before) { let inc = self.incoming(th); if !inc.is_empty() { if let Some(o) = params.as_object_mut() {
             o.insert("incoming".into(), Value::Array(inc.into_iter().map(|(id, text, at)| json!({"id": id, "text": text, "at": at})).collect())); } } }
-        if let (Some(th), true) = (shown.as_deref(), has_page) { let t = self.live_text(th); if !t.is_empty() { if let Some(o) = params.as_object_mut() { o.insert("liveText".into(), Value::String(t)); } } }
         // the thread's subagent log, for the Subagents panel's rows and their drill-down (present/panels.rs `subs_at`)
         let has_sub_log = sub_log_ready.is_some();
         if let (Some(_th), true) = (shown.as_deref(), has_page) {

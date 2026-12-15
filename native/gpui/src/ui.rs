@@ -434,13 +434,6 @@ fn reply_chip(cx: &mut Context<Backplane>, light: bool, replying: &Value) -> Opt
             .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("reply-drop".into(), String::new())); cx.notify(); }))).into_any_element())
 }
 
-// Compare the first 60 Unicode scalars without allocating a prefix on every row.
-fn matches_stream(text: &str, streamed: &str) -> bool {
-    let streamed = streamed.trim();
-    let end = streamed.char_indices().nth(60).map_or(streamed.len(), |(i, _)| i);
-    text.trim_start().starts_with(&streamed[..end])
-}
-
 /// Copy and Reply under a message (a reply puts its first line over the composer and the whole text ahead of what is sent, for the agent).
 fn msg_tools(cx: &mut Context<Backplane>, light: bool, id: &str, text: &str, del: Option<AnyElement>) -> Div {
     let c = |n: &str| theme::color(light, n);
@@ -658,8 +651,6 @@ impl Backplane {
         let kind = e["kind"].as_str().unwrap_or("");
         let text = e["text"].as_str().unwrap_or_default();
         let stamp = string(e, "stamp");
-        // a reply whose stream was on screen takes the streamed row's place as it is: no fade, no slide
-        let was_streamed = kind == "assistant" && !id.starts_with('@') && !self.screens.streamed.is_empty() && matches_stream(text, &self.screens.streamed);
         let allow_rel = {
             let pid = self.data["thread"]["project"]["id"].as_str().unwrap_or_default();
             !pid.is_empty() && pid != "chats" && pid != "scratch" && self.data["bot"]["kind"].as_str().unwrap_or("").is_empty()
@@ -770,9 +761,8 @@ impl Backplane {
             }
             // a mailroom push card (screens/mailpush.rs): a row of the conversation's column like any other, so it is as wide as the replies around it
             "assistant" if e["push"].is_object() => {
-                let streaming = e["streaming"] == true;
-                let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, streaming, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
-                let tools = if streaming { div().into_any_element() } else { msg_tools(cx, light, &id, text, del).into_any_element() };
+                let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, false, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
+                let tools = msg_tools(cx, light, &id, text, del).into_any_element();
                 let mut rich = crate::screens::mailpush::Rich { reg: &reg, parsed: &mut self.screens.parsed, images: &self.screens.images, target: self.screens.attacher.target.as_ref() };
                 crate::screens::mailpush::card(cx, light, &mut rich, e, &id, &stamp, tools)
             }
@@ -783,10 +773,8 @@ impl Backplane {
                     _ => { col = col.child(crate::screens::timeline::user_text_scoped(&reg, light, text, &[], allow_rel)); }
                 }
                 if let Some(im) = crate::screens::timeline::images(cx, light, &e["images"], &id, self.screens.attacher.target.as_ref(), &self.screens.images) { col = col.child(im); }
-                // the reply being streamed: no Copy/Reply until its message lands
-                let streaming = e["streaming"] == true; if streaming { text.clone_into(&mut self.screens.streamed); }
-                let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, streaming, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
-                let tools = if streaming { div() } else { msg_tools(cx, light, &id, text, del) };
+                let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, false, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
+                let tools = msg_tools(cx, light, &id, text, del);
                 // s04: a reply inside a turn has no stamp of its own; its time (`hover`) shows while the pointer is on it
                 let hover = string(e, "hover"); let group = SharedString::from(format!("msg-{id}"));
                 // (after Copy and Reply, so the hidden time leaves no gap in front of them)
@@ -794,7 +782,7 @@ impl Backplane {
                 // (the stamp, "Finished 03:55 · 46s", is selectable as the reply above it is)
                 let foot = if stamp.is_empty() && !hover.is_empty() { foot.child(tools).child(div().invisible().group_hover(group.clone(), |s| s.visible()).child(crate::i18n::trs(&hover))) }
                     else { foot.child(if stamp.is_empty() { div().into_any_element() } else { crate::screens::timeline::line_text(&reg, light, crate::i18n::trs(&stamp), "") }).child(tools) };
-                col.group(group).when(!streaming, |d| d.child(foot)).into_any_element()
+                col.group(group).child(foot).into_any_element()
             }
             "incoming" => {
                 let cat = string(e, "category");
@@ -898,7 +886,7 @@ impl Backplane {
         let settled = self.screens.shown_at.elapsed().as_millis() > 800;
         // born: when the row came in with a picture (glue.rs timeline_picture), not when it was first drawn: a row scrolled to for the first time,
         // or drawn after a page re-laid the list, did not just arrive (Nov 10: the newest rows faded in again on opening Bub)
-        let fresh = settled && ei + 3 >= len && self.screens.born.get(&id).map_or(false, |t| t.elapsed().as_millis() < 260) && !was_streamed;
+        let fresh = settled && ei + 3 >= len && self.screens.born.get(&id).map_or(false, |t| t.elapsed().as_millis() < 260);
         let inner: AnyElement = if fresh {
             inner.with_animation(SharedString::from(format!("arrive-{id}")), Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_out_quint()),
                 |el, d| el.opacity(d).mt(px(10. * (1. - d)))).into_any_element()
@@ -2350,16 +2338,6 @@ fn emit_rail_inventory_if_changed(started: std::time::Instant, data: &Value, can
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn streamed_prefix_counts_characters_and_trims_like_the_original() {
-        let prefix = "🦀é".repeat(30);
-        let stream = format!("  {prefix}界  ");
-        assert!(super::matches_stream(&format!("\n{prefix}!"), &stream));
-        assert!(!super::matches_stream(&"🦀é".repeat(29), &stream));
-        assert!(super::matches_stream("  café!", " café "));
-        assert!(!super::matches_stream("cafe", "café"));
-    }
-
     #[test]
     fn translated_rail_labels_fit_as_a_group_at_both_text_scales() {
         // Fixed test font advances in em, independent of the machine's font installation.

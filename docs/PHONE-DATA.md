@@ -22,7 +22,7 @@ Thread  = {id, project, title, state, updatedAt, pinned, pinOrder, settled, sett
           pinOrder = where a pinned thread stands on its project's Pinned shelf (0 first: the order the pins were made, or a drag's), so a phone lists pins as the desktop does; 0 when not pinned
           mark? = {name, short, away, label, runs}: the machine the thread runs on when it is another one (see One project across machines); absent for this hub's
           state ∈ "idle" | "working" | "asking" | "failed"; preview ≤ 140 chars; waiting = open asks
-Entry   = {id, kind, text, at, clientId?, live?, agentOnly?, tool?, ask?, replyTo?, refs?}
+Entry   = {id, kind, text, at, clientId?, agentOnly?, tool?, ask?, replyTo?, refs?}
           kind ∈ "user" | "assistant" | "tool" | "ask" | "note" | "step"
           replyTo: {id, quote} on the person's reply to a message (the desktop's Reply): `text` is what they wrote, `quote` the first line of the
           message answered. Draw "↩ In reply to: <quote>" (`gpui.b.in.reply.to`) over the bubble; a tap goes to `id` (read older pages until held).
@@ -32,7 +32,6 @@ Entry   = {id, kind, text, at, clientId?, live?, agentOnly?, tool?, ask?, replyT
           everything the hub hands the bot: launched-thread and task reports, watched work, mailroom/triage input, wake/routine/webhook
           prompts, other threads' messages, `[Backplane]` notes and system notes (`present::thread::bot_private`). A launched thread that
           waits on the person stays.
-          live: true on the assistant entry still streaming (its text so far; later `k:"text"` pushes append to it)
           push: on an assistant entry that is a mailroom push card (`present/mailpush.rs`): `{v, urgent, acked, summary, items:[{kind ∈ needs_you|landed|release|
           completed|delivery|notice, badge, tone ∈ warn|ok|accent|bad|dim, at, source?, ref?, refLabel?, refUrl?, checks? ∈ passed|failed,
           title, body, next?, titleMd, bodyMd, previewMd?, nextMd?, links?:[{label, url}]}]}`. One item is a card, several a burst in one card.
@@ -54,7 +53,7 @@ Entry   = {id, kind, text, at, clientId?, live?, agentOnly?, tool?, ask?, replyT
 ```
 ## Reads
 `projects.list {limit?=50, before?}` → `{projects, next}` (recent first) · `threads.list {project?, limit?=50, before?, archived?=false, settled?}` → `{threads, next}` ·
-`thread.entries {thread, limit?=40, before?}` → `{thread, entries (oldest→newest within the page; newest page first), next}`; the streaming entry (live:true) is included.
+`thread.entries {thread, limit?=40, before?}` → `{thread, entries (oldest→newest within the page; newest page first), next}`.
 `dirs.list {path?}` → `{path, parent, dirs:[name]}` (browse the hub's folders to choose a project; default = home) — for `project.add`.
 ## Writes
 `project.add {path, title?}` → `{project}` · `thread.create {project, title?, text?, provider?, model?, effort?, runtime?, permission?:"ask"|"auto"}` → `{thread}` (with `text` also sends it; default
@@ -62,7 +61,9 @@ permission "ask" so approvals appear) · `message.send {thread, text, clientId?,
 or free text for a question) · `turn.interrupt {thread}` → `{}`.
 ## Subscriptions
 `subscribe {topic:"lists"}` / `{topic:"thread", thread, sinceEntry?}` → `{sub}` · `unsubscribe {sub}`. Pushes `{"t":"d","sub","k",…}`: `thread` {thread} (upsert) · `thread.removed` {id} ·
-`project` {project} · `entry` {thread, entry} (appended or whole-replaced by id; a user entry carries the sender's clientId) · `text` {thread, entry:<id>, append, at} · `turn` {thread, state}.
+`project` {project} · `entry` {thread, entry} (appended or whole-replaced by id; a user entry carries the sender's clientId) · `turn` {thread, state}.
+Assistant entries appear once posted (`MessagePosted`), including completed blocks before tool calls. While the agent writes, clients show turn and tool activity.
+Partial text is absent from subscriptions, `thread.entries` and `thread.open`. Ignore legacy `live:true` assistant entries and `k:"text"` pushes.
 On reconnect the app resubscribes and re-reads lists and the open thread (no resume).
 
 ## Additions (2026-11-06, gpui-mobile; `native/host/src/data/ext.rs`)

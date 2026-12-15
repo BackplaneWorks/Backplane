@@ -870,17 +870,13 @@ impl Hub {
     }
     /// A receiver that hears the log's new length after every commit.
     pub fn subscribe(&self) -> broadcast::Receiver<u64> { self.changed.subscribe() }
-    /// Streamed text of a running turn, not yet an event: shown to views as the thread's live reply.
+    /// Keep the raw log and peer protocols compatible. UI subscribers see only committed messages.
     pub async fn live_delta(&self, thread: &str, text: &str) -> Result<()> {
         let masked = crate::settings::mask::mask_cow(text); let text: &str = &masked; // settings lane: Hub.tagged (a secret split across two chunks is a known limit, settings/mask.rs)
         lock_or_recover(&self.live).entry(thread.to_string()).or_default().push_str(text);
         if self.frames.receiver_count() > 0 {
             let _ = self.frames.send(json!({"t":"delta","thread":thread,"text":text}));
         }
-        if !self.presenter.absent() {
-            self.presenter.fold(&json!({"t":"delta","thread":thread,"text":text,"now":now_ms()})).await?;
-        }
-        let _ = self.changed.send(self.store.len() as u64);
         Ok(())
     }
     /// The stream for `thread` ended (its MessagePosted follows or has been committed).
@@ -889,14 +885,8 @@ impl Hub {
         if self.frames.receiver_count() > 0 {
             let _ = self.frames.send(json!({"t":"delta_end","thread":thread}));
         }
-        if !self.presenter.absent() {
-            self.presenter.fold(&json!({"t":"delta_end","thread":thread,"now":now_ms()})).await?;
-        }
-        let _ = self.changed.send(self.store.len() as u64);
         Ok(())
     }
-    /// The live text of every streaming thread (for a client that joins mid-turn).
-    /// The text a thread's agent is streaming now ("" when none): the thread view draws it as the reply being written.
     /// A person's message on its way into `thread` (id, text as the agent gets it, seconds): shown until its own row is logged.
     pub fn incoming_add(&self, thread: &str, msg: &str, text: &str, at: u64) { lock_or_recover(&self.incoming).entry(thread.to_string()).or_default().push((msg.to_string(), text.to_string(), at)); self.bump_views(); }
     pub fn incoming_done(&self, thread: &str, msg: &str) {
@@ -905,10 +895,8 @@ impl Hub {
         drop(m); self.bump_views();
     }
     pub fn incoming(&self, thread: &str) -> Vec<(String, String, u64)> { lock_or_recover(&self.incoming).get(thread).cloned().unwrap_or_default() }
+    #[cfg(test)]
     pub fn live_text(&self, thread: &str) -> String { lock_or_recover(&self.live).get(thread).cloned().unwrap_or_default() }
-    /// How much text each streaming thread has so far. Streamed text only grows until its stream ends, so a view that drew `n` bytes of a thread is current while this still says `n`.
-    pub fn live_lens(&self) -> Vec<(String, usize)> { lock_or_recover(&self.live).iter().map(|(a, b)| (a.clone(), b.len())).collect() }
-    pub fn live_text_len(&self, thread: &str) -> usize { lock_or_recover(&self.live).get(thread).map_or(0, String::len) }
     pub fn live_snapshot(&self) -> Vec<(String, String)> { lock_or_recover(&self.live).iter().map(|(a, b)| (a.clone(), b.clone())).collect() }
     /// The `live` frame a joining client gets: every streaming thread's text so far.
     pub fn live_frame(&self) -> Value {

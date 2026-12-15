@@ -8,6 +8,17 @@ import java.io.File
 class DataFoldTest {
     private fun tool(id: String, name: String = "Bash", text: String = "ls") = DEntry(id, "tool", text, 1, tool = DTool(name, text, "done"))
 
+    @Test fun partialRepliesStayHiddenAndLeaveTheLastToolRunning() {
+        val rows = DataFold.rows(listOf(
+            DEntry("live:t:42:stopped", "assistant", "Stopped", 1),
+            tool("1"),
+            DEntry("live:t.1", "assistant", "Cached", 2),
+            DEntry("tmp", "assistant", "Writing", 3, live = true)
+        ), true)
+        assertEquals(listOf("live:t:42:stopped", "fold:1"), rows.map { it.id })
+        assertEquals(true, (rows.last() as DRow.Fold).fold.live)
+    }
+
     @Test fun labelsAreTheHubs() {
         var f = File("").absoluteFile
         while (!File(f, "test/mobile/fold_labels.json").exists()) f = f.parentFile

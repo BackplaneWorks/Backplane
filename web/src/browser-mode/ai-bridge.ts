@@ -430,8 +430,7 @@ export class BrowserAiBridge {
     userPrompt: string,
     history: ChatTurnMessage[],
     ctx: ToolRuntimeContext,
-    onToolUpdate?: (tc: ToolCallRecord) => void,
-    onStreamDelta?: (textSoFar: string) => void
+    onToolUpdate?: (tc: ToolCallRecord) => void
   ): Promise<ChatTurnMessage> {
     const id = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const providerLabel = `${MODE_LABELS[cfg.mode]} · ${cfg.model}`;
@@ -440,7 +439,7 @@ export class BrowserAiBridge {
       return this.runLocalInspector(id, providerLabel, userPrompt, ctx, onToolUpdate);
     }
     if (cfg.mode === "hub-relay") {
-      return this.runHubRelay(id, providerLabel, cfg, userPrompt, ctx, onToolUpdate, onStreamDelta);
+      return this.runHubRelay(id, providerLabel, cfg, userPrompt, ctx, onToolUpdate);
     }
     if (cfg.mode === "byok-claude") {
       return this.runAnthropicDirect(id, providerLabel, cfg, userPrompt, history, ctx, onToolUpdate);
@@ -712,7 +711,7 @@ export class BrowserAiBridge {
   /**
    * Mode B: Real Backplane Hub / Cloud OAuth Relay over WebSocket (`data/1` JSON RPC).
    * Connects to `<hubUrl>/ws`, authenticates via hello/token, attaches live OPFS + WASM
-   * workspace summary, dispatches `turn.start`, streams `turn.delta` / `entry` chunks,
+   * workspace summary, buffers legacy text chunks until completion,
    * and resolves cleanly on `turn.done` / `turn.end` (or Hub tool callback requests).
    */
   private async runHubRelay(
@@ -721,8 +720,7 @@ export class BrowserAiBridge {
     cfg: AiProviderConfig,
     userPrompt: string,
     ctx: ToolRuntimeContext,
-    onToolUpdate?: (tc: ToolCallRecord) => void,
-    onStreamDelta?: (textSoFar: string) => void
+    onToolUpdate?: (tc: ToolCallRecord) => void
   ): Promise<ChatTurnMessage> {
     const rawUrl = (cfg.hubUrl || "").trim();
     if (!rawUrl) {
@@ -820,17 +818,13 @@ export class BrowserAiBridge {
         // Native Backplane Hub `data/1` push frames (`{ t: "d", k: "text"|"entry"|"done", d }`) + tool callbacks
         if (frame.t === "d") {
           const k = String(frame.k || "");
-          const d = frame.d || {};
+          const d = frame.d || frame;
+          const entry = d.entry ?? d;
           if (k === "text" || k === "delta") {
-            const chunk = String(d.text ?? d.delta ?? "");
-            if (chunk) {
-              acc += chunk;
-              onStreamDelta?.(acc);
-            }
-          } else if (k === "entry" && d.role === "assistant") {
-            const finalTxt = String(d.text ?? "");
-            if (finalTxt) acc = finalTxt;
-            if (d.done !== false) finish();
+            acc += String(d.append ?? d.text ?? d.delta ?? "");
+          } else if (k === "entry" && (entry.kind ?? entry.role) === "assistant" && !entry.live) {
+            acc = String(entry.text ?? "");
+            if (entry.done !== false) finish();
           } else if (k === "tool.call" && d.name) {
             const rec = await executeBrowserTool(ctx, String(d.name), (d.args as Record<string, unknown>) || {});
             toolCalls.push(rec);
@@ -848,13 +842,10 @@ export class BrowserAiBridge {
         const evType = frame.t || frame.event || frame.type || "";
         if (evType === "turn.delta" || evType === "delta" || evType === "text") {
           const chunk = String(frame.text ?? frame.delta ?? frame.data?.text ?? "");
-          if (chunk) {
-            acc += chunk;
-            onStreamDelta?.(acc);
-          }
+          acc += chunk;
         } else if (evType === "turn.done" || evType === "turn.end" || evType === "done") {
           const finalTxt = String(frame.text ?? frame.data?.text ?? "");
-          if (finalTxt && !acc) acc = finalTxt;
+          if (finalTxt) acc = finalTxt;
           finish();
         } else if (evType === "turn.error" || evType === "error") {
           finish(new Error(String(frame.message || frame.error || "Hub turn failed")));
@@ -867,8 +858,7 @@ export class BrowserAiBridge {
 
       ws.addEventListener("close", (ev) => {
         if (!settled) {
-          if (acc) finish();
-          else finish(new Error(`Hub WebSocket closed before turn completed (code ${ev.code})`));
+          finish(new Error(`Hub WebSocket closed before turn completed (code ${ev.code})`));
         }
       });
     });

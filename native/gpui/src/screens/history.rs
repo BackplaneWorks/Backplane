@@ -96,6 +96,12 @@ pub fn should_prefetch_older(top_ix: usize, item_count: usize, y: f32, max: f32,
 
 fn id(row: &Value) -> &str { row["id"].as_str().unwrap_or("") }
 
+/// An older hub can still send a temporary reply beside the Working row.
+/// Filter the displayed picture without changing the base for wire deltas.
+pub fn visible_row(row: &Value) -> bool {
+    !id(row).starts_with("@stream:") && !(row["kind"] == "assistant" && row["streaming"] == true)
+}
+
 /// A row that names a place in the thread. The hub's live rows (`@working:<thread>`, `@stream:<thread>`) keep one id whatever the thread
 /// has become, so they say nothing about where a page sits: a picture of the newest page found its place at the "Working" row of an old
 /// stretch, every newer row above that row in the picture went as a "cut head", and Bub's thread stayed at 01:47 for hours (Nov 11).
@@ -300,6 +306,13 @@ mod tests {
     use serde_json::json;
     fn rows(ids: &[&str]) -> Vec<Value> { ids.iter().map(|i| json!({"id": i, "text": i})).collect() }
     fn ids(r: &[Value]) -> Vec<&str> { r.iter().map(id).collect() }
+    #[test] fn old_hub_partials_are_hidden_while_working_and_posted_rows_remain() {
+        let mut picture = rows(&["m", "fold:t", "@stream:t", "@working:t"]);
+        picture.push(json!({"id":"temp", "kind":"assistant", "streaming":true}));
+        picture.retain(visible_row);
+        assert_eq!(ids(&picture), ["m", "fold:t", "@working:t"]);
+        assert_eq!(ids(&merge(picture, rows(&["m", "fold:t", "reply"]))), ["m", "fold:t", "reply"]);
+    }
     #[test] fn a_stale_live_row_above_a_picture_does_not_stay() {
         assert_eq!(ids(&merge(rows(&["a", "@working:t", "b", "@working:t"]), rows(&["b", "c", "@working:t"]))), ["a", "b", "c", "@working:t"]);
         assert_eq!(ids(&merge(rows(&["a", "b", "@working:t", "c"]), rows(&["c", "d", "@working:t"]))), ["a", "b", "c", "d", "@working:t"]);

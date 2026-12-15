@@ -276,6 +276,34 @@ describe("Browser AI Provider Bridge (BYOK Claude/OpenAI/Gemini + Hub WS Relay +
     }
   });
 
+  test("a relay disconnect cannot turn buffered prose into a completed reply", async () => {
+    const ctx = await makeCtx();
+    const srv = Bun.serve({
+      port: 0,
+      fetch(req, server) {
+        if (!server.upgrade(req)) return new Response("Upgrade required", { status: 426 });
+      },
+      websocket: {
+        message(ws, raw) {
+          const msg = JSON.parse(String(raw));
+          if (msg.m === "subscribe") ws.send(JSON.stringify({ id: msg.id, ok: true }));
+          if (msg.m === "message.send") {
+            ws.send(JSON.stringify({ t: "turn.delta", text: "Unfinished" }));
+            ws.close();
+          }
+        },
+      },
+    });
+    try {
+      const result = new BrowserAiBridge().sendPrompt(
+        { mode: "hub-relay", model: "claude-opus", hubUrl: srv.url.toString() }, "Check", [], ctx
+      );
+      await expect(result).rejects.toThrow("closed before turn completed");
+    } finally {
+      srv.stop(true);
+    }
+  });
+
   test("Mode B: Backplane Hub WebSocket Relay speaks native data/1 (subscribe -> message.send -> d:text / d:tool.call / d:entry)", async () => {
     const ctx = await makeCtx();
     expect(resolveHubWsUrl("https://box.tailnet.ts.net:3799", "tok")).toBe("wss://box.tailnet.ts.net:3799/ws?token=tok");
@@ -309,19 +337,17 @@ describe("Browser AI Provider Bridge (BYOK Claude/OpenAI/Gemini + Hub WS Relay +
 
     try {
       const bridge = new BrowserAiBridge();
-      const deltas: string[] = [];
+
       const reply = await bridge.sendPrompt(
         { mode: "hub-relay", model: "claude-opus", hubUrl: srv.url.toString(), hubToken: "pair-secret" },
         "Review my board",
         [],
-        ctx,
-        undefined,
-        (d) => deltas.push(d)
+        ctx
       );
       expect(seenPrompt).toContain("<browser_opfs_context>");
       expect(seenPrompt).toContain("ecc83-pp.kicad_pcb");
       expect(seenToolResult).toContain("# Demo Project");
-      expect(deltas.length).toBeGreaterThanOrEqual(2);
+      expect(reply.toolCalls?.some(t => t.name === "read_file")).toBe(true);
       expect(reply.text).toBe("Streaming from Hub OAuth session (README verified).");
     } finally {
       srv.stop(true);

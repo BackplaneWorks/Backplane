@@ -4,7 +4,7 @@
 //   - 15 consecutive upward page prepends (32 entries/page -> 512 entries) + DOM node count
 //   - 20 more prepends (-> 1,152 entries) + DOM node count
 //   - Smooth scroll frame times (mean / p50 / p95 / p99 / max ms) via rAF
-//   - Live streaming tick frame times (60 deltas appended to a growing markdown reply)
+//   - Frame times for 60 completed markdown replies
 // Usage:
 //   bun test/perf/web_bench.mjs [--web-dir web] [--label baseline] [--json out.json]
 import { createRequire } from 'node:module';
@@ -156,19 +156,18 @@ const flushPaint = async () => { await nextFrame(); await nextFrame(); };
     lastT = nowT;
   }
 
-  // 5. Streaming ticks: 60 deltas appended to a live assistant entry while 1,152 entries are loaded
+  // 5. 60 completed replies appended while 1,152 entries are loaded
   scrollEl.scrollTop = scrollEl.scrollHeight;
   await flushPaint();
-  const streamMs: number[] = [];
-  const liveId = "live:t-stress-3000";
+  const replyMs: number[] = [];
   for (let i = 0; i < 60; i++) {
     const chunk = (i % 10 === 0)
       ? ("\\n\\n#### Chunk " + i + "\\n\\n" + "\`\`\`rust\\nfn step_" + i + "(x: i32) -> i32 { x + " + i + " }\\n\`\`\`\\n")
       : (" " + sent(i, 12));
     const t0 = performance.now();
-    view.appendLiveText(liveId, chunk, Date.now());
+    view.upsertEntry({ id: "reply-" + i, kind: "assistant", text: chunk, at: Date.now() });
     await nextFrame();
-    streamMs.push(performance.now() - t0);
+    replyMs.push(performance.now() - t0);
   }
 
   // 6. Single upsertEntry (e.g., tool call arriving) while 1,152 entries are loaded
@@ -188,7 +187,7 @@ const flushPaint = async () => { await nextFrame(); await nextFrame(); };
     prepend512To1152Ms: stats(prepend35Ms),
     domNodes1152,
     scrollFrameMs: stats(scrollFrameMs),
-    streamTickMs: stats(streamMs),
+    replyFrameMs: stats(replyMs),
     upsertWith1152Ms: stats(upsertMs),
   };
 };
