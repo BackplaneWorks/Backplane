@@ -132,6 +132,7 @@ pub fn where_for(data: &Value) -> String {
 }
 /// The viewer window's title: the thread (and its project) it shows.
 pub fn title_for(data: &Value) -> String {
+    if crate::streamer::is_on() { return crate::i18n::tf("gpui.window.title.none", &[]) }
     let what = where_for(data);
     if what.is_empty() { crate::i18n::tf("gpui.detach.window.title.none", &[]) } else { crate::i18n::tf("gpui.detach.window.title", &[("what", what.into())]) }
 }
@@ -139,6 +140,7 @@ pub fn title_for(data: &Value) -> String {
 /// nothing open yet is the product alone. Replaces the start's placeholder title once the hub's first picture is here.
 #[cfg_attr(target_os = "linux", allow(dead_code))] // drawn on macOS and Windows (ui.rs)
 pub fn main_title(data: &Value, page: Option<&str>) -> String {
+    if crate::streamer::is_on() { return crate::i18n::tf("gpui.window.title.none", &[]) }
     let what = match super::projects::page_title(data, page).filter(|t| !t.is_empty()) { Some(t) => crate::streamer::project_shown(&t), None => where_for(data) };
     if what.is_empty() { crate::i18n::tf("gpui.window.title.none", &[]) } else { crate::i18n::tf("gpui.window.title", &[("what", what.into())]) }
 }

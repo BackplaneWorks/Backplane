@@ -37,6 +37,12 @@ export class ComposerPills {
   private lastSel = "";
   private composing = false;
   private shown = "";
+  private redact: ((s: string) => string) | null = null;
+
+  public setRedactor(redact: ((s: string) => string) | null): void {
+    this.redact = redact;
+    this.render(true);
+  }
   private resolveTimer: ReturnType<typeof setTimeout> | null = null;
   private resolveSeq = 0;
 
@@ -45,6 +51,7 @@ export class ComposerPills {
     this.field.className = "bp-composer-field";
     this.mirror = document.createElement("div");
     this.mirror.className = "bp-composer-mirror";
+    this.mirror.setAttribute("data-no-mask", "");
     this.mirror.setAttribute("aria-hidden", "true");
     this.field.append(this.mirror, textarea);
     this.lastValue = textarea.value;
@@ -215,9 +222,11 @@ export class ComposerPills {
   /** Draw the layer: the draft's text with a box around each pill, laid out as the box lays its own text out. */
   private render(force = false): void {
     const t = this.textarea;
-    const v = t.value;
-    const pills = this.ranges();
-    if (pills.length === 0) {
+    // Keep the textarea, selection and IME untouched. Only its display layer
+    // receives the redacted text, using the same glyph count and wrapping.
+    const v = this.redact ? this.redact(t.value) : t.value;
+    const pills = this.redact ? [] : this.ranges();
+    if (pills.length === 0 && (!this.redact || v === t.value)) {
       if (this.shown !== "") {
         this.shown = "";
         this.field.classList.remove("has-pills");

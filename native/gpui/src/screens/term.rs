@@ -248,13 +248,21 @@ pub fn state_word(state: &str) -> String {
 }
 /// A terminal whose program still runs (a done command's shell still takes keys).
 pub fn live(state: &str) -> bool { state.is_empty() || state == "running" || state.starts_with("done ") }
-/// A row's runs as drawn: in streamer mode the row is masked as one text (an identifier split over two colours is still found), one `*` per
+/// A row's runs as drawn: in streamer mode the row is masked as one text (an identifier split over two colours is still found), one `•` per
 /// hidden cell, and cut back into the runs by their cell counts, so nothing moves on the grid.
 pub fn shown_runs(runs: &[vt::VRun]) -> std::borrow::Cow<'_, [vt::VRun]> {
+    if !crate::streamer::is_on() { return std::borrow::Cow::Borrowed(runs) }
     let whole: String = runs.iter().map(|r| r.text.as_str()).collect();
     let Some(masked) = crate::streamer::same_width(&whole, true) else { return std::borrow::Cow::Borrowed(runs) };
+    std::borrow::Cow::Owned(masked_runs(runs, &masked))
+}
+
+fn masked_runs(runs: &[vt::VRun], masked: &str) -> Vec<vt::VRun> {
     let mut chars = masked.chars();
-    std::borrow::Cow::Owned(runs.iter().map(|r| vt::VRun { text: chars.by_ref().take(r.text.chars().count()).collect(), ..r.clone() }).collect())
+    runs.iter().map(|r| vt::VRun { text: r.text.chars().zip(chars.by_ref()).flat_map(|(raw, shown)| {
+        let cells = if shown == '•' && shown != raw { vt::width(raw as u32) as usize } else { 1 };
+        std::iter::repeat(shown).take(cells)
+    }).collect(), ..r.clone() }).collect()
 }
 
 impl Term {
@@ -769,7 +777,7 @@ impl Backplane {
         let (state, open, focus) = (cv.state.to_string(), cv.open, cv.focus.cloned());
         let name = cv.vt.title().to_string();
         let running = live(&state);
-        /* i18n-ok: names, no words */ let label = if name.is_empty() || name == title { title.clone() } else { format!("{title} · {name}") };
+        /* i18n-ok: names, no words */ let label = if crate::streamer::is_on() { crate::streamer::shown(&title) } else if name.is_empty() || name == title { title.clone() } else { format!("{title} · {name}") };
         /* i18n-ok: a translated count */ let label = if scroll > 0 { format!("{label} · {}", tf("gpui.c.term.back", &[("n", scroll.into())])) } else { label };
         let fg = |x: u32| rgb(x);
         let mut body = div().relative().font(crate::art::mono_font()).text_size(px(FONT_PX)).line_height(px(LINE_PX)).text_color(fg(vt::DEFAULT_FG)).whitespace_nowrap().overflow_hidden()
@@ -1072,7 +1080,20 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
     let hint = tf("gpui.c.term.hint", &[("hide", crate::keys::hint(l, "term").into()), ("copy", crate::keys::show("secondary-shift-c", crate::keys::mac()).into()), ("paste", crate::keys::show("secondary-shift-v", crate::keys::mac()).into())]);
     // a card popped out says its own title, not its thread's
     let card = t.screens.get(&t.key).map(|s| s.title.clone()).filter(|x| !x.is_empty());
-    /* i18n-ok: names around a translated word */ let label = if t.remote.is_some() { format!("{} · {} · {}", trs("Terminal"), t.remote_name, t.remote_status) } else if !name.is_empty() { name } else if let Some(ct) = card { format!("{} · {ct}", trs("Terminal")) } else if title.is_empty() { trs("Terminal") } else { format!("{} · {title}", trs("Terminal")) };
+    let terminal = trs("Terminal");
+    let label = if crate::streamer::is_on() {
+        if t.remote.is_some() || title.is_empty() { terminal } else { format!("{} · {}", terminal, crate::streamer::shown(title)) }
+    } else if t.remote.is_some() {
+        format!("{} · {} · {}", terminal, t.remote_name, t.remote_status)
+    } else if !name.is_empty() {
+        name
+    } else if let Some(ct) = card {
+        format!("{} · {}", terminal, ct)
+    } else if title.is_empty() {
+        terminal
+    } else {
+        format!("{} · {}", terminal, title)
+    };
     /* i18n-ok: a translated count */ let label = if scroll > 0 { format!("{label} · {}", tf("gpui.c.term.back", &[("n", scroll.into())])) } else { label };
     Some(div().id("floating-terminal").absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().flex_col()
         .bg(rgb(vt::DEFAULT_BG)).border_1().border_color(if focused { c("accent") } else { c("line") }).shadow_lg()
@@ -1185,6 +1206,13 @@ pub fn docked_view(cx: &mut Context<Backplane>, window: &mut Window, light: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn streamer_preserves_wide_cells_across_colors() {
+        let run = |text: &str, fg| vt::VRun { text: text.into(), fg, bg: 0, bold: false, underline: false };
+        let rows = masked_runs(&[run("x=漢", 1), run("字!", 2)], "x=••!");
+        assert_eq!(rows[0].text, "x=••");
+        assert_eq!(rows[1].text, "••!");
+        assert_eq!(rows[1].fg, 2);
+    }
     #[test] fn remote_identity_is_required() {
         for r in [json!({"ok":false}),json!({"ok":true,"key":"local"}),json!({"ok":true,"on":"desk","key":"other~rterm:12"}),json!({"ok":true,"on":"other","key":"desk~rterm:12"})] { assert_eq!(remote_key("desk",&r), None); }
         assert_eq!(remote_key("desk",&json!({"ok":true,"on":"desk","key":"desk~rterm:12"})),Some("desk~rterm:12"));

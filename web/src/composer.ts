@@ -666,6 +666,10 @@ export class ComposerView {
     this.voiceBtn.setAttribute("data-level", String(level));
   }
 
+  public setDraftRedactor(redact: ((s: string) => string) | null): void {
+    this.pills.setRedactor(redact);
+  }
+
   public getDraft(): string {
     return this.textarea.value;
   }

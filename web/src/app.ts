@@ -3516,7 +3516,10 @@ function mountApp(): void {
 
   window.addEventListener("keydown", (e) => {
     const key = e.key.toLowerCase();
-    if ((e.ctrlKey || e.metaKey) && (key === "k" || (e.shiftKey && key === "p"))) {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.altKey && e.code === "KeyS") {
+      e.preventDefault();
+      if (!e.repeat) setStreamer(!isStreamerOn());
+    } else if ((e.ctrlKey || e.metaKey) && (key === "k" || (e.shiftKey && key === "p"))) {
       e.preventDefault();
       if (palette.isOpen()) palette.close();
       else palette.open();
@@ -3576,7 +3579,7 @@ function mountApp(): void {
 
   // Streamer mode (streamer.ts, the desktop's streamer.rs): the page's own projects and groups at once, the hub's identifiers
   // (privacy.ids: account emails and labels, machines, home, login) as soon as they come
-  const streamerDom = new StreamerDom(document.body, () => setStreamer(false), brandName);
+  const streamerDom = new StreamerDom(document.body, () => setStreamer(!isStreamerOn()), brandName);
   let hubIds: Ids = emptyIds();
   const pageIds = (): Ids => {
     const ids = emptyIds();
@@ -3588,11 +3591,13 @@ function mountApp(): void {
     return ids;
   };
   let pageIdsKey = "";
-  let streamerCheck: number | null = null;
+  let streamerCheck = false;
   const applyStreamer = (): void => {
     const page = pageIds();
     pageIdsKey = JSON.stringify(page);
-    streamerDom.setMasker(isStreamerOn() ? new Masker(mergeIds(hubIds, page)) : null);
+    const masker = isStreamerOn() ? new Masker(mergeIds(hubIds, page)) : null;
+    composer.setDraftRedactor(masker ? value => masker.maskDraft(value) : null);
+    streamerDom.setMasker(masker);
   };
   const refreshStreamerIds = async (): Promise<void> => {
     if (!isStreamerOn() || hub.getState() !== "connected") return;
@@ -3620,13 +3625,14 @@ function mountApp(): void {
   // a project or group added or renamed: the masker learns its name (the page's lists changed after a push)
   hub.onFrame((frame) => {
     if (!isStreamerOn() || frame.t !== "d") return;
-    if (streamerCheck !== null) return;
-    streamerCheck = window.setTimeout(() => {
-      streamerCheck = null;
+    if (streamerCheck) return;
+    streamerCheck = true;
+    queueMicrotask(() => {
+      streamerCheck = false;
       if (isStreamerOn() && JSON.stringify(pageIds()) !== pageIdsKey) applyStreamer();
-    }, 1500);
+    });
   });
-  if (isStreamerOn()) applyStreamer();
+  applyStreamer();
 
   hub.connect();
   if (DEV_PROFILE) devStart((m, p) => hub.rpc(m, p));
@@ -3689,6 +3695,23 @@ function mountPopoutApp(spec: PopoutSpec): void {
   overflowEdges(tabsEl, t("web.popout.tabs", "Viewer pages"), "popout-tabs");
 
   const hub = new HubClient();
+  // Popouts boot without mountApp and have their own DOM and hub connection.
+  const privacy = new StreamerDom(document.body, () => setStreamer(!isStreamerOn()), crumb);
+  let popoutIds = emptyIds();
+  function applyPrivacy(): void {
+    const on = isStreamerOn();
+    privacy.setMasker(on ? new Masker(popoutIds) : null);
+    if (on && hub.getState() === "connected") {
+      void hub.rpc("privacy.ids", {}).then(raw => {
+        popoutIds = idsFromHub(raw);
+        if (isStreamerOn()) privacy.setMasker(new Masker(popoutIds));
+      }).catch(() => { /* keep local patterns and covered viewer if the hub is offline */ });
+    }
+  }
+  window.addEventListener(STREAMER_EVENT, applyPrivacy);
+  window.addEventListener("storage", e => { if (e.key === "bp.streamer" || e.key === null) applyPrivacy(); });
+  hub.onState(state => { if (state === "connected") applyPrivacy(); });
+  applyPrivacy();
   let curKind = spec.kind;
   let curThread = spec.thread;
   let curPath = spec.target?.path || "";
@@ -3698,6 +3721,10 @@ function mountPopoutApp(spec: PopoutSpec): void {
   let ctxRoot = "";
 
   const fillCrumb = (project: string, title: string): void => {
+    if (project && !popoutIds.projects.some(p => p.title === project)) {
+      popoutIds.projects.push({ title: project, folder: "" });
+      if (isStreamerOn()) privacy.setMasker(new Masker(popoutIds));
+    }
     projEl.textContent = project;
     projEl.hidden = !project;
     crumbSep.hidden = !project || !title;
@@ -3867,7 +3894,18 @@ function boot(): void {
     window.location.replace("/wasm.html" + window.location.search);
     return;
   }
-  const popout = parsePopoutHash(window.location.hash);
+  let hash = window.location.hash;
+  const opaque = /^#viewer=([A-Za-z0-9_-]{1,64})$/.exec(hash);
+  if (opaque) {
+    const key = "bp.viewer." + opaque[1];
+    const url = history.state?.viewer || sessionStorage.getItem(key);
+    if (typeof url === "string" && url.startsWith("/#")) {
+      hash = url.slice(1);
+      history.replaceState({ viewer: url }, "", window.location.href);
+      sessionStorage.removeItem(key);
+    }
+  }
+  const popout = parsePopoutHash(hash);
   if (popout) mountPopoutApp(popout);
   else mountApp();
 }

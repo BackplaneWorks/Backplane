@@ -1181,6 +1181,9 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, &inner, i, avail - 26., false, false); return super::cards::inside(light, e, r.kind == "actions") }
     if !r.kind.is_empty() { if let Some(e) = super::cards::el(cx, light, fields, in_flight, r, i, avail) { return e } }
     let mut display = std::borrow::Cow::Borrowed(r);
+    if crate::streamer::is_on() && r.label == "Code for this computer" {
+        display.to_mut().note = crate::i18n::t("gpui.streamer.qr");
+    }
     if let Some(code) = r.raw["deviceCode"].as_str().filter(|s| !s.is_empty()) {
         display.to_mut().buttons.retain(|b| !(b.action == "copy" && b.value == code));
     }
@@ -1248,7 +1251,7 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
             None => label,
         };
         // changed from what a fresh install has: a mark after the label on its line, and Reset when the row says what puts it back (the label stays where it is)
-        left = if r.raw["changed"] != true { left.child(label) } else {
+        left = if r.raw["changed"] != true || r.buttons.iter().any(|b| b.action == "local:streamer") { left.child(label) } else {
             let mut line = div().flex().items_center().gap_2().text_size(crate::scale::tpx(13.)).child(label.min_w_0()).child(div().flex_none().size(px(6.)).bg(c("accent")));
             if let Some(rs) = r.raw["reset"].as_object() {
                 /* i18n-ok: drawn through trs below */ let b = Btn { label: "Reset".into(), action: rs.get("action").and_then(Value::as_str).unwrap_or("").into(), value: rs.get("value").and_then(Value::as_str).unwrap_or("").into(), on: false };
@@ -1267,7 +1270,7 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
         let id = SharedString::from(format!("device-code-{i}"));
         let copy = super::copyable::chip(div().id(id.clone()).px_2().py_1().cursor_pointer(), light, trs("Copy"), id, code.to_owned(), cx);
         left = left.child(div().flex().items_center().gap_2().child(div().flex_none().whitespace_nowrap().px_2().py_1()
-            .border_1().border_color(c("line")).bg(c("bg")).font(crate::art::mono_font()).text_size(crate::scale::tpx(20.)).child(code.to_owned())).child(copy));
+            .border_1().border_color(c("line")).bg(c("bg")).font(crate::art::mono_font()).text_size(crate::scale::tpx(20.)).child(if crate::streamer::is_on() { crate::streamer::HIDDEN.to_owned() } else { code.to_owned() })).child(copy));
     }
     let readiness = &r.raw["readiness"];
     for (n,check) in readiness["checks"].as_array().into_iter().flatten().enumerate() {
@@ -1941,7 +1944,10 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Notifications", "", vec![]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Desktop notifications", "Show desktop alerts on this device when work needs you or finishes.", vec![b("On", "notifications", "on", l.notifications), b("Off", "notifications", "off", !l.notifications)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Streaming", "", vec![]),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Streamer mode", "Mask emails, paths, and machine names while screen sharing.", vec![b("On", "streamer", "on", l.streamer), b("Off", "streamer", "off", !l.streamer)]),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Streamer mode", &format!("{} · {}\n{}{}", trs("Mask accounts, projects, paths, addresses and keys in drafts, messages and terminals. Hardware drawings stay visible."), crate::keys::hint(l, "streamer"), crate::streamer::shown("Preview · sam@example.org · /home/sam/board"), crate::streamer::active().map(|m| {
+            let (p, a, g) = m.counts;
+            /* i18n-ok: translated label and three numeric counts */ format!("\n{} · {p} / {a} / {g}", trs("Projects / accounts / groups"))
+        /* i18n-ok: switch labels translated in row_el */ }).unwrap_or_default()), vec![b("On", "streamer", "on", l.streamer), b("Off", "streamer", "off", !l.streamer)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Turn on while the screen is shared", crate::streamer::detect::what_auto_sees(), vec![b("On", "streamer-share", "on", l.streamer_share), b("Off", "streamer-share", "off", !l.streamer_share)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Turn on while a recording app runs", "Auto-enable when screen capture apps (OBS, Loom, etc.) are detected.", vec![b("On", "streamer-apps", "on", l.streamer_apps), b("Off", "streamer-apps", "off", !l.streamer_apps)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Keyboard shortcuts", "", vec![]),

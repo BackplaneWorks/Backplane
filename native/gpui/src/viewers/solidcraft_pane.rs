@@ -2394,6 +2394,11 @@ pub struct SolidCraftWindow {
 
 impl Render for SolidCraftWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if crate::streamer::is_on() {
+            return div().size_full().flex().items_center().justify_center()
+                .bg(crate::theme::color(self.light, "bg")).text_color(crate::theme::color(self.light, "text"))
+                .child(crate::i18n::t("gpui.streamer.cover"));
+        }
         let light = self.pane.read(cx).light;
         self.light = light;
         let c = |n: &str| crate::theme::color(light, n);
@@ -2469,6 +2474,7 @@ impl Render for SolidCraftWindow {
 }
 
 pub(crate) fn window_title(root: &str) -> String {
+    if crate::streamer::is_on() { return /* i18n-ok: product name */ "SolidCraft — Backplane".into() }
     let name = std::path::Path::new(root)
         .file_name()
         .map(|f| f.to_string_lossy().into_owned())

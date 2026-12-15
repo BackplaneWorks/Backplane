@@ -1255,6 +1255,18 @@ async fn isolated_browser_hub() {
     let root = PathBuf::from(std::env::var_os("BP_WEB_FIXTURE").expect("test/web rig directory"));
     let home = root.join("hub");
     std::fs::create_dir(&home).expect("new hub home");
+    if std::env::var_os("BP_WEB_STREAMER_FIXTURE").is_some() {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        use std::io::Write;
+        let accounts = home.join("providers/accounts-v1");
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&accounts).unwrap();
+        let mut profiles = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(accounts.join("profiles.json")).unwrap();
+        let seed = serde_json::json!({"version":1,"profiles":[{
+            "id":"0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0","provider":"claude","label":"sam-design","epoch":1
+        }]});
+        profiles.write_all(seed.to_string().as_bytes()).unwrap();
+    }
     if let Ok(url) = std::env::var("BP_WEB_ENTERPRISE_URL") {
         // Only the opt-in test process can seed this new home. Restrict its
         // synthetic credential to the fixture's ephemeral loopback listener.

@@ -5891,3 +5891,43 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* Streamer mode must work under the hub’s content security policy. */
+/* Keep input values, IME state, offsets and undo history in the original controls. */
+.bp-streamer-on :is(input:not([type=button],[type=submit],[type=checkbox],[type=radio],[type=range],.bp-palette-input),textarea:not(.bp-composer-input),[contenteditable]:not([contenteditable=false])) {
+  -webkit-text-security:disc!important;caret-color:var(--text)!important
+}
+@supports not (-webkit-text-security:disc) {
+  .bp-streamer-on :is(input:not(.bp-palette-input),.bp-private-query,textarea:not(.bp-composer-input),[contenteditable]) {color:transparent!important;text-shadow:none!important}
+}
+.bp-streamer-on :is(.bp-qr-svg,.bp-pair-qr,canvas,video,iframe,object,embed,img:not([src^="/assets/"]),.bp-browser-stage>*,.bp-term-host>:not(.xterm),.cm-editor) {visibility:hidden!important}
+.bp-streamer-on :is(.bp-term-host,.bp-browser-stage) {position:relative}
+.bp-streamer-on .bp-private-query { -webkit-text-security:disc!important }
+.bp-streamer-on :is(.bp-browser-stage,.bp-term-host,.bp-v-stage-wrap)>.bp-private-view {
+  visibility:visible!important;position:absolute;z-index:20;top:50%;left:50%;transform:translate(-50%,-50%);
+  font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;border:1px solid var(--line);
+  padding:6px 10px;background:var(--panel);color:var(--text)
+}
+/* xterm's visible DOM rows are masked after ANSI parsing. Keep arbitrary
+   frames and the terminal's auxiliary input layer out of the capture. */
+.bp-streamer-on .bp-term-host .xterm .xterm-rows,
+.bp-streamer-on .bp-hardware-view .bp-v-stage :is(canvas,img,svg) {visibility:visible!important}
+.bp-streamer-on .bp-browser-address b {direction:ltr;unicode-bidi:isolate}
+.bp-streamer-on .bp-term-host .xterm .xterm-rows {pointer-events:auto}
+.bp-streamer-on .bp-private-view:hover { border-color:var(--accent) }
+.bp-streamer-on .bp-show-view :is(canvas,video,iframe,img,.xterm,.xterm-screen),
+.bp-streamer-on :is(.bp-term-host,.bp-browser-stage).bp-show-view>* { visibility:visible!important }
+.bp-streamer-on .bp-show-view>.bp-private-view {top:4px;transform:translateX(-50%);color:var(--warn)}
+.bp-streamer-pill:is(:hover,:focus-visible)::after {
+  content:attr(data-hint);position:fixed;z-index:5000;top:38px;left:12px;padding:6px 10px;
+  max-width:calc(100vw - 30px);white-space:normal;font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--line)
+}
+.bp-streamer-pill{display:inline-flex;align-items:center;gap:6px;margin-left:6px;padding:0 7px;height:22px;border:1px solid var(--warn);
+  border-radius:0;background:color-mix(in srgb,var(--warn) 9%,transparent);color:var(--warn);font:inherit;font-size:11px;line-height:16px;white-space:nowrap;cursor:pointer;flex-shrink:0}
+.bp-streamer-off {width:22px;justify-content:center;border-color:transparent;background:none;color:var(--dim)}
+.bp-streamer-off .bp-streamer-dot {background:currentColor;box-shadow:0 0 0 2px var(--bg),0 0 0 3px currentColor}
+.bp-streamer-off:hover {color:var(--warn)}
+.bp-streamer-pill:hover{background:color-mix(in srgb,var(--warn) 12%,transparent)}
+.bp-streamer-pill:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.bp-streamer-dot{width:6px;height:6px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px color-mix(in srgb,var(--warn) 30%,transparent)}
+.bp-streamer-pill-float{position:fixed;top:8px;right:8px;z-index:1000;background:var(--bg)}

@@ -540,6 +540,7 @@ dependencies = [
  "log",
  "lyon",
  "raw-window-handle",
+ "regex",
  "resvg",
  "rustls",
  "rustls-native-certs",

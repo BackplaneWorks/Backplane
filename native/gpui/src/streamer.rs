@@ -34,7 +34,7 @@ fn push_project(list: &mut Vec<ProjectId>, title: &str, folder: &str) {
     if !t.is_empty() {
         if let Some(existing) = list.iter_mut().find(|p| p.title.eq_ignore_ascii_case(t)) {
             if existing.folder.is_empty() && !f.is_empty() { existing.folder = f.to_string(); }
-            return;
+            if f.is_empty() || existing.folder.eq_ignore_ascii_case(f) { return }
         }
     }
     if list.iter().any(|p| p.title.eq_ignore_ascii_case(t) && p.folder.eq_ignore_ascii_case(f)) { return }
@@ -218,6 +218,7 @@ const GENERIC_GROUP_EXTRA: &[&str] = &[
 /// The identifiers made ready for matching (lower case, too-short ones dropped).
 #[derive(Debug, Clone, Default)]
 pub struct Masker {
+    pub counts: (usize, usize, usize),
     words: Vec<(String, &'static str)>,
     users: Vec<String>,
     homes: Vec<String>,
@@ -296,6 +297,9 @@ impl Masker {
                 if key.is_empty() { continue }
                 project_exact.entry(key.clone()).or_insert_with(|| placeholder.clone());
                 if key.chars().count() >= 3 && !GENERIC_PROJECT.contains(&key.as_str()) {
+                    if key.contains(' ') {
+                        for sep in ["-", "_", "%20"] { text_words.push((key.replace(' ', sep), placeholder.clone())); }
+                    }
                     text_words.push((key, placeholder.clone()));
                 }
             }
@@ -312,7 +316,7 @@ impl Masker {
         text_words.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
         text_words.dedup_by(|a, b| a.0 == b.0);
 
-        Masker { words, users, homes, labels, ci_labels, text_words, project_exact, group_exact }
+        Masker { counts: (ids.projects.len(), ids.labels.len(), ids.groups.len()), words, users, homes, labels, ci_labels, text_words, project_exact, group_exact }
     }
 
     /// Every part of `s` to hide, with what is drawn instead: sorted, not overlapping, each on character boundaries.
@@ -321,7 +325,7 @@ impl Masker {
         let mut found: Vec<(Range<usize>, &str)> = vec![];
         let lower = s.to_ascii_lowercase(); // (the same byte offsets: only ASCII changes)
         for h in &self.homes { for (i, _) in s.match_indices(h.as_str()) { let e = i + h.len(); if e >= s.len() || !path_char(s.as_bytes()[e]) { found.push((i..e, HOME)) } } }
-        home_paths(s, &mut found);
+        home_paths(&lower, &mut found);
         emails(s, &mut found);
         tailnet(&lower, &mut found);
         for (l, with) in &self.ci_labels { for (i, _) in lower.match_indices(l.as_str()) { if word_at(&lower, i, l.len()) { found.push((i..i + l.len(), with.as_str())) } } }
@@ -334,6 +338,9 @@ impl Masker {
         } }
         ipv4(s, &mut found); ipv6(s, &mut found);
         keys(s, &mut found); url_secrets(&lower, &mut found); phones(s, &mut found); codes(&lower, s, &mut found); invites(s, &mut found); hex_secrets(s, &mut found);
+        // The terminal and editable controls pre-mask values at fixed width.
+        // The global text filter must not collapse their masks to three dots.
+        found.retain(|(r, _)| !s[r.clone()].chars().all(|c| matches!(c, '*' | '•')));
         merge(found)
     }
     /// `s` as drawn.
@@ -367,7 +374,7 @@ impl Masker {
         for (r, _) in self.edits(s) {
             out.push_str(&s[at..r.start]);
             let n = if cells { s[r.clone()].chars().count() } else { r.len() };
-            out.extend(std::iter::repeat('*').take(n)); at = r.end;
+            out.extend(std::iter::repeat(if cells { '•' } else { '*' }).take(n)); at = r.end;
         }
         out.push_str(&s[at..]); out
     }
@@ -407,7 +414,7 @@ fn path_char(c: u8) -> bool { !(c.is_ascii_whitespace() || matches!(c, b'/' | b'
 /// `/home/NAME`, `/Users/NAME`, `X:\Users\NAME` (either slash): the folder of any user, drawn `~`.
 fn home_paths<'a>(s: &str, out: &mut Vec<(Range<usize>, &'a str)>) {
     let b = s.as_bytes();
-    for pre in ["/home/", "/Users/", ":\\Users\\", ":/Users/", "\\\\Users\\\\"] {
+    for pre in ["/home/", "/users/", ":\\users\\", ":/users/", "\\\\users\\\\"] {
         for (i, _) in s.match_indices(pre) {
             let start = if pre.starts_with(':') { if i == 0 || !b[i - 1].is_ascii_alphabetic() { continue } i - 1 } else { i };
             let mut e = i + pre.len(); while e < b.len() && path_char(b[e]) { e += 1 }
@@ -459,7 +466,15 @@ fn ipv4<'a>(s: &str, out: &mut Vec<(Range<usize>, &'a str)>) {
         }
         if ok && (j >= b.len() || !(b[j].is_ascii_alphanumeric() || (b[j] == b'.' && j + 1 < b.len() && b[j + 1].is_ascii_digit()))) {
             let ip = &s[start..j];
-            if !(ip.starts_with("127.") || ip == "0.0.0.0") {
+            let context = s[..start].trim_end_matches([' ', '\t', '\x60', '*']);
+            let prior = context.rsplit(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default();
+            let version = ["version", "ver", "kicad", "release", "build"].iter().any(|v| prior.eq_ignore_ascii_case(v))
+                || s[j..].strip_prefix('-').is_some_and(|rest| rest.starts_with("bp.") || rest.starts_with("rc.") || rest.starts_with("beta.") || rest.starts_with("alpha."));
+            let subnet = ip.parse::<std::net::Ipv4Addr>().is_ok_and(|addr| {
+                let bits = u32::from(addr);
+                bits.leading_ones() >= 8 && bits.leading_ones() + bits.trailing_zeros() == 32
+            });
+            if !version && !subnet && !ip.starts_with("127.") && !ip.starts_with("0.") {
                 let mut e = j; if e + 1 < b.len() && b[e] == b':' && b[e + 1].is_ascii_digit() { e += 1 + digits_at(b, e + 1) }
                 out.push((start..e, IP));
             }
@@ -467,17 +482,15 @@ fn ipv4<'a>(s: &str, out: &mut Vec<(Range<usize>, &'a str)>) {
         } else { i = j.max(i + 1) }
     }
 }
-/// An IPv6 address: hex groups and colons, 3 colons or more, a hex letter or `::` in it (a time "12:30:45" is no address); `::1` stays.
+/// Parse compressed and full IPv6, excluding loopback and the unspecified address.
 fn ipv6<'a>(s: &str, out: &mut Vec<(Range<usize>, &'a str)>) {
     let b = s.as_bytes(); let mut i = 0;
     while i < b.len() {
         if !(b[i].is_ascii_hexdigit() || b[i] == b':') || (i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b':')) { i += 1; continue }
         let mut j = i; while j < b.len() && (b[j].is_ascii_hexdigit() || b[j] == b':') { j += 1 }
         let t = &s[i..j];
-        let groups_ok = t.split(':').all(|g| g.len() <= 4);
-        let colons = t.bytes().filter(|&c| c == b':').count();
         let after_ok = j >= b.len() || !(b[j].is_ascii_alphanumeric() || b[j] == b'_');
-        if groups_ok && colons >= 3 && after_ok && (t.contains("::") || t.bytes().any(|c| c.is_ascii_alphabetic())) && t.split(':').filter(|g| !g.is_empty()).count() >= 3 && t != "::1" {
+        if after_ok && t.contains(':') && t != "::1" && t != "::" && t.parse::<std::net::Ipv6Addr>().is_ok() {
             out.push((i..j, IP));
         }
         i = j.max(i + 1);
@@ -485,15 +498,21 @@ fn ipv6<'a>(s: &str, out: &mut Vec<(Range<usize>, &'a str)>) {
 }
 /// Tokens shaped like a provider's key (and what follows `Bearer `).
 fn keys<'a>(s: &str, out: &mut Vec<(Range<usize>, &'a str)>) {
-    const PRE: [&str; 14] = ["sk-", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "tskey-", "AKIA", "AIza", "glpat-", "hf_", "Bearer "]; // i18n-ok: key prefixes
-    let b = s.as_bytes();
-    let tok = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b'/' | b'+' | b'=');
-    for p in PRE { for (i, _) in s.match_indices(p) {
-        if i > 0 && tok(b[i - 1]) && p != "Bearer " { continue }
-        let mut e = i + p.len(); while e < b.len() && tok(b[e]) { e += 1 }
-        let start = if p == "Bearer " { i + p.len() } else { i };
-        if e - (i + p.len()) >= 16 { out.push((start..e, HIDDEN)) }
-    } }
+    static CREDENTIAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+        /* i18n-ok: credential detection pattern */ regex::Regex::new(r#"(?i)(?:\b(?:bearer|authorization:[ \t]*basic)[ \t]+|\b(?:[\w-]*[_-])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|signature|session[_-]?id|client[_-]?secret|otp)["']?[ \t]*[:=][ \t]*["']?)([^\s"'\x60,;&<>)\]}]+)|\b(?:https?|ssh|ftp)://([^/\s?#]+)@|\b((?:sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|xox[baprs]-|glpat-|hf_|tskey-|AIza|AKIA|ASIA|npm_|pypi-|eyJ)[a-z0-9_.+/=-]{10,})"#).expect("credential pattern"));
+    for captures in CREDENTIAL.captures_iter(s) {
+        if let Some(value) = captures.iter().skip(1).flatten().next() {
+            let prefix = s[captures.get(0).unwrap().start()..value.start()].trim_end();
+            let key = prefix.trim_end_matches([':', '=']).trim_end();
+            // Unquoted type annotations and boolean assignments are common in snippets.
+            if matches!(key, "token" | "secret" | "password" | "signature")
+                && (matches!(value.as_str(), "true" | "false" | "null" | "None" | "undefined" | "String" | "string" | "bool" | "boolean" | "number")
+                    || value.as_str().starts_with("fn(")
+                    || (value.as_str().ends_with('(') && s[value.end()..].starts_with(')'))
+                    || ["cfg.", "config.", "self.", "this."].iter().any(|p| value.as_str().starts_with(p))) { continue }
+            out.push((value.range(), HIDDEN));
+        }
+    }
 }
 /// A machine invite `bp1:<url>:<peer>:<64 hex>` (`net/sign.rs::invite_make`; the url holds colons itself): the last two colon fields are hidden, `bp1:<url>:` stays.
 fn invites<'a>(s: &str, out: &mut Vec<(Range<usize>, &'a str)>) {
@@ -553,6 +572,10 @@ fn is_nanp(t: &str) -> bool {
 /// A pairing or sign-in code: the word after "code" ("Short code K7QP2MXA", "Code: ABCD-EFGH"), letters and digits, 6 to 12 of them.
 fn codes<'a>(lower: &str, s: &str, out: &mut Vec<(Range<usize>, &'a str)>) {
     let b = s.as_bytes();
+    /* i18n-ok: match the machine invitation format */ for (at, _) in lower.match_indices(" · enter it with ") {
+        let start = lower[..at].rfind('\n').map_or(0, |i| i + 1);
+        if at > start && !s[start..at].contains(char::is_whitespace) { out.push((start..at, HIDDEN)); }
+    }
     for (i, _) in lower.match_indices("code") {
         if i > 0 && is_word(b[i - 1]) { continue }
         let mut j = i + 4; if j < b.len() && b[j] == b':' { j += 1 }
@@ -689,7 +712,7 @@ pub mod detect {
 
 /// The window's streamer state: the hub's identifiers, what the detector saw, why it is on.
 #[derive(Default)]
-pub struct Ui { pub hub: Ids, pub seen: Seen, /** turned off by hand while auto-detect saw this: off until it sees something else */ pub dismissed: Option<Seen>, pub why: Option<String>, pub asked: Option<std::time::Instant>, pub watching: bool, pub applied: Option<Ids> }
+pub struct Ui { pub revealed: Option<(String, String)>, pub hub: Ids, pub seen: Seen, /** turned off by hand while auto-detect saw this: off until it sees something else */ pub dismissed: Option<Seen>, pub why: Option<String>, pub asked: Option<std::time::Instant>, pub watching: bool, pub applied: Option<Ids> }
 pub const TAG: &str = "privacy";
 /// How often the detector looks (it notifies only on a change), and how often the hub's identifiers are asked again while on.
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(4);
@@ -711,6 +734,7 @@ impl crate::Backplane {
             i
         });
         let ui = &mut self.screens.streamer;
+        if !crate::screens::viewer::is_open(&self.data["thread"]) { ui.revealed = None; }
         let changed = ui.why != why || ui.applied != ids;
         if why.is_some() && ui.asked.map_or(true, |t| t.elapsed() > ASK_EVERY) {
             ui.asked = Some(std::time::Instant::now());
@@ -718,6 +742,7 @@ impl crate::Backplane {
         }
         let ui = &mut self.screens.streamer;
         if changed {
+            if why.is_none() { ui.revealed = None; }
             set(ids.as_ref().map(Masker::new)); ui.why = why; ui.applied = ids;
             self.ui_epoch += 1; cx.refresh_windows();
             if let (Some(h), Some(p)) = (self.screens.kicad_window, self.screens.kicad.clone()) {
@@ -765,6 +790,24 @@ mod tests {
             users: vec!["h".into(), "i2cjak".into()], homes: vec!["/home/h".into()], labels: vec![], ..Default::default() })
     }
     fn none_left(out: &str) { for bad in ["person@", "example.com", "example.net", "boat-hub", "deskbox", "/home/h", "i2cjak", "tail9f3a", "100.64.84.41", "sk-ant-", "K7QP2MXA", "555", "4155550123"] { assert!(!out.to_lowercase().contains(&bad.to_lowercase()), "{bad} left in {out:?}"); } }
+
+    #[test] fn shared_streamer_examples() {
+        let cases: Vec<[String; 2]> = serde_json::from_str(include_str!("../../../test/streamer-parity.json")).unwrap();
+        let masker = Masker::new(&Ids::default());
+        for [raw, expected] in cases { assert_eq!(masker.mask(&raw), expected, "{raw}"); }
+    }
+
+    #[test] fn private_contexts_do_not_hide_versions() {
+        let m = m();
+        for s in ["Authorization: Bearer tinyFixture", "bearer  tinyFixture", "API_KEY=tinyFixture", "https://sam:tinyFixture@server/path",
+                  "fd12::4", r"c:\users\tinyFixture\file", "github_pat_tinyFixture"] {
+            let masked = m.mask(s);
+            assert!(!masked.contains("tinyFixture") && !masked.contains("fd12"), "{masked}");
+            assert_eq!(m.same_width(s, false).len(), s.len());
+        }
+        assert_eq!(m.mask("KiCad 10.99.0.1 and version 1.2.3.4"), "KiCad 10.99.0.1 and version 1.2.3.4");
+        assert_eq!(m.mask("connect 10.99.0.1"), "connect •.•.•.•");
+    }
 
     #[test] fn each_identifier_type_is_masked_in_plain_text() {
         let m = m();
@@ -854,7 +897,16 @@ mod tests {
             assert_eq!(m.same_width(s, false).len(), s.len(), "{s}"); assert_eq!(m.same_width(s, true).chars().count(), s.chars().count(), "{s}");
             none_left(&m.same_width(s, false));
         }
-        assert_eq!(m.same_width("ssh h@deskbox", true), "ssh *@*******");
+        assert_eq!(m.same_width("ssh h@deskbox", true), "ssh •@•••••••");
+    }
+    #[test] fn terminal_masks_keep_their_width_through_the_global_filter() {
+        let m = m();
+        for raw in ["bearer fixtureOnly", "url?token=fixtureOnly", "API_KEY=fixtureOnly"] {
+            let cells = m.same_width(raw, true);
+            assert!(!cells.contains("fixtureOnly"));
+            assert_eq!(m.mask(&cells), cells);
+            assert_eq!(cells.chars().count(), raw.chars().count());
+        }
     }
     #[test] fn masking_twice_changes_nothing_more() {
         let m = m();

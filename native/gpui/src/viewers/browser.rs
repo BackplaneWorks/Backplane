@@ -569,6 +569,11 @@ impl Bar {
         let value = if focused && self.edit { self.text.clone() } else { self.url.clone() };
         let (header, strip) = chrome::render(owner, &tabs, chrome::NavIn { light, value, focused, taken: self.taken && !self.offline, have: !self.tabs.is_empty() && !self.offline, loading: false, can_back: !self.offline, can_forward: !self.offline, bar_focus: &self.bar_focus }, window, cx,
             |this: &mut BrowserPage, a, w, cx| { this.bar.act(a, w); cx.notify(); }, |this, e, w, cx| { this.bar.key(e, w, cx); cx.notify(); });
+        if crate::streamer::is_on() {
+            return div().size_full().flex().flex_col().bg(c("bg")).child(header).child(strip)
+                .child(div().flex_1().flex().items_center().justify_center().text_color(c("dim"))
+                    .child(crate::i18n::t("gpui.streamer.cover"))).into_any_element();
+        }
         let view = div().id("browser-frame").flex_1().relative().overflow_hidden().track_focus(&self.focus).key_context("BrowserView")
             .child(canvas(move |b, _, _| { *bounds.lock().unwrap() = Some(b); b }, |_, _, _, _| {}).absolute().size_full())
             .child(content)
