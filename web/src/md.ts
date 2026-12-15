@@ -466,7 +466,9 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
         const code = document.createElement("code");
         code.className = "bp-code-inline";
         code.textContent = codeText;
-        const bpRef = !inLink ? parseBackplaneId(codeText) : null;
+        const bpRef = !inLink
+          ? (parseBackplaneId(codeText) ?? (/^backplane:\/\/[^\s<>"'`\0]+$/.test(codeText) ? codeText : null))
+          : null;
         if (bpRef) {
           const a = document.createElement("a");
           a.className = "bp-md-link bp-md-ref";
@@ -478,6 +480,22 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
             if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
             opts?.onOpenLink?.(bpRef);
           });
+          a.appendChild(code);
+          const btn = makeInlineCopyButton(wrap, codeText);
+          wrap.append(a, btn);
+          parent.appendChild(wrap);
+          i = e + 1;
+          last = i;
+          continue;
+        }
+        const webHref = !inLink && /^https?:\/\/[^\s<>"'`\0]+$/i.test(codeText) ? safeUrl(codeText) : null;
+        if (webHref) {
+          const a = document.createElement("a");
+          a.className = "bp-md-link";
+          a.href = webHref;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.title = codeText;
           a.appendChild(code);
           const btn = makeInlineCopyButton(wrap, codeText);
           wrap.append(a, btn);

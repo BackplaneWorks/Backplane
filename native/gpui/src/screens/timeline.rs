@@ -60,6 +60,11 @@ pub struct Registry {
     seen: std::collections::HashMap<String, usize>,
     /// First block index in `blocks` for each entry id (for O(1) `at(id, idx)` lookups).
     by_id: std::collections::HashMap<String, usize>,
+    /// Currently open floating inline copy chip (set while hovered over its span or open bar), so hidden chips never trigger when hovering a link where their floating bar would sit.
+    active_chip: Option<SharedString>,
+    /// Link rectangles laid out this frame and the previous frame, used by `chip_bar_bounds_avoiding` so floating copy bars avoid overlapping links in the same or adjacent blocks.
+    link_rects: Vec<Bounds<Pixels>>,
+    prev_link_rects: Vec<Bounds<Pixels>>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct KPos { pub entry: String, pub idx: usize, pub off: usize }
@@ -92,6 +97,7 @@ impl Default for Registry {
             entry_id: String::new(), idx: 0, keyed: None, sel: Selection::default(), copies: Vec::new(), copy_seen: 0,
             hover: String::new(), tip: None, design: Default::default(), app: None, cell_row: None, cells: 0,
             seen: Default::default(), by_id: Default::default(),
+            active_chip: None, link_rects: Vec::new(), prev_link_rects: Vec::new(),
         }
     }
 }
@@ -115,12 +121,20 @@ impl Registry {
         self.blocks.push(info);
     }
     /// A new frame: forget the blocks, keep the selection (by identity).
-    pub fn begin(&mut self) { self.blocks.clear(); self.by_id.clear(); self.seen.clear(); self.copies.clear(); self.copy_seen = 0; self.idx = 0; self.entry = 0; self.entry_id.clear(); }
+    pub fn begin(&mut self) {
+        if !self.link_rects.is_empty() { std::mem::swap(&mut self.prev_link_rects, &mut self.link_rects); }
+        self.link_rects.clear();
+        self.blocks.clear(); self.by_id.clear(); self.seen.clear(); self.copies.clear(); self.copy_seen = 0; self.idx = 0; self.entry = 0; self.entry_id.clear();
+    }
     /// The viewer's page draws (or is gone): forget the blocks drawn outside the thread's rows (a review or file page, no entry id) and its
     /// code blocks' Copy places (numbered from VIEWER_COPIES). The rows' stay: their part (part.rs) may reuse its last frame.
     pub fn begin_outside(&mut self) { self.blocks.retain(|b| !b.id.is_empty()); self.rebuild_index(); self.copies.retain(|c| c.0 < VIEWER_COPIES); self.copy_seen = VIEWER_COPIES; self.idx = 0; self.entry = 0; self.entry_id.clear(); }
     /// The rows' part draws (or is gone): forget the rows' blocks and Copy places, keep the viewer's (and the asks' and Settings', drawn by the window).
-    pub fn begin_rows(&mut self) { self.blocks.retain(|b| b.id.is_empty() || b.id.starts_with(ASK_ID) || b.id.starts_with(SET_ID)); self.rebuild_index(); self.copies.retain(|c| c.0 >= VIEWER_COPIES); self.copy_seen = 0; self.idx = 0; self.entry = 0; self.entry_id.clear(); }
+    pub fn begin_rows(&mut self) {
+        if !self.link_rects.is_empty() { std::mem::swap(&mut self.prev_link_rects, &mut self.link_rects); }
+        self.link_rects.clear();
+        self.blocks.retain(|b| b.id.is_empty() || b.id.starts_with(ASK_ID) || b.id.starts_with(SET_ID)); self.rebuild_index(); self.copies.retain(|c| c.0 >= VIEWER_COPIES); self.copy_seen = 0; self.idx = 0; self.entry = 0; self.entry_id.clear();
+    }
     /// The list draws only the rows on screen, in its own order, and may draw one twice in a frame: the last drawing's blocks stand.
     /// If two different rows ever carry the same hub `id` (e.g. legacy Codex turns reusing `item_0-1`), disambiguate the second row's key so their blocks and selection never collide.
     pub fn enter(&mut self, row: usize, id: &str) {
@@ -352,7 +366,7 @@ pub fn line_rects(a: Point<Pixels>, b: Point<Pixels>, lh: Pixels, left: Pixels, 
     out.push(Bounds::from_corners(point(left, b.y), point(b.x, b.y + lh)));
     out
 }
-struct Chip { range: Range<usize>, text: SharedString, cmd: bool, id: SharedString, el: Option<AnyElement>, hot: Vec<Bounds<Pixels>>, shown: bool }
+struct Chip { range: Range<usize>, text: SharedString, cmd: bool, is_link: bool, id: SharedString, el: Option<AnyElement>, hot: Vec<Bounds<Pixels>>, shown: bool }
 
 /// The room a code span's buttons take: one icon, or two for a command.
 fn chip_room(cmd: bool) -> f32 { if cmd { 52. } else { 28. } }
@@ -361,6 +375,16 @@ fn chip_room(cmd: bool) -> f32 { if cmd { 52. } else { 28. } }
 pub fn chip_hot(mut rects: Vec<Bounds<Pixels>>, b: Point<Pixels>, lh: Pixels, room: Pixels) -> Vec<Bounds<Pixels>> {
     rects.push(Bounds::from_corners(point(b.x, b.y - px(3.)), point(b.x + room, b.y + lh + px(3.))));
     rects
+}
+fn rect_overlap_area(a: Bounds<Pixels>, b: Bounds<Pixels>) -> f32 {
+    let x0 = f32::from(a.left()).max(f32::from(b.left()));
+    let x1 = f32::from(a.right()).min(f32::from(b.right()));
+    let y0 = f32::from(a.top()).max(f32::from(b.top()));
+    let y1 = f32::from(a.bottom()).min(f32::from(b.bottom()));
+    if x1 > x0 && y1 > y0 { (x1 - x0) * (y1 - y0) } else { 0. }
+}
+fn link_overlap_area(cand: Bounds<Pixels>, avoid: &[Bounds<Pixels>]) -> f32 {
+    avoid.iter().map(|r| rect_overlap_area(cand, *r)).sum()
 }
 /// Where an inline code span's copy bar sits (`last`: the span's last wrapped-row bounds,
 /// `bar_size`: the laid-out button bar size, `lh`: line height, `vw`: viewport width,
@@ -373,25 +397,60 @@ pub fn chip_bar_bounds(
     vw: Pixels,
     following_x: Option<Pixels>,
 ) -> Bounds<Pixels> {
+    chip_bar_bounds_avoiding(last, bar_size, lh, vw, following_x, false, &[])
+}
+/// Like `chip_bar_bounds`, but never covers the span itself when `is_link` is true and avoids
+/// overlapping any link rectangle in `avoid` (picking above/below/left/right with least overlap).
+pub fn chip_bar_bounds_avoiding(
+    last: Bounds<Pixels>,
+    bar_size: Size<Pixels>,
+    lh: Pixels,
+    vw: Pixels,
+    following_x: Option<Pixels>,
+    is_link: bool,
+    avoid: &[Bounds<Pixels>],
+) -> Bounds<Pixels> {
     let mid_y = last.top() + (lh - bar_size.height) / 2.;
     let fits_after = match following_x {
         None => last.right() + px(2.) + bar_size.width <= vw - px(4.),
         Some(nx) => last.right() + px(2.) + bar_size.width <= nx - px(2.),
     };
     if fits_after {
-        return Bounds::new(point((last.right() + px(2.)).max(px(0.)), mid_y), bar_size);
+        let after = Bounds::new(point((last.right() + px(2.)).max(px(0.)), mid_y), bar_size);
+        if link_overlap_area(after, avoid) == 0. {
+            return after;
+        }
     }
+    let max_x = (vw - bar_size.width - px(4.)).max(px(0.));
+    if !is_link && last.size.width >= bar_size.width {
+        let x = (last.right() - bar_size.width).max(last.left()).min(max_x).max(px(0.));
+        let inside = Bounds::new(point(x, mid_y), bar_size);
+        if link_overlap_area(inside, avoid) == 0. {
+            return inside;
+        }
+    }
+    let x_right = (last.right() - bar_size.width).max(last.left()).min(max_x).max(px(0.));
+    let x_left = last.left().min(max_x).max(px(0.));
+    let y_above = last.top() - bar_size.height - px(2.);
+    let y_below = last.bottom() + px(2.);
+    let mut cands = Vec::with_capacity(4);
     if last.size.width >= bar_size.width {
-        let x = (last.right() - bar_size.width).max(last.left()).min((vw - bar_size.width - px(4.)).max(px(0.)));
-        return Bounds::new(point(x, mid_y), bar_size);
-    }
-    let x = last.left().min((vw - bar_size.width - px(4.)).max(px(0.))).max(px(0.));
-    let y = if last.top() >= bar_size.height + px(2.) {
-        last.top() - bar_size.height - px(2.)
+        if y_above >= px(0.) { cands.push(Bounds::new(point(x_right, y_above), bar_size)); }
+        cands.push(Bounds::new(point(x_right, y_below), bar_size));
+        if x_left != x_right {
+            if y_above >= px(0.) { cands.push(Bounds::new(point(x_left, y_above), bar_size)); }
+            cands.push(Bounds::new(point(x_left, y_below), bar_size));
+        }
     } else {
-        last.bottom() + px(2.)
-    };
-    Bounds::new(point(x, y), bar_size)
+        if y_above >= px(0.) { cands.push(Bounds::new(point(x_left, y_above), bar_size)); }
+        cands.push(Bounds::new(point(x_left, y_below), bar_size));
+    }
+    if let Some(&clear) = cands.iter().find(|&&c| link_overlap_area(c, avoid) == 0.) {
+        return clear;
+    }
+    cands.into_iter().min_by(|a, b| {
+        link_overlap_area(*a, avoid).total_cmp(&link_overlap_area(*b, avoid))
+    }).unwrap_or_else(|| Bounds::new(point(x_left, y_below), bar_size))
 }
 fn chip_hot_for(mut rects: Vec<Bounds<Pixels>>, last: Bounds<Pixels>, bar: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
     let pad = px(3.);
@@ -399,10 +458,16 @@ fn chip_hot_for(mut rects: Vec<Bounds<Pixels>>, last: Bounds<Pixels>, bar: Bound
     if !inside {
         if bar.left() >= last.right() {
             rects.push(Bounds::from_corners(point(last.right(), bar.top().min(last.top()) - pad), point(bar.right() + pad, bar.bottom().max(last.bottom()) + pad)));
+        } else if bar.bottom() <= last.top() {
+            // floating above: bridge straight down to `last` without protruding horizontally past `bar`
+            rects.push(Bounds::from_corners(point(bar.left(), bar.top() - px(2.)), point(bar.right(), last.top())));
+        } else if bar.top() >= last.bottom() {
+            // floating below: bridge straight up to `last` without protruding horizontally past `bar`
+            rects.push(Bounds::from_corners(point(bar.left(), last.bottom()), point(bar.right(), bar.bottom() + px(2.))));
         } else {
             let min_y = bar.top().min(last.top()) - pad;
             let max_y = bar.bottom().max(last.bottom()) + pad;
-            rects.push(Bounds::from_corners(point(bar.left() - pad, min_y), point(bar.right() + pad, max_y)));
+            rects.push(Bounds::from_corners(point(bar.left(), min_y), point(bar.right(), max_y)));
         }
     }
     rects
@@ -425,7 +490,7 @@ impl SelText {
                 if s.style.link.is_none() && (s.style.copy.is_some() || s.style.code) {
                     copy_spans.push((at..at + s.text.len(), s.text.clone(), cid.clone()));
                 }
-                chips.push(Chip { range: at..at + s.text.len(), text: s.text.clone().into(), cmd: k == Some(md::CopyAs::Cmd), id: cid, el: None, hot: vec![], shown: false });
+                chips.push(Chip { range: at..at + s.text.len(), text: s.text.clone().into(), cmd: k == Some(md::CopyAs::Cmd), is_link: s.style.link.is_some(), id: cid, el: None, hot: vec![], shown: false });
             }
             at += s.text.len();
         }
@@ -496,22 +561,40 @@ impl Element for SelText {
         let mut out = vec![(window.insert_hitbox(bounds, HitboxBehavior::Normal), CursorStyle::IBeam)];
         let Some(styled) = self.styled.as_ref() else { return out };
         let layout = styled.layout().clone(); let lh = layout.line_height();
-        let registry = self.reg.borrow();
-        for (r, link) in registry.links(&self.id, self.idx) {
-            if let (Some(pa), Some(pb)) = (layout.position_for_index(r.start), layout.position_for_index(r.end)) {
-                let rect = if pa.y == pb.y { Bounds::from_corners(pa, point(pb.x, pb.y + lh)) } else { Bounds::from_corners(point(bounds.left(), pa.y), point(bounds.right(), pb.y + lh)) };
-                // (check mode: where each link is, for the e2e drivers that click one)
-                if crate::art::rects_on() {
-                    /* i18n-ok: an e2e rect name */ crate::art::report(&format!("link:{}", link.href.replace(['"', '\\'], "")), if pa.y == pb.y { rect } else { Bounds::from_corners(pa, point(bounds.right(), pa.y + lh)) }, window.scale_factor());
+        let mut my_links = Vec::new();
+        {
+            let registry = self.reg.borrow();
+            for (r, link) in registry.links(&self.id, self.idx) {
+                my_links.extend(layout.range_rects(r.clone()));
+                if let (Some(pa), Some(pb)) = (layout.position_for_index(r.start), layout.position_for_index(r.end)) {
+                    let rect = if pa.y == pb.y { Bounds::from_corners(pa, point(pb.x, pb.y + lh)) } else { Bounds::from_corners(point(bounds.left(), pa.y), point(bounds.right(), pb.y + lh)) };
+                    // (check mode: where each link is, for the e2e drivers that click one)
+                    if crate::art::rects_on() {
+                        /* i18n-ok: an e2e rect name */ crate::art::report(&format!("link:{}", link.href.replace(['"', '\\'], "")), if pa.y == pb.y { rect } else { Bounds::from_corners(pa, point(bounds.right(), pa.y + lh)) }, window.scale_factor());
+                    }
+                    out.push((window.insert_hitbox(rect, HitboxBehavior::Normal), CursorStyle::PointingHand));
                 }
-                out.push((window.insert_hitbox(rect, HitboxBehavior::Normal), CursorStyle::PointingHand));
             }
         }
-        drop(registry);
-        // a code span's copy button (and Run in terminal for a command), placed without overlapping following text, while the pointer is over it or a button has the keyboard
+        if !my_links.is_empty() {
+            self.reg.borrow_mut().link_rects.extend(my_links.iter().copied());
+        }
+        // a code span's copy button (and Run in terminal for a command), placed without overlapping links or following text, while the pointer is over it or a button has the keyboard
         if self.chips.is_empty() { return out }
         let plain_text: &str = &self.plain;
-        let mouse = window.mouse_position(); let app = self.reg.borrow().app.clone(); let light = self.light;
+        let mouse = window.mouse_position();
+        let (app, active_chip, all_links) = {
+            let r = self.reg.borrow();
+            let pad = px(30.);
+            let top = bounds.top() - pad;
+            let bot = bounds.bottom() + pad;
+            let mut near: Vec<Bounds<Pixels>> = my_links;
+            for &lr in r.prev_link_rects.iter().chain(r.link_rects.iter()) {
+                if lr.bottom() >= top && lr.top() <= bot { near.push(lr); }
+            }
+            (r.app.clone(), r.active_chip.clone(), near)
+        };
+        let light = self.light;
         let vw = window.viewport_size().width;
         for ch in self.chips.iter_mut() {
             let span_rects = layout.range_rects(ch.range.clone());
@@ -522,20 +605,38 @@ impl Element for SelText {
                 let ch_len = plain_text.get(next_start..)?.chars().next()?.len_utf8();
                 layout.range_rects(next_start..next_start + ch_len).into_iter().find(|r| (r.top() - last.top()).abs() < px(1.)).map(|r| r.left())
             });
-            let est_bar = chip_bar_bounds(last, size(px(chip_room(ch.cmd)), px(20.)), lh, vw, following_x);
-            ch.hot = chip_hot_for(span_rects, last, est_bar);
+            let est_bar = chip_bar_bounds_avoiding(last, size(px(chip_room(ch.cmd)), px(20.)), lh, vw, following_x, ch.is_link, &all_links);
+            let was_open = active_chip.as_ref() == Some(&ch.id);
+            let on_span = span_rects.iter().any(|h| h.contains(&mouse));
+            let open_hot = chip_hot_for(span_rects.clone(), last, est_bar);
+            let on_open_hot = was_open && open_hot.iter().any(|h| h.contains(&mouse));
             let run_id = SharedString::from(format!("run:{}", ch.id));
-            ch.shown = ch.hot.iter().any(|h| h.contains(&mouse)) || super::copyable::focused(&ch.id, window) || super::copyable::focused(&run_id, window) || super::copyable::just_copied(&ch.id)
+            ch.shown = on_span || on_open_hot || super::copyable::focused(&ch.id, window) || super::copyable::focused(&run_id, window) || super::copyable::just_copied(&ch.id)
                 || crate::art::rects_on();   // check runs draw every button, so the window tests find them where the pointer has not been
-            if !ch.shown { ch.el = None; continue }
+            if !ch.shown {
+                // Hidden chips only listen on their own span rects so hovering a link where the bar would float never pops up a copy button.
+                ch.hot = span_rects;
+                if was_open {
+                    let mut r = self.reg.borrow_mut();
+                    if r.active_chip.as_ref() == Some(&ch.id) { r.active_chip = None; }
+                }
+                ch.el = None;
+                continue;
+            }
             let c = |n: &str| theme::color(light, n);
             let mut bar = div().flex().items_center().gap_px().bg(c("bg")).border_1().border_color(c("line")).shadow_sm();
             if let (true, Some(app)) = (ch.cmd, app.clone()) { bar = bar.child(super::copyable::run_button(light, ch.id.clone(), ch.text.clone(), false, app, cx)); }
-            bar = bar.child(super::copyable::button(light, ch.id.clone(), ch.text.clone(), super::copyable::Opts { word: false, always: true }, cx));
+            bar = bar.child(super::copyable::inline_button(light, ch.id.clone(), ch.text.clone(), cx));
             let mut el = bar.into_any_element();
             let bar_size = el.layout_as_root(size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
-            let bar_bounds = chip_bar_bounds(last, bar_size, lh, vw, following_x);
-            ch.hot = chip_hot_for(layout.range_rects(ch.range.clone()), last, bar_bounds);
+            let bar_bounds = chip_bar_bounds_avoiding(last, bar_size, lh, vw, following_x, ch.is_link, &all_links);
+            ch.hot = chip_hot_for(span_rects, last, bar_bounds);
+            let hover_active = on_span || (was_open && ch.hot.iter().any(|h| h.contains(&mouse)));
+            {
+                let mut r = self.reg.borrow_mut();
+                if hover_active { r.active_chip = Some(ch.id.clone()); }
+                else if r.active_chip.as_ref() == Some(&ch.id) { r.active_chip = None; }
+            }
             el.prepaint_at(bar_bounds.origin, window, cx);
             ch.el = Some(el);
         }
@@ -1162,17 +1263,20 @@ impl Element for FlowText {
         let layout = FlowLayout { bounds, line_height: built.lh, text_len: self.text_len, lines };
 
         let mut out = vec![(window.insert_hitbox(bounds, HitboxBehavior::Normal), CursorStyle::IBeam)];
+        let mut flow_links = Vec::new();
         for (r, link) in self.reg.borrow().links(&self.id, self.idx) {
             let rects = flow_range_rects(&layout.lines, r, layout.line_height);
             if crate::art::rects_on() && let Some(first) = rects.first() {
                 /* i18n-ok: an e2e rect name */ crate::art::report(&format!("link:{}", link.href.replace(['"', '\\'], "")), *first, window.scale_factor());
             }
             for rect in rects {
+                flow_links.push(rect);
                 out.push((window.insert_hitbox(rect, HitboxBehavior::Normal), CursorStyle::PointingHand));
             }
         }
         // a pill that opens what it names (a bot, a thread, a project, a room) is pressed like a link
-        for vl in &layout.lines { for it in &vl.items { if let FlowItem::Chip { rect, paint, .. } = it { if paint.open.is_some() { out.push((window.insert_hitbox(*rect, HitboxBehavior::Normal), CursorStyle::PointingHand)); } } } }
+        for vl in &layout.lines { for it in &vl.items { if let FlowItem::Chip { rect, paint, .. } = it { if paint.open.is_some() { flow_links.push(*rect); out.push((window.insert_hitbox(*rect, HitboxBehavior::Normal), CursorStyle::PointingHand)); } } } }
+        if !flow_links.is_empty() { self.reg.borrow_mut().link_rects.extend(flow_links); }
         self.layout = Some(layout);
         out
     }
@@ -2645,6 +2749,56 @@ mod tests {
         let placed_eol = chip_bar_bounds(wide_span, bar, lh, vw, None);
         assert!(placed_eol.left() >= wide_span.right(), "at EOL, bar sits to the right of the span: {placed_eol:?}");
         assert!(placed_eol.right() <= vw, "stays within viewport: {placed_eol:?}");
+    }
+
+    #[test] fn copy_bar_never_blocks_its_own_link_or_adjacent_links() {
+        let lh = px(20.);
+        let bar = size(px(24.), px(20.));
+        let vw = px(800.);
+
+        // Linked inline code (`http://100.64.0.10:8765`) followed by prose on the same line:
+        // must float outside the link (above), never covering the link itself or following text.
+        let url_span = Bounds::from_corners(point(px(100.), px(50.)), point(px(300.), px(70.)));
+        let following_x = px(306.);
+        let placed = chip_bar_bounds_avoiding(url_span, bar, lh, vw, Some(following_x), true, &[url_span]);
+        assert_eq!(rect_overlap_area(placed, url_span), 0., "copy bar must never overlap its own link: {placed:?}");
+        assert!(placed.right() <= url_span.right() && placed.right() <= following_x, "must not spill into following text: {placed:?}");
+        let hot = chip_hot_for(vec![url_span], url_span, placed);
+        assert!(hot.iter().all(|h| h.right() <= url_span.right()), "floating hot zone must not protrude into following text: {hot:?}");
+
+        // When another link sits directly above the right edge of `url_span`, the bar moves below instead.
+        let link_above = Bounds::from_corners(point(px(220.), px(28.)), point(px(340.), px(48.)));
+        let placed_below = chip_bar_bounds_avoiding(url_span, bar, lh, vw, Some(following_x), true, &[url_span, link_above]);
+        assert_eq!(rect_overlap_area(placed_below, url_span), 0., "must not overlap own link: {placed_below:?}");
+        assert_eq!(rect_overlap_area(placed_below, link_above), 0., "must not overlap link above: {placed_below:?}");
+        assert!(placed_below.top() >= url_span.bottom(), "falls below when link sits above: {placed_below:?}");
+
+        // Linked inline code at end of line sits cleanly to the right (zero overlap with own link).
+        let placed_eol = chip_bar_bounds_avoiding(url_span, bar, lh, vw, None, true, &[url_span]);
+        assert!(placed_eol.left() >= url_span.right(), "at EOL sits to the right of link: {placed_eol:?}");
+        assert_eq!(rect_overlap_area(placed_eol, url_span), 0.);
+
+        // Narrow non-link span with a link directly above moves below instead of covering that link.
+        let narrow = Bounds::from_corners(point(px(100.), px(50.)), point(px(110.), px(70.)));
+        let above_narrow = Bounds::from_corners(point(px(90.), px(28.)), point(px(180.), px(48.)));
+        let placed_narrow = chip_bar_bounds_avoiding(narrow, bar, lh, vw, Some(px(114.)), false, &[above_narrow]);
+        assert_eq!(rect_overlap_area(placed_narrow, above_narrow), 0., "narrow bar avoids link above: {placed_narrow:?}");
+        assert!(placed_narrow.top() >= narrow.bottom());
+
+        // SelText marks inline-code URL links with is_link=true and excludes them from click-to-copy.
+        let reg: Reg = Default::default();
+        reg.borrow_mut().enter(0, "m-url");
+        let st = SelText::new(&reg, vec![
+            Span { text: "Live at ".into(), style: md::Style::default() },
+            Span { text: "http://100.64.0.10:8765".into(), style: md::Style { code: true, copy: Some(md::CopyAs::Url), link: Some(md::Link { href: "http://100.64.0.10:8765".into(), file: false }), ..Default::default() } },
+            Span { text: " whenever".into(), style: md::Style::default() },
+        ], Kind::Body, false);
+        assert_eq!(st.chips.len(), 1);
+        assert!(st.chips[0].is_link);
+        let r = reg.borrow();
+        let off = r.blocks[0].text.find("100.64").unwrap();
+        assert_eq!(r.link_at(Pos { block: 0, off }).map(|l| l.href.as_str()), Some("http://100.64.0.10:8765"));
+        assert_eq!(r.copy_span_at(Pos { block: 0, off }), None);
     }
 
     #[test] fn parse_cache_lru_evicts_oldest_half_and_caches_user_segments() {

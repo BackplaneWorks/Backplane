@@ -14,6 +14,13 @@ fn starts(s: &[char], p: &str) -> bool { let p: Vec<char> = p.chars().collect();
 pub fn is_web(s: &str) -> bool { s.starts_with("http://") || s.starts_with("https://") }
 fn valid(s: &str) -> bool { is_web(s) && s != "http://" && s != "https://" }
 
+/// A single `http://` or `https://` address with a non-empty host and no whitespace or delimiter characters.
+pub fn is_web_url(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("http://").or_else(|| s.strip_prefix("https://")) else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    !host.is_empty() && !s.chars().any(|c| stops(c) || c == '\'' || c == '\0')
+}
+
 fn pchar(c: char) -> bool { c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '~' | '+' | '@' | ':' | '#') }
 
 /// Link.part: up to a line (:) or an anchor (#)

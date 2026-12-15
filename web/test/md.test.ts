@@ -402,4 +402,32 @@ describe("web md in-place copy", () => {
       { href: "backplane://room/r1796852300-4217245", project: undefined },
     ]);
   });
+
+  test("auto-links inline-code web/IP URLs and backplane:// URIs while preserving copy buttons", () => {
+    const dom = makeFakeDom();
+    const opened: Array<{ href: string; project?: string }> = [];
+    const md = [
+      "Live at `http://100.64.0.10:8765` and `https://example.ts.net:8451/ui` and `backplane://thread/t1796871676-94`.",
+      "Not `http://`, `curl http://100.64.0.10:8765`, or `http://a b`.",
+    ].join("\n\n");
+    const frag = renderMarkdown(md, {
+      allowRelativePaths: false,
+      onOpenLink: (href, project) => opened.push({ href, project }),
+    });
+
+    const links = findAll(frag, (el) => el.tagName === "A");
+    expect(links.length).toBe(3);
+    expect(links[0].href).toBe("http://100.64.0.10:8765/");
+    expect(findAll(links[0], (el) => el.tagName === "CODE").map((c) => c.textContent)).toEqual(["http://100.64.0.10:8765"]);
+    expect(links[1].href).toBe("https://example.ts.net:8451/ui");
+    expect(links[2].getAttribute("data-bp-link")).toBe("backplane://thread/t1796871676-94");
+
+    links[2].click();
+    expect(opened).toEqual([{ href: "backplane://thread/t1796871676-94", project: undefined }]);
+
+    const btns = findAll(frag, (el) => el.classList.contains("bp-inline-copy"));
+    expect(btns.length).toBeGreaterThanOrEqual(3);
+    btns[0].click();
+    expect(dom.getCopied()).toBe("http://100.64.0.10:8765");
+  });
 });
