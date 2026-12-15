@@ -65,6 +65,14 @@ try {
   assert(initial.height >= 490);
   assert.equal(await button("url").inputValue(), url);
   assert(await button("tabs").isHidden());
+  for (const width of [260, 420, 980, 350]) {
+    await page.locator("#pane").evaluate((el, w) => { el.style.width = w + "px"; }, width);
+    assert.equal((await box()).height, initial.height);
+    assert(await button("back").isVisible());
+    assert((await button("url").boundingBox()).width >= 100);
+    assert.equal(await button("takeover").innerText(), width < 310 ? "" : width < 380 ? "Take over" : "Agent\nTake over");
+    assert.equal(await button("toggle-tabs").innerText(), "");
+  }
   await button("toggle-tabs").click();
   await button("tab-new").click();
   await button("toggle-tabs").click();
@@ -73,6 +81,9 @@ try {
   await button("more").click();
   await button("key-Enter").click();
   await button("reload-more").click();
+  await button("more").click();
+  await page.keyboard.press("1");
+  assert.equal(await button("more").getAttribute("aria-expanded"), "false");
   assert.deepEqual(await box(), initial);
   await button("url").fill("localhost:4000/test");
   await button("go").click();
@@ -80,6 +91,7 @@ try {
   const calls = await page.evaluate(() => window.calls);
   assert(calls.some((c) => c.command === "tabs" && c.new));
   assert(calls.some((c) => c.command === "reload"));
+  assert(calls.some((c) => c.command === "forward"));
   assert(calls.some((c) => c.op === "press" && c.key === "Enter"));
   assert(calls.some((c) => c.url === "http://localhost:4000/test"));
   await page.evaluate(() => window.emit({ t: "hello" }));

@@ -2,6 +2,7 @@
 // Displays GET /bots/<thread>/screen.jpg (same-origin cookie, cache: "no-store"), refetched on
 // `{"t":"shot","bot":<thread>,"n":N}` pushes, and drives the page via the hub's `browser` RPC.
 
+import { t } from "../i18n";
 import type { ViewerHostApi } from "../app";
 import type { PaneHandle } from "./panes";
 import {
@@ -52,7 +53,7 @@ export function mountBrowserPane(
   const navBar = document.createElement("div");
   navBar.className = "bp-browser-nav";
   navBar.setAttribute("role", "group");
-  navBar.setAttribute("aria-label", "Browser navigation");
+  navBar.setAttribute("aria-label", t("web.browser.navigation", "Browser navigation"));
 
   function mkBtn(label: string, testId: string, title?: string): HTMLButtonElement {
     const b = document.createElement("button");
@@ -67,10 +68,23 @@ export function mountBrowserPane(
     return b;
   }
 
-  const backBtn = mkBtn("←", "browser-back", "Back");
-  const fwdBtn = mkBtn("→", "browser-forward", "Forward");
-  const reloadBtn = mkBtn("↻", "browser-reload", "Reload");
-
+  // Same line art as the desktop browser. A globe identifies the site,
+  // without making claims about the remote browser's certificate state.
+  function glyph(path: string): SVGSVGElement {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const line = document.createElementNS(svg.namespaceURI, "path");
+    line.setAttribute("d", path);
+    svg.append(line);
+    return svg;
+  }
+  const backBtn = mkBtn("", "browser-back", t("tour.back", "Back"));
+  const fwdBtn = mkBtn("", "browser-forward", t("viewer.sch.forward", "Forward"));
+  const reloadBtn = mkBtn("", "browser-reload", t("common.reload", "Reload"));
+  backBtn.append(glyph("M15 6l-6 6 6 6"));
+  fwdBtn.append(glyph("M9 6l6 6-6 6"));
+  reloadBtn.append(glyph("M20 10a8 8 0 1 0 0 5M20 4v6h-6"));
   fwdBtn.classList.add("bp-browser-secondary");
   reloadBtn.classList.add("bp-browser-secondary");
 
@@ -83,12 +97,15 @@ export function mountBrowserPane(
   urlInput.autocomplete = "off";
   urlInput.spellcheck = false;
   urlInput.setAttribute("data-testid", "browser-url");
-  const goBtn = mkBtn("Go", "browser-go", "Navigate");
+  const goBtn = mkBtn(t("common.go", "Go"), "browser-go", t("web.browser.go", "Navigate"));
   goBtn.type = "submit";
-  urlInput.setAttribute("aria-label", "Page address");
+  urlInput.setAttribute("aria-label", t("web.browser.address", "Page address"));
   const addressLabel = document.createElement("span");
   addressLabel.className = "bp-browser-address";
   addressLabel.setAttribute("aria-hidden", "true");
+  const site = glyph("M2 12a10 10 0 1 0 20 0 10 10 0 1 0-20 0M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20");
+  const hostLabel = document.createElement("b");
+  hostLabel.dir = "ltr";
   const pathLabel = document.createElement("span");
   urlForm.append(urlInput, addressLabel, goBtn);
   let currentUrl = "";
@@ -97,7 +114,9 @@ export function mountBrowserPane(
     urlInput.value = currentUrl;
     const [host, path] = browserAddress(currentUrl);
     pathLabel.textContent = path;
-    addressLabel.replaceChildren(host, pathLabel);
+    hostLabel.textContent = host;
+    addressLabel.replaceChildren(hostLabel, pathLabel);
+    if (currentUrl.startsWith("https://")) addressLabel.prepend(site);
     urlInput.scrollLeft = 0;
   }
   urlInput.addEventListener("focus", () => {
@@ -114,11 +133,15 @@ export function mountBrowserPane(
     if (!urlForm.contains(e.relatedTarget as Node | null)) showAddress();
   });
 
-  const driveBtn = mkBtn("Take over", "browser-takeover");
-  const tabsBtn = mkBtn("0", "browser-toggle-tabs", "Tabs");
-  tabsBtn.classList.add("bp-browser-count");
+  const driveBtn = mkBtn("", "browser-takeover");
+  driveBtn.classList.add("bp-browser-control");
+  const controlName = document.createElement("span");
+  const controlAction = document.createElement("span");
+  driveBtn.append(controlName, controlAction);
+  const tabsBtn = mkBtn("", "browser-toggle-tabs", t("sidebar.tabs", "Tabs"));
+  tabsBtn.append(glyph("M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"));
   tabsBtn.hidden = true;
-  const moreBtn = mkBtn("⋯", "browser-more", "More browser controls");
+  const moreBtn = mkBtn("⋯", "browser-more", t("web.browser.more", "More browser controls"));
   const more = document.createElement("div");
   more.className = "bp-browser-more";
   more.hidden = true;
@@ -127,7 +150,11 @@ export function mountBrowserPane(
     moreBtn.setAttribute("aria-expanded", String(open));
   }
   setMore(false);
-  moreBtn.addEventListener("click", () => setMore(Boolean(more.hidden)));
+  moreBtn.addEventListener("click", () => {
+    setMore(Boolean(more.hidden));
+    if (!more.hidden) more.focus();
+  });
+  more.tabIndex = -1;
   function dismiss(e: Event): void {
     if (!more.hidden && e.target instanceof Node && !more.contains(e.target) && !moreBtn.contains(e.target)) setMore(false);
   }
@@ -155,8 +182,27 @@ export function mountBrowserPane(
 
   const foldedNav = document.createElement("div");
   foldedNav.className = "bp-browser-folded";
-  const foldedButtons = [fwdBtn, reloadBtn].map((button) => {
+  // Number shortcuts only apply inside this open menu, never to page input.
+  function menuRow(item: HTMLButtonElement, icon: Node, key: string): void {
+    item.prepend(icon);
+    const shortcut = document.createElement("kbd");
+    shortcut.textContent = key;
+    item.append(shortcut);
+    item.setAttribute("aria-keyshortcuts", key);
+  }
+  more.addEventListener("keydown", (e) => {
+    if (e.target === keysInput || e.ctrlKey || e.altKey || e.metaKey) return;
+    for (const item of foldedNav.querySelectorAll<HTMLButtonElement>("button")) {
+      if (item.getAttribute("aria-keyshortcuts") === e.key && item.offsetWidth) {
+        e.preventDefault();
+        e.stopPropagation();
+        item.click();
+      }
+    }
+  });
+  const foldedButtons = [fwdBtn, reloadBtn].map((button, index) => {
     const item = mkBtn(button.title, button.dataset.testid + "-more");
+    menuRow(item, button.firstElementChild!.cloneNode(true), String(index + 1));
     item.classList.add("bp-browser-secondary");
     item.addEventListener("click", () => {
       setMore(false);
@@ -177,12 +223,12 @@ export function mountBrowserPane(
   const keysInput = document.createElement("input");
   keysInput.type = "text";
   keysInput.className = "bp-browser-input";
-  keysInput.placeholder = "Type text or press Enter/Tab/Arrows…";
+  keysInput.placeholder = t("web.browser.type", "Type text or press Enter/Tab/Arrows…");
   keysInput.autocomplete = "off";
   keysInput.spellcheck = false;
   keysInput.setAttribute("data-testid", "browser-keys");
-  keysInput.setAttribute("aria-label", "Text to send to the page");
-  const sendTextBtn = mkBtn("Send", "browser-type-send");
+  keysInput.setAttribute("aria-label", t("web.browser.text", "Text to send to the page"));
+  const sendTextBtn = mkBtn(t("composer.send", "Send"), "browser-type-send");
   keysRow.append(keysInput, sendTextBtn);
 
   const quickRow = document.createElement("div");
@@ -194,7 +240,9 @@ export function mountBrowserPane(
     quickButtons.push(kb);
     quickRow.append(kb);
   }
-  driveBar.append(keysRow, quickRow);
+  const keyboardLabel = document.createElement("strong");
+  keyboardLabel.textContent = t("web.browser.keyboard", "Send keys to page");
+  driveBar.append(keyboardLabel, keysRow, quickRow);
 
   // Error bar
   const errEl = document.createElement("div");
@@ -217,7 +265,7 @@ export function mountBrowserPane(
 
   const img = document.createElement("img");
   img.className = "bp-browser-img";
-  img.alt = "Hub browser screen";
+  img.alt = t("web.browser.frame", "Hub browser screen");
   img.draggable = false;
   img.hidden = true;
   img.setAttribute("data-testid", "browser-frame");
@@ -226,23 +274,23 @@ export function mountBrowserPane(
   emptyWrap.className = "bp-pane-empty";
   emptyWrap.setAttribute("data-testid", "browser-empty");
   const emptyText = document.createElement("div");
-  emptyText.textContent = "Loading browser screen…";
-  const retryBtn = mkBtn("Retry", "browser-retry", "Reload browser screen");
+  emptyText.textContent = t("web.browser.loading", "Loading browser screen…");
+  const retryBtn = mkBtn(t("tools.retry", "Retry"), "browser-retry", t("web.browser.retry", "Reload browser screen"));
   retryBtn.hidden = true;
   emptyWrap.append(emptyText, retryBtn);
 
   frameWrap.append(img, emptyWrap);
 
-  const help = document.createElement("div");
-  help.className = "bp-browser-hint";
-  const newTab = mkBtn("New tab", "browser-new-tab-more");
+
+  const newTab = mkBtn(t("gpui.c.br.newtab", "New tab"), "browser-new-tab-more");
   newTab.addEventListener("click", () => {
     setMore(false);
     openTab();
   });
   newTab.hidden = !api.hub.hasFeature?.("browserTabs");
+  menuRow(newTab, glyph("M12 5v14M5 12h14"), "3");
   foldedNav.append(newTab);
-  more.append(foldedNav, help, driveBar);
+  more.append(foldedNav, driveBar);
   root.append(tabStrip, errEl, dlEl, frameWrap);
   stage.replaceChildren(root);
 
@@ -258,38 +306,38 @@ export function mountBrowserPane(
     if (!urlForm.contains(document.activeElement)) showAddress();
     tabsBtn.hidden = !tabs.length;
     newTab.hidden = !tabs.length && !api.hub.hasFeature?.("browserTabs");
-    tabsBtn.textContent = String(tabs.length);
+
     const title = tabs.find((tab) => tab.active)?.title;
-    tabsBtn.title = title ? "Tabs · " + title : "Tabs";
-    tabsBtn.setAttribute("aria-label", `Tabs (${tabs.length})`);
+    tabsBtn.title = title ? t("sidebar.tabs", "Tabs") + " · " + title : t("sidebar.tabs", "Tabs");
+    tabsBtn.setAttribute("aria-label", t("sidebar.tabs", "Tabs") + " (" + tabs.length + ")");
     setTabsOpen(browserTabsOpen(tabCount, tabs.length, !tabStrip.hidden));
     tabCount = tabs.length;
     tabStrip.replaceChildren();
     if (!tabCount) return;
-    for (const t of tabs) {
+    for (const tab of tabs) {
       const el = document.createElement("div");
-      el.className = `bp-browser-tab${t.active ? " is-active" : ""}`;
-      el.setAttribute("data-testid", `browser-tab-${t.id}`);
-      el.title = t.url || t.title;
+      el.className = `bp-browser-tab${tab.active ? " is-active" : ""}`;
+      el.setAttribute("data-testid", `browser-tab-${tab.id}`);
+      el.title = tab.url || tab.title;
       const selectBtn = document.createElement("button");
       selectBtn.type = "button";
       selectBtn.className = "bp-browser-tab-title";
-      selectBtn.textContent = t.title || t.url || "New Tab";
-      selectBtn.setAttribute("aria-pressed", String(t.active));
+      selectBtn.textContent = tab.title || tab.url || t("gpui.c.br.newtab", "New tab");
+      selectBtn.setAttribute("aria-pressed", String(tab.active));
       selectBtn.disabled = offline;
       selectBtn.addEventListener("click", () => {
-        if (!offline && t.id) sendTab({ selectId: t.id });
+        if (!offline && tab.id) sendTab({ selectId: tab.id });
       });
       const closeBtn = document.createElement("button");
       closeBtn.type = "button";
       closeBtn.className = "bp-browser-tab-close";
-      closeBtn.title = "Close tab";
-      closeBtn.setAttribute("aria-label", "Close " + selectBtn.textContent);
+      closeBtn.title = t("web.browser.close", "Close tab");
+      closeBtn.setAttribute("aria-label", t("web.browser.close", "Close tab") + " · " + selectBtn.textContent);
       closeBtn.textContent = "×";
       closeBtn.disabled = offline;
       closeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (!offline && t.id) sendTab({ closeId: t.id });
+        if (!offline && tab.id) sendTab({ closeId: tab.id });
       });
       el.append(selectBtn, closeBtn);
       tabStrip.append(el);
@@ -298,9 +346,9 @@ export function mountBrowserPane(
     newBtn.type = "button";
     newBtn.className = "bp-browser-tab-new";
     newBtn.setAttribute("data-testid", "browser-tab-new");
-    newBtn.title = "New tab";
+    newBtn.title = t("gpui.c.br.newtab", "New tab");
     newBtn.textContent = "+";
-    newBtn.setAttribute("aria-label", "New tab");
+    newBtn.setAttribute("aria-label", t("gpui.c.br.newtab", "New tab"));
     newBtn.disabled = offline;
     newBtn.addEventListener("click", () => {
       if (!offline) openTab();
@@ -316,13 +364,14 @@ export function mountBrowserPane(
   function syncDrivingUi(): void {
     const canDrive = driving && !offline;
     driveBar.hidden = !canDrive;
-    help.textContent = offline
-      ? "Reconnecting to remote hub… Controls paused."
+    driveBtn.title = offline
+      ? t("web.browser.paused", "Reconnecting to remote hub… Controls paused.")
       : driving
-        ? "You have control. Click, scroll, type or paste directly on the page."
-        : "Take over to interact with the page and send keys.";
-    driveBtn.title = help.textContent;
-    driveBtn.textContent = driving ? "Hand back" : "Take over";
+        ? t("web.browser.you", "You have control. Click, scroll, type or paste directly on the page.")
+        : t("web.browser.agent", "Take over to interact with the page and send keys.");
+    controlName.textContent = offline ? t("fleet.offline", "Offline") : driving ? t("secret.you", "You") : t("model.col.agent", "Agent");
+    controlAction.textContent = offline ? "" : driving ? t("teach.handback", "Hand back") : t("teach.takeover", "Take over");
+    driveBtn.setAttribute("aria-label", controlName.textContent + " · " + controlAction.textContent);
     driveBtn.setAttribute("data-testid", driving ? "browser-handback" : "browser-takeover");
     driveBtn.classList.toggle("is-on", driving && !offline);
     img.classList.toggle("is-driving", canDrive);
@@ -512,7 +561,7 @@ export function mountBrowserPane(
 
   retryBtn.addEventListener("click", () => {
     retryBtn.hidden = true;
-    emptyText.textContent = "Loading browser screen…";
+    emptyText.textContent = t("web.browser.loading", "Loading browser screen…");
     if (lastHttpStatus === 404) {
       runOp("open");
     } else {
@@ -550,6 +599,7 @@ export function mountBrowserPane(
       return;
     }
     fetching = true;
+    if (!hasFrame && !offline) navBar.setAttribute("aria-busy", "true");
     try {
       do {
         fetchAgain = false;
@@ -585,16 +635,16 @@ export function mountBrowserPane(
             img.hidden = true;
             emptyWrap.hidden = false;
             retryBtn.hidden = false;
-            emptyText.textContent = "Remote hub offline — waiting to reconnect…";
+            emptyText.textContent = t("web.browser.offline", "Remote hub offline — waiting to reconnect…");
           } else {
-            setError("Remote hub offline — reconnecting…");
+            setError(t("web.browser.reconnect", "Remote hub offline — reconnecting…"));
           }
           scheduleReconnectPoll();
         } else if (!hasFrame) {
           img.hidden = true;
           emptyWrap.hidden = false;
           retryBtn.hidden = false;
-          emptyText.textContent = "No browser page yet. An agent opens one when it needs the web.";
+          emptyText.textContent = t("web.browser.empty", "No browser page yet. An agent opens one when it needs the web.");
         }
       } while (alive && fetchAgain);
     } catch {
@@ -605,14 +655,15 @@ export function mountBrowserPane(
         img.hidden = true;
         emptyWrap.hidden = false;
         retryBtn.hidden = false;
-        emptyText.textContent = "Browser screen unavailable. Check hub connection and retry.";
+        emptyText.textContent = t("web.browser.unavailable", "Browser screen unavailable. Check hub connection and retry.");
       } else {
-        setError("Hub connection interrupted — waiting to reconnect…");
+        setError(t("web.browser.interrupted", "Hub connection interrupted — waiting to reconnect…"));
       }
       scheduleReconnectPoll();
     } finally {
       abortCtrl = null;
       fetching = false;
+      navBar.removeAttribute("aria-busy");
     }
   }
 
@@ -681,7 +732,7 @@ export function mountBrowserPane(
         a.textContent = `Download ready: ${name}`;
         dlEl.append(a);
       }
-      const dismissDownload = mkBtn("×", "browser-download-dismiss", "Dismiss download");
+      const dismissDownload = mkBtn("×", "browser-download-dismiss", t("web.browser.dismiss", "Dismiss download"));
       dismissDownload.addEventListener("click", () => { dlEl.hidden = true; });
       dlEl.append(dismissDownload);
       dlEl.hidden = false;
