@@ -171,6 +171,7 @@ pub fn destroy(_container: u64) {}
 /// macOS: KiCad's frames are its own windows (no parenting): nothing to move out (the integrator, Nov 16).
 pub fn release_holders(_container: Option<u64>) {}
 pub fn adopt(_pid: u32, _container: u64, _toplevel: u64) -> Vec<u64> { vec![] }
+pub fn adopt_window(pid: u32, container: u64, toplevel: u64) -> Vec<u64> { adopt(pid, container, toplevel) }
 pub fn dialogs(_pid: u32, _container: u64, _toplevel: u64) {}
 /// KiCad centres its dialogs on our window itself (MakeTransientFor); the hub's ET_DIALOG events are the dialog list, as on Windows.
 pub fn centre_dialogs(_pid: u32, _over: R) -> Vec<String> { vec![] }

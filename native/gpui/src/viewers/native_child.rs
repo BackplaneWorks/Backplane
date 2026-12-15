@@ -648,6 +648,7 @@ mod imp {
         let _ = c.flush();
         took
     }
+    pub fn adopt_window(pid: u32, container: u64, toplevel: u64) -> Vec<u64> { adopt(pid, container, toplevel) }
 
     /// The program's dialogs (top-levels transient for one of its frames, which the window manager no longer knows) made transient for the
     /// client's top-level instead, so they stay above Backplane and are centred on it.
@@ -2075,8 +2076,93 @@ mod imp {
         }
     }
 
-    /// Stock cross-process top-level adoption is never used on Windows (fork only).
+    /// Stock cross-process top-level adoption is never used on Windows for KiCad (fork only).
     pub fn adopt(_pid: u32, _container: u64, _toplevel: u64) -> Vec<u64> { vec![] }
+
+    /// Adopt a standalone Win32 GUI application's main top-level window (e.g. SolidCraft) into `container`.
+    /// Strips top-level window chrome, converts it to `WS_CHILD`, and reparents it under `container` so
+    /// `frames(container)` and `place_shaped` manage it cleanly inside Backplane's pane.
+    pub fn adopt_window(pid: u32, container: u64, toplevel: u64) -> Vec<u64> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+            WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
+            WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+            WS_THICKFRAME,
+        };
+        if pid == 0 || container == 0 { return vec![] }
+        let c = hwnd(container);
+        let top = hwnd(toplevel);
+        if c.is_null() || unsafe { IsWindow(c) } == 0 { return vec![] }
+        struct Ctx { pid: u32, container: HWND, toplevel: HWND, found: Vec<HWND> }
+        unsafe extern "system" fn cb(w: HWND, l: LPARAM) -> i32 {
+            let ctx = unsafe { &mut *(l as *mut Ctx) };
+            if w == ctx.container || w == ctx.toplevel { return 1 }
+            let mut wpid = 0u32;
+            unsafe { GetWindowThreadProcessId(w, &mut wpid); }
+            if wpid != ctx.pid { return 1 }
+            let st = unsafe { GetWindowLongPtrW(w, GWL_STYLE) } as u32;
+            if (st & WS_CHILD) != 0 { return 1 }
+            if !unsafe { GetWindow(w, GW_OWNER) }.is_null() { return 1 }
+            let ex = unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) } as u32;
+            if (ex & WS_EX_TOOLWINDOW) != 0 { return 1 }
+            let mut cls = [0u16; 64];
+            let cn = unsafe { GetClassNameW(w, cls.as_mut_ptr(), cls.len() as i32) }.max(0) as usize;
+            let cls_s = String::from_utf16_lossy(&cls[..cn]);
+            if matches!(cls_s.as_str(), "IME" | "MSCTFIME UI" | "Default IME" | "GDI+ Hook Window Class" | "CicMarshalWndClass") { // i18n-ok: Win32 IME / GDI+ system window class names
+                return 1;
+            }
+            let mut title_buf = [0u16; 256];
+            let tn = unsafe { InternalGetWindowText(w, title_buf.as_mut_ptr(), title_buf.len() as i32) }.max(0) as usize;
+            let title = String::from_utf16_lossy(&title_buf[..tn]);
+            let mut r = RECT::default();
+            let has_rect = unsafe { GetWindowRect(w, &mut r) } != 0;
+            let (rw, rh) = if has_rect { (r.right - r.left, r.bottom - r.top) } else { (0, 0) };
+            let vis = unsafe { IsWindowVisible(w) } != 0;
+            let looks_main = !title.trim().is_empty() && (vis || (rw >= 120 && rh >= 120) || title.to_ascii_lowercase().contains("solidcraft"));
+            if looks_main {
+                ctx.found.push(w);
+            }
+            1
+        }
+        let mut ctx = Ctx { pid, container: c, toplevel: top, found: Vec::new() };
+        unsafe { EnumWindows(Some(cb), &mut ctx as *mut Ctx as LPARAM); }
+        let mut cr = RECT::default();
+        let (cw, ch) = if unsafe { GetWindowRect(c, &mut cr) } != 0 {
+            ((cr.right - cr.left).max(100), (cr.bottom - cr.top).max(100))
+        } else {
+            (super::INIT_CONTAINER_W, super::INIT_CONTAINER_H)
+        };
+        let mut took = Vec::new();
+        for w in ctx.found {
+            unsafe {
+                let st = GetWindowLongPtrW(w, GWL_STYLE) as u32;
+                let strip = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_POPUP | WS_BORDER;
+                let new_st = (st & !strip) | WS_CHILD | WS_CLIPSIBLINGS;
+                SetWindowLongPtrW(w, GWL_STYLE, new_st as isize);
+                let ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
+                let new_ex = ex & !(WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE);
+                SetWindowLongPtrW(w, GWL_EXSTYLE, new_ex as isize);
+                SetParent(w, c);
+                if GetAncestor(w, GA_PARENT) != c {
+                    SetWindowLongPtrW(w, GWL_STYLE, st as isize);
+                    SetWindowLongPtrW(w, GWL_EXSTYLE, ex as isize);
+                    continue;
+                }
+                SetWindowPos(
+                    w,
+                    null_mut(),
+                    0,
+                    0,
+                    cw,
+                    ch,
+                    SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                );
+                ShowWindowAsync(w, SW_SHOWNA);
+                took.push(id_of(w));
+            }
+        }
+        took
+    }
     /// The titles of KiCad's own dialogs on screen now (`floating_dialog`: captioned, non-child, visible top-levels of `pid`, not one parked
     /// off-screen), the one in front last. Windows has no X11 transient-for to read, and a runtime without `embed-dialog-events` posts no
     /// ET_DIALOG_OPENED: the pane tells the hub these (`editor.kicad.dialogs`), so a modal box (no GPU: "Could not use OpenGL, falling back
@@ -3015,6 +3101,7 @@ mod imp {
     pub fn destroy(_container: u64) {}
     pub fn release_holders(_container: Option<u64>) {}
     pub fn adopt(_pid: u32, _container: u64, _toplevel: u64) -> Vec<u64> { vec![] }
+    pub fn adopt_window(_pid: u32, _container: u64, _toplevel: u64) -> Vec<u64> { vec![] }
     pub fn dialogs(_pid: u32, _container: u64, _toplevel: u64) {}
     pub fn centre_dialogs(_pid: u32, _over: super::R) -> Vec<String> { vec![] }
     pub fn take_new_dialogs() -> Vec<u64> { vec![] }
