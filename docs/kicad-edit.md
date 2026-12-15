@@ -230,9 +230,11 @@ Parts are named by reference; lengths are millimetres, angles degrees, layers as
 | Op | What it does |
 |---|---|
 | `{find: {kind, ...match}}` | The rows of a kind. Board: footprint, pad, track, arc, via, zone, text, shape, net. Schematic: symbol, wire, label, text, junction, no_connect, sheet (a sheet symbol's row: `id, name, file, at, size, page, pins: {name: [x, y]}, sheet`). `fields: true` adds a part's fields, `raw: true` gives KiCad's own items, `limit` (200). |
-| `{move: refs, by: [dx, dy]}` | Also `to: [x, y]` and `rot`. |
+| `{move: refs, by: [dx, dy]}` | Also `to: [x, y]` and `rot`. Supports addressable field placement: `{move: {ref: "C5", field: "Value"}, by: [dx, dy]}` (or `to: [x, y]`, or `{move: "C5", field: "Value", ...}`). |
 | `{set: refs, footprint: "Lib:Name"}` | A board: the footprint exchanged (above), answered with the pads' new places. A schematic: the symbols' Footprint. |
-| `{set: refs or {kind, ...match}, ...row keys}` | Change what the row shows: `value`, `fields: {MPN: ...}`, `at`, `rot`, a zone's `clearance`, `min_width`, `name`, `priority`, a track's `width`, `layer`, `net`. `raw: {...}` merges into KiCad's own item; a symbol's `definition` is refused (its library symbol is not changed by an update: delete and add). |
+| `{set: refs or {kind, ...match}, ...row keys}` | Change what the row shows: `value`, `fields: {MPN: ...}`, `at`, `rot`, BOM/board attributes (`dnp`, `in_bom`, `on_board` on symbols, `in_pos`, `in_sim`), a zone's `clearance`, `min_width`, `name`, `priority`, a track's `width`, `layer`, `net`. `raw: {...}` merges into KiCad's own item; a symbol's `definition` is refused (its library symbol is not changed by an update: delete and add). |
+| `{set: "U1.4" or ["U1.4", "U2.1"] or {kind: "pad", ref?, pad?, id?, ...}, ...pad keys}` | Board only: mutate pads via their owning footprint `definition` (`size`, `shape`, `roundrect_ratio`, `chamfer_ratio`, `teardrop`, `mask_margin`, `paste_margin`, `paste_margin_ratio`, `net`, `rot`, `at`, `clearance`, `drill`, `locked`, `raw`) and refill zones. Reads back KiCad's `UpdateItems` response indexed by pad KIID, surfacing `warnings` (and `unconfirmed: true` / `deferred: true`) if KiCad ignores or defers a change. |
+| `{set: {ref, field, at?, rot?, visible?, justify?, text?, size?, bold?, italic?, show_name?, layer?}}` | Addressable field placement for `Reference`, `Value`, `Footprint`, `Datasheet`, `Description`, and custom symbol/footprint fields (also `{set: {ref, field}, at, rot, visible, justify}` or `{set: "C5", field: "Value", ...}`). Moving a schematic field clears `fields_autoplaced` so KiCad keeps the placement. |
 | `{add: [...], sheet?, fit?}` | `{track: {from, to, width, layer, net}}`, `{via: {at, size, drill, net, layers}}`, `{wire: [[x, y] or "REF.PIN", ...]}`, `{label: {text, at, type, dir}}` (`dir`: the way the text runs from its anchor, `left` (KiCad's own when none is given), `right`, `up`, `down`: say it for a label on a pin, away from the part), `{junction: [x, y]}`, `{no_connect: [x, y]}`, `{sheet: {name, file, at, size, pins}}` (a new hierarchical sheet: "New files"), `{symbol: {lib, ref, value, at, rot, footprint, fields, pins}}`, or KiCad's own item with `@type` (a `SchematicSymbolInstance` naming only `definition.id` is placed from its library first, KiCad's definition kept whole, its own keys over it). A new symbol answers with its pins' places. A symbol KiCad gives with no pins and nothing drawn, fields only, is refused unless `allow_empty: true` (#1192: an HTTP library part whose source symbol had not loaded in the headless KiCad up to bp.13.2; place the source symbol itself with the part's fields instead). |
 | `{delete: ids or {kind, ...match}}` | A selector must say more than a kind. A selector first ends the call's open commit, so it finds what this call added. |
 | `{netclass: {name, clearance, track_width, diff_pair_width, diff_pair_gap, via_diameter, via_drill, patterns}}` | Added or changed (merged), the patterns assigned to it. |
@@ -257,12 +259,12 @@ A row is what an agent reads and, with the same keys, what `set` writes:
 
 | Kind | Row |
 |---|---|
-| footprint | `id, ref, value, at, rot, layer` (+ `fields`) |
-| pad | `id, ref, pad, net, at, pin` |
+| footprint | `id, ref, value, at, rot, layer` (+ non-default `dnp, in_bom, in_pos, in_sim` + `fields`) |
+| pad | `id, ref, pad, net, at, pin` (+ `size, rot, layer, shape, teardrop, mask_margin, paste_margin` when present) |
 | track, arc | `id, from, to, width, layer, net` |
 | via | `id, at, size, drill, net` |
 | zone | `id, name, net, layers, priority, clearance, min_width, corners, type` |
-| symbol | `id, ref, value, at, rot, lib, unit, sheet` (+ `fields`) |
+| symbol | `id, ref, value, at, rot, lib, unit, sheet` (+ non-default `dnp, in_bom, on_board, in_pos, in_sim` + `fields`) |
 | wire | `id, from, to, type` |
 | label | `id, text, at, type` |
 | text | `id, text, at, size, rot, justify` and board `layer` |
