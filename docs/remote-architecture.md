@@ -170,7 +170,7 @@ flowchart TB
   - If cold: bounded recent window (40 entries / `<= 100 KB` decoded) + `historyCursor` + inline `{work, queue, buy, rail}` metadata (with `picker` loaded lazily when the user opens the model picker, not on every thread switch!).
 - **Incremental pushes everywhere:**
   - `sub` topic sends incremental step appends instead of resending all 300 entries on every step.
-  - Streaming replies stay on `text` append pushes (0 RTTs, ~2 KB compressed for a 3 KB reply) instead of `?view=1`'s `view.changed` -> `view.update` poll loop.
+  - The hub pushes each posted assistant block as a single `entry`. Turn and tool updates remain live while the agent writes.
 - **Server-side hot-path fixes:**
   - Cache `fab.look` (`thread.buy`) in memory keyed by project root + directory/file mtimes (drops **482 ms -> < 1 ms**).
   - Maintain `open_asks` and `last_preview` incrementally in `Model` (zero `events.jsonl` disk scans on `threads.list` / `projects.list`).

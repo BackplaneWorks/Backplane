@@ -1,8 +1,8 @@
 //! The phone data API (docs/PHONE-DATA.md, proto "data/1"): plain data over one WebSocket, no presenter and no view schema.
 //! `/ws?data=1[&enc=json]&token=…` (the same auth and pairing as every socket; `enc=json` is text frames, otherwise binary CBOR with plain string keys).
 //! Reads come from the model (`Model::page`, thread and project metadata) and the policy state; writes are the hub's own RPCs (`project.add`, `thread.create`,
-//! `turn.start`, `ask.answer`, `turn.interrupt`) run as this connection; subscriptions turn each new log line, and the streamed text of a running turn, into
-//! pushes (`thread`, `project`, `entry`, `text`, `turn`) for the lists and threads a connection asked for.
+//! `turn.start`, `ask.answer`, `turn.interrupt`) run as this connection; subscriptions turn committed log lines into
+//! pushes (`thread`, `project`, `entry`, `turn`) for the lists and threads a connection asked for.
 pub(crate) mod ext;
 pub(crate) mod link;
 mod open;
@@ -830,7 +830,6 @@ pub(crate) fn reply_body(user: bool, text: &str) -> Option<&str> {
     if !user { return None }
     crate::bots::reply::parts(text).map(|(_, _, body)| body)
 }
-fn live_entry(thread: &str, text: &str) -> Value { json!({"id":format!("live:{thread}"),"kind":"assistant","text":text,"at":now_ms(),"live":true}) }
 
 async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let th = s(p, "thread");
@@ -880,7 +879,6 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let next = if more { rows.first().map(|r| json!(r.ord.to_string())).unwrap_or(Value::Null) } else { Value::Null };
     if before == 0 {
         out.extend(open_asks_for(hub, th).await);
-        if let Some((_, text)) = hub.live_snapshot().into_iter().find(|(t, _)| t == th) { out.push(live_entry(th, &text)) }
     }
     let mut resp = json!({"thread":thread,"entries":out,"next":next});
     if before == 0 {
@@ -1317,23 +1315,9 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
 #[derive(Clone, PartialEq)]
 enum Topic { Lists, Thread(String), Browser(String), Sub(String, String) }
 #[derive(Default)]
-struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, String>>, next: u64, subs: Vec<(u64, Topic)>, live: HashMap<String, Streams>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
+struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, String>>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
     /// `parts:1` subagent subscriptions: the parts each one's client holds (data/open.rs `sub_parts`), so a push carries only what moved
     sub_held: HashMap<u64, HashMap<String, String>> }
-/// A thread's streamed replies on one connection. Frames (deltas, their end) and log lines (the reply's final message) reach the connection on two channels, so
-/// the final message of a reply a person's message cut can arrive after the next reply has begun streaming. Each stream has its own entry (`live:<thread>`, then
-/// `live:<thread>.<n>`), a stream ends at its `delta_end` frame (which comes in order with the deltas), and a final message replaces the oldest stream that ended
-/// without one; one that arrives before its stream's end replaces the open stream, and that end is then owed.
-#[derive(Default, Debug)]
-pub(crate) struct Streams { open: Option<u64>, ended: std::collections::VecDeque<u64>, owed: u32, next: u64 }
-impl Streams {
-    pub(crate) fn id(th: &str, n: u64) -> String { if n == 0 { format!("live:{th}") } else { format!("live:{th}.{n}") } }
-    /// A delta: the stream it belongs to, and whether it starts here.
-    pub(crate) fn delta(&mut self) -> (u64, bool) { match self.open { Some(n) => (n, false), None => { let n = self.next; self.next += 1; self.open = Some(n); (n, true) } } }
-    pub(crate) fn end(&mut self) { if let Some(n) = self.open.take() { if self.owed > 0 { self.owed -= 1 } else { self.ended.push_back(n) } } }
-    /// A reply's final message: the stream it replaces, if any.
-    pub(crate) fn finished(&mut self) -> Option<u64> { if let Some(n) = self.ended.pop_front() { return Some(n) } let n = self.open.take()?; self.owed += 1; Some(n) }
-}
 impl Subs {
     /// Unlike the global phone feed, page addresses and handoff state belong
     /// only to panes that asked to watch this particular browser.
@@ -1432,14 +1416,8 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             }
             "ProjectCreated" | "ProjectRenamed" => projects.push((s(&e, "id").to_string(), true)),
             "ProjectRemoved" => projects.push((s(&e, "id").to_string(), false)),
-            // List subscribers still get the row below. Keep the stream cursor in sync
-            // across unsubscribe/resubscribe without formatting an unseen entry.
-            "MessagePosted" if !subs.watches(&th) => {
-                if s(&e, "role") == "assistant" {
-                    if let Some(stream) = subs.live.get_mut(&th) { stream.finished(); }
-                }
-            }
-            "MessagePosted" => {
+            // Assistant blocks enter the timeline only when posted, including blocks before a tool.
+            "MessagePosted" if subs.watches(&th) => {
                 let (id, role) = (s(&e, "msg"), s(&e, "role"));
                 // as a page has it: a quote's Buy now link ready to open, and the hub's note to the agent marked so no phone shows it
                 let (said, voice) = crate::voice::mark::split(s(&e, "text"));
@@ -1469,9 +1447,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                     if let Some(p) = crate::present::mailpush::card(id, &push_raw, s(&e, "text"), e["at"].as_u64().unwrap_or(0)) { en["push"] = p }
                 }
                 if kind == "user" { with_refs(&mut en); with_skill_refs(&mut en, &th); if let Some(x) = recalled(hub, &th, id) { if let Some(c) = x.get("clientId") { en["clientId"] = c.clone() } } }
-                let replaced = if kind == "assistant" { subs.live.get_mut(&th).and_then(|l| l.finished()) } else { None };
-                if let Some(n) = replaced { en["replaces"] = json!(Streams::id(&th, n)) }
-                if replaced.is_some() || kind != "assistant" || !s(&e, "text").trim().is_empty() { entry = Some(en) }
+                if kind != "assistant" || !s(&e, "text").trim().is_empty() { entry = Some(en) }
             }
             "MessageAttached" if subs.watches(&th) => {
                 // This replaces the whole bubble. The post normally travels in this batch, even
@@ -1628,18 +1604,12 @@ async fn memory_pushes(hub: &Hub, th: &str, subs: &Subs) -> Vec<Value> {
     let t = thread_json_from_snap(hub, th, &snap, &asks);
     targets.into_iter().map(|sub| d(sub, "thread", json!({"thread":t}))).collect()
 }
-/// Streamed text of a running turn.
-fn live_pushes(f: &Value, subs: &mut Subs) -> Vec<Value> {
-    let th = s(f, "thread").to_string(); let mut out = vec![];
+/// Out-of-band UI updates. Raw agent deltas belong to the log protocol only.
+fn live_pushes(f: &Value, subs: &Subs) -> Vec<Value> {
+    let th = s(f, "thread"); let mut out = vec![];
     match s(f, "t") {
-        "delta" => { let (n, first) = subs.live.entry(th.clone()).or_default().delta(); let text = s(f, "text"); let id = Streams::id(&th, n);
-            for sub in subs.threads(&th) {
-                if first { let mut e = live_entry(&th, ""); e["id"] = json!(id); out.push(d(sub, "entry", json!({"thread":th,"entry":e}))) }
-                out.push(d(sub, "text", json!({"thread":th,"entry":id,"append":text,"at":now_ms()})));
-            } }
-        "delta_end" => { if let Some(l) = subs.live.get_mut(&th) { l.end() } }
         // what a thread's queue strip shows changed with no line in the log (a message on its way to another machine: net/farsend.rs): ask thread.queue again
-        "queue" => for sub in subs.threads(&th) { out.push(d(sub, "queue", json!({"thread":th}))) },
+        "queue" => for sub in subs.threads(th) { out.push(d(sub, "queue", json!({"thread":th}))) },
         // a clone's progress (commands/clone): every app, each client follows the jobs it started; the repository list or GitHub's sign-in moved
         "clone" => out.push(json!({"t":"d","k":"clone","clone":f["job"]})),
         "clone.repos" => out.push(json!({"t":"d","k":"clone.repos"})),
@@ -1974,7 +1944,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     if f["t"] == "memory" { for p in memory_pushes(&hub, s(&f, "thread"), &subs).await {
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&p, json_mode)).await? { return Ok(()) }
                     } }
-                    for p in live_pushes(&f, &mut subs) {
+                    for p in live_pushes(&f, &subs) {
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&p, json_mode)).await? { return Ok(()) }
                     }
                 }

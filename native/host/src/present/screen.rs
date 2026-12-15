@@ -5842,7 +5842,7 @@ mod selected_thread_tests {
     }
 
     /// Parity + before/after benchmark for:
-    /// 1. Zero-clone `TimelineCache` (`Arc<Value>` + `entries_id`) + O(1) `view.delta` skip (idle + running-no-liveText + streaming)
+    /// 1. Zero-clone `TimelineCache` (`Arc<Value>` + `entries_id`) + O(1) `view.delta` skip (idle and running)
     /// 2. Normalized `SidebarSnapKey` (HIT across `viewId` changes and `view.open -> view.update` default `local` transitions)
     /// 3. Tier 2.5 `SidebarCoreCache` (HIT across `generation`/`epoch`/`target`/`nativeKey` changes with zero-clone `Arc<CoreFields>`)
     #[test]
@@ -5980,7 +5980,7 @@ mod selected_thread_tests {
         assert_eq!(serde_json::to_string(&hydrate_presented(&p_gen2)).unwrap(), serde_json::to_string(&full_gen2).unwrap(),
             "SidebarCoreCache HIT must match uncached byte-for-byte");
 
-        // 4. Running thread without liveText -> deferred working_entries; with liveText -> inline streaming entries
+        // 4. Running thread always has just the working indicator after the cached history
         st.apply(&json!({"$":"TurnChanged","thread":"t0","state":"running","at":base_s - 5}));
         let mut wk_r = WorldKey::of(&st, &far_vec, &m, &reg);
         wk_r.roots_gen = 0;
@@ -5995,9 +5995,10 @@ mod selected_thread_tests {
         let mut req_stream = req_update.clone();
         req_stream["liveText"] = json!("Streaming **live** chunk...");
         let p_stream = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_stream, env_r).unwrap();
-        let te_stream = p_stream.thread_entries.as_ref().expect("liveText streaming must use zero-clone DeferredEntries");
+        let te_stream = p_stream.thread_entries.as_ref().expect("running views must use zero-clone DeferredEntries");
         assert_eq!(te_stream.base_id, p_run1.thread_entries.as_ref().unwrap().base_id);
-        assert_eq!(te_stream.tail.len(), 2);
+        assert_eq!(te_stream.tail.len(), 1);
+        assert_eq!(te_stream.tail[0]["id"], "@working:t0");
         assert!(Arc::ptr_eq(&te_stream.base, &p_run1.thread_entries.as_ref().unwrap().base));
         let full_stream = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req_stream, env_full).unwrap();
         assert_eq!(serde_json::to_string(&hydrate_presented(&p_stream)).unwrap(), serde_json::to_string(&full_stream).unwrap());
@@ -6248,7 +6249,7 @@ mod selected_thread_tests {
     }
 
     /// 9k-thread / 90-project / 110k-settings scale microbenchmark for `CachedMerged::hydrate`,
-    /// `present.sections`, `present.sidebar.plan`, `present.timeline` (idle + streaming `liveText` + delta),
+    /// `present.sections`, `present.sidebar.plan`, `present.timeline` (idle and posted reply delta),
     /// and `present.unified` (SidebarSnapCache miss).
     #[test]
     fn perf_9k_sections_sidebar_timeline_bench() {
@@ -6354,7 +6355,7 @@ mod selected_thread_tests {
         }
         let plan_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
-        // 4. present.timeline (200 rich entries: idle hit vs running streaming liveText hit + delta)
+        // 4. present.timeline (200 rich entries: idle hit vs posted reply + delta)
         let page_rows: Vec<Value> = (0..200usize).map(|i| {
             let role = if i % 2 == 0 { "user" } else { "assistant" };
             let text = format!(
@@ -6386,11 +6387,11 @@ mod selected_thread_tests {
         }
         let tl_idle_ms = t0.elapsed().as_secs_f64() * 1000.0 / tl_iters as f64;
 
-        // Streaming liveText (t0 is running) + delta::diff_with_snaps parity & speedup
-        let mut req_s1 = req_idle.clone();
-        req_s1["liveText"] = json!("Streaming **response** chunk 1 with `code` and #123");
+        // Measure a posted block appearing during a turn, including deferred vs inline delta parity.
+        let req_s1 = req_idle.clone();
         let mut req_s2 = req_idle.clone();
-        req_s2["liveText"] = json!("Streaming **response** chunk 1 with `code` and #123 — plus chunk 2!");
+        req_s2["page"]["rows"].as_array_mut().unwrap().insert(0,
+            json!([201, 201, "posted", "t0", "", "msg", "assistant", "", "Complete **response** with `code` and #123", base_s]));
         let (s1_obj, s1_pa, s1_de, s1_vm) = super::super::thread::thread_object_checked_with_models_defer(
             &st, "h", "t0", &req_s1, &req_s1["session"], &hub_info, models_txt, "", true, true,
         ).unwrap();
@@ -6420,7 +6421,8 @@ mod selected_thread_tests {
         };
         let ops_def = crate::delta::diff_with_snaps(&s1_def_wrap, &s2_def_wrap, &s_ctx).unwrap();
         let ops_full = crate::delta::diff(&s1_full_wrap, &s2_full_wrap).unwrap();
-        assert_eq!(ops_def, ops_full, "DeferredEntries streaming delta must match full inline delta");
+        assert_ne!(s1_full_wrap, s2_full_wrap, "posting a reply changes the picture");
+        assert_eq!(ops_def, ops_full, "DeferredEntries reply delta must match full inline delta");
         assert_eq!(crate::delta::apply(&ops_def, &s1_full_wrap), s2_full_wrap);
 
         let t0 = std::time::Instant::now();
@@ -6490,7 +6492,7 @@ mod selected_thread_tests {
         let unified_miss_ms = t0.elapsed().as_secs_f64() * 1000.0 / 10.0;
 
         eprintln!(
-            "PERF_9K_BENCH (9000 threads, 90 projects, {} settings, 200 rich entries): hydrate={:.3}ms | sections={:.3}ms | sections+jump={:.3}ms | sidebar.plan={:.3}ms | timeline.idle={:.3}ms | stream+delta: full={:.3}ms -> deferred={:.3}ms ({:.1}x) | unified.miss={:.3}ms",
+            "PERF_9K_BENCH (9000 threads, 90 projects, {} settings, 200 rich entries): hydrate={:.3}ms | sections={:.3}ms | sections+jump={:.3}ms | sidebar.plan={:.3}ms | timeline.idle={:.3}ms | reply+delta: full={:.3}ms -> deferred={:.3}ms ({:.1}x) | unified.miss={:.3}ms",
             st.settings.len(), hydrate_ms, sections_ms, sections_jump_ms, plan_ms, tl_idle_ms, tl_stream_full_ms, tl_stream_def_ms, tl_stream_full_ms / tl_stream_def_ms.max(0.001), unified_miss_ms
         );
     }
@@ -6662,7 +6664,7 @@ mod selected_thread_tests {
         // t-old-settled was settled at base_s - 259_150, so its 259_200 cutoff expires at base_s + 50 (< base_s + 60)
         assert_eq!(vu, base_s + 50, "sidebar_valid_until must cap at ancient thread's recent settled_at + 259_200");
 
-        // 7. Streaming liveText cache parity & invalidation
+        // 7. Running timeline stays unchanged across partial text updates
         st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":base_s + 11}));
         let hub_info = json!({"models": r#"{"claude":["claude-sonnet-4-5"]}"#, "modelsProbedHere": true});
         let req_base = json!({
@@ -6680,14 +6682,14 @@ mod selected_thread_tests {
         let (v2, _, _, _) = super::super::thread::thread_object_checked_with_models_defer(
             &st, "h", "t1", &req_base, &req_base["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
         ).unwrap();
-        assert_eq!(v1["entries"], v2["entries"], "streaming liveText cache hit must match cold parse identically");
+        assert_eq!(v1["entries"], v2["entries"], "running timeline cache hit must match cold output");
         let mut req_changed = req_base.clone();
         req_changed["liveText"] = json!("## Heading\n\nStreaming **bold** and `code` with #42 and more!");
         let (v3, _, _, _) = super::super::thread::thread_object_checked_with_models_defer(
             &st, "h", "t1", &req_changed, &req_changed["session"], &hub_info, hub_info["models"].as_str(), "", false, false,
         ).unwrap();
-        assert_ne!(v1["entries"], v3["entries"], "changed liveText must invalidate streaming cache");
-        assert_eq!(v3["entries"][0]["text"], req_changed["liveText"]);
+        assert_eq!(v1["entries"], v3["entries"]);
+        assert_eq!(v3["entries"][0]["id"], "@working:t1");
     }
 
     #[test]
@@ -6822,7 +6824,7 @@ mod selected_thread_tests {
         }
         let unified_miss_ms = t0.elapsed().as_secs_f64() * 1000.0 / miss_iters as f64;
 
-        // 4. present.timeline streaming liveText (4 KB rich markdown) uncached vs cached
+        // 4. present.timeline posted message (4 KB rich markdown) uncached vs cached
         let mut long_live = String::new();
         for s_i in 0..24 {
             long_live.push_str(&format!(
@@ -6833,7 +6835,7 @@ mod selected_thread_tests {
             ));
         }
         let mut req_stream = req.clone();
-        req_stream["liveText"] = json!(long_live);
+        req_stream["page"]["rows"] = json!([[1, 0, "m1", "t0", "", "msg", "assistant", "", long_live, base_s]]);
         let models_txt = hub_info["models"].as_str();
         // Warm TimelineCache
         let _ = super::super::thread::thread_object_checked_with_models_defer(
@@ -6851,7 +6853,7 @@ mod selected_thread_tests {
         let t0 = std::time::Instant::now();
         for i in 0..st_iters {
             let mut r = req_stream.clone();
-            r["liveText"] = json!(format!("{long_live} chunk {i}"));
+            r["page"]["rows"][0][8] = json!(format!("{long_live} message {i}"));
             let _ = super::super::thread::thread_object_checked_with_models_defer(
                 &st, "h", "t0", &r, &r["session"], &hub_info, models_txt, "", true, true,
             ).unwrap();
@@ -6859,7 +6861,7 @@ mod selected_thread_tests {
         let stream_uncached_ms = t0.elapsed().as_secs_f64() * 1000.0 / st_iters as f64;
 
         eprintln!(
-            "PERF_9K_V2 ({} threads, {} projects, {} settings, {} bots, {} rooms): sidebar_hit_rate={:.1}% (misses={}/1000) | sidebar_valid_until={:.3}ms | unified.hit={:.3}ms | unified.miss={:.3}ms | stream_4kb: uncached={:.3}ms -> cached={:.3}ms ({:.1}x)",
+            "PERF_9K_V2 ({} threads, {} projects, {} settings, {} bots, {} rooms): sidebar_hit_rate={:.1}% (misses={}/1000) | sidebar_valid_until={:.3}ms | unified.hit={:.3}ms | unified.miss={:.3}ms | message_4kb: uncached={:.3}ms -> cached={:.3}ms ({:.1}x)",
             st.threads.len(), st.projects.len(), st.settings.len(), st.bots_nav.len(), st.rooms_nav.len(),
             hit_rate, misses, vu_ms, unified_hit_ms, unified_miss_ms, stream_uncached_ms, stream_cached_ms,
             stream_uncached_ms / stream_cached_ms.max(0.001)

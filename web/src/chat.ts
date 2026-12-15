@@ -372,8 +372,9 @@ function attachTimelineCopyHandler(scrollEl: HTMLElement): void {
   });
 }
 
-function isHiddenSystemNote(e: EntryItem): boolean {
-  if (e.agentOnly) return true;
+function isHiddenEntry(e: EntryItem): boolean {
+  // Older hubs may include a provisional assistant entry on open or subscribe.
+  if (e.agentOnly || (e.kind === "assistant" && e.live)) return true;
   // Match desktop GPUI: routine git snapshot/repo-init notes are not drawn in the chat timeline.
   if (e.kind === "note") {
     const txt = (e.text || "").trim();
@@ -530,7 +531,6 @@ type DisplayRow =
 interface CachedRow {
   fp: string;
   el: HTMLElement;
-  liveBody?: HTMLElement;
   dispose?: () => void;
 }
 
@@ -594,10 +594,7 @@ export class ChatView {
   private rowCache = new Map<string, CachedRow>();
   private lastWindow: VirtualWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
   private scrollRafId = 0;
-  private liveRafId = 0;
   private slowOlderTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingLiveIds = new Set<string>();
-  private pendingLiveScrollBottom = false;
   private hasMore = false;
   private loadingOlder = false;
   private olderSlowVisible = false;
@@ -607,7 +604,6 @@ export class ChatView {
   private unanswered: UnansweredNotice | null = null;
   private noProvider: NoProviderNotice | null = null;
   private btwNote: { q: string; a: string } | null = null;
-  private liveNodes = new Map<string, HTMLElement>();
   private imageCache = new Map<string, string>();
   private pinnedToBottom = true;
   private openFolds = new Set<string>();
@@ -785,23 +781,16 @@ export class ChatView {
       cancelAnimationFrame(this.scrollRafId);
     }
     this.scrollRafId = 0;
-    if (this.liveRafId && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(this.liveRafId);
-    }
-    this.liveRafId = 0;
     this.clearSlowOlderTimer();
     this.olderSlowVisible = false;
     this.olderError = "";
     this.prefetchChainCount = 0;
-    this.pendingLiveIds.clear();
-    this.pendingLiveScrollBottom = false;
     this.displayRows = [];
     this.entryIndices.clear();
     this.displayCount = 0;
     this.rowHeights.clear();
     for (const c of this.rowCache.values()) c.dispose?.();
     this.rowCache.clear();
-    this.liveNodes.clear();
     this.lastWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
   }
 
@@ -1083,7 +1072,6 @@ export class ChatView {
     this.renderBanners();
     for (const c of this.rowCache.values()) c.dispose?.();
     this.rowCache.clear();
-    this.liveNodes.clear();
     if (this.thread && this.entries.length > 0) {
       this.renderEntries(false);
     }
@@ -1110,7 +1098,7 @@ export class ChatView {
       this.planReviseDrafts.clear();
     }
     this.thread = thread;
-    this.entries = entries.filter((e) => !isHiddenSystemNote(e));
+    this.entries = entries.filter((e) => !isHiddenEntry(e));
     this.hasMore = hasMore;
     this.loadingOlder = false;
     this.review = review;
@@ -1156,7 +1144,7 @@ export class ChatView {
     const prevFirstKey = this.displayRows[0]?.key ?? "";
     const anchor = this.captureViewportAnchor();
     const seen = new Set(this.entries.map((e) => e.id));
-    const add = older.filter((e) => !isHiddenSystemNote(e) && !seen.has(e.id));
+    const add = older.filter((e) => !isHiddenEntry(e) && !seen.has(e.id));
     this.entries = [...add, ...this.entries];
     this.hasMore = hasMore;
 
@@ -1206,7 +1194,7 @@ export class ChatView {
   }
 
   public upsertEntry(entry: EntryItem): void {
-    if (isHiddenSystemNote(entry)) return;
+    if (isHiddenEntry(entry)) return;
     let idx = this.entryIndices.get(entry.id) ?? -1;
     // A closed tail drawer has a fixed single-line height. Append or patch it
     // without reconciling the viewport, changing focus or measuring any rows.
@@ -1293,71 +1281,6 @@ export class ChatView {
       this.rowHeights.delete(entryId);
       this.renderEntries(false);
     }
-  }
-
-  public appendLiveText(entryId: string, append: string, at: number): void {
-    const atBottom = this.pinnedToBottom && this.isNearBottom();
-    let entry: EntryItem | undefined;
-    for (let i = this.entries.length - 1; i >= 0; i--) {
-      if (this.entries[i].id === entryId) { entry = this.entries[i]; break; }
-    }
-    if (!entry) {
-      entry = { id: entryId, kind: "assistant", text: append, at, live: true };
-      this.entries.push(entry);
-      this.renderEntries(atBottom);
-      return;
-    }
-    entry.text += append;
-    entry.live = true;
-    const node = this.liveNodes.get(entryId);
-    if (node) {
-      this.pendingLiveIds.add(entryId);
-      if (atBottom) this.pendingLiveScrollBottom = true;
-      if (typeof requestAnimationFrame === "function") {
-        if (!this.liveRafId) {
-          this.liveRafId = requestAnimationFrame(() => {
-            this.liveRafId = 0;
-            this.flushPendingLiveText();
-          });
-        }
-      } else {
-        this.flushPendingLiveText();
-      }
-    } else {
-      this.renderEntries(atBottom);
-    }
-  }
-
-  private flushPendingLiveText(): void {
-    if (this.pendingLiveIds.size === 0) return;
-    const ids = Array.from(this.pendingLiveIds);
-    const shouldScroll = this.pendingLiveScrollBottom && this.pinnedToBottom;
-    this.pendingLiveIds.clear();
-    this.pendingLiveScrollBottom = false;
-
-    for (const entryId of ids) {
-      let entry: EntryItem | undefined;
-      for (let i = this.entries.length - 1; i >= 0; i--) {
-        if (this.entries[i].id === entryId) { entry = this.entries[i]; break; }
-      }
-      const node = this.liveNodes.get(entryId);
-      if (!entry || !node) continue;
-      node.replaceChildren(
-        renderMarkdown(entry.text, {
-          onOpenLink: this.cb.onOpenLink,
-          files: entry.files,
-          allowRelativePaths: this.allowsRelativePaths(),
-        }),
-      );
-      const cached = this.rowCache.get(entryId);
-      if (cached) {
-        const row = this.displayRows.find((r) => r.key === entryId);
-        if (row) cached.fp = this.rowFingerprint(row);
-        if (cached.el.offsetHeight > 0) this.rowHeights.set(entryId, cached.el.offsetHeight);
-      }
-    }
-    if (shouldScroll && this.pinnedToBottom) this.scrollToBottom();
-    else this.updateLatestPill();
   }
 
   private isNearBottom(): boolean {
@@ -1602,7 +1525,7 @@ export class ChatView {
             ? t("web.chat.finished.dur", "Finished {time} · {dur}", { time: ts, dur })
             : t("web.chat.finished", "Finished {time}", { time: ts }))
         : "";
-      timeEl.textContent = entry.live ? t("web.chat.streaming", "Streaming…") : finished;
+      timeEl.textContent = finished;
       foot.append(timeEl, copyBtn, ...(replyable ? [replyBtn] : []), ...(delEl ? [delEl] : []));
     }
     return foot;
@@ -1668,7 +1591,7 @@ export class ChatView {
       const hasImages = Boolean(entry.images && entry.images.length > 0);
       const hasAtts = Boolean(entry.attachments && entry.attachments.length > 0);
       const hasAttached = Boolean(entry.attached && entry.attached.length > 0);
-      if (!hasBody && !hasImages && !hasAtts && !hasAttached && !entry.live) continue;
+      if (!hasBody && !hasImages && !hasAtts && !hasAttached) continue;
 
       rows.push({
         kind: "entry",
@@ -1774,7 +1697,6 @@ export class ChatView {
     }
     this.renderPushSummaryBar();
     if (this.displayRows.length === 0) {
-      this.liveNodes.clear();
       this.lastWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
       const empty = document.createElement("div");
       empty.className = "bp-empty-state";
@@ -1847,15 +1769,11 @@ export class ChatView {
     this.topSpacerEl.style.height = `${win.topPx}px`;
     this.bottomSpacerEl.style.height = `${win.bottomPx}px`;
 
-    this.liveNodes.clear();
     const desired: HTMLElement[] = [this.topSpacerEl];
     const mountedRows: Array<{ key: string; el: HTMLElement; idx: number }> = [];
     for (let i = win.start; i <= win.end; i++) {
       const row = this.displayRows[i];
       const cached = this.getOrBuildRow(row);
-      if (cached.liveBody && row.kind === "entry") {
-        this.liveNodes.set(row.entry.id, cached.liveBody);
-      }
       desired.push(cached.el);
       mountedRows.push({ key: row.key, el: cached.el, idx: i });
     }
@@ -1939,7 +1857,6 @@ export class ChatView {
     const row = document.createElement("article");
     const localState = entry.localState ?? (entry.id.startsWith("local-") ? "sending" : undefined);
     row.className = `bp-entry bp-entry-${entry.kind}`
-      + (entry.live ? " is-live" : "")
       + (localState === "failed" ? " is-failed" : "")
       + (localState === "queued" ? " is-queued" : "");
     row.setAttribute("data-entry-id", entry.id);
@@ -2330,8 +2247,7 @@ export class ChatView {
       row.appendChild(rq);
     }
 
-    let liveBody: HTMLElement | undefined;
-    if (hasBody || entry.live) {
+    if (hasBody) {
       const body = document.createElement("div");
       body.className = "bp-entry-body";
       if (entry.kind === "user") {
@@ -2343,7 +2259,6 @@ export class ChatView {
       } else {
         body.appendChild(renderMarkdown(entry.text || "", { onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
       }
-      if (entry.live) liveBody = body;
       row.appendChild(body);
     }
 
@@ -2434,7 +2349,7 @@ export class ChatView {
     }
 
     row.appendChild(this.makeEntryActions(entry, entry.kind === "user", prevUserAt));
-    return { fp, el: row, liveBody };
+    return { fp, el: row };
   }
 
   /** A picture in the timeline opens in the right viewer on a press (Enter or Space from the keyboard). */

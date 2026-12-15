@@ -3446,12 +3446,6 @@ function mountApp(): void {
         if (typeof p.room === "string" && typeof p.id === "string") swarmView.removePost(p.room, p.id);
         break;
       }
-      case "text": {
-        if (p.thread === selectedThreadId) {
-          chat.appendLiveText(String(p.entry ?? ""), String(p.append ?? ""), Number(p.at ?? Date.now()));
-        }
-        break;
-      }
       case "turn": {
         if (p.thread === selectedThreadId) {
           const st = String(p.state ?? "idle");

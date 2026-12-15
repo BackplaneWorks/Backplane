@@ -237,7 +237,21 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     expect(scrollEl.scrollTop).toBeGreaterThan(100);
   });
 
-  test("buttonless infinite scroll: no load-older-btn, proactive runway prefetch, error retry, and streaming-while-scrolled-up stability", () => {
+  test("opening and updating a running thread hides provisional replies until the posted entry", () => {
+    const { chat } = mountChat();
+    const thread = { id: "t1", project: "p1", title: "Test", state: "working", updatedAt: 1 };
+    const draft = { id: "live:t1", kind: "assistant", text: "Part", live: true, at: 2 };
+    const tool = { id: "t", kind: "tool", text: "Checking", at: 1 };
+    chat.setThread(thread as any, [tool, draft], false, null, null);
+    chat.upsertEntry({ ...draft, text: "Partial" });
+    expect(chat.getEntries()).toEqual([tool]);
+    const posted = { id: "a", kind: "assistant", text: "All done.", at: 3 };
+    chat.upsertEntry(posted);
+    chat.upsertEntry(posted);
+    expect(chat.getEntries()).toEqual([tool, posted]);
+  });
+
+  test("buttonless infinite scroll: no load-older-btn, proactive runway prefetch, error retry, and scroll stability on new replies", () => {
     // Pure runway decision checks
     expect(shouldPrefetchOlder(1500, 800, true, false, false)).toBe(true);
     expect(shouldPrefetchOlder(1700, 800, true, false, false)).toBe(false);
@@ -265,9 +279,8 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     const latestBtn = latestAnchor.childNodes[0] as any;
     expect(latestBtn.classList.contains("bp-hidden")).toBe(false);
 
-    // Live streaming text while scrolled up must NOT yank scrollTop to bottom
-    chat.appendLiveText("live-1", "Streaming chunk 1 ", 1700009000000);
-    chat.appendLiveText("live-1", "and chunk 2", 1700009001000);
+    // A completed reply while scrolled up leaves the viewport in place.
+    chat.upsertEntry({ id: "a1", kind: "assistant", text: "Complete reply", at: 1700009001000 });
     expect(scrollEl.scrollTop).toBe(4000);
 
     // Scroll into runway (< 1600px) -> auto-prefetches once without clicking any button

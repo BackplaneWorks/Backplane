@@ -295,7 +295,7 @@ fn took(s: u64) -> String {
 }
 
 /// A message's Markdown as blocks. Every picture of a thread draws its page of messages again, and a posted message never changes, so the blocks of the
-/// texts drawn lately are kept (`Blocks`): rendering them was half of the hub's work for one picture of a long thread, at every streamed step and key press.
+/// texts drawn lately are kept (`Blocks`): rendering them was half of the hub's work for one picture of a long thread, at every update and key press.
 pub(crate) fn md_blocks(text: &str) -> Vec<Value> {
     static KEPT: std::sync::LazyLock<std::sync::Mutex<Blocks>> = std::sync::LazyLock::new(Default::default);
     let key = Blocks::key(text);
@@ -304,7 +304,7 @@ pub(crate) fn md_blocks(text: &str) -> Vec<Value> {
     KEPT.lock().unwrap_or_else(|e| e.into_inner()).put(key, text.len(), &b);
     b
 }
-/// The same, never kept: the reply being streamed is another text at every step.
+/// Parse markdown without consulting the block cache.
 fn md_fresh(text: &str) -> Vec<Value> { md::nodes_json(&md::render(text)) }
 
 /// The rendered blocks of the texts drawn lately, by the text's length and hash. Two generations: a text asked for again moves to the new one, and when
@@ -1181,7 +1181,7 @@ fn next_timeline_id() -> u64 {
 }
 
 /// Deferred timeline entries payload: immutable cached base array (`base_id`, `base`) plus optional
-/// streaming/working tail entries (`tail`). Avoids deep-cloning `base` on every streaming tick and
+/// working indicator (`tail`). Avoids deep-cloning `base` on every view update and
 /// allows `delta::diff_with_snaps` to skip the shared `base` prefix in O(1) when `base_id` matches.
 #[derive(Clone, Debug)]
 pub struct DeferredEntries {
@@ -1259,26 +1259,6 @@ fn hash_bytes_128(s: &[u8]) -> (u64, u64) {
     (fin(h1), fin(h2))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct StreamEntryKey {
-    thread: String,
-    live_h1: u64,
-    live_h2: u64,
-    live_len: usize,
-    repo: String,
-    unbound: bool,
-    rel_roots_hash: u64,
-}
-
-struct CachedStreamEntry {
-    key: StreamEntryKey,
-    entry: std::sync::Arc<Value>,
-    has_timed_io: bool,
-    built_at: std::time::Instant,
-}
-
-const STREAM_ENTRY_CACHE_CAP: usize = 16;
-
 /// A presenter cache: one per process in the hub. Under `cargo test` each test thread gets its own (leaked) instance instead, so a
 /// parallel test that fills the 16 slots or calls `clear_timeline_cache_for_test` cannot evict what another test is asserting a hit on.
 macro_rules! presenter_cache {
@@ -1294,81 +1274,6 @@ macro_rules! presenter_cache {
             C.with(|c| *c)
         }
     };
-}
-
-presenter_cache!(stream_entry_cache: Vec<CachedStreamEntry> = Vec::with_capacity(STREAM_ENTRY_CACHE_CAP));
-
-/// Build or reuse the parsed streaming markdown entry (`@stream:<thread>`) for `live` as an `Arc<Value>`.
-/// Eliminates repeated `md_fresh(live)` + `link_nodes` + `filter_blocks` work and deep JSON clones
-/// across `rpc.view.update` ticks when `liveText` has not changed (and lets `delta::diff_with_snaps`
-/// skip the entry in O(1) via `Arc::ptr_eq`).
-fn stream_entry_arc_for(
-    thread: &str,
-    live: &str,
-    repo: &str,
-    unbound: bool,
-    rel_roots: &[&str],
-    filter_blocks: &impl Fn(&mut Vec<Value>) -> bool,
-) -> std::sync::Arc<Value> {
-    let (live_h1, live_h2) = hash_bytes_128(live.as_bytes());
-    let mut rel_h: u64 = 0xcbf2_9ce4_8422_2325;
-    for r in rel_roots {
-        let (a, b) = hash_bytes_128(r.as_bytes());
-        rel_h = (rel_h.rotate_left(7) ^ a ^ b.rotate_left(13)).wrapping_mul(0x517c_c1b7_2722_0a95);
-    }
-    {
-        let mut guard = stream_entry_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(idx) = guard.iter().position(|e| {
-            e.key.live_h1 == live_h1
-                && e.key.live_h2 == live_h2
-                && e.key.live_len == live.len()
-                && e.key.unbound == unbound
-                && e.key.rel_roots_hash == rel_h
-                && e.key.thread == thread
-                && e.key.repo == repo
-                && (!e.has_timed_io || e.built_at.elapsed() < TIMELINE_IO_TTL)
-        }) {
-            let entry = std::sync::Arc::clone(&guard[idx].entry);
-            let last = guard.len() - 1;
-            if idx != last {
-                let item = guard.remove(idx);
-                guard.push(item);
-            }
-            return entry;
-        }
-    }
-    let key = StreamEntryKey {
-        thread: thread.to_string(),
-        live_h1,
-        live_h2,
-        live_len: live.len(),
-        repo: repo.to_string(),
-        unbound,
-        rel_roots_hash: rel_h,
-    };
-    let mut blocks = md_fresh(live);
-    if live.contains('#') { md::issues::link_nodes(&mut blocks, repo); }
-    let has_timed_io = filter_blocks(&mut blocks);
-    let entry = std::sync::Arc::new(json!({
-        "id": format!("@stream:{thread}"),
-        "kind": "assistant",
-        "text": live,
-        "blocks": blocks,
-        "images": [],
-        "stamp": "",
-        "streaming": true
-    }));
-    {
-        let mut guard = stream_entry_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = guard.iter().position(|e| e.key.thread == key.thread && e.key.repo == key.repo && e.key.unbound == key.unbound && e.key.rel_roots_hash == key.rel_roots_hash) {
-            guard.remove(pos);
-        }
-        guard.push(CachedStreamEntry { key, entry: std::sync::Arc::clone(&entry), has_timed_io, built_at: std::time::Instant::now() });
-        if guard.len() > STREAM_ENTRY_CACHE_CAP {
-            guard.remove(0);
-        }
-    }
-    entry
 }
 
 struct CachedTimeline {
@@ -1564,9 +1469,6 @@ pub(crate) fn clear_timeline_cache_for_test() {
     if let Ok(mut guard) = timeline_cache().lock() {
         guard.clear();
     }
-    if let Ok(mut guard) = stream_entry_cache().lock() {
-        guard.clear();
-    }
     if let Ok(mut guard) = processed_blocks_cache().lock() {
         guard.new.clear();
         guard.old.clear();
@@ -1709,37 +1611,19 @@ pub fn thread_object_checked_with_models_defer(
     let mut ref_idx: Option<crate::session::composer::mention::RefIndex<'_>> = None;
     let mut skill_scope: Option<crate::session::composer::mention::SkillScope> = None;
 
-    let (entries_val, deferred_entries, push_summary, why, newest_id) = if let Some(cached) = cache_lookup.as_ref().and_then(|k| timeline_cache_get(k, st)) {
-        let (ev, de) = if !running {
-            if defer_entries {
-                (Value::Null, Some(DeferredEntries::base_only(cached.entries_id, std::sync::Arc::clone(&cached.entries))))
-            } else {
-                ((*cached.entries).clone(), None)
-            }
+    // Only posted messages belong in the history. While a turn runs, append
+    // the same Working indicator on cache hits, misses and deferred views.
+    let timeline = |cached: &CachedTimeline| {
+        let base = std::sync::Arc::clone(&cached.entries);
+        let entries = if running {
+            DeferredEntries::with_tail(cached.entries_id, base, vec![std::sync::Arc::new(working_entry_for(thread))])
         } else {
-            let live = params["liveText"].as_str().unwrap_or("");
-            if live.trim().is_empty() {
-                if defer_entries {
-                    let tail = vec![std::sync::Arc::new(working_entry_for(thread))];
-                    (Value::Null, Some(DeferredEntries::with_tail(cached.entries_id, std::sync::Arc::clone(&cached.entries), tail)))
-                } else {
-                    let mut v = cached.entries.as_array().cloned().unwrap_or_default();
-                    v.push(working_entry_for(thread));
-                    (Value::Array(v), None)
-                }
-            } else {
-                let stream_arc = stream_entry_arc_for(thread, live, &repo, unbound, &rel_roots, &filter_blocks);
-                if defer_entries {
-                    let tail = vec![stream_arc, std::sync::Arc::new(working_entry_for(thread))];
-                    (Value::Null, Some(DeferredEntries::with_tail(cached.entries_id, std::sync::Arc::clone(&cached.entries), tail)))
-                } else {
-                    let mut v = cached.entries.as_array().cloned().unwrap_or_default();
-                    v.push((*stream_arc).clone());
-                    v.push(working_entry_for(thread));
-                    (Value::Array(v), None)
-                }
-            }
+            DeferredEntries::base_only(cached.entries_id, base)
         };
+        if defer_entries { (Value::Null, Some(entries)) } else { (entries.materialize(), None) }
+    };
+    let (entries_val, deferred_entries, push_summary, why, newest_id) = if let Some(cached) = cache_lookup.as_ref().and_then(|k| timeline_cache_get(k, st)) {
+        let (ev, de) = timeline(&cached);
         (ev, de, cached.push_summary.clone(), cached.why.clone(), cached.newest_id.clone())
     } else {
         let es = page_ents(&rows_slice[..page_size], thread).ok_or("row.malformed-or-foreign")?;
@@ -1845,7 +1729,7 @@ pub fn thread_object_checked_with_models_defer(
             let cached = std::sync::Arc::new(CachedTimeline {
                 key,
                 entries_id,
-                entries: std::sync::Arc::clone(&entries_arc),
+                entries: entries_arc,
                 push_summary: push_summary.clone(),
                 why: why.clone(),
                 newest_id: newest_id.clone(),
@@ -1857,44 +1741,11 @@ pub fn thread_object_checked_with_models_defer(
                 built_at: std::time::Instant::now(),
             });
             timeline_cache_put(std::sync::Arc::clone(&cached));
-            let (ev, de) = if !running {
-                if defer_entries {
-                    (Value::Null, Some(DeferredEntries::base_only(entries_id, entries_arc)))
-                } else {
-                    ((*entries_arc).clone(), None)
-                }
-            } else {
-                let live = params["liveText"].as_str().unwrap_or("");
-                if live.trim().is_empty() {
-                    if defer_entries {
-                        let tail = vec![std::sync::Arc::new(working_entry_for(thread))];
-                        (Value::Null, Some(DeferredEntries::with_tail(entries_id, entries_arc, tail)))
-                    } else {
-                        let mut v = entries_arc.as_array().cloned().unwrap_or_default();
-                        v.push(working_entry_for(thread));
-                        (Value::Array(v), None)
-                    }
-                } else {
-                    let stream_arc = stream_entry_arc_for(thread, live, &repo, unbound, &rel_roots, &filter_blocks);
-                    if defer_entries {
-                        let tail = vec![stream_arc, std::sync::Arc::new(working_entry_for(thread))];
-                        (Value::Null, Some(DeferredEntries::with_tail(entries_id, entries_arc, tail)))
-                    } else {
-                        let mut v = entries_arc.as_array().cloned().unwrap_or_default();
-                        v.push((*stream_arc).clone());
-                        v.push(working_entry_for(thread));
-                        (Value::Array(v), None)
-                    }
-                }
-            };
+            let (ev, de) = timeline(&cached);
             (ev, de, push_summary, why, newest_id)
         } else {
             // Mob.pending: a thread that works shows the agent's "Working" row after its last entry
             if running {
-                let live = params["liveText"].as_str().unwrap_or("");
-                if !live.trim().is_empty() {
-                    entries.push((*stream_entry_arc_for(thread, live, &repo, unbound, &rel_roots, &filter_blocks)).clone());
-                }
                 entries.push(working_entry_for(thread));
             }
             (Value::Array(entries), None, push_summary, why, newest_id)
@@ -2289,18 +2140,19 @@ mod tests {
         let out = entries_w(&es2, true, false, "", &|_| true, 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap();
         assert_eq!((out[1]["live"].as_bool(), out[3]["now"].as_bool()), (Some(true), Some(true)), "a follow-up sent while it runs leaves the run live");
     }
-    // the reply the agent is streaming shows as it is written, above "Working"; none without live text, none once the turn is over
-    #[test] fn a_streaming_reply_shows_as_it_is_written() {
+    #[test] fn partial_text_never_displaces_working_or_creates_a_reply() {
         let p = fixture(); let th = p["params"]["page"]["thread"].as_str().unwrap();
         let mut st = State::new();
         for l in std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/thread-log.jsonl")).unwrap().lines() { st.apply_line(l); }
         st.apply_line(&format!(r#"{{"$":"TurnChanged","thread":"{th}","state":"running","at":9}}"#));
         let mut params = p["params"].clone(); params["liveText"] = json!("The **pour** goes");
         let es = thread_object(&st, "h", th, &params, "").unwrap()["entries"].as_array().unwrap().clone();
-        let n = es.len(); assert_eq!((es[n - 2]["id"].as_str(), es[n - 2]["streaming"].as_bool(), es[n - 1]["id"].as_str()), (Some(format!("@stream:{th}").as_str()), Some(true), Some(format!("@working:{th}").as_str())));
-        assert_eq!(es[n - 2]["text"], "The **pour** goes");
-        params["liveText"] = json!(""); let es = thread_object(&st, "h", th, &params, "").unwrap()["entries"].as_array().unwrap().clone();
-        assert!(es.iter().all(|e| e["streaming"].is_null()), "no live text, no streaming row");
+        assert_eq!(es.last().unwrap()["id"], format!("@working:{th}"));
+        assert_eq!(Value::Array(es), thread_object(&st, "h", th, &p["params"], "").unwrap()["entries"]);
+        params["incoming"] = json!([{"id":"queued","text":"follow up","at":10}]);
+        let uncached = thread_object(&st, "h", th, &params, "").unwrap();
+        assert!(!uncached.to_string().contains("The **pour**"));
+        assert_eq!(uncached["entries"].as_array().unwrap().last().unwrap()["id"], format!("@working:{th}"));
     }
     /// The picture of the fixture thread with its project's folder a git repository whose origin is `origin` ("" = no repository), and the reply
     /// at row 1 saying `text`: the reply's blocks as the client gets them.
@@ -2799,7 +2651,7 @@ mod tests {
         let renamed_cold = thread_object(&st, "h", "t1", &params, "").unwrap();
         assert_eq!(renamed_cached, renamed_cold, "incoming sender title rename must invalidate TimelineCache");
 
-        // 7. Streaming `liveText` appends cheaply on top of cached base entries with exact parity
+        // 7. Legacy liveText is ignored on both cold and cached running views
         assert!(st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":base_at + 603})));
         let mut p_stream1 = params.clone();
         p_stream1["liveText"] = json!("Streaming chunk 1 with **bold** and #108");
@@ -2811,7 +2663,7 @@ mod tests {
         clear_timeline_cache_for_test();
         let s2_cold = thread_object(&st, "h", "t1", &p_stream2, "").unwrap();
         assert_eq!(s2_warm, s2_cold, "streaming liveText update over cached base entries must match cold output");
-        assert_ne!(s1_cold["entries"], s2_warm["entries"]);
+        assert_eq!(s1_cold["entries"], s2_warm["entries"]);
 
         // 8. Cold vs Warm benchmark (20 iterations)
         let iters = 20u32;
@@ -2826,7 +2678,7 @@ mod tests {
             let _ = thread_object(&st, "h", "t1", &p_stream2, "").unwrap();
         }
         let warm_ms = t_warm0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
-        eprintln!("TIMELINE_CACHE_BENCH (32-row md page, streaming): cold={cold_ms:.2}ms warm={warm_ms:.2}ms ({:.2}x)", cold_ms / warm_ms.max(0.001));
+        eprintln!("TIMELINE_CACHE_BENCH (32-row md page, running): cold={cold_ms:.2}ms warm={warm_ms:.2}ms ({:.2}x)", cold_ms / warm_ms.max(0.001));
     }
 
     #[test]
