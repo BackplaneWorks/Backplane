@@ -514,8 +514,13 @@ if [ "${KEMBED_WM:-i3}" = mutter ]; then
   check "(mutter) the dialog closed, the strip's line goes" "$([ -z "$(asking_at)" ] && echo 1 || echo 0)"
 else
   if [[ "$FOC" == *Backplane* ]]; then
-    # The middle is known to belong to the dialog (UNDER above). Click it as a person would.
-    python3 "$XINPUT_PY" click "$DMX" "$DMY"; sleep 0.3
+    # Click the Violations tab. The empty results area does not take focus.
+    read -r DX DY < <(python3 -c 'import sys,json; g=json.loads(sys.argv[1])["dialog"]; print(g["root_x"]+60,g["root_y"]+66)' "$DRC_INFO")
+    python3 "$XINPUT_PY" click "$DX" "$DY"; sleep 0.4
+    if [[ "$(xfocus_chain)" == *Backplane* ]]; then
+      # Ask i3 to activate the specific top-level DRC window before testing Escape.
+      python3 "$KEMBED_LIB/wm_ctl.py" activate "$DRC_XID"; sleep 0.4
+    fi
   fi
   echo "INFO (i3) DRC focus before $FOC, now $(xfocus_chain)"
 fi

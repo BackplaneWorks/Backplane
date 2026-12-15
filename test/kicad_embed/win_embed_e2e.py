@@ -1020,7 +1020,7 @@ class SuiteHarness:
     def click_control(self, gpui_hwnd: int, control_id: str, log_name: str = "client.log") -> bool:
         for _ in range(25):
             c = self.controls(log_name).get(control_id)
-            r = (c.get("rect") if c else None) or self.probes(log_name).get(control_id)
+            r = self.probes(log_name).get(control_id) or (c.get("rect") if c else None)
             if isinstance(r, dict) and "x" in r and "y" in r:
                 ox, oy = client_origin(gpui_hwnd)
                 screen_click(int(ox + r["x"] + r["w"] / 2), int(oy + r["y"] + r["h"] / 2))
@@ -1276,11 +1276,11 @@ def run_window_suite(h: SuiteHarness) -> int:
 
                 elif name == "pre_resize":
                     if gpui_hwnd and u32.IsWindow(gpui_hwnd):
-                        place_client_window(gpui_hwnd, 24, 24, h.init_w - 180, h.init_h - 110)
+                        place_client_window(gpui_hwnd, 24, 24, h.init_w - 180, min(1000, u32.GetSystemMetrics(1) - 70))
 
                 elif name == "pre_move":
                     if gpui_hwnd and u32.IsWindow(gpui_hwnd):
-                        u32.SetWindowPos(gpui_hwnd, 0, 260, 95, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW)
+                        u32.SetWindowPos(gpui_hwnd, 0, 260, 52, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW)
 
                 elif name == "pure_moved":
                     r_mv = h.last_kicad_report("moved_pre_popup")
@@ -1569,7 +1569,7 @@ def run_editors_suite(h: SuiteHarness) -> int:
             {"kicad": {"wait_painted": 45000, "kind": "PCB", "tag": "pcb_init"}},
             {"mark": "host_ready"},
         ]
-        cp = h.start_client(script, log_name="client.log", hold=True, exit_after=380)
+        cp = h.start_client(script, log_name="client.log", hold=True, exit_after=550)
         gpui_hwnd = h.wait_client_hwnd(cp)
         h.wait_for_mark("host_ready", timeout_s=75.0)
 
@@ -1595,6 +1595,15 @@ def run_editors_suite(h: SuiteHarness) -> int:
                 pass
             time.sleep(0.25)
 
+        # Exercise a cold 3D switch before editing and the original post-DRC orbit afterwards.
+        h.click_control(gpui_hwnd, "kicad-tab:PCB_3D")
+        cold3d = h.wait_embedded_frame(cont_hwnd, kpid, "3D Viewer", timeout_s=40.0)
+        h.shot("00_cold_3d")
+        h.check("Cold 3D child before the first edit", bool(cold3d), cold3d)
+        h.click_control(gpui_hwnd, "kicad-tab:PCB")
+        first_pcb = h.wait_embedded_frame(cont_hwnd, kpid, "PCB Editor", timeout_s=30.0)
+        h.check("Board returns from cold 3D", bool(first_pcb), first_pcb)
+        time.sleep(0.4)
         # 2. Switch to Schematic via Backplane's rail, draw wire interactively, Ctrl+S save, ERC + SVG export
         h.click_control(gpui_hwnd, "rail:Schematic")
         sch_win = h.wait_embedded_frame(cont_hwnd, kpid, "Schematic Editor", timeout_s=40.0)
@@ -1738,7 +1747,7 @@ def run_editors_suite(h: SuiteHarness) -> int:
             fp_win,
         )
 
-        h.click_control(gpui_hwnd, "rail:Board")
+        h.click_control(gpui_hwnd, "kicad-tab:PCB")
         pcb_win = h.wait_embedded_frame(cont_hwnd, kpid, "PCB Editor", timeout_s=30.0)
         time.sleep(0.5)
         if pcb_win:
@@ -1746,12 +1755,23 @@ def run_editors_suite(h: SuiteHarness) -> int:
             time.sleep(0.3)
 
         # 6. DRC Dialog (GWLP_HWNDPARENT == gpui_hwnd, inside screen bounds) + CLI DRC
-        drc_proc = subprocess.Popen(
-            [sys.executable, IPC_PY, "run-action", api_sock, "pcbnew.DRCTool.runDRC"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        # Ensure the embedded board has returned from Footprints before asking for the dialog.
+        for attempt in range(20):
+            try:
+                if h.ipc_cmd("items-count", api_sock, "pcb", "11", timeout=4).get("count", 0) > 0:
+                    break
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                if attempt == 19:
+                    print(f"INFO PCB readiness probe failed: {exc}", flush=True)
+            time.sleep(0.35)
+        with open(h.p("drc-out.log"), "w") as log:
+            drc_proc = subprocess.Popen(
+                [sys.executable, IPC_PY, "run-action", api_sock, "pcbnew.DRCTool.runDRC"],
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=dict(os.environ, BP_IPC_RETRIES="84"),
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
         drc_dlg = h.wait_kicad_dialog(kpid, "Design Rules Checker", timeout_s=20.0)
         time.sleep(0.55)
         if drc_dlg:
@@ -1788,8 +1808,8 @@ def run_editors_suite(h: SuiteHarness) -> int:
         cli_drc_ok = os.path.isfile(drc_json) and "violations" in json.load(open(drc_json, encoding="utf-8"))
         h.check("Saved PCB produces valid kicad-cli pcb drc JSON report", cli_drc_ok)
 
-        # 7. 3D Viewer: switch via 3D rail, let OpenGL settle, and orbit by mouse drag
-        h.click_control(gpui_hwnd, "rail:3D")
+        # 7. 3D Viewer: switch via the 3D tab, let OpenGL settle, and orbit by mouse drag
+        h.click_control(gpui_hwnd, "kicad-tab:PCB_3D")
         v3d_win = h.wait_embedded_frame(cont_hwnd, kpid, "3D Viewer", timeout_s=40.0)
         time.sleep(1.5)
         shot_3d_before = h.shot("06a_3d_before_orbit")
@@ -1812,19 +1832,21 @@ def run_editors_suite(h: SuiteHarness) -> int:
         )
 
         # 8. Plot dialog + Gerbers / Drill / STEP manufacturing export + companion metadata preservation
-        h.click_control(gpui_hwnd, "rail:Board")
+        h.click_control(gpui_hwnd, "kicad-tab:PCB")
         pcb_win = h.wait_embedded_frame(cont_hwnd, kpid, "PCB Editor", timeout_s=30.0)
         time.sleep(0.4)
         if pcb_win:
             screen_click(int(pcb_win["root_x"] + pcb_win["w"] * 0.14), int(pcb_win["root_y"] + pcb_win["h"] * 0.86), 1)
             time.sleep(0.3)
 
-        plot_proc = subprocess.Popen(
-            [sys.executable, IPC_PY, "run-action", api_sock, "common.Control.plot"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        with open(h.p("plot-out.log"), "w") as log:
+            plot_proc = subprocess.Popen(
+                [sys.executable, IPC_PY, "run-action", api_sock, "common.Control.plot"],
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                env=dict(os.environ, BP_IPC_RETRIES="84"),
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
         plot_dlg = h.wait_kicad_dialog(kpid, "Plot", timeout_s=20.0)
         plot_dlg_ok = False
         if plot_dlg:
@@ -2476,8 +2498,8 @@ def run_bp9_suite(h: SuiteHarness) -> int:
 
         h.check(
             f"Live theme (editor.kicad.theme): light ({luma_light:.1f}) -> dark ({luma_dark:.1f}) updates running KiCad live",
-            "_builtin_default" in th_light_raw
-            and "_builtin_backplane_dark" in th_dark_raw
+            "american-embedded-light" in th_light_raw
+            and "american-embedded-dark" in th_dark_raw
             and luma_light > 150.0
             and luma_dark < 90.0,
             {"luma_light": luma_light, "luma_dark": luma_dark, "light_rpc": th_light_raw[:180], "dark_rpc": th_dark_raw[:180]},
@@ -2579,9 +2601,15 @@ def run_bp9_suite(h: SuiteHarness) -> int:
             {"clicked_u1_link": clicked_u1_link, "sel": sel_u1, "diff": xp_diff},
         )
 
-        r2_raw = h.hub_rpc(
-            [{"m": "editor.kicad.select", "p": {"project": pro_path, "references": ["C1", "Q99"], "zoom": True}}]
-        )
+        # Wait for automatic DRC to return the editor, retrying only the explicit busy reply.
+        for attempt in range(21):
+            r2_raw = h.hub_rpc(
+                [{"m": "editor.kicad.select", "p": {"project": pro_path, "references": ["C1", "Q99"], "zoom": True}}]
+            )
+            if "KiCad is busy" not in r2_raw:
+                break
+            print("INFO selection blocked by DRC", attempt)
+            time.sleep(0.5)
         sel_c1 = h.ipc_cmd("selection", api_sock, "pcb")
         x2_ok = False
         for line in r2_raw.splitlines():

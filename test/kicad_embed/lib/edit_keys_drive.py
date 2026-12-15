@@ -204,16 +204,28 @@ def redo_row(rid, chord):
 def shift_z_info():
     """Ctrl+Shift+Z on Linux: informational, never gating (the lead, Nov 17). Stock KiCad's redo is Ctrl+Y on Linux and Windows and
     Cmd+Shift+Z on macOS only; in the PCB editor Ctrl+Shift+Z is Draw Filled Zones. What the chord did is recorded (its edits, a tool
-    left running), then Escape twice ends any tool it started."""
+    left running), then Escape ends any tool it started."""
     before = {w["xid"] for w in windows_of_kicad()}
     n = seq(); x("chord", "ctrl", "shift", "z"); ed = wait_edits(n)
-    new = [w.get("title") or "?" for w in windows_of_kicad() if w["xid"] not in before]
+    opened = [w for w in windows_of_kicad() if w["xid"] not in before]
+    new = [w.get("title") or "?" for w in opened]
+    # i3 can give Backplane the keyboard while the modal dialog is up.
+    # Target the dialog before Escape and let the canvas regain focus after it closes.
+    zone = next((w for w in opened if w.get("title") == "Copper Zone Properties"), None)
+    if zone:
+        subprocess.run([sys.executable, os.path.join(HERE, "wm_ctl.py"), "activate", str(zone["xid"])], check=True)
+        time.sleep(0.4)
     x("key", "Escape"); time.sleep(0.6)
-    if new:
-        # Copper Zone Properties returns focus to Backplane under i3. A second
-        # Escape there hides the entire viewer, losing the remaining rows.
+    if zone:
+        for _ in range(20):
+            if not any(w["xid"] == zone["xid"] for w in windows_of_kicad()):
+                break
+            time.sleep(0.1)
+        else:
+            raise FrameGone("Copper Zone Properties stayed open")
         x("click", *canvas_point(0.06, 0.92)); time.sleep(0.5)
-    x("key", "Escape"); time.sleep(0.3)
+    else:
+        x("key", "Escape"); time.sleep(0.3)
     if ed:
         checks_idle(n, 15)
     what = f"edits {ed}" + (f", new windows {new}" if new else "") + (" (the PCB editor's Draw Filled Zones, ended with Escape)" if editor == "pcb" and not ed else "")
