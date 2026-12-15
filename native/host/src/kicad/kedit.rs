@@ -698,6 +698,7 @@ pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> 
             ("via", "size") => { let d = to_xy(n()?, n()?); for l in raw["pad_stack"]["copper_layers"].as_array_mut().into_iter().flatten() { l["size"] = d.clone() } }
             ("via", "drill") => raw["pad_stack"]["drill"]["diameter"] = to_xy(n()?, n()?),
             ("zone", "name") => raw["name"] = json!(s()?),
+            ("zone", key) if raw["type"] == "ZT_RULE_AREA" && !matches!(key, "layers" | "priority") => return Err(format!("a keepout cannot have {key}")),
             ("zone", "net") => raw["copper_settings"]["net"] = json!({"name": s()?}),
             ("zone", "priority") => raw["priority"] = json!(v.as_u64().filter(|p| *p <= u32::MAX as u64).ok_or("zone.priority must be an unsigned integer")?),
             ("zone", "clearance") => raw["copper_settings"]["clearance"] = json!({"value_nm": nm(zone_dimension(k, v)?)}),
@@ -1573,8 +1574,8 @@ fn kind_of(raw: &Value) -> &'static str {
     }
 }
 
-const ALL_OPS: &str = "find, move, set, add, delete, route, place, place_footprint, check, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
-fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "place", "place_footprint", "check", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
+const ALL_OPS: &str = "find, move, set, flip, add, delete, route, place, place_footprint, check, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
+fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "flip", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "place", "place_footprint", "check", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
 /// A selector from an op's target: an object as it is; text or a list of texts are references of the document's parts.
 fn selector(target: &Value, board: bool) -> Value {
     if target.is_object() { let mut t = target.clone(); if t["kind"].is_null() { t["kind"] = json!(if board { "footprint" } else { "symbol" }) } t }
@@ -1934,6 +1935,37 @@ impl Run<'_> {
         Ok(if n <= SHOWN { json!(rows) } else { json!(n) })
     }
     async fn update_body(&mut self, kind: &str, items: Vec<(Value, Value)>) -> Result<Value, String> { self.update(kind, items.into_iter().map(|(r, s)| (r, s, true)).collect()).await }
+    // Let KiCad mirror the entire footprint (including custom pads, fields and local geometry).
+    async fn flip(&mut self, picked: Vec<(Value, Value)>, target: Option<&str>) -> Result<Value, String> {
+        let mut ids = vec![];
+        for (fp, _) in picked {
+            let layer = fp["layer"].as_str().ok_or("missing footprint layer")?;
+            if !matches!(layer, "BL_F_Cu" | "BL_B_Cu") { return Err(format!("unexpected footprint layer {layer}")) }
+            if target == Some(layer) { continue }
+            if fp["id"]["value"].as_str().unwrap_or("").is_empty() { return Err("missing footprint id".into()) }
+            ids.push(fp["id"].clone());
+        }
+        let mut rows = vec![];
+        if !ids.is_empty() {
+            self.begin().await?;
+            let r = self.c.call(&format!("{B}FlipItems"), json!({"header": self.header(&Value::Null), "items": ids, "direction": "BFD_LEFT_RIGHT"})).await?;
+            if let Some(bad) = status_bad(&r, "flipped_items") { return Err(bad) }
+            let results = r["flipped_items"].as_array().ok_or("FlipItems returned no results")?;
+            if r["status"] != "IRS_OK" || results.len() != ids.len() {
+                return Err(format!("FlipItems returned {} for {} of {} footprints", r["status"], results.len(), ids.len()))
+            }
+            for (result, id) in results.iter().zip(&ids) {
+                let item = &result["item"];
+                if result["status"]["code"] != "ISC_OK" || item["id"] != *id || target.is_some_and(|t| item["layer"] != t) {
+                    return Err(format!("KiCad did not confirm the flip of {id}"))
+                }
+                if rows.len() < SHOWN { rows.push(row("footprint", item, false)) }
+            }
+            self.refill_all = true;
+        }
+        let changed = if ids.len() <= SHOWN { json!(rows) } else { json!(ids.len()) };
+        Ok(if target.is_some() { json!({"updated": changed}) } else { json!({"flipped": changed}) })
+    }
     async fn op(&mut self, i: usize, op: &Value) -> Result<Value, String> {
         if self.closed { return Err("the document was closed by an earlier op".into()) }
         // what the check's `new` is about: the nets a route names, the parts placed, moved or set by reference, a new track's net; anything else
@@ -1943,7 +1975,7 @@ impl Run<'_> {
             "place_footprint" => for it in match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } {
                 match it["ref"].as_str().or(it["reference"].as_str()) { Some(r) if !r.is_empty() => self.touched.push(r.to_string()), _ => self.touch_all = true }
             },
-            v @ ("move" | "set") => match &op[v] { Value::String(r) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true },
+            v @ ("move" | "set" | "flip") => match &op[v] { Value::String(r) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true },
             "add" => for it in match &op["add"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } { match it["track"]["net"].as_str().or(it["via"]["net"].as_str()).or(it["symbol"]["ref"].as_str()) { Some(n) if !n.is_empty() => self.touched.push(n.to_string()), _ => self.touch_all = true } },
             _ => self.touch_all = true }
         match verb(op) {
@@ -1973,8 +2005,23 @@ impl Run<'_> {
                 if n > shown { out["total"] = json!(n); out["truncated"] = json!(n - shown); out["more"] = json!(format!("{} more: narrow the selector (ref, net, layer, a smaller near){}", n - shown, if shown < limit.min(n) { "" } else { " or give limit" })) }
                 Ok(out)
             }
-            v @ ("move" | "set") => {
+            v @ ("move" | "set" | "flip") => {
                 let sel = selector(&op[v], self.board); let kind = sel["kind"].as_str().unwrap_or("").to_string();
+                let side = v == "set" && kind == "footprint" && (op.get("layer").is_some() || op.get("side").is_some());
+                let target = if v == "flip" || side {
+                    if !self.board || kind != "footprint" { return Err("flip applies only to PCB footprints".into()) }
+                    if op.as_object().unwrap().len() != (if side { 2 } else { 1 }) { return Err("flip or set the side in its own op".into()) }
+                    let target = if side {
+                        Some(match op.get("side").unwrap_or(&op["layer"]).as_str().unwrap_or("").trim().to_ascii_lowercase().as_str() {
+                            "front" | "top" | "f.cu" | "bl_f_cu" => "BL_F_Cu",
+                            "back" | "bottom" | "b.cu" | "bl_b_cu" => "BL_B_Cu",
+                            _ => return Err("footprint side must be front (F.Cu) or back (B.Cu)".into()),
+                        })
+                    } else { None };
+                    // Resolve against the actual side after any earlier edit in the batch.
+                    self.settle(i).await?;
+                    target
+                } else { None };
                 let mut picked = self.pick(&sel).await?;
                 // a symbol this call added a moment ago is in the document only once its commit has ended
                 let mine = match &sel["ref"] { Value::String(r) => self.planned.contains_key(r), Value::Array(a) => a.iter().filter_map(Value::as_str).any(|r| self.planned.contains_key(r)), _ => false };
@@ -1982,6 +2029,7 @@ impl Run<'_> {
                 if picked.is_empty() { return Err(format!("nothing matches {sel}")) }
                 // every reference asked for by name must be there: a typo is an error, not a smaller edit
                 if let Some(want) = sel["ref"].as_array() { for w in want.iter().filter_map(Value::as_str).filter(|w| !w.contains(['*', '?'])) { if !picked.iter().any(|(r, _)| row(&kind, r, false)["ref"] == json!(w)) { return Err(format!("no {kind} `{w}`")) } } }
+                if v == "flip" || side { return self.flip(picked, target).await }
                 let mut with = op.as_object().map(|o| o.iter().filter(|(k, _)| if v == "move" { !matches!(k.as_str(), "move" | "by" | "to") } else { k.as_str() != "set" }).map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>()).unwrap_or_default();
                 if v == "move" { if let Some(to) = op.get("to") { with.insert("at".into(), to.clone()); } if op.get("by").is_none() && with.is_empty() { return Err("move takes by: [dx, dy], to: [x, y] and/or rot".into()) } }
                 else if with.is_empty() { return Err("set takes the row keys to change (value, fields, at, rot, name, clearance, ...)".into()) }
@@ -2321,7 +2369,7 @@ impl Run<'_> {
                     let trot = fp(tref)?["orientation"]["value_degrees"].as_f64().unwrap_or(0.0);
                     let mine: Vec<&kr::Item> = board.items.iter().filter(|i| i.kind == kr::Kind::Pad && i.of.0 == r).collect();
                     let pad = match op["pad"].as_str() { Some(p) => p.to_string(), None => mine.iter().find(|i| !t.net.is_empty() && i.net == t.net).map(|i| i.of.1.clone()).ok_or(format!("{r} has no pad on {target}'s net `{}`: say which with pad", t.net))? };
-                    if mine.iter().any(|i| i.layers & t.layers == 0) { return Err(format!("{r} is not on {target}'s side of the board: flip it first (ipc FlipItems)")) }
+                    if mine.iter().any(|i| i.layers & t.layers == 0) { return Err(format!("{r} is not on {target}'s side of the board: flip it first with the flip op")) }
                     let turns: Vec<f64> = (0..4).map(|k| norm(trot + 90.0 * k as f64 - rot)).collect();
                     let (by, turn, d) = kr::place(&board, &r, &pad, at, t.shape.anchor(at), within, &turns)?;
                     for it in board.items.iter_mut().filter(|i| i.kind == kr::Kind::Pad && i.of.0 == r) { it.shape = it.shape.moved(at, turn, by) }
@@ -2971,6 +3019,11 @@ mod tests {
                     _ => json!({"items": []}),
                 },
                 "BeginCommit" => json!({"id": {"value": "commit-1"}}),
+                "FlipItems" => json!({"status": "IRS_OK", "flipped_items": msg["items"].as_array().unwrap().iter().map(|id| {
+                    let mut item = fp(id["value"].as_str().unwrap().trim_start_matches("id-"), "10k", 1000000, 2000000);
+                    item["layer"] = json!("BL_F_Cu");
+                    json!({"status":{"code":"ISC_OK"}, "item":item})
+                }).collect::<Vec<_>>()}),
                 "UpdateItems" => json!({"updated_items": msg["items"].as_array().unwrap().iter().map(|i| json!({"status": {"code": "ISC_OK"}, "item": i})).collect::<Vec<_>>()}),
                 // (a schematic item comes back whole, as KiCad answers; a board item as its id, which is all these tests read of it)
                 "CreateItems" => json!({"created_items": msg["items"].as_array().unwrap().iter().enumerate().map(|(n, i)| { let mut it = if i["@type"].as_str().is_some_and(|t| t.contains("schematic")) { i.clone() } else { json!({}) }; it["id"] = json!({"value": format!("new-{n}")}); json!({"status": {"code": "ISC_OK"}, "item": it}) }).collect::<Vec<_>>()}),
@@ -4052,6 +4105,32 @@ mod tests {
         }
     }
 
+    #[test] fn flip_uses_native_board_operation_and_refills_only_on_change() {
+        assert!(writes(&json!([{"flip":"R1"}])));
+        let f = fake(None);
+        let out = go(&f, json!({"ops":[{"flip":["R1","R2"]}]})).unwrap();
+        assert_eq!(out["results"][0]["flipped"][1]["layer"], "F.Cu");
+        let m = sent(&f, "FlipItems");
+        assert_eq!(m["items"], json!([{"value":"id-R1"},{"value":"id-R2"}]));
+        assert_eq!(m["direction"], "BFD_LEFT_RIGHT");
+        assert_eq!(m["header"]["document"]["board_filename"], "b.kicad_pcb");
+        assert_eq!(names(&f), ["GetOpenDocuments","OpenDocument","GetItems","BeginCommit","FlipItems","EndCommit","RefillZones","SaveDocument"]);
+        let f = fake(None);
+        let out = go(&f, json!({"ops":[{"set":"R1","side":"bottom"},{"set":"R2","layer":"F.Cu"}]})).unwrap();
+        assert_eq!(out["results"][0]["updated"], json!([]));
+        assert_eq!(sent(&f,"FlipItems")["items"], json!([{"value":"id-R2"}]));
+        assert_eq!(out["results"][1]["updated"][0]["ref"], "R2");
+        for op in [json!({"set":"R1","side":"In1.Cu"}), json!({"flip":{"kind":"track"}}), json!({"flip":["R1","R9"]})] {
+            let f = fake(None);
+            assert!(go(&f, json!({"ops":[op]})).is_err());
+            assert!(sent(&f,"FlipItems").is_null());
+        }
+        assert!(go_on(&fake(None), "/p/b.kicad_sch", json!({"ops":[{"flip":"R1"}]})).unwrap_err().contains("PCB footprints"));
+        let f = fake(Some("FlipItems"));
+        assert!(go(&f, json!({"ops":[{"flip":"R1"}]})).is_err());
+        assert_eq!(sent(&f, "EndCommit")["action"], "CMA_DROP");
+        assert!(sent(&f, "RefillZones").is_null());
+    }
     #[test] fn zone_add_and_thermal_relief_settings_build_apply_and_refill() {
         let copper = build(&json!({
             "zone": {
