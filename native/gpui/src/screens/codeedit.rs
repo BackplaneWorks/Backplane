@@ -11,7 +11,29 @@ use crate::i18n::{tf, trs};
 use crate::{theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
-use std::ops::Range;
+use std::{cell::RefCell, ops::Range, rc::Rc};
+
+struct CsvCache {
+    text_sig: u64,
+    text_len: usize,
+    header: Vec<String>,
+    data: Rc<Vec<Vec<String>>>,
+    cols: usize,
+    widths: Rc<Vec<f32>>,
+    sort: Option<(usize, bool)>,
+    ord: Rc<Vec<usize>>,
+}
+
+struct DiffCache {
+    head_present: bool,
+    head_sig: u64,
+    head_len: usize,
+    now_sig: u64,
+    now_len: usize,
+    lines: Vec<(u8, usize, usize, String)>,
+    add: usize,
+    del: usize,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum View { #[default] Edit, Rendered, Diff }
@@ -36,11 +58,13 @@ pub struct Doc {
     pub conflict: Option<String>,
     pub lang: Lang,
     /// What the colours were last computed for (the text's signature).
-    painted: u64,
-    find_sig: u64,
+    painted: Option<u64>,
+    find_sig: Option<u64>,
     pub matches: Vec<Range<usize>>,
     pub csv_sort: Option<(usize, bool)>,
     pub csv: UniformListScrollHandle,
+    csv_cache: RefCell<Option<CsvCache>>,
+    diff_cache: RefCell<Option<DiffCache>>,
     pub said: String,
 }
 
@@ -53,6 +77,7 @@ pub fn far(this: &Backplane) -> bool { thread_id(this).contains('~') }
 fn rpc(this: &Backplane, m: &str, mut p: Value, tag: &'static str) { p["thread"] = json!(thread_id(this)); let _ = this.tx.try_send(Command::Rpc(m.into(), super::settings::Secret(p), tag)); }
 fn last(rel: &str) -> String { rel.rsplit('/').next().unwrap_or(rel).to_string() }
 fn sig(s: &str) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); s.hash(&mut h); h.finish() }
+fn sig_mix<T: std::hash::Hash>(v: T) -> u64 { use std::hash::Hasher; let mut h = std::collections::hash_map::DefaultHasher::new(); v.hash(&mut h); h.finish() }
 
 /// The page opened `rel`: a new document (loaded from the hub) unless it is the one on show.
 pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
@@ -66,7 +91,7 @@ pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
     cx.observe(&ed, |_, _, cx| cx.notify()).detach();
     let view = if has_rendered(rel) { View::Rendered } else { View::Edit };
     this.screens.files.doc = Some(Doc { rel: rel.to_string(), ed, find, repl, find_open: false, sha: String::new(), saved: String::new(), load: Load::Loading, truncated: false, view, head: None, conflict: None,
-        lang: syntax::lang_of(rel), painted: 0, find_sig: 0, matches: vec![], csv_sort: None, csv: UniformListScrollHandle::new(), said: String::new() });
+        lang: syntax::lang_of(rel), painted: None, find_sig: None, matches: vec![], csv_sort: None, csv: UniformListScrollHandle::new(), csv_cache: RefCell::new(None), diff_cache: RefCell::new(None), said: String::new() });
     rpc(this, "files.op", json!({"op": "load", "path": rel}), "files-load");
 }
 pub fn close(this: &mut Backplane) { this.screens.files.doc = None; }
@@ -78,17 +103,26 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let light = this.light();
     let Some(d) = this.screens.files.doc.as_mut() else { return };
     let text = d.ed.read(cx).content.clone();
-    let q = d.find.read(cx).content.to_string();
-    let s = sig(&text) ^ (light as u64);
-    if s != d.painted {
-        d.painted = s;
+    let text_sig = sig(&text);
+    let paint_key = sig_mix((text_sig, text.len(), light));
+    if d.painted != Some(paint_key) {
+        d.painted = Some(paint_key);
         let spans: Vec<(Range<usize>, gpui::Hsla)> = syntax::spans(&text, d.lang).into_iter().map(|(r, t)| (r, syntax::color(t, light))).collect();
         d.ed.update(cx, |c, _| { c.syntax = spans; c.light = light; });
     }
-    let fs = sig(&text) ^ sig(&q) ^ (d.find_open as u64);
-    if fs != d.find_sig {
-        d.find_sig = fs;
-        d.matches = if d.find_open { find_all(&text, &q) } else { vec![] };
+    if !d.find_open {
+        if !d.matches.is_empty() || d.find_sig.is_some() {
+            d.find_sig = None;
+            d.matches.clear();
+            d.ed.update(cx, |c, _| c.marks.clear());
+        }
+        return;
+    }
+    let q = d.find.read(cx).content.clone();
+    let fs = sig_mix((text_sig, text.len(), q.as_ref()));
+    if d.find_sig != Some(fs) {
+        d.find_sig = Some(fs);
+        d.matches = find_all(&text, &q);
         let m = d.matches.clone();
         d.ed.update(cx, |c, _| c.marks = m);
     }
@@ -177,7 +211,10 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
             let text = v["text"].as_str().unwrap_or("").to_string();
             d.sha = v["sha"].as_str().unwrap_or("").to_string(); d.saved = text.clone(); d.truncated = v["truncated"] == true; d.load = Load::Ready; d.conflict = None; d.head = None;
             d.ed.update(cx, |c, cx| c.set(text, cx));
-            d.painted = 0;
+            d.painted = None;
+            d.find_sig = None;
+            *d.csv_cache.borrow_mut() = None;
+            *d.diff_cache.borrow_mut() = None;
         }
         "files-save" => {
             if !ok { d.said = trs(why); }
@@ -319,7 +356,7 @@ pub fn body(cx: &mut Context<Backplane>, light: bool, d: &Doc, rendered: Option<
     };
     col = col.child(div().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(main));
     // status: caret, language, size, saved state
-    let (line, colm) = { let ed = d.ed.read(cx); let t = ed.content.as_ref(); let h = ed.editor().head().min(t.len()); let ls = t[..h].rfind('\n').map_or(0, |k| k + 1); (t[..h].matches('\n').count() + 1, t[ls..h].chars().count() + 1) };
+    let (line, colm) = { let ed = d.ed.read(cx); caret_line_col(ed.content.as_ref(), ed.editor().head()) };
     let is_dirty = dirty(d, cx);
     col = col.child(div().flex().items_center().gap_4().px_3().h(px(24.)).border_t_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(c("dim"))
         .child(tf("gpui.b.files.caret", &[("line", line.into()), ("col", colm.into())]))
@@ -330,6 +367,17 @@ pub fn body(cx: &mut Context<Backplane>, light: bool, d: &Doc, rendered: Option<
         .when(!d.said.is_empty(), |s| s.child(d.said.clone()))
         .child(div().text_color(c(if is_dirty { "warn" } else { "dim" })).child(if is_dirty { trs("● Unsaved changes") } else if d.load == Load::Ready { trs("Saved") } else { String::new() })));
     col.into_any_element()
+}
+
+/// Caret (1-based line, 1-based column), snapping `head` down to a valid UTF-8 char boundary so slicing never panics.
+fn caret_line_col(t: &str, head: usize) -> (usize, usize) {
+    let mut h = head.min(t.len());
+    while h > 0 && !t.is_char_boundary(h) { h -= 1; }
+    let prefix = &t[..h];
+    let ls = prefix.rfind('\n').map_or(0, |k| k + 1);
+    let line = prefix.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
+    let colm = t[ls..h].chars().count() + 1;
+    (line, colm)
 }
 
 // ------------------------------------------------------------------ CSV
@@ -359,29 +407,42 @@ pub fn value_of(s: &str) -> Option<f64> {
     let t = s.trim(); let end = t.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+')).unwrap_or(t.len());
     if end == 0 { return None }
     let n: f64 = t[..end].parse().ok()?;
+    if !n.is_finite() { return None }
     let rest = &t[end..];
     let mut ch = rest.chars();
     let m = match ch.next() { None => 1., Some('p') => 1e-12, Some('n') => 1e-9, Some('u') | Some('µ') => 1e-6, Some('m') => 1e-3, Some('k') | Some('K') => 1e3, Some('M') => 1e6, Some('G') => 1e9, Some(c) if c.is_alphabetic() || c == '%' || c == 'Ω' => return if rest.chars().all(|c| c.is_alphabetic() || c == '%' || c == 'Ω') { Some(n) } else { None }, _ => return None };
     if !ch.all(|c| c.is_alphabetic() || c == 'Ω' || c == '%') { return None }
-    Some(n * m)
+    let v = n * m;
+    v.is_finite().then_some(v)
 }
-/// Natural order: digits as numbers ("R2" before "R10"), case-insensitive.
+/// Natural order: digits as numbers ("R2" before "R10"), case-insensitive, without heap allocations.
 pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
     match (value_of(a), value_of(b)) {
-        (Some(x), Some(y)) => return x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(x), Some(y)) => return x.total_cmp(&y),
         (Some(_), None) => return std::cmp::Ordering::Less, (None, Some(_)) => return std::cmp::Ordering::Greater, _ => {}
     }
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    let (mut ra, mut rb) = (a, b);
     loop {
-        match (x.peek().copied(), y.peek().copied()) {
-            (None, None) => return std::cmp::Ordering::Equal, (None, _) => return std::cmp::Ordering::Less, (_, None) => return std::cmp::Ordering::Greater,
+        match (ra.chars().next(), rb.chars().next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, _) => return std::cmp::Ordering::Less,
+            (_, None) => return std::cmp::Ordering::Greater,
             (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
-                let (mut n, mut m) = (String::new(), String::new());
-                while let Some(c) = x.peek().copied().filter(char::is_ascii_digit) { n.push(c); x.next(); }
-                while let Some(c) = y.peek().copied().filter(char::is_ascii_digit) { m.push(c); y.next(); }
-                let o = n.parse::<u128>().unwrap_or(0).cmp(&m.parse::<u128>().unwrap_or(0)); if o.is_ne() { return o }
+                let da = ra.bytes().take_while(u8::is_ascii_digit).count();
+                let db = rb.bytes().take_while(u8::is_ascii_digit).count();
+                let na = ra[..da].trim_start_matches('0');
+                let nb = rb[..db].trim_start_matches('0');
+                let o = na.len().cmp(&nb.len()).then_with(|| na.cmp(nb));
+                if o.is_ne() { return o }
+                ra = &ra[da..];
+                rb = &rb[db..];
             }
-            (Some(p), Some(q)) => { let o = p.to_ascii_lowercase().cmp(&q.to_ascii_lowercase()); if o.is_ne() { return o } x.next(); y.next(); }
+            (Some(p), Some(q)) => {
+                let o = p.to_ascii_lowercase().cmp(&q.to_ascii_lowercase());
+                if o.is_ne() { return o }
+                ra = &ra[p.len_utf8()..];
+                rb = &rb[q.len_utf8()..];
+            }
         }
     }
 }
@@ -391,16 +452,52 @@ pub fn order(rows: &[Vec<String>], sort: Option<(usize, bool)>) -> Vec<usize> {
     idx
 }
 
+/// Update the cached CSV parse/sort for `(rel, text, sort)`: re-parses only when `text` changes, re-sorts only when `sort` or `text` changes.
+fn ensure_csv_cache(slot: &mut Option<CsvCache>, rel: &str, text: &str, sort: Option<(usize, bool)>) -> bool {
+    let text_sig = sig(text);
+    let text_len = text.len();
+    let text_hit = slot.as_ref().is_some_and(|c| c.text_sig == text_sig && c.text_len == text_len);
+    if !text_hit {
+        let rows = parse_csv(text, sep_of(rel, text), 200_000);
+        if rows.is_empty() {
+            *slot = None;
+            return false;
+        }
+        let mut it = rows.into_iter();
+        let header = it.next().unwrap_or_default();
+        let data = Rc::new(it.collect::<Vec<_>>());
+        let cols = header.len().max(data.iter().take(200).map(Vec::len).max().unwrap_or(0));
+        let widths = Rc::new((0..cols).map(|k| {
+            let n = data.iter().take(200).map(|r| r.get(k).map_or(0, |s| s.chars().count())).max().unwrap_or(0).max(header.get(k).map_or(0, |s| s.chars().count()) + 2);
+            (16. + 7.2 * n as f32).clamp(56., 320.)
+        }).collect());
+        let ord = Rc::new(order(&data, sort));
+        *slot = Some(CsvCache { text_sig, text_len, header, data, cols, widths, sort, ord });
+        return true;
+    }
+    if let Some(c) = slot.as_mut() {
+        if c.sort != sort {
+            c.ord = Rc::new(order(&c.data, sort));
+            c.sort = sort;
+        }
+    }
+    true
+}
+
 fn table(cx: &mut Context<Backplane>, light: bool, d: &Doc) -> AnyElement {
     let c = move |n: &str| theme::color(light, n);
-    let text = d.ed.read(cx).content.to_string();
-    let rows = parse_csv(&text, sep_of(&d.rel, &text), 200_000);
-    if rows.is_empty() { return div().p_3().text_color(c("dim")).child(trs("This table is empty")).into_any_element() }
-    let header = rows[0].clone();
-    let data: std::rc::Rc<Vec<Vec<String>>> = std::rc::Rc::new(rows[1..].to_vec());
-    let cols = header.len().max(data.iter().take(200).map(Vec::len).max().unwrap_or(0));
-    let widths: std::rc::Rc<Vec<f32>> = std::rc::Rc::new((0..cols).map(|k| { let n = data.iter().take(200).map(|r| r.get(k).map_or(0, |s| s.chars().count())).max().unwrap_or(0).max(header.get(k).map_or(0, |s| s.chars().count()) + 2); (16. + 7.2 * n as f32).clamp(56., 320.) }).collect());
-    let ord: std::rc::Rc<Vec<usize>> = std::rc::Rc::new(order(&data, d.csv_sort));
+    let text = d.ed.read(cx).content.clone();
+    let mut cache_guard = d.csv_cache.borrow_mut();
+    if !ensure_csv_cache(&mut cache_guard, &d.rel, &text, d.csv_sort) {
+        return div().p_3().text_color(c("dim")).child(trs("This table is empty")).into_any_element();
+    }
+    let Some(cache) = cache_guard.as_ref() else {
+        return div().p_3().text_color(c("dim")).child(trs("This table is empty")).into_any_element();
+    };
+    let cols = cache.cols;
+    let widths = cache.widths.clone();
+    let data = cache.data.clone();
+    let ord = cache.ord.clone();
     let sort = d.csv_sort;
     let mut head = div().flex().h(px(28.)).bg(c("panel")).border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(12.)).child(div().w(px(52.)).flex_none().text_color(c("faint")).px_2().child("#"));
     for k in 0..cols {
@@ -408,10 +505,11 @@ fn table(cx: &mut Context<Backplane>, light: bool, d: &Doc) -> AnyElement {
         let arrow = match sort { Some((s, true)) if s == k => "▼", Some((s, false)) if s == k => "▲", _ => "↕" };
         head = head.child(div().id(SharedString::from(format!("csv-h-{k}"))).w(px(widths[k])).flex_none().flex().items_center().gap_1().px_2().border_r_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")))
             .text_color(c(if on { "accent" } else { "text" })).font_weight(FontWeight::SEMIBOLD)
-            .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(header.get(k).cloned().unwrap_or_else(|| format!("{}", k + 1))))
+            .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(cache.header.get(k).cloned().unwrap_or_else(|| format!("{}", k + 1))))
             .child(div().text_size(crate::scale::tpx(9.)).text_color(c(if on { "accent" } else { "faint" })).child(arrow))
             .on_click(cx.listener(move |this, _, _, cx| { if let Some(d) = this.screens.files.doc.as_mut() { d.csv_sort = match d.csv_sort { Some((s, false)) if s == k => Some((k, true)), Some((s, true)) if s == k => None, _ => Some((k, false)) }; } cx.notify(); })));
     }
+    drop(cache_guard);
     let n = ord.len();
     let (data2, ord2, w2) = (data.clone(), ord.clone(), widths.clone());
     let list = uniform_list("csv-rows", n, move |range: Range<usize>, _w, _cx| {
@@ -453,25 +551,48 @@ pub fn diff_lines(head: &str, now: &str) -> Vec<(u8, usize, usize, String)> {
     out
 }
 
+/// Update the cached git diff for `(head, now)`, avoiding Myers recomputation on unchanged frames.
+fn ensure_diff_cache<'a>(slot: &'a mut Option<DiffCache>, head: Option<&str>, now: &str) -> &'a DiffCache {
+    let head_present = head.is_some();
+    let base = head.unwrap_or("");
+    let (head_sig, head_len) = (sig(base), base.len());
+    let (now_sig, now_len) = (sig(now), now.len());
+    let hit = slot.as_ref().is_some_and(|c| {
+        c.head_present == head_present
+            && c.head_sig == head_sig
+            && c.head_len == head_len
+            && c.now_sig == now_sig
+            && c.now_len == now_len
+    });
+    if !hit { *slot = None; }
+    slot.get_or_insert_with(|| {
+        let lines = diff_lines(base, now);
+        let (add, del) = (lines.iter().filter(|l| l.0 == 1).count(), lines.iter().filter(|l| l.0 == 2).count());
+        DiffCache { head_present, head_sig, head_len, now_sig, now_len, lines, add, del }
+    })
+}
+
 fn diff_view(light: bool, d: &Doc, cx: &mut Context<Backplane>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let Some(head) = &d.head else { return div().p_3().text_color(c("dim")).child(trs("Asking git for the last commit…")).into_any_element() };
-    let base = head.clone().unwrap_or_default();
-    let now = d.ed.read(cx).content.to_string();
-    let lines = diff_lines(&base, &now);
+    let now = d.ed.read(cx).content.clone();
+    let mut cache_guard = d.diff_cache.borrow_mut();
+    let cache = ensure_diff_cache(&mut cache_guard, head.as_deref(), &now);
     let mut col = div().flex().flex_col().font_family(crate::art::MONO).text_size(crate::scale::tpx(12.));
     if head.is_none() { col = col.child(div().px_3().py_1().text_color(c("dim")).child(trs("Git holds no earlier version of this file: everything is new"))); }
-    if lines.is_empty() { col = col.child(div().p_3().text_color(c("dim")).child(trs("No changes since the last commit"))); }
-    let (add, del) = (lines.iter().filter(|l| l.0 == 1).count(), lines.iter().filter(|l| l.0 == 2).count());
-    for (k, o, n, t) in lines.into_iter().take(6000) {
+    if cache.lines.is_empty() { col = col.child(div().p_3().text_color(c("dim")).child(trs("No changes since the last commit"))); }
+    let (add, del) = (cache.add, cache.del);
+    for (k, o, n, t) in cache.lines.iter().take(6000) {
+        let (k, o, n) = (*k, *o, *n);
         if k == 3 { col = col.child(div().h(px(18.)).px_3().bg(c("panel")).text_color(c("faint")).child("⋯")); continue }
         let bg = match k { 1 => c("add-bg"), 2 => c("del-bg"), _ => c("view") };
         col = col.child(div().flex().bg(bg).min_h(px(19.))
             .child(div().w(px(44.)).flex_none().text_color(c("faint")).px_1().child(if o > 0 { o.to_string() } else { String::new() }))
             .child(div().w(px(44.)).flex_none().text_color(c("faint")).px_1().child(if n > 0 { n.to_string() } else { String::new() }))
             .child(div().w(px(16.)).flex_none().text_color(c(match k { 1 => "ok", 2 => "bad", _ => "faint" })).child(match k { 1 => "+", 2 => "−", _ => " " }))
-            .child(div().flex_1().whitespace_nowrap().child(t)));
+            .child(div().flex_1().whitespace_nowrap().child(t.clone())));
     }
+    drop(cache_guard);
     div().size_full().flex().flex_col()
         .child(div().flex().gap_3().px_3().h(px(26.)).items_center().border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.))
             .child(div().text_color(c("ok")).child(format!("+{add}"))).child(div().text_color(c("bad")).child(format!("−{del}")))
@@ -506,5 +627,65 @@ mod tests {
         assert_eq!(kinds, vec![(0, "a"), (2, "b"), (1, "B"), (0, "c"), (1, "d")]);
         assert!(diff_lines("same\n", "same\n").is_empty());
         assert!(has_rendered("mfg/bom.csv") && is_table("x.TSV") && has_rendered("README.md") && !has_rendered("a.rs"));
+    }
+
+    #[test]
+    fn caret_line_col_snaps_mid_utf8_boundaries_without_panicking() {
+        // "aΩ\n🔥b": 'a' (1), 'Ω' (2 bytes: 1..3), '\n' (3), '🔥' (4 bytes: 4..8), 'b' (8)
+        let s = "aΩ\n🔥b";
+        assert_eq!(caret_line_col(s, 0), (1, 1));
+        assert_eq!(caret_line_col(s, 2), (1, 2)); // inside 'Ω' -> snaps down to byte 1
+        assert_eq!(caret_line_col(s, 3), (1, 3)); // right after 'Ω'
+        assert_eq!(caret_line_col(s, 4), (2, 1)); // start of line 2
+        assert_eq!(caret_line_col(s, 6), (2, 1)); // inside '🔥' -> snaps down to byte 4
+        assert_eq!(caret_line_col(s, 8), (2, 2)); // right after '🔥'
+        assert_eq!(caret_line_col(s, 999), (2, 3)); // clamped past EOF
+    }
+
+    #[test]
+    fn natural_handles_large_numbers_leading_zeros_and_overflowing_values() {
+        // Overflowing decimal string must not yield non-finite f64 in value_of
+        let huge = "9".repeat(400);
+        assert_eq!(value_of(&huge), None);
+        let big_a = format!("R{}1", "9".repeat(50));
+        let big_b = format!("R{}2", "9".repeat(50));
+        assert!(natural(&big_a, &big_b).is_lt(), ">u128::MAX digit runs must still order accurately");
+        assert!(natural("R02", "R10").is_lt());
+        assert_eq!(natural("R00", "R0"), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn csv_and_diff_caches_reuse_parsed_data_across_frames_and_sorts() {
+        let mut csv_slot: Option<CsvCache> = None;
+        let csv = "Ref,Val\nR10,1k\nR2,220\nR1,10k\n";
+        assert!(ensure_csv_cache(&mut csv_slot, "bom.csv", csv, None));
+        let data_ptr = csv_slot.as_ref().unwrap().data.clone();
+        let ord_ptr = csv_slot.as_ref().unwrap().ord.clone();
+        // Same text + same sort: both data and order Rc are reused
+        assert!(ensure_csv_cache(&mut csv_slot, "bom.csv", csv, None));
+        assert!(Rc::ptr_eq(&data_ptr, &csv_slot.as_ref().unwrap().data));
+        assert!(Rc::ptr_eq(&ord_ptr, &csv_slot.as_ref().unwrap().ord));
+        // Changing sort reuses parsed data Rc without re-parsing CSV, only recomputes order
+        assert!(ensure_csv_cache(&mut csv_slot, "bom.csv", csv, Some((0, false))));
+        assert!(Rc::ptr_eq(&data_ptr, &csv_slot.as_ref().unwrap().data));
+        assert!(!Rc::ptr_eq(&ord_ptr, &csv_slot.as_ref().unwrap().ord));
+        assert_eq!(csv_slot.as_ref().unwrap().ord.as_slice(), &[2, 1, 0]);
+        // Changing text invalidates and re-parses
+        assert!(ensure_csv_cache(&mut csv_slot, "bom.csv", "Ref,Val\nC1,100nF\n", None));
+        assert!(!Rc::ptr_eq(&data_ptr, &csv_slot.as_ref().unwrap().data));
+        assert_eq!(csv_slot.as_ref().unwrap().data.len(), 1);
+
+        let mut diff_slot: Option<DiffCache> = None;
+        let (add, del, len) = {
+            let c = ensure_diff_cache(&mut diff_slot, Some("a\nb\n"), "a\nB\nc\n");
+            (c.add, c.del, c.lines.len())
+        };
+        assert_eq!((add, del), (2, 1));
+        assert!(len >= 3);
+        let first_ptr = diff_slot.as_ref().unwrap().lines.as_ptr();
+        let _ = ensure_diff_cache(&mut diff_slot, Some("a\nb\n"), "a\nB\nc\n");
+        assert_eq!(diff_slot.as_ref().unwrap().lines.as_ptr(), first_ptr, "unchanged diff must reuse cache");
+        let c2 = ensure_diff_cache(&mut diff_slot, Some("a\nb\n"), "a\nb\n");
+        assert_eq!((c2.add, c2.del, c2.lines.len()), (0, 0, 0));
     }
 }
