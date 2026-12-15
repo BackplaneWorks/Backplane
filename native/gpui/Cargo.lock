@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "backplane-gpui"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "bp-prof"
-version = "0.17.1"
+version = "0.17.2"
 dependencies = [
  "serde_json",
 ]
