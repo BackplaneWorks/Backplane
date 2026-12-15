@@ -1175,6 +1175,7 @@ export class SidebarView {
     const hostLeft = document.createElement("div");
     hostLeft.className = "bp-side-host-left";
     this.hostLabel = document.createElement("span");
+    this.hostLabel.className = "bp-here-name";
     this.hostLabel.textContent = "This computer";
     const chev = document.createElement("span");
     chev.className = "bp-dim";
@@ -1935,9 +1936,12 @@ export class SidebarView {
     };
 
     showAction();
+    this.mountSidebarMenu(pop);
+  }
+
+  private mountSidebarMenu(pop: HTMLElement): void {
     document.body.appendChild(pop);
     this.crewMenuEl = pop;
-
     const onDown = (ev: MouseEvent): void => {
       if (!pop.contains(ev.target as Node)) this.closeCrewMenu();
     };
@@ -2230,8 +2234,7 @@ export class SidebarView {
         pop.appendChild(btn);
       }
     }
-    document.body.appendChild(pop);
-    this.crewMenuEl = pop;
+    this.mountSidebarMenu(pop);
   }
 
   /** Borderless status indicator: leading 6px semantic dot + plain colored status WORD (zero boxed pills). */

@@ -47,6 +47,7 @@ describe("streamer masker (parity with native/gpui/src/streamer.rs)", () => {
   test("projects and groups: prose masks non-generic names, labels mask even generic ones", () => {
     expect(m.mask("Thread in Rocket Lander today")).toBe("Thread in Project 1 today");
     expect(m.mask("cd rocket-lander")).toBe("cd Project 1");
+    expect(m.mask("Rocket%20Lander and Rocket_Lander")).toBe("Project 1 and Project 1");
     expect(m.mask("the web app")).toBe("the web app");
     expect(m.maskLabel("web")).toBe("Project 2");
     expect(m.maskLabel("  Work ")).toBe("  Group 2 ");
@@ -80,3 +81,30 @@ describe("streamer masker (parity with native/gpui/src/streamer.rs)", () => {
     expect(off?.label).toContain("turn off");
   });
 });
+
+test("credentials, short IPv6 and versions in context", () => {
+  for (const raw of ["Authorization: Bearer tinyFixture", "bearer  tinyFixture", "API_KEY=tinyFixture", "https://sam:tinyFixture@server/path",
+                     "fd12::4", "c:\\users\\tinyFixture\\file", "github_pat_tinyFixture"]) {
+    expect(m.mask(raw)).not.toMatch(/tinyFixture|fd12/);
+  }
+  expect(m.mask("KiCad 10.99.0.1 and version 1.2.3.4")).toBe("KiCad 10.99.0.1 and version 1.2.3.4");
+  expect(m.mask("connect 10.99.0.1")).toBe("connect " + IP);
+});
+
+test("same project name in different folders", () => {
+  const ids = emptyIds();
+  ids.projects.push({ title: "Demo", folder: "lab-east" }, { title: "Demo", folder: "lab-west" });
+  expect(new Masker(ids).mask("lab-east lab-west")).not.toContain("lab-");
+});
+
+test("draft hides only sensitive spans and preserves line breaks", () => {
+  const draft = "Follow up with bob@corp.io\nKiCad 10.99.0.1";
+  expect(m.maskDraft(draft)).toBe("Follow up with •••••••••••\nKiCad 10.99.0.1");
+});
+
+import sharedCases from "../../test/streamer-parity.json";
+for (const [input, expected] of sharedCases) {
+  test("shared streamer example " + input, () => {
+    expect(new Masker(emptyIds()).mask(input!)).toBe(expected!);
+  });
+}

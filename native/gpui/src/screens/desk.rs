@@ -344,6 +344,7 @@ pub fn show(f: &Value) {
     if f["sound"].as_bool().unwrap_or(true) {
         super::sound::play_alert();
     }
+    if crate::streamer::is_on() { return }
     let os = current_os();
     let spec = spec_for(f, os);
     eprintln!("GPUI_LOG {}", json!({"notify": f["kind"], "thread": f["thread"]}));

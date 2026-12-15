@@ -119,13 +119,21 @@ fn chip_runs(line: &str, start: usize, base: &TextRun, pills: &[(Range<usize>, g
 const PILL_OUT: f32 = 2.5;
 
 /// One logical line, shaped on its own so an empty line (and a trailing newline) is a row too.
-struct Row { start: usize, len: usize, top: Pixels, line: Option<WrappedLine> }
+struct Row { offsets: Vec<(usize, usize)>, start: usize, len: usize, top: Pixels, line: Option<WrappedLine> }
+// Shaping uses bullet glyphs. Keep the editor and all its ranges in source bytes.
+fn display_offset(offsets: &[(usize, usize)], byte: usize, reverse: bool) -> usize {
+    if offsets.is_empty() { return byte }
+    let n = offsets.partition_point(|&(src, dst)| if reverse { dst <= byte } else { src <= byte });
+    let (src, dst) = offsets[n.saturating_sub(1)];
+    if reverse { src } else { dst }
+}
+
 impl Row {
     fn height(&self, lh: Pixels) -> Pixels { self.line.as_ref().map_or(lh, |l| l.size(lh).height.max(lh)) }
     fn width(&self) -> Pixels { self.line.as_ref().map_or(px(0.), |l| l.width()) }
-    fn pos(&self, off: usize, lh: Pixels) -> Point<Pixels> { self.line.as_ref().and_then(|l| l.position_for_index(off.min(self.len), lh)).unwrap_or_default() }
+    fn pos(&self, off: usize, lh: Pixels) -> Point<Pixels> { self.line.as_ref().and_then(|l| l.position_for_index(display_offset(&self.offsets, off.min(self.len), false), lh)).unwrap_or_default() }
     fn hit(&self, p: Point<Pixels>, lh: Pixels) -> usize {
-        match &self.line { Some(l) => match l.closest_index_for_position(p, lh) { Ok(i) | Err(i) => i.min(self.len) }, None => 0 }
+        match &self.line { Some(l) => match l.closest_index_for_position(p, lh) { Ok(i) | Err(i) => display_offset(&self.offsets, i, true).min(self.len) }, None => 0 }
     }
 }
 
@@ -142,12 +150,25 @@ fn shape_rows(window: &mut Window, text: &str, base: &TextRun, marked: Option<&R
     };
     let (mut rows, mut start, mut top, mut pill_cursor) = (Vec::new(), 0usize, px(0.), 0usize);
     for l in text.split('\n') {
+        let masked = crate::streamer::same_width(l, true);
+        let offsets: Vec<_> = masked.as_deref().map(|shown| {
+            l.char_indices().map(|(i, _)| i).chain([l.len()])
+                .zip(shown.char_indices().map(|(i, _)| i).chain([shown.len()])).collect()
+        }).unwrap_or_default();
         let line = if l.is_empty() { None } else {
             let m = marked.and_then(|m| { let (a, b) = (m.start.max(start), m.end.min(start + l.len())); (a < b).then(|| a - start..b - start) });
-            let runs = if m.is_none() && !pills.is_empty() { chip_runs(l, start, base, pills, &mut pill_cursor) } else { runs_for(l.len(), base, m.as_ref()) };
-            window.text_system().shape_text(SharedString::from(l.to_string()), font_size, &runs, width, None).ok().and_then(|v| v.into_iter().next())
+            let mut runs = if m.is_none() && !pills.is_empty() { chip_runs(l, start, base, pills, &mut pill_cursor) } else { runs_for(l.len(), base, m.as_ref()) };
+            if !offsets.is_empty() {
+                let mut at = 0;
+                for run in &mut runs {
+                    let end = at + run.len;
+                    run.len = display_offset(&offsets, end, false) - display_offset(&offsets, at, false);
+                    at = end;
+                }
+            }
+            window.text_system().shape_text(SharedString::from(masked.unwrap_or_else(|| l.to_string())), font_size, &runs, width, None).ok().and_then(|v| v.into_iter().next())
         };
-        let row = Row { start, len: l.len(), top, line };
+        let row = Row { offsets, start, len: l.len(), top, line };
         top += row.height(lh); start += l.len() + 1; rows.push(row);
     }
     rows
@@ -210,6 +231,12 @@ impl Composer {
             rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None,
             code: ctx == "CodeInput", syntax: vec![], marks: vec![], gutter: 0. }
     }
+    fn display_text(&self) -> SharedString {
+        if self.content.is_empty() { return self.shown_placeholder(); }
+        if self.masked { return mask(&self.content).into(); }
+        self.content.clone()
+    }
+
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) { self.ed.set(&text); self.pills.live = None; self.sync(cx); }
     /// The draft's reference words as the hub knows them (word, a `$word` that names no skill): the box draws each as a pill. True when that changed what is drawn.
     pub fn set_skills(&mut self, known: Vec<(String, bool)>, cx: &mut Context<Self>) -> bool { if self.pills.known == known { return false } self.pills.known = known; cx.notify(); true }
@@ -360,7 +387,11 @@ impl Composer {
         if p.y < px(0.) { return Some(0); }
         let idx = self.rows.partition_point(|r| r.top <= p.y).saturating_sub(1);
         let row = &self.rows[idx];
-        Some(row.start + row.hit(point(p.x, p.y - row.top), self.line_height))
+        let hit = row.start + row.hit(point(p.x, p.y - row.top), self.line_height);
+        // Masked non-ASCII scalars span several marks. Never place the caret inside a scalar.
+        let mut offset = hit.min(self.content.len());
+        while !self.content.is_char_boundary(offset) { offset -= 1; }
+        Some(offset)
     }
     fn index_at(&self, window_pos: Point<Pixels>) -> usize {
         let Some(b) = self.bounds else { return 0 };
@@ -507,8 +538,7 @@ impl gpui::Element for Element_ {
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> { None }
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
         let input = self.input.read(cx);
-        let empty = input.content.is_empty();
-        let text: SharedString = if empty { input.shown_placeholder() } else if input.masked { mask(&input.content).into() } else { input.content.clone() };
+        let text = input.display_text();
         let style = window.text_style();
         let (max_lines, painted_w) = (input.max_lines, input.painted_w);
         let (font_size, lh) = (style.font_size.to_pixels(window.rem_size()), window.line_height());
@@ -527,7 +557,8 @@ impl gpui::Element for Element_ {
         let style = window.text_style();
         let (font_size, lh) = (style.font_size.to_pixels(window.rem_size()), window.line_height());
         let empty = input.content.is_empty();
-        let (text, color) = if empty { (input.shown_placeholder(), theme::color(light, "faint").into()) } else if input.masked { (mask(&input.content).into(), style.color) } else { (input.content.clone(), style.color) };
+        let text = input.display_text();
+        let color = if empty { theme::color(light, "faint").into() } else { style.color };
         let base = TextRun { len: text.len(), font: style.font(), color, background_color: None, underline: None, strikethrough: None };
         let marked = if empty { None } else { input.ed.marked.clone() };
         let marks = if empty || marked.is_some() { vec![] } else { input.pill_marks() };
@@ -890,6 +921,14 @@ mod tests {
         assert_eq!(edit_key(false, "shift-delete", "Composer"), "composer::Delete");
         ed.delete(false);
         assert_eq!(ed.text(), "b");
+    }
+    #[test] fn streamer_display_offsets_preserve_multibyte_carets() {
+        let offsets = [(0,0), (1,3), (3,6), (6,9), (7,10)];
+        for (src, dst) in offsets {
+            assert_eq!(display_offset(&offsets, src, false), dst);
+            assert_eq!(display_offset(&offsets, dst, true), src);
+        }
+        assert_eq!(display_offset(&offsets, 5, true), 1);
     }
     #[test] fn the_mask_keeps_every_byte_offset_and_newline() {
         let s = "key-é日\nline2";

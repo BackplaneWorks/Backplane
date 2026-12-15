@@ -281,6 +281,7 @@ export function mountInlineTerminalCard(
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.open(host);
+  Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
 
   // Shift+Esc returns focus to composer, matching GPUI `term.rs`.
   term.attachCustomKeyEventHandler?.((ev: KeyboardEvent) => {

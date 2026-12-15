@@ -6382,6 +6382,11 @@ gpui.order.bom.checking	Checking fab stock…	製造元在庫を確認中…	Com
 gpui.order.bom.nofee	no-fee	手数料無料	sin tarifa
 gpui.order.bom.in.stock	BOM lines in fab stock	件のBOM行が在庫あり	líneas BOM en stock
 gpui.order.bom.review	Review BOM	BOMを確認	Revisar BOM
+gpui.streamer.cover	Preview hidden in streamer mode	配信モードではプレビューを非表示にしています	Vista previa oculta en modo streamer
+gpui.streamer.summary	Mask accounts, projects, paths, addresses and keys in drafts, messages and terminals. Hardware drawings stay visible.	下書き、メッセージ、ターミナルでアカウント、プロジェクト、パス、アドレス、キーを隠します。ハードウェアの図面は表示されます。	Oculta cuentas, proyectos, rutas, direcciones y claves en borradores, mensajes y terminales. Los diseños de hardware siguen visibles.
+gpui.streamer.counts	Projects / accounts / groups	プロジェクト / アカウント / グループ	Proyectos / cuentas / grupos
+gpui.streamer.reveal	Show this view anyway	このビューを表示する	Mostrar esta vista de todos modos
+gpui.streamer.conceal	View visible · Hide again	表示中 · 再び隠す	Vista visible · Volver a ocultar
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

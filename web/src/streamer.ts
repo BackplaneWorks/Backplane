@@ -53,7 +53,7 @@ function pushProject(list: ProjectId[], title: string, folder: string): void {
     const existing = list.find((p) => lc(p.title) === lc(tt));
     if (existing) {
       if (!existing.folder && f) existing.folder = f;
-      return;
+      if (!f || lc(existing.folder) === lc(f)) return;
     }
   }
   if (list.some((p) => lc(p.title) === lc(tt) && lc(p.folder) === lc(f))) return;
@@ -167,7 +167,7 @@ function wordAt(s: string, i: number, n: number): boolean {
 const pathChar = (c: number) => !(isSpace(c) || inSet(c, "/\\\"'`)]><,;:*|"));
 
 function homePaths(s: string, out: Edit[]): void {
-  for (const pre of ["/home/", "/Users/", ":\\Users\\", ":/Users/", "\\\\Users\\\\"]) {
+  for (const pre of ["/home/", "/users/", ":\\users\\", ":/users/", "\\\\users\\\\"]) {
     for (const i of indicesOf(s, pre)) {
       let start = i;
       if (pre.startsWith(":")) {
@@ -248,7 +248,10 @@ function ipv4(s: string, out: Edit[]): void {
     }
     if (ok && (j >= s.length || !(isAlnum(code(s, j)) || (s[j] === "." && j + 1 < s.length && isDigit(code(s, j + 1)))))) {
       const ip = s.slice(start, j);
-      if (!(ip.startsWith("127.") || ip === "0.0.0.0")) {
+      const version = /\b(?:version|ver|kicad|release|build)[ \t\x60*]*$/i.test(s.slice(Math.max(0, start - 32), start))
+        || /^-(?:bp|rc|beta|alpha)\./.test(s.slice(j));
+      const subnet = ip.startsWith("255.") && /^1+0*$/.test(ip.split(".").map(n => Number(n).toString(2).padStart(8,"0")).join(""));
+      if (!version && !subnet && !ip.startsWith("127.") && !ip.startsWith("0.")) {
         let e = j;
         if (e + 1 < s.length && s[e] === ":" && isDigit(code(s, e + 1))) e += 1 + digitsAt(s, e + 1);
         out.push([start, e, IP]);
@@ -273,7 +276,9 @@ function ipv6(s: string, out: Edit[]): void {
     const groupsOk = groups.every((g) => g.length <= 4);
     const colons = groups.length - 1;
     const afterOk = j >= s.length || !(isAlnum(code(s, j)) || s[j] === "_");
-    if (groupsOk && colons >= 3 && afterOk && (tk.includes("::") || /[A-Za-z]/.test(tk)) && groups.filter((g) => g).length >= 3 && tk !== "::1") {
+    if (groupsOk && afterOk && tk !== "::1" && tk !== "::" &&
+        (colons === 7 && groups.every(Boolean) ||
+         tk.includes("::") && !tk.includes(":::") && tk.indexOf("::") === tk.lastIndexOf("::") && groups.filter(Boolean).length < 8)) {
       out.push([i, j, IP]);
     }
     i = Math.max(j, i + 1);
@@ -281,17 +286,17 @@ function ipv6(s: string, out: Edit[]): void {
 }
 
 function keys(s: string, out: Edit[]): void {
-  const PRE = ["sk-", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "xoxb-", "xoxp-", "tskey-", "AKIA", "AIza", "glpat-", "hf_", "Bearer "];
-  const tok = (c: number) => isAlnum(c) || inSet(c, "_-./+=");
-  for (const p of PRE) {
-    for (const i of indicesOf(s, p)) {
-      if (i > 0 && tok(code(s, i - 1)) && p !== "Bearer ") continue;
-      let e = i + p.length;
-      while (e < s.length && tok(code(s, e))) e++;
-      const start = p === "Bearer " ? i + p.length : i;
-      if (e - (i + p.length) >= 16) out.push([start, e, HIDDEN]);
-    }
+  const credential = /(?:\b(?:bearer|authorization:[ \t]*basic)[ \t]+|\b(?:[\w-]*[_-])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|signature|session[_-]?id|client[_-]?secret|otp)["']?[ \t]*[:=][ \t]*["']?)([^\s"'\x60,;&<>)\]}]+)|\b(?:https?|ssh|ftp):\/\/([^\/\s?#]+)@|\b((?:sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_|xox[baprs]-|glpat-|hf_|tskey-|AIza|AKIA|ASIA|npm_|pypi-|eyJ)[a-z0-9_.+\/=-]{10,})/gi;
+  for (const match of s.matchAll(credential)) {
+    const value = match[1] ?? match[2] ?? match[3]!;
+    const start = match.index + match[0].length - value.length - (match[2] ? 1 : 0);
+    const key = s.slice(match.index, start).trimEnd().replace(/[:=]$/, "").trimEnd();
+    if (/^(token|secret|password|signature)$/.test(key) &&
+        (/^(true|false|null|None|undefined|String|string|bool|boolean|number)$/.test(value) || value.startsWith("fn(") ||
+         (value.endsWith("(") && s[start + value.length] === ")") || /^(cfg|config|self|this)\./.test(value))) continue;
+    out.push([start, start + value.length, HIDDEN]);
   }
+
 }
 
 function invites(s: string, out: Edit[]): void {
@@ -437,7 +442,9 @@ export class Masker {
   private projectExact = new Map<string, string>();
   private groupExact = new Map<string, string>();
 
+  readonly counts: string;
   constructor(ids: Ids, names: MaskerLabels = DEFAULT_LABELS) {
+    this.counts = [ids.projects.length, ids.labels.length, ids.groups.length].join(" / ");
     const words: Array<[string, string]> = [];
     for (const e of ids.emails) {
       if (e.includes("@") && e.length >= 3) {
@@ -484,7 +491,10 @@ export class Masker {
         const key = lc(raw.trim());
         if (!key) continue;
         if (!this.projectExact.has(key)) this.projectExact.set(key, ph);
-        if (key.length >= 3 && !GENERIC_PROJECT.has(key)) textWords.push([key, ph]);
+        if (key.length >= 3 && !GENERIC_PROJECT.has(key)) {
+          textWords.push([key, ph]);
+          if (key.includes(" ")) for (const separator of ["-", "_", "%20"]) textWords.push([key.replaceAll(" ", separator), ph]);
+        }
       }
     });
     groups.forEach((g, i) => {
@@ -501,6 +511,8 @@ export class Masker {
   edits(s: string): Edit[] {
     if (s.length < 2) return [];
     const found: Edit[] = [];
+    const machineCode = /^(\S+) · enter it with /m.exec(s);
+    if (machineCode) found.push([machineCode.index, machineCode.index + machineCode[1]!.length, HIDDEN]);
     const lower = lc(s);
     // lower-casing must keep offsets: when it does not (rare non-ASCII cases), match on the original
     const ci = lower.length === s.length ? lower : s;
@@ -510,7 +522,7 @@ export class Masker {
         if (e >= s.length || !pathChar(code(s, e))) found.push([i, e, HOME]);
       }
     }
-    homePaths(s, found);
+    homePaths(ci, found);
     emails(s, found);
     tailnet(ci, found);
     for (const [l, w] of this.ciLabels) for (const i of indicesOf(ci, l)) if (wordAt(ci, i, l.length)) found.push([i, i + l.length, w]);
@@ -532,6 +544,10 @@ export class Masker {
     invites(s, found);
     hexSecrets(s, found);
     return merge(found);
+  }
+
+  maskDraft(s: string): string {
+    return apply(s, this.edits(s).map(([a, b]) => [a, b, s.slice(a, b).replace(/[^\n]/gu, "•")]));
   }
 
   mask(s: string): string {
@@ -594,11 +610,13 @@ export function setStreamer(on: boolean): void {
 }
 
 /** Text in these is what the person types or a pixel grid: never rewritten (the desktop keeps carets with same-width masks). */
+interface TerminalHost extends Element { bpWrappedRow?: (row: number) => boolean }
 const SKIP_SELECTOR = "input, textarea, [contenteditable=''], [contenteditable='true'], [contenteditable='plaintext-only'], script, style, [data-no-mask]";
-const MASKED_ATTRS = ["title", "aria-label", "placeholder"] as const;
+const MASKED_ATTRS = ["title", "aria-label", "aria-description", "alt", "placeholder", "data-tooltip", "href"] as const;
 /** Explicit project/group slots (sidebar names, breadcrumb, palette place): a whole label that is a project's name, even a
  * generic or short one, becomes "Project N" here, as the desktop's `project_shown` does; elsewhere only prose matching applies. */
-const SLOT_SELECTOR = ".bp-proj-name, .bp-crumb-proj, .bp-palette-place, [data-mask-slot]";
+const MACHINE_SLOT = '.bp-crew-row-machine, [data-testid="machines-machine"] .bp-settings-row-title, .bp-machine-terminal header strong';
+const SLOT_SELECTOR = ".bp-proj-name, .bp-folder-name, .bp-sec-title, .bp-wait-proj-name, .bp-crumb-proj, .bp-palette-place, [data-mask-slot]";
 
 /**
  * Masks the live page while streamer mode is on: every text node and tooltip, again whenever the app redraws one, and restores
@@ -627,15 +645,19 @@ export class StreamerDom {
     this.masker = m;
     if (!m) {
       if (was) this.restore();
+      if (this.pillAfter) this.showIndicator();
       return;
     }
     if (was) this.restore();
+    else { this.indicator?.remove(); this.indicator = null; }
     this.walk(this.root);
+    this.flushInline();
     this.maskTitle();
     if (!this.observer) {
       this.observer = new MutationObserver((recs) => this.onMutations(recs));
       this.observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: [...MASKED_ATTRS] });
     }
+    this.root.addEventListener("input", this.updatePalette, true);
     document.body.classList.add(BODY_CLASS);
     this.showIndicator();
   }
@@ -651,15 +673,105 @@ export class StreamerDom {
     }
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node as Element;
-    if (this.skip(el)) return;
     this.maskAttrs(el);
+    if (this.skip(el)) return;
     const tw = document.createTreeWalker(el, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
-      acceptNode: (n) => (n.nodeType === Node.ELEMENT_NODE && (n as Element).matches(SKIP_SELECTOR) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+      acceptNode: (n) => {
+        if (!(n instanceof Element) || !n.matches(SKIP_SELECTOR)) return NodeFilter.FILTER_ACCEPT;
+        this.maskAttrs(n);
+        return NodeFilter.FILTER_REJECT;
+      },
     });
     for (let n = tw.nextNode(); n; n = tw.nextNode()) {
       if (n.nodeType === Node.TEXT_NODE) this.maskText(n as Text);
       else this.maskAttrs(n as Element);
     }
+  }
+
+  // A highlighter or emphasis can split an address across several sibling runs.
+  // Coalesce only affected blocks, once per observer batch, and retain each
+  // original text node so toggling off never destroys spans or event handlers.
+  private inline = new Set<Element>();
+  // xterm has already interpreted ANSI, cursor movements and split UTF-8 frames.
+  // Read its logical rows before paint. Keep the terminal buffer, selection,
+  // style spans and input entirely under xterm's control.
+  private terminals = new Set<Element>();
+  private flushTerminals(m: Masker): void {
+    for (const grid of this.terminals) {
+      if (!grid.isConnected) continue;
+      const host = grid.closest(".bp-term-host, .bp-inline-term-host");
+      const wrapped = (host as TerminalHost | null)?.bpWrappedRow;
+      let text = "";
+      const runs: Array<[Text,string,number]> = [];
+      let index = 0;
+      for (const row of grid.children) {
+        if (index && !wrapped?.(index)) text += "\n";
+        index++;
+        const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+          const prev = this.texts.get(n);
+          const raw = prev && prev[1] === n.data ? prev[0] : n.data;
+          runs.push([n, raw, text.length]);
+          text += raw.replaceAll("\u00a0", " ");
+        }
+      }
+      const edits = m.edits(text);
+      let cursor = 0;
+      for (const [n, raw, start] of runs) {
+        const end = start + raw.length;
+        while (cursor < edits.length && edits[cursor]![1] <= start) cursor++;
+        const local: Edit[] = [];
+        for (let i = cursor; i < edits.length; i++) {
+          const [a,b] = edits[i]!;
+          if (a >= end) break;
+          const lo = Math.max(0, a-start), hi = Math.min(b,end)-start;
+          local.push([lo, hi, raw.slice(lo,hi).replace(/./gu, "•")]);
+        }
+        const shown = apply(raw, local);
+        if (shown === n.data) continue;
+        if (shown === raw) this.texts.delete(n);
+        else this.texts.set(n, [raw, shown]);
+        n.data = shown;
+      }
+    }
+    this.terminals.clear();
+  }
+  private flushInline(): void {
+    const m = this.masker;
+    if (!m) return;
+    this.flushTerminals(m);
+    for (const block of this.inline) {
+      if (!block.isConnected) continue;
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+      const runs: Array<[Text, string, number]> = [];
+      let full = "";
+      for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+        if (this.skip(n.parentElement)) continue;
+        const prev = this.texts.get(n);
+        const raw = prev && prev[1] === n.data ? prev[0] : n.data;
+        runs.push([n, raw, full.length]);
+        full += raw;
+      }
+      if (runs.length < 2) continue;
+      const edits = m.edits(full);
+      let cursor = 0;
+      for (const [n, raw, start] of runs) {
+        const end = start + raw.length;
+        while (cursor < edits.length && edits[cursor]![1] <= start) cursor++;
+        const local: Edit[] = [];
+        for (let i = cursor; i < edits.length; i++) {
+          const [a, b, replacement] = edits[i]!;
+          if (a >= end) break;
+          local.push([Math.max(a - start, 0), Math.min(b, end) - start, a < start ? "" : replacement]);
+        }
+        if (!local.length) continue;
+        const shown = apply(raw, local);
+        if (n.data === shown) continue;
+        this.texts.set(n, [raw, shown]);
+        n.data = shown;
+      }
+    }
+    this.inline.clear();
   }
 
   private maskText(n: Text): void {
@@ -668,7 +780,22 @@ export class StreamerDom {
     const cur = n.nodeValue ?? "";
     const prev = this.texts.get(n);
     if (prev && prev[1] === cur) return; // ours
-    const shown = n.parentElement?.closest(SLOT_SELECTOR) ? m.maskLabel(cur) : m.mask(cur);
+    const parent = n.parentElement;
+    const grid = parent?.closest(".xterm-rows");
+    if (grid) { this.terminals.add(grid); return; }
+    const block = parent?.closest("p, pre, .bp-thread-title, .bp-palette-label, .bp-code-inline");
+    if (block?.childElementCount) this.inline.add(block);
+    const privateCode = parent?.closest(".bp-accounts-code, .bp-device-code code, .bp-pair-code");
+    const account = parent?.closest(".bp-accounts-row .bp-settings-row-title");
+    const shown = parent?.matches(".bp-here-name") ? t("web.machines.kind.here", "This computer")
+      : parent?.matches(MACHINE_SLOT) ? MACHINE
+      : parent?.matches('[data-testid="accounts-head"]') ? t("web.accounts.title", "Accounts on this hub")
+      : parent?.matches('[data-testid="accounts-head"] + .bp-settings-row-detail') ? t("web.machines.kind.here", "This computer")
+      : parent?.matches(".bp-popout-proj") ? m.maskProject(cur)
+      : parent?.matches(".bp-streamer-counts") ? m.counts
+      : parent?.matches(".bp-vh-file") ? m.maskProject(cur)
+      : privateCode || (account && m.mask(cur) === cur) ? HIDDEN
+      : parent?.closest(SLOT_SELECTOR) ? m.maskLabel(cur) : m.mask(cur);
     if (shown === cur) {
       this.texts.delete(n);
       return;
@@ -677,17 +804,53 @@ export class StreamerDom {
     n.nodeValue = shown;
   }
 
+  private updatePalette = (event: Event): void => {
+    const field = event.target;
+    if (field instanceof HTMLInputElement && field.matches(".bp-palette-input")) {
+      field.classList.toggle("bp-private-query", !!this.masker?.edits(field.value).length);
+    }
+  };
+
+  private protectStage(el: Element): void {
+    if (!el.matches(".bp-browser-stage") || el.querySelector(":scope > .bp-private-view")) return;
+    const control = document.createElement("button");
+    control.type = "button";
+    control.className = "bp-private-view";
+    control.setAttribute("data-no-mask", "");
+    const label = "Preview";
+    const draw = (visible: boolean) => {
+      el.classList.toggle("bp-show-view", visible);
+      control.textContent = visible ? "View visible · Hide again" : label + " hidden · Show anyway";
+      control.setAttribute("aria-pressed", String(visible));
+    };
+    control.addEventListener("click", () => draw(!el.classList.contains("bp-show-view")));
+    draw(false);
+    el.appendChild(control);
+  }
+
   private maskAttrs(el: Element): void {
     const m = this.masker;
     if (!m) return;
     if (el === this.indicator) return;
+    this.protectStage(el);
+    if (el instanceof HTMLInputElement && el.matches(".bp-palette-input")) {
+      el.classList.toggle("bp-private-query", !!m.edits(el.value).length);
+    }
     for (const a of MASKED_ATTRS) {
       const cur = el.getAttribute(a);
       if (cur === null || cur.length < 2) continue;
       const map = this.attrs.get(el);
       const prev = map?.get(a);
       if (prev && prev[1] === cur) continue;
-      const shown = m.mask(cur);
+      // Chrome renders link targets in its status bar, outside the DOM.
+      // Never replace a sensitive URL with a navigable, partially redacted URL.
+      let shown = el.matches(MACHINE_SLOT + ", .bp-machine-terminal, .bp-here-name") ? MACHINE : m.maskLabel(cur);
+      if (a === "href") {
+        if (!el.matches("a, area")) continue;
+        let decoded = cur;
+        try { decoded = decodeURIComponent(cur); } catch { /* malformed escapes */ }
+        if (shown !== cur || decoded !== m.mask(decoded) || /[?#].+=|^(mailto|tel):|^\/files\//i.test(cur)) shown = "#";
+      }
       if (shown === cur) {
         map?.delete(a);
         continue;
@@ -704,7 +867,7 @@ export class StreamerDom {
     if (!m) return;
     const cur = document.title;
     if (this.title && this.title[1] === cur) return;
-    const shown = m.mask(cur);
+    const shown = document.body.classList.contains("bp-popout-body") ? "Backplane" : m.mask(cur);
     this.title = shown === cur ? null : [cur, shown];
     if (shown !== cur) document.title = shown;
   }
@@ -714,7 +877,7 @@ export class StreamerDom {
     for (const r of recs) {
       if (r.type === "characterData") this.maskText(r.target as Text);
       else if (r.type === "attributes") {
-        if (r.target instanceof Element && !this.skip(r.target)) this.maskAttrs(r.target);
+        if (r.target instanceof Element) this.maskAttrs(r.target);
       } else {
         if (r.target === document.head || (r.target as Element).closest?.("title")) {
           this.maskTitle();
@@ -726,9 +889,11 @@ export class StreamerDom {
         r.removedNodes.forEach((n) => this.forget(n));
       }
     }
+    this.flushInline();
   }
 
   private forget(n: Node): void {
+    if (n.isConnected) return;
     if (n.nodeType === Node.TEXT_NODE) {
       this.texts.delete(n as Text);
       return;
@@ -747,6 +912,9 @@ export class StreamerDom {
     this.texts.clear();
     this.attrs.clear();
     this.title = null;
+    this.root.removeEventListener("input", this.updatePalette, true);
+    this.root.querySelectorAll(".bp-private-view").forEach(el => el.remove());
+    this.root.querySelectorAll(".bp-show-view,.bp-private-query").forEach(el => el.classList.remove("bp-show-view", "bp-private-query"));
     document.body.classList.remove(BODY_CLASS);
     this.indicator?.remove();
     this.indicator = null;
@@ -755,7 +923,6 @@ export class StreamerDom {
   /** The desktop's indicator (ui.rs "streamer-on"): a small warn-coloured pill saying it is on; a click turns it off. */
   private showIndicator(): void {
     if (this.indicator?.isConnected) return;
-    ensurePillStyle();
     const b = document.createElement("button");
     b.type = "button";
     b.className = "bp-streamer-pill" + (this.pillAfter?.isConnected ? "" : " bp-streamer-pill-float");
@@ -765,27 +932,24 @@ export class StreamerDom {
     dot.className = "bp-streamer-dot";
     dot.setAttribute("aria-hidden", "true");
     b.append(dot, document.createTextNode(t("gpui.streamer.mode", "Streamer mode")));
-    b.title = t("gpui.streamer.tip", "Streamer mode: emails, paths, machine names and codes are hidden. Click to turn it off.");
+    b.setAttribute("aria-pressed", "true");
+    b.title = t("gpui.streamer.tip", "Streamer mode: emails, paths, machine names and codes are hidden. Click to turn it off.") + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S");
+    if (!this.on) {
+      b.classList.add("bp-streamer-off");
+      b.setAttribute("data-testid", "streamer-enable");
+      b.setAttribute("aria-pressed", "false");
+      b.title = t("gpui.streamer.on", "Streamer mode: hide emails, paths and machine names") +
+        (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S");
+      b.setAttribute("aria-label", b.title);
+      b.replaceChildren(dot);
+    }
+    // The visible tooltip works in screen captures, including headless clients.
+    b.dataset.hint = b.title;
+    b.setAttribute("aria-label", b.title);
+    b.removeAttribute("title");
     b.addEventListener("click", () => this.onIndicatorClick());
     if (this.pillAfter?.isConnected) this.pillAfter.after(b);
     else document.body.appendChild(b);
     this.indicator = b;
   }
-}
-
-const PILL_CSS = `
-.bp-streamer-pill{display:inline-flex;align-items:center;gap:4px;margin-left:6px;padding:0 5px;height:18px;border:1px solid var(--warn);
-  border-radius:3px;background:transparent;color:var(--warn);font:inherit;font-size:11px;line-height:16px;white-space:nowrap;cursor:pointer;flex-shrink:0}
-.bp-streamer-pill:hover{background:color-mix(in srgb,var(--warn) 12%,transparent)}
-.bp-streamer-pill:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.bp-streamer-dot{width:6px;height:6px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px color-mix(in srgb,var(--warn) 30%,transparent)}
-.bp-streamer-pill-float{position:fixed;top:8px;right:8px;z-index:1000;background:var(--bg)}
-`;
-
-function ensurePillStyle(): void {
-  if (document.getElementById("bp-streamer-style")) return;
-  const st = document.createElement("style");
-  st.id = "bp-streamer-style";
-  st.textContent = PILL_CSS;
-  document.head.appendChild(st);
 }

@@ -829,7 +829,7 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
 }
 
 /// The pane's last controls: Pop out (or, in its own window, Dock back: detach.rs) and Close.
-fn viewer_close(cx: &mut Context<Backplane>, light: bool, page: Option<&str>) -> AnyElement {
+pub(crate) fn viewer_close(cx: &mut Context<Backplane>, light: bool, page: Option<&str>) -> AnyElement {
     // in its own window: no Close (it would leave the window blank) and no second Dock back (the window's bar has it)
     if super::detach::is_detached() { return div().into_any_element() }
     div().flex().flex_shrink_0().items_center().gap_1().child(super::detach::header_button(cx, light)).child(close_only(cx, light, page)).into_any_element()

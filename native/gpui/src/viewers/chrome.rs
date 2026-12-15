@@ -12,9 +12,9 @@ pub struct NavIn<'a> { pub light: bool, /** what the field shows: the address be
 
 /// The label of a tab: its title, else the address without its scheme, else "New tab".
 pub fn tab_label(title: &str, url: &str) -> String {
-    let t = title.trim(); if !t.is_empty() { return t.chars().take(24).collect() }
+    let t = title.trim(); if !t.is_empty() { return crate::streamer::shown(t).chars().take(24).collect() }
     let u = url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/');
-    if u.is_empty() || u == "about:blank" { crate::i18n::trs("New tab") } else { u.chars().take(24).collect() }
+    if u.is_empty() || u == "about:blank" { crate::i18n::trs("New tab") } else { crate::streamer::shown(u).chars().take(24).collect() }
 }
 
 fn icon_button(light: bool, id: String, name: &'static str, on: bool) -> Stateful<Div> {
@@ -178,12 +178,13 @@ fn address<T: 'static>(i: &NavIn, cx: &Context<T>, on: fn(&mut T, Act, &mut Wind
     let c = |n: &str| theme::color(i.light, n);
     let border = if i.focused { c("accent") } else { c("line") };
     let label = div().min_w_0().whitespace_nowrap().overflow_hidden();
+    let safe = crate::streamer::shown(&i.value);
     let shown = if i.value.is_empty() {
         label.text_ellipsis().text_color(c("dim")).child(crate::i18n::trs("Search or enter address"))
     } else if i.focused {
-        label.flex().justify_end().text_color(c("text")).child(div().flex_none().child(format!("{}▏", i.value)))
+        label.flex().justify_end().text_color(c("text")).child(div().flex_none().child(format!("{}▏", safe)))
     } else {
-        let (host, path) = display_address(&i.value);
+        let (host, path) = display_address(&safe);
         let path = path.to_owned();
         let https = i.value.starts_with("https://");
         let light = i.light;
@@ -210,7 +211,7 @@ fn address<T: 'static>(i: &NavIn, cx: &Context<T>, on: fn(&mut T, Act, &mut Wind
             row
         }, |_, mut row, w, cx| row.paint(w, cx)).size_full())
     };
-    div().id("br-url").flex_1().min_w_0().overflow_hidden().tooltip(crate::keys::tip_raw(&i.value, "", i.light)).h(crate::scale::tpx(28.)).px_1().flex().flex_row().items_center().gap_1().text_size(crate::scale::tpx(12.)).bg(c("panel")).border_1().border_color(border)
+    crate::ui::with_rect(div().id("br-url"), || "ui:BrowserAddress".to_string()).flex_1().min_w_0().overflow_hidden().tooltip(crate::keys::tip_raw(&safe, "", i.light)).h(crate::scale::tpx(28.)).px_1().flex().flex_row().items_center().gap_1().text_size(crate::scale::tpx(12.)).bg(c("panel")).border_1().border_color(border)
             .when(i.loading, |d| d.border_b_2().border_color(c("accent")))
             .track_focus(i.bar_focus).key_context("BrowserBar").key_context("Viewer").cursor_text()
             .on_key_down(cx.listener(move |this, e, w, cx| key(this, e, w, cx)))

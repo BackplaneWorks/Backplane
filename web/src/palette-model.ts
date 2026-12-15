@@ -281,6 +281,7 @@ export function buildPaletteItems(state: PaletteState, labels: PaletteLabels = D
       : t("gpui.streamer.on", "Streamer mode: hide emails, paths and machine names"),
     place: "",
     kind: "action",
+    shortcut: typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "⌘⌥⇧S" : "Ctrl+Alt+Shift+S",
     action: { type: "streamer" },
   });
 

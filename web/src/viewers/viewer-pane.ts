@@ -960,6 +960,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   }
 
   function renderHeader(): void {
+    stageWrap.classList.toggle("bp-hardware-view", ["board","schematic","gerbers","3d","mech"].includes(page));
     pageNameEl.textContent = pageLabel(page);
     const fname = currentFileName();
     fileSepEl.hidden = !fname;

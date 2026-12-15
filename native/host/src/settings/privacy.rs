@@ -23,7 +23,10 @@ pub fn host_of(url: &str) -> String {
 pub fn machine_names(machines: &Value) -> Vec<String> {
     let mut out = vec![];
     for m in std::iter::once(&machines["self"]).chain(machines["peers"].as_array().into_iter().flatten()) {
-        for k in ["name", "domain"] { if let Some(s) = m[k].as_str() { out.push(s.to_string()) } }
+        for k in ["name", "domain", "host", "hostname", "dnsName", "ip"] { if let Some(s) = m[k].as_str() { out.push(s.to_string()) } }
+        for ip in m["ips"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if ip.parse::<std::net::IpAddr>().is_ok() { out.push(ip.to_owned()); }
+        }
         if let Some(u) = m["url"].as_str() { out.push(host_of(u)) }
     }
     out
@@ -46,7 +49,7 @@ fn push_project(v: &mut Vec<(String, String)>, title: &str, folder: &str) {
     if !t.is_empty() {
         if let Some(existing) = v.iter_mut().find(|x| x.0.eq_ignore_ascii_case(t)) {
             if existing.1.is_empty() && !f.is_empty() { existing.1 = f.to_string(); }
-            return;
+            if f.is_empty() || existing.1.eq_ignore_ascii_case(f) { return }
         }
     }
     if v.iter().any(|x| x.0.eq_ignore_ascii_case(t) && x.1.eq_ignore_ascii_case(f)) { return }
@@ -69,7 +72,9 @@ pub fn ids(inventory: &Value, extra_emails: &[String], google: &[String], machin
     for e in extra_emails { push(&mut emails, e) }
     for e in google { push(&mut emails, e) }
     for m in machines { push(&mut names, m) }
-    push(&mut names, host); push(&mut users, user); push(&mut homes, home);
+    push(&mut names, host);
+    if let Some((short, _)) = host.split_once('.') { push(&mut names, short); }
+    push(&mut users, user); push(&mut homes, home);
     let mut projs = vec![];
     for (t, f) in projects { push_project(&mut projs, t, f); }
     projs.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()).then(a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase())));
@@ -90,7 +95,8 @@ impl RpcHandler for PrivacyIds {
         Box::pin(async move {
             let inventory = serde_json::from_str::<Value>(&hub.setting("accounts.inventory").await.unwrap_or_default()).unwrap_or(Value::Null);
             let google: Vec<String> = tokio::task::spawn_blocking(|| crate::google::store::accounts().into_iter().map(|a| a.email).collect()).await.unwrap_or_default();
-            let machines = MACHINES.get().map(|f| f()).unwrap_or_default();
+            let mut machines = MACHINES.get().map(|f| f()).unwrap_or_default();
+            if let Ok(label) = std::env::var("BACKPLANE_NAME") { push(&mut machines, &label); }
             let mut projects: Vec<(String, String)> = {
                 let m = hub.model().await;
                 m.projects.iter()
@@ -138,7 +144,7 @@ impl RpcHandler for PrivacyIds {
                 }
             });
             let home = crate::plat::dirs::home().unwrap_or_default();
-            let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
+            let user = std::env::var("USER").or_else(|_| std::env::var("LOGNAME")).or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
             let host = host_name();
             vec![json!({"t":"reply","id":id,"ok":true,"result":ids(&inventory, &extra_emails, &google, &machines, &projects, &groups, &home, &user, &host)})]
         })
@@ -151,7 +157,7 @@ fn host_name() -> String {
         // SAFETY: the buffer is ours and its length is passed.
         if unsafe { libc::gethostname(b.as_mut_ptr() as *mut libc::c_char, b.len()) } != 0 { return String::new() }
         let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
-        String::from_utf8_lossy(&b[..n]).split('.').next().unwrap_or("").to_string()
+        String::from_utf8_lossy(&b[..n]).into_owned()
     }
     #[cfg(windows)] { std::env::var("COMPUTERNAME").unwrap_or_default() }
 }
@@ -171,6 +177,16 @@ mod tests {
         assert_eq!((v["users"].clone(), v["homes"].clone(), v["labels"].clone()), (json!(["pat"]), json!(["/home/pat"]), json!(["Work"])));
         assert_eq!(v["projects"], json!([{"title":"Acme_DK","folder":"acme_dk"},{"title":"Orion Health","folder":"orion-health-fw"}]));
         assert_eq!(v["groups"], json!(["AlphaGroup", "ClientAlpha"]));
+    }
+    #[test] fn distinct_folders_and_peer_addresses_survive_without_secrets() {
+        let machines = machine_names(&json!({"self":{"url":"https://sam:private@desk.example.org/x?token=private"},
+            "peers":[{"ips":["fd12::4","invalid"],"token":"private"}]}));
+        let projects = [("Demo".into(), "alpha".into()), ("Demo".into(), "beta".into())];
+        let inventory = json!({"profiles":[{"label":"account", "secret":"private"}]});
+        let v = ids(&inventory, &[], &[], &machines, &projects, &[], "", "", "desk.example.org");
+        assert_eq!(v["projects"].as_array().unwrap().len(), 2);
+        assert_eq!(v["names"], json!(["desk.example.org","fd12::4","desk"]));
+        assert!(!v.to_string().contains("private"));
     }
     #[test] fn folder_basename_extracts_last_component() {
         assert_eq!(folder_basename("/home/user/clients/orion-health-fw/"), "orion-health-fw");

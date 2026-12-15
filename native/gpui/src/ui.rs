@@ -1248,13 +1248,33 @@ impl Backplane {
     pub(crate) fn viewer_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         prof!("ui.viewer");
         let light = self.light();
+        let docked = crate::screens::viewer::is_tiled(&self.data["thread"]["viewer"]);
+        let open = crate::screens::viewer::pane_page(&self.data["thread"], false)
+            .map(|(kind, _)| kind).unwrap_or_default();
+        let key = (self.data["thread"]["id"].as_str().unwrap_or_default().to_owned(), open.clone());
+        let privacy = &mut self.screens.streamer;
+        if privacy.revealed.as_ref() != Some(&key) { privacy.revealed = None; }
+        let protected = privacy.why.is_some() && (docked || matches!(open.as_str(), "pdf" | "image")
+            || (open == "browser" && cfg!(feature = "cef")));
+        if protected && privacy.revealed.is_none() {
+            let c = |n: &str| crate::theme::color(light, n);
+            return div().size_full().flex().flex_col()
+                .child(div().flex().justify_end().child(crate::screens::viewer::viewer_close(cx, light, Some(&open))))
+                .child(div().flex_1().flex().flex_col().items_center().justify_center().gap_2().text_color(c("dim"))
+                    .child(crate::i18n::t("gpui.streamer.cover"))
+                    .child(div().id("streamer-show-viewer").cursor_pointer().border_1().border_color(c("line"))
+                        .px_2().py_1().text_color(c("text")).hover(|s| s.bg(c("raise")))
+                        .child(trs("Show this view anyway"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.screens.streamer.revealed = Some(key.clone()); cx.notify();
+                        })))).into_any_element();
+        }
         crate::screens::xprobe::zoom_pending(self);
         let reg = self.screens.reg.clone(); reg.borrow_mut().begin_outside(); reg.borrow_mut().app = Some(cx.entity().downgrade());
         // the Backplane KiCad update at Edit: a row of its own above the pane (screens/kicad_update.rs), only while an editor is up
         let update = if self.screens.kicad.is_some() { crate::screens::kicad_update::view(self, cx) } else { None };
         self.screens.plots[0].loading.begin_frame(self.data["thread"]["id"].as_str().unwrap_or(""));
         let review_panel = crate::screens::mgmt::review_panel(self, cx);
-        let docked = crate::screens::viewer::is_tiled(&self.data["thread"]["viewer"]);
         let el = if docked {
             crate::screens::tiles::page(self, cx, light, review_panel)
         } else {
@@ -1265,6 +1285,13 @@ impl Backplane {
             let (pv, split) = self.screens.plots.views();
             crate::screens::viewer::page(cx, &reg, light, &self.screens.files, &self.screens.images, self.screens.attacher.target.as_ref(), thread, &self.screens.plot, pv, split, solid.as_ref(), self.screens.browser.as_ref().map(|(_, b)| b), editor.as_ref(), solidcraft.as_ref(), update, review_panel, &self.screens.mgmt.checks, &self.screens.tile_menu)
         };
+        let el = if protected {
+            div().size_full().flex().flex_col().child(div().id("streamer-hide-viewer").cursor_pointer()
+                .text_color(crate::theme::color(light, "warn")).py_1().px_2()
+                .child(trs("View visible · Hide again"))
+                .on_click(cx.listener(|this, _, _, cx| { this.screens.streamer.revealed = None; cx.notify(); })))
+                .child(div().flex_1().min_h_0().child(el)).into_any_element()
+        } else { el };
         { let rows = self.active_rows(); reg.borrow_mut().resolve_by(|id| rows.iter().position(|e| e["id"].as_str() == Some(id))); }
         // full screen: the editor alone, without the management panels' strip under it
         let el = if crate::screens::viewer::KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed) { el }
@@ -1923,9 +1950,13 @@ impl Render for Backplane {
                     .child(div().relative().size(px(18.)).child(art::logo(light, 18., "logo"))
                         .child(div().absolute().right(px(-2.)).bottom(px(-1.)).size(px(6.)).bg(if connected { c("ok") } else { c("bad") })))
                     .child(div().font_weight(FontWeight::BOLD).child("Backplane"))
+                    /* i18n-ok: UI automation identifier */ .when(self.screens.streamer.why.is_none(), |d| d.child(with_rect(div().id("streamer-off"), || "ui:Streamer mode".to_string())
+                        .flex().items_center().justify_center().size(px(22.)).cursor_pointer().hover(|h| h.bg(c("raise")))
+                        .tooltip(crate::keys::tip("Streamer mode: hide emails, paths and machine names", &crate::keys::hint(&self.local, "streamer"), light))
+                        .on_click(cx.listener(|this, _, _, cx| this.streamer_toggle(cx))).child(ic(light, "radio", 13., "dim"))))
                     // streamer mode is on: said while it lasts, with why when auto-detect turned it on; a click turns it off
-                    /* i18n-ok: ui: ids (tips go through keys::tip, words through trs) */ .children(self.screens.streamer.why.clone().map(|why| with_rect(div().id("streamer-on"), || "ui:Streamer mode".to_string()).flex().items_center().gap(px(3.)).px_1().border_1().border_color(c("warn")).text_size(crate::scale::tpx(11.)).text_color(c("warn")).cursor_pointer()
-                        .tooltip(crate::keys::tip("Streamer mode: emails, paths, machine names and codes are hidden. Click to turn it off.", "", light))
+                    /* i18n-ok: ui: ids (tips go through keys::tip, words through trs) */ .children(self.screens.streamer.why.clone().map(|why| with_rect(div().id("streamer-on"), || "ui:Streamer mode".to_string()).flex().flex_shrink_0().items_center().gap(px(5.)).px_2().py(px(2.)).bg(gpui::Hsla::from(c("warn")).opacity(0.10)).border_1().border_color(c("warn")).text_size(crate::scale::tpx(11.)).text_color(c("warn")).cursor_pointer()
+                        .tooltip(crate::keys::tip("Streamer mode: emails, paths, machine names and codes are hidden. Click to turn it off.", &crate::keys::hint(&self.local, "streamer"), light))
                         .on_click(cx.listener(|this, _, _, cx| this.streamer_toggle(cx)))
                         .child(ic(light, "radio", 11., "warn")).child(if why.is_empty() { trs("Streamer mode") } else { format!("{} · {}", trs("Streamer mode"), trs(&why)) })))
                     .children(self.screens.elsewhere.clone().map(|(short, full)| div().id("elsewhere").flex().items_center().gap(px(3.)).px_1().border_1().border_color(c("accent")).text_size(crate::scale::tpx(11.)).text_color(c("accent"))

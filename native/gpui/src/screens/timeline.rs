@@ -968,6 +968,18 @@ impl FlowText {
                 continue;
             }
             let mut atoms: Vec<MeasuredAtom> = Vec::new();
+            // Match before splitting styled runs. Byte-preserving edits keep the source
+            // ranges valid even when the middle of an email is a bold or linked span.
+            let masked_line = crate::streamer::active().map(|masker| {
+                let mut line = String::with_capacity(hl.range.len());
+                for piece in &hl.pieces {
+                    match piece {
+                        RawPiece::Span { text, .. } => line.push_str(text),
+                        RawPiece::Chip { mark, label, .. } => { line.push_str(mark); line.push_str(label); }
+                    }
+                }
+                masker.same_width(&line, false)
+            });
             for p in &hl.pieces {
                 match p {
                     RawPiece::Chip { mark, label, range, missing, tip, open } => {
@@ -978,7 +990,8 @@ impl FlowText {
                         let mut amp_font = base_font.clone();
                         amp_font.weight = FontWeight::BOLD;
                         let amp = window.text_system().shape_line(SharedString::from(mark.clone()), font_size, &[TextRun { len: mark.len(), font: amp_font, color: mark_c.into(), background_color: None, underline: None, strikethrough: None }], None);
-                        let masked_label = crate::streamer::shown(label);
+                        let masked_label = masked_line.as_ref().map_or(label.as_str(), |line|
+                            &line[range.start - hl.range.start + mark.len()..range.end - hl.range.start]);
                         let lbl = shape_truncated_label(&masked_label, max_label_w, &base_font, font_size, label_c, window);
                         let w = pad_x * 2. + amp.width + gap + lbl.width;
                         let glue_prev = atoms.last().is_some_and(|prev| !prev.is_space);
@@ -992,8 +1005,8 @@ impl FlowText {
                         });
                     }
                     RawPiece::Span { text, style: sp_style, range } => {
-                        let masked = crate::streamer::same_width(text, false);
-                        let text: &str = masked.as_deref().unwrap_or(text.as_str());
+                        let text: &str = masked_line.as_ref().map_or(text.as_str(), |line|
+                            &line[range.start - hl.range.start..range.end - hl.range.start]);
                         let mut pos = 0usize;
                         while pos < text.len() {
                             let ws = text[pos..].chars().next().unwrap().is_whitespace();
@@ -1507,6 +1520,7 @@ thread_local! {
 /// A document's picture: drawn when it has arrived (a link around it opens the link, else a click shows it large); while it loads a box of
 /// its size, and only once it comes near the screen is it asked for (a long README's pictures load as it is read).
 fn doc_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, doc: &Doc) -> AnyElement {
+    if crate::streamer::is_on() { return div().p_2().child(crate::i18n::t("gpui.streamer.cover")).into_any_element() }
     let c = |n: &str| theme::color(light, n);
     let src = img.source(light).to_string();
     let url = doc_img_url(&src);
@@ -1555,6 +1569,7 @@ fn doc_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, doc: 
 /// An inline picture in a chat/bot/room timeline (e.g. `/s/<token>/<name>` or `/blob/<id>`): fetches through the authenticated hub client,
 /// shows a subtle loading placeholder, opens in the lightbox on click, and falls back to a clickable link on error.
 fn chat_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, imgs: &super::images::Images, target: Option<&super::attach::Target>) -> AnyElement {
+    if crate::streamer::is_on() { return div().p_2().child(crate::i18n::t("gpui.streamer.cover")).into_any_element() }
     let c = |n: &str| theme::color(light, n);
     let src = img.source(light).to_string();
     let Some(url) = chat_img_url(&src) else {

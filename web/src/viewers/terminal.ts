@@ -171,6 +171,7 @@ export function mountTerminalPane(
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.open(host);
+  Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
 
   function syncSessionSelect(): void {
     selectEl.hidden = sw.knownKeys.length <= 1;
@@ -469,6 +470,7 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(host);
+  Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
   let session = "", generation = 0, ready = false, ended = false;
   const fail = (message: unknown) => {
     ready = false;

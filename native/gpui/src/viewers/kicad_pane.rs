@@ -4580,6 +4580,11 @@ fn strip_button_colors(light: bool) -> (Rgba, Rgba) {
 pub struct KicadWindow { checks: crate::screens::mgmt_checks::State, pub pane: Entity<KicadPane>, pub app: WeakEntity<crate::Backplane>, pub light: bool }
 impl Render for KicadWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if crate::streamer::is_on() {
+            return div().size_full().flex().items_center().justify_center()
+                .bg(crate::theme::color(self.light, "bg")).text_color(crate::theme::color(self.light, "text"))
+                .child(crate::i18n::t("gpui.streamer.cover"));
+        }
         // the pane's own idea of the theme (Backplane's render sets it; Backplane is never read from here, it may be the one updating)
         let light = self.pane.read(cx).light; self.light = light;
         let _ = window;
@@ -4593,6 +4598,7 @@ impl Render for KicadWindow {
 }
 
 pub(crate) fn window_title(project: &str) -> String {
+    if crate::streamer::is_on() { return /* i18n-ok: product name */ "KiCad — Backplane".into() }
     let name = std::path::Path::new(project).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let title = crate::streamer::project_file_shown(&name);
     crate::streamer::shown(&format!("{title} — KiCad · Backplane"))

@@ -46,7 +46,7 @@ async function main(binary, output, only) {
   await once(probe, 'listening');
   const nativePort = probe.address().port;
   await new Promise(resolve => probe.close(resolve));
-  await fixture(temp);
+  const project = await fixture(temp);
   await fs.mkdir(agents);
   await fs.mkdir(output, { recursive: true });
   const standin = new URL('../test/tools/claude_standin.ts', import.meta.url).pathname;
@@ -59,6 +59,21 @@ async function main(binary, output, only) {
         BACKPLANE_VAULT_KEYRING: 'file', BP_WEB_MASK_FIXTURE: 'fixture-mask-shots', BP_STREAM_N: '3', BP_STREAM_MS: '100', BP_WEB_STANDIN: standin,
         BP_WEB_FIXTURE: temp, BACKPLANE_AGENTS: agents, BP_WEB_NATIVE_PORT: String(nativePort), BP_WEB_TLS_PORT: String(tls.port),
         BACKPLANE_NO_UPDATE: '1', BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9' };
+      if (only === "streamer-audit") {
+        const at = Math.floor(Date.now() / 1000) - 35;
+        env.BP_WEB_STREAMER_FIXTURE = "1";
+        const events = [
+          { $: "SettingSet", key: "accounts.inventory", value: JSON.stringify({version:1, revision:1, profiles:[
+            {id:"0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0", provider:"claude", label:"sam-design", state:"connected", epoch:1, identity:{email:"sam@example.org",plan:"max"}}
+          ]}), at },
+          { $: "ProjectCreated", id: "p1", title: "Orion Lander", root: project, at },
+          { $: "ThreadCreated", id: "t1", project: "p1", title: "Orion Lander · power rail check", env: "local", branch: "", worktree: "", provider: "claude", model: "", at },
+          { $: "MessagePosted", thread: "t1", msg: "m1", role: "user", text: "Review Orion Lander on lab.tail9f3a.ts.net (100.64.84.41:3799). Send the result to sam@example.org or call +1 415 555 0123.", at: at+1 },
+          { $: "MessagePosted", thread: "t1", msg: "m2", role: "assistant", text: "The **5 V rail** looks stable on KiCad 10.99.0.1. Check the [report](https://reports.example.org/open?token=fixtureOnly) before ordering.\n\n\x60\x60\x60sh\ncd /home/sam/Orion-Lander\nAuthorization: Bearer fixtureOnly\n\x60\x60\x60\n\nPairing code: K7QP2MXA", at: at+2 },
+        ];
+        env.BP_WEB_SEED_EVENTS = path.join(temp, "events.jsonl");
+        await fs.writeFile(env.BP_WEB_SEED_EVENTS, events.map(e => JSON.stringify(e)).join("\n") + "\n");
+      }
       if (process.env.BACKPLANE_KICAD_CLI) env.BACKPLANE_KICAD_CLI = process.env.BACKPLANE_KICAD_CLI;
       if (process.env.BACKPLANE_STEP2GLB) env.BACKPLANE_STEP2GLB = process.env.BACKPLANE_STEP2GLB;
       const child = spawn(binary, ['--ignored', '--exact', 'net::listener::webingress::isolated_browser_hub'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
@@ -134,9 +149,17 @@ async function main(binary, output, only) {
             page.on('pageerror', e => errors.push(String(e).split('\n')[0]));
             const id = t => page.getByTestId(t);
             await page.setViewportSize({ width: 1440, height: 900 });
+            // Optional live web iteration against the isolated hub without rebuilding Rust.
+            // Only the two local production assets change. Keep the real HTML, headers and API.
+            if (process.env.BP_PARITY_WEB_DIST === "1") {
+              for (const file of ["app.js", "style.css"]) {
+                await context.route(origin + "/assets/" + file, route =>
+                  route.fulfill({ path: new URL("../web/dist/assets/" + file, import.meta.url).pathname }));
+              }
+            }
             await page.goto(origin);
             await id('pair-card').waitFor();
-            await page.screenshot({ path: path.join(output, 'dark-1440-pair.png') });
+            if (only !== "streamer-audit") await page.screenshot({ path: path.join(output, 'dark-1440-pair.png') });
             await id('pair-name').fill('Parity shots');
             await id('pair-request-btn').click();
             await id('pair-code').waitFor();
@@ -152,6 +175,98 @@ async function main(binary, output, only) {
             };
             await openThread();
             await id('composer-input').waitFor();
+            if (only === "streamer-audit") {
+              await id("timeline").getByText(/5 V rail/).first().waitFor();
+              await id("composer-input").fill("Follow up with sam@example.org");
+              for (const mode of ["off", "on"]) {
+                if (mode === "on") {
+                  await page.keyboard.press("Control+Alt+Shift+s");
+                  await id("streamer-pill").waitFor();
+                  assert.equal(await id("composer-input").inputValue(), "Follow up with sam@example.org");
+                  assert.match(await page.locator(".bp-composer-mirror").first().innerText(), /^Follow up with •+$/);
+                  assert.equal(await page.locator(".bp-here-name").first().innerText(), "This computer");
+                }
+                await page.waitForTimeout(600);
+                await page.screenshot({ path: path.join(output, mode + "-web.png") });
+                const text = await page.locator("body").innerText();
+                if (mode === "on") assert.doesNotMatch(text, /sam@|tail9f3a|100\.64|415 555|fixtureOnly|K7QP2MXA|Orion[- ]Lander/i);
+                else assert.match(text, /sam@example\.org/);
+                const shot = async name => {
+                  await page.waitForTimeout(400);
+                  await page.screenshot({ path: path.join(output, mode + "-web-" + name + ".png") });
+                  steps.push({ name: mode + "-web-" + name, ok: true });
+                };
+                await id(mode === "on" ? "streamer-pill" : "streamer-enable").hover({timeout:2500});
+                await shot("hint");
+                await page.locator(".bp-code-copy").first().click({timeout:2500});
+                await shot("copy");
+                await page.locator(".bp-proj-head").first().click({button:"right",timeout:2500});
+                await page.locator(".bp-proj-menu-pop").waitFor({timeout:2000});
+                await shot("menu");
+                await page.keyboard.press("Escape");
+                await page.keyboard.press("Control+k");
+                await id("palette-input").fill("streamer");
+                await shot("palette");
+                await page.keyboard.press("Escape");
+                await id("settings-btn").click();
+                await id("settings-nav-general").click();
+                await page.locator('[data-testid^="settings-streamer"]').first().scrollIntoViewIfNeeded({ timeout: 3000 });
+                await shot("settings");
+                await id("settings-nav-accounts").click();
+                await shot("accounts");
+                if (mode === "on") assert.doesNotMatch(await page.locator("body").innerText(), /sam-design|sam@|Agents on desktop/i);
+                await page.keyboard.press("Escape");
+                for (const name of ["board", "browser", "terminal"]) {
+                  await id("rail-" + name).click({ timeout: 3500 });
+                  await page.waitForTimeout(950);
+                  if (name === "terminal" && mode === "off" && await id("terminal-host").isVisible()) {
+                    await id("terminal-host").click();
+                    await page.keyboard.type("echo sam@example.org /home/sam/Orion-Lander Bearer fixtureOnly");
+                    await page.waitForTimeout(350);
+                  }
+                  if (name === "browser") {
+                    await id("browser-url").fill("https://lab.tail9f3a.ts.net/dashboard?api_key=fixtureOnly", { timeout: 2500 });
+                  }
+                  await shot(name);
+                  if (name === "terminal" && mode === "on") {
+                    const rows = page.locator(".xterm-rows").first();
+                    assert.match(await rows.innerText(), /echo/);
+                    assert.doesNotMatch(await rows.innerText(), /sam@|Orion-Lander|fixtureOnly/);
+                  }
+                  if (await id("viewer-close-btn").isVisible()) await id("viewer-close-btn").click();
+                  else await id("rail-" + name).click();
+                }
+                await id("composer-input").focus();
+                steps.push({ name: mode + "-web", ok: true });
+                if (mode === "on") {
+                  await id("rail-board").click();
+                  const [popup] = await Promise.all([
+                    page.waitForEvent("popup", { timeout: 4000 }),
+                    id("viewer-popout-btn").click({ timeout: 3500 }),
+                  ]);
+                  const pill = popup.getByTestId("streamer-pill");
+                  await pill.waitFor({ timeout: 5000 });
+                  await popup.reload();
+                  await pill.waitFor({ timeout: 5000 });
+                  await popup.waitForTimeout(650);
+                  assert.match(popup.url(), /#viewer=[a-zA-Z0-9_-]+$/);
+                  assert.equal(await popup.title(), "Backplane");
+                  const visiblePopup = await popup.locator("body").innerText();
+                  assert.doesNotMatch(visiblePopup, /Orion|sam@example|fixtureOnly/i);
+                  assert.match(visiblePopup, /ecc83-pp\.kicad_pcb/);
+                  await popup.screenshot({ path: path.join(output, "on-web-popup.png") });
+                  await pill.click();
+                  await id("streamer-pill").waitFor({ state: "hidden", timeout: 3500 });
+                  await popup.waitForTimeout(500);
+                  await popup.screenshot({ path: path.join(output, "off-web-popup.png") });
+                  await page.keyboard.press("Control+Alt+Shift+s");
+                  await pill.waitFor({ timeout: 3500 });
+                  assert.match(popup.url(), /#viewer=[a-zA-Z0-9_-]+$/);
+                  await popup.close();
+                }
+              }
+              return;
+            }
             // one real turn: tool calls, a to-do list and streamed text
             await id('composer-input').fill(MARKDOWN);
             await id('composer-send').click();

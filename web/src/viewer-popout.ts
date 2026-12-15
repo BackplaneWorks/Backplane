@@ -4,6 +4,7 @@
 // - mountPopoutWindow: the popped-out window itself: one viewer pane filling the window, on its own hub connection.
 
 import { t } from "./i18n";
+import { CHANGE_EVENT, STORAGE_KEY, isStreamerOn } from "./streamer";
 import type { HubClient } from "./ws";
 import {
   POPOUT_CHANNEL,
@@ -120,7 +121,16 @@ export class ViewerPopoutHost {
     );
     let win: Window | null = null;
     try {
-      win = window.open(popoutUrl(spec), `bp-viewer-${id}`, features);
+      if (isStreamerOn()) {
+        // A new same-origin window inherits a snapshot of the opener's session
+        // storage. Keep paths out of the URL, including its very first frame.
+        const key = "bp.viewer." + id;
+        sessionStorage.setItem(key, popoutUrl(spec));
+        try { win = window.open("/#viewer=" + id, "bp-viewer-" + id, features); }
+        finally { sessionStorage.removeItem(key); }
+      } else {
+        win = window.open(popoutUrl(spec), "bp-viewer-" + id, features);
+      }
     } catch {
       win = null;
     }
@@ -413,9 +423,15 @@ export function runPopoutWindow(
   // a reload of the pop-out comes back to what it shows now
   function writeHash(): void {
     try {
-      history.replaceState(null, "", popoutUrl({ id: spec.id, owner, kind, thread, ...(target ? { target } : {}) }));
+      const url = popoutUrl({ id: spec.id, owner, kind, thread, ...(target ? { target } : {}) });
+      if (isStreamerOn()) history.replaceState({ viewer: url }, "", "/#viewer=" + spec.id);
+      else history.replaceState(null, "", url);
     } catch { /* ignore */ }
   }
+
+  window.addEventListener(CHANGE_EVENT, writeHash);
+  window.addEventListener("storage", e => { if (e.key === STORAGE_KEY || e.key === null) writeHash(); });
+  if (isStreamerOn()) writeHash();
 
   window.addEventListener("pagehide", () => {
     // the window itself is going (OS close, Ctrl+W, a reload): the owner docks the page back unless we say ready again

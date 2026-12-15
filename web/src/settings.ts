@@ -874,7 +874,7 @@ export class SettingsModal {
         pageTitle: generalTitle,
         groupLabel: generalLbl,
         rowTitle: t("settings.streamer", "Streamer mode"),
-        rowDetail: "Mask emails, paths, and project names while screen sharing.",
+        rowDetail: "Mask accounts, projects, paths, addresses and keys in drafts, messages and terminals. Hardware drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"),
         rowId: "general-streamer",
         keywords: ["streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs"],
       },
@@ -1412,9 +1412,9 @@ export class SettingsModal {
     const streamerTitle = t("settings.streamer", "Streamer mode");
     if (!onlyRows || onlyRows.has(streamerTitle)) {
       const streamerOn = this.getStreamer();
-      card.appendChild(this.makeSwitchRow(
+      const streamerRow = this.makeSwitchRow(
         streamerTitle,
-        "Mask emails, paths, and project names while screen sharing.",
+        "Mask accounts, projects, paths, addresses and keys in drafts, messages and terminals. Hardware drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"),
         streamerOn,
         "settings-streamer",
         "general-streamer",
@@ -1422,7 +1422,18 @@ export class SettingsModal {
           this.setStreamer(next);
           this.render();
         },
-      ));
+      );
+      const example = document.createElement("div");
+      example.className = "bp-settings-row-detail";
+      example.textContent = "Preview · sam@example.org · /home/sam/board";
+      if (streamerOn) {
+        const counts = document.createElement("span");
+        counts.className = "bp-streamer-counts";
+        counts.textContent = "…";
+        example.append(document.createElement("br"), "Projects / accounts / groups · ", counts);
+      }
+      streamerRow.querySelector(".bp-settings-row-info")!.append(example);
+      card.appendChild(streamerRow);
     }
     if (card.childElementCount > 0) {
       if (!onlyRows) this.appendGroupHeading(frag, "This browser");

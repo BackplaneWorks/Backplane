@@ -404,7 +404,7 @@ fn attempt_panel(cx: &mut Context<Backplane>, light: bool, st: &Accounts, a: &Va
     let back_here = returns_here(&url);
     let help = if !ready { trs("Generating the sign-in link…") } else if !code.is_empty() { trs("Open the link and enter this code.") } else if back_here { trs("Open the link and sign in. Setup carries on by itself when you're done.") } else { trs("Open the link, sign in to Claude, then paste the code it shows.") };
     col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(if ready { "dim" } else { "accent" })), help));
-    if !code.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(20.)).font_weight(FontWeight::BOLD), code.clone())); }
+    if !code.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(20.)).font_weight(FontWeight::BOLD), if crate::streamer::is_on() { crate::streamer::HIDDEN.to_owned() } else { code.clone() })); }
     if !url.is_empty() {
         let (u1, u2) = (url.clone(), url.clone());
         // a device code goes to the clipboard with the same press that opens the provider's page, ready to paste there
@@ -437,7 +437,7 @@ fn card(cx: &mut Context<Backplane>, light: bool, st: &Accounts, p: &Value, i: u
     let al = allowance(p); if !al.is_empty() { sub.push(al) }
     let head = if narrow { div().flex().flex_col().items_start() } else { div().flex().items_center() }.gap_3()
         .child(div().flex().flex_col().gap(px(2.)).flex_1().min_w(px(140.)).max_w_full()
-            .child(div().flex().items_center().gap_2().child(super::picker::logo(if p["provider"] == "codex" { "codex" } else { "claude" })).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), string(p, "label")))
+            .child(div().flex().items_center().gap_2().child(super::picker::logo(if p["provider"] == "codex" { "codex" } else { "claude" })).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), if crate::streamer::is_on() { crate::i18n::tf("gpui.streamer.account", &[("n", (i+1).into())]) } else { string(p, "label") }))
                 .when(default, |d| d.child(div().px_2().py(px(1.)).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("New threads")))))
             .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), sub.join("  ·  "))))
         .child(div().flex().items_center().gap_2().flex_shrink_0().child(div().size(px(8.)).bg(c(tok))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word)));
@@ -707,7 +707,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Accounts, s: f32) 
     for (i, r) in menu_rows(&st.snap, now_s()).into_iter().enumerate() {
         let row = r.clone();
         let mut text = div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
-            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13. * s)).text_color(c(if r.usable { "text" } else { "faint" })).child(r.label));
+            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(13. * s)).text_color(c(if r.usable { "text" } else { "faint" })).child(if crate::streamer::is_on() && !r.profile.is_empty() { crate::i18n::tf("gpui.streamer.account", &[("n", i.max(1).into())]) } else { r.label }));
         // Login and usage details need the full row width at larger text scales.
         if !r.detail.is_empty() { text = text.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(11. * s)).text_color(c("faint")).child(r.detail)); }
         if !r.left.is_empty() { text = text.child(div().overflow_hidden().whitespace_nowrap().text_size(px(11. * s)).text_color(c(if r.out { "warn" } else { "dim" })).child(r.left)); }

@@ -12,6 +12,8 @@ declare module "*/vendor/xterm/xterm.js" {
         readonly cursorX: number;
         readonly cursorY: number;
         readonly baseY: number;
+        readonly viewportY: number;
+        getLine(y: number): { readonly isWrapped: boolean; translateToString(trimRight?: boolean): string } | undefined;
       };
     };
     readonly modes?: {

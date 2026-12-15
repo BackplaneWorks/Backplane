@@ -197,7 +197,7 @@ pub fn chips(cx: &mut Context<Backplane>, light: bool, previews: &Previews, thre
         let is_pic = it["image"].as_bool().unwrap_or(false); if is_pic { pic_n += 1 }
         let badge = (is_pic && pics > 1).then(|| super::timeline::number_badge(light, pic_n));
         let (label, path) = (string(it, "label"), string(it, "path"));
-        let thumb = previews.get(&label).filter(|_| it["image"].as_bool().unwrap_or(false));
+        let thumb = previews.get(&label).filter(|_| !crate::streamer::is_on() && it["image"].as_bool().unwrap_or(false));
         let mark = match thumb {
             Some(img) => div().relative().size(px(64.)).flex_shrink_0().flex().items_center().justify_center().bg(c("raise")).child(gpui::img(ImageSource::Image(img)).id(("att-img", i)).size(px(64.)).object_fit(ObjectFit::Contain)).children(badge).into_any_element(),
             /* i18n-ok: drawn through trs */ None => div().relative().children(badge).size(px(40.)).flex_shrink_0().flex().items_center().justify_center().bg(c("raise")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(crate::i18n::trs(if it["image"].as_bool().unwrap_or(false) { "IMG" } else if is_video_ext(&ext_of_name(&label)) { "VIDEO" } else { "FILE" })).into_any_element(),
