@@ -234,7 +234,7 @@ data class MobilePartition(
     val inboxEmpty: Boolean get() = needsCount == 0 && runningCount == 0
     /** The Focus pane's count: the hub's own (its sections' rows) and what it asks beside them; with no count from the hub, what needs the person. */
     fun focusBadge(hubCount: Int?): Int = hubCount?.plus(asked) ?: needsCount
-    /** Top projects (Pinned first, then Recent/active) for the calm "All clear" quick-jump strip. */
+    /** Top projects, with pinned projects ahead of recent ones. */
     fun quickJumpProjects(limit: Int = 3): List<DSecRow> {
         val seen = HashSet<String>()
         val out = ArrayList<DSecRow>(limit)
@@ -253,7 +253,7 @@ data class MobilePartition(
 
 /** The Focus (Inbox) tab's sections when an older hub sends no `tab`. */
 private val INBOX_IDS = setOf("needs", "running", "recent", "agenda", "chats", "snoozed", "waiting", "stale")
-/** What stays under Focus's All clear card: nothing waits or runs, but recent completions, reminders/tasks, chats, waiting/snoozed and Idle stay reachable. */
+/** What stays under Focus's All clear row: nothing waits or runs, but recent completions, reminders/tasks, chats, waiting/snoozed and Idle stay reachable. */
 fun quietInbox(inbox: List<DSection>): List<DSection> = inbox.filter { it.id == "recent" || it.id == "agenda" || it.id == "chats" || it.id == "snoozed" || it.id == "waiting" || it.id == "stale" || it.kind == "note" }
 
 /** [asked]: items the hub asks beside its sections (the second-machine prompt, when it is drawn): Needs you holds them too. */
@@ -1117,47 +1117,23 @@ fun SecondMachinePromptCard(p: DSecondMachinePrompt) {
     }
 }
 
-/** Calm "All clear" empty Inbox card: 1-tap Talk to Bub + top 3 Pinned/Recent projects + Open Bench. */
+/** Projects already has its own expandable heading in this list. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun InboxAllClearCard(
-    bub: DataClient.Bot?,
-    quickProjects: List<DSecRow>,
-    openBub: (String) -> Unit,
-    openProject: (DSecRow) -> Unit,
-    openBench: () -> Unit,
-) {
-    Column(Modifier.fillMaxWidth().padding(16.dp).testTag("inbox.all_clear"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(dShapeCard)
-                .background(dcs.surface)
-                .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(28.dp).background(dok.copy(alpha = 0.16f), CircleShape).border(BorderStroke(1.dp, dok), CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Check, null, tint = dok, modifier = Modifier.size(16.dp))
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    DText(Msg.mobile_inbox_clear, dcs.onSurface, 15, bold = true, lines = 1)
-                    DText(Msg.mobile_inbox_clear_note, dcs.onSurfaceVariant, 13, lines = 2)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (bub != null && bub.thread.isNotEmpty()) {
-                    DBtn(Msg.mobile_inbox_talk_bub, true, modifier = Modifier.testTag("inbox.clear.bub")) { openBub(bub.thread) }
-                }
-                DBtn(Msg.mobile_inbox_open_projects, false, modifier = Modifier.testTag("inbox.clear.bench"), onClick = openBench)
-            }
+fun InboxAllClearRow(bub: DataClient.Bot?, openBub: (String) -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth().testTag("inbox.all_clear").padding(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(Modifier.heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Check, null, tint = dok, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            DText(Msg.mobile_inbox_clear, dcs.onSurfaceVariant, 13)
         }
-        if (quickProjects.isNotEmpty()) {
-            DMono(Msg.mobile_inbox_jump_in.uppercase(), dcs.onSurfaceVariant, 11, bold = true)
-            Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surface).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)) {
-                quickProjects.forEach { p ->
-                    SectionProject(p, faded = false, onClick = { openProject(p) }, onLong = {})
-                }
+        if (bub != null && bub.thread.isNotEmpty()) {
+            Box(Modifier.clip(dShape).clickable { openBub(bub.thread) }.testTag("inbox.clear.bub")
+                .heightIn(min = 48.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                DText(Msg.mobile_inbox_talk_bub, dcs.primary, 14, bold = true)
             }
         }
     }

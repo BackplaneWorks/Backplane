@@ -1958,12 +1958,22 @@ object DataClient {
         return Triple(url, origin, tok)
     }
     suspend fun browser(tid: String, op: String, extra: JSONObject.() -> Unit = {}) { call("browser", JSONObject().put("thread", tid).put("op", op).apply(extra)) }
-    private fun httpGet(path: String, query: String): ByteArray? = runCatching {
-        val l = link ?: return null
+    private fun httpGet(path: String, query: String, owner: String? = link, expectedSize: Long? = null): ByteArray? = runCatching {
+        val l = owner ?: return null
         val u = Pairing.http(l, path, query, token = false) ?: return null
         val rb = Request.Builder().url(u)
         Pairing.token(l)?.takeIf { it.isNotEmpty() }?.let { rb.header("Authorization", "Bearer $it") }
-        http.newCall(rb.build()).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
+        http.newCall(rb.build()).execute().use { r ->
+            if (!r.isSuccessful) return@use null
+            val body = r.body ?: return@use null
+            if (expectedSize == null) return@use body.bytes()
+            // A live image may have changed since the reply was listed. Bound the
+            // allocation to the advertised size and avoid a second full-size copy.
+            if (r.code != 200 || body.contentLength() != expectedSize) return@use null
+            val result = ByteArray(expectedSize.toInt())
+            body.source().readFully(result)
+            result
+        }
     }.getOrNull()
     /** Choose a file: the picked document goes to the hub as it is (`POST /attach`, streamed, the hub's `files.max.mb` limit), into the thread's
      *  attachments folder; the answer is its path there. A refusal throws with the hub's words (over the limit: upload.cap). */
@@ -2034,14 +2044,8 @@ object DataClient {
 
     // ---- pictures
     private val pictures = object : android.util.LruCache<String, ByteArray>(16 shl 20) { override fun sizeOf(k: String, v: ByteArray) = v.size }
-    private fun httpGetBlob(path: String): ByteArray? = runCatching {
-        if (!path.startsWith("/blob/")) return null
-        val l = link ?: return null
-        val u = Pairing.http(l, path, "", token = false) ?: return null
-        val rb = Request.Builder().url(u)
-        Pairing.token(l)?.takeIf { it.isNotEmpty() }?.let { rb.header("Authorization", "Bearer $it") }
-        http.newCall(rb.build()).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
-    }.getOrNull()
+    private fun httpGetBlob(path: String, owner: String? = link): ByteArray? =
+        if (path.startsWith("/blob/")) httpGet(path, "", owner) else null
     suspend fun picture(id: String): ByteArray? {
         pictures.get(id)?.let { return it }
         val params = JSONObject().put("id", id).apply { if (has("blobs")) put("metaOnly", true) }
@@ -2052,16 +2056,45 @@ object DataClient {
             ?: return null
         pictures.put(id, b); return b
     }
-    suspend fun replyImage(entry: String, path: String): ByteArray? {
-        val key = "mi:$entry\n$path"
-        pictures.get(key)?.let { return it }
+    data class ReplyPicture(val bytes: ByteArray, val live: Boolean = false)
+
+    // The hub cannot snapshot very large drawings. Only the very same reply's
+    // advertised, viewable file is eligible. Never cache live bytes as a snapshot.
+    private suspend fun livePicture(owner: String, thread: String, entry: String, path: String): ReplyPicture? {
+        fun listed() = entries[thread]?.firstOrNull { it.id == entry && path in it.images }
+            ?.files?.let { replyPictureFile(path, it) }
+        val file = listed() ?: return null
+        val bytes = withContext(Dispatchers.IO) {
+            val query = FileFetch.fileQuery(file.path, thread, android.net.Uri::encode)
+            httpGet("/file", query, owner, expectedSize = file.size)
+        } ?: return null
+        return if (owner == link && file == listed()) ReplyPicture(bytes, live = true) else null
+    }
+
+    suspend fun replyImage(entry: String, path: String, thread: String?): ReplyPicture? {
+        val owner = link ?: return null
+        val key = "mi:${hubKey()}\n$entry\n$path"
+        pictures.get(key)?.let { return ReplyPicture(it) }
         val params = JSONObject().put("entry", entry).put("path", path).apply { if (has("blobs")) put("metaOnly", true) }
-        val r = runCatching { call("message.image", params) }.getOrNull() ?: return null
+        val r = try {
+            call("message.image", params)
+        } catch (e: Refused) {
+            if (owner != link || thread == null || !has("fileLinks") ||
+                e.message !in setOf("image unavailable", "image too large for the phone")) return null
+            return livePicture(owner, thread, entry, path)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        if (link != owner) return null
         val blob = r.optString("blob")
-        val b = (if (blob.startsWith("/blob/")) withContext(Dispatchers.IO) { httpGetBlob(blob) } else null)
+        val b = (if (blob.startsWith("/blob/")) withContext(Dispatchers.IO) { httpGetBlob(blob, owner) } else null)
             ?: r.optString("data").takeIf { it.isNotEmpty() }?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
             ?: return null
-        pictures.put(key, b); return b
+        if (link != owner) return null
+        pictures.put(key, b)
+        return ReplyPicture(b)
     }
     // a picture chosen: GIFs under 8 MB stay raw to preserve animation; others are capped at 2048 px JPEG at 80
     fun prepared(ctx: Context, uri: android.net.Uri): ByteArray? = runCatching {

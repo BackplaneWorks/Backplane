@@ -81,3 +81,7 @@ object FileFetch {
     fun backoffMs(n: Int): Long = minOf(30_000L, 1000L shl (n - 1).coerceIn(0, 5))
     const val TRIES = 6
 }
+
+/** Only an exact image link from this reply, within the hub's 24 MiB message-image byte limit. */
+internal fun replyPictureFile(path: String, files: List<DFileLink>): DFileLink? =
+    files.singleOrNull { it.path == path }?.takeIf { it.open == "view" && it.size in 1L..(24L shl 20) }
