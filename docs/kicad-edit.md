@@ -135,7 +135,10 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   With `{route: ["D+", "D-"], ripup: true, atomic: true}`, a failed net or expired search budget skips
   all copper changes for this route, including ripups, trims and automatically added crossing nets.
   The result has `applied: false` and a per-net `would_change` list. Earlier ops retain their normal
-  commit boundaries. The default `atomic: false` keeps partial routes and reports created KIIDs and lengths
+  commit boundaries. If `applied: true` comes with a nonzero `deferred` count, KiCad accepted the
+  route but queued those updates or deletes while another editor held the items. Check `GetNotices`
+  for the merge outcome and read back the affected copper before relying on its final geometry.
+  The default `atomic: false` keeps partial routes and reports created KIIDs and lengths
   in `failed[].partial`. A failed grid search reports the closest frontier, up to three blockers with
   clearance deficits at rejected steps, and `pad_escape_impossible` when the search exhausted a single
   source pad without leaving it. Grid safety margins can reject a step with zero physical deficit.
