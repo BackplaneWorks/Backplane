@@ -160,6 +160,41 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     return { chat, container, scrollEl, listEl, getLoadOlderCalls: () => loadOlderCalls };
   }
 
+  test("a streaming drawer keeps its header and scroll position without rebuilding the list", () => {
+    const { chat, listEl, scrollEl } = mountChat();
+    const tool = (i: number, text = "read"): EntryItem => ({ id: `tool-${i}`, kind: "tool", label: "shell", text, at: i });
+    chat.setThread({ id: "t1" } as any, [...makeEntries(3000), tool(0)], false, null, null);
+    const header = () => listEl.querySelector(".bp-tool-fold-head");
+    const first = header();
+    expect(first).toBeDefined();
+    const top = scrollEl.scrollTop;
+    const rows = (chat as any).displayRows;
+    for (let i = 1; i < 1000; i++) chat.upsertEntry(tool(i));
+    expect((chat as any).displayRows).toBe(rows);
+    expect(header()).toBe(first);
+    expect(first.textContent).toContain("1000 tool calls");
+    expect(scrollEl.scrollTop).toBe(top);
+    expect(chat.getVirtualStats().displayCount).toBe(3000);
+    expect(chat.getVirtualStats().totalRows).toBe(3001);
+  });
+
+  test("an open tool drawer patches equal-length details and preserves focusable nodes", () => {
+    const { chat, listEl } = mountChat();
+    const tool: EntryItem = { id: "a", kind: "tool", label: "shell", text: "read", at: 1 };
+    chat.setThread({ id: "t1" } as any, [tool], false, null, null);
+    const header = listEl.querySelector(".bp-tool-fold-head");
+    header.dispatchEvent({ type: "click" });
+    const detail = listEl.querySelector(".bp-tool-fold-detail");
+    expect(detail.textContent).toBe("read");
+    chat.upsertEntry({ ...tool, text: "done" });
+    expect(listEl.querySelector(".bp-tool-fold-detail")).toBe(detail);
+    expect(detail.textContent).toBe("done");
+    expect(listEl.querySelector(".bp-tool-fold-head")).toBe(header);
+    header.dispatchEvent({ type: "click" });
+    expect(listEl.querySelector(".bp-tool-fold-detail")).toBeNull();
+    expect(chat.getVirtualStats().displayCount).toBe(0);
+  });
+
   test("bounds mounted DOM rows for 1,200 entries and reuses unchanged DOM nodes on upsertEntry", () => {
     const { chat, listEl } = mountChat();
     const thread = { id: "t1", project: "p1", title: "Big", state: "idle", updatedAt: 1 };

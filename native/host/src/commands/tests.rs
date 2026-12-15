@@ -921,7 +921,7 @@ async fn ask_on(h: &Arc<Hub>, c: &mut crate::hub::Conn, m: &str, p: Value) -> (V
             let (page, rows) = match hub.page(th, before, 32).await {
                 Ok(p) => {
                     let rows: Vec<_> = p.rows.iter()
-                        .filter(|r| p.ids.contains(&r.ord.to_string()) && r.thread == th)
+                        .filter(|r| p.ids.contains(&r.ord) && r.thread == th)
                         .filter_map(|r| crate::model::Model::hydrate_row(&hub.store, crate::model::Ent { seq: r.seq as u32, ord: r.ord as u32 }, false).ok())
                         .collect();
                     (p, rows)
@@ -932,7 +932,7 @@ async fn ask_on(h: &Arc<Hub>, c: &mut crate::hub::Conn, m: &str, p: Value) -> (V
                 out.push(super::Line { id: r.id, msg: r.kind == "msg", role: r.role, kind: r.akind, text: r.text });
             }
             if out.len() >= max { break; }
-            match page.ids.last().and_then(|l| l.parse::<u64>().ok()) {
+            match page.ids.last().copied() {
                 Some(l) if page.ids.len() == 32 && l > 1 => before = l,
                 _ => break,
             }

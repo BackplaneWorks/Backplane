@@ -1,5 +1,5 @@
 //! `shown.thread` entries, as the helper draws them, from the
-//! 32 page rows the hub reads out of its index. Pure: rows in, JSON out. `None` is "not ported": anything this first cut does not reproduce
+//! page rows the hub reads out of its index. Pure: rows in, JSON out. `None` is "not ported": anything this first cut does not reproduce
 //! exactly (images, chat rows, reminders, thoughts, design steps, terminals, reviews, API errors, restart rows, attachments, other time zones,
 //! stop/fail marks, rows sent to another thread) makes the caller fall to the helper, so a `Some` is always the helper's answer.
 use crate::{md, stamp};
@@ -13,6 +13,9 @@ pub struct Ent { pub id: String, pub msg: bool, pub role: String, pub akind: Str
 
 /// the rows the page holds (the helper draws the newest 32), oldest first; None for a row this port does not draw
 pub fn ents(rows: &[Value], thread: &str) -> Option<Vec<Ent>> {
+    page_ents(&rows[..rows.len().min(32)], thread)
+}
+fn page_ents(rows: &[Value], thread: &str) -> Option<Vec<Ent>> {
     #[inline]
     fn cell_owned(r: &Value, i: usize) -> String {
         match r.get(i) {
@@ -37,10 +40,10 @@ pub fn ents(rows: &[Value], thread: &str) -> Option<Vec<Ent>> {
             _ => None,
         }
     }
-    let cap = rows.len().min(32);
+    let cap = rows.len();
     let mut raw: Vec<(String, Ent)> = Vec::with_capacity(cap);
     let mut counts: HashMap<String, usize> = HashMap::with_capacity(cap);
-    for r in rows.iter().take(32) {
+    for r in rows {
         if !cell_eq(r, 3, thread) { continue } // a row this thread sent into another thread: not shown here (a gap in a key, not a refused screen); one another thread sent here is
         // (its `src`): a subthread's, a bot's or the uberbot's message is a message of this thread, and it is what cut into the turn
         let msg = match r.get(5).and_then(Value::as_str) { Some("msg") => true, Some("act") => false, _ => return None };
@@ -199,7 +202,7 @@ pub fn incoming_info(id: &str, role: &str, text: &str) -> Option<Incoming> {
     Some(Incoming { category: cat, label, meta: String::new(), from: from.to_string(), tone: "info", body })
 }
 
-fn tool(e: &Ent) -> bool { !e.msg && (e.role == "tool" || e.role == "step") || is_steer(e) }
+fn tool(e: &Ent) -> bool { !e.msg && crate::model::fold_member(&e.role, &e.akind) }
 /// A steer's own row (agents/rules.rs `steer_summary`: "Steered: <the message that cut in>"). It is the turn's bookkeeping, not what was said, so it sits in
 /// the run of tool calls around it (or a run of its own), shut until the person opens it (Nov 30: two of them stood whole in Bub's chat and ran off its edge).
 pub(crate) fn is_steer(e: &Ent) -> bool { !e.msg && e.role == "info" && e.akind == "steer" }
@@ -446,12 +449,12 @@ pub fn backend_replies<'a>(rows: impl IntoIterator<Item = (&'a str, bool, &'a st
     for (id, msg, role, text) in rows { if msg && t.step(id, role, text) && role == "assistant" && !told_row(id) { out.insert(id.to_string()); } }
     out
 }
-/// The backend replies among `es` (the page's 32 visible rows, oldest first, with disambiguated ids),
-/// advancing `Turnk` across the page's lookahead rows (`rows[32..]`, newest first) first so a user or
+/// The backend replies among `es` (oldest first, with disambiguated ids),
+/// advancing `Turnk` across the page's lookahead rows (newest first) first so a user or
 /// system message in the 17-row lookahead is never in a blind spot between `backendBefore` and `es`.
 fn backend_replies_for_page(rows: &[Value], thread: &str, es: &[Ent], before: bool) -> std::collections::HashSet<String> {
     let mut t = Turnk { backend: before, fresh: false };
-    for r in rows.iter().skip(32).rev() {
+    for r in rows.iter().rev() {
         if r.get(3).and_then(Value::as_str) != Some(thread) { continue }
         if r.get(5).and_then(Value::as_str) != Some("msg") { continue }
         let id = r.get(2).and_then(Value::as_str).unwrap_or("");
@@ -559,9 +562,9 @@ pub(crate) fn images(entry: &str, text: &str) -> Vec<Value> {
 pub fn entries(es: &[Ent], running: bool, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8) -> Option<Vec<Value>> { entries_w(es, running, false, "", open, now_ms, zone, marks, end) }
 /// `unread`: the person's messages the agent has not read yet (the setting `wait.<thread>`, ids apart by spaces; agents/mod.rs Wait.line).
 pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8) -> Option<Vec<Value>> {
-    entries_w_with_blocks(es, running, waiting, unread, open, now_ms, zone, marks, end, &|t, _| md_blocks(t))
+    entries_w_with_blocks(es, None, running, waiting, unread, open, now_ms, zone, marks, end, &|t, _| md_blocks(t))
 }
-fn entries_w_with_blocks(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Option<Vec<Value>> {
+fn entries_w_with_blocks(es: &[Ent], boundary: Option<&str>, running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Option<Vec<Value>> {
     if !es.iter().all(plain) { return None }
     // Hist.seen: the design as it was before is no row
     let mut seen: Vec<Ent> = es.iter().filter(|e| !step_base(e)).cloned().collect();
@@ -583,7 +586,7 @@ fn entries_w_with_blocks(es: &[Ent], running: bool, waiting: bool, unread: &str,
     while i < vis.len() {
         let e = &vis[i];
         if tool(e) {
-            let mut j = i; while j < vis.len() && tool(&vis[j]) { j += 1 }
+            let mut j = i + 1; while j < vis.len() && tool(&vis[j]) && boundary != Some(vis[j].id.as_str()) { j += 1 }
             // the turn's newest run is live while the turn runs, follow-ups the person sent after it notwithstanding
             let run = &vis[i..j]; let live = running && vis[j..].iter().all(|e| e.msg && e.role == "user"); let id = &run[0].id;
             let o = open(id);
@@ -1073,6 +1076,8 @@ struct TimelineCacheKey {
     thread: String,
     hub: String,
     rows_fp: RowsFingerprint,
+    page_size: usize,
+    fold_boundary: Option<String>,
     think_on: bool,
     bot: bool,
     zone: Option<Rule>,
@@ -1512,6 +1517,10 @@ pub fn thread_object_checked_with_models_defer(
         Some(a) => a.as_slice(),
         None => cached_page_arc.as_ref().and_then(|p| p.get("rows")).and_then(Value::as_array).map(Vec::as_slice).ok_or("page.rows-missing")?,
     };
+    let source_page = cached_page_arc.as_deref().unwrap_or(page);
+    let fold_boundary = source_page["foldBoundary"].as_str();
+    let page_size = source_page["pageSize"].as_u64()
+        .unwrap_or(32).min(rows_slice.len() as u64) as usize;
     let t = st.threads.get(thread).ok_or("thread.missing")?;
     let is_chat = t.project == crate::sidebar::CHATS;
     // Mob.think.hide: a thought (tone "thinking") shows only while the setting `think` is on
@@ -1569,6 +1578,8 @@ pub fn thread_object_checked_with_models_defer(
             thread: thread.to_string(),
             hub: hub.to_string(),
             rows_fp,
+            page_size,
+            fold_boundary: fold_boundary.map(str::to_owned),
             think_on,
             bot,
             zone: zone.clone(),
@@ -1624,11 +1635,11 @@ pub fn thread_object_checked_with_models_defer(
         };
         (ev, de, cached.push_summary.clone(), cached.why.clone(), cached.newest_id.clone())
     } else {
-        let es = ents(rows_slice, thread).ok_or("row.malformed-or-foreign")?;
+        let es = page_ents(&rows_slice[..page_size], thread).ok_or("row.malformed-or-foreign")?;
         if let Some(reason)=es.iter().find_map(row_refusal) { return Err(reason) }
         let newest_id = es.last().map(|e| e.id.clone()); // U.Hold.newest over the whole page (a hidden thought included)
         let es: Vec<Ent> = es.into_iter().filter(|e| think_on || !(!e.msg && e.role == "thinking")).collect();
-        let backend = if bot { backend_replies_for_page(rows_slice, thread, &es, page["backendBefore"] == true) } else { Default::default() };
+        let backend = if bot { backend_replies_for_page(&rows_slice[page_size..], thread, &es, page["backendBefore"] == true) } else { Default::default() };
         let es: Vec<Ent> = es.into_iter().filter(|e| !(bot && e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id)))).collect();
         let watched_settings: std::cell::RefCell<Vec<(String, String)>> = std::cell::RefCell::new(Vec::new());
         let record_setting = |k: String| -> String {
@@ -1661,7 +1672,7 @@ pub fn thread_object_checked_with_models_defer(
             if io { blocks_had_timed_io.set(true); }
             b
         };
-        let mut entries = entries_w_with_blocks(&es, running, waiting, unread, &|id| super::window::fold_choice_with_session(params, session, id), now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
+        let mut entries = entries_w_with_blocks(&es, fold_boundary, running, waiting, unread, &|id| super::window::fold_choice_with_session(params, session, id), now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
         // Resolve sender thread titles on incoming inter-thread / delegated-task cards so the header names the thread cleanly
         let mut watched_titles: Vec<(String, String)> = Vec::new();
         for e in entries.iter_mut() {

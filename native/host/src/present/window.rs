@@ -1,6 +1,6 @@
 //! A thread page's `window` object, in Rust (src/server/thin-window `Render.window.context`, src/core/fold `Fold.roles.all`,
 //! src/core/message-context, src/core/lazy-tools), from the rows `Model::page` reads out of the index: no helper, no fold of the log.
-//! Pure: the page (32 ids + 17 lookahead rows + the counts below/above), the newest entries for an older page, the request. The answer is the
+//! Pure: the page (32 display entries plus drawer children + 17 lookahead rows + the counts below/above), the newest entries for an older page, the request. The answer is the
 //! object the helper's V returns as `window`. `None`: not ported (body pages, `bodyPages` = 1).
 use crate::model::{Page, Row};
 use serde_json::{json, Map, Value};
@@ -56,15 +56,15 @@ fn shown(es: &[E]) -> Vec<E> {
     out
 }
 // (a steer's row folds with the calls around it, as present/thread.rs `tool` has it)
-fn tool(e: &E) -> bool { !e.msg && (e.role == "tool" || e.role == "step" || (e.role == "info" && e.kind == "steer")) }
+fn tool(e: &E) -> bool { !e.msg && crate::model::fold_member(&e.role, &e.kind) }
 #[derive(Clone, Debug, PartialEq)]
 enum Role { Show, Head { id: String, open: bool }, In { open: bool } }
 /// Fold.roles.go over Fold.groups (no live run: the window is drawn for a settled page)
-fn roles(es: &[E], open: &dyn Fn(&str) -> bool) -> Vec<Role> {
+fn roles(es: &[E], boundary: Option<&str>, open: &dyn Fn(&str) -> bool) -> Vec<Role> {
     let mut out = Vec::new(); let mut i = 0;
     while i < es.len() {
         if tool(&es[i]) {
-            let mut j = i; while j < es.len() && tool(&es[j]) { j += 1 }
+            let mut j = i + 1; while j < es.len() && tool(&es[j]) && boundary != Some(es[j].id.as_str()) { j += 1 }
             let o = open(&es[i].id);
             out.push(Role::Head { id: es[i].id.clone(), open: o });
             for _ in i + 1..j { out.push(Role::In { open: o }) }
@@ -116,7 +116,6 @@ fn step_base(e: &E) -> bool {
     !e.msg && e.role == "step" && e.text.contains("\"p\":\"\"") && (e.text.contains("\"w\":\"start\"") || !e.text.contains("\"w\":"))
 }
 
-fn num(s: &str) -> u64 { s.parse().unwrap_or(0) }
 /// W.Cursor.write
 fn cursor(epoch: &str, target: &Value, query: &str, before: u64) -> String {
     format!("{{\"version\":1,\"epoch\":{},\"target\":{},\"query\":{},\"before\":\"{}\"}}", json!(epoch), target, json!(query), before)
@@ -140,38 +139,108 @@ pub fn window_in(page: &Page, ctx: &[Row], epoch: &str, before: u64, p: &Value, 
     let by: HashMap<u64, &Row> = page.rows.iter().map(|r| (r.ord, r)).collect();
     let ids = &page.ids;
     let backend = if bot { let mut rs: Vec<&Row> = page.rows.iter().collect(); rs.sort_by_key(|r| r.seq); super::thread::backend_replies(rs.into_iter().map(|r| (r.id.as_str(), r.kind == "msg", r.role.as_str(), r.text.as_str())), p["backendBefore"] == true) } else { Default::default() };
-    let ents: Vec<(u64, E)> = ids.iter().rev().filter_map(|id| by.get(&num(id)).map(|r| (r.ord, entry_hid(r, bot, &backend)))).collect(); // oldest first
+    let ents: Vec<(u64, E)> = ids.iter().rev().filter_map(|id| by.get(id).map(|r| (r.ord, entry_hid(r, bot, &backend)))).collect(); // oldest first
     let open = |id: &str| fold_choice(p, id);
     let es: Vec<E> = ents.iter().map(|(_, e)| e.clone()).filter(|e| !step_base(e)).collect();
-    let rs = context_roles(&es, spread(&es, roles(&shown(&es), &open)), &open);
+    let rs = context_roles(&es, spread(&es, roles(&shown(&es), page.fold_boundary(), &open)), &open);
     let newest_first: Vec<E> = ents.iter().rev().map(|(_, e)| e.clone()).collect();
     let context: Vec<String> = if ctx.is_empty() { latest(&newest_first) } else { latest(&ctx.iter().map(|r| entry_in(r, bot)).collect::<Vec<_>>()) };
     let messages: Vec<String> = es.iter().filter(|e| e.msg && matches!(e.role.as_str(), "user" | "assistant") && !blank(e)).map(|e| e.id.clone()).collect();
     // the counts: the rows the page holds older / newer than the window's ids, plus what the store omitted
-    let (first, last) = (ids.first().map(|s| num(s)), ids.last().map(|s| num(s)));
+    let (first, last) = (ids.first().copied(), ids.last().copied());
     let older_rows = |than: u64| page.rows.iter().filter(|r| r.ord < than).count() as u64;
     let newer_rows = |than: u64| page.rows.iter().filter(|r| r.ord > than).count() as u64;
     let remaining = last.map_or(0, |l| older_rows(l) + page.below);
     let newer = first.map_or(0, |f| newer_rows(f) + page.above);
     let has_older = last.map_or(false, |l| older_rows(l) > 0);
-    let mid = ids.get(15).or(ids.last()).map(|s| num(s)).unwrap_or(0);
+    // Overlap by half a conversation page. Never page backward one tool at a time.
+    let mid = if page.display.is_some() {
+        ents.iter().rev().filter(|(_, e)| !tool(e)).nth(15).map(|(ord, _)| *ord)
+    } else {
+        ids.get(15).copied()
+    }.or_else(|| ids.last().copied()).unwrap_or(0);
     let target = &p["target"];
     let older = if has_older { cursor(epoch, target, "", mid) } else { String::new() };
     let a = &p["anchor"];
     let anchor = if a["id"].as_str().map_or(false, |s| s.len() <= 1024) && a["offset"].as_u64().is_some() { json!({"id": a["id"], "offset": a["offset"]}) } else { json!({"id": "", "offset": 0}) };
-    let partial: Vec<Value> = ids.iter().filter_map(|id| by.get(&num(id)).copied()).filter(|r| r.kind != "msg" && blocks(&r.text).1 > 1)
+    let partial: Vec<Value> = ids.iter().filter_map(|id| by.get(id).copied()).filter(|r| r.kind != "msg" && blocks(&r.text).1 > 1)
         .map(|r| json!({"id": r.id, "version": r.ord.to_string(), "cursor": cursor(epoch, target, &format!("message:{}", r.ord), 1), "hasMore": true, "complete": false, "reason": "byte-limit"})).collect();
     let mut w = Map::new();
-    w.insert("ids".into(), json!(ids)); w.insert("anchor".into(), anchor); w.insert("older".into(), json!(older)); w.insert("olderNext".into(), json!(""));
+    w.insert("ids".into(), Value::Array(ids.iter().map(|id| Value::String(id.to_string())).collect())); w.insert("anchor".into(), anchor); w.insert("older".into(), json!(older)); w.insert("olderNext".into(), json!(""));
     w.insert("hasMore".into(), json!(has_older)); w.insert("remaining".into(), json!(remaining)); w.insert("newer".into(), json!(newer));
     w.insert("total".into(), json!(remaining + ids.len() as u64 + newer)); w.insert("partial".into(), json!(partial));
     w.insert("historyUnits".into(), json!(units(&es, &rs))); w.insert("messageIds".into(), json!(messages)); w.insert("contextMessages".into(), json!(context));
+    if let Some(d) = &page.display {
+        w.insert("remaining".into(), json!(d.remaining));
+        w.insert("newer".into(), json!(d.newer));
+        w.insert("total".into(), json!(d.total));
+    }
     Some(Value::Object(w))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{model::{DisplayCounts, Model}, store::Store};
+    #[test] fn display_page_keeps_messages_and_fold_identity_across_checkpoint_and_append() {
+        let p = crate::plat::tmp::file("model", "folds.jsonl");
+        let mut log = String::new();
+        for i in 1..=40 {
+            log.push_str(&format!(r#"{{"$":"MessagePosted","thread":"t","msg":"m{i}","role":"user","text":"hello","at":{i}}}
+"#));
+        }
+        for i in 1..=80 {
+            let (tone, kind) = match i { 2 => ("step", "design"), 3 => ("info", "steer"), _ => ("tool", "shell") };
+            log.push_str(&format!(r#"{{"$":"ActivityLogged","thread":"t","act":"a{i}","tone":"{tone}","kind":"{kind}","summary":"read","at":100}}
+"#));
+        }
+        std::fs::write(&p, log).unwrap();
+        let store = Store::open(&p).unwrap();
+        let model = Model::build(&store).unwrap();
+        let (_, initial) = model.display_snap("t", 0).pick(32);
+        assert_eq!(initial.ids.len(), 112);
+        assert_eq!(initial.ids.last(), Some(&9));
+        assert_eq!(initial.display, Some(DisplayCounts { remaining: 8, newer: 0, total: 40 }));
+        assert!(model.save(&store).unwrap());
+        let mut reopened = Model::open(&store).unwrap();
+        let line = r#"{"$":"ActivityLogged","thread":"t","act":"a81","tone":"tool","kind":"shell","summary":"read"}"#;
+        store.append(line).unwrap();
+        reopened.apply_line(121, line);
+        let (_, next) = reopened.display_snap("t", 0).pick(32);
+        assert_eq!(next.ids[1..], initial.ids);
+        assert_eq!(next.display, initial.display);
+        let (_, older) = reopened.display_snap("t", 25).pick(32);
+        assert_eq!(older.display, Some(DisplayCounts { remaining: 0, newer: 16, total: 40 }));
+        assert_eq!(older.ids.len(), 24);
+        let page = Model::hydrate_page(&store, next).unwrap();
+        let win = window(&page, &[], "epoch", 0, &json!({"target":{}})).unwrap();
+        assert_eq!(win["total"], 40);
+        assert_eq!(win["remaining"], 8);
+        assert_eq!(win["historyUnits"].as_array().unwrap().last().unwrap(), "fold:a1");
+        assert_eq!(win["messageIds"].as_array().unwrap().len(), 32);
+    }
+
+    #[test] fn an_overflowing_tool_run_keeps_a_shared_drawer_across_blocks() {
+        let p = crate::plat::tmp::file("model", "overflow.jsonl");
+        let log: Vec<_> = (1..=385).map(|i| format!(r#"{{"$":"ActivityLogged","thread":"t","act":"a{i}","tone":"tool","kind":"shell","summary":"read"}}"#)).collect();
+        let store = Store::open(&p).unwrap();
+        store.append_many(&log.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+        let mut model = Model::default();
+        for (i, line) in log.iter().enumerate() {
+            model.apply_line(i as u32 + 1, line);
+            let expected: &[&str] = match i + 1 {
+                255 => &["fold:a1","fold:a129"], 256 => &["fold:a129"],
+                257 | 383 => &["fold:a129","fold:a257"], 384 => &["fold:a257"],
+                385 => &["fold:a257","fold:a385"], _ => continue,
+            };
+            let page = Model::hydrate_page(&store, model.display_snap("t", 0).pick(32).1).unwrap();
+            let win = window(&page, &[], "epoch", 0, &json!({"target":{}})).unwrap();
+            assert_eq!(win["historyUnits"], json!(expected));
+            assert_eq!(win["total"], 0);
+            assert_eq!(win["hasMore"], i >= 255);
+        }
+    }
+
     fn fx(f: &str) -> Value { serde_json::from_str(&std::fs::read_to_string(format!("{}/../../test/hub/fixtures/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap() }
     fn row(c: &Value) -> Row {
         let s = |i: usize| c[i].as_str().unwrap_or("").to_string();
@@ -180,8 +249,8 @@ mod tests {
     #[test] fn a_steer_is_one_of_the_run_of_tool_calls_beside_it() {
         let e = |id: &str, role: &str, kind: &str| E { id: id.into(), msg: false, role: role.into(), kind: kind.into(), text: "x".into(), private: false };
         let es = [e("s1", "info", "steer"), e("t1", "tool", "shell"), e("n", "info", "antigravity")];
-        assert_eq!(roles(&es, &|_| false), vec![Role::Head { id: "s1".into(), open: false }, Role::In { open: false }, Role::Show]);
-        assert_eq!(units(&es, &roles(&es, &|_| false)), ["fold:s1", "n"]);
+        assert_eq!(roles(&es, None, &|_| false), vec![Role::Head { id: "s1".into(), open: false }, Role::In { open: false }, Role::Show]);
+        assert_eq!(units(&es, &roles(&es, None, &|_| false)), ["fold:s1", "n"]);
     }
     #[test] fn blocks_cut_at_512_bytes() {
         assert_eq!(blocks("abc"), ("abc".into(), 1));
@@ -195,7 +264,7 @@ mod tests {
         for w in wins.as_array().unwrap() {
             let th = w["thread"].as_str().unwrap();
             let pg = pages["pages"].as_array().unwrap().iter().find(|p| p["thread"] == th && p["before"] == 0).unwrap();
-            let page = Page { ids: pg["ids"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect(), below: pg["below"].as_u64().unwrap(), above: pg["above"].as_u64().unwrap(), rows: pg["rows"].as_array().unwrap().iter().map(row).collect() };
+            let page = Page { display: None, ids: pg["ids"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().parse().unwrap()).collect(), below: pg["below"].as_u64().unwrap(), above: pg["above"].as_u64().unwrap(), rows: pg["rows"].as_array().unwrap().iter().map(row).collect() };
             let got = window(&page, &[], w["epoch"].as_str().unwrap(), 0, &w["request"]).unwrap();
             for (k, want) in w["window"].as_object().unwrap() { assert_eq!(got.get(k), Some(want), "{th}: {k}"); }
             seen += 1;
@@ -208,7 +277,7 @@ mod tests {
         let report = "[Backplane] Launched thread \"Always-on hub\" (t9) completed:\n\nBub: the prep is done.\n\n**Prep**\n- `bp-hub` is up";
         let rows = vec![m(1, "u1", "user", "move the hub to the Boat"), m(2, "a1", "assistant", "On it."), m(3, "t:t9:lr-r1", "user", report),
             m(4, "n1", "system", "[Backplane] Watched work \"build\" ended: exit 0"), m(5, "a2", "assistant", "The Boat is ready; say GO.")];
-        let page = Page { ids: (1..=5).rev().map(|n| n.to_string()).collect(), below: 0, above: 0, rows };
+        let page = Page { display: None, ids: (1..=5).rev().collect(), below: 0, above: 0, rows };
         let ids = |w: &Value| w["messageIds"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect::<Vec<_>>();
         let bot = window_in(&page, &[], "e", 0, &json!({"target":{}}), true).unwrap();
         assert_eq!(ids(&bot), ["u1", "a1"], "the reply to the report is private too (Bot.backend): {bot}");

@@ -183,7 +183,7 @@ impl ThreadSnap {
         let tip = m.tip(id);
         let key = (store_path.to_path_buf(), id.to_string());
         let preview = PREVIEWS.lock().unwrap().get(&key).filter(|(t0, _)| *t0 == tip).map(|(_, p)| p.clone());
-        let preview_snap = if preview.is_none() { Some(m.thread_ents_snap(id, 0)) } else { None };
+        let preview_snap = if preview.is_none() { Some(m.preview_snap(id)) } else { None };
         Some(Self { meta: t.clone(), tip, preview, preview_snap })
     }
     pub(super) fn capture_many<'a>(store_path: &std::path::Path, m: &crate::model::Model, ids: impl IntoIterator<Item = &'a str>) -> HashMap<String, Self> {
@@ -613,8 +613,11 @@ fn ask_opened(hub: &Hub, id: &str) -> Option<Value> {
 }
 fn far_entries(f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value, bot: bool) -> Result<Value, Value> {
     let before: u64 = s(p, "before").parse().unwrap_or(0);
-    let page = f.page(th, before, limit_of(p, 40, 32)).ok_or_else(|| err("unknown thread"))?;
-    let ids: HashSet<u64> = page.ids.iter().filter_map(|i| i.parse().ok()).collect();
+    // The mirror caches display pages for the desktop, which may include
+    // extra drawer children. The raw data/1 cursor still counts each entry.
+    let limit = limit_of(p, 32, 32);
+    let page = f.page(th, before, limit).ok_or_else(|| err("unknown thread"))?;
+    let ids: HashSet<u64> = page.ids.iter().take(limit).copied().collect();
     let mut rows: Vec<&crate::model::Row> = page.rows.iter().filter(|r| ids.contains(&r.ord) && r.thread == th).collect();
     rows.sort_by_key(|r| r.ord);
     let backend = if bot { let o = oldest_ord(&page.rows); backend_of(th, &page.rows, if o > 1 { f.page(th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] }) } else { HashSet::new() };
@@ -635,7 +638,7 @@ fn backend_of(thread: &str, rows: &[crate::model::Row], older: Vec<crate::model:
 }
 /// The backend replies on the newest page of a local thread (what its chat leaves out: `present::thread::backend_replies`)
 pub async fn backend_now(hub: &Hub, th: &str) -> HashSet<String> {
-    let ents_snap = { let m = hub.model().await; m.thread_ents_snap(th, 0) };
+    let ents_snap = { let m = hub.model().await; m.data_snap(th, 0) };
     let resolved = ents_snap.resolve();
     let picks = resolved.page_picks(0, 32);
     let older_picks = picks.picks.iter().min_by_key(|e| e.ord).copied().filter(|e| e.ord > 1).map(|oldest| resolved.page_picks_before_ent(oldest, 32));
@@ -841,18 +844,18 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let (snap, ents_snap) = {
         let m = hub.model().await;
         let snap = ThreadSnap::capture(hub.store.path(), &m, th).ok_or_else(|| err("unknown thread"))?;
-        let ents_snap = m.thread_ents_snap(th, before);
+        let ents_snap = m.data_snap(th, before);
         (snap, ents_snap)
     };
     let resolved = ents_snap.resolve();
-    let picks = resolved.page_picks(before, limit_of(p, 40, 32));
+    let picks = resolved.page_picks(before, limit_of(p, 32, 32));
     let older_picks = if bot {
         picks.picks.iter().min_by_key(|e| e.ord).copied().filter(|e| e.ord > 1).map(|oldest| resolved.page_picks_before_ent(oldest, 32))
     } else { None };
     let asks = open_ask_counts(hub);
     let thread = thread_json_from_snap(hub, th, &snap, &asks);
     let page = crate::model::Model::hydrate_page(&hub.store, picks).map_err(err)?;
-    let ids: HashSet<u64> = page.ids.iter().filter_map(|i| i.parse().ok()).collect();
+    let ids: HashSet<u64> = page.ids.iter().copied().collect();
     let mut rows: Vec<&crate::model::Row> = page.rows.iter().filter(|r| ids.contains(&r.ord) && r.thread == th).collect();
     rows.sort_by_key(|r| r.ord);
     let backend = if bot {

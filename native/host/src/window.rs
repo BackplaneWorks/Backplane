@@ -36,7 +36,7 @@ mod tests {
     use super::*;
     #[test] fn the_request_file_escapes_cells_and_carries_the_counts() {
         let row = Row { seq: 5, ord: 2, id: "m\t1".into(), thread: "t1".into(), src: String::new(), kind: "msg", role: "user".into(), akind: String::new(), text: "a\nb\\c".into(), at: 9 };
-        let t = request_text("t1", "77", 0, &Page { ids: vec![], below: 3, above: 0, rows: vec![row] }, &[], &serde_json::json!({"target":{"kind":"thread","id":"t1"}}));
+        let t = request_text("t1", "77", 0, &Page { display: None, ids: vec![], below: 3, above: 0, rows: vec![row] }, &[], &serde_json::json!({"target":{"kind":"thread","id":"t1"}}));
         let mut ls = t.lines();
         assert_eq!(ls.next().unwrap(), "window\tt1\t77\t0\t3\t0\t0\t{\"target\":{\"kind\":\"thread\",\"id\":\"t1\"}}");
         assert_eq!(ls.next().unwrap(), "5\t2\tm\\t1\tt1\t\tmsg\tuser\t\ta\\nb\\\\c\t9");

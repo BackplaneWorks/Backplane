@@ -148,6 +148,7 @@ pub(crate) fn clear_window_page_cache_for_test() {
 /// The page as the presenter takes it: the thread's rows as strings (10 cells each) and the counts.
 /// Takes `pg` by value to move row Strings directly into `Value::String` without cloning 32-49 message bodies.
 fn page_json(thread: &str, before: u64, pg: crate::model::Page) -> Value {
+    let boundary = pg.fold_boundary().map(str::to_owned);
     let rows: Vec<Value> = pg.rows.into_iter().map(|r| Value::Array(vec![
         Value::String(r.seq.to_string()),
         Value::String(r.ord.to_string()),
@@ -160,7 +161,9 @@ fn page_json(thread: &str, before: u64, pg: crate::model::Page) -> Value {
         Value::String(r.text),
         Value::String(r.at.to_string()),
     ])).collect();
-    let mut m = Map::with_capacity(5);
+    let mut m = Map::with_capacity(6);
+    m.insert("pageSize".into(), json!(pg.ids.len()));
+    if let Some(id) = boundary { m.insert("foldBoundary".into(), Value::String(id)); }
     m.insert("thread".into(), Value::String(thread.to_string()));
     m.insert("before".into(), json!(before));
     m.insert("below".into(), json!(pg.below));
@@ -751,7 +754,7 @@ impl Hub {
                         (hit, None, sub_raw)
                     } else {
                         cache_key_opt = Some(wkey);
-                        (None, Some(m.thread_ents_snap(thread, before)), sub_raw)
+                        (None, Some(m.display_snap(thread, before)), sub_raw)
                     }
                 };
                 let sub_snap = match sub_raw {
@@ -773,8 +776,7 @@ impl Hub {
                     });
                 }
                 // Resolve disk slices off `model.read()`, reading `own` and `sent` at most once even on `view.page` + bot threads.
-                let resolved = ents_snap_opt.unwrap().resolve();
-                let picks = resolved.page_picks(before, 32);
+                let (resolved, picks) = ents_snap_opt.unwrap().pick(32);
                 let ctx_e = if before != 0 { Some(resolved.latest_context_ents(128)) } else { None };
                 let older_p = if bot {
                     picks.picks.iter().min_by_key(|e| e.ord).copied().map(|oldest| resolved.page_picks_before_ent(oldest, 32))

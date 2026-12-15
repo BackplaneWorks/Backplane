@@ -952,9 +952,9 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                         // a delta decode error (e.g., evicted base during rapid typing) must never drop the person's send command.
                         let action_cmds=(method=="view.action"&&r["version"]==1&&r["hub"]==v.hub&&r["generation"]==v.greeting["generation"]&&r["epoch"]==v.greeting["epoch"])
                             .then(||r["cmds"].as_array().cloned()).flatten();
-                        match delta::picture(r,&offered,revision,&v.bases,draft.as_deref()) {
+                        let pinned:std::collections::HashSet<&str>=v.offered.values().map(String::as_str).collect();
+                        match delta::picture(r,&offered,revision,|base| v.bases.for_update(&target,base,&pinned),draft.as_deref()) {
                             Ok((full,token,body))=>{
-                                let pinned:std::collections::HashSet<&str>=v.offered.values().map(String::as_str).collect();
                                 v.bases.keep_for_pinned(&target,token,body,&pinned);
                                 r=full;
                             },
@@ -1053,7 +1053,6 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     else if on_older {v.dirty=true;}
                     else if r["shown"].is_object(){
                         let _=events.send(Event::Picture(rv,timing)).await;
-                        let _ = events.send(Event::Status("Connected".into())).await; // i18n-ok: protocol status translated by trs when drawn
                     }
                 },
                 "view.control"=>{
