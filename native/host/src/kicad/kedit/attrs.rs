@@ -699,11 +699,17 @@ pub fn extract_pad_readback(
         (String, String),
         std::collections::VecDeque<Value>,
     > = std::collections::HashMap::new();
-    let mut any_deferred = false;
+    let mut deferred_refs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut deferred_anonymous = false;
 
     for entry in updated_items {
         if entry["status"]["code"].as_str() == Some("ISC_DEFERRED") {
-            any_deferred = true;
+            let dref = text3(&entry["item"]["reference_field"]);
+            if !dref.is_empty() {
+                deferred_refs.insert(dref.to_string());
+            } else {
+                deferred_anonymous = true;
+            }
             continue;
         }
         let item = &entry["item"];
@@ -782,7 +788,8 @@ pub fn extract_pad_readback(
             out.push(strip_output(act));
         } else {
             let mut row = strip_output(exp.clone());
-            if any_deferred {
+            let is_deferred = deferred_refs.contains(&r) || deferred_anonymous;
+            if is_deferred {
                 row["deferred"] = json!(true);
                 row["unconfirmed"] = json!(true);
                 warnings.push(format!(
