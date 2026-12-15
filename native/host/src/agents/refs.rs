@@ -222,9 +222,19 @@ pub fn line(w: &World, hit: &Hit, word: &str) -> String {
         _ => format!("{word} is the group chat \"{}\".", hit.name),
     }
 }
+/// Context-aware reference line for thread `sel`: when a bot/assistant thread receives a `%project` reference,
+/// tell it explicitly to work inside that project's folder or launch a thread in it rather than writing files into its own bot worktree (#2410).
+pub fn line_for(w: &World, sel: &str, hit: &Hit, word: &str) -> String {
+    let base = line(w, hit, word);
+    if hit.kind == "project" && !w.bot(sel).is_empty() {
+        format!("{base} To work in this project, put its files under that folder or use thread_launch with project \"{}\"; do not create its files in your own bot worktree.", hit.id)
+    } else {
+        base
+    }
+}
 /// The `<references>` block: the sigil references' lines, then the `&model` lines, in one block ("" when there are none).
 pub fn block(w: &World, sel: &str, text: &str, model_lines: &[String], outgoing: bool) -> String {
-    let mut ls: Vec<String> = found(w, sel, text, outgoing).iter().map(|(h, word)| line(w, h, word)).collect(); ls.extend(model_lines.iter().cloned());
+    let mut ls: Vec<String> = found(w, sel, text, outgoing).iter().map(|(h, word)| line_for(w, sel, h, word)).collect(); ls.extend(model_lines.iter().cloned());
     if ls.is_empty() { String::new() } else { format!("\n\n<references>\n{}\n</references>", ls.join("\n")) }
 }
 
@@ -397,5 +407,20 @@ mod machine_tests {
         assert!(l[0].contains("thread_launch") && l[0].contains("away now") && l[0].contains("(id p1)"), "{l:?}");
         assert!(l[1].contains("project \"p1\"") && l[2].contains("thread_read"), "{l:?}");
         assert!(super::machine_lines(&ms, "%boards alone").is_empty());
+    }
+    #[test] fn bot_thread_project_ref_warns_against_writing_into_bot_worktree() {
+        let mut w = super::World::default();
+        w.projects.insert("p1".into(), ("fan controller".into(), false));
+        w.roots.insert("p1".into(), "/home/user/Backplane/fan controller".into());
+        w.bot_of.insert("t-bot".into(), "b1".into());
+
+        let bot_blk = super::block(&w, "t-bot", "build a board in %fan-controller", &[], true);
+        assert!(bot_blk.contains("%fan-controller is the project \"fan controller\" (id p1, folder /home/user/Backplane/fan controller)."), "{bot_blk}");
+        assert!(bot_blk.contains("thread_launch with project \"p1\""), "{bot_blk}");
+        assert!(bot_blk.contains("do not create its files in your own bot worktree"), "{bot_blk}");
+
+        let regular_blk = super::block(&w, "t-regular", "see %fan-controller", &[], true);
+        assert!(regular_blk.contains("%fan-controller is the project \"fan controller\" (id p1, folder /home/user/Backplane/fan controller)."), "{regular_blk}");
+        assert!(!regular_blk.contains("bot worktree"), "{regular_blk}");
     }
 }
