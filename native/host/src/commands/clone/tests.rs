@@ -76,7 +76,7 @@ fn parent_turn() -> std::sync::MutexGuard<'static, ()> { test_parent(false) }
     let touch = |p: &str| { let f = d.join(p); std::fs::create_dir_all(f.parent().unwrap()).unwrap(); std::fs::write(f, "{}").unwrap(); };
     touch("boards/kit/kit.kicad_pro");
     assert_eq!(design(&d, "kit"), ["Found a KiCad project: boards/kit/kit.kicad_pro."]); assert!(!d.join(".backplane.json").exists());
-    touch("boards/aux/aux.kicad_pro");
+    touch("boards/extra/extra.kicad_pro"); // AUX is a reserved device name on Windows.
     let n = design(&d, "kit"); assert!(n[0].starts_with("Found 2 KiCad projects; boards/kit/kit.kicad_pro"), "{n:?}");
     let j: Value = serde_json::from_str(&std::fs::read_to_string(d.join(".backplane.json")).unwrap()).unwrap(); assert_eq!(j["project"], "boards/kit/kit.kicad_pro", "named like the repository");
     assert!(design(&d, "kit").is_empty(), "a .backplane.json there is kept");
