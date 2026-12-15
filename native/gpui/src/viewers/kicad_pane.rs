@@ -329,6 +329,31 @@ pub fn no_geometry(prev: Option<(Option<nc::R>, Option<u64>)>, at: Option<nc::R>
 /// Windows, and there only on a runtime whose pre-warm never takes the keyboard from the shown editor (`prewarm-keeps-focus`).
 pub fn idle_prewarm(windows: bool, keeps_focus: bool) -> bool { !windows || keeps_focus }
 
+/// One idle wakeup per KiCad process. A hidden pane may receive the wakeup
+/// without drawing an editor. Its next visible frame can still send the request.
+#[derive(Default)]
+struct Prewarm {
+    placed: Option<std::time::Instant>,
+    woke: bool,
+    sent: bool,
+}
+impl Prewarm {
+    fn due(&self, now: std::time::Instant) -> bool {
+        !self.sent && self.placed.is_some_and(|t| now.duration_since(t).as_secs() >= 2)
+    }
+    fn wake(&mut self, now: std::time::Instant) -> bool {
+        if self.woke || !self.due(now) { return false }
+        self.woke = true;
+        true
+    }
+    fn place(&mut self, now: std::time::Instant) -> bool {
+        self.placed.get_or_insert(now);
+        if !self.due(now) { return false }
+        self.sent = true;
+        true
+    }
+}
+
 /// Path without any file extension on its final segment (dots in parent folder names are preserved).
 pub fn path_stem(s: &str) -> &str {
     let s = s.trim_end_matches(['/', '\\']);
@@ -821,10 +846,7 @@ pub struct KicadPane {
     pub jobs: Vec<Value>,
     /// the fork's frames KiCad has shown at least once (bp.9: the client may map and unmap them itself, so a tab switch is local)
     ever_shown: Vec<u64>,
-    /// the other editors were asked pre-warmed (once per KiCad process: its pid)
-    prewarmed: Option<u64>,
-    /// when the first editor was placed over the pane (the pre-warm waits 2 s after it)
-    first_placed: Option<std::time::Instant>,
+    prewarm: Prewarm,
     /// this pane has had a KiCad frame on show (any platform; until KiCad is another process): a later info without the frame it wants is
     /// that frame closed in KiCad. Sticky: on macOS the frame's hiding reached the pane before its close, and the placement read at the
     /// close already said nothing on show, so a Cmd+W left the pane editing with no frame and Edit did nothing (lane M's Mac table)
@@ -1159,13 +1181,29 @@ const HANDOFF_PAINT: std::time::Duration = std::time::Duration::from_millis(150)
 /// A warm hand-over that never sees its frame placed (the hub slow, the frame gone) ends after this: the pane says what it waits on
 const HANDOFF_MAX: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// A dead X socket stays pollable forever. Retire its wake thread and let
+/// the pane's regular timer keep ticking.
+#[cfg(unix)]
+fn x_socket_ready(fd: i32) -> Option<bool> {
+    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: p is one writable pollfd and lives through the call.
+    let r = unsafe { libc::poll(&mut p, 1, 1000) };
+    if r < 0 {
+        return (std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted).then_some(false)
+    }
+    if p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 { return None }
+    Some(p.revents & libc::POLLIN != 0)
+}
+
 impl KicadPane {
     pub fn new(cx: &mut Context<Self>, project: String, root: String, project_id: String, open: String, hub_open: String, hub: tokio::sync::mpsc::Sender<Command>, why: ShowBy) -> Self {
         // the tick: adopt stock KiCad's new frames, read the container's frames, and give the editor the keyboard on a click over it
         // and at once when our X connection has something to read (a key KiCad hands back: the comment window opens on it with no 40 ms wait;
         // Linux: a thread waits on the connection's socket, native_child `conn_fd`)
         let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
-        let (drained_tx, drained_rx) = std::sync::mpsc::channel::<()>();
+        // Only one wake can be outstanding. Coalesce idle timer ticks instead
+        // of saving an acknowledgement every 40 ms until the next X event.
+        let (drained_tx, drained_rx) = std::sync::mpsc::sync_channel::<()>(1);
         // the tick holds a sender: with no wake thread (Windows; Linux with no X socket or BACKPLANE_KICAD_NO_XWAKE) recv() then waits
         // instead of failing at once, which spun the tick on the UI thread and starved every timer (e2e drivers stalled on Windows)
         let hold_tx = wake_tx.clone();
@@ -1174,13 +1212,11 @@ impl KicadPane {
         #[cfg(unix)]
         if let Some(fd) = nc::conn_fd().filter(|_| std::env::var_os("BACKPLANE_KICAD_NO_XWAKE").is_none()) {
             std::thread::spawn(move || loop {
-                let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-                let r = unsafe { libc::poll(&mut p, 1, 1000) };
+                let Some(ready) = x_socket_ready(fd) else { break };
                 if wake_tx.is_closed() { break }
                 // the socket is read here (nc::pump), so it is empty again after: only an event for the pane wakes the tick, and other X noise
                 // never spins it (a wake per readable socket the tick did not read kept the main thread busy for seconds: every lane's stall)
-                if r > 0 && nc::pump() { while drained_rx.try_recv().is_ok() {} let _ = wake_tx.try_send(()); let _ = drained_rx.recv_timeout(std::time::Duration::from_millis(40)); }
-                else if r < 0 { std::thread::sleep(std::time::Duration::from_millis(40)); }
+                if ready && nc::pump() { while drained_rx.try_recv().is_ok() {} let _ = wake_tx.try_send(()); let _ = drained_rx.recv_timeout(std::time::Duration::from_millis(40)); }
             });
         }
         // one 40 ms timer at a time, kept across wakes (a new timer per pass was a queued entry each in gpui's timer thread: a loop that never
@@ -1192,10 +1228,10 @@ impl KicadPane {
             if !woke { timer = Box::pin(cx.background_executor().timer(std::time::Duration::from_millis(40))); }
             if weak.update(cx, |this, cx| this.tick(cx)).is_err() { break }
             last = std::time::Instant::now();
-            let _ = drained_tx.send(());
+            let _ = drained_tx.try_send(());
         } }).detach();
         KicadPane { born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
-            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarmed: None, first_placed: None, shown_once: false, at_px: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), was_dialog: false, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
+            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), was_dialog: false, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
     pub fn edit_again(&mut self, cx: &mut Context<Self>) {
@@ -1279,6 +1315,10 @@ impl KicadPane {
             self.remote_info = info["remote"].clone();
         }
         if info == self.info { return }
+        if info["pid"] != self.info["pid"] {
+            self.prewarm = Prewarm::default();
+            self.prewarm_guard = None;
+        }
         // waiting on a KiCad that is closing: its own pictures change nothing here; once it is gone (stopped, failed, another process)
         // the pane attaches again, and the hub starts a fresh one
         // a Close of the hub's or an agent's that this pane had overtaken ended its KiCad (the hub's `reopen`): on show, the pane opens
@@ -1301,8 +1341,8 @@ impl KicadPane {
         }
         // (only a frame this pane has shown: a new pane, Edit pressed again, starts from the hub's last word, which may still list the
         // frame closed before it and not yet the one KiCad opens anew)
-        // (macOS: KiCad places its own frames, nothing is mapped locally and first_placed stays unset; a frame on show is the mark there)
-        let closed = closed_frame(&self.info, &info, self.wanted_kind()).filter(|_| self.first_placed.is_some() || self.shown_once || self.placed.as_ref().is_some_and(|p| p.1.is_some())).map(|k| { let next = after_close(&k, frame_for(&self.open), &info); (k, next) });
+        // (macOS: KiCad places its own frames, nothing is mapped locally and the pre-warm timer stays unset; a frame on show is the mark there)
+        let closed = closed_frame(&self.info, &info, self.wanted_kind()).filter(|_| self.prewarm.placed.is_some() || self.shown_once || self.placed.as_ref().is_some_and(|p| p.1.is_some())).map(|k| { let next = after_close(&k, frame_for(&self.open), &info); (k, next) });
         let kicad_closed = person_closed_kicad(&self.info, &info);
         let was_tab = self.tab(); let mut cause = String::from("hub info"); // i18n-ok: a debug log cause (BACKPLANE_KICAD_DEBUG)
         if info["pid"] != self.info["pid"] { self.ever_shown.clear(); self.shown_once = false; }
@@ -1741,7 +1781,7 @@ impl KicadPane {
         // the pre-warm's 2 s are up: a frame drawn now sends it (after_frame), even when nothing else redraws the window
         // (not where the pre-warm waits for a placement: a redraw every tick would ask nothing and only cost frames)
         let idle_ok = idle_prewarm(cfg!(windows), self.info["embed_caps"].as_array().map(|a| a.iter().any(|c| c == "prewarm-keeps-focus")).unwrap_or(false));
-        if let (Some(t), Some(pid), true) = (self.first_placed, self.info["pid"].as_u64(), idle_ok) { if self.prewarmed != Some(pid) && t.elapsed() >= std::time::Duration::from_secs(2) { cx.notify(); } }
+        if idle_ok && on && self.prewarm.wake(std::time::Instant::now()) { cx.notify(); }
         let Some(c) = self.container else { return };
         if let Some(pid) = self.info["pid"].as_u64().filter(|p| *p > 0) {
             if self.info["mode"] == "fork" {
@@ -2047,6 +2087,8 @@ impl KicadPane {
     pub fn wait_close(&mut self, pid: u64, cx: &mut Context<Self>) {
         eprintln!("GPUI_LOG {}", json!({"kicad_attach_closing": pid, "project": self.project}));
         self.closing_pid = Some(pid);
+        self.prewarm = Prewarm::default();
+        self.prewarm_guard = None;
         self.info = json!({"state": "closing", "project": self.info["project"].as_str().unwrap_or(&self.project), "mode": self.info["mode"]});
         self.pending_show = None; self.placed = None; self.last_show = None;
         cx.notify();
@@ -2125,19 +2167,16 @@ impl KicadPane {
         // 350-476 ms on every open when it ran by itself (Carbon's idle_trace, 20/20 on c7fc906203): there it waits for the next placement, as
         // before 46343fe7e (a tab switch, a resize), where the F5 guard covers the hand-in
         let idle_ok = idle_prewarm(cfg!(windows), self.info["embed_caps"].as_array().map(|a| a.iter().any(|c| c == "prewarm-keeps-focus")).unwrap_or(false));
-        let replace = self.placed.as_ref() != Some(&(at, show, over.clone()));
-        if let (true, Some(p), Some(_), Some(pid), true) = (local, at, show, self.info["pid"].as_u64(), idle_ok || replace) {
-            let since = *self.first_placed.get_or_insert_with(std::time::Instant::now);
-            if self.prewarmed != Some(pid) && since.elapsed() >= std::time::Duration::from_secs(2) {
-                self.prewarmed = Some(pid);
+        let replace = !self.placed.as_ref().is_some_and(|(r, w, holes)| *r == at && *w == show && *holes == over);
+        if let (true, Some(p), Some(_), Some(_), true) = (local, at, show, self.info["pid"].as_u64(), idle_ok || replace) {
+            if self.prewarm.place(std::time::Instant::now()) {
                 let have: Vec<&str> = self.frames.iter().map(|f| f.kind).collect();
                 self.rpc("editor.kicad.prewarm", json!({"project": self.project, "width": p.w, "height": p.h, "active": self.wanted_kind(), "have": have}));
                 if cfg!(windows) { self.prewarm_guard = Some((std::time::Instant::now(), None, 0)); self.unexplained_reposted = false; }
             }
         }
         let prev_show = self.placed.as_ref().and_then(|(_, s, _)| *s);
-        let key = (at, show, over.clone());
-        if self.placed.as_ref() == Some(&key) {
+        if !replace {
             if let (Some(at), Some(show)) = (at, show) { nc::sync_root(c, at, show, &mut self.last_root); }
             return;
         }
@@ -2208,7 +2247,7 @@ impl KicadPane {
             }
         }
         match at { Some(p) if !over.is_empty() => nc::holes(c, Some(&nc::cut(p, &over))), _ => nc::holes(c, None) }
-        if key.1.is_some() { self.shown_once = true; }
+        if show.is_some() { self.shown_once = true; }
         self.last_show = decision.next_last_show;
         self.placed = Some((at, decision.placed_show, over));
     }
@@ -3392,6 +3431,38 @@ mod tests {
         assert!(!super::no_kicad(&json!({"state": "ready", "reason": "KiCad was not found"})), "only a failed start");
         // the words: the row above after the person's Edit, Edit otherwise (an agent's show, an automatic attach, a tile restore)
         assert_ne!(super::no_kicad_words(true), super::no_kicad_words(false));
+    }
+    #[cfg(unix)]
+    #[test] fn x_wake_thread_stops_on_hangup_even_with_unread_data() {
+        use std::{io::Write, os::{fd::AsRawFd, unix::net::UnixStream}};
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"x").unwrap();
+        assert_eq!(super::x_socket_ready(reader.as_raw_fd()), Some(true));
+        drop(writer);
+        assert_eq!(super::x_socket_ready(reader.as_raw_fd()), None);
+    }
+    #[test] fn prewarm_wakes_once_even_if_the_editor_disappears_before_draw() {
+        let mut warm = super::Prewarm::default();
+        let t = std::time::Instant::now();
+        let later = |ms| t + std::time::Duration::from_millis(ms);
+        assert!(!warm.wake(t));
+        assert!(!warm.place(t));
+        assert!(!warm.wake(later(1999)));
+        assert!(warm.wake(later(2000)));
+        for ms in 2001..3000 { assert!(!warm.wake(later(ms))); }
+        assert!(warm.place(later(3000)), "visible again");
+        assert!(!warm.place(later(4000)));
+        assert!(!warm.wake(later(5000)));
+    }
+    #[test] fn prewarm_visible_frame_can_beat_the_idle_tick() {
+        let mut warm = super::Prewarm::default();
+        let t = std::time::Instant::now();
+        assert!(!warm.place(t));
+        let due = t + std::time::Duration::from_secs(2);
+        assert!(warm.place(due));
+        assert!(!warm.wake(due));
+        warm = super::Prewarm::default();
+        assert!(!warm.place(due), "a restarted editor needs its own delay");
     }
     #[test] fn idle_prewarm_waits_on_windows_without_prewarm_keeps_focus() {
         assert!(super::idle_prewarm(false, false), "Linux: the pre-warm starts by itself");
