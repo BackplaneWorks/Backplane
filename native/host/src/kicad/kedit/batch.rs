@@ -1310,6 +1310,86 @@ pub fn prepare_place_footprint_batch(
     Ok((out, any_post))
 }
 
+/// Non-transactional op verbs that apply outside `BeginCommit`/`EndCommit` and are NOT undone by `CMA_DROP`.
+pub fn is_nontransactional_verb(v: &str) -> bool {
+    matches!(
+        v,
+        "netclass"
+            | "rule"
+            | "refill"
+            | "reload_library"
+            | "import_netlist"
+            | "page_settings"
+            | "title_block"
+            | "revert"
+            | "close"
+            | "ipc"
+    )
+}
+
+/// Outcome of rolling back committed `place_footprint` items when post-placement `UpdateItems` fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RollbackReport {
+    /// KIIDs confirmed removed (`IDS_OK`).
+    pub deleted: Vec<String>,
+    /// KIIDs whose removal was deferred (`IDS_DEFERRED`) or unconfirmed / failed (may still exist on the board).
+    pub retained_or_uncertain: Vec<String>,
+    /// Step-level failures during rollback (`CMA_DROP`, `BeginCommit`, `DeleteItems`, `EndCommit`).
+    pub errors: Vec<String>,
+}
+
+impl RollbackReport {
+    pub fn is_clean(&self) -> bool {
+        self.retained_or_uncertain.is_empty() && self.errors.is_empty()
+    }
+}
+
+/// Verify a `DeleteItems` reply during rollback: only `IDS_OK` confirms an item was removed.
+/// `IDS_DEFERRED`, missing entries, or any other status leave the KIID in `retained_or_uncertain`.
+pub fn check_rollback_delete(r: &Value, expected_ids: &[String]) -> RollbackReport {
+    let mut rep = RollbackReport {
+        deleted: vec![],
+        retained_or_uncertain: vec![],
+        errors: vec![],
+    };
+    let Some(items) = r["deleted_items"].as_array() else {
+        rep.retained_or_uncertain = expected_ids.to_vec();
+        rep.errors
+            .push("DeleteItems returned no deleted_items confirmation".into());
+        return rep;
+    };
+    let mut seen = std::collections::HashSet::new();
+    for d in items {
+        let id = d["id"]["value"].as_str().unwrap_or("").to_string();
+        let status = d["status"].as_str().unwrap_or("");
+        if !id.is_empty() {
+            seen.insert(id.clone());
+        }
+        if status == "IDS_OK" {
+            if !id.is_empty() {
+                rep.deleted.push(id);
+            }
+        } else {
+            if !id.is_empty() {
+                rep.retained_or_uncertain.push(id.clone());
+            }
+            rep.errors.push(format!(
+                "rollback delete {} returned {}",
+                if id.is_empty() { "<unknown>" } else { &id },
+                if status.is_empty() { "<empty status>" } else { status }
+            ));
+        }
+    }
+    for exp in expected_ids {
+        if !seen.contains(exp) {
+            rep.retained_or_uncertain.push(exp.clone());
+            rep.errors
+                .push(format!("rollback delete omitted confirmation for {exp}"));
+        }
+    }
+    rep
+}
+
 /// How an earlier commit split occurred in `Run`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SplitState {
@@ -1318,7 +1398,9 @@ pub enum SplitState {
     /// Op `s` (1-indexed) called `settle`: changes strictly before op `s` (`1..s`) were committed.
     BeforeOp(usize),
     /// Op `s` (1-indexed) was an `add` that committed new sheets (and everything before op `s`).
-    SheetsInOp(usize),
+    /// `only_sheets` is true only when op `s` contained no non-sheet items (so op `s` itself is
+    /// fully committed); when false, op `s`'s non-sheet items remain uncommitted until a later settle.
+    SheetsInOp { op: usize, only_sheets: bool },
     /// Op `s` (1-indexed) fully committed itself and everything before it (e.g. `place_footprint`
     /// with post-placement `UpdateItems`).
     ThroughOp(usize),
@@ -1336,23 +1418,32 @@ pub struct SplitReport {
     /// Whether the committed prefix was saved to disk (`Some(true)` saved, `Some(false)` not saved / save failed).
     pub saved: Option<bool>,
     /// Resumable list of ops that were dropped and can be re-sent as `ops` (after fixing the failing op).
+    /// Already-applied non-transactional ops before `failed_op` are excluded so replay does not duplicate them.
     pub dropped_ops: Vec<Value>,
     /// 1-indexed original op positions corresponding to each entry in `dropped_ops`.
     pub dropped_op_indices: Vec<usize>,
     /// Non-transactional ops that ran before the failure and were not undone.
     pub already_applied: Vec<String>,
     /// Set to `Some(op_num)` when op `op_num` had its new `{sheet: ...}` items committed, while its
-    /// non-sheet items were dropped (and retained in `dropped_ops[0]` with `{sheet: ...}` stripped).
+    /// non-sheet items were dropped (and retained in `dropped_ops` with `{sheet: ...}` stripped).
     pub partial_sheets_op: Option<usize>,
+    /// True when rollback or commit-end status was ambiguous; callers must inspect the document
+    /// instead of blindly replaying `dropped_ops`.
+    pub replay_unsafe: bool,
+    /// KIIDs that may remain in the document after a failed or deferred rollback.
+    pub retained_ids: Vec<String>,
 }
 
 /// Error returned by `run_with_timeouts_err`, pairing the human-readable error message with an
-/// optional structured [`SplitReport`] and partial results from committed ops.
+/// optional structured [`SplitReport`], retained/uncertain KIIDs (if rollback was incomplete),
+/// and partial results from committed ops.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunError {
     pub message: String,
     pub split: Option<SplitReport>,
     pub partial_results: Vec<Value>,
+    pub retained_ids: Vec<String>,
+    pub replay_unsafe: bool,
 }
 
 impl RunError {
@@ -1361,6 +1452,18 @@ impl RunError {
             message,
             split: None,
             partial_results: vec![],
+            retained_ids: vec![],
+            replay_unsafe: false,
+        }
+    }
+
+    pub fn ambiguous(message: String, retained_ids: Vec<String>) -> Self {
+        Self {
+            message,
+            split: None,
+            partial_results: vec![],
+            retained_ids,
+            replay_unsafe: true,
         }
     }
 
@@ -1369,14 +1472,27 @@ impl RunError {
         let Some(obj) = out.as_object_mut() else {
             return;
         };
+        if !self.retained_ids.is_empty() {
+            obj.insert("retained_ids".into(), json!(self.retained_ids));
+        }
+        if self.replay_unsafe {
+            obj.insert("replay_unsafe".into(), json!(true));
+        }
         if let Some(ref s) = self.split {
             obj.insert("committed_through".into(), json!(s.committed_through));
             obj.insert("failed_op".into(), json!(s.failed_op));
             if let Some(saved) = s.saved {
                 obj.insert("committed_saved".into(), json!(saved));
             }
-            obj.insert("dropped_ops".into(), json!(s.dropped_ops));
-            obj.insert("dropped_op_indices".into(), json!(s.dropped_op_indices));
+            if !s.replay_unsafe {
+                obj.insert("dropped_ops".into(), json!(s.dropped_ops));
+                obj.insert("dropped_op_indices".into(), json!(s.dropped_op_indices));
+            } else {
+                obj.insert("replay_unsafe".into(), json!(true));
+            }
+            if !s.retained_ids.is_empty() && !obj.contains_key("retained_ids") {
+                obj.insert("retained_ids".into(), json!(s.retained_ids));
+            }
             if !s.already_applied.is_empty() {
                 obj.insert("already_applied".into(), json!(s.already_applied));
             }
@@ -1413,6 +1529,21 @@ fn strip_sheet_items(op: &Value) -> Option<Value> {
     }
 }
 
+/// Collect dropped ops starting from 0-indexed `from_idx`, filtering out non-transactional ops
+/// at indices `< failed_idx` that already applied and were NOT undone by `CMA_DROP`.
+fn collect_dropped_ops(ops: &[Value], from_idx: usize, failed_idx: usize) -> (Vec<Value>, Vec<usize>) {
+    let mut dropped_ops = vec![];
+    let mut dropped_op_indices = vec![];
+    for (k, op) in ops.iter().enumerate().skip(from_idx) {
+        if k < failed_idx && is_nontransactional_verb(verb(op)) {
+            continue;
+        }
+        dropped_ops.push(op.clone());
+        dropped_op_indices.push(k + 1);
+    }
+    (dropped_ops, dropped_op_indices)
+}
+
 /// Build the structured [`SplitReport`] for a failure at 0-indexed `failed_idx` when `state != SplitState::None`.
 pub fn build_split_report(
     ops: &[Value],
@@ -1428,8 +1559,8 @@ pub fn build_split_report(
         SplitState::None => None,
         SplitState::BeforeOp(split_op) => {
             let committed_through = split_op.saturating_sub(1);
-            let dropped_ops = ops[committed_through..].to_vec();
-            let dropped_op_indices = (committed_through + 1..=ops.len()).collect();
+            let (dropped_ops, dropped_op_indices) =
+                collect_dropped_ops(ops, committed_through, failed_idx);
             Some(SplitReport {
                 committed_through,
                 failed_op,
@@ -1439,12 +1570,14 @@ pub fn build_split_report(
                 dropped_op_indices,
                 already_applied,
                 partial_sheets_op: None,
+                replay_unsafe: false,
+                retained_ids: vec![],
             })
         }
         SplitState::ThroughOp(split_op) => {
             let committed_through = split_op.min(failed_idx);
-            let dropped_ops = ops[committed_through..].to_vec();
-            let dropped_op_indices = (committed_through + 1..=ops.len()).collect();
+            let (dropped_ops, dropped_op_indices) =
+                collect_dropped_ops(ops, committed_through, failed_idx);
             Some(SplitReport {
                 committed_through,
                 failed_op,
@@ -1454,11 +1587,15 @@ pub fn build_split_report(
                 dropped_op_indices,
                 already_applied,
                 partial_sheets_op: None,
+                replay_unsafe: false,
+                retained_ids: vec![],
             })
         }
-        SplitState::SheetsInOp(split_op) => {
+        SplitState::SheetsInOp { op: split_op, only_sheets } => {
             let split_idx = split_op.saturating_sub(1);
-            if failed_idx == split_idx {
+            if failed_idx == split_idx || !only_sheets {
+                // Either failed inside `split_op`, or `split_op` also had non-sheet additions that
+                // were left in an open commit and dropped when a later op failed with no settle in between!
                 let committed_through = split_idx;
                 let mut dropped_ops = vec![];
                 let mut dropped_op_indices = vec![];
@@ -1466,10 +1603,9 @@ pub fn build_split_report(
                     dropped_ops.push(cleaned);
                     dropped_op_indices.push(split_op);
                 }
-                for (k, op) in ops.iter().enumerate().skip(split_op) {
-                    dropped_ops.push(op.clone());
-                    dropped_op_indices.push(k + 1);
-                }
+                let (tail_ops, tail_idx) = collect_dropped_ops(ops, split_op, failed_idx);
+                dropped_ops.extend(tail_ops);
+                dropped_op_indices.extend(tail_idx);
                 Some(SplitReport {
                     committed_through,
                     failed_op,
@@ -1479,11 +1615,14 @@ pub fn build_split_report(
                     dropped_op_indices,
                     already_applied,
                     partial_sheets_op: Some(split_op),
+                    replay_unsafe: false,
+                    retained_ids: vec![],
                 })
             } else {
+                // `split_op` contained ONLY sheets and completed cleanly before a later op failed.
                 let committed_through = split_op;
-                let dropped_ops = ops[committed_through..].to_vec();
-                let dropped_op_indices = (committed_through + 1..=ops.len()).collect();
+                let (dropped_ops, dropped_op_indices) =
+                    collect_dropped_ops(ops, committed_through, failed_idx);
                 Some(SplitReport {
                     committed_through,
                     failed_op,
@@ -1493,6 +1632,8 @@ pub fn build_split_report(
                     dropped_op_indices,
                     already_applied,
                     partial_sheets_op: None,
+                    replay_unsafe: false,
+                    retained_ids: vec![],
                 })
             }
         }
@@ -1717,12 +1858,76 @@ mod tests {
             json!({"add": [{"sheet": {"name": "PSU", "file": "psu.kicad_sch", "at": [10, 10]}}, {"wire": [[0, 0], [5, 0]]}]}),
             json!({"set": "R1", "value": "10k"}),
         ];
-        let rep2 = build_split_report(&mixed, 0, SplitState::SheetsInOp(1), Some(true), vec![]).unwrap();
+        let rep2 = build_split_report(
+            &mixed,
+            0,
+            SplitState::SheetsInOp { op: 1, only_sheets: false },
+            Some(true),
+            vec![],
+        )
+        .unwrap();
         assert_eq!(rep2.committed_through, 0);
         assert_eq!(rep2.partial_sheets_op, Some(1));
         assert_eq!(rep2.dropped_op_indices, vec![1, 2]);
         assert_eq!(rep2.dropped_ops[0], json!({"add": [{"wire": [[0, 0], [5, 0]]}]}));
         assert_eq!(rep2.dropped_ops[1], mixed[1]);
+
+        // Mixed sheet+wire in op 1, then op 2 fails with NO settle in between -> op 1's uncommitted
+        // wire is still preserved in dropped_ops[0] (sheets stripped)!
+        let rep2b = build_split_report(
+            &mixed,
+            1,
+            SplitState::SheetsInOp { op: 1, only_sheets: false },
+            Some(true),
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(rep2b.committed_through, 0);
+        assert_eq!(rep2b.partial_sheets_op, Some(1));
+        assert_eq!(rep2b.dropped_op_indices, vec![1, 2]);
+        assert_eq!(rep2b.dropped_ops[0], json!({"add": [{"wire": [[0, 0], [5, 0]]}]}));
+        assert_eq!(rep2b.dropped_ops[1], mixed[1]);
+
+        // Pure sheet-only op 1, then op 2 fails -> committed_through == 1, dropped_ops == [op2]
+        let sheet_only = vec![
+            json!({"add": [{"sheet": {"name": "PSU", "file": "psu.kicad_sch", "at": [10, 10]}}]}),
+            json!({"set": "R1", "value": "10k"}),
+        ];
+        let rep2c = build_split_report(
+            &sheet_only,
+            1,
+            SplitState::SheetsInOp { op: 1, only_sheets: true },
+            Some(true),
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(rep2c.committed_through, 1);
+        assert_eq!(rep2c.partial_sheets_op, None);
+        assert_eq!(rep2c.dropped_op_indices, vec![2]);
+        assert_eq!(rep2c.dropped_ops, vec![sheet_only[1].clone()]);
+
+        // Non-transactional ops already applied before `failed_idx` are filtered out of `dropped_ops`!
+        let with_nontx = vec![
+            json!({"move": "R1", "by": [1, 0]}),
+            json!({"find": "footprint"}),
+            json!({"netclass": {"name": "PWR", "clearance": 0.3}}),
+            json!({"set": "Q99", "value": "1k"}),
+            json!({"netclass": {"name": "RF", "clearance": 0.2}}),
+        ];
+        let rep_ntx = build_split_report(
+            &with_nontx,
+            3,
+            SplitState::BeforeOp(2),
+            Some(true),
+            vec!["netclass".into()],
+        )
+        .unwrap();
+        assert_eq!(rep_ntx.committed_through, 1);
+        // Op 3 (`netclass`, index 2 < failed_idx 3) is excluded because it already applied,
+        // while op 5 (`netclass`, index 4 > failed_idx 3) has NOT run yet and stays in dropped_ops!
+        assert_eq!(rep_ntx.dropped_op_indices, vec![2, 4, 5]);
+        assert_eq!(rep_ntx.dropped_ops.len(), 3);
+        assert_eq!(rep_ntx.dropped_ops[2]["netclass"]["name"], json!("RF"));
 
         // Inclusive commit through op 2 (e.g. place_footprint with ref/value), failed at op 3
         let rep3 = build_split_report(
@@ -1737,6 +1942,24 @@ mod tests {
         assert_eq!(rep3.dropped_op_indices, vec![3, 4]);
         assert_eq!(rep3.dropped_ops, ops[2..].to_vec());
         assert_eq!(rep3.already_applied, vec!["import_netlist"]);
+    }
+
+    #[test]
+    fn check_rollback_delete_flags_deferred_and_missing_ids() {
+        let ok = check_rollback_delete(
+            &json!({"deleted_items": [{"id": {"value": "fp-1"}, "status": "IDS_OK"}]}),
+            &["fp-1".into()],
+        );
+        assert!(ok.is_clean());
+        assert_eq!(ok.deleted, vec!["fp-1"]);
+
+        let def = check_rollback_delete(
+            &json!({"deleted_items": [{"id": {"value": "fp-1"}, "status": "IDS_DEFERRED"}]}),
+            &["fp-1".into(), "fp-2".into()],
+        );
+        assert!(!def.is_clean());
+        assert_eq!(def.retained_or_uncertain, vec!["fp-1", "fp-2"]);
+        assert_eq!(def.errors.len(), 2);
     }
 
     #[test]
