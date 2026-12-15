@@ -86,26 +86,53 @@ fn share_kicad_dir(runtime_root: &Path) -> Option<PathBuf> {
 }
 
 fn expand_vars(raw: &str, vars: &HashMap<String, String>) -> String {
-    let mut out = raw.to_string();
+    let mut cur = raw.to_string();
     for _ in 0..8 {
-        let Some(i) = out.find("${") else { break };
-        let Some(rel_j) = out[i + 2..].find('}') else { break };
-        let j = i + 2 + rel_j;
-        let name = &out[i + 2..j];
-        let val = vars
-            .get(name)
-            .cloned()
-            .or_else(|| std::env::var(name).ok())
-            .unwrap_or_default();
-        if val.is_empty() {
-            // Avoid infinite loop on unknown variable: leave as-is and stop expanding this one
-            let prefix = out[..j + 1].to_string();
-            let rest = expand_vars(&out[j + 1..], vars);
-            return format!("{prefix}{rest}");
+        let mut out = String::with_capacity(cur.len());
+        let mut rest = cur.as_str();
+        let mut changed = false;
+        while let Some(i) = rest.find("${") {
+            out.push_str(&rest[..i]);
+            let after = &rest[i + 2..];
+            let Some(j) = after.find('}') else {
+                out.push_str(&rest[i..]);
+                rest = "";
+                break;
+            };
+            let name = &after[..j];
+            if let Some(val) = vars.get(name).filter(|v| !v.is_empty()) {
+                out.push_str(val);
+                changed = true;
+            } else {
+                // Unknown or non-allowlisted variable: keep literal text and advance past `}`
+                out.push_str(&rest[i..i + 2 + j + 1]);
+            }
+            rest = &after[j + 1..];
         }
-        out.replace_range(i..=j, &val);
+        out.push_str(rest);
+        if !changed {
+            return out;
+        }
+        cur = out;
     }
-    out
+    cur
+}
+
+fn validate_item_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name == "."
+        || name == ".."
+    {
+        return Err(format!("invalid library item name `{name}`"));
+    }
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(()),
+        _ => Err(format!("invalid library item name `{name}`")),
+    }
 }
 
 fn build_vars(project_dir: Option<&Path>, runtime_root: Option<&Path>) -> HashMap<String, String> {
@@ -469,6 +496,7 @@ impl LibIndex {
     }
 
     fn inspect_footprint(&self, lib: &str, name: &str) -> Result<Value, String> {
+        validate_item_name(name)?;
         let entry = self
             .find_fp_entry(lib)
             .ok_or_else(|| format!("footprint library `{lib}` not found in project or global fp-lib-table"))?;
@@ -842,6 +870,9 @@ fn load_symbol_from_entry(entry: &LibEntry, name: &str, depth: u32) -> Result<(P
     if depth > 8 {
         return Err(format!("symbol `{}:{name}` exceeds extends inheritance depth", entry.nickname));
     }
+    if entry.path.is_dir() {
+        validate_item_name(name)?;
+    }
     let file_path = if entry.path.is_dir() {
         entry.path.join(format!("{name}.kicad_sym"))
     } else {
@@ -867,6 +898,9 @@ fn load_symbol_from_entry(entry: &LibEntry, name: &str, depth: u32) -> Result<(P
     };
     if !sym.extends.is_empty() {
         let parent_name = std::mem::take(&mut sym.extends);
+        if entry.path.is_dir() {
+            validate_item_name(&parent_name)?;
+        }
         let parent = match sib_parent {
             Some(p) => p,
             None => load_symbol_from_entry(entry, &parent_name, depth + 1)?.0,
@@ -1373,5 +1407,24 @@ mod tests {
         // Empty search lists available libraries
         let libs = idx.search(&json!({})).unwrap();
         assert!(libs["libraries"].as_array().unwrap().len() >= 3);
+    }
+
+    #[test]
+    fn expand_vars_never_reads_arbitrary_env_and_rejects_path_traversal() {
+        // Arbitrary env vars (like PATH or HOME) must NOT be expanded
+        let vars = HashMap::new();
+        assert_eq!(expand_vars("${PATH}/secret.step", &vars), "${PATH}/secret.step");
+        assert_eq!(expand_vars("${UNKNOWN_A}/${UNKNOWN_B}/x", &vars), "${UNKNOWN_A}/${UNKNOWN_B}/x");
+
+        // Path traversal / separators in item names are rejected
+        assert!(validate_item_name("R_0402_1005Metric").is_ok());
+        assert!(validate_item_name("../secret").is_err());
+        assert!(validate_item_name("a/b").is_err());
+        assert!(validate_item_name(r"a\b").is_err());
+        assert!(validate_item_name("/etc/passwd").is_err());
+        assert!(validate_item_name("..").is_err());
+
+        let (_t, idx) = make_fixture();
+        assert!(idx.inspect(&json!({"footprint": "Resistor_SMD:../secret"}), true).is_err());
     }
 }

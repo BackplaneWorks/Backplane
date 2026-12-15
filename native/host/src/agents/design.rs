@@ -196,7 +196,9 @@ impl Agents {
                 return Ok(d);
             }
         }
-        Ok(self.kicad_call(thread, path, "kiapi.common.commands.OpenDocument", json!({"type": kind, "path": path})).await?["message"]["document"].clone())
+        let doc = self.kicad_call(thread, path, "kiapi.common.commands.OpenDocument", json!({"type": kind, "path": path})).await?["message"]["document"].clone();
+        match_open_document(std::slice::from_ref(&doc), path, kind)
+            .ok_or_else(|| format!("OpenDocument for {path} returned a different document ({})", doc["board_filename"].as_str().unwrap_or("unnamed")))
     }
     /// The MCP tool `kicad_edit` (kicad/kedit.rs): a whole edit in one call, each of its commands through [`Self::kicad_call`].
     pub async fn tool_kicad_edit(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
@@ -779,29 +781,29 @@ pub fn match_open_document(docs: &[Value], path: &str, kind: &str) -> Option<Val
     if !is_pcb {
         return docs.first().cloned();
     }
-    let base_of = |p: &str| -> &str {
+    fn base_of(p: &str) -> &str {
         p.trim_end_matches(['/', '\\'])
             .rsplit(['/', '\\'])
             .next()
             .unwrap_or("")
-    };
-    let dir_of = |p: &str| -> &str {
+    }
+    fn dir_of(p: &str) -> &str {
         let trimmed = p.trim_end_matches(['/', '\\']);
         match trimmed.rfind(['/', '\\']) {
             Some(0) => "/",
             Some(i) => trimmed[..i].trim_end_matches(['/', '\\']),
             None => "",
         }
-    };
+    }
     let want_file = base_of(path);
     if want_file.is_empty() {
-        return docs.first().cloned();
+        return (docs.len() == 1).then(|| docs[0].clone());
     }
     let any_named = docs
         .iter()
         .any(|d| d["board_filename"].as_str().is_some_and(|s| !s.is_empty()));
     if !any_named {
-        return docs.first().cloned();
+        return (docs.len() == 1).then(|| docs[0].clone());
     }
     let norm_dir = |p: &str| -> String {
         p.replace('\\', "/").trim_end_matches('/').to_string()
@@ -816,8 +818,12 @@ pub fn match_open_document(docs: &[Value], path: &str, kind: &str) -> Option<Val
             continue;
         }
         let proj_dir = norm_dir(d["project"]["path"].as_str().unwrap_or(""));
-        if !want_dir.is_empty() && !proj_dir.is_empty() && proj_dir == want_dir {
-            return Some(d.clone());
+        if !want_dir.is_empty() && !proj_dir.is_empty() {
+            if proj_dir == want_dir {
+                return Some(d.clone());
+            }
+            // Explicit directory conflict: never match a board from a different folder
+            continue;
         }
         if name_match.is_none() {
             name_match = Some(d);
@@ -863,7 +869,7 @@ mod match_doc_tests {
     }
 
     #[test]
-    fn prefers_matching_project_dir_when_filenames_collide() {
+    fn rejects_conflicting_project_dir_and_ambiguous_unnamed_docs() {
         let a = json!({
             "type": "DOCTYPE_PCB",
             "board_filename": "board.kicad_pcb",
@@ -877,6 +883,22 @@ mod match_doc_tests {
         assert_eq!(
             match_open_document(&[a.clone(), b.clone()], "/work/b/board.kicad_pcb", "DOCTYPE_PCB"),
             Some(b)
+        );
+        // Conflicting project.path must return None instead of falling back to same basename
+        assert_eq!(
+            match_open_document(&[a], "/work/c/board.kicad_pcb", "DOCTYPE_PCB"),
+            None
+        );
+        // Ambiguous unnamed docs must return None
+        let u1 = json!({"type": "DOCTYPE_PCB"});
+        let u2 = json!({"type": "DOCTYPE_PCB"});
+        assert_eq!(
+            match_open_document(&[u1.clone(), u2], "/work/a/board.kicad_pcb", "DOCTYPE_PCB"),
+            None
+        );
+        assert_eq!(
+            match_open_document(&[u1.clone()], "/work/a/board.kicad_pcb", "DOCTYPE_PCB"),
+            Some(u1)
         );
     }
 
