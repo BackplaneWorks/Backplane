@@ -15,14 +15,12 @@ pub struct Package { pub platform: &'static str, pub version: &'static str, pub 
     pub caps: &'static [&'static str],
     /// The oldest OS it starts on where the pin says it (a feed pin's `min_os`); empty: the platform's (`os_floor`).
     pub min_os: &'static [u32] }
-/// Linux: bp.12.4 (bp.12.1's DRC zone guard, `drc-zone-guard`; bp.12.2's plan view keys, `plan-keys`; opening a board changes nothing in it
-/// and an unchanged file saves nothing, `no-load-migration`, bp.12.3; an open Symbol Editor no longer refuses other documents' saves,
-/// bp.12.4, no capability). Windows: bp.10 until its fixes ship. Apple Silicon: bp.12.5, the bp.12.4 code with the macOS build, its
-/// launchers (bin/kicad, bin/pcbnew, bin/eeschema) and manifest minOs 15.0 (`os_floor`); bp.13 brings KiCad in the pane there. Each pin is
-/// its one line; the tests read them. A newer pin published in the signed feed (`pins.rs`, docs/kicad-pins.md) replaces one at run time.
-pub const LINUX: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.13.6", release: "backplane-kicad-v10.99.0-bp.13.6", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.13.6.tar.gz", sha256: "c47bf61b8330c7e2a3fa9e9fb7f2e79228373185026c74df763d6973de06d012", format: "tar.gz", cli: "bin/kicad-cli", size: 1033259702, caps: &[], min_os: &[] };
-pub const MAC: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.13.6", release: "backplane-kicad-v10.99.0-bp.13.6", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.13.6.tar.gz", sha256: "bf8ac75a6e009dbe9941397ab3188901c25b2f3c1e123f128ce1f381f3723808", format: "tar.gz", cli: "bin/kicad-cli", size: 1118273079, caps: &[], min_os: &[] };
-pub const WINDOWS: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.13.6", release: "backplane-kicad-v10.99.0-bp.13.6", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.13.6.zip", sha256: "77001973b594d956005b0d6be1903cc88179d706c62777dca87b46f35e2ab8ab", format: "zip", cli: "bin/kicad-cli.exe", size: 876225118, caps: &[], min_os: &[] };
+// Keep a compatible Apple silicon runtime for Macs below the current build's deployment target.
+const MAC_15: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.13.6", release: "backplane-kicad-v10.99.0-bp.13.6", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.13.6.tar.gz", sha256: "bf8ac75a6e009dbe9941397ab3188901c25b2f3c1e123f128ce1f381f3723808", format: "tar.gz", cli: "bin/kicad-cli", size: 1118273079, caps: &[], min_os: &[15, 0] };
+// scripts/kicad-pin.py updates one line per platform. The signed feed can supply a newer compatible pin.
+pub const LINUX: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.17.2", release: "backplane-kicad-v10.99.0-bp.17.2", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.17.2.tar.gz", sha256: "bb75f31d981e266e2417dd1a393371283a9b84fe3811aa923a1f68d296598f9a", format: "tar.gz", cli: "bin/kicad-cli", size: 1034945153, caps: &[], min_os: &[] };
+pub const MAC: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.17.2", release: "backplane-kicad-v10.99.0-bp.17.2", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.17.2.tar.gz", sha256: "f71d503e228b717804f9c8e7f452a1476961b81e57576127bfb0d0a6f9826c78", format: "tar.gz", cli: "bin/kicad-cli", size: 1118232663, caps: &[], min_os: &[26, 0] };
+pub const WINDOWS: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.17.2", release: "backplane-kicad-v10.99.0-bp.17.2", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.17.2.zip", sha256: "3f78fa0bc6f9c514f6bcc4c2f6b3b5afaf24eb6e11c45fb7e90bea5231650662", format: "zip", cli: "bin/kicad-cli.exe", size: 876721711, caps: &[], min_os: &[] };
 /// A package's download in words: "about 1.1 GB", "about 980 MB"; "about 1 GB" while its size is not known (a placeholder pin).
 pub fn size_words(p: &Package) -> String {
     let mb = p.size >> 20;
@@ -33,10 +31,19 @@ pub const FROM: &str = "github.com/BackplaneWorks/Backplane_KiCad";
 
 /// Install.pick: the package for an OS and architecture (Rust's names or uname's), None where none is published.
 pub fn pick(os: &str, arch: &str) -> Option<&'static Package> {
+    pick_on(os, arch, &os_version())
+}
+fn pick_on(os: &str, arch: &str, have: &str) -> Option<&'static Package> {
     let os = os.to_lowercase(); let arch = arch.to_lowercase();
     let os = if ["cygwin_nt-", "mingw64_nt-", "msys_nt-"].iter().any(|p| os.starts_with(p)) || os == "windows_nt" || os == "win32" { "windows".to_string() } else if os == "macos" { "darwin".into() } else { os };
     let arch = match arch.as_str() { "amd64" | "x64" => "x86_64", "aarch64" => "arm64", a => a };
-    match (os.as_str(), arch) { ("linux", "x86_64") => Some(&LINUX), ("darwin", "arm64") => Some(&MAC), ("windows", "x86_64") => Some(&WINDOWS), _ => None }
+    match (os.as_str(), arch) {
+        ("linux", "x86_64") => Some(&LINUX),
+        ("darwin", "arm64") if too_old(&MAC, have).is_some() => Some(&MAC_15),
+        ("darwin", "arm64") => Some(&MAC),
+        ("windows", "x86_64") => Some(&WINDOWS),
+        _ => None,
+    }
 }
 /// This hub's package (the hub's own OS, never a connecting client's); None where none is published or this OS is older than the package's
 /// floor (`too_old`): a runtime that would not start is never installed.
@@ -44,9 +51,7 @@ pub fn pick(os: &str, arch: &str) -> Option<&'static Package> {
 pub fn package() -> Option<&'static Package> { here().filter(|p| too_old(p, &os_version()).is_none()) }
 /// This hub's pin, whatever its OS version: the feed's newer one, else the compiled one.
 pub fn here() -> Option<&'static Package> { pick(std::env::consts::OS, std::env::consts::ARCH).map(|c| super::pins::taken(c).unwrap_or(c)) }
-/// The oldest OS version a package's programs start on, where it is above what Backplane itself runs on: the macOS runtime is built on
-/// macos-15 and its kicad and bundled dylibs say minos 15.0 (lane M, Nov 15; bp.6 was built the same way; bp.12.5's manifest says minOs 15.0), while the client runs on 12.
-/// A feed pin may raise it (`min_os`).
+/// Older Mac pins without an explicit deployment target require macOS 15.
 pub fn os_floor(p: &Package) -> Option<(&'static str, &'static [u32])> {
     match p.platform { "darwin-arm64" => Some(("macOS", if p.min_os.is_empty() { &[15, 0] } else { p.min_os })), _ => None }
 }
@@ -933,16 +938,20 @@ mod tests {
     }
     #[test] fn the_catalog_is_0_14s_by_the_hubs_own_os_and_arch() {
         assert_eq!(pick("linux", "x86_64"), Some(&LINUX)); assert_eq!(pick("Linux", "amd64"), Some(&LINUX));
-        assert_eq!(pick("macos", "aarch64"), Some(&MAC)); assert_eq!(pick("Darwin", "arm64"), Some(&MAC));
+        assert_eq!(pick_on("macos", "aarch64", "26.0"), Some(&MAC)); assert_eq!(pick_on("Darwin", "arm64", "26.1"), Some(&MAC));
         assert_eq!(pick("windows", "x86_64"), Some(&WINDOWS)); assert_eq!(pick("MINGW64_NT-10.0", "x86_64"), Some(&WINDOWS));
         assert_eq!(pick("linux", "aarch64"), None); assert_eq!(pick("macos", "x86_64"), None);
-        for p in [&LINUX, &MAC, &WINDOWS] { assert_eq!(p.release, format!("backplane-kicad-v{}", p.version)); assert_eq!(p.asset, format!("backplane-kicad-{}-{}.{}", p.platform, p.version, p.format)); assert_eq!(p.sha256.len(), 64) }
+        for p in [&LINUX, &MAC, &MAC_15, &WINDOWS] { assert_eq!(p.release, format!("backplane-kicad-v{}", p.version)); assert_eq!(p.asset, format!("backplane-kicad-{}-{}.{}", p.platform, p.version, p.format)); assert_eq!(p.sha256.len(), 64) }
     }
 
     #[test] fn a_mac_older_than_the_runtimes_floor_is_refused_with_its_reason() {
-        let why = too_old(&MAC, "14.7.2").expect("macOS 14 is under the runtime's minos 15.0");
+        let mac = |os| pick_on("macos", "aarch64", os).unwrap();
+        assert_eq!(mac("15.7"), &MAC_15);
+        assert_eq!(mac("26"), &MAC);
+        assert!(too_old(&MAC, "15.7").is_some());
+        let why = too_old(mac("14.7.2"), "14.7.2").expect("macOS 14 is under the runtime's minos 15.0");
         assert_eq!(why, "Backplane KiCad needs macOS 15 or later; this computer has macOS 14.7.2");
-        for ok in ["15.0", "15", "15.1", "26.0.1"] { assert_eq!(too_old(&MAC, ok), None, "{ok}"); }
+        for ok in ["15.0", "15", "15.1", "26.0.1"] { assert_eq!(too_old(mac(ok), ok), None, "{ok}"); }
         // an unreadable version is never a reason to refuse; Linux and Windows packages have no floor here
         for unknown in ["", "fifteen", "15.x"] { assert_eq!(too_old(&MAC, unknown), None, "{unknown:?}"); }
         assert_eq!(too_old(&LINUX, "1.0"), None); assert_eq!(too_old(&WINDOWS, "6.1"), None);
@@ -1341,7 +1350,7 @@ cp \"$f\" \"$out\"
         }
         for bad in ["r\\..\\x", "C:/r/x", "r/x:stream"] { assert!(members_ok(&format!("r/\n{bad}\n"), "r", true).unwrap_err().starts_with("Unsafe"), "{bad}"); }
         assert!(members_ok("", "r", false).is_err());
-        for p in [&LINUX, &MAC, &WINDOWS] { assert_eq!(check_package(p), Ok(()), "{}", p.version) }
+        for p in [&LINUX, &MAC, &MAC_15, &WINDOWS] { assert_eq!(check_package(p), Ok(()), "{}", p.version) }
     }
     #[cfg(unix)] #[test] fn a_link_out_of_the_runtime_is_refused() {
         let r = tmp("rf-link"); let rt_ = r.join("u/root"); std::fs::create_dir_all(rt_.join("lib")).unwrap();
