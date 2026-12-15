@@ -38,7 +38,9 @@ pub const GLYPH: f32 = 14.;
 /// The size of a project badge on Focus rows (larger than the 14 px project-tree mark so projects read at a glance).
 pub const FOCUS_BADGE: f32 = 18.;
 /// Whether a thread row carries its project's badge (`icon` or `css`: sent on Focus rows).
-pub fn has_project_badge(t: &Value) -> bool { !string(t, "icon").is_empty() || !string(t, "css").is_empty() }
+pub fn has_project_badge(t: &Value) -> bool {
+    t["icon"].as_str().is_some_and(|s| !s.is_empty()) || t["css"].as_str().is_some_and(|s| !s.is_empty())
+}
 /// A row's leading mark: on Focus rows, the project's own larger badge (or chat icon for project-free Chats); elsewhere, its status glyph or 6 px dot.
 pub fn dot(light: bool, t: &Value) -> AnyElement {
     if has_project_badge(t) {
@@ -61,19 +63,21 @@ pub fn dot(light: bool, t: &Value) -> AnyElement {
 pub fn renaming(data: &Value, qid: &str, kind: &str) -> bool {
     let r = &data["renaming"];
     if !r.is_object() { return false }
-    let k = string(r, "kind");
-    let k = if k.is_empty() { if string(r, "title").contains("project") { "project".to_string() } else { "thread".to_string() } } else { k };
-    let raw = |s: &str| s.rsplit('|').next().unwrap_or("").to_string();
-    k == kind && raw(&string(r, "id")) == raw(qid)
+    let k = match r["kind"].as_str().filter(|s| !s.is_empty()) {
+        Some(k) => k,
+        None => if r["title"].as_str().is_some_and(|t| t.contains("project")) { "project" } else { "thread" },
+    };
+    fn raw(s: &str) -> &str { s.rsplit('|').next().unwrap_or("") }
+    k == kind && raw(r["id"].as_str().unwrap_or("")) == raw(qid)
 }
 
 /// Whether a row will draw the rename: the thread's or project's row is in the sidebar's picture (and the sidebar is open).
 pub fn rename_in_sidebar(data: &Value, sidebar_open: bool) -> bool {
     let r = &data["renaming"];
     if !r.is_object() || !sidebar_open { return false }
-    let id = string(r, "id"); let raw = id.rsplit('|').next().unwrap_or("").to_string();
+    let raw = r["id"].as_str().unwrap_or("").rsplit('|').next().unwrap_or("");
     // the hub's sections draw a thread's or task folder's title box in its row, never a project's or a group's (those take the bar)
-    if crate::screens::sections::on(data) { return matches!(string(r, "kind").as_str(), "thread" | "folder") && walk(&data["sections"], &raw) }
+    if crate::screens::sections::on(data) { return matches!(r["kind"].as_str().unwrap_or(""), "thread" | "folder") && walk(&data["sections"], raw) }
     fn walk(v: &Value, raw: &str) -> bool {
         match v {
             Value::Object(m) => m.get("id").and_then(Value::as_str).map_or(false, |id| id.rsplit('|').next() == Some(raw) && m.contains_key("title")) || m.values().any(|x| walk(x, raw)),
@@ -82,10 +86,10 @@ pub fn rename_in_sidebar(data: &Value, sidebar_open: bool) -> bool {
         }
     }
     let projects = data["projects"].as_array().into_iter().flatten().any(|p| {
-        let head = p["id"].as_str().map_or(false, |id| id.rsplit('|').next() == Some(raw.as_str()));
-        head || (p["closed"] != true && walk(p, &raw)) // a folded project draws its head alone
+        let head = p["id"].as_str().map_or(false, |id| id.rsplit('|').next() == Some(raw));
+        head || (p["closed"] != true && walk(p, raw)) // a folded project draws its head alone
     });
-    projects || ["active", "activeSettled", "legacy"].iter().any(|k| walk(&data[*k], &raw))
+    projects || ["active", "activeSettled", "legacy"].iter().any(|k| walk(&data[*k], raw))
 }
 
 /// The title box in place of a row's title: Enter keeps it, Esc leaves it (the window's own keys: settings::submit, close_question).
@@ -158,7 +162,9 @@ pub fn pill(light: bool, t: &Value) -> Option<Pill> {
 }
 /// The lines an Inbox row has under its title and its label line: the hub's `detail` (what it asks, the step it is on, what it did) and `next`
 /// (the decision it leaves the person). Present/home.rs writes them; a row with neither is the two lines it was.
-pub fn inbox_extra(t: &Value) -> usize { ["detail", "next"].iter().filter(|k| !string(t, k).trim().is_empty()).count() }
+pub fn inbox_extra(t: &Value) -> usize {
+    ["detail", "next"].iter().filter(|k| t[*k].as_str().is_some_and(|s| !s.trim().is_empty())).count()
+}
 /// An Inbox row's height at scale 1: title and label line with room above and below (42), and 16 for each line of `inbox_extra`.
 pub fn inbox_height(t: &Value) -> f32 { 42. + 16. * inbox_extra(t) as f32 }
 /// How the hub's `checks` word reads on a row: its mark and colour token ("passed": a tick in the ok colour, "failed": a cross in the bad one).
@@ -180,12 +186,13 @@ pub fn inbox_facts(light: bool, t: &Value, id: &str) -> Vec<AnyElement> {
 /// The lines of `inbox_extra`: the detail in the dim colour, then "Next: …" with its word in the accent colour. One line each, cut with an ellipsis.
 pub fn inbox_lines(light: bool, t: &Value) -> Vec<AnyElement> {
     let line = || div().w_full().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.));
-    let (detail, next) = (string(t, "detail"), string(t, "next"));
-    let mut out = vec![];
-    if !detail.trim().is_empty() { out.push(line().text_color(theme::color(light, "dim")).child(crate::streamer::shown(&detail)).into_any_element()); }
+    let detail = t["detail"].as_str().unwrap_or("");
+    let next = t["next"].as_str().unwrap_or("");
+    let mut out = Vec::with_capacity(2);
+    if !detail.trim().is_empty() { out.push(line().text_color(theme::color(light, "dim")).child(crate::streamer::shown(detail)).into_any_element()); }
     if !next.trim().is_empty() { out.push(line().flex().gap(px(4.)).text_color(theme::color(light, "text"))
         .child(div().flex_shrink_0().text_color(theme::color(light, "accent")).child(format!("{}:", crate::i18n::t("gpui.f.next"))))
-        .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::streamer::shown(&next))).into_any_element()); }
+        .child(div().min_w_0().overflow_hidden().text_ellipsis().child(crate::streamer::shown(next))).into_any_element()); }
     out
 }
 /// An agenda row's status as a label and its colour token: a task's doing, blocked or to do, a reminder that is due. None for a reminder still to come.
@@ -197,16 +204,21 @@ pub fn agenda_label(kind: &str, status: &str) -> Option<(&'static str, &'static 
 /// when it is due and the project or bot it belongs to. A reminder opens its bot's thread (`nav`); a task opens nothing.
 pub fn agenda_row(cx: &mut Context<Backplane>, light: bool, r: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let (id, kind, nav) = (string(r, "id"), string(r, "kind"), string(r, "nav"));
-    let place = { let p = string(r, "project"); if p.is_empty() { string(r, "owner") } else { crate::streamer::project_shown(&p) } };
-    let label = agenda_label(&kind, &string(r, "status"));
+    let id = r["id"].as_str().unwrap_or("");
+    let kind = r["kind"].as_str().unwrap_or("");
+    let nav = string(r, "nav");
+    let place = match r["project"].as_str().filter(|p| !p.is_empty()) {
+        Some(p) => crate::streamer::project_shown(p),
+        None => string(r, "owner"),
+    };
+    let label = agenda_label(kind, r["status"].as_str().unwrap_or(""));
     let row = div().id(SharedString::from(format!("agenda-{id}"))).flex().items_center().gap_2().pl(px(super::sidetabs::GUTTER - 4.)).pr(px(super::sidetabs::GUTTER)).h(crate::scale::tpx(38.))
         .child(div().flex_shrink_0().w(px(14.)).flex().justify_center().child(crate::art::icon(if kind == "reminder" { "bell" } else { "check" }, 12., c("dim"))))
         .child(div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.))
-            .child(div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().line_height(crate::scale::tpx(18.)).child(crate::streamer::shown(&string(r, "title"))))
+            .child(div().w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().line_height(crate::scale::tpx(18.)).child(crate::streamer::shown(r["title"].as_str().unwrap_or(""))))
             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
                 .children(label.map(|(key, token)| div().flex_shrink_0().text_color(c(token)).child(crate::i18n::t(key))))
-                .children(Some(string(r, "when")).filter(|w| !w.is_empty()).map(|w| div().flex_shrink_0().text_color(c("dim")).child(w)))
+                .children(r["when"].as_str().filter(|w| !w.is_empty()).map(|w| div().flex_shrink_0().text_color(c("dim")).child(w.to_string())))
                 .children((!place.is_empty()).then(|| div().min_w_0().overflow_hidden().text_ellipsis().child(place)))));
     if nav.is_empty() { return row.into_any_element() }
     row.cursor_pointer().hover(move |s| s.bg(theme::color(light, "raise"))).on_click(cx.listener(move |this, _, window, cx| this.select(nav.clone(), window, cx))).into_any_element()
@@ -218,19 +230,23 @@ pub fn agenda_row(cx: &mut Context<Backplane>, light: bool, r: &Value) -> AnyEle
 /// for the project, and a project is named whole or (a long one) cut in a column of its own, never as a lone ellipsis. Pure; widths are
 /// the mono face's at scale 1 (13 px title, 11 px project).
 pub fn project_fits(title: &str, sub: &str, side: f32) -> bool {
+    if !side.is_finite() { return false }
+    let sub = sub.trim();
+    if sub.is_empty() { return false }
     let room = side - 2. * super::sidetabs::GUTTER - 14. - 36. - 16.; // the gutters, the dot and its gap, the age, the gaps
-    let (t, s) = (title.chars().count() as f32 * 7.8, (sub.trim().chars().count().min(9)) as f32 * 6.6);
-    !sub.trim().is_empty() && t + s <= room
+    let (t, s) = (title.chars().count() as f32 * 7.8, sub.chars().count().min(9) as f32 * 6.6);
+    t + s <= room
 }
 pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &str, selected: bool, ctl: &mut Vec<crate::script::CtlEntry>) -> AnyElement {
-    let sub = if project_fits(&string(t, "title"), sub, t["sideWidth"].as_f64().unwrap_or(264.) as f32) { sub } else { "" };
+    let title = t["title"].as_str().unwrap_or("");
+    let sub = if project_fits(title, sub, t["sideWidth"].as_f64().unwrap_or(264.) as f32) { sub.trim() } else { "" };
     let c = |n: &str| theme::color(light, n);
     let id = string(t, "id"); let raw = id.rsplit('|').next().unwrap_or("").to_string();
     let off = t["off"] == true;
-    if !off { ctl.push(crate::script::CtlEntry { id: format!("thread:{raw}"), label: string(t, "title"), ctl: crate::script::Ctl::Select(id.clone()) }); }
+    if !off { ctl.push(crate::script::CtlEntry { id: format!("thread:{raw}"), label: title.to_string(), ctl: crate::script::Ctl::Select(id.clone()) }); }
     let group = SharedString::from(format!("row-in-{id}"));
     let raise = c("raise");
-    crate::ui::with_rect(div().id(SharedString::from(format!("thread-in-{id}"))), { let r = raw.clone(); move || format!("thread:{r}") })
+    crate::ui::with_rect(div().id(SharedString::from(format!("thread-in-{id}"))), move || format!("thread:{raw}"))
         .group(group.clone()).relative().flex().items_center().gap(px(8.)).pl(px(super::sidetabs::GUTTER - 2.)).pr(px(super::sidetabs::GUTTER)).h(crate::scale::tpx(super::sidetabs::ROW)).when(off, |d| d.opacity(0.55))
         .border_l_2().border_color(if selected { c("accent") } else { transparent_black().into() }).when(selected, |d| d.bg(raise)).cursor_pointer().hover(move |s| s.bg(raise))
         .when(!off, |d| d.on_mouse_down(MouseButton::Left, cx.listener({ let sid = id.clone(); move |this, _, window, cx| this.select(sid.clone(), window, cx) })))
@@ -239,18 +255,18 @@ pub fn compact_row(cx: &mut Context<Backplane>, light: bool, t: &Value, sub: &st
         // the title has the row; its project is a short column at its end (whole or cut at the column, never mid-row), then its age
         // the title has the row: its project takes only the room the title leaves (a column of 64 at most, cut at its end, gone before the
         // title loses a letter to it), then its age. Under the pointer the project and the age give their place whole to the row's actions
-        .child(div().flex_shrink().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(string(t, "title")))
+        .child(div().flex_shrink().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.to_string()))
         .child(div().flex_1().min_w_0().flex().justify_end().group_hover(group.clone(), |s| s.min_w(px(40.)))
-            .children((!sub.trim().is_empty()).then(|| {
+            .children((!sub.is_empty()).then(|| {
                 let proj_id = string(t, "projectId");
                 let accent = c("accent");
                 div().id(SharedString::from(format!("cproj-{id}"))).group_hover(group.clone(), |s| s.invisible()).min_w_0().max_w(crate::scale::tpx(76.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("dim"))
                     .when(!proj_id.is_empty(), |d| d.cursor_pointer().hover(move |s| s.text_color(accent).underline())
                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.open_project(proj_id.clone(), cx); })))
-                    .child(sub.trim().to_string())
+                    .child(sub.to_string())
             })))
         .children(crate::screens::badge::machine_mark(light, &t["mark"], false, &id))
-        .child(div().flex_shrink_0().group_hover(group.clone(), |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&string(t, "ago"))))
+        .child(div().flex_shrink_0().group_hover(group.clone(), |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(t["ago"].as_str().unwrap_or(""))))
         .child(actions_of(cx, light, t, group.clone(), &hover_actions(t)).absolute().right(px(8.)).top_0().bottom_0().pl(px(4.)).pr(px(2.)).group_hover(group, move |s| s.bg(raise)))
         .into_any_element()
 }
@@ -281,12 +297,12 @@ pub fn wait_due_row(cx: &mut Context<Backplane>, light: bool, t: &Value, ctl: &m
         .gap(px(8.)).child(div().w(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(if has_project_badge(t) { super::badge::mark_sized(light, t, FOCUS_BADGE) } else { crate::art::icon("clock", 14., c(WAIT)) }))
         .child(div().flex_1().min_w_0().flex().flex_col().justify_center().gap(px(1.))
             .child(div().w_full().flex().items_center().gap_2().pr(px(4.)).line_height(crate::scale::tpx(18.))
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(crate::streamer::project_shown(&string(t, "title"))))
-                .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&string(t, "ago")))))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(crate::streamer::project_shown(t["title"].as_str().unwrap_or(""))))
+                .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(t["ago"].as_str().unwrap_or("")))))
             .child(div().flex().items_center().gap(px(6.)).min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(16.)).text_color(c("faint"))
-                .child(div().flex_shrink_0().text_color(c(WAIT)).child(crate::i18n::trs(&string(t, "label"))))
+                .child(div().flex_shrink_0().text_color(c(WAIT)).child(crate::i18n::trs(t["label"].as_str().unwrap_or(""))))
                 .child(sep(light))
-                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(crate::i18n::trs(&string(t, "detail"))))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim")).child(crate::i18n::trs(t["detail"].as_str().unwrap_or(""))))
                 .child(buttons)))
         .into_any_element()
 }
@@ -305,10 +321,13 @@ impl PillEl for Option<Pill> {
 /// Snooze, under the pointer: a clock that opens the hub's spans (`snooze`: 1 hour, Tomorrow, 1 week); on a snoozed row (`wake`) it wakes it in
 /// one press. None for a row that can do neither.
 pub fn snooze_button(cx: &mut Context<Backplane>, light: bool, t: &Value, group: SharedString) -> Option<AnyElement> {
-    let (wake, opts) = (string(t, "wake"), t["snooze"].as_array().cloned().unwrap_or_default());
+    let wake = string(t, "wake");
+    let opts: Vec<(String, String)> = if wake.is_empty() {
+        t["snooze"].as_array().into_iter().flatten().map(|o| (string(o, "label"), string(o, "value"))).collect()
+    } else { Vec::new() };
     if wake.is_empty() && opts.is_empty() { return None }
     let c = |n: &str| theme::color(light, n);
-    let id = string(t, "id"); let raw = id.rsplit('|').next().unwrap_or("").to_string();
+    let raw = t["id"].as_str().unwrap_or("").rsplit('|').next().unwrap_or("").to_string();
     /* i18n-ok: the menu's words, drawn through trs */ let tip = crate::i18n::trs(if wake.is_empty() { "Snooze" } else { "Wake" });
     Some(crate::ui::with_rect(div().id(SharedString::from(format!("snooze-{group}"))), move || format!("snooze:{raw}")).flex_shrink_0().w(px(16.)).h(px(16.)).flex().items_center().justify_center().cursor_pointer()
         .invisible().group_hover(group, |s| s.visible()).hover(|s| s.bg(c("line")))
@@ -317,20 +336,21 @@ pub fn snooze_button(cx: &mut Context<Backplane>, light: bool, t: &Value, group:
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| { cx.stop_propagation();
             if !wake.is_empty() { let _ = this.tx.try_send(Command::Action("row-snooze".into(), wake.clone())); cx.notify(); return }
-            /* i18n-ok: menu labels, drawn through trs */ let items = opts.iter().map(|o| crate::screens::ctxmenu::Item { label: format!("Snooze {}", string(o, "label").to_lowercase()), action: "row-snooze".into(), value: string(o, "value"), confirm: false, note: String::new() }).collect();
+            /* i18n-ok: menu labels, drawn through trs */ let items = opts.iter().map(|(label, value)| crate::screens::ctxmenu::Item { label: format!("Snooze {}", label.to_lowercase()), action: "row-snooze".into(), value: value.clone(), confirm: false, note: String::new() }).collect();
             this.ctx_open(e.position(), items, cx); }))
         .into_any_element())
 }
 
-/// The id sent for `row-settle` on this row (`t["settle"]`, or a `row-settle` item in `t["lead"]`), "" when not settleable.
-pub fn settle_value(t: &Value) -> String {
-    let direct = string(t, "settle");
-    if !direct.is_empty() { return direct }
+fn settle_value_str(t: &Value) -> &str {
+    if let Some(direct) = t["settle"].as_str().filter(|s| !s.is_empty()) { return direct }
     t["lead"].as_array().into_iter().flatten()
         .find(|item| item["action"].as_str() == Some("row-settle"))
-        .map(|item| string(item, "value"))
-        .unwrap_or_default()
+        .and_then(|item| item["value"].as_str())
+        .unwrap_or("")
 }
+
+/// The id sent for `row-settle` on this row (`t["settle"]`, or a `row-settle` item in `t["lead"]`), "" when not settleable.
+pub fn settle_value(t: &Value) -> String { settle_value_str(t).to_string() }
 
 /// One hover/row action button on a sidebar thread row, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,17 +370,24 @@ impl RowAction {
 /// Pure planner for a sidebar thread row's hover action strip: emits at most one action per slot, never duplicating Settle or Wake/Snooze.
 pub fn row_actions(t: &Value) -> Vec<RowAction> {
     let mut out = Vec::with_capacity(3);
-    if !string(t, "wake").is_empty() { out.push(RowAction::Wake); }
+    if t["wake"].as_str().is_some_and(|s| !s.is_empty()) { out.push(RowAction::Wake); }
     else if t["snooze"].as_array().is_some_and(|a| !a.is_empty()) { out.push(RowAction::Snooze); }
-    if !settle_value(t).is_empty() { out.push(RowAction::Settle); }
+    if !settle_value_str(t).is_empty() { out.push(RowAction::Settle); }
     out.push(if t["pinned"].as_bool().unwrap_or(false) { RowAction::Unpin } else { RowAction::Pin });
     out
 }
 
 /// The planner's actions drawn only under the pointer: all but a pinned row's pin.
-pub fn hover_actions(t: &Value) -> Vec<RowAction> { row_actions(t).into_iter().filter(|a| *a != RowAction::Unpin).collect() }
+pub fn hover_actions(t: &Value) -> Vec<RowAction> {
+    let mut out = Vec::with_capacity(3);
+    if t["wake"].as_str().is_some_and(|s| !s.is_empty()) { out.push(RowAction::Wake); }
+    else if t["snooze"].as_array().is_some_and(|a| !a.is_empty()) { out.push(RowAction::Snooze); }
+    if !settle_value_str(t).is_empty() { out.push(RowAction::Settle); }
+    if !t["pinned"].as_bool().unwrap_or(false) { out.push(RowAction::Pin); }
+    out
+}
 /// The planner's action drawn whether hovered or not: a pinned row's pin (it says the row is pinned), None on the others.
-pub fn always_drawn(t: &Value) -> Option<RowAction> { row_actions(t).into_iter().find(|a| *a == RowAction::Unpin) }
+pub fn always_drawn(t: &Value) -> Option<RowAction> { t["pinned"].as_bool().unwrap_or(false).then_some(RowAction::Unpin) }
 
 /// The row's hover action strip (`Snooze`/`Wake`, `Settle`, `Pin`/`Unpin`), built once from `row_actions(t)` so no icon can appear twice.
 pub fn action_strip(cx: &mut Context<Backplane>, light: bool, t: &Value, group: SharedString) -> Div { actions_of(cx, light, t, group, &row_actions(t)) }
@@ -435,6 +462,15 @@ mod tests {
         assert!(!project_fits("Watch the nightly symbol check", "kicad-skills", 264.), "the title is not cut for its project");
         assert!(project_fits("Watch the nightly symbol check", "kicad-skills", 420.), "a wider sidebar has the room");
         assert!(!project_fits("Short", "  ", 264.));
+        assert!(!project_fits("Short", "hub", f32::NAN));
+        assert!(!project_fits("Short", "hub", f32::INFINITY));
+        assert!(!project_fits("Short", "hub", -100.));
+    }
+    #[test] fn has_project_badge_checks_icon_and_css_without_panicking_on_non_strings() {
+        assert!(!has_project_badge(&json!({})));
+        assert!(!has_project_badge(&json!({"icon": "", "css": null})));
+        assert!(has_project_badge(&json!({"icon": "cpu"})));
+        assert!(has_project_badge(&json!({"css": "badge-a"})));
     }
     #[test] fn a_rows_pin_unpins_a_pinned_thread_and_pins_the_others() {
         assert_eq!(pin_press(&serde_json::json!({"id":"http://h:1|t7","pinned":true})), ("row-unpin", "http://h:1|t7".to_string()));

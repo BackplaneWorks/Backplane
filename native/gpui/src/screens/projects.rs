@@ -11,6 +11,7 @@ use serde_json::Value;
 pub struct Projects {
     pub search: Option<Entity<Composer>>, pub folder: Option<Entity<Composer>>,
     sent_q: Vec<String>, sent_f: Vec<String>, echo_q: Option<String>, echo_f: Option<String>,
+    search_hint: String, folder_hint: String,
     /// Set when a box wants the keys on the next frame: "search" or "folder".
     pub focus: Option<&'static str>, folder_open: bool, /// What the folder field held before its last change, whoever made it (`back`).
     prev_f: String,
@@ -104,7 +105,7 @@ pub fn boards(snap: &Value, card: &Value, root: &str) -> Vec<String> {
     for b in card["board_files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(sep) { if !out.contains(&b) { out.push(b); } }
     // the project's own board first: a copy kept in a backup folder last, then the fewest folders deep (a page listed
     // backups/pre-lib-cleanup/x.kicad_pcb above x.kicad_pcb); otherwise as found
-    out.sort_by_key(|p| { let backup = p.split('/').rev().skip(1).any(|d| d.to_ascii_lowercase().starts_with("backup")); (backup, p.matches('/').count()) });
+    out.sort_by_key(|p| { let backup = p.split('/').rev().skip(1).any(|d| d.get(..6).is_some_and(|s| s.eq_ignore_ascii_case("backup"))); (backup, p.matches('/').count()) });
     out.truncate(12); out
 }
 
@@ -135,7 +136,8 @@ pub const SEARCH_HINT: &str = "Search\u{2026}"; // i18n-ok: the hint, drawn thro
 /// Compact single-line height of the sidebar search box (fits cleanly inside `siderow::FOLD_ROW` beside the 16 px icons).
 pub const SEARCH_BOX_H: f32 = 26.;
 
-pub fn query(data: &Value) -> String { string(&data["search"], "query") }
+fn query_str(data: &Value) -> &str { data["search"]["query"].as_str().unwrap_or("") }
+pub fn query(data: &Value) -> String { query_str(data).to_string() }
 /// Whether the sidebar search box holds text that can be cleared (either typed locally or active in the hub's search query).
 pub fn search_can_clear(typed: &str, hub_query: &str) -> bool { !typed.is_empty() || !hub_query.is_empty() }
 /// Reset the sidebar search tracking queues for an explicit clear and return the hub command to send.
@@ -158,10 +160,13 @@ pub fn clear_search(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool {
     cx.notify();
     true
 }
-/* i18n-ok: the hint, drawn through trs by the composer */ pub fn hint(data: &Value) -> String {
-    let h = string(&data["search"], "hint");
-    if h.is_empty() || h == "Search projects and threads" || h == "Search projects" { SEARCH_HINT.into() } else { h }
+fn hint_str(data: &Value) -> &str {
+    match data["search"]["hint"].as_str() {
+        None | Some("" | "Search projects and threads" | "Search projects") => SEARCH_HINT,
+        Some(h) => h,
+    }
 }
+/* i18n-ok: the hint, drawn through trs by the composer */ pub fn hint(data: &Value) -> String { hint_str(data).to_string() }
 
 /// The rows the hub's (filtered) sidebar has to draw under the Search field: projects and threads, Bub's section aside.
 pub fn side_rows(data: &Value) -> usize {
@@ -173,7 +178,7 @@ pub fn miss(query: &str, rows: usize) -> bool { !query.trim().is_empty() && rows
 pub fn enter_goes_to_find(query: &str, rows: usize) -> bool { miss(query, rows) }
 /// The one dim line in place of the list when `miss` (where a thread's title would start, wrapped in a narrow sidebar; not a button).
 pub fn nomatch(light: bool, data: &Value) -> Option<AnyElement> {
-    miss(&query(data), side_rows(data)).then(|| div().w_full().py(crate::scale::tpx(8.)).pl(px(22.)).pr_3().text_size(crate::scale::tpx(12.)).text_color(theme::color(light, "faint")).child(crate::i18n::t("gpui.side.nomatch")).into_any_element())
+    miss(query_str(data), side_rows(data)).then(|| div().w_full().py(crate::scale::tpx(8.)).pl(px(22.)).pr_3().text_size(crate::scale::tpx(12.)).text_color(theme::color(light, "faint")).child(crate::i18n::t("gpui.side.nomatch")).into_any_element())
 }
 pub fn search_cmd(text: &str) -> Command { Command::Action("proj-find-q".into(), text.to_string()) }
 pub fn go_cmd() -> Command { Command::Action("proj-go".into(), String::new()) }
@@ -236,7 +241,9 @@ pub fn step(items: &[Item], cur: Option<usize>, d: i32) -> Option<usize> {
         (None, d) if d > 0 => rows.first().copied(),
         (None, _) => None,
         (Some(0), d) if d < 0 => None,
-        (Some(p), d) => rows.get((p as i32 + d.signum()).clamp(0, rows.len() as i32 - 1) as usize).copied(),
+        (Some(p), d) if d < 0 => rows.get(p.saturating_sub(1)).copied(),
+        (Some(p), d) if d > 0 => rows.get((p + 1).min(rows.len().saturating_sub(1))).copied(),
+        (Some(p), _) => rows.get(p).copied(),
     }
 }
 /// The row under the arrow keys, when it is still one of the hub's rows.
@@ -278,18 +285,30 @@ pub fn back(before: &str, now: &str) -> Option<String> {
 /// The footer's keys, each (key, what it does): Enter is named only while a row is marked (else it is on the Add row), Tab only while it has
 /// something to complete, the arrows only while there are rows.
 pub fn hints(f: &Folders, typed: &str, ix: Option<usize>) -> Vec<(&'static str, &'static str)> {
-    let mut out = vec![];
+    let mut out = Vec::with_capacity(3);
     if f.items.iter().any(walkable) { out.push(("↑↓", "select")); }
-    if let Some(i) = marked(f, ix) { out.push(("Enter", match take(i) { Key::Open(_) => "open project", Key::Run(..) => "pick", _ => "go into" })); } // i18n-ok: a key and its words, drawn through trs
-    if marked(f, ix).is_some() || (!typed.ends_with('/') && f.items.iter().any(|i| i.kind == "dir")) { out.push(("Tab", "complete")); }  // i18n-ok: a key and its words, drawn through trs
+    let m = marked(f, ix);
+    if let Some(i) = m {
+        let enter_label = if i.kind == "dir" && !i.project.is_empty() { "open project" }
+            else if matches!(i.kind.as_str(), "dir" | "up") { "go into" }
+            else { "pick" };
+        out.push(("Enter", enter_label)); // i18n-ok: a key and its words, drawn through trs
+    }
+    if m.is_some() || (!typed.ends_with('/') && f.items.iter().any(|i| i.kind == "dir")) { out.push(("Tab", "complete")); }  // i18n-ok: a key and its words, drawn through trs
     out
 }
 /// A label cut to `max` characters from the middle: its first word ("Add") and the end of the path, which is the part that tells folders apart.
 pub fn fit(s: &str, max: usize) -> String {
     let n = s.chars().count(); if n <= max || max < 8 { return s.to_string() }
-    let head: String = s.split_inclusive(' ').next().filter(|h| h.ends_with(' ') && h.chars().count() < max / 3).unwrap_or("").to_string();
+    let head = s.split_inclusive(' ').next().filter(|h| h.ends_with(' ') && h.chars().count() < max / 3).unwrap_or("");
     let keep = max - head.chars().count() - 1;
-    format!("{head}…{}", s.chars().skip(n - keep).collect::<String>())
+    let tail_byte = s.char_indices().nth(n - keep).map_or(s.len(), |(b, _)| b);
+    let tail = &s[tail_byte..];
+    let mut out = String::with_capacity(head.len() + '…'.len_utf8() + tail.len());
+    out.push_str(head);
+    out.push('…');
+    out.push_str(tail);
+    out
 }
 /// The marked row once the hub's rows are for what the field holds (until then the mark is on a row of an older list and no key takes it).
 fn marked_now<'a>(f: &'a Folders, typed: &str, ix: Option<usize>) -> Option<&'a Item> { if f.text == typed { marked(f, ix) } else { None } }
@@ -341,14 +360,15 @@ fn open_clone(this: &mut Backplane, v: &str, cx: &mut Context<Backplane>) {
     if !th.is_empty() { this.screens.projects.made = Some((th.to_string(), std::time::Instant::now())); this.adopt_new(cx); } else if !pid.is_empty() { this.open_project(pid.to_string(), cx); }
     cx.notify();
 }
-/// The clone the window goes to by itself: done, with nothing to read first (the hub's `job.open`), once per job.
-pub fn auto_open(f: &Folders, done: &mut String) -> Option<String> {
-    let id = f.job["id"].as_str().unwrap_or("");
-    let o = f.job.get("open").filter(|o| o.is_object())?;
+fn auto_open_job(job: &Value, done: &mut String) -> Option<String> {
+    let id = job["id"].as_str().unwrap_or("");
+    let o = job.get("open").filter(|o| o.is_object())?;
     if id.is_empty() || done == id { return None }
     *done = id.to_string();
     Some(format!("{}\u{1f}{}", o["thread"].as_str().unwrap_or(""), o["project"].as_str().unwrap_or("")))
 }
+/// The clone the window goes to by itself: done, with nothing to read first (the hub's `job.open`), once per job.
+pub fn auto_open(f: &Folders, done: &mut String) -> Option<String> { auto_open_job(&f.job, done) }
 pub fn close_cmd() -> Command { Command::Action("proj-close".into(), String::new()) }
 /// Esc leaves the folder picker while it is open.
 /// Esc with the keyboard in the sidebar's Search: that field's alone (its words go, then the keyboard goes back to the message box); a form
@@ -451,50 +471,67 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         }).detach();
         this.screens.projects.search = Some(input);
     }
-    let (q, h) = (query(&this.data), hint(&this.data));
     if let Some(input) = this.screens.projects.search.clone() {
-        let typed = input.read(cx).content.to_string();
-        input.update(cx, |i, _| i.set_placeholder(&h));
-        if adopt(&q, &typed, &this.screens.projects.sent_q) { this.screens.projects.echo_q = Some(q.clone()); input.update(cx, |i, cx| i.set(q, cx)); }
+        let q = query_str(&this.data);
+        let h = hint_str(&this.data);
+        if this.screens.projects.search_hint != h {
+            let h = h.to_string();
+            this.screens.projects.search_hint = h.clone();
+            input.update(cx, |i, _| i.set_placeholder(&h));
+        }
+        let should_adopt = adopt(q, &input.read(cx).content, &this.screens.projects.sent_q);
+        if should_adopt {
+            let q = q.to_string();
+            this.screens.projects.echo_q = Some(q.clone());
+            input.update(cx, |i, cx| i.set(q, cx));
+        }
     }
-    match folders(&this.data) {
-        None => { this.screens.projects.folder_open = false; this.screens.projects.sent_f.clear(); this.screens.projects.folder_ix = None; }
-        Some(f) => {
-            if let Some(v) = auto_open(&f, &mut this.screens.projects.clone_opened) { open_clone(this, &v, cx); return; }
-            if this.screens.projects.folder.is_none() {
-                let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
-                // the arrows and Tab come here as the popup's keys do (one line: they have nothing to move in the field)
-                input.update(cx, |i, _| i.popup_open = true);
-                cx.observe(&input, |this, input, cx| {
-                    let text = input.read(cx).content.to_string(); let p = &mut this.screens.projects;
-                    // `prev`: what the field held before this change, typed here or put by the hub (a notify with the same text is no change)
-                    let prev = std::mem::replace(&mut p.prev_f, text.clone()); if prev == text { return; }
-                    if p.echo_f.as_deref() == Some(text.as_str()) { p.echo_f = None; return; }
-                    if p.sent_f.last() == Some(&text) { return; }
-                    p.folder_ix = None;
-                    if let Some(up) = back(&prev, &text) { input.update(cx, |i, cx| i.set(up, cx)); return; }
-                    remember(&mut p.sent_f, &text); let _ = this.tx.try_send(type_cmd(&text));
-                }).detach();
-                // Enter: the marked folder, else the picker's Add or Create row, as a click on it would (only once the hub's rows are for what the field holds)
-                cx.subscribe(&input, |this, input, ev: &ComposerEvent, cx| {
-                    let typed = input.read(cx).content.to_string(); let ix = this.screens.projects.folder_ix;
-                    match ev {
-                        ComposerEvent::Submit => { let k = enter(&this.data, &typed, ix); key(this, k, cx); }
-                        ComposerEvent::PopupPick => { let k = complete(&this.data, &typed, ix).map(Key::Cd); key(this, k, cx); }
-                        ComposerEvent::PopupMove(d) => if let Some((to, row)) = walk(&this.data, &typed, ix, *d) {
-                            let p = &mut this.screens.projects;
-                            if to != p.folder_ix { p.folder_ix = to; p.folder_scroll.scroll_to_item(row); cx.notify(); }
-                        }
-                        _ => {}
+    if !this.data["folders"].is_object() {
+        this.screens.projects.folder_open = false; this.screens.projects.sent_f.clear(); this.screens.projects.folder_ix = None;
+    } else {
+        if let Some(v) = auto_open_job(&this.data["folders"]["job"], &mut this.screens.projects.clone_opened) { open_clone(this, &v, cx); return; }
+        if this.screens.projects.folder.is_none() {
+            let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+            // the arrows and Tab come here as the popup's keys do (one line: they have nothing to move in the field)
+            input.update(cx, |i, _| i.popup_open = true);
+            cx.observe(&input, |this, input, cx| {
+                let text = input.read(cx).content.to_string(); let p = &mut this.screens.projects;
+                // `prev`: what the field held before this change, typed here or put by the hub (a notify with the same text is no change)
+                let prev = std::mem::replace(&mut p.prev_f, text.clone()); if prev == text { return; }
+                if p.echo_f.as_deref() == Some(text.as_str()) { p.echo_f = None; return; }
+                if p.sent_f.last() == Some(&text) { return; }
+                p.folder_ix = None;
+                if let Some(up) = back(&prev, &text) { input.update(cx, |i, cx| i.set(up, cx)); return; }
+                remember(&mut p.sent_f, &text); let _ = this.tx.try_send(type_cmd(&text));
+            }).detach();
+            // Enter: the marked folder, else the picker's Add or Create row, as a click on it would (only once the hub's rows are for what the field holds)
+            cx.subscribe(&input, |this, input, ev: &ComposerEvent, cx| {
+                let typed = input.read(cx).content.to_string(); let ix = this.screens.projects.folder_ix;
+                match ev {
+                    ComposerEvent::Submit => { let k = enter(&this.data, &typed, ix); key(this, k, cx); }
+                    ComposerEvent::PopupPick => { let k = complete(&this.data, &typed, ix).map(Key::Cd); key(this, k, cx); }
+                    ComposerEvent::PopupMove(d) => if let Some((to, row)) = walk(&this.data, &typed, ix, *d) {
+                        let p = &mut this.screens.projects;
+                        if to != p.folder_ix { p.folder_ix = to; p.folder_scroll.scroll_to_item(row); cx.notify(); }
                     }
-                }).detach();
-                this.screens.projects.folder = Some(input);
+                    _ => {}
+                }
+            }).detach();
+            this.screens.projects.folder = Some(input);
+        }
+        if !this.screens.projects.folder_open { this.screens.projects.folder_open = true; this.screens.projects.focus = Some("folder"); }
+        if let Some(input) = this.screens.projects.folder.clone() {
+            let f_hint = this.data["folders"]["hint"].as_str().unwrap_or("");
+            if this.screens.projects.folder_hint != f_hint {
+                let f_hint = f_hint.to_string();
+                this.screens.projects.folder_hint = f_hint.clone();
+                input.update(cx, |i, _| i.set_placeholder(&f_hint));
             }
-            if !this.screens.projects.folder_open { this.screens.projects.folder_open = true; this.screens.projects.focus = Some("folder"); }
-            if let Some(input) = this.screens.projects.folder.clone() {
-                let typed = input.read(cx).content.to_string();
-                input.update(cx, |i, _| i.set_placeholder(&f.hint));
-                if adopt(&f.text, &typed, &this.screens.projects.sent_f) { this.screens.projects.echo_f = Some(f.text.clone()); input.update(cx, |i, cx| i.set(f.text.clone(), cx)); }
+            let f_text = this.data["folders"]["text"].as_str().unwrap_or("");
+            if adopt(f_text, &input.read(cx).content, &this.screens.projects.sent_f) {
+                let f_text = f_text.to_string();
+                this.screens.projects.echo_f = Some(f_text.clone());
+                input.update(cx, |i, cx| i.set(f_text, cx));
             }
         }
     }
@@ -503,7 +540,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
 /// The sidebar's search box (an empty box before the first picture), with a clickable `×` clear button on the right whenever a query is present.
 pub fn search_box(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: &Value, ctl: &mut Vec<crate::script::CtlEntry>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let can_clear = search_can_clear(p.search.as_ref().map_or("", |i| &*i.read(cx).content), &query(data));
+    let can_clear = search_can_clear(p.search.as_ref().map_or("", |i| &*i.read(cx).content), query_str(data));
     let clear = can_clear.then(|| {
         /* i18n-ok: registered control id the e2e drivers press */ ctl.push(crate::script::CtlEntry { id: "ui:Clear search".into(), label: "Clear search".into(), ctl: Ctl::ClearSearch });
         /* i18n-ok: a control id */ crate::ui::with_rect(div().id("side-search-clear"), || "ui:Clear search".to_string())
@@ -530,7 +567,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: &Value
     let c = |n: &str| theme::color(light, n);
     let typed = p.folder.as_ref().map(|i| i.read(cx).content.to_string()).unwrap_or_else(|| f.text.clone());
     let now = fresh(&f.text, &typed);
-    let mark = marked(&f, p.folder_ix).map(|_| p.folder_ix.unwrap_or(0));
+    let mark = p.folder_ix.filter(|&i| f.items.get(i).is_some_and(walkable));
     let mut top: Vec<AnyElement> = vec![];
     let mut list = div().id("folders-list").track_scroll(&p.folder_scroll).flex().flex_col().w_full().flex_initial().min_h_0().overflow_y_scroll();
     let mut dirs = 0;
@@ -538,21 +575,21 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: &Value
         let (show, faint) = shows(it, &now); if !show { continue }
         let a = it.action.as_str(); let live = !a.is_empty();
         // a click is judged when it lands (`click`): the rows may be older than the field by then
-        let hit = cx.listener(move |this, _: &gpui::ClickEvent, _, cx| { let typed = this.screens.projects.folder.as_ref().map(|i| i.read(cx).content.to_string()); let k = typed.and_then(|t| click(&this.data, &t, i)); key(this, k, cx); });
+        let make_hit = || cx.listener(move |this, _: &gpui::ClickEvent, _, cx| { let typed = this.screens.projects.folder.as_ref().map(|i| i.read(cx).content.to_string()); let k = typed.and_then(|t| click(&this.data, &t, i)); key(this, k, cx); });
         let row = crate::ui::with_rect(div().id(SharedString::from(format!("folder-{i}"))), move || format!("folder-{i}")).flex().flex_none().items_center().gap_2().w_full().when(faint, |d| d.opacity(0.45));
         match it.kind.as_str() {
             "add" => { let lit = !enter_off(&typed); top.push(row.h(crate::scale::tpx(34.)).px(px(11.)).when(lit, |d| d.bg(c("accent")).text_color(c("on-accent"))).when(!lit, |d| d.px(px(10.)).border_1().border_color(c("line")).text_color(c("text"))).text_size(crate::scale::tpx(13.)).when(!faint, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
                 .child(crate::ui::ic(light, if a == "proj-add" { "plus" } else if a == "proj-new" { "folder-plus" } else if a.starts_with("proj-clone") { "git-branch" } else { "folder-down" }, 15., if lit { "on-accent" } else { "dim" }))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(fit(&crate::i18n::trs(&it.label), 72)))
                 .when(lit && mark.is_none() && !faint, |d| d.child(div().flex_none().text_size(crate::scale::tpx(11.)).opacity(0.7).child("Enter" /* i18n-ok: a key's name */)))
-                .on_click(hit).into_any_element()) },
+                .on_click(make_hit()).into_any_element()) },
             "note" => top.push(row.h(crate::scale::tpx(34.)).px(px(10.)).border_1().border_color(c(if it.tone == "bad" { "bad" } else { "line" })).text_size(crate::scale::tpx(13.)).text_color(c("dim"))
                 .child(if it.tone == "bad" { crate::ui::ic(light, "x", 14., "bad") } else if it.action.is_empty() && it.label.ends_with('…') { crate::ui::ic(light, "clock", 14., "dim") } else { crate::ui::ic(light, "circle-check", 14., "ok") })
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(fit(&crate::i18n::trs(&it.label), 76))).into_any_element()),
             // Clone from git's "Start a thread in it": a box that is ticked or not
             "toggle" => top.push(row.h(crate::scale::tpx(30.)).px(px(10.)).text_size(crate::scale::tpx(13.)).text_color(c("text")).cursor_pointer()
                 .child(div().size(px(14.)).flex().items_center().justify_center().border_1().border_color(c(if it.on { "accent" } else { "line" })).when(it.on, |d| d.bg(c("accent")).child(div().size(px(6.)).bg(c("on-accent")))))
-                .child(div().flex_1().child(crate::i18n::trs(&it.label))).on_click(hit).into_any_element()),
+                .child(div().flex_1().child(crate::i18n::trs(&it.label))).on_click(make_hit()).into_any_element()),
             // a suggested repository (the person's on GitHub): its name, what it is, "private"
             "repo" => {
                 dirs += 1; let on = mark == Some(i);
@@ -562,7 +599,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: &Value
                     .child(div().flex_none().whitespace_nowrap().child(crate::i18n::trs(&it.label)))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(it.sub.clone()))
                     .when(!it.tag.is_empty(), |d| d.child(div().flex_none().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(&it.tag))))
-                    .on_click(hit));
+                    .on_click(make_hit()));
             }
             kind => {
                 let up = kind == "up"; if !up { dirs += 1; }
@@ -574,7 +611,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: &Value
                     .child(crate::ui::ic(light, if up { "corner-left-up" } else if added { "circle-check" } else { "folder" }, 14., if added { "ok" } else if it.tag.is_empty() { "dim" } else { "accent" }))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(name))
                     .when(!it.tag.is_empty(), |d| d.child(div().flex_none().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::trs(if added { "added" } else { it.tag.as_str() }))))
-                    .on_click(hit));
+                    .on_click(make_hit()));
             }
         }
     }
@@ -707,24 +744,27 @@ pub fn page_do(id: &str, add: bool) -> Option<PageDo> {
 /// The hub's word for the page on show (`projectPage`, present/screen.rs `page_rail`), once it is that project's: its rail and its host.
 fn page_of<'a>(data: &'a Value, page: &str) -> Option<&'a Value> {
     let pp = &data["projectPage"];
-    (pp["rail"].is_array() && string(&pp["project"], "id").rsplit('|').next() == Some(page)).then_some(pp)
+    (pp["rail"].is_array() && pp["project"]["id"].as_str().unwrap_or("").rsplit('|').next() == Some(page)).then_some(pp)
 }
-/// The threads the sidebar lists for a project (its pins and a few more: not all of them).
-fn listed(p: &Value) -> Vec<String> {
-    p["threads"].as_array().into_iter().flatten().chain(p["settled"].as_array().into_iter().flatten()).map(|t| string(t, "id")).filter(|i| !i.is_empty()).collect()
+/// The threads the sidebar lists for a project (its pins and a few more: not all of them), borrowed without allocation.
+fn listed_ids<'a>(p: &'a Value) -> impl Iterator<Item = &'a str> {
+    p["threads"].as_array().into_iter().flatten()
+        .chain(p["settled"].as_array().into_iter().flatten())
+        .filter_map(|t| t["id"].as_str())
+        .filter(|i| !i.is_empty())
 }
 /// The project's thread that carries its page's panes: the hub's host (the thread selected while it is the project's, else its most recent;
 /// "" for a project with no thread), or, until the hub has answered for this page, the first thread the sidebar lists for it.
 pub fn page_host(data: &Value, page: &str) -> String {
     if let Some(pp) = page_of(data, page) { return string(pp, "host") }
-    find(data, page).and_then(|p| listed(p).into_iter().next()).unwrap_or_default()
+    find(data, page).and_then(|p| listed_ids(p).next().map(str::to_string)).unwrap_or_default()
 }
 /// Whether a project's page is on show over a thread that is not the project's (the one open before the page, or none): then nothing of that
 /// thread belongs beside the page, not its rail, its panes nor its badges.
 pub fn page_foreign(data: &Value, page: Option<&str>, selected: &str) -> bool {
     let Some(p) = page.and_then(|pg| find(data, pg).map(|p| (pg, p))) else { return false };
     let sel = selected.rsplit('|').next().unwrap_or("");
-    match page_of(data, p.0) { Some(pp) => sel.is_empty() || string(pp, "host") != sel, None => !listed(p.1).iter().any(|i| i.rsplit('|').next() == Some(sel)) }
+    match page_of(data, p.0) { Some(pp) => sel.is_empty() || pp["host"].as_str().unwrap_or("") != sel, None => !listed_ids(p.1).any(|i| i.rsplit('|').next() == Some(sel)) }
 }
 /// The rail a project's page draws while no thread of the project is under it (or its thread is still loading): the hub's list for the
 /// project's own folder, with the host's live signals; an empty list for the frame or two before the hub has answered for this page.
@@ -744,13 +784,15 @@ pub fn page_view(data: &Value, page: Option<&str>, selected: &str, kind: &str) -
 }
 /// The sidebar's project with this (raw) id.
 pub fn find<'a>(data: &'a Value, pid: &str) -> Option<&'a Value> {
-    data["projects"].as_array().and_then(|ps| ps.iter().find(|p| string(p, "id").rsplit('|').next() == Some(pid))).or_else(|| super::sections::find(data, pid))
+    data["projects"].as_array().and_then(|ps| ps.iter().find(|p| p["id"].as_str().unwrap_or("").rsplit('|').next() == Some(pid))).or_else(|| super::sections::find(data, pid))
 }
 /// The jump list's section key for a project id (covers projects inside folded sections like Quiet, All projects, or Archived).
 fn jump_key(data: &Value, pid: &str) -> Option<String> {
     data["jump"].as_array().into_iter().flatten()
-        .find(|j| j["kind"] == "project" && string(j, "pid") == pid)
-        .map(|j| string(j, "value")).filter(|k| !k.is_empty())
+        .find(|j| j["kind"] == "project" && j["pid"].as_str() == Some(pid))
+        .and_then(|j| j["value"].as_str())
+        .filter(|k| !k.is_empty())
+        .map(str::to_string)
 }
 /// Resolve a raw or hub-qualified project id (including a remote copy's id in a merged project's `ids`) to the canonical project id
 /// that `open_project` opens; returns empty for non-projects (`chats`, `scratch`, empty, or removed projects).
@@ -759,8 +801,8 @@ pub fn resolve_pid(data: &Value, raw: &str) -> String {
     if pid.is_empty() || pid == crate::keys::CHATS || pid == "scratch" { return String::new() }
     if find(data, pid).is_some() || jump_key(data, pid).is_some() { return pid.to_string() }
     super::sections::projects(data).into_iter()
-        .find(|p| p["ids"].as_array().into_iter().flatten().any(|c| string(c, "id") == pid))
-        .and_then(|p| string(p, "id").rsplit('|').next().map(str::to_string))
+        .find(|p| p["ids"].as_array().into_iter().flatten().any(|c| c["id"].as_str() == Some(pid)))
+        .and_then(|p| p["id"].as_str().unwrap_or("").rsplit('|').next().map(str::to_string))
         .unwrap_or_default()
 }
 /// The project's section `nav` key, preferring the live sections row over a legacy `projects` entry that lacks `nav` (falling back to `jump` for folded sections).
@@ -810,8 +852,8 @@ pub fn unpushed(card: &Value) -> Option<(u64, String)> {
 }
 /// A thread of the page's project as the window selects it (`<hub>|<id>`): its row's id when the page lists it, else the project's hub with the id.
 fn page_thread(project: &Value, threads: &[&Value], raw: &str) -> String {
-    if let Some(id) = threads.iter().map(|t| string(t, "id")).find(|i| i.rsplit('|').next() == Some(raw)) { return id }
-    match string(project, "id").rsplit_once('|') { Some((hub, _)) => format!("{hub}|{raw}"), None => raw.to_string() }
+    if let Some(id) = threads.iter().filter_map(|t| t["id"].as_str()).find(|i| i.rsplit('|').next() == Some(raw)) { return id.to_string() }
+    match project["id"].as_str().unwrap_or("").rsplit_once('|') { Some((hub, _)) => format!("{hub}|{raw}"), None => raw.to_string() }
 }
 /// A size in words: 1.2 MB, 340 KB.
 pub fn size_text(b: u64) -> String { if b >= 1 << 20 { format!("{:.1} MB", b as f64 / (1u64 << 20) as f64) } else { format!("{} KB", (b + 1023) >> 10) } }
@@ -857,7 +899,7 @@ pub fn anchors(blocks: &[super::md::Block]) -> std::collections::HashMap<String,
 pub fn readme_untitled(mut blocks: Vec<super::md::Block>, root: &str) -> Vec<super::md::Block> {
     use super::md::{Block as B, Inline};
     let norm = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    let name = norm(root.trim_end_matches('/').rsplit(['/', '\\']).next().unwrap_or(""));
+    let name = norm(root.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(""));
     let at = blocks.iter().position(|b| !matches!(b, B::Anchor(_)));
     let title = at.and_then(|i| match &blocks[i] {
         B::Heading(1, spans) => Some(spans.iter().map(|x| x.text.as_str()).collect::<String>()),
@@ -886,122 +928,144 @@ pub fn readme_block(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
         .child(super::timeline::block_el(cx, reg, light, b, &key, Some(super::timeline::Media::Doc(doc)))).into_any_element()
 }
 
+/// A mechanical model's path relative to the project's root, normalized to `/` separators.
+/// Only strips `root` on a path-separator boundary so `/p` never strips `/p-other/part.step`.
+pub fn mech_relative(path: &str, root: &str) -> String {
+    let p = path.replace('\\', "/");
+    let r = root.replace('\\', "/");
+    let r = r.trim_end_matches('/');
+    if !r.is_empty() {
+        if let Some(rest) = p.strip_prefix(r).filter(|rest| rest.is_empty() || rest.starts_with('/')) {
+            return rest.trim_start_matches('/').to_string();
+        }
+    }
+    p.trim_start_matches('/').to_string()
+}
+
+fn home_dir() -> &'static str {
+    static HOME_DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOME_DIR.get_or_init(|| std::env::var("HOME").unwrap_or_default())
+}
+
 pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool, data: &Value, home: &Home, pid: &str, ctl: &mut Vec<crate::script::CtlEntry>, doc: &super::timeline::Doc, part: Part, local: &crate::local::Local) -> Vec<AnyElement> {
     use crate::script::CtlEntry;
-    let ctl_at = ctl.len();
+    let _ = (reg, doc);
     let Some(p) = find(data, pid) else { return vec![] };
+    let loaded = home.pid == pid;
+    if part == Part::Tail && !loaded { return vec![] }
     let c = |n: &str| theme::color(light, n);
-    let threads: Vec<&Value> = p["threads"].as_array().into_iter().flatten().chain(p["settled"].as_array().into_iter().flatten()).collect();
-    let (hp, snap, card) = (home.pid.clone(), home.snap.clone(), home.card.clone());
-    let loaded = hp == pid;
-    let root = if loaded { let r = string(&snap, "root"); if r.is_empty() { string(p, "root") } else { r } } else { string(p, "root") };
-    let top = threads.first().map(|t| string(t, "id"));
-    let mut host_chip: Option<AnyElement> = None;
-    // the panes beside the page (and the rail's counts) are one thread's of the project: which one, at the right end of the page's name, and a press opens
-    // it; a thread the page made only to carry them, with nothing written in it yet, is "this project"
-    { let th = &data["thread"]; let id = string(th, "id");
-      if !id.is_empty() && super::viewer::is_open(th) && !page_foreign(data, Some(pid), &id) {
-        let quiet = data["projectPage"]["hostQuiet"] == true;
-        let title = { let t = string(th, "title"); if t.is_empty() { crate::i18n::trs("New thread") } else { t } };
-        /* i18n-ok: a ctl id */ ctl.push(CtlEntry { id: "page-host".into(), label: title.clone(), ctl: Ctl::Select(id.clone()) });
-        let chip = crate::ui::with_rect(div().id("page-host"), || "page-host".to_string()).flex_shrink().min_w_0().max_w(gpui::relative(0.6)).flex().items_center().gap_1().text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
-            .child(crate::ui::ic(light, "layout-panel-left", 12., "dim"));
-        let chip = if quiet { chip.child(div().flex_shrink_0().child(crate::i18n::trs("Panes of this project"))) } else {
-            chip.child(div().flex_shrink_0().child(crate::i18n::trs("Panes of")))
-                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(crate::streamer::shown(&title)))
-                .child(crate::ui::ic(light, "chevron-right", 12., "dim")) };
-        host_chip = Some(chip.on_click(cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))).into_any_element());
-      } }
-    let mut out: Vec<AnyElement> = vec![
-        div().flex().items_center().justify_between().gap_3()
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(22.)).line_height(crate::scale::tpx(32.)).font_weight(FontWeight::BOLD).child(crate::streamer::project_shown(&string(p, "title"))))
-            .children(host_chip).into_any_element(),
-        div().flex().items_center().gap_3()
-            .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(12.)).text_color(c("dim")).whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::streamer::shown(&folder_shown(&root, &std::env::var("HOME").unwrap_or_default()))))
-            .children(usage_chip(cx, light, &data["projectPage"]["project"]["usage"], home.cost_open)).into_any_element(),
-    ];
-    // the hub's word that this machine's folder of the project is gone (present/sections.rs `folder_gone`)
-    let gone = string(&data["projectPage"]["project"], "gone");
-    if !gone.is_empty() { out.push(div().text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(crate::i18n::trs(&gone)).into_any_element()) }
-    // the actions: New thread first (the way in), Open folder
-    let mut bar = div().flex().flex_wrap().items_center().gap_2().pt_3().pb_1();
-    { let pid2 = pid.to_string();
-      /* i18n-ok: ctl labels and ui: ids are what drivers press */ ctl.push(CtlEntry { id: "page-new-thread".into(), label: "New thread".into(), ctl: Ctl::Node("new-thread".into(), pid.to_string()) });
-      bar = bar.child(crate::ui::with_rect(action_button(cx, light, "page-new-thread", "plus", crate::i18n::trs("New thread"), true), || "page-new-thread".to_string())
-        .on_click(cx.listener(move |this, _, _, cx| { this.arm_new(); let _ = this.tx.try_send(Command::Action("new-thread".into(), pid2.clone())); cx.notify(); }))); }
-    { let r = root.clone();
-      bar = bar.child(action_button(cx, light, "page-open-folder", "external-link", crate::i18n::trs("Open folder"), false).on_click(cx.listener(move |this, _, _, _| this.file_open(&r, false)))); }
-    // (the viewers are the rail's, beside the page: Board, Schematic, 3D, Mech and Files open there, on this project; only what makes something new is here)
-    if loaded { if let Some(top) = top.clone() {
-        // (a new part is offered where there is a design to make it for: a code repository's page has no such button)
-        let kinds: Vec<&str> = viewer_buttons(&snap).iter().map(|v| v.1).collect();
-        if !kinds.contains(&"mech") && (kinds.contains(&"board") || kinds.contains(&"schematic")) {
-            let t = top.clone();
-            /* i18n-ok: ctl labels and ids */ ctl.push(CtlEntry { id: "page-open-mech".into(), label: "New 3D part".into(), ctl: Ctl::Select(top.clone()) });
-            bar = bar.child(action_button(cx, light, "page-open-mech", "box", crate::i18n::trs("New 3D part"), false).on_click(cx.listener(move |this, _, window, cx| {
-                let raw = t.rsplit('|').next().unwrap_or("").to_string(); this.screens.solidcraft_create_next = true; this.screens.projects.view_edit = Some((raw, "mech")); this.select(t.clone(), window, cx);
-            })));
-        }
-    } }
-    // Buy it, as the thread's header has it: the hub's button for this project (`fab.look {project}` → `buy`, present/ready.rs `page_button`); it opens
-    // the thread the hub names and presses that thread's Buy it. Nothing to order, Ordering off or no thread: no button.
-    if let Some((label, tip, thread)) = if loaded { buy_button(&card) } else { None } {
-        let id = page_thread(p, &threads, &thread);
-        /* i18n-ok: ctl labels and ids */ ctl.push(CtlEntry { id: "page-buy".into(), label: label.clone(), ctl: Ctl::Select(id.clone()) });
-        let shown = crate::i18n::trs(&label); let (word, est) = super::head::split_buy(&shown); let (word, est) = (word.to_string(), est.to_string());
-        bar = bar.child(div().w(px(1.)).h(px(18.)).mx_1().bg(c("line")));
-        /* i18n-ok: a ctl id */ bar = bar.child(crate::ui::with_rect(div().id("page-buy"), || "page-buy".to_string()).flex().items_center().gap_2().px_3().h(crate::scale::tpx(30.)).border_1().border_color(c("accent")).bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("accent")).cursor_pointer()
-            .hover(|s| s.bg(c("panel")))
-            .child(crate::ui::ic(light, "shopping-cart", 14., "accent")).child(div().child(word))
-            .when(!est.is_empty(), |d| d.child(div().text_color(c("faint")).child(est)))
-            .tooltip(crate::keys::tip(&tip, "", light))
-            .on_click(cx.listener(move |this, _, window, cx| { this.screens.projects.buy_edit = Some(thread.clone()); this.select(id.clone(), window, cx); })));
-    }
-    // commits the remote lacks (the hub pushes on its own only when Settings > Projects and git says so, #1171): one deliberate Push
-    if let Some((n, up)) = if loaded { unpushed(&card) } else { None } {
-        let pid2 = pid.to_string();
-        bar = bar.child(div().w(px(1.)).h(px(18.)).mx_1().bg(c("line")))
-            .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("gpui.projects.unpushed", &[("n", n.into()), ("upstream", up.into())])))
-            .child(crate::ui::with_rect(action_button(cx, light, "page-push", "arrow-up", crate::i18n::trs("Push"), false), || "page-push".to_string())
-                .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Rpc("project.push".into(), super::settings::Secret(serde_json::json!({"project": pid2.clone()})), "project-push")); cx.notify(); })));
-    }
-    out.push(bar.into_any_element());
-    if loaded && buy_button(&card).is_some() {
-        let (lead_days, warns) = fab_estimate_meta(&card);
-        if lead_days > 0 || !warns.is_empty() {
-            let mut meta = div().flex().flex_col().gap_1().pb_2();
-            if lead_days > 0 {
-                meta = meta.child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(crate::i18n::tf("order.lead.days", &[("days", lead_days.into())])));
-            }
-            if !warns.is_empty() {
-                meta = meta.child(div().px_2().py_1().border_l_2().border_color(c("warn")).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("warn")).child(crate::i18n::tf("order.estimate.warnings", &[("warnings", warns.as_str().into())])));
-            }
-            out.push(meta.into_any_element());
-        }
-    }
-    // threads: the hub's lists for this project (running, needs you, recent, Done (n)), every machine's threads
-    let lists = super::sections::page_lists(cx, light, data, pid, ctl);
-    let listed = lists.is_some();
-    if let Some(l) = lists { out.extend(l); }
-    if !listed {
-        out.push(section(light, crate::i18n::tf("gpui.projects.threads", &[("n", threads.len().into())]), None));
-        if threads.is_empty() { out.push(div().py_2().text_color(c("dim")).child(crate::i18n::trs("No threads yet.")).into_any_element()); }
-        for t in &threads {
-            let id = string(t, "id"); let raw = id.rsplit('|').next().unwrap_or(&id).to_string();
-            ctl.push(CtlEntry { id: format!("page-thread:{raw}"), label: string(t, "title"), ctl: Ctl::Select(id.clone()) });
-            out.push(crate::ui::with_rect(div().id(SharedString::from(format!("page-thread-{raw}"))), { let r = raw.clone(); move || format!("page-thread:{r}") }).flex().items_center().gap_2().px_2().h(crate::scale::tpx(30.)).border_b_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")))
-                .child(super::siderow::dot(light, t)).child(div().flex_1().overflow_hidden().whitespace_nowrap().child(string(t, "title")))
-                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))).into_any_element());
-        }
-    }
-    if !loaded { return if part == Part::Head { out } else { ctl.truncate(ctl_at); vec![] } }
-    // the README, drawn from its Markdown as GitHub draws it (pictures, alignment, alerts, details: the hub's md/doc.rs): its heading here,
-    // its blocks items of the list (readme_block), so only those on screen are laid out (Hubble_DK's: 15,600 px, 135 ms a frame drawn whole)
+    let (snap, card) = (&home.snap, &home.card);
+    let root = if loaded { let r = string(snap, "root"); if r.is_empty() { string(p, "root") } else { r } } else { string(p, "root") };
+    let top = listed_ids(p).next().map(str::to_string);
     if part == Part::Head {
+        let threads: Vec<&Value> = p["threads"].as_array().into_iter().flatten().chain(p["settled"].as_array().into_iter().flatten()).collect();
+        let mut host_chip: Option<AnyElement> = None;
+        // the panes beside the page (and the rail's counts) are one thread's of the project: which one, at the right end of the page's name, and a press opens
+        // it; a thread the page made only to carry them, with nothing written in it yet, is "this project"
+        { let th = &data["thread"]; let id = string(th, "id");
+          if !id.is_empty() && super::viewer::is_open(th) && !page_foreign(data, Some(pid), &id) {
+            let quiet = data["projectPage"]["hostQuiet"] == true;
+            let title = { let t = string(th, "title"); if t.is_empty() { crate::i18n::trs("New thread") } else { t } };
+            /* i18n-ok: a ctl id */ ctl.push(CtlEntry { id: "page-host".into(), label: title.clone(), ctl: Ctl::Select(id.clone()) });
+            let chip = crate::ui::with_rect(div().id("page-host"), || "page-host".to_string()).flex_shrink().min_w_0().max_w(gpui::relative(0.6)).flex().items_center().gap_1().text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
+                .child(crate::ui::ic(light, "layout-panel-left", 12., "dim"));
+            let chip = if quiet { chip.child(div().flex_shrink_0().child(crate::i18n::trs("Panes of this project"))) } else {
+                chip.child(div().flex_shrink_0().child(crate::i18n::trs("Panes of")))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(crate::streamer::shown(&title)))
+                    .child(crate::ui::ic(light, "chevron-right", 12., "dim")) };
+            host_chip = Some(chip.on_click(cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))).into_any_element());
+          } }
+        let mut out: Vec<AnyElement> = vec![
+            div().flex().items_center().justify_between().gap_3()
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(22.)).line_height(crate::scale::tpx(32.)).font_weight(FontWeight::BOLD).child(crate::streamer::project_shown(p["title"].as_str().unwrap_or(""))))
+                .children(host_chip).into_any_element(),
+            div().flex().items_center().gap_3()
+                .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(12.)).text_color(c("dim")).whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::streamer::shown(&folder_shown(&root, home_dir()))))
+                .children(usage_chip(cx, light, &data["projectPage"]["project"]["usage"], home.cost_open)).into_any_element(),
+        ];
+        // the hub's word that this machine's folder of the project is gone (present/sections.rs `folder_gone`)
+        let gone = data["projectPage"]["project"]["gone"].as_str().unwrap_or("");
+        if !gone.is_empty() { out.push(div().text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(crate::i18n::trs(gone)).into_any_element()) }
+        // the actions: New thread first (the way in), Open folder
+        let mut bar = div().flex().flex_wrap().items_center().gap_2().pt_3().pb_1();
+        { let pid2 = pid.to_string();
+          /* i18n-ok: ctl labels and ui: ids are what drivers press */ ctl.push(CtlEntry { id: "page-new-thread".into(), label: "New thread".into(), ctl: Ctl::Node("new-thread".into(), pid.to_string()) });
+          bar = bar.child(crate::ui::with_rect(action_button(cx, light, "page-new-thread", "plus", crate::i18n::trs("New thread"), true), || "page-new-thread".to_string())
+            .on_click(cx.listener(move |this, _, _, cx| { this.arm_new(); let _ = this.tx.try_send(Command::Action("new-thread".into(), pid2.clone())); cx.notify(); }))); }
+        { let r = root.clone();
+          bar = bar.child(action_button(cx, light, "page-open-folder", "external-link", crate::i18n::trs("Open folder"), false).on_click(cx.listener(move |this, _, _, _| this.file_open(&r, false)))); }
+        // (the viewers are the rail's, beside the page: Board, Schematic, 3D, Mech and Files open there, on this project; only what makes something new is here)
+        if loaded { if let Some(top) = top.clone() {
+            // (a new part is offered where there is a design to make it for: a code repository's page has no such button)
+            let kinds: Vec<&str> = viewer_buttons(snap).iter().map(|v| v.1).collect();
+            if !kinds.contains(&"mech") && (kinds.contains(&"board") || kinds.contains(&"schematic")) {
+                let t = top.clone();
+                /* i18n-ok: ctl labels and ids */ ctl.push(CtlEntry { id: "page-open-mech".into(), label: "New 3D part".into(), ctl: Ctl::Select(top.clone()) });
+                bar = bar.child(action_button(cx, light, "page-open-mech", "box", crate::i18n::trs("New 3D part"), false).on_click(cx.listener(move |this, _, window, cx| {
+                    let raw = t.rsplit('|').next().unwrap_or("").to_string(); this.screens.solidcraft_create_next = true; this.screens.projects.view_edit = Some((raw, "mech")); this.select(t.clone(), window, cx);
+                })));
+            }
+        } }
+        // Buy it, as the thread's header has it: the hub's button for this project (`fab.look {project}` → `buy`, present/ready.rs `page_button`); it opens
+        // the thread the hub names and presses that thread's Buy it. Nothing to order, Ordering off or no thread: no button.
+        let has_buy = if let Some((label, tip, thread)) = if loaded { buy_button(card) } else { None } {
+            let id = page_thread(p, &threads, &thread);
+            /* i18n-ok: ctl labels and ids */ ctl.push(CtlEntry { id: "page-buy".into(), label: label.clone(), ctl: Ctl::Select(id.clone()) });
+            let shown = crate::i18n::trs(&label); let (word, est) = super::head::split_buy(&shown); let (word, est) = (word.to_string(), est.to_string());
+            bar = bar.child(div().w(px(1.)).h(px(18.)).mx_1().bg(c("line")));
+            /* i18n-ok: a ctl id */ bar = bar.child(crate::ui::with_rect(div().id("page-buy"), || "page-buy".to_string()).flex().items_center().gap_2().px_3().h(crate::scale::tpx(30.)).border_1().border_color(c("accent")).bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("accent")).cursor_pointer()
+                .hover(|s| s.bg(c("panel")))
+                .child(crate::ui::ic(light, "shopping-cart", 14., "accent")).child(div().child(word))
+                .when(!est.is_empty(), |d| d.child(div().text_color(c("faint")).child(est)))
+                .tooltip(crate::keys::tip(&tip, "", light))
+                .on_click(cx.listener(move |this, _, window, cx| { this.screens.projects.buy_edit = Some(thread.clone()); this.select(id.clone(), window, cx); })));
+            true
+        } else { false };
+        // commits the remote lacks (the hub pushes on its own only when Settings > Projects and git says so, #1171): one deliberate Push
+        if let Some((n, up)) = if loaded { unpushed(card) } else { None } {
+            let pid2 = pid.to_string();
+            bar = bar.child(div().w(px(1.)).h(px(18.)).mx_1().bg(c("line")))
+                .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("gpui.projects.unpushed", &[("n", n.into()), ("upstream", up.into())])))
+                .child(crate::ui::with_rect(action_button(cx, light, "page-push", "arrow-up", crate::i18n::trs("Push"), false), || "page-push".to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Rpc("project.push".into(), super::settings::Secret(serde_json::json!({"project": pid2.clone()})), "project-push")); cx.notify(); })));
+        }
+        out.push(bar.into_any_element());
+        if has_buy {
+            let (lead_days, warns) = fab_estimate_meta(card);
+            if lead_days > 0 || !warns.is_empty() {
+                let mut meta = div().flex().flex_col().gap_1().pb_2();
+                if lead_days > 0 {
+                    meta = meta.child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(crate::i18n::tf("order.lead.days", &[("days", lead_days.into())])));
+                }
+                if !warns.is_empty() {
+                    meta = meta.child(div().px_2().py_1().border_l_2().border_color(c("warn")).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("warn")).child(crate::i18n::tf("order.estimate.warnings", &[("warnings", warns.as_str().into())])));
+                }
+                out.push(meta.into_any_element());
+            }
+        }
+        // threads: the hub's lists for this project (running, needs you, recent, Done (n)), every machine's threads
+        let lists = super::sections::page_lists(cx, light, data, pid, ctl);
+        let listed = lists.is_some();
+        if let Some(l) = lists { out.extend(l); }
+        if !listed {
+            out.push(section(light, crate::i18n::tf("gpui.projects.threads", &[("n", threads.len().into())]), None));
+            if threads.is_empty() { out.push(div().py_2().text_color(c("dim")).child(crate::i18n::trs("No threads yet.")).into_any_element()); }
+            for t in &threads {
+                let id = string(t, "id"); let raw = id.rsplit('|').next().unwrap_or(&id).to_string();
+                let title = string(t, "title");
+                ctl.push(CtlEntry { id: format!("page-thread:{raw}"), label: title.clone(), ctl: Ctl::Select(id.clone()) });
+                out.push(crate::ui::with_rect(div().id(SharedString::from(format!("page-thread-{raw}"))), move || format!("page-thread:{raw}")).flex().items_center().gap_2().px_2().h(crate::scale::tpx(30.)).border_b_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")))
+                    .child(super::siderow::dot(light, t)).child(div().flex_1().overflow_hidden().whitespace_nowrap().child(title))
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))).into_any_element());
+            }
+        }
+        if !loaded { return out }
+        // the README, drawn from its Markdown as GitHub draws it (pictures, alignment, alerts, details: the hub's md/doc.rs): its heading here,
+        // its blocks items of the list (readme_block), so only those on screen are laid out (Hubble_DK's: 15,600 px, 135 ms a frame drawn whole)
         // the goal and notes: what the project is for comes before its README (the order every client's page has: threads, goal, README, parts, boards)
-        let intent = { let i = string(&card, "intent"); if i.is_empty() && snap["artifacts"].as_array().map_or(false, |a| a.iter().any(|x| x["kind"] == "intent")) { string(&snap, "intent") } else { i } };
+        let intent = { let i = card["intent"].as_str().unwrap_or(""); if i.is_empty() && snap["artifacts"].as_array().map_or(false, |a| a.iter().any(|x| x["kind"] == "intent")) { snap["intent"].as_str().unwrap_or("") } else { i } };
         let edit = top.clone().map(|top| {
-            let text = intent_draft(&intent);
+            let text = intent_draft(intent);
             /* i18n-ok: ctl labels and ui: ids are what drivers press */ ctl.push(CtlEntry { id: "home-intent-edit".into(), label: "Edit goal & notes".into(), ctl: Ctl::Select(top.clone()) });
             /* i18n-ok: ctl labels and ui: ids are what drivers press */ crate::ui::with_rect(div().id("home-intent-edit"), || "ui:Edit goal & notes".to_string()).px_2().py_px().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(11.)).cursor_pointer().hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Edit goal & notes"))
                 .on_click(cx.listener(move |this, _, window, cx| { let raw = top.rsplit('|').next().unwrap_or("").to_string(); this.screens.projects.intent_edit = Some((raw, text.clone())); this.select(top.clone(), window, cx); })).into_any_element()
@@ -1010,7 +1074,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
         if intent.trim().is_empty() { out.push(div().py_2().text_color(c("dim")).child(crate::i18n::trs("No goal yet. Edit to say what this project is for.")).into_any_element()); }
         if !intent.trim().is_empty() {
             let mut col = div().id("home-intent").flex().flex_col().gap_1().py_2().text_size(crate::scale::tpx(13.));
-            for (k, t) in intent_lines(&intent) {
+            for (k, t) in intent_lines(intent) {
                 col = col.child(match k { "h" => div().pt_1().font_weight(FontWeight::BOLD).child(t), "li" => div().flex().gap_2().child(div().text_color(c("dim")).child("•")).child(div().flex_1().min_w_0().child(t)), _ => div().child(t) });
             }
             out.push(col.into_any_element());
@@ -1018,19 +1082,19 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
         if !home.readme.is_empty() { out.push(section(light, crate::i18n::trs("README"), None)); }
         return out;
     }
-    let _ = doc;
-    out.clear(); ctl.truncate(ctl_at);
+    let mut out: Vec<AnyElement> = vec![];
     let owner = string(p,"id");
-    let models = mech_parts(&snap);
-    if loaded && !models.is_empty() {
-        let featured = snap["artifacts"].as_array().into_iter().flatten().filter(|a|a["onShelf"] == true)
-            .map(|a|string(a,"path")).collect::<std::collections::HashSet<_>>();
-        let relative = |path:&str| path.strip_prefix(&root).unwrap_or(path).trim_start_matches(['/', '\\']).replace('\\',"/");
-        let included = |path:&str| {
-            let default = if featured.is_empty() { models[0].0 == path } else { featured.contains(path) };
-            local.mech_shelf.get(&owner).and_then(|pins|pins.get(&relative(path))).copied().unwrap_or(default)
-        };
-        let mech: Vec<_> = models.iter().filter(|(path,_,_)|home.all_models || included(path)).collect();
+    let models = mech_parts(snap);
+    if !models.is_empty() {
+        let featured: std::collections::HashSet<&str> = snap["artifacts"].as_array().into_iter().flatten().filter(|a|a["onShelf"] == true)
+            .filter_map(|a| a["path"].as_str()).collect();
+        let pins = local.mech_shelf.get(&owner);
+        let mech: Vec<_> = models.iter().filter_map(|(path, name, size)| {
+            let rel = mech_relative(path, &root);
+            let default = if featured.is_empty() { models[0].0 == *path } else { featured.contains(path.as_str()) };
+            let visible = pins.and_then(|m| m.get(&rel)).copied().unwrap_or(default);
+            (home.all_models || visible).then_some((path, name, *size, rel, visible))
+        }).collect();
         let open = top.clone().map(|top| {
             let t = top.clone();
             /* i18n-ok: a ctl id */ crate::ui::with_rect(div().id("home-mech-open"), || "ui:Open Mech".to_string()).px_2().py_px().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(11.)).cursor_pointer().hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Open in SolidCraft"))
@@ -1052,16 +1116,14 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
                 .on_click(cx.listener(move |app,_,_,cx|super::viewer::ask_model(app,&key,cx))))
             .children(open);
         out.push(section(light, crate::i18n::tf("gpui.projects.mech", &[("n", mech.len().into())]), Some(tools.into_any_element())));
-        for (i, (path, name, size)) in mech.iter().enumerate() {
-            let rel = relative(path);
-            let visible = included(path);
+        for (i, (path, name, size, rel, visible)) in mech.into_iter().enumerate() {
             let owner = owner.clone();
             let at = rel.clone();
             let (pth, first) = (path.clone(), models[0].0 == *path && models.len() > 1);
             out.push(div().id(SharedString::from(format!("home-mech-{i}"))).flex().gap_2().px_2().h(crate::scale::tpx(28.)).items_center().border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).cursor_pointer().hover(|s| s.bg(c("raise")))
                 .child(crate::ui::ic(light, if first { "layers" } else { "box" }, 14., if first { "accent" } else { "dim" }))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(name.clone()))
-                .child(div().text_color(c("faint")).child(size_text(*size)))
+                .child(div().text_color(c("faint")).child(size_text(size)))
                 .child(div().id(("home-shelf",i)).cursor_pointer().p_1().hover(|s|s.bg(c("panel")))
                     .child(crate::art::icon(if visible {"minus"} else {"plus"},14.,c("accent")))
                     .tooltip(crate::keys::tip(&crate::i18n::t(if visible {"gpui.mech.hide"} else {"gpui.mech.pin"}),"",light))
@@ -1087,7 +1149,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
                 .child(div().flex_1().child(string(x, "name"))).child(div().text_color(c("dim")).child(string(x, "kind"))).child(div().text_color(c("faint")).child(string(x, "path"))).into_any_element());
         }
     }
-    let bs = boards(&snap, &card, &root);
+    let bs = boards(snap, card, &root);
     if !bs.is_empty() {
         out.push(section(light, crate::i18n::tf("gpui.projects.boards", &[("n", bs.len().into())]), None));
         // a row opens that board on the Board page of the project's top thread (the Boards menu's `view-board`, once the page lists it)
@@ -1490,6 +1552,28 @@ mod home_tests {
         assert_eq!(resolve_pid(&data, "scratch"), "");
         assert_eq!(resolve_pid(&data, "removed-p9"), "");
         assert_eq!(resolve_pid(&data, ""), "");
+    }
+    #[test] fn mech_relative_respects_path_boundaries_and_windows_separators() {
+        assert_eq!(mech_relative("/home/user/proj/mech/case.step", "/home/user/proj"), "mech/case.step");
+        assert_eq!(mech_relative("/home/user/proj/mech/case.step", "/home/user/proj/"), "mech/case.step");
+        assert_eq!(mech_relative("/home/user/proj-other/mech/case.step", "/home/user/proj"), "home/user/proj-other/mech/case.step");
+        assert_eq!(mech_relative(r"C:\work\proj\mech\case.step", r"C:\work\proj\"), "mech/case.step");
+        assert_eq!(mech_relative(r"C:\work\proj\mech\case.step", "C:/work/proj"), "mech/case.step");
+    }
+    #[test] fn boards_and_readme_untitled_handle_utf8_and_windows_roots() {
+        use crate::screens::md::{Block as B, Span, Style};
+        let snap = json!({"artifacts": [
+            {"kind": "board", "path": "/p/基板/a.kicad_pcb"},
+            {"kind": "board", "path": "/p/Backups/old.kicad_pcb"},
+            {"kind": "board", "path": "/p/é/b.kicad_pcb"},
+            {"kind": "board", "path": "/p/main.kicad_pcb"}
+        ]});
+        let got = boards(&snap, &Value::Null, "/p");
+        assert_eq!(got.first().map(String::as_str), Some("main.kicad_pcb"));
+        assert_eq!(got.last().map(String::as_str), Some("Backups/old.kicad_pcb"));
+        let h1 = B::Heading(1, vec![Span { text: "Boost 48V".into(), style: Style::default() }]);
+        let h2 = B::Heading(2, vec![Span { text: "Usage".into(), style: Style::default() }]);
+        assert_eq!(readme_untitled(vec![h1, h2], r"C:\work\boost-48v\").len(), 1);
     }
 }
 
