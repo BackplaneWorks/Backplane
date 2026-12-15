@@ -957,13 +957,12 @@ pub fn lib_type_enum(s: &str) -> Result<&'static str, String> {
         _ => Err(format!("unknown library type `{s}` (use symbol, footprint, or design_block)")),
     }
 }
-/// Normalize a library table scope ("project" | "global" | "both" | "LTS_*") to KiCad's `LibraryTableScope` enum.
+/// Normalize a library table scope for ReloadLibrary to KiCad's `LibraryTableScope` enum.
 pub fn lib_scope_enum(s: &str) -> Result<&'static str, String> {
     match s.trim().to_ascii_lowercase().as_str() {
         "project" | "lts_project" => Ok("LTS_PROJECT"),
         "global" | "lts_global" => Ok("LTS_GLOBAL"),
-        "both" | "all" | "lts_both" => Ok("LTS_BOTH"),
-        _ => Err(format!("unknown library scope `{s}` (use project, global, or both)")),
+        _ => Err(format!("unknown library scope `{s}` (use project or global)")),
     }
 }
 /// Build `ReloadLibrary` or `LoadAllLibraries` for one `reload_library` op.
@@ -973,11 +972,11 @@ pub fn reload_library_msg(v: &Value, board: bool) -> Result<(String, Value), Str
         Value::Bool(true) => Ok((format!("{C}LoadAllLibraries"), json!({}))),
         Value::Bool(false) => Err("reload_library takes true, \"all\", a library nickname (or list), or {type?, scope?, nickname?, all?}".into()),
         Value::String(s) if s.eq_ignore_ascii_case("all") => Ok((format!("{C}LoadAllLibraries"), json!({}))),
-        Value::String(s) if !s.trim().is_empty() => Ok((format!("{C}ReloadLibrary"), json!({"type": default_lt, "scope": "LTS_BOTH", "nickname": [s.trim()] }))),
+        Value::String(s) if !s.trim().is_empty() => Ok((format!("{C}ReloadLibrary"), json!({"type": default_lt, "scope": "LTS_PROJECT", "nickname": [s.trim()] }))),
         Value::Array(a) => {
             let nicks: Vec<String> = a.iter().map(|x| x.as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).ok_or_else(|| "reload_library list entries must be non-empty library nicknames".to_string())).collect::<Result<_, _>>()?;
             if nicks.is_empty() { return Err("reload_library list cannot be empty".into()) }
-            Ok((format!("{C}ReloadLibrary"), json!({"type": default_lt, "scope": "LTS_BOTH", "nickname": nicks})))
+            Ok((format!("{C}ReloadLibrary"), json!({"type": default_lt, "scope": "LTS_PROJECT", "nickname": nicks})))
         }
         Value::Object(o) => {
             if o.get("all").and_then(Value::as_bool) == Some(true) {
@@ -1000,8 +999,8 @@ pub fn reload_library_msg(v: &Value, board: bool) -> Result<(String, Value), Str
             };
             let scope = match o.get("scope") {
                 Some(Value::String(s)) => lib_scope_enum(s)?,
-                Some(_) => return Err("reload_library.scope is project, global, or both".into()),
-                None => "LTS_BOTH",
+                Some(_) => return Err("reload_library.scope is project or global".into()),
+                None => "LTS_PROJECT",
             };
             let mut msg = json!({"type": lt, "scope": scope});
             if let Some(n) = o.get("nickname").or_else(|| o.get("nicknames")).or_else(|| o.get("name")) {
@@ -2418,7 +2417,33 @@ impl Run<'_> {
                 self.c.call(&format!("{B}RefillZones"), json!({"board": self.doc, "zones": zs})).await?; Ok(json!({"refilled": true})) }
             "reload_library" => {
                 let (ty, msg) = reload_library_msg(&op["reload_library"], self.board)?;
-                let r = brief(self.c.call(&ty, msg.clone()).await?);
+                // KiCad checks the entire list before reloading any entry. A mixed
+                // project/global list must therefore be retried one nickname at a time.
+                let missing = |r: &Value| (r["code"] == "LCS_NOT_FOUND" || r["code"] == 2)
+                    && !r["error_message"].as_str().unwrap_or("").contains("not enabled");
+                let mut msg = msg;
+                let mut r = brief(self.c.call(&ty, msg.clone()).await?);
+                if op["reload_library"].get("scope").is_none() && missing(&r) && msg["nickname"].is_array() {
+                    let names = msg["nickname"].as_array().unwrap();
+                    if names.len() == 1 {
+                        msg["scope"] = json!("LTS_GLOBAL");
+                        r = brief(self.c.call(&ty, msg.clone()).await?);
+                    } else {
+                        let mut results = vec![];
+                        for name in names {
+                            let mut one = json!({"type":msg["type"], "scope":"LTS_PROJECT", "nickname":[name]});
+                            let mut status = brief(self.c.call(&ty, one.clone()).await?);
+                            if missing(&status) {
+                                one["scope"] = json!("LTS_GLOBAL");
+                                status = brief(self.c.call(&ty, one.clone()).await?);
+                            }
+                            results.push(json!({"nickname":name,"scope":one["scope"],"status":status}));
+                        }
+                        self.lib_kicked = false;
+                        self.templates.clear();
+                        return Ok(json!({"type":msg["type"],"results":results}));
+                    }
+                }
                 self.lib_kicked = false;
                 self.templates.clear();
                 let mut out = if ty.ends_with("LoadAllLibraries") {
@@ -3236,6 +3261,7 @@ mod tests {
                 "PlaceFootprintFromLibrary" => json!({"item": {"id": {"value": "fp-new-1"}, "@type": format!("{BT}FootprintInstance"), "position": msg["position"], "orientation": msg.get("orientation").cloned().unwrap_or(json!({"value_degrees": 0.0})), "layer": msg["layer"],
                     "reference_field": {"text": {"text": {"text": "REF**"}}}, "value_field": {"text": {"text": {"text": msg["lib_id"]["entry_name"]}}},
                     "definition": {"id": msg["lib_id"], "items": [{"@type": format!("{BT}Pad"), "id": {"value": "np1"}, "number": "1", "net": {"name": ""}, "position": msg["position"]}]}}}),
+                "ReloadLibrary" if msg["scope"] == "LTS_PROJECT" && msg["nickname"].as_array().is_some_and(|a| a.contains(&json!("GlobalOnly"))) => json!({"code":"LCS_NOT_FOUND"}),
                 "ImportNetlist" => json!({"error_count": 0, "warning_count": 1, "new_footprint_count": 2, "report": "Updated 2 footprints"}),
                 "GetPageSettings" => json!({"page_size": "PS_A4", "orientation": "PO_LANDSCAPE"}),
                 "GetTitleBlockInfo" => json!({"title": "Old Title", "revision": "0.1", "company": "Old Co", "comment1": "Keep me"}),
@@ -3816,8 +3842,8 @@ mod tests {
         assert_eq!(reload_library_msg(&json!(true), true).unwrap(), ("kiapi.common.commands.LoadAllLibraries".into(), json!({})));
         assert_eq!(reload_library_msg(&json!("all"), false).unwrap(), ("kiapi.common.commands.LoadAllLibraries".into(), json!({})));
         assert_eq!(reload_library_msg(&json!({"all": true, "type": "symbol"}), true).unwrap(), ("kiapi.common.commands.LoadAllLibraries".into(), json!({"type": ["LT_SYMBOL"]})));
-        assert_eq!(reload_library_msg(&json!("MyLib"), false).unwrap(), ("kiapi.common.commands.ReloadLibrary".into(), json!({"type": "LT_SYMBOL", "scope": "LTS_BOTH", "nickname": ["MyLib"]})));
-        assert_eq!(reload_library_msg(&json!(["A", "B"]), true).unwrap(), ("kiapi.common.commands.ReloadLibrary".into(), json!({"type": "LT_FOOTPRINT", "scope": "LTS_BOTH", "nickname": ["A", "B"]})));
+        assert_eq!(reload_library_msg(&json!("MyLib"), false).unwrap(), ("kiapi.common.commands.ReloadLibrary".into(), json!({"type": "LT_SYMBOL", "scope": "LTS_PROJECT", "nickname": ["MyLib"]})));
+        assert_eq!(reload_library_msg(&json!(["A", "B"]), true).unwrap(), ("kiapi.common.commands.ReloadLibrary".into(), json!({"type": "LT_FOOTPRINT", "scope": "LTS_PROJECT", "nickname": ["A", "B"]})));
         assert_eq!(reload_library_msg(&json!({"type": "footprint", "scope": "project", "nickname": "Local"}), false).unwrap(),
             ("kiapi.common.commands.ReloadLibrary".into(), json!({"type": "LT_FOOTPRINT", "scope": "LTS_PROJECT", "nickname": ["Local"]})));
         assert_eq!(reload_library_msg(&json!({"type": "symbol", "scope": "project"}), true).unwrap(),
@@ -3884,6 +3910,17 @@ mod tests {
         assert!(writes(&json!([{"close": true}])));
     }
 
+    #[test] fn reload_only_falls_back_for_missing_implicit_project_names() {
+        assert!(reload_library_msg(&json!({"scope":"both"}), true).is_err());
+        let f = fake(None);
+        go_on(&f, "/p/b.kicad_sch", json!({"ops":[
+            {"reload_library":{"nickname":"GlobalOnly"}},
+            {"reload_library":{"nickname":"GlobalOnly","scope":"project"}},
+            {"reload_library":["Local","GlobalOnly"]}
+        ]})).unwrap();
+        let scopes = f.log.lock().unwrap().iter().filter(|(t,_)| t.ends_with("ReloadLibrary")).map(|(_,m)| m["scope"].clone()).collect::<Vec<_>>();
+        assert_eq!(json!(scopes), json!(["LTS_PROJECT","LTS_GLOBAL","LTS_PROJECT","LTS_PROJECT","LTS_PROJECT","LTS_PROJECT","LTS_GLOBAL"]));
+    }
     #[test] fn reload_library_and_import_netlist_drive_ipc() {
         // reload_library alone does not save or begin a commit
         let f = fake(None);
@@ -3892,7 +3929,7 @@ mod tests {
         assert_eq!(out["results"][1]["reloaded"], json!("all"));
         assert!(out.get("saved").is_none());
         assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "ReloadLibrary", "LoadAllLibraries"]);
-        assert_eq!(sent(&f, "ReloadLibrary"), json!({"type": "LT_SYMBOL", "scope": "LTS_BOTH", "nickname": ["Custom_Sym"]}));
+        assert_eq!(sent(&f, "ReloadLibrary"), json!({"type": "LT_SYMBOL", "scope": "LTS_PROJECT", "nickname": ["Custom_Sym"]}));
 
         // import_netlist directly from matching schematic exports via kicad-cli then calls ImportNetlist, refills zones, and saves
         let f = fake(None);
