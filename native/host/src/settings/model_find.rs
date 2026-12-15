@@ -175,6 +175,8 @@ pub fn resolve(info: &Value, provider: &str, raw: &str, effort: &str) -> Result<
 
 /// The `model_list` tool's answer: each provider's exact model ids with labels and efforts (`provider`: one only; `query`: the models
 /// that name matches, and `resolved` when it is one model).
+/// The speeds `model` of `provider` runs at ("" its default): normal, then fast / ultrafast where it takes them (agents/speed.rs).
+fn speeds(info: &Value, provider: &str, model: &str) -> Vec<&'static str> { std::iter::once("normal").chain(crate::agents::speed::takes(info, provider, model)).collect() }
 pub fn listing(info: &Value, provider: &str, query: &str) -> Value {
     let provider = provider.trim().to_ascii_lowercase(); let query = query.trim();
     let mut out = vec![]; let mut resolved = vec![];
@@ -189,11 +191,11 @@ pub fn listing(info: &Value, provider: &str, query: &str) -> Value {
             }
         };
         if !query.is_empty() && shown.is_empty() { continue }
-        let models: Vec<Value> = shown.iter().map(|r| json!({"id":r.id,"label":if r.label.is_empty() { r.id.clone() } else { r.label.clone() },"efforts":efforts(info, p, &r.id)})).collect();
+        let models: Vec<Value> = shown.iter().map(|r| json!({"id":r.id,"label":if r.label.is_empty() { r.id.clone() } else { r.label.clone() },"efforts":efforts(info, p, &r.id),"speeds":speeds(info, p, &r.id)})).collect();
         let installed = crate::settings::models::is_installed(info, p);
-        out.push(json!({"provider":p,"installed":installed,"defaultEfforts":efforts(info, p, ""),"models":models}));
+        out.push(json!({"provider":p,"installed":installed,"defaultEfforts":efforts(info, p, ""),"defaultSpeeds":speeds(info, p, ""),"models":models}));
     }
-    let mut v = json!({"providers":out,"note":"Pass model as an exact id from this list and effort as a separate field (delegate_task, thread_launch, thread_update). An empty model is the provider's default. Never guess an id."});
+    let mut v = json!({"providers":out,"note":"Pass model as an exact id from this list and effort as a separate field (delegate_task, thread_launch, thread_update), and speed (delegate_task, thread_launch) as one of the model's speeds. An empty model is the provider's default. Never guess an id."});
     if !query.is_empty() {
         if resolved.len() == 1 { v["resolved"] = resolved.remove(0) } else if resolved.len() > 1 { v["resolved"] = Value::Array(resolved) }
         if v["providers"].as_array().map_or(true, Vec::is_empty) {
@@ -264,7 +266,10 @@ mod tests {
     #[test] fn the_listing_has_each_providers_ids_labels_and_efforts() {
         let v = listing(&info(), "", "");
         let codex = v["providers"].as_array().unwrap().iter().find(|p| p["provider"] == "codex").unwrap();
-        assert_eq!(codex["models"][0], json!({"id":"gpt-6.2-sol","label":"GPT-6.2-Sol \u{b7} Frontier","efforts":["low","medium","high","xhigh"]}));
+        assert_eq!(codex["models"][0], json!({"id":"gpt-6.2-sol","label":"GPT-6.2-Sol \u{b7} Frontier","efforts":["low","medium","high","xhigh"],"speeds":["normal"]}));
+        let claude = v["providers"].as_array().unwrap().iter().find(|p| p["provider"] == "claude").unwrap();
+        let speeds = |id: &str| claude["models"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["speeds"].clone();
+        assert_eq!((speeds("opus"), speeds("sonnet")), (json!(["normal", "fast"]), json!(["normal"])), "each model's speeds (agents/speed.rs)");
         assert_eq!(codex["models"].as_array().unwrap().len(), 6);
         let v = listing(&info(), "codex", "sol6.2medium");
         assert_eq!(v["resolved"], json!({"provider":"codex","model":"gpt-6.2-sol","effort":"medium"}));
