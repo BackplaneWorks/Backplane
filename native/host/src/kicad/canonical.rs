@@ -474,13 +474,88 @@ pub async fn main_branch(root: &str) -> Option<(String, String)> {
     let b = git::run_ro(&top, &["symbolic-ref", "--short", "-q", "HEAD"]).await; if b.code != 0 || b.out.trim().is_empty() { return None }
     Some((top, b.out.trim().to_string()))
 }
+const UNPUSHED_CACHE_MAX: usize = 64;
+const UNPUSHED_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+type GitMetaStamp = Option<(std::time::SystemTime, u64)>;
+struct UnpushedEntry {
+    value: Option<(u64, String)>,
+    at: std::time::Instant,
+    ref_files: Vec<(std::path::PathBuf, Option<Vec<u8>>)>,
+    meta_files: Vec<(std::path::PathBuf, GitMetaStamp)>,
+}
+static UNPUSHED_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, UnpushedEntry>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn git_meta_stamp(p: &std::path::Path) -> GitMetaStamp {
+    std::fs::metadata(p).ok().map(|m| (m.modified().unwrap_or(std::time::UNIX_EPOCH), m.len()))
+}
+
+fn capture_unpushed_watch(top: &str, branch: Option<&str>, up: Option<&str>) -> (Vec<(std::path::PathBuf, Option<Vec<u8>>)>, Vec<(std::path::PathBuf, GitMetaStamp)>) {
+    let git_dir = std::path::Path::new(top).join(".git");
+    if !git_dir.is_dir() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut ref_paths = vec![git_dir.join("HEAD")];
+    if let Some(b) = branch.filter(|s| !s.is_empty()) {
+        ref_paths.push(git_dir.join("refs/heads").join(b));
+    }
+    if let Some(u) = up.filter(|s| !s.is_empty()) {
+        ref_paths.push(git_dir.join("refs/remotes").join(u));
+    }
+    let ref_files = ref_paths.into_iter().map(|p| { let bytes = std::fs::read(&p).ok(); (p, bytes) }).collect();
+    let meta_files = [git_dir.join("packed-refs"), git_dir.join("config")]
+        .into_iter()
+        .map(|p| { let s = git_meta_stamp(&p); (p, s) })
+        .collect();
+    (ref_files, meta_files)
+}
+
 /// The commits on the main checkout's branch that its upstream lacks, and that upstream: None when there is no upstream (nothing to push to).
+/// Cached briefly (5s TTL) with `.git` ref/metadata validation so `fab.look` avoids spawning 3 git subprocesses per call while staying fresh on commits/pushes.
 pub async fn unpushed(root: &str) -> Option<(u64, String)> {
-    let (top, branch) = main_branch(root).await?;
-    let up = upstream(&top, &branch).await; if up.is_empty() { return None }
-    let n = crate::files::git::run_ro(&top, &["rev-list", "--count", &format!("{up}..{branch}")]).await;
-    if n.code != 0 { return None }
-    Some((n.out.trim().parse().unwrap_or(0), up))
+    let cached = {
+        let cache = UNPUSHED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.get(root).filter(|e| e.at.elapsed() < UNPUSHED_TTL).map(|e| (e.value.clone(), e.ref_files.clone(), e.meta_files.clone()))
+    };
+    if let Some((val, ref_files, meta_files)) = cached {
+        let fresh = ref_files.iter().all(|(p, want)| std::fs::read(p).ok() == *want)
+            && meta_files.iter().all(|(p, want)| git_meta_stamp(p) == *want);
+        if fresh {
+            return val;
+        }
+    }
+    let (res, watch_top, watch_branch, watch_up) = match main_branch(root).await {
+        None => (None, root.to_string(), None, None),
+        Some((top, branch)) => {
+            let up = upstream(&top, &branch).await;
+            if up.is_empty() {
+                (None, top, Some(branch), None)
+            } else {
+                let n = crate::files::git::run_ro(&top, &["rev-list", "--count", &format!("{up}..{branch}")]).await;
+                if n.code != 0 {
+                    (None, top, Some(branch), Some(up))
+                } else {
+                    (Some((n.out.trim().parse().unwrap_or(0), up.clone())), top, Some(branch), Some(up))
+                }
+            }
+        }
+    };
+    let (ref_files, meta_files) = capture_unpushed_watch(&watch_top, watch_branch.as_deref(), watch_up.as_deref());
+    {
+        let mut cache = UNPUSHED_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= UNPUSHED_CACHE_MAX && !cache.contains_key(root) {
+            if let Some(old) = cache.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone()) {
+                cache.remove(&old);
+            }
+        }
+        cache.insert(root.to_string(), UnpushedEntry {
+            value: res.clone(),
+            at: std::time::Instant::now(),
+            ref_files,
+            meta_files,
+        });
+    }
+    res
 }
 
 /// A hardware thread's code worktree carries no design files: each tracked one is marked
@@ -996,5 +1071,36 @@ mod tests {
         std::fs::write(&sch, "(kicad_sch)").unwrap();
         let after = doc_lock(&sch);
         assert_eq!(before, after, "lock name must not change once missing parent folders and file are created");
+    }
+
+    #[tokio::test] async fn unpushed_cache_hits_and_invalidates_on_new_commit() {
+        let bare = tmp("unpushed-bare");
+        let work = tmp("unpushed-work");
+        let bare_s = bare.to_str().unwrap().to_string();
+        let work_s = work.to_str().unwrap().to_string();
+        git(&bare_s, &["init", "-q", "--bare", "-b", "main"]);
+        git(&work_s, &["init", "-q", "-b", "main"]);
+        git(&work_s, &["config", "user.name", "Test"]);
+        git(&work_s, &["config", "user.email", "test@example.com"]);
+        std::fs::write(work.join("a.txt"), "v1").unwrap();
+        git(&work_s, &["add", "-A"]);
+        git(&work_s, &["commit", "-qm", "init"]);
+        git(&work_s, &["remote", "add", "origin", &bare_s]);
+        git(&work_s, &["push", "-q", "-u", "origin", "main"]);
+
+        // First call populates cache: 0 unpushed
+        assert_eq!(unpushed(&work_s).await, Some((0, "origin/main".into())));
+        // Second call hits cache (fast) and returns identical result
+        assert_eq!(unpushed(&work_s).await, Some((0, "origin/main".into())));
+
+        // New commit immediately invalidates cache via `.git/refs/heads/main`
+        std::fs::write(work.join("a.txt"), "v2").unwrap();
+        git(&work_s, &["add", "-A"]);
+        git(&work_s, &["commit", "-qm", "second"]);
+        assert_eq!(unpushed(&work_s).await, Some((1, "origin/main".into())), "new commit must invalidate unpushed cache immediately");
+
+        // Push immediately invalidates cache via `.git/refs/remotes/origin/main`
+        git(&work_s, &["push", "-q", "origin", "main"]);
+        assert_eq!(unpushed(&work_s).await, Some((0, "origin/main".into())), "push must invalidate unpushed cache immediately");
     }
 }
