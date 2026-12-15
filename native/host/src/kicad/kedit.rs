@@ -1493,8 +1493,8 @@ pub fn full_type(ty: &str) -> String {
 // ---- the driver ------------------------------------------------------------------------------------------------------------
 
 struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed: bool, commit: Option<Value>, sheets: Option<Vec<(String, Value)>>, refill: Vec<Value>, wrote: bool, cache: std::collections::HashMap<String, Vec<(Value, Value)>>,
-    /// The commit's name, any earlier commit split state, and each new symbol as KiCad itself places it (by its add entry's text).
-    message: String, split_state: batch::SplitState, templates: std::collections::HashMap<String, Value>,
+    /// The commit's name, any earlier commit split state, any KIIDs left ambiguous after an incomplete rollback, and each new symbol as KiCad itself places it (by its add entry's text).
+    message: String, split_state: batch::SplitState, ambiguous_retained: Vec<String>, templates: std::collections::HashMap<String, Value>,
     /// The root schematic's folder and the files of the sheets this call made (absolute).
     dir: String, new_sheets: Vec<String>,
     /// The new symbols of this call by reference (their templates: where their pins are), the parts it added or exchanged (the answer names
@@ -1885,7 +1885,7 @@ impl Run<'_> {
                 let mut rw = row("sheet", &it, false); if let Some(o) = rw.as_object_mut() { o.remove("id"); if o.get("page").is_some_and(|p| p == "") { o.remove("page"); } } out.push(rw); made.push((n.parent.clone(), it)) }
         }
         // the hierarchy has them once the commit ends: what comes next in this call draws in them
-        let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.split_state = batch::SplitState::SheetsInOp(i + 1); self.cache.clear(); self.sheets = None;
+        let m = self.message.clone(); self.end("CMA_COMMIT", &m).await?; self.split_state = batch::SplitState::SheetsInOp { op: i + 1, only_sheets: false }; self.cache.clear(); self.sheets = None;
         // each symbol's Sheetfile as it was asked (the sheet keeps the file it was made with): a commit of its own, so nothing that fails
         // later in the call can leave a whole path in the schematic
         self.begin().await?;
@@ -2081,7 +2081,10 @@ impl Run<'_> {
                 if list.iter().any(|it| it["sheet"].is_object()) {
                     let (sh, rest): (Vec<Value>, Vec<Value>) = list.into_iter().partition(|it| it["sheet"].is_object());
                     sheets_made = self.add_sheets(i, op, &sh).await?; self.sch_added = true; list = rest;
-                    if list.is_empty() { return Ok(json!({"created": sheets_made, "new_sheets": NEW_SHEETS})) }
+                    if list.is_empty() {
+                        self.split_state = batch::SplitState::SheetsInOp { op: i + 1, only_sheets: true };
+                        return Ok(json!({"created": sheets_made, "new_sheets": NEW_SHEETS}));
+                    }
                 }
                 if !self.board {
                     self.sch_added = true;
@@ -2502,6 +2505,10 @@ impl Run<'_> {
                     self.end("CMA_COMMIT", &m).await?;
                     self.cache.clear();
                     let placed_ids: Vec<Value> = staged.iter().map(|(it, _, _)| it["id"].clone()).collect();
+                    let placed_id_strs: Vec<String> = placed_ids
+                        .iter()
+                        .filter_map(|id| id["value"].as_str().filter(|s| !s.is_empty()).map(str::to_string))
+                        .collect();
                     let mut updated = Ok(());
                     for (item, post, body) in &staged {
                         if post.is_empty() { continue }
@@ -2514,15 +2521,49 @@ impl Run<'_> {
                         }
                     }
                     if let Err(e) = updated {
-                        let _ = self.end("CMA_DROP", "").await;
-                        if !placed_ids.is_empty() && self.begin().await.is_ok() {
-                            let _ = self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&Value::Null), "item_ids": placed_ids})).await;
-                            let _ = self.end("CMA_COMMIT", &m).await;
-                            self.cache.clear();
+                        let mut rb_errors: Vec<String> = vec![];
+                        let mut retained: Vec<String> = placed_id_strs.clone();
+                        if let Err(de) = self.end("CMA_DROP", "").await {
+                            rb_errors.push(format!("drop failed: {de}"));
+                        }
+                        if !placed_ids.is_empty() {
+                            match self.begin().await {
+                                Err(be) => rb_errors.push(format!("rollback BeginCommit failed: {be}")),
+                                Ok(()) => match self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&Value::Null), "item_ids": placed_ids})).await {
+                                    Err(de) => {
+                                        rb_errors.push(format!("rollback DeleteItems failed: {de}"));
+                                        let _ = self.end("CMA_DROP", "").await;
+                                    }
+                                    Ok(dr) => {
+                                        let rep = batch::check_rollback_delete(&dr, &placed_id_strs);
+                                        rb_errors.extend(rep.errors);
+                                        if let Err(ce) = self.end("CMA_COMMIT", &m).await {
+                                            rb_errors.push(format!("rollback EndCommit failed: {ce}"));
+                                        } else {
+                                            retained = rep.retained_or_uncertain;
+                                        }
+                                        self.cache.clear();
+                                    }
+                                }
+                            }
+                        }
+                        if !rb_errors.is_empty() || !retained.is_empty() {
+                            self.ambiguous_retained = if retained.is_empty() { placed_id_strs } else { retained };
+                            return Err(format!(
+                                "{e}; rollback of placed footprint(s) [{}] was incomplete ({}) — inspect the board before retrying",
+                                self.ambiguous_retained.join(", "),
+                                rb_errors.join("; ")
+                            ));
                         }
                         return Err(e);
                     }
-                    self.end("CMA_COMMIT", &m).await?;
+                    if let Err(ce) = self.end("CMA_COMMIT", &m).await {
+                        self.ambiguous_retained = placed_id_strs;
+                        return Err(format!(
+                            "commit of footprint field updates failed ({ce}); placed footprint(s) [{}] remain on the board — inspect the board before retrying",
+                            self.ambiguous_retained.join(", ")
+                        ));
+                    }
                     self.split_state = batch::SplitState::ThroughOp(i + 1);
                     self.cache.clear();
                 }
@@ -2655,7 +2696,7 @@ pub async fn run_with_timeouts_err(
             .map_err(|e| batch::RunError::plain(if ipc_timed_out(&e) { format!("document open: {e}") } else { e }))?
     };
     let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board, closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
-        message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, templates: Default::default(), timeouts: timeouts.clone(), deadline,
+        message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, ambiguous_retained: vec![], templates: Default::default(), timeouts: timeouts.clone(), deadline,
         dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![] };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
     let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "find" | "reload_library" | "revert" | "close" | ""));
@@ -2699,10 +2740,12 @@ pub async fn run_with_timeouts_err(
                 let ran_vec: Vec<String> = ops[..i]
                     .iter()
                     .map(verb)
-                    .filter(|v| matches!(*v, "netclass" | "rule" | "refill" | "reload_library" | "import_netlist" | "page_settings" | "title_block" | "revert" | "close" | "ipc"))
+                    .filter(|v| batch::is_nontransactional_verb(v))
                     .map(str::to_string)
                     .collect();
                 let ran = if ran_vec.is_empty() { String::new() } else { format!(" (already applied, not undone: {})", ran_vec.join(", ")) };
+                let retained_ids = std::mem::take(&mut r.ambiguous_retained);
+                let replay_unsafe = !retained_ids.is_empty();
                 // an op that needed the changes so far in the document (a find, a delete or set of what this call added, a symbol's placement)
                 // ended that commit: what came before it stays, and is saved so the file and the document agree
                 if r.split_state != batch::SplitState::None && !r.closed {
@@ -2717,10 +2760,16 @@ pub async fn run_with_timeouts_err(
                             Err(_) => (format!("committed in KiCad but the save timed out after {}: they may not be on disk", fmt_dur(timeouts.save)), Some(false)),
                         }
                     };
-                    let report = batch::build_split_report(&ops, i, r.split_state, saved_ok, ran_vec);
+                    let mut report = batch::build_split_report(&ops, i, r.split_state, saved_ok, ran_vec);
+                    if let Some(ref mut rep) = report {
+                        if replay_unsafe {
+                            rep.replay_unsafe = true;
+                            rep.retained_ids = retained_ids.clone();
+                        }
+                    }
                     let ct = report.as_ref().map(|rep| rep.committed_through).unwrap_or(0);
                     let message = match r.split_state {
-                        batch::SplitState::SheetsInOp(split) => {
+                        batch::SplitState::SheetsInOp { op: split, .. } => {
                             let at = format!("op {split} ({})", verb(&ops[split - 1]));
                             let kept = format!("The new sheets of {at} and the changes before them");
                             if !want_save {
@@ -2752,7 +2801,15 @@ pub async fn run_with_timeouts_err(
                         message,
                         split: report,
                         partial_results: kept_results,
+                        retained_ids,
+                        replay_unsafe,
                     });
+                }
+                if replay_unsafe {
+                    return Err(batch::RunError::ambiguous(
+                        format!("op {} ({}): {e}{ran}.", i + 1, verb(op)),
+                        retained_ids,
+                    ));
                 }
                 return Err(batch::RunError::plain(format!("op {} ({}): {e}. Nothing was saved; this call's item changes were dropped{ran}.", i + 1, verb(op))));
             }
@@ -4521,5 +4578,40 @@ mod tests {
         ]}))).unwrap_err();
         assert!(err.contains("ISC_INVALID_DATA"), "{err}");
         assert!(board_fail.committed.lock().unwrap().is_empty(), "failed post-update must roll back placed footprint");
+
+        // If rollback DeleteItems returns IDS_DEFERRED, disclose retained_ids and mark replay_unsafe (never claim clean drop).
+        struct DeferredRollback;
+        impl Call for DeferredRollback {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                Box::pin(async move {
+                    Ok(match ty.rsplit('.').next().unwrap_or("") {
+                        "GetOpenDocuments" => json!({"documents": [{"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}]}),
+                        "BeginCommit" => json!({"id": {"value": "c1"}}),
+                        "PlaceFootprintFromLibrary" => json!({"item": {
+                            "id": {"value": "3381-deferred"},
+                            "@type": format!("{BT}FootprintInstance"),
+                            "position": msg["position"],
+                            "layer": msg["layer"],
+                            "reference_field": {"text": {"text": {"text": "REF**"}}},
+                            "value_field": {"text": {"text": {"text": "TL6"}}},
+                            "definition": {"id": msg["lib_id"], "items": []}
+                        }}),
+                        "UpdateItems" => json!({"updated_items": [{"status": {"code": "ISC_INVALID_DATA", "error_message": "fail"}, "item": msg["items"][0]}]}),
+                        "DeleteItems" => json!({"deleted_items": [{"id": msg["item_ids"][0], "status": "IDS_DEFERRED"}]}),
+                        _ => json!({}),
+                    })
+                })
+            }
+        }
+        let derr = rt.block_on(run_with_timeouts_err(&DeferredRollback, "/p/b.kicad_pcb", &json!({"ops": [
+            {"place_footprint": {"lib": "TwistLock:TL6_Target", "at": [10.0, 20.0], "ref": "J1"}}
+        ]}), Timeouts::default(), None)).unwrap_err();
+        assert!(derr.replay_unsafe && derr.retained_ids == vec!["3381-deferred".to_string()], "{derr:?}");
+        assert!(derr.message.contains("3381-deferred") && !derr.message.contains("Nothing was saved"), "{}", derr.message);
+        let mut dj = json!({"error": derr.message});
+        derr.attach_to_json(&mut dj);
+        assert_eq!(dj["replay_unsafe"], json!(true));
+        assert_eq!(dj["retained_ids"], json!(["3381-deferred"]));
+        assert!(dj.get("dropped_ops").is_none());
     }
 }
