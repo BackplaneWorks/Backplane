@@ -1124,11 +1124,10 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
 }
 
 fn merge_control_values(result: &mut Value, values: Value) -> Result<()> {
-    /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */
-    let Value::Object(v_map) = values else { anyhow::bail!("invalid control values") };
-    /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */
-    ensure!(!v_map.contains_key("shown"), "invalid control values");
-    let Some(r_obj) = result.as_object_mut() else { anyhow::bail!("invalid control values") };
+    const INVALID: &str = "invalid control values"; // i18n-ok: protocol error logged on disconnect
+    let Value::Object(v_map) = values else { anyhow::bail!(INVALID) };
+    ensure!(!v_map.contains_key("shown"), INVALID);
+    let Some(r_obj) = result.as_object_mut() else { anyhow::bail!(INVALID) };
     r_obj.remove("controlId");
     for (k, val) in v_map {
         r_obj.entry(k).or_insert(val);
