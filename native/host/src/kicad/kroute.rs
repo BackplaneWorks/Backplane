@@ -387,16 +387,10 @@ fn step(b: &Board, net: &str, o: &Opts) -> Result<Option<Routed>, String> {
         if s.is_empty() && nl > 1 { s.push(Span { from: 0, to: nl - 1, ty: "VT_THROUGH".into(), size: 0.6, drill: 0.3, n: 0, like: Value::Null }) }
         if let Some((size, drill)) = o.via { for x in &mut s { x.size = size; x.drill = drill } } s };
     let (all_vias, has_micro) = (spans.iter().map(|s| s.n).sum::<usize>(), spans.iter().any(|s| s.ty == "VT_MICRO"));
-    // the layers to route on: asked for, else every copper layer that is not a plane (the net's own layers always;
-    // when stacked micro-vias are present, plane layers remain open only to pass-through hops, never horizontal tracks)
-    let all_mask: u64 = (1u64 << nl) - 1;
-    let non_plane: u64 = all_mask & !b.planes;
-    let route: u64 = if o.layers.is_empty() {
-        if !o.planes && !has_micro && non_plane != 0 { non_plane | padl } else { all_mask }
-    } else {
-        o.layers.iter().fold(0, |m, l| m | 1 << l) | padl
-    };
-    let track_blocked: u64 = if o.layers.is_empty() && !o.planes && non_plane != 0 { b.planes & !padl } else { 0 };
+    // A through pad or existing via belongs to every layer it spans. It must not
+    // implicitly enable plane tracks. Keep the layers available for stacked vias.
+    let route: u64 = if o.layers.is_empty() { (1u64 << nl) - 1 } else { o.layers.iter().fold(0, |m, l| m | 1 << l) | padl };
+    let track_blocked = if o.planes { 0 } else { o.layers.iter().fold(b.planes, |m, l| m & !(1u64 << l)) };
     // drilled vias keep the board's hole clearance too; a laser micro via its copper's clearance (a board that asks more of them says so in its own rules, and KiCad's check in the same call)
     let micro = |s: &&Span| s.ty == "VT_MICRO";
     let viar = spans.iter().filter(|s| !micro(s)).map(|s| s.size / 2.0).fold(0.0, f64::max); let drillr = spans.iter().filter(|s| !micro(s)).map(|s| s.drill / 2.0).fold(0.0, f64::max);
@@ -766,7 +760,10 @@ mod tests {
             planes: 1 << 1,
             ..Default::default()
         };
+        b.items[0].layers = 0b1111;
+        b.items[0].smd = false;
         let r = route_net(&mut b, "A", &Opts { planes: false, ..opts() }).unwrap();
+        assert!(r.tracks.iter().any(|t| t.2 == 2 || t.2 == 3));
         assert!(r.tracks.iter().all(|t| t.2 != 1), "must not place horizontal tracks on plane In1.Cu when planes=false: {r:?}");
         assert!(clean(&b, "A", &r, 0.2), "route must clear all obstacles");
 
