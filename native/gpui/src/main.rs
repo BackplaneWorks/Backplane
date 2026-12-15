@@ -237,6 +237,7 @@ impl Backplane {
                 self.screens.files.pdf.disconnect();
                 eprintln!("GPUI_LOG {}",serde_json::json!({"hub":"using","text":home.clone().unwrap_or_default()}));self.hub_upd_ready=false;selfupdate::set_using(home.as_deref());self.screens.offers.on_home=home;cx.notify();},
             Event::Answer(id,reply) if self.remote_answer(id,&reply,cx)=>{},
+            Event::Answer(id,reply) if screens::order::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::hubpick::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::mgmt::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::mgmt_checks::answered(self,id,&reply,cx)=>{},

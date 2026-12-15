@@ -36,6 +36,7 @@ pub fn board_opts(text: &str) -> Value {
         if n > 0 { o["layers"] = json!(n) }
     }
     if let Some(i) = text.find("(thickness ") { if let Some(v) = text[i + 11..].split(')').next().and_then(|s| s.trim().parse::<f64>().ok()) { o["thickness_mm"] = json!(v) } }
+    if let Some(f) = super::finish::in_pcb(text).and_then(|f| super::finish::from_kicad(&f)) { o["finish"] = json!(f) }
     o
 }
 
@@ -51,7 +52,10 @@ pub fn choice_in(root: &Path, fab_files: &[(String, String)], board: &str, defau
         let Ok(v) = serde_json::from_str::<Value>(text) else { continue };
         let kind = v["kind"].as_str().unwrap_or("");
         if KINDS.contains(&kind) && v["order"] != json!(false) {
-            return Choice { fab: default_fab.into(), kind: kind.into(), options: v.get("options").cloned().unwrap_or(json!({})), by: "fab.json".into(), rev_seen: 0, from: path.clone(), tier: "free".into() }
+            // a finish the fab file does not choose is the board's KiCad stackup's (else lead-free HASL, Opts' default)
+            let mut options = v.get("options").cloned().unwrap_or(json!({}));
+            if let Some(o) = super::finish::fill(kind, &options, board_opts(board)["finish"].as_str()) { options = o }
+            return Choice { fab: default_fab.into(), kind: kind.into(), options, by: "fab.json".into(), rev_seen: 0, from: path.clone(), tier: "free".into() }
         }
     }
     let b = board_opts(board);
@@ -85,5 +89,11 @@ mod tests {
         write(r, "jlcpcb", "pcb", &json!({"layers": 6}), "extra", 3).unwrap();
         let c = choice_in(r, &files, BOARD, "jlcpcb"); assert_eq!((c.by.as_str(), c.kind.as_str(), c.opts().layers, c.rev_seen, c.tier.as_str()), ("picked", "pcb", 6.0, 3, "extra"));
         assert!(write(r, "jlcpcb", "3dp", &json!({}), "", 0).is_err(), "a profile is a board's");
+        let enig = BOARD.replace("\t(layers", "\t(setup\n\t\t(stackup\n\t\t\t(copper_finish \"ENIG\")\n\t\t)\n\t)\n\t(layers");
+        assert_eq!(board_opts(&enig)["finish"], "enig"); assert_eq!(Opts::default().finish, "hasl_lead_free", "never leaded by default");
+        let t2 = crate::plat::tmp::dir("fab-proj-fin"); let pcb = vec![("a.fab.json".to_string(), r#"{"kind":"pcb","options":{"layers":2}}"#.to_string())];
+        assert_eq!(choice_in(&t2, &pcb, &enig, "jlcpcb").opts().finish, "enig", "KiCad's finish where the fab file chooses none");
+        assert_eq!(choice_in(&t2, &pcb, BOARD, "jlcpcb").opts().finish, "hasl_lead_free");
+        let chose = vec![("a.fab.json".to_string(), r#"{"kind":"pcb","options":{"finish":"osp"}}"#.to_string())]; assert_eq!(choice_in(&t2, &chose, &enig, "jlcpcb").opts().finish, "osp", "a chosen finish wins");
     }
 }
