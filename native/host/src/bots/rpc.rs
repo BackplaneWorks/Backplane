@@ -105,6 +105,8 @@ pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, world: RwLock<World>, world_
     pub(crate) view_meta_cache: std::sync::Mutex<Option<super::api::ViewMetaCached>>,
     /// Per-room cache for `room_news_unlocked`: room_id -> (lines_len, last_line, seen, unread, last_at).
     pub(super) room_news_cache: std::sync::Mutex<std::collections::HashMap<String, (usize, usize, u64, usize, u64)>>,
+    /// each project's goal as its `.backplane/intent.md` last gave it (the uberbot's project index)
+    pub(crate) intents: Arc<super::projindex::Intents>,
     #[cfg(test)] pub(crate) quiet: super::mail::run::Quiet,
     #[cfg(test)] pub(crate) world_acquires: std::sync::atomic::AtomicUsize }
 /// the state lane's star-nudge count for a human prompt (statehost::policies()?.star_prompt): the events to commit with the prompt and, on the fifth, the offer for its connection
@@ -178,7 +180,7 @@ impl Bots {
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened
         let init_seen = w.lines_seen();
-        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         { let g = b.world.read().await; b.refresh_threads(&g); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
             // Fast pre-check without acquiring `bots.world` when fewer than 5,000 lines have been folded since the last save.
@@ -609,7 +611,7 @@ fn human(who: &Caller, p: &Value) -> Option<u64> { if who.client > 0 && matches!
 
 struct Rpc(Arc<Bots>);
 impl RpcHandler for Rpc {
-    fn methods(&self) -> &'static [&'static str] { &["bots.create", "bots.edit", "bots.delete", "bots.say", "bots.room", "bots.room_keep", "bots.room_delete", "bots.post", "bots.remember", "bots.forget", "bots.space", "bots.uber", "bots.routine", "bots.routine_delete", "bots.routine_run", "bots.hook", "bots.hook_token", "bots.hook_revoke", "bots.pin", "bots.uber_home", "bots.uber_join", "rules.set", "rules.drop", "board.set", "board.drop"] }
+    fn methods(&self) -> &'static [&'static str] { &["bots.create", "bots.edit", "bots.delete", "bots.say", "bots.room", "bots.room_keep", "bots.room_delete", "bots.post", "bots.remember", "bots.forget", "bots.space", "bots.uber", "bots.routine", "bots.routine_delete", "bots.routine_run", "bots.hook", "bots.hook_token", "bots.hook_revoke", "bots.pin", "bots.uber_home", "bots.uber_join", "bots.projects", "bots.project_state", "rules.set", "rules.drop", "board.set", "board.drop"] }
     fn call<'a>(&'a self, _hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let b = &self.0;
@@ -626,6 +628,9 @@ impl RpcHandler for Rpc {
                 "bots.remember" => { let _tx = b.tx_lock().await; let evs = { let w = b.world_read().await; let now = now_s(); w.also(now, vec![json!({"$":"MemorySaved","bot":gs(p, "bot"),"key":mem_key(gs(p, "key")),"kind":mem_kind(gs(p, "kind")),"text":gs(p, "text"),"tags":gs(p, "tags"),"at":now})]) }; b.commit_reply(id, evs).await }
                 "bots.space" => { let text = space_msg(gs(p, "action"), gs(p, "value")); b.say(id, gs(p, "bot"), &text, "", "", None).await }
                 "bots.uber" => b.uber(id, gs(p, "bot")).await,
+                // the projects with their state, and a change to one's disposition, next action, goal or state line, for the person's clients and tools
+                "bots.projects" => { let projects = super::projindex::list_json(&*b.world_read().await, true); vec![json!({"t":"reply","id":id,"ok":true,"projects":projects})] }
+                "bots.project_state" => { let _tx = b.tx_lock().await; match b.project_state_set("person", p, now_s()).await { Ok(project) => vec![json!({"t":"reply","id":id,"ok":true,"project":project})], Err(e) => vec![err(id, &e)] } }
                 "bots.routine" => b.routine(id, p).await,
                 "bots.routine_delete" => { let _tx = b.tx_lock().await; let evs = { let w = b.world_read().await; let now = now_s(); w.also(now, vec![json!({"$":"RoutineDeleted","id":gs(p, "routine"),"at":now})]) }; b.commit_reply(id, evs).await }
                 // Bots.hook_revoke: the log notes it (a revoked hook keeps its name and counts); the secret is the server's and has no Rust store yet (bots.hook makes none)

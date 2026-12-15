@@ -68,9 +68,9 @@ fn invocations(text: &str, ss: &[USkill]) -> String {
     if notes.is_empty() { String::new() } else { format!("<skill_invocations>\n{}\n</skill_invocations>", notes.join("\n")) }
 }
 
-/// Blocks Backplane wraps around the person's words (the recall view, memory notes, a quoted reply, the provider instructions, an earlier invocation note):
+/// Blocks Backplane wraps around the person's words (the recall view, memory notes, the uberbot's project index, a quoted reply, the provider instructions, an earlier invocation note):
 /// a `$word` in them is no invocation by the person this turn.
-const WRAPS: [&str; 5] = ["chat", "memory", "in_reply_to", "backplane_instructions", "skill_invocations"];
+const WRAPS: [&str; 6] = ["chat", "memory", "projects", "in_reply_to", "backplane_instructions", "skill_invocations"];
 /// A Backplane notice (mailroom, handover, review note...) runs from its `[Backplane]` line to the end of the text, or to the line a handover ends with.
 const NOTICE: &str = "[Backplane]";
 const NOTICE_END: &str = "[End of the handed-over context. The user's message follows.]";

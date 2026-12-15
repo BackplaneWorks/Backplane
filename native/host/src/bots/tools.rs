@@ -1,7 +1,7 @@
 //! The bots' own MCP tools: what a bot's agent calls to talk to other bots, keep memory, set its space and
 //! routines, and remind the person. Only a bot's thread, and a run or back office working for a bot, has them (`Bots.route`, `Run.bot`). Every tool decides under the world
 //! lock, logs through `World::also` (the uberbot's ops go beside its changes) and answers (ok, body) as `Mcp.content` shapes it.
-//! Ported: bot_whoami, bot_list, bot_send, bot_create, room_list, room_create, room_post, room_read, memory_*, space_set/get/page, routine_list/set/delete, project_list,
+//! Ported: bot_whoami, bot_list, bot_send, bot_create, room_list, room_create, room_post, room_read, memory_*, space_set/get/page, routine_list/set/delete, project_list, project_state_set (projindex.rs),
 //! project_create, notify_person, remind_person, person_timezone, voice_dictionary_add; ledger.rs has every thread's told_* and task_board_*;
 //! plane.rs has plane_read's text; task_* are the term lane's; decide, escalate, charter_set and tell_person go with the mailroom's runs (bots/mail).
 use super::clock::{Zones, TzRule};
@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 pub const TOOLS_JSON: &str = include_str!("tools.json");
 pub const NAMES: &[&str] = &["bot_whoami", "bot_list", "bot_send", "room_list", "room_create", "room_keep", "room_post", "room_read", "memory_save", "memory_recall", "memory_forget", "memory_list",
-    "space_set", "space_get", "space_page", "routine_list", "routine_set", "routine_delete", "project_list", "bot_create", "voice_dictionary_add", "plane_read", "room_join", "room_leave", "notify_person", "remind_person", "person_timezone", "project_create"];
+    "space_set", "space_get", "space_page", "routine_list", "routine_set", "routine_delete", "project_list", "bot_create", "voice_dictionary_add", "plane_read", "room_join", "room_leave", "notify_person", "remind_person", "person_timezone", "project_create", "project_state_set"];
 const HOP_MAX: u64 = 6;
 const MAX_PAGE: usize = 262_144;
 
@@ -180,7 +180,7 @@ impl Bots {
             "memory_list" => { let k = gs(a, "kind"); (true, Value::Array(mems(w, &b.id).into_iter().filter(|m| k.is_empty() || m.kind == k).map(mem_json).collect())) }
             "space_get" => (true, json!({"spec":w.spaces.get(&b.id).cloned().unwrap_or_default(),"page":w.pages.get(&b.id).map(|p| p.0.clone()).unwrap_or_default()})),
             "routine_list" => { let z = Zones { settings: &w.settings }; (true, Value::Array(routines_of(w, &b.id).into_iter().map(|r| routine_json(&z, r, now)).collect())) }
-            "project_list" => (true, Value::Array(w.projects.iter().filter(|(_, p)| !p.2).map(|(id, p)| json!({"id":id,"name":p.0,"folder":p.1})).collect())),
+            "project_list" => (true, super::projindex::list_json(w, gb(a, "state", false))),
             "person_timezone" => {
                 let z = Zones { settings: &w.settings };
                 let rule = person_rule(&z, now); let o = rule.off(now);
@@ -241,6 +241,7 @@ impl Bots {
                 };
                 self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said(&format!("remembered {key}")))
             }
+            "project_state_set" => self.project_state_set(&format!("bot:{}", b.id), a, now).await.map_or_else(|e| fail(&e), |row| (true, row)),
             "memory_forget" => {
                 let evs = { let w = self.world_read().await; w.also(now, vec![json!({"$":"MemoryForgot","bot":b.id,"key":gs(a, "key"),"at":now})]) };
                 self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said("forgotten"))

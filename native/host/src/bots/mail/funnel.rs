@@ -57,13 +57,16 @@ impl Mailroom for Room {
     fn turn_block<'a>(&'a self, thread: &'a str, text: &'a str) -> Fut<'a, String> {
         Box::pin(async move {
             let Some(b) = self.0.upgrade() else { return String::new() };
-            let mems: Vec<crate::bots::world::Mem> = {
+            let (mems, chat): (Vec<crate::bots::world::Mem>, bool) = {
                 let w = b.world_read().await;
                 let Some(bot) = w.run_bot(thread) else { return String::new() };
-                w.mems.values().filter(|m| m.bot == bot.id).cloned().collect()
+                (w.mems.values().filter(|m| m.bot == bot.id).cloned().collect(), w.triage_thread() == thread)
             };
             let refs: Vec<&crate::bots::world::Mem> = mems.iter().collect();
-            super::route::mem_block(&refs, text, now_s())
+            let memory = super::route::mem_block(&refs, text, now_s());
+            // the uberbot's own conversation also starts with the live project index (bots/projindex.rs): bounded, and empty with no project
+            let index = if chat { b.project_index(now_s()).await } else { String::new() };
+            if memory.is_empty() || index.is_empty() { memory + &index } else { format!("{memory}\n\n{index}") }
         })
     }
     fn mentions<'a>(&'a self, thread: &'a str, bots: Vec<String>, text: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.mentions(thread, bots, text).await } }) }
