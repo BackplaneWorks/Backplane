@@ -54,11 +54,17 @@ HOME="$OUT/fh" BACKPLANE_GPUI_ASSETS="$ASSETS_DIR" BACKPLANE_GPUI_RECTS=1 BACKPL
 "$CLIENT_BIN" --url "http://127.0.0.1:$HPORT" --token-file "$OUT/home/token" --script "$OUT/script.json" --exit-after 480 >"$OUT/client.log" 2>&1 &
 CP=$!; track_pid "$CP"
 wait_for_log "$OUT/client.log" '"name":"edit_ready","event":"mark"' 180 || { echo "FAIL the board never opened in KiCad"; tail -n 20 "$OUT/client.log"; exit 1; }
+# grep -c already prints 0 for an existing log with no matches.
+call_count() {
+  local n
+  n=$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || true)
+  echo "${n:-0}"
+}
 ask() {
-  local N; N="$1-$(date +%s%N)"; local before; before=$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || echo 0)
+  local N; N="$1-$(date +%s%N)"; local before; before=$(call_count)
   local text; text=$(python3 -c 'import json,sys; print(json.dumps("mcpcall:" + json.dumps({"name": sys.argv[1], "arguments": json.loads(sys.argv[2])})))' "$1" "$2")
   hub_rpc "[{\"method\":\"turn.start\",\"params\":{\"thread\":\"t1\",\"text\":$text,\"msg\":\"mperson$N\"}}]" >>"$OUT/rpc.log" 2>&1 || true
-  for _ in $(seq 240); do [ "$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || echo 0)" -gt "$before" ] && break; sleep 0.25; done
+  for _ in $(seq 240); do [ "$(call_count)" -gt "$before" ] && break; sleep 0.25; done
   sleep 2
   grep "^MCPCALL $1 " "$OUT/standin.log" | tail -1 || true
 }

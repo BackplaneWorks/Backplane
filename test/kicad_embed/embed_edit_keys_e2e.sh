@@ -45,10 +45,16 @@ print(f'{int(c["rect"]["x"] + c["rect"]["w"] / 2)} {int(c["rect"]["y"] + c["rect
 PY
 }
 # an agent's call to a hub tool, as the stand-in agent makes it (one turn per call)
-ask() { local N; N="$1-$(date +%s%N)"; local before; before=$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || echo 0)
+# grep -c already prints 0 for an existing log with no matches.
+call_count() {
+  local n
+  n=$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || true)
+  echo "${n:-0}"
+}
+ask() { local N; N="$1-$(date +%s%N)"; local before; before=$(call_count)
   local text; text=$(python3 -c 'import json,sys; print(json.dumps("mcpcall:" + json.dumps({"name": sys.argv[1], "arguments": json.loads(sys.argv[2])})))' "$1" "$2")
   hub_rpc "[{\"method\":\"turn.start\",\"params\":{\"thread\":\"t1\",\"text\":$text,\"msg\":\"mcl$N\"}}]" >>"$OUT/rpc.log" 2>&1 || true
-  for _ in $(seq 240); do [ "$(grep -c "^MCPCALL" "$OUT/standin.log" 2>/dev/null || echo 0)" -gt "$before" ] && break; sleep 0.25; done; sleep 2
+  for _ in $(seq 240); do [ "$(call_count)" -gt "$before" ] && break; sleep 0.25; done; sleep 2
   grep "^MCPCALL $1 " "$OUT/standin.log" | tail -1 || true; }
 
 ROWS="$OUT/rows.txt"; : >"$ROWS"
