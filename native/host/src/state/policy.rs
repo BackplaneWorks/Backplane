@@ -38,7 +38,7 @@ pub fn lean_keeps(k: &str) -> bool {
     // person's answers and the gate. Without them the desktop said "allowed" whatever the answer, and offered no Allow.
     if k.starts_with("bot.tools.") { return true }
     if ["ui.theme", "sidebar.view", "sidebar.groups", "sidebar.attention", "sidebar.tabs", "sidebar.pane.shut", "sidebar.pane.size", "mail.on", "uber.bot", "order.enabled", "order.estimates", "import.v014.ack", "enterprise.policy", "enterprise.seat_tier"].contains(&k)
-        || ["thread.tree.", "project.icon.", "project.color.", "project.pick.", "project.link.", "buy.", "order.quote.", "order.pick.", "plan.once.", "review.ro.", "mail.private.owner.", "mail.push.", "account.thread."].iter().any(|p| k.starts_with(p)) { return true }
+        || ["thread.tree.", "project.icon.", "project.color.", "project.pick.", "project.link.", "buy.", "order.quote.", "order.specs.", "order.pick.", "plan.once.", "review.ro.", "mail.private.owner.", "mail.push.", "account.thread."].iter().any(|p| k.starts_with(p)) { return true }
     // the Context panel's readings (present/tokstats.rs): one short string a thread, and the epoch that names the thread totals' key; a provider's day (`.dv.`, Settings › Accounts)
     if ["tok.epoch", "tok.recount"].contains(&k) || ["turn.last.", "turn.speed.", "turn.models.", "turn.live.", "turn.tier."].iter().any(|p| k.starts_with(p)) || (k.starts_with("tok.") && [".t.", ".td.", ".tr.", ".tm.", ".bl.", ".bm.", ".dv."].iter().any(|p| k.starts_with(&format!("tok{p}")) || k.contains(p))) { return true }
     // the Settings pages' values (present/settings.rs): short strings, one per control

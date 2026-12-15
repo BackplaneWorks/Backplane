@@ -1440,7 +1440,7 @@ impl Render for Backplane {
         // the asks' cards are the window's own: they draw again below (or are gone)
         self.screens.reg.borrow_mut().begin_asks();
         self.screens.images.frame();
-        if self.input.read(cx).light != light { self.input.update(cx, |i, _| i.light = light); for i in self.screens.ask_inputs.values() { i.update(cx, |i, _| i.light = light); } }
+        if self.input.read(cx).light != light { self.input.update(cx, |i, _| i.light = light); for i in self.screens.ask_inputs.values() { i.update(cx, |i, _| i.light = light); } if let Some(i) = self.screens.order_notes.input.clone() { i.update(cx, |i, _| i.light = light); } }
         // the page's Terminal press chose its thread (Backplane::page_act): the terminal opens on it now that the window is here
         if std::mem::take(&mut self.screens.projects.term_want) && !self.screens.term.open { self.term_toggle(window, cx); }
         // the crew pill for the top bar's right group (screens/crewbar.rs); the sidebar's fold it reads is last frame's (a full-window
@@ -2027,7 +2027,7 @@ impl Render for Backplane {
                         .children(crate::screens::provider_notice::view(cx, light, &self.data["noProvider"], self.data["tour"].is_object() || (self.project_page.is_none() && thread["mark"].is_object())))
                         .when(chrome, |d| d.children(crate::screens::review::view(cx, light, &thread["review"]))
                         .children(crate::screens::planmode::bar(cx, light, thread))
-                        .children(crate::screens::order::view(cx, light, &thread["order"], &self.screens.mgmt.data("bom")))
+                        .children(crate::screens::order::view(cx, light, &thread["order"], &self.screens.mgmt.data("bom"), &self.screens.order_notes))
                         // Optional per-task spend budget prompt (screens/budget.rs; null when off)
                         .children(crate::screens::budget::view(cx, light, &thread["budget"]))
                         // Optional unattended usage-window stop prompt (screens/budget.rs; null when off)

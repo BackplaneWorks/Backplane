@@ -40,7 +40,7 @@ pub struct When {
 /// The options a board is made with, as a fab.json says them (catalog.py's words), defaults filled in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opts { pub layers: f64, pub copper_oz: f64, pub thickness_mm: f64, pub finish: String, pub color: String }
-impl Default for Opts { fn default() -> Self { Opts { layers: 2.0, copper_oz: 1.0, thickness_mm: 1.6, finish: "hasl".into(), color: "green".into() } } }
+impl Default for Opts { fn default() -> Self { Opts { layers: 2.0, copper_oz: 1.0, thickness_mm: 1.6, finish: super::finish::DEFAULT.into(), color: "green".into() } } }
 impl Opts {
     /// From a fab.json's `options` (anything missing or of the wrong type keeps its default).
     pub fn from(o: &Value) -> Opts {
