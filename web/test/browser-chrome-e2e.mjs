@@ -71,7 +71,7 @@ try {
     assert(await button("back").isVisible());
     assert((await button("url").boundingBox()).width >= 100);
     assert.equal(await button("takeover").innerText(), width < 310 ? "" : width < 380 ? "Take over" : "Agent\nTake over");
-    assert.equal(await button("toggle-tabs").innerText(), "");
+    assert.equal(await button("toggle-tabs").getAttribute("title"), "Tabs (1)");
   }
   await button("toggle-tabs").click();
   await button("tab-new").click();
@@ -82,7 +82,8 @@ try {
   await button("key-Enter").click();
   await button("reload-more").click();
   await button("more").click();
-  await page.keyboard.press("1");
+  await button("forward-more").focus();
+  await page.keyboard.press("Enter");
   assert.equal(await button("more").getAttribute("aria-expanded"), "false");
   assert.deepEqual(await box(), initial);
   await button("url").fill("localhost:4000/test");

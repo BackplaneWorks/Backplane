@@ -139,7 +139,7 @@ export function mountBrowserPane(
   const controlAction = document.createElement("span");
   driveBtn.append(controlName, controlAction);
   const tabsBtn = mkBtn("", "browser-toggle-tabs", t("sidebar.tabs", "Tabs"));
-  tabsBtn.append(glyph("M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"));
+  tabsBtn.append(glyph("M2 4h20v16H2zM2 10h20M11 4v6M3 6h7M3 8h7"));
   tabsBtn.hidden = true;
   const moreBtn = mkBtn("⋯", "browser-more", t("web.browser.more", "More browser controls"));
   const more = document.createElement("div");
@@ -182,27 +182,9 @@ export function mountBrowserPane(
 
   const foldedNav = document.createElement("div");
   foldedNav.className = "bp-browser-folded";
-  // Number shortcuts only apply inside this open menu, never to page input.
-  function menuRow(item: HTMLButtonElement, icon: Node, key: string): void {
-    item.prepend(icon);
-    const shortcut = document.createElement("kbd");
-    shortcut.textContent = key;
-    item.append(shortcut);
-    item.setAttribute("aria-keyshortcuts", key);
-  }
-  more.addEventListener("keydown", (e) => {
-    if (e.target === keysInput || e.ctrlKey || e.altKey || e.metaKey) return;
-    for (const item of foldedNav.querySelectorAll<HTMLButtonElement>("button")) {
-      if (item.getAttribute("aria-keyshortcuts") === e.key && item.offsetWidth) {
-        e.preventDefault();
-        e.stopPropagation();
-        item.click();
-      }
-    }
-  });
-  const foldedButtons = [fwdBtn, reloadBtn].map((button, index) => {
+  const foldedButtons = [fwdBtn, reloadBtn].map((button) => {
     const item = mkBtn(button.title, button.dataset.testid + "-more");
-    menuRow(item, button.firstElementChild!.cloneNode(true), String(index + 1));
+    item.prepend(button.firstElementChild!.cloneNode(true));
     item.classList.add("bp-browser-secondary");
     item.addEventListener("click", () => {
       setMore(false);
@@ -281,14 +263,13 @@ export function mountBrowserPane(
 
   frameWrap.append(img, emptyWrap);
 
-
   const newTab = mkBtn(t("gpui.c.br.newtab", "New tab"), "browser-new-tab-more");
   newTab.addEventListener("click", () => {
     setMore(false);
     openTab();
   });
   newTab.hidden = !api.hub.hasFeature?.("browserTabs");
-  menuRow(newTab, glyph("M12 5v14M5 12h14"), "3");
+  newTab.prepend(glyph("M12 5v14M5 12h14"));
   foldedNav.append(newTab);
   more.append(foldedNav, driveBar);
   root.append(tabStrip, errEl, dlEl, frameWrap);
@@ -307,11 +288,11 @@ export function mountBrowserPane(
     tabsBtn.hidden = !tabs.length;
     newTab.hidden = !tabs.length && !api.hub.hasFeature?.("browserTabs");
 
-    const title = tabs.find((tab) => tab.active)?.title;
-    tabsBtn.title = title ? t("sidebar.tabs", "Tabs") + " · " + title : t("sidebar.tabs", "Tabs");
-    tabsBtn.setAttribute("aria-label", t("sidebar.tabs", "Tabs") + " (" + tabs.length + ")");
+    tabsBtn.title = t("sidebar.tabs", "Tabs") + " (" + tabs.length + ")";
+    tabsBtn.setAttribute("aria-label", tabsBtn.title);
     setTabsOpen(browserTabsOpen(tabCount, tabs.length, !tabStrip.hidden));
     tabCount = tabs.length;
+    syncDrivingUi();
     tabStrip.replaceChildren();
     if (!tabCount) return;
     for (const tab of tabs) {
@@ -364,6 +345,12 @@ export function mountBrowserPane(
   function syncDrivingUi(): void {
     const canDrive = driving && !offline;
     driveBar.hidden = !canDrive;
+    driveBtn.hidden = !hasFrame && (offline || !tabCount);
+    // Older hubs may have neither tab actions nor a remote keyboard.
+    // At narrow widths the menu is still needed for Forward and Reload.
+    moreBtn.classList.toggle("bp-browser-compact-only", !canDrive && Boolean(newTab.hidden));
+    if (offline) setMore(false);
+    moreBtn.hidden = offline;
     driveBtn.title = offline
       ? t("web.browser.paused", "Reconnecting to remote hub… Controls paused.")
       : driving
@@ -621,8 +608,9 @@ export function mountBrowserPane(
           img.hidden = false;
           emptyWrap.hidden = true;
           retryBtn.hidden = true;
+          const firstFrame = !hasFrame;
           hasFrame = true;
-          if (offline) {
+          if (offline || firstFrame) {
             offline = false;
             syncDrivingUi();
           }
