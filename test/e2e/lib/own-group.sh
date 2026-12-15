@@ -3,7 +3,15 @@
 #   own CMD [ARGS...] [> LOG]   start CMD in the background in a process group of its own; $! is its pid and its group's id, kept in OWN_GROUPS
 #   own_stop                    TERM to every group started with own, then KILL to what is left after 2 s
 OWN_GROUPS=()
-own() { setsid "$@" & OWN_GROUPS+=("$!"); }
+own() {
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$@" &
+  else
+    # macOS supplies POSIX::setsid through Perl. exec keeps the PID we record.
+    perl -MPOSIX -e 'defined POSIX::setsid() or die $!; exec @ARGV or die $!' -- "$@" &
+  fi
+  OWN_GROUPS+=("$!")
+}
 own_stop() {
   local g left=
   for g in "${OWN_GROUPS[@]}"; do kill -TERM -- "-$g" 2>/dev/null && left=1; done

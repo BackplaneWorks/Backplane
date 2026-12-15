@@ -47,7 +47,7 @@ fn kills_by_name(line: &str) -> bool {
     let mut other = Command::new("sleep").arg("30").spawn().unwrap();   // a process of the same user that the run did not start
     let s = format!(r#". "{}"; own sh -c 'sleep 300 & echo $! > "{d}/child"; wait'; sleep 0.5; echo $! > "{d}/group"; own_stop"#, lib.display(), d = d.display());
     assert!(Command::new("bash").arg("-c").arg(&s).status().unwrap().success());
-    let alive = |f: &str| { let p = fs::read_to_string(d.join(f)).unwrap(); Path::new(&format!("/proc/{}", p.trim())).exists() };
+    let alive = |f: &str| { let p = fs::read_to_string(d.join(f)).unwrap(); Command::new("kill").args(["-0", p.trim()]).output().unwrap().status.success() };
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!alive("group") && !alive("child"), "own_stop left the group or its child running");
     assert!(other.try_wait().unwrap().is_none(), "own_stop ended a process outside its groups");
@@ -73,6 +73,7 @@ fn kills_by_name(line: &str) -> bool {
 
 /// The disk janitor (scripts/worktree-gc.sh; Nov 11: 157 GB of ~/.cache/bp-tmp and 137 GB of finished lanes' target/ dirs filled the disk): landed worktrees go, idle
 /// build dirs and temp entries go, sccache is trimmed to its cap, and nothing a process holds, nothing unlanded and nothing fresh is touched.
+#[cfg(target_os = "linux")] // The desktop janitor relies on Linux /proc, ionice and GNU find.
 #[test] fn the_janitor_frees_what_is_done_and_keeps_what_is_used() {
     use std::os::unix::fs::PermissionsExt;
     let d = tmp("jan"); let repo = d.join("repo"); let bt = d.join("bptmp"); let scc = d.join("scc");

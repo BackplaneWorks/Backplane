@@ -694,9 +694,11 @@ mod tests {
     use serde_json::json;
 
     /// The action a keystroke does with the given contexts open (outermost first): its name, "" for none.
-    /// The chords below are written as on Linux (Ctrl); on a Mac the secondary ones are Cmd. The keys the table spells `ctrl-` stay Ctrl, as do chords with Alt (a person's rebinding).
+    /// The chords below are written as on Linux (Ctrl); on a Mac the secondary ones are Cmd. The keys the table spells `ctrl-` stay Ctrl, as do Alt rebindings unless the table uses that exact secondary chord.
     fn pk(key: &str) -> String {
-        if !mac() || !key.starts_with("ctrl-") || key.contains("alt") || key == "ctrl-enter" || TABLE.iter().any(|x| x.key == key) { key.to_string() } else { key.replacen("ctrl-", "cmd-", 1) }
+        let Some(rest) = key.strip_prefix("ctrl-") else { return key.to_owned() };
+        let rebound_alt = rest.contains("alt") && !TABLE.iter().any(|x| x.key.strip_prefix("secondary-") == Some(rest));
+        if !mac() || rebound_alt || key == "ctrl-enter" || TABLE.iter().any(|x| x.key == key) { key.to_owned() } else { format!("cmd-{rest}") }
     }
     fn does(l: &Local, key: &str, ctx: &[&str]) -> String { does_as_typed(l, &pk(key), ctx) }
     /// `does` for a chord exactly as written, on every platform: a person's own rebinding is stored as typed (Ctrl stays Ctrl on a Mac).

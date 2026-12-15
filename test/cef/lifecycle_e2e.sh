@@ -2,7 +2,7 @@
 # lifecycle_e2e.sh CLIENT_BIN HUB_BIN : the Linux browser checklist for the embedded Chromium, on a private Xvfb (no window manager) with a local hub and stand-in agents.
 #   an https page loads (the engine's own title, over CDP)           a local file:// page loads
 #   navigation, then back                                            real X typing reaches a field, real X wheel scrolls the page
-#   the Browser tab closed and reopened 3 times: no helper grows     the page dropped (another thread) and made again 3 times: its helpers go with it
+#   the Browser tab closed and reopened 3 times: no helper grows     switch between two retained Browser pages 3 times without growing helpers
 #   quitting the client leaves none of its CEF helpers behind (every pid checked is one this script saw as a descendant of the client; nothing is killed by name)
 # usage: test/cef/lifecycle_e2e.sh CLIENT_BIN HUB_BIN  -> PASS/FAIL lines, exit 0 when all pass. Artifacts in $OUT (default $TMPDIR/cef-life). E2E_NO_NET=1: no https row.
 set -eu
@@ -40,7 +40,9 @@ drop() { printf '{"select":1},{"wait":2500},{"mark":"dropped%s"},{"wait":2500},{
   [ -n "${E2E_NO_NET:-}" ] || printf '{"cef":{"goto":"%s"}},{"wait":8000},{"cef":{"report":true}},{"mark":"https"},{"wait":1500},' "$HTTPS"
   printf '{"cef":{"goto":"%s"}},{"wait":3500},{"cef":{"report":true}},{"mark":"file"},{"wait":9000},' "$FILEURL"
   printf '{"cef":{"goto":"%s"}},{"wait":3500},{"cef":{"report":true}},{"mark":"nav"},{"cef":{"back":true}},{"wait":3000},{"cef":{"report":true}},{"mark":"back"},{"wait":2500},' "$IDX"
-  cyc 1; cyc 2; cyc 3; drop 1; drop 2; drop 3
+  cyc 1; cyc 2; cyc 3
+  # The client retains one page per thread. Open the second before measuring switches.
+  drop warm; drop 1; drop 2; drop 3
   printf '{"mark":"end"},{"wait":2500}]'; } > "$OUT/script.json"
 DISPLAY=$DISP BACKPLANE_CEF=$RT LD_LIBRARY_PATH=$RT BACKPLANE_CEF_CDP_PORT=$CDP BACKPLANE_CEF_NO_GPU=1 BACKPLANE_CEF_PROFILE=$OUT/profile LP_NUM_THREADS=2 \
   BACKPLANE_GPUI_ASSETS=$ASSETS HOME=$OUT/fh XDG_CACHE_HOME=$OUT/fh/.cache env ${ICD:+VK_ICD_FILENAMES=$ICD} "$CLIENT" --url http://127.0.0.1:$HPORT --token-file "$OUT/home/token" --script "$OUT/script.json" --exit-after 240 > "$OUT/client.log" 2>&1 & CP=$!
@@ -96,10 +98,13 @@ for c in 1 2 3; do
   waitmark reopened$c 200 || { echo "FAIL no reopened$c mark"; break; }; sleep 1; seen; N=$(count); R=$(report)
   check "close and reopen $c: the page is back ($(field "$R" url)), helpers $N (open: $N0)" "$([ "$N" -le "$N0" ] && [ "$(field "$R" non_white_samples)" -gt 0 ] 2>/dev/null && echo 1 || echo 0)" "$(helpers | tr '\n' ' ')"
 done
+waitmark madewarm 200 || { echo "FAIL no warm switch"; exit 1; }
+sleep 1; seen; N0=$(count); R0=$(renderers)
+echo "helpers with both threads open: $N0 ($R0 renderers)"
 for c in 1 2 3; do
   waitmark dropped$c 200 || { echo "FAIL no dropped$c mark"; break; }; sleep 1; seen; ND=$(renderers)
   waitmark made$c 200 || { echo "FAIL no made$c mark"; break; }; sleep 1; seen; N=$(count); RN=$(renderers); R=$(report)
-  check "page dropped and made again $c: renderers $RN (open: $R0, dropped: $ND), helpers $N, page $(field "$R" url)" "$([ "$RN" -le "$R0" ] && [ "$N" -le "$N0" ] && case "$(field "$R" url)" in *index.html) echo 1;; *) echo 0;; esac)" "$(helpers | tr '\n' ' ')"
+  check "return to retained page $c: renderers $RN (open: $R0, dropped: $ND), helpers $N, page $(field "$R" url)" "$([ "$RN" -le "$R0" ] && [ "$N" -le "$N0" ] && case "$(field "$R" url)" in *index.html) echo 1;; *) echo 0;; esac)" "$(helpers | tr '\n' ' ')"
 done
 waitmark end 200 || echo "FAIL no end mark"
 seen; sort -u "$ALL" | awk '{print $1}' | sort -u > "$OUT/helper-pids.txt"

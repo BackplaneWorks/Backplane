@@ -3274,8 +3274,12 @@ fn build_tiles_picture(
             } else {
                 tile.source.as_str()
             };
-            if set_rel.is_empty() || set_rel == default_gerber_rel {
+            if set_rel.is_empty() {
                 !src.gerbers
+            } else if set_rel == default_gerber_rel {
+                // A watch refresh checks the named set synchronously. The project scan can
+                // still show yesterday's default while its background refresh is running.
+                !cached_gerber_set_exists(root, set_rel).unwrap_or(src.gerbers)
             } else {
                 !gerber_set_resolved(root, set_rel)
             }
