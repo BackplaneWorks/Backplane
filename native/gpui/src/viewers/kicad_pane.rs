@@ -188,6 +188,13 @@ pub fn library_editor(info: &Value, window: u64) -> bool {
 }
 /// KiCad's Simulator frame (bp.13.2, capability `sim-frame`): the rail's Simulation entry opens the pane on it.
 pub const SIM: &str = "SIMULATOR"; // i18n-ok: wire frame kind
+/// On first attach the hub can report PID zero before spawning KiCad.
+/// Keep an explicit Simulation request until the first process arrives.
+fn reset_frame_request(previous: &Value, tab: &mut Option<String>, pending: &mut Option<String>) {
+    let had_process = previous["pid"].as_u64().is_some_and(|pid| pid > 0);
+    if had_process || tab.as_deref() != Some(SIM) { *tab = None; }
+    if had_process { *pending = None; }
+}
 /// The frame the rail's Simulation entry opens, from the hub's viewer (`simFrame`: its KiCad embeds the Simulator and the project has a
 /// schematic), where this window can hold KiCad; None: no entry.
 pub fn rail_simulation(viewer: &Value, local: bool) -> Option<String> {
@@ -1363,9 +1370,9 @@ impl KicadPane {
             self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": theme_mode_str(self.light)}));
         }
         if info["pid"] != self.info["pid"] {
-            let had_pid = !self.info["pid"].is_null();
-            self.poked = None; self.unmapped_since = None; self.kept = 0; self.placed = None; self.last_place = None; self.last_show = None; if had_pid || self.override_kind.as_deref() != Some(SIM) { self.override_kind = None; } cause = format!("hub info: KiCad pid {} -> {}", self.info["pid"], info["pid"]); // i18n-ok: a debug log cause (BACKPLANE_KICAD_DEBUG)
-            if had_pid { self.pending_show = None; }
+            reset_frame_request(&self.info, &mut self.override_kind, &mut self.pending_show);
+            self.poked = None; self.unmapped_since = None; self.kept = 0; self.placed = None; self.last_place = None; self.last_show = None;
+            cause = format!("hub info: KiCad pid {} -> {}", self.info["pid"], info["pid"]); // i18n-ok: a debug log cause (BACKPLANE_KICAD_DEBUG)
             // another KiCad (a restart): its frames are new and are told their root position again (X may reuse a window id)
             #[cfg(target_os = "linux")]
             nc::told_reset();
@@ -2629,6 +2636,21 @@ impl Render for KicadPane {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn simulation_survives_first_pid_but_not_a_restart() {
+        use serde_json::json;
+        let mut tab = Some(super::SIM.to_string());
+        let mut pending = tab.clone();
+        for prior in [json!({}), json!({"pid":0,"state":"starting"})] {
+            super::reset_frame_request(&prior, &mut tab, &mut pending);
+            assert_eq!(tab.as_deref(), Some(super::SIM));
+            assert_eq!(pending, tab);
+        }
+        super::reset_frame_request(&json!({"pid":42}), &mut tab, &mut pending);
+        assert!(tab.is_none() && pending.is_none());
+        tab = Some("SCH".into());
+        super::reset_frame_request(&json!({"pid":0}), &mut tab, &mut pending);
+        assert!(tab.is_none());
+    }
     #[test] fn embed_unattached_flags_windows_ready_fork_with_zero_holder_after_remounts() {
         use serde_json::json;
         let stuck = json!({"mode": "fork", "state": "ready", "holder": 0, "frames": [{"kind": "PCB", "shown": true, "window": 42}]});

@@ -1,12 +1,12 @@
 #!/bin/bash
 # KiCad's Simulator as the pane's "Simulation" tab (bp.13.2, capability sim-frame; docs/embedded-editors.md "Simulation"). Fork only.
-#   S1  the rail has Simulation for a project with a schematic; pressed, the pane's KiCad opens on the Simulator
+#   S1  the Schematic header offers Simulation; pressed, the pane's KiCad opens on the Simulator
 #   S2  its frame is a child of the pane, at the pane's rectangle, painted; the strip lists its tab
 #   S3  a click gives it the keyboard; Backplane's own chord (Ctrl+K: the palette) still works from it, and the keys go back after
 #   S4  Schematic and back (the strip's tabs, then the rail): the same Simulator window each time, nothing rebuilt
 #   L1-L4  the rail entry drawn lit follows the frame on show (the client's own word, GPUI_METRIC "rail"): Simulation while the Simulator is
 #       shown, Schematic after the strip's Schematic tab, Simulation again by the rail, not Simulation once it is closed
-#   S5  Ctrl+W in the Simulator closes it: the pane is back on View (Edit offered); the rail's Simulation opens it again
+#   S5  Ctrl+W in the Simulator closes it: the pane is back on View (Edit offered); the Schematic header opens it again
 #   SIM_OLD=1: a runtime without sim-frame (SIM_OLD_KICAD, else the newest one installed here; none is a failure): no Simulation on the rail, no tab in the strip,
 #   Ctrl+Tab never goes to it, the editors work as before
 # XTest as a person types and clicks. A runtime without sim-frame skips S1-S5 (they need bp.13.2).
@@ -91,7 +91,7 @@ FK_SCH=2; FK_SIM=8
 if [ "$OLD" = 1 ]; then
   echo '[{"select":0},{"wait":2200},{"click":"rail:Schematic"},{"wait":2500},{"click":"ui:Edit"},{"kicad":{"wait_painted":90000,"kind":"SCH","tag":"ready"}},{"mark":"ready"},{"wait":1500000}]' >"$OUT/script.json"
 else
-  echo '[{"select":0},{"wait":2200},{"click":"rail:Board"},{"wait":4000},{"mark":"page"},{"wait":1500},{"click":"rail:Simulation"},{"kicad":{"wait_painted":90000,"kind":"SIMULATOR","tag":"sim"}},{"mark":"sim"},{"wait":1500000}]' >"$OUT/script.json"
+  echo '[{"select":0},{"wait":2200},{"click":"rail:Schematic"},{"wait":4000},{"mark":"page"},{"wait":3500},{"click":"pane-tool:schematic:rail-simulation"},{"kicad":{"wait_painted":90000,"kind":"SIMULATOR","tag":"sim"}},{"mark":"sim"},{"wait":1500000}]' >"$OUT/script.json"
 fi
 HOME="$OUT/fh" BACKPLANE_GPUI_RECTS=1 BACKPLANE_KICAD_DEBUG=1 BACKPLANE_GPUI_ASSETS="$ASSETS_DIR" "$CLIENT_BIN" --url "http://127.0.0.1:$HPORT" --token-file "$OUT/home/token" --script "$OUT/script.json" --exit-after 1600 >"$OUT/client.log" 2>&1 &
 CP=$!; track_pid "$CP"
@@ -103,7 +103,7 @@ if [ "$OLD" = 1 ]; then
   sleep 2
   echo "INFO the embedded KiCad says: $(python3 "$IPC_PY" capabilities "$SOCK" 2>/dev/null | python3 -c 'import json,sys; print(" ".join(c for c in json.load(sys.stdin).get("capabilities", []) if c.startswith(("sim", "embed"))))' 2>/dev/null)"
   check "O1 an older runtime: the schematic editor opens in the pane as before" "$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); print(1 if r.get("state")=="ready" and r.get("in_gpui_tree") and r.get("want")=="SCH" else 0)' "$R")"
-  check "O2 no Simulation on the rail" "$(grep -q '"id":"rail:Simulation"' "$OUT/client.log" && echo 0 || echo 1)"
+  check "O2 no Simulation in the header or on the rail" "$(grep -Eq '"id":"(rail:Simulation|pane-tool:schematic:rail-simulation)"' "$OUT/client.log" && echo 0 || echo 1)"
   check "O3 no Simulation tab in the strip (the other tabs are there)" "$([ -z "$(ctl_at kicad-tab:SIMULATOR)" ] && [ -n "$(ctl_at kicad-tab:SCH)" ] && echo 1 || echo 0)" "SCH tab at $(ctl_at kicad-tab:SCH)"
   check "O6 the rail as drawn never has Simulation (not an entry, not lit) and lights Schematic while the schematic editor shows" "$([ "$(grep -c '"event":"rail"' "$OUT/client.log")" -gt 0 ] && ! grep '"event":"rail"' "$OUT/client.log" | grep -q Simulation && [ "$(lit_is Schematic Board)" = 1 ] && echo 1 || echo 0)" "lit $(rail lit); entries $(rail entries)"
   # Ctrl+Tab round the tabs from KiCad: never the Simulator
@@ -122,7 +122,7 @@ fi
 
 # S1
 wait_for_log "$OUT/client.log" '"name":"page","event":"mark"' 240 || { echo "FAIL the thread's page never came"; exit 1; }
-check "S1 the rail has Simulation beside Board and Schematic (the hub's word: this KiCad has sim-frame, the project a schematic)" "$([ -n "$(ctl_at rail:Simulation)" ] && echo 1 || echo 0)" "at $(ctl_at rail:Simulation)"
+check "S1 the Schematic header shows Simulation (the hub's word: this KiCad has sim-frame, the project a schematic)" "$([ -n "$(ctl_at pane-tool:schematic:rail-simulation)" ] && echo 1 || echo 0)" "at $(ctl_at pane-tool:schematic:rail-simulation)"
 wait_for_log "$OUT/client.log" '"name":"sim","event":"mark"' 480 || { echo "FAIL the Simulator never opened in the pane"; tail -5 "$OUT/hub.log"; exit 1; }
 R=$(last_kicad_report "$OUT/client.log" sim)
 SOCK=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("sock",""))' "$R"); KP=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("pid",0))' "$R")
@@ -140,7 +140,7 @@ ok = r.get("in_gpui_tree") is True and f.get("kind")=="SIMULATOR" and f.get("sho
   and abs(c.get("x",-99)-p.get("x",0))<=2 and abs(c.get("y",-99)-p.get("y",0))<=2 and abs(f.get("w",-99)-p.get("w",0))<=2 and abs(f.get("h",-99)-p.get("h",0))<=2 \
   and p.get("w",0)>300 and f.get("painted",0)>=15
 print(1 if ok else 0)' "$R" "${SIMW:-0}")" "$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); f=next((f for f in r.get("frames",[]) if f.get("xid")==r.get("shown")), {}); print("pane", r.get("pane"), "container", {k: (r.get("container") or {}).get(k) for k in ("x","y","w","h")}, "frame", {k: f.get(k) for k in ("kind","x","y","w","h","painted","shown")}, "in tree", r.get("in_gpui_tree"))' "$R")"
-check "L1 while the Simulator is shown the rail's Simulation entry is the lit one; Schematic and Board are not" "$(lit_is Simulation Schematic Board)" "lit $(rail lit); entries $(rail entries); disabled $(rail disabled)"
+check "L1 while the Simulator is shown the rail lights Schematic and leaves Board unlit" "$(lit_is Schematic Simulation Board)" "lit $(rail lit); entries $(rail entries); disabled $(rail disabled)"
 check "S2 the strip lists the Simulation tab" "$([ -n "$(ctl_at kicad-tab:SIMULATOR)" ] && echo 1 || echo 0)"
 read -r GX GY GW GH _ <<<"$(geom "$SIMW")"
 # S3: a click in its console (low left: a click on the signal grid would change a trace), then Backplane's chord
@@ -167,10 +167,13 @@ echo "INFO Schematic -> Simulation by the strip's tab: ${MS} ms to the Simulator
 sleep 1; press rail:Schematic || true
 for _ in $(seq 80); do [ "$(geom "$SIMW" | cut -d' ' -f5)" = 0 ] && break; sleep 0.1; done
 check "S4 the rail's Schematic takes the pane to the schematic editor" "$([ "$(geom "$SIMW" | cut -d' ' -f5)" = 0 ] && [ -n "$(frame $FK_SCH)" ] && echo 1 || echo 0)" "sch $(frame $FK_SCH) sim $(geom "$SIMW")"
-sleep 2.5; press rail:Simulation || true
+# The header controls appear in Viewer. Switch out of Edit before returning via the header.
+sleep 2.5; press ui:View
+for _ in $(seq 50); do [ -n "$(ctl_at pane-tool:schematic:rail-simulation)" ] && break; sleep 0.1; done
+press pane-tool:schematic:rail-simulation
 for _ in $(seq 80); do G=$(geom "$SIMW"); [ "$(echo "$G" | cut -d' ' -f5)" = 1 ] && break; sleep 0.1; done
-check "S4 the rail's Simulation brings the same Simulator back" "$([ "$(frame $FK_SIM | cut -d' ' -f1)" = "$SIMW" ] && [ "$(echo "$G" | cut -d' ' -f5)" = 1 ] && echo 1 || echo 0)" "window $(frame $FK_SIM) was $SIMW; $G"
-check "L3 back on the Simulator by the rail: Simulation is lit again; Schematic and Board are not" "$(lit_is Simulation Schematic Board)" "lit $(rail lit)"
+check "S4 the Schematic header's Simulation brings the same Simulator back" "$([ "$(frame $FK_SIM | cut -d' ' -f1)" = "$SIMW" ] && [ "$(echo "$G" | cut -d' ' -f5)" = 1 ] && echo 1 || echo 0)" "window $(frame $FK_SIM) was $SIMW; $G"
+check "L3 back on the Simulator from the header the rail lights Schematic" "$(lit_is Schematic Simulation Board)" "lit $(rail lit)"
 check "S4 one KiCad through it all" "$(kill -0 "$KP" 2>/dev/null && [ "$(grep -c 'kicad embed: running ' "$OUT/hub.log")" = 1 ] && echo 1 || echo 0)"
 # S5: Ctrl+W
 sleep 1.5; read -r GX GY GW GH _ <<<"$(geom "$SIMW")"
@@ -182,10 +185,10 @@ check "S5 Ctrl+W in the Simulator closes it (no prompt: nothing unsaved)" "$GONE
 check "S5 the pane is back on View (Edit offered again)" "$(tail -n +"$N" "$OUT/client.log" | grep -q '"kicad_frame_closed":"SIMULATOR"' && [ -n "$(ctl_at ui:Edit)" ] && echo 1 || echo 0)" "$(tail -n +"$N" "$OUT/client.log" | grep -o '"kicad_frame_closed[^}]*' | head -1); Edit at $(ctl_at ui:Edit)"
 check "L4 with the Simulator closed its entry is no longer lit" "$(lit_is "" Simulation)" "lit $(rail lit)"
 shot sim-closed
-press rail:Simulation || true
+press pane-tool:schematic:rail-simulation || true
 wait_frame $FK_SIM 1 160 && BACK=1 || BACK=0; sleep 2
 read -r SIM2 _ _ <<<"$(frame $FK_SIM)"; G=$(geom "${SIM2:-0}")
-check "S5 the rail's Simulation opens it again, in the pane" "$([ "$BACK" = 1 ] && [ -n "$SIM2" ] && [ "$(echo "$G" | cut -d' ' -f3-5)" = "$GW $GH 1" ] && kill -0 "$KP" 2>/dev/null && echo 1 || echo 0)" "window ${SIM2:-none} at $G (was $GX $GY $GW $GH)"
+check "S5 the Schematic header's Simulation opens it again, in the pane" "$([ "$BACK" = 1 ] && [ -n "$SIM2" ] && [ "$(echo "$G" | cut -d' ' -f3-5)" = "$GW $GH 1" ] && kill -0 "$KP" 2>/dev/null && echo 1 || echo 0)" "window ${SIM2:-none} at $G (was $GX $GY $GW $GH)"
 shot sim-reopened
 kill "$CP" 2>/dev/null || true; wait "$CP" 2>/dev/null || true
 finish_suite "embed_sim_e2e ($EMBED_MODE)"
