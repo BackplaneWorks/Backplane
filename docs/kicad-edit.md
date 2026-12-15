@@ -22,10 +22,22 @@ which a symbol that extends another (`AMS1117-3.3`) saves as a library mismatch.
 `Description` are a symbol's own fields, never user fields (KiCad answers OK to a Footprint user field and does not
 write it).
 
+Before creating files (`create`) or sending any KiCad IPC command, the hub validates the entire `ops` array locally
+(`kedit/batch.rs`: verbs, document kind, selector filters, and settable keys/types), so a late schema typo never leaves
+partial commits or stray files behind. `delete` accepts `optional: true` (on the op or inside the selector) to return
+`{deleted: 0}` on zero matches and skip `IDS_NONEXISTENT` by UUID without aborting the batch, while still enforcing the
+filter guard (`delete needs more than a kind`, ignoring non-filter keys such as `limit`, `fields`, `raw`, and `optional`).
+
 An op that fails drops the commit: none of the call's item changes stay and nothing is saved. Net classes, rules and
 raw `ipc` commands that ran before it are not undone; the error names them. KiCad shows a commit's changes only once it
 ends, so a `find` after a change ends the commit so far (its rows are the document as changed); a later failure then
-keeps and saves what came before that find, and says so.
+keeps and saves what came before that split, and attaches structured resumable fields on the error JSON
+(`committed_through`, `failed_op`, `committed_saved`, `dropped_ops` excluding already-applied non-transactional ops and
+already-committed new sheets, `dropped_op_indices`, `partial_results`). When `place_footprint` carries post-placement
+fields (`ref`, `value`, `fields`), it commits the staged placement before sending `UpdateItems` (avoiding KiCad's
+`ISC_NONEXISTENT` on uncommitted `BOARD_COMMIT` additions) and rolls back on update failure; if rollback or commit-end
+status is incomplete or deferred, the error sets `replay_unsafe: true` with `retained_ids` and omits `dropped_ops` so
+callers inspect the document instead of replaying blindly.
 
 The answer is `{results: [one per op], saved, check, nets, shown}`. A change answers with the items as they now are (24
 at most, else their count), so nothing is read again to check it.
