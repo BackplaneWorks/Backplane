@@ -72,7 +72,7 @@ impl Agents {
     }
     /// The job starts: its stop switch, then its task. `lock`: the name whose flock the job takes with it, so exclusion ends when the command does, even if the hub is gone by then.
     pub(super) fn work_launch(self: &Arc<Self>, th: &str, id: &str, cmd: String, cwd: String, dl: u64, lock: Option<&str>) {
-        let (tx, rx) = watch::channel(false); self.works.lock().unwrap().insert(id.to_string(), Ctl { stop: tx });
+        let (tx, rx) = watch::channel(false); self.works.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), Ctl { stop: tx });
         let guard = lock.and_then(|n| self.guard_file(n, id));
         let me = self.clone(); let (th, id) = (th.to_string(), id.to_string());
         tokio::spawn(async move { me.run_work(th, id, cmd, cwd, dl, rx, guard).await });
@@ -89,7 +89,7 @@ impl Agents {
             if scoped { c.args(["-c", "sh -c \"$0\"; e=$?; sleep 0.6; exit $e", cmd.as_str()]); } else { c.args(["-c", cmd.as_str()]); }
             let (o, e) = (so.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null()), se.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null()));
             c.current_dir(if cwd.is_empty() { self.hub.cfg.home.clone() } else { PathBuf::from(&cwd) }).env("BACKPLANE_LOCK_HOME", &self.hub.cfg.home).stdin(Stdio::null()).stdout(o).stderr(e).kill_on_drop(false);
-            for (k, v) in super::kicadsel::job_env(&self.kicad_env.lock().unwrap(), std::env::var_os("PATH")) { c.env(k, v); } // the KiCad the agent was given (kicadsel.rs)
+            for (k, v) in super::kicadsel::job_env(&self.kicad_env.lock().unwrap_or_else(|e| e.into_inner()), std::env::var_os("PATH")) { c.env(k, v); } // the KiCad the agent was given (kicadsel.rs)
             crate::plat::proc::own_group_tokio(&mut c);
             if let Some(f) = &guard { crate::plat::proc::inherit(&mut c, f) } // the job inherits its lock's flock
             c };
@@ -98,7 +98,7 @@ impl Agents {
         let mut child = match spawned { Ok(c) => c, Err(e) => { self.work_end(&th, &id, "gone", &format!("could not start: {e}")).await; return } };
         let pid = child.id().unwrap_or(0); crate::plat::proc::adopt(pid, false); crate::memscope::cap_job(pid, "work"); drop(guard);
         let killed: Arc<std::sync::Mutex<Option<String>>> = Arc::default(); // a process of the job killed for memory in its scope (memscope.rs): said with its end
-        { let k = killed.clone(); crate::memscope::watch(pid, move |w| { *k.lock().unwrap() = Some(w.told()); }); }
+        { let k = killed.clone(); crate::memscope::watch(pid, move |w| { *k.lock().unwrap_or_else(|e| e.into_inner()) = Some(w.told()); }); }
         { let _g = self.work_lock.lock().await; let rows = self.watch_rows(&th).await;
           if let Some(l) = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)) { if bg::doing(l) == "launching" { // only this row, only if it is still launching (a cancel meanwhile keeps "cancelling")
               let nr: Vec<String> = rows.iter().map(|x| if bg::field(x, 0) == bg::clean(&id) { row(&id, "watching", &bg::work_title(x), "run", &target(x), &ident_of(pid), deadline(x)) } else { x.clone() }).collect(); self.put_watch(&th, &nr).await } } }
@@ -114,7 +114,7 @@ impl Agents {
         };
         if pid > 0 { crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); } // anything the command left running in its group
         tokio::time::sleep(Duration::from_millis(150)).await; // the watcher's last word lands before the end is told
-        let detail = match killed.lock().unwrap().take() { Some(w) => format!("{w}\n{}", tail(&outp)), None => tail(&outp) };
+        let detail = match killed.lock().unwrap_or_else(|e| e.into_inner()).take() { Some(w) => format!("{w}\n{}", tail(&outp)), None => tail(&outp) };
         self.work_end(&th, &id, &status, &detail).await;
     }
     /// Watch.end: the row is dropped and the thread told once (a timeout keeps the row, ended with the outcome unknown).
@@ -137,7 +137,7 @@ impl Agents {
                 } else {
                     let note = bg::work_title(&l); let cancelling = bg::doing(&l) == "cancelling";
                     let (rows, say) = if timeout { (bg::end(&rows, id, "unknown"), text(&note, "timed out, still running, outcome unknown", detail)) } else { (bg::drop(&rows, id), text(&note, &word(status, cancelling), detail)) };
-                    if !timeout { self.works.lock().unwrap().remove(id); }
+                    if !timeout { self.works.lock().unwrap_or_else(|e| e.into_inner()).remove(id); }
                     self.put_watch(th, &rows).await;
                     Some(say)
                 }
@@ -177,14 +177,14 @@ impl Agents {
         (true, json!({"id":id,"token":id,"next":if k == "file" { "Make the work write the token into the file when it is done, then end your turn." } else { "End your turn: you will be woken when it ends." }}))
     }
     fn spawn_poll(self: &Arc<Self>, th: String, id: String, kind: String, target: String, dl: u64, ident: String) {
-        let (tx, mut stop) = watch::channel(false); self.works.lock().unwrap().insert(id.clone(), Ctl { stop: tx }); let me = self.clone();
+        let (tx, mut stop) = watch::channel(false); self.works.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), Ctl { stop: tx }); let me = self.clone();
         tokio::spawn(async move {
-            let mut noted = dl == 0;
+            let mut noted = dl == 0; let mut scanned = None;
             loop {
                 tokio::select! { r = stop.changed() => {
                     if r.is_ok() && *stop.borrow() && kind == "run" { if let Some(p) = ident.split(':').next().and_then(|x| x.parse::<i32>().ok()) { if ident_alive(&ident) && p > 1 { crate::plat::proc::kill_group(p as u32, crate::plat::proc::TERM); tokio::spawn(async move { tokio::time::sleep(Duration::from_secs(3)).await; crate::plat::proc::kill_group(p as u32, crate::plat::proc::KILL); }); } } } // a re-armed command: cancel reaches its group
                     me.work_end(&th, &id, "gone", "").await; return } _ = tokio::time::sleep(Duration::from_secs(1)) => {} }
-                let done = match kind.as_str() { "run" => !ident_alive(&ident), "pid" => target.parse::<i32>().map_or(true, |p| p <= 0 || !crate::plat::proc::exists(p as u32)), _ => has_token(&target, &id) };
+                let done = match kind.as_str() { "run" => !ident_alive(&ident), "pid" => target.parse::<i32>().map_or(true, |p| p <= 0 || !crate::plat::proc::exists(p as u32)), _ => has_token_since(&target, &id, &mut scanned) };
                 if done { me.work_end(&th, &id, if kind == "file" { "found" } else { "gone" }, "").await; return }
                 if !noted && now_s() >= dl { noted = true; me.work_end(&th, &id, "timeout", "").await }
             }
@@ -212,7 +212,7 @@ impl Agents {
                 }
                 Some(l) if !bg::ended(&l) => {
                     self.put_watch(thread, &bg::set(&rows, &id, "cancelling")).await;
-                    if let Some(c) = self.works.lock().unwrap().get(&id) { let _ = c.stop.send(true); }
+                    if let Some(c) = self.works.lock().unwrap_or_else(|e| e.into_inner()).get(&id) { let _ = c.stop.send(true); }
                     (true, json!({"id":id,"state":"cancelling"}))
                 }
                 _ => fail("no such work running"),
@@ -227,7 +227,7 @@ impl Agents {
         let rows = self.watch_rows(thread).await; let Some(l) = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)).cloned() else { return fail("no such work, or it owns a lock; cancel locked work instead") };
         if self.lock_of(&id).await.is_some() { return fail("no such work, or it owns a lock; cancel locked work instead") }
         self.put_watch(thread, &bg::drop(&rows, &id)).await;
-        if kind(&l) != "run" { if let Some(c) = self.works.lock().unwrap().remove(&id) { c.stop.send_replace(true); } } else { self.works.lock().unwrap().remove(&id); } // an unwatched command may still run
+        if kind(&l) != "run" { if let Some(c) = self.works.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) { c.stop.send_replace(true); } } else { self.works.lock().unwrap_or_else(|e| e.into_inner()).remove(&id); } // an unwatched command may still run
         (true, json!({"id":id,"state":"no longer watched (it may still be running)"}))
     }
     /// At start (Watch.rearm): every open row is watched again. A `run` command is its own process group and may have outlived the hub: its `pid:starttime` ident is watched (cancel reaches its group);
@@ -251,8 +251,54 @@ fn tail(p: &std::path::Path) -> String {
     let t = String::from_utf8_lossy(&b); let t = t.trim_end(); let n = t.chars().count(); t.chars().skip(n.saturating_sub(1500)).collect()
 }
 /// Whether a file holds the token: its last 1 MiB, read lossy (a file that is not UTF-8 is still found; a huge one is not read whole every second).
-fn has_token(p: &str, token: &str) -> bool {
+#[cfg(test)] fn has_token(p: &str, token: &str) -> bool { has_token_since(p, token, &mut None) }
+/// How long a file must have been left alone before "same size, same time" is taken to mean "same bytes": a write in the same tick of a coarse clock
+/// (1 s on some filesystems, 2 s on FAT) as the last read would otherwise never be seen.
+const SCAN_SETTLED: Duration = Duration::from_secs(3);
+/// `has_token` for a watch that asks every second: a file with the size and time of the last read that did not find the token is not read again
+/// (a stat instead of up to 1 MiB read and searched each second for every file watch). `seen` is that last read, kept only once the file had settled.
+fn has_token_since(p: &str, token: &str, seen: &mut Option<(u64, std::time::SystemTime)>) -> bool {
     use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut f) = std::fs::File::open(p) else { return false }; let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-    let _ = f.seek(SeekFrom::Start(len.saturating_sub(1 << 20))); let mut b = vec![]; let _ = f.take(1 << 20).read_to_end(&mut b); String::from_utf8_lossy(&b).contains(token)
+    if seen.is_some() {
+        let Ok(m) = std::fs::metadata(p) else { *seen = None; return false };
+        if m.modified().ok().map(|t| (m.len(), t)) == *seen { return false }
+    }
+    let Ok(mut f) = std::fs::File::open(p) else { *seen = None; return false }; let meta = f.metadata().ok();
+    let len = meta.as_ref().map_or(0, |m| m.len()); let at = meta.and_then(|m| m.modified().ok()).map(|t| (len, t));
+    if at.is_some() && at == *seen { return false }
+    let _ = f.seek(SeekFrom::Start(len.saturating_sub(1 << 20))); let mut b = Vec::with_capacity(len.min(1 << 20) as usize); let _ = f.take(1 << 20).read_to_end(&mut b);
+    let found = String::from_utf8_lossy(&b).contains(token);
+    *seen = at.filter(|(_, t)| !found && t.elapsed().map_or(false, |d| d >= SCAN_SETTLED));
+    found
+}
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+    fn age(p: &std::path::Path, secs: u64) { let f = std::fs::File::options().write(true).open(p).unwrap(); f.set_modified(std::time::SystemTime::now() - Duration::from_secs(secs)).unwrap(); }
+    #[test] fn a_settled_file_is_read_once_and_any_change_is_read_again() {
+        let d = crate::plat::tmp::dir("work-scan"); let p = d.join("out"); let ps = p.to_str().unwrap(); let mut seen = None;
+        assert!(!has_token_since(ps, "tok", &mut seen) && seen.is_none(), "no file: nothing kept");
+        std::fs::write(&p, "building...\n").unwrap();
+        assert!(!has_token_since(ps, "tok", &mut seen)); assert!(seen.is_none(), "just written: its time may not move with the next write, so it is read again");
+        age(&p, 10); assert!(!has_token_since(ps, "tok", &mut seen)); let kept = seen; assert!(kept.is_some(), "settled: kept");
+        assert!(!has_token_since(ps, "tok", &mut seen)); assert_eq!(seen, kept, "unchanged: not read");
+        // the same size at a new time (written in place) and a new size are both read
+        std::fs::write(&p, "tok ding...\n").unwrap(); assert!(has_token_since(ps, "tok", &mut seen) && seen.is_none());
+        std::fs::write(&p, "building...\n").unwrap(); age(&p, 10); assert!(!has_token_since(ps, "tok", &mut seen) && seen.is_some());
+        { use std::io::Write; let mut f = std::fs::File::options().append(true).open(&p).unwrap(); f.write_all(b"done tok\n").unwrap(); } age(&p, 10);
+        assert!(has_token_since(ps, "tok", &mut seen), "appended, even with an old time: the size moved");
+        assert!(has_token(ps, "tok") && !has_token(ps, "nope"));
+        // gone and back: nothing of the old file is trusted
+        std::fs::write(&p, "building...\n").unwrap(); age(&p, 10); assert!(!has_token_since(ps, "tok", &mut seen) && seen.is_some());
+        std::fs::remove_file(&p).unwrap(); assert!(!has_token_since(ps, "tok", &mut seen) && seen.is_none());
+    }
+    /// The watch's cost each second for a file that waits: before (read and search the last 1 MiB) and after (a stat).
+    #[test] fn bench_an_unchanged_megabyte_is_a_stat() {
+        let d = crate::plat::tmp::dir("work-scan-bench"); let p = d.join("out"); let ps = p.to_str().unwrap();
+        std::fs::write(&p, "a line of build output that does not hold it\n".repeat((1 << 20) / 45 + 1)).unwrap(); age(&p, 10);
+        let n = 200u32; let t = std::time::Instant::now(); for _ in 0..n { assert!(!std::hint::black_box(has_token(ps, "w-t1-123-4"))); } let before = t.elapsed() / n;
+        let mut seen = None; assert!(!has_token_since(ps, "w-t1-123-4", &mut seen)); assert!(seen.is_some());
+        let t = std::time::Instant::now(); for _ in 0..n { assert!(!std::hint::black_box(has_token_since(ps, "w-t1-123-4", &mut seen))); } let after = t.elapsed() / n;
+        eprintln!("WORK_SCAN_BENCH (1 MiB, unchanged): read+search={before:?} -> stat={after:?} ({:.0}x)", before.as_secs_f64() / after.as_secs_f64().max(1e-9));
+    }
 }
