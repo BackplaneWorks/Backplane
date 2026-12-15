@@ -112,13 +112,91 @@ jobs:
   prune:
     needs: release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          set -eu
+          set -euo pipefail
           # the newest 14 stay: a hub that updated last week still finds its build listed (and the update check its "from"). Only nightly tags, never a release's.
-          gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName -q '.[].tagName' | grep -E -- '^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+\.[0-9]+$' | sort -V -r | tail -n +15 |
-            while read -r t; do gh release delete "$t" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag && echo "pruned $t"; done
+          # Best-effort cleanup: retry transient GitHub 5xx errors briefly and warn instead of failing an otherwise green nightly run.
+          delay=${PRUNE_RETRY_DELAY:-2}
+          max_attempts=3
+          one_line() { printf '%s' "$1" | tr '\r\n' '  ' | sed 's/  */ /g; s/^ //; s/ $//'; }
+
+          list=""
+          list_ok=0
+          for attempt in $(seq 1 "$max_attempts"); do
+            if out=$(gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,isDraft,isPrerelease -q '.[] | select((.isDraft | not) and .isPrerelease) | .tagName' 2>&1); then
+              list=$out
+              list_ok=1
+              break
+            fi
+            err=$(one_line "$out")
+            if [ "$attempt" -lt "$max_attempts" ]; then
+              echo "list releases attempt $attempt/$max_attempts failed ($err); retrying..."
+              sleep $((attempt * delay))
+            else
+              echo "::warning::failed to list releases for nightly prune after $max_attempts attempts: $err"
+            fi
+          done
+          [ "$list_ok" -eq 1 ] || exit 0
+
+          to_prune=$(printf '%s\n' "$list" | { grep -E -- '^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+\.[0-9]+$' || true; } | sort -V -r | tail -n +15)
+          pruned=0
+          failed=0
+          while IFS= read -r t; do
+            [ -n "$t" ] || continue
+            [[ "$t" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+\.[0-9]+$ ]] || continue
+            for attempt in $(seq 1 "$max_attempts"); do
+              if out=$(gh release delete "$t" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag 2>&1); then
+                echo "pruned $t"
+                pruned=$((pruned + 1))
+                break
+              fi
+              err=$(one_line "$out")
+              case "$err" in
+                *"release not found"*|*"HTTP 404"*)
+                  if tag_out=$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$t" 2>&1); then
+                    echo "pruned $t (release already deleted; cleaned up tag)"
+                    pruned=$((pruned + 1))
+                    break
+                  fi
+                  tag_err=$(one_line "$tag_out")
+                  case "$tag_err" in
+                    *"HTTP 404"*|*"Reference does not exist"*)
+                      echo "pruned $t (already deleted)"
+                      pruned=$((pruned + 1))
+                      break
+                      ;;
+                    *"rate limit"*)
+                      ;;
+                    *"HTTP 403"*|*"HTTP 422"*)
+                      echo "::warning::nightly release $t already deleted, but tag could not be removed: $tag_err"
+                      failed=$((failed + 1))
+                      break
+                      ;;
+                  esac
+                  err="tag cleanup failed: $tag_err"
+                  ;;
+                *"rate limit"*)
+                  ;;
+                *"HTTP 403"*|*"HTTP 422"*)
+                  echo "::warning::could not prune nightly $t (non-retryable): $err"
+                  failed=$((failed + 1))
+                  break
+                  ;;
+              esac
+              if [ "$attempt" -lt "$max_attempts" ]; then
+                echo "prune $t attempt $attempt/$max_attempts failed ($err); retrying..."
+                sleep $((attempt * delay))
+              else
+                echo "::warning::failed to prune nightly $t after $max_attempts attempts: $err"
+                failed=$((failed + 1))
+              fi
+            done
+          done <<< "$to_prune"
+          echo "prune summary: $pruned pruned, $failed failed"
