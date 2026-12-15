@@ -600,17 +600,22 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         });
     }
     // Single pass over `st.threads`: bucket directly into shelves + compute `latest`, avoiding intermediate
-    // per-project `Vec<(&str, &Thread)>` allocations and skipping `kids`/`run_hidden` for unlisted projects.
-    let has_runs = !st.runs.is_empty();
+    // per-project `Vec<(&str, &Thread)>` allocations and skipping `kids`/`runs`/`snooze_until` lookups via `Thread::pebble_bits`.
     for (id, t) in &st.threads {
         let Some(&idx) = proj_idx.get(t.project.as_str()) else { continue };
-        if (has_kids && kids.contains(id.as_str())) || st.run_hidden_fast(id, has_runs) { continue }
+        let bits = t.pebble_bits;
+        if ((bits & (crate::state::PB_TASK_CHILD | crate::state::PB_SWARM_MEMBER)) != 0 && has_kids && kids.contains(id.as_str()))
+            || (bits & crate::state::PB_RUN) != 0
+            || crate::state::is_mail_run_id(id)
+        {
+            continue;
+        }
         let b = &mut buckets[idx];
         // Side.latest: a thread's last move for its project's place; settling by hand counts
         let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };
         if touched > b.latest { b.latest = touched; }
         if t.deleted { continue }
-        let until = if has_snooze { st.snooze_until.get(id.as_str()).copied().unwrap_or(0) } else { 0 };
+        let until = if has_snooze && (bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(id.as_str()).copied().unwrap_or(0) } else { 0 };
         match shelf_at(t, until, o.now) {
             Shelf::Pinned => b.pinned.push((id.as_str(), t)),
             Shelf::Active => b.active.push((id.as_str(), t)),

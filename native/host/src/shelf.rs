@@ -85,7 +85,7 @@ mod tests {
     fn thread(r: &mut Rng) -> Thread {
         Thread { project: "p".into(), title: String::new(), created: r.below(1000), activity: r.below(1000), turn: TURNS[r.below(5) as usize], pending: r.below(3), archived: r.bool(),
                  override_: OVERRIDES[r.below(3) as usize], settled_at: r.below(50), unsettled_at: r.below(50), pinned: r.bool(), pinned_at: 0, worktree_mode: false, branch: String::new(),
-                 worktree: String::new(), provider: String::new(), model: String::new(), session: String::new(), deleted: r.bool() }
+                 worktree: String::new(), provider: String::new(), model: String::new(), session: String::new(), deleted: r.bool(), pebble_bits: 0 }
     }
 
     #[test] fn settle_at_window() { let mut r = Rng(1); for _ in 0..2000 { let (l, w) = (r.below(1 << 40), r.below(1 << 30)); assert!(stale(l + w, l, w)); } }

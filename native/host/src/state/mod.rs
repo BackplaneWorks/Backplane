@@ -99,6 +99,29 @@ impl RoomNav {
     /// a swarm the sidebar lists (active or paused; one over leaves it, as a settled thread does)
     pub fn swarm_live(&self) -> bool { self.swarm() && self.state != "stopped" && self.state != "done" }
 }
+/// Per-thread bitfield synced with `PebbleIndex`, `queue` (`fallback:held:`), `swarm_of`, `runs`, and `snooze_until`
+/// for zero-hash-lookup status & sidebar classification on the ~99.5% of idle/completed threads.
+pub const PB_OPEN_ASK: u16 = 1 << 0;
+pub const PB_AUTH_WAIT: u16 = 1 << 1;
+pub const PB_SECRET_ASK: u16 = 1 << 2;
+pub const PB_FALLBACK_HELD: u16 = 1 << 3;
+pub const PB_PROVIDER_RESUME: u16 = 1 << 4;
+pub const PB_CARRY_WAIT: u16 = 1 << 5;
+pub const PB_SIDEBAR_CUT: u16 = 1 << 6;
+pub const PB_ACTIVE_BG: u16 = 1 << 7;
+pub const PB_ACTIVE_WATCH: u16 = 1 << 8;
+pub const PB_ACTIVE_TASK: u16 = 1 << 9;
+pub const PB_ORDER_WAIT: u16 = 1 << 10;
+pub const PB_TASK_CHILD: u16 = 1 << 11;
+pub const PB_SWARM_MEMBER: u16 = 1 << 12;
+pub const PB_RUN: u16 = 1 << 13;
+pub const PB_PAGEHOST: u16 = 1 << 14;
+pub const PB_SNOOZE: u16 = 1 << 15;
+
+pub const PB_WANTS_PERSON: u16 = PB_OPEN_ASK | PB_AUTH_WAIT | PB_SECRET_ASK;
+pub const PB_LIMIT_HELD: u16 = PB_FALLBACK_HELD | PB_PROVIDER_RESUME;
+pub const PB_OWNS_WORK: u16 = PB_ACTIVE_BG | PB_ACTIVE_WATCH | PB_ACTIVE_TASK | PB_ORDER_WAIT;
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Thread {
     pub project: String, pub title: String, pub created: u64, pub activity: u64, pub turn: Turn, pub pending: u64,
@@ -106,13 +129,15 @@ pub struct Thread {
     /// when it was last pinned (the Pinned shelf lists unkeyed pins in the order they were pinned)
     #[serde(default)] pub pinned_at: u64,
     pub worktree_mode: bool, pub branch: String, pub worktree: String, pub provider: String, pub model: String, pub session: String, pub deleted: bool,
+    /// Exact per-thread status/membership flags synced with `PebbleIndex`, `queue`, `swarm_of`, `runs`, and `snooze_until`.
+    #[serde(skip)] pub pebble_bits: u16,
 }
 impl Thread {
     /// Thread.blank: what an event for an unknown thread finds (hidden: archived and deleted).
     pub(crate) fn blank() -> Thread {
         Thread { project: String::new(), title: String::new(), created: 0, activity: 0, turn: Turn::Idle, pending: 0, archived: true, override_: Override::None,
                  settled_at: 0, unsettled_at: 0, pinned: false, pinned_at: 0, worktree_mode: false, branch: String::new(), worktree: String::new(),
-                 provider: String::new(), model: String::new(), session: String::new(), deleted: true }
+                 provider: String::new(), model: String::new(), session: String::new(), deleted: true, pebble_bits: 0 }
     }
 }
 
@@ -632,11 +657,66 @@ impl State {
     /// Rebuild the incremental hub index from the current state (called after checkpoint deserialization).
     pub fn rebuild_pebble_index(&mut self) {
         self.pebble = pebble::PebbleIndex::rebuild_from(self);
+        self.rebuild_thread_pebble_bits();
         self.rev = self.rev.wrapping_add(1);
         self.join_rev = self.join_rev.wrapping_add(1);
         self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
         self.ref_rev = self.ref_rev.wrapping_add(1);
         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
+    }
+    #[inline]
+    fn set_thread_bit(&mut self, id: &str, bit: u16, on: bool) {
+        if let Some(t) = self.threads.get_mut(id) {
+            if on { t.pebble_bits |= bit; } else { t.pebble_bits &= !bit; }
+        }
+    }
+    #[inline]
+    fn sync_fallback_held(&mut self, id: &str) {
+        let held = !self.queue.is_empty()
+            && self.queue.get(id).is_some_and(|q| q.iter().any(|(m, _)| m.starts_with("fallback:held:")));
+        self.set_thread_bit(id, PB_FALLBACK_HELD, held);
+    }
+    /// Compute the exact `Thread::pebble_bits` for `id` from current secondary indexes (used to hydrate
+    /// newly created / blank threads when settings/asks/tasks/swarms arrived before `ThreadCreated`).
+    pub(crate) fn compute_pebble_bits(&self, id: &str) -> u16 {
+        let mut bits = 0u16;
+        if self.pebble.has_open_ask(id) { bits |= PB_OPEN_ASK; }
+        if self.pebble.has_auth_wait(id) { bits |= PB_AUTH_WAIT; }
+        if self.pebble.has_secret_ask(id) { bits |= PB_SECRET_ASK; }
+        if !self.queue.is_empty() && self.queue.get(id).is_some_and(|q| q.iter().any(|(m, _)| m.starts_with("fallback:held:"))) { bits |= PB_FALLBACK_HELD; }
+        if self.pebble.has_provider_resume(id) { bits |= PB_PROVIDER_RESUME; }
+        if self.pebble.has_carry_wait(id) { bits |= PB_CARRY_WAIT; }
+        if self.pebble.has_sidebar_cut(id) { bits |= PB_SIDEBAR_CUT; }
+        if self.pebble.has_active_bg(id) { bits |= PB_ACTIVE_BG; }
+        if self.pebble.has_active_watch(id) { bits |= PB_ACTIVE_WATCH; }
+        if self.pebble.has_active_task(id) { bits |= PB_ACTIVE_TASK; }
+        if self.pebble.has_order_wait(id) { bits |= PB_ORDER_WAIT; }
+        if self.pebble.is_task_child(id) { bits |= PB_TASK_CHILD; }
+        if !self.swarm_of.is_empty() && self.swarm_of.contains_key(id) { bits |= PB_SWARM_MEMBER; }
+        if !self.runs.is_empty() && self.runs.contains_key(id) { bits |= PB_RUN; }
+        if self.pebble.has_pagehost(id) { bits |= PB_PAGEHOST; }
+        if !self.snooze_until.is_empty() && self.snooze_until.get(id).copied().unwrap_or(0) > 0 { bits |= PB_SNOOZE; }
+        bits
+    }
+    fn rebuild_thread_pebble_bits(&mut self) {
+        for t in self.threads.values_mut() { t.pebble_bits = 0; }
+        self.pebble.apply_thread_bits(&mut self.threads);
+        for (id, q) in &self.queue {
+            if q.iter().any(|(m, _)| m.starts_with("fallback:held:")) {
+                if let Some(t) = self.threads.get_mut(id) { t.pebble_bits |= PB_FALLBACK_HELD; }
+            }
+        }
+        for id in self.swarm_of.keys() {
+            if let Some(t) = self.threads.get_mut(id) { t.pebble_bits |= PB_SWARM_MEMBER; }
+        }
+        for id in self.runs.keys() {
+            if let Some(t) = self.threads.get_mut(id) { t.pebble_bits |= PB_RUN; }
+        }
+        for (id, &until) in &self.snooze_until {
+            if until > 0 {
+                if let Some(t) = self.threads.get_mut(id) { t.pebble_bits |= PB_SNOOZE; }
+            }
+        }
     }
     #[inline]
     pub fn usage_thread_rev(&self, id: &str) -> u64 {
@@ -713,7 +793,7 @@ impl State {
         }
     }
     #[inline]
-    fn sync_autosettle_unread(&mut self, tid: &str) {
+    fn sync_autosettle_unread(&mut self, tid: &str) -> bool {
         let mut kbuf = String::with_capacity(20 + tid.len());
         kbuf.push_str("autosettle.output.");
         kbuf.push_str(tid);
@@ -729,10 +809,17 @@ impl State {
             kbuf.push_str(tid);
             self.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("") != out
         };
-        self.pebble.set_autosettle_unread(tid, unread);
+        self.pebble.set_autosettle_unread(tid, unread)
     }
 
-    fn thread_mut(&mut self, id: &str) -> &mut Thread { self.threads.entry(id.to_string()).or_insert_with(Thread::blank) }
+    fn thread_mut(&mut self, id: &str) -> &mut Thread {
+        if !self.threads.contains_key(id) {
+            let mut t = Thread::blank();
+            t.pebble_bits = self.compute_pebble_bits(id);
+            self.threads.insert(id.to_string(), t);
+        }
+        self.threads.get_mut(id).unwrap()
+    }
     fn set(&mut self, k: &str, v: &str) {
         if self.lean && !fam::policy::lean_keeps(k) { return }
         let kept; let v = if self.lean { kept = fam::policy::lean_value(k, v); kept.as_str() } else { v };
@@ -742,8 +829,8 @@ impl State {
             if let Some(old) = self.settings.remove(k) {
                 if let Some(tid) = liveness_tid {
                     if !self.run_hidden(tid) {
-                        let (os, or) = liveness_sidebar_fields(&old);
-                        liveness_sidebar_changed = os || !or.is_empty();
+                        let (os, _or) = liveness_sidebar_fields(&old);
+                        liveness_sidebar_changed = os;
                     }
                 }
                 true
@@ -776,23 +863,42 @@ impl State {
                             Some((os, or)) => (*os, or.as_str()),
                             None => (false, ""),
                         };
-                        liveness_sidebar_changed = os != ns || or != nr.as_ref();
+                        // Sidebar/keys only read `liveness.<tid>.reason` when `stalled == true`;
+                        // non-stalled reason churn on every tool call never affects SidebarSnapCache.
+                        liveness_sidebar_changed = os != ns || (ns && or != nr.as_ref());
                     }
                 }
             }
             changed
         };
         if !changed { return }
-        self.pebble.on_setting(k, v);
+        match self.pebble.on_setting(k, v) {
+            pebble::BitSync::None => {}
+            pebble::BitSync::One(tid, bit, on) => {
+                self.set_thread_bit(tid, bit, on);
+            }
+            pebble::BitSync::Secret { old, new } => {
+                if let Some(old_th) = old {
+                    let on = self.pebble.has_secret_ask(&old_th);
+                    self.set_thread_bit(&old_th, PB_SECRET_ASK, on);
+                }
+                if let Some(new_th) = new {
+                    let on = self.pebble.has_secret_ask(&new_th);
+                    self.set_thread_bit(&new_th, PB_SECRET_ASK, on);
+                }
+            }
+        }
         let mail_private_th = k.strip_prefix("mail.private.owner.");
         let mut mail_private_already_hidden = false;
+        let autosettle_tid = k.strip_prefix("autosettle.output.").or_else(|| k.strip_prefix("autosettle.read."));
+        let mut autosettle_unread_changed = false;
         if let Some(th) = mail_private_th {
             mail_private_already_hidden = is_mail_run_id(th) || (!self.runs.is_empty() && self.runs.contains_key(th));
             if !mail_private_already_hidden {
                 self.sync_pebble_thread(th);
             }
-        } else if let Some(tid) = k.strip_prefix("autosettle.output.").or_else(|| k.strip_prefix("autosettle.read.")) {
-            self.sync_autosettle_unread(tid);
+        } else if let Some(tid) = autosettle_tid {
+            autosettle_unread_changed = self.sync_autosettle_unread(tid);
         }
         if setting_affects_join(k) && !mail_private_already_hidden {
             self.join_rev = self.join_rev.wrapping_add(1);
@@ -801,8 +907,9 @@ impl State {
             liveness_sidebar_changed
         } else if mail_private_th.is_some() {
             !mail_private_already_hidden
-        } else if let Some(tid) = k.strip_prefix("autosettle.output.") {
-            !self.pebble.is_bot_thread(tid)
+        } else if let Some(tid) = autosettle_tid {
+            autosettle_unread_changed
+                && !self.pebble.is_bot_thread(tid)
                 && !self.runs.contains_key(tid)
                 && !self.run_hidden(tid)
                 && !tid.starts_with("run")
@@ -937,9 +1044,10 @@ impl State {
             "ThreadCreated" => {
                 let id = s(e, "id")?; let at = n(e, "at")?;
                 let mode = s(e, "env")?;
+                let pebble_bits = self.compute_pebble_bits(id);
                 self.threads.insert(id.into(), Thread { project: s(e, "project")?.into(), title: s(e, "title")?.into(), created: at, activity: at, turn: Turn::Idle, pending: 0,
                     archived: false, override_: Override::None, settled_at: 0, unsettled_at: 0, pinned: false, pinned_at: 0, worktree_mode: mode == "worktree",
-                    branch: s(e, "branch")?.into(), worktree: s(e, "worktree")?.into(), provider: s(e, "provider")?.into(), model: s(e, "model")?.into(), session: String::new(), deleted: false });
+                    branch: s(e, "branch")?.into(), worktree: s(e, "worktree")?.into(), provider: s(e, "provider")?.into(), model: s(e, "model")?.into(), session: String::new(), deleted: false, pebble_bits });
                 self.sync_pebble_thread(id);
             }
             "ThreadRenamed" => { let id = s(e, "id")?; let t = s(e, "title")?.to_string(); self.thread_mut(id).title = t; self.sync_pebble_thread(id); }
@@ -1028,7 +1136,7 @@ impl State {
             }
             "ThreadParentSet" => { let (id, p) = (s(e, "id")?, s(e, "parent")?); self.set(&format!("thread.parent.{id}"), p); }
             "ThreadForked" => { let (id, src) = (s(e, "id")?, s(e, "source")?); self.set(&format!("fork.{id}"), src); }
-            "ThreadSnoozed" => { let (id, until) = (s(e, "id")?, n(e, "until")?); self.snooze_until.insert(id.into(), until); }
+            "ThreadSnoozed" => { let (id, until) = (s(e, "id")?, n(e, "until")?); self.snooze_until.insert(id.into(), until); self.set_thread_bit(id, PB_SNOOZE, until > 0); }
             "ThreadOrdered" => {
                 let (id, section, key) = (s(e, "id")?, s(e, "section")?, s(e, "key")?); n(e, "at")?;
                 let k = self.order_keys.entry(id.into()).or_default(); if section == "pinned" { k.0 = key.into(); } else { k.1 = key.into(); }
@@ -1038,6 +1146,7 @@ impl State {
                 let (th, bot) = (s(e, "thread")?, s(e, "bot")?);
                 let conv = s(e, "conv")?; s(e, "mail")?; n(e, "at")?;
                 self.runs.insert(th.into(), bot.into());
+                self.set_thread_bit(th, PB_RUN, true);
                 if conv.starts_with("routine:") { self.ext.routine_runs.insert(th.into()); }
                 else { self.ext.routine_runs.remove(th); }
                 self.sync_pebble_thread(th);
@@ -1056,15 +1165,15 @@ impl State {
             "RoomSet" => { let id = s(e,"id")?; let old = self.rooms_nav.get(id).cloned(); let was = old.as_ref().map_or((false,false),|r|(r.ephemeral,r.closed)); let (ephemeral,closed) = room_life(e,was);
                 let keep = |k: &str, o: Option<&String>| e.get(k).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| o.cloned().unwrap_or_default());
                 let o = old.as_ref(); let ms: Vec<&str> = s(e,"members")?.split('\n').filter(|s|!s.is_empty()).collect();
-                for t in o.map(|r| r.threads.clone()).unwrap_or_default() { self.swarm_of.remove(&t); }
+                for t in o.map(|r| r.threads.clone()).unwrap_or_default() { self.swarm_of.remove(&t); self.set_thread_bit(&t, PB_SWARM_MEMBER, false); }
                 let kind = keep("kind", o.map(|r| &r.kind)); let threads: Vec<String> = ms.iter().filter_map(|m| m.strip_prefix("thread:")).map(str::to_string).collect();
-                if kind == "swarm" { for t in &threads { self.swarm_of.insert(t.clone(), id.to_string()); } }
+                if kind == "swarm" { for t in &threads { self.swarm_of.insert(t.clone(), id.to_string()); self.set_thread_bit(t, PB_SWARM_MEMBER, true); } }
                 let at = e["at"].as_u64().unwrap_or(0);
                 let rnav = RoomNav { name:s(e,"name")?.into(), members:ms.len(), ephemeral, closed, kind, project: keep("project", o.map(|r| &r.project)), state: keep("state", o.map(|r| &r.state)), reason: keep("reason", o.map(|r| &r.reason)),
                     threads, created: o.map_or(at, |r| r.created), last: o.map_or(at, |r| r.last.max(at)) };
                 self.pebble.upsert_room(id, &rnav);
                 self.rooms_nav.insert(id.into(), rnav); }
-            "RoomDeleted" => { let id = s(e,"id")?; if let Some(r) = self.rooms_nav.remove(id) { for t in r.threads { self.swarm_of.remove(&t); } } self.pebble.remove_room(id); }
+            "RoomDeleted" => { let id = s(e,"id")?; if let Some(r) = self.rooms_nav.remove(id) { for t in r.threads { self.swarm_of.remove(&t); self.set_thread_bit(&t, PB_SWARM_MEMBER, false); } } self.pebble.remove_room(id); }
             "RoomPosted" => {
                 let room_id = s(e, "room")?;
                 let at = e["at"].as_u64().unwrap_or(0);
@@ -1088,7 +1197,13 @@ impl State {
                 let (task, parent, child) = (s(e, "task")?, s(e, "parent")?, s(e, "child")?); n(e, "depth")?;
                 let before = fam::ext::task_before(self, task);
                 self.tasks.insert(task.into(), (parent.into(), child.into(), false, TaskSt::Queued));
-                self.pebble.on_task(task, parent, child, false);
+                let old = self.pebble.on_task(task, parent, child, false);
+                if let Some((old_p, old_c)) = old {
+                    if !old_p.is_empty() && old_p != parent { let on = self.pebble.has_active_task(&old_p); self.set_thread_bit(&old_p, PB_ACTIVE_TASK, on); }
+                    if !old_c.is_empty() && old_c != child { let on = self.pebble.is_task_child(&old_c); self.set_thread_bit(&old_c, PB_TASK_CHILD, on); }
+                }
+                if !parent.is_empty() { let on = self.pebble.has_active_task(parent); self.set_thread_bit(parent, PB_ACTIVE_TASK, on); }
+                if !child.is_empty() { let on = self.pebble.is_task_child(child); self.set_thread_bit(child, PB_TASK_CHILD, on); }
                 fam::ext::task_index(self, task, before);
                 // State.delegated -> State.task_parent: seed thread.parent.<child> once, unless a bot's thread delegated
                 let (parent, child) = (s(e, "parent")?, s(e, "child")?);
@@ -1105,22 +1220,41 @@ impl State {
                     t.2 = t.3.terminal();
                     (t.0.clone(), t.1.clone(), t.2)
                 };
-                self.pebble.on_task(task, &p, &c, term);
+                let old = self.pebble.on_task(task, &p, &c, term);
+                if let Some((old_p, old_c)) = old {
+                    if !old_p.is_empty() && old_p != p { let on = self.pebble.has_active_task(&old_p); self.set_thread_bit(&old_p, PB_ACTIVE_TASK, on); }
+                    if !old_c.is_empty() && old_c != c { let on = self.pebble.is_task_child(&old_c); self.set_thread_bit(&old_c, PB_TASK_CHILD, on); }
+                }
+                if !p.is_empty() { let on = self.pebble.has_active_task(&p); self.set_thread_bit(&p, PB_ACTIVE_TASK, on); }
+                if !c.is_empty() { let on = self.pebble.is_task_child(&c); self.set_thread_bit(&c, PB_TASK_CHILD, on); }
                 fam::ext::task_index(self, task, before); }
-            "AskOpened" => { let (id, th) = (s(e, "id")?, s(e, "thread")?); self.asks.insert(id.into(), (th.into(), true)); self.pebble.on_ask_opened(id, th);
+            "AskOpened" => { let (id, th) = (s(e, "id")?, s(e, "thread")?); self.asks.insert(id.into(), (th.into(), true));
+                if let Some(old_th) = self.pebble.on_ask_opened(id, th) {
+                    let on = self.pebble.has_open_ask(&old_th); self.set_thread_bit(&old_th, PB_OPEN_ASK, on);
+                }
+                if !th.is_empty() { let on = self.pebble.has_open_ask(th); self.set_thread_bit(th, PB_OPEN_ASK, on); }
                 self.ask_data.retain(|a| a.0 != id); self.ask_data.push((id.into(), th.into(), s(e, "kind")?.into(), s(e, "tool")?.into(), s(e, "detail")?.into(), s(e, "options")?.into())); }
-            "AskClosed" => { let id = s(e, "id")?; self.ask_data.retain(|a| a.0 != id); self.pebble.on_ask_closed(id); if self.lean { self.asks.remove(id); } else if let Some(a) = self.asks.get_mut(id) { a.1 = false; } else { self.asks.insert(id.into(), (String::new(), false)); } }
+            "AskClosed" => { let id = s(e, "id")?; self.ask_data.retain(|a| a.0 != id);
+                if let Some(th) = self.pebble.on_ask_closed(id) {
+                    let on = self.pebble.has_open_ask(&th); self.set_thread_bit(&th, PB_OPEN_ASK, on);
+                }
+                if self.lean { self.asks.remove(id); } else if let Some(a) = self.asks.get_mut(id) { a.1 = false; } else { self.asks.insert(id.into(), (String::new(), false)); } }
             "TurnQueued" => { let (th, msg, text) = (s(e, "thread")?, s(e, "msg")?, s(e, "text")?);
-                if !self.pebble.is_bot_thread(th) && !msg.starts_with("fallback:held:") { sidebar_skip = true; }
+                let is_held = msg.starts_with("fallback:held:");
+                if !self.pebble.is_bot_thread(th) && !is_held { sidebar_skip = true; }
                 if msg.starts_with("handoff:") { let x = self.ext.sess.entry(th.into()).or_default(); x.handed = e.get("at").and_then(Value::as_u64).unwrap_or(0); x.why = fam::ext::handoff_why(msg).into(); }
-                self.queue.entry(th.into()).or_default().push((msg.into(), text.into())); }
+                self.queue.entry(th.into()).or_default().push((msg.into(), text.into()));
+                if is_held { self.set_thread_bit(th, PB_FALLBACK_HELD, true); } }
             "QueueTaken" => { let th = s(e, "thread")?;
                 if !self.pebble.is_bot_thread(th) && !self.queue.get(th).is_some_and(|q| q.iter().any(|(m, _)| m.starts_with("fallback:held:"))) { sidebar_skip = true; }
-                self.queue.insert(th.into(), vec![]); }
+                self.queue.insert(th.into(), vec![]);
+                self.set_thread_bit(th, PB_FALLBACK_HELD, false); }
             "QueueEdited" => { let (th, msg, text) = (s(e, "thread")?, s(e, "msg")?, s(e, "text")?); for q in self.queue.entry(th.into()).or_default() { if q.0 == msg { q.1 = text.into(); } } }
             "QueueRemoved" | "QueueTakenOne" => { let (th, msg) = (s(e, "thread")?, s(e, "msg")?);
-                if !self.pebble.is_bot_thread(th) && !msg.starts_with("fallback:held:") { sidebar_skip = true; }
-                self.queue.entry(th.into()).or_default().retain(|q| q.0 != msg); }
+                let is_held = msg.starts_with("fallback:held:");
+                if !self.pebble.is_bot_thread(th) && !is_held { sidebar_skip = true; }
+                self.queue.entry(th.into()).or_default().retain(|q| q.0 != msg);
+                if is_held { self.sync_fallback_held(th); } }
             "QueueMoved" => {
                 let (th, msg, to) = (s(e, "thread")?, s(e, "msg")?, n(e, "to")? as usize);
                 let q = self.queue.entry(th.into()).or_default();

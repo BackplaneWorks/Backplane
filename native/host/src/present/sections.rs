@@ -57,8 +57,8 @@ pub fn page_host_quiet(st: &State, id: &str) -> bool {
     page_host_quiet_of(st, id, st.threads.get(id))
 }
 #[inline]
-fn page_host_quiet_of(st: &State, id: &str, th: Option<&crate::state::Thread>) -> bool {
-    th.is_some_and(|t| t.activity == t.created && t.pending == 0 && matches!(t.turn, Turn::Idle)) && st.pebble.has_pagehost(id)
+fn page_host_quiet_of(_st: &State, _id: &str, th: Option<&crate::state::Thread>) -> bool {
+    th.is_some_and(|t| (t.pebble_bits & crate::state::PB_PAGEHOST) != 0 && t.activity == t.created && t.pending == 0 && matches!(t.turn, Turn::Idle))
 }
 fn word_of(s: &str) -> &'static str {
     match s { "needs" => "needs", "running" => "running", "limit" => "limit", "failed" => "failed", "cut" => "cut", "interrupted" => "interrupted", "monitoring" => "monitoring", "done" => "done", _ => "idle" }
@@ -108,32 +108,36 @@ fn facts_here_fast_pre<'a>(t: &'a MergedThread<'a>, uber: Option<&str>, pre: Opt
             let Some(th) = th_opt else {
                 return Th { t, word: "idle", show: false, needs: false, kid: false, settled: false };
             };
+            // Zero-hash-lookup fast path for the ~99.5% of completed/idle threads with no pebble flags or pins.
+            if th.pebble_bits == 0 && th.pending == 0 && !th.deleted && !th.pinned && matches!(th.turn, Turn::Completed | Turn::Idle) {
+                let w = if th.turn == Turn::Completed { "done" } else { "idle" };
+                return Th { t, word: w, show: false, needs: false, kid: false, settled: settled_of_thread(th) };
+            }
             let id = t.id.as_ref();
+            let bits = th.pebble_bits;
             let w = match pre {
                 Some(p) => status_of_thread_pre(st, id, th, p),
                 None => status_of_thread(st, id, th),
             };
             let se = settled_of_thread(th);
-            // a delegated child hangs under its parent: it is listed alone only when it asks the person (O(1) via PebbleIndex)
-            let kid = pre.map_or(true, |p| p.has_task_parents) && st.pebble.has_non_bot_task_parent(id, st);
-            let member = pre.map_or(!st.swarm_of.is_empty(), |p| p.has_live_swarm) && crate::state::visible::swarm_member(st, id); // (its live swarm's row carries it)
-            // Fast path for plain `done`/`idle` threads (~99% of a 9k-thread hub): neither abnormal nor live.
+            // a delegated child hangs under its parent: it is listed alone only when it asks the person (guarded by PB_TASK_CHILD)
+            let kid = (bits & crate::state::PB_TASK_CHILD) != 0 && st.pebble.has_non_bot_task_parent(id, st);
+            let member = (bits & crate::state::PB_SWARM_MEMBER) != 0
+                && pre.map_or(true, |p| p.has_live_swarm)
+                && crate::state::visible::swarm_member(st, id); // (its live swarm's row carries it)
+            let run_hidden = (bits & crate::state::PB_RUN) != 0 || crate::state::is_mail_run_id(id);
+            // Fast path for plain `done`/`idle` threads: neither abnormal nor live.
             if w == "done" || w == "idle" {
-                let show = if member || th.deleted || th.archived || !th.pinned {
-                    false
-                } else {
-                    !st.run_hidden_fast(id, pre.map_or(!st.runs.is_empty(), |p| p.has_runs))
-                };
+                let show = !member && !th.deleted && !th.archived && th.pinned && !run_hidden;
                 return Th { t, word: w, show, needs: false, kid: kid || member, settled: se };
             }
             let abnormal_w = crate::state::visible::abnormal(w);
             let lk = if abnormal_w && !se { looked_of_thread(st, id, th) } else { false };
             let is_own = if abnormal_w && !lk && !se { crate::state::visible::own_fast(st, id, uber, kbuf) } else { false };
-            let has_runs = pre.map_or(!st.runs.is_empty(), |p| p.has_runs);
             let show = if member || th.deleted { false }
-                else if w == "needs" { !st.run_hidden_fast(id, has_runs) }
+                else if w == "needs" { !run_hidden }
                 else if th.archived { false }
-                else if th.pinned || live(w) || (abnormal_w && is_own) { !st.run_hidden_fast(id, has_runs) }
+                else if th.pinned || live(w) || (abnormal_w && is_own) { !run_hidden }
                 else { false };
             Th { t, word: w, show, needs: !member && needs_you(w, is_own, lk, se), kid: kid || member, settled: se }
         }
@@ -308,6 +312,9 @@ pub fn clean_summary(s: &str) -> String {
 fn snoozed(f: &Th, now: u64) -> bool { f.word != "needs" && f.t.machine.is_empty() && snooze_end(f) > now }
 #[inline]
 fn snooze_end(f: &Th) -> u64 {
+    if f.t.thread.is_some_and(|t| (t.pebble_bits & crate::state::PB_SNOOZE) == 0) {
+        return 0;
+    }
     f.t.src.and_then(|s| if s.snooze_until.is_empty() { None } else { s.snooze_until.get(f.t.id.as_ref()).copied() }).unwrap_or(0)
 }
 /// The spans a row can be snoozed for (action `row-snooze`, each option's value): a thread of this machine with no open ask. Empty for any other.
