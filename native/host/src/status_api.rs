@@ -8,19 +8,18 @@
 //! - **Token store**: `<home>/secrets/status-tokens-v1.json` (mode `0600`), storing only SHA-256
 //!   digests of `bpst_<48-hex>` bearer tokens alongside their project ID allowlist. Plaintext
 //!   tokens are returned once at creation time.
-//! - **Management** (requires full hub pairing auth — Bearer or Cookie, never `?token=` and never
+//! - **Management** (requires full hub pairing auth — Bearer, never `?token=` and never
 //!   a status token):
 //!   - `POST /api/status/tokens` — `{name?, projects: [id, ...]}` → creates a scoped token.
 //!   - `GET  /api/status/tokens` — lists active tokens (metadata only, never secrets).
 //!   - `POST /api/status/tokens/revoke` — `{id}` → revokes a token immediately.
-//!   - Matching WebSocket RPCs: `status.tokens.create`, `status.tokens.list`, `status.tokens.revoke`.
 //! - **Read-only status** (`Authorization: Bearer bpst_...` only; GET only; never `?token=`):
 //!   - `GET /api/status/v1/projects`
 //!   - `GET /api/status/v1/threads[?project=<id>&includeArchived=1]`
 //!   - `GET /api/status/v1/summary[?project=<id>&includeArchived=1]`
 use crate::{
-    api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler},
-    auth::{Auth, Req},
+    api::{Fut, HttpHandler, HttpReply},
+    auth::Req,
     hub::{now_ms, Hub},
     net::{botnet, owner, pairing},
 };
@@ -150,6 +149,7 @@ impl TokenStore {
             last_used_at: 0,
             revoked_at: None,
         };
+        g.tokens.retain(TokenRecord::active);
         g.tokens.push(rec.clone());
         if let Err(e) = self.save_locked(&g) {
             g.tokens.pop();
@@ -171,7 +171,10 @@ impl TokenStore {
             return Ok(false);
         };
         rec.revoked_at = Some(now);
-        self.save_locked(&g)?;
+        if let Err(e) = self.save_locked(&g) {
+            g.tokens.iter_mut().find(|t| t.id == id).unwrap().revoked_at = None;
+            return Err(e);
+        }
         Ok(true)
     }
 
@@ -202,15 +205,10 @@ fn bearer_secret(req: &Req) -> Option<&str> {
     h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")).map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// Full hub pairing authentication for token management routes:
-/// requires Bearer or Cookie equal to the hub/device credential + same-origin browser rules,
-/// and explicitly refuses `?token=` query parameters.
+/// Token management requires an explicit paired bearer credential.
 fn hub_admin_allowed(hub: &Hub, req: &Req) -> bool {
-    if !req.param("token").is_empty() { return false; }
-    if !Auth::browser(req) { return false; }
-    let has_bearer = !req.header("authorization").is_empty();
-    let has_cookie = req.header("cookie").split(';').any(|c| c.trim().starts_with("bp_token="));
-    (has_bearer || has_cookie) && hub.auth.allowed(req)
+    req.param("token").is_empty() && req.header("authorization").starts_with("Bearer ")
+        && bearer_secret(req).is_some() && req.header("cookie").is_empty() && hub.auth.allowed(req)
 }
 
 async fn validate_projects(hub: &Hub, projects: &[String]) -> Result<Vec<String>, String> {
@@ -286,23 +284,6 @@ async fn build_snapshot(
             out.insert(tid.to_string(), (sig, settled));
         }
         out
-    })
-    .or_else(|| {
-        crate::statehost::policies().and_then(|p| {
-            p.with_state(|st| {
-                let sigs = crate::signal::index(st);
-                let mut out = HashMap::with_capacity(thread_ids.len());
-                for &tid in &thread_ids {
-                    let sig = sigs
-                        .get(tid)
-                        .map(|n| crate::signal::display_name(st, *n, tid).to_string())
-                        .unwrap_or_default();
-                    let settled = st.threads.get(tid).map_or(false, |t| crate::data::shelf_flags(t).1);
-                    out.insert(tid.to_string(), (sig, settled));
-                }
-                out
-            })
-        })
     })
     .unwrap_or_default();
 
@@ -517,62 +498,9 @@ impl HttpHandler for StatusRoutes {
     }
 }
 
-pub struct StatusRpc {
-    store: Arc<TokenStore>,
-}
-
-impl RpcHandler for StatusRpc {
-    fn methods(&self) -> &'static [&'static str] {
-        &["status.tokens.create", "status.tokens.list", "status.tokens.revoke"]
-    }
-
-    fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, params: &'a Value) -> Fut<'a, Vec<Value>> {
-        Box::pin(async move {
-            match method {
-                "status.tokens.list" => vec![json!({"t": "reply", "id": id, "ok": true, "tokens": self.store.list()})],
-                "status.tokens.create" => {
-                    let name = params["name"].as_str().unwrap_or("");
-                    let projects: Vec<String> = params["projects"]
-                        .as_array()
-                        .map(|xs| xs.iter().filter_map(Value::as_str).map(str::to_string).collect())
-                        .unwrap_or_default();
-                    let valid = match validate_projects(hub, &projects).await {
-                        Ok(v) => v,
-                        Err(e) => return vec![json!({"t": "reply", "id": id, "ok": false, "error": e})],
-                    };
-                    match self.store.create(name, valid, now_ms()) {
-                        Ok((rec, raw)) => vec![json!({
-                            "t": "reply",
-                            "id": id,
-                            "ok": true,
-                            "idToken": rec.id,
-                            "name": rec.name,
-                            "scope": SCOPE_READ,
-                            "projects": rec.projects,
-                            "createdAt": rec.created_at,
-                            "token": raw,
-                        })],
-                        Err(e) => vec![json!({"t": "reply", "id": id, "ok": false, "error": e})],
-                    }
-                }
-                "status.tokens.revoke" => {
-                    let tid = params["id"].as_str().unwrap_or("");
-                    match self.store.revoke(tid, now_ms()) {
-                        Ok(true) => vec![json!({"t": "reply", "id": id, "ok": true, "revoked": tid})],
-                        Ok(false) => vec![json!({"t": "reply", "id": id, "ok": false, "error": "token_not_found"})],
-                        Err(e) => vec![json!({"t": "reply", "id": id, "ok": false, "error": e})],
-                    }
-                }
-                _ => vec![json!({"t": "reply", "id": id, "ok": false, "error": "unknown method"})],
-            }
-        })
-    }
-}
-
 pub fn start(hub: &Arc<Hub>) {
     let store = Arc::new(TokenStore::load(&hub.cfg.home));
-    hub.register_http(Arc::new(StatusRoutes { store: store.clone() }));
-    hub.register_rpc(Arc::new(StatusRpc { store }));
+    hub.register_http(Arc::new(StatusRoutes { store }));
 }
 
 #[cfg(test)]
@@ -744,6 +672,6 @@ mod tests {
         let (code, _, _) = http_call(port, "GET", "/api/status/v1/summary", Some(&status_tok), None).await;
         assert_eq!(code, 401, "revoked token must be rejected immediately");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(TokenStore::load(&dir).authenticate(&status_tok, now_ms()).is_none());
     }
 }

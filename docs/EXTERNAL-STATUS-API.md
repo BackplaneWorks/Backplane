@@ -1,21 +1,12 @@
-# External Read-Only Status API
+# Project and thread status for external tools
 
-External tools (such as custom MCP servers for ChatGPT, status widgets, or lightweight dashboards) can poll live project and thread status without holding the hub's full pairing credential, without write access, and without reading any conversation transcripts or local filesystem paths.
+Give an integration a separate read-only token for the projects you choose. The local hub returns titles, IDs, state and timestamps. Titles may contain sensitive text. Responses omit transcript bodies, tool arguments and project root fields.
 
-## Security Model
+## Access
 
-- **Scoped tokens (`bpst_...`)**: Created per integration and pinned to an explicit list of project IDs (`scope: "status:read"`).
-- **Hashed at rest**: Tokens are stored as SHA-256 digests in `<home>/secrets/status-tokens-v1.json` (`0600`). Plaintext tokens are shown once at creation time.
-- **Strict isolation**:
-  - A `bpst_...` token is **only** accepted on `GET /api/status/v1/*`. It cannot authenticate to `/ws`, `/auth/*`, `/files/*`, `/api/status/tokens*`, or any mutating endpoint.
-  - Only `Authorization: Bearer bpst_...` is accepted; query parameters (`?token=...`) are rejected with `401`.
-  - Requests filtering by an out-of-scope `?project=<id>` fail closed with `403 Forbidden`.
-  - Responses include `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and `X-Content-Type-Options: nosniff`.
-  - Responses return **metadata only** (`id`, `title`, `state`, `status`, `waiting`, `archived`, `updatedAt`) — never message transcripts, previews, tool arguments, or local filesystem paths.
+The hub stores a SHA-256 digest in `<home>/secrets/status-tokens-v1.json` and returns the token once. A status token works only on the three GET routes below. The hub rejects a project filter outside the token's scope with HTTP 403.
 
-## Managing Status Tokens
-
-Token management requires the full hub pairing credential (`Authorization: Bearer <hub-or-device-token>` or paired `bp_token` cookie; `?token=` is refused):
+Manage tokens using a paired bearer credential on the local hub. Omit cookies and query credentials. Substitute the local hub port in these examples if necessary.
 
 ### Create a scoped token
 
@@ -54,8 +45,6 @@ curl -X POST http://127.0.0.1:3787/api/status/tokens/revoke \
   -H "Content-Type: application/json" \
   -d '{"id": "st_a1b2c3d4e5f6"}'
 ```
-
-Equivalent WebSocket RPCs are also available to paired clients: `status.tokens.create`, `status.tokens.list`, and `status.tokens.revoke`.
 
 ## Reading Live Status
 
