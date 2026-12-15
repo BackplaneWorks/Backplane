@@ -1324,6 +1324,8 @@ pub fn is_nontransactional_verb(v: &str) -> bool {
             | "revert"
             | "close"
             | "ipc"
+            | "library"
+            | "replicate"
     )
 }
 
@@ -1484,7 +1486,7 @@ impl RunError {
             if let Some(saved) = s.saved {
                 obj.insert("committed_saved".into(), json!(saved));
             }
-            if !s.replay_unsafe {
+            if !(self.replay_unsafe || s.replay_unsafe) {
                 obj.insert("dropped_ops".into(), json!(s.dropped_ops));
                 obj.insert("dropped_op_indices".into(), json!(s.dropped_op_indices));
             } else {
