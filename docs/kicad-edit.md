@@ -325,6 +325,12 @@ plan, not the sheet, is the source: a redraw after a fix starts from an empty sh
   `"$project"` in a message stand for the open document and its project. Only the name is completed: a misspelt field
   in the message is still KiCad's error.
 
+## Library inspection & multi-PCB matching
+
+- **`{lib_inspect: "Lib:Name" | {id?, symbol?, footprint?, ids?, kind?, library?, name?}}`** (`native/host/src/kicad/klib.rs`): read-only inspection across project + global `sym-lib-table` / `fp-lib-table` (including nested `(type "Table")` entries; project overrides global). Returns symbol `pins` (`number`, `name`, `electrical_type`, `pos`, `orientation`, `length`, `unit`, `hidden`), `default_footprint`, `fields`, `units`, `body_bbox` (resolving `(extends ...)`), and footprint `pads` (`number`, `type`, `shape`, `at`, `rot`, `size`, `drill`, `layers`), `courtyard_bbox` / `courtyard_size`, and resolved 3D `models`. Standalone calls run offline without opening KiCad.
+- **`{lib_search: "query" | {query?, kind?: "symbol"|"footprint"|"all", library?, scope?: "project"|"global"|"all", limit?}}`**: fast read-only search across project and global symbol/footprint libraries (or lists available libraries when `query` and `library` are empty).
+- **Exact multi-PCB document matching** (`Agents::match_open_document` in `agents/design.rs`): when two `.kicad_pcb` files share a single `.kicad_pro`, `GetOpenDocuments` and `OpenDocument` match `board_filename` (and reject conflicting `project.path` or ambiguous unnamed docs) rather than silently targeting `documents[0]`, while preserving hierarchical sheet selection for `DOCTYPE_SCHEMATIC`.
+
 ## For Claude
 
 `kicad_edit` is listed with `_meta["anthropic/alwaysLoad"]` to a thread whose project has a board or schematic
