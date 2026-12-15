@@ -989,7 +989,8 @@ pub(super) async fn root_of(hub: &Arc<Hub>, thread: &str) -> Result<String, Valu
     crate::files::root_of(hub, thread).await.map(|p| p.to_string_lossy().into_owned()).ok_or_else(|| err("that thread has no folder"))
 }
 /// A reply's `result`, or its error.
-fn result(r: Value) -> Value { r.get("result").cloned().unwrap_or(json!({})) }
+// File contents and diffs can be large. Transfer the owned payload out of its envelope.
+fn result(mut r: Value) -> Value { r.get_mut("result").map(Value::take).unwrap_or_else(|| json!({})) }
 fn entries_of(text: &str) -> Vec<Value> {
     // the hub's listing: one line per entry, `d` or `f`, a tab, the size, a tab, the name
     text.lines().filter_map(|l| { let mut it = l.splitn(3, '\t'); let (k, size, name) = (it.next()?, it.next()?, it.next()?);
@@ -1470,6 +1471,17 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
 #[cfg(test)]
 mod pick_tests {
     use super::*;
+
+    #[test]
+    fn result_moves_payload_and_preserves_null() {
+        let reply = json!({"result":{"text":"x".repeat(65536)}});
+        let ptr = reply["result"]["text"].as_str().unwrap().as_ptr();
+        let body = result(reply);
+        assert_eq!(body["text"].as_str().unwrap().as_ptr(), ptr);
+        assert_eq!(result(json!({"result":null})), Value::Null);
+        assert_eq!(result(json!({})), json!({}));
+    }
+
     /// #1197: a phone's pick on a linked machine's thread is the desktop's request with the `<link>~<id>` id kept, which the far router takes; this hub's own as before.
     #[test] fn a_phones_pick_names_a_linked_machines_thread_as_given() {
         for (a, m, k) in [("model", "thread.modes", "model"), ("effort", "thread.effort", "effort"), ("speed", "thread.speed", "speed"), ("provider", "thread.provider", "provider"), ("runtime", "thread.modes", "runtime")] {

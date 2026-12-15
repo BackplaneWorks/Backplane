@@ -2578,3 +2578,70 @@ async fn browser_watch_seeds_the_address_and_pushes_control_changes() {
     hub.set_info("mgmt.state.t1", "ready").await;
     assert_eq!(next(&mut ws).await["info"], json!({"mgmt.state.t1":"ready"}));
 }
+
+#[tokio::test]
+#[ignore = "manual data/1 fan-out benchmark"]
+async fn unrelated_thread_deltas_bench() {
+    let (hub, _) = up("delta-bench").await;
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Thread("t2".into())));
+    let lines = vec![json!({"$":"MessagePosted","thread":"t1","msg":"m2","role":"assistant","text":"Example text ".repeat(80),"at":1700000012}).to_string(); 500];
+    for _ in 0..5 {
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            assert!(deltas(&hub, 0, &lines, &mut subs).await.is_empty());
+        }
+        eprintln!("5000 unrelated messages {:?}", start.elapsed());
+    }
+}
+
+#[tokio::test]
+async fn data_list_keeps_thread_updates_and_finishes_unwatched_streams() {
+    let (hub, _) = up("delta-targets").await;
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Lists));
+    let msg = json!({"$":"MessagePosted","thread":"t1","msg":"m2","role":"assistant","text":"hello","at":1700000012}).to_string();
+    let stream = subs.live.entry("t1".into()).or_default();
+    stream.delta();
+    stream.end();
+    let frames = deltas(&hub, 0, std::slice::from_ref(&msg), &mut subs).await;
+    assert!(frames.iter().any(|f| f["k"] == "thread" && f["thread"]["id"] == "t1" && f["sub"] == 1));
+    assert!(!frames.iter().any(|f| f["k"] == "entry"));
+    subs.subs.push((2, Topic::Thread("t1".into())));
+    subs.subs.push((3, Topic::Thread("t1".into())));
+    subs.live.get_mut("t1").unwrap().delta();
+    let frames = deltas(&hub, 0, &[msg], &mut subs).await;
+    let entries: Vec<_> = frames.iter().filter(|f| f["k"] == "entry").collect();
+    assert_eq!(entries.len(), 2);
+    for (i, f) in entries.iter().enumerate() {
+        assert_eq!(f["sub"], i + 2);
+        assert_eq!(f["entry"]["replaces"], "live:t1.1");
+    }
+}
+
+#[tokio::test]
+async fn data_catch_up_crosses_batch_boundary_without_waking_other_clients() {
+    let (hub, port) = up("delta-catchup").await;
+    let mut ws = open(port, "&enc=json").await;
+    next(&mut ws).await;
+    assert_eq!(ask(&mut ws, 1, "subscribe", json!({"topic":"thread","thread":"t1"})).await["ok"], true);
+    let mut changes = hub.changed.subscribe();
+    let mut events = vec![json!({"$":"SettingSet","key":"test.catchup","value":"x","at":1700000012}); 2000];
+    events.push(json!({"$":"MessagePosted","thread":"t1","msg":"last","role":"assistant","text":"last","at":1700000013}));
+    hub.commit_many(&events).await.unwrap();
+    let frame = next(&mut ws).await;
+    assert_eq!(frame["entry"]["id"], "last", "{frame}");
+    assert_eq!(frame["seq"], hub.store.len());
+    assert!(changes.try_recv().is_ok());
+    assert!(matches!(changes.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+}
+
+#[tokio::test]
+async fn data_bot_turn_uses_cursor_even_when_newer_messages_fill_tail() {
+    let (hub, _) = up("delta-turn").await;
+    let cursor = hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"internal","role":"system","text":"background","at":1700000013})).await.unwrap();
+    let later: Vec<_> = (0..60).map(|i| json!({"$":"MessagePosted","thread":"t2","msg":format!("later{i}"),"role":"user","text":"hello","at":1700000014})).collect();
+    hub.commit_many(&later).await.unwrap();
+    assert!(bot_turn_before(&hub, "t2", cursor as usize).await.backend);
+    assert!(!bot_turn_before(&hub, "t2", hub.store.len()).await.backend);
+}
