@@ -101,7 +101,7 @@ const MAX_VRAM_CACHE_ENTRIES: usize = 64;
 struct Pipelines { bg: gpu::RenderPipeline, opaque: gpu::RenderPipeline, depth: gpu::RenderPipeline, blend: gpu::RenderPipeline, fade: gpu::RenderPipeline }
 /// `fades`: each group's fade (Mesh::groups), host memory rewritten for each picture, `cap` floats long.
 /// `cache`: bounded LRU of parked VRAM vertex buffers (still backed by live `Arc<Mesh>` via `Weak`) so A→B→A switches avoid re-upload.
-pub struct Gpu { ctx: gpu::Context, encoder: gpu::CommandEncoder, pipes: Pipelines, targets: Vec<Target>, models: Vec<Model>, cache: Vec<Model>, cache_bytes: usize, fades: Option<(gpu::Buffer, usize)>, last: Option<gpu::SyncPoint>, pub device: String }
+pub struct Gpu { ctx: std::mem::ManuallyDrop<gpu::Context>, encoder: gpu::CommandEncoder, pipes: Pipelines, targets: Vec<Target>, models: Vec<Model>, cache: Vec<Model>, cache_bytes: usize, fades: Option<(gpu::Buffer, usize)>, last: Option<gpu::SyncPoint>, pub device: String }
 
 /// Copies `n` bytes out of the read buffer. It is host memory the CPU does not cache (blade offers none that is: `Upload` is write-combined system memory, and
 /// `Shared` can be the card's own memory across the bus, 75 to 150 ms for one 1600 x 1000 picture on an RTX 5080), where ordinary loads crawl and streaming
@@ -127,27 +127,32 @@ unsafe fn stream(src: *const u8, dst: *mut u8, n: usize) {
     }
     unsafe { std::ptr::copy_nonoverlapping(src.add(blocks * 64), dst.add(blocks * 64), n - blocks * 64) }
 }
-fn view(ctx: &gpu::Context, t: gpu::Texture, format: gpu::TextureFormat, name: &str) -> gpu::TextureView {
-    ctx.create_texture_view(t, gpu::TextureViewDesc { name, format, dimension: gpu::ViewDimension::D2, subresources: &gpu::TextureSubresources::default() })
+// All blade-graphics resource descriptors in this module intentionally pass `name: ""`:
+// blade-graphics invokes `vkSetDebugUtilsObjectNameEXT` whenever `desc.name` is non-empty,
+// and Khronos Vulkan-Loader's `loader_get_icd_and_device` walks the process-global
+// `loader.instances` list while a concurrent `vkEnumeratePhysicalDevices` mutates/frees
+// `inst->icd_terms` on another thread, causing a SIGSEGV in `libvulkan.so.1`.
+fn view(ctx: &gpu::Context, t: gpu::Texture, format: gpu::TextureFormat) -> gpu::TextureView {
+    ctx.create_texture_view(t, gpu::TextureViewDesc { name: "", format, dimension: gpu::ViewDimension::D2, subresources: &gpu::TextureSubresources::default() })
 }
 fn pipelines(ctx: &gpu::Context) -> Pipelines {
     let shader = ctx.create_shader(gpu::ShaderDesc { source: include_str!("solid.wgsl") });
     let (model, bg) = (<ModelData as gpu::ShaderData>::layout(), <BgData as gpu::ShaderData>::layout());
     let samples = gpu::MultisampleState { sample_count: SAMPLES, ..Default::default() };
     let depth = |write: bool, compare: gpu::CompareFunction| Some(gpu::DepthStencilState { format: DEPTH, depth_write_enabled: write, depth_compare: compare, stencil: Default::default(), bias: Default::default() });
-    let draw = |name: &str, depth_state, blend: Option<gpu::BlendState>, write_mask: gpu::ColorWrites| ctx.create_render_pipeline(gpu::RenderPipelineDesc {
-        name, data_layouts: &[&model], vertex: shader.at("vs_model"), vertex_fetches: &[], primitive: gpu::PrimitiveState { topology: gpu::PrimitiveTopology::TriangleList, ..Default::default() },
+    let draw = |depth_state, blend: Option<gpu::BlendState>, write_mask: gpu::ColorWrites| ctx.create_render_pipeline(gpu::RenderPipelineDesc {
+        name: "", data_layouts: &[&model], vertex: shader.at("vs_model"), vertex_fetches: &[], primitive: gpu::PrimitiveState { topology: gpu::PrimitiveTopology::TriangleList, ..Default::default() },
         depth_stencil: depth_state, fragment: Some(shader.at("fs_model")), color_targets: &[gpu::ColorTargetState { format: FORMAT, blend, write_mask }], multisample_state: samples });
     use gpu::CompareFunction::{Always, Equal, Greater};
     Pipelines {
-        bg: ctx.create_render_pipeline(gpu::RenderPipelineDesc { name: "solid-bg", data_layouts: &[&bg], vertex: shader.at("vs_bg"), vertex_fetches: &[], primitive: gpu::PrimitiveState { topology: gpu::PrimitiveTopology::TriangleList, ..Default::default() },
+        bg: ctx.create_render_pipeline(gpu::RenderPipelineDesc { name: "", data_layouts: &[&bg], vertex: shader.at("vs_bg"), vertex_fetches: &[], primitive: gpu::PrimitiveState { topology: gpu::PrimitiveTopology::TriangleList, ..Default::default() },
             depth_stencil: depth(false, Always), fragment: Some(shader.at("fs_bg")), color_targets: &[gpu::ColorTargetState { format: FORMAT, blend: None, write_mask: gpu::ColorWrites::default() }], multisample_state: samples }),
-        opaque: draw("solid-opaque", depth(true, Greater), None, gpu::ColorWrites::default()),
+        opaque: draw(depth(true, Greater), None, gpu::ColorWrites::default()),
         // transparency as the hub's renderer has it: only the nearest translucent layer shows, over what is opaque. Its depth first, then its colour where the depth is its own.
-        depth: draw("solid-depth", depth(true, Greater), None, gpu::ColorWrites::empty()),
-        blend: draw("solid-blend", depth(false, Equal), Some(gpu::BlendState::ALPHA_BLENDING), gpu::ColorWrites::COLOR),
+        depth: draw(depth(true, Greater), None, gpu::ColorWrites::empty()),
+        blend: draw(depth(false, Equal), Some(gpu::BlendState::ALPHA_BLENDING), gpu::ColorWrites::COLOR),
         // a part fading in: over everything drawn, the coat included, its opacity its fade; it writes no depth, so what is behind it still shows through
-        fade: draw("solid-fade", depth(false, Greater), Some(gpu::BlendState::ALPHA_BLENDING), gpu::ColorWrites::COLOR),
+        fade: draw(depth(false, Greater), Some(gpu::BlendState::ALPHA_BLENDING), gpu::ColorWrites::COLOR),
     }
 }
 
@@ -207,8 +212,11 @@ pub fn select_adapter(adapters: &[Adapter], mode: RendererMode, tris: usize) -> 
     candidate_adapters(adapters, mode, tris).first().map(|&(id, _)| id)
 }
 
-/// Serialize this module's Vulkan instance/context creation (`probe_vulkan` and `Gpu::for_device`) across threads:
-/// NVIDIA's Linux Vulkan ICD (`libGLX_nvidia.so.0`) races on global init and segfaults if two threads call `vkCreateInstance` concurrently.
+/// Serialize this module's Vulkan instance/device creation and teardown (`probe_vulkan`,
+/// `Gpu::for_device`, and `Drop for Gpu`) across threads:
+/// NVIDIA's Linux Vulkan ICD (`libGLX_nvidia.so.0`) races on global init if two threads call
+/// `vkCreateInstance` concurrently, and Khronos Vulkan-Loader's `vkDestroyDevice` walks global
+/// `loader.instances` while `vkEnumeratePhysicalDevices` mutates `inst->icd_terms`.
 fn vk_init_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -387,15 +395,13 @@ pub fn prewarm(mode: RendererMode) {
 
 impl Gpu {
     pub fn for_device(device_id: u32, allow_software: bool) -> Option<Gpu> {
-        let ctx = {
-            let _guard = vk_init_lock();
-            unsafe { gpu::Context::init(gpu::ContextDesc { presentation: false, device_id, ..Default::default() }) }.ok()?
-        };
+        let _guard = vk_init_lock();
+        let ctx = unsafe { gpu::Context::init(gpu::ContextDesc { presentation: false, device_id, ..Default::default() }) }.ok()?;
         let info = ctx.device_information().clone();
         if ctx.capabilities().sample_count_mask & SAMPLES == 0 || (info.is_software_emulated && !allow_software) { return None }
-        let encoder = ctx.create_command_encoder(gpu::CommandEncoderDesc { name: "solid", buffer_count: 2 });
+        let encoder = ctx.create_command_encoder(gpu::CommandEncoderDesc { name: "", buffer_count: 2 });
         let pipes = pipelines(&ctx);
-        Some(Gpu { ctx, encoder, pipes, targets: Vec::new(), models: Vec::new(), cache: Vec::new(), cache_bytes: 0, fades: None, last: None, device: info.device_name })
+        Some(Gpu { ctx: std::mem::ManuallyDrop::new(ctx), encoder, pipes, targets: Vec::new(), models: Vec::new(), cache: Vec::new(), cache_bytes: 0, fades: None, last: None, device: info.device_name })
     }
     fn wait(&mut self) -> bool { match self.last.take() { Some(s) => self.ctx.wait_for(&s, WAIT_MS), None => true } }
     fn same_model(m: &Model, l: &(&Arc<Mesh>, Option<u32>)) -> bool {
@@ -477,12 +483,12 @@ impl Gpu {
             offsets.push((total_bytes, sz));
             total_bytes = (total_bytes + sz + 15) & !15;
         }
-        let staging = self.ctx.create_buffer(gpu::BufferDesc { name: "solid-upload-batch", size: total_bytes, memory: gpu::Memory::Upload });
+        let staging = self.ctx.create_buffer(gpu::BufferDesc { name: "", size: total_bytes, memory: gpu::Memory::Upload });
         let mut copies = Vec::with_capacity(packed.len());
         for ((idx, mesh, grp, data, opaque), (off, sz)) in packed.into_iter().zip(offsets) {
             let bytes: &[u8] = bytemuck::cast_slice(&data);
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), staging.data().add(off as usize), bytes.len()); }
-            let verts = self.ctx.create_buffer(gpu::BufferDesc { name: "solid-verts", size: sz, memory: gpu::Memory::Device });
+            let verts = self.ctx.create_buffer(gpu::BufferDesc { name: "", size: sz, memory: gpu::Memory::Device });
             copies.push((off, verts, sz));
             slots[idx] = Some(Model { mesh: Arc::downgrade(mesh), group: grp, verts, opaque, total: data.len() as u32, bytes: sz as usize });
         }
@@ -496,10 +502,10 @@ impl Gpu {
         if let Some(i) = self.targets.iter().position(|t| t.size == size) { return (i, false) }
         if self.targets.len() >= 2 { let t = self.targets.remove(0); self.drop_target(t); }
         let extent = gpu::Extent { width: size.0, height: size.1, depth: 1 };
-        let tex = |name: &str, format, sample_count, usage| self.ctx.create_texture(gpu::TextureDesc { name, format, size: extent, array_layer_count: 1, mip_level_count: 1, sample_count, dimension: gpu::TextureDimension::D2, usage, external: None });
-        let (msaa, depth, resolve) = (tex("solid-msaa", FORMAT, SAMPLES, gpu::TextureUsage::TARGET), tex("solid-depth", DEPTH, SAMPLES, gpu::TextureUsage::TARGET), tex("solid-resolve", FORMAT, 1, gpu::TextureUsage::TARGET | gpu::TextureUsage::COPY));
-        let read = self.ctx.create_buffer(gpu::BufferDesc { name: "solid-read", size: size.0 as u64 * size.1 as u64 * 4, memory: gpu::Memory::Upload });
-        let t = Target { size, msaa, msaa_view: view(&self.ctx, msaa, FORMAT, "solid-msaa"), depth, depth_view: view(&self.ctx, depth, DEPTH, "solid-depth"), resolve, resolve_view: view(&self.ctx, resolve, FORMAT, "solid-resolve"), read };
+        let tex = |format, sample_count, usage| self.ctx.create_texture(gpu::TextureDesc { name: "", format, size: extent, array_layer_count: 1, mip_level_count: 1, sample_count, dimension: gpu::TextureDimension::D2, usage, external: None });
+        let (msaa, depth, resolve) = (tex(FORMAT, SAMPLES, gpu::TextureUsage::TARGET), tex(DEPTH, SAMPLES, gpu::TextureUsage::TARGET), tex(FORMAT, 1, gpu::TextureUsage::TARGET | gpu::TextureUsage::COPY));
+        let read = self.ctx.create_buffer(gpu::BufferDesc { name: "", size: size.0 as u64 * size.1 as u64 * 4, memory: gpu::Memory::Upload });
+        let t = Target { size, msaa, msaa_view: view(&self.ctx, msaa, FORMAT), depth, depth_view: view(&self.ctx, depth, DEPTH), resolve, resolve_view: view(&self.ctx, resolve, FORMAT), read };
         self.targets.push(t);
         (self.targets.len() - 1, true)
     }
@@ -520,7 +526,7 @@ impl Gpu {
         if self.fades.as_ref().map_or(true, |f| f.1 < n) {
             if let Some((old, _)) = self.fades.take() { self.wait(); self.ctx.destroy_buffer(old); }
             let cap = n.next_power_of_two().max(64);
-            self.fades = Some((self.ctx.create_buffer(gpu::BufferDesc { name: "solid-fades", size: cap as u64 * 4, memory: gpu::Memory::Upload }), cap));
+            self.fades = Some((self.ctx.create_buffer(gpu::BufferDesc { name: "", size: cap as u64 * 4, memory: gpu::Memory::Upload }), cap));
         }
         let (buf, _) = self.fades.unwrap();
         let mut any = false;
@@ -618,6 +624,9 @@ impl Drop for Gpu {
         if let Some((f, _)) = self.fades.take() { self.ctx.destroy_buffer(f); }
         for p in [&mut self.pipes.bg, &mut self.pipes.opaque, &mut self.pipes.depth, &mut self.pipes.blend, &mut self.pipes.fade] { self.ctx.destroy_render_pipeline(p); }
         self.ctx.destroy_command_encoder(&mut self.encoder);
+        // Serialize vkDestroyDevice/vkDestroyInstance against concurrent vkCreateInstance/vkEnumeratePhysicalDevices.
+        let _guard = vk_init_lock();
+        unsafe { std::mem::ManuallyDrop::drop(&mut self.ctx); }
     }
 }
 
@@ -726,6 +735,40 @@ mod tests {
         g.clear_all();
         assert_eq!(g.cache.len(), 0);
         assert_eq!(g.cache_bytes, 0);
+    }
+
+    #[test]
+    fn concurrent_render_and_vulkan_init_do_not_crash() {
+        let Some(mut g) = Gpu::for_device(0, true) else { return };
+        let tri = |x: f32| Arc::new(Mesh {
+            tris: vec![[x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]],
+            colors: vec![0x00ff0000],
+            groups: vec![0],
+            refs: vec![String::new()],
+            center: [x + 0.3, 0.3, 0.0],
+            radius: 1.0,
+        });
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let renderer = std::thread::spawn(move || {
+            let mut i = 0usize;
+            while !stop2.load(std::sync::atomic::Ordering::Relaxed) || i < 4 {
+                let m = tri((i % 7) as f32 * 0.1);
+                let cam = Camera::fitted(&m);
+                let side = 32 + (i % 3) * 16; // rotates target sizes to force texture + buffer creation
+                assert!(g.render_layers(&[(&m, Some(0))], &[1.0], &cam, side, side, &Backdrop::DARK).is_some());
+                i += 1;
+            }
+        });
+        for _ in 0..3 {
+            let _ = probe_vulkan();
+            if let Some(other) = Gpu::for_device(0, true) {
+                drop(other);
+            }
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        renderer.join().unwrap();
     }
 
     #[test]
