@@ -2170,7 +2170,7 @@ mod tests {
         let Some(desc_path) = desc_path else {
             return;
         };
-        let schema = super::super::proto::load(&desc_path.to_string_lossy());
+        let schema = crate::files::kicad::proto::load(&desc_path.to_string_lossy());
 
         // 1. Mutated Pad inside FootprintInstance
         let fps = vec![(sample_fp_with_pads(), Value::Null)];
@@ -2194,7 +2194,7 @@ mod tests {
             .expect("Pad descriptor");
         let mut pad4 = mod_fps[0].0["definition"]["items"][1].clone();
         pad4.as_object_mut().unwrap().remove("@type");
-        let pad_bytes = super::super::proto::encode_message(&pad_md, &pad4)
+        let pad_bytes = crate::files::kicad::proto::encode_message(&pad_md, &pad4)
             .expect("mutated Pad must encode cleanly against KiCad api.desc");
         assert!(!pad_bytes.is_empty());
 
@@ -2221,7 +2221,7 @@ mod tests {
             .message("kiapi.schematic.types.SchematicSymbolInstance")
             .expect("SchematicSymbolInstance descriptor");
         sym.as_object_mut().unwrap().remove("@type");
-        let sym_bytes = super::super::proto::encode_message(&sym_md, &sym)
+        let sym_bytes = crate::files::kicad::proto::encode_message(&sym_md, &sym)
             .expect("mutated SchematicSymbolInstance must encode cleanly against KiCad api.desc");
         assert!(!sym_bytes.is_empty());
     }
