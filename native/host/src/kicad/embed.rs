@@ -4018,6 +4018,8 @@ impl Actor {
                 if windows_lost { s.container = 0; s.reason = "KiCad lost its window and is starting again to offer back the unsaved changes".into(); }
                 let snap = s.clone();
                 self.cleanup_session_sockets(&old);
+                // Only this generation has exited. A pending or refused Close still owns its conflicts.
+                super::reload::clear_project(&pro);
                 if reply.is_none() && !windows_lost && old.mode == "fork" && !old.version.is_empty() && !self.sessions.values().any(|o| o.is_live()) {
                     let epoch = super::geomguard::epoch();
                     let (v, h) = (old.version.clone(), self.hub.cfg.home.clone());
@@ -6951,6 +6953,20 @@ mod tests {
     fn seq_session(pid: u32) -> Session {
         let fr = Frame { kind: "PCB".into(), doc: "/p/a.kicad_pcb".into(), title: String::new(), modified: false, shown: true, realized: true, xid: 1, min_w: 0, min_h: 0 };
         let mut s = Session::new("/p/a.kicad_pro", "/p", "fork", "PCB", 3, 0).ready("/no/sock", "", 0).spawned(pid); s.frames = vec![fr]; s
+    }
+    #[tokio::test] async fn only_the_current_session_exit_clears_reload_conflicts() {
+        use super::super::reload;
+        let (mut a, home) = test_actor().await;
+        let pro = home.join("board.kicad_pro").to_string_lossy().into_owned();
+        let mut s = Session::new(&pro, "", "fork", "PCB", 3, 0).ready("", "", 0);
+        assert!(s.close_sent("closeAsked"));
+        a.sessions.insert(pro.clone(), s);
+        reload::on_event(&pro, &json!({"type":"ET_RELOAD_CONFLICT", "detail":"board.kicad_pcb"}));
+        let exit = |gen| Msg::ChildExited { pro: pro.clone(), gen, pid: 0, code: 0, how: String::new(), tail: String::new(), reply: None };
+        a.handle(exit(2));
+        assert!(reload::pending_for_test(&pro).conflicts.contains("board.kicad_pcb"));
+        a.handle(exit(3));
+        assert_eq!(reload::pending_for_test(&pro), reload::Pending::default());
     }
     /// A launch waits (the headless KiCad's handover, a lock, the geometry guard) before it spawns: a KiCad spawned for a start that ended
     /// meanwhile belongs to no session and was left running until the hub exited. It is ended when its spawn is reported.
