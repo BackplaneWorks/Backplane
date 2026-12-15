@@ -15,7 +15,7 @@ pub const INTERACT_THROTTLE_MS: u64 = 15_000;
 
 /// Per-user Windows AppUserModelID registered under `HKCU\Software\Classes\AppUserModelId` so unpackaged
 /// Win32 builds show native Action Center toasts titled "Backplane" and can dismiss answered asks by tag.
-pub const WIN_AUMID: &str = "BackplaneWorks.Backplane";
+pub const WIN_AUMID: &str = "BackplaneWorks.Backplane"; // i18n-ok: a system name or script, never drawn
 /// Windows ToastNotification History group name for Backplane alerts.
 pub const WIN_GROUP: &str = "backplane";
 
@@ -100,8 +100,8 @@ fn windows_powershell() -> String {
     if cfg!(target_os = "windows") {
         if let Some(root) = std::env::var_os("SystemRoot").filter(|v| !v.is_empty()) {
             let p = std::path::PathBuf::from(root)
-                .join("System32")
-                .join("WindowsPowerShell")
+                .join("System32") // i18n-ok: a system name or script, never drawn
+                .join("WindowsPowerShell") // i18n-ok: a system name or script, never drawn
                 .join("v1.0")
                 .join("powershell.exe");
             if p.is_file() {
@@ -119,14 +119,14 @@ const WIN_SHOW_PS: &str = concat!(
     "$ErrorActionPreference='Stop';",
     "$a=$env:BP_NOTIFY_AUMID;",
     "$r=\"HKCU:\\Software\\Classes\\AppUserModelId\\$a\";",
-    "if(-not(Test-Path $r)){New-Item -Path $r -Force|Out-Null};",
-    "if((Get-ItemProperty -Path $r -Name DisplayName -ErrorAction SilentlyContinue).DisplayName -ne 'Backplane'){New-ItemProperty -Path $r -Name DisplayName -Value 'Backplane' -PropertyType String -Force|Out-Null};",
-    "if($env:BP_NOTIFY_ICON -and (Test-Path $env:BP_NOTIFY_ICON)){if((Get-ItemProperty -Path $r -Name IconUri -ErrorAction SilentlyContinue).IconUri -ne $env:BP_NOTIFY_ICON){New-ItemProperty -Path $r -Name IconUri -Value $env:BP_NOTIFY_ICON -PropertyType String -Force|Out-Null}};",
+    "if(-not(Test-Path $r)){New-Item -Path $r -Force|Out-Null};", // i18n-ok: a system name or script, never drawn
+    "if((Get-ItemProperty -Path $r -Name DisplayName -ErrorAction SilentlyContinue).DisplayName -ne 'Backplane'){New-ItemProperty -Path $r -Name DisplayName -Value 'Backplane' -PropertyType String -Force|Out-Null};", // i18n-ok: a system name or script, never drawn
+    "if($env:BP_NOTIFY_ICON -and (Test-Path $env:BP_NOTIFY_ICON)){if((Get-ItemProperty -Path $r -Name IconUri -ErrorAction SilentlyContinue).IconUri -ne $env:BP_NOTIFY_ICON){New-ItemProperty -Path $r -Name IconUri -Value $env:BP_NOTIFY_ICON -PropertyType String -Force|Out-Null}};", // i18n-ok: a system name or script, never drawn
     "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;",
     "[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;",
-    "$dur=if($env:BP_NOTIFY_DURATION -eq 'long'){'long'}else{'short'};",
-    "$x=New-Object Windows.Data.Xml.Dom.XmlDocument;",
-    "$x.LoadXml(\"<toast duration=`\"$dur`\"><visual><binding template=`\"ToastGeneric`\"><text/><text/></binding></visual><audio silent=`\"true`\"/></toast>\");",
+    "$dur=if($env:BP_NOTIFY_DURATION -eq 'long'){'long'}else{'short'};", // i18n-ok: a system name or script, never drawn
+    "$x=New-Object Windows.Data.Xml.Dom.XmlDocument;", // i18n-ok: a system name or script, never drawn
+    "$x.LoadXml(\"<toast duration=`\"$dur`\"><visual><binding template=`\"ToastGeneric`\"><text/><text/></binding></visual><audio silent=`\"true`\"/></toast>\");", // i18n-ok: a system name or script, never drawn
     "$t=$x.GetElementsByTagName('text');",
     "$t.Item(0).AppendChild($x.CreateTextNode($env:BP_NOTIFY_TITLE))|Out-Null;",
     "$t.Item(1).AppendChild($x.CreateTextNode($env:BP_NOTIFY_BODY))|Out-Null;",
@@ -142,7 +142,7 @@ const WIN_CLEAR_PS: &str = concat!(
     "[Windows.UI.Notifications.ToastNotificationManager]::History.Remove($env:BP_NOTIFY_TAG,$env:BP_NOTIFY_GROUP,$env:BP_NOTIFY_AUMID)"
 );
 
-const MACOS_SHOW_AS: &str = "on run argv\ndisplay notification (item -1 of argv) with title (item -2 of argv)\nend run";
+const MACOS_SHOW_AS: &str = "on run argv\ndisplay notification (item -1 of argv) with title (item -2 of argv)\nend run"; // i18n-ok: a system name or script, never drawn
 
 fn sanitize_text(s: &str, max_chars: usize) -> String {
     s.chars()
@@ -281,15 +281,15 @@ pub fn spec_for_with(f: &Value, os: &str, override_cmd: Option<&str>) -> NotifyS
             let tag = win_tag(key);
             let duration = if f["kind"].as_str() == Some("ask") { "long" } else { "short" };
             let mut env = vec![
-                ("BP_NOTIFY_AUMID".into(), WIN_AUMID.into()),
-                ("BP_NOTIFY_GROUP".into(), WIN_GROUP.into()),
-                ("BP_NOTIFY_TITLE".into(), title),
-                ("BP_NOTIFY_BODY".into(), body),
-                ("BP_NOTIFY_DURATION".into(), duration.into()),
-                ("BP_NOTIFY_TAG".into(), tag),
+                ("BP_NOTIFY_AUMID".into(), WIN_AUMID.into()), // i18n-ok: a system name or script, never drawn
+                ("BP_NOTIFY_GROUP".into(), WIN_GROUP.into()), // i18n-ok: a system name or script, never drawn
+                ("BP_NOTIFY_TITLE".into(), title), // i18n-ok: a system name or script, never drawn
+                ("BP_NOTIFY_BODY".into(), body), // i18n-ok: a system name or script, never drawn
+                ("BP_NOTIFY_DURATION".into(), duration.into()), // i18n-ok: a system name or script, never drawn
+                ("BP_NOTIFY_TAG".into(), tag), // i18n-ok: a system name or script, never drawn
             ];
             if let Some(icon) = win_icon_path() {
-                env.push(("BP_NOTIFY_ICON".into(), icon.to_string_lossy().into_owned()));
+                env.push(("BP_NOTIFY_ICON".into(), icon.to_string_lossy().into_owned())); // i18n-ok: a system name or script, never drawn
             }
             NotifySpec {
                 prog: windows_powershell(),
@@ -297,7 +297,7 @@ pub fn spec_for_with(f: &Value, os: &str, override_cmd: Option<&str>) -> NotifyS
                     "-NoProfile".into(),
                     "-NonInteractive".into(),
                     "-ExecutionPolicy".into(),
-                    "Bypass".into(),
+                    "Bypass".into(), // i18n-ok: a system name or script, never drawn
                     "-Command".into(),
                     WIN_SHOW_PS.into(),
                 ],
@@ -381,14 +381,14 @@ pub fn close_spec_for_with(key: &str, id: &str, os: &str, override_cmd: Option<&
                     "-NoProfile".into(),
                     "-NonInteractive".into(),
                     "-ExecutionPolicy".into(),
-                    "Bypass".into(),
+                    "Bypass".into(), // i18n-ok: a system name or script, never drawn
                     "-Command".into(),
                     WIN_CLEAR_PS.into(),
                 ],
                 env: vec![
-                    ("BP_NOTIFY_AUMID".into(), WIN_AUMID.into()),
-                    ("BP_NOTIFY_GROUP".into(), WIN_GROUP.into()),
-                    ("BP_NOTIFY_TAG".into(), tag),
+                    ("BP_NOTIFY_AUMID".into(), WIN_AUMID.into()), // i18n-ok: a system name or script, never drawn
+                    ("BP_NOTIFY_GROUP".into(), WIN_GROUP.into()), // i18n-ok: a system name or script, never drawn
+                    ("BP_NOTIFY_TAG".into(), tag), // i18n-ok: a system name or script, never drawn
                 ],
             })
         }
@@ -441,7 +441,8 @@ pub fn clear(f: &Value) {
     let _ = cmd.args(spec.args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|mut c| { std::thread::spawn(move || { let _ = c.wait(); }); });
 }
 
-#[cfg(test)] mod tests { use super::*;
+#[cfg(test)]
+mod tests { use super::*;
     #[test] fn speaks_on_a_change_and_each_beat_only_while_focused() {
         let s = said("t1", true);
         /* i18n-ok: a name */ assert!(due("", 0, "t1", true, 10), "never spoke");

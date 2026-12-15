@@ -3352,6 +3352,10 @@ gpui.follow.wait = 追従中: エージェントの次の編集を待ってい�
 gpui.follow.paused = 追従を一時停止中
 gpui.follow.resume = 再開
 gpui.follow.held = 追従中: {page} · 選択中のものがあるため待機しています
+gpui.follow.mode.zoom = ズーム
+gpui.follow.mode.lock = 視点を固定
+gpui.follow.mode.zoom.tip = 追従時に各編集へズームします。クリックすると視点を保ち、レイヤーだけを切り替えます。
+gpui.follow.mode.lock.tip = 追従時に視点を保ち、レイヤーだけを切り替えます。クリックすると各編集へズームします。
 
 # ---- android: new entries go here ----
 android.mgmt.all = すべて
