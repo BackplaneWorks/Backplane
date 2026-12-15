@@ -80,10 +80,11 @@ pub fn linkify_scoped(text: &str, allow_relative: bool) -> Vec<Span> {
         let kind = if !at_word { 0 } else if rest.starts_with("http://") || rest.starts_with("https://") || rest.starts_with("backplane://") { 1 } else if (rest.starts_with('/') && rest.len() > 1 && !rest[1..].starts_with(|c: char| c.is_whitespace() || c == '/')) || rest.starts_with("~/") || rest.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) || (allow_relative && design_word(rest)) { 2 } else { 0 };
         if kind == 0 {
             if at_word {
-                let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '\'')).unwrap_or(rest.len());
-                let mut word = &rest[..end];
-                while word.ends_with(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']')) { word = &word[..word.len() - 1]; }
-                if let Some(href) = backplane_id_href(word) {
+                // An opening bracket starts a new candidate. Reject this one there
+                // instead of rescanning the full suffix for every nested bracket.
+                let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '\'' | '(' | '[')).unwrap_or(rest.len());
+                let word = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']']);
+                if word.len() >= 13 && !rest[end..].starts_with(['(', '[']) && let Some(href) = backplane_id_href(word) {
                     flush(&mut plain, &mut out);
                     out.push(Span { text: word.to_string(), style: Style { link: Some(Link { href, file: false }), ..Style::default() } });
                     i += word.len();
@@ -123,9 +124,10 @@ fn backplane_id_href(word: &str) -> Option<String> {
 
 /// A design file named by a word (`main.kicad_sch`, `boards/a.kicad_pcb:3`), the word at the start of `rest`: a link (it opens in the viewer).
 fn design_word(rest: &str) -> bool {
-    let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '\'' | '(' | ')' | ',' | ';')).unwrap_or(rest.len());
+    let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '\'' | '(' | ')' | ',' | ';' | '[')).unwrap_or(rest.len());
+    if rest[end..].starts_with('[') { return false }
     let w = rest[..end].trim_end_matches(|c: char| matches!(c, '.' | ',' | ';' | '!' | '?' | ']')); let w = w.trim_end_matches(|c: char| c.is_ascii_digit() || c == ':');
-    !w.contains("://") && w.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '~' | '+')) && super::linkroute::design_file(w)
+    w.contains('.') && !w.contains("://") && w.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '~' | '+')) && super::linkroute::design_file(w)
 }
 /// Where the whole words of `words` sit in `s`, as byte ranges in order: a word starts after a space or an opening bracket or quote, and ends at the end, a space or punctuation.
 pub fn word_ranges(s: &str, words: &[String]) -> Vec<(usize, usize)> {
@@ -300,14 +302,19 @@ fn para(nodes: &[Value], level: u8) -> Option<Block> {
 }
 /// Nodes in order: runs of inline nodes become paragraphs, block nodes their blocks.
 fn flow(nodes: &[Value], out: &mut Vec<Block>, depth: usize) {
-    let mut run: Vec<Value> = Vec::new();
-    let flush = |run: &mut Vec<Value>, out: &mut Vec<Block>| { if !run.is_empty() { if let Some(b) = para(run, 0) { out.push(b) } run.clear(); } };
-    for n in nodes {
-        if is_block(n) { flush(&mut run, out); blocks_into(n, out, depth + 1); }
-        else if n["tag"] == "a" && n["kids"].as_array().map_or(false, |k| k.is_empty()) && n["id"].is_string() { flush(&mut run, out); out.push(Block::Anchor(n["id"].as_str().unwrap_or("").to_string())); }
-        else { run.push(n.clone()); }
+    // Keep inline runs as slices. Cloning their JSON here copies entire subtrees
+    // before the parser can apply its nesting limit.
+    let mut start = 0;
+    for (i, n) in nodes.iter().enumerate() {
+        let block = is_block(n);
+        let anchor = !block && n["tag"] == "a" && n["kids"].as_array().is_some_and(Vec::is_empty) && n["id"].is_string();
+        if !block && !anchor { continue }
+        if start < i && let Some(b) = para(&nodes[start..i], 0) { out.push(b); }
+        if block { blocks_into(n, out, depth + 1); }
+        else { out.push(Block::Anchor(n["id"].as_str().unwrap_or("").to_string())); }
+        start = i + 1;
     }
-    flush(&mut run, out);
+    if start < nodes.len() && let Some(b) = para(&nodes[start..], 0) { out.push(b); }
 }
 fn aligned(n: &Value, b: Vec<Block>, out: &mut Vec<Block>) { match align(n) { Some(a) if a != Align::Left => out.push(Block::Aligned(a, b)), _ => out.extend(b) } }
 
@@ -441,7 +448,7 @@ pub fn block_text(b: &Block) -> String {
         Block::Para(s) | Block::Heading(_, s) | Block::Quote(s) => plain(s),
         Block::List { ordered, start, items } => items.iter().enumerate().map(|(i, it)| {
             let mark = match it.checked { Some(true) => "[x] ", Some(false) => "[ ] ", None => "" };
-            /* i18n-ok: copied text, a list's marks */ let mut t = if *ordered { format!("{}. {mark}{}", start + i as u64, plain(&it.spans)) } else { format!("- {mark}{}", plain(&it.spans)) };
+            /* i18n-ok: copied text, a list's marks */ let mut t = if *ordered { format!("{}. {mark}{}", u128::from(*start) + i as u128, plain(&it.spans)) } else { format!("- {mark}{}", plain(&it.spans)) };
             for b in &it.sub { for l in block_text(b).lines() { t.push_str("\n  "); t.push_str(l); } }
             t
         }).collect::<Vec<_>>().join("\n"),
@@ -604,6 +611,24 @@ mod link_tests {
     #[test] fn web_addresses_and_paths_become_links_without_trailing_punctuation() {
         assert_eq!(links("see https://example.com/a?b=1, then /home/h/x.rs:12. ok"), vec![("https://example.com/a?b=1".to_string(), false), ("/home/h/x.rs:12".to_string(), true)]);
         assert_eq!(links("(~/notes/a.md)"), vec![("~/notes/a.md".to_string(), true)]);
+    }
+    #[test] fn inline_runs_surround_anchors_and_large_ordered_lists() {
+        let nodes = serde_json::json!([
+            {"text":"α"}, {"text":"β"}, {"tag":"a","kids":[],"id":"mark"}, {"text":"γ"},
+            {"tag":"ol","kids":[{"tag":"li","n":u64::MAX.to_string(),"kids":[{"text":"a"}]},
+                                {"tag":"li","kids":[{"text":"b"}]}]}, {"text":"δ"}
+        ]);
+        let blocks = parse(nodes.as_array().unwrap());
+        assert!(matches!(&blocks[1], Block::Anchor(id) if id == "mark"));
+        assert_eq!(blocks.iter().map(block_text).collect::<Vec<_>>(),
+            ["αβ", "", "γ", "18446744073709551615. a\n18446744073709551616. b", "δ"]);
+    }
+    #[test] fn nested_brackets_preserve_word_boundaries_and_unicode() {
+        let id = "t1234567890-1";
+        let t = format!("{}板.step] ({id}) {id}[x] {id}(x) other.step[x]", "[(".repeat(4096));
+        assert_eq!(plain(&linkify(&t)), t);
+        assert_eq!(links(&t), vec![("板.step".into(), true), (format!("backplane://thread/{id}"), false)]);
+        assert!(links("🧰🧰 fi🧰🧰 file:/板").is_empty());
     }
     #[test] fn a_typed_backplane_link_is_a_link() {
         assert_eq!(links("see backplane://thread/t1794241204-133."), vec![("backplane://thread/t1794241204-133".to_string(), false)]);
