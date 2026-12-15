@@ -142,7 +142,7 @@ const WIN_CLEAR_PS: &str = concat!(
     "[Windows.UI.Notifications.ToastNotificationManager]::History.Remove($env:BP_NOTIFY_TAG,$env:BP_NOTIFY_GROUP,$env:BP_NOTIFY_AUMID)"
 );
 
-const MACOS_SHOW_AS: &str = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run";
+const MACOS_SHOW_AS: &str = "on run argv\ndisplay notification (item -1 of argv) with title (item -2 of argv)\nend run";
 
 fn sanitize_text(s: &str, max_chars: usize) -> String {
     s.chars()
