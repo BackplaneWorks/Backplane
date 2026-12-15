@@ -693,8 +693,8 @@ fn pane_actions(cx: &mut Context<Backplane>, light: bool, thread: &Value, target
         row = row.child(crate::ui::with_rect(div().id("follow-agent-wrap").child(toggle), || "follow-agent".to_string()).tooltip(crate::keys::tip(&t("gpui.follow.button.tip"), "", light)));
         if on {
             let (mlabel, mtip) = match fmode {
-                super::follow::Mode::Zoom => (trs("Zoom"), trs("Follow mode: Zoom — switches active layer and zooms to each edit or playback step. Click for Layer-only mode.")),
-                super::follow::Mode::Layer => (trs("Layer"), trs("Follow mode: Layer — locks your camera view and switches only the active layer. Click for Zoom mode.")),
+                super::follow::Mode::Zoom => (trs("Zoom"), trs("Follow zooms to each edit. Click to keep your view and only switch layers.")),
+                super::follow::Mode::Layer => (trs("Lock view"), trs("Follow keeps your view and only switches layers. Click to zoom to each edit.")),
             };
             let mc = c(if fmode == super::follow::Mode::Layer { "accent" } else { "line" });
             row = row.child(tall(div().id("follow-mode").px_2().border_1().border_color(mc).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel"))).text_size(crate::scale::tpx(11.))
@@ -786,8 +786,8 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
         tools.push(hint(command(cx, "follow-agent", t("gpui.follow.button"), on, "follow", if on { "off" } else { "on" }.into()), t("gpui.follow.button.tip"), ""));
         if on {
             let (mlabel, mtip) = match fmode {
-                super::follow::Mode::Zoom => (trs("Zoom"), trs("Follow mode: Zoom — switches active layer and smoothly frames each live edit or playback step. Click to lock camera view (Layer-only).")),
-                super::follow::Mode::Layer => (trs("Lock view"), trs("Follow mode: Lock view — keeps your camera locked and switches only the active copper layer. Click for Zoom mode.")),
+                super::follow::Mode::Zoom => (trs("Zoom"), trs("Follow zooms to each edit. Click to keep your view and only switch layers.")),
+                super::follow::Mode::Layer => (trs("Lock view"), trs("Follow keeps your view and only switches layers. Click to zoom to each edit.")),
             };
             let mut mbtn = button(cx, "follow-mode", mlabel, Press::FollowMode);
             mbtn.active = fmode == super::follow::Mode::Layer;

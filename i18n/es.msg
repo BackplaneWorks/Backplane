@@ -3331,6 +3331,10 @@ gpui.follow.wait = Siguiendo: esperando la próxima edición del agente
 gpui.follow.paused = Seguimiento en pausa
 gpui.follow.resume = Reanudar
 gpui.follow.held = Siguiendo: {page} · en espera mientras tienes algo seleccionado
+gpui.follow.mode.zoom = Zoom
+gpui.follow.mode.lock = Fijar vista
+gpui.follow.mode.zoom.tip = Al seguir, la vista se acerca a cada edición. Haz clic para mantener tu vista y cambiar solo de capa.
+gpui.follow.mode.lock.tip = Al seguir, se mantiene tu vista y solo cambia la capa. Haz clic para acercar la vista a cada edición.
 # ---- android: new entries go here ----
 android.mgmt.all = Todo
 android.mgmt.judged = juzgado por agente

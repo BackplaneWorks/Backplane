@@ -3805,6 +3805,10 @@ gpui.follow.wait	Following: waiting for the agent's next edit	追従中: エー�
 gpui.follow.paused	Following paused	追従を一時停止中	Seguimiento en pausa
 gpui.follow.resume	Resume	再開	Reanudar
 gpui.follow.held	Following: {page} · waiting while you have something selected	追従中: {page} · 選択中のものがあるため待機しています	Siguiendo: {page} · en espera mientras tienes algo seleccionado
+gpui.follow.mode.zoom	Zoom	ズーム	Zoom
+gpui.follow.mode.lock	Lock view	視点を固定	Fijar vista
+gpui.follow.mode.zoom.tip	Follow zooms to each edit. Click to keep your view and only switch layers.	追従時に各編集へズームします。クリックすると視点を保ち、レイヤーだけを切り替えます。	Al seguir, la vista se acerca a cada edición. Haz clic para mantener tu vista y cambiar solo de capa.
+gpui.follow.mode.lock.tip	Follow keeps your view and only switches layers. Click to zoom to each edit.	追従時に視点を保ち、レイヤーだけを切り替えます。クリックすると各編集へズームします。	Al seguir, se mantiene tu vista y solo cambia la capa. Haz clic para acercar la vista a cada edición.
 android.mgmt.all	All	すべて	Todo
 android.mgmt.judged	agent-judged	エージェント判定	juzgado por agente
 android.mgmt.fix	Fix with agent	エージェントで直す	Corregir con agente

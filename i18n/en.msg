@@ -3329,6 +3329,10 @@ gpui.follow.wait = Following: waiting for the agent's next edit
 gpui.follow.paused = Following paused
 gpui.follow.resume = Resume
 gpui.follow.held = Following: {page} · waiting while you have something selected
+gpui.follow.mode.zoom = Zoom
+gpui.follow.mode.lock = Lock view
+gpui.follow.mode.zoom.tip = Follow zooms to each edit. Click to keep your view and only switch layers.
+gpui.follow.mode.lock.tip = Follow keeps your view and only switches layers. Click to zoom to each edit.
 
 # ---- android: new entries go here ----
 android.mgmt.all = All
