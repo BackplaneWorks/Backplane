@@ -58,6 +58,11 @@ static STATE: OnceLock<Mutex<HashMap<String, Entry>>> = OnceLock::new();
 fn state() -> &'static Mutex<HashMap<String, Entry>> { STATE.get_or_init(Default::default) }
 static HUB: Mutex<Option<Weak<Hub>>> = Mutex::new(None);
 
+#[cfg(test)]
+pub(super) fn pending_for_test(pro: &str) -> Pending {
+    state().lock().unwrap_or_else(|e| e.into_inner())[pro].pending.clone()
+}
+
 pub fn start(hub: &Arc<Hub>) { *HUB.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(hub)); hub.register_rpc(Arc::new(ReloadRpc)); }
 
 struct PublishGuard {
@@ -75,16 +80,18 @@ impl Drop for PublishGuard {
     }
 }
 
-/// Spawn at most one serialized publisher task per project so rapid `conflict` -> `reloaded` bursts
+/// Run at most one serialized publisher task per project so rapid `conflict` -> `reloaded` bursts
 /// coalesce and never overwrite a newer resolved state with an older out-of-order `hub.set_info`.
-fn drain_publish(pro: String, hub: Arc<Hub>) {
-    let key = format!("kicad.reload.{}", ks::digest(&pro));
-    tokio::spawn(async move {
-        let mut guard = PublishGuard { pro: pro.clone(), armed: true };
+fn drain_publish(pro: String, hub: Arc<Hub>) -> impl std::future::Future<Output = ()> {
+    // Arm before spawning so dropping an unpolled task also releases the publisher slot.
+    let guard = PublishGuard { pro, armed: true };
+    async move {
+        let mut guard = guard;
+        let key = format!("kicad.reload.{}", ks::digest(&guard.pro));
         loop {
             let payload = {
                 let mut m = state().lock().unwrap_or_else(|e| e.into_inner());
-                let Some(e) = m.get_mut(&pro) else {
+                let Some(e) = m.get_mut(&guard.pro) else {
                     guard.armed = false;
                     break;
                 };
@@ -94,11 +101,11 @@ fn drain_publish(pro: String, hub: Arc<Hub>) {
                     break;
                 }
                 e.dirty = false;
-                e.pending.to_json(&pro, e.at).to_string()
+                e.pending.to_json(&guard.pro, e.at).to_string()
             };
             hub.set_info(&key, &payload).await;
         }
-    });
+    }
 }
 
 fn publish(pro: &str, event: &str, file: &str) {
@@ -117,7 +124,7 @@ fn publish(pro: &str, event: &str, file: &str) {
         }
     };
     if spawn {
-        if let Some(hub) = hub { drain_publish(pro.to_string(), hub); }
+        if let Some(hub) = hub { tokio::spawn(drain_publish(pro.to_string(), hub)); }
     }
 }
 
@@ -138,7 +145,7 @@ pub fn clear_project(pro: &str) {
         }
     };
     if spawn {
-        if let Some(hub) = hub { drain_publish(pro.to_string(), hub); }
+        if let Some(hub) = hub { tokio::spawn(drain_publish(pro.to_string(), hub)); }
     }
 }
 /// From the fork's events loop (embed.rs): true when the event was a reload one (handled here).
@@ -189,17 +196,17 @@ mod tests {
         assert!(p.conflicts.is_empty(), "empty paths must never enter conflicts");
         assert!(p.last.is_none());
     }
-    #[test] fn publish_guard_clears_publishing_flag_on_cancel_or_panic() {
+    #[tokio::test] async fn cancelling_before_the_first_poll_releases_the_publisher() {
+        let home = crate::plat::tmp::dir("reload-guard");
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "test".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
         let pro = "/tmp/reload-guard-proj/board.kicad_pro";
         {
             let mut m = state().lock().unwrap_or_else(|e| e.into_inner());
             let e = m.entry(pro.to_string()).or_default();
             e.publishing = true;
         }
-        {
-            let _guard = PublishGuard { pro: pro.to_string(), armed: true };
-            // Dropping without disarming simulates task cancellation or panic mid-await.
-        }
+        drop(drain_publish(pro.to_string(), hub));
         let m = state().lock().unwrap_or_else(|e| e.into_inner());
         assert!(!m[pro].publishing, "drop guard must clear publishing so future updates are not wedged");
     }
