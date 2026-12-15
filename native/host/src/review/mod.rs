@@ -122,11 +122,28 @@ pub fn newest_outputs(root: &Path) -> (Option<checks::Outputs>, Option<(String, 
 }
 
 /// The deterministic checkers that read only files (no kicad-cli): fab, bom, outputs, assembly, mech. `bom_lines` is the published BOM.
-pub fn run_files(home: &Path, root: &Path, bom_lines: &[Value]) -> (Vec<Finding>, Vec<String>) {
+fn run_files(home: &Path, root: &Path, bom_lines: &[Value], for_order: bool) -> (Vec<Finding>, Vec<String>) {
     let (fab_files, pcb, pro, pcb_path) = read_files(root);
     let mut out: Vec<Finding> = vec![]; let mut skipped: Vec<String> = vec![];
     let c = fab::choice(root);
     let parsed: Vec<(String, Value)> = fab_files.iter().filter_map(|(p, t)| Some((p.clone(), serde_json::from_str::<Value>(t).ok()?))).collect();
+    // Check every part before export, even when there is no board or fab profile.
+    // Use the same contract as order_quote, which checks the exported manifest.
+    if for_order {
+        for (path, part) in &parsed {
+            if part["order"] == false { continue }
+            let kind = part["kind"].as_str().unwrap_or_default();
+            let bad = crate::settings::order::unknown_fab_options(kind, &part["options"]);
+            if bad.is_empty() { continue }
+            out.push(checks::finding(
+                "fab", "error", "fab_order_options",
+                format!("{path}: Buy it cannot quote these {kind} options: {}", bad.join(", ")),
+                "The fab profile can describe requirements outside the order catalog.".into(),
+                vec![checks::file_anchor(path)],
+                "Check the option names against fab-spec. If a required process is unavailable, keep the requirement and contact the fab before ordering.",
+            ));
+        }
+    }
     let board_fab = parsed.iter().find(|(_, j)| fab::model::KINDS.contains(&j["kind"].as_str().unwrap_or("")) && j["order"] != false);
     let u = if pcb.is_empty() { checks::Usage::default() } else { checks::usage(&pcb) };
     match fab::store::load(home, &c.fab) {
@@ -367,7 +384,8 @@ pub async fn run(hub: &Arc<Hub>, root: &Path, scope: &str) -> Result<Value, Stri
     let pro = crate::files::kicad::project::read(&root.to_string_lossy()).pro;
     let bom_lines: Vec<Value> = if pro.is_empty() { vec![] } else { bom_lines(hub, &pro, if scope == "save" { 0 } else { 20 }).await };
     let (home, r) = (hub.cfg.home.clone(), root.to_path_buf());
-    let (mut fs, mut skipped): (Vec<Finding>, Vec<String>) = tokio::task::spawn_blocking(move || run_files(&home, &r, &bom_lines)).await.map_err(|_| "the review failed".to_string())?;
+    let for_order = scope == "order";
+    let (mut fs, mut skipped): (Vec<Finding>, Vec<String>) = tokio::task::spawn_blocking(move || run_files(&home, &r, &bom_lines, for_order)).await.map_err(|_| "the review failed".to_string())?;
     let mut rev = Value::Null;
     if !pro.is_empty() {
         if scope == "save" {
@@ -435,10 +453,10 @@ pub fn last(root: &Path) -> Value {
     let Some(v) = std::fs::read_to_string(root.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Value::Null };
     json!({"at": v["at"], "scope": v["scope"], "verdict": v["verdict"], "counts": v["counts"], "by_source": v["by_source"], "skipped": v["skipped"], "took_ms": v["took_ms"]})
 }
-/// The last run kept in the project, if it is of the design as it is now.
+/// Only an order review checks the quote options. A newer save or full run cannot stand in for it.
 pub fn current(root: &Path) -> Option<Value> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(root.join(FILE)).ok()?).ok()?;
-    (v["fingerprint"].as_str()? == crate::settings::order::fingerprint(root)).then_some(v)
+    (v["scope"] == "order" && v["fingerprint"].as_str()? == crate::settings::order::fingerprint(root)).then_some(v)
 }
 
 /// The tool's answer: the run's summary and its findings (the first `max`), each with its id, severity in the review's words, where and the fix.
@@ -515,7 +533,7 @@ pub fn judged_def() -> Value {
             "checked": {"type": "array", "items": {"type": "string"}, "description": "the references you checked"}, "unchecked": {"type": "array", "items": {"type": "string"}, "description": "the references you could not check (no datasheet)"}}, "required": ["findings", "checked"]}})
 }
 pub fn tool_def() -> Value {
-    json!({"name": TOOL, "description": "Run Backplane's design review of this project: deterministic checks, each finding with its severity (must change, should, note), where it is (references, nets, files) and how to fix it. Sources: drc and erc (KiCad's, waited for fresh), fab (the project's fab limits DRC rules cannot say: options, board size, the narrowest track and smallest via against the free and costs-more limits, and whether the DRC rules hold the fab's section), bom (MPNs; stock and lifecycle where the BOM has them), outputs (Gerbers and drill files in mfg/: layers, outline, drill sizes, plus exact integer-nanometre Gerber-to-netlist short/open isomorphism verification), assembly (sides, fiducials, the placement file), mech (fab files' own DFM results). It writes .backplane/review.md and keeps the run; order_review record then takes its verdict and must-changes. scope: full (default) or order (the same, before ordering), or save (file checks only, quick); judged hands you the parts to check against their datasheets (symbol pins, footprint pads and pitch) with how to answer (design_review_judged): run it on request and before an order.",
+    json!({"name": TOOL, "description": "Run Backplane's design review of this project: deterministic checks, each finding with its severity (must change, should, note), where it is (references, nets, files) and how to fix it. Sources: drc and erc (KiCad's, waited for fresh), fab (the project's fab limits DRC rules cannot say: options, board size, the narrowest track and smallest via against the free and costs-more limits, and whether the DRC rules hold the fab's section), bom (MPNs; stock and lifecycle where the BOM has them), outputs (Gerbers and drill files in mfg/: layers, outline, drill sizes, plus exact integer-nanometre Gerber-to-netlist short/open isomorphism verification), assembly (sides, fiducials, the placement file), mech (fab files' own DFM results). It writes .backplane/review.md and keeps the run; order_review record then takes its verdict and must-changes. scope: full (default) or order (also checks each ordered part’s options against the quote catalog), or save (file checks only, quick); judged hands you the parts to check against their datasheets (symbol pins, footprint pads and pitch) with how to answer (design_review_judged): run it on request and before an order.",
         "inputSchema": {"type": "object", "properties": {"scope": {"type": "string", "description": "full (default), order, save or judged"}, "max": {"type": "number", "description": "findings in the answer (default 60); all are in .backplane/review.md"}}, "required": []}})
 }
 impl crate::agents::mcp::ToolSet for Tools {
@@ -565,7 +583,7 @@ pub fn start(hub: &Arc<Hub>, ag: Option<&Arc<crate::agents::Agents>>) {
     let Ok(root) = std::env::var("REVIEW_ROOT") else { return };
     let pro = crate::files::kicad::project::read(&root).pro; let sch = crate::files::kicad::bompanel::sch_of(&pro);
     let lines = crate::files::kicad::bompanel::lines(&crate::files::kicad::bompanel::parts_now(&pro, &sch).0);
-    let h = crate::plat::tmp::dir("review-copy"); let (fs, sk) = run_files(&h, Path::new(&root), &lines);
+    let h = crate::plat::tmp::dir("review-copy"); let (fs, sk) = run_files(&h, Path::new(&root), &lines, false);
     let v = run_json(0, "save", "", &Value::Null, &fs, &sk, 0);
     println!("REVIEW {} {}", v["counts"], v["by_source"]); for f in v["findings"].as_array().unwrap() { println!("  {} [{}] {} | {}", f["severity"], f["source"], f["title"], f["anchors"].as_array().map_or(0, Vec::len)) } for s in sk { println!("  skipped: {s}") }
 }
@@ -573,6 +591,31 @@ pub fn start(hub: &Arc<Hub>, ag: Option<&Arc<crate::agents::Agents>>) {
 mod tests {
     use super::*;
     fn put(p: PathBuf, t: &str) { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, t).unwrap() }
+    #[test]
+    fn review_rigid_options_block_unsupported_requests_before_quote() {
+        let root = crate::plat::tmp::dir("review-options");
+        let home = crate::plat::tmp::dir("review-home");
+        put(root.join("a.fab.json"), r#"{"kind":"pcb","options":{"layers":4,"finish":"enig"}}"#);
+        put(root.join("b.fab.json"), r#"{"kind":"pcb","options":{"layers":4,"via_fill":"epoxy_filled","impedance":50,"impedance_tolerance_pct":10,"stackup":"example"}}"#);
+        put(root.join("c.fab.json"), r#"{"kind":"hdi","options":{"via_fill":"epoxy_filled"}}"#);
+        put(root.join("d.fab.json"), r#"{"kind":"pcb","order":false,"options":{"via_fill":"plugged"}}"#);
+        let (ordinary, _) = run_files(&home, &root, &[], false);
+        assert!(ordinary.iter().all(|f| f.rule != "fab_order_options"));
+        let (fs, skipped) = run_files(&home, &root, &[], true);
+        let run = run_json(1, "order", "fp", &Value::Null, &fs, &skipped, 0);
+        let mut cached = run.clone();
+        cached["fingerprint"] = json!(crate::settings::order::fingerprint(&root));
+        put(root.join(FILE), &cached.to_string());
+        assert!(current(&root).is_some());
+        cached["scope"] = json!("save");
+        put(root.join(FILE), &cached.to_string());
+        assert!(current(&root).is_none());
+        let issues = must_lines(&run, 8);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        for key in ["b.fab.json", "via_fill", "impedance", "impedance_tolerance_pct", "stackup"] {
+            assert!(issues[0].contains(key), "{issues:?}");
+        }
+    }
     #[test] fn review_run_the_files_of_a_project_give_findings_by_source_and_say_what_they_skipped() {
         let t = crate::plat::tmp::dir("review-run"); let r: &Path = &t; let h = crate::plat::tmp::dir("review-home");
         put(r.join("b/b.kicad_pro"), r#"{"board":{"design_settings":{"rules":{"min_clearance":0.0}}},"net_settings":{"classes":[{"name":"Default","clearance":0.2}]}}"#);
@@ -580,7 +623,7 @@ mod tests {
         put(r.join("b/b.fab.json"), r#"{"kind":"pcb","name":"B","qty":5,"options":{"layers":2},"features":{"width_mm":30,"height_mm":20}}"#);
         put(r.join("mech/c.fab.json"), r#"{"kind":"3dp","name":"Case"}"#);
         let lines = vec![json!({"refs": ["R1"], "qty": 1, "mpn": "", "dnp": false})];
-        let (fs, sk) = run_files(&h, r, &lines);
+        let (fs, sk) = run_files(&h, r, &lines, false);
         let src = |s: &str| fs.iter().filter(|f| f.source == s).map(|f| f.rule.as_str()).collect::<Vec<_>>();
         assert!(src("fab").contains(&"fab_rules_section") && src("fab").contains(&"fab_limit"), "{:?}", src("fab"));
         assert_eq!(src("bom"), ["bom_no_mpn"]); assert_eq!(src("outputs"), ["outputs_none"]);
