@@ -6476,3 +6476,6 @@ gpui.plot.ctx.reroute.net = Ask AI to reroute {net}…
 gpui.plot.ctx.send.region = Send visible area to chat…
 gpui.plot.ctx.copy.info = Copy location & info
 gpui.kicad.unattached = KiCad started, but its window could not attach into this pane (the hub and Backplane may be running on different Windows desktops or privilege levels). Open KiCad as a separate app, or restart Backplane normally.
+gpui.usage.insights = Spend insights
+gpui.usage.guardrails = Guardrails
+gpui.usage.guardrails.tip = Open Settings > Usage to set small-plan quota stops, task budgets, and default subagent effort

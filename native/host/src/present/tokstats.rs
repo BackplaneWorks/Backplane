@@ -713,6 +713,7 @@ pub fn usage(x: &In) -> Value {
     let mut actions = vec![];
     if x.provider == "claude" && used > 0 && !x.running { actions.push(json!({"id": "compact", "label": "Compact", "tip": "Summarize the conversation to free context (/compact)"})) }
     actions.push(json!({"id": "model", "label": "Switch model", "tip": "Pick another model or agent for this thread"}));
+    actions.push(json!({"id": "guardrails", "label": "Guardrails", "tip": "Open Settings > Accounts to set small-plan quota stops, task budgets, and default subagent effort"}));
     let eff = efficiency(x);
     let ins = insights(x);
     json!({"kind": if x.bot.is_some() { "bot" } else { "thread" }, "botName": x.bot.as_ref().map(|b| b.name.as_str()).unwrap_or(""), "model": name, "window": win_words, "provider": x.provider, "ctx": ctx, "ctxNote": ctx_note,
@@ -971,6 +972,7 @@ pub fn project(mixes: &[&str], price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64
         assert_eq!(v["totals"][0]["spark"].as_array().unwrap().len(), 3); assert_eq!(v["totals"][1]["title"], "Today");
         assert!(v["session"].as_array().unwrap().is_empty() && v["feeds"].as_array().unwrap().is_empty() && v["lanes"].as_array().unwrap().is_empty(), "a thread has no bot parts");
         assert_eq!(v["actions"][0]["id"], "compact");
+        assert!(v["actions"].as_array().unwrap().iter().any(|a| a["id"] == "guardrails"));
         // near full: red, with the turns it has left
         let v = usage(&thread("930000/1000000", "1/1/870000 1/1/900000 1/1/930000")); assert_eq!((v["ctx"]["tone"].as_str(), v["ctx"]["hint"].as_str()), (Some("bad"), Some("about 2 more turns at this rate")));
         let v = usage(&thread("620000/1000000", "")); assert_eq!(v["ctx"]["tone"], "warn"); assert_eq!(v["ctx"]["hint"], "", "no growth known: no guess");
