@@ -118,22 +118,58 @@ impl Native {
 
 // One socket ------------------------------------------------------------------------------------------------------------
 
+// Keep the prefix used by ipc::is_timeout_error. Only failures before request() guarantee
+// no command reached KiCad. A reply that missed the decode deadline is not a rollback.
+fn timed_out(id: Value, ty: &str, timeout: u64, phase: &str, sent_possible: bool) -> Value {
+    let outcome = if sent_possible { "request outcome unknown, verify changes before retrying" } else { "request not sent" };
+    fail(id, &format!("KiCad did not answer in {} s ({ty} timed out during {phase}, {outcome})", timeout as f64 / 1000.0), None)
+}
+
 async fn worker(sock: String, mut rx: mpsc::UnboundedReceiver<Job>, mut down: oneshot::Receiver<()>, client: String, sink: Sink) {
     let (mut conn, mut token) = (None, String::new());
-    loop {
-        let job = tokio::select! { biased; _ = &mut down => break, j = rx.recv() => match j { Some(j) => j, None => break } };
+    // Dispatch in arrival order, but expire short requests even while a long one owns
+    // the socket. Keep only one timer per socket and never restart the in-flight future.
+    let mut queue = std::collections::BTreeMap::<u64, Job>::new();
+    let mut expiry = std::collections::BTreeSet::new();
+    let mut seq = 0;
+    'work: loop {
+        let job = match queue.pop_first() {
+            Some((key, j)) => {
+                expiry.remove(&(j.deadline, key));
+                j
+            }
+            None => tokio::select! { biased; _ = &mut down => break, j = rx.recv() => match j { Some(j) => j, None => break } },
+        };
         if tokio::time::Instant::now() >= job.deadline {
-            sink(fail(job.id, &format!("KiCad did not answer in {} s", job.timeout as f64 / 1000.0), None));
+            sink(timed_out(job.id, &job.ty, job.timeout, "queue", false));
             continue
         }
         let id = job.id.clone();
-        tokio::select! {
-            biased;
-            _ = &mut down => { sink(fail(id, CONN_CLOSED, None)); break }
-            o = one(&sock, job, &mut conn, &mut token, &client) => sink(o),
+        let deadline = job.deadline;
+        let active = one(&sock, job, &mut conn, &mut token, &client);
+        tokio::pin!(active);
+        loop {
+            let (wake, key) = expiry.first().copied().unwrap_or((deadline, 0));
+            tokio::select! {
+                biased;
+                _ = &mut down => { sink(fail(id, CONN_CLOSED, None)); break 'work }
+                o = &mut active => { sink(o); break }
+                _ = tokio::time::sleep_until(wake), if wake < deadline => {
+                    expiry.pop_first();
+                    if let Some(j) = queue.remove(&key) {
+                        sink(timed_out(j.id, &j.ty, j.timeout, "queue", false));
+                    }
+                }
+                Some(j) = rx.recv() => {
+                    seq += 1;
+                    expiry.insert((j.deadline, seq));
+                    queue.insert(seq, j);
+                }
+            }
         }
     }
     drop(conn); rx.close();
+    for j in queue.into_values() { sink(fail(j.id, CONN_CLOSED, None)) }
     while let Ok(j) = rx.try_recv() { sink(fail(j.id, CONN_CLOSED, None)) }
 }
 /// One request. The codec runs off the runtime's threads: a big board's reply takes a while, and a panic there must answer this request, not lose it.
@@ -144,15 +180,28 @@ async fn one(sock: &str, job: Job, conn: &mut Option<nng::Req>, token: &mut Stri
         Ok(Ok(Ok(b))) => b,
         Ok(Ok(Err(e))) => return fail(id, &format!("bad message for {ty}: {e}"), Some("AS_BAD_REQUEST")),
         Ok(Err(e)) => return fail(id, &format!("bad message for {ty}: {e}"), Some("AS_BAD_REQUEST")),
-        Err(_) => return fail(id, &format!("KiCad did not answer in {} s", timeout as f64 / 1000.0), None),
+        Err(_) => return timed_out(id, &ty, timeout, "encode", false),
     };
     if tokio::time::Instant::now() >= deadline {
-        return fail(id, &format!("KiCad did not answer in {} s", timeout as f64 / 1000.0), None)
+        return timed_out(id, &ty, timeout, "encode", false)
     }
-    let reply = match tokio::time::timeout_at(deadline, exchange(sock, conn, &bytes)).await {
+    if conn.is_none() {
+        match tokio::time::timeout_at(deadline, nng::Req::dial(sock)).await {
+            Ok(Ok(c)) => *conn = Some(c),
+            Ok(Err(e)) => return fail(id, &e, None),
+            Err(_) => return timed_out(id, &ty, timeout, "dial", false),
+        }
+    }
+    // timeout_at can poll a ready future even after the deadline. Do not start a
+    // write if the handshake consumed the remaining budget.
+    if tokio::time::Instant::now() >= deadline {
+        return timed_out(id, &ty, timeout, "dial", false)
+    }
+    let Some(c) = conn else { return fail(id, CONN_CLOSED, None) };
+    let reply = match tokio::time::timeout_at(deadline, c.request(&bytes)).await {
         Ok(Ok(b)) => b,
         Ok(Err(e)) => { *conn = None; return fail(id, &e, None) }
-        Err(_) => { *conn = None; return fail(id, &format!("KiCad did not answer in {} s", timeout as f64 / 1000.0), None) }
+        Err(_) => { *conn = None; return timed_out(id, &ty, timeout, "exchange", true) }
     };
     match tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || proto::decode_response(&schema, &reply))).await {
         Ok(Ok(Ok(rep))) => {
@@ -161,12 +210,8 @@ async fn one(sock: &str, job: Job, conn: &mut Option<nng::Req>, token: &mut Stri
         }
         Ok(Ok(Err(e))) => fail(id, &format!("bad reply: {e}"), None),
         Ok(Err(e)) => fail(id, &format!("bad reply: {e}"), None),
-        Err(_) => fail(id, &format!("KiCad did not answer in {} s", timeout as f64 / 1000.0), None),
+        Err(_) => timed_out(id, &ty, timeout, "decode reply", true),
     }
-}
-async fn exchange(sock: &str, conn: &mut Option<nng::Req>, bytes: &[u8]) -> Result<Vec<u8>, String> {
-    if conn.is_none() { *conn = Some(nng::Req::dial(sock).await?) }
-    match conn { Some(c) => c.request(bytes).await, None => Err(CONN_CLOSED.into()) }
 }
 
 // Starting a server -----------------------------------------------------------------------------------------------------
@@ -353,7 +398,7 @@ mod tests {
             let (mut s2, _) = stand_in::accept(&l).await; let (id, _) = stand_in::read_req(&mut s2).await.unwrap(); stand_in::write_rep(&mut s2, id, &version_reply()).await; drop(s);
         });
         let (mut n, mut r) = native("");
-        n.handle(json!({"id":1,"sock":path,"type":"kiapi.common.commands.Ping","timeout":200})); assert_eq!(next(&mut r).await, json!({"id":1,"ok":false,"error":"KiCad did not answer in 0.2 s"}));
+        n.handle(json!({"id":1,"sock":path,"type":"kiapi.common.commands.Ping","timeout":200})); assert_eq!(next(&mut r).await, json!({"id":1,"ok":false,"error":"KiCad did not answer in 0.2 s (kiapi.common.commands.Ping timed out during exchange, request outcome unknown, verify changes before retrying)"}));
         n.handle(json!({"id":2,"sock":path,"type":"kiapi.common.commands.GetVersion"})); assert_eq!(next(&mut r).await["ok"], json!(true));
         srv.await.unwrap();
     }
@@ -452,28 +497,35 @@ mod tests {
             .join("test/fixtures/kipc/api.desc")
             .to_string_lossy()
             .into_owned();
-        let reqs_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let seen_srv = reqs_seen.clone();
+        let (release, held) = oneshot::channel();
         let srv = tokio::spawn(async move {
             let (mut s, _) = stand_in::accept(&l).await;
             let (id, _) = stand_in::read_req(&mut s).await.unwrap();
-            seen_srv.fetch_add(1, Ordering::SeqCst);
-            // Hold request 1 long enough that queued request 2 expires in the worker queue before dispatch.
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            // Do not release request 1 until the caller has heard about the expired edit.
+            held.await.unwrap();
             stand_in::write_rep(&mut s, id, &version_reply()).await;
-            if let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(300), stand_in::read_req(&mut s)).await {
-                seen_srv.fetch_add(1, Ordering::SeqCst);
+            for expected in ["GetVersion", "Ping"] {
+                let (id, bytes) = stand_in::read_req(&mut s).await.unwrap();
+                assert!(bytes.windows(expected.len()).any(|w| w == expected.as_bytes()));
+                stand_in::write_rep(&mut s, id, &version_reply()).await;
             }
+            assert!(stand_in::read_req(&mut s).await.is_none(), "unexpected extra request");
         });
         let (mut n, mut r) = native("");
         n.handle(json!({"id":1,"sock":path,"type":"kiapi.common.commands.Ping","timeout":2000}));
+        n.handle(json!({"id":3,"sock":path,"type":"kiapi.common.commands.GetVersion"}));
         n.handle(json!({"id":2,"sock":path,"desc":desc,"type":"kiapi.common.commands.BeginCommit","message":{},"timeout":120}));
-        let mut got = vec![next(&mut r).await, next(&mut r).await];
-        got.sort_by_key(|o| o["id"].as_i64());
-        assert_eq!(got[0]["ok"], json!(true));
-        assert_eq!(got[1]["ok"], json!(false));
-        assert!(got[1]["error"].as_str().unwrap().contains("did not answer in 0.12 s"), "{}", got[1]);
-        srv.await.unwrap();
-        assert_eq!(reqs_seen.load(Ordering::SeqCst), 1, "expired queued BeginCommit must never be sent to KiCad");
+        n.handle(json!({"id":4,"sock":path,"type":"kiapi.common.commands.Ping"}));
+        let expired = next(&mut r).await;
+        assert_eq!(expired, json!({"id":2,"ok":false,"error":"KiCad did not answer in 0.12 s (kiapi.common.commands.BeginCommit timed out during queue, request not sent)"}));
+        release.send(()).unwrap();
+        for id in [1, 3, 4] {
+            let reply = next(&mut r).await;
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["ok"], true);
+        }
+        n.handle(json!({"id":5,"op":"close","sock":path}));
+        assert_eq!(next(&mut r).await["id"], 5);
+        tokio::time::timeout(Duration::from_secs(5), srv).await.unwrap().unwrap();
     }
 }
