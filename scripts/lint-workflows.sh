@@ -5,7 +5,8 @@
 #   scripts/lint-workflows.sh           uses actionlint from PATH, or fetches the pinned release (sha256 checked) into a temp directory
 set -eu
 cd "$(dirname "$0")/.."
-FILES=".github/workflows/ci.yml .github/workflows/ci-hub.yml .github/workflows/testflight.yml .github/workflows/nightly.yml"
+FILES=".github/workflows/ci.yml .github/workflows/ci-hub.yml .github/workflows/testflight.yml .github/workflows/nightly.yml
+  .github/workflows/browser-e2e.yml"
 V=1.7.7; SHA=023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757   # actionlint_${V}_linux_amd64.tar.gz
 al=$(command -v actionlint 2>/dev/null || true)
 if [ -z "$al" ]; then

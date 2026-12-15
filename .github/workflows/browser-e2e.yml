@@ -29,9 +29,10 @@ on:
       - 'scripts/cef-runtime-files.sh'
       - 'scripts/cef-mac-helpers.sh'
       - '.github/workflows/browser-e2e.yml'
+# a new push to a pull request cancels its older run; a run for main is never cancelled (each main commit keeps its own result)
 concurrency:
-  group: browser-e2e-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: browser-e2e-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: never
@@ -116,6 +117,7 @@ jobs:
           f=; [ ${{ matrix.mode }} = cef ] && f="--features cef"
           e=${{ runner.os == 'Windows' && '.exe' || '' }}
           (cd native/host && cargo build --locked --bin backplane-hub) & a=$!
+          # shellcheck disable=SC2086  # $f is a flag and its value, or nothing
           (cd native/gpui && cargo build --locked $f) & b=$!
           (cd tools/browser && bun install --frozen-lockfile && bun build.ts "$PWD/../../dist/backplane-browser$e") & c=$!
           wait $a; ra=$?; wait $b; rb=$?; wait $c; rc=$?
@@ -146,7 +148,9 @@ jobs:
           run() { $PY test/browser/browser_e2e.py --client dist/backplane-gpui$e --hub dist/backplane-hub$e --helper dist/backplane-browser$e --out "$PWD/out/$1" --mode "$2" "${@:3}"; }
           if [ "${{ runner.os }}" = Linux ]; then
             Xvfb :91 -screen 0 1440x900x24 -nolisten tcp > out/xvfb.log 2>&1 & sleep 2
+            # shellcheck disable=SC2174  # one directory is made, and it is the one the mode is for
             mkdir -p -m 700 /tmp/bp-run; printf 'new_window none\ndefault_border none\n' > /tmp/i3.conf; XDG_RUNTIME_DIR=/tmp/bp-run DISPLAY=:91 i3 -c /tmp/i3.conf > out/i3.log 2>&1 & sleep 1
+            # shellcheck disable=SC2155,SC2012  # the image's own lavapipe manifest, one plain file name
             export DISPLAY=:91 VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1) LP_NUM_THREADS=2
           fi
           [ ${{ matrix.mode }} = cef ] && [ "${{ runner.os }}" != Linux ] && export BACKPLANE_CEF_NO_GPU=1   # no GPU on the runner: software compositing

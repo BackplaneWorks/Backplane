@@ -138,6 +138,28 @@ if yaml is not None:
                     errors.append(f"{name}: job {jname}: only ci.yml and ci-hub.yml route with scripts/ci-plan.py")
                 elif not any(re.fullmatch(r, flat) for r in ROUTED):
                     errors.append(f"{name}: job {jname}: runs-on is not one of the routed forms: {flat}")
+    # 6. A run for main is never cancelled by the next push: a workflow a push starts cancels for pull requests only (or not at all)
+    for name, doc in docs.items():
+        conc = doc.get("concurrency")
+        if "push" in events(doc) and isinstance(conc, dict) and conc.get("cancel-in-progress") is True:
+            errors.append(f"{name}: a push starts this workflow, and cancel-in-progress: true would cancel a run for main; cancel for pull requests only")
+    # 7. The hub's tests: GitHub's machines take the archive and the shards and are never routed; ours take the one job that builds and tests in place
+    hub = (docs.get("ci-hub.yml") or {}).get("jobs") or {}
+    for jname in ("build", "test"):
+        job = hub.get(jname) or {}
+        if str(job.get("if", "")).strip() != "inputs.runner == ''" or job.get("runs-on") != "${{ inputs.os }}":
+            errors.append(f"ci-hub.yml: job {jname} is the GitHub-hosted path: if inputs.runner == '' and runs-on inputs.os")
+    local = hub.get("local") or {}
+    if str(local.get("if", "")).strip() != "inputs.runner != ''":
+        errors.append("ci-hub.yml: job local is our machines' path: if inputs.runner != ''")
+    if any("artifact" in str(s.get("uses", "")) for s in local.get("steps") or []):
+        errors.append("ci-hub.yml: job local builds and tests in place; it uploads and downloads nothing")
+    # 8. TestFlight: the app's tests run before the archive, so a broken tree spends no build number
+    runs = [str(s.get("run", "")) for j in ((docs.get("testflight.yml") or {}).get("jobs") or {}).values() for s in j.get("steps") or []]
+    tests = [i for i, r in enumerate(runs) if "scripts/mobile/ios-unit-tests.sh" in r]
+    arch = [i for i, r in enumerate(runs) if "scripts/ios-archive.sh" in r]
+    if not tests or not arch or tests[0] > arch[0]:
+        errors.append("testflight.yml: scripts/mobile/ios-unit-tests.sh must run before scripts/ios-archive.sh")
     for name in OURS_ONLY:
         doc = docs.get(name)
         if doc is None:

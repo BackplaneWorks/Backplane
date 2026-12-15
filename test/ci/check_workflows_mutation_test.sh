@@ -40,4 +40,12 @@ mut testflight.yml 's.replace("github.repository == \x27BackplaneWorks/Backplane
 # pull_request_target anywhere; the reusable hub workflow given a trigger of its own
 mut ci.yml 's.replace("  pull_request:", "  pull_request_target:", 1)'
 mut ci-hub.yml 's.replace("  workflow_call:", "  pull_request:\n  workflow_call:", 1)'
+# a run for main cancelled by the next push
+mut browser-e2e.yml 's.replace("cancel-in-progress: ${{ github.event_name == \x27pull_request\x27 }}", "cancel-in-progress: true")'
+# the hub's tests: an archive job on our machine, the in-place job without its condition, an upload from it
+mut ci-hub.yml 's.replace("    if: inputs.runner == \x27\x27\n", "", 1)'
+mut ci-hub.yml 's.replace("    if: inputs.runner != \x27\x27\n", "")'
+mut ci-hub.yml 's.replace("      - name: build and test\n", "      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n      - name: build and test\n")'
+# TestFlight archiving before the app's tests ran
+mut testflight.yml 's.replace("lockf -k /tmp/bp-mac-heavy.lockf sh scripts/mobile/ios-unit-tests.sh", "true")'
 echo "check_workflows_mutation_test: ok ($n broken copies, each caught)"
