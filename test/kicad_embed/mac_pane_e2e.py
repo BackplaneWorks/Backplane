@@ -47,8 +47,27 @@ if DRIVER == 'quartz':
         return out
 
     def key(code, flags=0):
-        for down in (True, False):
-            e = Quartz.CGEventCreateKeyboardEvent(None, code, down); Quartz.CGEventSetFlags(e, flags); Quartz.CGEventPost(Quartz.kCGHIDEventTap, e); time.sleep(0.03)
+        def post(k, down, mask):
+            e = Quartz.CGEventCreateKeyboardEvent(None, k, down)
+            Quartz.CGEventSetFlags(e, mask)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
+            time.sleep(0.03)
+
+        # KiCad's View Preset Switcher waits for Control to come up. Flags on Tab alone
+        # leave it open across the full-screen and pop-out checks.
+        mods = [(bit, k) for bit, k in ((CTRL, 59), (SHIFT, 56)) if code == K_TAB and flags & bit]
+        held = 0
+        try:
+            for bit, k in mods:
+                held |= bit
+                post(k, True, held)
+            post(code, True, flags)
+            post(code, False, flags)
+        finally:
+            for bit, k in reversed(mods):
+                if held & bit:
+                    held &= ~bit
+                    post(k, False, held)
 
     def click(x, y, button='left'):
         down, up, b = (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft) if button == 'left' else (Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight)
@@ -2541,9 +2560,9 @@ try:
     RES['edit_to_canvas_keys_s'] = took
     check(took is not None, f'typing with no click reaches the canvas after Edit ({took} s after the frame showed)')
     # ---- Cmd+K in KiCad reaches Backplane ----
-    k0 = client_log().count('"kicad_key"')
+    k0 = client_log().count('"kicad_key":"cmd-k"')
     key(K_K, CMD)
-    got = wait_for(lambda: client_log().count('"kicad_key"') > k0, 5)
+    got = wait_for(lambda: client_log().count('"kicad_key":"cmd-k"') > k0, 5)
     check(bool(got), 'Cmd+K pressed in KiCad reaches Backplane (the client takes the reserved chord)')
     time.sleep(1); shot('02-cmd-k')
     check(bool(wait_for(lambda: active(client.pid), 3)), 'with the palette open, Backplane has the keyboard')
@@ -2619,7 +2638,10 @@ try:
     key(K_TAB, CTRL)
     check(bool(wait_for(lambda: hub_log().count('FK_SCH') > s0, 10)), 'Ctrl+Tab pressed in KiCad goes to the next editor tab (the schematic)')
     time.sleep(2); shot('02b-ctrl-tab')
+    pcb_shown = '"type":"ET_FRAME_SHOWN","frame":{"kind":"FK_PCB"'
+    b0 = hub_log().count(pcb_shown)
     key(K_TAB, CTRL | SHIFT); time.sleep(3)
+    check(bool(wait_for(lambda: hub_log().count(pcb_shown) > b0, 10)), 'Ctrl+Shift+Tab returns to the board editor')
     f = kicad_frame() or f
     # ---- full screen: hidden, then back over the pane ----
     win_full(client.pid, True)

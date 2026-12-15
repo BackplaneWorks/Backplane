@@ -663,6 +663,12 @@ pub fn order_plan(stack: &[Who]) -> OrderPlan {
     if between.iter().any(|w| *w == Who::Other) { return OrderPlan::AskKicad }
     if f < u { if between.iter().all(|w| *w == Who::Kicad) { OrderPlan::Above } else { OrderPlan::AskKicad } } else { OrderPlan::OursBelow }
 }
+/// A focused ShowFrame before the first visible host push can activate an app with no key
+/// window. Keep the request pending until WindowServer sees this editor and its host together.
+#[cfg(any(test, target_os = "macos"))]
+fn mac_wait_for_editor(first: bool, requested: bool, show: Option<u64>, on_screen: Option<u64>) -> bool {
+    first && requested && show.is_some() && show != on_screen
+}
 /// macOS: whether a re-order of ours also asks KiCad to order its frame above our window (`raise` in editor.kicad.host). KiCad's own
 /// order only counts while KiCad is the active app: an inactive app's window is not let in front of the active app's key window, and a
 /// frame ordered "above" ours then lands behind it, after our own order had already put it right. So: while KiCad is active, both (as
@@ -796,7 +802,7 @@ pub struct KicadPane {
     mac_raise: RaiseState, mac_buried: bool, mac_watching: bool,
     /// macOS: until when the watch looks every frame's time (a push, a re-order, an activation or a press of ours just happened), and
     /// what was last seen, to tell a change (our window key, the frame on show)
-    mac_hot: Option<std::time::Instant>, mac_seen: (bool, Option<u64>), mac_pressed: bool, mac_press: Option<u64>, mac_looked: Option<std::time::Instant>,
+    mac_hot: Option<std::time::Instant>, mac_seen: (bool, Option<u64>), mac_on_screen: Option<u64>, mac_pressed: bool, mac_press: Option<u64>, mac_looked: Option<std::time::Instant>,
     /// the .kicad_pro the hub resolved this pane's project to (its attach reply), "" until then
     pub bound: String,
     /// Relative board/project hint within a remote mirror (empty for local projects).
@@ -1246,7 +1252,7 @@ impl KicadPane {
             last = std::time::Instant::now();
             let _ = drained_tx.try_send(());
         } }).detach();
-        KicadPane { born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
+        KicadPane { born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_on_screen: None, mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
             focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), was_dialog: false, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
@@ -1361,7 +1367,7 @@ impl KicadPane {
         let closed = closed_frame(&self.info, &info, self.wanted_kind()).filter(|_| self.prewarm.placed.is_some() || self.shown_once || self.placed.as_ref().is_some_and(|p| p.1.is_some())).map(|k| { let next = after_close(&k, frame_for(&self.open), &info); (k, next) });
         let kicad_closed = person_closed_kicad(&self.info, &info);
         let was_tab = self.tab(); let mut cause = String::from("hub info"); // i18n-ok: a debug log cause (BACKPLANE_KICAD_DEBUG)
-        if info["pid"] != self.info["pid"] { self.ever_shown.clear(); self.shown_once = false; }
+        if info["pid"] != self.info["pid"] { self.ever_shown.clear(); self.shown_once = false; self.mac_on_screen = None; }
         // shown once, or realized (bp.9: KiCad says the client may map it itself, e.g. a pre-warmed editor): the client's to map
         for f in info["frames"].as_array().into_iter().flatten().filter(|f| f["shown"] == true || f["realized"] == true) { if let Some(x) = f["xid"].as_u64() { if !self.ever_shown.contains(&x) { self.ever_shown.push(x); } } }
         // KiCad became ready (a launch, a restart): it is told Backplane's theme again
@@ -2150,6 +2156,11 @@ impl KicadPane {
             let px = |b: &Bounds<Pixels>| (f32::from(b.size.width), f32::from(b.size.height));
             self.mac_covered = after.as_ref().is_some_and(|(e, o)| covers_pane(px(e), &o.iter().map(px).collect::<Vec<_>>()));
             if self.mac_host(at, at.is_some(), show) { cx.notify(); }
+            // Leave placement pending. The order watch wakes us on the first sight of the frame.
+            if mac_wait_for_editor(!self.shown_once, self.want_keys, show, self.mac_on_screen) { return }
+            if !self.shown_once && self.want_keys && show.is_some() && !nc::host_key(self.toplevel) && !nc::has_focus(c) {
+                self.want_keys = false;
+            }
         }
         // bp.9 local map: the frames shown once are the client's to map and unmap, the switch with no round trip (KiCad follows the map state)
         let local = self.info["mode"] == "fork" && self.info["local_map"] == true;
@@ -2332,8 +2343,10 @@ impl KicadPane {
         // our window became key or stopped being it, or another frame is on show: orders follow from both sides
         let seen = (nc::host_key(self.toplevel), show);
         if seen != self.mac_seen { self.mac_seen = seen; self.mac_heat(); }
-        let (true, Some(f)) = (visible, show) else { self.mac_raise = RaiseState::default(); self.mac_buried = false; return was };
+        let (true, Some(f)) = (visible, show) else { self.mac_on_screen = None; self.mac_raise = RaiseState::default(); self.mac_buried = false; return was };
         let plan = order_plan(&nc::stack(self.toplevel, f));
+        let waiting = mac_wait_for_editor(!self.shown_once, self.want_keys, show, self.mac_on_screen);
+        self.mac_on_screen = (plan != OrderPlan::Idle).then_some(f);
         // what the order rule found, each time it changes (BACKPLANE_KICAD_DEBUG): a frame on show that never reaches the screen is Idle here
         if std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some() && format!("{plan:?}") != self.mac_plan_said {
             self.mac_plan_said = format!("{plan:?}");
@@ -2362,7 +2375,7 @@ impl KicadPane {
             RaiseStep::Verified(n) => eprintln!("GPUI_LOG {}", json!({"kicad_mac_order_verified": {"tries": n, "by": by, "was_said": was, "stack": nc::stacking(self.toplevel, f), "at_ms": crate::screens::kcomment::epoch_ms() as u64}})),
             RaiseStep::Above | RaiseStep::Holding | RaiseStep::Idle => {}
         }
-        was != self.mac_buried
+        was != self.mac_buried || (waiting && self.mac_on_screen.is_some())
     }
     /// macOS: the watch's own look at the order, between gpui's frames (KiCad orders its windows when it handles a push, takes or loses
     /// the keyboard or shows a frame: none of it draws a frame of ours). Answers when to look again, in ms.
@@ -3251,6 +3264,19 @@ mod tests {
         }
         assert_eq!(raise_step(false, true, &mut st, &mut buried, t), RaiseStep::Retry(n + 1));
         assert!(buried, "flapping past the bound is said");
+    }
+    #[test] fn first_edit_waits_for_the_mac_window() {
+        use super::{mac_wait_for_editor, order_plan, OrderPlan, Who::*};
+        let frame = Some(34);
+        let seen = |stack: &[super::Who]| (order_plan(stack) != OrderPlan::Idle).then_some(34);
+        assert!(mac_wait_for_editor(true, true, frame, seen(&[Ours])));
+        assert!(mac_wait_for_editor(true, true, frame, seen(&[Frame])));
+        assert!(mac_wait_for_editor(true, true, frame, Some(49)));
+        assert!(!mac_wait_for_editor(true, true, frame, seen(&[Frame, Ours])));
+        assert!(!mac_wait_for_editor(true, true, frame, seen(&[Ours, Frame])));
+        assert!(!mac_wait_for_editor(true, false, frame, None)); // cancelled or automatic open
+        assert!(!mac_wait_for_editor(false, true, frame, None)); // subsequent tab switch
+        assert!(!mac_wait_for_editor(true, true, None, None));
     }
     /// THE RULE: the client orders its own window only, and never over or under another app's.
     #[test] fn the_client_orders_only_its_own_window_and_never_past_another_apps() {
