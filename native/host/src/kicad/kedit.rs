@@ -12,6 +12,8 @@ use serde_json::{json, Map, Value};
 use std::{future::Future, pin::Pin};
 pub mod batch;
 
+pub mod attrs;
+
 const C: &str = "kiapi.common.commands.";
 const B: &str = "kiapi.board.commands.";
 const S: &str = "kiapi.schematic.commands.";
@@ -567,7 +569,10 @@ pub fn row(kind: &str, raw: &Value, with_fields: bool) -> Value {
         "junction" | "no_connect" => json!({"id": id, "at": xy(&raw["position"])}),
         _ => return raw.clone(),
     };
-    if with_fields && matches!(kind, "footprint" | "symbol") { r["fields"] = fields_of(kind, raw); }
+    if matches!(kind, "footprint" | "symbol") {
+        attrs::enrich_item_attrs(kind, raw, &mut r);
+        if with_fields { r["fields"] = fields_of(kind, raw); }
+    }
     r
 }
 /// A footprint's pads as rows: where a track may land.
@@ -579,6 +584,7 @@ pub fn pad_rows(fp: &Value) -> Vec<Value> {
             let mut row = json!({"id": p["id"]["value"].as_str().unwrap_or(""), "ref": r, "pad": p["number"].as_str().unwrap_or(""), "net": p["net"]["name"].as_str().unwrap_or(""), "at": xy(&p["position"]), "pin": p["symbol_pin"]["name"].as_str().unwrap_or("")});
             // its copper: size, turn and side (what a hand-placed track must clear), so the board file is not read for them
             if c["size"].is_object() { row["size"] = json!([mm(&c["size"]["x_nm"]), mm(&c["size"]["y_nm"])]); row["rot"] = json!(st["angle"]["value_degrees"].as_f64().unwrap_or(0.0)); row["layer"] = json!(layer) }
+            attrs::enrich_pad_row(p, &mut row);
             row }).collect()
 }
 
@@ -612,7 +618,10 @@ pub fn matches(sel: &Value, row: &Value) -> bool {
             } }
         "id" => same(want, &row["id"]),
         "layer" if want.as_str().is_some_and(|l| l.starts_with("BL_")) => same(&json!(layer_name(want.as_str().unwrap())), &row["layer"]),
-        _ => row.get(k).is_some_and(|got| same(want, got)),
+        _ => match row.get(k) {
+            Some(got) => same(want, got),
+            None => attrs::default_attr_value(row, k).is_some_and(|d| same(want, &json!(d))),
+        },
     })
 }
 
@@ -724,6 +733,7 @@ pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> 
             ("symbol", "fields") => for (name, t) in v.as_object().ok_or("fields is {name: text}")? { sym_field(raw, name, t.as_str().ok_or("a field's value is text")?) },
             ("symbol", "footprint") => sym_field(raw, "Footprint", &s()?),
             ("label", "text") => raw["text"]["text"] = json!(s()?),
+            _ if attrs::apply_item_attr(kind, raw, k, v)? => {}
             _ => return Err(format!("{kind} has no settable `{k}` (its row's keys, or raw: {{...}} merged into KiCad's own item)")),
         }
     }
@@ -779,6 +789,7 @@ fn build_for(item: &Value, board: bool) -> Result<Vec<Value>, String> {
             let mut fs: Vec<Value> = v["fields"].as_object().into_iter().flatten().map(|(n, t)| sch_field(n, t.as_str().unwrap_or(""), &s)).collect();
             if let Some(f) = v["footprint"].as_str() { fs.retain(|x| x["name"] != "Footprint"); fs.push(sch_field("Footprint", f, &s)) }
             if !fs.is_empty() { s["user_fields"] = json!(fs) }
+            attrs::apply_symbol_attrs_from_spec(&mut s, v)?;
             vec![s] }
         "zone" => {
             let pts = v["outline"].as_array().ok_or("zone.outline is [[x, y], ...] in mm (at least 3 points)")?;
@@ -913,6 +924,7 @@ pub fn placed(template: &Value, v: &Value) -> Value {
     if let Some(x) = v["value"].as_str() { s["value_field"]["text"]["text"] = json!(x) }
     for (n, t) in v["fields"].as_object().into_iter().flatten() { sym_field(&mut s, n, t.as_str().unwrap_or("")) }
     if let Some(f) = v["footprint"].as_str() { sym_field(&mut s, "Footprint", f) }
+    let _ = attrs::apply_symbol_attrs_from_spec(&mut s, v);
     s
 }
 
@@ -1995,12 +2007,33 @@ impl Run<'_> {
             "place_footprint" => for it in match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } {
                 match it["ref"].as_str().or(it["reference"].as_str()) { Some(r) if !r.is_empty() => self.touched.push(r.to_string()), _ => self.touch_all = true }
             },
-            v @ ("move" | "set" | "flip") => match &op[v] { Value::String(r) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true },
+            v @ ("move" | "set" | "flip") => {
+                if v == "set" {
+                    if let Ok(Some(psel)) = attrs::pad_selector(&op[v], self.board) {
+                        match attrs::pad_touched_refs(&psel) { Some(rs) => self.touched.extend(rs), None => self.touch_all = true }
+                    } else if let Ok(Some(fop)) = attrs::extract_field_op(v, op, self.board) {
+                        match &fop.parent_sel["ref"] { Value::String(r) if !r.contains(['*', '?']) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true }
+                    } else {
+                        match &op[v] { Value::String(r) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true }
+                    }
+                } else if v == "move" {
+                    if let Ok(Some(fop)) = attrs::extract_field_op(v, op, self.board) {
+                        match &fop.parent_sel["ref"] { Value::String(r) if !r.contains(['*', '?']) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true }
+                    } else {
+                        match &op[v] { Value::String(r) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true }
+                    }
+                } else {
+                    match &op[v] { Value::String(r) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true }
+                }
+            }
             "add" => for it in match &op["add"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } { match it["track"]["net"].as_str().or(it["via"]["net"].as_str()).or(it["symbol"]["ref"].as_str()) { Some(n) if !n.is_empty() => self.touched.push(n.to_string()), _ => self.touch_all = true } },
             _ => self.touch_all = true }
         match verb(op) {
             "find" => {
-                let sel = if let Some(k) = op["find"].as_str() { json!({"kind": k}) } else { selector(&op["find"], self.board) }; let kind = sel["kind"].as_str().unwrap_or("").to_string(); let limit = sel["limit"].as_u64().map_or(ROWS, |n| n as usize);
+                let sel = if let Ok(Some(psel)) = attrs::pad_selector(&op["find"], self.board) { psel }
+                    else if let Some(k) = op["find"].as_str() { json!({"kind": k}) }
+                    else { selector(&op["find"], self.board) };
+                let kind = sel["kind"].as_str().unwrap_or("").to_string(); let limit = sel["limit"].as_u64().map_or(ROWS, |n| n as usize);
                 if kind == "net" { let r = self.c.call(&format!("{B}GetNets"), json!({"board": self.doc})).await?;
                     let names: Vec<&str> = r["nets"].as_array().into_iter().flatten().filter_map(|n| n["name"].as_str()).filter(|n| !n.is_empty() && sel["name"].as_str().map_or(true, |p| glob(p, n))).collect();
                     let total = names.len();
@@ -2013,7 +2046,7 @@ impl Run<'_> {
                 self.settle(i).await?;
                 let wf = sel["fields"].as_bool().unwrap_or(false);
                 let rows: Vec<Value> = if kind == "pad" { let fsel = json!({"kind": "footprint", "ref": sel["ref"].clone()}); let fps = if sel["ref"].is_null() { self.items("footprint").await? } else { self.pick(&fsel).await? };
-                        fps.iter().flat_map(|(f, _)| pad_rows(f)).filter(|r| matches(&sel, r)).collect() }
+                        fps.iter().flat_map(|(f, _)| pad_rows(f)).filter(|r| attrs::pad_matches(&sel, r)).collect() }
                     else if sel["raw"].as_bool().unwrap_or(false) { self.pick(&sel).await?.into_iter().map(|(raw, _)| raw).collect() }
                     else { self.pick(&sel).await?.iter().map(|(raw, _)| row(&kind, raw, wf)).collect() };
                 let n = rows.len(); let (mut kept, mut size) = (vec![], 0usize);
@@ -2026,6 +2059,75 @@ impl Run<'_> {
                 Ok(out)
             }
             v @ ("move" | "set" | "flip") => {
+                // P2-5: addressable schematic/footprint field placement (`set`/`move` with `field`)
+                if let Some(fop) = attrs::extract_field_op(v, op, self.board)? {
+                    if self.commit.is_some() { self.settle(i).await?; }
+                    let kind = fop.parent_sel["kind"].as_str().unwrap_or(if self.board { "footprint" } else { "symbol" }).to_string();
+                    let picked = self.pick(&fop.parent_sel).await?;
+                    if picked.is_empty() { return Err(format!("nothing matches {}", fop.parent_sel)) }
+                    if let Some(want) = fop.parent_sel["ref"].as_array() {
+                        for w in want.iter().filter_map(Value::as_str).filter(|w| !w.contains(['*', '?'])) {
+                            if !picked.iter().any(|(r, _)| row(&kind, r, false)["ref"] == json!(w)) { return Err(format!("no {kind} `{w}`")) }
+                        }
+                    }
+                    let mut ups = vec![];
+                    let mut field_rows = vec![];
+                    for (mut raw, sheet) in picked {
+                        let res = attrs::apply_field_op(&kind, &mut raw, &fop)?;
+                        if kind == "symbol" {
+                            let r = text2(&raw["reference_field"]).to_string();
+                            self.planned.remove(&r);
+                            self.expect.extend(res.expect);
+                        }
+                        field_rows.extend(res.rows);
+                        ups.push((raw, sheet, res.body));
+                    }
+                    let before = self.deferred;
+                    let _ = self.update(&kind, ups).await?;
+                    let n = field_rows.len();
+                    let shown = if n <= SHOWN { json!(field_rows) } else { json!(n) };
+                    return Ok(if self.deferred > before { json!({"updated": shown, "deferred": self.deferred - before}) } else { json!({"updated": shown}) });
+                }
+                // P1-3: first-class `set` for board `pad` items (updates owning footprint definition + IPC readback)
+                if v == "set" {
+                    if let Some(psel) = attrs::pad_selector(&op[v], self.board)? {
+                        let with: Map<String, Value> = op.as_object().map(|o| o.iter().filter(|(k, _)| k.as_str() != "set").map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
+                        if with.is_empty() { return Err("set pad takes size, shape, teardrop, mask_margin, paste_margin, net, ...".into()) }
+                        let with_val = Value::Object(with);
+                        if self.commit.is_some() { self.settle(i).await?; }
+                        let fps = if psel.get("ref").is_some_and(|r| !r.is_null()) {
+                            let fsel = json!({"kind": "footprint", "ref": psel["ref"].clone()});
+                            self.pick(&fsel).await?
+                        } else {
+                            self.items("footprint").await?
+                        };
+                        let (mod_fps, expected_pads) = attrs::apply_pads_on_footprints(fps, &psel, &with_val)?;
+                        self.refill_all = true;
+                        let before = self.deferred;
+                        self.begin().await?;
+                        let mut by: Vec<(Value, Vec<Value>)> = vec![];
+                        for (raw, sheet) in mod_fps {
+                            let it = slim("footprint", raw, true);
+                            match by.iter_mut().find(|(s, _)| *s == sheet) { Some((_, v)) => v.push(it), None => by.push((sheet, vec![it])) }
+                        }
+                        let mut returned_items = vec![];
+                        for (sheet, its) in by {
+                            let r = self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(&sheet), "items": its})).await?;
+                            if let Some(bad) = status_bad(&r, "updated_items") { return Err(bad) }
+                            for entry in r["updated_items"].as_array().into_iter().flatten() {
+                                if entry["status"]["code"] == "ISC_DEFERRED" { self.deferred += 1; }
+                                returned_items.push(entry.clone());
+                            }
+                        }
+                        let (actual_pads, warnings) = attrs::extract_pad_readback(&returned_items, &expected_pads, &with_val);
+                        let n = actual_pads.len();
+                        let shown = if n <= SHOWN { json!(actual_pads) } else { json!(n) };
+                        let mut out = json!({"updated": shown});
+                        if self.deferred > before { out["deferred"] = json!(self.deferred - before); }
+                        if !warnings.is_empty() { out["warnings"] = json!(warnings); }
+                        return Ok(out);
+                    }
+                }
                 let sel = selector(&op[v], self.board); let kind = sel["kind"].as_str().unwrap_or("").to_string();
                 let side = v == "set" && kind == "footprint" && (op.get("layer").is_some() || op.get("side").is_some());
                 let target = if v == "flip" || side {
