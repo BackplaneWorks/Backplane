@@ -6476,3 +6476,6 @@ gpui.plot.ctx.reroute.net = Pedir a la IA reenrutar {net}…
 gpui.plot.ctx.send.region = Enviar área visible al chat…
 gpui.plot.ctx.copy.info = Copiar ubicación e info
 gpui.kicad.unattached = KiCad se inició, pero su ventana no pudo acoplarse a este panel (el hub y Backplane pueden ejecutarse en distintos escritorios o niveles de privilegio de Windows). Abre KiCad como aplicación separada o reinicia Backplane normalmente.
+gpui.usage.insights = Análisis de consumo
+gpui.usage.guardrails = Límites
+gpui.usage.guardrails.tip = Abre Ajustes > Uso para configurar límites de cuota, presupuestos por tarea y esfuerzo por defecto de subagentes

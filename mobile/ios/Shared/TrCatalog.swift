@@ -6316,6 +6316,9 @@ gpui.plot.ctx.reroute.net	Ask AI to reroute {net}…	AIに {net} の再配線を
 gpui.plot.ctx.send.region	Send visible area to chat…	表示範囲をチャットに送る…	Enviar área visible al chat…
 gpui.plot.ctx.copy.info	Copy location & info	位置と情報をコピー	Copiar ubicación e info
 gpui.kicad.unattached	KiCad started, but its window could not attach into this pane (the hub and Backplane may be running on different Windows desktops or privilege levels). Open KiCad as a separate app, or restart Backplane normally.	KiCad は起動しましたが、ウィンドウをこのペインに組み込めませんでした（ハブと Backplane が異なる Windows デスクトップまたは権限レベルで実行されている可能性があります）。KiCad を別アプリとして開くか、Backplane を通常どおり再起動してください。	KiCad se inició, pero su ventana no pudo acoplarse a este panel (el hub y Backplane pueden ejecutarse en distintos escritorios o niveles de privilegio de Windows). Abre KiCad como aplicación separada o reinicia Backplane normalmente.
+gpui.usage.insights	Spend insights	消費インサイト	Análisis de consumo
+gpui.usage.guardrails	Guardrails	ガードレール	Límites
+gpui.usage.guardrails.tip	Open Settings > Usage to set small-plan quota stops, task budgets, and default subagent effort	設定 > 使用量を開いて小規模プラン向けクォータ停止・タスク予算・サブエージェント既定思考量を設定します	Abre Ajustes > Uso para configurar límites de cuota, presupuestos por tarea y esfuerzo por defecto de subagentes
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

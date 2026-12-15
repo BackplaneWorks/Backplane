@@ -6499,3 +6499,6 @@ gpui.plot.ctx.reroute.net = AIに {net} の再配線を依頼…
 gpui.plot.ctx.send.region = 表示範囲をチャットに送る…
 gpui.plot.ctx.copy.info = 位置と情報をコピー
 gpui.kicad.unattached = KiCad は起動しましたが、ウィンドウをこのペインに組み込めませんでした（ハブと Backplane が異なる Windows デスクトップまたは権限レベルで実行されている可能性があります）。KiCad を別アプリとして開くか、Backplane を通常どおり再起動してください。
+gpui.usage.insights = 消費インサイト
+gpui.usage.guardrails = ガードレール
+gpui.usage.guardrails.tip = 設定 > 使用量を開いて小規模プラン向けクォータ停止・タスク予算・サブエージェント既定思考量を設定します
