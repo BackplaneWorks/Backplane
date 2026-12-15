@@ -1481,6 +1481,31 @@ pub fn ensure_view(pv: &mut PlotView, frame: &Frame, w: f32, h: f32) -> Option<V
     pv.view
 }
 
+impl PlotView {
+    pub fn accepts_probe_reply(&self) -> bool {
+        // Only the first separator divides the plot key from the probe. A part's
+        // g=<source><separator><group> may itself end in an empty group.
+        self.picked.is_some() || self.probe_at.split_once('\u{1}').is_some_and(|(_, probe)| !probe.is_empty())
+    }
+}
+
+#[test]
+fn cross_probe_keeps_a_part_with_an_empty_group_and_rejects_a_cleared_selection() {
+    let mut pane = PlotView::default();
+    assert!(!pane.accepts_probe_reply());
+    let mut card = super::plot::card("text;ref=R1;value=1.5K").unwrap();
+    card.src = "0|/project|".into();
+    let tag = |text: &str| format!("1|/project|\u{1}{text}");
+    pane.probe_at = tag(&card_text(&card));
+    assert!(pane.probe_at.ends_with('\u{1}'));
+    assert!(pane.accepts_probe_reply());
+    card.g = "connection".into();
+    pane.probe_at = tag(&card_text(&card));
+    assert!(pane.accepts_probe_reply());
+    pane.probe_at = tag("");
+    assert!(!pane.accepts_probe_reply());
+}
+
 /// A card as the hub's info text again ("title;k=v;..."), what the hub keeps as the probe.
 pub fn card_text(card: &super::plot::Card) -> String {
     std::iter::once(card.title.replace(';', ",")).chain(card.rows.iter().map(|(k, v)| if v.is_empty() { k.replace(';', ",") } else { format!("{}={}", k.replace(';', ","), v.replace(';', ",")) }))
