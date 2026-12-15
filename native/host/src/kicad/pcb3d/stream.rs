@@ -194,7 +194,7 @@ pub struct Use { pub path: PathBuf, pub refs: Vec<String>, pub at: Vec<[f32; 12]
 /// for that reason, not because its model failed to convert.
 pub struct Plan { pub uses: Vec<Use>, pub boxes: Vec<(String, [f32; 12])>, pub of: u32, pub unresolved: Vec<String> }
 
-/// The box a part with no model is drawn as: its courtyard's (else its fab outline's) extent on the board, this tall.
+/// The box a part with no model is drawn as: its physical fab outline's (else courtyard's) extent on the board, this tall.
 pub const BOX_HIGH: f64 = 1.0;
 fn extent(shapes: &[Shape]) -> Option<(P2, P2)> {
     let mut lo = P2::new(f64::MAX, f64::MAX); let mut hi = P2::new(f64::MIN, f64::MIN);
@@ -209,38 +209,75 @@ fn extent(shapes: &[Shape]) -> Option<(P2, P2)> {
     (hi.x > lo.x && hi.y > lo.y).then_some((lo, hi))
 }
 /// The unit box's instance for a footprint: the box model is the cube of 0..1000 integers, so its instance scales it to the extent.
+/// Prefers `fp.fab` (actual physical body outline) over `fp.courtyard` (keepout margin) so fallback packages sit cleanly on their pads,
+/// while clamping against `fp.courtyard` so stray/oversized fab strokes can never produce a giant block.
 fn box_at(fp: &Footprint, seat: (f64, f64)) -> Option<[f32; 12]> {
-    let (lo, hi) = extent(&fp.courtyard).or_else(|| extent(&fp.fab))?;
+    let fab = extent(&fp.fab);
+    let crt = extent(&fp.courtyard);
+    let (lo, hi) = match (fab, crt) {
+        (Some((fl, fh)), Some((cl, ch))) => {
+            let (fw, fhh) = (fh.x - fl.x, fh.y - fl.y);
+            let (cw, chh) = (ch.x - cl.x, ch.y - cl.y);
+            // Physical body outline must not significantly exceed the footprint courtyard.
+            if fw > cw * 1.15 || fhh > chh * 1.15 { (cl, ch) } else { (fl, fh) }
+        }
+        (Some(f), None) => f,
+        (None, Some(c)) => c,
+        (None, None) => return None,
+    };
     let h = BOX_HIGH.min((hi.x - lo.x).min(hi.y - lo.y).max(0.3));
     let (z0, dz) = if fp.side == Side::Bottom { (seat.1 - h, h) } else { (seat.0, h) };
     // integers 0..1000 to 10 um wire units: x' = lo.x*100 + x (hi-lo)*100/1000; the wire's y is the board's y
     let k = |a: f64| (a * 0.1) as f32;
     Some([k(hi.x - lo.x), 0.0, 0.0, (lo.x * 100.0) as f32, 0.0, k(hi.y - lo.y), 0.0, (lo.y * 100.0) as f32, 0.0, 0.0, k(dz), (z0 * 100.0) as f32])
 }
-/// The box model: a cube 0..1000 on each axis, grey.
+/// Whether a footprint with no `(model ...)` at all represents a real physical electronic component (IC, crystal, diode,
+/// transistor, passive) with an explicit `F.Fab`/`B.Fab` body outline — excluding test pads, fiducials, holes, copper features, and DNP.
+fn is_unmodeled_component(fp: &Footprint) -> bool {
+    if fp.dnp || fp.fab.is_empty() || fp.value.trim().is_empty() { return false }
+    let r = fp.reference.trim();
+    let alpha_len = r.bytes().take_while(|b| b.is_ascii_alphabetic()).count();
+    if alpha_len == 0 || alpha_len == r.len() { return false }
+    if !r[alpha_len..].bytes().next().is_some_and(|b| b.is_ascii_digit()) { return false }
+    let prefix = r[..alpha_len].to_ascii_uppercase();
+    matches!(prefix.as_str(), "U" | "IC" | "Y" | "X" | "XT" | "D" | "LED" | "Q" | "R" | "C" | "L" | "FB" | "F" | "SW" | "BT")
+}
+/// The box model: a cube 0..1000 on each axis, sleek two-tone dark matte IC epoxy so fallback bodies blend naturally on the PCB.
 pub fn box_model() -> (u32, Vec<u8>) {
     let (o, l) = (0, 1000);
     let v = |x: i32, y: i32, z: i32| [x * l + o, y * l + o, z * l + o];
-    let quad = |a: [i32; 3], b: [i32; 3], c: [i32; 3], d: [i32; 3]| [[a, b, c], [a, c, d]];
+    let quad = |a: [i32; 3], b: [i32; 3], c: [i32; 3], d: [i32; 3], col: u32| [([a, b, c], col), ([a, c, d], col)];
+    let (top_col, side_col) = (0x202328u32, 0x15171bu32);
     let faces = [
-        quad(v(0, 0, 0), v(0, 1, 0), v(1, 1, 0), v(1, 0, 0)), quad(v(0, 0, 1), v(1, 0, 1), v(1, 1, 1), v(0, 1, 1)),
-        quad(v(0, 0, 0), v(1, 0, 0), v(1, 0, 1), v(0, 0, 1)), quad(v(0, 1, 0), v(0, 1, 1), v(1, 1, 1), v(1, 1, 0)),
-        quad(v(0, 0, 0), v(0, 0, 1), v(0, 1, 1), v(0, 1, 0)), quad(v(1, 0, 0), v(1, 1, 0), v(1, 1, 1), v(1, 0, 1)),
+        quad(v(0, 0, 0), v(0, 1, 0), v(1, 1, 0), v(1, 0, 0), side_col),
+        quad(v(0, 0, 1), v(1, 0, 1), v(1, 1, 1), v(0, 1, 1), top_col),
+        quad(v(0, 0, 0), v(1, 0, 0), v(1, 0, 1), v(0, 0, 1), side_col),
+        quad(v(0, 1, 0), v(0, 1, 1), v(1, 1, 1), v(1, 1, 0), side_col),
+        quad(v(0, 0, 0), v(0, 0, 1), v(0, 1, 1), v(0, 1, 0), side_col),
+        quad(v(1, 0, 0), v(1, 1, 0), v(1, 1, 1), v(1, 0, 1), side_col),
     ];
-    encode(faces.iter().flatten().map(|t| ([t[0][0], t[0][1], t[0][2], t[1][0], t[1][1], t[1][2], t[2][0], t[2][1], t[2][2]], 0x2a2c30u32)))
+    encode(faces.iter().flatten().map(|(t, col)| ([t[0][0], t[0][1], t[0][2], t[1][0], t[1][1], t[1][2], t[2][0], t[2][1], t[2][2]], *col)))
 }
 /// The box model's id on the wire (a model's id starting `b` is a box).
 pub const BOX_ID: &str = "b000000000000001";
 
 /// Every footprint's models, grouped by the file they resolve to (`resolve`: a reference to a file, None when it is missing). A part
-/// whose every shown model is missing is a box; a part with no model at all is nothing.
+/// whose every shown model is missing is a box; a real physical component with no model entry at all and a fab outline also gets a
+/// compact fab-sized body so populated SMD pads are not left empty.
 pub fn plan(b: &Board, seat: (f64, f64), resolve: &dyn Fn(&str) -> Option<PathBuf>) -> Plan {
     let mut p = Plan::default();
     let mut at: std::collections::HashMap<PathBuf, usize> = Default::default();
     let mut memo: std::collections::HashMap<String, Option<PathBuf>> = Default::default();
     for fp in &b.footprints {
         let shown: Vec<&super::ModelRef> = fp.models.iter().filter(|m| !m.hide && !m.path.trim().is_empty()).collect();
-        if shown.is_empty() { continue }
+        if shown.is_empty() {
+            if fp.models.is_empty() && is_unmodeled_component(fp) {
+                if let Some(a) = box_at(fp, seat) {
+                    p.boxes.push((fp.reference.clone(), a)); p.of += 1;
+                }
+            }
+            continue
+        }
         let mut any = false;
         for m in shown {
             let Some(path) = memo.entry(m.path.clone()).or_insert_with(|| { let r = resolve(&m.path); if r.is_none() { p.unresolved.push(m.path.trim().to_string()) } r }).clone() else { continue };
@@ -464,6 +501,53 @@ mod tests {
         let a = p.boxes[0].1; let corner = |x: f64, y: f64, z: f64| std::array::from_fn::<f64, 3, _>(|r| a[4 * r] as f64 * x + a[4 * r + 1] as f64 * y + a[4 * r + 2] as f64 * z + a[4 * r + 3] as f64);
         assert!(near(corner(0.0, 0.0, 0.0), [2900.0, 950.0, -100.0]) && near(corner(1000.0, 1000.0, 1000.0), [3100.0, 1050.0, 0.0]), "{:?} {:?}", corner(0.0, 0.0, 0.0), corner(1000.0, 1000.0, 1000.0));
         let (n, d) = box_model(); assert_eq!(n, 12); assert!(d.len() >= 120);
+    }
+    #[test] fn fallback_box_prefers_fab_outline_and_populates_unmodeled_real_components() {
+        let mut b = Board::default();
+        // U1 has a smaller physical fab outline (2x1 mm) inside a larger courtyard (4x3 mm) and NO model entry.
+        let mut u1 = fp(10.0, 10.0, 0.0, Side::Top);
+        u1.reference = "U1".into();
+        u1.value = "MCP73832".into();
+        u1.courtyard = vec![Shape::Rect { c: P2::new(10.0, 10.0), w: 4.0, h: 3.0, rot: 0.0, r: 0.0, chamfer: 0.0, chamfer_corners: 0 }];
+        u1.fab = vec![Shape::Rect { c: P2::new(10.0, 10.0), w: 2.0, h: 1.0, rot: 0.0, r: 0.0, chamfer: 0.0, chamfer_corners: 0 }];
+        // Y1 crystal with no model entry
+        let mut y1 = u1.clone(); y1.reference = "Y1".into(); y1.value = "12MHz".into();
+        // DNP component and test point / polygon must NOT be boxed
+        let mut dnp = u1.clone(); dnp.reference = "U2".into(); dnp.dnp = true;
+        let mut tp = u1.clone(); tp.reference = "TP1".into(); tp.value = "GND".into();
+        let mut poly = u1.clone(); poly.reference = "POLY".into(); poly.value = "POLY".into();
+        b.footprints = vec![u1, y1, dnp, tp, poly];
+        let p = plan(&b, (1.6, 0.0), &|_: &str| None);
+        let refs: Vec<&str> = p.boxes.iter().map(|(r, _)| r.as_str()).collect();
+        assert_eq!(refs, vec!["U1", "Y1"]);
+        // U1's box uses the 2x1 mm fab outline (9..11, 9.5..10.5), NOT the 4x3 mm courtyard
+        let a = p.boxes[0].1;
+        let corner = |x: f64, y: f64, z: f64| std::array::from_fn::<f64, 3, _>(|r| a[4 * r] as f64 * x + a[4 * r + 1] as f64 * y + a[4 * r + 2] as f64 * z + a[4 * r + 3] as f64);
+        assert!(near(corner(0.0, 0.0, 0.0), [900.0, 950.0, 160.0]) && near(corner(1000.0, 1000.0, 1000.0), [1100.0, 1050.0, 260.0]));
+
+        // Oversized fab shapes (e.g. stray graphics larger than courtyard) fall back to the courtyard
+        let mut u_big = fp(20.0, 20.0, 0.0, Side::Top);
+        u_big.reference = "U9".into(); u_big.value = "IC".into();
+        u_big.courtyard = vec![Shape::Rect { c: P2::new(20.0, 20.0), w: 4.0, h: 4.0, rot: 0.0, r: 0.0, chamfer: 0.0, chamfer_corners: 0 }];
+        u_big.fab = vec![Shape::Rect { c: P2::new(20.0, 20.0), w: 25.0, h: 2.0, rot: 0.0, r: 0.0, chamfer: 0.0, chamfer_corners: 0 }];
+        let p2 = plan(&Board { footprints: vec![u_big], ..Board::default() }, (1.6, 0.0), &|_: &str| None);
+        let a2 = p2.boxes[0].1;
+        let c2 = |x: f64, y: f64, z: f64| std::array::from_fn::<f64, 3, _>(|r| a2[4 * r] as f64 * x + a2[4 * r + 1] as f64 * y + a2[4 * r + 2] as f64 * z + a2[4 * r + 3] as f64);
+        assert!(near(c2(0.0, 0.0, 0.0), [1800.0, 1800.0, 160.0]) && near(c2(1000.0, 1000.0, 1000.0), [2200.0, 2200.0, 260.0]));
+
+        // Parsing a real KiCad footprint whose Value/Datasheet text sits on B.Fab must NOT inflate fp.fab
+        let pcb = r#"(kicad_pcb (version 20240108)
+            (footprint "lib:QFN40" (layer "B.Cu") (at 50 50)
+                (property "Reference" "U6" (at 0 -4 0) (layer "B.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+                (property "Value" "PN7150B0HN_SUPER_LONG_VALUE_STRING_25MM" (at 0 0 0) (layer "B.Fab") (effects (font (size 1 1) (thickness 0.15))))
+                (property "Datasheet" "https://www.nxp.com/docs/en/data-sheet/PN7150.pdf" (at 0 0 0) (layer "B.Fab") (effects (font (size 1 1) (thickness 0.15))))
+                (fp_rect (start -3 -3) (end 3 3) (stroke (width 0.1)) (layer "B.Fab"))
+                (fp_rect (start -3.5 -3.5) (end 3.5 3.5) (stroke (width 0.05)) (layer "B.CrtYd"))
+            )
+        )"#;
+        let parsed = super::super::parse::board(pcb.as_bytes()).unwrap();
+        let (lo, hi) = extent(&parsed.footprints[0].fab).expect("geometric B.Fab rect kept");
+        assert!((hi.x - lo.x - 6.0).abs() < 0.05 && (hi.y - lo.y - 6.0).abs() < 0.05, "text must not inflate fab extent: {lo:?}..{hi:?}");
     }
     #[test] fn the_parts_say_how_far_they_are() {
         let mut u1 = fp(30.0, 10.0, 0.0, Side::Top); u1.models = vec![mr("gone.step")];
