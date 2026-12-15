@@ -2,7 +2,7 @@ use crate::{delta,wire};
 use anyhow::{ensure, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::{collections::{HashMap, VecDeque}, path::PathBuf, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, path::PathBuf, time::{Duration, SystemTime, UNIX_EPOCH}};
 use tokio::sync::mpsc::{self, Sender};
 use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 
@@ -133,35 +133,51 @@ fn refused(paired:bool,e:&anyhow::Error)->bool {
     paired&&matches!(e.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),Some(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status()==401)
 }
 fn unqualify(id:&str)->String {id.rsplit_once('|').map_or(id,|(_,id)|id).into()}
-fn millis()->u64 {SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64}
+fn millis()->u64 {SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64}
+fn parse_net_sleep_secs(err: &str) -> Option<f64> {
+    err.strip_prefix("net_sleep:")
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s >= 0.0)
+}
+fn insert_bounded<V>(map: &mut BTreeMap<u64, V>, cap: usize, key: u64, val: V) {
+    while map.len() >= cap { map.pop_first(); }
+    map.insert(key, val);
+}
+fn insert_bounded_set(set: &mut BTreeSet<u64>, cap: usize, key: u64) {
+    while set.len() >= cap { set.pop_first(); }
+    set.insert(key);
+}
 struct View {
     launcher:bool,
-    rpcs:HashMap<u64,&'static str>, asks:HashMap<u64,u64>,
+    rpcs:BTreeMap<u64,&'static str>, asks:BTreeMap<u64,u64>,
     hub:String, cid:String, greeting:Value, target:Value, session:Value,
     view_id:String, revision:u64, next:u64, pending:HashMap<u64,(u64,Value,String)>,
-    restored:Restore, saved:Option<Value>, drawn:bool, outgoing:HashMap<u64,bool>, rpc_names:HashMap<u64,String>, dirty:bool, controls:HashMap<u64,Control>, sent:HashMap<u64,std::time::Instant>, req_draft:HashMap<u64,String>, offered:HashMap<u64,String>, bases:delta::Bases,
+    restored:Restore, saved:Option<Value>, drawn:bool, outgoing:HashMap<u64,bool>, rpc_names:BTreeMap<u64,String>, dirty:bool, controls:HashMap<u64,Control>, sent:BTreeMap<u64,std::time::Instant>, req_draft:BTreeMap<u64,String>, offered:BTreeMap<u64,String>, bases:delta::Bases,
     /// The history page on its way (request id, cursor), and one waiting for the view's requests to settle: its picture must carry their session.
     paging:Option<(u64,String)>, want_page:Option<String>,
     /// The hub holds an older page for this view (a view.page with a cursor went out, the one back to the newest not yet): every request sent
     /// meanwhile is answered with that older page (session/actor.rs `page_at`). Those replies are never drawn as the thread's picture: a key typed
     /// while history was read drew the older page as the newest, cut the rows read above it and started the list over (Nov 11).
-    older_on:bool, older_reqs:std::collections::HashSet<u64>,
+    older_on:bool, older_reqs:BTreeSet<u64>,
     /// `view.action("send")` request ids in flight so a `STALE_VIEW` refusal never silently drops a send.
-    send_reqs:std::collections::HashSet<u64>,
+    send_reqs:BTreeSet<u64>,
 }
 /// This app's client id (`cid`, sent in every view request): one per process and hub, kept across reconnects. The hub maps it to the
 /// connection that holds a KiCad pane (`viewer.runtime.holder` is that connection's id; the hub logs "kicad embed: connection N is client
 /// <cid>"). For the e2e: the `hub_connected` log line at each (re)connect and the KiCad report's `cid`.
 static CID:std::sync::Mutex<String>=std::sync::Mutex::new(String::new());
-fn note_cid(c:String)->String{*CID.lock().unwrap()=c.clone();c}
-pub fn cid()->String{CID.lock().unwrap().clone()}
+fn note_cid(c:String)->String{*CID.lock().unwrap_or_else(|e|e.into_inner())=c.clone();c}
+pub fn cid()->String{CID.lock().unwrap_or_else(|e|e.into_inner()).clone()}
 #[derive(Default)] struct Control { next:u64, bytes:usize, parts:Vec<String>, done:bool }
 const MAX_CONTROLS:usize=4;const MAX_CONTROL_BYTES:usize=16*1024*1024;const MAX_CONTROL_PARTS:u64=4096;
 impl View {
     fn new(config:&Config)->Self {let mut v=Self::fresh(config);let reopen=crate::local::Local::load().default_view!="list"; let saved_view=crate::screens::place::take_view(); if let (true,Some((target,session)))=(reopen,saved_view){v.target=target;v.session=crate::screens::place::opened_session(&session,millis());v.restored=Restore::First;}v}
-    fn fresh(config:&Config)->Self {Self {launcher:config.launched,restored:Restore::None,saved:None,drawn:false,rpcs:HashMap::new(),asks:HashMap::new(),hub:crate::pairing::http_of(&config.hub),cid:note_cid(format!("gpui-{}-{}",std::process::id(),millis())),
+    fn fresh(config:&Config)->Self {Self {launcher:config.launched,restored:Restore::None,saved:None,drawn:false,rpcs:BTreeMap::new(),asks:BTreeMap::new(),hub:crate::pairing::http_of(&config.hub),cid:note_cid(format!("gpui-{}-{}",std::process::id(),millis())),
         greeting:Value::Null,target:json!({"kind":"recent","id":""}),session:json!({"sel":"","rid":millis(),"drafts":{},"open":{},"adding":false,"panel":false,"info":{}}),
-        view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:HashMap::new(),dirty:false,controls:HashMap::new(),sent:HashMap::new(),paging:None,want_page:None,older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),req_draft:HashMap::new(),offered:HashMap::new(),bases:delta::Bases::default()}}
+        view_id:String::new(),revision:0,next:(1_u64<<47)+millis(),pending:HashMap::new(),outgoing:HashMap::new(),rpc_names:BTreeMap::new(),dirty:false,controls:HashMap::new(),sent:BTreeMap::new(),paging:None,want_page:None,older_on:false,older_reqs:Default::default(),send_reqs:Default::default(),req_draft:BTreeMap::new(),offered:BTreeMap::new(),bases:delta::Bases::default()}}
+    fn reset_connection(&mut self) {
+        self.pending.clear();self.outgoing.clear();self.rpc_names.clear();self.rpcs.clear();self.asks.clear();self.controls.clear();self.offered.clear();self.sent.clear();self.req_draft.clear();self.bases.clear();self.view_id.clear();self.greeting=Value::Null;self.paging=None;self.want_page=None;self.older_on=false;self.older_reqs.clear();self.send_reqs.clear();
+    }
     /// the session key the composer's text goes under: the thread on show (a bot's target shows its chat thread), else the target
     fn draft_key(&self)->String {self.session["sel"].as_str().filter(|s|!s.is_empty()).or(self.target["id"].as_str()).unwrap_or("").to_string()}
     fn request(&mut self, method:&str, extra:Value)->Value {
@@ -179,17 +195,14 @@ impl View {
             // Offer keyed deltas against this target's last held body (else newest so sidebar/chrome still diff).
             let offer = self.bases.offer_for(&self.target).to_string();
             p["viewDelta"]=json!({"version":1,"token":offer});
-            self.offered.insert(self.next,offer);
-            if self.offered.len()>64 {self.offered.clear();}
+            insert_bounded(&mut self.offered,64,self.next,offer);
         }
         self.pending.insert(self.next,(self.revision,self.target.clone(),method.into()));
         if method=="view.open" {self.clear_older();}
-        if self.older_on {self.older_reqs.insert(self.next);if self.older_reqs.len()>256 {self.older_reqs.clear();}}
-        if self.sent.len()>64 {self.sent.clear();}
-        self.sent.insert(self.next,std::time::Instant::now());
+        if self.older_on {insert_bounded_set(&mut self.older_reqs,256,self.next);}
+        insert_bounded(&mut self.sent,64,self.next,std::time::Instant::now());
         // the draft this request carried: a delta's "t" op puts back exactly that text (a later reply may have replaced the session since)
-        if self.req_draft.len()>64 {self.req_draft.clear();}
-        if let Some(d)=self.session["sel"].as_str().and_then(|s|self.session["drafts"][s].as_str()).filter(|d|!d.is_empty()) {self.req_draft.insert(self.next,d.to_string());}
+        if let Some(d)=self.session["sel"].as_str().and_then(|s|self.session["drafts"][s].as_str()).filter(|d|!d.is_empty()) {insert_bounded(&mut self.req_draft,64,self.next,d.to_string());}
         json!({"id":self.next,"m":method,"p":p})
     }
     fn clear_older(&mut self) {
@@ -740,15 +753,15 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                     }
                     Err(error) if refused(cfg.paired,&error)=>{let _=events.send(Event::Unpaired).await;break;}
                     Err(error)=>{ // Never log the handshake URL or its credential.
-                        if let Some(secs)=format!("{error:#}").strip_prefix("net_sleep:").and_then(|s|s.parse::<f64>().ok()) {
+                        if let Some(secs)=parse_net_sleep_secs(&format!("{error:#}")) {
                             // the e2e harness's net_sleep: the socket is gone for `secs`, then the normal reconnect runs
                             /* i18n-ok: connection status, compared with Connected; drawn through trs */ let _=events.send(Event::Status("Disconnected (net_sleep)".into())).await;
-                            view.pending.clear();view.outgoing.clear();view.rpc_names.clear();view.asks.clear();view.controls.clear();view.offered.clear();view.bases.clear();view.view_id.clear();view.greeting=Value::Null;view.paging=None;view.want_page=None;view.older_on=false;view.older_reqs.clear();view.send_reqs.clear();
+                            view.reset_connection();
                             tokio::time::sleep(Duration::from_secs_f64(secs)).await;let _=events.send(Event::NetWake).await;delay=1;continue;
                         }
                         let token=std::fs::read_to_string(&cfg.token_file).unwrap_or_default();let mut text=format!("{error:#}");if !token.trim().is_empty(){text=text.replace(token.trim(),"<token>");}eprintln!("GPUI_LOG {{\"disconnect\":{}}}",serde_json::Value::String(text));
                         let _=events.send(Event::Error(disconnected_text())).await;
-                        view.pending.clear();view.outgoing.clear();view.rpc_names.clear();view.asks.clear();view.controls.clear();view.offered.clear();view.bases.clear();view.view_id.clear();view.greeting=Value::Null;view.paging=None;view.want_page=None;view.older_on=false;view.older_reqs.clear();view.send_reqs.clear();
+                        view.reset_connection();
                         match backoff_wait(Duration::from_secs(delay), &mut commands, &mut queued).await {
                             Some(SessionEnd::Quit) => return,
                             Some(SessionEnd::Switch(ws, token_file, paired)) => {
@@ -789,7 +802,7 @@ fn dock_watch_request(request: &Value, thread: &Value) -> Value {
         let kind = match source["kind"].as_str() {
             Some("board") => 0, Some("schematic") => 1, Some("3d") => 2, _ => continue,
         };
-        let keys = tiles.entry(tile).or_insert_with(|| json!([])).as_array_mut().unwrap();
+        let Some(keys) = tiles.entry(tile).or_insert_with(|| json!([])).as_array_mut() else { continue };
         let key = json!(format!("{kind}|{root}|{path}"));
         if !keys.contains(&key) { keys.push(key); }
     }
@@ -843,11 +856,11 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     dock_probes.insert(id, target);
                     json!({"id": id, "m": method, "p": params})
                 }
-                Command::Rpc(m,p,tag)=>{let id=rpc_id();v.rpcs.insert(id,tag);if v.rpcs.len()>64 {v.rpcs.clear();}if tag=="kicad"{if v.rpc_names.len()>64{v.rpc_names.clear();}v.rpc_names.insert(id,m.clone());eprintln!("GPUI_LOG {}",json!({"kicad_rpc_sent":m,"id":id,"at_ms":crate::screens::kcomment::epoch_ms() as u64,"project":p.0["project"],"frame":p.0["frame"],"container":p.0["container"],"wait":p.0["wait"]}));}else if tag=="solidcraft"{if v.rpc_names.len()>64{v.rpc_names.clear();}v.rpc_names.insert(id,m.clone());eprintln!("GPUI_LOG {}",json!({"solidcraft_rpc_sent":m,"id":id,"project":p.0["project"],"file":p.0["file"]}));}json!({"id":id,"m":m,"p":p.0})},
-                Command::Ask(m,p,tag)=>{static ASK:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1<<31);let id=ASK.fetch_add(1,std::sync::atomic::Ordering::Relaxed);v.asks.insert(id,tag);if v.asks.len()>64 {v.asks.clear();}json!({"id":id,"m":m,"p":p})},
+                Command::Rpc(m,p,tag)=>{let id=rpc_id();insert_bounded(&mut v.rpcs,64,id,tag);if tag=="kicad"{insert_bounded(&mut v.rpc_names,64,id,m.clone());eprintln!("GPUI_LOG {}",json!({"kicad_rpc_sent":m,"id":id,"at_ms":crate::screens::kcomment::epoch_ms() as u64,"project":p.0["project"],"frame":p.0["frame"],"container":p.0["container"],"wait":p.0["wait"]}));}else if tag=="solidcraft"{insert_bounded(&mut v.rpc_names,64,id,m.clone());eprintln!("GPUI_LOG {}",json!({"solidcraft_rpc_sent":m,"id":id,"project":p.0["project"],"file":p.0["file"]}));}json!({"id":id,"m":m,"p":p.0})},
+                Command::Ask(m,p,tag)=>{static ASK:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(1<<31);let id=ASK.fetch_add(1,std::sync::atomic::Ordering::Relaxed);insert_bounded(&mut v.asks,64,id,tag);json!({"id":id,"m":m,"p":p})},
                 Command::Sub(key)=>{v.session["sub"]=json!(key);if v.view_id.is_empty(){continue;}v.request("view.update",json!({}))},
                 Command::Select(id)=>{let id=unqualify(&id);v.want_page=None;v.target=json!({"kind":"thread","id":id});v.session["sel"]=json!(id);v.session["sub"]=json!("");if let Some(m)=v.session["drafts"].as_object_mut(){m.remove(&format!("@caret:{id}"));}v.view_id.clear();v.request("view.open",json!({}))},
-                Command::Send(text)=>{if v.view_id.is_empty(){if wait_view.len()<64{wait_view.push_back(Command::Send(text));}continue;}let id=v.draft_key();v.session["drafts"][id]=json!(text);let req=v.request("view.action",json!({"action":"send","value":""}));if let Some(rid)=req["id"].as_u64(){v.send_reqs.insert(rid);}req},
+                Command::Send(text)=>{if v.view_id.is_empty(){if wait_view.len()<64{wait_view.push_back(Command::Send(text));}continue;}let id=v.draft_key();v.session["drafts"][id]=json!(text);let req=v.request("view.action",json!({"action":"send","value":""}));if let Some(rid)=req["id"].as_u64(){insert_bounded_set(&mut v.send_reqs,64,rid);}req},
                 // typed while the view is not open (reconnecting): kept in the session the next view.open carries; a view.action now would name no view (STALE_VIEW)
                 Command::Draft(text)=>{let caret=text.len();let id=v.draft_key();if !id.is_empty(){v.session["drafts"][format!("@caret:{id}")]=json!(caret.to_string());}v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.request("view.action",json!({"action":"draft","value":text}))},
                 Command::DraftAt(text,caret)=>{let id=v.draft_key();if !id.is_empty(){v.session["drafts"][format!("@caret:{id}")]=json!(caret.to_string());}v.session["drafts"][id]=json!(text);if v.view_id.is_empty(){continue;}v.request("view.action",json!({"action":"draft","value":text}))},
@@ -900,16 +913,15 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     }
                     if let Some(mut target) = dock_probes.remove(&id) {
                         if x["ok"] == true {
-                            target["result"] = x["result"].clone();
+                            target["result"] = x["result"].take();
                             let _ = events.send(Event::Data("dock-probe", target)).await;
                         }
                         continue;
                     }
                     if let Some(tag)=v.asks.remove(&id) {let _=events.send(Event::Answer(tag,x)).await;continue;}
-                    if let Some(tag)=v.rpcs.remove(&id) {if tag=="home-move-dismiss" {if x["ok"]==true {if !v.view_id.is_empty()&&v.pending.is_empty(){let request=v.request("view.update",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;}else{v.dirty=true;}}continue;}if tag=="hubupd" {if x["ok"]==true {let _=events.send(Event::Data("hubupd",x["result"].clone())).await;}continue;}if tag=="browser-clip" {if x["ok"]==true {let _=events.send(Event::Data("browser-clip",x["result"].clone())).await;}continue;}if tag=="composer-popup" {if x["ok"]==true {let _=events.send(Event::Data("composer-popup",x["result"].clone())).await;}continue;}#[cfg(feature="dev-profile")] if tag=="dev-profile" {let _=events.send(Event::Data("dev-profile",if x["ok"]==true {x["result"].clone()} else {json!({"error":rpc_error(&x)})})).await;continue;}if tag=="thread-context" {let _=events.send(Event::Data("thread-context",x)).await;continue;}if matches!(tag, "approval-grants" | "approval-grant-revoke" | "bot-tasks" | "bot-task-act" | "approval-cards" | "approval-decide" | "push-status" | "push-act" | "push-test" | "focus-get" | "focus-act") {if x["ok"]==true {let _=events.send(Event::Data(tag,x["result"].clone())).await;} else if matches!(tag, "push-status" | "push-test" | "focus-get" | "focus-act") {let _=events.send(Event::Data(tag,json!({"ok":false,"error":rpc_error(&x)}))).await;}continue;}if tag=="kicad" {let m=v.rpc_names.remove(&id).unwrap_or_default();let why=if x["ok"]==true {String::new()} else {rpc_error(&x)};eprintln!("GPUI_LOG {}",json!({"kicad_rpc_reply":m,"id":id,"at_ms":crate::screens::kcomment::epoch_ms() as u64,"ok":x["ok"]==true,"state":x["state"],"mode":x["mode"],"pid":x["pid"],"warm":x["warm"],"started":x["started"],"why":x["why"],"prewarming":x["prewarming"],"error":why.chars().take(160).collect::<String>()}));let _=events.send(Event::KicadReply(m,x)).await;continue;}if tag=="solidcraft" {let m=v.rpc_names.remove(&id).unwrap_or_default();let why=if x["ok"]==true {String::new()} else {rpc_error(&x)};eprintln!("GPUI_LOG {}",json!({"solidcraft_rpc_reply":m,"id":id,"ok":x["ok"]==true,"error":why.chars().take(160).collect::<String>()}));let _=events.send(Event::SolidCraftReply(m,x)).await;continue;}if tag=="star" {let _=events.send(Event::Star(if x["ok"]==true {x["result"]["offer"].clone()} else {Value::Null})).await;continue;}if tag=="tmnotice" {let _=events.send(Event::TmNotice(if x["ok"]==true {x["result"]["notice"].clone()} else {Value::Null})).await;continue;}if tag=="gpnotice" {let _=events.send(Event::GpNotice(if x["ok"]==true {x["result"]["notice"].clone()} else {Value::Null})).await;continue;}if tag==crate::streamer::TAG {if x["ok"]==true {let _=events.send(Event::Data(crate::streamer::TAG,x["result"].clone())).await;}continue;}if tag=="google" && x["ok"]==true {let _=events.send(Event::Data(tag.clone(),x["result"].clone())).await;}if tag=="enterprise" && x["ok"]==true {let _=events.send(Event::Data(tag.clone(),x["result"].clone())).await;}if tag=="acct" || (tag=="acct-moveall" && x["ok"]==true) {let _=events.send(Event::Data(tag.clone(),x["result"].clone())).await;}if tag=="steps" {let _=events.send(Event::Steps(if x["ok"]==true {x["result"].clone()} else {Value::Null})).await;continue;}if tag.starts_with("probe") {let slot:usize=tag[5..].parse().unwrap_or(0);let m=x["result"]["matches"].as_array().map(|a|a.iter().filter_map(|p|Some((p[0].as_u64()? as usize,p[1].as_u64()? as usize))).collect()).unwrap_or_default();let _=events.send(Event::Probe(slot,m)).await;continue;}if tag=="resolve" {let _=events.send(Event::Refs(serde_json::json!({"resolved":x["result"]["resolved"].clone(),"error":x["result"]["error"].clone()}))).await;continue;}if tag=="refs" {let _=events.send(Event::Refs(if x["ok"]==true {x["result"].clone()} else {Value::Null})).await;continue;}if tag=="names"||tag=="xsel"||tag=="xsel-tap" {let _=events.send(Event::Data(if tag=="names" {"names"} else if tag=="xsel" {"xsel"} else {"xsel-tap"},x)).await;continue;}if tag=="pick" {let _=events.send(Event::Pick(if x["ok"]==true {x["result"]["info"].as_str().unwrap_or("").to_string()} else {String::new()})).await;continue;}let ok=x["ok"]==true;let why=if ok&&tag.starts_with("hook"){crate::screens::bots::hook_answer(&x).to_string()}else if ok&&tag.starts_with("files"){x["result"].to_string()}else if tag=="files-tree"{json!({"error":crate::screens::settings::reply_error(&x),"path":x["result"]["path"]}).to_string()}else{crate::screens::settings::reply_error(&x)};let _=events.send(Event::Rpc(tag,ok,why)).await;continue;}
-                    if dock_watch.as_ref().is_some_and(|(rid, _)| *rid == id) {
-                        let (_, mut watch) = dock_watch.take().unwrap();
-                        watch["tiles"] = x["result"]["tiles"].clone();
+                    if let Some(tag)=v.rpcs.remove(&id) {if tag=="home-move-dismiss" {if x["ok"]==true {if !v.view_id.is_empty()&&v.pending.is_empty(){let request=v.request("view.update",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;}else{v.dirty=true;}}continue;}if tag=="hubupd" {if x["ok"]==true {let _=events.send(Event::Data("hubupd",x["result"].take())).await;}continue;}if tag=="browser-clip" {if x["ok"]==true {let _=events.send(Event::Data("browser-clip",x["result"].take())).await;}continue;}if tag=="composer-popup" {if x["ok"]==true {let _=events.send(Event::Data("composer-popup",x["result"].take())).await;}continue;}#[cfg(feature="dev-profile")] if tag=="dev-profile" {let _=events.send(Event::Data("dev-profile",if x["ok"]==true {x["result"].take()} else {json!({"error":rpc_error(&x)})})).await;continue;}if tag=="thread-context" {let _=events.send(Event::Data("thread-context",x)).await;continue;}if matches!(tag, "approval-grants" | "approval-grant-revoke" | "bot-tasks" | "bot-task-act" | "approval-cards" | "approval-decide" | "push-status" | "push-act" | "push-test" | "focus-get" | "focus-act") {if x["ok"]==true {let _=events.send(Event::Data(tag,x["result"].take())).await;} else if matches!(tag, "push-status" | "push-test" | "focus-get" | "focus-act") {let _=events.send(Event::Data(tag,json!({"ok":false,"error":rpc_error(&x)}))).await;}continue;}if tag=="kicad" {let m=v.rpc_names.remove(&id).unwrap_or_default();let why=if x["ok"]==true {String::new()} else {rpc_error(&x)};eprintln!("GPUI_LOG {}",json!({"kicad_rpc_reply":m,"id":id,"at_ms":crate::screens::kcomment::epoch_ms() as u64,"ok":x["ok"]==true,"state":x["state"],"mode":x["mode"],"pid":x["pid"],"warm":x["warm"],"started":x["started"],"why":x["why"],"prewarming":x["prewarming"],"error":why.chars().take(160).collect::<String>()}));let _=events.send(Event::KicadReply(m,x)).await;continue;}if tag=="solidcraft" {let m=v.rpc_names.remove(&id).unwrap_or_default();let why=if x["ok"]==true {String::new()} else {rpc_error(&x)};eprintln!("GPUI_LOG {}",json!({"solidcraft_rpc_reply":m,"id":id,"ok":x["ok"]==true,"error":why.chars().take(160).collect::<String>()}));let _=events.send(Event::SolidCraftReply(m,x)).await;continue;}if tag=="star" {let _=events.send(Event::Star(if x["ok"]==true {x["result"]["offer"].take()} else {Value::Null})).await;continue;}if tag=="tmnotice" {let _=events.send(Event::TmNotice(if x["ok"]==true {x["result"]["notice"].take()} else {Value::Null})).await;continue;}if tag=="gpnotice" {let _=events.send(Event::GpNotice(if x["ok"]==true {x["result"]["notice"].take()} else {Value::Null})).await;continue;}if tag==crate::streamer::TAG {if x["ok"]==true {let _=events.send(Event::Data(crate::streamer::TAG,x["result"].take())).await;}continue;}if tag=="google" && x["ok"]==true {let _=events.send(Event::Data(tag,x["result"].clone())).await;}if tag=="enterprise" && x["ok"]==true {let _=events.send(Event::Data(tag,x["result"].clone())).await;}if tag=="acct" || (tag=="acct-moveall" && x["ok"]==true) {let _=events.send(Event::Data(tag,x["result"].clone())).await;}if tag=="steps" {let _=events.send(Event::Steps(if x["ok"]==true {x["result"].take()} else {Value::Null})).await;continue;}if let Some(rest)=tag.strip_prefix("probe") {let slot:usize=rest.parse().unwrap_or(0);let m=x["result"]["matches"].as_array().map(|a|a.iter().filter_map(|p|Some((p[0].as_u64()? as usize,p[1].as_u64()? as usize))).collect()).unwrap_or_default();let _=events.send(Event::Probe(slot,m)).await;continue;}if tag=="resolve" {let _=events.send(Event::Refs(serde_json::json!({"resolved":x["result"]["resolved"].take(),"error":x["result"]["error"].take()}))).await;continue;}if tag=="refs" {let _=events.send(Event::Refs(if x["ok"]==true {x["result"].take()} else {Value::Null})).await;continue;}if tag=="names"||tag=="xsel"||tag=="xsel-tap" {let _=events.send(Event::Data(if tag=="names" {"names"} else if tag=="xsel" {"xsel"} else {"xsel-tap"},x)).await;continue;}if tag=="pick" {let _=events.send(Event::Pick(if x["ok"]==true {x["result"]["info"].as_str().unwrap_or("").to_string()} else {String::new()})).await;continue;}let ok=x["ok"]==true;let why=if ok&&tag.starts_with("hook"){crate::screens::bots::hook_answer(&x).to_string()}else if ok&&tag.starts_with("files"){x["result"].to_string()}else if tag=="files-tree"{json!({"error":crate::screens::settings::reply_error(&x),"path":x["result"]["path"]}).to_string()}else{crate::screens::settings::reply_error(&x)};let _=events.send(Event::Rpc(tag,ok,why)).await;continue;}
+                    if let Some((_, mut watch)) = dock_watch.take_if(|(rid, _)| *rid == id) {
+                        watch["tiles"] = x["result"]["tiles"].take();
                         watch["pending"] = json!(false);
                         let _ = events.send(Event::Data("dock-watch", watch)).await;
                     }
@@ -932,16 +944,14 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     }
                     if x["ok"]==true {if let Some(target)=v.saved.take(){v.drawn=true;v.session["sel"]=target["id"].clone();v.target=target;v.restored=Restore::AfterList;v.view_id.clear();let request=v.request("view.open",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;continue;}}
                     // an update for a view the hub no longer holds (it restarted, or opened another for this connection): opened again; a dropped send is surfaced so nothing is silently lost
-                    if x["ok"]!=true&&x["error"]["code"]=="STALE_VIEW"&&method!="view.open" {if let Some(cursor)=paged {let _=events.send(Event::Older(cursor,None)).await;}if was_send_action {let _=events.send(Event::Refused(crate::i18n::t("gpui.hub.view.notready"))).await;}v.view_id.clear();let request=v.request("view.open",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;continue;}
-                    if x["ok"]!=true {eprintln!("GPUI_LOG {}",json!({"view_refused":method,"code":x["error"]["code"],"retryable":x["error"]["retryable"]}));if let Some(cursor)=paged {let _=events.send(Event::Older(cursor,None)).await;if let Some(request)=v.finish_failed_page(&target){sink.send(Message::Binary(wire::encode(&request).into())).await?;}}let _=events.send(Event::Refused(refused_view_text(&x["error"]))).await;continue;}
+                    if x["ok"]!=true&&x["error"]["code"]=="STALE_VIEW"&&method!="view.open" {v.controls.remove(&id);if let Some(cursor)=paged {let _=events.send(Event::Older(cursor,None)).await;}if was_send_action {let _=events.send(Event::Refused(crate::i18n::t("gpui.hub.view.notready"))).await;}v.view_id.clear();let request=v.request("view.open",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;continue;}
+                    if x["ok"]!=true {v.controls.remove(&id);eprintln!("GPUI_LOG {}",json!({"view_refused":method,"code":x["error"]["code"],"retryable":x["error"]["retryable"]}));if let Some(cursor)=paged {let _=events.send(Event::Older(cursor,None)).await;if let Some(request)=v.finish_failed_page(&target){sink.send(Message::Binary(wire::encode(&request).into())).await?;}}let _=events.send(Event::Refused(refused_view_text(&x["error"]))).await;continue;}
                     let mut r:Value=x["result"].take();
                     if let Some(control)=r["controlId"].as_u64() {
                         let c=v.controls.remove(&control).filter(|c|c.done);
                         /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ let Some(c)=c else{anyhow::bail!("segmented reply incomplete")};
                         let values:Value=serde_json::from_str(&c.parts.concat())?;
-                        /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ ensure!(values.is_object()&&values.get("shown").is_none(),"invalid control values");
-                        r.as_object_mut().unwrap().remove("controlId");
-                        for(k,val)in values.as_object().unwrap(){if r.get(k).is_none(){r[k]=val.clone();}}
+                        merge_control_values(&mut r, values)?;
                     }
                     let offered=v.offered.remove(&id).unwrap_or_default();
                     let rtt_ms=v.sent.remove(&id).map_or(0.0,|t|recv.duration_since(t).as_secs_f64()*1000.0);
@@ -970,7 +980,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                                         if m.starts_with("view.")||rpc_id>=(1<<47) {continue;}
                                         eprintln!("GPUI_LOG {{\"rpc_sent\":\"{m}\",\"thread\":{},\"delta_fallback\":true}}",request["p"]["thread"]);
                                         if matches!(m, "kicad.watch" | "kicad.watch.set") { dock_watch = None; }
-                                        v.outgoing.insert(rpc_id,is_post(m)||m=="chat.send");v.rpc_names.insert(rpc_id,m.to_string());
+                                        v.outgoing.insert(rpc_id,is_post(m)||m=="chat.send");insert_bounded(&mut v.rpc_names,64,rpc_id,m.to_string());
                                         sink.send(Message::Binary(wire::encode(&request).into())).await?;
                                     }
                                 }
@@ -1002,7 +1012,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                                 if m.starts_with("view.")||rpc_id>=(1<<47) {continue;}
                                 eprintln!("GPUI_LOG {{\"rpc_sent\":\"{m}\",\"thread\":{},\"stale\":true}}",request["p"]["thread"]);
                                 if matches!(m, "kicad.watch" | "kicad.watch.set") { dock_watch = None; }
-                                v.outgoing.insert(rpc_id,is_post(m));v.rpc_names.insert(rpc_id,m.to_string());
+                                v.outgoing.insert(rpc_id,is_post(m)||m=="chat.send");insert_bounded(&mut v.rpc_names,64,rpc_id,m.to_string());
                                 sink.send(Message::Binary(wire::encode(&request).into())).await?;
                             }
                         }
@@ -1037,7 +1047,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                                     if let Some(obj) = request["p"].as_object_mut() { obj.insert("keptChunks".into(), json!(hashes)); }
                                 }
                             }
-                            v.outgoing.insert(rpc_id,method=="view.action"&&is_post(&m));v.rpc_names.insert(rpc_id,m.clone());
+                            v.outgoing.insert(rpc_id,method=="view.action"&&is_post(&m));insert_bounded(&mut v.rpc_names,64,rpc_id,m.clone());
                             // The send action's canonical command is named by the hub; ACK all sends from this action.
                             if method=="view.action" && m=="chat.send" {v.outgoing.insert(rpc_id,true);}
                             sink.send(Message::Binary(wire::encode(&request).into())).await?;
@@ -1069,22 +1079,36 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                     let reset=x["reset"].as_array().and_then(|r|Some((r.first()?.as_u64()? as usize,r.get(1)?.as_u64()? as usize)));
                     let state=x["state"].as_str().map(str::to_string);
                     if !key.is_empty() {let _=events.send(Event::Term(key,pid,b,reset,state)).await;}},
-                "star"=>{let _=events.send(Event::Star(x["offer"].clone())).await;},
+                "star"=>{let _=events.send(Event::Star(x["offer"].take())).await;},
                 // the hub is going (native/host/src/restarting.rs): the window says why while it is away
                 "hub.restarting"=>{let t=x["text"].as_str().unwrap_or("").to_string();if !t.is_empty(){let _=events.send(Event::Restarting(t)).await;}},
                 // the hub's system tray asked this window to raise and optionally open a thread or Settings
                 "tray.action"=>{let action=x["action"].as_str().unwrap_or("").to_string();let thread=x["thread"].as_str().unwrap_or("").to_string();if !action.is_empty(){let _=events.send(Event::TrayAction(action,thread)).await;}},
                 // the hub's system tray is quitting Backplane cleanly: flush drafts and exit the window
                 "tray.quit"=>{let _=events.send(Event::TrayQuit).await;},
-                "telemetry.notice"=>{let _=events.send(Event::TmNotice(x["notice"].clone())).await;},
-                "gitpush.notice"=>{let _=events.send(Event::GpNotice(x["notice"].clone())).await;},
+                "telemetry.notice"=>{let _=events.send(Event::TmNotice(x["notice"].take())).await;},
+                "gitpush.notice"=>{let _=events.send(Event::GpNotice(x["notice"].take())).await;},
                 "browser.download"=>{let s=|k:&str|x[k].as_str().unwrap_or("").to_string();let _=events.send(Event::BrowserDownload(s("bot"),s("id"),s("name"),s("error"))).await;},
                 "shot"=>{let bot=x["bot"].as_str().unwrap_or("").to_string();if !bot.is_empty(){let _=events.send(Event::BrowserShot(bot,x["n"].as_u64().unwrap_or(0))).await;}},
                 "info"=>{
                     if x["info"].get("home.move").is_some() || x["info"].as_object().is_some_and(|m| m.keys().any(|k| rail_info(k) || settings_info(k))) { v.dirty = true; }
                     // the merged project rows moved with no log line (a machine's origins learned, it away or back): the view is asked for again
                     if x["info"].get("mirrors.gen").is_some()&&!v.view_id.is_empty()&&v.pending.is_empty(){let request=v.request("view.update",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;}
-                    if let Some(m)=x["info"].as_object(){for(k,val) in m{if k=="hub.back"{if let Some(t)=val.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).and_then(|v|v["text"].as_str().map(str::to_string)).filter(|t|!t.is_empty()){let _=events.send(Event::Note(crate::i18n::trs(&t))).await;}}if k=="hub.offer"{let _=events.send(Event::HubOffer(val.as_str().unwrap_or("").to_string())).await;}if k=="kicad.update"||k=="kicad.install"{let _=events.send(Event::KicadUpdate(k.clone(),val.as_str().unwrap_or("").to_string())).await;}if k.starts_with("kicad.progress."){let _=events.send(Event::KicadProgress(val.as_str().unwrap_or("").to_string())).await;}if k.starts_with("mgmt.")||k.starts_with("review.clicked."){let _=events.send(Event::Mgmt(k.clone(),val.as_str().unwrap_or("").to_string())).await;}if k.starts_with("kicad.comment."){let _=events.send(Event::KicadComment(val.as_str().unwrap_or("").to_string())).await;}if k.starts_with("kicad.reload."){let _=events.send(Event::KicadReload(val.as_str().unwrap_or("").to_string())).await;}if k.starts_with("kicad.coedit."){let _=events.send(Event::KicadCoedit(val.as_str().unwrap_or("").to_string())).await;}if let Some(d)=k.strip_prefix("editor.kicad."){let _=events.send(Event::KicadEditor(d.to_string(),val.as_str().unwrap_or("").to_string())).await;}if let Some(d)=k.strip_prefix("editor.solidcraft."){let _=events.send(Event::SolidCraftEditor(d.to_string(),val.as_str().unwrap_or("").to_string())).await;}if k=="solidcraft.runtime"||k=="solidcraft.install"{let _=events.send(Event::SolidCraftEditor(k.clone(),val.as_str().unwrap_or("").to_string())).await;}if let Some(owner)=k.strip_prefix("browser.tabs."){let _=events.send(Event::BrowserTabs(owner.to_string(),val.as_str().unwrap_or("").to_string())).await;}if let Some(owner)=k.strip_prefix("drive."){let _=events.send(Event::BrowserDrive(owner.to_string(),val.as_str().unwrap_or("").to_string())).await;}}}},
+                    if let Some(m)=x["info"].as_object(){for(k,val) in m{
+                        if k=="hub.back"{if let Some(t)=val.as_str().and_then(|v|serde_json::from_str::<Value>(v).ok()).and_then(|v|v["text"].as_str().map(str::to_string)).filter(|t|!t.is_empty()){let _=events.send(Event::Note(crate::i18n::trs(&t))).await;}}
+                        else if k=="hub.offer"{let _=events.send(Event::HubOffer(val.as_str().unwrap_or("").to_string())).await;}
+                        else if k=="kicad.update"||k=="kicad.install"{let _=events.send(Event::KicadUpdate(k.clone(),val.as_str().unwrap_or("").to_string())).await;}
+                        else if k.starts_with("kicad.progress."){let _=events.send(Event::KicadProgress(val.as_str().unwrap_or("").to_string())).await;}
+                        else if k.starts_with("mgmt.")||k.starts_with("review.clicked."){let _=events.send(Event::Mgmt(k.clone(),val.as_str().unwrap_or("").to_string())).await;}
+                        else if k.starts_with("kicad.comment."){let _=events.send(Event::KicadComment(val.as_str().unwrap_or("").to_string())).await;}
+                        else if k.starts_with("kicad.reload."){let _=events.send(Event::KicadReload(val.as_str().unwrap_or("").to_string())).await;}
+                        else if k.starts_with("kicad.coedit."){let _=events.send(Event::KicadCoedit(val.as_str().unwrap_or("").to_string())).await;}
+                        else if let Some(d)=k.strip_prefix("editor.kicad."){let _=events.send(Event::KicadEditor(d.to_string(),val.as_str().unwrap_or("").to_string())).await;}
+                        else if let Some(d)=k.strip_prefix("editor.solidcraft."){let _=events.send(Event::SolidCraftEditor(d.to_string(),val.as_str().unwrap_or("").to_string())).await;}
+                        else if k=="solidcraft.runtime"||k=="solidcraft.install"{let _=events.send(Event::SolidCraftEditor(k.clone(),val.as_str().unwrap_or("").to_string())).await;}
+                        else if let Some(owner)=k.strip_prefix("browser.tabs."){let _=events.send(Event::BrowserTabs(owner.to_string(),val.as_str().unwrap_or("").to_string())).await;}
+                        else if let Some(owner)=k.strip_prefix("drive."){let _=events.send(Event::BrowserDrive(owner.to_string(),val.as_str().unwrap_or("").to_string())).await;}
+                    }}},
                 "notify"=>{crate::screens::desk::show(&x);},"notify.clear"=>{crate::screens::desk::clear(&x);},
                 "sheets"=>{let _=events.send(Event::Sheets(x["rows"].as_str().unwrap_or("").to_string(),x["refs"].as_str().unwrap_or("").to_string())).await;},
                 "hb"=>{sink.send(Message::Binary(wire::encode(&json!({"id":0,"m":"ping","p":{}})).into())).await?;},
@@ -1099,6 +1123,18 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
     }}
 }
 
+fn merge_control_values(result: &mut Value, values: Value) -> Result<()> {
+    /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */
+    let Value::Object(v_map) = values else { anyhow::bail!("invalid control values") };
+    /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */
+    ensure!(!v_map.contains_key("shown"), "invalid control values");
+    let Some(r_obj) = result.as_object_mut() else { anyhow::bail!("invalid control values") };
+    r_obj.remove("controlId");
+    for (k, val) in v_map {
+        r_obj.entry(k).or_insert(val);
+    }
+    Ok(())
+}
 /// A stale view reply (the window moved on while it was in flight): ask for the view again only when no newer request is pending that will
 /// draw it (a view.open, view.update or view.action sent after it; a history page draws no view, so it does not count).
 pub fn stale_wants_update<'a>(mut pending: impl Iterator<Item=&'a str>) -> bool { !pending.any(|m| m!="view.page") }
@@ -1215,4 +1251,30 @@ mod rpc_tests {
         assert!(client_cmd(&json!({"type":"send","text":"{}"})).is_none()&&client_cmd(&json!({"type":"keep"})).is_none());
     }
     #[test] fn turn_start_is_a_post() { for m in ["turn.start","message.send","thread.send","send","bots.say"] { assert!(is_post(m), "{m}"); } assert!(!is_post("fab.look") && !is_post("mech.list")); }
+    #[test] fn bounded_maps_evict_oldest_and_keep_newest_entries() {
+        let mut map = std::collections::BTreeMap::new();
+        for i in 1..=70u64 { super::insert_bounded(&mut map, 64, i, i * 10); }
+        assert_eq!(map.len(), 64);
+        assert!(!map.contains_key(&1));
+        assert!(!map.contains_key(&6));
+        assert_eq!(map.get(&7), Some(&70));
+        assert_eq!(map.get(&70), Some(&700));
+    }
+    #[test] fn parse_net_sleep_secs_rejects_non_finite_and_negative_values() {
+        assert_eq!(super::parse_net_sleep_secs("net_sleep:0.5"), Some(0.5));
+        assert_eq!(super::parse_net_sleep_secs("net_sleep:0"), Some(0.0));
+        assert_eq!(super::parse_net_sleep_secs("net_sleep:-1"), None);
+        assert_eq!(super::parse_net_sleep_secs("net_sleep:NaN"), None);
+        assert_eq!(super::parse_net_sleep_secs("net_sleep:inf"), None);
+        assert_eq!(super::parse_net_sleep_secs("other:1.0"), None);
+    }
+    #[test] fn merge_control_values_moves_keys_without_clobbering_or_allowing_shown() {
+        let mut r = json!({"controlId": 7, "existing": "keep"});
+        super::merge_control_values(&mut r, json!({"existing": "overwrite", "added": [1, 2]})).unwrap();
+        assert!(r.get("controlId").is_none());
+        assert_eq!(r["existing"], "keep");
+        assert_eq!(r["added"], json!([1, 2]));
+        assert!(super::merge_control_values(&mut r, json!({"shown": {}})).is_err());
+        assert!(super::merge_control_values(&mut r, json!([1, 2])).is_err());
+    }
 }
