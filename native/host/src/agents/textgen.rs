@@ -65,6 +65,12 @@ pub fn failure(out: &str) -> String {
 }
 /// A failure that is a usage limit (the login is skipped for an hour), not a passing error.
 pub fn is_limit(why: &str) -> bool { let l = why.to_lowercase(); l.contains("limit") || l.contains("(429)") }
+fn retry_delay(why: &str) -> Option<u64> {
+    if is_limit(why) { return Some(3600) }
+    let lower = why.to_ascii_lowercase();
+    (lower.ends_with("(401)") || lower.starts_with("not logged in") ||
+        lower.starts_with("invalid api key") || lower.contains("authentication_error")).then_some(600)
+}
 fn login_key(id: &str, epoch: u64) -> String { format!("{id}:{epoch}") }
 /// Logins a one-shot found out (key `id:epoch`, "" the default login) and until when; in memory only: a restart tries them again.
 fn limited_logins() -> &'static std::sync::Mutex<std::collections::HashMap<String, u64>> { static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u64>>> = std::sync::OnceLock::new(); M.get_or_init(Default::default) }
@@ -157,7 +163,7 @@ impl Agents {
     }
     /// A one-shot on a Claude login that can take it, in the failover's order: the CLI's own login unless it is held (a limit a turn recorded, or one
     /// a one-shot met within the hour), then the named accounts, the one with the most allowance left first (settings/fallback.rs `pick_untried`).
-    /// A login that answers with a limit is skipped by the next one-shots for an hour. `who` names the job in the hub's log. None when every login failed.
+    /// One-shots skip a rate-limited login for an hour and a rejected login for ten minutes. `who` names the job in the hub's log. None when every login failed.
     pub async fn shot_healthy(&self, model: &str, system: &str, input: &str, who: &str) -> Option<String> {
         let now = super::now_s();
         let (profiles, holds) = {
@@ -177,7 +183,15 @@ impl Agents {
             };
             match self.shot_r("claude", model, system, input, &via).await {
                 Ok(a) => return Some(a),
-                Err(e) => { eprintln!("{who}: {name} gave nothing: {e}"); if is_limit(&e) { limited_logins().lock().unwrap().insert(login_key(&id, epoch), now + 3600); } }
+                Err(e) => {
+                    eprintln!("{who}: {name} gave nothing: {e}");
+                    if let Some(delay) = retry_delay(&e) {
+                        let until = super::now_s() + delay;
+                        let mut holds = limited_logins().lock().unwrap();
+                        let hold = holds.entry(login_key(&id, epoch)).or_default();
+                        *hold = (*hold).max(until);
+                    }
+                }
             }
         }
         None
@@ -308,6 +322,19 @@ mod tests {
         // the account a new thread would get comes right after the CLI's own login, before one with more allowance (boat-hub: the sync account)
         assert_eq!(healthy_order(&ps, &|_| String::new(), now, TITLE_MODEL, &none, "work"), vec![(String::new(), 0), ("work".into(), 2), ("home".into(), 2)]);
         assert_eq!(healthy_order(&ps, &|_| String::new(), now, TITLE_MODEL, &none, "gone"), vec![(String::new(), 0), ("home".into(), 2), ("work".into(), 2)], "a default that cannot take it is passed over");
+    }
+    #[test] fn one_shot_auth_failures_pause_only_the_failed_login_for_ten_minutes() {
+        let err = failure(r#"{"type":"result","is_error":true,"result":"Unauthorized","api_error_status":401}"#);
+        assert_eq!(retry_delay(&err), Some(600));
+        assert_eq!(retry_delay("Not logged in · Please run /login"), Some(600));
+        assert_eq!(retry_delay("Invalid API key"), Some(600));
+        assert_eq!(retry_delay("Service unavailable (503)"), None);
+        assert_eq!(retry_delay("Usage limit (429)"), Some(3600));
+        let out = std::collections::HashMap::from([(login_key("", 0), 100 + retry_delay(&err).unwrap())]);
+        let ps = [json!({"id":"work","epoch":2,"provider":"claude","state":"connected"})];
+        let order = |now| healthy_order(&ps, &|_| String::new(), now, TITLE_MODEL, &out, "");
+        assert_eq!(order(699), vec![("work".into(), 2)]);
+        assert_eq!(order(700)[0], (String::new(), 0));
     }
     #[test] fn a_one_shots_failure_says_why_and_a_limit_is_told_apart() {
         let out = r#"{"type":"result","subtype":"success","is_error":true,"result":"You've hit your weekly limit · resets 3am (America/New_York)","api_error_status":429}"#;
