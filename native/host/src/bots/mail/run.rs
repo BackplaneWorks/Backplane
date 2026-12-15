@@ -299,6 +299,8 @@ impl Bots {
             let mut st = Step::none();
             for s in steps { match s {
                 StepEnd::Turn { thread, state, run } => {
+                    // the line the turn leaves on its project (bots/projindex.rs): `last_state` only, decided here under the step's lock from what the step read
+                    if let Some(ev) = crate::bots::projindex::noted(c.w, c.f, &thread, &state, c.now) { st.cs.push(ev) }
                     if on && (state == "completed" || state == "failed") {
                         if let Some(r) = &run { let e = c.run_ended(r, &state); st = st.cat(e) }
                         let b = c.triage_bot_end(&thread, &state); st = st.cat(b);

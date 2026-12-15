@@ -12,6 +12,8 @@ pub mod ident;
 pub mod lease;
 pub mod mail;
 pub mod projection;
+pub mod projindex;
+pub mod projstate;
 pub mod standby;
 pub mod clock;
 pub mod hooks;

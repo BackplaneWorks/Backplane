@@ -1397,6 +1397,7 @@ fn stored(e: &Value) -> Value {
     let set = tools::BotToolSet(bots.clone()); let list = |t: &str| set.list(t).iter().map(|d| d["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let mut mine = list(rec["thread"].as_str().unwrap()); mine.retain(|n| n != "room_join" && n != "room_leave"); // (ours, beside the JS hub's)
     mine.retain(|n| n != "room_keep"); // (ours: Keep a bots' exchange)
+    mine.retain(|n| n != "project_state_set"); // (ours: a project's disposition and next action, bots/projindex.rs)
     let ours = |n: &String| !crate::bots::swarm::NAMES.contains(&n.as_str()); // (ours: swarms, every thread's)
     mine.retain(ours);
     assert_eq!(mine, names("listBot"), "a bot's tools in the JS order");
@@ -1489,6 +1490,7 @@ mod push;
 mod standin;
 mod life;
 mod swarm;
+mod projects;
 
 async fn call_hook(hub: &Arc<Hub>, hid: &str, hs: Vec<(String, String)>, body: &str) -> (String, String) {
     let h = hub.http_for(&format!("/hook/{hid}")).expect("the /hook route is registered");

@@ -93,6 +93,8 @@ pub struct World {
     #[serde(default)] pub member_rooms: HashMap<String, Vec<String>>, #[serde(default)] pub member_turns: HashMap<String, String>,
     /// projects (id -> title, root, removed): project_list
     pub projects: std::collections::BTreeMap<String, (String, String, bool)>,
+    /// a project's disposition, next action, goal and the line its newest finished turn left (ProjectStateSet): the index, project_list
+    #[serde(default)] pub project_state: std::collections::BTreeMap<String, super::projstate::ProjectState>,
     /// a bot thread's latest ModesSet (runtime, interaction, model); none: full-access, default
     pub modes: HashMap<String, (String, String, String)>,
     /// an ask's tool and detail (Run.asks)
@@ -326,16 +328,16 @@ impl World {
     pub fn apply_numbered(&mut self, line: usize, text: &str) { self.line = line; self.apply_line(text); self.seen = self.seen.max(line); self.steps.clear(); }
     pub fn apply_line(&mut self, line: &str) {
         let Some(t) = crate::session::event_type(line) else { return };
-        const READ: [&str; 58] = ["RecallNoted", "RecallView", "TurnUsage", "MessageFrom", "DeviceRegistered", "DeviceDropped", "DevicePrefs", "ThreadLaunched", "ActivityLogged", "RunSet", "CharterSet", "DecisionLogged", "ModesSet", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "RoomPosted", "HookSet", "HookHit", "RoutineSet", "RoutineDeleted", "RoutineFired",
+        const READ: [&str; 59] = ["RecallNoted", "RecallView", "TurnUsage", "MessageFrom", "DeviceRegistered", "DeviceDropped", "DevicePrefs", "ThreadLaunched", "ActivityLogged", "RunSet", "CharterSet", "DecisionLogged", "ModesSet", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "RoomPosted", "HookSet", "HookHit", "RoutineSet", "RoutineDeleted", "RoutineFired",
             "MemorySaved", "MemoryForgot", "SpaceSet", "SpacePageSet", "PeerSet", "RoutinePlan", "RoutineSlot", "RoutineDone", "SettingSet", "MessagePosted", "ThreadCreated", "TaskSet", "UberSet", "UberOp", "ConvSet", "MailPosted", "MailMarked", "MailTagged", "TurnChanged", "AskOpened", "AskClosed", "QueueTaken", "BotWoke", "ProjectCreated", "ProjectRemoved", "MessageDeleted", "RoomPostDeleted",
-            "FocusPillarSet", "FocusDecisionSet", "FocusDecisionActed", "FocusCommitmentSet", "FocusCommitmentActed", "FocusBriefLogged", "FocusOvernightLaunched", "FocusCalendarBlockLogged"];
+            "FocusPillarSet", "FocusDecisionSet", "FocusDecisionActed", "FocusCommitmentSet", "FocusCommitmentActed", "FocusBriefLogged", "FocusOvernightLaunched", "FocusCalendarBlockLogged", "ProjectStateSet"];
         if !READ.contains(&t) { return }
         // cheap tests before a parse: most lines of a big log are messages of other threads and settings nobody here reads
         if t == "SettingSet" && !["room.", "agent.", "mail.on", "uber.", "person.tz", "tz.", "machine.id", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall.", "focus.", "limits."].iter().any(|k| line.contains(k)) { return }
         if t == "TurnChanged" || t == "QueueTaken" {
             let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
-            // Triage.thread.end: any thread's end is the uberbot's news once there is one (rare lines); every other turn line only matters for bots and runs
-            let end = t == "TurnChanged" && (line.contains("\"state\":\"completed\"") || line.contains("\"state\":\"failed\"")) && !self.uber_bot().is_empty();
+            // Triage.thread.end & projindex::noted: any thread's end updates its project's last_state (and is the uberbot's news once there is one; rare lines); every other turn line only matters for bots and runs
+            let end = t == "TurnChanged" && (line.contains("\"state\":\"completed\"") || line.contains("\"state\":\"failed\""));
             if !end && !self.bot_threads.contains(th) && self.mail.run_of(th).is_none() && !self.member_rooms.contains_key(th) { return }
         }
         if t == "TurnUsage" { let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or(""); if !self.member_rooms.contains_key(th) { return } }
@@ -393,6 +395,7 @@ impl World {
                 else { self.rooms.insert(id.clone(), Room { id, name: String::new(), members: vec![], created: 0, deleted: true, ephemeral: false, closed: false, last: 0, kind: String::new(), project: String::new(), goal: String::new(), by: String::new(), state: String::new(), reason: String::new(), budget: Default::default() }); } self.threads_dirty = true; }
             "ProjectCreated" => { self.projects.insert(id, (s(e, "title").into(), s(e, "root").into(), false)); }
             "ProjectRemoved" => { if let Some(p) = self.projects.get_mut(&id) { p.2 = true } }
+            "ProjectStateSet" => { self.project_state.entry(id).or_default().apply(e); }
             // a turn stopped only to change accounts (settings/driver.rs, `failover`) goes on at once on the next one: it has not ended, and its run stays live, so the
             // restarted session lists its mailroom tools again (Nov 10: every run that failed over came back without mail_dispose, decide or escalate)
             // the room a turn owes its reply to is owed by the turn that goes on

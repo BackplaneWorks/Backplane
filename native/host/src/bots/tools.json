@@ -360,10 +360,15 @@
  },
  {
   "name": "project_list",
-  "description": "List the person's projects (id, name, folder). Start work in one with thread_launch and its `project`; thread_list, thread_read, thread_send and thread_wait reach threads in any of them.",
+  "description": "List the person's projects (id, name, folder). With `state` true, each also has the fields it holds: disposition (a project with none is active), next_action, goal, last_state and last_state_at. Start work in one with thread_launch and its `project`; thread_list, thread_read, thread_send and thread_wait reach threads in any of them.",
   "inputSchema": {
    "type": "object",
-   "properties": {},
+   "properties": {
+    "state": {
+     "type": "boolean",
+     "description": "Also give each project's disposition, next action, goal and state line"
+    }
+   },
    "required": []
   }
  },
@@ -555,6 +560,44 @@
    },
    "required": [
     "path"
+   ]
+  }
+ },
+ {
+  "name": "project_state_set",
+  "description": "Keep a project's standing: its disposition (priority, active, snoozed, settled or archived), the next action, and its goal. Give only the fields that change; an empty text clears one. Your turn starts with a <projects> index built from this, so set it when the person decides something about a project (park it, make it the priority, what comes next). The index's state line is written by the hub each time a thread in the project finishes a turn; set last_state yourself only to correct it.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "project": {
+     "type": "string",
+     "description": "The project's id (project_list), or its name"
+    },
+    "disposition": {
+     "type": "string",
+     "enum": [
+      "priority",
+      "active",
+      "snoozed",
+      "settled",
+      "archived"
+     ]
+    },
+    "next_action": {
+     "type": "string",
+     "description": "The one next step, in a line"
+    },
+    "goal": {
+     "type": "string",
+     "description": "What the project is for, in a line (overrides the goal read from its .backplane/intent.md)"
+    },
+    "last_state": {
+     "type": "string",
+     "description": "Where the project stands, in a line"
+    }
+   },
+   "required": [
+    "project"
    ]
   }
  }
