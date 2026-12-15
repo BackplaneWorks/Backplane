@@ -857,6 +857,7 @@ function mountApp(): void {
         })
         .catch(() => {});
     },
+    onOpenSettings: () => settings.open("machines"),
     onRetryHomeMove: (to: string) => {
       void hub.rpc("home.move", { to }).catch(() => {
         settings.open("machines");
