@@ -355,3 +355,27 @@ async fn clients_own_turn_start_notifies_view_immediately_without_change_gap() {
     let gap = changed_at.unwrap().saturating_duration_since(reply_at.unwrap());
     assert!(gap < Duration::from_millis(25), "expected immediate view.changed after client turn.start reply without 50ms change_gap, got {gap:?}");
 }
+
+#[tokio::test]
+async fn view_uplink_is_opt_in_and_restarts_on_each_connection() {
+    let (_hub,port) = test_hub("view-uplink", FIXTURE).await;
+    for want in [true, false, true] {
+        let param = if want { "&up=1" } else { "" };
+        let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&token=tok{param}")).await.unwrap();
+        let greeting = ws.next().await.unwrap().unwrap().into_data();
+        assert_eq!(cbor::decode(&greeting).unwrap()["up"] == 1, want);
+        let mut tx = uplink::Encoder::default();
+        for id in 1..=3 {
+            let raw = cbor::encode(&json!({"id":id,"m":"test.invalid","p":{"pad":"test".repeat(100)}}));
+            let data = if want { tx.frame(&raw).unwrap() } else { raw };
+            ws.send(Message::Binary(data)).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5),async {
+                loop {
+                    let b = ws.next().await.unwrap().unwrap().into_data();
+                    let v = cbor::decode(&b).unwrap();
+                    if v["t"] == "reply" { assert_eq!(v["id"],id); break }
+                }
+            }).await.unwrap();
+        }
+    }
+}

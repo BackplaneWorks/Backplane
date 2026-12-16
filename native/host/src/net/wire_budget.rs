@@ -1,6 +1,6 @@
 //! Fixed application-wire replays. Both directions, HTTP/1.1 upgrade and masks included.
 //! No wall clock, user logs, live agents or network. See docs/wire-budget.md.
-use super::{far::Item, farprefetch::*, feed, peerver, peerws::*, sign};
+use super::{botnet, far::Item, farprefetch::*, feed, peerpack, peerver, peerws::*, sign};
 use crate::{cbor, hub::Hub, wire};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -81,16 +81,29 @@ impl Meter {
 
 #[derive(Default)]
 struct Trace {
+    optimized: bool,
+    enc: [peerpack::History; 2],
+    dec: [peerpack::History; 2],
+    burst: Vec<Vec<u8>>,
     meter: Meter,
     id: u64,
     seconds: u64,
 }
 impl Trace {
+    fn features(&self) -> Vec<&'static str> {
+        peerver::PEER_FEATURES
+            .iter()
+            .copied()
+            .filter(|f| self.optimized || *f != peerpack::FEATURE)
+            .collect()
+    }
     fn connect(&mut self) {
+        self.enc = Default::default();
+        self.dec = Default::default();
         self.meter.upgrade();
         for client in [true, false] {
             self.meter.binary(client,encode_json(&json!({
-                "k":"hello","version":VERSION,"commit":COMMIT,"features":peerver::PEER_FEATURES,
+                "k":"hello","version":VERSION,"commit":COMMIT,"features":self.features(),
                 "proto":{"min":1,"max":2},"log":{"read":crate::update::log_level::LOG_READ_MAX,"write":crate::update::log_level::LOG_WRITE_DEFAULT},
                 "reclaim_epoch":0,"holds_uber":client,"models":""
             })));
@@ -98,8 +111,43 @@ impl Trace {
         self.meter.ping();
     }
     fn send(&mut self, client: bool, b: Vec<u8>) {
-        assert!(decode_frame(&b).is_some());
-        self.meter.binary(client, b);
+        self.flush();
+        self.deliver(client, vec![b]);
+    }
+    fn flush(&mut self) {
+        let burst = std::mem::take(&mut self.burst);
+        if !burst.is_empty() {
+            self.deliver(false, burst)
+        }
+    }
+    fn deliver(&mut self, client: bool, mut frames: Vec<Vec<u8>>) {
+        let idx = client as usize;
+        let mut want = frames
+            .iter()
+            .map(|b| decode_frame(b).unwrap())
+            .collect::<Vec<_>>();
+        let mut sent = 0;
+        while sent < frames.len() {
+            let (wire, n) = if self.optimized {
+                self.enc[idx].next(&mut frames[sent..])
+            } else {
+                (std::mem::take(&mut frames[sent]), 1)
+            };
+            let mut got = if wire.first() == Some(&peerpack::TAG) {
+                self.dec[idx].decode(&wire).unwrap()
+            } else {
+                vec![decode_frame(&wire).unwrap()]
+            };
+            // Compression flags describe transport, never an event or an ack.
+            for f in want[sent..sent + n].iter_mut().chain(got.iter_mut()) {
+                if let Frame::FarDelta(d) = f {
+                    d.flags &= !DELTA_FLAG_DEFLATE;
+                }
+            }
+            assert_eq!(got, want[sent..sent + n]);
+            self.meter.binary(client, wire);
+            sent += n;
+        }
     }
     fn rpc(&mut self, client: bool, m: &str, p: Value, answer: Value) {
         self.id += 1;
@@ -207,7 +255,7 @@ fn idle(t: &mut Trace) {
                 );
             }
             if sec % 60 == 0 {
-                t.rpc(c,"mcp.call",json!({"tool":"machine_list","from":"machine_list","args":{}}),json!({"ok":true,"body":{"version":VERSION,"commit":COMMIT,"features":peerver::PEER_FEATURES,"projects":projects,"models":""}}));
+                t.rpc(c,"mcp.call",json!({"tool":"machine_list","from":"machine_list","args":{}}),json!({"ok":true,"body":{"version":VERSION,"commit":COMMIT,"features":t.features(),"projects":projects,"models":""}}));
             }
             if sec == 600 {
                 t.rpc(c,"registry.put",json!({"rows":{"machine":me,"seen":START+sec,"projects":projects,"threads":threads}}),json!({"ok":true}));
@@ -240,15 +288,15 @@ fn active(t: &mut Trace) {
         for n in 0..tokens[0].len() {
             for (i, words) in tokens.iter().enumerate() {
                 let th = format!("t{i:08x}");
-                t.send(
-                    false,
-                    encode_json(&json!({"k":"live","thread":th,"text":words[n]})),
-                );
+                t.burst.push(encode_json(
+                    &json!({"k":"live","thread":th,"text":words[n]}),
+                ));
                 if n % 16 == 0 {
                     t.page(false,&ep,head,vec![json!({"$":"ActivityLogged","thread":th,"act":format!("a{head}"),"tone":"info","kind":"tools","summary":format!("Read boards/p{i}/layout.json, lines {}–{}",n+1,n+16),"at":START+head})]);
                     head += 1;
                 }
             }
+            t.flush(); // one scheduler tick, no waiting across ticks
         }
         for (i, text) in messages.iter().enumerate() {
             let th = format!("t{i:08x}");
@@ -291,7 +339,14 @@ fn reads(t: &mut Trace) {
 fn transfer(t: &mut Trace) {
     let board = include_bytes!("../../../../test/files/fixtures/plot/ecc83-pp.kicad_pcb");
     let image = include_bytes!("../../../../assets/icon/backplane-512.png");
+    let mut uploads = peerpack::Uploads::default();
+    let mut cache = vec![];
     for bytes in [board.as_slice(), image.as_slice()] {
+        let entry = std::sync::Arc::new(bytes.to_vec());
+        if t.optimized {
+            uploads.completed(super::farblob::sha256_hex(bytes), &entry)
+        }
+        cache.push(entry);
         let sha: [u8; 32] = Sha256::digest(bytes).into();
         if bytes.len() > 32 << 10 {
             t.rpc(
@@ -306,16 +361,18 @@ fn transfer(t: &mut Trace) {
         t.send(false,encode_json(&json!({"k":"rep","id":t.id,"code":200,"body":json!({"ok":true,"result":{"at":bytes.len(),"done":true}}).to_string()})));
     }
     t.id += 1;
-    t.send(true,encode_blob_rpc(BLOB_RPC_REQ,t.id,&json!({"m":"files.get","p":{"thread":"t00000001","path":"board.kicad_pcb","at":0,"len":4<<20}}),&[]));
-    t.send(
-        false,
-        encode_blob_rpc(
-            BLOB_RPC_REP,
-            t.id,
-            &json!({"ok":true,"size":board.len(),"etag":format!("\"{:x}-{:x}\"",board.len(),START*1_000_000_000),"at":0}),
-            board,
-        ),
+    let mut req = json!({"m":"files.get","p":{"thread":"t00000001","path":"board.kicad_pcb","at":0,"len":4<<20}});
+    let held = uploads.offer(&mut req);
+    t.send(true, encode_blob_rpc(BLOB_RPC_REQ, t.id, &req, &[]));
+    let mut meta = json!({"ok":true,"size":board.len(),"etag":format!("\"{:x}-{:x}\"",board.len(),START*1_000_000_000),"at":0});
+    let original = meta.clone();
+    let data = peerpack::file_reply(&req, &mut meta, board);
+    t.send(false, encode_blob_rpc(BLOB_RPC_REP, t.id, &meta, data));
+    assert_eq!(
+        peerpack::restore_file(&held, &mut meta, data.to_vec()).unwrap(),
+        board
     );
+    assert_eq!(meta, original);
     t.connect();
     t.send(true, encode_delta_req(1824, &epoch()));
     t.page(false,&epoch(),1824,(0..12).map(|i|json!({"$":"ThreadRenamed","id":format!("t{i:08x}"),"title":format!("Review J{i}"),"at":START+i})).collect());
@@ -324,13 +381,28 @@ fn transfer(t: &mut Trace) {
 }
 fn clients(t: &mut Trace) {
     // Established view=1 GPUI frames and data=1 JSON mobile/web. Feed both real deflaters in order.
-    let mut view = wire::z::Deflater::new();
-    let mut phone = wire::z::Deflater::new();
+    fn connection() -> impl FnMut(&[u8]) -> Vec<u8> {
+        let mut tx = wire::z::Deflater::new();
+        let mut rx = flate2::Decompress::new(false);
+        move |raw| {
+            let bytes = tx.frame(raw);
+            let mut restored = vec![0; raw.len() + 1];
+            let (n, m) = (rx.total_in(), rx.total_out());
+            rx.decompress(&bytes, &mut restored, flate2::FlushDecompress::Sync)
+                .unwrap();
+            assert_eq!(rx.total_in() - n, bytes.len() as u64);
+            assert_eq!(rx.total_out() - m, raw.len() as u64);
+            assert_eq!(&restored[..raw.len()], raw);
+            bytes
+        }
+    }
+    let mut view = connection();
+    let mut phone = connection();
     let fixture: Value =
         serde_json::from_str(include_str!("../../../../test/fixtures/delta_frames.json")).unwrap();
     for (i, f) in fixture["frames"].as_array().unwrap().iter().enumerate() {
         let reply = json!({"t":"reply","id":i,"ok":true,"result":f["delta"]});
-        t.meter.binary(false, view.frame(&cbor::encode(&reply)));
+        t.meter.binary(false, view(&cbor::encode(&reply)));
     }
     for i in 0..32 {
         let req = json!({"id":i,"m":"thread.open","p":{"thread":format!("t{i:08x}")}});
@@ -341,8 +413,7 @@ fn clients(t: &mut Trace) {
         let entries=(0..10).map(|j|json!({"id":format!("m{i}-{j}"),"role":"assistant","text":format!("J{j}. {WORDS}"),"at":START+i*10+j})).collect::<Vec<_>>();
         let reply =
             json!({"t":"reply","id":i,"ok":true,"result":{"sub":i,"entries":entries,"h":i*10}});
-        t.meter
-            .binary(false, phone.frame(reply.to_string().as_bytes()));
+        t.meter.binary(false, phone(reply.to_string().as_bytes()));
     }
 }
 fn fallback(t: &mut Trace) {
@@ -354,12 +425,25 @@ fn fallback(t: &mut Trace) {
         &sign::header(&"00".repeat(32), START, &body),
     )
     .replace('\n', "\r\n");
+    let headers = if t.optimized {
+        headers + &botnet::GZIP_OFFER.replace('\n', "\r\n")
+    } else {
+        headers
+    };
     let request=format!("POST /far/log HTTP/1.1\r\nHost: {HOST}\r\nUser-Agent: curl/8.18.0\r\nAccept: */*\r\n{headers}Content-Length: {}\r\n\r\n{body}",body.len());
     let items=(1..=96).map(|i|json!({"n":i,"c":{"$":"ProjectCreated","id":format!("p{i:04}"),"title":format!("Controller {i}"),"root":format!("/work/p{i:04}"),"at":START+i}})).collect::<Vec<_>>();
     let answer =
         json!({"since":0,"catalog":[],"epoch":epoch(),"head":96,"items":items,"more":false})
             .to_string();
-    let response = wire::response_for("200 OK", "application/json", "", answer.as_bytes());
+    let mut reply = crate::api::HttpReply::ok("application/json", answer.as_bytes().to_vec());
+    if t.optimized {
+        botnet::compress_reply(&mut reply, "gzip");
+    }
+    let response = wire::response_for(reply.status, &reply.ctype, &reply.extra, &reply.body);
+    reply.body.extend_from_slice(b"\n200");
+    let decoded = botnet::peer_response(&reply.body);
+    assert_eq!(decoded.code, 200);
+    assert_eq!(decoded.body, answer);
     t.meter.http += request.len() + response.len();
 }
 #[test]
@@ -373,20 +457,60 @@ fn replay_wire_bytes() {
         ("clients", clients),
         ("http", fallback),
     ];
-    let mut total = 0;
-    for (name, workload) in cases {
-        let mut t = Trace::default();
-        workload(&mut t);
-        let m = t.meter;
-        total += m.bytes();
-        println!(
-            "{name}: {} frames {} http {} headers {} payload {} total",
-            m.count,
-            m.http,
-            m.headers,
-            m.payload,
-            m.bytes()
-        );
+    // Preserve the original totals as independent regression oracles. Print
+    // the stricter 10x verdict even when a regression budget passes.
+    let baseline = [30143, 166718, 189195, 43924, 217143, 10028, 11128];
+    let ceilings = [18534, 28625, 43657, 7956, 92657, 10028, 1956];
+    for optimized in [false, true] {
+        println!("optimized={optimized}");
+        let mut total = 0;
+        for (i, (name, workload)) in cases.into_iter().enumerate() {
+            let mut t = Trace {
+                optimized,
+                ..Default::default()
+            };
+            workload(&mut t);
+            assert!(t.burst.is_empty());
+            let m = t.meter;
+            total += m.bytes();
+            println!(
+                "{name}: {} frames {} http {} headers {} payload {} total",
+                m.count,
+                m.http,
+                m.headers,
+                m.payload,
+                m.bytes()
+            );
+            if optimized {
+                println!("{name} meets 10x: {}", 10 * m.bytes() <= baseline[i]);
+                assert!(m.bytes() <= ceilings[i], "{name} wire regression");
+            } else {
+                assert_eq!(m.bytes(), baseline[i], "{name} baseline drift")
+            }
+        }
+        println!("total {total}");
     }
-    println!("total {total}");
+}
+
+#[test]
+fn http_encoding_is_opt_in_and_bounded() {
+    let clear = json!({"entries":"q".repeat(2048)}).to_string();
+    let mut reply = crate::api::HttpReply::ok("application/json", clear.clone().into_bytes());
+    for offer in ["", "br", "gzip;q=0"] {
+        botnet::compress_reply(&mut reply, offer);
+        assert!(reply.extra.is_empty());
+        assert_eq!(reply.body, clear.as_bytes());
+    }
+    botnet::compress_reply(&mut reply, "gzip");
+    assert!(reply.extra.contains("Content-Encoding: gzip"));
+    reply.body.pop();
+    reply.body.extend_from_slice(b"\n200");
+    assert_eq!(botnet::peer_response(&reply.body).code, 0);
+    assert_eq!(botnet::peer_response(b"{}\n200").body, "{}");
+    use std::io::Write;
+    let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+    z.write_all(&vec![0; (1 << 20) + 1]).unwrap();
+    let mut bad = z.finish().unwrap();
+    bad.extend_from_slice(b"\n200");
+    assert_eq!(botnet::peer_response(&bad).code, 0);
 }

@@ -14,6 +14,9 @@
 //! - `0x05` + `stream_id: u64 (BE)` + `flags: u8` + raw/DEFLATE op-sync batch bytes (v2)
 //! - `0x06` + `exec_id: u64 (BE)` + `channel: u8` + `seq: u64 (BE)` + raw exec stream bytes (v2)
 //!
+//! - `0x08` binary blob RPC
+//! - `0x09` negotiated pack1 (net/peerpack.rs)
+//!
 //! Control JSON messages:
 //! - `{"k":"req","id":u64,"path":"/far/rpc"|"/far/push"|"/far/log","body":"..."}`
 //! - `{"k":"rep","id":u64,"code":u16,"body":"..."}`
@@ -22,7 +25,7 @@
 //! - `{"k":"design","project":"<local_id>","kind":"kicad"|"solidcraft","sig":"..."}` (its design files changed: net/farwatch.rs)
 //! - `{"k":"models","models":"..."}` (peer's updated `models` capability JSON after CLI detection or gateway change)
 //! - `{"k":"peer_draining","reason":"build"|"restart"|"stop","build":"...","at":u64,"deadline_ms":u64}` (planned restart notice from restarting.rs)
-use super::{botnet, far, farsync::FarSync, sign};
+use super::{botnet, far, farsync::FarSync, peerpack, sign};
 use crate::{auth::Req, hub::Hub};
 
 #[path = "opsync.rs"]
@@ -249,7 +252,7 @@ pub fn encode_blob_rpc(kind: u8, req_id: u64, meta: &Value, payload: &[u8]) -> V
     out
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum Frame {
     Json(Value),
     VRaw(u64, Vec<u8>),
@@ -419,6 +422,8 @@ struct DrainState {
 }
 
 struct PeerHandle {
+    pack: Arc<std::sync::atomic::AtomicBool>,
+    uploads: Mutex<peerpack::Uploads>,
     tx: mpsc::Sender<Vec<u8>>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<(u16, String)>>>>,
     pending_blob: Arc<Mutex<HashMap<u64, oneshot::Sender<(Value, Vec<u8>)>>>>,
@@ -703,15 +708,17 @@ pub async fn call_blob_rpc(
     let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
     handle.pending_blob.lock().unwrap().insert(id, tx);
-    let meta = json!({"m": method, "p": params});
+    let mut meta = json!({"m": method, "p": params});
+    let held = handle.uploads.lock().unwrap().offer(&mut meta);
     let frame = encode_blob_rpc(BLOB_RPC_REQ, id, &meta, payload);
     if handle.tx.send(frame).await.is_err() {
         handle.pending_blob.lock().unwrap().remove(&id);
         return None;
     }
     match tokio::time::timeout(REQ_TIMEOUT, rx).await {
-        Ok(Ok((rep_meta, rep_payload))) => {
+        Ok(Ok((mut rep_meta, rep_payload))) => {
             if rep_meta["ok"] == true {
+                let rep_payload = peerpack::restore_file(&held, &mut rep_meta, rep_payload)?;
                 Some(Ok((rep_meta, rep_payload)))
             } else {
                 Some(Err(
@@ -775,6 +782,12 @@ pub async fn send_blob_chunk(
     }
     let have = v["result"]["at"].as_u64().unwrap_or(offset + data.len() as u64);
     let done = v["result"]["done"].as_bool().unwrap_or(false);
+    if done && handle.pack.load(Ordering::Acquire) && (512..=4<<20).contains(&total) {
+        let sha = hex::encode(sha256);
+        if let Some(bytes) = super::farblob_cache::get_mem(home, &sha) {
+            handle.uploads.lock().unwrap().completed(sha, &bytes);
+        }
+    }
     Some(Ok((have, done)))
 }
 
@@ -1024,29 +1037,22 @@ where
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let req_sem = Arc::new(Semaphore::new(MAX_INFLIGHT_REQ));
     let writer_shutdown = shutdown_tx.clone();
+    let negotiated = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let handle = Arc::new(PeerHandle {
+        pack: negotiated.clone(),
+        uploads: Mutex::default(),
         tx: tx.clone(),
         pending: pending.clone(),
         pending_blob: pending_blob.clone(),
         shutdown_tx,
     });
-    let key = (hub.cfg.home.clone(), link.clone());
-    {
-        let mut r = reg().lock().unwrap();
-        r.draining.remove(&key);
-        if let Some(prev) = r.peers.insert(key.clone(), handle.clone()) {
-            let _ = prev.shutdown_tx.send(true);
-        }
-    }
-    hub.mirrors().set_away(&link, false);
-    hub.mirrors().publish(&hub).await;
-
     // Immediately announce our version, commit, wire protocol range, log.read/log.write levels,
     // supported peer features, and current Uberbot ownership generation on the handshake.
     let log_write = crate::update::log_level::load(&hub.cfg.home)
         .map_or(crate::update::log_level::LOG_WRITE_DEFAULT, |l| l.write_level);
     let reclaim_epoch = super::homemove::current_reclaim_epoch(&hub).await;
     let holds_uber = !super::homemove::uber(&hub).await.is_empty();
+    // Queue the legacy hello before any producer can see this handle.
     let _ = tx.try_send(encode_json(&json!({
         "k": "hello",
         "version": hub.cfg.version,
@@ -1059,17 +1065,46 @@ where
         "models": crate::settings::models::info(),
     })));
 
+    let key = (hub.cfg.home.clone(), link.clone());
+    {
+        let mut r = reg().lock().unwrap();
+        r.draining.remove(&key);
+        if let Some(prev) = r.peers.insert(key.clone(), handle.clone()) {
+            let _ = prev.shutdown_tx.send(true);
+        }
+    }
+    hub.mirrors().set_away(&link, false);
+    hub.mirrors().publish(&hub).await;
+
+    // Scope negotiation and both dictionaries to this socket. A still-cached
+    // peerver entry may refer to a previous connection or a newer build.
+    let outgoing = negotiated.clone();
+    let mut decoder = peerpack::History::default();
+    let mut received_hello = false;
     let writer = tokio::spawn(async move {
+        let mut encoder = peerpack::History::default();
+        let mut ready = Vec::with_capacity(peerpack::BATCH);
         let mut ping = tokio::time::interval(Duration::from_secs(25));
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                msg = rx.recv() => match msg {
-                    Some(b) => {
-                        if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Binary(b))).await, Ok(Ok(()))) { break }
+                count = rx.recv_many(&mut ready, peerpack::BATCH) => {
+                    if count == 0 { break }
+                    let mut sent = 0;
+                    while sent < count {
+                        let (b, n) = if outgoing.load(Ordering::Acquire) {
+                            encoder.next(&mut ready[sent..])
+                        } else {
+                            (std::mem::take(&mut ready[sent]), 1)
+                        };
+                        if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Binary(b))).await, Ok(Ok(()))) {
+                            let _ = writer_shutdown.send(true);
+                            return
+                        }
+                        sent += n;
                     }
-                    None => break,
-                },
+                    ready.clear();
+                }
                 _ = ping.tick() => {
                     if !matches!(tokio::time::timeout(WRITE_TIMEOUT, sink.send(Message::Ping(Vec::new()))).await, Ok(Ok(()))) { break }
                 }
@@ -1110,235 +1145,258 @@ where
         };
         match msg {
             Message::Binary(data) => {
-                let Some(frame) = decode_frame(&data) else { continue };
-                match frame {
-                    Frame::Json(v) => match v["k"].as_str().unwrap_or("") {
-                        "hello" => {
-                            super::peerver::record_json(&hub.cfg.home, &link, &v);
-                            if let Some(m) = v["models"].as_str().filter(|s| !s.is_empty()) {
-                                if hub.mirrors().set_models(&link, m) {
-                                    hub.mirrors().publish(&hub).await;
+                let frames = if data.first() == Some(&peerpack::TAG) {
+                    if !negotiated.load(Ordering::Acquire) { break }
+                    // A missing dictionary entry or cursor gap requires a fresh
+                    // session. Never try to use the next patch against stale data.
+                    let Some(frames) = decoder.decode(&data) else { break };
+                    frames
+                } else {
+                    let Some(f) = decode_frame(&data) else { continue };
+                    vec![f]
+                };
+                for frame in frames {
+                    match frame {
+                        Frame::Json(v) => match v["k"].as_str().unwrap_or("") {
+                            "hello" => {
+                                // A second hello may update the advertised models. The codec
+                                // cannot change while there are in-flight frames.
+                                if !received_hello {
+                                    negotiated.store(peerpack::offered(&v), Ordering::Release);
+                                    received_hello = true;
                                 }
-                            }
-                            super::farblob_cache::invalidate_link(&hub.cfg.home, &link);
-                            super::farfiles::invalidate_link(&link);
-                            super::farwatch::on_peer_connected(&hub.cfg.home, &link);
-                            super::farview::on_peer_connected(&hub, &link);
-                            super::homemove::on_peer_connected(&hub, &link, &v);
-                            hub.far_peer_connected(&link);
-                            if super::farprefetch::supports_delta(&hub.cfg.home, &link) {
-                                let _ = super::farprefetch::request_sync_now(&hub.cfg.home, &sync.store, &link);
-                            }
-                            hub.bump_views();
-                        }
-                        "req" => {
-                            let id = v["id"].as_u64().unwrap_or(0);
-                            let path = v["path"].as_str().unwrap_or("").to_string();
-                            let body = v["body"].as_str().unwrap_or("").to_string();
-                            let Ok(permit) = req_sem.clone().try_acquire_owned() else {
-                                let rep = encode_json(&json!({"k":"rep","id":id,"code":503,"body":"peer busy"}));
-                                let _ = tx.try_send(rep);
-                                continue;
-                            };
-                            let (h2, s2, l2, tx2) = (hub.clone(), sync.clone(), link.clone(), tx.clone());
-                            tokio::spawn(async move {
-                                let _permit = permit;
-                                let (code, resp_body) = dispatch_req(&s2, &h2, &l2, &path, body.as_bytes()).await;
-                                let rep = encode_json(&json!({"k":"rep","id":id,"code":code,"body":resp_body}));
-                                let _ = tx2.send(rep).await;
-                            });
-                        }
-                        "rep" => {
-                            let id = v["id"].as_u64().unwrap_or(0);
-                            let code = v["code"].as_u64().unwrap_or(0) as u16;
-                            let body = v["body"].as_str().unwrap_or("").to_string();
-                            if let Some(waiter) = pending.lock().unwrap().remove(&id) {
-                                let _ = waiter.send((code, body));
-                            }
-                        }
-                        "live" => {
-                            let th = v["thread"].as_str().unwrap_or("");
-                            let txt = v["text"].as_str().unwrap_or("");
-                            if !th.is_empty() && !txt.is_empty() && sync.own(&link) {
-                                let _ = hub.live_delta(&far::id(&link, th), txt).await;
-                            }
-                        }
-                        // the design files of a project there changed (net/farwatch.rs): a mirror here pulls and reloads its editor
-                        "design" => {
-                            if sync.own(&link) {
-                                super::farwatch::notice(&hub.cfg.home, &link, &v);
-                            }
-                        }
-                        "live_end" => {
-                            let th = v["thread"].as_str().unwrap_or("");
-                            if !th.is_empty() && sync.own(&link) {
-                                super::farblob_cache::invalidate_thread(&hub.cfg.home, &link, th);
-                                super::farfiles::invalidate_thread(&link, th);
-                                let _ = hub.live_end(&far::id(&link, th)).await;
-                            }
-                        }
-                        "browser_shot" => {
-                            let bot = v["bot"].as_str().unwrap_or("");
-                            if !bot.is_empty() && !far::is(bot) && sync.own(&link) {
-                                hub.push_all(&json!({"t":"shot","bot": far::id(&link, bot), "n": v.get("n").cloned().unwrap_or(json!(0))}));
-                            }
-                        }
-                        "models" => {
-                            if sync.own(&link) {
+                                super::peerver::record_json(&hub.cfg.home, &link, &v);
                                 if let Some(m) = v["models"].as_str().filter(|s| !s.is_empty()) {
                                     if hub.mirrors().set_models(&link, m) {
                                         hub.mirrors().publish(&hub).await;
-                                        hub.bump_views();
                                     }
                                 }
-                            }
-                        }
-                        "peer_draining" => {
-                            if sync.own(&link) {
-                                let reason = v["reason"].as_str().unwrap_or("restart").to_string();
-                                let build = v["build"].as_str().unwrap_or("").to_string();
-                                let deadline_ms = v["deadline_ms"]
-                                    .as_u64()
-                                    .unwrap_or(DEFAULT_DRAIN_MS)
-                                    .clamp(MIN_DRAIN_MS, MAX_DRAIN_MS);
-                                reg().lock().unwrap().draining.insert(
-                                    key.clone(),
-                                    DrainState {
-                                        reason,
-                                        build,
-                                        until: std::time::Instant::now() + Duration::from_millis(deadline_ms),
-                                    },
-                                );
+                                super::farblob_cache::invalidate_link(&hub.cfg.home, &link);
+                                super::farfiles::invalidate_link(&link);
+                                super::farwatch::on_peer_connected(&hub.cfg.home, &link);
+                                super::farview::on_peer_connected(&hub, &link);
+                                super::homemove::on_peer_connected(&hub, &link, &v);
+                                hub.far_peer_connected(&link);
+                                if super::farprefetch::supports_delta(&hub.cfg.home, &link) {
+                                    let _ = super::farprefetch::request_sync_now(&hub.cfg.home, &sync.store, &link);
+                                }
                                 hub.bump_views();
                             }
-                        }
-                        _ => {}
-                    },
-                    Frame::VRaw(sub, bytes) => {
-                        if sync.own(&link) {
-                            if hub.is_attached(sub) && hub.far_watching(sub, &link) {
-                                hub.push_raw(sub, bytes);
-                            } else {
-                                let (h2, l2) = (hub.clone(), link.clone());
+                            "req" => {
+                                let id = v["id"].as_u64().unwrap_or(0);
+                                let path = v["path"].as_str().unwrap_or("").to_string();
+                                let body = v["body"].as_str().unwrap_or("").to_string();
+                                let Ok(permit) = req_sem.clone().try_acquire_owned() else {
+                                    let rep = encode_json(&json!({"k":"rep","id":id,"code":503,"body":"peer busy"}));
+                                    let _ = tx.try_send(rep);
+                                    continue;
+                                };
+                                let (h2, s2, l2, tx2) = (hub.clone(), sync.clone(), link.clone(), tx.clone());
                                 tokio::spawn(async move {
-                                    let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub})).await;
+                                    let _permit = permit;
+                                    let (code, resp_body) = dispatch_req(&s2, &h2, &l2, &path, body.as_bytes()).await;
+                                    let rep = encode_json(&json!({"k":"rep","id":id,"code":code,"body":resp_body}));
+                                    let _ = tx2.send(rep).await;
                                 });
                             }
-                        }
-                    }
-                    Frame::VJson(sub, mut j) => {
-                        if sync.own(&link) {
-                            if hub.is_attached(sub) && hub.far_watching(sub, &link) {
-                                if j["t"] == "term" {
-                                    if let Some(t) = j["thread"].as_str().filter(|t| !far::is(t)).map(|t| far::id(&link, t)) {
-                                        j["thread"] = Value::String(t);
+                            "rep" => {
+                                let id = v["id"].as_u64().unwrap_or(0);
+                                let code = v["code"].as_u64().unwrap_or(0) as u16;
+                                let body = v["body"].as_str().unwrap_or("").to_string();
+                                if let Some(waiter) = pending.lock().unwrap().remove(&id) {
+                                    let _ = waiter.send((code, body));
+                                }
+                            }
+                            "live" => {
+                                let th = v["thread"].as_str().unwrap_or("");
+                                let txt = v["text"].as_str().unwrap_or("");
+                                if !th.is_empty() && !txt.is_empty() && sync.own(&link) {
+                                    let _ = hub.live_delta(&far::id(&link, th), txt).await;
+                                }
+                            }
+                            // the design files of a project there changed (net/farwatch.rs): a mirror here pulls and reloads its editor
+                            "design" => {
+                                if sync.own(&link) {
+                                    super::farwatch::notice(&hub.cfg.home, &link, &v);
+                                }
+                            }
+                            "live_end" => {
+                                let th = v["thread"].as_str().unwrap_or("");
+                                if !th.is_empty() && sync.own(&link) {
+                                    super::farblob_cache::invalidate_thread(&hub.cfg.home, &link, th);
+                                    super::farfiles::invalidate_thread(&link, th);
+                                    let _ = hub.live_end(&far::id(&link, th)).await;
+                                }
+                            }
+                            "browser_shot" => {
+                                let bot = v["bot"].as_str().unwrap_or("");
+                                if !bot.is_empty() && !far::is(bot) && sync.own(&link) {
+                                    hub.push_all(&json!({"t":"shot","bot": far::id(&link, bot), "n": v.get("n").cloned().unwrap_or(json!(0))}));
+                                }
+                            }
+                            "models" => {
+                                if sync.own(&link) {
+                                    if let Some(m) = v["models"].as_str().filter(|s| !s.is_empty()) {
+                                        if hub.mirrors().set_models(&link, m) {
+                                            hub.mirrors().publish(&hub).await;
+                                            hub.bump_views();
+                                        }
                                     }
                                 }
-                                hub.push(sub, j);
-                            } else {
-                                let (h2, l2) = (hub.clone(), link.clone());
-                                tokio::spawn(async move {
-                                    let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub})).await;
-                                });
+                            }
+                            "peer_draining" => {
+                                if sync.own(&link) {
+                                    let reason = v["reason"].as_str().unwrap_or("restart").to_string();
+                                    let build = v["build"].as_str().unwrap_or("").to_string();
+                                    let deadline_ms = v["deadline_ms"]
+                                        .as_u64()
+                                        .unwrap_or(DEFAULT_DRAIN_MS)
+                                        .clamp(MIN_DRAIN_MS, MAX_DRAIN_MS);
+                                    reg().lock().unwrap().draining.insert(
+                                        key.clone(),
+                                        DrainState {
+                                            reason,
+                                            build,
+                                            until: std::time::Instant::now() + Duration::from_millis(deadline_ms),
+                                        },
+                                    );
+                                    hub.bump_views();
+                                }
+                            }
+                            _ => {}
+                        },
+                        Frame::VRaw(sub, bytes) => {
+                            if sync.own(&link) {
+                                if hub.is_attached(sub) && hub.far_watching(sub, &link) {
+                                    hub.push_raw(sub, bytes);
+                                } else {
+                                    let (h2, l2) = (hub.clone(), link.clone());
+                                    tokio::spawn(async move {
+                                        let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub})).await;
+                                    });
+                                }
                             }
                         }
-                    }
-                    Frame::Blob {
-                        req_id,
-                        sha256,
-                        offset,
-                        total,
-                        data,
-                    } => {
-                        if !sync.own(&link) {
-                            let rep = encode_json(&json!({"k":"rep","id":req_id,"code":403,"body":json!({"ok":false,"error":"forbidden"}).to_string()}));
-                            let _ = tx.try_send(rep);
-                            continue;
+                        Frame::VJson(sub, mut j) => {
+                            if sync.own(&link) {
+                                if hub.is_attached(sub) && hub.far_watching(sub, &link) {
+                                    if j["t"] == "term" {
+                                        if let Some(t) = j["thread"].as_str().filter(|t| !far::is(t)).map(|t| far::id(&link, t)) {
+                                            j["thread"] = Value::String(t);
+                                        }
+                                    }
+                                    hub.push(sub, j);
+                                } else {
+                                    let (h2, l2) = (hub.clone(), link.clone());
+                                    tokio::spawn(async move {
+                                        let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub})).await;
+                                    });
+                                }
+                            }
                         }
-                        let Ok(permit) = req_sem.clone().try_acquire_owned() else {
-                            let rep = encode_json(&json!({"k":"rep","id":req_id,"code":503,"body":json!({"ok":false,"error":"peer busy"}).to_string()}));
-                            let _ = tx.try_send(rep);
-                            continue;
-                        };
-                        let (home2, link2, tx2) = (hub.cfg.home.clone(), link.clone(), tx.clone());
-                        let sha_hex = hex::encode(sha256);
-                        tokio::spawn(async move {
-                            let _permit = permit;
-                            let res = tokio::task::spawn_blocking(move || {
-                                super::farblob::put_raw(&home2, &link2, &sha_hex, offset, total, &data)
-                            })
-                            .await;
-                            let (code, body) = match res {
-                                Ok(Ok((have, done))) => (200u16, json!({"ok":true,"result":{"at":have,"done":done}}).to_string()),
-                                Ok(Err((e, have))) => (200u16, json!({"ok":false,"error":e,"at":have}).to_string()),
-                                Err(_) => (500u16, json!({"ok":false,"error":"stage failed"}).to_string()),
-                            };
-                            let rep = encode_json(&json!({"k":"rep","id":req_id,"code":code,"body":body}));
-                            let _ = tx2.send(rep).await;
-                        });
-                    }
-                    Frame::BlobRpc {
-                        kind,
-                        req_id,
-                        meta,
-                        payload,
-                    } => match kind {
-                        BLOB_RPC_REQ => {
+                        Frame::Blob {
+                            req_id,
+                            sha256,
+                            offset,
+                            total,
+                            data,
+                        } => {
                             if !sync.own(&link) {
-                                let rep = encode_blob_rpc(BLOB_RPC_REP, req_id, &json!({"ok":false,"error":"forbidden"}), &[]);
+                                let rep = encode_json(&json!({"k":"rep","id":req_id,"code":403,"body":json!({"ok":false,"error":"forbidden"}).to_string()}));
                                 let _ = tx.try_send(rep);
                                 continue;
                             }
                             let Ok(permit) = req_sem.clone().try_acquire_owned() else {
-                                let rep = encode_blob_rpc(BLOB_RPC_REP, req_id, &json!({"ok":false,"error":"peer busy"}), &[]);
+                                let rep = encode_json(&json!({"k":"rep","id":req_id,"code":503,"body":json!({"ok":false,"error":"peer busy"}).to_string()}));
                                 let _ = tx.try_send(rep);
                                 continue;
                             };
-                            let (h2, s2, l2, tx2) = (hub.clone(), sync.clone(), link.clone(), tx.clone());
+                            let (home2, link2, tx2) = (hub.cfg.home.clone(), link.clone(), tx.clone());
+                            let sha_hex = hex::encode(sha256);
                             tokio::spawn(async move {
                                 let _permit = permit;
-                                let (rep_meta, rep_payload) =
-                                    super::farblob::dispatch_blob_rpc(&s2, &h2, &l2, &meta, payload).await;
-                                let rep = encode_blob_rpc(BLOB_RPC_REP, req_id, &rep_meta, &rep_payload);
+                                let res = tokio::task::spawn_blocking(move || {
+                                    super::farblob::put_raw(&home2, &link2, &sha_hex, offset, total, &data)
+                                })
+                                .await;
+                                let (code, body) = match res {
+                                    Ok(Ok((have, done))) => (200u16, json!({"ok":true,"result":{"at":have,"done":done}}).to_string()),
+                                    Ok(Err((e, have))) => (200u16, json!({"ok":false,"error":e,"at":have}).to_string()),
+                                    Err(_) => (500u16, json!({"ok":false,"error":"stage failed"}).to_string()),
+                                };
+                                let rep = encode_json(&json!({"k":"rep","id":req_id,"code":code,"body":body}));
                                 let _ = tx2.send(rep).await;
                             });
                         }
-                        BLOB_RPC_REP => {
-                            if let Some(waiter) = pending_blob.lock().unwrap().remove(&req_id) {
-                                let _ = waiter.send((meta, payload));
+                        Frame::BlobRpc {
+                            kind,
+                            req_id,
+                            meta,
+                            payload,
+                        } => match kind {
+                            BLOB_RPC_REQ => {
+                                if !sync.own(&link) {
+                                    let rep = encode_blob_rpc(BLOB_RPC_REP, req_id, &json!({"ok":false,"error":"forbidden"}), &[]);
+                                    let _ = tx.try_send(rep);
+                                    continue;
+                                }
+                                let Ok(permit) = req_sem.clone().try_acquire_owned() else {
+                                    let rep = encode_blob_rpc(BLOB_RPC_REP, req_id, &json!({"ok":false,"error":"peer busy"}), &[]);
+                                    let _ = tx.try_send(rep);
+                                    continue;
+                                };
+                                let (h2, s2, l2, tx2) = (hub.clone(), sync.clone(), link.clone(), tx.clone());
+                                let pack = negotiated.load(Ordering::Acquire);
+                                tokio::spawn(async move {
+                                    let _permit = permit;
+                                    let (mut rep_meta, rep_payload) =
+                                        super::farblob::dispatch_blob_rpc(&s2, &h2, &l2, &meta, payload).await;
+                                    let payload = if pack {
+                                        peerpack::file_reply(&meta, &mut rep_meta, &rep_payload)
+                                    } else {
+                                        &rep_payload
+                                    };
+                                    let rep = encode_blob_rpc(BLOB_RPC_REP, req_id, &rep_meta, payload);
+                                    let _ = tx2.send(rep).await;
+                                });
+                            }
+                            BLOB_RPC_REP => {
+                                if let Some(waiter) = pending_blob.lock().unwrap().remove(&req_id) {
+                                    let _ = waiter.send((meta, payload));
+                                }
+                            }
+                            _ => {}
+                        },
+                        Frame::Ops { stream_id, payload } => {
+                            if sync.own(&link) {
+                                let handler = reg().lock().unwrap().ops_handlers.get(&hub.cfg.home).cloned();
+                                if let Some(h) = handler {
+                                    h(&link, stream_id, payload);
+                                }
                             }
                         }
-                        _ => {}
-                    },
-                    Frame::Ops { stream_id, payload } => {
-                        if sync.own(&link) {
-                            let handler = reg().lock().unwrap().ops_handlers.get(&hub.cfg.home).cloned();
-                            if let Some(h) = handler {
-                                h(&link, stream_id, payload);
+                        Frame::ExecStream {
+                            exec_id,
+                            channel,
+                            seq,
+                            payload,
+                        } => {
+                            if sync.own(&link) {
+                                let handler = reg().lock().unwrap().exec_handlers.get(&hub.cfg.home).cloned();
+                                if let Some(h) = handler {
+                                    h(&link, exec_id, channel, seq, payload);
+                                }
                             }
                         }
-                    }
-                    Frame::ExecStream {
-                        exec_id,
-                        channel,
-                        seq,
-                        payload,
-                    } => {
-                        if sync.own(&link) {
-                            let handler = reg().lock().unwrap().exec_handlers.get(&hub.cfg.home).cloned();
-                            if let Some(h) = handler {
-                                h(&link, exec_id, channel, seq, payload);
+                        Frame::FarDelta(delta) => {
+                            if delta.is_req() || delta.is_ack() {
+                                let (h2, s2, l2) = (hub.clone(), sync.clone(), link.clone());
+                                tokio::spawn(async move {
+                                    super::farprefetch::handle_delta_frame(&h2, &s2, &l2, delta).await;
+                                });
+                            } else {
+                                let _ = delta_tx.send(delta);
                             }
-                        }
-                    }
-                    Frame::FarDelta(delta) => {
-                        if delta.is_req() || delta.is_ack() {
-                            let (h2, s2, l2) = (hub.clone(), sync.clone(), link.clone());
-                            tokio::spawn(async move {
-                                super::farprefetch::handle_delta_frame(&h2, &s2, &l2, delta).await;
-                            });
-                        } else {
-                            let _ = delta_tx.send(delta);
                         }
                     }
                 }
@@ -1481,6 +1539,62 @@ mod tests {
         assert!(decode_frame(&bad_meta).is_none());
     }
 
+    // Use the actual session writer and reader on both sides of a reconnect.
+    // An old process can replace an upgraded one on the same paired machine.
+    #[tokio::test]
+    async fn peerpack_reconnect_does_not_inherit_features_or_history() {
+        use crate::net::{farstore::FarStore, peering::tests::{know, link_by_code, node_extra}};
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let a = node_extra("pack-reconnect-a", false, false, None).await;
+        let b = node_extra("pack-reconnect-b", false, false, None).await;
+        know(&a, &b);
+        know(&b, &a);
+        let link = link_by_code(&b, &a).await;
+        let sync = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        let exchange = async {
+            for pack in [true, false, true] {
+                let (x, y) = tokio::io::duplex(256 << 10);
+                let server = WebSocketStream::from_raw_socket(x, Role::Server, None).await;
+                let mut peer = WebSocketStream::from_raw_socket(y, Role::Client, None).await;
+                let run = tokio::spawn(run_session(a.hub.clone(), sync.clone(), link.clone(), server));
+                let mut features = vec!["peerwsV2"];
+                if pack { features.push(peerpack::FEATURE); }
+                let hello = json!({"k":"hello","proto":{"min":1,"max":2},"features":features});
+                peer.send(Message::Binary(encode_json(&hello))).await.unwrap();
+                let mut rx = peerpack::History::default();
+                let mut saw_hello = false;
+                // A request after the hello acts as an ordering barrier.
+                let req = json!({"k":"req","id":31,"path":"/no-such-path","body":""});
+                peer.send(Message::Binary(encode_json(&req))).await.unwrap();
+                let live = json!({"k":"live","thread":"t1","text":"after hello"});
+                loop {
+                    let Message::Binary(bytes) = peer.next().await.unwrap().unwrap() else { continue };
+                    let packed = bytes[0] == peerpack::TAG;
+                    assert!(!packed || (saw_hello && pack));
+                    let frames = if packed { rx.decode(&bytes).unwrap() } else { vec![decode_frame(&bytes).unwrap()] };
+                    let Some(Frame::Json(v)) = frames.first() else { continue };
+                    if v["k"] == "hello" {
+                        assert!(peerpack::offered(v));
+                        saw_hello = true;
+                    } else if v["k"] == "rep" && v["id"] == 31 {
+                        assert!(saw_hello);
+                        assert!(send_json(&a.home, &link, &live));
+                    } else if *v == live {
+                        assert_eq!(packed, pack);
+                        break;
+                    }
+                }
+                // A gap on a negotiated socket or an unoffered tag on an
+                // older socket both cause a disconnect before any dispatch.
+                peer.send(Message::Binary(vec![peerpack::TAG, 1, 0])).await.unwrap();
+                run.await.unwrap();
+                assert!(!connected(&a.home, &link));
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), exchange).await.unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn two_hubs_exchange_rpc_and_live_deltas_over_persistent_far_ws() {
         use crate::net::{
@@ -1573,6 +1687,16 @@ mod tests {
         assert_eq!(peer_info.log_write, crate::update::log_level::LOG_WRITE_DEFAULT);
         assert_eq!((peer_info.proto_min, peer_info.proto_max), (super::super::peerver::PROTO_MIN, super::super::peerver::PROTO_MAX));
         assert!(peer_info.features.iter().any(|f| f == "peerModels"), "hello advertises peerModels");
+        assert!(peer_info.features.iter().any(|f| f == peerpack::FEATURE));
+        for home in [&a.home, &b.home] {
+            assert!(reg().lock().unwrap().peers[&(home.to_path_buf(), link_id.clone())].pack.load(Ordering::Acquire));
+        }
+        // Two identical outer requests still execute separately with distinct IDs.
+        for _ in 0..2 {
+            let second = call(&a.home, &link_id, "/far/rpc", &json!({"id":0,"m":"home.state","p":{}}).to_string()).await.unwrap();
+            assert_eq!(second.0, 200);
+            assert_eq!(serde_json::from_str::<Value>(&second.1).unwrap()["ok"], true);
+        }
         assert!(a.hub.mirrors().models(&link_id).is_some(), "hello populated peer models on A");
         assert!(b.hub.mirrors().models(&link_id).is_some(), "hello populated peer models on B");
 
