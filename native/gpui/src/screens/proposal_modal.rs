@@ -113,7 +113,7 @@ fn item_el(cx: &mut Context<Backplane>, light: bool, p: &Proposal, it: &Item, i:
     let c = |n: &str| theme::color(light, n);
     let mut words = div().flex_1().min_w_0().flex().flex_col().gap(px(6.));
     let mut head = div().flex().items_baseline().gap_2().child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).text_size(crate::scale::tpx(13.)).text_color(c("text")).child(trs(&it.label)));
-    if !it.page.is_empty() { head = head.child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&it.page))); }
+    if !it.page.is_empty() { head = head.child(crate::ui::flex_label().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&it.page))); }
     words = words.child(head)
         .child(div().flex().flex_wrap().items_center().gap_2().child(plate(light, &it.current, false)).child(div().flex_shrink_0().child(crate::art::icon("chevron-right", 14., c("accent")))).child(plate(light, &it.proposed, true)));
     if !it.reason.is_empty() { words = words.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(it.reason.clone())); }
@@ -125,7 +125,7 @@ fn item_el(cx: &mut Context<Backplane>, light: bool, p: &Proposal, it: &Item, i:
 }
 fn button(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: String, value: Option<String>, primary: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let d = with_rect(div().id(id), || format!("proposal:{id}")).px_4().py(px(6.)).text_size(crate::scale::tpx(12.)).border_1();
+    let d = with_rect(crate::ui::flex_label().id(id), || format!("proposal:{id}")).px_4().py(px(6.)).text_size(crate::scale::tpx(12.)).border_1();
     let d = if primary { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).font_weight(FontWeight::SEMIBOLD) } else { d.bg(c("panel")).border_color(c("line")).text_color(c("text")) };
     match value {
         Some(v) => d.cursor_pointer().hover(|s| s.opacity(0.9)).child(label).on_click(cx.listener(move |this, _, _, cx| { this.screens.proposal_modal.clear_refused(); let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); })).into_any_element(),
@@ -140,7 +140,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, asks: &Value, st: &ModalSt
     let c = |n: &str| theme::color(light, n);
     let many = p.items.len() > 1;
     let n = st.selected(&p).len();
-    let mut head = div().h(crate::scale::tpx(44.)).flex_shrink_0().px_4().flex().items_center().gap_2().border_b_1().border_color(c("line"))
+    let mut head = div().min_h(crate::scale::tpx(44.)).flex_shrink_0().px_4().flex().items_center().gap_2().border_b_1().border_color(c("line"))
         .child(crate::art::icon("settings", 16., c("accent")))
         .child(div().flex_1().min_w_0().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(14.)).child(if many { trs("Suggested settings") } else { trs("Suggested setting") }));
     if !p.from.is_empty() { head = head.child(div().max_w(px(240.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.proposal.from", &[("who", p.from.clone().into())]))); }
@@ -165,8 +165,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, asks: &Value, st: &ModalSt
         let picked = if many { tf("gpui.proposal.selected", &[("n", n.into()), ("m", p.items.len().into())]) } else { String::new() };
         [picked, left].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
     };
-    let mut foot = div().h(crate::scale::tpx(52.)).flex_shrink_0().px_4().flex().items_center().gap_2().border_t_1().border_color(c("line"))
-        .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(11.)).text_color(if refused.is_some() { c("bad") } else { c("dim") }).child(note));
+    let mut foot = div().min_h(crate::scale::tpx(52.)).flex_shrink_0().px_4().flex().flex_wrap().items_center().gap_2().border_t_1().border_color(c("line"))
+        .child(div().flex_1().flex_basis(px(128.)).min_w_0().text_size(crate::scale::tpx(11.)).text_color(if refused.is_some() { c("bad") } else { c("dim") }).child(note));
     foot = if p.stale { foot.child(button(cx, light, "proposal-close", trs("Close"), Some(decline_value(&p)), false)) } else {
         foot.child(button(cx, light, "proposal-decline", trs("Decline"), Some(decline_value(&p)), false)).child(button(cx, light, "proposal-accept", primary_label(&p, st), accept_value(&p, st), true))
     };

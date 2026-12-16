@@ -90,7 +90,7 @@ fn question_row<T: Styled>(button: T) -> T {
 }
 
 fn pill_frame(has_desc: bool) -> Div {
-    let d = div().px_3().border_1();
+    let d = div().min_w_0().max_w_full().px_3().border_1();
     if has_desc { d.flex().flex_col().gap(px(2.)).py_2() } else { d.py_1() }
 }
 
@@ -159,12 +159,12 @@ fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<
     // the plan's head and text are selectable as a message's are, in the asks' scope after the thread's rows (a selection runs into them)
     let sid = format!("{ASK_ID}{}", ask.id);
     let head_text = Registry::scoped(reg, ASK_ROW + i, &sid, || line_text(reg, light, trs(&ask.head), ""));
-    let left = div().flex().items_center().gap_2().flex_1().min_w(px(140.))
+    let left = div().flex().flex_wrap().items_center().gap_2().flex_1().min_w(px(140.))
         .child(ic(light, "file-text", 14., "input"))
-        .child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).text_color(c("text")).child(head_text))
+        .child(crate::ui::flex_label().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).text_color(c("text")).child(head_text))
         .child(div().px(px(5.)).py(px(1.)).border_1().border_color(c("input")).bg(c("raise")).text_size(crate::scale::tpx(10.)).text_color(c("input")).child(trs("Ready for review")));
 
-    let mut hdr_btns = div().flex().items_center().gap_1().flex_shrink_0();
+    let mut hdr_btns = div().flex().flex_wrap().items_center().gap_1().min_w_0();
     if !raw.is_empty() {
         hdr_btns = hdr_btns.child(div().id(copy_id.clone()).flex().items_center().gap_1().px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(c(if copied { "ok" } else { "dim" })).cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text")))
             .child(ic(light, if copied { "check" } else { "copy" }, 11., if copied { "ok" } else { "dim" }))
@@ -233,7 +233,7 @@ fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<
             let sid = ask.id.clone();
             let can_send = !input.read(cx).content.trim().is_empty();
             content = content.child(div().pt_2().border_t_1().border_color(c("line")).flex().flex_wrap().items_center().gap_2()
-                .child(div().flex_1().min_w(px(220.)).px_2().py_1().border_1().border_color(c("input")).bg(c("view")).child(input))
+                .child(div().flex_1().flex_basis(px(220.)).min_w_0().px_2().py_1().border_1().border_color(c("input")).bg(c("view")).child(input))
                 .child(div().id(SharedString::from(format!("ask-{i}-revise-send"))).px_3().py_1().text_size(crate::scale::tpx(12.)).border_1()
                     .border_color(c(if can_send { "input" } else { "line" }))
                     .bg(c(if can_send { "input" } else { "raise" }))
@@ -271,7 +271,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     let (head_text, detail_text) = Registry::scoped(reg, ASK_ROW + i, &format!("{ASK_ID}{}", ask.id), || {
         (line_text(reg, light, trs(&ask.head), ""), (ask.blocks.is_empty() && !ask.detail.is_empty()).then(|| line_text(reg, light, ask.detail.clone(), "")))
     });
-    let mut head = div().flex().items_center().child(div().flex_1().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).text_color(if ask.needs { c("accent") } else { c("text") }).child(head_text));
+    let mut head = div().flex().items_center().child(div().flex_1().min_w_0().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).text_color(if ask.needs { c("accent") } else { c("text") }).child(head_text));
     if let Some(skip) = &ask.skip {
         let v = skip.value.clone();
         head = head.child(div().id(SharedString::from(format!("ask-{i}-skip"))).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text"))).child(trs(&skip.label))
@@ -459,8 +459,8 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     if let (true, Some(input)) = ((ask.needs || ask.inline_input) && !ask.pre.is_empty(), input) {
         let id = ask.id.clone();
         let boxed = div().flex().gap_2().items_center()
-            .child(with_rect(div(), || format!("ask:{i}:box")).flex_1().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(input))
-            .child(with_rect(div().id(SharedString::from(format!("ask-{i}-go"))), || format!("ask:{i}:go")).px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(12.))
+            .child(with_rect(div(), || format!("ask:{i}:box")).flex_1().min_w_0().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(input))
+            .child(with_rect(div().id(SharedString::from(format!("ask-{i}-go"))), || format!("ask:{i}:go")).min_w_0().px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(12.))
                 .bg(if ask.typed || ask.buttons.is_empty() { c("accent") } else { c("raise") }).text_color(if ask.typed || ask.buttons.is_empty() { c("on-accent") } else { c("text") }).child(trs(&ask.go))
                 .on_click(cx.listener(move |this, _, _, cx| submit(this, &id, cx))));
         col = if ask.typed { col.child(boxed).child(chips) } else if ask.buttons.is_empty() { col.child(boxed) } else { col.child(chips).child(boxed) };
@@ -621,7 +621,7 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
                     .bg(c("panel"))
                     .border_1()
                     .border_color(c("line"))
-                    .child(div().flex_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(stale_msg))
+                    .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(stale_msg))
                     .child(
                         div()
                             .id("ask-stale-dismiss")
@@ -677,6 +677,7 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .text_size(crate::scale::tpx(12.))
                     .text_color(c("ok"))
                     .child(msg),
@@ -763,10 +764,14 @@ mod tests {
             ]);
             let later = node("later", question_row(pill_frame(false)), vec![text("later-label", "Later")]);
             let submit = node("submit", question_row(pill_frame(false)), vec![text("submit-label", "Submit")]);
-            let options = node("options", question_options(), vec![described, plain, toggle, later, submit]);
+            // An approval action can contain the full tool name, and shares a flex line
+            // with other buttons instead of using the single-column question layout.
+            let allow = node("allow", pill_frame(false), vec![text("allow-label", &"tool".repeat(80))]);
+            let approval = node("approval", div().flex().flex_wrap().gap_2(), vec![allow]);
+            let options = node("options", question_options(), vec![described, plain, toggle, later, submit, approval]);
             let card = node("card", div().w(px(width)).p_3().flex().flex_col(), vec![options]);
             let (_, layout) = compute_test_layout(card, size(px(width).into(), AvailableSpace::MinContent), px(16.));
-            for (name, button) in [("label", "option"), ("description", "option"), ("plain-label", "plain"), ("toggle-label", "toggle")] {
+            for (name, button) in [("label", "option"), ("description", "option"), ("plain-label", "plain"), ("toggle-label", "toggle"), ("allow-label", "allow")] {
                 let b = layout[button].bounds;
                 let t = layout[name].bounds;
                 assert!(b.left() >= px(12.) && b.right() <= px(width - 12.), "{button} at {width}: {b:?}");

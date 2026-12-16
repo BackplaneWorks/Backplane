@@ -587,27 +587,27 @@ impl Backplane {
         let claim = meta.claims.get(&id);
         let files_el = (!files.is_empty()).then(|| {
             div().flex().flex_wrap().gap_1().pt_1()
-                .children(files.into_iter().map(|f| div().px_1().text_size(crate::scale::tpx(11.)).bg(c("raise")).border_1().border_color(c("line")).text_color(c("dim")).child(f)))
+                .children(files.into_iter().map(|f| crate::ui::flex_label().px_1().text_size(crate::scale::tpx(11.)).bg(c("raise")).border_1().border_color(c("line")).text_color(c("dim")).child(f)))
                 .children(claim.filter(|s| s.as_str() == "waiting").map(|_| div().px_1().text_size(crate::scale::tpx(11.)).text_color(c("waiting")).border_1().border_color(c("waiting")).child(trs("waiting"))))
         });
 
         // The person's own post: right-aligned bubble matching regular thread user messages (ui.rs `"user"`).
         if mine {
-            let mut foot = div().flex().justify_end().items_center().gap_2().flex_wrap()
+            let mut foot = crate::ui::bubble_footer().gap_2()
                 .text_size(crate::scale::tpx(11.)).text_color(c("faint"));
             for t in &tags {
-                foot = foot.child(div().px_1().text_size(crate::scale::tpx(10.)).border_1().border_color(c("line")).text_color(c("dim")).child(trs(t)));
+                foot = foot.child(crate::ui::flex_label().px_1().text_size(crate::scale::tpx(10.)).border_1().border_color(c("line")).text_color(c("dim")).child(trs(t)));
             }
             if !held.is_empty() {
-                foot = foot.child(div().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(tf("gpui.swarm.held", &[("why", held.clone().into())])));
+                foot = foot.child(crate::ui::flex_label().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(tf("gpui.swarm.held", &[("why", held.clone().into())])));
             }
             foot = foot.child(copy_btn).children(del);
             if !ago.is_empty() {
-                foot = foot.child(ago);
+                foot = foot.child(crate::ui::flex_label().child(ago));
             }
             let wide = post_bubble_wide(&text, body_els.len(), imgs_el.is_some() || files_el.is_some());
             let inner = if wide {
-                let mut bubble = div().w_full().max_w(px(640.)).ml_auto().px_3().py_2().bg(c("raise")).border_1().border_color(c("line"));
+                let mut bubble = crate::ui::bubble_frame(true).bg(c("raise")).border_color(c("line"));
                 for (i, el) in body_els.into_iter().enumerate() {
                     bubble = bubble.child(if i == 0 { el } else { div().mt_2().child(el).into_any_element() });
                 }
@@ -615,11 +615,11 @@ impl Backplane {
                 if let Some(fe) = files_el { bubble = bubble.child(div().mt_1().child(fe)); }
                 div().w_full().py_2().child(bubble.child(div().mt_1().child(foot)))
             } else {
-                let mut bubble = div().max_w(px(640.)).px_3().py_2().bg(c("raise")).border_1().border_color(c("line")).flex().flex_col().gap_1();
+                let mut bubble = crate::ui::bubble_frame(false).bg(c("raise")).border_color(c("line"));
                 for el in body_els { bubble = bubble.child(el); }
                 if let Some(im) = imgs_el { bubble = bubble.child(im); }
                 if let Some(fe) = files_el { bubble = bubble.child(fe); }
-                div().w_full().py_2().flex().flex_col().items_end().child(bubble.child(foot))
+                div().w_full().py_2().child(crate::ui::snug_bubble_column().child(bubble.child(foot)))
             };
             return div().id(SharedString::from(format!("spost-{id}"))).group(group).w_full().flex().justify_center()
                 .child(div().w_full().min_w_0().max_w(px(930.)).px_4().when(!held.is_empty(), |d| d.opacity(0.5)).child(inner))
@@ -627,17 +627,17 @@ impl Backplane {
         }
 
         let mut head = div().flex().items_center().gap_2().flex_wrap()
-            .child(div().font_weight(FontWeight::BOLD).text_color(edge).child(name));
+            .child(crate::ui::flex_label().font_weight(FontWeight::BOLD).text_color(edge).child(name));
         for t in &tags {
             if synth && t == "synthesis" {
-                head = head.child(div().px_1().text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).border_1().border_color(edge).text_color(edge).child(trs(t)));
+                head = head.child(crate::ui::flex_label().px_1().text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).border_1().border_color(edge).text_color(edge).child(trs(t)));
             } else {
-                head = head.child(div().px_1().text_size(crate::scale::tpx(10.)).border_1().border_color(c("line")).text_color(c("dim")).child(trs(t)));
+                head = head.child(crate::ui::flex_label().px_1().text_size(crate::scale::tpx(10.)).border_1().border_color(c("line")).text_color(c("dim")).child(trs(t)));
             }
         }
         head = head.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(ago));
         if !held.is_empty() {
-            head = head.child(div().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(tf("gpui.swarm.held", &[("why", held.clone().into())])));
+            head = head.child(crate::ui::flex_label().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(tf("gpui.swarm.held", &[("why", held.clone().into())])));
         }
         head = head.child(div().flex_1()).child(copy_btn).children(del);
 

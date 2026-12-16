@@ -12,6 +12,7 @@
   background: rgba(0, 0, 0, 0.55);
 }
 .bp-proposal-dialog {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   width: 560px;
@@ -28,14 +29,14 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 44px;
+  min-height: 44px;
   padding: 0 16px;
   border-bottom: 1px solid var(--line);
 }
 .bp-proposal-head-ic { flex: none; display: flex; color: var(--accent); }
 .bp-proposal-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 700; }
 .bp-proposal-from {
-  flex: none;
+  min-width: 0;
   max-width: 240px;
   overflow: hidden;
   white-space: nowrap;
@@ -91,7 +92,7 @@
 .bp-proposal-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .bp-proposal-item-head { display: flex; align-items: baseline; gap: 8px; }
 .bp-proposal-item-lbl { min-width: 0; font-size: 13px; font-weight: 600; }
-.bp-proposal-item-page { flex: none; font-size: 11px; color: var(--dim); }
+.bp-proposal-item-page { min-width: 0; font-size: 11px; color: var(--dim); }
 .bp-proposal-vals { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .bp-proposal-plate {
   min-width: 0;
