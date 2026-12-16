@@ -4,6 +4,12 @@
 # of every lane ("Failed to create temp dir"). A server already running from a removed TMPDIR is stopped first, so the next compile starts a sound one.
 # bash, not sh: dash drops environment variables whose names are not shell names, and cargo gives an integration test CARGO_BIN_EXE_<bin> (backplane-voice has a
 # hyphen); through a sh wrapper native/voice's tests compiled with no path to their binary and all 41 failed with NotFound.
+# Only libraries without incremental state benefit from sccache. In particular,
+# older versions on the builders reject CARGO_INCREMENTAL=1 outright. Preserve
+# Cargo's jobserver and the exact environment (including CARGO_BIN_EXE_*).
+case " $* " in
+  *" -C incremental="*|*" -Cincremental="*|*" --crate-type bin "*|*" --crate-type=bin "*|*" --test "*) exec "$@" ;;
+esac
 CC=${BQ_CC_TMP:-${BP_TMP:-$HOME/.cache/bp-tmp}/sccache}
 if [ -z "${BQ_CC_CHECKED:-}" ]; then
   mkdir -p "$CC"

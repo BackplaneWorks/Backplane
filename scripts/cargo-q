@@ -14,6 +14,12 @@ if [ -z "${BQ_HELD:-}" ]; then export BQ_HELD=1; waiting() { echo "cargo-q: queu
   bq_run waiting "$0" "$@"; exit $?; fi
 # started by bq_run under a Boat lease: run there, with the same exit code and the same artifacts in the same places
 if [ -n "${BP_BOAT_IDX:-}" ]; then bo_cargo "$@"; rc=$?; [ "$rc" = 98 ] && exit 98; exit "$rc"; fi
+# Emit this on the actual worker, after offload. A pool box with an older
+# toolchain can gate a merge but cannot supply a pass for a different compiler.
+if [ "${BP_TEST_REPORT_COMPILER:-}" = 1 ]; then
+  . "$HERE/lib-gate-cache.sh"
+  if signature=$(gate_compiler); then echo "gate-compiler: $signature" >&2; fi
+fi
 bq_cc
 [ -n "${CARGO_TARGET_DIR:-}" ] || bp_target_link "$PWD"   # a new worktree's target/ on the data drive (lib-bptmp.sh)
 bp_notmp_target "${CARGO_TARGET_DIR:-}" || exit 1

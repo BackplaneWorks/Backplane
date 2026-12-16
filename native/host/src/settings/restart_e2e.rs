@@ -68,19 +68,27 @@ async fn boot(home: &Path, b: &Bins) -> Up {
     let mgr = accounts_hub::start_cli(&hub, Some(ag.clone()), Cli::standin(&b.bin));
     Up { hub, ag, mgr, took, from }
 }
-fn log(hub: &Arc<Hub>) -> Vec<Value> { hub.store.range(0, usize::MAX).unwrap().iter().filter_map(|l| serde_json::from_str(l).ok()).collect() }
+fn log(hub: &Arc<Hub>) -> Vec<Value> { log_since(hub, 0) }
+fn log_since(hub: &Arc<Hub>, from: usize) -> Vec<Value> { hub.store.range(from, usize::MAX).unwrap().iter().filter_map(|l| serde_json::from_str(l).ok()).collect() }
 fn raw(hub: &Arc<Hub>) -> String { hub.store.range(0, usize::MAX).unwrap().join("\n") }
 fn lines(hub: &Arc<Hub>, th: &str) -> Vec<String> { log(hub).iter().filter(|e| e["$"] == "ActivityLogged" && e["thread"] == th).filter_map(|e| e["summary"].as_str().map(str::to_string)).collect() }
 fn carried(hub: &Arc<Hub>) -> Vec<String> { carried_since(hub, 0) }
-fn carried_since(hub: &Arc<Hub>, from: usize) -> Vec<String> { log(hub)[from..].iter().filter(|e| e["$"] == "MessagePosted" && e["role"] == "user" && e["text"].as_str().unwrap_or("").starts_with(crate::agents::world::CARRY_TEXT)).filter_map(|e| e["thread"].as_str().map(str::to_string)).collect() }
+fn carried_since(hub: &Arc<Hub>, from: usize) -> Vec<String> { log_since(hub, from).iter().filter(|e| e["$"] == "MessagePosted" && e["role"] == "user" && e["text"].as_str().unwrap_or("").starts_with(crate::agents::world::CARRY_TEXT)).filter_map(|e| e["thread"].as_str().map(str::to_string)).collect() }
 async fn turn_of(hub: &Arc<Hub>, th: &str) -> String { hub.model().await.threads.get(th).map(|t| t.turn.clone()).unwrap_or_default() }
 /// Until every one of `ths` is at rest in `state`.
 async fn all(hub: &Arc<Hub>, ths: &[String], state: &str, secs: u64) {
     let end = Instant::now() + Duration::from_secs(secs);
     loop {
-        let mut left = vec![]; for th in ths { let s = turn_of(hub, th).await; if s != state { left.push(format!("{th}: {s} {:?}", lines(hub, th))) } }
+        let mut left = vec![];
+        for th in ths {
+            let s = turn_of(hub, th).await;
+            if s != state { left.push((th, s)); }
+        }
         if left.is_empty() { return }
-        assert!(Instant::now() < end, "not {state}:\n{}", left.join("\n"));
+        if Instant::now() >= end {
+            let failures: Vec<_> = left.iter().map(|(th, s)| format!("{th}: {s} {:?}", lines(hub, th))).collect();
+            panic!("not {state}:\n{}", failures.join("\n"));
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -214,7 +222,7 @@ async fn a_storm_of_twenty_restarts_mid_turn_never_fails_a_start_on_the_accounts
             // taken before the log: once held, a carry still on its way is counted, and zero before the look means every carry there will be is in the look. (A carry that was posted
             // after the steady window, on a loaded box with the account's slow check, was cut before it said anything and left stopped by design: the stuck threads of the final wait.)
             let drained = held && up.ag.carrying() == 0;
-            let ev = log(&up.hub); let since = &ev[up.from..];
+            let since = log_since(&up.hub, up.from);
             // the carried threads from the same snapshot as `since` (a second look at the log may see a carry the first did not, and the search below would find none)
             let c: Vec<String> = since.iter().filter(|e| e["$"] == "MessagePosted" && e["role"] == "user" && e["text"].as_str().unwrap_or("").starts_with(crate::agents::world::CARRY_TEXT)).filter_map(|e| e["thread"].as_str().map(str::to_string)).collect();
             let busy = c.iter().all(|th| { let at = since.iter().rposition(|e| e["$"] == "MessagePosted" && e["thread"] == th.as_str() && e["text"].as_str().unwrap_or("").starts_with(crate::agents::world::CARRY_TEXT)).unwrap(); since[at..].iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == th.as_str() && e["role"] == "assistant") });

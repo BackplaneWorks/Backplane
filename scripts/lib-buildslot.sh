@@ -14,8 +14,8 @@ bq_slots() { [ -n "${BUILD_SLOTS:-}" ] && { echo "$BUILD_SLOTS"; return; }
 bq_offload_now() { [ "$1" -ge "${BQ_OFFLOAD_AFTER:-420}" ] || [ "$(bq_mem_gb)" -lt "${BQ_LOW_GB:-8}" ]; }
 # cargo -j for one build holding a slot: about 2 GB a job from this slot's share of what is free (every slot may fill at once: each sizing itself from all the free memory
 # is how three builds asked for 60 GB on a 62 GB machine, Nov 12), a share of the cores, capped at 12 (BQ_MAX_JOBS), at least 1.
-# When BQ_MAIN=1 (main-build.sh's dedicated slot), divide by n+1 because it runs alongside the n shared slots.
-bq_jobs() { local n s g c j maxj=${BQ_MAX_JOBS:-12}; n=$(bq_slots); s=$n; [ -n "${BQ_MAIN:-}" ] && s=$((n + 1)); [ "$s" -lt 1 ] && s=1
+# Main takes one of these same slots (below). Its reservation is not an extra build.
+bq_jobs() { local n s g c j maxj=${BQ_MAX_JOBS:-12}; n=$(bq_slots); s=$n; [ "$s" -lt 1 ] && s=1
   g=$(( $(bq_mem_gb) / (2 * s) )); c=$(( $(nproc) / s )); j=$g; [ "$c" -lt "$j" ] && j=$c; [ "$j" -gt "$maxj" ] && j=$maxj; [ "$j" -lt 1 ] && j=1; echo "$j"; }
 # Dynamic slice headroom in MiB (same formula as native/host/src/memscope.rs `slice_limits_for`):
 # MemoryHigh = 40% of total RAM (capped so >= 24 GiB stays free on >= 48 GiB machines);

@@ -80,6 +80,7 @@ dependencies = [
  "httparse",
  "i_triangle",
  "libc",
+ "memchr",
  "prost",
  "prost-reflect",
  "pulldown-cmark",

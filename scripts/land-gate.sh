@@ -52,7 +52,16 @@ run_task() { # run_task ID LABEL CMD...
   ) > "$GTMP/$id.log" 2>&1 &
   pids+=($!)
 }
+# Only the stock, unfiltered gate may give main-build reusable test results.
+# Collect them after all checks, including Windows, pass. Never read the cache here.
+declare -A KEY
+cache=0
+if [ -z "${LAND_GATE_CARGO:-}${LAND_GATE_WINCHECK:-}" ] && [ -f "$ROOT/scripts/lib-gate-cache.sh" ]; then
+  . "$ROOT/scripts/lib-gate-cache.sh"
+  if gate_keys; then cache=1; fi
+fi
 run_crate_test() {
+  [ "$cache" = 0 ] || export BP_TEST_REPORT_COMPILER=1
   local c=$1 d=$2
   if [ "$c" = host ]; then (cd "$d" && "$cargo" test --locked --offline -- "${skips[@]}")
   elif [ "$c" = voice ]; then (cd "$d" && RUSTC_WRAPPER= "$cargo" test --all-targets --locked --offline)
@@ -102,6 +111,17 @@ for i in "${!pids[@]}"; do
   [ -n "$tok" ] && ran="${ran:+$ran, }$tok"
   [ "$(cat "$GTMP/$id.rc" 2>/dev/null || echo 1)" = 0 ] || rc=1
 done
+if [ "$rc" = 0 ] && [ "$cache" = 1 ] && [ "$(gate_clean_head)" = "$GATE_HEAD" ]; then
+  for c in host gpui guard voice; do
+    log=$GTMP/${c}_test.log
+    [ -f "$log" ] || continue
+    grep -Fxq "gate-compiler: $GATE_COMPILER" "$log" || continue
+    case $c in host) k=hub;; gpui) k=window;; *) k=$c;; esac
+    summary=$(awk -v k="$k" '/^test result: ok[.] / {p+=$4; f+=$6; g+=$8}
+      END {if (!p || f) exit 1; printf "gate: %s tests %d passed, 0 failed, %d ignored (land-gate)", k,p,g}' "$log") || continue
+    gok_put "$k" "${KEY[$k]}" "${GATE_HEAD:0:10}" "$summary" && say "recorded $k tests (${KEY[$k]})"
+  done
+fi
 dt=$(( $(date +%s) - t0 ))
 if [ -z "$ran" ]; then say "nothing to compile: the PR touches no crate (docs, scripts, mobile, web sources) ($(git diff --name-only "$base" HEAD | wc -l) files); passed in ${dt}s"
 elif [ "$rc" = 0 ]; then say "passed in $((dt / 60))m$((dt % 60))s: $ran"

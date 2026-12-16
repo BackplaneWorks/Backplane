@@ -69,7 +69,11 @@ skips=(); while IFS= read -r l; do case "$l" in ''|'#'*) ;; *) skips+=(--skip "$
 # the hub says which commit it was compiled from (main.rs commit_of): the guard checks an update against it, so it is set here, not when the build is started
 if git -C "$ROOT" rev-parse --short HEAD > /dev/null 2>&1; then export BACKPLANE_COMMIT=$(git -C "$ROOT" rev-parse --short HEAD); fi   # (a Boat box's copy has no .git: the caller's value is passed in)
 ncpu=$(nproc); [ "$ncpu" -gt 28 ] && ncpu=28
-CG() { ( cd "$1" && CARGO_TARGET_DIR="$2" taskset -c 0-$((ncpu - 1)) nice -n 10 cargo "${@:3}" ) 9>&-; }  # fd 9 is the build slot (lib-buildslot.sh): this shell keeps it, no child may
+CG() { (
+  # Match land-gate's tests. A new commit alone must not dirty the test
+  # harness or the debug hub Cargo builds for integration tests.
+  if [ "$3" = test ]; then unset BACKPLANE_COMMIT; fi
+  cd "$1" && CARGO_TARGET_DIR="$2" taskset -c 0-$((ncpu - 1)) nice -n 10 cargo "${@:3}" ) 9>&-; }  # fd 9 is the build slot (lib-buildslot.sh): this shell keeps it, no child may
 # The window is built WITH the embedded Chromium (feature cef; docs/browser-gpui-cef.md) unless GPUI_FEATURES is set to something else (empty: none). CEF's distribution is cached once in
 # CEF_PATH (the cef crate downloads it on the first build); if that build fails the window is built without it and says so in the Browser tab ("embedded browser unavailable").
 FEATURES=${GPUI_FEATURES-cef}; export CEF_PATH=${CEF_PATH:-$HOME/.cache/backplane/cef-rs}
@@ -85,6 +89,7 @@ if [ "${BACKPLANE_DEV_PROFILE:-}" = 1 ]; then DEVF=dev-profile; HOSTF=(--feature
 voicestep() { mark "voice"; CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-voice > "$LOG" 2>&1 || fail voice; }
 winstep() {
   mark "window"
+  local BACKPLANE_COMMIT=   # the profiler reads the staged COMMIT for dev cuts
   if [ -n "$FEATURES" ] && ! CG "$ROOT/native/gpui" "$GT" build --profile "$PROFILE" $OFFLINE -j "$J" --features "$FEATURES" > "$LOG" 2>&1; then
     cp "$LOG" "$DEV/.cef-build.log" 2>/dev/null; echo "warning: the window did not build with $FEATURES (see $DEV/.cef-build.log): building it without${DEVF:+ cef}" >&2; FEATURES=$DEVF; FAILED_CEF=1
   fi
@@ -97,6 +102,7 @@ guardstep() { mark "guard"; CG "$ROOT/native/guard" "$UT" build --profile "$PROF
 buildall() {
   mark "builds"; local i jp=$(( (J + 1) / 2 )); [ "$jp" -lt 1 ] && jp=1; BL=$(mktemp -d "$DEV/.bl.XXXX"); local -a bp=() bn=()
   local seq=0; [ "$(bq_mem_gb)" -lt "${BQ_SEQ_BUILD_GB:-24}" ] && seq=1
+  echo "build: jobs=$J sequential=$seq"
   if [ "$seq" = 1 ]; then
     ( CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$jp" > "$BL/guard" 2>&1 ) & bp+=($!); bn+=(guard)
     ( CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-voice > "$BL/voice" 2>&1 ) & bp+=($!); bn+=(voice)
@@ -107,7 +113,7 @@ buildall() {
     ( CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$jp" > "$BL/guard" 2>&1 ) & bp+=($!); bn+=(guard)
     ( CG "$ROOT/native/host" "$HT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-hub "${HOSTF[@]}" > "$BL/hub" 2>&1 ) & bp+=($!); bn+=(hub)
     ( CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-voice > "$BL/voice" 2>&1 ) & bp+=($!); bn+=(voice)
-    local saved_j=$J; J=$jp; winstep; J=$saved_j
+    local saved_j=$J; J=$jp; winstep; J=$saved_j; mark "waiting for hub and helpers"
     for i in "${!bp[@]}"; do wait "${bp[$i]}" || { cp "$BL/${bn[$i]}" "$LOG"; rm -rf "$BL"; fail "${bn[$i]}"; }; done
     rm -rf "$BL"
   fi; }
@@ -122,13 +128,13 @@ boat_core() {
     { [ -f "$RT/libcef.so" ] && [ -f "$RT/icudtl.dat" ]; } || pullcef=1; fi   # the Chromium runtime is already cached here, or it comes back with the window
   body="export BP_REMOTE_CORE=1 BQ_HELD=1 BACKPLANE_DEV_PROFILE=${BACKPLANE_DEV_PROFILE:-} BP_PULL_CEF=$pullcef PROFILE=$PROFILE BACKPLANE_COMMIT=${BACKPLANE_COMMIT:-} BUILD_ROOT=\$HOME/ws/src GPUI_DEV_DIR=\$BP_JOB/dev CEF_PATH=\$HOME/.cache/backplane/cef-rs"
   sk=; for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] && sk+="$k "; done; body+=" GATE_SKIP_SUITES='${sk% }'"
-  [ "$GATE" = 0 ] || body+=" BP_GATE_TEST_SECS=$test_secs"
+  [ "$GATE" = 0 ] || body+=" BP_GATE_TEST_SECS=$test_secs BP_TEST_REPORT_COMPILER=1"
   body+=" HOST_TARGET=\$HOME/target/native-host GPUI_TARGET=\$HOME/target/native-gpui VOICE_TARGET=\$HOME/target/native-voice GUARD_TARGET=\$HOME/target/native-guard"$'\n'"exec bash ~/ws/src/scripts/dev-build.sh$([ "$GATE" = 1 ] && echo ' --gate') --no-cut"
   bo_run "$BOXID" "$BJOB" "" "$body" > "$LOG" 2>&1; rc=$?
   [ "$rc" = 98 ] && { bo_down "the build could not run on $BOXID"; exit 98; }
   [ "$rc" = 0 ] || fail "$(phase)"
   grep '^gate: ' "$LOG"
-  if [ "$GATE" = 1 ] && [ "${ok:-0}" = 1 ]; then [ "${SKIP[guard]:-0}" = 1 ] || gok_put guard "${KEY[guard]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "gate: guard tests passed (on Boat bp-build-$BX)"; for k in hub window voice; do [ "${SKIP[$k]:-0}" = 1 ] || { g=$(grep "^gate: $k tests" "$LOG" | tail -1); case "$g" in *" 0 failed"*) gok_put "$k" "${KEY[$k]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "$g (on Boat bp-build-$BX)";; esac; }; done; fi
+  if [ "$GATE" = 1 ] && [ "${ok:-0}" = 1 ] && [ "$(gate_clean_head)" = "$GATE_HEAD" ] && grep -Fxq "gate-compiler: $GATE_COMPILER" "$LOG"; then for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] || { g=$(grep "^gate: $k tests" "$LOG" | tail -1); case "$g" in *" 0 failed"*) gok_put "$k" "${KEY[$k]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "$g (on Boat bp-build-$BX)";; esac; }; done; fi
   f=$(sed -n 's/^bp-features: //p' "$LOG" 2>/dev/null | tail -1); [ -z "$f" ] || FEATURES=$f   # (what the box ended up building the window with)
   mark "copying"; PULL=$(mktemp -d "$DEV/.pull.XXXX")
   bo_pull "$BOXID" "$BJOB" /home/user/target "$PULL" >> "$LOG" 2>&1 || { rm -rf "$PULL"; fail "copy from the box"; }
@@ -136,20 +142,11 @@ boat_core() {
   cpart native-host "$HT" backplane-hub; cpart native-gpui "$GT" backplane-gpui; cpart native-voice "$VT" backplane-voice; cpart native-guard "$UT" backplane
   [ "$pullcef" = 1 ] && cp -a "$PULL/native-gpui/$PROFILE/." "$GT/$PROFILE/"
   rm -rf "$PULL"; echo "built on Boat bp-build-$BX ($BOXID)" > "$DEV/.built-on-boat"; }
-# The gate's record (docs/MAIN-BUILD.md, "One gate per commit"): a suite whose inputs are byte-identical (git's index of its files, the compiler, this script) to a run that passed is not
-# run again: the log says "skip: ..." and names that run. Every passed key is kept (one file per key in $GOK/<suite>.d, 7 days), not only the last, so main-build finds the key of the
-# commit land.sh gated, and a gate on a Boat box records its keys here too. Inputs are everything but what the suite cannot see (the other crates, mobile/, order/, the top-level docs);
-# anything unknown counts as an input. GATE_FULL=1 runs everything. BP_GATE_OK (default ~/.backplane-gpui-dev/.gate-ok) is shared by every lane and the main builder.
-GOK=${BP_GATE_OK:-$HOME/.backplane-gpui-dev/.gate-ok}; mkdir -p "$GOK"; RV=$(rustc -V 2>/dev/null); ex=(':(exclude)mobile' ':(exclude)order' ':(exclude,glob)docs/*.md')
-gkey() { local s=$1; shift; { printf '%s\n' "$s $RV $PROFILE"; git -C "$ROOT" ls-files -s -- "$@" scripts/dev-build.sh scripts/gate-skip.txt scripts/lib-buildslot.sh 2>/dev/null; } | sha1sum | cut -c1-16; }
-gok_get() { [ -n "$2" ] && [ -f "$GOK/$1.d/$2" ] && cat "$GOK/$1.d/$2" && return 0; [ -n "$2" ] && [ "$(head -1 "$GOK/$1" 2>/dev/null)" = "$2" ] && cat "$GOK/$1"; }   # (the one-file record before Nov 17 too)
-gok_put() { mkdir -p "$GOK/$1.d"; printf '%s\n%s\n%s\n' "$2" "$3" "$4" > "$GOK/$1.d/$2.$$" && mv -f "$GOK/$1.d/$2.$$" "$GOK/$1.d/$2"; cp -f "$GOK/$1.d/$2" "$GOK/$1"; find "$GOK/$1.d" -type f -mtime +7 -delete 2>/dev/null; }
+# land-gate and this builder share only successful suites on clean, matching trees.
+. "$HERE/lib-gate-cache.sh"
 if [ "$GATE" = 1 ]; then
-  git -C "$ROOT" rev-parse HEAD > /dev/null 2>&1 && ok=1 || ok=0
-  if [ "$ok" = 1 ]; then
-    KEY[hub]=$(gkey hub . "${ex[@]}" ':(exclude)native/gpui' ':(exclude)native/voice'); KEY[window]=$(gkey window . "${ex[@]}" ':(exclude)native/host' ':(exclude)native/voice')
-    KEY[voice]=$(gkey voice native/voice); KEY[guard]=$(gkey guard native/guard native/host/src/update native/host/src/scopeprobe.rs native/host/vendor/ed25519-compact)
-  fi
+  if [ "${BP_TEST_REPORT_COMPILER:-}" = 1 ] && signature=$(gate_compiler); then echo "gate-compiler: $signature"; fi
+  if gate_keys; then ok=1; else ok=0; KEY=(); fi
   for k in hub window voice guard; do SKIP[$k]=0
     # a Boat box runs only what the caller has no pass for (GATE_SKIP_SUITES, set by boat_core): nothing is tested twice for one tree
     case " ${GATE_SKIP_SUITES:-} " in *" $k "*) SKIP[$k]=1; echo "skip: $k tests: the caller has a pass for these inputs"; continue;; esac
@@ -161,15 +158,17 @@ elif [ "$GATE" = 1 ]; then
   mark "compiling tests"; LH=$(mktemp "$DEV/.t.XXXX"); LW=$(mktemp "$DEV/.t.XXXX"); LV=$(mktemp "$DEV/.t.XXXX"); LG=$(mktemp "$DEV/.t.XXXX"); ph=; pw=; pv=; pg=
   # Compile host+voice+guard tests first, then window (gpui) tests: running host and gpui `rustc --test` in parallel doubles peak RSS (~14-20 GiB) and pins bpbuild.slice at MemoryHigh.
   # Within host, pre-compile `--bin backplane-hub` (unit tests) before full `test --no-run` so Cargo does not run two ~7 GiB `src/main.rs` rustc processes in parallel (~14.4 GiB -> ~7.7 GiB) while still listing every workspace member and integration test in $LH.
-  [ "${SKIP[hub]}" = 1 ] || { { CG "$ROOT/native/host" "$HT" test $OFFLINE -j "$J" --no-run --bin backplane-hub > "$LH" 2>&1 && CG "$ROOT/native/host" "$HT" test $OFFLINE -j "$J" --no-run > "$LH" 2>&1; } & ph=$!; }
+  [ "${SKIP[hub]}" = 1 ] || { { CG "$ROOT/native/host" "$HT" test --locked $OFFLINE -j "$J" --no-run --bin backplane-hub > "$LH" 2>&1 && CG "$ROOT/native/host" "$HT" test --locked $OFFLINE -j "$J" --no-run > "$LH" 2>&1; } & ph=$!; }
   # the voice tests take env!("CARGO_BIN_EXE_backplane-voice"), which came out undefined through sccache ("not defined at compile time") and is fine without it; its deps are already built in $VT
-  [ "${SKIP[voice]}" = 1 ] || { RUSTC_WRAPPER= CG "$ROOT/native/voice" "$VT" test $OFFLINE -j "$J" --no-run > "$LV" 2>&1 & pv=$!; }
-  [ "${SKIP[guard]:-0}" = 1 ] || { CG "$ROOT/native/guard" "$UT" test $OFFLINE -j "$J" --no-run > "$LG" 2>&1 & pg=$!; }
+  [ "${SKIP[voice]}" = 1 ] || { RUSTC_WRAPPER= CG "$ROOT/native/voice" "$VT" test --locked $OFFLINE -j "$J" --no-run > "$LV" 2>&1 & pv=$!; }
+  [ "${SKIP[guard]:-0}" = 1 ] || { CG "$ROOT/native/guard" "$UT" test --locked $OFFLINE -j "$J" --no-run > "$LG" 2>&1 & pg=$!; }
   [ -z "$ph" ] || wait $ph || { cp "$LH" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "hub tests"; }
-  [ "${SKIP[window]}" = 1 ] || { CG "$ROOT/native/gpui" "$GT" test $OFFLINE -j "$J" --no-run > "$LW" 2>&1 & pw=$!; }
+  [ "${SKIP[window]}" = 1 ] || { CG "$ROOT/native/gpui" "$GT" test --locked $OFFLINE -j "$J" --no-run > "$LW" 2>&1 & pw=$!; }
   [ -z "$pw" ] || wait $pw || { cp "$LW" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "window tests"; }
   [ -z "$pv" ] || wait $pv || { cp "$LV" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "voice tests"; }
   [ -z "$pg" ] || wait $pg || { cp "$LG" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "guard tests"; }
+  [ -z "$ph" ] || grep 'Finished .* profile' "$LH" | tail -1 | sed 's/^ */build: hub tests /'
+  [ -z "$pw" ] || grep 'Finished .* profile' "$LW" | tail -1 | sed 's/^ */build: window tests /'
   mark "testing"; names=(); pids=(); logs=(); st=(); dirs=(); bins=()
   # Cap per-binary libtest threads so concurrent test binaries (hub+window+voice+guard) do not spawn 6*32=192 threads on 32 cores and starve timing-sensitive tests.
   TT=${BP_TEST_THREADS:-$(( ncpu / 3 ))}; [ "$TT" -lt 4 ] && TT=4; [ "$TT" -gt 12 ] && TT=12
@@ -199,6 +198,9 @@ elif [ "$GATE" = 1 ]; then
   if [ "${SKIP[voice]}" != 1 ]; then for x in $(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' "$LV"); do run "voice tests" "$ROOT/native/voice" "$x"; done; fi
   if [ "${SKIP[guard]:-0}" != 1 ]; then for x in $(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' "$LG"); do run "guard tests" "$ROOT/native/guard" "$x"; done; fi
   rm -f "$LH" "$LW" "$LV" "$LG"
+  for k in hub window voice guard; do
+    [ "${SKIP[$k]}" = 1 ] || [[ " ${names[*]} " = *" $k tests "* ]] || { echo "error: no $k test binary discovered" > "$LOG"; fail "test discovery"; }
+  done
   bad=; for i in "${!pids[@]}"; do
     if [ -n "${st[$i]+x}" ]; then rc=${st[$i]}; else wait "${pids[$i]}"; rc=$?; fi
     # If 1-3 tests failed under parallel desktop load, re-run only those exact tests isolated (--test-threads=1) before failing the gate.
@@ -225,7 +227,12 @@ elif [ "$GATE" = 1 ]; then
   # what ran, per suite (so two runs, here and on a Boat box, can be compared): "gate: hub tests 1234 passed, 0 failed, 3 ignored"
   GL=$(for n in "hub tests" "window tests" "voice tests" "guard tests"; do [ "${SKIP[${n% tests}]:-0}" = 1 ] && continue; for i in "${!names[@]}"; do [ "${names[$i]}" = "$n" ] && cat "${logs[$i]}"; done | awk -v n="$n" '/^test result:/ {p+=$4; f+=$6; g+=$8} END {printf "gate: %s %d passed, %d failed, %d ignored\n", n, p, f, g}'; done); [ -z "$GL" ] || echo "$GL"
   rm -f "${logs[@]}"
-  if [ "$ok" = 1 ]; then for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] || gok_put "$k" "${KEY[$k]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "$(printf %s "$GL" | grep "^gate: $k tests")"; done; fi
+  if [ "$ok" = 1 ] && [ "$(gate_clean_head)" = "$GATE_HEAD" ]; then
+    for k in hub window voice guard; do
+      summary=$(printf '%s\n' "$GL" | grep -E "^gate: $k tests [1-9][0-9]* passed, 0 failed,") || continue
+      gok_put "$k" "${KEY[$k]}" "${GATE_HEAD:0:10}" "$summary"
+    done
+  fi
   # the builds come after the tests, not beside them: a build at -j28 starves the timing-sensitive hub tests (reconnect_loses_nothing_under_streaming_load and others fail under that load)
   buildall
 else
@@ -283,13 +290,13 @@ esac
 [ -z "$HKP" ] || wait "$HKP" 2>/dev/null; [ -s "$HK" ] && cp "$HK" "$D/HAIKU"
 # the last gate: this hub, under this guard, starts and restarts on a real-shaped home, and the build now current can still read what it wrote. Nothing is published otherwise.
 if [ -z "${SKIP_SMOKE:-}" ] || [ -n "$BX" ]; then   # (a build made on a Boat box is always smoke-started here, whatever SKIP_SMOKE says)
-  # the smoke start is fixed waits of 30 s or more: skipped when the hub's inputs and the guard's are those of the last smoke start that passed (the binaries differ only in the commit they name); logged
-  SK=; [ -n "${KEY[hub]:-}" ] && SK=$(gkey smoke native/guard)-${KEY[hub]}
+  # The smoke start can be skipped when the hub's inputs and the guard's are those of the last smoke start that passed (the binaries differ only in the commit they name); logged
+  SK=; [ -n "${KEY[hub]:-}" ] && SK="${KEY[guard]}-${KEY[hub]}-${DEVF:-default}"
   if [ -n "$SK" ] && [ -z "${GATE_FULL:-}" ] && [ -z "$BX" ] && r=$(gok_get smoke "$SK"); then echo "skip: smoke start: hub and guard inputs identical ($SK) to the smoke start that passed at $(printf '%s\n' "$r" | sed -n 2p)"
   else
   mark "smoke start"; status building "Smoke start of $(cat "$D/COMMIT")" "$est" "$est"
   SMOKE_DIR="$DEV" "$HERE/smoke-start.sh" "$D" "$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)" > "$LOG" 2>&1 || fail "smoke start"
-  [ -z "$SK" ] || gok_put smoke "$SK" "$(git -C "$ROOT" rev-parse --short HEAD)" ""
+  [ -z "$SK" ] || [ "$(gate_clean_head)" != "$GATE_HEAD" ] || gok_put smoke "$SK" "$(git -C "$ROOT" rev-parse --short HEAD)" ""
   fi
 fi
 # --no-cut (land.sh's and e2e-linux.sh's gate): nothing reads the stage afterwards, so the EXIT trap removes it (it was kept, one 243 MB folder per land, and 535 piled up by Nov 16); KEEP_STAGE=1 keeps it

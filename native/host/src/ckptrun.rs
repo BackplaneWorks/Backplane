@@ -72,6 +72,11 @@ fn round(hub: &crate::hub::Hub) -> bool {
         }
     }
     if wrote { eprintln!("checkpoint: saved through {n} lines in {} ms", t.elapsed().as_millis()); }
+    else if std::env::var_os("BACKPLANE_CKPT_INITIAL_SECS").is_some() {
+        // A smoke restart can load a complete checkpoint from the previous
+        // build. Signal completion even when this round had nothing to write.
+        eprintln!("checkpoint: round finished without a write");
+    }
     wrote
 }
 
