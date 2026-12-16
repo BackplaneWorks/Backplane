@@ -18,9 +18,13 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc};
 
 #[derive(Debug, Default)]
-pub struct Verdict { pub events: Vec<Value>, pub drop_turn_end: bool, pub act: Option<Act> }
+pub struct Verdict {
+    pub events: Vec<Value>, pub drop_turn_end: bool, pub act: Option<Act>,
+    /// A provider failure that keeps the original turn end (no switch or wait).
+    pub failure: Option<Value>,
+}
 #[derive(Debug, Clone, PartialEq)]
-pub enum Act { Restart { text: String }, Retry { text: String, delay_ms: u64 } }
+pub enum Act { Restart { text: String, failure: Value }, Retry { text: String, delay_ms: u64 } }
 
 /// Fallback.continue: what the restarted turn is told.
 pub fn continue_text(original: &str) -> String {
@@ -111,7 +115,7 @@ pub fn on_limit(w: &World, lim: &fb::Limit, terminal: bool, original: &str) -> V
 /// the Accounts page shows of a provider without accounts (`allowance.seen.<provider>`).
 fn held_on(w: &World, lim: &fb::Limit, terminal: bool, original: &str, limit: bool) -> Verdict {
     let (th, at) = (w.thread.as_str(), w.now);
-    if lim.auth && !w.managed() { return Verdict::default() } // with no other account to go to, a failed sign-in stays the failed turn it is, and says why
+    if lim.auth && !w.managed() && !terminal { return Verdict::default() }
     if !terminal {
         let key = if w.managed() { format!("account.failover.pending.{th}") } else { format!("fallback.pending.{th}") };
         let mut rec: Value = serde_json::from_str(&lim.json(at)).unwrap_or(Value::Null);
@@ -127,16 +131,26 @@ fn held_on(w: &World, lim: &fb::Limit, terminal: bool, original: &str, limit: bo
     }
     // what the Accounts page says of a provider without accounts: the last rate limit it met, and when it ends (#1337)
     if limit && !accounts::supported(&w.provider) && !lim.auth && !fb::missing_text(&lim.reason) { ev.push(set(&crate::settings::provider_usage::seen_key(&w.provider), &lim.json(at), at)) }
+    let (id, epoch) = w.binding();
+    if w.managed() && lim.reset == 0 && !lim.auth {
+        lim.reset = fb::window_reset(&accounts::profile(&w.get("accounts.inventory"), &id), &w.model, at);
+    }
+    // Capture the failing target before the driver changes the binding or switches provider.
+    let failure = json!({"provider":w.provider,"model":w.model,"account":id,
+        "reason":rules::err_scrub(&crate::settings::mask::mask(&lim.reason)).chars().take(600).collect::<String>(), "reset":lim.reset});
+    if lim.auth && !w.managed() {
+        // Keep the original failed turn. Remember the refusal on this login only, so
+        // another launch does not spend a turn rediscovering the same missing credentials.
+        lim.reason = failure["reason"].as_str().unwrap_or("").to_string();
+        return Verdict { events: vec![fb::hold_mark(&w.provider, &id, epoch, &lim, at, at)], failure: Some(failure), ..Default::default() }
+    }
     let lim = &lim;
     if w.managed() {
         // AccountFallback.limited: the hold on this login (or this model on it), then the same request again; the restart picks what is still eligible
-        let (id, epoch) = w.binding();
-        let mut lim = lim.clone();
-        if lim.reset == 0 && !lim.auth { lim.reset = fb::window_reset(&accounts::profile(&w.get("accounts.inventory"), &id), &w.model, at) } // the limit's own words had none: the window that filled has
         // the login and every other login of its identity (the CLI's own login added again under another name): one account, out once
         let mut tried = w.tried();
         for (i, e) in std::iter::once((id.clone(), epoch)).chain(fb::same_logins(&w.inventory(), &w.provider, &id, epoch)) {
-            ev.push(fb::hold_mark(&w.provider, &i, e, &lim, at, at));
+            ev.push(fb::hold_mark(&w.provider, &i, e, lim, at, at));
             let me = fb::tried_id(&i, e); if !tried.contains(&me) { tried.push(me) }
         }
         ev.push(set(&format!("account.failover.pending.{th}"), "", at)); ev.push(set(&tried_key(th), &json!(tried).to_string(), at));
@@ -146,16 +160,20 @@ fn held_on(w: &World, lim: &fb::Limit, terminal: bool, original: &str, limit: bo
         if !held(&lim.scope) { ev.push(set(&fb::Limit::key(&lim.scope), &lim.json(at), at)) }
         ev.push(set(&format!("fallback.pending.{th}"), "", at));
     } else {
+        // A subsequent agent launch needs the same evidence even with automatic switching off.
+        ev.push(set(&fb::Limit::key(&lim.scope), &lim.json(at), at));
         // ProviderResume.hold: no fallback configured; the thread waits for the reported reset (or for the person when none came)
         ev.push(set(&format!("provider.resume.{th}"), &json!({"target":format!("{}/{}", w.provider, w.model),"reset":if lim.reset > at { lim.reset } else { 0 },"reason":lim.reason.chars().take(400).collect::<String>()}).to_string(), at));
         ev.push(set(&format!("fallback.pending.{th}"), "", at));
         let known = lim.reset > at;
-        ev.push(if known { turn(th, "interrupted", at) } else { json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":at}) }); // no reset to wait for: this turn has ended, as far as anyone waiting on it can tell
+        let mut end = if known { turn(th, "interrupted", at) } else { json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":at}) };
+        end["providerFailure"] = failure;
+        ev.push(end); // no reset to wait for: this turn has ended, as far as anyone waiting on it can tell
         ev.push(act_row(th, "warn", "provider-wait", &if known { format!("Provider limit reached; continuing at {} when it resets.", rules::when(&w.zone(), lim.reset, at)) } else { "Provider limit reached and no reset time is known; waiting for you.".to_string() }, at));
-        return Verdict { events: ev, drop_turn_end: true, act: None };
+        return Verdict { events: ev, drop_turn_end: true, failure: None, act: None };
     }
     ev.push(turn(th, "interrupted", at));
-    Verdict { events: ev, drop_turn_end: true, act: Some(Act::Restart { text: continue_text(original) }) }
+    Verdict { events: ev, drop_turn_end: true, failure: None, act: Some(Act::Restart { text: continue_text(original), failure }) }
 }
 
 /// Where a stopped request goes on.
@@ -479,7 +497,7 @@ pub fn on_transient(w: &World, why: &str, original: &str, jitter: f64) -> Verdic
     let ev = vec![set(&fb::transient_key(th), &json!({"tries":n,"at":at,"reason":why.chars().take(300).collect::<String>()}).to_string(), at),
         act_row(th, "info", "reconnecting", &format!("Reconnecting to {}… (try {n} of {}, in {}s)", fb::provider_name(&w.provider), fb::TRANSIENT_TRIES, (delay_ms + 999) / 1000), at),
         turn(th, "interrupted", at)];
-    Verdict { events: ev, drop_turn_end: true, act: Some(Act::Retry { text: reconnect_text(original), delay_ms }) }
+    Verdict { events: ev, drop_turn_end: true, failure: None, act: Some(Act::Retry { text: reconnect_text(original), delay_ms }) }
 }
 /// A transient failure seen on a line before the line that ends the turn (Claude Code's error result, then its lifecycle): by hub home and thread, taken when the turn ends.
 /// The home keeps hubs in one process apart (tests run many, on the same thread ids: one's well-ended turn took another's GOAWAY, which then read as a failure).
@@ -496,10 +514,18 @@ async fn proven_events(hub: &Arc<Hub>, thread: &str, provider: &str, model: &str
     let keys: Vec<String> = [fb::hold_key(provider, &id, epoch), fb::hold_model_key(provider, &id, epoch, model)].into_iter().collect();
     let mut held = HashMap::new();
     for k in &keys { if let Some(v) = hub.setting(k).await { if !v.is_empty() { held.insert(k.clone(), v); } } }
-    if held.is_empty() { return vec![] }
     let names: Vec<String> = held.keys().cloned().collect(); let get = |k: &str| held.get(k).cloned().unwrap_or_default();
     let now = now_ms() / 1000;
-    fb::proven(&names, &get, provider, &id, epoch, model).into_iter().map(|k| set(&k, "", now)).collect()
+    let mut cleared = fb::proven(&names, &get, provider, &id, epoch, model);
+    // The CLI can be signed in again outside the hub. A successful turn on its own
+    // login proves that an otherwise indefinite outage no longer blocks new launches.
+    if id.is_empty() {
+        for key in names { if !cleared.contains(&key) { cleared.push(key) } }
+        for key in [fb::Limit::key(provider), fb::Limit::key(&format!("{provider}/{model}"))] {
+            if hub.setting(&key).await.is_some_and(|v| !v.is_empty()) { cleared.push(key) }
+        }
+    }
+    cleared.into_iter().map(|k| set(&k, "", now)).collect()
 }
 /// A running turn's process ended with no line ending the turn: a limit remembered, or one it left on stderr, is acted on as the line would have been.
 pub async fn on_exit(hub: &Arc<Hub>, acc: Option<&Arc<crate::settings::accounts_io::Accounts>>, thread: &str, stderr: &str, seen: &mut Option<fb::Limit>) -> Verdict {
@@ -548,8 +574,8 @@ async fn apply(hub: &Arc<Hub>, w: &World, step: Next) -> Result<bool, String> {
 /// After the batch with the Interrupted turn is committed: choose what is still eligible, write the switch, and start the same request again.
 pub fn spawn_act(ag: Arc<Agents>, thread: String, act: Act) {
     tokio::spawn(async move {
-        let text = match act {
-            Act::Restart { text } => text,
+        let (text, failure) = match act {
+            Act::Restart { text, failure } => (text, failure),
             // the same session, after the pause: the thread stays where it is (a person's message meanwhile has started a turn of its own: that one carries on instead)
             Act::Retry { text, delay_ms } => {
                 let _ = ag.stop(&thread).await; // the process that lost its connection is ended now, as a limit's is
@@ -565,11 +591,24 @@ pub fn spawn_act(ag: Arc<Agents>, thread: String, act: Act) {
         // the thread is no longer running here: read it as it is, with the hold just written
         let (provider, model) = { let m = hub.model().await; match m.threads.get(&thread) { Some(t) => (t.provider.clone(), t.model.clone()), None => return } };
         let w = world_of(&hub, &thread, provider, model).await;
-        match apply(&hub, &w, next(&w)).await {
+        let mut step = next(&w);
+        // Only a terminal wait ends a task. Annotate that end (or the wait row if it will
+        // resume) so the parent hears exactly one report, even with routine reports muted.
+        if let Next::Wait { events, reset } = &mut step {
+            let kind = if *reset == 0 { "TurnChanged" } else { "ActivityLogged" };
+            if let Some(e) = events.iter_mut().find(|e| e["$"] == kind) {
+                e["providerFailure"] = failure.clone();
+                if *reset > 0 { e["providerFailure"]["resumeAt"] = json!(*reset); }
+            }
+        }
+        match apply(&hub, &w, step).await {
             // the queue stays: what the person queued is not this request's; what a switch handed over goes with this start
-            Ok(true) => { if let Err(e) = ag.resume_with(&thread, &text).await { eprintln!("driver: {thread}: could not carry on: {e}") } }
+            Ok(true) => {
+                ag.provider_notice(&thread, &failure, "Automatic failover is retrying the request.", false).await;
+                if let Err(e) = ag.resume_with(&thread, &text).await { eprintln!("driver: {thread}: could not carry on: {e}") }
+            }
             Ok(false) => {}
-            Err(e) => { let at = now_ms() / 1000; let _ = hub.commit_many(&[json!({"$":"TurnChanged","thread":thread,"state":"interrupted","at":at}), act_row(&thread, "error", "fallback-blocked", &format!("Could not switch accounts: {e}"), at)]).await; }
+            Err(e) => { let at = now_ms() / 1000; let _ = hub.commit_many(&[json!({"$":"TurnChanged","thread":thread,"state":"interrupted","providerFailure":failure,"at":at}), act_row(&thread, "error", "fallback-blocked", &format!("Could not switch accounts: {e}"), at)]).await; }
         }
     });
 }
@@ -908,8 +947,8 @@ mod tests {
     #[test] fn without_fallback_a_terminal_limit_holds_the_thread_until_the_reset() {
         let w = world("claude", "opus", &[]);
         let v = on_limit(&w, &lim("claude", 5000), true, "do it"); assert!(v.drop_turn_end && v.act.is_none());
-        assert_eq!(keys(&v.events), ["provider.resume.t1", "fallback.pending.t1", "TurnChanged", "ActivityLogged"]);
-        let rec: Value = serde_json::from_str(v.events[0]["value"].as_str().unwrap()).unwrap(); assert_eq!((rec["reset"].clone(), rec["target"].clone()), (json!(5000), json!("claude/opus")));
+        assert_eq!(keys(&v.events), ["fallback.outage.claude", "provider.resume.t1", "fallback.pending.t1", "TurnChanged", "ActivityLogged"]);
+        let rec: Value = serde_json::from_str(v.events[1]["value"].as_str().unwrap()).unwrap(); assert_eq!((rec["reset"].clone(), rec["target"].clone()), (json!(5000), json!("claude/opus")));
         assert!(on_limit(&w, &lim("claude", 500), true, "x").events.is_empty(), "a reset already passed is not a limit in force");
     }
     #[test] fn with_the_chain_on_a_terminal_limit_marks_the_outage_and_restarts_the_same_request() {
@@ -917,7 +956,7 @@ mod tests {
         let v = on_limit(&w, &lim("claude", 0), true, "build the board");
         assert_eq!(keys(&v.events), ["fallback.outage.claude", "fallback.pending.t1", "TurnChanged"]); assert!(v.drop_turn_end);
         assert_eq!((v.events[2]["state"].clone(), v.events[2]["failover"].clone()), (json!("interrupted"), json!(true)), "its task and launcher are not told it ended");
-        match v.act.unwrap() { Act::Restart { text } => assert!(text.starts_with("[Backplane] The account this turn ran on stopped") && text.ends_with("build the board")), a => panic!("{a:?}") }
+        match v.act.unwrap() { Act::Restart { text, .. } => assert!(text.starts_with("[Backplane] The account this turn ran on stopped") && text.ends_with("build the board")), a => panic!("{a:?}") }
     }
     /// #1337: with Antigravity's and Grok's usage known (provider_usage.rs), the order Claude, Codex, Antigravity, Grok passes over a provider whose window for
     /// the model is full, waits for the earliest reset among all of them, and a limit with no reset of its own takes its window's.
@@ -1158,7 +1197,10 @@ mod tests {
     }
     #[test] fn a_failed_sign_in_with_no_other_account_stays_the_failed_turn_it_is() {
         let l = fb::Limit { scope: "claude".into(), reason: "Please run /login".into(), reset: 0, auth: true };
-        let v = on_limit(&world("claude", "opus", &[]), &l, true, "go"); assert!(v.events.is_empty() && !v.drop_turn_end && v.act.is_none());
+        let v = on_limit(&world("claude", "opus", &[]), &l, true, "go");
+        assert!(!v.drop_turn_end && v.act.is_none());
+        assert_eq!(keys(&v.events), [fb::hold_key("claude", "", 0)]);
+        assert_eq!(v.failure.unwrap()["reason"], l.reason);
         let (k, i) = two(); let w = world("claude", "opus", &[(k, i), ("account.thread.t1.claude", accounts::binding_show("w", 2))]);
         let v = on_limit(&w, &l, true, "go"); let rec: Value = serde_json::from_str(v.events[0]["value"].as_str().unwrap()).unwrap(); assert_eq!((rec["auth"].clone(), rec["reset"].clone()), (json!(true), json!(0)));
     }

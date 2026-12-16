@@ -583,7 +583,11 @@ impl Mcp {
                 return Some(result(id, perm_text(&perm_deny(&denial.message))));
             }
         } else if let Err(denial) = crate::enterprise::policy::check_tool(&ag.hub.cfg.home, name, &a) {
-            return Some(result(id, shaped(false, &json!({"error": denial.message, "errorCode": denial.code}))));
+            let mut body = if matches!(name, "thread_launch" | "delegate_task") && matches!(denial.code, "enterprise_provider_blocked" | "enterprise_model_blocked") {
+                ag.launch_error(&a, sv(&a, "provider"), denial.message).await
+            } else { json!({"error": denial.message}) };
+            body["errorCode"] = json!(denial.code);
+            return Some(result(id, shaped(false, &body)));
         }
         if name == "permission_prompt" {
             if let Some(m) = ag.mailroom() { if let Some(v) = m.permit(thread, sv(&a, "tool_name"), a.get("input").unwrap_or(&Value::Null)).await { return Some(result(id, perm_text(&v))) } } // Perm.run: a mail run's charter decides, no ask

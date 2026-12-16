@@ -94,7 +94,7 @@ impl Bots {
             if w.chat_is(to) { // Operational.mail: to the bot, whichever of its threads was named
                 let addr = format!("bot:{}", w.uber_bot());
                 let o = Origin::new(&sender(&w, from), kind, if ["wake", "hook", "routine"].contains(&kind) { r } else if kind == "system" { &origin.2 } else { "" });
-                let (want, id) = match kind { "launch" | "task" | "deploy" | "lock" => ("fyi", msg.to_string()), "wake" => ("fyi", format!("wake:{r}")), _ => ("", msg.to_string()) };
+                let (want, id) = match kind { "launch" | "task" if origin.2 == "provider_unavailable" => ("act", msg.to_string()), "launch" | "task" | "deploy" | "lock" => ("fyi", msg.to_string()), "wake" => ("fyi", format!("wake:{r}")), _ => ("", msg.to_string()) };
                 Plan::File { o, addr, id, want }
             } else if w.setting("mail.on", "off") != "on" {
                 Plan::Deliver

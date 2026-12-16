@@ -7,6 +7,7 @@
 //! Out for Claude: images/`$skill` input, the Backplane MCP server and runtime prompt in the agent's arguments,
 //! subagents and background tasks, todo tools, the allowance stream, the legacy queue, mail provenance beyond carry,
 //! and the hub's time-driven policies (liveness, autosettle, alert/told/summary, star nudge), which belong to M4.
+mod availability;
 pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
 pub mod ask; pub mod context; pub mod harness_guide; pub mod solidcad; pub mod tier;
 #[cfg(test)] mod tests;
@@ -1499,7 +1500,13 @@ impl Actor {
         if t.provider != "claude" && providers::driver(&t.provider).is_none() { return Err(format!("{} threads are not run by the Rust hub yet", if t.provider.is_empty() { "this provider's" } else { &t.provider })) }
         let sbs = crate::copy::person_turn_allowed();
         if crate::copy::turn_gated(person) { return self.codex_ride(&msg, &text, &role, origin).await } // Copy.turns, default-deny: on a copy only the person's own turn.start starts or writes to an agent; anything else (a carry, a retry, a resume, failover, a routine, a bot, mail, a far-send) waits in the ride
-        if !person && (self.budget_pause_if_reached(now_s()).await || self.quota_pause_if_reached(now_s()).await) { return Ok(()) } // optional per-task budget / unattended quota stop (off by default)
+        if !person && (self.budget_pause_if_reached(now_s()).await || self.quota_pause_if_reached(now_s()).await) {
+            // The launcher may itself be paused. Keep the worker report for its next turn.
+            if origin.as_ref().is_some_and(|o| o.2 == "provider_unavailable") {
+                return self.codex_ride(&msg, &text, &role, origin).await
+            }
+            return Ok(())
+        }
         let mut t = t;
         for e in &extra {
             if e["$"] == "ModesSet" && e["id"].as_str() == Some(self.th.as_str()) {
@@ -1957,6 +1964,9 @@ impl Actor {
                 let _ = self.ag.hub.live_delta(&self.th, d).await;
             }
             for mut e in fx.events {
+                if e["$"] == "TurnChanged" && e["state"] != "running" {
+                    if let Some(failure) = &verdict.failure { e["providerFailure"] = failure.clone() }
+                }
                 if drop_end && failure_row(&e) { continue }
                 if self.prov == "codex" && e["$"] == "ActivityLogged" && e["tone"] == "error" && e["kind"] == "codex" {
                     if let Some(summary) = e["summary"].as_str() {
@@ -2278,9 +2288,9 @@ impl Actor {
     }
 
     /// The turn ends in an error row and a failed turn (Hub.spawned.fail, Hub.agent_gone).
-    async fn fail(&mut self, text: String, kind: &str, act: &str) { self.fail_k(text, kind, act, false).await }
+    async fn fail(&mut self, text: String, kind: &str, act: &str) { self.fail_k(text, kind, act, false, None).await }
     /// `ended`: the failure is an agent-gone end; a spawn failure is not marked.
-    async fn fail_k(&mut self, text: String, kind: &str, act: &str, ended: bool) {
+    async fn fail_k(&mut self, text: String, kind: &str, act: &str, ended: bool, failure: Option<Value>) {
         let (now, th) = (now_s(), self.th.clone());
         // a start that failed because the provider is not installed here moves on through the fallback order, as a usage limit does (driver.rs `on_missing`)
         if kind == "spawn" && !self.person {
@@ -2293,6 +2303,7 @@ impl Actor {
             }
         }
         let mut ev = vec![json!({"$":"ActivityLogged","thread":th,"act":act,"tone":"error","kind":kind,"summary":text,"at":now}), json!({"$":"TurnChanged","thread":th,"state":"failed","at":now})]; if ended && MARK_ENDS { ev[1]["_end"] = json!(true) };
+        if let Some(info) = failure { ev[1]["providerFailure"] = info }
         if ended && !self.last_user.is_empty() { ev.push(set(format!("failed.{}", self.last_user), "1".into(), now)) } // writes failed.<msg> for an agent-gone end, not for a spawn failure
         self.live_close().await; self.commit(ev).await; self.cx.running = false; self.writer_lock_tries = 0; self.jobs_end();
     }
@@ -2446,6 +2457,9 @@ impl Actor {
                 let _ = self.ag.hub.live_delta(&self.th, d).await;
             }
             for mut e in fx.events {
+                if e["$"] == "TurnChanged" && e["state"] != "running" {
+                    if let Some(failure) = &verdict.failure { e["providerFailure"] = failure.clone() }
+                }
                 if drop_end && failure_row(&e) { continue } // the driver commits Interrupted and the switch itself
                 if self.mcp_disconnected && !drop_end && e["$"] == "TurnChanged" && e["state"] == "completed" { e["state"] = json!("failed") }
                 if MARK_ENDS && e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) } // Ended.out runs for a turn an agent line ends (state's policy writes the end records and removes the marker)
@@ -2502,7 +2516,10 @@ impl Actor {
     async fn login_refused(&mut self, e: &str) -> bool {
         if !e.contains(crate::settings::accounts_io::EXPIRED) { return false }
         let v = crate::settings::driver::on_exit(&self.ag.hub, self.ag.accounts.get(), &self.th, e, &mut self.limit_seen).await;
-        if !v.drop_turn_end { return false }
+        if !v.drop_turn_end {
+            if !v.events.is_empty() { self.commit(v.events).await; }
+            return false
+        }
         self.cx.running = false; self.live_close().await; self.commit(v.events).await; self.jobs_end();
         if let Some(a) = v.act { crate::settings::driver::spawn_act(self.ag.clone(), self.th.clone(), a) }
         true
@@ -2520,12 +2537,16 @@ impl Actor {
         self.live_proc = None; self.ag.stats.procs_exited.fetch_add(1, Relaxed);
         if self.cx.running && codex_active_writer_conflict(&e.stderr) && self.can_retry_writer_lock() && self.retry_writer_lock().await { return } // transient active-writer lock race on stderr (#2382)
         if self.cx.running && session_gone(&e.stderr) && self.can_retry_lost() && self.session_lost().await { return } // it said so on stderr only
+        let mut exit_failure = None;
         if self.cx.running { // it ended on a limit or a failed login: what the turn's end would have done
             let v = crate::settings::driver::on_exit(&self.ag.hub, self.ag.accounts.get(), &self.th, &e.stderr, &mut self.limit_seen).await;
             if v.drop_turn_end {
                 let mut ev = v.events; if let Some(p) = self.partial(now_s()) { ev.push(p) }
                 self.cx.running = false; self.live_close().await; self.commit(ev).await;
                 if let Some(a) = v.act { crate::settings::driver::spawn_act(self.ag.clone(), self.th.clone(), a) }
+            } else if !v.events.is_empty() {
+                exit_failure = v.failure;
+                self.commit(v.events).await; // login hold; the ordinary exit below still ends the turn
             }
         }
         if self.cx.running && (e.signal == Some(9) || e.code == Some(137)) { // halt.rs: killed, most often for memory: what, how big, which limit, and a card to resume
@@ -2537,7 +2558,7 @@ impl Actor {
             let now = now_s(); let act = hub_id("oom", now, self.ag.seq());
             let card = halt::memory_card(&prov, kill.as_ref(), raise, &detail);
             self.commit(vec![set(halt::key(&self.th, &act), card.to_string(), now)]).await;
-            self.fail_k(halt::memory_say(&prov, kill.as_ref()), "halt", &act, true).await;
+            self.fail_k(halt::memory_say(&prov, kill.as_ref()), "halt", &act, true, None).await;
         }
         if self.cx.running {
             let code = e.code.or(e.signal.map(|s| 128 + s)).unwrap_or(1);
@@ -2547,7 +2568,7 @@ impl Actor {
             };
             let why = rules::sign_in_lock_say(why); // #1109: a stale refresh lock says so
             let why = if self.prov == "codex" { codex::enrich_error(why, &self.runtime, cfg!(windows)) } else { why };
-            self.fail_k(why, "exit", &hub_id("x", now_s(), self.ag.seq()), true).await;
+            self.fail_k(why, "exit", &hub_id("x", now_s(), self.ag.seq()), true, exit_failure).await;
         }
         self.driver = None;
         self.writer_lock_tries = 0;

@@ -31,7 +31,7 @@ impl Agents {
     /// The accounts as they are now (the manager's snapshot; the log's copy on a hub without one).
     async fn accounts_now(&self) -> Vec<Value> { self.accounts_snapshot().await.0 }
     /// The profiles, who each provider's CLI login is (`default_login`), and their live default allowances (`claude`, `codex`).
-    async fn accounts_snapshot(&self) -> (Vec<Value>, Value, Value, Value) {
+    pub(super) async fn accounts_snapshot(&self) -> (Vec<Value>, Value, Value, Value) {
         if let Some(m) = self.accounts.get() {
             let s = m.snapshot();
             return (s["profiles"].as_array().cloned().unwrap_or_default(), s["default_login"].clone(), s["default_allowance"].clone(), s["default_allowance_codex"].clone());

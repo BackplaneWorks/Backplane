@@ -69,9 +69,16 @@ pub fn target_held(get: &dyn Fn(&str) -> String, t: &Target, now: u64) -> bool {
 pub fn pick(xs: &[Target], get: &dyn Fn(&str) -> String, caps: &Value, now: u64) -> Option<Target> { xs.iter().find(|t| caps_valid(caps, t) && !target_held(get, t, now)).cloned() }
 
 /// Error.code
-fn quota_code(c: &str) -> bool { matches!(c, "rate_limit_error" | "rate_limit_exceeded" | "insufficient_quota" | "usage_limit_reached" | "budget_exceeded" | "quota_exceeded") }
+fn quota_code(c: &str) -> bool { matches!(c, "rate_limit_error" | "rate_limit_exceeded" | "insufficient_quota" | "usage_limit_reached" | "budget_exceeded" | "quota_exceeded" | "billing_hard_limit_reached" | "insufficient_credits" | "resource_exhausted" | "429") }
 /// Error.words (on the lower-cased reason)
-fn quota_words(s: &str) -> bool { ["hit your usage limit", "you've hit your limit", "you have hit your limit", "weekly limit", "usage limit reached", "usage limit has been reached", "insufficient quota", "rate limit exceeded", "budget exceeded"].iter().any(|w| s.contains(w)) }
+fn quota_words(s: &str) -> bool {
+    s.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == "429") ||
+    ["hit your usage limit", "you've hit your limit", "you have hit your limit", "weekly limit", "usage limit reached",
+     "usage limit has been reached", "insufficient quota", "rate limit", "rate-limit", "too many requests", "quota exceeded",
+     "quota exhausted", "exceeded your current quota", "resource_exhausted", "out of capacity", "at capacity",
+     "no capacity available", "insufficient credits", "credit balance is too low", "billing hard limit", "billing limit",
+     "billing error", "billing is disabled", "budget exceeded"].iter().any(|w| s.contains(w))
+}
 /// Error.no: sign-in and cancellation words are never a capacity signal.
 fn not_quota(s: &str) -> bool { ["authentication", "authenticate", "unauthorized", "log in", "login required", "cancelled", "canceled", "invalid api key", "keyring"].iter().any(|w| s.contains(w)) }
 fn s_of<'a>(o: &'a Value, k: &str) -> &'a str { o.get(k).and_then(Value::as_str).unwrap_or("") }
@@ -81,9 +88,15 @@ fn envelope(o: &Value) -> bool { s_of(o, "type") == "turn.failed" || s_of(o, "ty
 /// Error.reason: the provider's own words for it.
 pub fn reason(o: &Value) -> String {
     if rejected(o) { return format!("Provider usage limit ({})", { let t = s_of(&o["rate_limit_info"], "rateLimitType"); if t.is_empty() { "account" } else { t } }) }
-    for v in [&o["error"]["message"], &o["message"], &o["result"]] { if let Some(s) = v.as_str() { return s.to_string() } }
+    for v in [&o["error"]["message"], &o["message"], &o["result"]] { if let Some(s) = v.as_str().filter(|s| !s.trim().is_empty()) { return s.to_string() } }
     let mut parts: Vec<String> = o["errors"].as_array().map(|a| a.iter().map(|x| x.as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
     parts.extend(o["message"]["content"].as_array().map(|a| a.iter().map(|x| s_of(x, "text").to_string()).collect::<Vec<_>>()).unwrap_or_default());
+    if parts.is_empty() {
+        for v in [&o["error"], &o["error"]["code"], &o["error"]["type"], &o["error"]["status"], &o["status"], &o["status_code"]] {
+            if let Some(code) = v.as_str() { return code.to_string() }
+            if let Some(n) = v.as_u64() { return format!("status {n}") }
+        }
+    }
     parts.join("; ")
 }
 /// Error.reset: the provider's reset time (0 unknown): its own field, else the time Claude Code puts after a bar ("Claude AI usage limit reached|1700000000"),
@@ -162,7 +175,9 @@ pub fn reset_words(text: &str, now: u64, zone: &dyn Fn(&str) -> Option<crate::bo
 pub fn scope_of(p: &str, m: &str, o: &Value) -> String {
     let explicit = o["error"]["scope"].as_str().or(o["scope"].as_str()).unwrap_or("");
     let low = reason(o).to_lowercase();
-    let account = explicit != "model" && (explicit == "account" || rejected(o) || assistant(o) || (!low.contains("hit your usage limit for ") && (low.contains("weekly limit") || low.contains("usage limit") || low.contains("hit your limit"))));
+    let billing = ["billing", "credit balance", "insufficient credits", "exceeded your current quota"].iter().any(|w| low.contains(w))
+        || matches!(s_of(&o["error"], "code"), "insufficient_quota" | "billing_hard_limit_reached" | "insufficient_credits");
+    let account = explicit != "model" && (explicit == "account" || billing || rejected(o) || assistant(o) || (!low.contains("hit your usage limit for ") && (low.contains("weekly limit") || low.contains("usage limit") || low.contains("hit your limit"))));
     if account { p.to_string() } else { format!("{p}/{m}") }
 }
 /// Error.classify: only a provider error envelope is read, never arbitrary text. Auth, cancellations and network failures are not capacity signals.
@@ -170,7 +185,8 @@ pub fn classify(p: &str, m: &str, o: &Value) -> Option<Limit> {
     let low = reason(o).to_lowercase();
     let code = o["error"]["code"].as_str().or(o["error"]["type"].as_str()).unwrap_or("");
     let signal = rejected(o) || assistant(o) || envelope(o);
-    if signal && !not_quota(&low) && (rejected(o) || assistant(o) || quota_code(code) || quota_words(&low)) { Some(Limit { scope: scope_of(p, m, o), reason: reason(o), reset: reset_of(o), auth: false }) } else { None }
+    let limited = [&o["status"], &o["status_code"], &o["error"]["code"], &o["error"]["status"]].iter().any(|v| **v == 429 || **v == "429");
+    if signal && !not_quota(&low) && (limited || rejected(o) || assistant(o) || quota_code(code) || quota_words(&low)) { Some(Limit { scope: scope_of(p, m, o), reason: reason(o), reset: reset_of(o), auth: false }) } else { None }
 }
 /// A transport failure the provider's side ends on its own (Nov 11: agy's "http2: server sent GOAWAY and closed the connection ... server_shutting_down" while
 /// Google drained a frontend): the turn is resumed after a pause, never shown failed until the tries are spent. Only the provider's error envelope is read.
@@ -213,8 +229,10 @@ fn auth_code(c: &str) -> bool { matches!(c, "authentication_error" | "invalid_ap
 /// refresh lock") is a moment's contention, never a failed login: the next request refreshes.
 fn auth_words(s: &str) -> bool {
     if s.contains("refresh lock") { return false }
-    ["please run /login", "run /login", "invalid api key", "oauth token has expired", "authentication failed", "authentication_error", "not logged in", "login required", "unauthorized", "token has been revoked",
-     "failed to authenticate", "oauth session expired", "refresh token is no longer valid", "api error: 401", "status code 401", "401 unauthorized", "no browser is available here"].iter().any(|w| s.contains(w))
+    ["missing credentials", "no credentials", "missing api key", "api key is missing", "no api key", "api key not found",
+     "not authenticated", "unauthenticated", "not signed in", "signed out", "authentication required", "please sign in",
+     "please run /login", "run /login", "invalid api key", "oauth token has expired", "authentication failed", "authentication_error", "not logged in", "login required", "unauthorized", "token has been revoked",
+     "failed to authenticate", "oauth session expired", "refresh token is no longer valid", "api error: 401", "http 401", "status code 401", "401 unauthorized", "no browser is available here"].iter().any(|w| s.contains(w))
 }
 /// Words a provider CLI's refusal (a control request's error, a status line) says when the login itself is dead: what [`auth_failure`] reads, on any text.
 pub fn auth_text(s: &str) -> bool { let low = s.to_lowercase(); !low.contains("cancelled") && !low.contains("canceled") && auth_words(&low) }
@@ -225,7 +243,8 @@ pub fn auth_failure(p: &str, o: &Value) -> Option<Limit> {
     if !envelope(o) { return None }
     let low = reason(o).to_lowercase();
     let code = o["error"]["code"].as_str().or(o["error"]["type"].as_str()).unwrap_or("");
-    if low.contains("cancelled") || low.contains("canceled") || !(auth_code(code) || auth_words(&low)) { return None }
+    let unauthorized = [&o["status"], &o["status_code"], &o["error"]["code"], &o["error"]["status"]].iter().any(|v| **v == 401 || **v == "401");
+    if low.contains("cancelled") || low.contains("canceled") || !(unauthorized || auth_code(code) || auth_words(&low)) { return None }
     Some(Limit { scope: p.to_string(), reason: reason(o), reset: 0, auth: true })
 }
 /// A process that ended without a line saying why: what it left on stderr, read as the provider's own error envelope (its last 2000 characters; the limit or sign-in message is at the end).

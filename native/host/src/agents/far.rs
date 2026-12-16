@@ -334,13 +334,16 @@ impl Agents {
         if text.is_empty() || !self.world().await.threads.contains_key(to) { return fail("that thread is not here") }
         let msg = format!("t:{}:lr-{}", sv(a, "thread"), hub_id("r", now_s(), self.seq_n()));
         let thread = sv(a, "thread").to_string(); let _ = from;
-        match self.inbound("user", to, &msg, text, (thread, "launch".into(), String::new()), vec![]).await { Ok(()) => (true, json!({"reported":true})), Err(e) => fail(&e) }
+        let unavailable = a["providerUnavailable"] == true;
+        let dest = match self.mailroom() { Some(m) if unavailable => m.dest(&m.launcher(to).await).await, _ => to.to_string() };
+        let tag = if unavailable { "provider_unavailable" } else { "" };
+        match self.inbound("user", &dest, &msg, text, (thread, "launch".into(), tag.into()), vec![]).await { Ok(()) => (true, json!({"reported":true})), Err(e) => fail(&e) }
     }
     /// A report for a launcher on another machine (`to` is `<link>~<id>`): asked of that machine a few times, since the launcher may be away for a moment
-    pub fn send_far_report(self: &Arc<Self>, thread: &str, to: &str, text: &str) {
+    pub fn send_far_report(self: &Arc<Self>, thread: &str, to: &str, text: &str, unavailable: bool) {
         let (ag, thread, to, text) = (self.clone(), thread.to_string(), to.to_string(), text.to_string());
         tokio::spawn(async move {
-            let link = far::link(&to); let args = json!({"to": far::local(&to), "text": text, "thread": far::id(&link, &thread)});
+            let link = far::link(&to); let args = json!({"to": far::local(&to), "text": text, "thread": far::id(&link, &thread), "providerUnavailable":unavailable});
             match ag.hub.far_call(&link, &thread, "launch_report", &args).await {
                 Ok((true, _)) => {}
                 Ok((false, b)) => eprintln!("agents: report to {to} refused: {b}"),
