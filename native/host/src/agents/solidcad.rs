@@ -203,7 +203,9 @@ impl Cad {
                 let open_now = [crate::solidcraft::embed::open_file_of(&r), st["design"].as_str().unwrap_or("").to_string(), st["opened"].as_str().unwrap_or("").to_string()];
                 let live = (self.seam.control)(&r).is_some();
                 let current = if live { open_now[0].clone() } else { open_now.iter().skip(1).find(|p| !p.is_empty()).cloned().unwrap_or_default() };
-                if !crate::solidcraft::embed::same_path(&current, &abs) {
+                let needs_open = !crate::solidcraft::embed::same_path(&current, &abs)
+                    || (live && crate::solidcraft::embed::is_disk_changed(&r, &abs));
+                if needs_open {
                     let (ok, v) = s.call(&self.seam, "open", &json!({"path": abs}), &guard).await;
                     if !ok { return (false, json!({"error": format!("{want} could not be opened, so nothing was done on it"), "detail": v})) }
                 }

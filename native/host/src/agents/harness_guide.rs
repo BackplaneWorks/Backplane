@@ -72,7 +72,7 @@ fn format_cad_guide(sc: &str, fc: &str, sc_skill: Option<&str>, fc_skill: Option
     let alt_s = fmt_skill(alt_skill);
     let sc_line = match sc {
         "ok" => format!(
-            "SolidCraft: installed (primary). Mechanical enclosures and 3D CAD must use SolidCraft (`solidcraft_*` MCP tools) after reading the bundled `solidcraft-cad` skill{sc_s}. Save `mech/<part>.sc` and export `mech/<part>.step`. Never `pip install cadquery` or write ad-hoc OpenSCAD/CadQuery/trimesh scripts unless explicitly requested."
+            "SolidCraft: installed (primary). Mechanical enclosures and 3D CAD must use SolidCraft (`solidcraft_*` MCP tools, never shell `solidcraft-cli` runs or scripts behind SolidCraft's back while it is open) after reading the bundled `solidcraft-cad` skill{sc_s}. Edit the canonical `mech/<part>.sc` in place (never create revision-suffixed copies like `*_B.sc`, `*_C.sc`, `*_v2.sc` — git and `solidcraft_checkpoint` already preserve history; only create a separate file if explicitly asked for a variant/experiment), export `mech/<part>.step` via `solidcraft_export`, and show it with `viewer_show`. Never `pip install cadquery` or write ad-hoc OpenSCAD/CadQuery/trimesh scripts unless explicitly requested."
         ),
         "missing" => "SolidCraft: not installed ([Open Settings › CAD](backplane://settings/cad)).".into(),
         _ => "SolidCraft: unavailable on this host.".into(),

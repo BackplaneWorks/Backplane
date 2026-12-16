@@ -641,6 +641,13 @@ pub fn sync_banner(info: &Value) -> Option<SyncBanner> {
     }
 }
 
+/// Whether an explicit `viewer_show` / reload follow should send `editor.solidcraft.open`
+/// even when targeting the same path currently open (the hub queues during `starting` and
+/// compares on-disk content/stat when `ready`, fast-pathing unchanged files while reloading updated ones).
+pub fn needs_follow_open(attached: bool, state: &str, wanted_file: &str) -> bool {
+    attached && matches!(state, "ready" | "starting") && !wanted_file.is_empty()
+}
+
 /// Whether `editor.solidcraft.open` should be sent for live file-follow without respawning.
 pub fn needs_file_open(
     attached: bool,
@@ -1107,8 +1114,8 @@ impl SolidCraftPane {
         cx.notify();
     }
 
-    pub fn open_file(&mut self, file: &str, cx: &mut Context<Self>) {
-        let resolved = if self.remote.is_some() {
+    fn resolve_target_file(&self, file: &str) -> String {
+        if self.remote.is_some() {
             let f = norm_path(file);
             if f.is_empty() {
                 String::new()
@@ -1119,13 +1126,43 @@ impl SolidCraftPane {
             }
         } else {
             resolve_file_path(&self.root, file)
-        };
+        }
+    }
+
+    pub fn open_file(&mut self, file: &str, cx: &mut Context<Self>) {
+        let resolved = self.resolve_target_file(file);
         if resolved.is_empty() || norm_path(&resolved) == norm_path(&self.file) {
             return;
         }
         self.file = resolved;
         if matches!(self.info["state"].as_str(), Some("stopped" | "failed")) {
             self.reattach();
+        } else {
+            self.sync_open_file();
+        }
+        cx.notify();
+    }
+
+    /// Open `file` or ask the hub to reload it if it is already the active file and changed on disk.
+    /// Used by explicit `viewer_show` follow so updating the same `.step`/`.sc` path never leaves stale geometry.
+    pub fn open_or_reload_file(&mut self, file: &str, cx: &mut Context<Self>) {
+        let resolved = self.resolve_target_file(file);
+        if resolved.is_empty() {
+            return;
+        }
+        let same = norm_path(&resolved) == norm_path(&self.file);
+        self.file = resolved;
+        if matches!(self.info["state"].as_str(), Some("stopped" | "failed")) {
+            self.reattach();
+        } else if same {
+            let state = self.info["state"].as_str().unwrap_or("");
+            if needs_follow_open(self.attached, state, &self.file) {
+                self.sent_file = self.file.clone();
+                self.rpc(
+                    "editor.solidcraft.open",
+                    self.with_remote(json!({"project": self.root, "file": self.file})),
+                );
+            }
         } else {
             self.sync_open_file();
         }
@@ -2813,7 +2850,7 @@ impl Backplane {
                 Some(ref base) if is_abs_path(path) => new_part_rel(base, path),
                 _ => path.to_string(),
             };
-            pane.update(cx, |p, cx| p.open_file(&next, cx));
+            pane.update(cx, |p, cx| p.open_or_reload_file(&next, cx));
         }
     }
 
@@ -3069,6 +3106,13 @@ mod tests {
         assert!(!needs_file_open(true, "ready", "/p/a.step", "/p/a.step", ""));
         assert!(!needs_file_open(true, "ready", "/p/a.step", "", "/p/a.step"));
         assert!(needs_file_open(true, "ready", "/p/b.sc", "/p/a.step", "/p/a.step"));
+        // Explicit `viewer_show` follow (`needs_follow_open`) does NOT short-circuit on same path,
+        // and queues cleanly while `starting` as well as reloading when `ready`.
+        assert!(!needs_follow_open(false, "ready", "/p/a.step"));
+        assert!(!needs_follow_open(true, "stopped", "/p/a.step"));
+        assert!(needs_follow_open(true, "starting", "/p/a.step"));
+        assert!(!needs_follow_open(true, "ready", ""));
+        assert!(needs_follow_open(true, "ready", "/p/a.step"));
     }
 
     #[test]
