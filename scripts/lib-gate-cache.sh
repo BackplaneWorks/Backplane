@@ -43,7 +43,8 @@ gate_keys() {
       hub) KEY[$k]=$(gate_hash . ':(exclude,glob)docs/*.md' ':(exclude)mobile' ':(exclude)order' ':(exclude)native/voice' ':(exclude)native/gpui') || return 1;;
       window) KEY[$k]=$(gate_hash native/gpui native/host/Cargo.toml "${extra[@]}") || return 1;;
       voice) KEY[$k]=$(gate_hash native/voice) || return 1;;
-      guard) KEY[$k]=$(gate_hash native/guard native/host/src/update native/host/src/scopeprobe.rs native/host/vendor/ed25519-compact native/winres.rs assets/icon/backplane.ico) || return 1;;
+      # native/guard/src/scripts.rs checks scripts across these four trees at runtime.
+      guard) KEY[$k]=$(gate_hash native/guard native/host/src/update native/host/src/scopeprobe.rs native/host/vendor/ed25519-compact native/winres.rs assets/icon/backplane.ico scripts test deploy tools) || return 1;;
     esac
   done
   GATE_HEAD=$head; GATE_COMPILER=$compiler

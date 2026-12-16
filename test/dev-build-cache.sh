@@ -60,6 +60,12 @@ echo '// shared' >> native/host/src/shared.rs
 snapshot
 gate_keys
 [ "${KEY[hub]}" != "$hub" ] && [ "${KEY[window]}" != "$window" ] || exit 1
+guard=${KEY[guard]}
+mkdir -p tools
+echo 'exit 0' > tools/helper.sh
+snapshot
+gate_keys
+[ "${KEY[guard]}" != "$guard" ] || exit 1
 touch untracked
 if gate_keys; then exit 1; fi
 rm untracked native/host/src/shared.rs
