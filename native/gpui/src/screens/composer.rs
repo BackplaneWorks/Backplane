@@ -38,6 +38,7 @@ pub const MAX_LINES: f32 = 12.0;
 pub fn mask(s: &str) -> String { let mut o = String::with_capacity(s.len()); for ch in s.chars() { if ch == '\n' { o.push('\n'); } else { for _ in 0..ch.len_utf8() { o.push('*'); } } } o }
 
 pub enum ComposerEvent {
+    RemoveImages(Vec<usize>),
     /// A clipboard image (encoded bytes and extension).
     Image { bytes: Vec<u8>, ext: &'static str },
     /// The drawing pad's picture (RGBA, encoded off the UI thread).
@@ -272,6 +273,20 @@ impl Composer {
     /// Move the caret one character: `dir` < 0 back, else forward.
     pub fn caret(&mut self, dir: i32, cx: &mut Context<Self>) { self.pill_key(cx, |d, e| if !d.step(e, dir, false) { if dir < 0 { e.left(false, false) } else { e.right(false, false) } }); }
     pub fn reset(&mut self) { self.ed.set(""); self.pills.live = None; self.content = "".into(); self.rows.clear(); self.scroll_y = px(0.); self.scroll_x = px(0.); self.followed = None; }
+    pub fn uploaded_images(&mut self, batches: &mut Vec<super::image_tokens::Batch>, thread: &str, paths: &[String], cx: &mut Context<Self>) {
+        self.set_images(paths.len(), cx);
+        if batches.is_empty() { return }
+        super::image_tokens::received(batches, thread, paths, &mut self.ed);
+        if self.ed.text() != self.content.as_ref() { self.sync(cx); }
+    }
+    pub fn discard_images(&mut self, count: usize, removed: &[usize], cx: &mut Context<Self>) {
+        super::image_tokens::discard(&mut self.ed, count, removed);
+        self.set_images(count - removed.len(), cx);
+        self.sync(cx);
+    }
+    pub fn set_images(&mut self, count: usize, cx: &mut Context<Self>) {
+        if self.pills.images != count { self.pills.images = count; cx.notify(); }
+    }
     pub fn editor(&self) -> &Editor { &self.ed }
     /// All of the text selected with the caret at its start (the anchor at the end): a one-row box opened this way (a rename) shows where
     /// the text begins, End shows its end, and typing still replaces it all.
@@ -305,7 +320,12 @@ impl Composer {
         if self.code { f(&mut self.ed); return self.sync(cx); }
         if !super::pills::has_sigil(self.ed.text()) { f(&mut self.ed); self.pills.settle(&mut self.ed, "", 0, nearest); return self.sync(cx); }
         let (old, head) = (self.ed.text().to_string(), self.ed.head());
-        f(&mut self.ed); self.pills.settle(&mut self.ed, &old, head, nearest); self.sync(cx);
+        f(&mut self.ed); self.pills.settle(&mut self.ed, &old, head, nearest);
+        if self.pills.images > 0 && old != self.ed.text() {
+            let removed = super::image_tokens::lost(&old, self.ed.text(), self.pills.images);
+            if !removed.is_empty() { cx.emit(ComposerEvent::RemoveImages(removed)); }
+        }
+        self.sync(cx);
     }
     /// A key that a pill at the caret takes: Left and Right cross it, Backspace and Delete remove it; else `f`, the editor's own.
     fn pill_key(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&super::pills::Draft, &mut Editor)) { let d = self.pills.clone(); self.settled(cx, false, |e| f(&d, e)); }

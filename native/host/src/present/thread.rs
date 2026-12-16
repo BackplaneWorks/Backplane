@@ -552,16 +552,8 @@ fn api_say(x: &str) -> String {
 // ---- attachments and images ----
 /// Att.split: the lines at the end of a message that are `[attachment: <path>]` (blank lines between them allowed) are its attachments; the rest is the body
 pub(crate) fn att_split(text: &str) -> (String, Vec<String>) {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let (mut paths, mut end) = (Vec::new(), lines.len());
-    while end > 0 {
-        let l = lines[end - 1].trim();
-        if l.starts_with("[attachment: ") && l.ends_with(']') { paths.insert(0, l[13..l.len() - 1].trim().to_string()); end -= 1 }
-        else if l.is_empty() { end -= 1 }
-        else { break }
-    }
-    if paths.is_empty() { return (text.to_string(), paths) }
-    (lines[..end].join("\n"), paths)
+    let (body, paths) = crate::agents::inputs::split_attachments(text);
+    (body.to_owned(), paths)
 }
 fn enc(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_') { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 /// Mob.chip: an attachment as a chip (its name without the upload key, whether it is an image, where the hub serves it)

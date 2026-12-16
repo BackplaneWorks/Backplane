@@ -932,6 +932,25 @@ async fn restore_push(hub: &Hub, th: &str, act: &str) -> Option<Value> {
     en["restore"] = points[&r.id].clone();
     Some(en)
 }
+/// Desktop uploads use trailing paths instead of a MessageAttached event.
+/// Only expose IDs for this thread's own uploads, never arbitrary local paths.
+fn desktop_images(home: &std::path::Path, thread: &str, text: &str) -> Option<Value> {
+    if !text.contains("[attachment: ") { return None }
+    let dir = crate::files::attach::dir(home, thread);
+    let th = crate::files::attach::safe(thread);
+    let mut images = vec![];
+    for path in crate::agents::inputs::att_paths(text) {
+        let mime = crate::agents::inputs::mime(&path);
+        if mime.is_empty() { continue }
+        let p = std::path::Path::new(&path);
+        if p.parent() != Some(dir.as_path()) { return None }
+        let file = p.file_name()?.to_str()?;
+        let (_, name) = file.split_once('-')?;
+        images.push(json!({"id":format!("{th}~{file}"),"name":name,"mime":mime}));
+    }
+    (!images.is_empty()).then(|| Value::Array(images))
+}
+
 /// A user message's images: on its own line (the built-in turn.start) or on the MessageAttached line the agents' turn.start commits a few lines after it.
 fn attachments_of(hub: &Hub, r: &crate::model::Row) -> Option<Value> {
     let line = r.seq as usize - 1;
@@ -952,6 +971,7 @@ fn attachments_of(hub: &Hub, r: &crate::model::Row) -> Option<Value> {
             }
         }
     }
+    if found.is_none() { found = desktop_images(&hub.cfg.home, &r.thread, &r.text); }
     // A miss is final once the whole scan window is in the append-only log.
     if found.is_some() || store_len >= line + 14 {
         hub.store.cache_attachments(line, found.clone());
@@ -1011,7 +1031,13 @@ fn store_attachments(hub: &Hub, thread: &str, list: &Value) -> Result<(Vec<Value
         let bytes = base64::engine::general_purpose::STANDARD.decode(s(x, "data")).map_err(|_| err("an image is not valid base64"))?;
         if bytes.is_empty() || bytes.len() > MAX_ATTACH_BYTES { return Err(err("an image must be 1 byte to 8 MB")) }
         let key = hex::encode(&crate::net::pairing::urandom(8));
-        let stored = crate::files::attach::stored(&key, if name.is_empty() { "image" } else { name });
+        let mut stored = crate::files::attach::stored(&key, if name.is_empty() { "image" } else { name });
+        // Image numbers are derived from stored extensions. Keep extensionless
+        // clipboard files and long names truncated by safe() in the same slot.
+        if mime_of(&stored) != mime && matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
+            stored.push('.');
+            stored.push_str(&mime[6..]);
+        }
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|_| err("cannot store the image"))?;
         let path = dir.join(&stored);
         std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).and_then(|mut f| f.write_all(&bytes)).map_err(|_| err("cannot store the image"))?;
@@ -1429,6 +1455,9 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 };
                 if crate::present::thread::hidden(bot, id, role, s(&e, "text")) || backend { en["agentOnly"] = json!(true) }
                 if let Some(a) = e.get("attachments") { en["attachments"] = a.clone() }
+                else if kind == "user" {
+                    if let Some(a) = desktop_images(&hub.cfg.home, &th, &said) { en["attachments"] = a }
+                }
                 if kind == "assistant" {
                     with_images(&mut en, s(&e, "text")); with_files(&mut en, s(&e, "text")); with_copy(&mut en);
                     let push_raw = e.get("push").filter(|v| v.is_object()).map(|v| format!("push{v}")).unwrap_or_default();

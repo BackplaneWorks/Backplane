@@ -407,6 +407,18 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     assert!(a["question"].as_str().unwrap().contains("rm -rf x"), "the question stays: {v}"); assert_eq!(a["options"][0]["id"], "accept");
     assert_eq!(v["entry"]["id"], "ask:q1", "the same entry id as when it opened"); let _ = hub;
 }
+#[test]
+fn desktop_image_ids_match_the_order_of_the_inline_references() {
+    let home = std::path::Path::new("home");
+    let text = "Compare [Image 2] to [Image 1]\n\n[attachment: home/attachments/t/aa-one.png]\n[attachment: home/attachments/t/bb-notes.pdf]\n[attachment: home/attachments/t/cc-two.jpg]";
+    assert_eq!(super::desktop_images(home, "t", text), Some(json!([
+        {"id":"t~aa-one.png","name":"one.png","mime":"image/png"},
+        {"id":"t~cc-two.jpg","name":"two.jpg","mime":"image/jpeg"}
+    ])));
+    assert_eq!(super::shown_text(text), "Compare [Image 2] to [Image 1]");
+    assert_eq!(super::desktop_images(home, "other", text), None);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_images_are_stored_told_to_the_agent_and_read_back() {
     use base64::Engine; let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
     let (hub, port) = up("images").await; let mut ws = open(port, "&enc=json").await; next(&mut ws).await;

@@ -1,3 +1,4 @@
+import { imageTokens, lostImages } from "./image-tokens";
 // Reference pills in the message box (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`, `$skill`). The box stays a textarea and its text stays `$name` (so typing, the input method,
 // undo, copy, cut and paste are the browser's own); while the draft has a pill, a layer behind the box draws the same text
 // with the pills' boxes and colours and the box's own text is transparent. The rules (which word is a pill, the word being
@@ -17,6 +18,7 @@ import type { MessageRef } from "./user-refs";
 
 export interface ComposerPillsOptions {
   /** The hub's word about a draft's reference words (`mentions.resolve`); none when the hub has no such call. */
+  removeImages?: (removed: Set<number>) => void;
   resolve?: (text: string) => Promise<MessageRef[]>;
 }
 
@@ -97,9 +99,21 @@ export class ComposerPills {
     this.askHub();
   }
 
+  private images = 0;
+  public setImages(count: number): void {
+    this.images = count;
+    this.render();
+  }
+
   /** The pills drawn now, as [start, end) of the draft. */
   public ranges(): PillRange[] {
-    return pillRanges(this.textarea.value, (w) => !!this.cache.get(w), this.live);
+    const text = this.textarea.value;
+    const words = pillRanges(text, (w) => !!this.cache.get(w), this.live);
+    if (!this.images) return words;
+    const images = imageTokens(text, this.images);
+    const ranges = words.filter(([a, b]) => !images.some(({ start, end }) => a < end && start < b));
+    for (const { start, end } of images) ranges.push([start, end]);
+    return ranges.sort(([a], [b]) => a - b);
   }
 
   private caret(): number {
@@ -118,6 +132,10 @@ export class ComposerPills {
   private typed(): void {
     if (this.composing) { this.render(); return; }
     const v = this.textarea.value;
+    if (this.images) {
+      const removed = lostImages(this.lastValue, v, this.images);
+      if (removed.size) { this.opts.removeImages?.(removed); return; }
+    }
     this.live = nextLive(this.live, this.lastValue, v, this.caret());
     this.note();
     this.render();

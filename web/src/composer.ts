@@ -1,3 +1,4 @@
+import { discardImages, insertImage } from "./image-tokens";
 // Composer matching GPUI native-chat.png:
 // Tall bordered input box ("Ask anything: @bot, >thread, %project, #room, $skill, /btw"),
 // slash-command popup (hello.commands), mentions popup, and bottom toolbar row
@@ -260,7 +261,7 @@ export class ComposerView {
     this.textarea.rows = 2;
     this.textarea.placeholder = t("composer.placeholder", "Ask anything: @bot, >thread, %project, #room, $skill, /btw");
     this.textarea.setAttribute("data-testid", "composer-input");
-    this.pills = new ComposerPills(this.textarea, { resolve: cb.onResolveSkills });
+    this.pills = new ComposerPills(this.textarea, { resolve: cb.onResolveSkills, removeImages: (ns) => this.removeImages(ns) });
 
     // Toolbar row under the input box (matches GPUI native-chat.png)
     const bar = document.createElement("div");
@@ -461,6 +462,16 @@ export class ComposerView {
     };
     document.addEventListener("mousedown", this.onDocMouseDown);
     document.addEventListener("keydown", this.onDocKeyDown);
+
+    wrap.addEventListener("dragover", (e) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    });
+    wrap.addEventListener("drop", (e) => {
+      if (!e.dataTransfer?.files.length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.addFiles(Array.from(e.dataTransfer.files));
+    });
 
     this.textarea.addEventListener("paste", (e) => {
       const items = e.clipboardData?.items;
@@ -1331,7 +1342,27 @@ export class ComposerView {
     }
   }
 
-  private async addFiles(files: File[]): Promise<void> {
+  private writeImageEdit(edit: { text: string; caret: number }): void {
+    this.textarea.value = edit.text;
+    this.textarea.setSelectionRange(edit.caret, edit.caret);
+    this.autoGrow();
+    this.cb.onDraftChange?.(edit.text);
+    this.textarea.focus();
+  }
+
+  private removeImages(removed: Set<number>): void {
+    let count = 0;
+    this.attachments = this.attachments.filter((a) => {
+      if (a.file || !removed.has(++count)) return true;
+      if (a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
+      return false;
+    });
+    this.writeImageEdit(discardImages(this.getDraft(), this.getCaret(), count, removed));
+    this.renderAttachments();
+  }
+
+  private addFiles(files: File[]): void {
+    if (!this.enabled) return;
     this.clearError();
     for (const file of files) {
       const isVid = isAllowedVideo(file);
@@ -1353,25 +1384,31 @@ export class ComposerView {
         });
         continue;
       }
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ""));
-        reader.onerror = () => reject(new Error("read failed"));
-        reader.readAsDataURL(file);
-      }).catch(() => "");
-      const comma = dataUrl.indexOf(",");
-      if (comma < 0) continue;
-      this.attachments.push({
-        name: file.name || `image-${this.attachments.length + 1}.png`,
-        mime: file.type,
-        data: dataUrl.slice(comma + 1),
-        previewUrl: dataUrl,
-      });
+      // Reserve both the number and the caret synchronously. FileReader may
+      // finish after another paste, a removal or even a thread switch.
+      const n = this.attachments.filter((a) => !a.file).length + 1;
+      const image: PendingAttachment = {
+        name: file.name || `image-${n}.png`, mime: file.type, data: "", previewUrl: URL.createObjectURL(file),
+      };
+      this.attachments.push(image);
+      this.writeImageEdit(insertImage(this.getDraft(), this.getCaret(), n));
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const url = String(reader.result || "");
+        image.data = url.split(",")[1] || "";
+        if (!image.data && this.attachments.includes(image)) {
+          this.removeImages(new Set([this.attachments.filter((a) => !a.file).indexOf(image) + 1]));
+          this.showError(t("web.composer.unsupported", "Unsupported media type: {type}", { type: file.name }));
+        }
+      };
+      reader.readAsDataURL(file);
     }
     this.renderAttachments();
   }
 
   private renderAttachments(): void {
+    this.pills.setImages(this.attachments.filter((a) => !a.file).length);
+    let number = 0;
     if (this.attachments.length === 0) {
       this.attachStripEl.classList.add("bp-hidden");
       this.attachStripEl.replaceChildren();
@@ -1379,6 +1416,7 @@ export class ComposerView {
     }
     const frag = document.createDocumentFragment();
     this.attachments.forEach((att, idx) => {
+      const n = att.file ? 0 : ++number;
       const chip = document.createElement("div");
       chip.className = "bp-attach-chip";
       if (att.file) {
@@ -1397,7 +1435,10 @@ export class ComposerView {
         img.src = att.previewUrl;
         img.alt = att.name;
         img.className = "bp-attach-thumb";
-        chip.append(img);
+        const badge = document.createElement("span");
+        badge.className = "bp-image-number";
+        badge.textContent = String(n);
+        chip.append(img, badge);
       }
       const rm = document.createElement("button");
       rm.type = "button";
@@ -1405,6 +1446,7 @@ export class ComposerView {
       rm.textContent = "×";
       rm.title = t("common.remove", "Remove");
       rm.addEventListener("click", () => {
+        if (n) return this.removeImages(new Set([n]));
         const [removed] = this.attachments.splice(idx, 1);
         if (removed?.file && removed.previewUrl.startsWith("blob:")) URL.revokeObjectURL(removed.previewUrl);
         this.renderAttachments();
@@ -1433,6 +1475,10 @@ export class ComposerView {
       }
     }
 
+    if (this.attachments.some((a) => !a.file && !a.data)) return;
+    for (const a of this.attachments) {
+      if (!a.file && a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
+    }
     const outAtts = this.attachments.filter((a) => !a.file).map(({ name, mime, data }) => ({ name, mime, data }));
     const outVideos = this.attachments
       .filter((a): a is PendingAttachment & { file: File } => Boolean(a.file))

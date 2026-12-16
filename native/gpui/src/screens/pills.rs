@@ -26,7 +26,7 @@ pub fn tokens(text: &str) -> Vec<Range<usize>> {
 }
 
 /// Whether `text` may have a reference word at all (a sigil in it).
-pub fn has_sigil(text: &str) -> bool { text.contains(['$', '@', '>', '%', '#', '&', '~']) }
+pub fn has_sigil(text: &str) -> bool { text.contains("[Image ") || text.contains(['$', '@', '>', '%', '#', '&', '~']) }
 /// The other reference words of `text` (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`), as the hub cuts them (session/mention.rs
 /// `sigil_words`): a run with no white space, its opening brackets and quotes off the front, its punctuation (and a `]` no `[` opens) off the end, that
 /// starts with a sigil and has something after it.
@@ -105,12 +105,20 @@ pub fn step_over(pills: &[Range<usize>], caret: usize, dir: i32) -> Option<usize
 /// A draft's pills as its box keeps them: the reference words the hub has a word about (each with whether it is a `$word` that names no skill) and the word being typed. The box
 /// asks this before and after every key and click, so a pill is one thing to the caret and the word under the caret is text until it is left.
 #[derive(Clone, Debug, Default)]
-pub struct Draft { pub known: Vec<(String, bool)>, pub live: Option<usize> }
+pub struct Draft { pub images: usize, pub known: Vec<(String, bool)>, pub live: Option<usize> }
 impl Draft {
     /// The pills of `text` and whether each names no skill.
     pub fn marks(&self, text: &str) -> Vec<(Range<usize>, bool)> {
-        if self.known.is_empty() || !has_sigil(text) { return vec![] }
-        all_tokens(text).into_iter().filter(|t| Some(t.start) != self.live).filter_map(|t| self.known.iter().find(|(w, _)| *w == text[t.clone()]).map(|(_, m)| (t, *m))).collect()
+        if (self.images == 0 && self.known.is_empty()) || !has_sigil(text) { return vec![] }
+        let mut marks: Vec<_> = all_tokens(text).into_iter().filter(|t| Some(t.start) != self.live).filter_map(|t| self.known.iter().find(|(w, _)| *w == text[t.clone()]).map(|(_, m)| (t, *m))).collect();
+        if self.images > 0 {
+            for (r, _) in super::image_tokens::references(text, self.images) {
+                marks.retain(|(t, _)| t.end <= r.start || t.start >= r.end);
+                marks.push((r, false));
+            }
+            marks.sort_by_key(|(r, _)| r.start);
+        }
+        marks
     }
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> { self.marks(text).into_iter().map(|(r, _)| r).collect() }
     /// After a key or a click changed `ed` (its text was `old`, its caret at `old_head`): the word being typed is found again, and a caret or a
@@ -205,7 +213,7 @@ mod tests {
         for c in all["delete"].as_array().unwrap() { assert_eq!(pair(delete_range(&pills(&c["pills"]), n(&c["caret"]))), c["want"], "{c}"); }
         for c in all["step"].as_array().unwrap() { assert_eq!(step_over(&pills(&c["pills"]), n(&c["caret"]), c["dir"].as_i64().unwrap() as i32), opt(&c["want"]), "{c}"); }
     }
-    fn draft(words: &[(&str, bool)]) -> Draft { Draft { known: words.iter().map(|(w, m)| (w.to_string(), *m)).collect(), live: None } }
+    fn draft(words: &[(&str, bool)]) -> Draft { Draft { images: 0, known: words.iter().map(|(w, m)| (w.to_string(), *m)).collect(), live: None } }
     /// What the box does with a key: the pills first, then the editor, then `settle`.
     fn key(d: &mut Draft, ed: &mut crate::screens::edit::Editor, f: impl FnOnce(&Draft, &mut crate::screens::edit::Editor)) {
         let (old, head) = (ed.text().to_string(), ed.head()); f(d, ed); d.settle(ed, &old, head, false);

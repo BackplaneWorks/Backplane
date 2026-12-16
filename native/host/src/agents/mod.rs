@@ -1581,18 +1581,22 @@ impl Actor {
         self.jobs_start(&cwd, &msg); if !self.settle_ends().await { return Ok(()) } // a Stop while it waited for the checkpoint: no agent is started, the Stop ends the turn
         // the person's message starts the turn: the <terminals> note follows it (and the chat's unpinned terminals stop)
         let rv_block = { let w = self.ag.world().await; let ops: Vec<_> = w.reviews.get(&th).map(|v| v.iter().filter_map(|(k, sm, at)| crate::files::kicad::review::of(crate::files::kicad::review::TONE, k, sm, *at)).collect()).unwrap_or_default(); crate::files::kicad::review::prompt(&crate::files::kicad::review::fold(&ops)) }; // Review.agent: the open comments follow every message
+        // Keep the attachment trailer last even when mentions, review or terminals add notes.
+        let (body, paths) = inputs::split_attachments(&text);
         let text_ref = {
             let w = self.ag.world().await;
             let mut model_lines: Vec<String> = refs.iter().map(|r| r.line()).collect();
             if role == "user" && origin.is_none() { model_lines.extend(refs::machine_lines(&crate::session::composer::mention::machines(), &words)) }
             // Room notes and bots.say also arrive as user messages. Resolution is never a delivery receipt.
             let outgoing = person && role == "user" && origin.is_none();
-            format!("{text}{}", refs::block(&w, &th, &words, &model_lines, outgoing))
+            format!("{body}{}", refs::block(&w, &th, &words, &model_lines, outgoing))
         };
         let text_ref = if midturn { unanswered::wrap(&text_ref) } else { text_ref };
         let text_rv = if rv_block.is_empty() { text_ref } else { format!("{text_ref}\n\n{rv_block}") };
         let text_rv = if self.ag.in_review(&th).await { format!("{text_rv}\n\n{}", snapguard::REVIEW_NOTE) } else { text_rv }; // #1305: a review's agent is told it is read-only, and how the person lifts it
         let agent_text = if role == "user" && origin.is_none() { let n = crate::term::tools::on_person_message(&self.ag.hub, &th).await; if n.is_empty() { text_rv.clone() } else { format!("{text_rv}\n\n{n}") } } else { text_rv.clone() };
+        let mut agent_text = agent_text;
+        for path in paths { agent_text.push_str(&format!("\n[attachment: {path}]")); }
         let agent_text = if takes_ride && !codex { format!("{}\n\n{}", codex::ride_input(&ride), agent_text) } else { agent_text }; // what waited for the person goes with their next message
         // Keep dynamic project, memory and triage blocks on the turn. Both provider
         // paths prepend the stable recall view to this complete message below.
@@ -1749,11 +1753,10 @@ impl Actor {
                 tokio::task::spawn_blocking(move || {
                     let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2);
                     let body = skills::prepare(&text2, &skills::for_thread(&ss, &prov2, &model2, &p2, &b2), &prov2, false);
-                    (body, inputs::att_paths(&text2).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>())
+                    inputs::driver_input(body)
                 }).await.unwrap_or_default()
             } else {
-                let imgs = inputs::att_paths(text).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>();
-                (text.to_string(), imgs)
+                inputs::driver_input(text.to_string())
             };
             let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session: session_w.clone(), runtime: t.runtime.clone(), interaction: t.interaction.clone(), effort: effort.clone(), think, text: body, images: imgs, ..Default::default() };
             let next_lines = self.driver.as_mut().map(|d| d.next_turn(&a)).unwrap_or_default();
@@ -1817,9 +1820,9 @@ impl Actor {
         let ctx_ms = t_ctx.elapsed().as_secs_f64() * 1000.0;
         let (body, imgs) = if text.contains('$') {
             let (host, cwd2, text2, prov2, model2) = (self.ag.host.clone(), cwd.to_string(), text.to_string(), t.provider.clone(), model.clone());
-            tokio::task::spawn_blocking(move || { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); let body = skills::prepare(&text2, &skills::for_thread(&ss, &prov2, &model2, &project2, &bot2), &prov2, false); (body, inputs::att_paths(&text2).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>()) }).await.unwrap_or_default()
+            tokio::task::spawn_blocking(move || { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); let body = skills::prepare(&text2, &skills::for_thread(&ss, &prov2, &model2, &project2, &bot2), &prov2, false); inputs::driver_input(body) }).await.unwrap_or_default()
         } else {
-            (text.clone(), inputs::att_paths(&text).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>())
+            inputs::driver_input(text)
         };
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return }
         let person_home = if self.person { self.person_child().ok().map(|pc| pc.home) } else { None };
@@ -2045,7 +2048,7 @@ impl Actor {
         let isolated = self.person || bound; // an account profile or the person mode runs Claude without the person's own skills and plugins
         let line = { let (text2, cwd2, host, uuid2) = (agent_text.clone(), cwd.clone(), self.ag.host.clone(), uuid.clone()); // Media.claude: images read, `$skill` mentions made real
             let (project2, bot2) = { let w = self.ag.world().await; (t.project.clone(), w.bot(&th).to_string()) };
-            tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, "claude", &model, &project2, &bot2), "claude", isolated) } else { text2.clone() }; let imgs = inputs::image_blocks(&text2); inputs::claude_line_blocks(&body, imgs, &uuid2, steer) }).await.unwrap_or_default() };
+            tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, "claude", &model, &project2, &bot2), "claude", isolated) } else { text2.clone() }; inputs::claude_line_blocks(&body, &uuid2, steer) }).await.unwrap_or_default() };
         let sent = self.live_proc.as_ref().map(|p| p.input.try_send(line));
         if matches!(sent, Some(Ok(()))) { self.cmds = self.cmds.sent(&uuid) } else { self.fail("the agent is not taking input".into(), "input", &hub_id("in", now, 0)).await }
     }
