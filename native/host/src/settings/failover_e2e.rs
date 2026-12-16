@@ -310,6 +310,54 @@ impl Rig {
     let log = r.log(); let states: Vec<&str> = log.iter().filter(|e| e["$"] == "TaskStateSet").filter_map(|e| e["state"].as_str()).collect();
     assert!(!states.contains(&"interrupted") && !states.contains(&"failed"), "{states:?}"); assert_eq!(states.last(), Some(&"done"), "the task ends once, when the child has finished: {states:?}");
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reselect_after_sign_in_changed_with_signed_out_cli() {
+    let r = rig("reselect", "claude").await;
+    r.hub.register_rpc(Arc::new(ac::AccountsDefault));
+    let (w, _) = r.two("claude").await;
+    let old = (w.0.clone(), w.1 - 1);
+    r.bind(T, "claude", &old).await;
+    let key = "account.default.claude";
+    let stale = ac::binding_show(&old.0, old.1);
+    let fresh = ac::binding_show(&w.0, w.1);
+    r.hub.commit(&json!({"$":"SettingSet","key":key,"value":stale,"at":now()})).await.unwrap();
+    r.mgr.read_defaults(now()).await;
+    let end = Instant::now() + Duration::from_secs(PATIENCE);
+    while r.mgr.snapshot()["default_login"]["claude"].is_null() {
+        assert!(Instant::now() < end);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let (_, list) = r.tool(T, "account_list", json!({"provider":"claude"})).await;
+    let rows = list["accounts"].as_array().unwrap();
+    assert!(rows.iter().all(|a| a["default"] == false && a["current"] == false));
+    assert!(rows.iter().any(|a| a["id"] == "" && a["state"] == "disconnected"), "{list}");
+    assert!(rows.iter().any(|a| a["id"] == w.0 && a["defaultStale"] == true && a["held"] == false));
+
+    let args = json!({"provider":"claude","prompt":"test"});
+    let (ok, refusal) = r.tool(T, "thread_launch", args.clone()).await;
+    assert!(!ok && refusal["error"].as_str().unwrap().contains("Use for new threads"), "{refusal}");
+    assert_eq!(r.pick(T, &old).await["ok"], false);
+    assert_eq!(r.pick(T, &w).await["ok"], true);
+    assert_eq!(r.hub.setting(&ac::binding_key(T, "claude")).await.as_ref(), Some(&fresh));
+    assert_eq!(r.hub.setting(key).await, Some(stale), "thread picks stay local");
+
+    let (mut c, _) = r.hub.connect(true);
+    accounts_hub::grant_client(&c.gen, c.client);
+    for (epoch, ok) in [(old.1, false), (w.1, true)] {
+        let reply = r.hub.request(&mut c, &json!({"id":1,"m":"accounts.default","p":{"provider":"claude","profile":w.0,"epoch":epoch}})).await;
+        assert_eq!(reply[0]["ok"], ok, "{reply:?}");
+    }
+    accounts_hub::revoke_client(c.client);
+    assert_eq!(r.hub.setting(key).await.as_ref(), Some(&fresh));
+    let (_, list) = r.tool(T, "account_list", json!({"provider":"claude"})).await;
+    assert!(list["accounts"].as_array().unwrap().iter().any(|a| a["id"] == w.0 && a["default"] == true && a["current"] == true && a["defaultStale"].is_null()));
+    let (ok, reply) = r.tool(T, "thread_launch", args).await;
+    assert!(ok, "{reply}");
+    let child = reply["threadId"].as_str().unwrap();
+    r.rest(child, "completed", 1).await;
+    assert_eq!(r.hub.setting(&ac::binding_key(child, "claude")).await, Some(fresh));
+    assert_eq!(r.turns()[0]["who"], "w@x.com");
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn agents_list_accounts_and_launch_on_one_by_email_or_label_and_who_chose_is_recorded() {
     let r = rig("mcp", "claude").await; let (w, p) = r.two("claude").await;
     let (ok, v) = r.tool(T, "account_list", json!({})).await; assert!(ok, "{v}");

@@ -155,7 +155,12 @@ impl Agents {
         let a = Availability::read(self).await;
         let d = a.record(&format!("account.default.{provider}"));
         let (id, epoch) = chosen.map(|c| (c.id.as_str(), c.epoch)).unwrap_or((s(&d, "id"), d["epoch"].as_u64().unwrap_or(0)));
-        a.blocked(provider, model, id, epoch).map(|b| a.refusal(provider, model, id, b))
+        let mut block = a.blocked(provider, model, id, epoch)?;
+        // A thread-local pick cannot fix the default, and the launcher may use another provider.
+        if chosen.is_none() && block.0 == accounts::SIGN_IN_CHANGED {
+            block.0 = "The default account's sign-in changed. In desktop Settings → Accounts, click Use for new threads on the intended account.".into();
+        }
+        Some(a.refusal(provider, model, id, block))
     }
 
     pub(super) async fn launch_error(&self, args: &Value, provider: &str, reason: String) -> Value {

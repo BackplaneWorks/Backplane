@@ -63,6 +63,7 @@ pub fn allowed(id: &str, p: &Value, provider: &str, epoch: u64) -> bool { id.is_
 /// Accounts.label / Accounts.short
 pub fn label(id: &str, p: &Value) -> String { if id.is_empty() { "Default account".into() } else { p["label"].as_str().unwrap_or("Unavailable account").to_string() } }
 pub fn short(label: &str) -> String { if label == "Default account" { "Default".into() } else { label.into() } }
+pub const SIGN_IN_CHANGED: &str = "This account's sign-in changed. Reopen the account menu and select it again.";
 /// Accounts.unavailable: why a profile cannot be chosen.
 pub fn unavailable(p: &Value, epoch: u64) -> &'static str {
     let state = p["state"].as_str().unwrap_or("");
@@ -70,7 +71,7 @@ pub fn unavailable(p: &Value, epoch: u64) -> &'static str {
     else if state == "unchecked" { "This saved sign-in has not been checked yet. Reopen the account menu to refresh it." }
     else if state == "connecting" { "Finish this account's sign-in in Settings → Agents before selecting it." }
     else if state != "connected" { "This account is not connected. Use Status / Refresh or Connect / Login in Settings → Agents." }
-    else if p["epoch"].as_u64().unwrap_or(0) != epoch { "This account's sign-in changed. Reopen the account menu and select it again." }
+    else if p["epoch"].as_u64().unwrap_or(0) != epoch { SIGN_IN_CHANGED }
     else { "The thread or account selection changed. Reopen the account menu and try again." }
 }
 /// Accounts.created: the bindings a new or forked thread freezes (old threads with none stay legacy). `get` reads a setting.
@@ -90,10 +91,8 @@ pub fn created(change: &Value, get: &dyn Fn(&str) -> String) -> Vec<Value> {
     }
 }
 
-/// `accounts.default`. In the JS hub every `accounts*` request from a client that has not declared the accounts capability is refused with the named-account
-/// message; only the web renderer's view requests declare it (`accountProfiles`), and phones and
-/// the GPUI client never do. Here a connection is granted when a request in its view session names `accountProfiles: 1` (accounts_hub.rs `note_request`, revoked at detach):
-/// granted, `make_default` answers; any other client gets the refusal below.
+/// `accounts.default` is granted to a view session that declares `accountProfiles: 1`
+/// (including GPUI). It is independent of the provider of the currently open thread.
 pub struct AccountsDefault;
 pub const GATE: &str = "This thread uses a named account. Use updated Backplane web or desktop to continue; your draft is preserved.";
 impl RpcHandler for AccountsDefault {

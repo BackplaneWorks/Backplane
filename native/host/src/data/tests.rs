@@ -673,6 +673,25 @@ impl crate::api::RpcHandler for PushState {
     let r = ask(&mut ws, 21, "thread.pick", json!({"thread":"nope","action":"model","value":"x"})).await; assert_eq!(r["ok"], false);
     let r = ask(&mut ws, 22, "thread.create", json!({"project":"p1","provider":"claude","model":"opus","effort":"high","runtime":"auto"})).await; assert_eq!(r["ok"], true);
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reselect_from_native_picker_without_opening_settings_first() {
+    use crate::settings::accounts as ac;
+    let (hub, port) = up("reselect").await;
+    crate::commands::start(hub.clone());
+    let key = ac::binding_key("t1", "claude");
+    let inv = json!({"profiles":[{"id":"work","provider":"claude","state":"connected","epoch":5,"label":"Work"}]});
+    hub.commit_many(&[
+        json!({"$":"SettingSet","key":"accounts.inventory","value":inv.to_string(),"at":1700000031}),
+        json!({"$":"SettingSet","key":key,"value":ac::binding_show("work", 2),"at":1700000032})
+    ]).await.unwrap();
+    let mut ws = open(port, "&enc=json").await;
+    let _hello = next(&mut ws).await;
+    let pick = json!({"thread":"t1","action":"account","value":"work\u{1f}5"});
+    assert_eq!(super::webpolicy::policy("thread.pick", &pick), super::webpolicy::Policy::Denied);
+    let r = ask(&mut ws, 1, "thread.pick", pick).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(hub.setting(&key).await, Some(ac::binding_show("work", 5)));
+}
 #[test] fn the_picker_keeps_a_model_the_list_lacks_and_marks_what_is_in_force() {
     let models = json!({"claude":[{"value":"opus","label":"Opus","ok":true,"why":""}],"codex":[{"value":"gpt","label":"GPT","ok":false,"why":"its CLI is not installed on this machine"}]});
     let p = super::ext::picker_sections(&models, "claude", "old-model", "high", "auto");

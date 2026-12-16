@@ -138,7 +138,7 @@ pub fn default_who(snap: &Value, provider: &str) -> (Option<String>, String) {
 pub fn twins(snap: &Value, provider: &str) -> Vec<Value> { profiles(snap).into_iter().filter(|p| p["provider"] == provider && p["sameAsDefault"] == true).collect() }
 /// The menu's rows: the thread's provider's logins, the CLI's own first, each of the first nine with its digit. The hub's snapshot decides all of it.
 pub fn menu_rows(snap: &Value, now: u64) -> Vec<MenuRow> {
-    let (bound, _) = binding(snap);
+    let (bound, bound_epoch) = binding(snap);
     let provider = snap["thread"]["provider"].as_str().filter(|p| !p.is_empty()).unwrap_or("claude");
     let holds = &snap["holds"];
     // the CLI's own login and any added account of the same identity are one row: its usage and holds are theirs together, and a thread on either is on it
@@ -149,13 +149,22 @@ pub fn menu_rows(snap: &Value, now: u64) -> Vec<MenuRow> {
     if !out { if let Some(t) = twins.iter().find(|t| holds[string(t, "id")]["text"].is_string()) { (left, out) = left_of(holds, &string(t, "id"), &Value::Null, now) } }
     let (who, why) = default_who(snap, provider);
     let (label, detail) = match who { Some(e) => (format!("{} · {e}", trs("Default account")), trs("CLI login")), /* i18n-ok: joins catalog words */ None => (trs("Default account"), format!("{} · {why}", trs("CLI login"))) };
-    let on = bound.is_empty() || twins.iter().any(|t| string(t, "id") == bound);
-    let mut rows = vec![MenuRow { key: None, label, detail, left, out, on, usable: true, profile: String::new(), epoch: 0 }];
+    let twin = twins.iter().find(|t| t["id"] == bound);
+    let on = bound.is_empty() || twin.is_some_and(|t| t["epoch"] == bound_epoch);
+    // If a named login was folded into the CLI row, reselect its new store, not the CLI's.
+    let repair = twin.filter(|t| !on && t["state"] == "connected");
+    let profile = repair.map(|t| string(t, "id")).unwrap_or_default();
+    let epoch = repair.and_then(|t| t["epoch"].as_u64()).unwrap_or(0);
+    let usable = repair.is_some() || snap["default_login"][provider]["state"] != "signed-out";
+    let mut rows = vec![MenuRow { key: None, label, detail, left, out, on, usable, profile, epoch }];
     for p in profiles(snap).iter().filter(|p| p["provider"] == provider && p["sameAsDefault"] != true) {
         let (id, ok) = (string(p, "id"), p["state"] == "connected");
         let (left, out) = left_of(holds, &id, &p["allowance"], now);
         let detail = if ok && is_gateway(p) { gateway_line(p) } else if ok { p["identity"]["email"].as_str().unwrap_or("").to_string() } else { trs(badge(p["state"].as_str().unwrap_or("")).0) };
-        rows.push(MenuRow { key: None, label: string(p, "label"), detail, left, out, on: id == bound, usable: ok, profile: id, epoch: p["epoch"].as_u64().unwrap_or(0) });
+        let epoch = p["epoch"].as_u64().unwrap_or(0);
+        let on = id == bound && epoch == bound_epoch;
+        let detail = if ok && id == bound && !on { [t("gpui.acct.changed"), detail].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ") } else { detail };
+        rows.push(MenuRow { key: None, label: string(p, "label"), detail, left, out, on, usable: ok, profile: id, epoch });
     }
     for (i, r) in rows.iter_mut().enumerate().take(9) { r.key = Some(i as u8 + 1) }
     rows
@@ -164,10 +173,27 @@ pub fn menu_rows(snap: &Value, now: u64) -> Vec<MenuRow> {
 pub fn select_params(thread: &str, profile: &str, epoch: u64, snap: &Value) -> Value {
     json!({"thread": thread, "profile": profile, "epoch": epoch, "expected": snap["thread"]["binding"].as_str().unwrap_or("")})
 }
+fn saved_default(snap: &Value, provider: &str) -> Value {
+    serde_json::from_str(snap["defaults"][provider].as_str().unwrap_or("")).unwrap_or_default()
+}
 /// Whether this profile is the default for new threads of its provider.
 pub fn is_default(snap: &Value, p: &Value) -> bool {
-    let d: Value = serde_json::from_str(snap["defaults"][p["provider"].as_str().unwrap_or("")].as_str().unwrap_or("")).unwrap_or(Value::Null);
+    let d = saved_default(snap, p["provider"].as_str().unwrap_or(""));
     d["id"] == p["id"] && d["epoch"] == p["epoch"]
+}
+
+/// A new login may be a different identity. Offer the live epoch for explicit confirmation,
+/// even when the open thread belongs to a different provider.
+fn stale_default(snap: &Value, p: &Value) -> bool {
+    if p["state"] != "connected" || p["epoch"].as_u64().is_none() || p["id"].as_str().unwrap_or("").is_empty() { return false }
+    let d = saved_default(snap, p["provider"].as_str().unwrap_or(""));
+    d["id"] == p["id"] && d["epoch"] != p["epoch"]
+}
+fn default_params(p: &Value) -> Value {
+    json!({"provider":p["provider"],"profile":p["id"],"epoch":p["epoch"]})
+}
+fn use_for_new_threads(this: &mut Backplane, params: &Value) {
+    /* i18n-ok: drawn through tr */ if this.tx.try_send(Command::Rpc("accounts.default".into(), Secret(params.clone()), "acct-default")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); }
 }
 
 /// The provider whose CLI login threads use when nothing else is picked (the model picker's "Default account · CLI login", `menu_rows`): the thread's, else Claude.
@@ -193,7 +219,7 @@ pub fn arrange(snap: &Value, people: &[Value]) -> (Vec<Value>, Vec<Value>) {
     if !up.iter().any(|e| holds_default(e, snap)) && matches!(dp, "claude" | "codex") {
         /* i18n-ok: product names */ let name = if dp == "codex" { "Codex" } else { "Claude" };
         let hold = if dp == "claude" { snap["holds"][""]["text"].as_str().unwrap_or("").to_string() } else { String::new() };
-        let default = serde_json::from_str::<Value>(snap["defaults"][dp].as_str().unwrap_or("")).map_or(true, |d| d["id"].as_str().map_or(true, str::is_empty));
+        let default = saved_default(snap, dp)["id"].as_str().map_or(true, str::is_empty);
         /* i18n-ok: joins catalog words */ let title = format!("{name} {}", trs("CLI login"));
         up.insert(0, json!({"key": format!("cli:{dp}"), "title": title, "logins": [{"provider": dp, "title": name, "kind": "cli", "profile": "", "epoch": 0, "plan": "", "state": "unchecked",
             "line": trs("Usage unavailable"), "tone": "dim", "hold": hold, "out": !hold.is_empty(), "default": default, "bars": [], "note": "", "also": [], "label": ""}]}));
@@ -455,16 +481,15 @@ fn controls(cx: &mut Context<Backplane>, light: bool, st: &Accounts, p: &Value, 
     let mut btn = |label: &str, key: &str, primary: bool, danger: bool, on: Box<dyn Fn(&mut Backplane, &mut Context<Backplane>)>| { row = std::mem::replace(&mut row, div()).child(button(cx, light, format!("acct-{key}-{i}"), label, primary, danger, on)); };
     let live = !attempts_of(&st.snap, &id).is_empty() || state == "connecting";
     let pid = id.clone();
-    if !live && is_gateway(p) {
-        // a gateway has no sign-in: it is checked (its models read again), made the default, or deleted and added again with a new key
+    if !live && (is_gateway(p) || state == "connected") {
         btn(&trs("Check now"), "status", state != "connected", false, Box::new({ let pid = pid.clone(); move |this, _| ask(this, json!({"op": "status", "profile": pid, "asked": true})) }));
-        if state == "connected" {
-            /* i18n-ok: drawn through tr */ if !default { let (prov, pid2) = (string(p, "provider"), pid.clone()); btn(&trs("Use for new threads"), "default", false, false, Box::new(move |this, _| { if this.tx.try_send(Command::Rpc("accounts.default".into(), Secret(json!({"provider": prov, "profile": pid2, "epoch": epoch})), "acct-default")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); } })); }
+        if state == "connected" && !default {
+            let params = default_params(p);
+            btn(&trs("Use for new threads"), "default", stale_default(&st.snap, p), false, Box::new(move |this, _| use_for_new_threads(this, &params)));
         }
-    } else if !live {
+    }
+    if !live && !is_gateway(p) {
         if state == "connected" {
-            btn(&trs("Check now"), "status", false, false, Box::new({ let pid = pid.clone(); move |this, _| ask(this, json!({"op": "status", "profile": pid, "asked": true})) }));
-            /* i18n-ok: drawn through tr */ if !default { let (prov, pid2) = (string(p, "provider"), pid.clone()); btn(&trs("Use for new threads"), "default", false, false, Box::new(move |this, _| { if this.tx.try_send(Command::Rpc("accounts.default".into(), Secret(json!({"provider": prov, "profile": pid2, "epoch": epoch})), "acct-default")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); } })); }
             /* i18n-ok: drawn through tr */ { let (prov, pid2) = (string(p, "provider"), pid.clone()); btn(&trs("Move all threads here"), "moveall", false, false, Box::new(move |this, _| { this.screens.acct.notice.clear(); this.screens.acct.info.clear(); if this.tx.try_send(Command::Rpc("accounts.move_all".into(), Secret(json!({"provider": prov, "profile": pid2, "epoch": epoch, "default": true})), "acct-moveall")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); } })); }
             if is_sync(p) { btn(&trs("Renew the sync token"), "renew", false, false, Box::new({ let pid = pid.clone(); move |this, _| ask(this, json!({"op": "login", "profile": pid})) })); }
             else if p["provider"] == "claude" { btn(&trs("Make a sync token"), "synctoken", false, false, Box::new({ let pid = pid.clone(); move |this, _| ask(this, json!({"op": "synctoken", "profile": pid})) })); }
@@ -483,7 +508,11 @@ fn controls(cx: &mut Context<Backplane>, light: bool, st: &Accounts, p: &Value, 
     } else {
         btn(&trs("Delete"), "delete", false, true, Box::new({ let pid = pid.clone(); move |this, _| this.screens.acct.armed = pid.clone() }));
     }
-    let mut out = vec![row.into_any_element()];
+    let mut out = vec![];
+    if !default && stale_default(&st.snap, p) {
+        out.push(div().text_size(crate::scale::tpx(12.)).text_color(c("warn")).child(t("gpui.acct.changed")).into_any_element());
+    }
+    out.push(row.into_any_element());
     for a in attempts_of(&st.snap, &id) { out.push(attempt_panel(cx, light, st, &a, &id)); }
     let why = failure_of(&st.snap, &id); if !why.is_empty() && attempts_of(&st.snap, &id).is_empty() { out.push(super::settings::words(cx, light, div().mt_2().text_size(crate::scale::tpx(12.)).text_color(c("bad")), trs(&why)).into_any_element()); }
     out
@@ -506,7 +535,7 @@ pub fn twin_line(snap: &Value, provider: &str) -> Option<String> {
 }
 fn default_card(cx: &mut Context<Backplane>, light: bool, st: &Accounts, provider: &str, narrow: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let def_default = !profiles(&st.snap).iter().any(|p| p["provider"] == provider && is_default(&st.snap, p));
+    let def_default = saved_default(&st.snap, provider)["id"].as_str().map_or(true, str::is_empty);
     let twins = twins(&st.snap, provider);
     // a hold on the login or on an added account of the same identity: one account, out once
     let held = std::iter::once(String::new()).chain(twins.iter().map(|t| string(t, "id"))).find_map(|id| st.snap["holds"][&id]["text"].as_str().map(str::to_string));
@@ -698,6 +727,24 @@ pub fn press_nth(this: &mut Backplane, n: u8, cx: &mut Context<Backplane>) {
     if let Some(r) = menu_rows(&this.screens.acct.snap, now_s()).into_iter().find(|r| r.key == Some(n)) { press(this, &r, cx) }
 }
 
+/// Repair a stale provider default without switching the current thread or moving other threads.
+pub fn default_repairs(cx: &mut Context<Backplane>, light: bool, st: &Accounts) -> Vec<AnyElement> {
+    let mut rows = vec![];
+    for (i, p) in st.snap["profiles"].as_array().into_iter().flatten().enumerate() {
+        if !stale_default(&st.snap, p) { continue }
+        let params = default_params(p);
+        let name = if crate::streamer::is_on() { tf("gpui.streamer.account", &[("n", (i + 1).into())]) }
+            else { p["identity"]["email"].as_str().filter(|e| !e.is_empty()).map(str::to_string).unwrap_or_else(|| string(p, "label")) };
+        let text = format!("{} · {}", name, t("gpui.acct.changed"));
+        rows.push(div().flex().items_center().gap_2().px_3().py_1()
+            .child(super::picker::logo(&string(p, "provider")))
+            .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(12.)).text_color(theme::color(light, "warn")).child(text))
+            .child(button(cx, light, format!("acct-repair-{i}"), &trs("Use for new threads"), true, false, move |this, _| use_for_new_threads(this, &params)))
+            .into_any_element());
+    }
+    rows
+}
+
 /// The Account part of the one menu: the default account and each saved account of the thread's provider, each with its digit and what it has left, the bound one
 /// ticked; one that cannot be used says why. It has the keyboard (context `AccountMenu`, its digits) when the account key opened the menu.
 pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Accounts, s: f32) -> Stateful<Div> {
@@ -721,7 +768,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Accounts, s: f32) 
     if !st.info.is_empty() { list = list.child(div().px_3().py_1().text_size(px(11. * s)).text_color(c("text")).child(st.info.clone())); }
     // the bound account's "Move all threads here", as on its card in Settings
     let (bound, epoch) = binding(&st.snap);
-    if let Some(p) = profiles(&st.snap).into_iter().find(|p| p["id"] == bound.as_str() && p["state"] == "connected") {
+    if let Some(p) = profiles(&st.snap).into_iter().find(|p| p["id"] == bound.as_str() && p["epoch"] == epoch && p["state"] == "connected") {
         let prov = string(&p, "provider");
         list = list.child(div().id("acct-m-moveall").flex().items_center().gap_2().px_3().py(px(6.)).mx_1().cursor_pointer().hover(|s| s.bg(c("raise"))).text_size(px(13. * s)).text_color(c("dim"))
             /* i18n-ok: drawn through tr */ .child(trs("Move all threads here")).on_click(cx.listener(move |this, _, _, cx| { this.screens.acct.notice.clear(); this.screens.acct.info.clear(); if this.tx.try_send(Command::Rpc("accounts.move_all".into(), Secret(json!({"provider": prov, "profile": bound, "epoch": epoch, "default": true})), "acct-moveall")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); } cx.notify(); })));
@@ -848,6 +895,34 @@ mod tests {
         let snap = json!({"attempts": [{"id": "a1", "profile": "d", "state": "waiting", "url": "https://claude.com/cai/oauth/authorize?x"}]});
         assert_eq!(link_to_open(&snap, "d", &opened), Some(("a1".into(), "https://claude.com/cai/oauth/authorize?x".into())));
         opened.insert("a1".to_string()); assert_eq!(link_to_open(&snap, "d", &opened), None, "once");
+    }
+    #[test] fn reselect_after_sign_in_changed_with_signed_out_cli() {
+        let mut s = snap();
+        s["default_login"]["claude"] = json!({"state":"signed-out"});
+        s["holds"] = json!({"":{"text":"held"}});
+        s["profiles"][0]["epoch"] = json!(5);
+        let rows = menu_rows(&s, 0);
+        assert!(!rows[0].usable && !rows[0].on);
+        let work = &rows[1];
+        assert!(work.usable && !work.on && !work.out);
+        let pick = select_params("t1", &work.profile, work.epoch, &s);
+        assert_eq!(pick["epoch"], 5);
+        assert_eq!(pick["expected"], s["thread"]["binding"]);
+        s["thread"] = json!({"provider":"antigravity"});
+        let p = &s["profiles"][0];
+        assert!(stale_default(&s, p) && !is_default(&s, p));
+        assert_eq!(default_params(p), json!({"provider":"claude","profile":"w","epoch":5}));
+        s["defaults"]["claude"] = json!(json!({"id":"w","epoch":5}).to_string());
+        assert!(!stale_default(&s, &s["profiles"][0]) && is_default(&s, &s["profiles"][0]));
+        s["defaults"]["claude"] = json!(json!({"id":"other","epoch":1}).to_string());
+        assert!(!stale_default(&s, &s["profiles"][0]));
+    }
+    #[test] fn reselect_a_stale_named_login_folded_into_the_cli_row() {
+        let mut s = snap();
+        s["profiles"][0]["epoch"] = json!(5);
+        s["profiles"][0]["sameAsDefault"] = json!(true);
+        let rows = menu_rows(&s, 0);
+        assert_eq!((rows[0].on, rows[0].profile.as_str(), rows[0].epoch), (false, "w", 5));
     }
     #[test] fn a_pick_carries_the_binding_the_menu_was_drawn_from() {
         let p = select_params("t1", "w", 3, &snap()); assert_eq!((p["thread"].clone(), p["profile"].clone(), p["epoch"].clone()), (json!("t1"), json!("w"), json!(3))); assert_eq!(p["expected"], "{\"id\":\"w\",\"epoch\":3}");
