@@ -156,7 +156,16 @@ impl Bots {
         match m {
             "bots.room_sync" => self.far_room_sync(link, p).await,
             "bots.room_post" => self.far_room_post(link, p).await,
-            "bots.hello" => (200, self.mesh_hello(p["flat"].as_bool().unwrap_or(false)).await.to_string()),
+            "bots.hello" => {
+                let flat = p["flat"].as_bool().unwrap_or(false);
+                let hello = self.mesh_hello(flat).await;
+                if !flat {
+                    if let Some(memo) = crate::net::peerws::memo(&self.hub.cfg.home, link) {
+                        *memo.advertised_mesh.lock().unwrap() = Some(crate::net::quiet::digest(&hello["machines"]));
+                    }
+                }
+                (200, hello.to_string())
+            }
             "bots.list" => { let w = self.world_read().await; let mut v: Vec<_> = w.bots.values().filter(|b| !b.deleted).map(|b| b.name.clone()).collect(); v.sort(); (200, json!({"bots": v}).to_string()) }
             "bots.room_join" | "bots.room_leave" => self.far_member(link, m == "bots.room_join", p).await,
             "tool.plane_read" => { let text = self.plane_text_unlocked(now_s(), p["idle"].as_bool().unwrap_or(false)).await; (200, json!({"text": text}).to_string()) }

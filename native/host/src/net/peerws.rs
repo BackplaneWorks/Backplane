@@ -221,11 +221,14 @@ pub fn looks_incompressible(b: &[u8]) -> bool {
 
 /// Encode a binary blob RPC request or reply frame (`TAG_BLOB_RPC = 0x08`, zero base64, adaptive raw-DEFLATE).
 pub fn encode_blob_rpc(kind: u8, req_id: u64, meta: &Value, payload: &[u8]) -> Vec<u8> {
+ encode_blob_rpc_with(kind,req_id,meta,payload,false)
+}
+pub(super) fn encode_blob_rpc_with(kind: u8, req_id: u64, meta: &Value, payload: &[u8],pack:bool) -> Vec<u8> {
     let meta_str = meta.to_string();
     let meta_bytes = meta_str.as_bytes();
     let mut flags: u8 = 0;
     let compressed: Option<Vec<u8>> = if payload.len() > BLOB_COMPRESS_MIN && !looks_incompressible(payload) {
-        let mut enc = DeflateEncoder::new(Vec::with_capacity(payload.len() / 2 + 16), Compression::fast());
+        let mut enc = DeflateEncoder::new(Vec::with_capacity(payload.len() / 2 + 16), if pack && payload.len()>=4096 {Compression::best()}else{Compression::fast()});
         if enc.write_all(payload).is_ok() {
             enc.finish().ok().filter(|z| z.len() < payload.len() * 9 / 10)
         } else {
@@ -422,6 +425,7 @@ struct DrainState {
 }
 
 struct PeerHandle {
+    memo: Arc<super::quiet::Memo>,
     pack: Arc<std::sync::atomic::AtomicBool>,
     uploads: Mutex<peerpack::Uploads>,
     tx: mpsc::Sender<Vec<u8>>,
@@ -579,6 +583,12 @@ fn default_tls_config() -> Arc<rustls::ClientConfig> {
     .clone()
 }
 
+pub(crate) fn memo(home: &Path, link: &str) -> Option<Arc<super::quiet::Memo>> {
+    let r = reg().lock().unwrap();
+    let h = r.peers.get(&(home.to_path_buf(), link.to_owned()))?;
+    h.pack.load(Ordering::Acquire).then(|| h.memo.clone())
+}
+
 /// Whether a live `/far/ws` socket is currently open for `(home, link)`.
 pub fn connected(home: &Path, link: &str) -> bool {
     reg()
@@ -677,6 +687,21 @@ pub fn send_raw(home: &Path, link: &str, bytes: Vec<u8>) -> bool {
     handle.is_some_and(|h| h.tx.try_send(bytes).is_ok())
 }
 
+/// Pin the staged bases we can still read on this connection.
+pub(super) fn uploads(home:&Path,link:&str)->peerpack::Held{
+    let r=reg().lock().unwrap();
+    let Some(h)=r.peers.get(&(home.to_path_buf(),link.to_owned())) else{return vec![]};
+    if !h.pack.load(Ordering::Acquire){return vec![]}
+    let bases=h.uploads.lock().unwrap().bases();
+    bases
+}
+pub(super) fn completed(home:&Path,link:&str,sha:&str){
+    let Some(bytes)=super::farblob_cache::get_mem(home,sha) else{return};
+    if !(512..=4<<20).contains(&bytes.len()){return}
+    if let Some(h)=reg().lock().unwrap().peers.get(&(home.to_path_buf(),link.to_owned())){
+        if h.pack.load(Ordering::Acquire){h.uploads.lock().unwrap().completed(sha.into(),&bytes)}
+    }
+}
 /// Whether `(home, link)` has an open `/far/ws` socket and the peer advertised v2 binary frames (`peerwsV2`).
 pub fn supports_v2(home: &Path, link: &str) -> bool {
     connected(home, link) && super::peerver::has_feature(home, link, "peerwsV2")
@@ -707,6 +732,7 @@ pub async fn call_blob_rpc(
         .cloned()?;
     let id = NEXT_REQ_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
+    if method=="stage.delta" && !handle.pack.load(Ordering::Acquire){return None}
     handle.pending_blob.lock().unwrap().insert(id, tx);
     let mut meta = json!({"m": method, "p": params});
     let held = handle.uploads.lock().unwrap().offer(&mut meta);
@@ -718,6 +744,10 @@ pub async fn call_blob_rpc(
     match tokio::time::timeout(REQ_TIMEOUT, rx).await {
         Ok(Ok((mut rep_meta, rep_payload))) => {
             if rep_meta["ok"] == true {
+                #[cfg(test)]
+                if rep_meta.get("reuseSha").is_some(){handle.memo.reused.fetch_add(1,Ordering::Relaxed);}
+                #[cfg(test)]
+                if method=="stage.delta" && rep_meta["done"]==true{handle.memo.deltas.fetch_add(1,Ordering::Relaxed);}
                 let rep_payload = peerpack::restore_file(&held, &mut rep_meta, rep_payload)?;
                 Some(Ok((rep_meta, rep_payload)))
             } else {
@@ -1040,6 +1070,7 @@ where
     let negotiated = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let handle = Arc::new(PeerHandle {
         pack: negotiated.clone(),
+        memo: Arc::default(),
         uploads: Mutex::default(),
         tx: tx.clone(),
         pending: pending.clone(),
@@ -1084,7 +1115,7 @@ where
     let writer = tokio::spawn(async move {
         let mut encoder = peerpack::History::default();
         let mut ready = Vec::with_capacity(peerpack::BATCH);
-        let mut ping = tokio::time::interval(Duration::from_secs(25));
+        let mut ping = tokio::time::interval(Duration::from_secs(super::quiet::PING));
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
@@ -1146,6 +1177,8 @@ where
         match msg {
             Message::Binary(data) => {
                 let frames = if data.first() == Some(&peerpack::TAG) {
+                    #[cfg(test)]
+                    peerpack::observe(&data,&handle.memo);
                     if !negotiated.load(Ordering::Acquire) { break }
                     // A missing dictionary entry or cursor gap requires a fresh
                     // session. Never try to use the next patch against stale data.
@@ -1158,12 +1191,22 @@ where
                 for frame in frames {
                     match frame {
                         Frame::Json(v) => match v["k"].as_str().unwrap_or("") {
+                            "mesh_changed" if negotiated.load(Ordering::Acquire) => {
+                                handle.memo.invalidate(super::quiet::Poll::Mesh);
+                                hub.quiet.mesh.notify_one();
+                            }
                             "hello" => {
                                 // A second hello may update the advertised models. The codec
                                 // cannot change while there are in-flight frames.
                                 if !received_hello {
                                     negotiated.store(peerpack::offered(&v), Ordering::Release);
                                     received_hello = true;
+                                    if negotiated.load(Ordering::Acquire){
+                                        if let Some(version)=v["version"].as_str().and_then(super::quiet::version){
+                                            let _=handle.memo.version.set(version);
+                                        }
+                                        hub.quiet.connected();
+                                    }
                                 }
                                 super::peerver::record_json(&hub.cfg.home, &link, &v);
                                 if let Some(m) = v["models"].as_str().filter(|s| !s.is_empty()) {
@@ -1356,7 +1399,7 @@ where
                                     } else {
                                         &rep_payload
                                     };
-                                    let rep = encode_blob_rpc(BLOB_RPC_REP, req_id, &rep_meta, payload);
+                                    let rep = encode_blob_rpc_with(BLOB_RPC_REP, req_id, &rep_meta, payload,pack);
                                     let _ = tx2.send(rep).await;
                                 });
                             }
@@ -1553,7 +1596,7 @@ mod tests {
         let link = link_by_code(&b, &a).await;
         let sync = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
         let exchange = async {
-            for pack in [true, false, true] {
+            for (pass,pack) in [false,true,false,true,true].into_iter().enumerate() {
                 let (x, y) = tokio::io::duplex(256 << 10);
                 let server = WebSocketStream::from_raw_socket(x, Role::Server, None).await;
                 let mut peer = WebSocketStream::from_raw_socket(y, Role::Client, None).await;
@@ -1587,7 +1630,12 @@ mod tests {
                 }
                 // A gap on a negotiated socket or an unoffered tag on an
                 // older socket both cause a disconnect before any dispatch.
-                peer.send(Message::Binary(vec![peerpack::TAG, 1, 0])).await.unwrap();
+                let bad=match pass{
+                    3=>vec![peerpack::TAG,0,0x64,255],
+                    4=>vec![peerpack::TAG,0,0xff],
+                    _=>vec![peerpack::TAG,1,0]
+                };
+                peer.send(Message::Binary(bad)).await.unwrap();
                 run.await.unwrap();
                 assert!(!connected(&a.home, &link));
             }
@@ -1691,6 +1739,30 @@ mod tests {
         for home in [&a.home, &b.home] {
             assert!(reg().lock().unwrap().peers[&(home.to_path_buf(), link_id.clone())].pack.load(Ordering::Acquire));
         }
+        let stats=memo(&a.home,&link_id).unwrap();
+        let epoch=super::super::feed::epoch_of("test",1,1);
+        let items=(1..=96).map(|n| super::super::far::Item{n,c:json!({"$":"ProjectCreated","id":format!("p{n}"),"title":format!("Project {n}"),"root":format!("/work/p{n}"),"at":n})}).collect();
+        let page=super::super::farprefetch::DeltaFrame{flags:0,epoch:epoch.clone(),since_seq:0,to_seq:96,items};
+        assert!(send_raw(&b.home,&link_id,super::super::farprefetch::encode_delta(&page)));
+        for n in 97..=104{
+            let item=super::super::far::Item{n,c:json!({"$":"ThreadRenamed","id":format!("t{n}"),"title":format!("A long title with shared words for the next thread {}", "review ".repeat(n as usize-95)),"at":n})};
+            let d=super::super::farprefetch::DeltaFrame{flags:0,epoch:epoch.clone(),since_seq:n-1,to_seq:n,items:vec![item]};
+            assert!(send_raw(&b.home,&link_id,super::super::farprefetch::encode_delta(&d)));
+        }
+        tokio::time::timeout(Duration::from_secs(10),async{
+            while sa.store.head(&link_id)!=104{tokio::time::sleep(Duration::from_millis(10)).await}
+        }).await.unwrap();
+        assert_eq!(sa.store.epoch(&link_id),epoch);
+        assert!(stats.tables.load(Ordering::Relaxed)>0);
+        // Require a continuation block (low length bit clear) on the
+        // actual authenticated socket, not just multiple standalone streams.
+        for i in 0..5{
+            let padding=format!("{}-{i}", "continuity check ".repeat(40+i*7));
+            let data=json!({"id":i,"m":"home.state","p":{"extra":padding}}).to_string();
+            let (code,_)=call(&b.home,&link_id,"/far/rpc",&data).await.unwrap();
+            assert_eq!(code,200);
+        }
+        assert!(stats.streams.load(Ordering::Relaxed)>0);
         // Two identical outer requests still execute separately with distinct IDs.
         for _ in 0..2 {
             let second = call(&a.home, &link_id, "/far/rpc", &json!({"id":0,"m":"home.state","p":{}}).to_string()).await.unwrap();
@@ -1789,6 +1861,7 @@ mod tests {
             .unwrap();
         assert_eq!((el.as_str(), eid, ch, seq, edata), (link_id.as_str(), 7, EXEC_STDOUT, 1, b"build ok\n".to_vec()));
 
+        super::super::quiet::exercise(&a.hub,&b.hub,&link_id).await;
         // 6. Planned restart `peer_draining` notice arrives over /far/ws and marks B as draining on A.
         assert!(!is_draining(&a.home, &link_id));
         let sent = announce_draining(&b.home, "build", "20261205-abcdef1234", 12345, 25_000);

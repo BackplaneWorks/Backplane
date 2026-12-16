@@ -48,7 +48,9 @@ pub mod registry;
 pub mod peerrpc;
 pub mod peerver;
 pub mod peerws;
+mod blob_delta;
 mod peerpack;
+pub(crate) mod quiet;
 #[cfg(test)]
 mod wire_budget;
 pub mod peerhttp;

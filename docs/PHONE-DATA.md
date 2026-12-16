@@ -517,14 +517,58 @@ A reference word (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`, 
 
 ### Desktop view request compression
 
-A desktop client may offer `up=1` on `/ws?view=1&mobile=1`. Only a plain
-view greeting containing `"up":1` enables it. This negotiation is independent
-of the existing `z` response codec. The data/1 client-to-hub protocol is
-unchanged.
+An upgraded desktop requests up=1, upv=2 and dict on the view=1&mobile=1
+socket. All three values must also appear in the ordinary greeting to enable
+the new uplink. The dict value is the FNV-1a/128 identifier of the ordered,
+NUL-separated vocabulary in native/view_keys.rs, including a final NUL.
+It covers the static keys and the UI labels in the shipped English, Spanish
+and Japanese catalogs. A changed catalog falls back to ordinary CBOR.
+The identifier has no role in authentication. The greeting always uses the original dictionary. Subsequent view
+replies can use the additional keys in native/view_keys.rs starting at 64.
+Word indices starting at 256 refer to this exact vocabulary.
+The original CBOR prefixes and the z response negotiation stay intact.
+An earlier desktop offering only up=1 gets plain requests and the original
+response dictionary. An earlier server selecting only up=1 gets plain CBOR.
 
-After acceptance, a binary request may start with byte `0xff`, a zero-based
-unsigned LEB128 sequence modulo 2^32, a three-byte little-endian decoded
-length, then raw DEFLATE bytes ending in a sync flush. Requests of 128 bytes
-through 256 KiB use one compressor for the socket. Plain CBOR and WebSocket
-control frames stay outside its history. A sequence or length error ends the
-connection. A new connection always starts with fresh codec state.
+Plain frames never advance the packed history. A packed request begins with
+ff, a zero-based u32 sequence and a descriptor. Integers use unsigned LEB128.
+For an even descriptor the decoded size is descriptor >> 2 and bit 1 resets
+the raw DEFLATE stream. The sender strips the final 00 00 ff ff of a sync
+flush and the receiver restores it. An odd descriptor carries the number of
+following UTF-8 bytes shifted left once. The receiver predicts the next
+view.update from the previous packed CBOR, incrementing id, requestRevision
+and the optional viewDelta token. The suffix extends the selected draft.
+The encoder compares the full reconstruction to the input first. An
+ineligible edit uses DEFLATE or plain CBOR, whichever fits. Only 128 B
+through 256 KiB frames are eligible. Bad lengths and sequences end the
+connection. A reconnect starts fresh.
+
+### Optional browser JSON patch/1
+
+The ingress allowlist still accepts exactly /ws?data=1&enc=json and
+/ws?data=1&enc=json&z=deflate for browser data sockets. With JSON and
+DEFLATE the hub adds jsonPatch=1 in its plain hello. A browser can opt in
+by sending a binary request with prefix ff. Without that request every
+reply keeps the existing framing. A browser receiving no offer sends JSON
+text. Existing mobile and relay consumers need no change.
+
+The request prefix is followed by a mode byte, a sequence byte modulo 256
+and the literal UTF-8 JSON (mode 0) or byte edits (mode 1 or 2). Requests
+larger than 256 KiB remain text and leave the patch history alone. After
+opt-in the server prefixes binary replies with 07, an invalid block header
+at a raw DEFLATE boundary. Mode 0 then carries the original sync-flushed
+DEFLATE block and advances the reply sequence implicitly. Previously queued
+legacy replies still inflate normally. Modes 1 and 2 carry a sequence and
+edits, leaving the DEFLATE stream alone. Each direction keeps two frames of
+at most 256 KiB each. Mode 1 copies the previous equal-length frame. Mode 2
+predicts each byte as twice the previous byte less the preceding byte modulo
+256. Each correction carries the unsigned LEB128 gap from the end of the
+last correction and a literal byte. For a reply, outer mode 3 carries a compressed edit script on the same
+DEFLATE stream. Its inflated bytes start with the inner mode and sequence.
+Inner modes 1 and 2 have the same meaning as above. Inner mode 3 uses
+LEB128 integers containing a copy length shifted left by two plus an opcode.
+After copying, opcode 0 replaces a byte, 1 inserts a byte and 2 skips a
+source byte. The first two operations take a literal. The unconsumed source
+tail is copied without changes. The script is bounded to 512 bytes.
+Every request still passes through the
+normal JSON parser, browser authorization and Enterprise policy checks.

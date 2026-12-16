@@ -330,6 +330,12 @@ pub(crate) async fn apply_remote(hub: &Arc<Hub>, remote: &BTreeMap<String, Entry
 
 /// Owning/receiving side of `settings.sync` on `/far/rpc` (signed owner-only link).
 pub async fn serve(hub: &Arc<Hub>, p: &Value) -> Value {
+    if let Some(hash)=p["digest"].as_str(){
+        if super::quiet::digest(&json!(collect(hub)))==hash{
+            return json!({"t":"reply","ok":true,"result":{"same":true}})
+        }
+        return json!({"t":"reply","ok":true,"result":{"same":false}})
+    }
     let remote = parse_entries(&p["entries"]);
     if let Err(error) = apply_remote(hub, &remote).await {
         return json!({"t":"reply","ok":false,"error":error});
@@ -344,6 +350,16 @@ pub async fn sync_with(hub: &Arc<Hub>, link: &str) -> Result<usize, String> {
         return Ok(0);
     }
     let mine = collect(hub);
+    use super::quiet::{Plan,Poll,Action,digest};
+    let hash=digest(&json!(mine));
+    let plan=Plan::for_peer(&hub.cfg.home,link,Poll::Settings,hash.clone());
+    if plan.action==Action::Skip {return Ok(0)}
+    if plan.action==Action::Check {
+        let (status,text)=hub.far_raw_paired(link,"settings.sync",&json!({"digest":hash})).await;
+        if status==200 && serde_json::from_str::<Value>(&text).is_ok_and(|v|v["ok"]==true && v["result"]["same"]==true){
+            plan.ack(Value::Null);return Ok(0)
+        }
+    }
     let (code, body) = hub
         .far_raw_paired(link, "settings.sync", &json!({"entries": mine}))
         .await;
@@ -361,7 +377,9 @@ pub async fn sync_with(hub: &Arc<Hub>, link: &str) -> Result<usize, String> {
             .to_string());
     }
     let remote = parse_entries(&reply["result"]["entries"]);
-    apply_remote(hub, &remote).await
+    let n=apply_remote(hub, &remote).await?;
+    if mine==remote && reply["result"]["entries"].is_object(){plan.ack(Value::Null)}
+    Ok(n)
 }
 
 /// Trigger an immediate sync pass after a local allowlisted `setting.set` write.

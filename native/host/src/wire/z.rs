@@ -17,6 +17,15 @@ pub struct Deflater(Compress);
 impl Deflater {
     /// Level 6 (zlib's default), raw DEFLATE, a 32 KiB window.
     pub fn new() -> Self { Self(Compress::new(Compression::new(6), false)) }
+    pub(crate) fn patched(&mut self,history:&mut super::json_patch::History,raw:&[u8])->Vec<u8>{
+        let mut out=vec![7];
+        if let Some(delta)=history.patch(raw,true){
+            if delta.len()>20 || delta[0]==3{out.push(3);out.extend(self.frame(&delta))}
+            else{out.extend(delta)}
+        }
+        else{out.push(0);out.extend(self.frame(raw))}
+        out
+    }
     /// One frame's bytes, compressed and sync-flushed: decompressing them on the connection's stream gives exactly `input`.
     pub fn frame(&mut self, input: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(input.len() / 3 + 64);
@@ -35,14 +44,20 @@ impl Deflater {
 impl Default for Deflater { fn default() -> Self { Self::new() } }
 
 /// A WebSocket sink that compresses data frames once `arm`ed (after the uncompressed first frame); with no codec it passes everything through.
-pub struct ZSink<S> { inner: S, z: Option<Deflater>, armed: bool }
+pub struct ZSink<S> { inner: S, z: Option<Deflater>, armed: bool, patch: Option<super::json_patch::History> }
 impl<S> ZSink<S> {
-    pub fn new(inner: S, codec: Option<&str>) -> Self { Self { inner, z: codec.filter(|c| *c == "deflate").map(|_| Deflater::new()), armed: false } }
+    pub fn new(inner: S, codec: Option<&str>) -> Self { Self { inner, z: codec.filter(|c| *c == "deflate").map(|_| Deflater::new()), armed: false, patch:None } }
     /// The first frame is out: compress from now on.
     pub fn arm(&mut self) { self.armed = true }
     pub fn compressing(&self) -> bool { self.z.is_some() }
+    pub fn enable_patch(&mut self){self.patch.get_or_insert_with(Default::default);}
     fn pack(&mut self, m: Message) -> Message {
         let (Some(z), true) = (self.z.as_mut(), self.armed) else { return m };
+        if let Some(patch)=self.patch.as_mut(){
+            if matches!(m,Message::Text(_)|Message::Binary(_)){
+                return Message::Binary(z.patched(patch,&m.into_data()));
+            }
+        }
         match m { Message::Text(t) => Message::Binary(z.frame(t.as_bytes()).into()), Message::Binary(b) => Message::Binary(z.frame(&b).into()), other => other }
     }
 }

@@ -90,9 +90,27 @@ impl Bots {
     /// What a linked machine says it is, and the owner's machines it is linked to (`bots.hello` answers it): the other end of the request
     pub async fn mesh_hello(&self, flat: bool) -> Value {
         if !flat { self.mesh_learn().await }
-        let mut others = vec![];
-        for (link, name, url) in self.machines() { others.push(json!({"mid": self.mid_known(&link).unwrap_or_default(), "name": name, "url": url})) }
-        json!({"mid": self.my_mid(), "name": crate::net::botnet::name().await, "machines": others, "server": crate::net::alwayson::other::server_now()})
+        json!({"mid": self.my_mid(), "name": crate::net::botnet::name().await, "machines": self.mesh_members(), "server": crate::net::alwayson::other::server_now()})
+    }
+    fn mesh_members(&self) -> Value {
+        Value::Array(self.machines().into_iter().map(|(link, name, url)| json!({
+            "mid": self.mid_known(&link).unwrap_or_default(), "name": name, "url": url
+        })).collect())
+    }
+    /// Only a full hello can populate the other end's discovery cache.
+    /// Retain a pending invalidation if the writer queue is full.
+    pub(crate) fn notify_mesh_changes(&self) {
+        let home = &self.hub.cfg.home;
+        let digest = crate::net::quiet::digest(&self.mesh_members());
+        for (link, _, _) in self.machines() {
+            let Some(memo) = crate::net::peerws::memo(home, &link) else { continue };
+            let mut advertised = memo.advertised_mesh.lock().unwrap();
+            if advertised.as_ref().is_some_and(|old| old != &digest)
+                && crate::net::peerws::send_json(home, &link, &json!({"k":"mesh_changed"}))
+            {
+                *advertised = None;
+            }
+        }
     }
     /// What one linked machine says it is (`bots.hello`, flat): its id, name, machines, and `server` (it stays on: a guard under systemd, or its
     /// "stays on" switch). None when it is away or does not answer.
@@ -106,8 +124,14 @@ impl Bots {
         let known: Vec<(String, String)> = self.machines().into_iter().map(|(_, _, u)| (u.clone(), crate::net::machines::hostport(&u).to_string())).collect();
         let mut out: Vec<Value> = vec![];
         for (link, name, _) in self.machines() {
-            let Some((200, t)) = self.far_send(&link, "bots.hello", json!({})).await else { continue };
-            let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
+            use crate::net::quiet::{Plan,Poll,Action};
+            let plan=Plan::for_peer(&self.hub.cfg.home,&link,Poll::Mesh,String::new());
+            let v=if plan.action==Action::Skip{plan.cached}else{
+                let Some((200,t))=self.far_send(&link,"bots.hello",json!({})).await else{continue};
+                let v:Value=serde_json::from_str(&t).unwrap_or(Value::Null);
+                if v["machines"].is_array(){plan.ack(v.clone())}
+                v
+            };
             for m in v["machines"].as_array().into_iter().flatten() {
                 let (mid, url) = (gs(m, "mid"), gs(m, "url"));
                 if mid == mine || (!mid.is_empty() && self.link_of_mid(mid).is_some()) || url.is_empty() || crate::net::peering::over_link(url) { continue }
@@ -140,12 +164,17 @@ impl Bots {
     pub fn mesh_watch(self: &std::sync::Arc<Self>, peering: std::sync::Arc<crate::net::peering::Peering>) {
         let b = self.clone();
         tokio::spawn(async move {
-            let mut n = 0u32;
+            let mut refresh=true;
+            let mut due=tokio::time::Instant::now();
             loop {
                 b.mesh_publish();
-                if n % 6 == 0 { let c = b.mesh_candidates().await; *peering.via.lock().unwrap() = c; }
-                n += 1;
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if refresh || tokio::time::Instant::now()>=due {
+                    let c=b.mesh_candidates().await;
+                    *peering.via.lock().unwrap()=c;
+                    due=tokio::time::Instant::now()+std::time::Duration::from_secs(crate::net::quiet::Poll::Mesh.interval());
+                }
+                b.notify_mesh_changes();
+                refresh=tokio::select!{_=tokio::time::sleep(std::time::Duration::from_secs(5))=>false,_=b.hub.quiet.mesh.notified()=>true};
             }
         });
     }

@@ -11,6 +11,8 @@ pub type Names = Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
 
 #[derive(Default)]
 pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>, origins: RwLock<HashMap<String, String>>,
+    /// Serialize publication with machine_list replies that may still be in flight.
+    registry_versions: std::sync::Mutex<HashMap<String, u64>>,
     /// a mirrored project's folder inside its repository (`repo_rel_of_root` on its machine, read from the key it sends), by `<link>~<id>`
     rels: RwLock<HashMap<String, String>>, away: RwLock<std::collections::HashSet<String>>, here: RwLock<String>,
     /// when each away link stopped answering (unix ms), for the home's `awaySince` (docs/PHONE-DATA.md, The home)
@@ -371,6 +373,14 @@ pub fn thread_ref(id: &str, here: &str, local: &dyn Fn(&str) -> bool, far: &[(St
 /// machine that answers and refuses (an older build, not shared) is up, and its origins come from the rows it sends (net/registry.rs).
 /// The signed RPC transport treats upstream gateway errors as an unavailable hub.
 pub async fn ask_origins(hub: &crate::hub::Hub, link: &str) {
+    use crate::net::quiet::{Plan,Poll,Action};
+    let plan=Plan::for_peer(&hub.cfg.home,link,Poll::Projects,String::new());
+    let mirrors = hub.mirrors();
+    if plan.action == Action::Skip {
+        let known = mirrors.known.read().unwrap().contains(link);
+        if known && !mirrors.away.read().unwrap().contains(link) { return }
+    }
+    let version = mirrors.registry_versions.lock().unwrap().get(link).copied();
     let t0 = std::time::Instant::now();
     let r = match tokio::time::timeout(std::time::Duration::from_secs(15), hub.far_call(link, "machine_list", "machine_list", &serde_json::json!({}))).await { Ok(r) => r, Err(_) => Err("that machine is away".to_string()) };
     match &r {
@@ -387,7 +397,15 @@ pub async fn ask_origins(hub: &crate::hub::Hub, link: &str) {
         Ok(_) => hub.mirrors().set_away(link, false),
     }
     if let Ok((true, b)) = r {
-        hub.mirrors().set_origins_keyed(link, &keyed_rows(&b["projects"]));
+        // A registry push can beat the reply to a request sent before the push.
+        // Publish only if that link still has the version we started with.
+        {
+            let versions = mirrors.registry_versions.lock().unwrap();
+            if versions.get(link).copied() == version {
+                mirrors.set_origins_keyed(link, &keyed_rows(&b["projects"]));
+            }
+        }
+        if b["projects"].is_array(){plan.ack(Value::Null)}
         if let Some(m) = b["models"].as_str().filter(|s| !s.is_empty()) {
             if hub.mirrors().set_models(link, m) {
                 hub.bump_views();
@@ -427,7 +445,11 @@ fn live_chips_with(names: &[(String, String)], away: &std::collections::HashSet<
 /// A machine's origins as its own registry rows say them (`registry.put` from it: the path that works when this hub cannot call it).
 impl Mirrors { pub fn origins_from_rows(&self, link: &str, rows: &Value) {
     let ps = keyed_rows(&rows["projects"]);
-    if !ps.is_empty() { self.set_origins_keyed(link, &ps) }
+    if rows["projects"].is_array() {
+        let mut versions = self.registry_versions.lock().unwrap();
+        *versions.entry(link.to_owned()).or_default() += 1;
+        self.set_origins_keyed(link, &ps)
+    }
 } }
 /// `[{id, origin, key}]` (machine_list's projects, a registry row's) as `(id, origin, key)`.
 fn keyed_rows(ps: &Value) -> Vec<(String, String, String)> {
@@ -451,7 +473,7 @@ pub fn watch_origins(hub: Arc<crate::hub::Hub>) {
             // (a machine linked just now is asked, and sent this hub's rows, within 2 s: its copies are keyed and listed before its history arrives)
             let links: std::collections::HashSet<String> = hub.far_machines().into_iter().map(|x| x.0).collect();
             let new_link = async { loop { tokio::time::sleep(std::time::Duration::from_secs(2)).await; if hub.far_machines().into_iter().any(|x| !links.contains(&x.0)) { break } } };
-            tokio::select! { _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}, _ = hub.mirrors().asked.notified() => {}, _ = new_link => {} }
+            tokio::select! { _ = tokio::time::sleep(std::time::Duration::from_secs(crate::net::quiet::Poll::Projects.interval())) => {}, _=hub.quiet.projects.notified()=>{}, _ = hub.mirrors().asked.notified() => {}, _ = new_link => {} }
             let wait = std::time::Duration::from_secs(5).saturating_sub(began.elapsed()).max(std::time::Duration::from_millis(300)); tokio::time::sleep(wait).await;
         }
     });

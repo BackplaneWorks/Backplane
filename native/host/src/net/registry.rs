@@ -28,7 +28,7 @@ pub fn set_cached(v: Vec<RegProject>) { *slot().write().unwrap() = Arc::new(v); 
 /// At most this many threads a machine sends (the newest, and every one that needs the person): a row of the sidebar, not an archive.
 const MAX_THREADS: usize = 300;
 /// A machine's rows are sent again after this long even when nothing changed (s): the home's `seen` says the machine was up.
-const AGAIN: u64 = 600;
+const AGAIN: u64 = super::quiet::Poll::Registry.interval();
 
 /// A thread's status word, as the sidebar sections classify it (lane J's `present::sections::status`; this is its stand-in until that lands:
 /// the same words). An open ask or a waiting permission is "needs".
@@ -140,7 +140,17 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
     match m {
         // its rows say its projects' origins (the sidebar keys its copies at once); the home keeps them in its log, any other hub in memory
         "registry.put" => {
-            let rows = &p["rows"]; let machine = rows["machine"].as_str().unwrap_or("").to_string();
+            let renewed;
+            let rows=if let Some(hash)=p["digest"].as_str(){
+                let Some(name)=p["machine"].as_str() else{return json!({"ok":false})};
+                let Some(mut old)=received().lock().unwrap().get(name).cloned() else{return json!({"ok":false})};
+                old["seen"]=json!(0);
+                if super::quiet::digest(&old)!=hash || !p["seen"].is_u64(){return json!({"ok":false})}
+                old["seen"]=p["seen"].clone();
+                renewed=old;
+                &renewed
+            }else{&p["rows"]};
+            let machine = rows["machine"].as_str().unwrap_or("").to_string();
             if machine.is_empty() { return json!({"ok":false,"error":"machine"}) }
             hub.mirrors().origins_from_rows(link, rows);
             received().lock().unwrap().insert(machine, rows.clone());
@@ -166,21 +176,45 @@ async fn home_link(hub: &Arc<Hub>) -> Option<String> {
 fn last() -> &'static Mutex<HashMap<String, (String, u64)>> { static L: OnceLock<Mutex<HashMap<String, (String, u64)>>> = OnceLock::new(); L.get_or_init(Default::default) }
 fn due(dest: &str, digest: &str, now: u64) -> bool { last().lock().unwrap().get(dest).map_or(true, |(d, at)| d != digest || now >= at + AGAIN) }
 fn sent(dest: &str, digest: &str, now: u64) { last().lock().unwrap().insert(dest.to_string(), (digest.to_string(), now)); }
+async fn send_rows(hub: &Arc<Hub>, link: &str, rows: &Value, digest: &str, now: u64) {
+    use super::quiet::{Action, Plan, Poll};
+    let plan = Plan::for_peer(&hub.cfg.home, link, Poll::Registry, digest.to_owned());
+    if plan.action == Action::Skip || (!plan.negotiated && !due(link, digest, now)) {
+        return;
+    }
+    let ok = |code, text: &str| {
+        code == 200 && serde_json::from_str::<Value>(text).is_ok_and(|v| v["ok"] == true)
+    };
+    if plan.action == Action::Check {
+        let p = json!({"machine":rows["machine"],"seen":rows["seen"],"digest":digest});
+        let (code, text) = hub.far_raw(link, "registry.put", &p).await;
+        if ok(code, &text) {
+            plan.ack(Value::Null);
+            sent(link, digest, now);
+            return;
+        }
+    }
+    let (code, text) = hub
+        .far_raw(link, "registry.put", &json!({"rows":rows}))
+        .await;
+    if ok(code, &text) {
+        plan.ack(Value::Null);
+        sent(link, digest, now)
+    }
+}
+
 /// Send this hub's rows to the home (when they changed, or ten minutes went by) and read the merged list back. Best effort: a home that does
 /// not answer leaves the last list in place.
 pub async fn tick(hub: &Arc<Hub>, machine: &str) {
     if machine.is_empty() { return }
     let now = crate::hub::now_ms() / 1000;
     let Some(rows) = crate::statehost::policies().and_then(|p| p.with_state(|st| rows_of(st, machine, now, &|r| crate::mirror::origin_of_root(r), &|r| crate::mirror::repo_rel_of_root(r)))) else { return };
-    let digest = { let mut r = rows.clone(); r["seen"] = json!(0); r.to_string() };
+    let digest = { let mut r = rows.clone(); r["seen"] = json!(0); super::quiet::digest(&r) };
     let home = home_link(hub).await;
     let base = match &home {
         None => { if due("", &digest, now) && put(hub, &rows).await.is_ok() { sent("", &digest, now) } all(hub).await }
         Some(link) => {
-            if due(link, &digest, now) {
-                let (code, text) = hub.far_raw(link, "registry.put", &json!({"rows":rows})).await;
-                if code == 200 && serde_json::from_str::<Value>(&text).map_or(false, |v| v["ok"] == true) { sent(link, &digest, now) }
-            }
+            send_rows(hub,link,&rows,&digest,now).await;
             let (code, text) = hub.far_raw(link, "registry.get", &json!({})).await;
             let mut v: Vec<Value> = if code == 200 { serde_json::from_str::<Value>(&text).ok().filter(|v| v["ok"] == true).and_then(|v| v["machines"].as_array().cloned()).unwrap_or_default() } else { vec![] };
             if !v.iter().any(|r| r["machine"].as_str() == Some(machine)) { v.push(rows.clone()) }
@@ -191,9 +225,8 @@ pub async fn tick(hub: &Arc<Hub>, machine: &str) {
     // Only the owner's own verified machines (`far_machines`, and `far_raw` refuses any other link): project folders, thread titles and states never
     // go to a machine linked for sharing or to another person's hub; and a hub takes `registry.put` only from its owner's own machines (net/rpc.rs)
     for (link, _, _) in hub.far_machines() {
-        if Some(&link) == home.as_ref() || !due(&link, &digest, now) { continue }
-        let (code, text) = hub.far_raw(&link, "registry.put", &json!({"rows":rows})).await;
-        if code == 200 && serde_json::from_str::<Value>(&text).map_or(false, |v| v["ok"] == true) { sent(&link, &digest, now) }
+        if Some(&link) == home.as_ref(){continue}
+        send_rows(hub,&link,&rows,&digest,now).await;
     }
     set_cached(merge(&with_received(base)));
 }
