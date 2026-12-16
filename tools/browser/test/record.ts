@@ -19,7 +19,8 @@ const server = Bun.serve({
   fetch(req) {
     const u = new URL(req.url);
     const html = (b: string) => new Response(`<!doctype html><title>${u.pathname}</title><body>${b}</body>`, { headers: { "content-type": "text/html" } });
-    if (u.pathname === "/two") return html(`<h1>Second</h1><a href="/">Home</a>`);
+    if (u.pathname === "/file") return new Response("test", { headers: { "Content-Disposition": "attachment; filename=paper.txt" } });
+    if (u.pathname === "/two") return html(`<h1>Second</h1><a href="/">Home</a><a id="dl" href="/file?token=test">File</a><input id="last">`);
     if (u.pathname === "/done") return html(`<h1>Done</h1><a id=l2 href="/two">Second page</a>`);
     return html(`
       <h1>Fixture</h1>
@@ -146,9 +147,25 @@ try {
 
   check("another owner emitted nothing", steps("bot-u").length === 0 && events.every((e) => e.event !== "record" || e.page === T), steps("bot-u"));
 
+  check("starts on the page already open", s[0]?.do === "navigate" && s[0].url === base + "/", s[0]);
+  const position = await ok(call("evaluate", {page:T,expression:`(() => {
+    const r=document.querySelector("#dl").getBoundingClientRect();
+    return {x:Math.round((r.left+5)/innerWidth*1000),y:Math.round((r.top+5)/innerHeight*1000)};
+  })()`}), "find link");
+  const hit = await ok(call("context", {page:T,...position}), "context hit test");
+  check("context has the absolute link", hit.link === base+"/file?token=test" && !hit.editable, hit);
+  const saved = await ok(call("context", {page:T,...position,action:"save",source:hit.link}), "save link");
+  check("link saves exact bytes", Buffer.from(saved.file,"base64").toString()==="test", saved);
+  const changed = await call("context", {page:T,...position,action:"save",source:base+"/other"});
+  check("rejects a changed link", changed.ok===false);
+  await ok(call("click", { page: T, selector: "#dl" }), "download");
+  await settle();
+  check("download without signed address", steps().some(x => x.do === "download" && x.value === "paper.txt" && !x.url), steps().at(-1));
+  await ok(call("type", { page: T, selector: "#last", text: "unfinished" }), "last field");
   // off: no more steps, even from clicks
   const off = await ok(call("record", { page: T, on: false }), "record off");
   check("record off result", off?.on === false, off);
+  check("last field flushed", steps().at(-1)?.value === "unfinished", steps().at(-1));
   const n = steps().length;
   await ok(call("click", { page: T, selector: "a" }), "click after off");
   await ok(call("wait_for", { page: T, url: base + "/" }), "back home");
@@ -161,7 +178,8 @@ try {
   console.log("FAIL exception", e);
   failures++;
 } finally {
-  proc.kill();
+  proc.stdin.end();
+  await proc.exited;
   server.stop(true);
   rmSync(root, { recursive: true, force: true });
 }

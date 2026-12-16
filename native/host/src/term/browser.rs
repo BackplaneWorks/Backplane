@@ -395,7 +395,9 @@ impl Browser {
             return;
         }
         let src = PathBuf::from(o.get("path").and_then(Value::as_str).unwrap_or(""));
-        let id = format!("d{}-{}", crate::hub::now_ms(), self.st.lock().await.downloads.len());
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = format!("d{}-{}", crate::hub::now_ms(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let url = o["url"].as_str().filter(|s| s.len() < 16384 && s.starts_with("http")).unwrap_or("");
         let safe: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() || c == ':' { '_' } else { c }).collect();
         let dir = self.hub.cfg.home.join("browser-downloads").join(&id); let dest = dir.join(if safe.trim_matches('.').is_empty() { "download".into() } else { safe });
         let moved = std::fs::metadata(&src).map_or(false, |m| m.is_file() && m.len() <= MAX_DOWNLOAD) && std::fs::create_dir_all(&dir).is_ok()
@@ -412,9 +414,9 @@ impl Browser {
         let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
         { let mut st = self.st.lock().await; st.downloads.push((id.clone(), dest, name.clone()));
           while st.downloads.len() > DOWNLOADS_KEPT { let (_, p, _) = st.downloads.remove(0); if let Some(d) = p.parent() { let _ = std::fs::remove_dir_all(d); } } }
-        self.hub.push_all(&json!({"t":"browser.download","bot":page,"id":id,"name":name,"bytes":bytes}));
+        self.hub.push_all(&json!({"t":"browser.download","bot":page,"id":id,"name":name,"bytes":bytes,"url":url}));
         if !page.is_empty() && !crate::net::far::is(page) {
-            let (hub, ann) = (self.hub.clone(), json!({"bot": page, "id": id, "name": name, "bytes": bytes}));
+            let (hub, ann) = (self.hub.clone(), json!({"bot": page, "id": id, "name": name, "bytes": bytes,"url":url}));
             tokio::spawn(async move { hub.far_announce("browser.download", &ann).await });
         }
     }
@@ -506,7 +508,7 @@ pub async fn preview(hub: &Arc<Hub>, thread: &str, name: &str, args: &Value) -> 
         let (h, ann) = (hub.clone(), json!({"thread": thread, "path": "", "kind": "browser"}));
         tokio::spawn(async move { h.far_announce("viewer.show", &ann).await });
     }
-    let line = b.ask_as(thread, &name[8..], args, true).await;
+    let line = b.ask_as(&super::driver::browser_owner(hub, thread), &name[8..], args, true).await;
     let (ok, bl) = content(&line); blocks(ok, bl)
 }
 

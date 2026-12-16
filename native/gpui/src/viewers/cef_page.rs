@@ -11,6 +11,8 @@ use gpui::{prelude::*, *};
 use std::{ops::Range, sync::{Arc, Mutex}};
 
 pub struct CefPage {
+    popup: Option<cef::Popup>,
+    tools: Entity<super::browser_tools::BrowserTools>,
     pub header_owner: Option<WeakEntity<crate::Backplane>>,
     tabs: Vec<Arc<Tab>>, active: usize, focus: FocusHandle, bar_focus: FocusHandle, bar_text: String, bar_edit: bool,
     bounds: Arc<Mutex<Option<Bounds<Pixels>>>>, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>,
@@ -26,7 +28,8 @@ pub struct CefPage {
 }
 
 impl CefPage {
-    pub fn new(cx: &mut Context<Self>, owner: String, hub: tokio::sync::mpsc::Sender<Command>, port: u16) -> Self {
+    pub fn new(cx: &mut Context<Self>, owner: String, hub: tokio::sync::mpsc::Sender<Command>, port: u16, tools: Entity<super::browser_tools::BrowserTools>) -> Self {
+        cx.observe(&tools, |_,_,cx| cx.notify()).detach();
         if cef::EXTERNAL_PUMP { drive_pump(cx); }
         let (wake, rx) = async_channel::bounded::<()>(1);
         cx.spawn(async move |weak, cx| {
@@ -35,7 +38,7 @@ impl CefPage {
                 cx.background_executor().timer(std::time::Duration::from_millis(16)).await; // at most ~60 repaints a second
             }
         }).detach();
-        let mut me = CefPage { header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, taken: false, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
+        let mut me = CefPage { popup: None, tools, header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, taken: false, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
             host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false };
         me
     }
@@ -212,7 +215,42 @@ impl CefPage {
     fn pump(&mut self, cx: &mut Context<Self>) {
         let person = self.drain_focus_events();
         let (mut popups, mut dialogs) = (Vec::new(), Vec::new());
-        for t in &self.tabs { let mut st = t.st.lock().unwrap(); popups.append(&mut st.popup_tabs); dialogs.append(&mut st.dialogs); if !st.download.is_empty() { self.status = std::mem::take(&mut st.download); } self.from_page.append(&mut st.keys); }
+        let mut requests=Vec::new();
+        let mut transfers=Vec::new();
+        for t in &self.tabs {
+            let mut st = t.st.lock().unwrap();
+            popups.append(&mut st.popup_tabs);
+            dialogs.append(&mut st.dialogs);
+            transfers.append(&mut st.transfers);
+            requests.extend(st.requests.drain(..).map(|r|(t.clone(),r)));
+            self.from_page.append(&mut st.keys);
+        }
+        for item in transfers { self.tools.update(cx,|tools,cx|tools.put(item.into_transfer(),cx)); }
+        for (tab,request) in requests {
+            match request {
+                cef::Request::Popup(menu)=>self.popup=Some(menu),
+                cef::Request::Open(url)=>self.new_tab(&url,cx),
+                cef::Request::Clipboard(s)=>cx.write_to_clipboard(ClipboardItem::new_string(s)),
+                cef::Request::Image(bytes)=>cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png,bytes))),
+                cef::Request::Error(e)=>self.status=e,
+                cef::Request::Save(url)=>{
+                    let name=super::downloads::safe_name(url.split(['?','#']).next().unwrap_or("").rsplit('/').next().unwrap_or(""));
+                    let picker=cx.prompt_for_new_path(&super::downloads::downloads_folder(),Some(&name));
+                    cx.spawn(async move |_,_| {
+                        if let Ok(Ok(Some(path)))=picker.await { tab.save_as(url,path); }
+                    }).detach();
+                }
+                cef::Request::Page(html)=>{
+                    let picker=cx.prompt_for_new_path(&super::downloads::downloads_folder(),Some("page.html"));
+                    cx.spawn(async move |this,cx|{
+                        if let Ok(Ok(Some(path)))=picker.await {
+                            let result=cx.background_executor().spawn(async move{ std::fs::write(path,html) }).await;
+                            if let Err(e)=result {let _=this.update(cx,|p,cx|{p.status=e.to_string();cx.notify();});}
+                        }
+                    }).detach();
+                }
+            }
+        }
         for t in popups { self.tabs.push(t); self.active = self.tabs.len() - 1; self.image = None; self.bar_edit = false; }
         for d in dialogs { self.file_dialog(d, cx); }
         if person { self.take_over(); }
@@ -265,6 +303,7 @@ impl CefPage {
     }
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke; let m = &k.modifiers;
+        if k.key=="escape" && self.popup.take().is_some() { cx.stop_propagation(); cx.notify(); return }
         if self.bar_focus.is_focused(window) {
             // the address is selected when the field is entered: the first thing typed replaces it
             if self.fresh && !matches!(k.key.as_str(), "enter" | "escape" | "left" | "right" | "tab") && !(m.control && k.key != "v" && k.key != "a") { self.bar_text.clear(); self.fresh = false; }
@@ -411,7 +450,7 @@ impl Render for CefPage {
         let tabs: Vec<super::chrome::TabView> = self.tabs.iter().enumerate().map(|(i, t)| { let st = t.st.lock().unwrap(); super::chrome::TabView { id: i.to_string(), title: st.title.clone(), url: st.url.clone(), active: i == self.active } }).collect();
         let cur_url = self.tab().map(|t| t.st.lock().unwrap().url.clone()).unwrap_or_default();
         let value = if bar_focused && self.bar_edit { self.bar_text.clone() } else if cur_url == "about:blank" { String::new() } else { cur_url };
-        let (header, strip) = super::chrome::render(self.header_owner.as_ref(), &tabs, super::chrome::NavIn { light: self.light, value, focused: bar_focused, taken: self.taken, have: !self.tabs.is_empty(), loading, can_back: back, can_forward: fwd, bar_focus: &self.bar_focus }, window, cx,
+        let (header, strip) = super::chrome::render(&self.tools, self.header_owner.as_ref(), &tabs, super::chrome::NavIn { light: self.light, value, focused: bar_focused, taken: self.taken, have: !self.tabs.is_empty(), loading, can_back: back, can_forward: fwd, bar_focus: &self.bar_focus }, window, cx,
             |this: &mut CefPage, a, w, cx| this.act(a, w, cx), |this, e, w, cx| this.key_down(e, w, cx));
         let c = |n: &str| crate::theme::color(self.light, n);
         // A native Chromium child covers overlays. Never shrink the address
@@ -427,7 +466,7 @@ impl Render for CefPage {
                     .flex().items_center().justify_center().child(crate::art::icon("x", 13., c("text")))
                     .on_click(cx.listener(|this, _, _, cx| { this.status.clear(); cx.notify(); }))))
         });
-        div().id("cef-page").size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).children(notice)
+        div().id("cef-page").size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).child(self.tools.clone()).children(notice)
             .child(div().id("cef-view").flex_1().relative().overflow_hidden().cursor(cursor_of(cursor)).track_focus(&focus).key_context("CefPage")
                 .child(canvas(move |b, window, _| {
                     *bounds.lock().unwrap() = Some(b);
@@ -457,6 +496,14 @@ impl Render for CefPage {
                 }))
                 .key_context("Viewer").on_key_down(cx.listener(|this, e, w, cx| this.key_down(e, w, cx)))
                 .on_key_up(cx.listener(|this, e, w, _| this.key_up(e, w))))
+            .children(self.popup.as_ref().map(|menu|{
+                let origin=self.bounds.lock().unwrap().map(|b|b.origin).unwrap_or_default();
+                let at=point(origin.x+px(menu.x as f32),origin.y+px(menu.y as f32));
+                super::browser_menu::popup(at,menu.labels.clone(),self.light,window,cx,|this,idx,cx|{
+                    if let (Some(menu),Some(i))=(this.popup.take(),idx){menu.choose(i);}
+                    cx.notify();
+                })
+            }))
     }
 }
 impl CefPage {

@@ -1,6 +1,6 @@
 //! Browser tab: the hub's newest browser frame for a bot (GET /bots/<id>/screen.jpg, the JPEG the helper wrote). A poller thread exists only while the
 //! page does (dropped with it); it fetches every 700 ms, decodes only when the bytes changed, and the page redraws only then, so an idle page
-//! (an unchanged frame) costs no repaint. Input to the page (bots.browser clicks/keys, teach mode) is not wired yet.
+//! (an unchanged frame) costs no repaint.
 use gpui::{prelude::*, *};
 use super::chrome;
 use crate::{art, i18n::trs, theme};
@@ -94,19 +94,7 @@ fn spawn_poller(base: String, owner: String, token: String, hub_open: tokio::syn
     }).ok();
 }
 
-pub struct BrowserPage { pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>>, #[cfg(feature = "cef")] poller_rx: Option<std::sync::mpsc::Receiver<()>>, bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, wake: std::sync::mpsc::SyncSender<()>, hub_at: (String, String) }
-/// The hub's copy of a person's download (`/browser-download?id=`) written to `dir` under a name not taken there: what the page says after.
-pub fn save_download(base: &str, token: &str, id: &str, name: &str, dir: &std::path::Path) -> String {
-    let url = format!("{}/browser-download?id={id}", base.trim_end_matches('/'));
-    match get_bytes(&url, token, Duration::from_secs(300), 2 << 30) {
-        Ok((200, body)) => {
-            let _ = std::fs::create_dir_all(dir); let to = super::downloads::unique_path(dir, &super::downloads::safe_name(name));
-            /* i18n-ok: English kept in the state (tests read it); drawn through trs as the banner */ match std::fs::write(&to, &body) { Ok(()) => format!("Saved {} in {}", to.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), dir.display()), Err(e) => format!("The download of {name} could not be saved: {e}") }
-        }
-        /* i18n-ok: drawn through trs as the banner */ Ok((s, _)) => format!("The download of {name} failed: the hub answered {s}"),
-        /* i18n-ok: drawn through trs as the banner */ Err(e) => format!("The download of {name} failed: {e}"),
-    }
-}
+pub struct BrowserPage { pub tools: Entity<super::browser_tools::BrowserTools>, pub header_owner: Option<WeakEntity<crate::Backplane>>, #[cfg(feature = "cef")] pub cef: Option<Entity<super::cef_page::CefPage>>, cef_starting: bool, #[cfg(feature = "cef")] cef_hub: tokio::sync::mpsc::Sender<crate::hub::Command>, #[cfg(feature = "cef")] cef_owner: String, #[cfg(feature = "cef")] cef_start_url: Option<String>, #[cfg(feature = "cef")] cef_tx: Option<async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>>, #[cfg(feature = "cef")] poller_rx: Option<std::sync::mpsc::Receiver<()>>, pub(super) bar: Bar, banner: String, pub light: bool, open_error: Option<String>, opening_since: Instant, image: Option<Arc<RenderImage>>, retired: Vec<Arc<RenderImage>>, pub status: String, stop: Arc<AtomicBool>, visible: Arc<AtomicBool>, wake: std::sync::mpsc::SyncSender<()>, hub_at: (String, String) }
 /// One GET with a bearer token over the client's own stream (plain or TLS, as the hub's address says): (status, body), the body at most `max` bytes.
 pub fn get_bytes(url: &str, token: &str, timeout: Duration, max: u64) -> Result<(u16, Vec<u8>), String> {
     // the address is the scheme and authority only: with the path in, `host_port` sees no port and dials "host:port/bots/x/screen.jpg:80" ("failed to lookup address information")
@@ -138,6 +126,8 @@ impl BrowserPage {
     /// for a thread's page: the host passes `BT.World.page`'s value), `token` the hub token (a Bearer header, never logged). The poller fetches only while
     /// `set_visible(true)`; mount the page with the tab and call `set_visible(false)` when another tab is shown.
     pub fn new(cx: &mut Context<Self>, base: String, owner: String, token: String, hub: tokio::sync::mpsc::Sender<crate::hub::Command>) -> Self {
+        let tools = cx.new(|cx| super::browser_tools::BrowserTools::new(cx, owner.clone(), hub.clone()));
+        cx.observe(&tools, |_,_,cx| cx.notify()).detach();
         let hub_tx = hub.clone(); let owner_bar = owner.clone(); let hub_at = (base.clone(), token.clone());
         let remote = is_remote_browser(&base, &owner);
         let stop = Arc::new(AtomicBool::new(false)); let visible = Arc::new(AtomicBool::new(false)); let vis = visible.clone(); // fetches only after set_visible(true)
@@ -150,8 +140,8 @@ impl BrowserPage {
             (None, false, String::new(), String::new(), true)
         } else { match super::cef_page::engine_port_ready() {
             Some(Ok(port)) => {
-                let o = owner.clone(); let h = hub.clone();
-                (Some(cx.new(move |cx| super::cef_page::CefPage::new(cx, o, h, port))), false, String::new(), String::new(), false)
+                let o = owner.clone(); let h = hub.clone(); let shelf = tools.clone();
+                (Some(cx.new(move |cx| super::cef_page::CefPage::new(cx, o, h, port, shelf))), false, String::new(), String::new(), false)
             }
             Some(Err(e)) => {
                 eprintln!("GPUI_LOG {{\"cef\":{}}}", serde_json::Value::String(e.clone()));
@@ -170,8 +160,8 @@ impl BrowserPage {
                         this.cef_starting = false;
                         match res {
                             Ok(port) => {
-                                let o = this.cef_owner.clone(); let h = this.cef_hub.clone();
-                                let page = cx.new(move |cx| super::cef_page::CefPage::new(cx, o, h, port));
+                                let o = this.cef_owner.clone(); let h = this.cef_hub.clone(); let shelf = this.tools.clone();
+                                let page = cx.new(move |cx| super::cef_page::CefPage::new(cx, o, h, port, shelf));
                                 let header_owner = this.header_owner.clone();
                                 let light = this.light;
                                 let start = this.cef_start_url.clone();
@@ -205,8 +195,8 @@ impl BrowserPage {
             }
             None => match super::cef_page::engine_port() {
                 Ok(port) => {
-                    let o = owner.clone(); let h = hub.clone();
-                    (Some(cx.new(move |cx| super::cef_page::CefPage::new(cx, o, h, port))), false, String::new(), String::new(), false)
+                    let o = owner.clone(); let h = hub.clone(); let shelf = tools.clone();
+                    (Some(cx.new(move |cx| super::cef_page::CefPage::new(cx, o, h, port, shelf))), false, String::new(), String::new(), false)
                 }
                 Err(e) => {
                     eprintln!("GPUI_LOG {{\"cef\":{}}}", serde_json::Value::String(e.clone()));
@@ -250,18 +240,10 @@ impl BrowserPage {
         #[cfg(not(feature = "cef"))]
         let banner = String::new();
         /* i18n-ok: the status is drawn through trs */ let status = if !cef_note2.is_empty() { cef_note2 } else { "Waiting for the first frame".to_string() };
-        BrowserPage { header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_tx, #[cfg(feature = "cef")] poller_rx, bar: Bar::new(cx, hub_tx, owner_bar, wake.clone()), banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, wake, hub_at }
+        BrowserPage { tools, header_owner: None, #[cfg(feature = "cef")] cef, cef_starting, #[cfg(feature = "cef")] cef_hub: hub, #[cfg(feature = "cef")] cef_owner: owner, #[cfg(feature = "cef")] cef_start_url: None, #[cfg(feature = "cef")] cef_tx, #[cfg(feature = "cef")] poller_rx, bar: Bar::new(cx, hub_tx, owner_bar, wake.clone()), banner, light: false, open_error: None, opening_since: Instant::now(), image: None, retired: Vec::new(), status, stop, visible, wake, hub_at }
     }
-    /// A download the person started on this page (the hub's `browser.download`): fetched from the hub and saved in Downloads under a name not taken
-    /// (as the embedded browser saves its own); the note line says where, or why not.
-    pub fn take_download(&mut self, id: &str, name: &str, error: &str, cx: &mut Context<Self>) {
-        /* i18n-ok: the banner is drawn through trs */ if !error.is_empty() || id.is_empty() { self.banner = format!("The download of {name} failed: {}", if error.is_empty() { "no file" } else { error }); cx.notify(); return }
-        let (base, token) = self.hub_at.clone(); let (id, name) = (id.to_string(), name.to_string());
-        /* i18n-ok: the banner is drawn through trs */ self.banner = format!("Downloading {name}…"); cx.notify();
-        cx.spawn(async move |this, cx| {
-            let said = cx.background_executor().spawn(async move { save_download(&base, &token, &id, &name, &super::downloads::downloads_folder()) }).await;
-            let _ = this.update(cx, |p, cx| { p.banner = said; cx.notify(); });
-        }).detach();
+    pub fn take_download(&mut self, event: &serde_json::Value, cx: &mut Context<Self>) {
+        self.tools.update(cx, |t,cx|t.receive(&self.hub_at.0,&self.hub_at.1,event,cx));
     }
     /// The helper's `tabs` event for this page (info `browser.tabs.<owner>`): the tab strip and the address of the active tab.
     /// The theme of the window: light or dark (both pages draw from its tokens).
@@ -427,7 +409,7 @@ impl Render for BrowserPage {
         };
         let light = self.light;
         let opening = size.is_none() && matches!(status.as_str(), "Opening the browser…" | "Waiting for the first frame") && open_message(&self.open_error, self.opening_since.elapsed()).is_none(); // i18n-ok: state comparison only, rendered via trs above
-        let bar = self.bar.render(self.header_owner.as_ref(), light, size, content, window, cx);
+        let bar = self.bar.render(&self.tools, self.header_owner.as_ref(), light, size, content, window, cx);
         let banner = (!self.banner.is_empty()).then(|| {
             let text = trs(&self.banner);
             div().id("browser-notice").absolute().left_2().right_2().bottom_2().occlude()
@@ -465,21 +447,21 @@ pub fn page_shortcut(key: &str, shift: bool) -> Option<serde_json::Value> {
 /// The normal browser chrome over the hub's frames: back, forward, reload, an address field, tabs (select, close, new) and the person's mouse, wheel and keys on the page.
 /// Everything goes to the hub as `bots.browser` (the toolbar commands and the person's input; the first one takes the page over from the agent, and "Hand back"
 /// returns it), the tabs come back as the helper's `tabs` event (info `browser.tabs.<owner>`).
-pub struct Bar { hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>, tabs: Vec<(String, String, String, bool)>, url: String, text: String, edit: bool, taken: bool, offline: bool, fresh: bool,
-    dragging: bool, last_drag: (u32, u32), last_drag_at: Option<Instant>,
+pub struct Bar { pub(super) hub: tokio::sync::mpsc::Sender<crate::hub::Command>, pub(super) owner: String, wake: std::sync::mpsc::SyncSender<()>, tabs: Vec<(String, String, String, bool)>, pub(super) url: String, text: String, edit: bool, taken: bool, offline: bool, fresh: bool,
+    pub(super) context:super::frame_menu::ContextState, dragging: bool, last_drag: (u32, u32), last_drag_at: Option<Instant>,
     focus: FocusHandle, bar_focus: FocusHandle, bounds: Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>, image: (f32, f32), sent_view: (u32, u32, u16), sent_at: Option<Instant> }
 impl Bar {
     fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>) -> Self {
-        Bar { hub, owner, wake, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, offline: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
+        Bar { context:Default::default(), hub, owner, wake, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, offline: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
     }
     fn rpc(&self, p: serde_json::Value) { self.rpc_tag(p, "browser"); }
     fn rpc_tag(&self, p: serde_json::Value, tag: &'static str) { let _ = self.hub.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(p), tag)); let _ = self.wake.try_send(()); }
-    fn toolbar(&mut self, command: &str, extra: serde_json::Value) {
+    pub(super) fn toolbar(&mut self, command: &str, extra: serde_json::Value) {
         if self.offline { return }
         let mut p = serde_json::json!({"bot": self.owner, "op": "toolbar", "command": command}); if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) { for (k, v) in e { o.insert(k.clone(), v.clone()); } }
         self.taken = true; self.rpc(p);
     }
-    fn input(&mut self, p: serde_json::Value) { if self.offline { return } if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } let mut p = p; p["bot"] = self.owner.clone().into(); self.rpc(p); }
+    pub(super) fn input(&mut self, p: serde_json::Value) { if self.offline { return } if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } let mut p = p; p["bot"] = self.owner.clone().into(); self.rpc(p); }
     pub fn set_tabs(&mut self, text: &str) {
         eprintln!("GPUI_LOG {{\"browser_tabs\":{}}}", serde_json::Value::String(text.chars().take(600).collect()));
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { self.tabs.clear(); return };
@@ -513,6 +495,7 @@ impl Bar {
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<BrowserPage>) {
         if self.offline { cx.stop_propagation(); return }
         let k = &e.keystroke; let m = &k.modifiers;
+        if k.key=="escape" && self.context.close() { cx.notify();cx.stop_propagation();return }
         if self.bar_focus.is_focused(window) {
             // the address is selected when the field is entered: the first thing typed replaces it
             if self.fresh && !matches!(k.key.as_str(), "enter" | "escape" | "left" | "right" | "tab") && !(m.control && k.key != "v" && k.key != "a") { self.text.clear(); self.fresh = false; }
@@ -550,7 +533,7 @@ impl Bar {
         if let Some(v) = page_input(&k.key, k.key_char.as_deref()) { self.input(v); }
         cx.stop_propagation();
     }
-    fn render(&mut self, owner: Option<&WeakEntity<crate::Backplane>>, light: bool, size: Option<(f32, f32)>, content: AnyElement, window: &mut Window, cx: &mut Context<BrowserPage>) -> AnyElement {
+    fn render(&mut self, tools: &Entity<super::browser_tools::BrowserTools>, owner: Option<&WeakEntity<crate::Backplane>>, light: bool, size: Option<(f32, f32)>, content: AnyElement, window: &mut Window, cx: &mut Context<BrowserPage>) -> AnyElement {
         if let Some(s) = size { self.image = s; }
         // the page fills its pane: when the pane's size or scale changed (and not more than ~3 times a second) the helper's page is given that size
         if let Some(b) = *self.bounds.lock().unwrap() {
@@ -567,7 +550,7 @@ impl Bar {
         let focused = self.bar_focus.is_focused(window); let bounds = self.bounds.clone();
         let tabs: Vec<chrome::TabView> = self.tabs.iter().map(|(id, title, url, on)| chrome::TabView { id: id.clone(), title: title.clone(), url: url.clone(), active: *on }).collect();
         let value = if focused && self.edit { self.text.clone() } else { self.url.clone() };
-        let (header, strip) = chrome::render(owner, &tabs, chrome::NavIn { light, value, focused, taken: self.taken && !self.offline, have: !self.tabs.is_empty() && !self.offline, loading: false, can_back: !self.offline, can_forward: !self.offline, bar_focus: &self.bar_focus }, window, cx,
+        let (header, strip) = chrome::render(tools, owner, &tabs, chrome::NavIn { light, value, focused, taken: self.taken && !self.offline, have: !self.tabs.is_empty() && !self.offline, loading: false, can_back: !self.offline, can_forward: !self.offline, bar_focus: &self.bar_focus }, window, cx,
             |this: &mut BrowserPage, a, w, cx| { this.bar.act(a, w); cx.notify(); }, |this, e, w, cx| { this.bar.key(e, w, cx); cx.notify(); });
         if crate::streamer::is_on() {
             return div().size_full().flex().flex_col().bg(c("bg")).child(header).child(strip)
@@ -588,7 +571,7 @@ impl Bar {
             .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, w, cx| {
                 w.focus(&this.bar.focus); this.bar.edit = false;
                 if let Some((x, y)) = this.bar.thousandths(e.position) {
-                    this.bar.input(serde_json::json!({"op": "click", "x": x, "y": y, "button": "right"}));
+                    this.show_context(e.position,x,y,cx);
                 }
                 cx.notify();
             }))
@@ -616,7 +599,7 @@ impl Bar {
             }))
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, _| { let dy = match e.delta { ScrollDelta::Pixels(p) => -f32::from(p.y), ScrollDelta::Lines(l) => -l.y * 40.0 }; let dx = match e.delta { ScrollDelta::Pixels(p) => -f32::from(p.x), ScrollDelta::Lines(l) => -l.x * 40.0 }; this.bar.input(serde_json::json!({"op": "scroll", "dx": dx, "dy": dy})); }))
             .key_context("Viewer").on_key_down(cx.listener(|this, e, w, cx| this.bar.key(e, w, cx)));
-        div().size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).child(crate::screens::viewer::main_body(view)).into_any_element()
+        div().size_full().flex().flex_col().bg(c("bg")).child(header).child(strip).child(tools.clone()).child(crate::screens::viewer::main_body(view)).children(self.context.render(light,window,cx)).into_any_element()
     }
 }
 
@@ -649,11 +632,18 @@ mod tests {
             let (st, body) = if req.contains("id=good") && req.contains("Bearer tok") { ("200 OK", "%PDF bytes") } else { ("404 Not Found", "no") };
             let _ = write!(s, "HTTP/1.1 {st}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()); });
         let d = crate::tmp::uncreated("hubdl");
-        let base = format!("http://127.0.0.1:{port}");
-        let said = super::save_download(&base, "tok", "good", "report.pdf", &d); assert!(said.starts_with("Saved report.pdf"), "{said}");
+        use crate::viewers::downloads::{fetch, Event, Source};
+        let source = Source { addr: format!("127.0.0.1:{port}"), tls: false, token: "tok".into() };
+        let save = |id: &str, name: &str| {
+            let mut last = None;
+            fetch(&source, &format!("/browser-download?id={id}"), &d, name, Default::default(), &Default::default(), |item| last = Some(item));
+            last.unwrap()
+        };
+        assert!(matches!(save("good","report.pdf"),Event::Done{path,..} if path == d.join("report.pdf")));
         assert_eq!(std::fs::read(d.join("report.pdf")).unwrap(), b"%PDF bytes");
-        let said = super::save_download(&base, "tok", "good", "report.pdf", &d); assert!(said.starts_with("Saved report (2).pdf"), "{said}");
-        let said = super::save_download(&base, "tok", "gone", "x.bin", &d); assert!(said.contains("404"), "{said}"); assert!(!d.join("x.bin").exists());
+        assert!(matches!(save("good","report.pdf"),Event::Done{path,..} if path == d.join("report (2).pdf")));
+        assert!(matches!(save("gone","x.bin"),Event::Failed{..}));
+        assert!(!d.join("x.bin").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test] fn keys_on_the_page_reach_it_as_typed_or_pressed() {

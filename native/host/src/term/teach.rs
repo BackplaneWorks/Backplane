@@ -6,7 +6,7 @@ use super::task::{self, Step, Task, Value};
 use serde_json::{json, Value as J};
 use std::collections::HashMap;
 
-pub const MAX_STEPS: usize = 400;
+pub const MAX_STEPS: usize = 200;
 pub const MAX_BOTS: usize = 1024;
 pub const LIMIT: u64 = 600;
 /// The most bytes the draft takes in an info value (Hub::set_info allows 64 KiB).
@@ -23,6 +23,27 @@ impl TeachBot {
     pub fn started(bot: &str, now: u64) -> TeachBot { TeachBot { bot: bot.into(), drive: "teach".into(), mode: "rec".into(), start: now, steps: vec![] } }
     /// Teach.add: a record event (or a note) joins the draft while recording, numbered from 1; a secret's step carries its label only.
     pub fn add(mut self, r: &J) -> TeachBot { if self.recording() && self.steps.len() < MAX_STEPS { let n = self.steps.len() as u64 + 1; self.steps.push(task::step_of_record(r, n)) } self }
+    /// A wait has an observable condition. A checkpoint requires an explicit answer on replay.
+    pub fn annotate(mut self, op: &str, n: u64, text: &str) -> Result<Self, String> {
+        if self.mode.is_empty() { return Err("Start teaching first".into()) }
+        if op == "edit" {
+            let st = self.steps.iter_mut().find(|s| s.n == n).ok_or("No such step")?;
+            if text.is_empty() && matches!(st.act.as_str(), "check" | "wait" | "note") { return Err("Enter a note".into()) }
+            st.note = text.into();
+            if st.act == "wait" { st.wait_text = text.into(); }
+        } else {
+            if text.is_empty() { return Err("Enter a note or condition".into()) }
+            if self.steps.len() >= MAX_STEPS { return Err("The task has reached 200 steps".into()) }
+            let mut st = task::step_of_record(&note(text), self.steps.len() as u64 + 1);
+            match op {
+                "wait" => { st.act = "wait".into(); st.wait_text = text.into(); }
+                "checkpoint" => { st.act = "check".into(); st.risk = "confirm".into(); }
+                _ => {}
+            }
+            self.steps.push(st);
+        }
+        Ok(self)
+    }
     /// Teach.stop: recording off, the draft kept for review.
     pub fn stop(mut self) -> TeachBot { if self.recording() { self.mode = "review".into() } self }
     /// Teach.takeover: the person takes the browser (not while teaching: they have it).
@@ -89,7 +110,7 @@ pub fn build(b: &TeachBot, name: &str, description: &str, marks_json: &[J], now:
 }
 /// The message that wakes the bot after a task was saved from a recording.
 pub fn taught(name: &str, t: &Task) -> String {
-    format!("[taught: {name}] The person just showed you this task in your browser. Learn it from the recording: read it with task_get, improve the description and notes, mark decision points, and save it with task_save. Steps: {}", t.steps.iter().map(line).collect::<Vec<_>>().join("; "))
+    format!("[taught: {name}] The person just showed you this task in your browser. Learn it from the recording: read it with task_get, improve the description and notes, mark decision points, and save it with task_save. On replay, use task_pause with risky=true for check steps, wait for the specified text for waits, and verify downloads without repeating their initiating click. Steps: {}", t.steps.iter().map(line).collect::<Vec<_>>().join("; "))
 }
 pub fn run_msg(slug: &str, params: &str) -> String { format!("[task: {slug}] Run the task skill {slug} with {params}.") }
 /// The message that wakes the owning thread or bot when the person clicks "Hand back" in the browser.
@@ -248,4 +269,25 @@ mod tests {
             "I handed the browser back to you. Current page: Blank. Please continue."
         );
     }
+}
+
+/// The driver already serves these operations. Advertise the replay and refinement
+/// tools in a thread with saved tasks, without exposing deletion as a side effect.
+pub fn replay_tools() -> Vec<J> {
+    let text = json!({"type":"string"});
+    let flag = json!({"type":"boolean"});
+    let index = json!({"type":"integer","minimum":1});
+    let list = json!({"type":"array","items":{"type":"object"}});
+    let tool = |name: &str, description: &str, properties: J, required: &[&str]| {
+        json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required}})
+    };
+    vec![
+        tool("task_list", "List the browser tasks taught here.", json!({}), &[]),
+        tool("task_get", "Read a saved browser task by slug.", json!({"slug":text}), &["slug"]),
+        tool("task_save", "Refine a saved browser task. Preserve secret placeholders, checkpoints and risks.", json!({"slug":text,"name":text,"description":text,"start":text,"params":list,"steps":list}), &["slug"]),
+        tool("task_run", "Get the filled browser plan. Use preview tools to perform it. Wait for wait.text, verify download steps, use task_pause for logins, secrets and checks. Require explicit confirmation before every risky action.", json!({"slug":text,"params":{"type":"object"}}), &["slug"]),
+        tool("task_step", "Log a browser task step. Avoid screenshots of secrets.", json!({"run":text,"n":index,"ok":flag,"note":text,"shot":flag}), &["run","n"]),
+        tool("task_pause", "Wait for the person. For a checkpoint or risky action set risky=true and proceed only on confirm.", json!({"run":text,"n":index,"kind":text,"question":text,"risky":flag}), &["run","n","question","risky"]),
+        tool("task_end", "Finish a browser task run.", json!({"run":text,"status":text,"summary":text}), &["run","status"]),
+    ]
 }

@@ -12,7 +12,10 @@
 //! plus the input methods the gpui page calls (mouse, wheel, key, text, IME, focus, resize, navigation).
 use cef::{rc::Rc as _, *};
 pub use cef::{CefStringList, ImplFileDialogCallback, KeyEvent};
-use super::downloads::{bring_to_downloads, safe_name, unique_path};
+use super::downloads::{self, safe_name};
+use super::browser_tools::{Control, Phase, Transfer};
+#[path = "cef_menu.rs"] mod menu;
+pub use menu::{Popup, Request};
 use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering}, Arc, Mutex, OnceLock}};
 
 /// The CEF version the `cef` crate in Cargo.toml was generated for; the runtime directory is `<cache>/backplane/cef-runtime/<VERSION>`.
@@ -23,7 +26,9 @@ pub enum Cur { Default, Hand, IBeam, Cross, Wait, Help, Move, ResizeH, ResizeV, 
 
 pub struct Frame { pub w: u32, pub h: u32, pub bgra: Vec<u8> }
 #[derive(Default)]
-pub struct State { pub frame: Option<Frame>, pub fresh: bool, pub got_focus_seq: u64, pub click_seq: u64, pub key_seq: u64, pub keys: Vec<(String, KeyEvent)>, pub took_focus_seq: u64, pub url: String, pub title: String, pub loading: bool, pub back: bool, pub forward: bool, pub popups: Vec<String>, pub popup_tabs: Vec<Arc<Tab>>, pub dialogs: Vec<Dialog>, pub download: String, pub closed: bool, pub load_error: String }
+pub struct State { pub frame: Option<Frame>, pub fresh: bool, pub got_focus_seq: u64, pub click_seq: u64, pub key_seq: u64, pub keys: Vec<(String, KeyEvent)>, pub took_focus_seq: u64, pub url: String, pub title: String, pub loading: bool, pub back: bool, pub forward: bool, pub popups: Vec<String>, pub popup_tabs: Vec<Arc<Tab>>, pub dialogs: Vec<Dialog>, pub requests: Vec<Request>, pub transfers: Vec<Update>,
+    destinations: Vec<(String, PathBuf, std::time::Instant)>,
+    staging: std::collections::HashMap<u32, (PathBuf,String)>, pub closed: bool, pub load_error: String }
 /// A file dialog CEF asked for (OSR has none of its own): the page shows gpui's picker and answers through `cb`.
 pub struct Dialog { pub save: bool, pub multiple: bool, pub folder: bool, pub title: String, pub cb: FileDialogCallback }
 unsafe impl Send for Dialog {}
@@ -152,31 +157,79 @@ wrap_dialog_handler! {
         }
     }
 }
+// Only CEF data crosses the callback boundary. The GPUI action is created on the main thread.
+pub struct Update {
+    id: u32, name: String, url: String, got: u64, total: u64, speed: u64,
+    phase: Phase, callback: Option<DownloadItemCallback>,
+}
+impl Update {
+    pub fn into_transfer(self) -> Transfer {
+        let control = self.callback.map(|cb| std::rc::Rc::new(move |action| match action {
+            Control::Pause => cb.pause(), Control::Resume => cb.resume(), Control::Cancel => cb.cancel(),
+        }) as std::rc::Rc<dyn Fn(Control)>);
+        Transfer { key: format!("cef-{}",self.id), name:self.name, url:self.url, got:self.got,
+            total:self.total, speed:self.speed, phase:self.phase, control }
+    }
+}
 wrap_download_handler! {
     struct DownloadH { tab: Arc<Tab> }
     impl DownloadHandler {
-        // the trait's default answers no, which silently blocks every download
-        fn can_download(&self, _b: Option<&mut Browser>, _url: Option<&CefString>, _method: Option<&CefString>) -> ::std::os::raw::c_int { eprintln!("GPUI_LOG {{\"cef_can_download\":{}}}", serde_json::Value::String(s(_url))); true as _ }
-        fn on_before_download(&self, _b: Option<&mut Browser>, _item: Option<&mut DownloadItem>, name: Option<&CefString>, cb: Option<&mut BeforeDownloadCallback>) -> ::std::os::raw::c_int {
-            // no dialog: the file goes to the person's Downloads folder (never over a file), the page says so when it is done
-            let dir = std::env::var_os("XDG_DOWNLOAD_DIR").map(PathBuf::from).or_else(|| crate::plat::user_home().map(|h| h.join("Downloads"))).unwrap_or_else(std::env::temp_dir);
-            let _ = std::fs::create_dir_all(&dir);
-            let path = unique_path(&dir, &safe_name(&s(name)));
-            eprintln!("GPUI_LOG {{\"cef_download\":{}}}", serde_json::Value::String(path.to_string_lossy().into_owned()));
-            if let Some(cb) = cb { cb.cont(Some(&CefString::from(path.to_string_lossy().as_ref())), false as _); }
-            /* i18n-ok: drawn through trs (cef_page) */ self.tab.st.lock().unwrap().download = format!("Downloading {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()); let _ = self.tab.wake.try_send(()); true as _
+        fn can_download(&self, _b: Option<&mut Browser>, _url: Option<&CefString>, _method: Option<&CefString>) -> i32 { 1 }
+        fn on_before_download(&self, _b: Option<&mut Browser>, item: Option<&mut DownloadItem>, name: Option<&CefString>, cb: Option<&mut BeforeDownloadCallback>) -> i32 {
+            let (Some(item), Some(cb)) = (item, cb) else { return 0 };
+            let dir = downloads::downloads_folder();
+            let name = safe_name(&s(name));
+            // A distinct staging path for each transfer, even for concurrent identical suggestions.
+            match std::fs::create_dir_all(&dir).and_then(|_| downloads::part_path(&dir,&name)) {
+                Ok(path) => {
+                    self.tab.st.lock().unwrap().staging.insert(item.id(), (path.clone(), name));
+                    cb.cont(Some(&CefString::from(path.to_string_lossy().as_ref())),0);
+                }
+                Err(e) => {
+                    self.tab.st.lock().unwrap().requests.push(Request::Error(e.to_string()));
+                    let _ = self.tab.wake.try_send(());
+                }
+            }
+            1
         }
-        fn on_download_updated(&self, _b: Option<&mut Browser>, item: Option<&mut DownloadItem>, _cb: Option<&mut DownloadItemCallback>) {
+        fn on_download_updated(&self, _b: Option<&mut Browser>, item: Option<&mut DownloadItem>, cb: Option<&mut DownloadItemCallback>) {
             let Some(item) = item else { return };
+            let id = item.id();
             let full = PathBuf::from(CefString::from(&item.full_path()).to_string());
-            let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            // with the hub's browser helper attached (DevTools), the engine names and places the file itself and `on_before_download` is never asked: a finished file that is not
-            // in the person's Downloads folder is brought there, under its own name
-            if item.is_complete() == 1 && !full.exists() { return } // already brought to Downloads by an earlier callback
-            let full = if item.is_complete() == 1 { bring_to_downloads(&full, &CefString::from(&item.suggested_file_name()).to_string()) } else { full };
-            let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
-            /* i18n-ok: drawn through trs (cef_page) */ let msg = if item.is_complete() == 1 { format!("Downloaded {name} to {}", full.parent().map(|p| p.display().to_string()).unwrap_or_default()) } else if item.is_canceled() == 1 || item.is_interrupted() == 1 { format!("Download of {name} stopped") } else { format!("Downloading {name} {}%", item.percent_complete().max(0)) };
-            self.tab.st.lock().unwrap().download = msg; let _ = self.tab.wake.try_send(());
+            let url = CefString::from(&item.original_url()).to_string();
+            let suggested = CefString::from(&item.suggested_file_name()).to_string();
+            let mut name = safe_name(&suggested);
+            let complete = item.is_complete()!=0;
+            let stopped = item.is_canceled()!=0 || item.is_interrupted()!=0;
+            let mut target = None;
+            if complete || stopped {
+                let mut st = self.tab.st.lock().unwrap();
+                if let Some((part, original)) = st.staging.remove(&id) {
+                    name = original;
+                    if stopped || part!=full { let _=std::fs::remove_file(part); }
+                }
+                if let Some(i)=st.destinations.iter().position(|(u,_,at)|u==&url && at.elapsed().as_secs()<120) {
+                    target=Some(st.destinations.remove(i).1);
+                }
+            }
+            let phase = if complete {
+                // Attached CDP can bypass on_before_download and supply a GUID in its own directory.
+                if !full.is_file() { return }
+                let dir = target.as_deref().and_then(Path::parent).map(Path::to_owned).unwrap_or_else(downloads::downloads_folder);
+                if let Some(file) = target.as_deref().and_then(Path::file_name) { name=safe_name(&file.to_string_lossy()); }
+                match downloads::publish(&full,&dir,&name) {
+                    Ok(path)=>Phase::Saved(path), Err(e)=>Phase::Failed(e.to_string()),
+                }
+            } else if item.is_canceled()!=0 { Phase::Canceled }
+            else if stopped { Phase::Failed(crate::i18n::trs("Download interrupted")) }
+            else if item.is_paused()!=0 { Phase::Paused } else { Phase::Running };
+            let update=Update { id,name,url,got:item.received_bytes().max(0) as u64,total:item.total_bytes().max(0) as u64,
+                speed:item.current_speed().max(0) as u64,phase,callback:cb.cloned() };
+            let mut st=self.tab.st.lock().unwrap();
+            st.transfers.retain(|u|u.id!=id);
+            st.transfers.push(update);
+            drop(st);
+            let _=self.tab.wake.try_send(());
         }
     }
 }
@@ -244,8 +297,9 @@ wrap_keyboard_handler! {
     }
 }
 wrap_client! {
-    struct ClientH { render: RenderHandler, display: DisplayHandler, load: LoadHandler, life: LifeSpanHandler, dialog: DialogHandler, download: DownloadHandler, focus: FocusHandler, keyboard: KeyboardHandler }
+    struct ClientH { menu: ContextMenuHandler, render: RenderHandler, display: DisplayHandler, load: LoadHandler, life: LifeSpanHandler, dialog: DialogHandler, download: DownloadHandler, focus: FocusHandler, keyboard: KeyboardHandler }
     impl Client {
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.menu.clone()) }
         fn focus_handler(&self) -> Option<FocusHandler> { Some(self.focus.clone()) }
         fn keyboard_handler(&self) -> Option<KeyboardHandler> { Some(self.keyboard.clone()) }
         fn render_handler(&self) -> Option<RenderHandler> { Some(self.render.clone()) }
@@ -257,7 +311,7 @@ wrap_client! {
     }
 }
 type Frame_ = cef::Frame;
-fn client_for(tab: &Arc<Tab>) -> Client { ClientH::new(RenderH::new(tab.clone()), DisplayH::new(tab.clone()), LoadH::new(tab.clone()), LifeH::new(tab.clone()), DialogH::new(tab.clone()), DownloadH::new(tab.clone()), FocusH::new(tab.clone()), KeyH::new(tab.clone())) }
+fn client_for(tab: &Arc<Tab>) -> Client { ClientH::new(menu::MenuH::new(tab.clone()), RenderH::new(tab.clone()), DisplayH::new(tab.clone()), LoadH::new(tab.clone()), LifeH::new(tab.clone()), DialogH::new(tab.clone()), DownloadH::new(tab.clone()), FocusH::new(tab.clone()), KeyH::new(tab.clone())) }
 
 /// The gpui keystroke (`ctrl-shift-l`) for a key Chromium got, when the client is to see it first: a chord with Control, Alt or Command, or an F key,
 /// except the editing chords a page needs (copy, cut, paste, select all, undo, redo, and moving or deleting by word or line). None: the page's alone.

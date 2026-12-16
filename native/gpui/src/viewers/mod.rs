@@ -4,6 +4,9 @@
 pub mod ae_theme;
 pub mod boards;
 pub mod browser;
+pub mod browser_tools;
+pub mod browser_menu;
+mod frame_menu;
 pub mod chrome;
 pub mod cef_focus;
 #[cfg(feature = "cef")]

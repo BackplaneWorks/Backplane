@@ -228,6 +228,9 @@ impl Backplane {
                 self.connection_status("Connected".into()); // i18n-ok: protocol status translated by trs when drawn
             },
             Event::Plot(b)=>self.plot_received(b,cx),
+            Event::Answer(id,reply) if id>>48==0x6272=>{
+                if let Some((_,page))=&self.screens.browser { page.update(cx,|p,cx|p.context_answer(id,&reply,cx)); }
+            },
             Event::Answer(id,reply) if id==screens::unsent::TAG=>{let ok=reply["ok"]==true;let why=if ok {String::new()} else {hub::rpc_error(&reply)};if let Some(done)=self.screens.unsent.answered_out_item(ok,&why){if ok {let open=self.data["thread"]["id"].as_str().unwrap_or("");if screens::unsent::thread_matches(&done.thread,open)&&!self.data["thread"]["entries"].as_array().is_some_and(|rows|rows.iter().any(|r|r["id"].as_str()==Some(done.msg.as_str()))){self.echo_sent_msg(&done.text,Some(&done.msg));}self.voice_sent(cx);}}self.send_unsent();self.sync_unsent_bubbles();cx.notify();},
             Event::HubOffer(text)=>screens::hubpick::offered(self,&text,cx),
             Event::KicadEditor(digest,text)=>self.kicad_info(digest,&text,cx),
@@ -326,6 +329,9 @@ impl Backplane {
             Event::Rpc("msg-delete",ok,why)=>{screens::msgdel::replied(&mut self.screens.delete_ask,&mut self.error,ok,&why);
                 if let Some(screens::msgdel::Target::Message{thread,id})=self.screens.delete_sent.take() {if ok&&thread==self.selected {self.drop_row(&id,cx);}}
                 cx.notify();},
+            Event::Rpc("browser-teach",ok,why)=>if !ok {
+                if let Some((_,page))=&self.screens.browser { page.read(cx).tools.clone().update(cx,|t,cx|t.error(why,cx)); }
+            },
             Event::Rpc("mgmt",ok,why)=>{self.screens.mgmt.error=if ok{String::new()}else{why};cx.notify();},
             Event::Rpc("models-fav",ok,why)=>self.picker_fav_replied(ok,&why,cx),
             Event::Rpc("models-fav-migrate",ok,why)=>self.picker_fav_migrate_replied(ok,&why,cx),
@@ -334,7 +340,19 @@ impl Backplane {
             Event::Refs(r)=>{ if r.get("resolved").is_some() { screens::histbar::resolved(self,&r,cx); } else { self.screens.plots[0].hist.refs=screens::plot::refs_of(&r); } cx.notify(); }
             Event::Steps(r)=>{ self.screens.plots[0].hist.steps=screens::histbar::steps_of(&r); screens::histbar::arrived(self); cx.notify(); }
             Event::Sheets(rows,refs)=>{ self.screens.plot.sheets=screens::plot::sheet_rows(&rows); self.screens.plot.sheet_refs=screens::plot::sheet_refs(&refs); cx.notify(); }
-            Event::BrowserDownload(owner,id,name,error)=>{if let Some((o,page))=&self.screens.browser {if *o==owner {let page=page.clone();page.update(cx,|p,cx|p.take_download(&id,&name,&error,cx));}}},
+            Event::BrowserDownload(event)=>{
+                if let Some((_,page))=self.screens.browser.iter().chain(&self.screens.browser_kept).find(|(o,_)| event["bot"]==*o) {
+                    page.update(cx,|p,cx|p.take_download(&event,cx));
+                }
+            },
+            Event::BrowserTeach(owner,draft,text)=>{
+                let key=(owner.clone(),draft);
+                if text.is_empty(){ self.screens.browser_teach.remove(&key); }
+                else if self.screens.browser_teach.len()<512 || self.screens.browser_teach.contains_key(&key) { self.screens.browser_teach.insert(key,text.clone()); }
+                if let Some((_,page))=self.screens.browser.iter().chain(&self.screens.browser_kept).find(|(o,_)| *o==owner) {
+                    page.read(cx).tools.clone().update(cx,|t,cx|t.info(draft,&text,cx));
+                }
+            },
             Event::BrowserTabs(owner,text)=>{
                 if text.is_empty() { self.screens.browser_tabs.remove(&owner); }
                 else if self.screens.browser_tabs.contains_key(&owner) || self.screens.browser_tabs.len() < 256 { self.screens.browser_tabs.insert(owner.clone(), text.clone()); }

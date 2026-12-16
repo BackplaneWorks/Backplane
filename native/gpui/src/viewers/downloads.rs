@@ -13,16 +13,6 @@ pub fn downloads_folder() -> PathBuf {
         .or_else(|| std::env::var_os("XDG_DOWNLOAD_DIR").map(PathBuf::from))
         .or_else(|| crate::plat::user_home().map(|h| h.join("Downloads"))).unwrap_or_else(std::env::temp_dir) // Windows: %USERPROFILE%\Downloads (no HOME there)
 }
-/// A finished download at `file` (named by the engine, e.g. a guid in a temp folder) moved into the Downloads folder as `suggested`; the file already there, or a failure, leaves `file` as it was.
-#[cfg_attr(not(feature = "cef"), allow(dead_code))]
-pub fn bring_to_downloads(file: &Path, suggested: &str) -> PathBuf { bring_to(&downloads_folder(), file, suggested) }
-#[cfg_attr(not(feature = "cef"), allow(dead_code))]
-fn bring_to(dir: &Path, file: &Path, suggested: &str) -> PathBuf {
-    if file.parent() == Some(dir) || suggested.trim().is_empty() || !file.is_file() { return file.to_path_buf() }
-    let _ = std::fs::create_dir_all(dir);
-    let to = unique_path(dir, &safe_name(suggested));
-    if std::fs::rename(file, &to).is_ok() || std::fs::copy(file, &to).is_ok() { to } else { file.to_path_buf() }
-}
 /// A file name from the hub or a message made safe to create in one folder on every system: no separator, drive (`D:x`), stream (`a:x`),
 /// wildcard or control character, not a device name of Windows (`NUL`, `COM1.txt`), not `.`/`..`, at most 200 bytes.
 pub fn safe_name(n: &str) -> String {
@@ -280,10 +270,10 @@ mod tests {
         let d = crate::tmp::uncreated("dl-bring");
         let (tmp, dl) = (d.join("artifacts"), d.join("Downloads")); std::fs::create_dir_all(&tmp).unwrap();
         let f = tmp.join("461feba6-guid"); std::fs::write(&f, "bytes").unwrap();
-        let to = bring_to(&dl, &f, "report.txt"); assert_eq!(to, dl.join("report.txt")); assert_eq!(std::fs::read_to_string(&to).unwrap(), "bytes"); assert!(!f.exists());
-        let g = tmp.join("second-guid"); std::fs::write(&g, "again").unwrap(); let to2 = bring_to(&dl, &g, "report.txt"); assert_eq!(to2, dl.join("report (2).txt"), "never over a file");
-        assert_eq!(bring_to(&dl, &to, "report.txt"), to, "a file already in Downloads stays");
-        assert_eq!(bring_to(&dl, &tmp.join("nothing"), "x.txt"), tmp.join("nothing"), "a missing file is left alone");
+        let to = publish(&f, &dl, "report.txt").unwrap(); assert_eq!(to, dl.join("report.txt")); assert_eq!(std::fs::read_to_string(&to).unwrap(), "bytes"); assert!(!f.exists());
+        let g = tmp.join("second-guid"); std::fs::write(&g, "again").unwrap(); let to2 = publish(&g, &dl, "report.txt").unwrap(); assert_eq!(to2, dl.join("report (2).txt"), "never over a file");
+        assert_eq!(publish(&to, &dl, "report.txt").unwrap(), to, "a file already in Downloads stays");
+        assert!(publish(&tmp.join("nothing"), &dl, "x.txt").is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test] fn the_rest_of_a_file_is_asked_for_only_with_its_tag() {
@@ -390,5 +380,23 @@ mod tests {
         h.join().unwrap();
         assert!(matches!(events.last(), Some(Event::Failed { part: None, why, .. }) if why == "that file is not shared"), "the hub's reason: {events:?}");
         assert!(!d.join("x.env").exists());
+    }
+}
+
+/// Publish a completed Chromium file without replacing another transfer. CDP may
+/// have staged the bytes on a different volume from the chosen destination.
+#[cfg(any(feature="cef",test))]
+pub fn publish(file:&Path,dir:&Path,name:&str)->std::io::Result<PathBuf>{
+    std::fs::create_dir_all(dir)?;
+    if dir.join(name)==file { return Ok(file.to_owned()); }
+    match finish(file,dir,name) {
+        Ok(path)=>Ok(path),
+        Err(e) if e.kind()==std::io::ErrorKind::CrossesDevices=>{
+            let part=part_path(dir,name)?;
+            let result=std::fs::copy(file,&part).and_then(|_|finish(&part,dir,name));
+            if result.is_ok(){let _=std::fs::remove_file(file);}else{let _=std::fs::remove_file(part);}
+            result
+        }
+        Err(e)=>Err(e),
     }
 }
