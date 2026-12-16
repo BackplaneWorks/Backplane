@@ -81,12 +81,29 @@ pub fn typed_answer(ask: &Ask, text: &str) -> Option<Command> {
     if prefix.is_empty() { None } else { Some(answer(&format!("{prefix}{t}"))) }
 }
 
+// A wrapping flex row breaks between buttons, but can measure a single
+// choice at its full text width. Give each question option its own line.
+fn question_options() -> Div { div().w_full().min_w_0().flex().flex_col().gap_2() }
+
+fn question_row<T: Styled>(button: T) -> T {
+    button.w_full().min_w_0().whitespace_normal()
+}
+
+fn pill_frame(has_desc: bool) -> Div {
+    let d = div().px_3().border_1();
+    if has_desc { d.flex().flex_col().gap(px(2.)).py_2() } else { d.py_1() }
+}
+
+fn pill_line() -> Div { div().w_full().min_w_0() }
+fn toggle_row() -> Div { pill_line().flex().items_center().gap_2() }
+fn toggle_words() -> Div { div().flex_auto().min_w_0() }
+
 fn pill(cx: &mut Context<Backplane>, light: bool, key: String, rect: String, b: &Button, quiet: bool, multi: bool) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
     let value = b.value.clone();
     let is_toggle = (multi || b.check) && b.value.contains("|toggle:");
     let has_desc = !b.description.is_empty();
-    let d = with_rect(div().id(SharedString::from(key)), || rect).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
+    let d = with_rect(pill_frame(has_desc).id(SharedString::from(key)), || rect).text_size(crate::scale::tpx(12.)).cursor_pointer();
     let d = if b.primary {
         d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).hover(|s| s.opacity(0.9))
     } else if b.selected {
@@ -101,14 +118,13 @@ fn pill(cx: &mut Context<Backplane>, light: bool, key: String, rect: String, b: 
         let tick = crate::scale::tpx(13.);
         let bx = div().flex_none().w(tick).h(tick).border_1().flex().items_center().justify_center().text_size(crate::scale::tpx(10.)).line_height(tick);
         let bx = if b.selected { bx.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).child("\u{2713}") } else { bx.bg(c("view")).border_color(c("input")) };
-        div().flex().items_center().gap_2().child(bx).child(trs(&b.label)).into_any_element()
+        toggle_row().child(bx).child(toggle_words().child(trs(&b.label))).into_any_element()
     } else {
         trs(&b.label).into_any_element()
     };
     let d = if has_desc {
-        d.flex().flex_col().gap(px(2.)).py_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(label_text))
-            .child(div().text_size(crate::scale::tpx(11.)).text_color(if b.primary { c("on-accent") } else { c("dim") }).child(b.description.clone()))
+        d.child(pill_line().font_weight(FontWeight::SEMIBOLD).child(label_text))
+            .child(pill_line().text_size(crate::scale::tpx(11.)).text_color(if b.primary { c("on-accent") } else { c("dim") }).child(b.description.clone()))
     } else {
         d.child(label_text)
     };
@@ -267,6 +283,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     } else if let Some(detail) = detail_text {
         col = col.child(div().id(SharedString::from(format!("ask-{i}-detail"))).max_h(px(300.)).overflow_y_scroll().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(detail));
     }
+    let question = ask.kind == "input" && !ask.needs;
     let mut chip_els: Vec<AnyElement> = Vec::new();
     let mut longer_menu_el: Option<AnyElement> = None;
     if ask.kind == "approval" {
@@ -431,10 +448,14 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
             .buttons
             .iter()
             .enumerate()
-            .map(|(j, b)| pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, false, ask.multi).into_any_element())
+            .map(|(j, b)| {
+                pill(cx, light, format!("ask-{i}-b{j}"), format!("ask:{i}:{j}"), b, false, ask.multi)
+                    .when(question, question_row).into_any_element()
+            })
             .collect();
     }
-    let chips = div().flex().flex_wrap().gap_2().children(chip_els);
+    let chips = if question { question_options() } else { div().flex().flex_wrap().gap_2() };
+    let chips = chips.children(chip_els);
     if let (true, Some(input)) = ((ask.needs || ask.inline_input) && !ask.pre.is_empty(), input) {
         let id = ask.id.clone();
         let boxed = div().flex().gap_2().items_center()
@@ -638,7 +659,7 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
         let body = if collapsed {
             div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(if a.has_proposal {crate::i18n::trs("Suggested settings")} else {a.head.clone()}).into_any_element()
         } else { card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str())) };
-        cards.push(div().w_full().flex().items_start().child(div().min_w_0().flex_1().child(body)).child(toggle).into_any_element());
+        cards.push(div().w_full().flex_none().flex().items_start().child(div().min_w_0().flex_1().child(body)).child(toggle).into_any_element());
     }
     if let Some(msg) = notice.filter(|_| !show_stale) {
         let c = |n: &str| theme::color(light, n);
@@ -702,6 +723,66 @@ mod tests {
     use core::prelude::v1::test; // gpui::* also exports a `test` macro
     fn std_ask() -> Value { serde_json::from_str(r#"[{"id":"a1","kind":"permission","head":"Run Bash?","detail":"ls -la","blocks":[],
         "buttons":[{"label":"Allow","value":"a1|accept","primary":true},{"label":"Session","value":"a1|session","primary":false},{"label":"Deny","value":"a1|decline","primary":false}]}]"#).unwrap() }
+    #[test]
+    fn long_options_wrap_inside_the_card() {
+        fn node(tag: &str, mut el: impl Styled, children: Vec<TestLayoutNode>) -> TestLayoutNode {
+            let mut style = Style::default();
+            style.refine(el.style());
+            TestLayoutNode::Container { tag: Some(tag.into()), style, children }
+        }
+
+        // Like GPUI TextLayout, only wrap when given a definite width. Intrinsic
+        // measurements see the entire string, even when it contains spaces.
+        fn text(tag: &str, value: &str) -> TestLayoutNode {
+            let natural = value.chars().count() as f32 * 7.;
+            TestLayoutNode::Leaf {
+                tag: Some(tag.into()),
+                style: Style::default(),
+                measure: Box::new(move |known, available| {
+                    let width = known.width.or(match available.width {
+                        AvailableSpace::Definite(w) => Some(w),
+                        _ => None,
+                    }).unwrap_or(px(natural));
+                    let used = f32::from(width).clamp(1., natural);
+                    size(px(used), px(18. * (natural / used).ceil()))
+                }),
+            }
+        }
+
+        for width in [220., 360., 868.] {
+            let described = node("option", question_row(pill_frame(true)), vec![
+                node("title", pill_line(), vec![text("label", &"Wait for both changes ".repeat(10))]),
+                node("detail", pill_line(), vec![text("description", &"a".repeat(300))]),
+            ]);
+            let plain = node("plain", question_row(pill_frame(false)), vec![text("plain-label", &"x".repeat(180))]);
+            let toggle = node("toggle", question_row(pill_frame(false)), vec![
+                node("row", toggle_row(), vec![
+                    node("tick", div().flex_none().size(px(13.)), vec![]),
+                    node("words", toggle_words(), vec![text("toggle-label", &"Select this build ".repeat(12))]),
+                ]),
+            ]);
+            let later = node("later", question_row(pill_frame(false)), vec![text("later-label", "Later")]);
+            let submit = node("submit", question_row(pill_frame(false)), vec![text("submit-label", "Submit")]);
+            let options = node("options", question_options(), vec![described, plain, toggle, later, submit]);
+            let card = node("card", div().w(px(width)).p_3().flex().flex_col(), vec![options]);
+            let (_, layout) = compute_test_layout(card, size(px(width).into(), AvailableSpace::MinContent), px(16.));
+            for (name, button) in [("label", "option"), ("description", "option"), ("plain-label", "plain"), ("toggle-label", "toggle")] {
+                let b = layout[button].bounds;
+                let t = layout[name].bounds;
+                assert!(b.left() >= px(12.) && b.right() <= px(width - 12.), "{button} at {width}: {b:?}");
+                assert!(t.left() > b.left() && t.right() < b.right() && t.bottom() < b.bottom(), "{name}: {t:?} in {b:?}");
+                assert!(t.size.height > px(18.), "{name} did not wrap at {width}");
+            }
+            assert!(layout["description"].bounds.top() > layout["label"].bounds.bottom());
+            assert!(layout["toggle-label"].bounds.left() > layout["tick"].bounds.right());
+            // A short choice following a long one should stay legible on one line.
+            assert_eq!(layout["later-label"].bounds.size.height, px(18.));
+            assert_eq!(layout["submit-label"].bounds.size.height, px(18.));
+            assert!(layout["later"].bounds.bottom() < layout["submit"].bounds.top());
+            assert!(layout["submit"].bounds.bottom() <= layout["card"].bounds.bottom());
+        }
+    }
+
     #[test] fn buy_it_list_items_are_checkboxes_without_their_text_marks() {
         let a = parse(&serde_json::from_str(r#"[{"id":"p","kind":"input","needs":true,"pick":true,"buttons":[{"label":"\u2713 Main board","value":"p|toggle:0","primary":false,"on":true},{"label":"\u2717 Enclosure","value":"p|toggle:1","primary":false,"on":false},{"label":"Continue","value":"p|go","primary":true}]}]"#).unwrap());
         let b = &a[0].buttons;
