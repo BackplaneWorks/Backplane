@@ -6,9 +6,10 @@ d=$(mktemp -d "$BP_TMP/cargo-hub.XXXXXX")
 trap 'rm -rf "$d"' EXIT
 mkdir -p "$d"/{bin,native/host,native/gpui}
 export BQ_HELD=1 NO_SCCACHE=1 PATH=$d/bin:$PATH LOG=$d/log CARGO_TARGET_DIR=$d/target BPT_BASE=$d/temp
-unset BP_BOAT_IDX BP_TEST_REPORT_COMPILER
+unset BP_BOAT_IDX BP_TEST_REPORT_COMPILER BUILD_SLOTS BQ_MAX_JOBS
 cat > "$d/bin/cargo" <<'SH'
 #!/bin/bash
+[ -z "${CHECK_JOBS:-}" ] || [ "$3" = "$CHECK_JOBS" ] || exit 45
 echo "$*" | sed -E 's/ -j [0-9]+ / /' >> "$LOG"
 case " $* " in *" --no-run "*) exit "${PRE_RC:-0}";; esac
 exit "${RUN_RC:-0}"
@@ -18,6 +19,15 @@ cd "$d/native/host"
 q=$root/scripts/cargo-q
 "$q" test --locked --offline -- --skip example
 printf '%s\n' 'test --locked --offline --no-run --bin backplane-hub' 'test --locked --offline -- --skip example' | diff -u - "$LOG"
+: > "$LOG"
+BP_ON_BOAT=1 BP_NO_BOAT=1 CHECK_JOBS=3 bash -c '
+  awk() {
+    case "$*" in *"/proc/meminfo"*) echo 15;; *) command awk "$@";; esac
+  }
+  nproc() { echo 8; }
+  export -f awk nproc
+  "$1" test --locked --
+' sh "$q"
 : > "$LOG"
 rc=0; PRE_RC=43 "$q" test --locked -- || rc=$?
 [ "$rc" = 43 ] && [ "$(wc -l < "$LOG")" = 1 ] || exit 1
