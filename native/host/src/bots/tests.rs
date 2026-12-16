@@ -2569,6 +2569,55 @@ async fn enrich_shown_and_view_bots_meta_cache_speedup_and_invalidation() {
 }
 
 #[tokio::test]
+async fn bench_enrich_shown_miss_under_info_churn() {
+    let (hub, bots, _r) = start("enrich-churn", "").await;
+    let sh = crate::statehost::start_unshared(hub.clone());
+    for _ in 0..100 { if sh.enrich_rev() > 0 { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+    assert!(sh.enrich_rev() > 0, "statehost must finish booting");
+    let ada = bot(&hub, "ada").await;
+    let _ = rpc(&hub, "bots.uber", json!({"bot": ada})).await;
+    let _ = bots.world_read().await;
+
+    // Seed 2000 settings + 60 extra_info entries to simulate a large live hub under active KiCad editing
+    let now = 1_800_000_000u64;
+    let mut evs = Vec::with_capacity(2000);
+    for i in 0..2000 {
+        evs.push(json!({"$":"SettingSet","key":format!("ui.pref.{i:04}"),"value":"1","at":now + i as u64}));
+    }
+    hub.commit_many(&evs).await.unwrap();
+    for i in 0..60 {
+        hub.set_info(&format!("editor.kicad.proj{i:02}"), &format!(r#"{{"open":true,"seq":{i}}}"#)).await;
+    }
+
+    // Measure cache-miss latency when unrelated extra_info churns (invalidating hub.info_arc())
+    let miss_iters = 50u32;
+    let t0 = std::time::Instant::now();
+    for i in 0..miss_iters {
+        hub.set_info("editor.kicad.proj00", &format!(r#"{{"open":true,"seq":{}}}"#, 1000 + i)).await;
+        // Alternate bot_name to force ENRICH_CACHE miss (simulating TTL expiry / bot switch)
+        let mut o = serde_json::Map::new();
+        o.insert("bots".into(), json!([{"name": format!("bot-{}", i % 2)}]));
+        hub.enrich_shown(&mut o, None).await;
+        assert!(o.contains_key("home") && o.contains_key("presence") && o.contains_key("fleet"));
+    }
+    let miss_us = t0.elapsed().as_secs_f64() * 1e6 / miss_iters as f64;
+
+    // Measure steady-state cache-hit latency
+    let hit_iters = 500u32;
+    let mut warm_seed = serde_json::Map::new();
+    hub.enrich_shown(&mut warm_seed, None).await;
+    let t0 = std::time::Instant::now();
+    for _ in 0..hit_iters {
+        let mut o = serde_json::Map::new();
+        hub.enrich_shown(&mut o, None).await;
+        std::hint::black_box(&o);
+    }
+    let hit_us = t0.elapsed().as_secs_f64() * 1e6 / hit_iters as f64;
+
+    eprintln!("ENRICH_CHURN_BENCH: miss_under_info_churn={miss_us:.1}us/op | cache_hit={hit_us:.1}us/op");
+}
+
+#[tokio::test]
 async fn idle_mail_ticks_fast_path_and_facts_from_8k_threads_bench() {
     use std::sync::atomic::Ordering::Relaxed;
     let (hub, bots, _r) = start("facts-8k", "").await;
