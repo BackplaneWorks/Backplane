@@ -18,7 +18,7 @@ pub fn thread_input_of(st: &State, id: &str) -> String {
     let title = t.map_or("", |t| t.title.as_str());
     let pt = t.and_then(|t| st.projects.get(&t.project)).map_or("", |p| p.title.as_str());
     let x = st.ext.sum.get(id);
-    thread_input(title, pt, &st.get(&format!("summary.{id}"), ""), x.map_or("", |x| x.last_user.as_str()), x.map_or("", |x| x.last_reply.as_str()))
+    thread_input(title, pt, &st.get(&format!("summary.{id}"), ""), x.map_or("", |x| x.last_user.as_ref()), x.map_or("", |x| x.last_reply.as_ref()))
 }
 /// Sum.lines + Sum.threads: the newest threads of a project, a line each ("- title" and ": summary" when it has one); archived and deleted ones left out
 pub fn project_lines(st: &State, pid: &str) -> Vec<String> {

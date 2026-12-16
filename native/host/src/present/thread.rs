@@ -294,10 +294,22 @@ fn took(s: u64) -> String {
     if s < 60 { format!("{s}s") } else if s < 3600 { format!("{}m {}s", s / 60, s % 60) } else { format!("{}h {}m", s / 3600, (s % 3600) / 60) }
 }
 
+static KEPT: std::sync::LazyLock<std::sync::Mutex<Blocks>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+pub(crate) fn census(meter: &crate::memory_meter::Run) {
+    timeline_cache().lock().unwrap().clear();
+    meter.sample("without_timeline");
+    *processed_blocks_cache().lock().unwrap() = Default::default();
+    meter.sample("without_processed");
+    *KEPT.lock().unwrap() = Default::default();
+    meter.sample("without_markdown");
+}
+
+
 /// A message's Markdown as blocks. Every picture of a thread draws its page of messages again, and a posted message never changes, so the blocks of the
 /// texts drawn lately are kept (`Blocks`): rendering them was half of the hub's work for one picture of a long thread, at every update and key press.
 pub(crate) fn md_blocks(text: &str) -> Vec<Value> {
-    static KEPT: std::sync::LazyLock<std::sync::Mutex<Blocks>> = std::sync::LazyLock::new(Default::default);
     let key = Blocks::key(text);
     if let Some(b) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get(key) { return b }
     let b = md_fresh(text);
@@ -308,22 +320,28 @@ pub(crate) fn md_blocks(text: &str) -> Vec<Value> {
 fn md_fresh(text: &str) -> Vec<Value> { md::nodes_json(&md::render(text)) }
 
 /// The rendered blocks of the texts drawn lately, by the text's length and hash. Two generations: a text asked for again moves to the new one, and when
-/// the new one is full (`MAX` texts or `MAX_BYTES` of text) the old one is dropped, so what is kept is bounded and what is on show stays.
+/// the new one is full (`MAX` texts or `MAX_BYTES` charged for rendered nodes) the old one is dropped, so what is kept is bounded and what is on show stays.
 #[derive(Default)]
-pub struct Blocks { new: HashMap<(usize, u64), Vec<Value>>, old: HashMap<(usize, u64), Vec<Value>>, bytes: usize }
+pub struct Blocks(crate::retained::Cache<(usize, u64), std::sync::Arc<[u8]>, { Blocks::MAX }, { Blocks::MAX_BYTES }>);
 impl Blocks {
     pub const MAX: usize = 512;
-    pub const MAX_BYTES: usize = 4 << 20;
+    pub const MAX_BYTES: usize = 512 << 10;
     pub fn key(text: &str) -> (usize, u64) { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut h); (text.len(), h.finish()) }
     pub fn get(&mut self, key: (usize, u64)) -> Option<Vec<Value>> {
-        if let Some(b) = self.new.get(&key) { return Some(b.clone()) }
-        let b = self.old.remove(&key)?; self.put(key, key.0, &b); Some(b)
+        let bytes = self.0.get(key)?;
+        serde_json::from_slice(&bytes).ok()
     }
     pub fn put(&mut self, key: (usize, u64), len: usize, blocks: &[Value]) {
-        if self.new.len() >= Self::MAX || self.bytes.saturating_add(len) > Self::MAX_BYTES { self.old = std::mem::take(&mut self.new); self.bytes = 0; }
-        if self.new.insert(key, blocks.to_vec()).is_none() { self.bytes = self.bytes.saturating_add(len); }
+        self.0.evict(&key);
+        if len > Self::MAX_BYTES || crate::json_budget::array_weight(blocks) > Self::MAX_BYTES {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec(blocks) {
+            let cost = len.max(bytes.len() + 32);
+            self.0.put(key, bytes.into(), cost);
+        }
     }
-    pub fn len(&self) -> usize { self.new.len() + self.old.len() }
+    pub fn len(&self) -> usize { self.0.len() }
 }
 
 /// Every row draws; where its own key is not ready it degrades (images are not found: `images` is empty; attachment lines stay in the text; a reminder, a terminal
@@ -1186,36 +1204,25 @@ fn next_timeline_id() -> u64 {
 #[derive(Clone, Debug)]
 pub struct DeferredEntries {
     pub base_id: u64,
-    pub base: std::sync::Arc<Value>,
+    pub base: std::sync::Arc<crate::retained::Packed>,
     pub tail: Vec<std::sync::Arc<Value>>,
 }
 
 impl DeferredEntries {
-    #[inline]
     pub fn base_only(base_id: u64, base: std::sync::Arc<Value>) -> Self {
-        Self { base_id, base, tail: Vec::new() }
+        Self::with_tail(base_id, base, Vec::new())
     }
-    #[inline]
     pub fn with_tail(base_id: u64, base: std::sync::Arc<Value>, tail: Vec<std::sync::Arc<Value>>) -> Self {
-        Self { base_id, base, tail }
+        Self { base_id, base: std::sync::Arc::new(std::sync::Arc::unwrap_or_clone(base).into()), tail }
     }
-    pub fn materialize(&self) -> Value {
-        if self.tail.is_empty() {
-            (*self.base).clone()
-        } else {
-            let base_slice = self.base.as_array().map(Vec::as_slice).unwrap_or(&[]);
-            let mut out = Vec::with_capacity(base_slice.len() + self.tail.len());
-            out.extend_from_slice(base_slice);
-            out.extend(self.tail.iter().map(|v| (**v).clone()));
-            Value::Array(out)
-        }
-    }
+    pub fn materialize(&self) -> Value { self.materialize_cow().into_owned() }
     pub fn materialize_cow(&self) -> std::borrow::Cow<'_, Value> {
-        if self.tail.is_empty() {
-            std::borrow::Cow::Borrowed(self.base.as_ref())
-        } else {
-            std::borrow::Cow::Owned(self.materialize())
+        let mut base = self.base.get();
+        if !self.tail.is_empty() {
+            let rows = base.to_mut().as_array_mut().expect("timeline base array");
+            rows.extend(self.tail.iter().map(|v| (**v).clone()));
         }
+        base
     }
 }
 
@@ -1260,7 +1267,7 @@ fn hash_bytes_128(s: &[u8]) -> (u64, u64) {
 }
 
 /// A presenter cache: one per process in the hub. Under `cargo test` each test thread gets its own (leaked) instance instead, so a
-/// parallel test that fills the 16 slots or calls `clear_timeline_cache_for_test` cannot evict what another test is asserting a hit on.
+/// parallel test that fills the slots or calls `clear_timeline_cache_for_test` cannot evict what another test is asserting a hit on.
 macro_rules! presenter_cache {
     ($name:ident : $ty:ty = $init:expr) => {
         #[cfg(not(test))]
@@ -1270,6 +1277,13 @@ macro_rules! presenter_cache {
         }
         #[cfg(test)]
         fn $name() -> &'static std::sync::Mutex<$ty> {
+            // The standalone workload runs real view requests on Tokio workers. As in
+            // production, all those workers must hit the same cache.
+            #[cfg(all(feature = "memory-bench", target_os = "linux"))]
+            if crate::memory_bench::SHARED.load(std::sync::atomic::Ordering::Relaxed) {
+                static SHARED: std::sync::LazyLock<std::sync::Mutex<$ty>> = std::sync::LazyLock::new(|| std::sync::Mutex::new($init));
+                return &SHARED;
+            }
             thread_local!(static C: &'static std::sync::Mutex<$ty> = Box::leak(Box::new(std::sync::Mutex::new($init))));
             C.with(|c| *c)
         }
@@ -1279,7 +1293,8 @@ macro_rules! presenter_cache {
 struct CachedTimeline {
     key: TimelineCacheKey,
     entries_id: u64,
-    entries: std::sync::Arc<Value>,
+    entries: std::sync::Arc<crate::retained::Packed>,
+    bytes: usize,
     push_summary: Option<Value>,
     why: String,
     newest_id: Option<String>,
@@ -1291,7 +1306,8 @@ struct CachedTimeline {
     built_at: std::time::Instant,
 }
 
-const TIMELINE_CACHE_CAP: usize = 16;
+const TIMELINE_CACHE_CAP: usize = 96;
+const TIMELINE_PACKED_BYTES: usize = 1536 << 10;
 const TIMELINE_IO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 presenter_cache!(timeline_cache: Vec<std::sync::Arc<CachedTimeline>> = Vec::with_capacity(TIMELINE_CACHE_CAP));
@@ -1324,30 +1340,14 @@ fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State) -> Option<st
 }
 
 fn timeline_cache_put(entry: std::sync::Arc<CachedTimeline>) {
-    let evicted = {
-        let mut guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = guard.iter().position(|e| e.key == entry.key) {
-            let old = guard.remove(pos);
-            guard.push(entry);
-            Some(old)
-        } else {
-            guard.push(entry);
-            if guard.len() > TIMELINE_CACHE_CAP {
-                Some(guard.remove(0))
-            } else {
-                None
-            }
-        }
-    };
-    if let Some(v) = evicted {
-        if std::sync::Arc::strong_count(&v) == 1 {
-            if let Ok(h) = tokio::runtime::Handle::try_current() {
-                h.spawn_blocking(move || drop(v));
-                return;
-            }
-        }
-        drop(v);
+    let mut guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|e| e.key != entry.key);
+    if entry.bytes > TIMELINE_PACKED_BYTES { return; }
+    let mut total = entry.bytes + guard.iter().map(|e| e.bytes).sum::<usize>();
+    while guard.len() >= TIMELINE_CACHE_CAP || total > TIMELINE_PACKED_BYTES {
+        total -= guard.remove(0).bytes;
     }
+    guard.push(entry);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1362,41 +1362,20 @@ struct ProcessedBlocksKey {
 }
 
 #[derive(Default)]
-struct ProcessedBlocksCache {
-    new: HashMap<ProcessedBlocksKey, (Vec<Value>, bool, std::time::Instant)>,
-    old: HashMap<ProcessedBlocksKey, (Vec<Value>, bool, std::time::Instant)>,
-    bytes: usize,
-}
+struct ProcessedBlocksCache(crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<[u8]>, bool, std::time::Instant), 512, { 512 << 10 }>);
 
 impl ProcessedBlocksCache {
-    const MAX: usize = 256;
-    const MAX_BYTES: usize = 4 << 20;
-
-    fn get(&mut self, key: ProcessedBlocksKey) -> Option<(Vec<Value>, bool)> {
-        if let Some((b, io, at)) = self.new.get(&key) {
-            if !*io || at.elapsed() < TIMELINE_IO_TTL {
-                return Some((b.clone(), *io));
-            }
-            self.new.remove(&key);
-            return None;
-        }
-        if let Some((b, io, at)) = self.old.remove(&key) {
-            if !io || at.elapsed() < TIMELINE_IO_TTL {
-                let out = b.clone();
-                self.put(key, key.len, b, io, at);
-                return Some((out, io));
-            }
-        }
-        None
+    fn get(&mut self, key: ProcessedBlocksKey) -> Option<(std::sync::Arc<[u8]>, bool)> {
+        let (blocks, io, _) = self.0.get_if(key, |(_, io, at)| !io || at.elapsed() < TIMELINE_IO_TTL)?;
+        Some((blocks, io))
     }
-
-    fn put(&mut self, key: ProcessedBlocksKey, len: usize, blocks: Vec<Value>, has_timed_io: bool, at: std::time::Instant) {
-        if self.new.len() >= Self::MAX || self.bytes.saturating_add(len) > Self::MAX_BYTES {
-            self.old = std::mem::take(&mut self.new);
-            self.bytes = 0;
-        }
-        if self.new.insert(key, (blocks, has_timed_io, at)).is_none() {
-            self.bytes = self.bytes.saturating_add(len);
+    fn put(&mut self, key: ProcessedBlocksKey, bytes: Option<Vec<u8>>, has_timed_io: bool, at: std::time::Instant) {
+        self.0.evict(&key);
+        if let Some(bytes) = bytes {
+            let cost = key.len.max(bytes.len() + 32);
+            if cost <= 512 << 10 {
+                self.0.put(key, (bytes.into(), has_timed_io, at), cost);
+            }
         }
     }
 }
@@ -1422,20 +1401,22 @@ fn processed_blocks(
         unbound,
         rel_roots_h,
     };
-    {
-        let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = g.get(key) {
-            return hit;
-        }
+    let cached = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner()).get(key);
+    if let Some((bytes, io)) = cached {
+        if let Ok(blocks) = serde_json::from_slice(&bytes) { return (blocks, io); }
     }
-    let mut b = md_blocks(text);
+    // The processed cache owns these nodes. Going through md_blocks would
+    // retain a second, unfiltered tree for every entry presented on desktop.
+    let mut b = md_fresh(text);
     if link_issues {
         md::issues::link_nodes(&mut b, repo);
     }
     let io = filter_blocks(&mut b);
     {
+        let bytes = (text.len() <= 512 << 10 && crate::json_budget::array_weight(&b) <= 512 << 10)
+            .then(|| serde_json::to_vec(&b).ok()).flatten();
         let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-        g.put(key, text.len(), b.clone(), io, std::time::Instant::now());
+        g.put(key, bytes, io, std::time::Instant::now());
     }
     (b, io)
 }
@@ -1470,9 +1451,7 @@ pub(crate) fn clear_timeline_cache_for_test() {
         guard.clear();
     }
     if let Ok(mut guard) = processed_blocks_cache().lock() {
-        guard.new.clear();
-        guard.old.clear();
-        guard.bytes = 0;
+        *guard = Default::default();
     }
 }
 
@@ -1614,15 +1593,12 @@ pub fn thread_object_checked_with_models_defer(
     // Only posted messages belong in the history. While a turn runs, append
     // the same Working indicator on cache hits, misses and deferred views.
     let timeline = |cached: &CachedTimeline| {
-        let base = std::sync::Arc::clone(&cached.entries);
-        let entries = if running {
-            DeferredEntries::with_tail(cached.entries_id, base, vec![std::sync::Arc::new(working_entry_for(thread))])
-        } else {
-            DeferredEntries::base_only(cached.entries_id, base)
-        };
+        let tail = if running { vec![std::sync::Arc::new(working_entry_for(thread))] } else { Vec::new() };
+        let entries = DeferredEntries { base_id: cached.entries_id, base: cached.entries.clone(), tail };
         if defer_entries { (Value::Null, Some(entries)) } else { (entries.materialize(), None) }
     };
-    let (entries_val, deferred_entries, push_summary, why, newest_id) = if let Some(cached) = cache_lookup.as_ref().and_then(|k| timeline_cache_get(k, st)) {
+    let (entries_val, deferred_entries, push_summary, why, newest_id) = if let Some(cached) =
+        cache_lookup.as_ref().and_then(|k| timeline_cache_get(k, st)) {
         let (ev, de) = timeline(&cached);
         (ev, de, cached.push_summary.clone(), cached.why.clone(), cached.newest_id.clone())
     } else {
@@ -1725,10 +1701,11 @@ pub fn thread_object_checked_with_models_defer(
             watched_titles.sort_unstable();
             watched_titles.dedup();
             let entries_id = next_timeline_id();
-            let entries_arc = std::sync::Arc::new(Value::Array(entries));
+            let entries_arc = std::sync::Arc::new(crate::retained::Packed::timeline(entries));
             let cached = std::sync::Arc::new(CachedTimeline {
                 key,
                 entries_id,
+                bytes: entries_arc.bytes(),
                 entries: entries_arc,
                 push_summary: push_summary.clone(),
                 why: why.clone(),
@@ -1907,6 +1884,17 @@ mod tests {
         assert!(b.get(Blocks::key("text 0")).is_none(), "a text not drawn since is dropped");
         let big = "x".repeat(Blocks::MAX_BYTES / 2 + 1); let mut b = Blocks::default();
         for i in 0..6 { let x = format!("{i}{big}"); b.put(Blocks::key(&x), x.len(), &[]); assert!(b.len() <= 2, "two generations of one big text each"); }
+    }
+    #[test]
+    fn markdown_admission_charges_expanded_nodes() {
+        let mut cache = Blocks::default();
+        let nodes = vec![json!({"kind":"text","text":"x"}); 4096];
+        let key = Blocks::key("x");
+        cache.put(key, 1, &md_fresh("x"));
+        assert!(cache.get(key).is_some());
+        cache.put(key, 1, &nodes);
+        assert!(cache.get(key).is_none());
+        assert_eq!(cache.len(), 0);
     }
     #[test] fn a_handoff_is_a_card_and_its_message_is_the_agents() {
         let card = json!({"from":"t1","title":"First","note":"n","summary":"Routing.","refs":[{"kind":"thread","label":"First","url":"backplane://thread/t1","thread":"t1"}]});
@@ -2747,7 +2735,8 @@ mod tests {
         let de3 = de3.expect("rebuilt timeline entries");
         let (id3, arc3) = (de3.base_id, de3.base);
         assert_ne!(id1, id3, "ref_rev bump must invalidate TimelineCache");
-        let refs = arc3[0]["refs"].as_array().unwrap();
+        let restored = arc3.get();
+        let refs = restored[0]["refs"].as_array().unwrap();
         assert!(refs.iter().any(|r| r["desc"] == "Updated summary"), "rebuilt pill must reflect updated summary: {refs:?}");
 
         // 4. fingerprint_rows correctness & speedup micro-benchmark vs legacy SipHash + byte-by-byte FNV-1a

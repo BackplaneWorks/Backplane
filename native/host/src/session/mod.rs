@@ -63,6 +63,181 @@ pub const CONTROL_ID_FLOOR: u64 = 1 << 47;   // Wire.control.id: view request id
 /// The bodies a connection's keyed deltas may start from (delta.rs): the newest first, kept across view.open so a thread switch is ops from the last picture, and enough
 /// that a client offering the body it last drew of this target (not just its newest) still finds it.
 pub const SENT_KEEP: usize = 16;
+const COLD_BODY_BYTES: usize = 1 << 20;
+
+use crate::hub::{Picture, SentBody, SentPicture};
+
+// The private fields change with each request. The large shared fields
+// already have compact, immutable storage. Preserve their IDs, including
+// across an A -> B -> A transition and a stale pipelined offer.
+struct Frozen {
+    body: Box<[u8]>,
+    snap: Option<Arc<crate::present::screen::SnapFields>>,
+    snap_bots_in_body: bool,
+    inv_id: u64,
+    entries: Option<crate::presenter::DeferredEntries>,
+}
+
+type Freeze = std::sync::LazyLock<Option<Frozen>, Box<dyn FnOnce() -> Option<Frozen> + Send>>;
+pub struct Archive {
+    bytes: usize,
+    frozen: Arc<Freeze>,
+}
+
+impl SentPicture {
+    fn freeze(mut self) -> Option<Frozen> {
+        use crate::present::screen::*;
+        if let Some(sm) = self.body.get_mut("shown").and_then(Value::as_object_mut) {
+            if let Some((_, agents)) = &self.picker_agents { hydrate_picker_agents_in_place(sm, agents); }
+            if let Some(m) = &self.viewer_mech { hydrate_viewer_mech_in_place(sm, m); }
+            if let Some((_, p)) = &self.project_page { hydrate_project_page_in_place(sm, p); }
+        }
+        let bytes = crate::cbor::encode(&self.body);
+        if bytes.len() > crate::cbor::MAX_FRAME { return None; }
+        Some(Frozen { body: bytes.into_boxed_slice(), snap: self.snap, inv_id: self.inv_id,
+            snap_bots_in_body: self.snap_bots_in_body, entries: self.thread_entries })
+    }
+
+    fn thaw(archive: &Archive) -> Option<Self> {
+        let old = archive.frozen.as_ref().as_ref()?;
+        Some(Self { body: crate::cbor::decode(&old.body).ok()?, snap: old.snap.clone(),
+            snap_bots_in_body: old.snap_bots_in_body, inv_id: old.inv_id, picker_agents: None,
+            thread_entries: old.entries.clone(), viewer_mech: None, project_page: None })
+    }
+}
+
+fn demote(old: Box<SentPicture>) -> Option<Picture> {
+    // Charge once, before scheduling. Count even shared payloads against
+    // each token so a detached revision cannot silently pin a large tree.
+    let private = crate::hub::frame_bytes(&old.body);
+    let bytes = private + 256
+        + old.snap.as_ref().map_or(0, |s| s.bytes())
+        + old.thread_entries.as_ref().map_or(0, |e| e.base.bytes() +
+            e.tail.iter().map(|v| crate::json_budget::weight(v)).sum::<usize>())
+        + old.picker_agents.as_ref().map_or(0, |(_, a)| crate::hub::frame_bytes(a))
+        + old.viewer_mech.as_ref().map_or(0, |m| crate::hub::frame_bytes(&m.value))
+        + old.project_page.as_ref().map_or(0, |(_, p)| crate::hub::frame_bytes(p));
+    if bytes > COLD_BODY_BYTES {
+        crate::present::screen::drop_off_thread(old);
+        return None;
+    }
+    if private <= 8192 && old.picker_agents.is_none() && old.viewer_mech.is_none()
+        && old.project_page.is_none()
+    {
+        let expanded = crate::json_budget::weight(&old.body);
+        // A short serialized object can still have many tiny nodes.
+        let charge = bytes - private + expanded;
+        if expanded <= 32 << 10 && charge <= COLD_BODY_BYTES {
+            return Some(Picture::Shell(old, charge));
+        }
+    }
+    // If the client beats the blocking pool, force the same initializer.
+    // No second copy and no wait for a scheduled task that may not run.
+    let frozen: Arc<Freeze> = Arc::new(std::sync::LazyLock::new(Box::new(move || old.freeze())));
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        let worker = frozen.clone();
+        #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+        let pending = crate::memory_bench::Pending::new();
+        h.spawn_blocking(move || {
+            std::sync::LazyLock::force(&worker);
+            drop(worker);
+            #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+            drop(pending);
+        });
+    } else {
+        std::sync::LazyLock::force(&frozen);
+    }
+    Some(Picture::Previous(Box::new(Archive { bytes, frozen })))
+}
+
+fn keep_sent(sent: &mut Vec<SentBody>, newest: SentBody, offered: &str) {
+    use crate::present::screen::drop_off_thread;
+    if let Some(i) = sent.iter().position(|s| s.token == newest.token) {
+        drop_off_thread(sent.remove(i));
+    }
+    let alternating = sent.iter().skip(1).any(|s| s.token == offered);
+    sent.insert(0, newest);
+    let warm = if alternating && matches!(sent.get(1).map(|s| &s.picture), Some(Picture::Current(_))) { 2 } else { 1 };
+    let mut bytes = 0;
+    let mut i = warm;
+    while i < sent.len().min(SENT_KEEP) {
+        if matches!(sent[i].picture, Picture::Current(_)) {
+            let SentBody { token, picture: Picture::Current(old) } = sent.remove(i) else { unreachable!() };
+            let Some(picture) = demote(old) else { break };
+            sent.insert(i, SentBody { token, picture });
+        }
+        bytes += match &sent[i].picture {
+            Picture::Previous(data) => data.bytes,
+            Picture::Shell(_, charge) => *charge,
+            Picture::Current(_) => unreachable!(),
+        };
+        if bytes > COLD_BODY_BYTES { break; }
+        i += 1;
+    }
+    if i < sent.len() { drop_off_thread(sent.split_off(i)); }
+    crate::present::screen::trim_when_idle();
+}
+
+#[test]
+fn compact_bases_round_trip_and_hold_eight_targets() {
+    assert!(std::mem::size_of::<SentBody>() <= 232);
+    let body = json!({"shown":{"thread":{"entries":[{"id":"a","text":"🧩"}]}},"window":{"older":"cursor"}});
+    let mut sent = Vec::new();
+    for i in 1..=16 {
+        let picture = SentPicture { body: body.clone(), snap: None, snap_bots_in_body: false,
+            inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None };
+        keep_sent(&mut sent, SentBody { token: i.to_string(), picture: Picture::Current(Box::new(picture)) }, "");
+    }
+    assert_eq!(sent.len(), SENT_KEEP);
+    for item in sent.iter().skip(1) {
+        let Picture::Shell(saved, bytes) = &item.picture else { panic!() };
+        assert_eq!(saved.body, body);
+        assert!(*bytes >= crate::json_budget::weight(&body));
+    }
+}
+
+#[test]
+fn large_private_shell_round_trips_through_archive() {
+    let body = json!({"shown":{"text":"🧩".repeat(4096)}});
+    let picture = SentPicture { body: body.clone(), snap: None, snap_bots_in_body: false,
+        inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None };
+    let Some(Picture::Previous(saved)) = demote(Box::new(picture)) else { panic!() };
+    assert_eq!(SentPicture::thaw(&saved).unwrap().body, body);
+}
+
+#[test]
+fn returning_to_an_older_base_keeps_two_hot_then_demotes_on_forward_progress() {
+    let mut sent = Vec::new();
+    for (i, offered) in ["", "1", "1", "2", "4"].into_iter().enumerate() {
+        let picture = SentPicture { body: json!({"x":i}), snap: None, snap_bots_in_body: false,
+            inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None };
+        keep_sent(&mut sent, SentBody { token: (i+1).to_string(), picture: Picture::Current(Box::new(picture)) }, offered);
+        assert_eq!(sent.iter().filter(|s| matches!(s.picture, Picture::Current(_))).count(),
+            if i == 2 || i == 3 { 2 } else { 1 });
+        assert_eq!(sent.len(), i+1);
+    }
+}
+
+#[test]
+fn evicted_delta_token_recovers_a_complete_picture() {
+    let mut conn = Conn {
+        local_view_socket: false, sent: Vec::new(), client: 0, gen: "1".into(),
+        view_id: String::new(), target: Value::Null, cbor: true, lastrev: 0,
+    };
+    let reply = |c: &mut Conn, rev, token: &str, text: &str| {
+        let p = json!({"requestRevision":rev, "viewDelta":{"version":1,"token":token}});
+        let result = json!({"remoteReady":true,"shown":{"text":text},"window":{"older":"cursor"}});
+        Hub::delta_reply(c, &p, result, None, false, 0, None, None, None, None)
+    };
+    let large = "x".repeat(COLD_BODY_BYTES);
+    assert_eq!(reply(&mut conn, 1, "", &large)["shown"]["text"], large);
+    assert_eq!(reply(&mut conn, 2, "1", "next")["viewDelta"]["base"], "1");
+    assert_eq!(conn.sent.len(), 1);
+    let full = reply(&mut conn, 3, "1", "full");
+    assert_eq!(full["shown"]["text"], "full");
+    assert_eq!(full["window"]["older"], "cursor");
+    assert_eq!(full["viewDelta"]["token"], "3");
+}
 
 fn empty_window() -> Value { json!({"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}) }
 fn within(s: &str, n: usize) -> bool { s.len() <= n }
@@ -86,10 +261,32 @@ struct WindowPageKey {
     stamp: crate::model::ThreadPageStamp,
 }
 
+// Preserve identity while a request is in flight, without permanently
+// retaining expanded window and page trees. Upgrade after releasing the LRU lock.
+struct WindowValue {
+    live: std::sync::Mutex<std::sync::Weak<Value>>,
+    packed: crate::retained::Packed,
+}
+
+impl WindowValue {
+    fn new(value: &Arc<Value>) -> Self {
+        Self { live: std::sync::Mutex::new(Arc::downgrade(value)), packed: crate::retained::Packed::from_ref(value) }
+    }
+    fn load(&self) -> Arc<Value> {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(value) = live.upgrade() { return value; }
+        let value = Arc::new(self.packed.get().into_owned());
+        *live = Arc::downgrade(&value);
+        value
+    }
+}
+
 struct CachedWindowPage {
     key: WindowPageKey,
-    window: Arc<Value>,
-    page_json: Arc<Value>,
+    window: WindowValue,
+    page_json: WindowValue,
+    expanded_bytes: usize,
+    bytes: usize,
     bb: bool,
     fp_bb: bool,
     rows_fp: crate::present::thread::RowsFingerprint,
@@ -104,10 +301,61 @@ struct WindowForOut {
     sub_log_ready: Option<SubLogSnap>,
 }
 
-const WINDOW_PAGE_CACHE_CAP: usize = 16;
+const WINDOW_PAGE_CACHE_CAP: usize = 96;
+const WINDOW_PAGE_BYTES: usize = 2 << 20;
 
 static WINDOW_PAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<Arc<CachedWindowPage>>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::with_capacity(WINDOW_PAGE_CACHE_CAP)));
+
+// Keep recent windows from the first use through an immediate return.
+// The byte limit bounds expansion during a burst. Idle trim drops this
+// second tier without invalidating the compact records.
+struct HotWindow {
+    source: std::sync::Weak<CachedWindowPage>,
+    _window: Arc<Value>,
+    _page: Arc<Value>,
+    reused: bool,
+    bytes: usize,
+}
+
+static HOT_WINDOWS: std::sync::Mutex<Vec<HotWindow>> = std::sync::Mutex::new(Vec::new());
+const HOT_WINDOW_BYTES: usize = 2 << 20;
+
+pub(crate) fn release_hot_windows() {
+    let entries = std::mem::take(&mut *HOT_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(entries);
+}
+
+fn promote_window(hit: &Arc<CachedWindowPage>, window: &Arc<Value>, page: &Arc<Value>, reused: bool) {
+    if hit.expanded_bytes > HOT_WINDOW_BYTES || (!reused && hit.expanded_bytes > HOT_WINDOW_BYTES * 3 / 4) { return; }
+    let mut hot = HOT_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    let source = Arc::downgrade(hit);
+    if let Some(i) = hot.iter().position(|v| v.source.ptr_eq(&source)) {
+        let mut item = hot.remove(i);
+        item.reused |= reused;
+        hot.push(item);
+        return;
+    }
+    let mut total = hit.expanded_bytes + hot.iter().map(|v| v.bytes).sum::<usize>();
+    // Allow immediate A -> B -> A returns, but reserve one quarter for
+    // repeat visits. A cold scan cannot fill the entire decoded budget.
+    let mut fresh = if reused { 0 } else {
+        hit.expanded_bytes + hot.iter().filter(|v| !v.reused).map(|v| v.bytes).sum::<usize>()
+    };
+    let mut old = Vec::new();
+    while hot.len() >= 24 || total > HOT_WINDOW_BYTES || fresh > HOT_WINDOW_BYTES * 3 / 4 {
+        let index = if fresh > HOT_WINDOW_BYTES * 3 / 4 {
+            hot.iter().position(|v| !v.reused).unwrap_or(0)
+        } else { 0 };
+        let v = hot.remove(index);
+        total -= v.bytes;
+        if !v.reused { fresh = fresh.saturating_sub(v.bytes); }
+        old.push(v);
+    }
+    hot.push(HotWindow { source, _window: window.clone(), _page: page.clone(), reused, bytes: hit.expanded_bytes });
+    drop(hot);
+    if !old.is_empty() { crate::present::screen::drop_off_thread(old); }
+}
 
 struct WindowPageKeyRef<'a> {
     store_path: &'a std::path::Path,
@@ -164,26 +412,19 @@ fn window_page_cache_get(key: &WindowPageKeyRef<'_>) -> Option<Arc<CachedWindowP
 }
 
 fn window_page_cache_put(entry: Arc<CachedWindowPage>) {
-    let evicted = {
-        let mut g = WINDOW_PAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = g.iter().position(|e| e.key == entry.key) {
-            let old = g.remove(pos);
-            g.push(entry);
-            Some(old)
-        } else {
-            g.push(entry);
-            if g.len() > WINDOW_PAGE_CACHE_CAP {
-                Some(g.remove(0))
-            } else {
-                None
-            }
-        }
-    };
-    crate::present::screen::drop_arc_off_thread(evicted);
+    let mut g = WINDOW_PAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|e| e.key != entry.key);
+    if entry.bytes > WINDOW_PAGE_BYTES { return; }
+    let mut total = entry.bytes + g.iter().map(|e| e.bytes).sum::<usize>();
+    while g.len() >= WINDOW_PAGE_CACHE_CAP || total > WINDOW_PAGE_BYTES {
+        total -= g.remove(0).bytes;
+    }
+    g.push(entry);
 }
 
 #[cfg(test)]
 pub(crate) fn clear_window_page_cache_for_test() {
+    HOT_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     if let Ok(mut g) = WINDOW_PAGE_CACHE.lock() {
         g.clear();
     }
@@ -458,13 +699,20 @@ impl Hub {
         let presented = { let pr = self.presenter.clone(); let rt = tokio::runtime::Handle::current();
             match tokio::task::spawn_blocking(prof_carry!(move || {
                 let _page_guard = crate::present::thread::CachedPageGuard::set(cached_page_for_presenter);
-                let res = { prof!("present.view"); rt.block_on(pr.view_presented(&params)) };
+                let mut originals = crate::retained::Originals::default();
+                let res = originals.run(|| { prof!("present.view"); rt.block_on(pr.view_presented(&params)) });
                 drop(_page_guard);
                 // Drop `params` (which holds `session` + `subLog`) off the RPC critical path.
-                rt.spawn_blocking(move || drop(params));
-                res
+                #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+                let pending = crate::memory_bench::Pending::new();
+                rt.spawn_blocking(move || {
+                    drop(params);
+                    #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+                    drop(pending);
+                });
+                res.map(|presented| (presented, originals))
             })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
-        let presented = match presented {
+        let (presented, mut originals) = match presented {
             Ok(v) => v,
             Err(e) => {
                 let err_kind = p["target"]["kind"].as_str().unwrap_or("?");
@@ -495,7 +743,7 @@ impl Hub {
             Box::pin(self.enrich_shown(o, presented_snap.as_deref())).await;
         }
         if let (Some(w), Some(o)) = (window, result.as_object_mut()) { if o.contains_key("window") { o.insert("window".into(), (*w).clone()); } }
-        let result = Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page);
+        let result = originals.run(|| Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents, presented_thread_entries, presented_viewer_mech, presented_project_page));
         let mut answer_map = Map::with_capacity(4);
         answer_map.insert("t".into(), Value::String("reply".into()));
         answer_map.insert("id".into(), id.clone());
@@ -896,9 +1144,12 @@ impl Hub {
             None => None,
         };
         if let Some(hit) = cached_hit {
+            let window = hit.window.load();
+            let page_json = hit.page_json.load();
+            promote_window(&hit, &window, &page_json, true);
             return Some(WindowForOut {
-                window: Arc::clone(&hit.window),
-                page_json: Arc::clone(&hit.page_json),
+                window,
+                page_json,
                 bb: hit.bb,
                 fp_bb: hit.fp_bb,
                 rows_fp: hit.rows_fp,
@@ -999,14 +1250,20 @@ impl Hub {
         let window_arc = Arc::new(w);
         let pj_arc = Arc::new(pj);
         if let Some(wkey) = cache_key_opt {
-            window_page_cache_put(Arc::new(CachedWindowPage {
+            let window = WindowValue::new(&window_arc);
+            let page_json = WindowValue::new(&pj_arc);
+            let cached = Arc::new(CachedWindowPage {
                 key: wkey,
-                window: Arc::clone(&window_arc),
-                page_json: Arc::clone(&pj_arc),
+                expanded_bytes: crate::json_budget::weight(&window_arc) + crate::json_budget::weight(&pj_arc),
+                bytes: window.packed.bytes() + page_json.packed.bytes(),
+                window,
+                page_json,
                 bb,
                 fp_bb,
                 rows_fp,
-            }));
+            });
+            promote_window(&cached, &window_arc, &pj_arc, false);
+            window_page_cache_put(cached);
         }
         Some(WindowForOut {
             window: window_arc,
@@ -1020,7 +1277,7 @@ impl Hub {
 
     /// Vd.output: a client that offered {viewDelta:{version:1, token}} holds the body sent under that token; it gets
     /// the ops from it ({"viewDelta":{version, base, token, ops}}) in place of the body's fields, else the whole body
-    /// with a token to name it. The last sixteen bodies of the view are kept.
+    /// with a token to name it. Up to sixteen complete bodies are kept.
     fn delta_reply(
         c: &mut Conn,
         p: &Value,
@@ -1066,7 +1323,14 @@ impl Hub {
         }
         let body = Value::Object(body);
         let draft = p["session"]["drafts"][p["session"]["sel"].as_str().unwrap_or("")].as_str().unwrap_or("");
-        let old = if base.is_empty() { None } else { c.sent.iter().find(|s| s.token == base) };
+        let mut decoded = None;
+        let old = c.sent.iter().find(|s| s.token == base).and_then(|item| match &item.picture {
+            Picture::Current(pic) | Picture::Shell(pic, _) => Some(pic.as_ref()),
+            Picture::Previous(bytes) => {
+                decoded = SentPicture::thaw(bytes);
+                decoded.as_ref()
+            }
+        });
         let mut meta = Map::with_capacity(4); meta.insert("version".into(), json!(1));
         let out = match old.and_then(|old_s| {
             let ctx = crate::delta::SnapDiffCtx {
@@ -1147,13 +1411,9 @@ impl Hub {
                 result
             }
         };
-        c.sent.retain(|s| s.token != token);
-        c.sent.insert(0, crate::hub::SentBody { token, body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page });
-        while c.sent.len() > SENT_KEEP {
-            if let Some(evicted) = c.sent.pop() {
-                crate::present::screen::drop_off_thread(evicted);
-            }
-        }
+        keep_sent(&mut c.sent, SentBody { token, picture: Picture::Current(Box::new(SentPicture {
+            body, snap, snap_bots_in_body, inv_id, picker_agents, thread_entries, viewer_mech, project_page
+        })) }, base);
         out
     }
 
@@ -1256,6 +1516,10 @@ mod nohelper_tests {
         assert!(Arc::ptr_eq(&first.window, &second.window), "unchanged thread must hit WINDOW_PAGE_CACHE for window");
         assert!(Arc::ptr_eq(&first.page_json, &second.page_json), "unchanged thread must hit WINDOW_PAGE_CACHE for page_json");
         assert_eq!(first.rows_fp, second.rows_fp);
+        let observed = Arc::downgrade(&first.page_json);
+        drop((first, second));
+        let first = h.window_for(&req, 0, Some("t1")).await.unwrap();
+        assert!(observed.ptr_eq(&Arc::downgrade(&first.page_json)), "hot page should survive between requests");
 
         // Changing anchor must not return stale anchor
         let req_anchor = json!({"target": {"kind": "thread", "id": "t1"}, "anchor": {"id": "m1", "offset": 42}});

@@ -61,6 +61,7 @@ pub const NOT_INPUT: &[(&str, &str, &str)] = &[
     ("state/host.rs", "crate::hub", "the host; the state folds log lines"),
     ("state/host.rs", "crate::agents::summarizer", "a ticker's job at run time; the state folds log lines"),
     ("state/host.rs", "crate::mirror::warm_project_roots_async", "background cache warm-up after boot; nothing from it is folded or saved"),
+    ("state/host.rs", "crate::present::screen::trim_when_idle", "releases process caches after policy boot without reading or changing folded state"),
     ("state/host.rs", "crate::present::sections::warm_hardware_cache_async", "background cache warm-up after boot; nothing from it is folded or saved"),
 ];
 

@@ -1,5 +1,7 @@
 //! backplane-hub: the Backplane hub for native clients (GPUI, SwiftUI, Compose).
 //! HTTP + authenticated WebSocket; renderer `mobile`; the picture comes from the presenter.
+#[path = "../../json_budget.rs"] mod json_budget;
+mod retained;
 #[macro_use] mod devprof_macros; #[cfg(feature = "dev-profile")] mod devprof; #[cfg(test)] mod devprof_gate_tests;
 mod agents; mod memscope; mod scopeprobe; mod api; mod enterprise; mod fab; mod plan; mod review; mod google; mod import014; mod auth; mod bots; mod cbor; mod commands; mod data; use bp_plat::copy; mod delta; mod files; mod guard; mod hub; use bp_md as md; mod mcpx; mod skillx; mod mirror; mod model; mod mouse; mod net; use bp_plat::plat; mod present;
 mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod settings; mod shelf; mod sidebar; mod signal; mod solidcraft; mod stamp; mod state; #[path = "state/host.rs"] mod statehost; mod status_api; mod ckpt; mod ckptrun; #[cfg(test)] mod fold_inputs; /* the build scripts it runs are the Linux and macOS build machines' (dev-build.sh), not the Windows hub's */ #[cfg(all(test, unix))] mod oneshot_script_tests; #[cfg(all(test, unix))] mod codex_apikey_tests; mod startup; mod store; mod term; mod tray; mod update; mod voice; mod wire; mod window;
@@ -153,6 +155,20 @@ fn main() {
 
 async fn hub_main(inherited: Option<String>) {
     plat::hub::raise_nofile();
+    // Separate, instrumented Linux binary only. Never enable allocator
+    // metering in the builds used for the RSS or latency gates.
+    #[cfg(all(not(test), feature = "memory-bench", target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("BP_TRACE_HEAP").is_some() {
+        tokio::spawn(async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let rust = memory_meter::live();
+                let info = unsafe { libc::mallinfo2() };
+                eprintln!("HEAP rust={rust} arena={} in_use={} free={} mmapped={}",
+                    info.arena, info.uordblks, info.fordblks, info.hblkhd);
+            }
+        });
+    }
     if std::env::args().nth(1).as_deref() == Some("--agent-reaper") { std::process::exit(agents::proc::reaper_main()) }
     if std::env::args().nth(1).as_deref() == Some("--mcp-stdio") { std::process::exit(agents::mcp_stdio::main()) }
     if std::env::args().nth(1).as_deref() == Some("--mcp-run") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(mcpx::run::main(&a)) }
@@ -705,3 +721,9 @@ mod wire_private_tests {
         ensure_hub_home_dir(&home).unwrap();
     }
 }
+
+#[cfg(all(feature = "memory-bench", target_os = "linux"))]
+#[path = "../../memory_meter.rs"]
+mod memory_meter;
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+mod memory_bench;

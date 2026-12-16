@@ -546,3 +546,22 @@ mod tests {
         apply(&p, &done); assert_eq!(p.star_offer(30), Value::Null, "decided: no client shows it again");
     }
 }
+
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+impl Policy {
+    pub(crate) fn census(&self, meter: &crate::memory_meter::Run) {
+        let mut g = self.lock();
+        let st = &mut g.core.st;
+        eprintln!("STATE lean={} ids={}", st.lean, st.entries.values().map(Vec::len).sum::<usize>());
+        st.entries = Default::default();
+        meter.sample("without_entries");
+        st.threads = Default::default();
+        meter.sample("without_threads");
+        st.ext.sum = Default::default();
+        meter.sample("without_sum");
+        st.pebble = Default::default();
+        meter.sample("without_pebble");
+        *st = State::new();
+        meter.sample("without_policy");
+    }
+}

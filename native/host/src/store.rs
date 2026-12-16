@@ -94,12 +94,23 @@ impl DiskIdx {
         Ok(())
     }
 }
+// Explicit 4-byte alignment removes tuple padding. Indices are copied
+// by value and the persisted offset/length columns are unchanged.
+#[repr(C, packed(4))]
+#[derive(Clone, Copy)]
+struct Span(u64, u32);
+
+impl Span {
+    fn pair(self) -> (u64, u32) { (self.0, self.1) }
+}
+const _: () = assert!(std::mem::size_of::<Span>() == 12);
+
 struct IdxStore {
     gen: u64,
     archive: Arc<archive::Archive>,
     hot_read: Option<Arc<File>>,
     disk: Option<DiskIdx>,
-    tail: Vec<(u64, u32)>,
+    tail: Vec<Span>,
     // Readers following commits repeatedly ask for the same few lines. Keep a
     // contiguous suffix by global line number, independent of hot-log rotation.
     recent: std::collections::VecDeque<Arc<str>>,
@@ -112,7 +123,7 @@ impl IdxStore {
     fn len(&self) -> usize { self.archived_lines() + self.hot_len() }
     fn hot_get(&self, i: usize) -> Option<(u64, u32)> {
         let dlines = self.disk.as_ref().map_or(0, |d| d.lines);
-        if i < dlines { self.disk.as_ref()?.get(i).ok() } else { self.tail.get(i - dlines).copied() }
+        if i < dlines { self.disk.as_ref()?.get(i).ok() } else { self.tail.get(i - dlines).copied().map(Span::pair) }
     }
     fn hot_range(&self, a: usize, b: usize) -> Option<Vec<(u64, u32)>> {
         let total = self.hot_len();
@@ -124,7 +135,7 @@ impl IdxStore {
             self.disk.as_ref()?.get_range(a, b.min(dlines), &mut out).ok()?;
         }
         if b > dlines {
-            out.extend_from_slice(&self.tail[a.saturating_sub(dlines)..b - dlines]);
+            out.extend(self.tail[a.saturating_sub(dlines)..b - dlines].iter().copied().map(Span::pair));
         }
         Some(out)
     }
@@ -148,58 +159,15 @@ struct Inner {
 
 /// Two-generation bounded cache of parsed `model::Row`s keyed by `(1-based seq, cut)`.
 /// Log lines are immutable once written (except quarantine, which evicts the key).
-#[derive(Default)]
-struct RowCache {
-    new: std::collections::HashMap<(u32, bool), std::sync::Arc<crate::model::Row>>,
-    old: std::collections::HashMap<(u32, bool), std::sync::Arc<crate::model::Row>>,
-    bytes: usize,
-}
-impl RowCache {
-    const MAX: usize = 8192;
-    const MAX_BYTES: usize = 16 << 20;
-    fn approx_bytes(r: &crate::model::Row) -> usize {
-        128 + r.id.len() + r.thread.len() + r.src.len() + r.role.len() + r.akind.len() + r.text.len()
-    }
-    fn get(&mut self, key: (u32, bool)) -> Option<std::sync::Arc<crate::model::Row>> {
-        if let Some(v) = self.new.get(&key) { return Some(v.clone()) }
-        let v = self.old.remove(&key)?;
-        self.put(key, v.clone());
-        Some(v)
-    }
-    fn put(&mut self, key: (u32, bool), row: std::sync::Arc<crate::model::Row>) {
-        let sz = Self::approx_bytes(&row);
-        if self.new.len() >= Self::MAX || self.bytes + sz > Self::MAX_BYTES {
-            self.old = std::mem::take(&mut self.new);
-            self.bytes = 0;
-        }
-        if self.new.insert(key, row).is_none() { self.bytes += sz; }
-    }
-    fn evict(&mut self, seq: u32) {
-        self.new.remove(&(seq, false)); self.new.remove(&(seq, true));
-        self.old.remove(&(seq, false)); self.old.remove(&(seq, true));
-    }
+type RowCache = crate::retained::Cache<(u32, bool), Arc<crate::model::Row>, 512, ROW_BYTES>;
+const ROW_BYTES: usize = 384 << 10;
+fn row_cost(r: &crate::model::Row) -> usize {
+    std::mem::size_of_val(r) + 64 + r.id.capacity() + r.thread.capacity() + r.src.capacity()
+        + r.role.capacity() + r.akind.capacity() + r.text.capacity()
 }
 
-/// Two-generation bounded cache of `attachments_of(line)` lookups keyed by 0-based line index.
-#[derive(Default)]
-struct AttachCache {
-    new: std::collections::HashMap<usize, Option<serde_json::Value>>,
-    old: std::collections::HashMap<usize, Option<serde_json::Value>>,
-}
-impl AttachCache {
-    const MAX: usize = 4096;
-    fn get(&mut self, line: usize) -> Option<Option<serde_json::Value>> {
-        if let Some(v) = self.new.get(&line) { return Some(v.clone()) }
-        let v = self.old.remove(&line)?;
-        self.put(line, v.clone());
-        Some(v)
-    }
-    fn put(&mut self, line: usize, val: Option<serde_json::Value>) {
-        if self.new.len() >= Self::MAX { self.old = std::mem::take(&mut self.new); }
-        self.new.insert(line, val);
-    }
-    fn evict(&mut self, line: usize) { self.new.remove(&line); self.old.remove(&line); }
-}
+/// Attachment lookups are also reloadable, including cached negative lookups.
+type AttachCache = crate::retained::Cache<usize, Option<serde_json::Value>, 512, { 256 << 10 }>;
 /// What a quarantined line reads as: an event no fold knows, so every fold passes over it. The log itself is never changed: the line keeps its place and its bytes.
 pub const QUARANTINED: &str = "{\"$\":\"Quarantined\"}";
 /// Tells the person a line was quarantined (set by guard.rs in the hub).
@@ -221,7 +189,7 @@ impl Store {
             Some((d, sc, b)) => { crate::ckpt::saved("index", arch_lines + d.lines); (Some(d), sc, b) }
             None => (None, 0u64, 0usize),
         };
-        let mut tail: Vec<(u64, u32)> = Vec::new();
+        let mut tail: Vec<Span> = Vec::new();
         let mut torn_bytes = 0usize;
         if path.exists() {
             let mut f = File::open(path).with_context(|| format!("open {}", path.display()))?;
@@ -236,7 +204,7 @@ impl Store {
                 let body = &buf[..n - 1];
                 PROGRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if !body.is_empty() {
-                    if body.len() > u32::MAX as usize || serde_json::from_str::<IgnoredAny>(&clean(&String::from_utf8_lossy(body))).is_err() { hot_bad += 1; note_bad(path, size, body); } else { tail.push((size, body.len() as u32)) }
+                    if body.len() > u32::MAX as usize || serde_json::from_str::<IgnoredAny>(&clean(&String::from_utf8_lossy(body))).is_err() { hot_bad += 1; note_bad(path, size, body); } else { tail.push(Span(size, body.len() as u32)) }
                 }
                 size += n as u64;
             }
@@ -279,8 +247,8 @@ impl Store {
     /// From now on this line reads as `QUARANTINED`, here and in every later start. A copy of it goes to `quarantine/lines.jsonl`; the log keeps the original.
     pub fn quarantine(&self, at: usize, line: &str) {
         if !self.inner.held.write().unwrap_or_else(|e| e.into_inner()).insert(at) { return }
-        if let Ok(mut rc) = self.inner.rows.lock() { rc.evict((at + 1) as u32); }
-        if let Ok(mut ac) = self.inner.att.lock() { ac.evict(at); }
+        if let Ok(mut rc) = self.inner.rows.lock() { for cut in [false, true] { rc.evict(&((at + 1) as u32, cut)); } }
+        if let Ok(mut ac) = self.inner.att.lock() { ac.evict(&at); }
         eprintln!("store: line {} of the log broke a fold: quarantined, the fold goes on", at + 1);
         let Some(q) = quarantine_dir(&self.inner.path) else { return };
         let _ = std::fs::create_dir_all(&q);
@@ -379,13 +347,13 @@ impl Store {
             let mut pos = old_offs_off;
             while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; fnv_feed(&buf[..n]); pos += n as u64; rem -= n as u64; }
         }
-        for (o, _) in &tail_snap { fnv_feed(&o.to_le_bytes()); }
+        for &Span(o, _) in &tail_snap { fnv_feed(&o.to_le_bytes()); }
         if let Some(ref f) = old_disk {
             let mut rem = (disk_lines as u64) * 4;
             let mut pos = old_lens_off;
             while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; fnv_feed(&buf[..n]); pos += n as u64; rem -= n as u64; }
         }
-        for (_, l) in &tail_snap { fnv_feed(&l.to_le_bytes()); }
+        for &Span(_, l) in &tail_snap { fnv_feed(&l.to_le_bytes()); }
 
         let header = format!(
             "{{\"v\":{},\"archived_lines\":{},\"lines\":{},\"scanned\":{},\"bad\":{},\"head\":{},\"tail\":{},\"sum\":{}}}\n",
@@ -400,13 +368,13 @@ impl Store {
                 let mut pos = old_offs_off;
                 while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; out.write_all(&buf[..n])?; pos += n as u64; rem -= n as u64; }
             }
-            for (o, _) in &tail_snap { out.write_all(&o.to_le_bytes())?; }
+            for &Span(o, _) in &tail_snap { out.write_all(&o.to_le_bytes())?; }
             if let Some(ref f) = old_disk {
                 let mut rem = (disk_lines as u64) * 4;
                 let mut pos = old_lens_off;
                 while rem > 0 { let n = (rem as usize).min(buf.len()); f.read_exact_at(&mut buf[..n], pos)?; out.write_all(&buf[..n])?; pos += n as u64; rem -= n as u64; }
             }
-            for (_, l) in &tail_snap { out.write_all(&l.to_le_bytes())?; }
+            for &Span(_, l) in &tail_snap { out.write_all(&l.to_le_bytes())?; }
             out.flush()?;
             out.into_inner()?.sync_all()
         })();
@@ -516,16 +484,36 @@ impl Store {
             let held = self.inner.held.read().unwrap_or_else(|e| e.into_inner());
             let arch_n = idx.archived_lines();
             let total = idx.len();
-            for (pos, &i) in lines.iter().enumerate() {
+            // The disk index is columnar. Fetch both columns once per
+            // contiguous run, instead of two preads for every message.
+            // Keep the requested order, including repeats and held lines.
+            let mut pos = 0;
+            while pos < lines.len() {
+                let i = lines[pos];
                 if i >= total { return Err(anyhow::anyhow!("no line {i}")) }
-                if !held.is_empty() && held.contains(&i) {
+                if held.contains(&i) {
                     out[pos] = QUARANTINED.to_string();
                 } else if i < arch_n {
                     arch_reqs.push((pos, i));
                 } else {
-                    let (off, len) = idx.hot_get(i - arch_n).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
-                    hot_spans.push((pos, off, len));
+                    let mut end = pos + 1;
+                    // Timeline windows usually arrive newest first.
+                    let descending = lines.get(end).is_some_and(|&next| next < i);
+                    while end < lines.len() && (arch_n..total).contains(&lines[end])
+                        && !held.contains(&lines[end])
+                        && if descending { lines[end] + 1 == lines[end-1] } else { lines[end] == lines[end-1] + 1 } {
+                        end += 1;
+                    }
+                    let start = i.min(lines[end-1]) - arch_n;
+                    let run = idx.hot_range(start, start + (end - pos))
+                        .ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                    hot_spans.extend(run.into_iter().enumerate().map(|(j, (o,l))| {
+                        (if descending { end-1-j } else { pos+j }, o, l)
+                    }));
+                    pos = end;
+                    continue;
                 }
+                pos += 1;
             }
             (idx.archive.clone(), idx.hot_read.clone())
         };
@@ -567,14 +555,18 @@ impl Store {
     pub(crate) fn cached_row(&self, seq: u32, cut: bool) -> Option<std::sync::Arc<crate::model::Row>> {
         self.inner.rows.lock().ok()?.get((seq, cut))
     }
-    pub(crate) fn cache_row(&self, seq: u32, cut: bool, row: std::sync::Arc<crate::model::Row>) {
-        if let Ok(mut rc) = self.inner.rows.lock() { rc.put((seq, cut), row); }
+    pub(crate) fn cache_row(&self, seq: u32, cut: bool, row: &crate::model::Row) {
+        let cost = row_cost(row);
+        if cost > ROW_BYTES { return; }
+        let row = Arc::new(row.clone());
+        if let Ok(mut rc) = self.inner.rows.lock() { rc.put((seq, cut), row, cost); }
     }
     pub(crate) fn cached_attachments(&self, line: usize) -> Option<Option<serde_json::Value>> {
         self.inner.att.lock().ok()?.get(line)
     }
     pub(crate) fn cache_attachments(&self, line: usize, val: Option<serde_json::Value>) {
-        if let Ok(mut ac) = self.inner.att.lock() { ac.put(line, val); }
+        let cost = 64 + val.as_ref().map_or(0, crate::json_budget::weight);
+        if let Ok(mut ac) = self.inner.att.lock() { ac.put(line, val, cost); }
     }
     /// Lines a..b (clamped), read seamlessly across zstd archive segments and the active hot log.
     pub fn range(&self, a: usize, b: usize) -> Result<Vec<String>> {
@@ -678,7 +670,7 @@ impl Store {
             .take_while(|l| l.len() <= RECENT_LINE_BYTES).map(|l| Arc::from(*l)).collect();
         let mut idx = prof_lock!("store.idx.write", self.inner.idx.write().unwrap());
         let first = idx.len();
-        idx.tail.extend(spans);
+        idx.tail.extend(spans.into_iter().map(|(o,l)| Span(o,l)));
         let keep = if suffix.len() == lines.len() { RECENT_LINES - suffix.len() } else { 0 };
         let discard = idx.recent.len().saturating_sub(keep);
         idx.recent.drain(..discard);
@@ -948,7 +940,7 @@ impl Store {
             idx.disk = None;
             idx.archive = new_archive;
             idx.hot_read = Some(new_hot_read);
-            idx.tail = shifted_tail;
+            idx.tail = shifted_tail.into_iter().map(|(o,l)| Span(o,l)).collect();
             self.inner.len.store(idx.len(), std::sync::atomic::Ordering::Release);
             new_hot_size
         };
@@ -1107,6 +1099,29 @@ mod tests {
         let p = tmp("uni"); std::fs::write(&p, "{\"$\":\"M\",\"text\":\"日本語🙂\"}\n\n{\"$\":\"N\"}\n").unwrap();
         let s = Store::open(&p).unwrap(); assert_eq!(s.len(), 2); assert!(s.all()[0].contains("日本語🙂"));
     }
+    #[test]
+    fn row_cache_reloads_evicted_and_oversize_rows_verbatim() {
+        let d = crate::plat::tmp::dir("row-cache");
+        let path = d.join("events.jsonl");
+        let large = "🧩".repeat(ROW_BYTES / 4 + 1);
+        let mut raw = String::new();
+        let count = 1536u32;
+        for seq in 1..=count {
+            let text = if seq == 2 { large.clone() } else { format!("body-{seq}") };
+            raw.push_str(&serde_json::json!({"$":"MessagePosted","thread":"t","msg":format!("m{seq}"),
+                "role":"user","text":text,"at":seq}).to_string());
+            raw.push('\n');
+        }
+        std::fs::write(&path, raw).unwrap();
+        let store = Store::open(&path).unwrap();
+        let read = |seq| crate::model::Model::hydrate_row(&store, crate::model::Ent { seq, ord: seq }, false).unwrap();
+        for seq in 1..=count { assert_eq!(read(seq).id, format!("m{seq}")); }
+        assert!(store.cached_row(1, false).is_none());
+        assert!(store.cached_row(count, false).is_some());
+        assert_eq!(read(1).text, "body-1");
+        assert_eq!(read(2).text, large);
+        assert!(store.cached_row(2, false).is_none());
+    }
     #[test] fn get_many_coalesces_preserves_order_and_quarantine_evicts_caches() {
         let d = crate::plat::tmp::dir("store-get-many");
         let p = d.join("events.jsonl");
@@ -1114,10 +1129,12 @@ mod tests {
         for i in 0..20 { raw.push_str(&format!("{{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"m{i}\",\"role\":\"user\",\"text\":\"body-{i}\",\"at\":{i}}}\n")); }
         std::fs::write(&p, raw).unwrap();
         let s = Store::open(&p).unwrap();
+        let reverse = [15, 14, 13, 13, 12, 11, 0, 1, 2, 1, 0];
+        assert_eq!(s.get_many(&reverse).unwrap(), reverse.map(|line| s.get(line).unwrap()));
         let got = s.get_many(&[15, 2, 19, 0, 15]).unwrap();
         assert!(got[0].contains("body-15") && got[1].contains("body-2") && got[2].contains("body-19") && got[3].contains("body-0") && got[4].contains("body-15"));
         let dummy = std::sync::Arc::new(crate::model::Row { seq: 3, ord: 3, id: "m2".into(), thread: "t1".into(), src: String::new(), kind: "msg", role: "user".into(), akind: String::new(), text: "body-2".into(), at: 2 });
-        s.cache_row(3, true, dummy);
+        s.cache_row(3, true, &dummy);
         s.cache_attachments(2, Some(serde_json::json!([])));
         assert!(s.cached_row(3, true).is_some());
         assert!(s.cached_attachments(2).is_some());
@@ -1605,5 +1622,19 @@ mod tests {
         let reopened = Store::open(&p).unwrap();
         assert_eq!(reopened.len(), 121, "store.len() must stay exact after reopen");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+impl Store {
+    pub(crate) fn census(&self, meter: &crate::memory_meter::Run) {
+        *self.inner.rows.lock().unwrap() = Default::default();
+        meter.sample("without_rows");
+        *self.inner.att.lock().unwrap() = Default::default();
+        meter.sample("without_attachments");
+        let mut index = self.inner.idx.write().unwrap();
+        index.tail = Default::default();
+        index.recent = Default::default();
+        meter.sample("without_log_index");
     }
 }

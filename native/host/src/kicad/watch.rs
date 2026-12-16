@@ -88,6 +88,13 @@ pub fn is_retryable_err(why: &str) -> bool {
 pub fn key(kind: u32, root: &str, path: &str) -> String { format!("{kind}|{root}|{path}") }
 /// An Altium board file (.PcbDoc, any case): read by altium/pcb.rs
 pub fn is_altium_board(p: &str) -> bool { p.to_ascii_lowercase().ends_with(".pcbdoc") }
+// A chunk offer lives only on the request that supplied it. Concurrent,
+// split, implicit and early-return watches cannot inherit another offer.
+fn kept_chunks(p: &Value) -> std::collections::HashSet<u64> {
+    p.get("keptChunks").and_then(Value::as_array).into_iter().flatten()
+        .take(4096).filter_map(Value::as_str).filter_map(|h| u64::from_str_radix(h, 16).ok()).collect()
+}
+
 pub fn kind_of(name: &str) -> Option<u32> { Some(match name { "board" => 0, "schematic" => 1, "3d" => 2, "3d-bare" => 3, "3d-full" => 4, "board-net" => plotgen::NETCOLOR, _ => return None }) }
 /// FNV-1a of a key (Key.hash), the info file's name.
 pub fn fnv(s: &str) -> u32 { s.chars().fold(2166136261u32, |h, c| (h ^ c as u32).wrapping_mul(16777619)) }
@@ -116,7 +123,7 @@ fn own_file(kind: u32, root: &str) -> String { let f = project::read(root); if k
 /// `mech_warming`: the projects whose Mech parts are being meshed ahead (warm_mech)
 /// `waiting`: the clients whose view shows "no board/schematic yet", `wait_busy` while their projects are being looked at
 /// `warming`: each board's prewarm converting now, by its file: its stop, set when the board's 3D view starts its own parts (start_parts)
-struct State { srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, client_kept_chunks: HashMap<u64, std::collections::HashSet<u64>>, sets: HashMap<u64, Option<String>>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, wait_busy: bool, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, String>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
+struct State { srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, sets: HashMap<u64, Option<String>>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, wait_busy: bool, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, String>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
 
 /// How many 3D models one client stopped watching are remembered as sent (a thread switched away from and back to: the desktop keeps a few).
 pub const LEFT_MODELS: usize = 4;
@@ -240,11 +247,11 @@ impl Plots {
     /// watches the board's plot beside the model. `kept` names the model the client has cached: its key ("" for any of this view's) and id (0: none).
     /// Returns the keys of the plots this view shows, so a client can drop what arrives late for the view it left.
     pub fn watch(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, kind: Option<u32>, root: &str, path: &str, tree: &str, kept: (&str, u64), force: bool) -> Vec<String> {
-        self.watch_holding(hub, client, kind, root, path, tree, kept, force, &[])
+        self.watch_holding(hub, client, kind, root, path, tree, kept, force, &[], Default::default())
     }
     /// `watch`, with the 3D sources the client says it still holds the models of (`keptModels`): one it was sent before it watched another is
     /// not sent again (its parts neither), while the hub's model is the one it was sent.
-    pub fn watch_holding(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, kind: Option<u32>, root: &str, path: &str, tree: &str, kept: (&str, u64), force: bool, holds: &[String]) -> Vec<String> {
+    pub fn watch_holding(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, kind: Option<u32>, root: &str, path: &str, tree: &str, kept: (&str, u64), force: bool, holds: &[String], offered: std::collections::HashSet<u64>) -> Vec<String> {
         if !root.is_empty() { crate::present::viewer::refresh_gerber_sets_for_root(root); }
         // A connection that holds a layout's set (`watch_set`) keeps it: a plain watch of this thread (the desktop's follow of a Mech key, a page's own) is
         // folded in as one more member and never drops a sibling, a plain stop is ignored; only the presenter's own leave (`release_set`, before it) clears the set.
@@ -284,7 +291,7 @@ impl Plots {
                   .unwrap_or_default();
               let held_already = fold && st.subs.get(&client).is_some_and(|v| v.iter().any(|s| s.key == ky));
               let room = st.subs.get(&client).map_or(0, |v| v.len()) < MAX_WATCH_SOURCES;
-              let (kc, wch) = if force { (Default::default(), false) } else { (st.client_kept_chunks.get(&client).cloned().unwrap_or_default(), true) };
+              let (kc, wch) = if force { (Default::default(), false) } else { (offered.clone(), true) };
               if !held_already && (!fold || room) { st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: if carries { carry.0.clone() } else { vec![] }, mesh, fresh: true, base: if carries { carry.1.clone() } else { String::new() }, kept: if !force && solid_kind(k) && (kept.0.is_empty() || kept.0 == ky) { kept.1 } else { 0 }, kept_chunks: kc, with_chunk_hashes: wch, parts_at }); }
               else if !held_already { continue }
               let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: f.clone(), ..Default::default() });
@@ -306,7 +313,7 @@ impl Plots {
     /// kicad.watch kind "split": the schematic (`path` is its sheet, "" the root), the board and the board's 3D model at once, each its own
     /// plot (full chunks, no carry: the panes are separate sources) and the 3D model's board plot shared with the board pane.
     /// `board` (absolute, "" the project's own): a board picked in the Boards menu: its file and the schematic beside it are the sources, keyed by their paths.
-    pub fn watch_split(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, root: &str, path: &str, tree: &str, board: &str, force: bool) -> Vec<String> {
+    pub fn watch_split(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, root: &str, path: &str, tree: &str, board: &str, force: bool, offered: std::collections::HashSet<u64>) -> Vec<String> {
         if !root.is_empty() { crate::present::viewer::refresh_gerber_sets_for_root(root); }
         self.st.lock().unwrap().waiting.remove(&client);
         let f = project::read(root);
@@ -331,7 +338,7 @@ impl Plots {
                   let held = st.subs.get(&client).is_some_and(|v| v.iter().any(|s| s.key == ky));
                   if held && !force { continue }
                   if !held && st.subs.get(&client).map_or(0, |v| v.len()) >= MAX_WATCH_SOURCES { continue }
-                  if held { /* a forced re-read of a member: its source is reset below */ } else { st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0 }); }
+                  if held { /* a forced re-read of a member: its source is reset below */ } else { st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: if force { Default::default() } else { offered.clone() }, with_chunk_hashes: !force && !offered.is_empty(), parts_at: 0 }); }
                   let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: file.clone(), ..Default::default() });
                   s.root = root.to_string(); s.file = file;
                   if force { if !super::tscircuit::is_source(&s.file) { s.plot = None; } s.stamp = None; }
@@ -340,7 +347,7 @@ impl Plots {
               if !force {
                   if let Some(i) = old.iter().position(|o| o.key == ky) { let o = old.swap_remove(i); st.subs.entry(client).or_default().push(o); continue }
               }
-              st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0 });
+              st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: if force { Default::default() } else { offered.clone() }, with_chunk_hashes: !force && !offered.is_empty(), parts_at: 0 });
               let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: file.clone(), ..Default::default() });
               s.root = root.to_string();
               s.file = file;
@@ -429,11 +436,6 @@ impl Plots {
     pub fn set_thread(&self, client: u64) -> Option<Option<String>> { self.st.lock().unwrap().sets.get(&client).cloned() }
     /// The connection lets its set go (the presenter's leave to one tile, or another thread's page): the next plain watch replaces what it holds as usual.
     pub fn release_set(&self, client: u64) { let mut st = self.st.lock().unwrap(); st.sets.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); }
-    /// Record a client's persistent 2D chunk hash cache (`keptChunks`) before `watch` fans out.
-    pub fn set_kept_chunks(&self, client: u64, hashes: std::collections::HashSet<u64>) {
-        let mut st = self.st.lock().unwrap();
-        st.client_kept_chunks.insert(client, hashes);
-    }
     /// A watch that starts afresh (`fresh`, the phones'): what this client was sent is not taken as held, so the next watch sends its model
     /// and parts again (`kept` still names a model it has). A phone drops the last view's model and parts when it switches views; the hub
     /// keeping them as sent left Split after 3D (and 3D after Split) on a bare board, or on "Loading 3D" until the board changed.
@@ -543,7 +545,10 @@ impl Plots {
                   } else {
                       let rs = if sub.with_chunk_hashes { plot::delta_kept(&p.cs, &sub.held, &sub.kept_chunks) } else { plot::delta(&p.cs, &sub.held) };
                       let ok = if !sub.fresh && plot::quiet(&rs, sub.held.len()) { true } else { hub.push_raw(*client, plot::frame_kept(ky, &family(ky), &sub.base, p, &rs, sub.with_chunk_hashes)) };
-                      if sub.with_chunk_hashes { for c in &p.cs { sub.kept_chunks.insert(plot::chunk_id(c)); } }
+                      // Only the initial frame may rely on the watch request's advertised
+                      // hashes. Later frames can use held indices, but the client may have
+                      // evicted any other chunk. Never accumulate unacknowledged hashes.
+                      sub.kept_chunks = Default::default();
                       sub.held = p.cs.clone(); sub.fresh = false; sub.base = ky.to_string(); ok
                   };
                   if !ok { gone.push(*client) }
@@ -989,7 +994,7 @@ impl Plots {
             { let mut st = self.st.lock().unwrap();
               // clients that went away
               let gone: Vec<u64> = st.subs.keys().chain(st.waiting.keys()).copied().filter(|c| !hub.is_attached(*c)).collect();
-              for c in gone { st.subs.remove(&c); st.left.remove(&c); st.client_kept_chunks.remove(&c); st.sets.remove(&c); st.sheet_sent.retain(|(cl, _), _| *cl != c); st.waiting.remove(&c); }
+              for c in gone { st.subs.remove(&c); st.left.remove(&c); st.sets.remove(&c); st.sheet_sent.retain(|(cl, _), _| *cl != c); st.waiting.remove(&c); }
               self.gc(&mut st);
               if st.subs.is_empty() && st.waiting.is_empty() { st.polling = false; return }
               let watched: std::collections::HashSet<String> = st.subs.values().flatten().map(|s| s.key.clone()).collect();
@@ -1193,15 +1198,11 @@ impl RpcHandler for KicadRpc {
                         if p.get("leave").and_then(Value::as_bool) == Some(true) || set_for != crate::session::target_thread(who.client) { self.0.release_set(who.client) }
                     }
                     let ticket = crate::session::begin_watch(who.client);
-                    if let Some(arr) = p.get("keptChunks").and_then(Value::as_array) {
-                        let hashes: std::collections::HashSet<u64> = arr.iter().take(4096).filter_map(|v| v.as_str()).filter_map(|h| u64::from_str_radix(h, 16).ok()).collect();
-                        self.0.set_kept_chunks(who.client, hashes);
-                    }
-                    let keys = if kind == "split" { self.0.watch_split(hub, who.client, &root, &path, &tree, &board, force) }
+                    let keys = if kind == "split" { self.0.watch_split(hub, who.client, &root, &path, &tree, &board, force, kept_chunks(p)) }
                     else {
                         // keptModels: the 3D sources whose models the client still holds (the desktop's few kept 3D pages)
                         let holds: Vec<String> = p.get("keptModels").and_then(Value::as_array).into_iter().flatten().take(16).filter_map(|v| v.as_str().map(str::to_string)).collect();
-                        self.0.watch_holding(hub, who.client, kind_of(&kind), &root, &path, &tree, kept_of(&k), force, &holds)
+                        self.0.watch_holding(hub, who.client, kind_of(&kind), &root, &path, &tree, kept_of(&k), force, &holds, kept_chunks(p))
                     };
                     if crate::session::finish_watch(who.client, ticket, p) { hub.bump_views(); }
                     vec![json!({"t":"reply","id":id,"ok":true,"result":{"keys":keys}})]
@@ -1292,6 +1293,13 @@ impl RpcHandler for KicadRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn kept_chunks_are_request_local() {
+        let first = kept_chunks(&json!({"keptChunks":["01","aB","oops"]}));
+        assert_eq!(first, std::collections::HashSet::from([1, 171]));
+        assert!(kept_chunks(&json!({"kind":"board"})).is_empty());
+        assert!(kept_chunks(&json!({"keptChunks":[]})).is_empty());
+    }
     /// A thread switched away from and back to: the 3D model this client was sent is not sent again while the client still holds it and the
     /// hub's model is the one sent; a client that dropped it, a model made again, or one past LEFT_MODELS is sent whole.
     #[test] fn a_model_left_by_a_switch_is_not_sent_again_while_the_client_holds_it() {
@@ -1643,7 +1651,7 @@ mod tests {
         // Corrupt board file: 3D pane fails with a none frame; file stamp stays unchanged across Retry
         std::fs::write(proj.join("b.kicad_pcb"), "not a valid kicad_pcb").unwrap();
         let mut out = hub.attach(9);
-        let keys = plots.watch_split(&hub, 9, &root, "", "", "", false);
+        let keys = plots.watch_split(&hub, 9, &root, "", "", "", false, Default::default());
         assert_eq!(keys.len(), 3, "split subscribes to schematic, board, and 3d");
         let solid_key = key(2, &root, "");
         let mut first_fail = false;
@@ -1661,7 +1669,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         while out.try_recv().is_ok() {}
         // Non-forced watch with unchanged file does nothing; forced watch re-reads the failed unchanged source and keeps all 3 panes subscribed
-        plots.watch_split(&hub, 9, &root, "", "", "", true);
+        plots.watch_split(&hub, 9, &root, "", "", "", true, Default::default());
         let mut second_fail = false;
         for _ in 0..80 {
             tokio::time::sleep(Duration::from_millis(50)).await;

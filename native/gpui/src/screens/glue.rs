@@ -219,11 +219,10 @@ impl Backplane {
         }
         self.timeline.reset(self.data["thread"]["entries"].as_array().map_or(0, |r| r.len()));
         self.screens.born.clear(); self.screens.shown_at = std::time::Instant::now();
-        self.screens.pages_read.clear(); // the rows start over: no page of them is held yet
         self.screens.paging_cursor = None;
         self.screens.paging_error = None;
         self.screens.paging_slow_armed = false;
-        self.screens.seeking = self.screens.offsets.get(raw).cloned();
+        self.screens.seeking = history::begin_return(&mut self.screens.pages_read, self.screens.offsets.get(raw));
         // another thread on show: the find bar of the last one shuts with its mark (a find opening this one keeps its own)
         if raw != self.screens.find.thread { let f = &mut self.screens.find; f.open = false; f.mark.clear(); f.going = None; }
         self.find_landed();
@@ -442,7 +441,7 @@ impl Backplane {
         if attach::raw_id(&a) != attach::raw_id(&b) { return; }
         self.screens.paging_error = None;
         let mut rows = match r["shown"]["thread"]["entries"].take() { Value::Array(a) => a, _ => vec![] };
-        for row in &mut rows { row[history::PAGE_KEY] = Value::String(cursor.clone()); }
+        for row in &mut rows { history::stamp(row, cursor.clone()); }
         let old = match self.data["thread"]["entries"].take() { Value::Array(a) => a, _ => vec![] };
         let (held, anchor) = (old.len(), self.capture_timeline_anchor(&old));
         let (merged, x, y) = history::splice_changed(old, rows);

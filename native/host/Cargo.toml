@@ -52,6 +52,7 @@ path = "src/bin/state-probe.rs"
 test = false
 
 [features]
+memory-bench = []
 # test/update only: trust one more update key, read at run time (update/rel.rs). Never in a release: release.yml refuses a binary carrying it.
 e2e-trust = []
 # DEVELOPERS ONLY (docs/DEV-PROFILE.md): extreme profiling (RPC/lock/presenter/commit spans, slow traces, `backplane-hub dev-profile`, `dev.profile.*`).

@@ -69,8 +69,8 @@ fn decode_with(bytes: &[u8], dictionary: view_keys::Dictionary) -> Result<Value>
             Ok(match major {
                 0=>Value::from(n as u64),1=>Value::from(-1-(n as i64)),
                 /* i18n-ok: decoder errors, logged */ 3=>{let end=self.at.checked_add(n).ok_or_else(||anyhow::anyhow!("length overflow"))?;let text=std::str::from_utf8(self.bytes.get(self.at..end).ok_or_else(||anyhow::anyhow!("truncated text"))?)?;self.at=end;Value::String(text.to_string())},
-                4=>{let mut a=Vec::new();for _ in 0..n {a.push(self.item(depth+1)?);}Value::Array(a)},
-                /* i18n-ok: decoder errors, logged */ 5=>{let mut o=Map::new();for _ in 0..n {let k=self.item(depth+1)?;let k=match k {Value::String(s)=>s,Value::Number(i)=>{let n=i.as_u64().ok_or_else(||anyhow::anyhow!("invalid key"))? as usize; self.dictionary.key(n)}.ok_or_else(||anyhow::anyhow!("unknown key"))?.to_string(),_=>bail!("invalid map key")};let v=self.item(depth+1)?;o.insert(k,v);}Value::Object(o)},
+                4=>{let mut a=Vec::with_capacity(n.min(1024));for _ in 0..n {a.push(self.item(depth+1)?);}Value::Array(a)},
+                /* i18n-ok: decoder errors, logged */ 5=>{let mut o=Map::with_capacity(n.min(64));for _ in 0..n {let k=self.item(depth+1)?;let k=match k {Value::String(s)=>s,Value::Number(i)=>{let n=i.as_u64().ok_or_else(||anyhow::anyhow!("invalid key"))? as usize; self.dictionary.key(n)}.ok_or_else(||anyhow::anyhow!("unknown key"))?.to_string(),_=>bail!("invalid map key")};let v=self.item(depth+1)?;o.insert(k,v);}Value::Object(o)},
                 /* i18n-ok: decoder errors, logged */ _=>bail!("unsupported CBOR major type")
             })
         }

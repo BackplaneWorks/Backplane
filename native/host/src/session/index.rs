@@ -158,6 +158,27 @@ struct DiskBase {
     dir: TermDir,
 }
 
+// Keep every bit of the thread number and FNV hash. Splitting the hash
+// gives each occupied or empty map bucket a 16-byte stride instead of 24
+// on 64-bit targets. The persisted key is still a u32 followed by a u64.
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct MessageKey(u32, u32, u32);
+
+impl MessageKey {
+    fn new(thread: u32, hash: u64) -> Self {
+        Self(thread, hash as u32, (hash >> 32) as u32)
+    }
+    fn hash64(self) -> u64 { self.1 as u64 | ((self.2 as u64) << 32) }
+}
+
+#[test]
+fn message_key_preserves_all_hash_bits_without_padding() {
+    assert_eq!(std::mem::size_of::<(MessageKey, u32)>(), 16);
+    for hash in [0, u64::MAX, 1 << 32, 0xfedc_ba98_7654_3210] {
+        assert_eq!(MessageKey::new(123, hash).hash64(), hash);
+    }
+}
+
 #[derive(Default)]
 pub struct Index {
     /// log lines read
@@ -165,7 +186,7 @@ pub struct Index {
     threads: Vec<Box<str>>, thread_ix: HashMap<Box<str>, u32>,
     docs: Vec<Doc>,
     /// (thread, fnv64(msg)) → its newest doc
-    newest: HashMap<(u32, u64), u32>,
+    newest: HashMap<MessageKey, u32>,
     /// in-RAM overlay for tokens added since `base` was written (or all tokens before first flush)
     delta_terms: HashMap<Box<str>, Vec<u32>>,
     /// docs added since last flush
@@ -475,7 +496,7 @@ impl Index {
             let th = read_u32(&nbytes, o);
             let mh = read_u64(&nbytes, o + 4);
             let doc = read_u32(&nbytes, o + 12);
-            newest.insert((th, mh), doc);
+            newest.insert(MessageKey::new(th, mh), doc);
         }
 
         self.through = through;
@@ -655,7 +676,8 @@ impl Index {
                 rec[12] = (if d.user { 1 } else { 0 }) | (if d.live { 2 } else { 0 });
                 f.write_all(&rec)?;
             }
-            for (&(th, mh), &doc) in &self.newest {
+            for (&key, &doc) in &self.newest {
+                let (th, mh) = (key.0, key.hash64());
                 let mut rec = [0u8; 16];
                 rec[0..4].copy_from_slice(&th.to_le_bytes());
                 rec[4..12].copy_from_slice(&mh.to_le_bytes());
@@ -700,7 +722,7 @@ impl Index {
         // a deleted message (session/msgdel.rs) is found no more: its newest doc is dead, like every older text of it
         if kind == Some("MessageDeleted") {
             if let Some(t) = self.thread_ix.get(s("thread")) {
-                if let Some(old) = self.newest.remove(&(*t, msg_hash(s("msg")))) {
+                if let Some(old) = self.newest.remove(&MessageKey::new(*t, msg_hash(s("msg")))) {
                     self.docs[old as usize].live = false;
                 }
             }
@@ -720,7 +742,7 @@ impl Index {
             }
         };
         let d = self.docs.len() as u32;
-        if let Some(old) = self.newest.insert((t, msg_hash(msg)), d) { self.docs[old as usize].live = false }
+        if let Some(old) = self.newest.insert(MessageKey::new(t, msg_hash(msg)), d) { self.docs[old as usize].live = false }
         self.docs.push(Doc { thread: t, line: at as u32, at: v["at"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32, user: role == "user", live: true });
         self.by_thread[t as usize].push(d);
         self.delta_docs += 1;
@@ -997,6 +1019,7 @@ pub fn synced(store: &Store) -> Arc<RwLock<Index>> {
 }
 /// At start: build/load the index on a thread of its own, so the first search does not wait for it, and keep it up with each checkpoint round.
 pub fn start(store: &Store) {
+    let runtime = tokio::runtime::Handle::try_current().ok();
     let s = store.clone();
     std::thread::spawn(move || {
         let t = std::time::Instant::now();
@@ -1005,6 +1028,10 @@ pub fn start(store: &Store) {
         eprintln!("search index: {} messages from {} lines in {} ms", g.messages(), g.lines(), t.elapsed().as_millis());
         drop(g);
         crate::ckpt::trim_heap();
+        if let Some(runtime) = runtime {
+            let _entered = runtime.enter();
+            crate::present::screen::trim_when_idle();
+        }
     });
     crate::ckpt::register(|store| { synced(store); });
 }

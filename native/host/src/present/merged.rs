@@ -346,9 +346,9 @@ pub struct CachedMergedThread {
     /// Index into `CachedMerged::status_table` (`0` = `""` for live threads).
     pub status_idx: u16,
     pub id_off: u32,
-    pub id_len: u16,
-    pub title_off: u32,
-    pub title_len: u16,
+    pub id_len: u32,
+    /// An offline title immediately follows its ID in the shared UTF-8 arena.
+    pub title_len: u32,
     pub activity: u64,
     pub pinned: bool,
     pub archived: bool,
@@ -388,8 +388,9 @@ impl CachedMerged {
             if std::ptr::eq(s, st) { return Some(0); }
             far.iter().position(|(_, f)| std::ptr::eq(*f, s)).map(|i| (i + 1) as u16)
         };
-        let total_threads: usize = list.iter().map(|p| p.threads.len()).sum();
-        let mut id_arena = String::with_capacity(total_threads.saturating_mul(20));
+        let bytes = list.iter().flat_map(|p| &p.threads)
+            .map(|t| t.id.len() + if t.src.is_none() { t.title.len() } else { 0 }).sum();
+        let mut id_arena = String::with_capacity(bytes);
         let mut machines_table: Vec<String> = vec![String::new()];
         let mut status_table: Vec<String> = vec![String::new()];
         let intern = |table: &mut Vec<String>, s: &str| -> u16 {
@@ -408,8 +409,8 @@ impl CachedMerged {
             for t in &p.threads {
                 let id_str = t.id.as_ref();
                 let id_off = id_arena.len() as u32;
-                let id_len = id_str.len().min(u16::MAX as usize) as u16;
-                id_arena.push_str(&id_str[..id_len as usize]);
+                let id_len = id_str.len() as u32;
+                id_arena.push_str(id_str);
                 if t.activity > max_th { max_th = t.activity; }
                 // Fast path for local live threads (99%+ of threads on single-machine hubs)
                 if t.src.is_some_and(|s| std::ptr::eq(s, st)) && t.machine.is_empty() && t.status.is_empty() {
@@ -419,7 +420,6 @@ impl CachedMerged {
                         status_idx: 0,
                         id_off,
                         id_len,
-                        title_off: 0,
                         title_len: 0,
                         activity: t.activity,
                         pinned: t.pinned,
@@ -428,14 +428,9 @@ impl CachedMerged {
                     continue;
                 }
                 let state_idx = t.src.and_then(&state_idx_of);
-                let (title_off, title_len) = if state_idx.is_some() {
-                    (0, 0)
-                } else {
-                    let ts = t.title.as_ref();
-                    let off = id_arena.len() as u32;
-                    let len = ts.len().min(u16::MAX as usize) as u16;
-                    id_arena.push_str(&ts[..len as usize]);
-                    (off, len)
+                let title_len = if state_idx.is_some() { 0 } else {
+                    id_arena.push_str(&t.title);
+                    t.title.len() as u32
                 };
                 let machine_idx = intern(&mut machines_table, t.machine.as_ref());
                 let status_idx = intern(&mut status_table, t.status.as_ref());
@@ -448,7 +443,6 @@ impl CachedMerged {
                     status_idx,
                     id_off,
                     id_len,
-                    title_off,
                     title_len,
                     activity: t.activity,
                     pinned: t.pinned,
@@ -531,7 +525,10 @@ impl CachedMerged {
                     let (title, activity, pinned, archived) = match thread {
                         Some(th) => (Cow::Borrowed(th.title.as_str()), th.activity.max(th.created), th.pinned, th.archived),
                         None => (
-                            Cow::Borrowed(&arena[t.title_off as usize..(t.title_off as usize + t.title_len as usize)]),
+                            {
+                                let start = off + id.len();
+                                Cow::Borrowed(&arena[start..start + t.title_len as usize])
+                            },
                             t.activity,
                             t.pinned,
                             t.archived,
@@ -809,6 +806,26 @@ mod tests {
         s.apply(&json!({"$":"SettingSet","key":format!("sidebar.pin.{a}"),"value":"","at":10}));
         assert!(moves(&s).is_empty());
         assert_eq!(s.settings.get(&format!("sidebar.pin.{o}")).map(String::as_str), Some("77"), "nothing is removed: the top keeps its pin");
+    }
+
+    #[test]
+    fn cached_offline_titles_and_ids_keep_utf8_beyond_u16() {
+        assert!(std::mem::size_of::<CachedMergedThread>() <= 32);
+        let s = st(&[pc("p", "project", "/r", 1), tc("t", "p", 2)]);
+        let mut list = merged_projects_in(&s, &[], &|_| false, &|_| String::new(), &|_| String::new(),
+            "desk", &[], &|_| String::new(), &|_| String::new());
+        let id = "界".repeat(25000);
+        let title = "💬".repeat(20000);
+        let thread = &mut list[0].threads[0];
+        thread.src = None;
+        thread.id = Cow::Borrowed(&id);
+        thread.title = Cow::Borrowed(&title);
+        let cached = CachedMerged::from_merged(&list, &s, &[]);
+        assert_eq!(cached.id_arena.capacity(), id.len() + title.len());
+        let hydrated = cached.hydrate(&s, &[]);
+        let recovered = &hydrated[0].threads[0];
+        assert_eq!(recovered.id, id);
+        assert_eq!(recovered.title, title);
     }
 
     #[test] fn cached_merged_arena_parity_and_scale_perf() {

@@ -44,16 +44,13 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
         if let Some((ws, token_file, paired)) = resolve_target(&this.hubs) {
             let new_key = this.hubs.first().map(|h| h.key.clone()).unwrap_or_default();
             if !prev_key.is_empty() && this.data.is_object() {
-                if !this.screens.offers.hub_cache.contains_key(prev_key) {
-                    if this.screens.offers.hub_cache_order.len() >= 8 {
-                        if let Some(old) = this.screens.offers.hub_cache_order.pop_front() {
-                            this.screens.offers.hub_cache.remove(&old);
-                        }
-                    }
-                    this.screens.offers.hub_cache_order.push_back(prev_key.to_string());
+                let mut previous = this.data.take();
+                if let Some(thread) = previous.get_mut("thread") {
+                    super::history::release_pages(thread);
                 }
-                this.screens.offers.hub_cache.insert(prev_key.to_string(), this.data.clone());
+                this.screens.offers.hub_cache.keep_snapshot(prev_key.to_string(), previous, 2 << 20);
             }
+            this.thread_cache = Default::default();
             crate::viewers::kicad_pane::release_all();
             this.screens.drafts.flush();
             // Retarget every per-hub HTTP target, credential-beside file, and watcher so attachments,
@@ -86,7 +83,7 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
             this.error.clear();
             this.note.clear();
             super::sound::reset();
-            if let Some(cached) = this.screens.offers.hub_cache.get(&new_key).cloned() {
+            if let Some(cached) = this.screens.offers.hub_cache.take(&new_key) {
                 this.data = cached;
                 this.ui_epoch += 1;
             } else {
@@ -122,10 +119,9 @@ pub fn act(this: &mut Backplane, a: Act, cx: &mut Context<Backplane>) {
             }
         }
         Act::Forget(k) => {
-            let prev = this.hubs.first().map(|h| h.key.clone()).unwrap_or_default();
-            this.screens.offers.hub_cache.remove(&k);
+            this.screens.offers.hub_cache.take(&k);
             match hubs::forget_saved(&k) {
-                Ok(Some((list, moved))) => { this.hubs = list; note("forget", &k); if moved { switch_hub(this, &prev, cx) } else { cx.notify() } }
+                Ok(Some((list, moved))) => { this.hubs = list; note("forget", &k); if moved { switch_hub(this, "", cx) } else { cx.notify() } }
                 Ok(None) => cx.notify(),
                 Err(_) => { this.status = crate::i18n::trs("The hub could not be forgotten here."); cx.notify() }
             }
@@ -152,9 +148,7 @@ pub struct Offers {
     /// the picker's Forget pressed once on this hub: a second press forgets it
     pub forget_arm: Option<String>,
     /// last rendered picture per hub key, so switching back to a hub paints at 0 ms while reconnecting
-    pub hub_cache: std::collections::HashMap<String, serde_json::Value>,
-    /// FIFO insertion order for bounded `hub_cache` eviction
-    pub hub_cache_order: std::collections::VecDeque<String>,
+    hub_cache: crate::ThreadCache,
 }
 /// The device token this client holds for the hub in use: a paired hub's credential; None on this computer's own hub (its home token: the client takes a link).
 fn token_in_use(this: &Backplane) -> Option<String> {

@@ -963,7 +963,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                         let action_cmds=(method=="view.action"&&r["version"]==1&&r["hub"]==v.hub&&r["generation"]==v.greeting["generation"]&&r["epoch"]==v.greeting["epoch"])
                             .then(||r["cmds"].as_array().cloned()).flatten();
                         let pinned:std::collections::HashSet<&str>=v.offered.values().map(String::as_str).collect();
-                        match delta::picture(r,&offered,revision,|base| v.bases.for_update(&target,base,&pinned),draft.as_deref()) {
+                        match delta::picture_for(v.bases.revisiting(&target),r,&offered,revision,|base| v.bases.for_update(&target,base,&pinned),draft.as_deref()) {
                             Ok((full,token,body))=>{
                                 v.bases.keep_for_pinned(&target,token,body,&pinned);
                                 r=full;

@@ -7,10 +7,97 @@ use std::{collections::{BTreeMap, HashMap, VecDeque}, sync::{Arc, Mutex, OnceLoc
 
 pub(crate) const MAX_CHUNK_CACHE: usize = 512;
 
+// Displayed frames own the geometry. An indexed delta base and the hash
+// cache share one compact copy of the source, even across multiple frames.
+const CHUNK_BYTES: usize = 1 << 20;
+
+#[derive(Clone, Copy)]
+struct Header { layer: u32, color: u32, alpha: f32, mode: i64, width: i64 }
+impl Header {
+    fn read(o: &C) -> Self {
+        let g = |k: &str, d: i64| o.get(k).and_then(C::int).unwrap_or(d);
+        Self { layer: g("l", 0) as u32, color: g("c", 0) as u32,
+            alpha: g("a", 255) as f32 / 255., mode: g("m", 1), width: g("w", 0) }
+    }
+}
+
+struct SavedChunk {
+    live: Mutex<std::sync::Weak<Chunk>>,
+    header: Header,
+    data: Box<[u8]>,
+}
+impl SavedChunk {
+    fn from_wire(o: &mut C) -> Self {
+        let header = Header::read(o);
+        let data = match o {
+            C::Map(m) => match m.remove("d") { Some(C::Bytes(d)) => d.into_boxed_slice(), _ => Box::default() },
+            _ => Box::default(),
+        };
+        Self { live: Mutex::default(), header, data }
+    }
+    fn geometry(&self) -> Arc<Chunk> {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(chunk) = live.upgrade() { return chunk; }
+        let chunk = Arc::new(Chunk::expand(self.header, &self.data));
+        *live = Arc::downgrade(&chunk);
+        chunk
+    }
+}
+
 #[derive(Default)]
 struct ChunkCache {
-    map: HashMap<String, Arc<Chunk>>,
+    map: HashMap<String, Arc<SavedChunk>>,
     order: VecDeque<String>,
+    bytes: usize,
+    // A split watch may deliver two frames. Installing the first must not
+    // invalidate a hash the client offered for the second.
+    advertised: HashMap<String, Arc<SavedChunk>>,
+    expires: Option<std::time::Instant>,
+}
+
+impl ChunkCache {
+    fn insert(&mut self, hash: &str, entry: Arc<SavedChunk>) {
+        self.expire(std::time::Instant::now());
+        if hash.len() != 16 || entry.data.len() > CHUNK_BYTES { return; }
+        if let Some(old) = self.map.remove(hash) {
+            self.bytes -= old.data.len();
+            self.order.retain(|h| h != hash);
+        }
+        while self.order.len() >= MAX_CHUNK_CACHE || self.bytes + entry.data.len() > CHUNK_BYTES {
+            let Some(old) = self.order.pop_front() else { break };
+            if let Some(removed) = self.map.remove(&old) { self.bytes -= removed.data.len(); }
+        }
+        self.bytes += entry.data.len();
+        self.order.push_back(hash.to_owned());
+        self.map.insert(hash.to_owned(), entry);
+    }
+    fn advertise(&mut self) -> Vec<String> {
+        // Frames carry no request ID. Preserve outstanding promises and
+        // add the newest hashes to the same bounded set on overlapping watches.
+        self.expire(std::time::Instant::now());
+        let mut bytes: usize = self.advertised.values().map(|v| v.data.len()).sum();
+        for hash in self.order.iter().rev() {
+            if self.advertised.contains_key(hash) { continue; }
+            let entry = &self.map[hash];
+            if self.advertised.len() >= 2 * MAX_CHUNK_CACHE || bytes + entry.data.len() > 2 * CHUNK_BYTES { continue; }
+            bytes += entry.data.len();
+            self.advertised.insert(hash.clone(), entry.clone());
+        }
+        if !self.advertised.is_empty() {
+            self.expires = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+        }
+        self.advertised.keys().cloned().collect()
+    }
+    fn expire(&mut self, now: std::time::Instant) {
+        if self.expires.is_some_and(|t| now >= t) {
+            self.advertised.clear();
+            self.expires = None;
+        }
+    }
+    fn get(&mut self, hash: &str) -> Option<Arc<SavedChunk>> {
+        self.expire(std::time::Instant::now());
+        self.map.get(hash).or_else(|| self.advertised.get(hash)).cloned()
+    }
 }
 
 fn chunk_cache() -> &'static Mutex<ChunkCache> {
@@ -18,28 +105,24 @@ fn chunk_cache() -> &'static Mutex<ChunkCache> {
     CACHE.get_or_init(Default::default)
 }
 
-fn cache_chunk(hash: &str, chunk: &Arc<Chunk>) {
-    if hash.len() != 16 { return; }
-    let mut g = chunk_cache().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(slot) = g.map.get_mut(hash) {
-        *slot = chunk.clone();
-        return;
-    }
-    let key = hash.to_string();
-    g.order.push_back(key.clone());
-    while g.order.len() > MAX_CHUNK_CACHE {
-        if let Some(old) = g.order.pop_front() { g.map.remove(&old); }
-    }
-    g.map.insert(key, chunk.clone());
+fn saved_by_hash(hash: &str) -> Option<Arc<SavedChunk>> {
+    chunk_cache().lock().unwrap_or_else(|e| e.into_inner()).get(hash)
 }
 
-fn get_cached_chunk(hash: &str) -> Option<Arc<Chunk>> {
-    chunk_cache().lock().unwrap_or_else(|e| e.into_inner()).map.get(hash).cloned()
+#[cfg(test)]
+fn cache_decoded(hash: &str, chunk: &Arc<Chunk>, source: &C) {
+    let mut saved = SavedChunk::from_wire(&mut source.clone());
+    saved.live = Mutex::new(Arc::downgrade(chunk));
+    chunk_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(hash, Arc::new(saved));
 }
+
+#[cfg(test)]
+fn get_cached_chunk(hash: &str) -> Option<Arc<Chunk>> { Some(saved_by_hash(hash)?.geometry()) }
 
 /// Persistent 16-hex chunk hashes held across board switches (`keptChunks` on `kicad.watch`).
 pub fn kept_chunk_hashes() -> Vec<String> {
-    chunk_cache().lock().unwrap_or_else(|e| e.into_inner()).map.keys().cloned().collect()
+    let mut cache = chunk_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.advertise()
 }
 
 /// A CBOR value as far as plots use it (no tags: a frame's dictionary words are plain keys 1 and 31 for "t" and "key").
@@ -134,19 +217,31 @@ pub struct Piece { pub info: u32, pub bbox: [f32; 4], pub at: u32, pub n: u32, p
 
 impl Chunk {
     pub fn decode(o: &C) -> Chunk {
-        let g = |k: &str, d: i64| o.get(k).and_then(C::int).unwrap_or(d);
-        let mode = g("m", 1);
-        let mut c = Chunk { layer: g("l", 0) as u32, color: g("c", 0) as u32, alpha: g("a", 255) as f32 / 255., own: mode == 0 && g("w", 0) != 0, ..Default::default() };
-        let r = g("w", 0) as f32 / 2.; c.r = r;
-        let empty = Vec::new();
-        let data = match o.get("d") { Some(C::Bytes(b)) => b, _ => &empty };
+        let data = match o.get("d") { Some(C::Bytes(b)) => b.as_slice(), _ => &[] };
+        Self::expand(Header::read(o), data)
+    }
+    fn expand(h: Header, data: &[u8]) -> Chunk {
+        let mode = h.mode;
+        let mut c = Chunk { layer: h.layer, color: h.color, alpha: h.alpha,
+            own: mode == 0 && h.width != 0, ..Default::default() };
+        let r = h.width as f32 / 2.; c.r = r;
         let mut v = Varints { b: data, i: 0, ok: true };
         let (mut px, mut py) = (0i32, 0i32);
         let mut cb = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         let mut pts: Vec<f32> = Vec::new();
         while v.more() {
+            let consumed = v.i;
             let info = v.next();
             if !v.ok { break; }
+            // Sample the actual varint density. On long runs of short
+            // strokes this avoids repeatedly reallocating all three buffers.
+            if c.pieces.len() == 16 && mode != 0 {
+                let remaining = data.len().saturating_sub(consumed);
+                let more = |used: usize| (remaining.saturating_mul(used) / consumed).min(16384);
+                c.pieces.reserve_exact(more(c.pieces.len()));
+                c.pts.reserve_exact(more(c.pts.len()));
+                c.caps.reserve_exact(more(c.caps.len()));
+            }
             pts.clear();
             let mut is_poly = false;
             if mode == 2 {
@@ -169,7 +264,7 @@ impl Chunk {
                     if !v.ok { break; }
                     px = px.wrapping_add(dx);
                     py = py.wrapping_add(dy);
-                    pts.extend([px as f32, py as f32]);
+                    pts.push(px as f32); pts.push(py as f32);
                 }
                 if mode == 0 {
                     normalize_poly_winding(&mut pts);
@@ -204,7 +299,7 @@ fn path(p: &[f32], r: f32, caps: &mut Vec<f32>) {
     if p.len() < 4 { return; }
     caps.reserve((p.len() / 2 - 1) * 5);
     let mut k = 2;
-    while k + 1 < p.len() { caps.extend([p[k - 2], p[k - 1], p[k], p[k + 1], r]); k += 2; }
+    while k + 1 < p.len() { caps.extend_from_slice(&[p[k - 2], p[k - 1], p[k], p[k + 1], r]); k += 2; }
 }
 /// Signed twice-area of a flat `[x0, y0, x1, y1, ...]` polygon, accumulated in f64 shifted by
 /// the first vertex so large board offsets (e.g. 150,000 um) never lose sign precision on small teardrops.
@@ -250,9 +345,18 @@ pub struct Frame { pub key: String, pub fam: String, pub bbox: [f32; 4], pub edg
 /// The chunks this client holds per source (a delta names its `base` source; a Split watches a schematic and a board at once), the newest frame
 /// (`frame`, the one Board and Schematic draw) and each source's own (`frames`, what a Split's panes draw).
 #[derive(Default)]
-/* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ pub struct Store { pub sheets: Vec<Sheet>, /** each sheet file's references (Hier.refs), for "C39 is on the sheet ..." */ pub sheet_refs: Vec<(String, Vec<String>)>, held: std::collections::HashMap<String, Vec<Arc<Chunk>>>, held_key: String, pub frame: Option<Frame>, pub frames: std::collections::HashMap<String, Frame>, /** `frames`' keys, the newest last (bounded at MAX_FRAMES) */ order: VecDeque<String>, /** source keys currently waiting on a Retry with their start time (cleared only by a frame for that exact key, or after 15 s) */ pub retrying: std::collections::HashMap<String, std::time::Instant> }
+/* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ pub struct Store { pub sheets: Vec<Sheet>, /** each sheet file's references (Hier.refs), for "C39 is on the sheet ..." */ pub sheet_refs: Vec<(String, Vec<String>)>, held: std::collections::HashMap<String, Vec<Arc<SavedChunk>>>, held_key: String, held_order: VecDeque<String>, hot: VecDeque<(String, Vec<Arc<Chunk>>)>, pub frame: Option<Frame>, pub frames: std::collections::HashMap<String, Frame>, /** `frames`' keys, the newest last (bounded at MAX_FRAMES) */ order: VecDeque<String>, /** source keys currently waiting on a Retry with their start time (cleared only by a frame for that exact key, or after 15 s) */ pub retrying: std::collections::HashMap<String, std::time::Instant> }
 
 const MAX_SOURCES: usize = 64;
+const INACTIVE_FRAME_BYTES: usize = 8 << 20;
+fn geometry_bytes(chunks: &Vec<Arc<Chunk>>) -> usize {
+    fn size<T>(v: &Vec<T>) -> usize { v.capacity() * size_of::<T>() }
+    size(chunks) + chunks.iter().map(|c| {
+        size_of::<Chunk>() + size(&c.caps) + size(&c.tris) + size(&c.polys)
+            + c.polys.iter().map(size).sum::<usize>() + size(&c.poly_bboxes) + size(&c.pieces) + size(&c.pts)
+    }).sum::<usize>()
+}
+const COLD_SOURCE_BYTES: usize = 4 << 20;
 /// The most sources whose last frame is kept to draw again at once (a thread switched back to): their chunks are shared with the chunk cache,
 /// so a kept frame costs its list of chunk pointers and whatever chunks only it still holds.
 pub(crate) const MAX_FRAMES: usize = 12;
@@ -263,17 +367,35 @@ fn source_family(key: &str) -> (&str, &str) {
 }
 
 impl Store {
-    pub fn reset(&mut self) { self.held.clear(); self.held_key.clear(); self.frame = None; self.frames.clear(); self.order.clear(); self.retrying.clear(); }
+    pub fn reset(&mut self) { self.held.clear(); self.held_order.clear(); self.hot.clear(); self.held_key.clear(); self.frame = None; self.frames.clear(); self.order.clear(); self.retrying.clear(); }
     /// Keep `f` as its source's last frame, the oldest other source's let go past MAX_FRAMES (never the frame on show).
     fn keep(&mut self, key: String, f: Frame) {
         self.order.retain(|k| *k != key);
         self.order.push_back(key.clone());
+        self.touch(&key, &f);
         self.frames.insert(key, f);
-        while self.order.len() > MAX_FRAMES {
+        let mut bytes: usize = self.order.iter().rev().skip(2)
+            .map(|k| geometry_bytes(&self.frames[k].chunks)).sum();
+        while self.order.len() > MAX_FRAMES || bytes > INACTIVE_FRAME_BYTES {
             let shown = self.frame.as_ref().map(|f| f.key.as_str());
             let Some(i) = self.order.iter().position(|k| Some(k.as_str()) != shown) else { break };
-            if let Some(old) = self.order.remove(i) { self.frames.remove(&old); }
+            if i + 2 >= self.order.len() { break; }
+            if let Some(old) = self.order.remove(i) {
+                if let Some(frame) = self.frames.remove(&old) { bytes = bytes.saturating_sub(geometry_bytes(&frame.chunks)); }
+            }
         }
+    }
+    // Keep the last two geometries hot after retain_keys removes a
+    // display frame. They remain unreachable through frame_for.
+    fn touch(&mut self, key: &str, frame: &Frame) {
+        self.hot.retain(|(k, _)| k != key);
+        if !frame.chunks.is_empty() { self.hot.push_back((key.into(), frame.chunks.clone())); }
+        while self.hot.len() > 2 { self.hot.pop_front(); }
+        self.touch_held(key);
+    }
+    fn touch_held(&mut self, key: &str) {
+        self.held_order.retain(|k| k != key);
+        if self.held.contains_key(key) { self.held_order.push_back(key.into()); }
     }
     /// A thread switched to shows `key`: its last frame is drawn at once when this window still holds it (the hub's watch of it follows and its
     /// frame replaces this one: stale while it revalidates, as the thread cache is). A failed frame (`none`) is not shown again: its page asks
@@ -282,6 +404,7 @@ impl Store {
         if key.is_empty() || self.frame.as_ref().is_some_and(|f| f.key == key) { return false }
         let Some(f) = self.frames.get(key).filter(|f| f.none.is_empty() && !f.chunks.is_empty()).cloned() else { return false };
         self.order.retain(|k| k != key); self.order.push_back(key.to_string());
+        self.touch(key, &f);
         self.frame = Some(f);
         true
     }
@@ -291,6 +414,9 @@ impl Store {
     /// `self.frame` when switching between versions of the same file family so stepping does not
     /// blink to "Loading…".
     pub fn retain_keys(&mut self, keys: &[String]) {
+        // Leaving plots entirely releases the hot pair too. A switch
+        // with a successor key keeps both decoded boards reusable.
+        if keys.is_empty() { self.hot.clear(); }
         self.frames.retain(|key, _| keys.contains(key));
         self.order.retain(|key| keys.contains(key));
         self.retrying.retain(|key, _| keys.contains(key));
@@ -305,12 +431,40 @@ impl Store {
         }) {
             self.frame = None;
         }
+        self.bound_held("");
+    }
+    // Active watch keys and the source carried into the next delta are
+    // protocol state. Only inactive, unreferenced sources are evictable.
+    fn bound_held(&mut self, base: &str) {
+        let mut bytes = 0;
+        let mut count = self.held.len();
+        let mut evict = Vec::new();
+        for key in self.held_order.iter().rev() {
+            if key == &self.held_key || key == base || self.frames.contains_key(key)
+                || self.frame.as_ref().is_some_and(|f| f.key == *key) { continue; }
+            let Some(chunks) = self.held.get(key) else { continue };
+            let cost = key.capacity() + chunks.capacity() * size_of::<Arc<SavedChunk>>()
+                + chunks.iter().map(|c| c.data.len() + size_of::<SavedChunk>()).sum::<usize>();
+            if cost > COLD_SOURCE_BYTES - bytes {
+                evict.push(key.clone());
+                count -= 1;
+            } else { bytes += cost; }
+        }
+        for key in evict { self.held.remove(&key); }
+        self.held_order.retain(|key| {
+            if !self.held.contains_key(key) { return false; }
+            if count <= MAX_SOURCES || key == &self.held_key || key == base || self.frames.contains_key(key)
+                || self.frame.as_ref().is_some_and(|f| f.key == *key) { return true; }
+            count -= 1;
+            self.held.remove(key);
+            false
+        });
     }
     fn fail(&mut self, key: String, fam: String, why: &str, retryable: Option<bool>) {
         self.retrying.remove(&key);
-        self.held.remove(&key); if self.held_key == key { self.held_key.clear(); }
+        self.held.remove(&key); self.touch_held(&key); if self.held_key == key { self.held_key.clear(); }
         let f = Frame { key: key.clone(), fam, none: why.to_string(), retryable, ..Default::default() };
-        if !key.is_empty() { self.keep(key, f.clone()); } else { self.held.clear(); self.frames.clear(); self.order.clear(); }
+        if !key.is_empty() { self.keep(key, f.clone()); } else { self.held.clear(); self.held_order.clear(); self.hot.clear(); self.frames.clear(); self.order.clear(); }
         self.frame = Some(f);
     }
     /// A frame the client will not take (over its size limit): said, not left on Loading.
@@ -319,7 +473,7 @@ impl Store {
     pub fn frame_for(&self, key: &str) -> Option<&Frame> { self.frames.get(key) }
     /// Apply one plot frame. Err names a frame that cannot be used; the store is then empty, as on the phones.
     pub fn receive(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
-        /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ let Some(o) = decode(bytes) else { self.fail(String::new(), String::new(), "The plot from the hub could not be read. Reopen the view to load it again.", Some(true)); return Err("undecodable plot frame") };
+        /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ let Some(mut o) = decode(bytes) else { self.fail(String::new(), String::new(), "The plot from the hub could not be read. Reopen the view to load it again.", Some(true)); return Err("undecodable plot frame") };
         let key = o.get("key").and_then(C::text).unwrap_or("").to_string();
         let fam = o.get("fam").and_then(C::text).filter(|s| !s.is_empty()).unwrap_or(&key).to_string();
         // a 3D model rides the same socket; the mesh viewer is separate
@@ -328,28 +482,30 @@ impl Store {
             self.fail(key, fam, why, o.get("retryable").and_then(C::bool));
             return Ok(());
         }
-        let none: Vec<C> = Vec::new();
-        let refs = match o.get("cs") { Some(C::Arr(a)) => a, _ => &none };
+        let mut refs = match &mut o {
+            C::Map(m) => match m.remove("cs") { Some(C::Arr(a)) => a, _ => Vec::new() },
+            _ => Vec::new(),
+        };
         // `base` names the source this delta is against: held chunks of another source are not what its indexes mean; none named is the last source applied
         let base = o.get("base").and_then(C::text).unwrap_or("");
         let stale_base = !base.is_empty() && !self.held.contains_key(base);
-        let mut cs: Vec<Arc<Chunk>> = Vec::with_capacity(refs.len());
-        let mut to_cache: Vec<(String, Arc<Chunk>)> = Vec::new();
+        let mut sources: Vec<Arc<SavedChunk>> = Vec::with_capacity(refs.len());
+        let mut to_cache = Vec::new();
         let mut err: Option<(&'static str, &'static str)> = None;
         {
             let from = if base.is_empty() { self.held_key.as_str() } else { base };
-            let held: &[Arc<Chunk>] = self.held.get(from).map_or(&[], Vec::as_slice);
-            for r in refs {
+            let held: &[Arc<SavedChunk>] = self.held.get(from).map_or(&[], Vec::as_slice);
+            for r in &mut refs {
                 match r {
-                    C::U(k) if !stale_base && *k >= 0 && (*k as usize) < held.len() => cs.push(held[*k as usize].clone()),
-                    C::Text(h) => match get_cached_chunk(h) {
-                        Some(c) => cs.push(c),
+                    C::U(k) if !stale_base && *k >= 0 && (*k as usize) < held.len() => sources.push(held[*k as usize].clone()),
+                    C::Text(h) => match saved_by_hash(h) {
+                        Some(c) => sources.push(c),
                         /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ None => { err = Some(("Invalid geometry reference. Retry to reload this view.", "missing cached chunk hash")); break; }
                     },
                     C::Map(_) => {
-                        let ch = Arc::new(Chunk::decode(r));
-                        if let Some(h) = r.get("h").and_then(C::text) { to_cache.push((h.to_string(), ch.clone())); }
-                        cs.push(ch);
+                        let ch = Arc::new(SavedChunk::from_wire(r));
+                        if let Some(h) = r.get("h").and_then(C::text) { to_cache.push((h, ch.clone())); }
+                        sources.push(ch);
                     }
                     /* i18n-ok: kept in English in the frame; viewer.rs draws it through trs */ _ => { err = Some(("Invalid geometry reference. Retry to reload this view.", "invalid geometry reference")); break; }
                 }
@@ -361,21 +517,20 @@ impl Store {
         }
         // Insert newly decoded chunks AFTER resolving all `C::Text(h)` references in this frame so FIFO eviction
         // can never evict a chunk that appears later in the same frame's `cs` array.
-        for (h, ch) in to_cache { cache_chunk(&h, &ch); }
-        let four = |k: &str| -> [f32; 4] { match o.get(k) { Some(C::Arr(a)) if a.len() >= 4 => [0, 1, 2, 3].map(|i| a[i].int().unwrap_or(0) as f32), _ => [0.; 4] } };
-        if self.held.len() >= MAX_SOURCES && !self.held.contains_key(&key) {
-            let from = if base.is_empty() { self.held_key.as_str() } else { base };
-            // Evict one older source that is neither the current base nor the incoming key,
-            // instead of wiping the entire held map (which would break delta bases on Live/step switches).
-            if let Some(evict) = self.held.keys().find(|k| k.as_str() != key.as_str() && k.as_str() != from && k.as_str() != self.held_key.as_str()).cloned() {
-                self.held.remove(&evict);
-            }
+        if !to_cache.is_empty() {
+            let mut cache = chunk_cache().lock().unwrap_or_else(|e| e.into_inner());
+            for (h, saved) in to_cache { cache.insert(h, saved); }
         }
-        self.held.insert(key.clone(), cs.clone()); self.held_key = key.clone();
+        let cs = sources.iter().map(|s| s.geometry()).collect();
+        let four = |k: &str| -> [f32; 4] { match o.get(k) { Some(C::Arr(a)) if a.len() >= 4 => [0, 1, 2, 3].map(|i| a[i].int().unwrap_or(0) as f32), _ => [0.; 4] } };
+        let carried = if base.is_empty() { self.held_key.clone() } else { base.to_owned() };
+        self.touch_held(&carried);
+        self.held.insert(key.clone(), sources); self.held_key = key.clone();
         let f = Frame { key: key.clone(), fam, bbox: four("box"), edge: four("edge"), thick: o.get("thick").and_then(C::int).unwrap_or(1600) as f32, chunks: cs, none: String::new(), retryable: None,
             note: o.get("note").and_then(C::text).unwrap_or("").to_string(), warn: o.get("warn").and_then(C::int).unwrap_or(0) != 0 };
         self.retrying.remove(&key);
         self.frame = Some(f.clone()); self.keep(key, f);
+        self.bound_held(&carried);
         Ok(())
     }
 }
@@ -835,10 +990,96 @@ mod tests {
     }
 
     #[test]
+    fn inactive_sources_and_frames_evict_in_usage_order() {
+        let mut store = Store::default();
+        for key in ["a","b","c"] {
+            store.held.insert(key.into(), vec![Arc::new(SavedChunk {
+                live: Default::default(), header: Header::read(&C::U(0)),
+                data: vec![0; COLD_SOURCE_BYTES / 3].into(),
+            })]);
+            store.touch_held(key);
+        }
+        store.touch_held("a");
+        store.bound_held("");
+        assert!(store.held.contains_key("a") && store.held.contains_key("c"));
+        assert!(!store.held.contains_key("b"));
+        let large = Arc::new(Chunk { caps: Vec::with_capacity(INACTIVE_FRAME_BYTES / 4 + 1), ..Default::default() });
+        for key in ["a","b","c"] {
+            store.keep(key.into(), Frame { key: key.into(), chunks: vec![large.clone()], ..Default::default() });
+        }
+        assert!(store.frame_for("a").is_none());
+        assert_eq!(store.hot.len(), 2);
+    }
+
+    static HASH_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn evict_only_cold_unreferenced_sources_over_budget() {
+        let mut store = Store::default();
+        for key in ["current", "base", "cold"] {
+            store.held.insert(key.into(), vec![Arc::new(SavedChunk {
+                live: Default::default(), header: Header::read(&C::U(0)),
+                data: vec![0; COLD_SOURCE_BYTES+1].into(),
+            })]);
+            store.touch_held(key);
+        }
+        store.held_key = "current".into();
+        store.bound_held("base");
+        assert!(store.held.contains_key("current") && store.held.contains_key("base"));
+        assert!(!store.held.contains_key("cold"));
+    }
+
+    #[test]
+    fn cached_geometry_round_trips_after_last_frame_drops() {
+        let _guard = HASH_TEST.lock().unwrap();
+        for mode in 0..=2 {
+            let raw = C::Map(BTreeMap::from([
+                ("l".into(), C::U(42)), ("c".into(), C::U(37)), ("a".into(), C::U(127)),
+                ("w".into(), C::U(8)), ("m".into(), C::U(mode)),
+                ("d".into(), C::Bytes(vec![1, 3, 2, 4, 6, 2, 1, 6, 5])),
+            ]));
+            let chunk = Arc::new(Chunk::decode(&raw));
+            let hash = format!("{mode:016x}");
+            cache_decoded(&hash, &chunk, &raw);
+            assert!(Arc::ptr_eq(&chunk, &get_cached_chunk(&hash).unwrap()));
+            let weak = Arc::downgrade(&chunk);
+            drop(chunk);
+            assert!(weak.upgrade().is_none());
+            assert_eq!(*get_cached_chunk(&hash).unwrap(), Chunk::decode(&raw));
+        }
+    }
+
+    #[test]
+    fn chunk_cache_is_bounded_by_varint_bytes_even_below_count_limit() {
+        let mut cache = ChunkCache::default();
+        for i in 0..4 {
+            if i == 2 { assert_eq!(cache.advertise().len(), 2); }
+            cache.insert(&format!("{i:016x}"), Arc::new(SavedChunk {
+                live: Default::default(), header: Header::read(&C::U(0)), data: vec![0; CHUNK_BYTES/2].into()
+            }));
+        }
+        assert_eq!((cache.bytes, cache.map.len()), (CHUNK_BYTES, 2));
+        assert_eq!(cache.order.front().unwrap(), "0000000000000002");
+        assert!(cache.get("0000000000000000").is_some());
+        let overlapping = cache.advertise();
+        assert!(overlapping.contains(&"0000000000000000".to_string()));
+        assert!(overlapping.contains(&"0000000000000003".to_string()));
+        assert!(cache.get("0000000000000000").is_some());
+        cache.expire(cache.expires.unwrap());
+        assert!(cache.advertised.is_empty());
+        assert!(cache.get("0000000000000000").is_none());
+    }
+
+    #[test]
     fn cached_chunk_refs_are_not_self_evicted_mid_frame() {
+        let _guard = HASH_TEST.lock().unwrap();
         // Fill cache to capacity with an oldest target chunk at the head of FIFO order, then receive a single frame
         // that contains >1 new full chunk BEFORE referencing the oldest cached hash: deferred insertion must keep
         // the oldest hash resolvable during the frame instead of failing with "Invalid geometry reference".
+        let cache_chunk = |hash: &str, chunk: &Arc<Chunk>| {
+            let raw = C::Map(BTreeMap::from([("l".into(), C::U(chunk.layer.into()))]));
+            cache_decoded(hash, chunk, &raw);
+        };
         let target_hash = "0000000000000001";
         cache_chunk(target_hash, &Arc::new(Chunk { layer: 1, ..Default::default() }));
         for i in 2..=(MAX_CHUNK_CACHE + 2) {
@@ -874,6 +1115,21 @@ mod tests {
         let mut s = Store::default();
         assert!(s.receive(&o).is_ok(), "deferred cache insertion must not self-evict head_hash mid-frame");
         assert_eq!(s.frame.as_ref().unwrap().chunks.len(), 5);
+        let first = &s.frame.as_ref().unwrap().chunks[4];
+        let weak = Arc::downgrade(first);
+        let original = Chunk { layer: 2, alpha: 1., ..Default::default() };
+        s.retain_keys(&["0|/q|".into()]);
+        assert!(weak.upgrade().is_some(), "keep the last drawing across a board switch");
+        s.retain_keys(&[]);
+        assert!(weak.upgrade().is_none());
+        // The old base remains addressable by index after its visible frame is gone.
+        let mut delta = Vec::new();
+        head(&mut delta, 5, 3);
+        text(&mut delta, "key"); text(&mut delta, "0|/q|");
+        text(&mut delta, "base"); text(&mut delta, "0|/p|");
+        text(&mut delta, "cs"); head(&mut delta, 4, 1); head(&mut delta, 0, 4);
+        s.receive(&delta).unwrap();
+        assert_eq!(*s.frame.as_ref().unwrap().chunks[0], original);
     }
     #[test] fn ccw_teardrop_at_large_board_coords_normalizes_to_positive_winding() {
         // Concave curved teardrop at 150,000 um offset in CCW winding (negative signed area in Y-down).
@@ -982,4 +1238,31 @@ mod tests {
         }
         assert!(hits > 10, "expected real board hits across sample grid, got {hits}");
     }
+}
+
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+pub(crate) fn exercise_chunk_cache() {
+    // Previously visited sources. The active drawing is owned separately by Store.
+    for i in 0..128u32 {
+        let data = (0..2048u32).flat_map(|n| [((n+i)%127) as u8, 2, 6, 8, (i%63+1) as u8, 5]).collect();
+        let mut obj = C::Map(BTreeMap::from([("d".into(), C::Bytes(data)), ("m".into(), C::U(1))]));
+        let saved = Arc::new(SavedChunk::from_wire(&mut obj));
+        let shown = saved.geometry();
+        chunk_cache().lock().unwrap().insert(&format!("{i:016x}"), saved);
+        std::hint::black_box(shown);
+    }
+}
+
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+pub(crate) fn exercise_return() {
+    let mut times = Vec::new();
+    for i in (96..128u32).rev() {
+        let hash = format!("{i:016x}");
+        let start = std::time::Instant::now();
+        let chunk = get_cached_chunk(&hash).unwrap();
+        times.push(start.elapsed().as_nanos());
+        std::hint::black_box(&chunk);
+    }
+    times.sort_unstable();
+    eprintln!("PLOT p50_ns={} p95_ns={}", times[15], times[30]); // i18n-ok: counters
 }

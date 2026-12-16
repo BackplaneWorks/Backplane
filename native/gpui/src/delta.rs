@@ -8,46 +8,84 @@ use std::collections::{HashMap, HashSet, VecDeque};
 const MAX_OPS: usize = 20000;
 const MAX_DEPTH: usize = 96;
 pub const BASES: usize = 4;
+const BASE_BYTES: usize = 1 << 20;
 pub const MAX_PINNED_BASES: usize = 16;
 const FIELDS: [&str; 4] = ["shown", "session", "window", "overlay"];
+
+pub enum Saved {
+    Current(Value),
+    Cold(Box<[u8]>),
+}
+
+impl From<Value> for Saved {
+    fn from(body: Value) -> Self {
+        match Self::pack(&body) {
+            Some(bytes) => Self::Cold(bytes),
+            None => Self::Current(body),
+        }
+    }
+}
+
+impl Saved {
+    fn pack(body: &Value) -> Option<Box<[u8]>> {
+        if crate::json_budget::weight(body) <= 384 << 10 { return None; }
+        let bytes = crate::wire::encode(body);
+        (bytes.len() <= BASE_BYTES).then(|| bytes.into_boxed_slice())
+    }
+
+    fn restore(&self) -> Option<Value> {
+        match self {
+            Self::Current(v) => Some(v.clone()),
+            Self::Cold(bytes) => crate::wire::decode(bytes).ok(),
+        }
+    }
+}
 
 /// The last bodies received, by token, bounded, plus the newest token per view target so
 /// switching back to a recently opened thread diffs against that thread's own cached body.
 #[derive(Default)]
-pub struct Bases { map: HashMap<String, Value>, order: VecDeque<String>, by_target: HashMap<String, String>, pub newest: String }
+pub struct Bases { map: HashMap<String, Saved>, order: VecDeque<String>, by_target: HashMap<String, String>, pub newest: String }
 impl Bases {
     pub fn clear(&mut self) { self.map.clear(); self.order.clear(); self.by_target.clear(); self.newest.clear(); }
     pub fn target_key(target: &Value) -> String {
         format!("{}:{}", target["kind"].as_str().unwrap_or(""), target["id"].as_str().unwrap_or(""))
     }
-    pub fn keep(&mut self, token: String, body: Value) {
+    pub fn keep(&mut self, token: String, body: impl Into<Saved>) {
         self.keep_pinned(token, body, &HashSet::new());
     }
     /// Store `body` under `token` while refusing to evict tokens still pinned by in-flight requests
     /// (up to `MAX_PINNED_BASES`), preventing pipelined draft/send replies from failing with "unknown base".
-    pub fn keep_pinned(&mut self, token: String, body: Value, pinned: &HashSet<&str>) {
-        if self.map.insert(token.clone(), body).is_none() { self.order.push_back(token.clone()); }
+    pub fn keep_pinned(&mut self, token: String, body: impl Into<Saved>, pinned: &HashSet<&str>) {
+        let saved = body.into();
+        if self.map.insert(token.clone(), saved).is_none() {
+            self.order.push_back(token.clone());
+        }
         self.newest = token;
-        while self.order.len() > BASES {
-            if let Some(pos) = self.order.iter().position(|t| !pinned.contains(t.as_str())) {
-                if let Some(old) = self.order.remove(pos) {
-                    self.map.remove(&old);
-                    self.by_target.retain(|_, v| v != &old);
-                }
-            } else if self.order.len() > MAX_PINNED_BASES {
-                if let Some(old) = self.order.pop_front() {
-                    self.map.remove(&old);
-                    self.by_target.retain(|_, v| v != &old);
-                }
-            } else {
-                break;
+        if self.order.len() == 1 { return; }
+        let mut bytes = 0;
+        let previous = self.order.iter().rev().nth(1);
+        for (key, saved) in &mut self.map {
+            if key == &self.newest || pinned.contains(key.as_str()) { continue; }
+            if let Saved::Current(v) = saved {
+                if Some(key) == previous && crate::json_budget::weight(v) <= BASE_BYTES { continue; }
+                *saved = Saved::Cold(crate::wire::encode(v).into_boxed_slice());
             }
+            if let Saved::Cold(b) = saved { bytes += b.len(); }
+        }
+        while self.order.len() > BASES || bytes > BASE_BYTES {
+            let pos = self.order.iter().position(|t| *t != self.newest && !pinned.contains(t.as_str()))
+                .or_else(|| (self.order.len() > MAX_PINNED_BASES).then(|| self.order.iter().position(|t| *t != self.newest)).flatten());
+            let Some(old) = pos.and_then(|i| self.order.remove(i)) else { break };
+            if let Some(Saved::Cold(b)) = self.map.remove(&old) {
+                if !pinned.contains(old.as_str()) { bytes -= b.len(); }
+            }
+            self.by_target.retain(|_, v| v != &old);
         }
     }
-    pub fn keep_for(&mut self, target: &Value, token: String, body: Value) {
+    pub fn keep_for(&mut self, target: &Value, token: String, body: impl Into<Saved>) {
         self.keep_for_pinned(target, token, body, &HashSet::new());
     }
-    pub fn keep_for_pinned(&mut self, target: &Value, token: String, body: Value, pinned: &HashSet<&str>) {
+    pub fn keep_for_pinned(&mut self, target: &Value, token: String, body: impl Into<Saved>, pinned: &HashSet<&str>) {
         let key = Self::target_key(target);
         self.keep_pinned(token.clone(), body, pinned);
         if !key.is_empty() { self.by_target.insert(key, token); }
@@ -61,20 +99,35 @@ impl Bases {
         }
         self.newest.as_str()
     }
+    // Promote on reuse only. A one-way walk through many large whole
+    // pictures should still transfer their allocations to the window.
+    pub fn revisiting(&self, target: &Value) -> bool {
+        self.by_target.get(&Self::target_key(target)).is_some_and(|t|
+            self.order.iter().rev().take(2).any(|v| v == t))
+    }
     // A reply replaces the current token for this target. Move its JSON tree into
     // the patcher unless another request or a different target still needs it.
     pub fn for_update(&mut self, target: &Value, token: &str, pinned: &HashSet<&str>) -> Option<Value> {
         let key = Self::target_key(target);
         if pinned.contains(token) || self.by_target.get(&key).map(String::as_str) != Some(token) {
-            return self.get(token).cloned();
+            return self.map.get(token)?.restore();
         }
         let body = self.map.remove(token)?;
         self.order.retain(|t| t != token);
         self.by_target.remove(&key);
         if self.newest == token { self.newest = self.order.back().cloned().unwrap_or_default(); }
-        Some(body)
+        match body {
+            Saved::Current(v) => Some(v),
+            Saved::Cold(bytes) => crate::wire::decode(&bytes).ok(),
+        }
     }
-    pub fn get(&self, token: &str) -> Option<&Value> { self.map.get(token) }
+    #[cfg(test)]
+    fn expanded(&self, token: &str) -> Option<&Value> {
+        match self.map.get(token)? {
+            Saved::Current(v) => Some(v),
+            Saved::Cold(_) => None,
+        }
+    }
 }
 
 fn step<'a>(node: &'a mut Value, key: &Value) -> Result<&'a mut Value> {
@@ -143,7 +196,11 @@ fn valid_token(v: &Value) -> Option<&str> {
 }
 /// The full result from a delta reply `r`, its token and the body to keep. Errors when the reply is
 /// malformed or names a body this client does not hold; the caller then asks for the whole view.
-pub fn picture(mut r: Value, offered: &str, request_revision: u64, lookup: impl FnOnce(&str) -> Option<Value>, draft: Option<&str>) -> Result<(Value, String, Value)> {
+pub fn picture(r: Value, offered: &str, request_revision: u64, lookup: impl FnOnce(&str) -> Option<Value>, draft: Option<&str>) -> Result<(Value, String, Saved)> {
+    picture_for(false, r, offered, request_revision, lookup, draft)
+}
+
+pub fn picture_for(hot: bool, mut r: Value, offered: &str, request_revision: u64, lookup: impl FnOnce(&str) -> Option<Value>, draft: Option<&str>) -> Result<(Value, String, Saved)> {
     let d = r.as_object_mut().and_then(|o| o.remove("viewDelta")).context("no view delta")?;
     /* i18n-ok: decoder errors, logged */ ensure!(d.is_object() && d["version"] == 1, "invalid view delta");
     let token = valid_token(&d["token"]).context("invalid token")?.to_string();
@@ -170,37 +227,105 @@ pub fn picture(mut r: Value, offered: &str, request_revision: u64, lookup: impl 
         /* i18n-ok: decoder errors, logged */ ensure!(body.is_object() && body.get("shown").is_some(), "invalid view delta body");
         body
     };
-    // The result the client reads: the reply's own fields with the body's.
-    let mut full = r;
-    for (k, v) in body.as_object().unwrap() { full[k.as_str()] = v.clone(); }
-    Ok((full, token, body))
+    // Keep small bases movable for the next patch. For larger pictures,
+    // encode by reference and give the window the original allocations.
+    if !hot && let Some(bytes) = Saved::pack(&body) {
+        let Value::Object(fields) = body else { unreachable!() };
+        for (k, v) in fields { obj.insert(k, v); }
+        return Ok((r, token, Saved::Cold(bytes)));
+    }
+    for (k, v) in body.as_object().unwrap() { obj.insert(k.clone(), v.clone()); }
+    Ok((r, token, Saved::Current(body)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn repeated_pair_moves_the_decoded_base_between_patches() {
+        let mut bases = Bases::default();
+        for revision in 1..=10u64 {
+            let target = json!({"id":(revision%2).to_string(), "kind":"thread"});
+            let hot = bases.revisiting(&target);
+            assert_eq!(hot, revision > 2);
+            let old = bases.offer_for(&target).to_owned();
+            if hot {
+                if revision > 4 { assert!(bases.expanded(&old).is_some()); }
+                let restored = bases.for_update(&target, &old, &HashSet::new()).unwrap();
+                assert_eq!(restored["shown"]["rev"], revision-2);
+            }
+            let reply = json!({"viewDelta":{"version":1,"base":"","token":revision.to_string()},
+                               "shown":{"text":"x".repeat(420000),"rev":revision}});
+            let (_, token, body) = picture_for(hot, reply, "", revision, |_| None, None).unwrap();
+            bases.keep_for(&target, token, body);
+        }
+    }
+
+    #[test]
+    fn large_whole_picture_moves_into_the_view_and_still_patches() {
+        let original = "🧩".repeat(110000);
+        let whole = json!({"viewDelta":{"version":1,"token":"1","base":""},
+                           "shown":{"text":original,"title":"old"}});
+        let ptr = whole["shown"]["text"].as_str().unwrap().as_ptr();
+        let (full, token, saved) = picture(whole, "", 1, |_| None, None).unwrap();
+        assert_eq!(full["shown"]["text"].as_str().unwrap().as_ptr(), ptr);
+        assert!(matches!(saved, Saved::Cold(_)));
+        let patch = json!({"viewDelta":{"version":1,"base":"1","token":"2","ops":[["s",["shown","title"],"new"]]}});
+        let (new, _, _) = picture(patch, &token, 2, |_| saved.restore(), None).unwrap();
+        assert_eq!(new["shown"]["text"], original);
+        assert_eq!(new["shown"]["title"], "new");
+    }
     #[test] fn only_an_unshared_same_target_patch_reuses_the_sidebar() {
         let mut bases = Bases::default();
         let thread = json!({"kind":"thread","id":"a"});
         let other = json!({"kind":"thread","id":"b"});
         let original = json!({"shown":{"sections":["projects"],"title":"old"}});
         bases.keep_for(&thread, "1".into(), original.clone());
-        let ptr = bases.get("1").unwrap()["shown"]["sections"].as_array().unwrap().as_ptr();
+        let ptr = bases.expanded("1").unwrap()["shown"]["sections"].as_array().unwrap().as_ptr();
         for (target, pinned) in [(&thread, HashSet::from(["1"])), (&other, HashSet::new())] {
             let copy = bases.for_update(target, "1", &pinned).unwrap();
             assert_eq!(copy, original);
             assert_ne!(copy["shown"]["sections"].as_array().unwrap().as_ptr(), ptr);
-            assert_eq!(bases.get("1"), Some(&original));
+            assert_eq!(bases.expanded("1"), Some(&original));
         }
         let r = json!({"viewDelta":{"version":1,"base":"1","token":"2","ops":[["s",["shown","title"],"new"]]}});
         let (full, token, body) = picture(r, "1", 2, |k| bases.for_update(&thread,k,&HashSet::new()), None).unwrap();
         assert_eq!(full["shown"]["title"], "new");
-        assert_eq!(body["shown"]["sections"].as_array().unwrap().as_ptr(), ptr);
-        assert!(bases.get("1").is_none());
+        let Saved::Current(kept) = &body else { panic!() };
+        assert_eq!(kept["shown"]["sections"].as_array().unwrap().as_ptr(), ptr);
+        assert!(!bases.map.contains_key("1"));
         bases.keep_for(&thread, token, body);
         assert_eq!(bases.offer_for(&thread), "2");
         assert_eq!(bases.order.len(), 1);
+    }
+    #[test]
+    fn byte_pressure_preserves_inflight_and_newest_and_forgets_evicted_targets() {
+        let mut bases = Bases::default();
+        let target = |id: u32| json!({"kind":"thread","id":id.to_string()});
+        let large = json!({"shown":{"body":"a".repeat(BASE_BYTES)}});
+        bases.keep_for(&target(1), "1".into(), large.clone());
+        bases.keep_for_pinned(&target(2), "2".into(), large.clone(), &HashSet::from(["1"]));
+        assert_eq!(bases.expanded("1"), Some(&large));
+        assert_eq!(bases.offer_for(&target(2)), "2");
+        bases.keep_for(&target(3), "3".into(), large.clone());
+        assert_eq!(bases.order.len(), 1);
+        assert_eq!(bases.offer_for(&target(1)), "3");
+        assert_eq!(bases.expanded("3"), Some(&large));
+    }
+    #[test]
+    fn cold_bases_restore_the_exact_target_on_return() {
+        let mut bases = Bases::default();
+        for i in 1..=4 {
+            let t = json!({"kind":"thread","id":i.to_string()});
+            bases.keep_for(&t, i.to_string(), json!({"shown":{"id":i,"text":"界".repeat(4000)}}));
+        }
+        for i in 1..=4 {
+            let t = json!({"kind":"thread","id":i.to_string()});
+            assert_eq!(bases.offer_for(&t), i.to_string());
+            assert_eq!(bases.for_update(&t, &i.to_string(), &HashSet::new()).unwrap(),
+                json!({"shown":{"id":i,"text":"界".repeat(4000)}}));
+        }
     }
     #[test] fn recorded_frames_equal_whole_bodies() {
         let text = include_str!("../../../test/fixtures/delta_frames.json");
@@ -212,9 +337,9 @@ mod tests {
             for key in ["delta", "whole"] {
                 let r = f[key].clone();
                 let rev = r["requestRevision"].as_u64().unwrap();
-                let (full, token, body) = picture(r.clone(), if key == "delta" { offered } else { "" }, rev, |key| bases.get(key).cloned(), None).unwrap_or_else(|e| panic!("{} {key}: {e:#}", f["name"]));
+                let (full, token, body) = picture(r.clone(), if key == "delta" { offered } else { "" }, rev, |key| bases.map.get(key).and_then(Saved::restore), None).unwrap_or_else(|e| panic!("{} {key}: {e:#}", f["name"]));
                 if key == "delta" && r["viewDelta"].get("ops").is_some() { deltas += 1; }
-                bases.keep(token, body.clone());
+                bases.keep(token, body);
                 if key == "whole" {
                     // the delta chain and the whole of the same state agree on every body field
                     for k in FIELDS { assert_eq!(full.get(k), f["whole"].get(k), "{} {k}", f["name"]); }
@@ -233,7 +358,7 @@ mod tests {
             let offered = f["offered"].as_str().unwrap();
             let r = f["delta"].clone();
             let rev = r["requestRevision"].as_u64().unwrap();
-            let (full, token, body) = picture(r, offered, rev, |key| bases.get(key).cloned(), None).unwrap();
+            let (full, token, body) = picture(r, offered, rev, |key| bases.map.get(key).and_then(Saved::restore), None).unwrap();
             for k in ["shown", "window", "overlay"] {
                 // the overlay holds a copy of the shown picture, with the same draft difference
                 if k == "overlay" && f["name"].as_str().unwrap().starts_with("draft") { continue; }
@@ -248,7 +373,7 @@ mod tests {
             // continue the chain from the whole body the recording continued from
             let w = f["whole"].clone();
             let wrev = w["requestRevision"].as_u64().unwrap();
-            let (_, wtoken, wbody) = picture(w, "", wrev, |key| bases.get(key).cloned(), None).unwrap();
+            let (_, wtoken, wbody) = picture(w, "", wrev, |key| bases.map.get(key).and_then(Saved::restore), None).unwrap();
             bases.keep(wtoken, wbody);
         }
     }
@@ -261,7 +386,7 @@ mod tests {
             json!({"viewDelta":{"version":1,"token":"5","base":"","ops":[["s",["x"],1]]}}),
             json!({"viewDelta":{"version":1,"token":"5","base":""}}),
             json!({"viewDelta":{"version":1,"token":"5","base":"","ops":[["s",[],{"shown":1}]]},"shown":{}}),
-        ] { assert!(picture(r.clone(), "", 5, |key| bases.get(key).cloned(), None).is_err(), "{r}"); }
+        ] { assert!(picture(r.clone(), "", 5, |key| bases.map.get(key).and_then(Saved::restore), None).is_err(), "{r}"); }
         // a path that is not there, a spec out of range
         assert!(apply(Some(json!({"a":[1]})), &json!([["s",["b"],1]]), None).is_err());
         assert!(apply(Some(json!({"a":[1]})), &json!([["a",["a"],[[0,3]]]]), None).is_err());
@@ -285,7 +410,7 @@ mod tests {
         for i in 3..=(BASES as u64 + 3) {
             bases.keep_for(&json!({"kind":"thread","id":format!("tx{i}")}), i.to_string(), json!({"shown":i}));
         }
-        assert!(bases.get("1").is_none());
+        assert!(!bases.map.contains_key("1"));
         assert_eq!(bases.offer_for(&t0), (BASES as u64 + 3).to_string(), "evicted target falls back to newest");
     }
     #[test] fn keep_for_pinned_preserves_in_flight_offered_base_across_pipelined_burst() {
@@ -298,9 +423,9 @@ mod tests {
         for i in 2..=11u64 {
             bases.keep_for_pinned(&t0, i.to_string(), json!({"shown": i}), &pinned);
         }
-        assert!(bases.get("1").is_some(), "pinned in-flight base must survive past BASES={BASES}");
+        assert!(bases.map.contains_key("1"), "pinned in-flight base must survive past BASES={BASES}");
         // Once unpinned, normal eviction removes it cleanly
         bases.keep_for(&t0, "12".into(), json!({"shown": 12}));
-        assert!(bases.get("1").is_none(), "unpinned oldest base is evicted once no request references it");
+        assert!(!bases.map.contains_key("1"), "unpinned oldest base is evicted once no request references it");
     }
 }

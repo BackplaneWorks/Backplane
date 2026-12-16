@@ -21,9 +21,10 @@ use std::{
 };
 
 /// Hot in-memory byte cache budget across all homes in this process.
-const MEM_CAP: usize = 32 << 20; // 32 MiB
+const MEM_CAP: usize = 4 << 20;
 /// Largest single blob kept in the hot in-memory cache (larger blobs still use disk cache).
-const MEM_MAX_ITEM: usize = 8 << 20; // 8 MiB
+// A 1 MiB image plus its header must still hit the warm LRU.
+const MEM_MAX_ITEM: usize = 2 << 20;
 /// Persistent disk cache budget per hub home.
 const DISK_CAP: u64 = 512 << 20; // 512 MiB
 /// Maximum tracked `(home, link, thread, path)` metadata entries.
@@ -63,7 +64,7 @@ impl MemCache {
     }
 
     fn put(&mut self, home: &Path, sha: &str, bytes: Arc<Vec<u8>>) {
-        if bytes.len() > MEM_MAX_ITEM {
+        if bytes.capacity() > MEM_MAX_ITEM {
             return;
         }
         let key = (home.to_path_buf(), sha.to_string());
@@ -74,10 +75,10 @@ impl MemCache {
                 last_use: next_tick(),
             },
         ) {
-            self.total = self.total.saturating_sub(prev.bytes.len());
+            self.total = self.total.saturating_sub(prev.bytes.capacity());
         }
-        self.total += bytes.len();
-        while self.total > MEM_CAP {
+        self.total += bytes.capacity();
+        while self.total > MEM_CAP || self.items.len() > 512 {
             let Some(oldest) = self
                 .items
                 .iter()
@@ -87,7 +88,7 @@ impl MemCache {
                 break;
             };
             if let Some(removed) = self.items.remove(&oldest) {
-                self.total = self.total.saturating_sub(removed.bytes.len());
+                self.total = self.total.saturating_sub(removed.bytes.capacity());
             }
         }
     }
@@ -97,7 +98,7 @@ impl MemCache {
         let keys: Vec<_> = self.items.keys().filter(|(h, _)| h == home).cloned().collect();
         for k in keys {
             if let Some(removed) = self.items.remove(&k) {
-                self.total = self.total.saturating_sub(removed.bytes.len());
+                self.total = self.total.saturating_sub(removed.bytes.capacity());
             }
         }
     }
@@ -411,6 +412,17 @@ pub fn put_diff(home: &Path, link: &str, thread: &str, from: &str, to: &str, dif
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn oversize_blob_is_verified_and_loaded_from_disk_without_becoming_resident() {
+        let home = crate::plat::tmp::dir("farblob-cold");
+        let data = Arc::new(vec![7; MEM_MAX_ITEM + 1]);
+        let sha = sha256_hex(&data);
+        put_sha(&home, &sha, data.clone()).await;
+        assert!(get_mem(&home, &sha).is_none());
+        assert_eq!(get_sha(&home, &sha, Some(data.len() as u64)).await, Some(data));
+        assert!(get_mem(&home, &sha).is_none());
+    }
 
     #[tokio::test]
     async fn content_addressed_cache_hits_memory_and_persists_on_disk_with_verification() {

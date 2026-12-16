@@ -21,6 +21,10 @@ fn arg(out: &mut Vec<u8>, major: u8, n: u32) {
     }
 }
 pub fn encode(value: &Value) -> Vec<u8> {
+    fn text(s: &str, out: &mut Vec<u8>) {
+        arg(out, 3, s.len() as u32);
+        out.extend_from_slice(s.as_bytes());
+    }
     fn go(v: &Value, out: &mut Vec<u8>) {
         match v {
             Value::Null => out.push(246),
@@ -30,13 +34,10 @@ pub fn encode(value: &Value) -> Vec<u8> {
                     arg(out, 0, n as u32)
                 } else {
                     out.push(199);
-                    go(&Value::String(n.to_string()), out);
+                    text(&n.to_string(), out);
                 }
             }
-            Value::String(s) => {
-                arg(out, 3, s.len() as u32);
-                out.extend(s.as_bytes());
-            }
+            Value::String(s) => text(s, out),
             Value::Array(xs) => {
                 arg(out, 4, xs.len() as u32);
                 for x in xs {
@@ -46,7 +47,7 @@ pub fn encode(value: &Value) -> Vec<u8> {
             Value::Object(xs) => {
                 arg(out, 5, xs.len() as u32);
                 for (k, v) in xs {
-                    go(&Value::String(k.clone()), out);
+                    text(k, out);
                     go(v, out);
                 }
             }
