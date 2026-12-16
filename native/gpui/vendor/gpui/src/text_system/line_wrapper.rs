@@ -137,11 +137,11 @@ impl LineWrapper {
         runs: &mut Vec<TextRun>,
     ) -> SharedString {
         let mut width = px(0.);
-        let mut suffix_width = truncation_suffix
+        let suffix_width = truncation_suffix
             .chars()
             .map(|c| self.width_for_char(c))
             .fold(px(0.0), |a, x| a + x);
-        let mut char_indices = line.char_indices();
+        let char_indices = line.char_indices();
         let mut truncate_ix = 0;
         for (ix, c) in char_indices {
             if width + suffix_width < truncate_width {
@@ -152,6 +152,12 @@ impl LineWrapper {
             width += char_width;
 
             if width.floor() > truncate_width {
+                // A tiny flex slot may not even fit an ellipsis. Preserve
+                // short originals that fit, otherwise draw no partial glyph.
+                if suffix_width > truncate_width {
+                    runs.clear();
+                    return SharedString::default();
+                }
                 let result =
                     SharedString::from(format!("{}{}", line[..truncate_ix].trim_end(), truncation_suffix)); // (Backplane: no space before the suffix; a mono font draws " …" apart from "…")
                 update_runs_after_truncation(&result, truncation_suffix, runs);

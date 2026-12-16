@@ -1104,7 +1104,8 @@ button.bp-proj-quick:hover { color: var(--accent); }
   max-width: 100%;
   padding: 2px 0;
 }
-.bp-entry-body { color: var(--text); word-break: break-word; }
+.bp-entry-body, .bp-files-md { min-width: 0; overflow-wrap: anywhere; }
+.bp-entry-body { color: var(--text); }
 .bp-entry-user .bp-entry-body { white-space: pre-wrap; }
 .bp-ref-chip {
   display: inline-flex;
@@ -1391,7 +1392,7 @@ html.light .bp-code-block { background: var(--panel); }
 .bp-work-meta { color: var(--faint); font-size: 11px; }
 .bp-work-line { color: var(--dim); font-size: 11px; }
 .bp-work-act { flex-shrink: 0; }
-.bp-work-error { color: var(--bad); font-size: 12px; }
+.bp-work-error { overflow-wrap: anywhere; color: var(--bad); font-size: 12px; }
 
 .bp-work-open { display: block; border: 0; background: none; padding: 0; text-align: left; cursor: pointer; color: inherit; }
 .bp-work-open:hover .bp-work-title { color: var(--accent); }
@@ -4565,9 +4566,9 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-md-h2 { font-size: 15px; }
 .bp-md-h3 { font-size: 14px; }
 .bp-md-hr { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
-.bp-md-table-wrap { overflow-x: auto; margin: 8px 0; border: 1px solid var(--line); }
+.bp-md-table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; margin: 8px 0; border: 1px solid var(--line); }
 .bp-md-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.bp-md-table th, .bp-md-table td { padding: 5px 8px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); text-align: left; vertical-align: top; }
+.bp-md-table th, .bp-md-table td { min-width: 9em; overflow-wrap: anywhere; padding: 5px 8px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); text-align: left; vertical-align: top; }
 .bp-md-table th:last-child, .bp-md-table td:last-child { border-right: 0; }
 .bp-md-table tbody tr:last-child td { border-bottom: 0; }
 .bp-md-table th { background: var(--raise); font-weight: 700; color: var(--text); }
@@ -4649,7 +4650,7 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 /* Mailroom push notification cards (chat.ts renderPushCard): one update, or a burst of them in one box. The conversation's width, a hairline on the
    panel colour; what it is is a small square and a word in its colour; its links are quiet pills; Copy and Reply show under the pointer; a card
    that was read is one line. Every word wraps or ends in an ellipsis inside the box. */
-.bp-entry-push { padding: 2px 0; align-self: stretch; }
+.bp-entry-push { container: report / inline-size; min-width: 0; padding: 2px 0; align-self: stretch; }
 .bp-push {
   display: flex;
   flex-direction: column;
@@ -4755,7 +4756,7 @@ a.bp-push-pill, a.bp-push-textlink { text-decoration: none; }
   cursor: pointer;
 }
 .bp-push-textlink:hover { color: var(--accent); }
-.bp-push-checks { display: inline-flex; align-items: center; gap: 4px; margin-left: 4px; font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+.bp-push-checks { display: inline-flex; max-width: calc(100% - 4px); overflow: hidden; align-items: center; gap: 4px; margin-left: 4px; font-family: var(--mono); font-size: 11px; white-space: nowrap; }
 .bp-push-checks svg { width: 11px; height: 11px; }
 .bp-push-checks.ok { color: var(--ok); }
 .bp-push-checks.bad { color: var(--bad); }
@@ -4794,13 +4795,13 @@ a.bp-push-pill, a.bp-push-textlink { text-decoration: none; }
 .bp-push-receipt-title { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* the thread's unread push cards, over its timeline */
 .bp-push-summary-bar { flex-shrink: 0; border-bottom: 1px solid var(--line); background: var(--bg); }
-.bp-push-summary-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 18px; font-family: var(--mono); font-size: 11px; }
+.bp-push-summary-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 5px 18px; font-family: var(--mono); font-size: 11px; }
 .bp-push-summary-lbl { flex-shrink: 0; color: var(--text); white-space: nowrap; }
 .bp-push-summary-urgent { flex-shrink: 0; color: var(--warn); white-space: nowrap; }
 .bp-push-gap { flex: 1 1 0; min-width: 0; }
 .bp-push-summary-row .bp-push-word + .bp-push-word { margin-left: 8px; }
-@media (max-width: 560px) {
-  /* a narrow window: Copy and Reply take a line of their own under the head, so the head's words never push its check out of the card */
+@container report (max-width: 560px) {
+  /* a narrow conversation: Copy and Reply take a line of their own under the head, so the head's words never push its check out of the card */
   .bp-push-head { flex-wrap: wrap; row-gap: 2px; }
   .bp-push-tools { order: 10; flex-basis: 100%; justify-content: flex-end; }
   .bp-push-row-top > .bp-push-kind { width: 68px; }

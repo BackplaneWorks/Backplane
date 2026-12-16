@@ -313,7 +313,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
         // Calm "Allow longer ▾" toggle BEFORE Deny so Deny is never buried between allows.
         let toggle_ask_id = ask.id.clone();
         let longer_btn = with_rect(
-            div().id(SharedString::from(format!("ask-{i}-longer"))),
+            crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-longer"))),
             || format!("ask:{i}:longer"),
         )
         .px_3()
@@ -454,13 +454,13 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
             })
             .collect();
     }
-    let chips = if question { question_options() } else { div().flex().flex_wrap().gap_2() };
+    let chips = if question { question_options() } else { crate::ui::action_row().gap_2() };
     let chips = chips.children(chip_els);
     if let (true, Some(input)) = ((ask.needs || ask.inline_input) && !ask.pre.is_empty(), input) {
         let id = ask.id.clone();
         let boxed = div().flex().gap_2().items_center()
             .child(with_rect(div(), || format!("ask:{i}:box")).flex_1().min_w_0().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(input))
-            .child(with_rect(div().id(SharedString::from(format!("ask-{i}-go"))), || format!("ask:{i}:go")).min_w_0().px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(12.))
+            .child(with_rect(crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-go"))), || format!("ask:{i}:go")).min_w_0().px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(12.))
                 .bg(if ask.typed || ask.buttons.is_empty() { c("accent") } else { c("raise") }).text_color(if ask.typed || ask.buttons.is_empty() { c("on-accent") } else { c("text") }).child(trs(&ask.go))
                 .on_click(cx.listener(move |this, _, _, cx| submit(this, &id, cx))));
         col = if ask.typed { col.child(boxed).child(chips) } else if ask.buttons.is_empty() { col.child(boxed) } else { col.child(chips).child(boxed) };
@@ -644,7 +644,7 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
         let collapsed = hidden.contains(&key);
         let label = if collapsed { crate::i18n::trs("Show") } else { crate::i18n::trs("Hide") };
         // This is a local disclosure only. Neither choice answers or grants permission.
-        let toggle = div().id(("ask-toggle", i)).px_2().py_1().cursor_pointer()
+        let toggle = crate::ui::compact_action().id(("ask-toggle", i)).px_2().py_1().cursor_pointer()
             .text_color(theme::color(light, "dim")).hover(|s| s.bg(theme::color(light,"raise")))
             .tooltip(crate::keys::tip(&label, "", light))
             .child(if collapsed { label } else { "×".to_string() })

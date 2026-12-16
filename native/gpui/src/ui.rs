@@ -429,7 +429,7 @@ impl RailLabels {
 }
 fn chip(light: bool, label: String) -> Div {
     let c = |name: &str| theme::color(light, name);
-    div().px_3().py_1().flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).whitespace_nowrap().child(label)
+    div().min_w_0().max_w_full().px_3().py_1().flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).truncate().child(label)
 }
 
 /// What a pill of a message says while the pointer is on it: its name over its description and what it is (a skill: or that there is no such skill), under the pill.
@@ -459,12 +459,18 @@ fn bubble_column() -> Div { div().w_full().max_w(px(640.)).ml_auto() }
 pub(crate) fn snug_bubble_column() -> Div { bubble_column().flex().flex_col().items_end() }
 
 pub(crate) fn bubble_frame(wide: bool) -> Div {
-    let frame = if wide { bubble_column() } else { div().max_w_full().flex().flex_col().gap_1() };
+    let frame = if wide { bubble_column() } else { div().min_w_0().max_w_full() };
     frame.px_3().py_2().border_1()
 }
 
 pub(crate) fn bubble_footer() -> Div { div().min_w_0().flex().flex_wrap().justify_end().items_center() }
-fn message_actions() -> Div { div().min_w_0().whitespace_nowrap().flex().flex_wrap().items_center().gap_2() }
+fn message_actions() -> Div { action_row().max_w_full().whitespace_nowrap().gap_2() }
+
+/// Wrap between actions. A single oversize action can occupy a line of its own.
+/// Prose (including described choices) uses flex_label and can grow vertically.
+pub(crate) fn action_row() -> Div { div().min_w_0().flex().flex_wrap().items_center() }
+pub(crate) fn compact_action() -> Div { div().flex_none().min_w_0().max_w_full().truncate() }
+fn activity_label() -> Div { icon_label().max_w(relative(0.4)) }
 
 /// GPUI measures intrinsic text as one unwrapped line. A flex item's default
 /// minimum keeps that entire width even on its own flex line. With justify_end
@@ -476,7 +482,13 @@ pub(crate) fn flex_label() -> Div { div().min_w_0().max_w_full() }
 /// those passes and ellipsize only within the space left by the icon.
 pub(crate) fn icon_label() -> Div { div().min_w_0().truncate() }
 
-fn error_banner() -> Div { div().w_full().min_w_0().max_w(px(930.)).px_4().py_2().flex().flex_wrap().items_center().gap_2() }
+fn error_banner() -> Div { action_row().w_full().max_w(px(930.)).px_4().py_2().gap_2() }
+
+pub(crate) fn error_notice(cx: &mut Context<Backplane>, light: bool, error: &str) -> Div {
+    div().flex().justify_center().child(error_banner()
+        .child(flex_label().text_color(theme::color(light, "bad")).child(crate::i18n::trs(error)))
+        .children(crate::screens::provider_notice::error_action(cx, light, error)))
+}
 
 /// Copy and Reply under a message (a reply puts its first line over the composer and the whole text ahead of what is sent, for the agent).
 fn msg_tools(cx: &mut Context<Backplane>, light: bool, id: &str, text: &str, del: Option<AnyElement>) -> Div {
@@ -714,6 +726,9 @@ impl Backplane {
                 let is_local = !local_state.is_empty();
                 let is_failed = local_state == "failed";
                 let is_queued = local_state == "queued";
+                // Delivery details can be much wider than a short message. Give
+                // them a definite block width before measuring the footer.
+                let wide = wide || is_failed || is_queued;
                 let local_msg = string(e, "localMsg");
                 let local_why = string(e, "localWhy");
                 // r05: a follow-up the agent has not read yet: its text a step dimmer, its time ("not read yet · 06:13") in the queued colour
@@ -767,7 +782,7 @@ impl Backplane {
                     flex_label().when(unread, |d| d.text_color(c("queued"))).child(crate::i18n::trs(&stamp)).into_any_element()
                 };
                 let stamp_row = bubble_footer().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint")).children(restore).children(spoken).child(tools).child(status_el);
-                let body = div().when(unread || is_queued, |d| d.opacity(0.75)).child(body);
+                let body = div().w_full().min_w_0().when(unread || is_queued, |d| d.opacity(0.75)).child(body);
                 let reply_to = e["replyTo"].is_object().then(|| {
                     let (target, quote) = (string(&e["replyTo"], "id"), string(&e["replyTo"], "quote"));
                     div().id(SharedString::from(format!("rt-{id}"))).mb_1().max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
@@ -777,10 +792,12 @@ impl Backplane {
                 let row = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().group(group);
                 // A text that may wrap sits in block layout like a reply's (a shrink-to-fit flex bubble measured it at one width and painted it at another);
                 // a message of short lines keeps the snug flex bubble.
+                let bubble = bubble_frame(wide).bg(c("raise")).border_color(border_col).children(reply_to).child(body)
+                    .children(atts.into_iter().map(|a| div().mt_1().child(a))).child(div().mt_1().child(stamp_row));
                 if wide {
-                    row.child(bubble_frame(true).bg(c("raise")).border_color(border_col).children(reply_to).child(body).children(atts.into_iter().map(|a| div().mt_1().child(a))).child(div().mt_1().child(stamp_row))).children(confirm.map(|k| bubble_column().mt_1().child(k))).into_any_element()
+                    row.child(bubble).children(confirm.map(|k| bubble_column().mt_1().child(k))).into_any_element()
                 } else {
-                    row.child(snug_bubble_column().child(bubble_frame(false).bg(c("raise")).border_color(border_col).children(reply_to).child(body).children(atts).child(stamp_row)).children(confirm.map(|k| div().max_w_full().mt_1().child(k)))).into_any_element()
+                    row.child(snug_bubble_column().child(bubble).children(confirm.map(|k| div().max_w_full().mt_1().child(k)))).into_any_element()
                 }
             }
             "fold" => {
@@ -880,12 +897,12 @@ impl Backplane {
                 let rid = format!("sub:{key}");
                 with_rect(div().id(SharedString::from(format!("e-{id}"))), || rid).w_full().flex().items_center().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")))
                     .on_click(cx.listener(move |this, _, _, cx| this.sub_open(key.clone(), cx)))
-                    .child(div().flex_shrink_0().text_color(c("faint")).child(string(e, "label"))).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string()))
+                    .child(activity_label().text_color(c("faint")).child(string(e, "label"))).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string()))
                     .child(div().flex_shrink_0().text_color(c("accent")).child(trs("Open"))).child(ic(light, "chevron-right", 12., "accent")).into_any_element()
             }
             // s03: the call that runs now, in an open fold of the running turn: its name in the accent with the live mark beside it
             _ if !text.is_empty() && e["now"] == true => div().id(SharedString::from(format!("e-{id}"))).flex().items_center().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("text"))
-                .child(div().size(px(6.)).flex_shrink_0().bg(c("accent"))).child(div().text_color(c("accent")).child(string(e, "label"))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string())).into_any_element(),
+                .child(div().size(px(6.)).flex_shrink_0().bg(c("accent"))).child(activity_label().text_color(c("accent")).child(string(e, "label"))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string())).into_any_element(),
             // a thought (#1325): folded to its first line, opened by a click or Enter on it (screens/thought.rs), as a run of tool calls is
             _ if e["folds"] == true && !text.is_empty() => {
                 let body = match (e["open"] == true).then(|| self.screens.parsed.row(&id, text, e)).flatten() { Some(parsed) => { crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) }
@@ -911,7 +928,7 @@ impl Backplane {
                 };
                 // a long or many-line row drawn on one line: all of it under the pointer
                 let tip = (!whole && e["blocks"].as_array().map_or(!e["blocks"].is_string(), Vec::is_empty) && act_cut(text)).then(|| text.chars().take(2000).collect::<String>());
-                div().id(SharedString::from(format!("e-{id}"))).w_full().flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(div().min_w_0().max_w(relative(0.4)).text_color(c("faint")).child(crate::i18n::trs(&string(e, "label")))).child(body)
+                div().id(SharedString::from(format!("e-{id}"))).w_full().flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(activity_label().text_color(c("faint")).child(crate::i18n::trs(&string(e, "label")))).child(body)
                     .when_some(tip, |d, t| d.tooltip(crate::keys::tip_raw(&t, "", light))).into_any_element()
             }
             // a call whose summary is only its name (WebSearch, TaskUpdate...): its name alone, so an open fold shows as many rows as it counts
@@ -1010,7 +1027,7 @@ impl Backplane {
                 .on_mouse_down(MouseButton::Right, { let pidm = pid_new.clone(); let proj = project.clone(); cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::project_items_of(&pidm, &proj); this.ctx_open(e.position, items, cx); }) })
                 .child(with_rect(div().id(SharedString::from(format!("fold-{pid_new}"))), || format!("fold:{pid_new}")).w(px(16.)).flex_shrink_0().flex().items_center().cursor_pointer().hover(|s| s.bg(c("raise"))).child(ic(light, if closed { "chevron-right" } else { "chevron-down" }, 14., "dim"))
                     .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); let _ = this.tx.try_send(Command::Action("flag".into(), fold_value.clone())); cx.notify(); })))
-                .child(crate::screens::badge::mark(light, project)).child(div().flex_1().min_w_0().flex().items_center().gap_2().relative().child(if renaming { crate::screens::siderow::field(light, &self.screens.fields, &qpid, self.screens.ctx.is_some() || self.screens.ctx_field.is_some()) } else { div().child(crate::streamer::project_shown(&string(project, "title")).to_uppercase()).into_any_element() }).children((!renaming).then(|| crate::screens::badge::place(light, &project["mark"], project["also"].as_str().unwrap_or(""), &format!("proj-{pid_new}"))).flatten())
+                .child(crate::screens::badge::mark(light, project)).child(div().flex_1().min_w_0().flex().items_center().gap_2().relative().child(if renaming { crate::screens::siderow::field(light, &self.screens.fields, &qpid, self.screens.ctx.is_some() || self.screens.ctx_field.is_some()) } else { icon_label().child(crate::streamer::project_shown(&string(project, "title")).to_uppercase()).into_any_element() }).children((!renaming).then(|| crate::screens::badge::place(light, &project["mark"], project["also"].as_str().unwrap_or(""), &format!("proj-{pid_new}"))).flatten())
                     /* i18n-ok: ctl labels and ui: ids the drivers press */ .children((!renaming).then(|| crate::screens::hints::digit_of(&self.screens.hold_projects, &pid_new).map(|n| crate::screens::hints::over_end(crate::screens::hints::digit(light, n)))).flatten())).when(!renaming, |d| d.child(with_rect(div().id(SharedString::from(format!("new-{pid_new}"))), || "ui:New thread".to_string()).cursor_pointer().tooltip(crate::keys::tip("New thread", &if pid_new == new_here { crate::keys::hint(&self.local, "new") } else { String::new() }, light)).on_click({ let new_on = project["newOn"].clone(); cx.listener(move |this, e: &ClickEvent, _, cx| { cx.stop_propagation();
                         // a project also on linked machines: the + asks which machine the thread starts on
                         let items = crate::screens::ctxmenu::new_items(&pid_new2, &new_on); if items.len() > 1 { this.ctx_open(e.position(), items, cx); return }
@@ -1641,7 +1658,7 @@ impl Render for Backplane {
             /* i18n-ok: brackets round the hub's note, drawn through trs */ let desc = match skill.get("note").and_then(Value::as_str) { Some(n) if !n.is_empty() => format!("[{}] {desc}", trs(n)), _ => desc };
             ctl.push(CtlEntry { id: format!("skill:{word}"), label: label.clone(), ctl: Ctl::Skill(word.clone()) });
             popup = popup.child(div().flex().flex_col().children(head).child(with_rect(div().id(("skill", index)), || format!("skill:{word}")).flex().gap_3().px_3().py_1().cursor_pointer().when(index == popup_ix, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
-                .child(div().font_weight(FontWeight::BOLD).flex_shrink_0().child(label)).child(div().flex_1().w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(desc))
+                .child(icon_label().max_w(relative(0.6)).font_weight(FontWeight::BOLD).child(label)).child(div().flex_1().w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(desc))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.flush_pending_draft();
                     this.screens.popup_off = None;
@@ -2017,18 +2034,18 @@ impl Render for Backplane {
                         .tooltip(crate::keys::tip("Streamer mode: hide emails, paths and machine names", &crate::keys::hint(&self.local, "streamer"), light))
                         .on_click(cx.listener(|this, _, _, cx| this.streamer_toggle(cx))).child(ic(light, "radio", 13., "dim"))))
                     // streamer mode is on: said while it lasts, with why when auto-detect turned it on; a click turns it off
-                    /* i18n-ok: ui: ids (tips go through keys::tip, words through trs) */ .children(self.screens.streamer.why.clone().map(|why| with_rect(div().id("streamer-on"), || "ui:Streamer mode".to_string()).flex().flex_shrink_0().items_center().gap(px(5.)).px_2().py(px(2.)).bg(gpui::Hsla::from(c("warn")).opacity(0.10)).border_1().border_color(c("warn")).text_size(crate::scale::tpx(11.)).text_color(c("warn")).cursor_pointer()
+                    /* i18n-ok: ui: ids (tips go through keys::tip, words through trs) */ .children(self.screens.streamer.why.clone().map(|why| with_rect(icon_label().id("streamer-on"), || "ui:Streamer mode".to_string()).flex().items_center().gap(px(5.)).px_2().py(px(2.)).bg(gpui::Hsla::from(c("warn")).opacity(0.10)).border_1().border_color(c("warn")).text_size(crate::scale::tpx(11.)).text_color(c("warn")).cursor_pointer()
                         .tooltip(crate::keys::tip("Streamer mode: emails, paths, machine names and codes are hidden. Click to turn it off.", &crate::keys::hint(&self.local, "streamer"), light))
                         .on_click(cx.listener(|this, _, _, cx| this.streamer_toggle(cx)))
                         .child(ic(light, "radio", 11., "warn")).child(if why.is_empty() { trs("Streamer mode") } else { format!("{} · {}", trs("Streamer mode"), trs(&why)) })))
-                    .children(self.screens.elsewhere.clone().map(|(short, full)| div().id("elsewhere").flex().items_center().gap(px(3.)).px_1().border_1().border_color(c("accent")).text_size(crate::scale::tpx(11.)).text_color(c("accent"))
+                    .children(self.screens.elsewhere.clone().map(|(short, full)| icon_label().id("elsewhere").flex().items_center().gap(px(3.)).px_1().border_1().border_color(c("accent")).text_size(crate::scale::tpx(11.)).text_color(c("accent"))
                         .tooltip(crate::keys::tip_raw(&tf("gpui.b.window.on.machine", &[("machine", full.into())]), "", light)).child(ic(light, "link", 11., "accent")).child(tf("gpui.b.on.machine", &[("machine", short.into())]))))
                     .when_some(crumb, |d, crumb| {
                         let d = d.child(div().text_color(c("faint")).child("/"));
                         if let Some(pid) = crumb_target {
                             let tip = trs("Open project");
                             let is_form = swarm_form;
-                            d.child(with_rect(div().id("crumb-project"), || "ui:Project breadcrumb".to_string()) /* i18n-ok: ui: id */
+                            d.child(with_rect(icon_label().id("crumb-project"), || "ui:Project breadcrumb".to_string()) /* i18n-ok: ui: id */
                                 .px_1().py(px(2.)).text_color(c("dim")).whitespace_nowrap().cursor_pointer()
                                 .hover(|s| s.bg(c("raise")).text_color(c("text")))
                                 .tooltip(crate::keys::tip(&tip, "", light))
@@ -2038,7 +2055,7 @@ impl Render for Backplane {
                                 }))
                                 .child(crumb))
                         } else {
-                            d.child(div().text_color(c("dim")).whitespace_nowrap().child(crumb))
+                            d.child(icon_label().text_color(c("dim")).child(crumb))
                         }
                     })
                     .when(swarm_form, |d| d.child(div().text_color(c("faint")).child("/")).child(div().id("form-title").font_weight(FontWeight::BOLD).whitespace_nowrap().child(trs("New swarm"))))
@@ -2120,9 +2137,7 @@ impl Render for Backplane {
                         // the viewer out in its own window: Focus viewer and Dock back over the thread's top right, taking no room from the top bar (screens/detach.rs)
                         .children(viewer_pill.map(|p| div().absolute().top(px(8.)).right(px(12.)).child(p)))))
                     // (in the composer's column: their left edge is the box's)
-                    .when(!self.error.is_empty() && (!loading || self.error != crate::hub::disconnected_text()), |d| d.child(div().flex().justify_center().child(error_banner()
-                        .child(flex_label().text_color(c("bad")).child(crate::i18n::trs(&self.error)))
-                        .children(crate::screens::provider_notice::error_action(cx, light, &self.error)))))
+                    .when(!self.error.is_empty() && (!loading || self.error != crate::hub::disconnected_text()), |d| d.child(error_notice(cx, light, &self.error)))
                     .when(!self.note.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::trs(&self.note)))))
                     .child(div().flex_shrink_0().relative().child(art::probe("composer")).children(crate::perf::mark("composer")).border_t_1().border_color(c("rule")).flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_3().flex().flex_col().gap_2()
                         .when(show_popup, |d| d.child(div().relative().border_1().border_color(c("line")).bg(c("panel")).child(popup).children(popup_bar)))
@@ -2165,7 +2180,7 @@ impl Render for Backplane {
                                 .child(canvas({ let at = self.screens.runs_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().inset_0())
                                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, window, cx| { if items.len() > 1 { let b = this.screens.runs_at.get(); this.ctx_open_from(b, window.viewport_size().height, items.clone(), "run-on", cx); } })))
                         }))
-                        .child(div().relative().flex().gap_2().items_center().w_full().min_w_0()
+                        .child(crate::screens::bar::row()
                             // the row as drawn: its width sizes the chip's words; the menu floats from where it is (another frame when it moved under an open menu)
                             .child(canvas({ let (me, cell, at, open) = (cx.entity().downgrade(), self.screens.acct.bar_w.clone(), self.screens.pick.row.clone(), self.screens.picker_open); move |b, _, cx| {
                                 let moved = at.get() != b; at.set(b);
@@ -2183,7 +2198,7 @@ impl Render for Backplane {
                                 .when(self.screens.held == crate::keys::Held::Threads, |d| d.relative().child(div().absolute().right(px(4.)).top_0().bottom_0().flex().items_center().gap(px(2.)).children(crate::keys::caps(&crate::keys::hint(&self.local, "models")).iter().map(|k| crate::screens::hints::cap(light, k, false)))))))
                             .children(chrome.then(|| crate::screens::planmode::chip(cx, light, thread, &crate::keys::hint(&self.local, "plan-mode"))).flatten())
                             // (the Draw button is gone for now: screens/pad.rs stays, to come back redone)
-                            .when(chrome, |d| d.child(crate::screens::bar::fit(with_rect(chip(light, String::new()).id("ctx-chip"), || "ui:Context".to_string())).min_w_0().overflow_hidden().cursor_pointer().tooltip(crate::keys::tip("Tokens, cost and context: the thread's numbers", "", light)).on_click(cx.listener(|this, _, _, cx| { this.screens.ctx_open = !this.screens.ctx_open; cx.notify(); })).relative().flex().items_center().gap_2().when(self.screens.ctx_open, |d| d.border_color(c("accent"))).child(canvas({ let at = self.screens.ctx_chip.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).child(ic(light, "gauge", 14., if self.screens.ctx_open { "accent" } else { "dim" }))
+                            .when(chrome, |d| d.child(crate::screens::bar::fit(with_rect(chip(light, String::new()).id("ctx-chip"), || "ui:Context".to_string())).min_w(px(42.)).overflow_hidden().cursor_pointer().tooltip(crate::keys::tip("Tokens, cost and context: the thread's numbers", "", light)).on_click(cx.listener(|this, _, _, cx| { this.screens.ctx_open = !this.screens.ctx_open; cx.notify(); })).relative().flex().items_center().gap_2().when(self.screens.ctx_open, |d| d.border_color(c("accent"))).child(canvas({ let at = self.screens.ctx_chip.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().inset_0()).child(ic(light, "gauge", 14., if self.screens.ctx_open { "accent" } else { "dim" }))
                                 .children(mem_on.then(|| crate::screens::combo::mem_bar(light, &memory)))
                                 // the hub's words for the thread's tokens, cost and context (0.14's token button), else the context alone
                                 .when(!tok_words.is_empty(), |d| d.child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(tok_words)))))
@@ -3220,7 +3235,7 @@ mod home_tests {
                 }
                 row_nodes.push(TestLayoutNode::Container {
                     tag: None,
-                    style: style_of(table_row_shell(true)),
+                    style: style_of(table_row_shell(true, cols)),
                     children: cell_nodes,
                 });
             }
@@ -3482,6 +3497,15 @@ mod text_bounds {
         let mut style = Style::default();
         style.refine(el.style());
         TestLayoutNode::Container { tag: Some(name.into()), style, children }
+    }
+
+    #[test]
+    fn remaining_space_shrinks_without_overriding_explicit_minima() {
+        for (mut el, width) in [(div().flex_1(), 0.), (div().flex_1().min_w(px(48.)), 48.), (div().min_w(px(48.)).flex_1(), 48.)] {
+            let mut style = Style::default();
+            style.refine(el.style());
+            assert_eq!(style.min_size.width, Length::from(px(width)));
+        }
     }
 
     // Like TextLayout, report the entire line for intrinsic sizes and wrap only at a

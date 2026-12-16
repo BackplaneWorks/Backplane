@@ -221,12 +221,12 @@ pub fn chips(cx: &mut Context<Backplane>, light: bool, previews: &Previews, thre
             /* i18n-ok: drawn through trs */ None => div().relative().children(badge).size(px(40.)).flex_shrink_0().flex().items_center().justify_center().bg(c("raise")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(crate::i18n::trs(if it["image"].as_bool().unwrap_or(false) { "IMG" } else if is_video_ext(&ext_of_name(&label)) { "VIDEO" } else { "FILE" })).into_any_element(),
         };
         let number = pic_n;
-        row = row.child(div().id(("att", i)).flex().items_center().gap_2().pr_2().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.))
-            .child(mark).child(div().max_w(px(180.)).overflow_hidden().whitespace_nowrap().child(label))
-            .child(div().id(("att-x", i)).px_1().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("bad"))).child("×")
+        row = row.child(div().id(("att", i)).flex_none().min_w_0().max_w_full().flex().items_center().gap_2().pr_2().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.))
+            .child(mark).child(crate::ui::icon_label().max_w(px(180.)).child(label))
+            .child(div().id(("att-x", i)).flex_none().px_1().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("bad"))).child("×")
                 .on_click(cx.listener(move |this, _, _, cx| { if is_pic { this.remove_images(&[number], cx); } else { let _ = this.tx.try_send(Command::Action("detach".into(), path.clone())); cx.notify(); } }))));
     }
-    if !uploading.is_empty() { row = row.child(div().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("gpui.attach.uploading", &[("name", uploading.as_str().into())]))); }
+    if !uploading.is_empty() { row = row.child(crate::ui::flex_label().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("gpui.attach.uploading", &[("name", uploading.as_str().into())]))); }
     Some(row.into_any_element())
 }
 

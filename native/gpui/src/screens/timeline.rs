@@ -5,6 +5,7 @@ use super::{images::Slot, md::{self, Align, Block, Dim, Img, Inline, Link, RefCh
 use crate::{art, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
+use unicode_segmentation::UnicodeSegmentation;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -521,7 +522,7 @@ impl Element for SelText {
             // Keep the shared space for actions that need a button. Plain
             // spans in the same paragraph still copy directly on click.
             if plain && room > px(0.) { continue }
-            if !ch.shown && !was_open && !art::rects_on() { continue }
+            if !ch.shown && !was_open && !art::rects_on() && !gpui::audit::measuring() { continue }
 
             let rows = rows.get_or_insert_with(|| layout.range_rects(0..self.plain.len()));
             let Some(mut row) = rows.iter().find(|r| r.top() == last.top()).copied() else { continue };
@@ -534,6 +535,12 @@ impl Element for SelText {
             let mut el = bar.into_any_element();
             let bar_size = el.layout_as_root(size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
             let Some(b) = chip_bar_bounds(last, row, area, bar_size, plain) else { continue };
+            if gpui::audit::measuring() {
+                // Include potential hover bars even when the test pointer is
+                // elsewhere. Only the remainder of this visual row is free.
+                let free = Bounds::from_corners(point(row.right(), row.top()), point(area.right(), row.bottom()));
+                gpui::audit::extent(free, b, false, None);
+            }
             // The bridge keeps the bar open but has no hitbox. Links, selection
             // and other spans between the source and its buttons remain live.
             let bridge = Bounds::from_corners(point(last.right(), last.top()), point(b.right(), last.bottom()));
@@ -707,8 +714,8 @@ struct WrapAtom {
 }
 
 /// Groups wrappable atoms into visual lines `(atom_range, has_chip)` under optional `wrap_w`, keeping
-/// non-space clusters (e.g. a chip and adjacent punctuation or brackets) on one line and leaving
-/// trailing spaces on the line before a soft wrap.
+/// adjacent pieces together only while their combined advances fit a whole row.
+/// Spaces have advances too, including preserved indentation and trailing spaces.
 fn wrap_flow_lines(atoms: &[WrapAtom], wrap_w: Option<f32>) -> Vec<(Range<usize>, bool)> {
     if atoms.is_empty() { return vec![(0..0, false)] }
     let Some(max_w) = wrap_w else {
@@ -717,7 +724,7 @@ fn wrap_flow_lines(atoms: &[WrapAtom], wrap_w: Option<f32>) -> Vec<(Range<usize>
     struct Cluster { range: Range<usize>, width: f32, is_space: bool, has_chip: bool }
     let mut clusters: Vec<Cluster> = Vec::new();
     for (i, a) in atoms.iter().enumerate() {
-        if a.glue_prev && clusters.last().is_some_and(|c| !c.is_space) && !a.is_space {
+        if a.glue_prev && !a.is_space && clusters.last().is_some_and(|c| !c.is_space && c.width + a.width <= max_w) {
             let c = clusters.last_mut().unwrap();
             c.range.end = i + 1;
             c.width += a.width;
@@ -735,11 +742,6 @@ fn wrap_flow_lines(atoms: &[WrapAtom], wrap_w: Option<f32>) -> Vec<(Range<usize>
             line_end = cl.range.end;
             cur_w = cl.width;
             has_chip = cl.has_chip;
-            continue;
-        }
-        if cl.is_space {
-            line_end = cl.range.end;
-            cur_w += cl.width;
             continue;
         }
         if cur_w + cl.width > max_w + 0.01 {
@@ -773,7 +775,7 @@ struct HardLine {
 
 #[derive(Clone)]
 enum AtomKind {
-    Text { text: String, style: md::Style, shaped: ShapedLine },
+    Text(ShapedLine),
     Chip { amp: ShapedLine, label: ShapedLine, width: Pixels, height: Pixels, pad_x: Pixels, gap: Pixels, paint: ChipPaint },
 }
 
@@ -843,13 +845,14 @@ fn shape_truncated_label(label: &str, max_w: Pixels, base_font: &Font, font_size
     };
     let full = make(label);
     if full.width <= max_w { return full; }
-    let chars: Vec<char> = label.chars().collect();
+    let chars: Vec<&str> = label.graphemes(true).collect();
     let mut lo = 1usize;
     let mut hi = chars.len();
     let mut best = make("…");
+    if best.width > max_w { return make(""); }
     while lo <= hi {
         let mid = (lo + hi) / 2;
-        let cand: String = chars[..mid].iter().collect::<String>() + "…";
+        let cand: String = chars[..mid].concat() + "…";
         let shaped = make(&cand);
         if shaped.width <= max_w {
             best = shaped;
@@ -860,6 +863,32 @@ fn shape_truncated_label(label: &str, max_w: Pixels, base_font: &Font, font_size
         }
     }
     best
+}
+
+/// Fit a prefix by advance, never by the nearest caret (which rounds up).
+/// Bound the work on long tokens by probing progressively larger prefixes.
+/// Keep a single grapheme intact even when the viewport is smaller than it.
+fn fit_piece(text: &str, width: Option<f32>, shape: impl Fn(&str) -> ShapedLine) -> (usize, ShapedLine) {
+    let Some(width) = width else { return (text.len(), shape(text)) };
+    let mut ends = text.grapheme_indices(true).map(|(i, _)| i).skip(1).chain([text.len()]);
+    let mut cuts = Vec::new();
+    let mut n = 64;
+    let mut shaped = loop {
+        cuts.extend(ends.by_ref().take(n));
+        let end = *cuts.last().unwrap();
+        let line = shape(&text[..end]);
+        if line.width > px(width) { break line; }
+        if end == text.len() { return (end, line); }
+        n *= 2;
+    };
+    let x = shaped.index_for_x(px(width)).unwrap_or(text.len());
+    let mut count = cuts.partition_point(|&i| i <= x).max(1);
+    loop {
+        let cut = cuts[count - 1];
+        shaped = shape(&text[..cut]);
+        if shaped.width <= px(width) || count == 1 { return (cut, shaped); }
+        count -= 1;
+    }
 }
 
 fn split_hard_lines(segs: &[UserSeg]) -> Vec<HardLine> {
@@ -971,7 +1000,6 @@ impl FlowText {
         let gap = px(1. * sc);
         let chip_h = lh - px(2. * sc);
         let chip_line_h = lh;
-        let max_label_w = wrap_w.map_or(px(260. * sc), |w| px((w - 40. * sc).max(40. * sc)));
 
         let mut built_lines = Vec::new();
         let mut y = px(0.);
@@ -1008,14 +1036,16 @@ impl FlowText {
                         let amp = window.text_system().shape_line(SharedString::from(mark.clone()), font_size, &[TextRun { len: mark.len(), font: amp_font, color: mark_c.into(), background_color: None, underline: None, strikethrough: None }], None);
                         let masked_label = masked_line.as_ref().map_or(label.as_str(), |line|
                             &line[range.start - hl.range.start + mark.len()..range.end - hl.range.start]);
-                        let lbl = shape_truncated_label(&masked_label, max_label_w, &base_font, font_size, label_c, window);
-                        let w = pad_x * 2. + amp.width + gap + lbl.width;
+                        let chrome = pad_x * 2. + amp.width + gap;
+                        let max_label_w = wrap_w.map_or(px(260. * sc), |w| (px(w) - chrome).max(px(0.)));
+                        let lbl = shape_truncated_label(masked_label, max_label_w, &base_font, font_size, label_c, window);
+                        let w = chrome + lbl.width;
                         let glue_prev = atoms.last().is_some_and(|prev| !prev.is_space);
                         atoms.push(MeasuredAtom {
                             range: range.clone(),
                             width: f32::from(w),
                             is_space: false,
-                            is_chip: false,
+                            is_chip: true,
                             glue_prev,
                             kind: AtomKind::Chip { amp, label: lbl, width: w, height: chip_h, pad_x, gap, paint },
                         });
@@ -1034,38 +1064,19 @@ impl FlowText {
                             let mut sub_start = pos;
                             let mut first_sub = true;
                             while sub_start < end {
-                                let chunk = &text[sub_start..end];
-                                let shaped = shape_text_piece(chunk, sp_style, &base_font, font_size, light, window);
-                                let glue_prev = first_sub && !ws && atoms.last().is_some_and(|prev| !prev.is_space);
-                                if !ws && let Some(mw) = wrap_w && f32::from(shaped.width) > mw && chunk.chars().count() > 1 {
-                                    let mut cut = shaped.closest_index_for_x(px(mw));
-                                    if cut == 0 { cut = chunk.chars().next().map_or(chunk.len(), char::len_utf8); }
-                                    while !chunk.is_char_boundary(cut) { cut += 1; }
-                                    let part = &chunk[..cut];
-                                    let part_shaped = shape_text_piece(part, sp_style, &base_font, font_size, light, window);
-                                    let r = (range.start + sub_start)..(range.start + sub_start + cut);
-                                    atoms.push(MeasuredAtom {
-                                        range: r,
-                                        width: f32::from(part_shaped.width),
-                                        is_space: false,
-                                        is_chip: false,
-                                        glue_prev,
-                                        kind: AtomKind::Text { text: part.to_string(), style: sp_style.clone(), shaped: part_shaped },
-                                    });
-                                    sub_start += cut;
-                                    first_sub = false;
-                                } else {
-                                    let r = (range.start + sub_start)..(range.start + end);
-                                    atoms.push(MeasuredAtom {
-                                        range: r,
-                                        width: f32::from(shaped.width),
-                                        is_space: ws,
-                                        is_chip: false,
-                                        glue_prev,
-                                        kind: AtomKind::Text { text: chunk.to_string(), style: sp_style.clone(), shaped },
-                                    });
-                                    sub_start = end;
-                                }
+                                let (cut, shaped) = fit_piece(&text[sub_start..end], wrap_w, |s|
+                                    shape_text_piece(s, sp_style, &base_font, font_size, light, window));
+                                let start = range.start + sub_start;
+                                atoms.push(MeasuredAtom {
+                                    range: start..start + cut,
+                                    width: f32::from(shaped.width),
+                                    is_space: ws,
+                                    is_chip: false,
+                                    glue_prev: first_sub && !ws && atoms.last().is_some_and(|prev| !prev.is_space),
+                                    kind: AtomKind::Text(shaped),
+                                });
+                                sub_start += cut;
+                                first_sub = false;
                             }
                             pos = end;
                         }
@@ -1080,37 +1091,22 @@ impl FlowText {
                 let line_atoms = &atoms[atom_range];
                 let line_byte_range = line_atoms.first().map(|a| a.range.start).unwrap_or(hl.range.start)..line_atoms.last().map(|a| a.range.end).unwrap_or(hl.range.end);
 
-                // Merge adjacent text atoms with identical style so prose keeps natural kerning and single ShapedLine layout per span.
-                let mut merged: Vec<BuiltItem> = Vec::new();
-                let mut pending: Option<(String, md::Style, Range<usize>)> = None;
+                // Use the exact glyphs we measured. Re-shaping across boundaries
+                // after wrapping can change the advance and invalidate the fit.
+                let mut merged = Vec::new();
                 let mut x = px(0.);
-                let flush_pending = |pending: &mut Option<(String, md::Style, Range<usize>)>, x: &mut Pixels, merged: &mut Vec<BuiltItem>| {
-                    if let Some((txt, st, rng)) = pending.take() {
-                        let shaped = shape_text_piece(&txt, &st, &base_font, font_size, light, window);
-                        let w = shaped.width;
-                        merged.push(BuiltItem::Text { x: *x, range: rng, shaped });
-                        *x += w;
-                    }
-                };
                 for a in line_atoms {
                     match &a.kind {
-                        AtomKind::Text { text, style: st, .. } => {
-                            if let Some((ptxt, pst, prng)) = pending.as_mut() && *pst == *st && prng.end == a.range.start {
-                                ptxt.push_str(text);
-                                prng.end = a.range.end;
-                            } else {
-                                flush_pending(&mut pending, &mut x, &mut merged);
-                                pending = Some((text.clone(), st.clone(), a.range.clone()));
-                            }
+                        AtomKind::Text(shaped) => {
+                            merged.push(BuiltItem::Text { x, range: a.range.clone(), shaped: shaped.clone() });
+                            x += shaped.width;
                         }
                         AtomKind::Chip { amp, label, width, height, pad_x, gap, paint } => {
-                            flush_pending(&mut pending, &mut x, &mut merged);
                             merged.push(BuiltItem::Chip { x, w: *width, h: *height, pad_x: *pad_x, gap: *gap, range: a.range.clone(), amp: amp.clone(), label: label.clone(), paint: paint.clone() });
                             x += *width;
                         }
                     }
                 }
-                flush_pending(&mut pending, &mut x, &mut merged);
                 max_w = max_w.max(x.ceil());
                 built_lines.push(BuiltLine { top: y, height: line_h, text_y, range: line_byte_range, has_chip, items: merged });
                 y += line_h;
@@ -1195,38 +1191,47 @@ impl Element for FlowText {
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), pre: &mut Vec<(Hitbox, CursorStyle)>, window: &mut Window, cx: &mut App) {
         let Some(layout) = self.layout.clone() else { return };
-        let c = |n: &str| theme::color(self.light, n);
-        let shade = c("raise");
-        for r in &self.shaded {
-            for q in flow_range_rects(&layout.lines, r, layout.line_height) { window.paint_quad(fill(q, shade)); }
-        }
-        for vl in &layout.lines {
-            for it in &vl.items {
-                if let FlowItem::Chip { rect, paint, .. } = it {
-                    window.paint_quad(gpui::quad(*rect, Corners::default(), paint.bg, Edges::all(px(1.)), paint.border, if paint.dashed { BorderStyle::Dashed } else { BorderStyle::Solid }));
-                }
+        window.with_content_mask(Some(ContentMask { bounds: layout.bounds }), |window| {
+            let c = |n: &str| theme::color(self.light, n);
+            let shade = c("raise");
+            for r in &self.shaded {
+                for q in flow_range_rects(&layout.lines, r, layout.line_height) { window.paint_quad(fill(q, shade)); }
             }
-        }
-        let sel_range = { let r = self.reg.borrow(); r.at(&self.id, self.idx).and_then(|o| r.sel.within(o, r.blocks[o].text.len())) };
-        if let Some(range) = sel_range {
-            let tint = select::highlight(self.light);
-            for q in flow_range_rects(&layout.lines, &range, layout.line_height) { window.paint_quad(fill(q, tint)); }
-        }
-        for vl in &layout.lines {
-            for it in &vl.items {
-                match it {
-                    FlowItem::Text { x, text_y, shaped, .. } => {
-                        let _ = shaped.paint(point(*x, vl.top + *text_y), layout.line_height, window, cx);
-                    }
-                    FlowItem::Chip { rect, amp, label, amp_x, label_x, .. } => {
-                        let h = rect.size.height;
-                        let y = rect.top();
-                        let _ = amp.paint(point(*amp_x, y), h, window, cx);
-                        let _ = label.paint(point(*label_x, y), h, window, cx);
+            for vl in &layout.lines {
+                for it in &vl.items {
+                    if let FlowItem::Chip { rect, paint, .. } = it {
+                        window.paint_quad(gpui::quad(*rect, Corners::default(), paint.bg, Edges::all(px(1.)), paint.border, if paint.dashed { BorderStyle::Dashed } else { BorderStyle::Solid }));
                     }
                 }
             }
-        }
+            let sel_range = { let r = self.reg.borrow(); r.at(&self.id, self.idx).and_then(|o| r.sel.within(o, r.blocks[o].text.len())) };
+            if let Some(range) = sel_range {
+                let tint = select::highlight(self.light);
+                for q in flow_range_rects(&layout.lines, &range, layout.line_height) { window.paint_quad(fill(q, tint)); }
+            }
+            for vl in &layout.lines {
+                for it in &vl.items {
+                    match it {
+                        FlowItem::Text { x, text_y, shaped, .. } => {
+                            if gpui::audit::measuring() {
+                                gpui::audit::extent(layout.bounds, Bounds::new(point(*x, vl.top + *text_y), size(shaped.width, layout.line_height)), false, Some(&shaped.text));
+                            }
+                            let _ = shaped.paint(point(*x, vl.top + *text_y), layout.line_height, window, cx);
+                        }
+                        FlowItem::Chip { rect, amp, label, amp_x, label_x, .. } => {
+                            let h = rect.size.height;
+                            let y = rect.top();
+                            if gpui::audit::measuring() {
+                                gpui::audit::extent(layout.bounds, *rect, false, None);
+                                gpui::audit::extent(*rect, Bounds::new(point(*label_x, y), size(label.width, h)), false, Some(&label.text));
+                            }
+                            let _ = amp.paint(point(*amp_x, y), h, window, cx);
+                            let _ = label.paint(point(*label_x, y), h, window, cx);
+                        }
+                    }
+                }
+            }
+        });
         for (h, style) in pre.iter() { window.set_cursor_style(*style, h); }
         let mut r = self.reg.borrow_mut();
         if let Some(o) = r.at(&self.id, self.idx) { r.blocks[o].layout = Some(BlockLayout::Flow(layout)); }
@@ -1302,13 +1307,17 @@ fn list_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, key: 
 }
 
 pub(crate) fn table_shell(light: bool, key: &str) -> Stateful<Div> {
-    div().id(SharedString::from(format!("tbl-{key}"))).overflow_x_scroll().border_1().border_color(theme::color(light, "line")).flex().flex_col().text_size(crate::scale::tpx(12.5))
+    div().id(SharedString::from(format!("tbl-{key}"))).w_full().min_w_0().overflow_x_scroll().border_1().border_color(theme::color(light, "line")).flex().flex_col().text_size(crate::scale::tpx(12.5))
 }
-pub(crate) fn table_row_shell(light: bool) -> Div {
-    div().flex().border_b_1().border_color(theme::color(light, "line"))
+// Scroll extents come from the viewport's direct children, not their
+// descendants. Give every row the same minimum including cell padding and
+// room for inline copy/run controls, even when its text happens to be short.
+fn table_column_width() -> Pixels { crate::scale::tpx(112.) }
+pub(crate) fn table_row_shell(light: bool, cols: usize) -> Div {
+    div().min_w(table_column_width() * cols).flex().border_b_1().border_color(theme::color(light, "line"))
 }
 pub(crate) fn table_cell_shell() -> Div {
-    div().flex_1().min_w(px(60.)).px_2().py_1()
+    div().flex_1().min_w(table_column_width()).px_2().py_1()
 }
 
 pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, key: &str, media: Option<Media<'_>>) -> AnyElement {
@@ -1362,7 +1371,7 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
                 .child(div().flex().flex_wrap().flex_shrink_0().justify_end().gap_1().px_2().pt_1()
                     .when(*cmd, |d| d.child(super::copyable::run_button(light, id.clone(), t.clone(), true, app, cx)))
                     .child(div().relative().child(super::copyable::button(light, id.clone(), t.clone(), super::copyable::Opts { word: true, always: true }, cx)).child(copy_probe(reg, copy_ix))))
-                .child(div().id(SharedString::from(format!("code-{key}"))).overflow_x_scroll().px_2().pb_2().text_size(crate::scale::tpx(12.)).whitespace_nowrap().child({ let mut s = SelText::new(reg, plain_spans(t), Kind::Code, light); s.tokens = tokens.clone(); s.into_any_element() }))
+                .child(div().id(SharedString::from(format!("code-{key}"))).min_w_0().flex().overflow_x_scroll().px_2().pb_2().text_size(crate::scale::tpx(12.)).whitespace_nowrap().child(div().flex_none().child({ let mut s = SelText::new(reg, plain_spans(t), Kind::Code, light); s.tokens = tokens.clone(); s.into_any_element() })))
                 .into_any_element()
         }
         Block::Table { head, rows } => {
@@ -1376,7 +1385,7 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
                     table_cell_shell().child(text(reg, light, spans, Kind::Body)).into_any_element()
                 }).collect::<Vec<_>>();
                 reg.borrow_mut().table_row(false);
-                table_row_shell(light).children(els)
+                table_row_shell(light, cols).children(els)
             };
             let mut t = table_shell(light, key);
             if !head.is_empty() { t = t.child(row(head, true).bg(c("raise"))); }
@@ -2669,6 +2678,10 @@ mod tests {
         // "use " (28 + 4), chip (120), "," (4, glued), " ok" (4 + 20) at max_w = 154: chip+comma = 124, 32 + 124 = 156 > 154 -> wraps before chip!
         let atoms = vec![a(28., false, false, false), a(4., true, false, false), a(120., false, true, false), a(4., false, false, true), a(4., true, false, false), a(20., false, false, false)];
         assert_eq!(wrap_flow_lines(&atoms, Some(154.)), vec![(0..2, false), (2..6, true)]);
+        // Unbroken styled spans, a pill, then preserved spaces. Glue and
+        // whitespace must never enlarge a row beyond its measured width.
+        let crowded = [a(46., false, false, false), a(62., false, true, true), a(39., true, false, false)];
+        assert_eq!(wrap_flow_lines(&crowded, Some(100.)), vec![(0..1, false), (1..2, true), (2..3, false)]);
         // Empty line still produces one line without a chip.
         assert_eq!(wrap_flow_lines(&[], Some(200.)), vec![(0..0, false)]);
         // "(" + chip + ")" stays together as one indivisible cluster.

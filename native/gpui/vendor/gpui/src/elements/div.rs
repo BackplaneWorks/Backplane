@@ -1435,6 +1435,11 @@ impl Element for Div {
                     return hitbox;
                 }
 
+                if crate::audit::measuring() {
+                    for id in &request_layout.child_layout_ids {
+                        crate::audit::extent(bounds, window.layout_bounds(*id), style.overflow.x == crate::Overflow::Scroll, None);
+                    }
+                }
                 window.with_element_offset(scroll_offset, |window| {
                     for child in &mut self.children {
                         child.prepaint(window, cx);

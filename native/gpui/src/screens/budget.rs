@@ -43,11 +43,11 @@ pub fn view_for(cx: &mut Context<Backplane>, light: bool, v: &Value, kind: &'sta
         .items_center()
         .gap_2()
         .child(ic(light, "pause", 14., "warn"))
-        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&n.head)));
-    let mut acts = div().flex().flex_wrap().items_center().gap_2().mt_1();
+        .child(crate::ui::flex_label().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&n.head)));
+    let mut acts = crate::ui::action_row().gap_2().mt_1();
     for (i, (label, action, value, primary)) in n.buttons.into_iter().enumerate() {
         let key = format!("{kind}:{action}");
-        let btn = with_rect(div().id(SharedString::from(format!("{kind}-{i}"))), move || key)
+        let btn = with_rect(crate::ui::compact_action().id(SharedString::from(format!("{kind}-{i}"))), move || key)
             .px_3()
             .py_1()
             .text_size(px(12.))

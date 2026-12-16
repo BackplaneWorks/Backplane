@@ -89,7 +89,7 @@ fn rich(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, key: &str, item:
 }
 
 // Wrap between actions. Only a link wider than the row needs to shorten its label.
-fn actions_frame() -> Div { div().w_full().min_w_0().flex().flex_wrap().items_center().gap(px(6.)) }
+fn actions_frame() -> Div { crate::ui::action_row().w_full().gap(px(6.)) }
 
 fn pill_frame() -> Div {
     div().flex_none().min_w_0().max_w_full().flex().items_center().gap(px(5.)).px(px(7.)).py(px(2.)).border_1()
@@ -145,10 +145,8 @@ fn text_link(cx: &mut Context<Backplane>, light: bool, elem_id: String, label: S
 /// A word that acts (Mark all read, Show more, Expand all): no box, dim until the pointer is on it.
 fn word(id: String, label: String, light: bool) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
-    div()
+    crate::ui::compact_action()
         .id(SharedString::from(id))
-        .flex_shrink_0()
-        .whitespace_nowrap()
         .font(art::mono_font())
         .text_size(crate::scale::tpx(11.))
         .text_color(c("dim"))
@@ -162,13 +160,13 @@ fn badge(light: bool, tone: &str, label: String, lit: bool) -> Div {
     let c = |n: &str| theme::color(light, n);
     let dot = div().size(px(6.)).flex_shrink_0();
     div()
-        .flex_shrink_0()
+        .flex_none().min_w_0().max_w_full()
         .whitespace_nowrap()
         .flex()
         .items_center()
         .gap(px(6.))
         .child(if lit { dot.bg(c(tone)) } else { dot.border_1().border_color(c("faint")) })
-        .child(div().font(art::mono_font()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c(if lit { tone } else { "faint" })).child(label))
+        .child(crate::ui::icon_label().font(art::mono_font()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c(if lit { tone } else { "faint" })).child(label))
 }
 
 /// The unread push notifications of the thread, over its timeline in the conversation's column: how many, how many need the person, and the two
@@ -188,7 +186,8 @@ pub fn summary_bar(cx: &mut Context<Backplane>, light: bool, thread: &Value, thr
         .max_w(px(930.))
         .px_4()
         .py(px(5.))
-        .flex()
+        .min_w_0()
+        .flex().flex_wrap()
         .items_center()
         .gap(px(8.))
         .font(art::mono_font())
@@ -375,7 +374,7 @@ fn shell(light: bool, id: &str, urgent: bool, acked: bool) -> Stateful<Div> {
 
 /// Copy and Reply, shown while the pointer is on the card.
 fn hover_tools(id: &str, tools: AnyElement) -> Div {
-    div().flex_shrink_0().invisible().group_hover(SharedString::from(format!("push-{id}")), |s| s.visible()).child(tools)
+    div().flex_none().min_w_0().max_w_full().invisible().group_hover(SharedString::from(format!("push-{id}")), |s| s.visible()).child(tools)
 }
 
 /// Render a Mailroom Push Notification Card (single push or grouped burst stack).
@@ -404,11 +403,8 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, i
     let all_open = is_expanded(&stack_key);
     let lead_tone = if urgent { "warn" } else { tone_token(items[0]["tone"].as_str().unwrap_or("accent")) };
 
-    let mut hdr = div()
+    let mut hdr = crate::ui::action_row()
         .w_full()
-        .min_w_0()
-        .flex()
-        .items_center()
         .gap(px(8.))
         .px_3()
         .py(px(7.))
@@ -442,11 +438,11 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, i
         let row_open = all_open || urgent_item || is_expanded(&row_key);
         let links = links_of(item);
 
-        let mut top = div().w_full().min_w_0().flex().items_start().gap(px(8.)).child(div().w(kind_w).flex_shrink_0().pt(px(2.)).child(badge(light, it_tone, string(item, "badge"), !acked)));
+        let mut top = crate::ui::action_row().w_full().items_start().gap(px(8.)).child(div().w(kind_w).flex_shrink_0().pt(px(2.)).child(badge(light, it_tone, string(item, "badge"), !acked)));
         top = top.child(if row_open {
-            div().flex_1().min_w_0().text_size(crate::scale::tpx(12.5)).font_weight(FontWeight::SEMIBOLD).child(rich(cx, light, r, &format!("{key}t"), item, "title", &title))
+            div().flex_1().min_w(kind_w).text_size(crate::scale::tpx(12.5)).font_weight(FontWeight::SEMIBOLD).child(rich(cx, light, r, &format!("{key}t"), item, "title", &title))
         } else {
-            div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.5)).text_color(c("text")).child(title)
+            div().flex_1().min_w(kind_w).truncate().text_size(crate::scale::tpx(12.5)).text_color(c("text")).child(title)
         });
         if !row_open {
             if let Some((label, url)) = links.first().cloned() {
@@ -477,7 +473,7 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, i
             .child(top);
 
         if row_open {
-            let mut detail = div().w_full().min_w_0().pl(kind_w + px(8.)).flex().flex_col().gap(px(6.));
+            let mut detail = div().w_full().min_w_0().flex().flex_col().gap(px(6.));
             let mut any = false;
             if let Some(b) = body_el(cx, light, r, &key, item, None) { detail = detail.child(b); any = true; }
             if let Some(n) = next_row(cx, light, r, &format!("{key}n"), item) { detail = detail.child(n); any = true; }
@@ -510,8 +506,8 @@ fn single_card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, id: &str,
     let urgent = item["kind"] == "needs_you";
     let key = format!("{id}\u{1}0");
 
-    let mut top = div().w_full().min_w_0().flex().items_center().gap(px(8.)).child(badge(light, tone, string(item, "badge"), !acked));
-    top = top.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(source));
+    let mut top = crate::ui::action_row().w_full().gap(px(8.)).child(badge(light, tone, string(item, "badge"), !acked));
+    top = top.child(div().flex_1().when(!source.is_empty(), |d| d.min_w(crate::scale::tpx(48.))).truncate().font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(source));
     top = top.child(hover_tools(id, tools));
     if !clock.is_empty() {
         top = top.child(div().flex_shrink_0().font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(clock.to_string()));

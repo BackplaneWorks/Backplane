@@ -166,6 +166,10 @@ pub trait Styled: Sized {
         self.style().flex_grow = Some(1.);
         self.style().flex_shrink = Some(1.);
         self.style().flex_basis = Some(relative(0.).into());
+        // Backplane: a remaining-space column must yield to its siblings.
+        // Taffy's auto minimum otherwise includes every unbroken descendant.
+        // Keep an explicit minimum regardless of builder call order.
+        self.style().min_size.width.get_or_insert(px(0.).into());
         self
     }
 

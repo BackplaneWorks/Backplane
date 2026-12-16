@@ -61,3 +61,42 @@ pub(crate) fn quad(b: Bounds<Pixels>, mask: &ContentMask<Pixels>, opaque: bool) 
 }
 /// The last complete frame as JSON {"win":[w,h],"scale":s,"recs":[{"k":"t","s":text,"b":[x,y,w,h],"el":[..],"mask":[..],"occ":[[..]]} | {"k":"d","id":..,"b":..,"mask":..}]}.
 pub fn take() -> String { ST.lock().unwrap().last.clone() }
+
+/// Raw layout and shaped advance extents, before clipping or occlusion. Only
+/// collected by the window geometry tests, independently of the JSON audit.
+#[derive(Debug)]
+pub struct Extent {
+    /// Container and the child or shaped row in window coordinates.
+    pub parent: Bounds<Pixels>,
+    /// Actual child bounds or glyph advances.
+    pub child: Bounds<Pixels>,
+    /// True only for a horizontal scroll viewport.
+    pub scroll: bool,
+    /// Original text for a shaped row. None for a layout edge.
+    pub text: Option<String>,
+}
+
+thread_local! {
+    static EXTENTS: std::cell::RefCell<Vec<Extent>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+static MEASURE: AtomicBool = AtomicBool::new(false);
+
+/// Start a new sample on this window's thread.
+pub fn start_extents() {
+    EXTENTS.with_borrow_mut(Vec::clear);
+    MEASURE.store(true, Ordering::Relaxed);
+}
+
+/// Finish a sample without retaining any text.
+pub fn take_extents() -> Vec<Extent> {
+    MEASURE.store(false, Ordering::Relaxed);
+    EXTENTS.take()
+}
+
+/// Whether to record geometry.
+pub fn measuring() -> bool { MEASURE.load(Ordering::Relaxed) }
+
+/// Record one parent-child edge, including anonymous divs and custom elements.
+pub fn extent(parent: Bounds<Pixels>, child: Bounds<Pixels>, scroll: bool, text: Option<&str>) {
+    EXTENTS.with_borrow_mut(|v| v.push(Extent { parent, child, scroll, text: text.map(str::to_owned) }));
+}

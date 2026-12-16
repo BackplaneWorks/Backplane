@@ -342,7 +342,7 @@ impl Backplane {
                     .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid.clone(), cx)))
                     .child(cat)
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
-                        .child(div().text_size(crate::scale::tpx(13.)).whitespace_nowrap().child(b.name.clone()))
+                        .child(crate::ui::icon_label().text_size(crate::scale::tpx(13.)).child(b.name.clone()))
                         .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note))))
                     .children(crate::screens::badge::machine_mark(light, &b.mark, false, &b.id)).into_any_element());
             }
@@ -357,7 +357,7 @@ impl Backplane {
                     .when(menu.as_array().map_or(false, |m| !m.is_empty()), |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::section_items(&menu); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })))
                     .child(div().flex_none().child(cat))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(13.)).child(tag_label(&b.name, &name_refs)))
-                    .child(div().flex_shrink_0().max_w(px(110.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note)))
+                    .child(crate::ui::icon_label().max_w(relative(0.4)).text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note)))
                     .children(crate::screens::badge::machine_mark(light, &b.mark, false, &b.id)).into_any_element());
             }
             let rooms: Vec<Value> = self.data["rooms"].as_array().cloned().unwrap_or_default();
