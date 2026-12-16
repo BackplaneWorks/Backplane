@@ -58,7 +58,8 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     // the loss is flagged with an ask to restore
     let ask = until(&hub, 0, 10, |ev| ev.iter().any(|e| is(e, "AskOpened") && e["tool"] == super::super::snapguard::RESTORE_TOOL)).await.into_iter().find(|e| is(e, "AskOpened") && e["tool"] == super::super::snapguard::RESTORE_TOOL).expect("a restore ask");
     let detail = ask["detail"].as_str().unwrap();
-    assert!(detail.contains("removed a large part of the design") && detail.contains("board.kicad_pcb: 99 of its 100 items removed") && detail.contains("was a review but changed design files: board.kicad_pcb"), "{detail}");
+    assert!(detail.contains("A large part of the design is missing") && detail.contains("board.kicad_pcb: 99 of its 100 items removed") && detail.contains("Design files changed during the review. board.kicad_pcb"), "{detail}");
+    assert!(detail.contains("cannot identify who made the changes") && detail.contains("KiCad restore") && !detail.contains("This turn removed"), "{detail}");
     // Restore: the board is back, as a new commit; the damaged state is kept too
     let head_before = git_out(&work, &["rev-parse", "HEAD"]);
     ag.answer(ask["id"].as_str().unwrap(), super::super::snapguard::RESTORE_YES).await.unwrap();
