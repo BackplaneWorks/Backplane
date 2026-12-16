@@ -66,7 +66,7 @@ impl Agents {
         // A bot's thread is the exception for a launched thread's report (#1239): a bot launches with no parent, so nothing holds its thread open while the child works; it
         // settles when idle, and the report it waits for must still start its turn.
         let bot_waits = origin.1 == "launch" && !uber_chat && match self.mailroom() { Some(m) => m.reach(thread, "").await == Some(true), None => false };
-        if !uber_chat && !bot_waits && matches!(origin.1.as_str(), "system" | "task" | "wake" | "launch") && self.world().await.threads.get(thread).map_or(false, |t| t.settled) {
+        if !uber_chat && !bot_waits && origin.2 != "provider_unavailable" && matches!(origin.1.as_str(), "system" | "task" | "wake" | "launch") && self.world().await.threads.get(thread).map_or(false, |t| t.settled) {
             let mut ev = extra; ev.push(json!({"$":"MessagePosted","thread":thread,"msg":msg,"role":"system","text":text,"at":now_s()}));
             self.commit_events(ev).await; return Ok(())
         }

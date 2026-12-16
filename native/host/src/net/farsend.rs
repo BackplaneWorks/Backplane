@@ -84,6 +84,15 @@ pub fn outcome(h: &Held, code: u16, body: &str, now: u64) -> Option<Held> {
     Some(h)
 }
 
+fn refused_launch(before: &Held, after: &Held) -> Option<(String, Value)> {
+    if before.state == "refused" || after.state != "refused" || after.m != "mcp.call" || after.p["tool"] != "thread_launch" {
+        return None
+    }
+    let text = format!("[Backplane] Queued launch {} on {} was refused. {}", after.msg, after.link, after.why);
+    Some((after.link.clone(), json!({"to":after.thread, "thread":super::far::id(&after.link, &after.msg),
+        "text":text,"providerUnavailable":after.fail_code == "provider_unavailable"})))
+}
+
 /// The messages to post now: per thread, its oldest one that is not refused, when its time has come and it is not on its way already.
 pub fn due(items: &[Held], now: u64, busy: &[String]) -> Vec<Held> {
     let mut seen: Vec<&str> = vec![];
@@ -215,14 +224,25 @@ impl Outbox {
     /// The owner's answer to a post of `msg`.
     pub fn answered(&self, msg: &str, code: u16, body: &str, now: u64) {
         let mut delivered: Option<Held> = None;
+        let mut refused = None;
         {
             let mut v = self.items.lock().unwrap();
             let Some(i) = v.iter().position(|h| h.msg == msg) else { return };
             match outcome(&v[i], code, body, now) {
                 None => { delivered = Some(v.remove(i)); }
-                Some(h) => v[i] = h,
+                Some(h) => {
+                    refused = refused_launch(&v[i], &h);
+                    v[i] = h;
+                }
             }
             self.save(&v);
+        }
+        // The original MCP call returned "queued". A terminal refusal has no remote
+        // child to report it, so deliver the owner's answer through our launch inbox.
+        if let Some((link, args)) = refused {
+            if let Some(mcp) = HUB.get().and_then(|m| m.lock().ok()?.upgrade()).and_then(|h| h.far_mcp()) {
+                tokio::spawn(async move { let _ = mcp.serve(&link, "", "launch_report", &args).await; });
+            }
         }
         if let Some(h) = delivered {
             if h.m == "home.thread_adopt" {
@@ -293,6 +313,20 @@ impl crate::api::RpcHandler for Rpc {
 mod tests {
     use super::*;
     fn h(msg: &str, th: &str, since: u64) -> Held { Held { msg: msg.into(), thread: th.into(), link: "L".into(), p: json!({"thread": "t", "text": format!("hello {msg}\nmore"), "msg": msg}), since, next: since, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: "turn.start".into() } }
+    #[test] fn exhausted_launch_refusal_reports_once_after_a_machine_returns() {
+        let mut held = h("fl1", "boss", 1);
+        held.m = "mcp.call".into();
+        held.p = json!({"tool":"thread_launch","from":"boss","args":{"prompt":"job"}});
+        let away = outcome(&held, 503, "", 2).unwrap();
+        assert!(refused_launch(&held, &away).is_none());
+        let reply = json!({"ok":false,"body":{"error":"codex unavailable","code":"provider_unavailable"}});
+        let refused = outcome(&away, 200, &reply.to_string(), 3).unwrap();
+        let (_, args) = refused_launch(&away, &refused).unwrap();
+        assert_eq!(args["to"],"boss");
+        assert_eq!(args["providerUnavailable"],true);
+        assert!(args["text"].as_str().unwrap().contains("codex unavailable"));
+        assert!(refused_launch(&refused, &refused).is_none());
+    }
     #[test] fn a_message_on_its_way_shows_only_after_a_second_and_an_away_one_at_once() {
         let a = h("m1", "L~t", 1000);
         assert!(rows(&[a.clone()], "L~t", 1500).is_empty(), "a quick link shows nothing");

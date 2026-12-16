@@ -32,15 +32,16 @@ impl Agents {
         let default_prov = if default_prov.is_empty() { "claude".to_string() } else { default_prov };
         // an account names its provider: an account of another one than asked for is refused, and with none asked for it decides
         let asked = if s(a, "provider").is_empty() { if a.get("account").is_some() && !s(a, "account").eq_ignore_ascii_case("default") { String::new() } else { default_prov.clone() } } else { s(a, "provider").to_string() };
-        let chosen = match self.account_arg(a, &asked).await { Ok(c) => c, Err(e) => return fail(&e) };
+        let chosen = match self.account_arg(a, &asked).await { Ok(c) => c, Err(e) => return (false, self.launch_error(a, &asked, e).await) };
         let provider = chosen.as_ref().map(|c| c.provider.clone()).unwrap_or(if asked.is_empty() { default_prov.clone() } else { asked });
         let raw_model = if !s(a, "model").is_empty() { s(a, "model").to_string() } else if s(a, "provider").is_empty() && provider == default_prov { default_model } else { String::new() };
-        if provider != "claude" && super::providers::driver(&provider).is_none() { return fail(&format!("{provider} threads are not run by the Rust hub yet")) }
+        if provider != "claude" && super::providers::driver(&provider).is_none() { return (false, self.launch_error(a, &provider, format!("{provider} threads are not run by this hub")).await) }
         // a model named loosely ("sol6.2medium") is the one exact id it matches, its trailing word the effort (settings/model_find.rs)
         let (raw_model, effort) = if s(a, "model").is_empty() && s(a, "effort").is_empty() { (raw_model, String::new()) } else {
             match crate::settings::model_find::resolve(&crate::settings::models::info_value(), &provider, if s(a, "model").is_empty() { "" } else { &raw_model }, s(a, "effort")) {
-                Ok(f) => (if s(a, "model").is_empty() { raw_model } else { f.model }, f.effort), Err(e) => return fail(&e) } };
+                Ok(f) => (if s(a, "model").is_empty() { raw_model } else { f.model }, f.effort), Err(e) => return (false, self.launch_error(a, &provider, e).await) } };
         let model = crate::settings::models::sanitize_model_now(&provider, &raw_model);
+        if let Some(error) = self.launch_check(&provider, &model, chosen.as_ref()).await { return (false, error) }
         let speed = match super::speed::arg(&crate::settings::models::info_value(), &provider, &model, s(a, "speed")) { Ok(m) => m, Err(e) => return fail(&e) };
         let (now, report) = (now_s(), a.get("report").and_then(Value::as_bool).unwrap_or(true));
         let seq = self.seq_n();
@@ -132,7 +133,7 @@ impl Agents {
         let Some(r) = plan else { return };
         if far_by { // the launcher is on another machine: its settings move here, the report goes there
             if !r.before.is_empty() { self.commit_events(r.before.clone()).await }
-            self.send_far_report(thread, &r.to, &r.text); return
+            self.send_far_report(thread, &r.to, &r.text, false); return
         }
         let msg = format!("t:{thread}:lr-{}", hub_id("r", now_s(), self.seq_n()));
         let _ = self.inbound("user", &r.to, &msg, &r.text, (thread.to_string(), "launch".into(), String::new()), r.before).await;

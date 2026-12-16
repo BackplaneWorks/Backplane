@@ -30,7 +30,7 @@ pub trait Inbox: Send + Sync {
     /// a thread as a swarm sees it: None when there is no such thread
     fn info<'a>(&'a self, _thread: &'a str) -> Fut<'a, Option<super::swarm::ThreadInfo>> { Box::pin(async { None }) }
     /// thread_launch as `by` ("" for the person): the new thread's id
-    fn launch<'a>(&'a self, _by: &'a str, _args: Value) -> Fut<'a, Result<String, String>> { Box::pin(async { Err("no threads here".to_string()) }) }
+    fn launch<'a>(&'a self, _by: &'a str, _args: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async { Err(json!({"error":"no threads here"})) }) }
     /// a claim's locks: one per file (a KiCad document's own design lock, else `file-<hash>`), taken as `thread`: (lock, file, held, holder)
     fn claim<'a>(&'a self, _thread: &'a str, _files: Vec<String>, _note: String) -> Fut<'a, Vec<(String, String, bool, String)>> { Box::pin(async { vec![] }) }
     /// let a claim's locks go (held or waited for)
@@ -66,9 +66,9 @@ impl Inbox for Arc<Agents> {
         let busy = (w.work(thread).0 + wakes) as u64;
         Some(super::swarm::ThreadInfo { busy, provider: t.provider.clone(), model: t.model.clone(), title: t.title.clone(), turn: t.turn.clone(), asking: asks, gone: t.archived || t.deleted, project: t.project.clone(), root: w.roots.get(&t.project).cloned().unwrap_or_default(), why: t.why.clone() })
     }) }
-    fn launch<'a>(&'a self, by: &'a str, args: Value) -> Fut<'a, Result<String, String>> { Box::pin(async move {
+    fn launch<'a>(&'a self, by: &'a str, args: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async move {
         let (ok, r) = self.tool_launch(by, &args).await;
-        if ok { Ok(r["threadId"].as_str().unwrap_or("").to_string()) } else { Err(r["error"].as_str().unwrap_or("could not start the thread").to_string()) }
+        if ok { Ok(r["threadId"].as_str().unwrap_or("").to_string()) } else { Err(r) }
     }) }
     fn claim<'a>(&'a self, thread: &'a str, files: Vec<String>, note: String) -> Fut<'a, Vec<(String, String, bool, String)>> { Box::pin(async move {
         let root = self.info(thread).await.map(|i| i.root).unwrap_or_default(); let mut out = vec![];

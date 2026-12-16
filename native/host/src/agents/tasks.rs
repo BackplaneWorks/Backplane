@@ -31,15 +31,15 @@ impl Agents {
         if depth >= MAX_DEPTH { return fail("delegation depth limit reached: finish this task yourself") }
         if prompt.trim().is_empty() { return fail("prompt is required") }
         let asked = if s(a, "provider").is_empty() { if a.get("account").is_some() && !s(a, "account").eq_ignore_ascii_case("default") { String::new() } else { t.provider.clone() } } else { s(a, "provider").to_string() };
-        let chosen = match self.account_arg(a, &asked).await { Ok(c) => c, Err(e) => return fail(&e) };
+        let chosen = match self.account_arg(a, &asked).await { Ok(c) => c, Err(e) => return (false, self.launch_error(a, &asked, e).await) };
         let provider = chosen.as_ref().map(|c| c.provider.clone()).unwrap_or(if asked.is_empty() { t.provider.clone() } else { asked });
         let raw_model = if !s(a, "model").is_empty() { s(a, "model").to_string() } else if provider == t.provider { t.model.clone() } else { String::new() };
-        if provider != "claude" && super::providers::driver(&provider).is_none() { return fail(&format!("{provider} threads are not run by the Rust hub yet")) }
+        if provider != "claude" && super::providers::driver(&provider).is_none() { return (false, self.launch_error(a, &provider, format!("{provider} threads are not run by this hub")).await) }
         // a model named loosely ("sol6.2medium") is the one exact id it matches, its trailing word the effort (settings/model_find.rs)
         let models_info = crate::settings::models::info_value();
         let (raw_model, mut effort) = if s(a, "model").is_empty() && s(a, "effort").is_empty() { (raw_model, String::new()) } else {
             match crate::settings::model_find::resolve(&models_info, &provider, if s(a, "model").is_empty() { "" } else { &raw_model }, s(a, "effort")) {
-                Ok(f) => (if s(a, "model").is_empty() { raw_model } else { f.model }, f.effort), Err(e) => return fail(&e) } };
+                Ok(f) => (if s(a, "model").is_empty() { raw_model } else { f.model }, f.effort), Err(e) => return (false, self.launch_error(a, &provider, e).await) } };
         if effort.is_empty() {
             let candidate = super::quota::resolve_delegated_effort("", &default_task_effort);
             if !candidate.is_empty() {
@@ -49,6 +49,7 @@ impl Agents {
             }
         }
         let model = crate::settings::models::sanitize_model_now(&provider, &raw_model);
+        if let Some(error) = self.launch_check(&provider, &model, chosen.as_ref()).await { return (false, error) }
         let speed = match super::speed::arg(&crate::settings::models::info_value(), &provider, &model, s(a, "speed")) { Ok(m) => m, Err(e) => return fail(&e) };
         let (now, seq) = (now_s(), self.seq_n());
         let (task, child, depth1) = (hub_id("k", now, seq), hub_id("t", now, seq + 1), depth + 1);
@@ -94,11 +95,12 @@ impl Agents {
         let plan = { let w = self.world().await; finish_plan(&w, child, ended) };
         let Some(f) = plan else { return };
         self.commit_events(vec![json!({"$":"TaskStateSet","task":f.id,"state":f.want,"summary":f.summary,"at":now_s()})]).await;
-        if let Some(text) = f.deliver { self.deliver_result(&f.id, &f.parent, &f.child, &text).await }
+        if let Some(text) = f.deliver { self.deliver_result(&f.id, &f.parent, &f.child, &text, "").await }
     }
     /// The result reaches the parent first; TaskDelivered only once the message is in (a failed delivery stays owed and is repaired at the next start).
-    async fn deliver_result(self: &Arc<Self>, id: &str, parent: &str, child: &str, text: &str) {
-        if self.inbound("system", parent, &msg(child, id), text, (child.to_string(), "task".into(), String::new()), vec![]).await.is_ok() {
+    pub(super) async fn deliver_result(self: &Arc<Self>, id: &str, parent: &str, child: &str, text: &str, tag: &str) {
+        let owner = match self.mailroom() { Some(m) if !tag.is_empty() => m.dest(&m.launcher(parent).await).await, _ => parent.to_string() };
+        if self.inbound("system", &owner, &msg(child, id), text, (child.to_string(), "task".into(), tag.into()), vec![]).await.is_ok() {
             self.commit_events(vec![json!({"$":"TaskDelivered","task":id,"at":now_s()})]).await;
         }
     }
@@ -112,7 +114,7 @@ impl Agents {
                     if self.resume_with(&r.parent, &r.text).await.is_ok() { self.commit_events(vec![json!({"$":"TaskDelivered","task":r.id,"at":now_s()})]).await }
                 }
                 (true, false) => self.commit_events(vec![json!({"$":"TaskDelivered","task":r.id,"at":now})]).await,
-                (false, _) => self.deliver_result(&r.id, &r.parent, &r.child, &r.text).await,
+                (false, _) => self.deliver_result(&r.id, &r.parent, &r.child, &r.text, "").await,
             }
         }
     }
@@ -201,11 +203,21 @@ pub fn watch(ag: &Arc<Agents>) {
             while seen < total { // read in chunks; a failed read leaves `seen` where it was and is tried again at the next commit
                 let to = (seen + 4096).min(total);
                 let Ok(lines) = ag.hub.store.range(seen, to) else { break };
-                evs.extend(lines.iter().filter(|l| matches!(crate::session::event_type(l), Some("TurnChanged" | "AskOpened"))).filter_map(|l| serde_json::from_str::<Value>(l).ok())); seen = to;
+                evs.extend(lines.iter().filter(|l| match crate::session::event_type(l) {
+                    Some("TurnChanged" | "AskOpened") => true,
+                    Some("ActivityLogged") => l.contains("\"providerFailure\"") || l.contains("\"quota\""),
+                    _ => false,
+                }).filter_map(|l| serde_json::from_str::<Value>(l).ok())); seen = to;
             }
             if evs.is_empty() { continue }
             let mut kids: Vec<String> = evs.iter().filter_map(|e| e["thread"].as_str().map(str::to_string)).collect(); kids.sort(); kids.dedup();
             for kid in kids {
+                let mut reported_end = false;
+                for e in evs.iter().filter(|e| e["thread"] == kid) {
+                    if e["$"] == "TurnChanged" { reported_end = false }
+                    if ag.provider_event(&kid, e).await && e["$"] == "TurnChanged" { reported_end = true }
+                }
+                if reported_end { ag.stopped_by.lock().unwrap().remove(&kid); continue }
                 if let Some(end) = ended_last(&evs, &kid) { let a = ag.clone(); a.task_end(&kid, end).await }
                 let from = ag.stopped_by.lock().unwrap().remove(&kid).unwrap_or_default(); // the launcher that stopped the thread itself is not told
                 ag.launch_tell(&kid, &evs, &from).await;

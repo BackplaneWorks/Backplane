@@ -785,7 +785,7 @@ impl Bots {
         };
         { let _w = self.world_read().await; } // the member cache sees the room before any member's agent lists its tools
         let names: Vec<String> = plan.iter().map(|p| p.1.clone()).collect();
-        let mut started = vec![]; let mut failed = vec![];
+        let mut started = vec![]; let mut failed = vec![]; let mut failures = vec![];
         let (tier_ov, tier_extra) = { let w = self.world_read().await; (w.setting(crate::agents::tier::SETTING_TIER, ""), w.setting(crate::agents::tier::SETTING_FRONTIER_MODELS, "")) };
         for (tid, nm, m) in &plan {
             let peers: Vec<String> = names.iter().filter(|x| *x != nm).cloned().collect();
@@ -795,7 +795,11 @@ impl Bots {
             let mut prompt = brief_for_tier(&topic, &rid, &goal, nm, gs(m, "role"), &peers, false, tier); if !seed.is_empty() { prompt.push_str(&format!("\n\nTo start with:\n{seed}")) }
             let mut args = json!({"project":project,"prompt":prompt,"provider":prov,"model":model,"title":member_title(nm, &topic),"subthread":false,"report":false,"_id":tid});
             if !gs(m, "account").is_empty() { args["account"] = m["account"].clone() }
-            match self.inbox.launch(by, args).await { Ok(t) if &t == tid => started.push(json!({"thread":t,"name":nm})), Ok(t) => failed.push(format!("{nm}: started as {t}, not the id the room lists")), Err(e) => failed.push(format!("{nm}: {e}")) }
+            match self.inbox.launch(by, args).await { Ok(t) if &t == tid => started.push(json!({"thread":t,"name":nm})), Ok(t) => failed.push(format!("{nm}: started as {t}, not the id the room lists")), Err(mut e) => {
+                failed.push(format!("{nm}: {}", gs(&e, "error")));
+                e["member"] = json!(nm);
+                failures.push(e);
+            } }
         }
         if !failed.is_empty() { // a member that did not start is no member
             let _tx = self.tx_lock().await;
@@ -803,12 +807,18 @@ impl Bots {
                 let w = self.world_read().await;
                 w.room(&rid).cloned().map(|r| {
                     let keep: Vec<String> = started.iter().map(|s| format!("{THREAD}{}", s["thread"].as_str().unwrap_or(""))).collect();
-                    w.also(now_s(), vec![r.set_ev(now_s(), |x| x.members.retain(|m| keep.contains(m))), self.guard_post(&rid, &format!("Not started: {}", failed.join("; ")), &[], true, now_s())])
+                    w.also(now_s(), vec![r.set_ev(now_s(), |x| {
+                        x.members.retain(|m| keep.contains(m));
+                        if x.members.is_empty() { x.state = "stopped".into() }
+                    }), self.guard_post(&rid, &format!("Not started: {}", failed.join("; ")), &[], true, now_s())])
                 })
             };
             if let Some(evs) = evs { let _ = self.hub.commit_many(&evs).await; }
         }
-        (true, json!({"room":rid,"members":started,"failed":failed,"note":"The swarm runs on its own: its members post on the board (room_read it), and you hear when it pauses or ends with a synthesis. swarm_control pauses, resumes, stops, adds or removes members."}))
+        if started.is_empty() {
+            return (false, json!({"room":rid,"error":failed.join("; "),"members":[],"failed":failed,"failures":failures}))
+        }
+        (true, json!({"room":rid,"members":started,"failed":failed,"failures":failures,"note":"The swarm runs on its own: its members post on the board (room_read it), and you hear when it pauses or ends with a synthesis. swarm_control pauses, resumes, stops, adds or removes members."}))
     }
 
     /// swarm_control: the person ("") or the swarm's starter (the uberbot for the person) pauses, resumes, stops, adds or removes a member, or sets the budget.
@@ -898,7 +908,7 @@ impl Bots {
                 let _ = self.inbox_note(&th, &format!("room:{}:removed", r.id), &format!("[#{}] You were removed from the swarm: nothing more is needed from you there.", r.name)).await;
                 (true, json!({"room":r.id,"removed":th})) }
             "add" => { if r.members.len() >= MAX_MEMBERS { return fail(&format!("a swarm has at most {MAX_MEMBERS} members")) }
-                let m = a.get("member").cloned().unwrap_or_else(|| json!({"provider":gs(a, "provider"),"model":gs(a, "model"),"role":gs(a, "role")}));
+                let m = a.get("member").cloned().unwrap_or_else(|| json!({"provider":gs(a, "provider"),"model":gs(a, "model"),"role":gs(a, "role"),"account":gs(a, "account")}));
                 let (prov, model) = (gs(&m, "provider"), crate::settings::models::sanitize_model_now(gs(&m, "provider"), gs(&m, "model")));
                 let taken: Vec<String> = names(&w, &r).into_iter().map(|x| x.1).collect();
                 let nm = gate::short_name(gs(&m, "role"), prov, &model, &taken);
@@ -914,11 +924,11 @@ impl Bots {
                 drop(_tx); { let _w = self.world_read().await; }
                 let mut args = json!({"project":project,"prompt":brief_for_tier(&r.name, &r.id, &r.goal, &nm, gs(&m, "role"), &taken, true, tier),"provider":prov,"model":model,"title":member_title(&nm, &r.name),"subthread":false,"report":false,"_id":tid});
                 if !gs(&m, "account").is_empty() { args["account"] = m["account"].clone() }
-                match self.inbox.launch(&r.by, args).await { Ok(t) => (true, json!({"room":r.id,"thread":t,"name":nm})), Err(e) => {
+                match self.inbox.launch(if by.is_empty() { &r.by } else { by }, args).await { Ok(t) => (true, json!({"room":r.id,"thread":t,"name":nm})), Err(mut e) => {
                     let _tx2 = self.tx_lock().await;
                     let evs = { let w = self.world_read().await; w.room(&r.id).cloned().map(|r2| w.also(now_s(), vec![r2.set_ev(now_s(), |x| x.members.retain(|m| m != &key))])) };
                     if let Some(evs) = evs { let _ = self.hub.commit_many(&evs).await; }
-                    fail(&format!("{nm} did not start: {e}")) } } }
+                    e["error"] = json!(format!("{nm} did not start: {}", gs(&e, "error"))); (false, e) } } }
             _ => fail("action: pause, resume, raise, stop, add, remove, budget, signin, retry or move"),
         }
     }

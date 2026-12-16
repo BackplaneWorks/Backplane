@@ -70,3 +70,143 @@ fn reports(ev: &[Value], to: &str) -> Vec<String> { ev.iter().filter(|e| is(e, "
     let o = crate::proc::std_cmd(crate::proc::Kind::Local, me).args(["agents::tests::core_e2e::wake_copy_child_probe", "--exact", "--nocapture", "--test-threads=1"]).env("BACKPLANE_COPY", "1").env("BP_WAKE_COPY_PROBE", "1").env_remove("BACKPLANE_AGENTS").output().unwrap();
     assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)); assert!(String::from_utf8_lossy(&o.stdout).contains("wake_copy_child_probe ... ok"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exhausted_launch_known_limits_refuse_before_creating_threads_or_tasks() {
+    let (hub, ag, _sd) = codex_start("exhausted-known").await;
+    let now = now_s();
+    let reset = now + 600;
+    let limit = json!({"scope":"claude/opus","reason":"HTTP 429: too many requests","reset":reset,"at":now});
+    hub.commit(&set("fallback.outage.claude/opus".into(), limit.to_string(), now)).await.unwrap();
+    let from = len(&hub).await;
+    let args = json!({"prompt":"worker","provider":"claude","model":"opus","project":"p1"});
+    for (ok, r) in [ag.tool_launch(T1, &args).await, ag.tool_delegate(T1, &args).await,
+                    ag.far_serve("L", "L~boss", "thread_launch", &args).await] {
+        assert!(!ok, "{r}");
+        assert_eq!(r["code"], "provider_unavailable");
+        assert_eq!(r["reason"], limit["reason"]);
+        assert_eq!(r["resetsAt"], reset);
+        assert_eq!(r["model"], "opus");
+        assert!(r["alternatives"].as_array().unwrap().iter().any(|a| a["provider"] == "claude" && a["model"] != "opus"), "{r}");
+    }
+    let usage = json!({"provider":"codex","state":"ok","at":now,"windows":[{"scope":"five_hour","used_percent":90,"resets_at":reset}]});
+    hub.commit_many(&[set(quota::FIVE_HOUR_KEY.into(),"80".into(),now),set("allowance.codex".into(),usage.to_string(),now)]).await.unwrap();
+    let (ok, r) = ag.tool_delegate(T1, &json!({"prompt":"worker"})).await;
+    assert!(!ok && r["reason"].as_str().unwrap().contains("80%"), "{r}");
+    let bots = crate::bots::start(hub.clone(), ag.clone()).await;
+    let (ok, r) = bots.swarm_create(T1, &json!({"topic":"test","members":[args,{"provider":"codex"}]})).await;
+    assert!(!ok && r["failures"].as_array().unwrap().len() == 2, "{r}");
+    assert_eq!(r["failures"][0]["resetsAt"], reset);
+    assert!(!log_from(&hub, from).await.iter().any(|e| is(e,"TaskDelegated") || is(e,"ThreadLaunched")));
+    ag.shutdown();
+}
+
+fn failing_codex(dir: &Path, reason: &str, reset: u64) {
+    let fail = json!({"type":"turn.failed","error":{"message":reason,"resets_at":reset}});
+    script(dir, "codex", &format!("#!/bin/sh\necho '{{\"type\":\"thread.started\",\"thread_id\":\"test\"}}'\necho '{fail}'\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exhausted_launch_muted_swarm_member_reports_wait_once() {
+    let sd = dir("exhausted-wait");
+    let reset = now_s() + 600;
+    failing_codex(&sd, "HTTP 429: too many requests", reset);
+    fast_standin(&sd, 1);
+    let (hub, ag, _h, _w) = start("exhausted-wait", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let bots = crate::bots::start(hub.clone(), ag.clone()).await;
+    hub.commit_many(&[set("fallback.on".into(),"off".into(),now_s()),
+        set("fallback.outage.grok".into(),json!({"scope":"grok","reason":"no capacity","reset":reset}).to_string(),now_s())]).await.unwrap();
+    let from = len(&hub).await;
+    let (ok, r) = bots.swarm_create(T1, &json!({"topic":"test","members":[{"provider":"codex","model":"gpt-6.2-sol"},{"provider":"grok"}]})).await;
+    assert!(ok && r["members"].as_array().unwrap().len() == 1, "{r}");
+    assert_eq!(r["failures"][0]["provider"], "grok");
+    let child = r["members"][0]["thread"].as_str().unwrap();
+    let ev = until(&hub, from, 20, |ev| !reports(ev, T1).is_empty()).await;
+    let notes = reports(&ev, T1);
+    assert_eq!(notes.len(), 1, "{ev:?}");
+    for expected in [child, "codex/gpt-6.2-sol", "HTTP 429", "waiting", &reset.to_string(), "claude"] {
+        assert!(notes[0].contains(expected), "{notes:?}");
+    }
+    let (ok, add) = bots.swarm_control(T1, &json!({"room":r["room"],"action":"add","member":{"provider":"codex","model":"gpt-6.2-sol"}})).await;
+    assert!(!ok && add["code"] == "provider_unavailable", "{add}");
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exhausted_launch_delegate_terminal_failure_has_one_result() {
+    let sd = dir("exhausted-delegate");
+    failing_codex(&sd, "You exceeded your current quota, check billing", 0);
+    fast_standin(&sd, 1);
+    let (hub, ag, _h, _w) = start("exhausted-delegate", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    hub.commit(&set("fallback.on".into(), "off".into(), now_s())).await.unwrap();
+    let from = len(&hub).await;
+    let (ok, r) = ag.tool_delegate(T1, &json!({"provider":"codex","prompt":"work","model":"gpt-6.2-sol"})).await;
+    assert!(ok, "{r}");
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| is(e,"TaskDelivered"))).await;
+    let notes: Vec<_> = ev.iter().filter(|e| is(e,"MessagePosted") && e["thread"] == T1 && e["role"] == "system").collect();
+    assert_eq!(notes.len(), 1, "{ev:?}");
+    let text = notes[0]["text"].as_str().unwrap();
+    for want in [r["childThreadId"].as_str().unwrap(), "codex/gpt-6.2-sol", "exceeded your current quota", "claude"] {
+        assert!(text.contains(want), "{text}");
+    }
+    assert!(reports(&ev, T1).is_empty());
+    assert_eq!(ag.tool_task_status(T1, &r).await.1["state"], "failed");
+    assert_eq!(ev.iter().filter(|e| is(e,"TaskDelivered")).count(), 1);
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exhausted_launch_uberbot_receives_one_actionable_private_report() {
+    let bin = dir("exhausted-uber");
+    failing_codex(&bin, "Missing credentials for provider", 0);
+    fast_standin(&bin, 1);
+    let (hub, ag, _h, _w) = start("exhausted-uber", |w| base_log(w, 1, ""), |_| Cli::standin(&bin)).await;
+    let _bots = crate::bots::start(hub.clone(), ag.clone()).await;
+    let bot = rpc(&hub, "bots.create", json!({"name":"coordinator","uber":true})).await["bot"].clone();
+    let ev = until(&hub, 0, 20, |ev| ev.iter().any(|e| is(e,"UberSet"))).await;
+    let chat = ev.iter().find(|e| is(e,"BotSet") && e["id"] == bot).unwrap()["thread"].as_str().unwrap();
+    let now = now_s();
+    hub.commit_many(&[set("fallback.chain".into(), "codex".into(), now),
+        json!({"$":"ThreadSettled","id":chat,"manual":false,"at":now})]).await.unwrap();
+    let args = json!({"project":"p1","prompt":"work","provider":"codex","model":"gpt-6.2-sol"});
+    let from = len(&hub).await;
+    let (ok, r) = ag.tool_launch(chat, &args).await;
+    assert!(ok, "{r}");
+    let child = r["threadId"].as_str().unwrap();
+    let mail = |e: &Value| is(e,"MailPosted") && e["kind"] == "launch" && e["to"] == format!("bot:{}",bot.as_str().unwrap());
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(mail)).await;
+    let notes: Vec<_> = ev.iter().filter(|e| mail(e)).collect();
+    assert_eq!(notes.len(), 1, "{ev:?}");
+    assert_eq!(notes[0]["want"], "act");
+    let head = notes[0]["head"].as_str().unwrap();
+    assert!(head.contains(child) && head.contains("codex/gpt-6.2-sol") && head.contains("Missing credentials"), "{head}");
+    assert!(reports(&ev, chat).is_empty());
+    let (ok, r) = ag.tool_launch(chat, &args).await;
+    assert!(!ok && r["code"] == "provider_unavailable" && r["reason"] == "Missing credentials for provider", "{r}");
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exhausted_launch_settled_bot_hears_about_a_worker_waiting_for_reset() {
+    let bin = dir("exhausted-bot");
+    let reset = now_s() + 300;
+    failing_codex(&bin, "Model out of capacity", reset);
+    fast_standin(&bin, 1);
+    let (hub, ag, _h, _w) = start("exhausted-bot", |w| base_log(w, 1, ""), |_| Cli::standin(&bin)).await;
+    let _bots = crate::bots::start(hub.clone(), ag.clone()).await;
+    let bot = rpc(&hub, "bots.create", json!({"name":"coordinator"})).await["bot"].clone();
+    let ev = until(&hub, 0, 20, |ev| ev.iter().any(|e| is(e,"BotSet") && e["id"] == bot)).await;
+    let chat = ev.iter().find(|e| is(e,"BotSet") && e["id"] == bot).unwrap()["thread"].as_str().unwrap();
+    let now = now_s();
+    hub.commit_many(&[set("fallback.chain".into(), "codex".into(), now),
+        json!({"$":"ThreadSettled","id":chat,"manual":false,"at":now})]).await.unwrap();
+    let from = len(&hub).await;
+    let (ok, r) = ag.tool_launch(chat, &json!({"project":"p1","prompt":"work","provider":"codex","model":"gpt-6.2-sol"})).await;
+    assert!(ok, "{r}");
+    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e,"running") && e["thread"] == chat)).await;
+    let notes = reports(&ev, chat);
+    assert_eq!(notes.len(), 1, "{ev:?}");
+    assert!(notes[0].contains("Model out of capacity") && notes[0].contains(&reset.to_string()), "{notes:?}");
+    assert!(ev.iter().any(|e| turn_is(e,"running") && e["thread"] == chat));
+    ag.shutdown();
+}
