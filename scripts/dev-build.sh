@@ -8,6 +8,7 @@
 # When every local build slot is taken this queues locally, and runs the tests and builds on a Boat box only after a long wait (BQ_OFFLOAD_AFTER, default 420 s) or with free memory under BQ_LOW_GB (8) (scripts/lib-boat.sh; BP_NO_BOAT=1 forces local) and copies the programs
 # back to the paths a local run writes, after a sha256 check; the stage, the smoke start (always, SKIP_SMOKE is ignored for a box's build) and the publish happen here as ever.
 # Env: GPUI_DEV_DIR (default ~/.backplane-gpui-dev), BACKPLANE_DEV_STATUS (the status file; default $DEV/BUILD), BUILD_ROOT (the checkout to build; default this one),
+#      BP_GATE_TEST_SECS (positive seconds per test binary, default 600, also applies to isolated retries),
 #      KEEP_STAGE=1 (with --no-cut: keep the staged build in $DEV/.stage.XXXX and print its path; without it the stage is removed like every other exit's),
 #      PROFILE (cargo profile, default fast; release for fat LTO), HOST_TARGET / GPUI_TARGET / VOICE_TARGET (a CARGO_TARGET_DIR for each crate), ASSETS (an assets/ folder to ship; default the one in the build now current), JOBS (default: about 2 GB of free memory a job, a share of the cores, at most 28), BUILD_SLOTS / BUILD_LOCK_DIR / NO_SCCACHE (scripts/lib-buildslot.sh).
 set -u
@@ -27,6 +28,8 @@ BX=; [ -n "${BP_BOAT_IDX:-}" ] && { BX=$BP_BOAT_IDX; unset BP_BOAT_IDX; }   # st
 OFFLINE=--offline; [ -z "${BP_REMOTE_CORE:-}" ] || OFFLINE=   # (a Boat box has the network and no registry copy)
 PROFILE=${PROFILE:-fast}  # cargo profile: fast (no LTO, incremental; Cargo.toml) by default, PROFILE=release for the fat-LTO build
 GATE=0; CUT=1; for a in "$@"; do case "$a" in --gate) GATE=1;; --no-cut) CUT=0;; esac; done
+test_secs=${BP_GATE_TEST_SECS:-600}
+if [ "$GATE" = 1 ] && ! [[ "$test_secs" =~ ^[1-9][0-9]*$ ]]; then echo "error: BP_GATE_TEST_SECS must be a positive integer" >&2; exit 1; fi
 SECS=$DEV/.build-secs$([ "$GATE" = 1 ] && echo -gate)
 [ -n "${HOST_TARGET:-}" ] || { bp_target_link "$ROOT/native/host"; bp_target_link "$ROOT/native/host" target-guard; }; [ -n "${GPUI_TARGET:-}" ] || bp_target_link "$ROOT/native/gpui"; [ -n "${VOICE_TARGET:-}" ] || bp_target_link "$ROOT/native/voice"
 HT=${HOST_TARGET:-$ROOT/native/host/target}; GT=${GPUI_TARGET:-$ROOT/native/gpui/target}; VT=${VOICE_TARGET:-$ROOT/native/voice/target}; UT=${GUARD_TARGET:-$HT-guard}
@@ -56,7 +59,9 @@ trap cleanup EXIT
 # The slot is held by the wrapper at the top (below); the compiler cache and the cargo -j (about 2 GB of free memory a job) are set here.
 bq_cc; [ -n "$J" ] || J=$(bq_jobs)
 mark "hub"
-fail() { kill $TK 2>/dev/null; why=$(grep -m1 -E '^(error|test .* FAILED)' "$LOG" | cut -c1-110); printf '%s\n' "$1: ${why:-see the log}" > "$DEV/.last-failure"; cp "$LOG" "$DEV/.last-failure.log" 2>/dev/null
+fail() { kill $TK 2>/dev/null
+  why=$(grep -m1 '^error: gate test ' "$LOG" | cut -c1-110)
+  [ -n "$why" ] || why=$(grep -m1 -E '^(error|test .* FAILED)' "$LOG" | cut -c1-110); printf '%s\n' "$1: ${why:-see the log}" > "$DEV/.last-failure"; cp "$LOG" "$DEV/.last-failure.log" 2>/dev/null
   status failed "Build failed in $1: ${why:-see $DEV/.last-failure.log}" 0 0; tail -20 "$LOG" >&2; [ -n "${BP_REMOTE_CORE:-}" ] || sleep 8; exit 1; }
 skips=(); while IFS= read -r l; do case "$l" in ''|'#'*) ;; *) skips+=(--skip "$l");; esac; done < "$HERE/gate-skip.txt"
 # cargo runs the tests and the builds one after another; here the tests of both crates are compiled at once (--no-run), then every test program runs at the same time, then the two fast builds
@@ -117,6 +122,7 @@ boat_core() {
     { [ -f "$RT/libcef.so" ] && [ -f "$RT/icudtl.dat" ]; } || pullcef=1; fi   # the Chromium runtime is already cached here, or it comes back with the window
   body="export BP_REMOTE_CORE=1 BQ_HELD=1 BACKPLANE_DEV_PROFILE=${BACKPLANE_DEV_PROFILE:-} BP_PULL_CEF=$pullcef PROFILE=$PROFILE BACKPLANE_COMMIT=${BACKPLANE_COMMIT:-} BUILD_ROOT=\$HOME/ws/src GPUI_DEV_DIR=\$BP_JOB/dev CEF_PATH=\$HOME/.cache/backplane/cef-rs"
   sk=; for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] && sk+="$k "; done; body+=" GATE_SKIP_SUITES='${sk% }'"
+  [ "$GATE" = 0 ] || body+=" BP_GATE_TEST_SECS=$test_secs"
   body+=" HOST_TARGET=\$HOME/target/native-host GPUI_TARGET=\$HOME/target/native-gpui VOICE_TARGET=\$HOME/target/native-voice GUARD_TARGET=\$HOME/target/native-guard"$'\n'"exec bash ~/ws/src/scripts/dev-build.sh$([ "$GATE" = 1 ] && echo ' --gate') --no-cut"
   bo_run "$BOXID" "$BJOB" "" "$body" > "$LOG" 2>&1; rc=$?
   [ "$rc" = 98 ] && { bo_down "the build could not run on $BOXID"; exit 98; }
@@ -167,8 +173,25 @@ elif [ "$GATE" = 1 ]; then
   mark "testing"; names=(); pids=(); logs=(); st=(); dirs=(); bins=()
   # Cap per-binary libtest threads so concurrent test binaries (hub+window+voice+guard) do not spawn 6*32=192 threads on 32 cores and starve timing-sensitive tests.
   TT=${BP_TEST_THREADS:-$(( ncpu / 3 ))}; [ "$TT" -lt 4 ] && TT=4; [ "$TT" -gt 12 ] && TT=12
+  # Bound execution, not compilation. Give each binary its own process group and escalate
+  # if it ignores TERM. exec keeps the job PID pointing at timeout for cleanup.
+  gate_test() {
+    cd "$1" || exit 1
+    export CARGO_MANIFEST_DIR="$1" TMPDIR="$2"; shift 2
+    exec timeout --verbose --kill-after=10s "${test_secs}s" "$@"
+  }
+  gate_timeout() {
+    local reason
+    case "$1" in
+      124) reason="timed out after ${test_secs}s";;
+      137) reason="killed by SIGKILL (timeout ${test_secs}s + 10s grace or external kill)";;
+      *) return 1;;
+    esac
+    echo "error: gate test ${2##*/} $reason" | tee -a "$3" >&2
+    return 0
+  }
   # each test program gets its own TMPDIR (tests make dirs under temp_dir() and never remove them; lib-buildslot.sh bpt_new), removed after a pass, kept (bounded) after a failure
-  run() { n=$1; dir=$2; bin=$3; shift 3; l=$(mktemp "$DEV/.t.XXXX"); t=$(bpt_new); tds+=("$t"); ( cd "$dir" && TMPDIR=$t CARGO_MANIFEST_DIR="$dir" RUST_TEST_THREADS="$TT" "$bin" "$@" ) > "$l" 2>&1 9>&- & pids+=($!); names+=("$n"); logs+=("$l"); dirs+=("$dir"); bins+=("$bin")
+  run() { n=$1; dir=$2; bin=$3; shift 3; l=$(mktemp "$DEV/.t.XXXX"); t=$(bpt_new); tds+=("$t"); RUST_TEST_THREADS="$TT" gate_test "$dir" "$t" "$bin" "$@" > "$l" 2>&1 9>&- & pids+=($!); names+=("$n"); logs+=("$l"); dirs+=("$dir"); bins+=("$bin")
     # a machine with fewer than 16 cores (a Boat box) runs the test programs one after another: side by side they starve each other's timing-sensitive tests (a recorder "that fails at once" is judged within 500 ms)
     if [ "$ncpu" -lt 16 ]; then wait "${pids[-1]}"; st[${#pids[@]}-1]=$?; fi; }
   if [ "${SKIP[hub]}" != 1 ]; then for x in $(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' "$LH"); do run "hub tests" "$ROOT/native/host" "$x" "${skips[@]}"; done; fi
@@ -179,15 +202,18 @@ elif [ "$GATE" = 1 ]; then
   bad=; for i in "${!pids[@]}"; do
     if [ -n "${st[$i]+x}" ]; then rc=${st[$i]}; else wait "${pids[$i]}"; rc=$?; fi
     # If 1-3 tests failed under parallel desktop load, re-run only those exact tests isolated (--test-threads=1) before failing the gate.
-    if [ "$rc" != 0 ] && [ -z "${BP_NO_FLAKE_RETRY:-}" ]; then
+    # A stalled binary may have printed FAILED for other tests before it hung.
+    # Passing those alone can never certify the incomplete run.
+    if [ "$rc" != 0 ] && ! gate_timeout "$rc" "${bins[$i]}" "${logs[$i]}" && [ -z "${BP_NO_FLAKE_RETRY:-}" ]; then
       mapfile -t ftests < <(sed -n 's/^test \([^ ]*\) \.\.\. FAILED$/\1/p' "${logs[$i]}")
       if [ "${#ftests[@]}" -ge 1 ] && [ "${#ftests[@]}" -le 3 ]; then
         rt=$(bpt_new); rl=$(mktemp "$DEV/.t.XXXX")
-        if ( cd "${dirs[$i]}" && TMPDIR=$rt CARGO_MANIFEST_DIR="${dirs[$i]}" "${bins[$i]}" "${ftests[@]}" --exact --test-threads=1 ) > "$rl" 2>&1 9>&-; then
+        if ( gate_test "${dirs[$i]}" "$rt" "${bins[$i]}" "${ftests[@]}" --exact --test-threads=1 ) > "$rl" 2>&1 9>&-; then
           echo "flake-retry passed (${names[$i]}): ${ftests[*]}"
           sed -i 's/^\(test result: \)FAILED\. \([0-9]*\) passed; \([0-9]*\) failed;/\1ok. \2 passed; 0 failed;/' "${logs[$i]}"
           rc=0; bpt_rm "$rt"
         else
+          gate_timeout "$?" "${bins[$i]}" "$rl"
           cat "$rl" >> "${logs[$i]}"; bpt_end "$rt" 1
         fi
         rm -f "$rl"

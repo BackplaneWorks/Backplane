@@ -29,23 +29,34 @@ fn drain(rx: &Tap, key: &str, acc: &mut Vec<u8>, resets: &mut Vec<Value>) {
     for v in rx.take() { { if v["t"] == "term" && v["thread"] == key { acc.extend(v["b"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u8)); if v.get("reset").is_some() { resets.push(v["reset"].clone()) } } } }
 }
 
+// One deadline for all output and the exit notification, even if bytes keep arriving.
+// A leaked slave can keep output open long after the reaper collected the child.
+async fn collect_pty(mut sp: pty::Spawned) -> (String, i32) {
+    let mut all = vec![];
+    let code = tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(c) = sp.output.recv().await { all.extend(c) }
+        (&mut sp.exit).await.expect("pty reaper stopped")
+    }).await.unwrap_or_else(|_| {
+        sp.pty.force();
+        panic!("PTY {} timed out after 20s (exit: {:?}, {} bytes read)", sp.pty.pid, sp.exit.try_recv(), all.len())
+    });
+    (String::from_utf8_lossy(&all).into_owned(), code)
+}
+
 #[cfg(unix)] // stty, $!, pwd: a POSIX terminal
 #[tokio::test] async fn a_program_on_a_pty_sees_a_terminal_and_its_exit_code() {
     let sp = pty::Pty::spawn("/bin/sh", &["-c".into(), "stty size; echo $TERM $COLORTERM; tput cols 2>/dev/null; exit 7".into()], "/tmp", 100, 30).unwrap();
-    let (mut out, exit) = (sp.output, sp.exit); let mut all = vec![];
-    while let Some(c) = out.recv().await { all.extend(c) }
-    let s = String::from_utf8_lossy(&all).into_owned();
-    assert!(s.contains("30 100"), "{s}"); assert!(s.contains("xterm-256color truecolor"), "{s}"); assert_eq!(exit.await.unwrap(), 7);
+    let (s, code) = collect_pty(sp).await;
+    assert!(s.contains("30 100"), "{s}"); assert!(s.contains("xterm-256color truecolor"), "{s}"); assert_eq!(code, 7);
 }
 // Windows: the pseudo console (ConPTY) runs a program, carries its output and its exit code, takes a resize, and a hang-up ends what it started.
 #[cfg(windows)]
 #[tokio::test] async fn a_program_on_a_pseudo_console_prints_and_exits_with_its_code() {
     let sp = pty::Pty::spawn("cmd.exe", &["/d".into(), "/c".into(), "echo hello-conpty& exit 7".into()], &std::env::temp_dir().to_string_lossy(), 100, 30).unwrap();
     sp.pty.resize(90, 20);
-    let (mut out, exit) = (sp.output, sp.exit); let mut all = vec![];
-    while let Ok(Some(c)) = tokio::time::timeout(Duration::from_secs(20), out.recv()).await { all.extend(c) }
-    assert!(String::from_utf8_lossy(&all).contains("hello-conpty"), "{}", String::from_utf8_lossy(&all));
-    assert_eq!(tokio::time::timeout(Duration::from_secs(20), exit).await.unwrap().unwrap(), 7);
+    let (s, code) = collect_pty(sp).await;
+    assert!(s.contains("hello-conpty"), "{s}");
+    assert_eq!(code, 7);
 }
 #[cfg(windows)]
 #[tokio::test] async fn a_hangup_on_windows_ends_the_program_and_what_it_started() {
@@ -60,17 +71,20 @@ fn drain(rx: &Tap, key: &str, acc: &mut Vec<u8>, resets: &mut Vec<Value>) {
     // the size is read until the resize has reached the program (at most 5 s): on Windows the pseudo console hands a resize on a moment later
     // (Git's sh on bp-win printed "24 80", the size it started with); that it arrives is what is checked, not how fast
     let sp = pty::Pty::spawn("/bin/sh", &["-c".into(), "read x; echo got:$x; i=0; while [ \"$(stty size)\" != '10 50' ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; stty size".into()], "", 80, 24).unwrap();
-    let (mut out, exit, p) = (sp.output, sp.exit, sp.pty); p.resize(50, 10); p.write(b"hello\n".to_vec()); let mut all = vec![];
-    while let Some(c) = out.recv().await { all.extend(c) }
-    let s = String::from_utf8_lossy(&all).into_owned(); assert!(s.contains("got:hello"), "{s}"); assert!(s.contains("10 50"), "{s}"); exit.await.unwrap();
+    sp.pty.resize(50, 10); assert!(sp.pty.write(b"hello\n".to_vec()));
+    let (s, _) = collect_pty(sp).await;
+    assert!(s.contains("got:hello"), "{s}"); assert!(s.contains("10 50"), "{s}");
 }
 #[cfg(unix)] // stty, $!, pwd: a POSIX terminal
 #[tokio::test] async fn a_hangup_ends_the_whole_process_group() {
     let sp = pty::Pty::spawn("/bin/sh", &["-c".into(), "sleep 300 & echo $!; wait".into()], "", 80, 24).unwrap();
     let (mut out, exit, p) = (sp.output, sp.exit, sp.pty); let mut all = vec![];
-    while !String::from_utf8_lossy(&all).contains('\n') { all.extend(out.recv().await.unwrap()) }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !all.contains(&b'\n') { all.extend(out.recv().await.expect("shell exited before printing sleep pid")) }
+        p.hangup();
+        exit.await.unwrap();
+    }).await.unwrap_or_else(|_| { p.force(); panic!("PTY {} timed out waiting for sleep pid or hangup", p.pid) });
     let child: i32 = String::from_utf8_lossy(&all).trim().parse().unwrap();
-    p.hangup(); exit.await.unwrap();
     assert!(wait(5, || !crate::plat::proc::alive(child as u32)).await, "the background sleep is still there");
 }
 #[tokio::test] async fn output_is_bounded_by_the_queue_not_memory() {
@@ -411,6 +425,9 @@ fn take_frames(rx: &Tap, key: &str, g: &mut u64, held: &mut u64, acc: &mut Vec<u
         assert_eq!(call("term.new", json!({"chat":bad})).await, Err(json!("unknown chat")), "{bad}");
     }
     assert_eq!(t.shell_count().await, 1, "nothing was started for them");
+    // TERMS retains this hub after the test runtime stops. Reap its login shell first.
+    t.kill("t1").await;
+    assert!(wait(5, || t.inner.try_lock().is_ok_and(|g| g.shells.is_empty())).await, "chat shell did not exit");
 }
 
 #[cfg(unix)]
