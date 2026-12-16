@@ -1000,6 +1000,17 @@ impl X11Client {
                     .log_err();
             }
             Event::FocusIn(event) => {
+                // Backplane: i3 can move focus from our proxy to an ancestor
+                // while switching workspaces. The resulting FocusOut(Virtual)
+                // is followed by FocusIn(Pointer) under the stationary mouse.
+                // Only treat the pointer as focus in X's PointerRoot mode.
+                if event.detail == xproto::NotifyDetail::POINTER {
+                    let state = self.0.borrow();
+                    let focus = state.xcb_connection.get_input_focus().ok()?.reply().ok()?.focus;
+                    if focus != u32::from(xproto::InputFocus::POINTER_ROOT) {
+                        return None;
+                    }
+                }
                 let window = self.get_window(event.event)?;
                 window.set_active(true);
                 let mut state = self.0.borrow_mut();
