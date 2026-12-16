@@ -66,30 +66,48 @@ fn parse_resp(out: &[u8]) -> Resp {
 }
 // Only advertise on direct signed POSTs. Tunnel replies are UTF-8 JSON,
 // and older hubs may answer an offer with the original uncompressed body.
-pub(super) const GZIP_OFFER: &str = "Accept-Encoding: gzip\n";
+pub(super) const ENCODINGS: &str = "bp-rows1, gzip";
+pub(super) fn encoding_offer() -> String { format!("Accept-Encoding: {ENCODINGS}\n") }
 pub(super) fn peer_response(out: &[u8]) -> Resp {
-    if !out.starts_with(&[0x1f, 0x8b]) { return parse_resp(out) }
+    let rows = out.starts_with(super::peerpack::ROW_MAGIC);
+    if !rows && !out.starts_with(&[0x1f, 0x8b]) { return parse_resp(out) }
     use std::io::Read;
     let bad = || Resp { code: 0, body: String::new() };
     let Some(at) = out.iter().rposition(|&x| x == b'\n') else { return bad() };
-    let mut decoder = flate2::bufread::GzDecoder::new(&out[..at]);
-    let mut body = Vec::new();
-    if (&mut decoder).take((1 << 20) + 1).read_to_end(&mut body).is_err()
-        || !decoder.into_inner().is_empty() || body.len() > 1 << 20 { return bad() }
+    let mut body = if rows {
+        let Some(bytes) = super::peerpack::read_http_rows(&out[..at]) else { return bad() };
+        bytes
+    } else {
+        let mut decoder = flate2::bufread::GzDecoder::new(&out[..at]);
+        let mut bytes = Vec::new();
+        if (&mut decoder).take((1 << 20) + 1).read_to_end(&mut bytes).is_err()
+            || !decoder.into_inner().is_empty() { return bad() }
+        bytes
+    };
+    if body.len() > 1 << 20 || std::str::from_utf8(&body).is_err() { return bad() }
     body.extend_from_slice(&out[at..]);
     parse_resp(&body)
 }
 
 /// Encode only a successful JSON response on an authenticated owner route.
-/// Keep the original reply when gzip and its headers cannot save any bytes.
+/// Keep the original reply when the coded body and headers cannot save any bytes.
 pub(crate) fn compress_reply(r: &mut crate::api::HttpReply, accept: &str) {
-    if accept != "gzip" || r.status != "200 OK" || r.ctype != "application/json"
+    if !matches!(accept, "gzip" | ENCODINGS) || r.status != "200 OK" || r.ctype != "application/json"
         || !(512..=1<<20).contains(&r.body.len()) || !r.extra.is_empty() { return }
     use std::io::Write;
     let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     if z.write_all(&r.body).is_err() { return }
-    let Ok(compressed) = z.finish() else { return };
-    let headers = "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n";
+    let Ok(mut compressed) = z.finish() else { return };
+    let mut headers = "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n";
+    if accept == ENCODINGS {
+        let row_headers = "Content-Encoding: bp-rows1\r\nVary: Accept-Encoding\r\n";
+        if let Some(rows) = super::peerpack::http_rows(&r.body) {
+            if rows.len() + row_headers.len() < compressed.len() + headers.len() {
+                headers = row_headers;
+                compressed = rows;
+            }
+        }
+    }
     if compressed.len() + headers.len() < r.body.len() {
         r.extra = headers.into();
         r.body = compressed;
@@ -101,7 +119,7 @@ pub async fn curl(args: Vec<String>, headers: String) -> Resp {
     if super::super::copy::on() { return Resp { code: 0, body: "a hub on a copied log does not run curl".into() } }
     let Ok(mut c) = crate::proc::tokio_cmd(crate::proc::Kind::Net, "curl").args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn() else { return Resp { code: 0, body: "curl is not installed".into() } };
     if let Some(mut i) = c.stdin.take() { let _ = i.write_all(headers.as_bytes()).await; }
-    match c.wait_with_output().await { Ok(o) if headers.ends_with(GZIP_OFFER) => peer_response(&o.stdout), Ok(o) => parse_resp(&o.stdout), Err(_) => Resp { code: 0, body: String::new() } }
+    match c.wait_with_output().await { Ok(o) if headers.ends_with(&encoding_offer()) => peer_response(&o.stdout), Ok(o) => parse_resp(&o.stdout), Err(_) => Resp { code: 0, body: String::new() } }
 }
 /// A request to a linked machine, signed with its secret (POST with the body, or GET over the empty body); code 0
 /// when it could not be made.
@@ -122,7 +140,7 @@ pub async fn signed(home: &Path, url: &str, peer: &str, secret: &str, now: u64, 
     let file = home.join("secrets/tmp").join(hex::encode(super::pairing::urandom(8)));
     if !write_secret(&file, body) { return Resp { code: 0, body: "could not keep the body".into() } }
     let mut h = headers(peer, now, &sig);
-    if matches!(path, "/far/rpc" | "/far/log" | "/far/push") { h.push_str(GZIP_OFFER); }
+    if matches!(path, "/far/rpc" | "/far/log" | "/far/push") { h.push_str(&encoding_offer()); }
     let r = curl(args(Some(&file), &target), h).await;
     let _ = std::fs::remove_file(&file); r
 }
