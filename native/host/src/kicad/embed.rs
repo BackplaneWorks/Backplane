@@ -5259,10 +5259,9 @@ impl RpcHandler for EmbedRpc {
                     }
                 }
             }
-            // the person's switch, Edit or pre-warm: an automatic check in KiCad starts after it, not in its middle (its task would refuse them).
-            // Backplane's own (`auto`: an automatic attach, the rail's design mode) holds the checks off the same way, but is not the person's
-            if matches!(method, "editor.kicad.show" | "editor.kicad.attach" | "editor.kicad.prewarm") {
-                if p["auto"].as_bool().unwrap_or(false) { super::checkrun::host_touched(&resolved.pro); } else { super::checkrun::person_touched(&resolved.pro); }
+            // An automatic attach is not activity by the person.
+            if matches!(method, "editor.kicad.show" | "editor.kicad.attach" | "editor.kicad.prewarm") && p["auto"] != true {
+                super::checkrun::person_touched(&resolved.pro);
             }
             // the update row above the pane says what the pin offers: read the signed KiCad pins again first (at most every 15 minutes)
             if method == "editor.kicad.attach" { super::pins::nudge(hub); }

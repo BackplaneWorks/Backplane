@@ -91,7 +91,9 @@ the rest). A row: `{id, source, severity, rule, title, names, doc}`.
 
 - Each check's `state`: `none`, `running`, `deferred` (waiting for memory or another heavy KiCad job: `reason`), `fresh`, `stale` (the design
   changed since), `failed` (`reason`). Background runs leave KiCad's library checks out (`note`); `kicad.checks.run {full: true}` runs them too.
-- Where runs go: here, at low priority in a scope of their own, DRC and ERC side by side when memory allows; when this machine is short
+- Background checks use `kicad-cli` on saved files, including after an agent releases the document. Unsaved edits can mark a prior
+  editor result stale. Only an explicit Run or agent request can run checks in the editor and place markers on its canvas.
+- Local background checks run at low priority. DRC and ERC run side by side when memory allows. When this machine is short
   of memory (or busy) and the setting `checks.remote` names another machine of the person's (an ssh destination with the same KiCad
   build, `checks.remote.cli` or found by the runtime's name), the project's design files are copied there and the run goes there
   (`ran_on` says where; the same findings, checked on Hubble_DK: 558 of 558). Never to a Boat. Empty (the default): never off this machine.

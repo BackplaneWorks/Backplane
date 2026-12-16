@@ -12,7 +12,8 @@
 //!   DRC, the schematic for ERC: `editor.kicad.select` with `show`) and light it in the viewers.
 //! - `kicad.checks.fix {project, id}`: {text}: the message "Fix with agent" sends.
 //! - `kicad.checks.set {project, source, findings, meta}`: another source's findings (`set_findings`, which the hub's own sources call).
-//! Source: `kicad-cli pcb drc` / `sch erc` (JSON) on the saved files, DRC and ERC side by side when memory allows (findings::admit),
+//! Only explicit Run requests can use the open editor, where KiCad places markers on the canvas.
+//! Background source: `kicad-cli pcb drc` / `sch erc` (JSON) on the saved files, DRC and ERC side by side when memory allows (findings::admit),
 //! at low priority, cancelled when a newer save arrives. When it runs is findings::next (saves debounced, held while the
 //! person works in KiCad or an agent's turn holds the document). Results are kept in `<home>/cache/checks/` (never beside the design),
 //! so a restart shows the last result at once, fresh or stale. When this machine cannot take a run (memory) or is busy, and the setting
@@ -290,8 +291,8 @@ struct Src {
     in_editor: bool, unsaved: bool, progress: String,
     /// the check this one waits for in the open editor ("ERC"), until it starts
     behind: String,
-    /// when the last run in the open editor ended (ms)
-    editor_end: u64,
+    /// A subsequent edit makes an editor result stale without scheduling another run.
+    editor_stale: bool,
     /// the ids of the last kicad-cli result (an editor's rows the CLI did not have say so: edchecks EDITOR_ONLY)
     cli_ids: std::collections::HashSet<String>,
 }
@@ -300,11 +301,20 @@ struct Src {
 #[derive(Clone, Default)]
 struct Ext { at: u64, findings: Vec<Finding>, counts: Counts, rev: String, meta: Value }
 #[derive(Default)]
-struct Proj { files: project::Files, drc: Src, erc: Src, asked: u64, loaded: bool, ext: BTreeMap<String, Ext>, guard: Guard }
+struct Proj { files: project::Files, drc: Src, erc: Src, asked: u64, loaded: bool, republish: bool, ext: BTreeMap<String, Ext>, guard: Guard }
 /// Whether this runtime's DRC can be trusted on this board (review/stockdrc.rs): looked at again when the DRC result's revision changes.
 #[derive(Default)]
 struct Guard { rev: String, unguarded: bool }
 impl Proj {
+    fn request_run(&mut self, source: &str, full: bool) {
+        for s in SOURCES {
+            if (source.is_empty() || source == s) && self.has(s) {
+                let x = self.src(s);
+                x.sched.demand = true;
+                x.full_next = full;
+            }
+        }
+    }
     fn src(&mut self, s: &str) -> &mut Src { if s == "drc" { &mut self.drc } else { &mut self.erc } }
     fn has(&self, s: &str) -> bool { if s == "drc" { !self.files.pcb.is_empty() } else { !self.files.sch.is_empty() } }
 }
@@ -324,42 +334,12 @@ pub fn edit_doc(ev: &Value) -> Option<usize> {
         None => Some(if ev["frame"]["kind"] == "FK_SCH" || ev["frame"]["kind"].as_i64() == Some(2) { 1 } else { 0 }),
     }
 }
-/// The person working in the open KiCad (a press or drag over its canvas, from the client: `editor.kicad.touched`): automatic in-editor
-/// runs wait EDIT_QUIET_MS after it, so a check never takes KiCad's UI thread mid-gesture (a pan, a zoom, a drag: lane B, Hubble).
+/// Canvas input delays background CLI work while the person is active.
 pub fn person_touched(pro: &str) {
-    let now = now_ms();
-    TOUCHED.get_or_init(Default::default).lock().unwrap().insert(pro.to_string(), now);
-    PERSON.get_or_init(Default::default).lock().unwrap().insert(pro.to_string(), now);
+    PERSON.get_or_init(Default::default).lock().unwrap().insert(pro.to_string(), now_ms());
 }
-/// Backplane's own show or attach of the editor (an automatic attach): automatic runs wait EDIT_QUIET_MS after it, as after the person's,
-/// but it is not the person's activity (PERSON)
-pub fn host_touched(pro: &str) {
-    TOUCHED.get_or_init(Default::default).lock().unwrap().insert(pro.to_string(), now_ms());
-}
-/// Input KiCad saw on its canvas at `at` (ms; a run it held for it): automatic runs wait EDIT_QUIET_MS after it, as after a press.
-fn canvas_touched(pro: &str, at: u64) {
-    let mut t = TOUCHED.get_or_init(Default::default).lock().unwrap();
-    let e = t.entry(pro.to_string()).or_insert(0); *e = (*e).max(at);
-}
-static TOUCHED: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
-/// The last edit seen in the open editor, per project (ms): automatic in-editor runs wait EDIT_QUIET_MS after it.
-static EDIT_AT: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
-/// While a check runs in KiCad every other client's request is AS_BUSY (upstream's API task gate, bp.13 batches 3 and 4), so automatic
-/// runs there are rare: EDIT_QUIET_MS after the last edit, AFTER_RUN_MS after the last in-editor run ended, none while another client's
-/// request is in flight or was within OTHERS_QUIET_MS, and a running check is never cancelled for a newer edit (it ends; the next follows).
-const EDIT_QUIET_MS: u64 = 3_000;
-const AFTER_RUN_MS: u64 = 10_000;
+/// A requested check in KiCad waits for other clients using its task gate.
 const OTHERS_QUIET_MS: u64 = 1_500;
-/// How long an in-editor run must wait now (None: it may go): `demand` (the person's Run) skips the quiet periods, never the others' wait.
-pub fn editor_hold(now: u64, edit_at: u64, last_end: u64, others_busy: bool, demand: bool) -> Option<u64> {
-    if others_busy { return Some(300) }
-    if demand { return None }
-    let a = (edit_at + EDIT_QUIET_MS).saturating_sub(now); let b = (last_end + AFTER_RUN_MS).saturating_sub(now);
-    let w = a.max(b); (w > 0).then_some(w)
-}
-/// Edits in an editor that checks itself, per project: [board, schematic].
-static EDITS: OnceLock<Mutex<HashMap<String, [u64; 2]>>> = OnceLock::new();
-fn edits(pro: &str) -> [u64; 2] { EDITS.get_or_init(Default::default).lock().unwrap().get(pro).copied().unwrap_or_default() }
 /// The row of a clicked KiCad DRC/ERC marker (ET_MARKER_CLICKED's `drc_marker`) among the project's findings: (check, id).
 fn clicked_row(pro: &str, ev: &Value, read: &dyn Fn(&str) -> Option<String>) -> Option<(&'static str, String, String)> {
     let m = &ev["drc_marker"];
@@ -410,17 +390,20 @@ pub fn start(hub: &Arc<Hub>) {
 /// From the fork's events loop (embed.rs): the person acted in KiCad (a selection, an edit, a modified mark): runs wait QUIET_MS.
 pub fn on_event(pro: &str, ev: &Value) {
     let ty = ev["type"].as_str().unwrap_or(""); let n = ev["type"].as_i64().unwrap_or(0);
-    // an edit in an editor that checks itself: the document's revision moves without a save (the check sees unsaved edits)
-    if (ty == "ET_DOCUMENT_EDITED" || n == 20) && super::edchecks::known(pro) {
+    // Unsaved edits never advance the disk revision or request a check. Only a previous
+    // editor result needs its state updated in the panel. Its counts stay unchanged.
+    if ty == "ET_DOCUMENT_EDITED" || n == 20 {
         if let Some(k) = edit_doc(ev) {
-            EDITS.get_or_init(Default::default).lock().unwrap().entry(pro.to_string()).or_default()[k] += 1;
-            EDIT_AT.get_or_init(Default::default).lock().unwrap().insert(pro.to_string(), now_ms());
+            if let Some(p) = state().lock().unwrap().get_mut(pro) {
+                let x = if k == 0 { &mut p.drc } else { &mut p.erc };
+                if x.in_editor && !x.editor_stale { x.editor_stale = true; p.republish = true }
+            }
         }
     }
     // a click on one of KiCad's own DRC/ERC markers: its row is the one to show
     if (ty == "ET_MARKER_CLICKED" || n == 26) && ev["drc_marker"].is_object() && ev["marker"]["set"].as_str().map_or(true, str::is_empty) { marker_clicked(pro, ev) }
     if matches!(ty, "ET_SELECTION_CHANGED" | "ET_DOCUMENT_EDITED" | "ET_MODIFIED_CHANGED" | "ET_FOCUS_IN") || matches!(n, 14 | 20 | 6 | 7) {
-        PERSON.get_or_init(Default::default).lock().unwrap().insert(pro.to_string(), now_ms());
+        person_touched(pro);
     }
 }
 
@@ -460,7 +443,8 @@ fn disk_revs(f: &project::Files) -> (String, String) {
 fn cache_dir(hub: &Hub) -> PathBuf { hub.cfg.home.join("cache").join("checks") }
 fn cache_file(hub: &Hub, pro: &str) -> PathBuf { cache_dir(hub).join(format!("{}.json", ks::digest(pro))) }
 fn save(hub: &Hub, pro: &str, p: &Proj) {
-    let one = |s: &Src| json!({"rev": s.sched.ran_rev, "at": s.at, "took": s.took, "had": s.had, "peak_mb": s.peak_mb, "peak_full_mb": s.peak_full_mb, "full": s.full, "failed": if s.state == "failed" { s.reason.clone() } else { String::new() }, "findings": s.findings.iter().map(fd::to_json).collect::<Vec<_>>()});
+    // Editor results can include unsaved changes. Never reload one as a check of the saved files.
+    let one = |s: &Src| json!({"rev": s.sched.ran_rev, "at": s.at, "took": s.took, "had": s.had && !s.in_editor, "peak_mb": s.peak_mb, "peak_full_mb": s.peak_full_mb, "full": s.full, "failed": if s.state == "failed" { s.reason.clone() } else { String::new() }, "findings": s.findings.iter().map(fd::to_json).collect::<Vec<_>>()});
     let ext: serde_json::Map<String, Value> = p.ext.iter().map(|(k, e)| (k.clone(), json!({"rev": e.rev, "meta": e.meta, "at": e.at, "findings": e.findings.iter().map(fd::to_json).collect::<Vec<_>>()}))).collect();
     let v = json!({"pro": pro, "drc": one(&p.drc), "erc": one(&p.erc), "ext": ext});
     let f = cache_file(hub, pro);
@@ -505,7 +489,7 @@ fn src_json(p: &Proj, s: &str, now: u64) -> Value {
 /// none (no result yet), running, deferred (a run waits for memory or another heavy KiCad job), fresh (the result is of the design on
 /// disk), stale (the design changed since), failed.
 fn state_word(x: &Src) -> &'static str {
-    if x.sched.running_since > 0 { "running" } else if !x.deferred.is_empty() { "deferred" } else if x.state == "failed" { "failed" } else if !x.had { "none" } else if x.sched.ran_rev != x.sched.disk_rev && !x.sched.disk_rev.is_empty() { "stale" } else { "fresh" }
+    if x.sched.running_since > 0 { "running" } else if !x.deferred.is_empty() { "deferred" } else if x.state == "failed" { "failed" } else if !x.had { "none" } else if x.editor_stale || (x.sched.ran_rev != x.sched.disk_rev && !x.sched.disk_rev.is_empty()) { "stale" } else { "fresh" }
 }
 fn summary(pro: &str, p: &Proj, now: u64) -> Value {
     let pick = |s: &str| { let x = if s == "drc" { &p.drc } else { &p.erc }; let mut c = x.counts; if s == "drc" { c.warning += untrusted(p) }
@@ -609,45 +593,37 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
         let (erc_rev, drc_rev) = tokio::task::spawn_blocking(move || disk_revs(&f2)).await.unwrap_or_default();
         let agent = { let mut held = HELD.get_or_init(Default::default).lock().unwrap().clone(); let a = agent_since(hub, &files, &mut held, &pro).await; *HELD.get().unwrap().lock().unwrap() = held; a };
         let person = PERSON.get_or_init(Default::default).lock().unwrap().get(&pro).copied().unwrap_or(0);
-        // the open editor checks itself: unsaved edits count, no memory of its own, never on another machine
-        let ed = super::edchecks::ready(hub, &pro).await.is_some();
-        let (erc_rev, drc_rev) = if ed { let e = edits(&pro); (format!("{erc_rev}+e{}", e[1]), format!("{drc_rev}+e{}", e[0])) } else { (erc_rev, drc_rev) };
-        let mut acts = vec![]; let mut changed = false;
+        // Avoid even probing KiCad for background work. If a request arrives during
+        // this tick its wake will let us probe on the next one.
+        let requested = with(&pro, |p| p.erc.sched.demand || p.drc.sched.demand).unwrap_or(false);
+        let ready = requested && super::edchecks::ready(hub, &pro).await.is_some();
+        let others_busy = ready && embed::gui_route(&pro).is_some_and(|r| embed::others_busy(&r.sock, OTHERS_QUIET_MS));
+        let mut acts = vec![]; let mut changed;
         {
             let mut m = state().lock().unwrap();
             let Some(p) = m.get_mut(&pro) else { continue };
+            changed = std::mem::take(&mut p.republish);
             for s in SOURCES {
                 if !p.has(s) { continue }
                 let rev = if s == "drc" { &drc_rev } else { &erc_rev };
                 let x = p.src(s);
                 if x.sched.disk_rev != *rev { if !x.sched.disk_rev.is_empty() { x.sched.changed_at = now } x.sched.disk_rev = rev.clone(); changed = true }
                 x.sched.agent_since = agent; x.sched.person_at = person; x.sched.free_mb = free; x.sched.heavy = heavy.clone();
-                x.sched.need_mb = if ed { 0 } else if x.full_next { fd::need_full_mb(s, doc_bytes(&files, s), x.peak_full_mb) } else { fd::need_mb(s, doc_bytes(&files, s), x.peak_mb) };
+                if x.sched.demand && !requested { continue }
+                let next = fd::next_ignoring_machine(now, &x.sched, ready);
+                let in_editor = next == Do::RunEditor;
+                x.sched.need_mb = if in_editor { 0 } else if x.full_next { fd::need_full_mb(s, doc_bytes(&files, s), x.peak_full_mb) } else { fd::need_mb(s, doc_bytes(&files, s), x.peak_mb) };
                 let was = std::mem::take(&mut x.deferred);
                 // where a run that may go runs: here, on the person's other machine set up for checks, or not yet
                 let start = |x: &mut Src, host: Option<Remote>, acts: &mut Vec<_>| {
                     if host.is_none() { RUNNING.lock().unwrap().push((format!("{pro}|{s}"), x.sched.need_mb)); }
-                    let demand = std::mem::take(&mut x.sched.demand); let full = std::mem::take(&mut x.full_next); x.sched.running_since = now; x.sched.running_rev = rev.clone();
-                    let c = Arc::new(tokio::sync::Notify::new()); x.cancel = Some(c.clone()); acts.push((s, rev.clone(), c, full, host, demand));
+                    x.sched.demand = false; x.sched.running_editor = in_editor;
+                    let full = std::mem::take(&mut x.full_next); x.sched.running_since = now; x.sched.running_rev = rev.clone();
+                    let c = Arc::new(tokio::sync::Notify::new()); x.cancel = Some(c.clone()); acts.push((s, rev.clone(), c, full, host, in_editor));
                 };
-                let mut next = fd::next_ignoring_machine(now, &x.sched);
-                if ed {
-                    match &next {
-                        // a check in KiCad is never cancelled for a newer edit: it ends, and the newer revision runs after it
-                        Do::Cancel => next = Do::Nothing,
-                        Do::Run => {
-                            let edit_at = EDIT_AT.get_or_init(Default::default).lock().unwrap().get(&pro).copied().unwrap_or(0);
-                            // the person's last press in KiCad's canvas holds a run as an edit does 
-                            let touched = TOUCHED.get_or_init(Default::default).lock().unwrap().get(&pro).copied().unwrap_or(0);
-                            let edit_at = edit_at.max(touched);
-                            let busy = embed::gui_route(&pro).is_some_and(|r| embed::others_busy(&r.sock, OTHERS_QUIET_MS));
-                            if let Some(w) = editor_hold(now, edit_at, x.editor_end, busy, x.sched.demand) { next = Do::Wait(w) }
-                        }
-                        _ => {}
-                    }
-                }
                 match next {
-                    Do::Run => match if ed { fd::Place::Here } else { fd::place(&fd::machine_guard(&x.sched), remote.is_some(), busy) } {
+                    Do::RunEditor if others_busy => sleep = sleep.min(300),
+                    Do::Run | Do::RunEditor => match if in_editor { fd::Place::Here } else { fd::place(&fd::machine_guard(&x.sched), remote.is_some(), busy) } {
                         fd::Place::Here if !fd::admit(free, &RUNNING.lock().unwrap().iter().map(|r| r.1).collect::<Vec<_>>(), x.sched.need_mb) => sleep = sleep.min(300),
                         fd::Place::Here => { start(x, None, &mut acts); changed = true }
                         fd::Place::There => { start(x, remote.clone(), &mut acts); changed = true }
@@ -665,13 +641,13 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
         if changed { publish(hub, &pro).await }
         // in KiCad the two checks take its main thread one after the other: ERC (the short one) first, so its result shows at once, then
         // DRC, which says it waits for ERC until then (each with its own progress and time); elsewhere they run side by side
-        if ed && acts.len() == 2 && acts.iter().all(|a| a.4.is_none()) {
+        if acts.len() == 2 && acts.iter().all(|a| a.5) {
             acts.sort_by_key(|a| if a.0 == "erc" { 0 } else { 1 });
             if let Some(p) = state().lock().unwrap().get_mut(&pro) { p.src(acts[1].0).behind = acts[0].0.to_uppercase() }
             let (h, p, f) = (hub.clone(), pro.clone(), files.clone());
-            tokio::spawn(async move { for (s, rev, c, full, host, demand) in acts { run(&h, &p, &f, s, &rev, c, full, host, demand).await } });
+            tokio::spawn(async move { for (s, rev, c, full, host, in_editor) in acts { run(&h, &p, &f, s, &rev, c, full, host, in_editor).await } });
         } else {
-            for (s, rev, c, full, host, demand) in acts { let (h, p, f) = (hub.clone(), pro.clone(), files.clone()); tokio::spawn(async move { run(&h, &p, &f, s, &rev, c, full, host, demand).await }); }
+            for (s, rev, c, full, host, in_editor) in acts { let (h, p, f) = (hub.clone(), pro.clone(), files.clone()); tokio::spawn(async move { run(&h, &p, &f, s, &rev, c, full, host, in_editor).await }); }
         }
     }
     sleep
@@ -680,8 +656,8 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
 /// What one run found: its findings, or why it failed (None: cancelled).
 type Outcome = Option<Result<Vec<Finding>, String>>;
 
-/// `demand`: the person's Run or an agent's ask (it runs whatever the canvas is doing); otherwise automatic.
-async fn run(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &'static str, rev: &str, cancel: Arc<tokio::sync::Notify>, full: bool, host: Option<Remote>, demand: bool) {
+/// Keep the scheduled backend even if KiCad opens between scheduling and dispatch.
+async fn run(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &'static str, rev: &str, cancel: Arc<tokio::sync::Notify>, full: bool, host: Option<Remote>, in_editor: bool) {
     // its own turn now (it may have waited for the other check in the editor): its time and bar start here
     let waited = { let mut m = state().lock().unwrap(); m.get_mut(pro).map(|p| { let x = p.src(s); let w = !std::mem::take(&mut x.behind).is_empty(); if w { x.sched.running_since = now_ms() } w }).unwrap_or(false) };
     if waited { publish(hub, pro).await }
@@ -689,27 +665,26 @@ async fn run(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &'static str, rev
     let mut editor = None;
     let (o, peak) = match &host {
         Some(r) => (run_remote(hub, r, pro, f, s, &cancel, full).await, 0),
-        None => match run_editor(hub, pro, f, s, &cancel, full, demand).await {
-            Some((o, unsaved)) => { editor = unsaved; (o, 0) }
+        None if in_editor => match run_editor(hub, pro, f, s, &cancel, full).await {
+            Some((o, unsaved)) => { editor = Some(unsaved); (o, 0) }
             None => run_cli(hub, pro, f, s, &cancel, full).await,
         },
+        None => run_cli(hub, pro, f, s, &cancel, full).await,
     };
     let took = now_ms() - t0;
     if let Some(p) = state().lock().unwrap().get_mut(pro) {
         let x = p.src(s);
         if peak > 0 { if full { x.peak_full_mb = peak } else { x.peak_mb = peak } }
         x.progress.clear();
-        if editor.is_some() { x.editor_end = now_ms() }
-        if let Some(Ok(fs)) = &o { x.full = full; x.ran_on = host.as_ref().map(|r| r.host.clone()).unwrap_or_default(); x.in_editor = editor.is_some(); x.unsaved = editor.unwrap_or(false);
+        if let Some(Ok(fs)) = &o { x.full = full; x.ran_on = host.as_ref().map(|r| r.host.clone()).unwrap_or_default(); x.in_editor = editor.is_some(); x.editor_stale = false; x.unsaved = editor.unwrap_or(false);
             if editor.is_none() { x.cli_ids = fs.iter().map(|f| f.id.clone()).collect() } }
     }
     finish(hub, pro, s, rev, o, took).await
 }
 
 /// One run in the open editor (kicad/edchecks.rs): its outcome and whether it is of unsaved edits; None to run kicad-cli instead
-/// (no editor that checks itself, or it could not take the run now). Its unsaved flag is None for a run KiCad held for its canvas
-/// (nothing ran: no quiet after it, the revision runs again once the canvas is quiet).
-async fn run_editor(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &str, cancel: &tokio::sync::Notify, full: bool, demand: bool) -> Option<(Outcome, Option<bool>)> {
+/// (no editor that checks itself, or it could not take the run now).
+async fn run_editor(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &str, cancel: &tokio::sync::Notify, full: bool) -> Option<(Outcome, bool)> {
     let route = super::edchecks::ready(hub, pro).await?;
     // ERC in KiCad only where its schematic editor is open: without one, RunChecks{FK_SCH} answers AS_UNHANDLED (lane B, bp.13 batch 4),
     // so kicad-cli runs it on the saved files; asked here, with no round trip.
@@ -724,27 +699,18 @@ async fn run_editor(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &str, canc
             eprintln!("checks: drc with kicad-cli: the schematic is held by {} (KiCad's parity would open it over that lock)", super::locks::holder_words(&v)); return None
         }
     }
-    { let e = edits(pro); let rev = with(pro, |p| if s == "drc" { p.drc.sched.running_rev.clone() } else { p.erc.sched.running_rev.clone() }).unwrap_or_default();
-      eprintln!("checks: {s} in KiCad starts (rev {rev}, edits seen: board {} schematic {})", e[0], e[1]); }
+    eprintln!("checks: {s} in KiCad starts (requested)");
     let pro2 = pro.to_string(); let s2 = s.to_string();
-    // an automatic run asks KiCad for the canvas quiet itself (canvas-idle): the hub sees presses over the pane, KiCad sees the rest
-    // (a wheel zoom, keys, a tool mid-operation); the person's Run and an agent's ask go whatever the canvas is doing
-    let quiet = if !demand && super::edchecks::takes_canvas_quiet(pro) { super::edchecks::CANVAS_QUIET_MS } else { 0 };
-    let r = super::edchecks::run(&route, s, &f.sch, quiet, cancel, move |id| { if let Some(p) = state().lock().unwrap().get_mut(&pro2) { p.src(&s2).progress = id.to_string() } }).await;
+    let r = super::edchecks::run(&route, s, &f.sch, cancel, move |id| { if let Some(p) = state().lock().unwrap().get_mut(&pro2) { p.src(&s2).progress = id.to_string() } }).await;
     match r {
         super::edchecks::Ran::Found(mut fs, unsaved) => {
             if !full { fs.retain(|x| !fd::library_rule(s, &x.rule)) }
             let cli = with(pro, |p| if s == "drc" { p.drc.cli_ids.clone() } else { p.erc.cli_ids.clone() }).unwrap_or_default();
             super::edchecks::mark_editor_only(&mut fs, &cli);
-            Some((Some(Ok(fs)), Some(unsaved)))
+            Some((Some(Ok(fs)), unsaved))
         }
-        super::edchecks::Ran::Cancelled => Some((None, Some(false))),
-        super::edchecks::Ran::Held(ago, why) => {
-            canvas_touched(pro, now_ms().saturating_sub(ago));
-            eprintln!("checks: {s} in KiCad held for its canvas ({why}): again once it is quiet");
-            Some((None, None))
-        }
-        super::edchecks::Ran::Failed(why) => Some((Some(Err(why)), Some(false))),
+        super::edchecks::Ran::Cancelled => Some((None, false)),
+        super::edchecks::Ran::Failed(why) => Some((Some(Err(why)), false)),
         super::edchecks::Ran::Cli(why) => { eprintln!("checks: {s} with kicad-cli: {why}"); None }
     }
 }
@@ -1107,7 +1073,7 @@ async fn finish(hub: &Arc<Hub>, pro: &str, s: &str, rev: &str, o: Outcome, took:
         let mut m = state().lock().unwrap();
         let Some(p) = m.get_mut(pro) else { return };
         let x = p.src(s);
-        x.sched.running_since = 0; x.sched.running_rev.clear(); x.cancel = None;
+        x.sched.running_since = 0; x.sched.running_editor = false; x.sched.running_rev.clear(); x.cancel = None;
         match o {
             None => {} // cancelled: the newer revision runs next
             Some(Ok(fs)) => { x.counts = fd::counts(&fs); x.findings = fs; x.sched.ran_rev = rev.into(); x.at = now_ms(); x.took = took; x.had = true; x.state.clear(); x.reason.clear(); }
@@ -1174,7 +1140,7 @@ pub async fn request(hub: &Arc<Hub>, method: &str, p: &Value) -> Result<Value, S
     match method {
         "kicad.checks.watch" => Ok(with(&pro, |x| summary(&pro, x, now_ms())).unwrap_or(Value::Null)),
         "kicad.checks.run" => {
-            { let mut m = state().lock().unwrap(); if let Some(x) = m.get_mut(&pro) { let full = p["full"] == true; for s in SOURCES { if (src.is_empty() || s == src) && x.has(s) { let y = x.src(s); y.sched.demand = true; y.full_next = full } } } }
+            if let Some(x) = state().lock().unwrap().get_mut(&pro) { x.request_run(src, p["full"] == true) }
             wake();
             Ok(json!({"project": pro, "queued": true}))
         }
@@ -1277,15 +1243,6 @@ mod tests {
     /// once J's review set its source, its findings stand instead (a second-opinion note leaves DRC clean).
     /// A real ET_MARKER_CLICKED (Collar on bp.13 batch 3, run 5) finds its row among the project's DRC findings, the same as the
     /// editor's run gave them (items_detail in the event, KIIDs in the row); a host marker's click is not this one's.
-    /// Backplane's own attach (an automatic one) holds the checks off as the person's does, but is not the person's activity
-    #[test] fn an_automatic_attach_holds_checks_off_but_is_not_the_person() {
-        let pro = "/checkrun-test/host-touched/a.kicad_pro";
-        super::host_touched(pro);
-        assert!(super::TOUCHED.get().unwrap().lock().unwrap().contains_key(pro));
-        assert!(!super::PERSON.get_or_init(Default::default).lock().unwrap().contains_key(pro));
-        super::person_touched(pro);
-        assert!(super::PERSON.get().unwrap().lock().unwrap().contains_key(pro));
-    }
     #[test] fn a_kicad_marker_click_finds_its_row() {
         let ev: Value = serde_json::from_str(r#"{"seq":"68","type":"ET_MARKER_CLICKED","frame":{"kind":"FK_PCB","document":"/c/collar_main.kicad_pcb"},"selection":{},
             "drc_marker":{"type":"clearance","severity":"error","message":"Clearance violation (netclass 'Default' clearance 0.1000 mm; actual 0.0809 mm)","at_nm":{"x_nm":"97870000","y_nm":"99485000"},
@@ -1300,7 +1257,7 @@ mod tests {
         assert_eq!(clicked_row("/other.kicad_pro", &ev, &|_| None), None, "another project's");
         state().lock().unwrap().remove(pro);
     }
-    /// Which edits move a check's revision: a board or schematic change that touched something; not a library editor's, not an empty one.
+    /// Which edits make an editor result stale: a board or schematic change that touched something; not a library editor's, not an empty one.
     #[test] fn an_edit_event_counts_for_its_document_only() {
         let ev = |d: Value| json!({"type": "ET_DOCUMENT_EDITED", "frame": {}, "detail": d.to_string()});
         assert_eq!(edit_doc(&ev(json!({"doc": "pcb", "actor": "person", "modified": ["a"]}))), Some(0));
@@ -1309,15 +1266,44 @@ mod tests {
         assert_eq!(edit_doc(&ev(json!({"doc": "pcb", "description": "DRC", "created": [], "modified": [], "deleted": []}))), None, "nothing touched");
         assert_eq!(edit_doc(&json!({"type": "ET_DOCUMENT_EDITED", "frame": {"kind": "FK_SCH"}})), Some(1), "no detail: the frame says");
     }
-    /// An automatic run in KiCad waits for quiet after the last edit and after the last run, and always for another client's request.
-    #[test] fn a_run_in_kicad_waits_for_quiet_and_for_other_clients() {
-        let now = 100_000;
-        assert_eq!(editor_hold(now, now - 500, 0, false, false), Some(EDIT_QUIET_MS - 500), "an edit half a second ago");
-        assert_eq!(editor_hold(now, 0, now - 1_000, false, false), Some(AFTER_RUN_MS - 1_000), "a run just ended");
-        assert_eq!(editor_hold(now, now - 60_000, now - 60_000, false, false), None, "quiet: it goes");
-        assert_eq!(editor_hold(now, now - 60_000, now - 60_000, true, false), Some(300), "another client waits");
-        assert_eq!(editor_hold(now, now - 10, now - 10, false, true), None, "the person's Run skips the quiet");
-        assert_eq!(editor_hold(now, now - 10, now - 10, true, true), Some(300), "but never another client's wait");
+    #[test] fn human_edits_only_age_editor_results_until_run_is_requested() {
+        let pro = "/checkrun-test/edits/a.kicad_pro";
+        let mut p = Proj::default();
+        p.files.pcb = "a.kicad_pcb".into();
+        p.files.sch = "a.kicad_sch".into();
+        for s in SOURCES {
+            let x = p.src(s);
+            x.had = true;
+            x.in_editor = true;
+            x.sched.ran_rev = "saved".into();
+            x.sched.disk_rev = "saved".into();
+        }
+        let before = summary(pro, &p, 0);
+        state().lock().unwrap().insert(pro.into(), p);
+        for (ty, doc, actor) in [(json!("ET_DOCUMENT_EDITED"), "pcb", ""), (json!(20), "sch", "person:bom")] {
+            on_event(pro, &json!({"type": ty, "detail": json!({"doc": doc, "actor": actor, "modified": ["a"]}).to_string()}));
+        }
+        let mut p = state().lock().unwrap().remove(pro).unwrap();
+        let person = PERSON.get().unwrap().lock().unwrap().remove(pro).unwrap();
+        let after = summary(pro, &p, person);
+        assert_eq!(before["chip"], after["chip"]);
+        for s in SOURCES {
+            assert_eq!(after[s]["state"], "stale");
+            assert_eq!(after[s]["rev"], before[s]["rev"]);
+            let sched = &mut p.src(s).sched;
+            sched.person_at = person;
+            assert_eq!(fd::next_ignoring_machine(person + 60_000, sched, true), Do::Nothing);
+        }
+        p.request_run("drc", true);
+        assert_eq!(fd::next_ignoring_machine(person, &p.drc.sched, true), Do::RunEditor);
+        assert!(p.drc.full_next);
+        assert_eq!(fd::next_ignoring_machine(person, &p.erc.sched, true), Do::Nothing);
+        p.request_run("", false);
+        for s in SOURCES {
+            let sched = &p.src(s).sched;
+            assert_eq!(fd::next_ignoring_machine(person, sched, true), Do::RunEditor);
+            assert_eq!(fd::next_ignoring_machine(person, sched, false), Do::Run);
+        }
     }
     #[test] fn an_unguarded_clean_drc_is_not_shown_clean() {
         use crate::review::stockdrc as sd;

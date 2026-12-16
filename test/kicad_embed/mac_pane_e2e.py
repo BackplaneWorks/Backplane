@@ -1822,7 +1822,7 @@ try:
                     except ValueError: d = {}
                     r.append((len(d.get('created') or []), len(d.get('deleted') or [])))
             return r
-        def checks_idle(n, t=20):  # the checks KiCad runs after an edit have reported (ET_CHECKS_DONE after seq n)
+        def checks_idle(n, t=20):  # wait for an explicitly requested check
             return wait_for(lambda: any(int(e.get('seq', 0)) > n and e.get('type') == 'ET_CHECKS_DONE' for e in evs()), t)
         def sel_refs():
             for e in reversed(evs()):
@@ -1833,16 +1833,16 @@ try:
         def deleted(after, tag):
             n = seq(); after()
             ok = bool(wait_for(lambda: any(d for c, d in edits_since(n)), 4)); shot(f'bs-{tag}')
-            if ok:  # undo once KiCad's checks are done: the next case starts from the same board
-                checks_idle(n); m = seq(); key(K_Z, CMD); wait_for(lambda: any(c for c, d in edits_since(m)), 4); checks_idle(m)
+            if ok:  # restore the board for the next case
+                m = seq(); key(K_Z, CMD); wait_for(lambda: any(c for c, d in edits_since(m)), 4)
             return ok
         if os.environ.get('BS_PROBE') == 'undo':  # which delete path leaves Cmd+Z working: fn+delete, ⌫, ⌫ then Cmd+S
             def try_undo(tag):
-                m = seq(); key(K_Z, CMD); u = bool(wait_for(lambda: any(c for c, d in edits_since(m)), 4)); checks_idle(m, 8)
+                m = seq(); key(K_Z, CMD); u = bool(wait_for(lambda: any(c for c, d in edits_since(m)), 4))
                 print(f'INFO probe {tag}: Cmd+Z {"undoes" if u else "does nothing"}', flush=True); return u
             for tag, k in (('fn+delete', K_FDEL), ('⌫', K_DEL), ('fn+delete again', K_FDEL)):
                 key(K_ESC); time.sleep(0.3); board_click(0.1, 0.9); n = seq(); key(K_A, CMD); time.sleep(0.6); key(k)
-                d = bool(wait_for(lambda: any(d for c, d in edits_since(n)), 4)); checks_idle(n, 8)
+                d = bool(wait_for(lambda: any(d for c, d in edits_since(n)), 4))
                 print(f'INFO probe {tag}: delete {"lands" if d else "does nothing"}', flush=True)
                 if d and not try_undo(tag):
                     board_click(0.1, 0.9); try_undo(tag + ', after a click')
@@ -1938,7 +1938,11 @@ try:
                 gating = not rid.startswith('extra_')
                 if gating: check(verdict == 'works', line)
                 else: print('INFO ' + line, flush=True)
-            def settle(n): checks_idle(n, 6); time.sleep(0.3)
+            def settle(n): time.sleep(0.3)
+            def run_check(E, f):
+                n = seq()
+                rc = ask('kicad_ipc', {'path': f, 'type': 'kiapi.backplane.embed.RunChecks', 'message': {'kind': 'FK_PCB' if E == 'pcb' else 'FK_SCH'}})
+                return 'message' in rc and checks_idle(n, 30)
             def canvas(): key(K_ESC); time.sleep(0.3); board_click(0.1, 0.9); time.sleep(0.3)
             def judge_cd(n, want, wrong):  # an edit of the wanted kind, or the opposite
                 c, d = wait_ed(n, want)
@@ -1983,7 +1987,8 @@ try:
                 if v[0] == 'works': m = seq(); key(K_Z, CMD); wait_ed(m, 'c')
                 n, t = press(K_Z, CMD | SHIFT); v = judge_cd(n, 'd', True)
                 row(E, 'extra_redo_at_once', v[0], v[1] + ' (Cmd+Shift+Z at once after the undo, before KiCad\'s check)', t); settle(n)
-                m = seq(); key(K_Z, CMD); wait_ed(m, 'c'); settle(m)  # undone again, and the check after it done: as a person who pauses
+                m = seq(); key(K_Z, CMD); wait_ed(m, 'c'); settle(m)
+                check(run_check(E, f), f'{E} check completed between undo and redo')
                 n, t = press(K_Z, CMD | SHIFT); v = judge_cd(n, 'd', True)
                 row(E, 'redo_shift_z', v[0], v[1] + ' (after ET_CHECKS_DONE; "nothing" here with extra_redo_at_once working = the check emptied the redo list)', t)
                 settle(n)
@@ -1992,7 +1997,7 @@ try:
                 canvas(); key(K_A, CMD); time.sleep(0.5); m = seq(); key(K_FDEL); wait_ed(m, 'd'); settle(m)
                 nu = nr = 0
                 for _ in range(10):  # each redo after the undo's check, as redo_shift_z
-                    m = seq(); key(K_Z, CMD); c, d = wait_ed(m, 'c'); nu += bool(c and not d); settle(m)
+                    m = seq(); key(K_Z, CMD); c, d = wait_ed(m, 'c'); nu += bool(c and not d); settle(m); check(run_check(E, f), f'{E} check completed before redo')
                     m = seq(); key(K_Z, CMD | SHIFT); c, d = wait_ed(m, 'd'); nr += bool(d and not c); settle(m)
                 m = seq(); key(K_Z, CMD); wait_ed(m, 'c'); settle(m)
                 row(E, 'undo_10', 'works' if nu == 10 else ('nothing' if nu == 0 else 'wrong'), f'Cmd+Z undid {nu} of 10')
@@ -2001,12 +2006,9 @@ try:
                 kwins0 = {w[0] for w in wins() if w[1] == kpid}
                 notes, bad = [], []
                 def real(byk): return {k: v for k, v in byk.items() if 'Marker' not in k}
-                rc = ask('kicad_ipc', {'path': f, 'type': 'kiapi.backplane.embed.RunChecks', 'message': {'kind': 'FK_PCB' if E == 'pcb' else 'FK_SCH'}})
-                ran_direct = 'message' in rc
                 def between(tag):
-                    n = seq()
-                    if ran_direct: ask('kicad_ipc', {'path': f, 'type': 'kiapi.backplane.embed.RunChecks', 'message': {'kind': 'FK_PCB' if E == 'pcb' else 'FK_SCH'}})
-                    done = checks_idle(n, 30)
+                    done = run_check(E, f)
+                    if not done: bad.append(f'{tag}: requested check did not complete')
                     byk, ok, said = agent_items(E, f)
                     notes.append(f'{tag}: check {"done" if done else "no ET_CHECKS_DONE"}, markers {sum(v for k, v in byk.items() if "Marker" in k)}, agent read {"ok" if ok else "FAILED " + said}')
                     if not ok: bad.append(f'the agent read after {tag} failed')
@@ -2025,8 +2027,6 @@ try:
                 newk = [w for w in wins() if w[1] == kpid and w[0] not in kwins0]
                 if newk: bad.append(f'KiCad showed {len(newk)} new window(s): {[w[3] for w in newk]}')
                 for nl in notes: print(f'INFO undo_markers {E}: {nl}', flush=True)
-                how = 'run through the hub (RunChecks)' if ran_direct else "KiCad's own after each edit (RunChecks refused through the hub: " + str(rc)[:100] + ')'  # Python 3.9: no backslash in an f-string
-                print(f'INFO undo_markers {E}: checks {how}', flush=True)
                 row(E, 'undo_markers', 'works' if not bad else ('nothing' if all(b.endswith('no edit') for b in bad) else 'wrong'), ('; '.join(bad) or f'every real item back at each undo ({sum(c0.values())}: {c0}), no dialog'))
                 if E == 'pcb':  # select_markers_agent_check (fork e7f1bdb7a3, Carbon's crash): Cmd+A with the check's markers in it, an agent's
                     # check frees them, the pointer moves over the canvas: KiCad keeps running, and the selection is the same minus the markers
@@ -2223,20 +2223,19 @@ try:
         n0 = seq(); key(K_A, CMD); time.sleep(0.6); key(K_DEL)
         d_ok = bool(wait_for(lambda: any(d for c, d in edits_since(n0)), 4))
         check(d_ok, 'bs 1: Cmd+A then ⌫ deletes the selection in the embedded board editor')
-        # Cmd+Z at once after the delete (while KiCad's checks may still run), as a person would
+        # Cmd+Z at once after the delete
         n1 = seq(); key(K_Z, CMD)
         u_fast = bool(wait_for(lambda: any(c for c, d in edits_since(n1)), 4))
-        check(u_fast, 'keys: Cmd+Z right after a delete undoes it (KiCad\'s checks still running)')
+        check(u_fast, 'keys: Cmd+Z right after a delete undoes it')
         if not u_fast:
-            checks_idle(n0); n1 = seq(); key(K_Z, CMD)
+            n1 = seq(); key(K_Z, CMD)
             u_late = bool(wait_for(lambda: any(c for c, d in edits_since(n1)), 4))
-            print(f'INFO keys: Cmd+Z once the checks are done: {"undoes" if u_late else "does nothing either"}', flush=True)
-        checks_idle(n1)
+            print(f'INFO keys: Cmd+Z on retry: {"undoes" if u_late else "does nothing either"}', flush=True)
         n2 = seq(); key(K_Z, CMD | SHIFT)
         r_ok = bool(wait_for(lambda: any(d for c, d in edits_since(n2)), 4))
         check(r_ok, 'keys: Cmd+Shift+Z redoes in the embedded board editor (the delete again)')
         if r_ok:
-            checks_idle(n2); n3 = seq(); key(K_Z, CMD); wait_for(lambda: any(c for c, d in edits_since(n3)), 4); checks_idle(n3)
+            n3 = seq(); key(K_Z, CMD); wait_for(lambda: any(c for c, d in edits_since(n3)), 4)
         RES['bs_board_items_back'] = not edits_since(n0) or sum(c for c, d in edits_since(n0)) >= sum(d for c, d in edits_since(n0))
         pcbf = os.path.join(OUT, 'proj', 'ecc83-pp.kicad_pcb'); m0 = os.path.getmtime(pcbf)
         key(K_ESC); time.sleep(0.3); board_click(0.1, 0.9); time.sleep(0.4); key(1, CMD)  # Cmd+S (keycode 1 = s)

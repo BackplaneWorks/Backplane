@@ -65,8 +65,8 @@ the togglePlanView it sent in plan view was answered AS_BUSY and never ran, and 
 with the plan drawn as an overlay, so the click went to the selection tool; in a clean session batch 9 takes the click after +. What it
 found are two fork items (t1794827460-18): in plan view every gated API call is answered AS_BUSY, and board view's plan overlay looks
 like plan view. `KEMBED_PLAN_NO_TOGGLE=1` leaves out the old off/on toggle before the click.
-Between Ctrl+Z and Ctrl+Y it idles `KEMBED_UNDO_IDLE_S` seconds (10 by default, 0 leaves it out) after one agent track on the board: no
-key and no IPC read, so the hub's automatic DRC runs in KiCad while the person is on the schematic. It must have run
+Between Ctrl+Z and Ctrl+Y it idles `KEMBED_UNDO_IDLE_S` seconds (10 by default, 0 leaves it out) after an agent adds a track to the board
+and the test requests DRC through `kicad.checks.run` while the person is on the schematic. It must have run
 (`undo_idle_ran_a_drc_in_kicad`, else the idle proved nothing) and the schematic must still be KiCad's focused, shown frame with the board
 hidden (`undo_idle_stays_on_schematic`); the hub's "not followed" show requests are counted (`undo_idle_show_requests_not_followed`: 0 on
 bp.13 batch 6, which no longer sends one; on batch 5 each is the board's raise that 0decc2de6 keeps off the pane).
@@ -372,8 +372,8 @@ on the wrong side); the review-marker click.
 
 One definition for Linux, macOS and Windows: `test/kicad_embed/lib/edit_keys_table.json` (row ids, keys per platform, what counts as
 works / nothing / wrong). Real OS key events with the keyboard in the embedded PCB, then schematic, canvas; judged from KiCad's own edit
-events (ET_DOCUMENT_EDITED created/deleted), its selection, windows and the files, never pixels. Each key waits until the check KiCad runs
-after the latest edit has reported. The keys, as stock KiCad binds them:
+events (ET_DOCUMENT_EDITED created/deleted), its selection, windows and the files, never pixels. Rows that exercise checks between keys explicitly
+request each check and wait for its result. The keys, as stock KiCad binds them:
 
 | | Linux, Windows | macOS |
 |---|---|---|

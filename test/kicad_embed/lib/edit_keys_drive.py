@@ -29,26 +29,7 @@ HUBLOG = os.path.join(OUT, "hub.log")
 
 
 def x(*a):
-    if a and a[0] in ("key", "chord"):
-        quiet()
     subprocess.run([sys.executable, XINPUT, *map(str, a)], check=False, capture_output=True)
-
-
-def quiet(t=40):
-    """KiCad idle before a key: the check that follows the latest edit has reported (an ET_CHECKS_DONE after the latest ET_DOCUMENT_EDITED)
-    and no check is in progress since. A key pressed while a check runs is handled when it ends, seconds later, and its edit would be
-    taken for the next row's (the redo 'nothing' on bp.13.1 was that)."""
-    end = time.time() + t
-    while time.time() < end:
-        es = evs()
-        last_edit = max((int(e.get("seq", 0)) for e in es if e.get("type") == "ET_DOCUMENT_EDITED"), default=0)
-        done = max((int(e.get("seq", 0)) for e in es if e.get("type") == "ET_CHECKS_DONE"), default=0)
-        prog = max((int(e.get("seq", 0)) for e in es if e.get("type") == "ET_PROGRESS"), default=0)
-        if (last_edit == 0 or done > last_edit) and prog < done:
-            return True
-        time.sleep(0.2)
-    print(f"INFO quiet: KiCad still checking after {t} s", flush=True)
-    return False
 
 
 def evs():
@@ -96,7 +77,7 @@ def sums(ed):
 
 
 def checks_idle(n, t=15):
-    """KiCad's checks after an edit have reported (ET_CHECKS_DONE after n), so the next key is not taken while they run."""
+    """Wait for an explicitly started check (ET_CHECKS_DONE after n)."""
     end = time.time() + t
     while time.time() < end:
         if any(int(e.get("seq", 0)) > n and e.get("type") == "ET_CHECKS_DONE" for e in evs()):
@@ -176,8 +157,6 @@ def delete_with(rid, key):
     ed = wait_edits(n); c, d = sums(ed)
     v = "works" if d > 0 and c == 0 else ("wrong" if ed else "nothing")
     row(rid, v, f"edits {ed}")
-    if ed:
-        checks_idle(n)
     return v
 
 
@@ -186,8 +165,6 @@ def undo_row(rid="undo"):
     ed = wait_edits(n); c, d = sums(ed)
     v = "works" if c > 0 and d == 0 else ("wrong" if ed else "nothing")
     row(rid, v, f"edits {ed}")
-    if ed:
-        checks_idle(n)
     return v
 
 
@@ -196,8 +173,6 @@ def redo_row(rid, chord):
     ed = wait_edits(n); c, d = sums(ed)
     v = "works" if d > 0 and c == 0 else ("wrong" if ed else "nothing")
     row(rid, v, f"edits {ed}")
-    if ed:
-        checks_idle(n)
     return v
 
 
@@ -209,15 +184,13 @@ def shift_z_info():
     n = seq(); x("chord", "ctrl", "shift", "z"); ed = wait_edits(n)
     new = [w.get("title") or "?" for w in windows_of_kicad() if w["xid"] not in before]
     x("key", "Escape"); time.sleep(0.3); x("key", "Escape"); time.sleep(0.3)
-    if ed:
-        checks_idle(n, 15)
     what = f"edits {ed}" + (f", new windows {new}" if new else "") + (" (the PCB editor's Draw Filled Zones, ended with Escape)" if editor == "pcb" and not ed else "")
     row("redo_shift_z", "info", f"not redo on Linux (stock: Ctrl+Y; macOS: Cmd+Shift+Z): {what}")
 
 
 def restore():
     """Ctrl+Z once more to bring back what a row deleted (only used once undo has been judged works)."""
-    n = seq(); x("chord", "ctrl", "z"); wait_edits(n); checks_idle(n, 8)
+    n = seq(); x("chord", "ctrl", "z"); wait_edits(n)
 
 
 def paste_and_place(at):
@@ -226,8 +199,6 @@ def paste_and_place(at):
     ed = wait_edits(n); c, d = sums(ed)
     if not ed:  # a paste still on the pointer (a menu of KiCad's, a tool asking): Escape so the next row starts clean
         x("key", "Escape"); time.sleep(0.3)
-    else:
-        checks_idle(n)
     return ed, c, d
 
 
@@ -255,8 +226,6 @@ def table(docfile):
     focus(); select_all(); n = seq(); x("chord", "ctrl", "x")
     ed = wait_edits(n); c, d = sums(ed)
     cut = row("cut", "works" if d > 0 and c == 0 else ("wrong" if ed else "nothing"), f"edits {ed}")
-    if ed:
-        checks_idle(n)
     if cut == "works":
         focus(); ed, c, d = paste_and_place(canvas_point(0.5, 0.5))
         row("cut_paste", "works" if c > 0 and d == 0 else ("wrong" if ed else "nothing"), f"edits {ed}")
@@ -267,6 +236,7 @@ def table(docfile):
     if dv == "works":
         uv = undo_row()
         if uv == "works":
+            checked()
             if redo_row("redo", ("ctrl", "y")) == "works":
                 restore()
             shift_z_info()
@@ -296,8 +266,6 @@ def table(docfile):
 def actor_before():
     focus(); select_all(); n = seq(); x("key", "Delete")
     ed = wait_edits(n)
-    if ed:
-        checks_idle(n)
     print(f"INFO per_actor_undo: the person's delete: edits {ed}", flush=True)
     print(f"SEQ {seq()}", flush=True)
 
@@ -308,8 +276,6 @@ def actor_after(docfile, n0):
     print(f"INFO per_actor_undo: the agent's commit: edits {agent}", flush=True)
     focus(); n = seq(); x("chord", "ctrl", "z")
     ed = wait_edits(n); c, d = sums(ed)
-    if ed:
-        checks_idle(n)
     focus(); s0 = file_stamp(docfile); x("chord", "ctrl", "s")
     end = time.time() + WAIT_S + 4
     while time.time() < end and file_stamp(docfile) == s0:
@@ -348,8 +314,8 @@ def real_items():
 def run_check():
     """A check in KiCad (RunChecks: DRC or ERC) and its end (ET_CHECKS_DONE): its markers are on the canvas after."""
     n = seq()
-    subprocess.run([sys.executable, IPC, "run-checks", SOCK, editor], capture_output=True, text=True)
-    return checks_idle(n, 60)
+    result = subprocess.run([sys.executable, IPC, "run-checks", SOCK, editor], capture_output=True, text=True)
+    return result.returncode == 0 and checks_idle(n, 60)
 
 
 def agent_read(docfile):
@@ -395,8 +361,6 @@ def undo_markers(docfile):
         if tag == "delete":
             select_all(); notes.append(f"select all: {selection_count()} selected, {markers()} markers on the {editor}")
         n = seq(); x(*keys); ed = wait_edits(n)
-        if ed:
-            checks_idle(n, 15)
         c, d = sums(ed)
         if tag == "delete":
             took[0] = d
@@ -423,9 +387,10 @@ def undo_markers(docfile):
     row("undo_markers", v, "; ".join(bad) or f"the {took[0]} deleted came back whole at each undo, no dialog")
 
 
-def checked(n):
-    """Wait for the automatic check after the edits since n (ET_CHECKS_DONE newer than the last edit), as a person pausing would."""
-    quiet(40)
+def checked():
+    """Exercise redo with a real check between keys. Edits alone never request one."""
+    if not run_check():
+        raise RuntimeError("no ET_CHECKS_DONE for requested check")
 
 
 def composer_point():
@@ -439,7 +404,7 @@ def composer_point():
 
 
 def redo_after_check(via_backplane=False):
-    """The row the fork's redo fix must turn green: Ctrl+A, Delete, Ctrl+Z, the automatic check finishes, Ctrl+Y by key with no click
+    """The row the fork's redo fix must turn green: Ctrl+A, Delete, Ctrl+Z, the requested check finishes, Ctrl+Y by key with no click
     on the canvas between, the check again, Ctrl+Z. Expected (created, deleted): delete (0, N), undo (N, 0), redo (0, N), undo (N, 0).
     via_backplane: before it, the keyboard goes to Backplane (a click in its chat) and back (a click on the canvas), as a person's would."""
     rid = "redo_after_backplane" if via_backplane else "redo_after_check"
@@ -452,7 +417,7 @@ def redo_after_check(via_backplane=False):
     select_all()
     got = []
     for keys in (("key", "Delete"), ("chord", "ctrl", "z"), ("chord", "ctrl", "y"), ("chord", "ctrl", "z")):
-        n = seq(); x(*keys); got.append(sums(wait_edits(n))); checked(n)
+        n = seq(); x(*keys); got.append(sums(wait_edits(n))); checked()
     N = got[0][1]
     want = [(0, N), (N, 0), (0, N), (N, 0)]
     v = "works" if N > 0 and got == want else ("nothing" if N > 0 and got[2] == (0, 0) else "wrong")
@@ -463,7 +428,7 @@ def redo_after_check(via_backplane=False):
 
 def keys_cycles(via_backplane, cycles=10):
     """The bp.13.1 gate for the progress-reporter fix: `cycles` times Ctrl+A, Delete, Ctrl+Z, Ctrl+Y, Ctrl+Z, keys only (no click between
-    them), each key once KiCad's automatic check after the latest edit has reported; then Ctrl+A after that check selects the whole
+    them), each key once KiCad's requested check after the latest edit has reported; then Ctrl+A after that check selects the whole
     board or sheet again. via_backplane: before each cycle the keyboard goes to Backplane's composer and back by a click on the canvas.
     One click on the canvas puts the keyboard in KiCad at the start; none after. Every cycle must give (0,N) (N,0) (0,N) (N,0)."""
     rid = "redo_after_backplane" if via_backplane else "redo_after_check"
@@ -472,7 +437,7 @@ def keys_cycles(via_backplane, cycles=10):
         for _ in range(4):
             x("chord", "ctrl", "a"); time.sleep(0.6); k = selection_count(); x("key", "Escape"); time.sleep(0.3)
             if k >= want > 0: return k
-            x("click", *canvas_point(0.06, 0.92)); time.sleep(0.5); n = seq(); x("chord", "ctrl", "z"); wait_edits(n); checked(n)
+            x("click", *canvas_point(0.06, 0.92)); time.sleep(0.5); n = seq(); x("chord", "ctrl", "z"); wait_edits(n); checked()
         return k
     focus(); k0 = whole(1)
     bad, N = [], None
@@ -483,7 +448,7 @@ def keys_cycles(via_backplane, cycles=10):
         x("key", "Escape"); time.sleep(0.2); x("chord", "ctrl", "a"); time.sleep(0.6)
         got = []
         for keys in (("key", "Delete"), ("chord", "ctrl", "z"), ("chord", "ctrl", "y"), ("chord", "ctrl", "z")):
-            n = seq(); x(*keys); got.append(sums(wait_edits(n))); checked(n)
+            n = seq(); x(*keys); got.append(sums(wait_edits(n))); checked()
         N = got[0][1] if N is None else N
         want = [(0, N), (N, 0), (0, N), (N, 0)]
         x("chord", "ctrl", "a"); time.sleep(0.8); k = selection_count(); x("key", "Escape"); time.sleep(0.3)
@@ -496,13 +461,9 @@ def keys_cycles(via_backplane, cycles=10):
 
 
 def fresh_keys():
-    """A freshly opened editor, no click on it at all: once its startup check has reported, Ctrl+A selects (KiCad's selection) and
+    """A freshly opened editor, no click on it at all: once a requested check has reported, Ctrl+A selects (KiCad's selection) and
     Ctrl+C puts KiCad's items on the clipboard (xclip). The keyboard must be KiCad's canvas's without the person clicking it."""
-    end = time.time() + 120
-    while time.time() < end and not any(e.get("type") == "ET_CHECKS_DONE" for e in evs()):
-        time.sleep(0.3)
-    started = any(e.get("type") == "ET_CHECKS_DONE" for e in evs())
-    quiet(60)
+    checked()
     def clipboard():
         try:
             return subprocess.run(["xclip", "-selection", "clipboard", "-o"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5).stdout
@@ -513,8 +474,7 @@ def fresh_keys():
     x("chord", "ctrl", "c"); time.sleep(1.2)
     clip = clipboard()
     x("key", "Escape"); time.sleep(0.3)
-    why = f"startup check {'reported' if started else 'NOT seen'}"
-    row("fresh_select_all", "works" if k > 1 else "nothing", f"Ctrl+A with no click selected {k}; {why}")
+    row("fresh_select_all", "works" if k > 1 else "nothing", f"Ctrl+A after a requested check with no click selected {k}")
     has = len(clip) > 20 and ("(" in clip) and clip != before
     row("fresh_copy", "works" if has and k > 1 else "nothing", f"clipboard after Ctrl+C: {len(clip)} chars{', ' + clip[:40].replace(chr(10), ' ') if clip else ''}")
 
@@ -548,14 +508,13 @@ def xraw(*a):
 
 
 def props_typing(docfile):
-    """Typing in KiCad's Properties panel while an automatic check runs: R1's Value field, its text replaced by "A" and "B" typed while
+    """Typing in KiCad's Properties panel while a requested check runs: R1's Value field, its text replaced by "A" and "B" typed while
     the check runs (ET_PROGRESS seen, no ET_CHECKS_DONE yet), "C" after it reported, Enter; saved through the API: the saved board's R1
     must have Value "ABC" (the caret stayed in the field, every keystroke landed there) and R1 itself must still be there."""
     ipc = lambda *a: subprocess.run([sys.executable, IPC, *a], capture_output=True, text=True)
     ipc("run-action", SOCK, "common.Control.showProperties"); time.sleep(2)
     ipc("select-items", SOCK, "pcb", "R1", "0"); time.sleep(1.5)
     f = frame(); at = (f["root_x"] + 174, f["root_y"] + 422)  # R1's Value cell (Basic Properties, Fields: Reference, Value)
-    quiet(60)
     xraw("click", *at); time.sleep(0.7); xraw("click", *at); time.sleep(0.8)
     xraw("key", "End"); xraw("chord", "shift", "Home"); time.sleep(0.2)
     snap("props-1-field-open")
@@ -591,28 +550,28 @@ def props_shot():
 
 def selall_probe(docfile):
     """Does select-all die after a check, and does a click on the canvas bring it back? Ctrl+A counts (KiCad's selection): before any
-    check, after an explicit RunChecks with no click, after a click; then after an edit's automatic check with no click, after a click."""
+    check, after an explicit RunChecks with no click, after a click; then after a check requested after an edit with no click, after a click."""
     def sa(tag):
         x("chord", "ctrl", "a"); time.sleep(0.8); k = selection_count(); x("key", "Escape"); time.sleep(0.4)
         print(f"INFO selall_probe {editor} {tag}: Ctrl+A selected {k}", flush=True); return k
     focus(); sa("before any check")
     run_check(); sa("after RunChecks, no click")
     x("click", *canvas_point(0.06, 0.92)); time.sleep(0.5); sa("after a click")
-    focus(); select_all(); n = seq(); x("key", "Delete"); wait_edits(n); checked(n)
-    m = seq(); x("chord", "ctrl", "z"); u = wait_edits(m); checked(m)
+    focus(); select_all(); n = seq(); x("key", "Delete"); wait_edits(n); checked()
+    m = seq(); x("chord", "ctrl", "z"); u = wait_edits(m); checked()
     print(f"INFO selall_probe {editor} the undo after Delete and its check, no click: edits {u}", flush=True)
-    sa("after an undo and its automatic check, no click")
+    sa("after an undo and its requested check, no click")
     x("click", *canvas_point(0.06, 0.92)); time.sleep(0.5); sa("after a click")
     ok, said = agent_read(docfile); sa(f"after an agent read ({'ok' if ok else said[:60]}), no click")
 
 
 def redo_split():
-    """Which factor redo after KiCad's automatic check needs: Ctrl+Y as is, after Escape, after a click on the canvas, after an explicit
+    """What affects redo after an undo: Ctrl+Y as is, after Escape, after a click on the canvas, after an explicit
     RunChecks, after 10 s; and KiCad's Redo action. Each from a fresh delete and undo, each printed with its delete and undo."""
     for v in ("plain", "escape", "click", "explicit check", "10 s", "action"):
         focus(); select_all(); k = selection_count()
-        n = seq(); x("key", "Delete"); d = wait_edits(n); checks_idle(n, 15)
-        n = seq(); x("chord", "ctrl", "z"); u = wait_edits(n); checks_idle(n, 15)
+        n = seq(); x("key", "Delete"); d = wait_edits(n)
+        n = seq(); x("chord", "ctrl", "z"); u = wait_edits(n)
         if v == "escape": x("key", "Escape"); time.sleep(0.4)
         elif v == "click": x("click", *canvas_point(0.06, 0.92)); time.sleep(0.5)
         elif v == "explicit check": run_check()
@@ -623,7 +582,7 @@ def redo_split():
         r = wait_edits(n)
         print(f"INFO redo_split {editor} {v}: selected {k}, delete {sums(d)}, undo {sums(u)}, redo {sums(r)}", flush=True)
         if r:
-            checks_idle(n, 15); m = seq(); x("chord", "ctrl", "z"); wait_edits(m); checks_idle(m, 15)
+            m = seq(); x("chord", "ctrl", "z"); wait_edits(m)
 
 
 def redo_probe():
@@ -631,9 +590,9 @@ def redo_probe():
     with KiCad's own Redo action through the API instead of the key (is the redo list empty, or does the key not arrive?)."""
     def cycle(tag, wait_checks, how):
         focus(); select_all(); n = seq(); x("key", "Delete"); ed = wait_edits(n)
-        if wait_checks: checks_idle(n, 15)
+        if wait_checks: run_check()
         n = seq(); x("chord", "ctrl", "z"); ed = wait_edits(n)
-        if wait_checks: checks_idle(n, 15)
+        if wait_checks: run_check()
         between = [e.get("type") for e in evs() if int(e.get("seq", 0)) > n]
         n = seq()
         if how == "key":
@@ -644,7 +603,7 @@ def redo_probe():
         ed = wait_edits(n)
         print(f"INFO redo_probe {editor} {tag}: redo edits {ed}; events between the undo and the redo: {between}", flush=True)
         if ed:
-            checks_idle(n, 15); m = seq(); x("chord", "ctrl", "z"); wait_edits(m); checks_idle(m, 15)
+            m = seq(); x("chord", "ctrl", "z"); wait_edits(m)
     cycle("A at once", False, "key")
     cycle("B after the checks", True, "key")
     cycle("C after the checks, KiCad's Redo action", True, "action")
