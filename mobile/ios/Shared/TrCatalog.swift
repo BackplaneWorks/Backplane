@@ -6387,6 +6387,26 @@ gpui.streamer.summary	Mask accounts, projects, paths, addresses and keys in draf
 gpui.streamer.counts	Projects / accounts / groups	プロジェクト / アカウント / グループ	Proyectos / cuentas / grupos
 gpui.streamer.reveal	Show this view anyway	このビューを表示する	Mostrar esta vista de todos modos
 gpui.streamer.conceal	View visible · Hide again	表示中 · 再び隠す	Vista visible · Volver a ocultar
+onboard.welcome.change.folder	Change data folder	データフォルダを変更	Cambiar carpeta de datos
+onboard.rail.setup	Agents and tools	エージェントとツール	Agentes y herramientas
+onboard.rail.start	Start building	作成を開始	Empezar a diseñar
+onboard.start.create.open	Create project and open	プロジェクトを作成して開く	Crear proyecto y abrir
+onboard.start.create.start	Create and start	作成して開始	Crear e iniciar
+onboard.start.open	Start and open	開始して開く	Iniciar y abrir
+onboard.start.skip.project	Skip project	プロジェクトをスキップ	Omitir proyecto
+onboard.start.customize	Customize	カスタマイズ	Personalizar
+onboard.setup.done.managing	Done managing	管理を完了	Listo
+onboard.empty.shortcuts	Shortcuts (?)	ショートカット (?)	Atajos (?)
+onboard.empty.first.title	Start your first project	最初のプロジェクトを開始	Inicia tu primer proyecto
+onboard.empty.first.sub	Open an existing folder or create a new hardware project.	既存のフォルダを開くか、新しいハードウェアプロジェクトを作成します。	Abre una carpeta existente o crea un nuevo proyecto de hardware.
+onboard.empty.pick.title	Pick a thread or start one	スレッドを選ぶか新しく開始	Elige un hilo o inicia uno
+onboard.empty.pick.sub	Select a thread on the left, or start a new chat or project.	左からスレッドを選ぶか、新しいチャットまたはプロジェクトを開始します。	Selecciona un hilo a la izquierda, o inicia un chat o proyecto nuevo.
+onboard.starter.blinky	Create a 2-layer USB-C blinky board	2層USB-C基板を作成	Crear una placa USB-C de 2 capas con LED
+onboard.starter.review	Review this project and list next steps	このプロジェクトを確認して次の手順を整理	Revisar este proyecto y listar próximos pasos
+onboard.starter.enclosure	Model a snap-fit enclosure in SolidCraft	SolidCraftでケースを作成	Modelar una carcasa en SolidCraft
+onboard.starter.bot.help	What can you help me with?	何を手伝ってくれますか?	¿En qué me puedes ayudar?
+onboard.starter.bot.remind	Set up a daily reminder	毎日のリマインダーを設定	Configurar un recordatorio diario
+onboard.starter.bot.new	Help me start a new hardware project	新しいハードウェアプロジェクトを開始したい	Ayúdame a iniciar un nuevo proyecto de hardware
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
