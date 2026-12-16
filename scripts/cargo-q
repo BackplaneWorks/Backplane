@@ -64,10 +64,12 @@ if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
   done
   if [ "$plain" = 1 ]; then
     # Rustc also uses the jobserver for parallel code generation. A single
-    # hub harness at -j7 can still exhaust a 16 GiB worker while linking.
-    if [ -n "${BP_ON_BOAT:-}" ] && [ "${j[1]}" -gt 3 ] && [ "$(bq_mem_gb)" -lt 20 ]; then j=(-j 3); fi
-    echo "cargo-q: compiling the hub harness before the integration executable (-j ${j[1]})" >&2
-    run_cargo test "${j[@]}" "${flags[@]}" --no-run --bin backplane-hub > "$t/harness.log" 2>&1 || {
+    # hub harness at -j3 still exhausted a 16 GiB worker. Serialize its
+    # codegen there. Keep the normal job budget for the rest of the suite.
+    harness_jobs=${j[1]}
+    if [ -n "${BP_ON_BOAT:-}" ] && [ "$(bq_mem_gb)" -lt 20 ]; then harness_jobs=1; fi
+    echo "cargo-q: compiling the hub harness before the integration executable (-j $harness_jobs)" >&2
+    run_cargo test -j "$harness_jobs" "${flags[@]}" --no-run --bin backplane-hub > "$t/harness.log" 2>&1 || {
       rc=$?; cat "$t/harness.log" >&2
     }
   fi
