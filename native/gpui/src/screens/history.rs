@@ -14,6 +14,59 @@ pub const SLOW_PAGING_MS: u64 = 350;
 /// Where a row read for history remembers its page, so a fold opened in it can be read again. Not the hub's: `changed` ignores it.
 pub const PAGE_KEY: &str = "historyPage";
 
+/// Paged rows are local, separate from delta bases. Keep their raw text
+/// searchable and defer the expanded Markdown tree to visible rows.
+/// The prefix identifies where to put back a duplicate paragraph string.
+/// Ordinary arrays are still accepted from live pictures and older hubs.
+pub(crate) fn stamp(row: &mut Value, cursor: String) {
+    row[PAGE_KEY] = Value::String(cursor);
+    let Some(text) = row["text"].as_str() else { return };
+    let Some(blocks) = row["blocks"].as_array().filter(|b| !b.is_empty()) else { return };
+    let repeated = if !text.is_empty() && blocks[0]["text"] == text { 't' }
+        else if !text.is_empty() && blocks[0]["kids"][0]["text"] == text { 'k' }
+        else { 'a' };
+    let data = &mut row["blocks"];
+    match repeated {
+        't' => data[0]["text"] = Value::Null,
+        'k' => data[0]["kids"][0]["text"] = Value::Null,
+        _ => {}
+    }
+    let mut bytes = vec![repeated as u8];
+    // serde_json::Value has string keys and a Vec writer cannot fail.
+    serde_json::to_writer(&mut bytes, data).expect("serialize history blocks");
+    *data = Value::String(String::from_utf8(bytes).unwrap());
+}
+
+pub(crate) fn expanded_blocks(row: &Value) -> Option<Value> {
+    row.get(PAGE_KEY)?;
+    let packed = row["blocks"].as_str()?;
+    let mut blocks: Value = serde_json::from_str(packed.get(1..)?).ok()?;
+    match packed.as_bytes().first()? {
+        b't' => *blocks.get_mut(0)?.get_mut("text")? = row["text"].clone(),
+        b'k' => *blocks.get_mut(0)?.get_mut("kids")?.get_mut(0)?.get_mut("text")? = row["text"].clone(),
+        b'a' => {}
+        _ => return None,
+    }
+    Some(blocks)
+}
+
+pub(crate) fn begin_return<T: Clone>(read: &mut HashSet<String>, offset: Option<&T>) -> Option<T> {
+    read.clear();
+    offset.cloned()
+}
+
+/// Keep the newest page for instant paint on return. The last removed row names the
+/// first page to request again. Only discard a contiguous prefix with known cursors.
+/// The reader's row id lives separately in offsets and drives timeline_seek on return.
+pub(crate) fn release_pages(thread: &mut Value) {
+    let Some(rows) = thread.get_mut("entries").and_then(Value::as_array_mut) else { return };
+    let n = rows.iter().take_while(|r| r[PAGE_KEY].as_str().is_some_and(|s| !s.is_empty())).count();
+    if n == 0 || n == rows.len() { return }
+    let cursor = rows[n-1][PAGE_KEY].take();
+    *rows = rows.split_off(n);
+    thread["historyOlder"] = cursor;
+}
+
 /// Snapshot of the reader's exact viewport anchor before a splice or merge.
 /// Captures the top visible row's id and pixel offset plus up to 4 subsequent stable anchor rows,
 /// so even if the top row is a cut fold (`fold:7`) replaced by a merged fold (`fold:1`) on prepend,
@@ -304,6 +357,43 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     use serde_json::json;
+
+    #[test]
+    fn returning_reader_prefetches_released_cursor_and_expands_exact_blocks() {
+        for original in [json!([{"tag":"p","kids":[{"text":"hello"}]}]), json!([{"text":"hello"}]),
+                         json!([{"tag":"a","href":"u","text":"other"}])] {
+            let mut row = json!({"id":"a","text":"hello","blocks":original});
+            stamp(&mut row, "near".into());
+            assert_eq!(expanded_blocks(&row), Some(original));
+            let mut thread = json!({"entries":[row,{"id":"b"}]});
+            release_pages(&mut thread);
+            let mut read = HashSet::from([page_mark("near")]);
+            let offsets = HashMap::from([("t", ("a", 12))]);
+            let seeking = begin_return(&mut read, offsets.get("t"));
+            let cursor = thread["historyOlder"].as_str().unwrap();
+            assert_eq!(cursor, "near");
+            assert!(!read.contains(&page_mark(cursor)));
+            assert!(should_prefetch_older(1, 1, 0., 1000., seeking.is_some(), 640.));
+        }
+    }
+    #[test]
+    fn offscreen_releases_only_reloadable_pages_and_recovers_every_row() {
+        let mut thread = json!({"entries":[{"id":"a","historyPage":"older"},{"id":"b","historyPage":"near"},
+            {"id":"c","historyPage":"near"},{"id":"d"},{"id":"e"}],"historyOlder":""});
+        let before = thread.clone();
+        release_pages(&mut thread);
+        assert_eq!(thread["historyOlder"], "near");
+        let rows = thread["entries"].as_array().unwrap().clone();
+        assert_eq!(rows.len(), 2);
+        let original = before["entries"].as_array().unwrap();
+        let near = splice_changed(rows, original[1..3].to_vec()).0;
+        let all = splice_changed(near, original[..2].to_vec()).0;
+        assert_eq!(&all, original);
+        let mut unknown = json!({"entries":[{"id":"a"},{"id":"b","historyPage":"far"}]});
+        let keep = unknown.clone();
+        release_pages(&mut unknown);
+        assert_eq!(unknown, keep);
+    }
     fn rows(ids: &[&str]) -> Vec<Value> { ids.iter().map(|i| json!({"id": i, "text": i})).collect() }
     fn ids(r: &[Value]) -> Vec<&str> { r.iter().map(id).collect() }
     #[test] fn old_hub_partials_are_hidden_while_working_and_posted_rows_remain() {

@@ -5,6 +5,8 @@
 #[macro_use] mod devprof_macros; #[cfg(feature = "dev-profile")] mod devprof;
 mod art;
 mod delta;
+#[path = "../../json_budget.rs"]
+mod json_budget;
 mod hub;
 mod i18n;
 #[cfg(test)]
@@ -65,7 +67,7 @@ pub struct Backplane { pub pair:Option<screens::pair::Ui>, pub paired:bool, /** 
     tx:tokio::sync::mpsc::Sender<Command>, selected:String,
     drafts:HashMap<String,String>, started:Instant, usable:bool,
     /** a message sent via `Command::Send` and not yet answered by the hub: `(thread, text, echo_id)` */ sent_wait:Option<(String,String,Option<String>)>,
-    first_frame:bool, script_done:bool, pub timeline:ListState, pub cats:art::Cats, pub links_sent:bool, pub links_last:String, pub sidebar_open:bool, pub models_pending:bool, pub local:local::Local, pub project_page:Option<String>, pub arm_new:Option<(Instant,std::collections::HashSet<String>)>, pub echo_seq:u64, pub thread_cache:Vec<(String,Value)>, pub thread_source:&'static str, pub confirm:Option<(String,Instant)>, pub ack_pending:Option<(String,Instant)>, pub recording:Option<(String,Vec<f64>)>, pub ui_epoch:u64, pub controls:Vec<script::CtlEntry>, pub ctl_last:String, pub probes_last:String, pub last_layout:String, /** a script step that needs the window: "model" opens the model menu, "escape" closes the top popup (script.rs frame_marks) */ pub win_op:Option<&'static str>, pub wake_at:Option<Instant>, pub reconnected:bool, pub had_hello:bool, pub hub_update_timer:bool, pub app_update_timer:bool, pub hub_upd_ready:bool, pub click_info:Option<(String,String)>, pub timing:Option<hub::Timing>, pub applied_at:Option<Instant>, pub apply_ms:f64, pub render_us:u64, swatches:bool, gallery:bool, fonts:bool, theme_override:Option<bool>,  script_window:AnyWindowHandle, steps:VecDeque<Step>, pending:Option<Pending>, seq:u64, want_focus:bool, script_total:usize, screens:screens::Screens,
+    first_frame:bool, script_done:bool, pub timeline:ListState, pub cats:art::Cats, pub links_sent:bool, pub links_last:String, pub sidebar_open:bool, pub models_pending:bool, pub local:local::Local, pub project_page:Option<String>, pub arm_new:Option<(Instant,std::collections::HashSet<String>)>, pub echo_seq:u64, thread_cache:ThreadCache, pub thread_source:&'static str, pub confirm:Option<(String,Instant)>, pub ack_pending:Option<(String,Instant)>, pub recording:Option<(String,Vec<f64>)>, pub ui_epoch:u64, pub controls:Vec<script::CtlEntry>, pub ctl_last:String, pub probes_last:String, pub last_layout:String, /** a script step that needs the window: "model" opens the model menu, "escape" closes the top popup (script.rs frame_marks) */ pub win_op:Option<&'static str>, pub wake_at:Option<Instant>, pub reconnected:bool, pub had_hello:bool, pub hub_update_timer:bool, pub app_update_timer:bool, pub hub_upd_ready:bool, pub click_info:Option<(String,String)>, pub timing:Option<hub::Timing>, pub applied_at:Option<Instant>, pub apply_ms:f64, pub render_us:u64, swatches:bool, gallery:bool, fonts:bool, theme_override:Option<bool>,  script_window:AnyWindowHandle, steps:VecDeque<Step>, pending:Option<Pending>, seq:u64, want_focus:bool, script_total:usize, screens:screens::Screens,
 }
 fn pager_row(cx:&mut Context<Backplane>,id:String,pager:&Value,light:bool)->Option<AnyElement> {let c=|name:&str|theme::color(light,name);
     let mut row=div().flex().gap_2().px_3().py_1().text_size(crate::scale::tpx(11.));let mut any=false;
@@ -164,7 +166,7 @@ impl Backplane {
         // keep focused desk.look fresh without waking any UI repaint while an agent thinks silently past WINDOW_S
         {let tx_beat=tx.clone();let bg=cx.background_executor().clone();cx.background_executor().spawn(async move{loop{bg.timer(Duration::from_secs(screens::desk::BEAT_S)).await;if tx_beat.is_closed(){break}screens::desk::heartbeat(&tx_beat);}}).detach();}
         {let weak=cx.entity().downgrade();window.on_window_should_close(cx,move|_,cx|{let _=weak.update(cx,|this,_|this.close_window());std::process::exit(0)});}
-        Self{pair,paired,hubs:hubs::load(),hub_menu:false,has_hub,input,data:Value::Null,status:"Connecting…".into(),note:String::new(),error:art::assets_missing().unwrap_or_default(),tx,selected:String::new(),drafts:saved.clone(),sent_wait:None,started,usable:false,first_frame:false,script_done:false,timeline:ListState::new(0,ListAlignment::Bottom,px(screens::timeline::LIST_OVERDRAW)),cats:art::Cats::new(),links_sent:false,links_last:String::new(),sidebar_open:local.sidebar_open,models_pending:false,local,project_page:None,arm_new:None,echo_seq:0,thread_cache:Vec::new(),thread_source:"hub",confirm:None,ack_pending:None,recording:None,ui_epoch:0,controls:Vec::new(),ctl_last:String::new(),probes_last:String::new(),last_layout:String::new(),win_op:None,wake_at:None,reconnected:false,had_hello:false,hub_update_timer:false,app_update_timer:false,hub_upd_ready:false,click_info:None,timing:None,applied_at:None,apply_ms:0.0,render_us:0,swatches,gallery,fonts,theme_override:theme.as_deref().map(|t|t=="light"),script_window:window.window_handle(),steps,pending:None,seq:0,want_focus:false,script_total,screens:{let mut s=screens::Screens::new(cx,target,drafts_path,saved);s.elsewhere=elsewhere;s}}
+        Self{pair,paired,hubs:hubs::load(),hub_menu:false,has_hub,input,data:Value::Null,status:"Connecting…".into(),note:String::new(),error:art::assets_missing().unwrap_or_default(),tx,selected:String::new(),drafts:saved.clone(),sent_wait:None,started,usable:false,first_frame:false,script_done:false,timeline:ListState::new(0,ListAlignment::Bottom,px(screens::timeline::LIST_OVERDRAW)),cats:art::Cats::new(),links_sent:false,links_last:String::new(),sidebar_open:local.sidebar_open,models_pending:false,local,project_page:None,arm_new:None,echo_seq:0,thread_cache:ThreadCache::default(),thread_source:"hub",confirm:None,ack_pending:None,recording:None,ui_epoch:0,controls:Vec::new(),ctl_last:String::new(),probes_last:String::new(),last_layout:String::new(),win_op:None,wake_at:None,reconnected:false,had_hello:false,hub_update_timer:false,app_update_timer:false,hub_upd_ready:false,click_info:None,timing:None,applied_at:None,apply_ms:0.0,render_us:0,swatches,gallery,fonts,theme_override:theme.as_deref().map(|t|t=="light"),script_window:window.window_handle(),steps,pending:None,seq:0,want_focus:false,script_total,screens:{let mut s=screens::Screens::new(cx,target,drafts_path,saved);s.elsewhere=elsewhere;s}}
     }
     /// What the window's close keeps before the process exits: the drafts written (bounded, normally a few ms) and a screen recording ended.
     /// (KiCad's holders first: out of every container before the process ends, kicad_pane::release_all)
@@ -551,11 +553,11 @@ impl Backplane {
         // Stale-while-revalidate: the thread on screen goes into a small cache; a thread seen before is drawn from it at once and the hub's picture
         // replaces it; one never seen shows its title (from the sidebar row) and "Loading…". Bounded at THREAD_CACHE_CAP threads.
         let cur=string(&self.data["thread"],"id");let cur=cur.rsplit_once('|').map_or(cur.as_str(),|(_,i)|i).to_string();
-        if !cur.is_empty()&&self.data["thread"]["loading"]!=true {let t=self.data["thread"].take();self.thread_cache.retain(|(k,_)|*k!=cur);self.thread_cache.insert(0,(cur,t));self.thread_cache.truncate(THREAD_CACHE_CAP);}
-        if let Some(i)=self.thread_cache.iter().position(|(k,_)|*k==raw) {let (_,t)=self.thread_cache.remove(i);self.data["thread"]=t;self.thread_source="cache";}
+        if !cur.is_empty()&&self.data["thread"]["loading"]!=true {self.thread_cache.keep(cur,self.data["thread"].take());}
+        if let Some(t)=self.thread_cache.take(&raw) {self.data["thread"]=t;self.thread_source="cache";}
         else {let title=self.thread_title(&raw);self.data["thread"]=serde_json::json!({"id":raw,"title":title,"entries":[],"loading":true});self.thread_source="placeholder";}
         self.timeline_show(&raw);
-        self.screens.images.evict_stale(4 << 20);
+        self.screens.images.leave_thread();
         trim_allocator();
         let _=self.tx.try_send(Command::Select(id));self.want_focus=true;cx.notify();
     }
@@ -716,8 +718,35 @@ pub(crate) fn window_options(bounds: Bounds<Pixels>, title: impl Into<SharedStri
     }
 }
 
+#[derive(Default)]
+struct ThreadCache(Vec<(String, Value, usize)>);
+impl ThreadCache {
+    fn keep(&mut self, id: String, mut thread: Value) {
+        screens::history::release_pages(&mut thread);
+        self.keep_snapshot(id, thread, THREAD_CACHE_BYTES);
+    }
+
+    fn keep_snapshot(&mut self, id: String, thread: Value, budget: usize) {
+        self.0.retain(|(k, _, _)| *k != id);
+        let cost = json_budget::weight(&thread) + id.capacity();
+        if cost > budget { return; }
+        self.0.insert(0, (id, thread, cost));
+        let mut total = 0;
+        let count = self.0.iter().take(THREAD_CACHE_CAP).take_while(|(_, _, n)| {
+            total += n;
+            total <= budget
+        }).count();
+        self.0.truncate(count);
+    }
+    fn take(&mut self, id: &str) -> Option<Value> {
+        let i = self.0.iter().position(|(k, _, _)| k == id)?;
+        Some(self.0.remove(i).1)
+    }
+}
+
 /// Max retained off-screen thread snapshots for stale-while-revalidate switching.
 pub(crate) const THREAD_CACHE_CAP: usize = 4;
+const THREAD_CACHE_BYTES: usize = 1 << 20;
 
 /// Return unused glibc heap pages to the OS (no-op outside Linux glibc).
 pub(crate) fn trim_allocator() {
@@ -907,9 +936,22 @@ fn coalesce_events(events: Vec<Event>) -> Vec<Event> {
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_ID, place_in, window_options};
+    use super::{APP_ID, ThreadCache, THREAD_CACHE_BYTES, place_in, window_options};
     use gpui::{Bounds, WindowBounds, point, px, size};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn thread_cache_evicts_whole_snapshots_and_rejects_oversize_replacements() {
+        let mut cache = ThreadCache::default();
+        for i in 0..12 {
+            cache.keep(i.to_string(), serde_json::json!({"body":"x".repeat(THREAD_CACHE_BYTES/3)}));
+        }
+        assert_eq!(cache.0.len(), 2);
+        assert!(cache.take("9").is_none());
+        assert_eq!(cache.take("10").unwrap()["body"].as_str().unwrap().len(), THREAD_CACHE_BYTES/3);
+        cache.keep("11".into(), serde_json::json!({"body":"x".repeat(THREAD_CACHE_BYTES)}));
+        assert!(cache.take("11").is_none());
+    }
 
     fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
@@ -1082,3 +1124,9 @@ mod tests {
         assert!(matches!(&out[4], Event::Picture(v, _) if v["n"] == 6));
     }
 }
+
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+#[path = "../../memory_meter.rs"]
+mod memory_meter;
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+mod memory_bench;

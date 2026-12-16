@@ -777,27 +777,15 @@ pub(crate) fn with_copy(en: &mut Value) {
     let text = en["text"].as_str().unwrap_or("");
     if !text.contains('`') { return }
     let key = crate::present::thread::Blocks::key(text);
-    static COPY_CACHE: std::sync::LazyLock<Mutex<(HashMap<(usize, u64), Value>, HashMap<(usize, u64), Value>)>> = std::sync::LazyLock::new(Default::default);
-    if let Some(v) = {
-        let mut g = COPY_CACHE.lock().unwrap();
-        if let Some(v) = g.0.get(&key) { Some(v.clone()) }
-        else if let Some(v) = g.1.remove(&key) {
-            if g.0.len() >= 512 { g.1 = std::mem::take(&mut g.0); }
-            g.0.insert(key, v.clone());
-            Some(v)
-        } else { None }
-    } {
-        if !v.is_null() { en["copy"] = v; }
-        return;
-    }
-    let c = crate::md::copy::spans(text);
-    let val = if c.is_empty() { Value::Null } else { json!(c) };
-    {
-        let mut g = COPY_CACHE.lock().unwrap();
-        if g.0.len() >= 512 { g.1 = std::mem::take(&mut g.0); }
-        g.0.insert(key, val.clone());
-    }
-    if !val.is_null() { en["copy"] = val; }
+    static COPY_CACHE: std::sync::LazyLock<Mutex<crate::present::thread::Blocks>> =
+        std::sync::LazyLock::new(Default::default);
+    let hit = COPY_CACHE.lock().unwrap().get(key);
+    let spans = hit.unwrap_or_else(|| {
+        let spans = crate::md::copy::spans(text);
+        COPY_CACHE.lock().unwrap().put(key, text.len(), &spans);
+        spans
+    });
+    if !spans.is_empty() { en["copy"] = Value::Array(spans); }
 }
 /// The paths of attached images are told to the agent in the message's text (`[attachment: <path>]` lines, the ones agents/inputs.rs reads as image
 /// blocks; messages from before said `[Attached image: <path>]`, which the agent got as words only); the phone shows the pictures instead.

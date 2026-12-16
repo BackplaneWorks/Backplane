@@ -6,6 +6,7 @@
 import { AccountsPanel } from "./accounts";
 import { AddProjectDialog } from "./addproject";
 import { DEV_PROFILE, devStart } from "./dev-profile";
+import { SnapshotCache } from "./snapshot-cache";
 import { FocusView } from "./focus";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
@@ -509,9 +510,8 @@ function mountApp(): void {
   const projectHostThread = new Map<string, string>();
   const hostPaneState = new Map<string, { primary: string; secondary: string }>();
   const draftStore = new DraftStore<PendingAttachment>();
-  const THREAD_CACHE_MAX = 20;
   let shellHashes: Record<string, string> = {};
-  const threadCache = new Map<string, {
+  const threadCache = new SnapshotCache<{
     entries: EntryItem[];
     ids: string[];
     olderCursor: string | null;
@@ -521,27 +521,6 @@ function mountApp(): void {
     hashes: Record<string, string>;
     work?: Work | null;
   }>();
-  function putThreadCache(
-    id: string,
-    val: {
-      entries: EntryItem[];
-      ids: string[];
-      olderCursor: string | null;
-      review: ReviewBar | null;
-      unanswered: UnansweredNotice | null;
-      rail: RailEntry[];
-      hashes: Record<string, string>;
-      work?: Work | null;
-    },
-  ): void {
-    threadCache.delete(id);
-    threadCache.set(id, val);
-    while (threadCache.size > THREAD_CACHE_MAX) {
-      const oldest = threadCache.keys().next().value;
-      if (oldest !== undefined) threadCache.delete(oldest);
-      else break;
-    }
-  }
 
   // Project Home: the page a project's name opens (feature `projecthome`); it covers the thread and its composer until a thread is opened
   let homeProjectId = "";
@@ -2743,10 +2722,12 @@ function mountApp(): void {
     }
     if (selectedThreadId && selectedThreadId !== threadId) {
       voice.cancel();
-      const held = chat.getEntries();
+      // After a history fetch keep the exact original page for instant paint.
+      // Mixing the older cursor with that page's hashes would skip intervening rows.
+      const held = seenOlderCursors.size === 0 ? chat.getEntries() : [];
       if (held.length > 0) {
         const prev = threadCache.get(selectedThreadId);
-        putThreadCache(selectedThreadId, {
+        threadCache.set(selectedThreadId, {
           entries: held,
           ids: prev?.ids ?? held.map((e) => e.id),
           olderCursor,
@@ -2757,6 +2738,7 @@ function mountApp(): void {
           work: prev?.work ?? null,
         });
       }
+      threadCache.leave();
     }
 
     const gen = ++threadGen;
@@ -2894,7 +2876,7 @@ function mountApp(): void {
       // sent only when it differs from what this tab holds (its hash is among `hashes`)
       const work = "work" in res ? parseWork(res.work) : (cached?.work ?? null);
       outbox.ackSeen(threadId, entries);
-      putThreadCache(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes, work });
+      threadCache.set(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes, work });
       chat.setThread(th, [...entries, ...outbox.bubbleEntries(threadId, isOutboxOnline(), entries)], Boolean(olderCursor), review, unanswered);
       workStrip.set(threadId, work);
 
@@ -2951,7 +2933,7 @@ function mountApp(): void {
     const entries = res.entries ?? [];
     outbox.ackSeen(threadId, entries);
     const unanswered = res.unanswered ?? null;
-    putThreadCache(threadId, {
+    threadCache.set(threadId, {
       entries,
       ids: entries.map((e) => e.id),
       olderCursor,
@@ -3050,13 +3032,8 @@ function mountApp(): void {
       const next = res.next ?? null;
       olderCursor = next && next !== cursor && !seenOlderCursors.has(next) ? next : null;
       chat.prependEntries(res.entries ?? [], Boolean(olderCursor));
-      const curCache = threadCache.get(threadId);
-      if (curCache) {
-        const mergedEntries = chat.getEntries();
-        curCache.entries = mergedEntries;
-        curCache.ids = mergedEntries.map((e) => e.id);
-        curCache.olderCursor = olderCursor;
-      }
+      // ChatView owns the growing scrollback. Keep the original open page's
+      // hashes, ids and cursor together until the thread is left.
     } catch {
       if (gen === threadGen && selectedThreadId === threadId) {
         chat.setOlderError("Could not load earlier messages");

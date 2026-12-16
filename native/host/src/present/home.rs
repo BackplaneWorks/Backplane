@@ -66,7 +66,7 @@ pub fn detail(st: &State, id: &str, word: &str) -> String {
         st.pebble.summary(id).unwrap_or("")
     };
     let line = match word {
-        "needs" => { let a = ask_line(st, id); if a.is_empty() { next(sum.map_or("", |x| x.last_reply.as_str())) } else { a } }
+        "needs" => { let a = ask_line(st, id); if a.is_empty() { next(sum.map_or("", |x| x.last_reply.as_ref())) } else { a } }
         "running" | "monitoring" => { let s = step(get_s(&mut kbuf, "todos.")); if s.is_empty() { reply() } else { s } }
         "done" | "idle" => { let s = get_summary(); if s.trim().is_empty() { reply() } else { s.to_string() } }
         // failed, cut, interrupted, a usage hold: what it last said is why
@@ -160,7 +160,7 @@ pub fn enrich_sections_no_detail(row: &mut Value, st: Option<&State>, id: &str, 
 pub fn enrich_sections_no_detail_with_model(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, model: &str) {
     let settled = !matches!(word, "running" | "monitoring");
     let refs_val = if settled {
-        let reply = st.and_then(|s| s.ext.sum.get(id)).map_or("", |x| x.last_reply.as_str());
+        let reply = st.and_then(|s| s.ext.sum.get(id)).map_or("", |x| x.last_reply.as_ref());
         if reply.is_empty() { Value::Array(Vec::new()) } else { json!(refs(reply, origin)) }
     } else {
         Value::Array(Vec::new())
@@ -192,7 +192,7 @@ fn enrich_inner(row: &mut Value, st: Option<&State>, id: &str, word: &str, origi
     enrich_inner_with_model(row, st, id, word, origin, with_checks, None);
 }
 fn enrich_inner_with_model(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, with_checks: bool, pre_model: Option<&str>) {
-    let reply = st.and_then(|s| s.ext.sum.get(id)).map_or("", |x| x.last_reply.as_str());
+    let reply = st.and_then(|s| s.ext.sum.get(id)).map_or("", |x| x.last_reply.as_ref());
     // what a turn in flight said before it is not how this turn went: links, checks and asks are a finished (or stopped) thread's
     let settled = !matches!(word, "running" | "monitoring");
     let det = st.map_or_else(String::new, |s| detail(s, id, word));

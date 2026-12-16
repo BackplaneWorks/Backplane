@@ -3,6 +3,20 @@
 #[macro_use] #[path = "../devprof_macros.rs"] mod devprof_macros;
 #[path="../state/mod.rs"] mod state;
 #[path="../store.rs"] mod store;
+#[path="../retained.rs"] mod retained;
+// This program counts full screens and never serves keyed deltas.
+// Omit the optional row index while exercising the same packed values.
+mod delta {
+    pub fn row_keys(_: &[serde_json::Value]) -> Option<Vec<u64>> { None }
+}
+#[path="../../../json_budget.rs"] mod json_budget;
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+#[path="../../../memory_meter.rs"] mod memory_meter;
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+mod memory_bench {
+    // The standalone screen audit always uses thread-local test caches.
+    pub static SHARED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+}
 use bp_plat::plat;
 /// plat's macOS browser-peer check (plat/mod.rs `macos_browser_peer`) asks netstat through the hub's process gate, which this program
 /// does not have. It accepts no connection, so the plain command stands in; without it the macOS build of this program fails.
@@ -23,7 +37,10 @@ mod commands { pub mod clone { pub fn parse_address(_: &str) -> Option<()> { Non
 #[path="../session/patch.rs"] pub mod patch;
 #[path="../session/select.rs"] pub mod select;
 #[path="../session/pages.rs"] pub mod pages;
-mod session { pub use crate::{composer, patch, select, pages}; }
+mod session {
+    pub use crate::{composer, patch, select, pages};
+    pub fn release_hot_windows() {}
+}
 #[path="../present/tokstats.rs"] pub mod tokstats;
 #[path="../present/tz.rs"] mod tz;
 #[path="../present/keys.rs"] pub mod keys;

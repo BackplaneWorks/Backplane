@@ -108,7 +108,7 @@ pub fn hydrate_rows(store: &Store, ents: &[Ent], cut: bool) -> Result<Vec<Row>> 
         let raw = store.get_many(&lines_idx)?;
         for ((pos, e), line) in misses.into_iter().zip(raw) {
             let row = parse_row(e, &line, cut)?;
-            store.cache_row(e.seq, cut, std::sync::Arc::new(row.clone()));
+            store.cache_row(e.seq, cut, &row);
             out[pos] = Some(row);
         }
     }
@@ -1045,7 +1045,7 @@ impl Model {
         }
         let line = store.get(ent.seq as usize - 1)?;
         let row = parse_row(ent, &line, cut)?;
-        store.cache_row(ent.seq, cut, std::sync::Arc::new(row.clone()));
+        store.cache_row(ent.seq, cut, &row);
         Ok(row)
     }
 

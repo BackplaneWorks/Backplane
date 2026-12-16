@@ -2,6 +2,7 @@
 // Bottom-anchored conversation, right-aligned user bubble with Copy · Reply · time,
 // left-aligned plain assistant reply with Finished time · Copy · Reply,
 // hidden routine git/system notes, load-on-scroll pagination, asks, #1309 review bar, #1311 unanswered notice.
+import { ImageUrlCache } from "./snapshot-cache";
 import { getLocale, t, trs } from "./i18n";
 import { renderMarkdown, type MarkdownFileLink } from "./md";
 import { parseProposal, ProposalModalController } from "./proposal-modal";
@@ -610,7 +611,7 @@ export class ChatView {
   private unanswered: UnansweredNotice | null = null;
   private noProvider: NoProviderNotice | null = null;
   private btwNote: { q: string; a: string } | null = null;
-  private imageCache = new Map<string, string>();
+  private imageCache = new ImageUrlCache();
   private pinnedToBottom = true;
   private openFolds = new Set<string>();
   private planExpanded = new Set<string>();

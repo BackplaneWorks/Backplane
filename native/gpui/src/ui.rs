@@ -767,8 +767,8 @@ impl Backplane {
             }
             "assistant" => {
                 let mut col = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().flex().flex_col().gap_2();
-                match e["blocks"].as_array() {
-                    Some(blocks) if !blocks.is_empty() => { let parsed = self.screens.parsed.get(&id, text, blocks); for el in crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) { col = col.child(el); } }
+                match self.screens.parsed.row(&id, text, e) {
+                    Some(parsed) => { for el in crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) { col = col.child(el); } }
                     _ => { col = col.child(crate::screens::timeline::user_text_scoped(&reg, light, text, &[], allow_rel)); }
                 }
                 if let Some(im) = crate::screens::timeline::images(cx, light, &e["images"], &id, self.screens.attacher.target.as_ref(), &self.screens.images) { col = col.child(im); }
@@ -806,9 +806,8 @@ impl Backplane {
                     .child(left)
                     .children((!stamp.is_empty()).then(|| div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&stamp))));
                 let mut body_col = div().w_full().min_w_0().flex().flex_col().gap_2();
-                match e["blocks"].as_array() {
-                    Some(blocks) if !blocks.is_empty() => {
-                        let parsed = self.screens.parsed.get(&id, text, blocks);
+                match self.screens.parsed.row(&id, text, e) {
+                    Some(parsed) => {
                         for el in crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) { body_col = body_col.child(el); }
                     }
                     _ => { body_col = body_col.child(crate::screens::timeline::user_text_scoped(&reg, light, text, &[], allow_rel)); }
@@ -845,7 +844,7 @@ impl Backplane {
                 .child(div().size(px(6.)).flex_shrink_0().bg(c("accent"))).child(div().text_color(c("accent")).child(string(e, "label"))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string())).into_any_element(),
             // a thought (#1325): folded to its first line, opened by a click or Enter on it (screens/thought.rs), as a run of tool calls is
             _ if e["folds"] == true && !text.is_empty() => {
-                let body = match e["blocks"].as_array() { Some(b) if e["open"] == true && !b.is_empty() => { let parsed = self.screens.parsed.get(&id, text, b); crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) }
+                let body = match (e["open"] == true).then(|| self.screens.parsed.row(&id, text, e)).flatten() { Some(parsed) => { crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) }
                     _ if e["open"] == true => vec![crate::screens::timeline::user_text_scoped(&reg, light, text, &[], allow_rel)], _ => vec![] };
                 crate::screens::thought::row(&mut self.screens.parts.rows_ctl, cx, light, e, body)
             }
@@ -855,9 +854,8 @@ impl Backplane {
                 // line. The hub sends these rows only while the run is open and bounds each (present/thread.rs `detail`), and the list draws only the rows
                 // on screen, so a shut run costs its one row.
                 let tone = string(e, "tone"); let in_run = run_row(e); let whole = act_whole(&tone) || in_run;
-                let body = match e["blocks"].as_array() {
-                    Some(b) if !b.is_empty() => {
-                        let parsed = self.screens.parsed.get(&id, text, b);
+                let body = match self.screens.parsed.row(&id, text, e) {
+                    Some(parsed) => {
                         div().flex_1().min_w_0().flex().flex_col().gap_1().when(tone.contains("error") && !tone.contains("restart"), |d| d.text_color(c("bad"))).children(crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &format!("act-{id}"), &self.screens.images, self.screens.attacher.target.as_ref()))
                     }
                     _ => {
@@ -868,7 +866,7 @@ impl Backplane {
                     }
                 };
                 // a long or many-line row drawn on one line: all of it under the pointer
-                let tip = (!whole && e["blocks"].as_array().map_or(true, |b| b.is_empty()) && act_cut(text)).then(|| text.chars().take(2000).collect::<String>());
+                let tip = (!whole && e["blocks"].as_array().map_or(!e["blocks"].is_string(), Vec::is_empty) && act_cut(text)).then(|| text.chars().take(2000).collect::<String>());
                 div().id(SharedString::from(format!("e-{id}"))).w_full().flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(div().flex_shrink_0().text_color(c("faint")).child(crate::i18n::trs(&string(e, "label")))).child(body)
                     .when_some(tip, |d, t| d.tooltip(crate::keys::tip_raw(&t, "", light))).into_any_element()
             }
@@ -1458,7 +1456,9 @@ impl Render for Backplane {
         if !crate::screens::viewer::is_open(&self.data["thread"]) { self.screens.reg.borrow_mut().begin_outside(); }
         // the asks' cards are the window's own: they draw again below (or are gone)
         self.screens.reg.borrow_mut().begin_asks();
-        self.screens.images.frame();
+        if self.screens.images.frame() {
+            self.screens.images.release(window, cx);
+        }
         if self.input.read(cx).light != light { self.input.update(cx, |i, _| i.light = light); for i in self.screens.ask_inputs.values() { i.update(cx, |i, _| i.light = light); } if let Some(i) = self.screens.order_notes.input.clone() { i.update(cx, |i, _| i.light = light); } }
         // the page's Terminal press chose its thread (Backplane::page_act): the terminal opens on it now that the window is here
         if std::mem::take(&mut self.screens.projects.term_want) && !self.screens.term.open { self.term_toggle(window, cx); }

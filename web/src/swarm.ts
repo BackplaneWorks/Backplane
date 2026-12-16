@@ -3,6 +3,7 @@
 // reconciliation (so native text selection across posts is preserved across
 // updates), sticky-bottom scroll with a "Latest" jump button, member chips,
 // synthesis cards, claim file chips, and image previews.
+import { ImageUrlCache } from "./snapshot-cache";
 import { t } from "./i18n";
 import { DeleteAsk, postDeletable, withoutEntry } from "./message-delete";
 import { renderMarkdown } from "./md";
@@ -265,7 +266,7 @@ export class SwarmView {
     this.renderBoard();
   }
   private postEls = new Map<string, { sig: string; el: HTMLElement }>();
-  private imageCache = new Map<string, string>();
+  private imageCache = new ImageUrlCache();
   private pinnedToBottom = true;
   private pollTimer: number | null = null;
   private loadingGen = -1;

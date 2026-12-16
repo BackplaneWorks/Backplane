@@ -1475,8 +1475,8 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
 /// Bounded LRU (evicts oldest half instead of clear-all) so scrolling through 1,000+ entries never thrashes.
 #[derive(Default)]
 pub struct ParseCache {
-    items: std::collections::HashMap<String, (u64, u64, Rc<Vec<Block>>)>,
-    user_items: std::collections::HashMap<String, (u64, u64, Rc<Vec<UserSeg>>)>,
+    items: Parsed<Block>,
+    user_items: Parsed<UserSeg>,
     tick: u64,
 }
 pub(crate) const PARSE_KEEP: usize = 512;
@@ -1492,14 +1492,76 @@ fn user_fingerprint(text: &str, pills: &[RefChip], allow_relative: bool) -> u64 
     allow_relative.hash(&mut h);
     h.finish()
 }
-fn evict_oldest_half<V>(map: &mut std::collections::HashMap<String, (u64, u64, V)>) {
-    let mut ticks: Vec<u64> = map.values().map(|(_, t, _)| *t).collect();
-    if ticks.is_empty() { return; }
-    let mid = ticks.len() / 2;
-    let (_, &mut cut, _) = ticks.select_nth_unstable(mid);
-    map.retain(|_, (_, t, _)| *t > cut);
+const PARSE_BYTES: usize = 2 << 20;
+fn storage<T>(v: &Vec<T>) -> usize { v.capacity() * size_of::<T>() }
+fn span_bytes(s: &Span) -> usize {
+    s.text.capacity() + s.style.link.as_ref().map_or(0, |l| l.href.capacity())
+}
+fn spans(v: &Vec<Span>) -> usize { storage(v) + v.iter().map(span_bytes).sum::<usize>() }
+fn parsed_bytes(v: &Vec<Block>) -> usize {
+    let cells = |row: &Vec<Vec<Span>>| storage(row) + row.iter().map(spans).sum::<usize>();
+    storage(v) + v.iter().map(|block| match block {
+        Block::Para(s) | Block::Heading(_, s) | Block::Quote(s) => spans(s),
+        Block::List { items, .. } => storage(items) + items.iter().map(|i| spans(&i.spans) + parsed_bytes(&i.sub)).sum::<usize>(),
+        Block::Code(s, t, _) => s.capacity() + storage(t),
+        Block::Table { head, rows } => cells(head) + storage(rows) + rows.iter().map(cells).sum::<usize>(),
+        Block::Rule => 0,
+        Block::Flow(v, _) => storage(v) + v.iter().map(|i| match i {
+            Inline::Text(s) => spans(s),
+            Inline::Img(i) => i.src.capacity() + i.alt.capacity() + i.title.capacity()
+                + i.link.as_ref().map_or(0, |l| l.href.capacity())
+                + i.dark.as_ref().map_or(0, String::capacity) + i.light.as_ref().map_or(0, String::capacity),
+            Inline::Break => 0,
+        }).sum::<usize>(),
+        Block::Aligned(_, v) => parsed_bytes(v),
+        Block::Callout(name, v) => name.as_ref().map_or(0, String::capacity) + parsed_bytes(v),
+        Block::Details { summary, blocks, .. } => spans(summary) + parsed_bytes(blocks),
+        Block::Anchor(s) => s.capacity(),
+    }).sum::<usize>()
+}
+
+type Parsed<T> = std::collections::HashMap<String, (u64, u64, Rc<Vec<T>>, usize)>;
+fn remember<T>(cache: &mut Parsed<T>, id: &str, f: u64, tick: u64, value: &Rc<Vec<T>>, cost: usize) {
+    cache.remove(id);
+    let cost = cost + id.len() + 128;
+    if cost > PARSE_BYTES { return; }
+    let mut total = cost + cache.values().map(|e| e.3).sum::<usize>();
+    if cache.len() >= PARSE_KEEP || total > PARSE_BYTES {
+        let mut oldest: Vec<_> = cache.values().map(|e| (e.1, e.3)).collect();
+        oldest.sort_unstable();
+        let mut left = cache.len();
+        let mut cut = 0;
+        for (time, bytes) in oldest {
+            cut = time;
+            total -= bytes;
+            left -= 1;
+            if left <= PARSE_KEEP / 2 && total <= PARSE_BYTES { break; }
+        }
+        cache.retain(|_, entry| entry.1 > cut);
+    }
+    cache.insert(id.into(), (f, tick, value.clone(), cost));
 }
 impl ParseCache {
+    // A history page stores a compact string instead of a block array.
+    // Hash the source first. Decode on a miss only, even while scrolling.
+    pub fn row(&mut self, id: &str, text: &str, row: &Value) -> Option<Rc<Vec<Block>>> {
+        if let Some(nodes) = row["blocks"].as_array() {
+            return (!nodes.is_empty()).then(|| self.get(id, text, nodes));
+        }
+        let packed = row["blocks"].as_str()?;
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (text, packed).hash(&mut hash);
+        let f = hash.finish();
+        self.tick = self.tick.wrapping_add(1);
+        if let Some((key, tick, blocks, _)) = self.items.get_mut(id) {
+            if *key == f { *tick = self.tick; return Some(blocks.clone()); }
+        }
+        let expanded = super::history::expanded_blocks(row)?;
+        let blocks = Rc::new(md::parse(expanded.as_array()?.as_slice()));
+        remember(&mut self.items, id, f, self.tick, &blocks, parsed_bytes(&blocks));
+        Some(blocks)
+    }
     pub fn get(&mut self, id: &str, text: &str, nodes: &[Value]) -> Rc<Vec<Block>> {
         self.get_with(id, text, nodes, 0, |_| {})
     }
@@ -1507,26 +1569,29 @@ impl ParseCache {
         let f = fingerprint(text, nodes, extra);
         self.tick = self.tick.wrapping_add(1);
         let now = self.tick;
-        if let Some((g, t, b)) = self.items.get_mut(id) {
+        if let Some((g, t, b, _)) = self.items.get_mut(id) {
             if *g == f { *t = now; return b.clone(); }
         }
-        if self.items.len() >= PARSE_KEEP { evict_oldest_half(&mut self.items); }
         let mut parsed = md::parse(nodes);
         post(&mut parsed);
         let b = Rc::new(parsed);
-        self.items.insert(id.to_string(), (f, now, b.clone()));
+        remember(&mut self.items, id, f, now, &b, parsed_bytes(&b));
         b
     }
     pub fn get_user_segments(&mut self, id: &str, text: &str, pills: &[RefChip], allow_relative: bool) -> Rc<Vec<UserSeg>> {
         let f = user_fingerprint(text, pills, allow_relative);
         self.tick = self.tick.wrapping_add(1);
         let now = self.tick;
-        if let Some((g, t, segs)) = self.user_items.get_mut(id) {
+        if let Some((g, t, segs, _)) = self.user_items.get_mut(id) {
             if *g == f { *t = now; return segs.clone(); }
         }
-        if self.user_items.len() >= PARSE_KEEP { evict_oldest_half(&mut self.user_items); }
         let segs = Rc::new(md::user_segments(text, pills, allow_relative));
-        self.user_items.insert(id.to_string(), (f, now, segs.clone()));
+        let cost = storage(&segs) + segs.iter().map(|seg| match seg {
+            UserSeg::Span(v) => span_bytes(v),
+            UserSeg::Pill(p) => [&p.word, &p.kind, &p.id, &p.name, &p.state, &p.desc, &p.path]
+                .into_iter().map(String::capacity).sum::<usize>(),
+        }).sum::<usize>();
+        remember(&mut self.user_items, id, f, now, &segs, cost);
         segs
     }
 }
@@ -2910,6 +2975,18 @@ mod tests {
         let off = r.blocks[0].text.find("100.64").unwrap();
         assert_eq!(r.link_at(Pos { block: 0, off }).map(|l| l.href.as_str()), Some("http://100.64.0.10:8765"));
         assert_eq!(r.copy_span_at(Pos { block: 0, off }), None);
+    }
+
+    #[test]
+    fn cold_blocks_reuse_parsing_and_oversize_rows_do_not_stick() {
+        let mut cache = ParseCache::default();
+        let mut row = serde_json::json!({"text":"hi","blocks":[{"tag":"p","kids":[{"text":"hi"}]}]});
+        crate::screens::history::stamp(&mut row, "p".into());
+        let first = cache.row("m", "hi", &row).unwrap();
+        assert!(Rc::ptr_eq(&first, &cache.row("m", "hi", &row).unwrap()));
+        let large = Rc::new(vec![Block::Anchor("x".repeat(PARSE_BYTES))]);
+        remember(&mut cache.items, "big", 1, 1, &large, parsed_bytes(&large));
+        assert!(!cache.items.contains_key("big"));
     }
 
     #[test] fn parse_cache_lru_evicts_oldest_half_and_caches_user_segments() {

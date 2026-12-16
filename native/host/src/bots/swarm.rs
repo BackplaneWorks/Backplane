@@ -14,26 +14,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Two-generation bounded cache of parsed `RoomPosted` JSON events keyed by `(store_id, 0-based line)`.
-#[derive(Default)]
-struct SwarmEventCache {
-    new: HashMap<(u64, usize), Arc<Value>>,
-    old: HashMap<(u64, usize), Arc<Value>>,
-}
-impl SwarmEventCache {
-    const MAX: usize = 4096;
-    fn get(&mut self, key: (u64, usize)) -> Option<Arc<Value>> {
-        if let Some(v) = self.new.get(&key) { return Some(Arc::clone(v)) }
-        let v = self.old.remove(&key)?;
-        self.put(key, Arc::clone(&v));
-        Some(v)
-    }
-    fn put(&mut self, key: (u64, usize), val: Arc<Value>) {
-        if self.new.len() >= Self::MAX {
-            self.old = std::mem::take(&mut self.new);
-        }
-        self.new.insert(key, val);
-    }
-}
+type SwarmEventCache = crate::retained::Cache<(u64, usize), Arc<Value>, 512, { 512 << 10 }>;
 static SWARM_EVENT_CACHE: OnceLock<Mutex<SwarmEventCache>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -55,31 +36,13 @@ struct CachedPostRender {
 }
 
 /// Two-generation bounded cache of immutable rendered fields for swarm posts.
-#[derive(Default)]
-struct SwarmPostCache {
-    new: HashMap<PostRenderKey, Arc<CachedPostRender>>,
-    old: HashMap<PostRenderKey, Arc<CachedPostRender>>,
-}
-impl SwarmPostCache {
-    const MAX: usize = 2048;
-    fn get(&mut self, key: PostRenderKey, proj_root: &str) -> Option<Arc<CachedPostRender>> {
-        if let Some(v) = self.new.get(&key) {
-            if v.proj_root == proj_root { return Some(Arc::clone(v)) }
-        }
-        if let Some(v) = self.old.get(&key) {
-            if v.proj_root == proj_root {
-                let v = self.old.remove(&key)?;
-                self.put(key, Arc::clone(&v));
-                return Some(v);
-            }
-        }
-        None
-    }
-    fn put(&mut self, key: PostRenderKey, val: Arc<CachedPostRender>) {
-        if self.new.len() >= Self::MAX {
-            self.old = std::mem::take(&mut self.new);
-        }
-        self.new.insert(key, val);
+type SwarmPostCache = crate::retained::Cache<PostRenderKey, Arc<CachedPostRender>, 256, { 512 << 10 }>;
+impl CachedPostRender {
+    fn cost(&self) -> usize {
+        let fields = [self.copy.as_ref(), self.blocks.as_ref(), self.mimg_paths.as_ref(),
+            self.thread_images.as_ref(), self.link_files.as_ref().and_then(Option::as_ref)];
+        std::mem::size_of_val(self) + self.proj_root.capacity()
+            + fields.into_iter().flatten().map(crate::json_budget::weight).sum::<usize>()
     }
 }
 static SWARM_POST_CACHE: OnceLock<Mutex<SwarmPostCache>> = OnceLock::new();
@@ -131,7 +94,7 @@ fn render_post_fields(e: &Value, proj_root: &str, is_far_room: bool, need_link_f
 fn get_or_render_post(store_id: u64, line: usize, e: &Value, proj_root: &str, proj_hash: u64, is_far_room: bool, need_link_files: bool) -> Arc<CachedPostRender> {
     let key = PostRenderKey { store_id, line, proj_hash, is_far_room };
     let cache = SWARM_POST_CACHE.get_or_init(Default::default);
-    let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).get(key, proj_root);
+    let hit = cache.lock().unwrap_or_else(|e| e.into_inner()).get_if(key, |p| p.proj_root == proj_root);
     if let Some(hit) = hit {
         if !need_link_files || hit.link_files.is_some() {
             return hit;
@@ -147,11 +110,11 @@ fn get_or_render_post(store_id: u64, line: usize, e: &Value, proj_root: &str, pr
             thread_images: hit.thread_images.clone(),
             link_files: Some(if lf.is_empty() { None } else { Some(json!(lf)) }),
         });
-        cache.lock().unwrap_or_else(|e| e.into_inner()).put(key, Arc::clone(&upgraded));
+        cache.lock().unwrap_or_else(|e| e.into_inner()).put(key, Arc::clone(&upgraded), upgraded.cost());
         return upgraded;
     }
     let rendered = Arc::new(render_post_fields(e, proj_root, is_far_room, need_link_files));
-    cache.lock().unwrap_or_else(|e| e.into_inner()).put(key, Arc::clone(&rendered));
+    cache.lock().unwrap_or_else(|e| e.into_inner()).put(key, Arc::clone(&rendered), rendered.cost());
     rendered
 }
 
@@ -159,11 +122,11 @@ fn get_or_render_post(store_id: u64, line: usize, e: &Value, proj_root: &str, pr
 pub(crate) fn clear_swarm_post_caches() {
     if let Some(c) = SWARM_EVENT_CACHE.get() {
         let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
-        g.new.clear(); g.old.clear();
+        *g = Default::default();
     }
     if let Some(c) = SWARM_POST_CACHE.get() {
         let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
-        g.new.clear(); g.old.clear();
+        *g = Default::default();
     }
 }
 
@@ -966,20 +929,20 @@ impl Bots {
                     Ok(v) => v.into_iter().map(Some).collect(),
                     Err(_) => idxs.iter().map(|&i| self.hub.store.get(i).ok()).collect(),
                 };
-                let mut to_cache: Vec<(usize, Arc<Value>)> = Vec::with_capacity(missing_pos.len());
+                let mut to_cache: Vec<(usize, usize, Arc<Value>)> = Vec::with_capacity(missing_pos.len());
                 for ((pos, idx), raw_opt) in missing_pos.into_iter().zip(raws) {
                     if let Some(raw) = raw_opt {
                         if let Ok(e) = serde_json::from_str::<Value>(&raw) {
                             let arc = Arc::new(e);
                             resolved[pos] = Some(Arc::clone(&arc));
-                            to_cache.push((idx, arc));
+                            to_cache.push((idx, crate::json_budget::weight(&arc), arc));
                         }
                     }
                 }
                 if !to_cache.is_empty() {
                     let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
-                    for (idx, arc) in to_cache {
-                        g.put((store_id, idx), arc);
+                    for (idx, cost, arc) in to_cache {
+                        g.put((store_id, idx), arc, cost);
                     }
                 }
             }

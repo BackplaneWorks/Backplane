@@ -111,7 +111,7 @@ fn next_cache_id() -> u64 {
 pub struct InvValues {
     pub rooms: Arc<Value>,
     pub groups_to: Value,
-    pub jump: Value,
+    pub jump: crate::retained::Packed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -236,10 +236,33 @@ pub const CORE_SHOWN_KEYS: &[&str] = &[
 
 static NEXT_CORE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// Encoded fields stay independently addressable. A switch that only
+/// changes projects never needs to restore an invariant jump list.
+#[derive(Clone)]
+pub struct SidebarMap(Vec<(String, crate::retained::Packed)>);
+
+impl From<serde_json::Map<String, Value>> for SidebarMap {
+    fn from(fields: serde_json::Map<String, Value>) -> Self {
+        Self(fields.into_iter().map(|(k, v)| (k, v.into())).collect())
+    }
+}
+impl SidebarMap {
+    fn field(&self, key: &str) -> Option<&crate::retained::Packed> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+    pub fn contains_key(&self, key: &str) -> bool { self.field(key).is_some() }
+    fn get(&self, key: &str) -> Option<std::borrow::Cow<'_, Value>> {
+        self.field(key).map(crate::retained::Packed::get)
+    }
+    fn bytes(&self) -> usize {
+        self.0.iter().map(|(k, v)| k.len() + v.bytes() + 112).sum()
+    }
+}
+
 /// Immutable tier-2.5 core sidebar values shared via `Arc` between `SidebarCore` and `SnapFields`.
 pub struct CoreFields {
     pub id: u64,
-    pub fields: serde_json::Map<String, Value>,
+    pub fields: SidebarMap,
     pub first_bot_name: Option<String>,
 }
 
@@ -252,15 +275,16 @@ impl CoreFields {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         let id = NEXT_CORE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { id, fields, first_bot_name }
+        Self { id, fields: fields.into(), first_bot_name }
     }
 }
 
 /// Immutable sidebar `shown` fields shared via `Arc` between `SidebarSnap`, `Presented`, and `Conn.sent`.
 pub struct SnapFields {
+    pub(crate) charge: std::sync::OnceLock<usize>,
     pub id: u64,
     pub inv_id: u64,
-    pub fields: serde_json::Map<String, Value>,
+    pub fields: SidebarMap,
     pub core: Option<Arc<CoreFields>>,
     pub inv: Option<Arc<InvValues>>,
     pub first_bot_name: Option<String>,
@@ -281,11 +305,20 @@ impl SnapFields {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| core.as_ref().and_then(|c| c.first_bot_name.clone()));
-        Self { id, inv_id, fields, core, inv, first_bot_name }
+        Self { id, inv_id, fields: fields.into(), core, inv, first_bot_name, charge: Default::default() }
+    }
+
+    pub(crate) fn same_stream(&self, key: &str, other: &Self) -> bool {
+        fn stream<'a>(s: &'a SnapFields, key: &str) -> Option<&'a crate::retained::Packed> {
+            s.fields.field(key)
+                .or_else(|| s.core.as_ref()?.fields.field(key))
+                .or_else(|| if key == "jump" { Some(&s.inv.as_ref()?.jump) } else { None })
+        }
+        matches!((stream(self, key), stream(other, key)), (Some(a), Some(b)) if a.same_stream(b))
     }
 
     #[inline]
-    pub fn get(&self, key: &str) -> Option<&Value> {
+    pub fn get(&self, key: &str) -> Option<std::borrow::Cow<'_, Value>> {
         if let Some(v) = self.fields.get(key) {
             return Some(v);
         }
@@ -296,9 +329,9 @@ impl SnapFields {
         }
         if let Some(inv) = &self.inv {
             return match key {
-                "rooms" => Some(inv.rooms.as_ref()),
-                "groupsTo" => Some(&inv.groups_to),
-                "jump" => Some(&inv.jump),
+                "rooms" => Some(std::borrow::Cow::Borrowed(inv.rooms.as_ref())),
+                "groupsTo" => Some(std::borrow::Cow::Borrowed(&inv.groups_to)),
+                "jump" => Some(inv.jump.get()),
                 _ => None,
             };
         }
@@ -307,35 +340,21 @@ impl SnapFields {
 
     #[inline]
     pub fn contains_key(&self, key: &str) -> bool {
-        self.get(key).is_some()
+        self.fields.contains_key(key) || self.core.as_ref().is_some_and(|c| c.fields.contains_key(key))
+            || (self.inv.is_some() && INV_SHOWN_KEYS.contains(&key))
+    }
+    pub(crate) fn bytes(&self) -> usize {
+        *self.charge.get_or_init(|| self.fields.bytes() + self.core.as_ref().map_or(0, |c| c.fields.bytes())
+            + self.inv.as_ref().map_or(0, |inv| inv.jump.bytes()
+                + crate::json_budget::weight(&inv.rooms) + crate::json_budget::weight(&inv.groups_to)))
     }
 }
 
-/// Replace `Value::Null` placeholders in `shown` in-place with clones from `snap` (preserving exact `IndexMap` key order).
 pub fn hydrate_shown_in_place(shown: &mut serde_json::Map<String, Value>, snap: &SnapFields, bots_in_body: bool) {
-    for (k, v) in &snap.fields {
-        if bots_in_body && k == "bots" {
-            continue;
-        }
-        if let Some(slot) = shown.get_mut(k.as_str()) {
-            *slot = v.clone();
-        }
-    }
-    if let Some(c) = &snap.core {
-        for (k, v) in &c.fields {
-            if bots_in_body && k == "bots" {
-                continue;
-            }
-            if let Some(slot) = shown.get_mut(k.as_str()) {
-                *slot = v.clone();
-            }
-        }
-    }
-    if let Some(inv) = &snap.inv {
-        for (k, v) in [("rooms", inv.rooms.as_ref()), ("groupsTo", &inv.groups_to), ("jump", &inv.jump)] {
-            if let Some(slot) = shown.get_mut(k) {
-                *slot = v.clone();
-            }
+    for &k in SNAP_SHOWN_KEYS {
+        if bots_in_body && k == "bots" { continue; }
+        if let Some(slot) = shown.get_mut(k) {
+            if let Some(value) = snap.get(k) { *slot = value.into_owned(); }
         }
     }
     if let Some(slot) = shown.get_mut("settingsPages") {
@@ -428,7 +447,14 @@ fn patch_local_view_id(local: &Value, cached_view_id: &str, cur_view_id: &str) -
 /// Drop an owned value off the RPC hot path when a Tokio runtime is active.
 pub(crate) fn drop_off_thread<T: Send + 'static>(v: T) {
     if let Ok(h) = tokio::runtime::Handle::try_current() {
-        h.spawn_blocking(move || drop(v));
+        #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+        let pending = crate::memory_bench::Pending::new();
+        h.spawn_blocking(move || {
+            drop(v);
+            trim_when_idle();
+            #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+            drop(pending);
+        });
         return;
     }
     drop(v);
@@ -445,6 +471,7 @@ pub(crate) fn drop_arc_off_thread<T: Send + Sync + 'static>(v: Option<Arc<T>>) {
 }
 
 struct SidebarSnap {
+    bytes: usize,
     valid_from: u64,
     valid_until: u64,
     key: SidebarSnapKey,
@@ -488,8 +515,11 @@ struct HydratedProjectPageEntry {
 
 const HYDRATED_PPAGE_CAP: usize = 8;
 
-const SIDEBAR_SNAP_CAP: usize = 16;
-const SIDEBAR_CORE_CAP: usize = 16;
+// Retain the lookup keys of snapshots still held by a connection. Prefer
+// releasing an unreferenced snapshot over evicting an active client's key.
+const SIDEBAR_SNAP_CAP: usize = 96;
+const SIDEBAR_SNAP_BYTES: usize = 3 << 20;
+const SIDEBAR_CORE_CAP: usize = 8;
 
 #[derive(Clone, PartialEq, Eq)]
 struct RoomsCacheKey {
@@ -524,7 +554,14 @@ struct RecentCache {
 
 pub fn palette_pages_ref() -> &'static Value {
     static PAGES: OnceLock<Value> = OnceLock::new();
-    PAGES.get_or_init(super::settings::palette_pages)
+    PAGES.get_or_init(|| {
+        #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+        let before = crate::memory_meter::live();
+        let pages = super::settings::palette_pages();
+        #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+        eprintln!("PALETTE initialized={}", crate::memory_meter::live().saturating_sub(before));
+        pages
+    })
 }
 
 fn palette_pages_cached() -> Value {
@@ -2208,11 +2245,11 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
     let (mut shown, ns_local, out_snap, snap_bots_in_body, snap_id, inv_id, out_project_page) = if let Some(s) = cached_snap {
         let sf = &s.fields;
         let get_f = |k: &str| -> Value {
-            if defer_snap { Value::Null } else { sf.get(k).cloned().unwrap_or(Value::Null) }
+            if defer_snap { Value::Null } else { sf.get(k).map(std::borrow::Cow::into_owned).unwrap_or(Value::Null) }
         };
         let bots_in_body = defer_snap && bot_page.is_object();
         let bots_val = if !defer_snap || bots_in_body {
-            sf.get("bots").cloned().unwrap_or(Value::Null)
+            sf.get("bots").map(std::borrow::Cow::into_owned).unwrap_or(Value::Null)
         } else {
             Value::Null
         };
@@ -2438,7 +2475,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                         if zero_clone_inv { Value::Null } else { (*e.values.rooms).clone() },
                         Some(Arc::clone(&e.values.rooms)),
                         Some(e.values.groups_to.clone()),
-                        if jump_ok { Some(e.values.jump.clone()) } else { None },
+                        if jump_ok { Some(e.values.jump.get().into_owned()) } else { None },
                         if jump_ok { e.id } else { 0 },
                         if jump_ok && query.is_empty() { Some(Arc::clone(&e.values)) } else { None },
                     )
@@ -2483,10 +2520,10 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             // `legacy`, `conversationHistory`, and `olderProjects` directly from `Arc<CoreFields>`!
             let cf = &core.fields.fields;
             let get_c = |k: &str| -> Value {
-                if defer_snap { Value::Null } else { cf.get(k).cloned().unwrap_or(Value::Null) }
+                if defer_snap { Value::Null } else { cf.get(k).map(std::borrow::Cow::into_owned).unwrap_or(Value::Null) }
             };
             let bots_val = if !defer_snap || bot_page.is_object() {
-                cf.get("bots").cloned().unwrap_or(Value::Null)
+                cf.get("bots").map(std::borrow::Cow::into_owned).unwrap_or(Value::Null)
             } else {
                 Value::Null
             };
@@ -2656,7 +2693,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                           let raw = shown.as_object_mut().and_then(|sm| sm.get_mut("rooms")).map(|slot| std::mem::replace(slot, Value::Null)).unwrap_or(Value::Null);
                           Arc::new(raw)
                       });
-                      let inv_vals = Arc::new(InvValues { rooms: rooms_shared, groups_to: groups_to_val, jump: jump_val });
+                      let inv_vals = Arc::new(InvValues { rooms: rooms_shared, groups_to: groups_to_val, jump: jump_val.into() });
                       let entry = Arc::new(InvariantEntry {
                           id: new_id,
                           key: ik,
@@ -2675,7 +2712,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                       let inv_vals = Arc::new(InvValues {
                           rooms: rooms_shared,
                           groups_to: groups_to_val.clone(),
-                          jump: jump_val.clone(),
+                          jump: jump_val.clone().into(),
                       });
                       let entry = Arc::new(InvariantEntry {
                           id: new_id,
@@ -2868,6 +2905,8 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             }
             let snap_fields = Arc::new(SnapFields::from_map(new_snap_id, inv_id, fields, shared_core, shared_inv));
             let snap = Arc::new(SidebarSnap {
+                bytes: snap_fields.bytes() + crate::json_budget::weight(&ns_local)
+                    + project_page_base.as_ref().map_or(0, |(_, page)| crate::json_budget::weight(page)),
                 valid_from: now_s,
                 valid_until,
                 key: sk,
@@ -2877,21 +2916,26 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                 local: ns_local.clone(),
                 _reg_keep: Arc::clone(reg),
             });
-            let evicted = cm.lock().ok().and_then(|mut guard| {
+            let mut evicted = Vec::new();
+            if let Ok(mut guard) = cm.lock() {
                 if let Some(pos) = guard.sidebar.iter().position(|s| s.key == snap.key) {
-                    let old = guard.sidebar.remove(pos);
-                    guard.sidebar.push(snap);
-                    Some(old)
-                } else {
-                    guard.sidebar.push(snap);
-                    if guard.sidebar.len() > SIDEBAR_SNAP_CAP {
-                        Some(guard.sidebar.remove(0))
-                    } else {
-                        None
-                    }
+                    evicted.push(guard.sidebar.remove(pos));
                 }
-            });
-            drop_arc_off_thread(evicted);
+                // Keep at least the newest few even on non-deferred views.
+                // Shrink after a burst as soon as clients release their bases.
+                if snap.bytes <= SIDEBAR_SNAP_BYTES {
+                    let mut bytes = snap.bytes + guard.sidebar.iter().map(|s| s.bytes).sum::<usize>();
+                    while guard.sidebar.len() >= 4 || bytes > SIDEBAR_SNAP_BYTES {
+                        let unused = guard.sidebar.iter().position(|s| Arc::strong_count(&s.fields) == 1);
+                        let full = guard.sidebar.len() >= SIDEBAR_SNAP_CAP || bytes > SIDEBAR_SNAP_BYTES;
+                        let Some(i) = unused.or_else(|| full.then_some(0)) else { break };
+                        bytes -= guard.sidebar[i].bytes;
+                        evicted.push(guard.sidebar.remove(i));
+                    }
+                    guard.sidebar.push(snap);
+                }
+            }
+            for old in evicted { drop_arc_off_thread(Some(old)); }
             if defer_snap {
                 out_snap = Some(snap_fields);
             }
@@ -8424,12 +8468,12 @@ mod selected_thread_tests {
         let s2 = b2["shown"].as_object().unwrap();
         for (k, v1) in s1 {
             let v2 = &s2[k];
-            let r1 = p1.snap.as_deref().and_then(|sf| sf.get(k)).unwrap_or(v1);
-            let r2 = p2.snap.as_deref().and_then(|sf| sf.get(k)).unwrap_or(v2);
+            let r1 = p1.snap.as_deref().and_then(|sf| sf.get(k)).unwrap_or(std::borrow::Cow::Borrowed(v1));
+            let r2 = p2.snap.as_deref().and_then(|sf| sf.get(k)).unwrap_or(std::borrow::Cow::Borrowed(v2));
             let tk = std::time::Instant::now();
             let mut ops_len = 0;
             for _ in 0..iters_d {
-                let ops = crate::delta::diff(r1, r2).unwrap();
+                let ops = crate::delta::diff(&r1, &r2).unwrap();
                 ops_len = ops.len();
                 std::hint::black_box(ops);
             }
@@ -8447,5 +8491,56 @@ mod selected_thread_tests {
             merged_ms_sum / iters_j as f64, join_of_ms_sum / iters_j as f64, from_ms_sum / iters_j as f64,
             bd.join(", "),
         );
+    }
+}
+
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+impl Recent {
+    pub(crate) fn census(&self, meter: &crate::memory_meter::Run) {
+        let mut c = self.cache.lock().unwrap();
+        macro_rules! release {
+            ($($field:ident),+) => { $(
+                c.$field = Default::default();
+                meter.sample(concat!("without_", stringify!($field)));
+            )+ };
+        }
+        release!(hydrated_ppage, sidebar, core, invariant, rooms, chats);
+        if let Some((key, join, merged, reg)) = c.join.take() {
+            drop((key, join));
+            meter.sample("without_join");
+            drop(merged);
+            meter.sample("without_merged");
+            drop(reg);
+            meter.sample("without_reg");
+        }
+    }
+}
+
+/// One idle timer per process. A burst only increments a counter. The actual
+/// glibc walk runs on the blocking pool once updates have gone quiet.
+pub(crate) fn trim_when_idle() {
+    #[cfg(all(target_os = "linux", target_env = "gnu", not(test)))]
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CHANGES: AtomicUsize = AtomicUsize::new(0);
+        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        if CHANGES.fetch_add(1, Ordering::AcqRel) != 0 { return; }
+        handle.spawn(async {
+            loop {
+                let current = CHANGES.load(Ordering::Acquire);
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                if CHANGES.compare_exchange(current, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    tokio::task::spawn_blocking(|| {
+                        crate::session::release_hot_windows();
+                        crate::retained::release_buffers();
+                        let freed = unsafe { libc::malloc_trim(0) };
+                        if std::env::var_os("BP_TRACE_TRIM").is_some() {
+                            eprintln!("idle trim returned {freed}");
+                        }
+                    });
+                    break;
+                }
+            }
+        });
     }
 }

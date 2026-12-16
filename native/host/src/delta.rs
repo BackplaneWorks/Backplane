@@ -26,6 +26,17 @@ fn ident_ref(v: &Value) -> Option<(u8, &str)> {
     }
     None
 }
+pub(crate) fn row_keys(rows: &[Value]) -> Option<Vec<u64>> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut keys = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut h = DefaultHasher::new();
+        ident_ref(row)?.hash(&mut h);
+        keys.push(h.finish());
+    }
+    keys.sort_unstable();
+    (!keys.windows(2).any(|pair| pair[0] == pair[1])).then_some(keys)
+}
 fn same_keys(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>) -> bool { a.len() == b.len() && a.keys().zip(b.keys()).all(|(x, y)| x == y) }
 
 #[derive(Clone, Copy)]
@@ -100,7 +111,7 @@ fn resolve_snap_val<'a>(
     body_val: &'a Value,
     snap: Option<&'a crate::present::screen::SnapFields>,
     bots_in_body: bool,
-) -> &'a Value {
+) -> std::borrow::Cow<'a, Value> {
     if let Some(s) = snap {
         if !(bots_in_body && key == "bots") {
             if let Some(v) = s.get(key) {
@@ -108,10 +119,10 @@ fn resolve_snap_val<'a>(
             }
         }
         if key == "settingsPages" && body_val.is_null() {
-            return crate::present::screen::palette_pages_ref();
+            return std::borrow::Cow::Borrowed(crate::present::screen::palette_pages_ref());
         }
     }
-    body_val
+    std::borrow::Cow::Borrowed(body_val)
 }
 
 fn hydrate_tile_clone(
@@ -221,7 +232,7 @@ fn hydrate_shown_clone(
             }
         }
         let val = resolve_snap_val(k.as_str(), v, snap, bots_in_body);
-        out.insert(k.clone(), val.clone());
+        out.insert(k.clone(), val.into_owned());
     }
     Value::Object(out)
 }
@@ -446,9 +457,14 @@ fn diff_node<'a>(
                                 at.pop();
                                 continue;
                             }
+                            if !(kstr == "bots" && (sc.old_bots_in_body || sc.new_bots_in_body))
+                                && matches!((sc.old_snap, sc.new_snap), (Some(a), Some(b)) if a.same_stream(kstr, b))
+                            {
+                                continue;
+                            }
                             let rx = resolve_snap_val(kstr, x, sc.old_snap, sc.old_bots_in_body);
                             let ry = resolve_snap_val(kstr, y, sc.new_snap, sc.new_bots_in_body);
-                            if kstr != "thread" && std::ptr::eq(rx, ry) {
+                            if kstr != "thread" && std::ptr::eq(rx.as_ref(), ry.as_ref()) {
                                 continue;
                             }
                             let next_snap = if kstr == "thread" && sc.has_any_thread_defer() {
@@ -456,9 +472,15 @@ fn diff_node<'a>(
                             } else {
                                 None
                             };
-                            at.push(StepRef::Key(kstr));
-                            if !diff_node(rx, ry, at, ops, fuel, &[], next_snap) { return false }
-                            at.pop();
+                            if let (std::borrow::Cow::Borrowed(x), std::borrow::Cow::Borrowed(y)) = (&rx, &ry) {
+                                at.push(StepRef::Key(kstr));
+                                if !diff_node(x, y, at, ops, fuel, &[], next_snap) { return false }
+                                at.pop();
+                            } else {
+                                let mut nested = at.clone();
+                                nested.push(StepRef::Key(kstr));
+                                if !diff_node(&rx, &ry, &mut nested, ops, fuel, &[], next_snap) { return false }
+                            }
                             continue;
                         }
                     } else if in_thread && ka == "pickerAgents" {
@@ -483,7 +505,7 @@ fn diff_node<'a>(
                                     if oe.tail.len() == ne.tail.len()
                                         && oe.tail.iter().zip(&ne.tail).all(|(a, b)| ident_ref(a) == ident_ref(b))
                                     {
-                                        let base_len = oe.base.as_array().map_or(0, Vec::len);
+                                        let base_len = oe.base.get().as_array().map_or(0, Vec::len);
                                         at.push(StepRef::Key(ka.as_str()));
                                         for (j, (ox, ny)) in oe.tail.iter().zip(&ne.tail).enumerate() {
                                             if std::sync::Arc::ptr_eq(ox, ny) { continue; }
@@ -500,6 +522,18 @@ fn diff_node<'a>(
                                     sub_at.extend_from_slice(at);
                                     sub_at.push(StepRef::Key(ka.as_str()));
                                     if !diff_node(old_mat.as_ref(), new_mat.as_ref(), &mut sub_at, ops, fuel, &[], None) { return false }
+                                    continue;
+                                }
+                                (Some(oe), Some(ne)) if oe.tail.is_empty() && ne.tail.is_empty()
+                                    && oe.base.disjoint(&ne.base) => {
+                                    // The ordinary keyed diff emits only New specs.
+                                    // Move the decoded rows straight into those specs.
+                                    if *fuel == 0 { return false }
+                                    *fuel -= 1;
+                                    let Value::Array(rows) = ne.materialize() else { unreachable!() };
+                                    at.push(StepRef::Key(ka.as_str()));
+                                    ops.push(Op::Rebuild(materialize_path(at), rows.into_iter().map(Spec::New).collect()));
+                                    at.pop();
                                     continue;
                                 }
                                 (oe_opt, ne_opt) if oe_opt.is_some() || ne_opt.is_some() => {
@@ -929,6 +963,26 @@ mod tests {
         assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
         assert_eq!(apply(&ops_diff, &old_full), new_full_diff);
 
+        // Unrelated keyed histories can move the new rows into the same
+        // exact ops that a full decode of both sides would have produced.
+        let history = |base_id, id: &str| crate::presenter::DeferredEntries {
+            base_id,
+            base: std::sync::Arc::new(crate::retained::Packed::timeline(vec![
+                json!({"id":id, "text":"row".repeat(1024)}),
+            ])),
+            tail: Vec::new(),
+        };
+        let first = history(61, "m61");
+        let second = history(62, "m62");
+        let original = json!({"shown":{"thread":{"title":"T","entries":first.materialize()}}});
+        let target = json!({"shown":{"thread":{"title":"T2","entries":second.materialize()}}});
+        let disjoint = SnapDiffCtx {
+            old_thread_entries: Some(&first), new_thread_entries: Some(&second), ..ctx_diff
+        };
+        let ops = diff_with_snaps(&old_def, &new_def, &disjoint).unwrap();
+        assert_eq!(ops, diff(&original, &target).unwrap());
+        assert_eq!(apply(&ops, &original), target);
+
         // Same base_id with streaming tail update: O(1) base skip + tail-only diff matches full diff
         let stream1 = json!({"id":"@stream:t1","kind":"assistant","text":"chunk 1","blocks":[{"tag":"p","text":"chunk 1"}],"streaming":true});
         let stream2 = json!({"id":"@stream:t1","kind":"assistant","text":"chunk 1 + 2","blocks":[{"tag":"p","text":"chunk 1 + 2"}],"streaming":true});
@@ -1114,7 +1168,7 @@ mod tests {
         core_map.insert("legacy".into(), json!({"projects": big_rows}));
         core_map.insert("conversationHistory".into(), json!([]));
         core_map.insert("olderProjects".into(), json!({"count": 50}));
-        let core = Arc::new(CoreFields { id: 42, fields: core_map.clone(), first_bot_name: Some("Bub".into()) });
+        let core = Arc::new(CoreFields { id: 42, fields: core_map.clone().into(), first_bot_name: Some("Bub".into()) });
 
         let mut old_fields = serde_json::Map::new();
         old_fields.insert("projects".into(), json!([{"id":"p0","open":false}]));
@@ -1122,8 +1176,8 @@ mod tests {
         new_fields.insert("projects".into(), json!([{"id":"p0","open":true}]));
 
         // Distinct SnapFields.id (SidebarSnapCache MISS) sharing the exact same Arc<CoreFields> (Tier 2.5 HIT).
-        let old_snap = SnapFields { id: 101, inv_id: 7, fields: old_fields.clone(), core: Some(Arc::clone(&core)), inv: None, first_bot_name: Some("Bub".into()) };
-        let new_snap = SnapFields { id: 102, inv_id: 7, fields: new_fields.clone(), core: Some(Arc::clone(&core)), inv: None, first_bot_name: Some("Bub".into()) };
+        let old_snap = SnapFields { charge: Default::default(), id: 101, inv_id: 7, fields: old_fields.clone().into(), core: Some(Arc::clone(&core)), inv: None, first_bot_name: Some("Bub".into()) };
+        let new_snap = SnapFields { charge: Default::default(), id: 102, inv_id: 7, fields: new_fields.clone().into(), core: Some(Arc::clone(&core)), inv: None, first_bot_name: Some("Bub".into()) };
 
         let make_shown = |projects: Value, thread_title: &str, inline_core: Option<&serde_json::Map<String, Value>>, bots_override: Option<Value>| -> Value {
             let mut sm = serde_json::Map::new();
@@ -1171,7 +1225,7 @@ mod tests {
         // 3. Edge case: new_snap.fields overriding a CORE_SHOWN_KEYS key ("sections") must NOT skip it
         let mut new_fields_ov = new_fields.clone();
         new_fields_ov.insert("sections".into(), json!([{"id":"recent","kind":"threads","title":"Recent","count":0,"rows":[]}]));
-        let new_snap_ov = SnapFields { id: 103, inv_id: 7, fields: new_fields_ov.clone(), core: Some(Arc::clone(&core)), inv: None, first_bot_name: Some("Bub".into()) };
+        let new_snap_ov = SnapFields { charge: Default::default(), id: 103, inv_id: 7, fields: new_fields_ov.clone().into(), core: Some(Arc::clone(&core)), inv: None, first_bot_name: Some("Bub".into()) };
         let mut new_full_ov = new_full.clone();
         new_full_ov["shown"]["sections"] = new_fields_ov["sections"].clone();
         let ctx_ov = SnapDiffCtx { new_snap: Some(&new_snap_ov), ..ctx_core };
@@ -1268,15 +1322,15 @@ mod tests {
         let inv1 = Arc::new(InvValues {
             rooms: Arc::clone(&rooms_arc),
             groups_to: json!([]),
-            jump: json!([{"id": "p1", "label": "Proj 1"}]),
+            jump: json!([{"id": "p1", "label": "Proj 1"}]).into(),
         });
         let inv2 = Arc::new(InvValues {
             rooms: Arc::clone(&rooms_arc), // same Arc<Value> across sidebar_rev miss!
             groups_to: json!([]),
-            jump: json!([{"id": "p1", "label": "Proj 1"}, {"id": "p2", "label": "Proj 2"}]),
+            jump: json!([{"id": "p1", "label": "Proj 1"}, {"id": "p2", "label": "Proj 2"}]).into(),
         });
-        let snap1 = SnapFields { id: 1, inv_id: 10, fields: serde_json::Map::new(), core: None, inv: Some(inv1), first_bot_name: None };
-        let snap2 = SnapFields { id: 2, inv_id: 11, fields: serde_json::Map::new(), core: None, inv: Some(inv2), first_bot_name: None };
+        let snap1 = SnapFields { charge: Default::default(), id: 1, inv_id: 10, fields: serde_json::Map::new().into(), core: None, inv: Some(inv1), first_bot_name: None };
+        let snap2 = SnapFields { charge: Default::default(), id: 2, inv_id: 11, fields: serde_json::Map::new().into(), core: None, inv: Some(inv2), first_bot_name: None };
 
         let pages = crate::present::screen::palette_pages_ref().clone();
         let full1 = json!({"shown": {"rooms": (*rooms_arc).clone(), "groupsTo": [], "jump": [{"id": "p1", "label": "Proj 1"}], "settingsPages": pages}});
@@ -1301,5 +1355,16 @@ mod tests {
         let ops2 = diff_with_snaps(&def1, &full2, &ctx_to_inline).unwrap();
         assert_eq!(ops2, diff(&full1, &full2).unwrap());
         assert_eq!(apply(&ops2, &full1), full2);
+    }
+
+    #[test]
+    fn only_disjoint_keyed_timelines_skip_old_expansion() {
+        let pack = |ids: &[&str]| crate::retained::Packed::timeline(ids.iter()
+            .map(|id| serde_json::json!({"id": id, "text": "x".repeat(1500)})).collect());
+        let a = pack(&["a", "b"]);
+        assert!(a.disjoint(&pack(&["c", "d"])));
+        assert!(!a.disjoint(&pack(&["b", "c"])));
+        assert!(!a.disjoint(&pack(&["c", "c"])));
+        assert!(!a.disjoint(&pack(&[""])));
     }
 }

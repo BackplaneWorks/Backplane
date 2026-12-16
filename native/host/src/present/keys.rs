@@ -2258,3 +2258,11 @@ mod tests {
         assert_ne!(u_ep, u0);
     }
 }
+
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+pub(crate) fn census(meter: &crate::memory_meter::Run) {
+    *USAGE_CACHE.lock().unwrap() = Vec::new();
+    *PROJECT_USAGE_CACHE.lock().unwrap() = Vec::new();
+    *KID_ROLLUP_CACHE.lock().unwrap() = Vec::new();
+    meter.sample("without_usage");
+}

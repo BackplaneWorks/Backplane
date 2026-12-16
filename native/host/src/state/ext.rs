@@ -5,6 +5,73 @@ use super::json::nat_read;
 use crate::state::{link_from, State};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+/// Store adjacent UTF-8 IDs without per-message allocations. Byte lengths
+/// retain empty IDs and arbitrary separators. Checkpoints stay arrays of strings.
+#[derive(Clone, Default, Debug)]
+pub struct RecentIds {
+    text: String,
+    lengths: std::collections::VecDeque<u8>,
+    long: std::collections::VecDeque<usize>,
+}
+
+impl RecentIds {
+    fn push(&mut self, id: &str) {
+        if self.lengths.len() == 64 {
+            let prefix = match self.lengths.pop_front().unwrap() { 255 => self.long.pop_front().unwrap(), n => n as usize };
+            self.text.drain(..prefix);
+            if self.text.capacity() > 8192 && self.text.len() + id.len() < self.text.capacity()/4 {
+                self.text.shrink_to_fit();
+            }
+        }
+        // A single byte for common IDs. An escape consumes the next
+        // full-width length and preserves arbitrarily long UTF-8 names.
+        if id.len() >= 255 { self.long.push_back(id.len()); }
+        self.lengths.push_back(id.len().min(255) as u8);
+        self.text.push_str(id);
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        let mut long = self.long.iter();
+        self.lengths.iter().scan(self.text.as_str(), move |rest, &n| {
+            let len = if n == 255 { *long.next().unwrap() } else { n as usize };
+            let (id, tail) = rest.split_at(len);
+            *rest = tail;
+            Some(id)
+        })
+    }
+}
+
+impl serde::Serialize for RecentIds {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut list = s.serialize_seq(Some(self.lengths.len()))?;
+        for id in self.iter() { list.serialize_element(id)?; }
+        list.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for RecentIds {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut out = Self::default();
+        for id in Vec::<String>::deserialize(d)? { out.push(&id); }
+        Ok(out)
+    }
+}
+
+#[test]
+fn recent_ids_keep_checkpoint_order_and_utf8() {
+    let mut ids = RecentIds::default();
+    let mut expected = Vec::new();
+    for n in 0..130 {
+        let id = if n%7 == 0 { String::new() } else { format!("💬\0{n}") };
+        ids.push(&id);
+        expected.push(id);
+    }
+    let old = serde_json::to_vec(&expected[66..]).unwrap();
+    assert_eq!(serde_json::to_vec(&ids).unwrap(), old);
+    let loaded: RecentIds = serde_json::from_slice(&old).unwrap();
+    assert!(loaded.iter().eq(ids.iter()));
+}
+
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Sum {
     /// the newest `at` of any entry filed under the thread (messages, acts, links it sent)
@@ -17,8 +84,8 @@ pub struct Sum {
     pub output: String,
     pub output_at: u64,
     /// the text (first 2000 characters) of its newest own user message and assistant reply: what the summary writer reads (Sum.last)
-    pub last_user: String,
-    pub last_reply: String,
+    pub last_user: Box<str>,
+    pub last_reply: Box<str>,
     /// the newest time it sent a link message into each thread (key: the target thread)
     pub sent: HashMap<String, u64>,
     /// id of the newest message the person typed in it (Policy.person: a user message of its own that Policy.direct reads as theirs)
@@ -32,7 +99,7 @@ pub struct Sum {
     /// the first line (at most 200 characters) of its newest assistant message: what a "told" record says it was told (Told.first of Told.last)
     pub reply_line: String,
     /// the ids of its newest messages (at most 64): `Shelve.input.seen` asks whether a message was already posted to the thread
-    pub recent_msgs: std::collections::VecDeque<String>,
+    pub recent_msgs: RecentIds,
 }
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Ext {
@@ -105,19 +172,21 @@ pub fn on_post(st: &mut State, th: &str, id: &str, at: u64, msg: Option<(&str, &
     let lean = st.lean;
     let own = st.ext.sum.entry(th.to_string()).or_default();
     own.quiet = own.quiet.max(at);
-    if msg.is_some() { own.recent_msgs.push_back(id.to_string()); while own.recent_msgs.len() > 64 { own.recent_msgs.pop_front(); } }
+    if msg.is_some() {
+        own.recent_msgs.push(id);
+    }
     if from == th { let e = own.sent.entry(th.to_string()).or_insert(0); *e = (*e).max(at); }
     if let Some((role, text)) = msg {
         if role == "user" {
             own.found = true;
-            own.last_user = text.chars().take(2000).collect();
+            own.last_user = text.chars().take(2000).collect::<String>().into_boxed_str();
             if own.person.len() < 2 && !own.person.iter().any(|x| x == id) && direct(id, text) { own.person.push(id.to_string()); }
             if super::turnend::policy_direct(id, text) {
                 own.person_id = id.to_string();
                 own.last_person_seq = seq;
                 if lean { own.last_person.clear(); } else { own.last_person = text.to_string(); }
             }
-        } else if role == "assistant" { own.output = id.to_string(); own.output_at = own.output_at.max(at); own.reply_line = super::turnend::told_first(text); own.last_reply = text.chars().take(2000).collect(); }
+        } else if role == "assistant" { own.output = id.to_string(); own.output_at = own.output_at.max(at); own.reply_line = super::turnend::told_first(text); own.last_reply = text.chars().take(2000).collect::<String>().into_boxed_str(); }
     }
     if !from.is_empty() && from != th {
         let s = st.ext.sum.entry(from).or_default();
@@ -200,4 +269,12 @@ mod tests {
         assert_eq!(open_kids(&st, "z"), 1, "k1 (re-parented, unfinished) counts under z; k4 is done");
         assert_eq!(task_of_child(&st, "b"), Some(("z", false)), "child b: k1 sorts before k4");
     }
+}
+
+#[test]
+fn escaped_lengths_survive_fifo_turnover() {
+    let ids: Vec<String> = (0..130).map(|i| "é".repeat(i * 3)).collect();
+    let mut held = RecentIds::default();
+    for id in &ids { held.push(id); }
+    assert!(held.iter().eq(ids[66..].iter().map(String::as_str)));
 }

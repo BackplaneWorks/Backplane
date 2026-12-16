@@ -8,7 +8,7 @@ use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, net::TcpStream, s
 pub const MAX_BYTES: usize = 24 << 20;
 /// What the cache may hold, counted as drawn (width x height x 4: GPUI keeps each image decoded, and again in its texture atlas), and how
 /// many fetches run at once.
-pub const CACHE_BYTES: usize = 16 << 20;
+pub const CACHE_BYTES: usize = 4 << 20;
 pub const WORKERS: usize = 4;
 
 #[derive(Clone)]
@@ -295,7 +295,20 @@ impl Images {
     }
 
     /// A new frame: what is asked for from now on counts as drawn in it.
-    pub fn frame(&self) { if let Ok(mut st) = self.s.0.lock() { st.tick += 1; } }
+    pub fn frame(&self) -> bool {
+        let Ok(mut st) = self.s.0.lock() else { return false };
+        st.tick += 1;
+        !st.retired.is_empty() || !st.retired_decoded.is_empty()
+    }
+
+    /// The previous thread's last paint is no longer the current frame.
+    /// Leave the next render to retire GPUI assets even if no fetch is running.
+    pub fn leave_thread(&self) {
+        if let Ok(mut st) = self.s.0.lock() {
+            st.tick += 1;
+            st.evict(1 << 20);
+        }
+    }
     /// The image for `url` if it has arrived; the first ask queues the fetch. A failed one stays failed until `retry`.
     pub fn get(&self, t: Option<&Target>, url: &str) -> Slot { self.get_as(t, url, url) }
 
@@ -362,8 +375,8 @@ impl Images {
             drop(came);
             let Ok(mut st) = self.s.0.lock() else { return };
             let frames = painted.as_ref().map_or(1, |r| r.frame_count().max(1));
-            // what it costs once drawn: GPUI's decoded copy (BGRA, times frames for animated GIFs), whatever the file's own size
-            let bytes = img.as_ref().map_or(0, |i| decoded_bytes(i, frames));
+            // Retain both the encoded file and the decoded BGRA frames for paint.
+            let bytes = img.as_ref().map_or(0, |i| decoded_bytes(i, frames).saturating_add(i.bytes.len()));
             if st.items.contains_key(&job.key) {
                 match smaller { Some(d) => { st.shrunk.insert(job.key.clone(), d); } None => { st.shrunk.remove(&job.key); } }
                 if let Some(r) = painted {
@@ -926,6 +939,19 @@ mod tests {
         assert_eq!(im.bytes(), 4 << 20);
         assert!(im.peek("/old").is_none());
         assert!(im.peek("/cur").is_some());
+    }
+
+    #[test]
+    fn switch_retires_last_paint_even_when_workers_are_idle() {
+        let im = Images::default();
+        let dummy = Arc::new(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3, 4]));
+        im.s.0.lock().unwrap().items.insert("/last".into(), Entry {
+            slot: Slot::Ready(dummy), used: 0, bytes: 2 << 20,
+        });
+        im.leave_thread();
+        assert_eq!(im.bytes(), 0);
+        assert!(!im.loading());
+        assert!(im.frame());
     }
 
     #[test]

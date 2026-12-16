@@ -114,8 +114,8 @@ fn read_log(hub: &Hub) -> (Core, u64) {
         let cutoff = now_s - 7 * 86_400;
         for sum in core.st.ext.sum.values_mut() {
             if sum.quiet > 0 && sum.quiet < cutoff {
-                sum.last_user = String::new();
-                sum.last_reply = String::new();
+                sum.last_user = Default::default();
+                sum.last_reply = Default::default();
                 sum.recent_msgs = Default::default();
             }
         }
@@ -194,6 +194,7 @@ async fn boot_task(policy: Arc<Policy>, hub: Arc<Hub>, _folding: crate::guard::F
         }
     }
     crate::startup::mark("policy state booted");
+    crate::present::screen::trim_when_idle();
     if !derived.is_empty() && !policy.passive() { let _ = hub.commit_many(&derived).await; }
 }
 
@@ -357,5 +358,12 @@ mod tests {
         assert_eq!(state_checkpoint_lines(&store), Some(3));
         assert!(!refresh_state(&store, 2), "now up to date");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+impl Policies {
+    pub(crate) fn census(&self, meter: &crate::memory_meter::Run) {
+        self.policy.census(meter);
     }
 }

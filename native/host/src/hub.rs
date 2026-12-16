@@ -66,8 +66,10 @@ struct SettingCache {
     bytes: usize,
 }
 impl SettingCache {
+    // A settings batch can walk more than 4,096 small room.seen keys.
+    // Preserve their hot neighbors and limit payload bytes independently.
     const MAX_ENTRIES: usize = 8192;
-    const MAX_BYTES: usize = 16 << 20;
+    const MAX_BYTES: usize = 512 << 10;
     const MAX_VAL_BYTES: usize = 64 * 1024;
     fn get(&mut self, key: &str, seq: u32) -> Option<String> {
         if let Some((cseq, cval)) = self.new.get(key) {
@@ -154,6 +156,17 @@ static NEXT_CLIENT: AtomicU64 = AtomicU64::new(if cfg!(test) { 1 << 20 } else { 
 /// are `Value::Null` placeholders whose actual immutable values live in `snap` without per-request deep clones.
 pub struct SentBody {
     pub token: String,
+    pub picture: Picture,
+}
+
+pub enum Picture {
+    Current(Box<SentPicture>),
+    // Small, fully accounted private shell. Shared fields are already packed.
+    Shell(Box<SentPicture>, usize),
+    Previous(Box<crate::session::Archive>),
+}
+
+pub struct SentPicture {
     pub body: Value,
     pub snap: Option<Arc<crate::present::screen::SnapFields>>,
     pub snap_bots_in_body: bool,
@@ -706,7 +719,7 @@ impl Hub {
     pub fn is_attached(&self, client: u64) -> bool { lock_or_recover(&self.outboxes).contains_key(&client) }
     /// Threads currently shown on any attached, focused client within `alerts::WINDOW_S`.
     pub fn viewed_threads(&self, now: u64) -> std::collections::HashSet<String> { crate::settings::alerts::viewed(&self.desks.live(self), now) }
-    pub fn detach(&self, client: u64) { crate::settings::accounts_hub::revoke_client(client); crate::settings::signin_remote::forget(client); lock_or_recover(&self.outboxes).remove(&client); lock_or_recover(&FAR_READS).retain(|(c, _), _| *c != client); self.desks.forget(client); if let Some(p) = self.pairing.get() { p.forget(client) } crate::session::forget(client); crate::files::kicad::watch::client_gone(client); if let (Some(r), Some(h)) = (self.far_router.get(), self.me.get().and_then(|w| w.upgrade())) { r.client_gone(&h, client); } }
+    pub fn detach(&self, client: u64) { crate::present::screen::trim_when_idle(); crate::settings::accounts_hub::revoke_client(client); crate::settings::signin_remote::forget(client); lock_or_recover(&self.outboxes).remove(&client); lock_or_recover(&FAR_READS).retain(|(c, _), _| *c != client); self.desks.forget(client); if let Some(p) = self.pairing.get() { p.forget(client) } crate::session::forget(client); crate::files::kicad::watch::client_gone(client); if let (Some(r), Some(h)) = (self.far_router.get(), self.me.get().and_then(|w| w.upgrade())) { r.client_gone(&h, client); } }
     /// Installs the pairing registry and the /auth routes (net lane). Call it BEFORE the listener accepts: until then, devices-v1.json read once at start
     /// decides and no /auth route exists. Afterwards the registry decides every request.
     pub fn set_pairing(&self, p: Arc<dyn Pairing>, r: Arc<dyn AuthRoute>) { self.auth.set_pairing(p.clone()); let _ = self.pairing.set(p); let _ = self.auth_route.set(r); }
@@ -1793,5 +1806,13 @@ mod write_tests {
         eprintln!(
             "HUB_HOTPATH_BENCH: 10k_rpc+http={dispatch_ms:.2}ms 5k_live_delta={stream_ms:.2}ms 10k_push_all_empty={push_empty_ms:.2}ms"
         );
+    }
+}
+
+#[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+impl Hub {
+    pub(crate) fn census(&self, meter: &crate::memory_meter::Run) {
+        *self.setting_cache.lock().unwrap() = Default::default();
+        meter.sample("without_settings");
     }
 }
