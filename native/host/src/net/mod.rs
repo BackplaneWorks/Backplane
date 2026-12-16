@@ -48,6 +48,8 @@ pub mod registry;
 pub mod peerrpc;
 pub mod peerver;
 pub mod peerws;
+#[cfg(test)]
+mod wire_budget;
 pub mod peerhttp;
 pub mod peering;
 pub mod peers;

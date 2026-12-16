@@ -1,0 +1,392 @@
+//! Fixed application-wire replays. Both directions, HTTP/1.1 upgrade and masks included.
+//! No wall clock, user logs, live agents or network. See docs/wire-budget.md.
+use super::{far::Item, farprefetch::*, feed, peerver, peerws::*, sign};
+use crate::{cbor, hub::Hub, wire};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tokio_tungstenite::tungstenite::{
+    client::IntoClientRequest,
+    handshake::{
+        client::generate_request,
+        server::{create_response, write_response},
+    },
+    protocol::frame::{
+        coding::{Data, OpCode},
+        Frame as WsFrame,
+    },
+};
+const HOST: &str = "192.0.2.42:3787";
+const VERSION: &str = "0.17.1";
+const COMMIT: &str = "0391ecf8c8a34b1e31bbe2f238e8234ef1d24e67";
+const START: u64 = 1789000000;
+
+#[derive(Default)]
+struct Meter {
+    http: usize,
+    headers: usize,
+    payload: usize,
+    count: usize,
+}
+
+impl Meter {
+    fn bytes(&self) -> usize {
+        self.http + self.headers + self.payload
+    }
+    fn upgrade(&mut self) {
+        let mut req = format!("ws://{HOST}/far/ws").into_client_request().unwrap();
+        for (k, v) in [
+            ("X-Backplane-Peer", "p1234567890abcdef".to_owned()),
+            ("X-Backplane-Timestamp", START.to_string()),
+            (
+                "X-Backplane-Signature",
+                sign::header(&"00".repeat(32), START, ""),
+            ),
+        ] {
+            req.headers_mut().insert(k, v.parse().unwrap());
+        }
+        let mut reply = Vec::new();
+        write_response(&mut reply, &create_response(&req).unwrap()).unwrap();
+        self.http += generate_request(req).unwrap().0.len() + reply.len();
+    }
+    fn probe(&mut self) {
+        let body = cbor::encode(&json!({"backplane":VERSION,"busy":0,"commit":COMMIT}));
+        self.http += format!("GET /hello HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n")
+            .len()
+            + wire::response("200 OK", "application/cbor", "", &body).len();
+    }
+    fn frame(&mut self, client: bool, mut f: WsFrame) {
+        if client {
+            f.header_mut().mask = Some([1, 2, 3, 4])
+        }
+        let n = f.payload().len();
+        let mut wire = Vec::new();
+        f.format(&mut wire).unwrap();
+        self.headers += wire.len() - n;
+        self.payload += n;
+        self.count += 1;
+    }
+    fn binary(&mut self, client: bool, b: Vec<u8>) {
+        self.frame(
+            client,
+            WsFrame::message(b, OpCode::Data(Data::Binary), true),
+        );
+    }
+    fn ping(&mut self) {
+        for c in [true, false] {
+            self.frame(c, WsFrame::ping(vec![]));
+            self.frame(!c, WsFrame::pong(vec![]));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Trace {
+    meter: Meter,
+    id: u64,
+    seconds: u64,
+}
+impl Trace {
+    fn connect(&mut self) {
+        self.meter.upgrade();
+        for client in [true, false] {
+            self.meter.binary(client,encode_json(&json!({
+                "k":"hello","version":VERSION,"commit":COMMIT,"features":peerver::PEER_FEATURES,
+                "proto":{"min":1,"max":2},"log":{"read":crate::update::log_level::LOG_READ_MAX,"write":crate::update::log_level::LOG_WRITE_DEFAULT},
+                "reclaim_epoch":0,"holds_uber":client,"models":""
+            })));
+        }
+        self.meter.ping();
+    }
+    fn send(&mut self, client: bool, b: Vec<u8>) {
+        assert!(decode_frame(&b).is_some());
+        self.meter.binary(client, b);
+    }
+    fn rpc(&mut self, client: bool, m: &str, p: Value, answer: Value) {
+        self.id += 1;
+        let body =
+            json!({"n":format!("{}.{}",START+self.seconds,self.id),"id":0,"m":m,"p":p}).to_string();
+        self.send(
+            client,
+            encode_json(&json!({"k":"req","id":self.id,"path":"/far/rpc","body":body})),
+        );
+        self.send(
+            !client,
+            encode_json(&json!({"k":"rep","id":self.id,"code":200,"body":answer.to_string()})),
+        );
+    }
+    fn page(&mut self, client: bool, ep: &str, since: u64, events: Vec<Value>) {
+        let to = since + events.len() as u64;
+        let items = events
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| Item {
+                n: since + i as u64 + 1,
+                c: Hub::wire_item(&v.to_string()).unwrap(),
+            })
+            .collect();
+        self.send(
+            client,
+            encode_delta(&DeltaFrame {
+                flags: 0,
+                since_seq: since,
+                to_seq: to,
+                epoch: ep.into(),
+                items,
+            }),
+        );
+        self.send(!client, encode_delta_ack(to, ep));
+    }
+}
+
+fn epoch() -> String {
+    feed::epoch_of("project", 1, 1)
+}
+fn cold(t: &mut Trace) {
+    t.connect();
+    let mut ev = vec![];
+    let mut index = feed::Index::default();
+    for p in 0..96 {
+        let project = format!("p{p:04}");
+        let title = format!(
+            "{} controller rev {}",
+            ["Servo", "Display", "Thermal", "Panel", "Power", "USB"][p % 6],
+            p / 6
+        );
+        let at = START + p as u64 * 600;
+        ev.push(json!({"$":"ProjectCreated","id":project,"title":title,"root":format!("/work/{project}"),"at":at}));
+        for i in 0..6 {
+            let thread = format!("t{:08x}", p * 6 + i);
+            ev.push(json!({"$":"ThreadCreated","id":thread,"project":project,"title":(["Pin assignments","Review layout","BOM audit","Route USB","Update firmware","Build report"][i]),"env":"local","branch":"","worktree":"","provider":"codex","model":"","at":at+i as u64}));
+            ev.push(json!({"$":"MessagePosted","thread":thread,"msg":format!("m{p:04}-{i}"),"role":"user","text":format!("Check the {} for {} and report any problems.",["connectors","clearances","stock","pair length","version","test run"][i],title),"at":at+i as u64}));
+            ev.push(json!({"$":"ThreadSettled","id":thread,"at":at+i as u64+30}));
+        }
+    }
+    for (i, e) in ev.iter().enumerate() {
+        index.fold(i as u32 + 1, e);
+    }
+    assert_eq!(index.shared_after(0).len(), ev.len());
+    assert!(serde_json::to_vec(&ev).unwrap().len() < DELTA_BATCH_CHARS);
+    t.send(true, encode_delta_req(0, ""));
+    t.page(false, &epoch(), 0, ev);
+    t.send(false, encode_delta_req(0, ""));
+    t.page(true, "", 0, vec![]);
+}
+
+fn idle(t: &mut Trace) {
+    // Ten minutes on an established link. Both ends run bots/ubsync.rs and mesh_watch.
+    let mut entries =
+        json!({"ui.lang":{"value":"en","at":START},"ui.theme":{"value":"dark","at":START}});
+    for i in 0..32 {
+        entries[format!("sidebar.pin.p{i:04}")] = json!({"value":"1","at":START+i});
+    }
+    assert_eq!(super::settings_sync::parse_entries(&entries).len(), 34);
+    let projects=(0..96).map(|i|json!({"id":format!("p{i:04}"),"name":format!("Controller {i}"),"folder":format!("/work/p{i:04}"),"origin":format!("example.org/team/p{i:04}"),"key":format!("git:example.org/team/p{i:04}")})).collect::<Vec<_>>();
+    let threads=(0..576).map(|i|json!({"key":format!("git:example.org/team/p{:04}",i/6),"id":format!("t{i:08x}"),"title":format!("Check J{i}"),"status":"settled","activity":START+i,"pinned":false})).collect::<Vec<_>>();
+    for sec in 1..=600 {
+        t.seconds = sec;
+        if sec % 25 == 0 {
+            t.meter.ping()
+        }
+        for c in [false, true] {
+            if sec % 120 == 0 {
+                t.meter.probe()
+            }
+            let (me, other) = if c {
+                ("m0123456789abcdef", "mfedcba9876543210")
+            } else {
+                ("mfedcba9876543210", "m0123456789abcdef")
+            };
+            if sec % 15 == 0 {
+                let vv = json!({"m0123456789abcdef":481,"mfedcba9876543210":176});
+                t.rpc(c,"uber.sync",json!({"uid":"u0123456789","vv":vv,"ops":[],"mid":me}),json!({"t":"reply","ok":true,"result":{"uid":"u0123456789","vv":vv,"ops":[],"more":false,"mid":other}}));
+                t.rpc(
+                    c,
+                    "settings.sync",
+                    json!({"entries":entries}),
+                    json!({"t":"reply","ok":true,"result":{"entries":entries}}),
+                );
+            }
+            if sec % 60 == 0 {
+                t.rpc(c,"mcp.call",json!({"tool":"machine_list","from":"machine_list","args":{}}),json!({"ok":true,"body":{"version":VERSION,"commit":COMMIT,"features":peerver::PEER_FEATURES,"projects":projects,"models":""}}));
+            }
+            if sec == 600 {
+                t.rpc(c,"registry.put",json!({"rows":{"machine":me,"seen":START+sec,"projects":projects,"threads":threads}}),json!({"ok":true}));
+                t.rpc(
+                    c,
+                    "peer.address",
+                    json!({"url":format!("http://{HOST}")}),
+                    json!({"ok":true}),
+                );
+            }
+            if sec % 30 == 0 {
+                t.rpc(c,"bots.hello",json!({}),json!({"mid":other,"name":"desk","machines":[{"mid":me,"name":"lab","url":"http://192.0.2.1:3787"}],"server":false}));
+            }
+        }
+    }
+}
+const WORDS:&str="I checked the board against the schematic and found an issue with the USB connector. The data pair passes under the shield near pin four. I will move the pair to the top layer and verify the clearance with the design rules. The new path leaves room for the test points. The build also includes the updated driver and an example for the display.";
+fn active(t: &mut Trace) {
+    let mut head = 1824;
+    let ep = epoch();
+    for pass in 0..4 {
+        let mut messages = vec![];
+        for i in 0..8 {
+            messages.push(format!("Review {pass} for connector J{i}. {WORDS}"));
+        }
+        let tokens: Vec<_> = messages
+            .iter()
+            .map(|s| s.split_inclusive(' ').collect::<Vec<_>>())
+            .collect();
+        for n in 0..tokens[0].len() {
+            for (i, words) in tokens.iter().enumerate() {
+                let th = format!("t{i:08x}");
+                t.send(
+                    false,
+                    encode_json(&json!({"k":"live","thread":th,"text":words[n]})),
+                );
+                if n % 16 == 0 {
+                    t.page(false,&ep,head,vec![json!({"$":"ActivityLogged","thread":th,"act":format!("a{head}"),"tone":"info","kind":"tools","summary":format!("Read boards/p{i}/layout.json, lines {}–{}",n+1,n+16),"at":START+head})]);
+                    head += 1;
+                }
+            }
+        }
+        for (i, text) in messages.iter().enumerate() {
+            let th = format!("t{i:08x}");
+            t.send(false, encode_json(&json!({"k":"live_end","thread":th})));
+            t.page(false,&ep,head,vec![json!({"$":"MessagePosted","thread":th,"msg":format!("m{head}"),"role":"assistant","text":text,"at":START+head})]);
+            head += 1;
+        }
+    }
+}
+fn reads(t: &mut Trace) {
+    let mut log = String::new();
+    for i in 0..32 {
+        log.push_str(&format!("assistant: J{i} on sheet {}. {WORDS}\n", i / 4));
+    }
+    let plane = (0..64)
+        .map(|i| format!("t{i:08x} Project {} • Review connector J{i}\n", i % 12))
+        .collect::<String>();
+    for i in 0..24 {
+        t.seconds = i * 30;
+        for (tool, args, text) in [
+            (
+                "thread_read",
+                json!({"thread":"t00000001","limit":50}),
+                &log,
+            ),
+            ("plane_read", json!({"idle":true}), &plane),
+        ] {
+            t.rpc(
+                true,
+                "mcp.call",
+                json!({"tool":tool,"from":"t00000002","args":args}),
+                json!({"ok":true,"body":{"text":text}}),
+            );
+        }
+        let post = format!("Verified connector J{i}. Waiting for the layout update.");
+        t.rpc(true,"bots.room_post",json!({"room":"r012345","msg":format!("m{i}"),"from":"tester","text":post,"hop":0,"at":START+i}),json!({"ok":true}));
+        log.push_str(&format!("tester: {post}\n"));
+    }
+}
+fn transfer(t: &mut Trace) {
+    let board = include_bytes!("../../../../test/files/fixtures/plot/ecc83-pp.kicad_pcb");
+    let image = include_bytes!("../../../../assets/icon/backplane-512.png");
+    for bytes in [board.as_slice(), image.as_slice()] {
+        let sha: [u8; 32] = Sha256::digest(bytes).into();
+        if bytes.len() > 32 << 10 {
+            t.rpc(
+                true,
+                "stage.has",
+                json!({"sha256":hex::encode(sha)}),
+                json!({"ok":true,"result":{"have":false}}),
+            );
+        }
+        t.id += 1;
+        t.send(true, encode_blob(t.id, sha, 0, bytes.len() as u64, bytes));
+        t.send(false,encode_json(&json!({"k":"rep","id":t.id,"code":200,"body":json!({"ok":true,"result":{"at":bytes.len(),"done":true}}).to_string()})));
+    }
+    t.id += 1;
+    t.send(true,encode_blob_rpc(BLOB_RPC_REQ,t.id,&json!({"m":"files.get","p":{"thread":"t00000001","path":"board.kicad_pcb","at":0,"len":4<<20}}),&[]));
+    t.send(
+        false,
+        encode_blob_rpc(
+            BLOB_RPC_REP,
+            t.id,
+            &json!({"ok":true,"size":board.len(),"etag":format!("\"{:x}-{:x}\"",board.len(),START*1_000_000_000),"at":0}),
+            board,
+        ),
+    );
+    t.connect();
+    t.send(true, encode_delta_req(1824, &epoch()));
+    t.page(false,&epoch(),1824,(0..12).map(|i|json!({"$":"ThreadRenamed","id":format!("t{i:08x}"),"title":format!("Review J{i}"),"at":START+i})).collect());
+    t.send(false, encode_delta_req(0, ""));
+    t.page(true, "", 0, vec![]);
+}
+fn clients(t: &mut Trace) {
+    // Established view=1 GPUI frames and data=1 JSON mobile/web. Feed both real deflaters in order.
+    let mut view = wire::z::Deflater::new();
+    let mut phone = wire::z::Deflater::new();
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../../test/fixtures/delta_frames.json")).unwrap();
+    for (i, f) in fixture["frames"].as_array().unwrap().iter().enumerate() {
+        let reply = json!({"t":"reply","id":i,"ok":true,"result":f["delta"]});
+        t.meter.binary(false, view.frame(&cbor::encode(&reply)));
+    }
+    for i in 0..32 {
+        let req = json!({"id":i,"m":"thread.open","p":{"thread":format!("t{i:08x}")}});
+        t.meter.frame(
+            true,
+            WsFrame::message(req.to_string().into_bytes(), OpCode::Data(Data::Text), true),
+        );
+        let entries=(0..10).map(|j|json!({"id":format!("m{i}-{j}"),"role":"assistant","text":format!("J{j}. {WORDS}"),"at":START+i*10+j})).collect::<Vec<_>>();
+        let reply =
+            json!({"t":"reply","id":i,"ok":true,"result":{"sub":i,"entries":entries,"h":i*10}});
+        t.meter
+            .binary(false, phone.frame(reply.to_string().as_bytes()));
+    }
+}
+fn fallback(t: &mut Trace) {
+    // A signed /far/log request from curl 8.18.0, on an HTTP-only link.
+    let body = json!({"since":0,"epoch":""}).to_string();
+    let headers = super::botnet::headers(
+        "p1234567890abcdef",
+        START,
+        &sign::header(&"00".repeat(32), START, &body),
+    )
+    .replace('\n', "\r\n");
+    let request=format!("POST /far/log HTTP/1.1\r\nHost: {HOST}\r\nUser-Agent: curl/8.18.0\r\nAccept: */*\r\n{headers}Content-Length: {}\r\n\r\n{body}",body.len());
+    let items=(1..=96).map(|i|json!({"n":i,"c":{"$":"ProjectCreated","id":format!("p{i:04}"),"title":format!("Controller {i}"),"root":format!("/work/p{i:04}"),"at":START+i}})).collect::<Vec<_>>();
+    let answer =
+        json!({"since":0,"catalog":[],"epoch":epoch(),"head":96,"items":items,"more":false})
+            .to_string();
+    let response = wire::response_for("200 OK", "application/json", "", answer.as_bytes());
+    t.meter.http += request.len() + response.len();
+}
+#[test]
+fn replay_wire_bytes() {
+    let cases: [(&str, fn(&mut Trace)); 7] = [
+        ("cold", cold),
+        ("idle", idle),
+        ("active", active),
+        ("reads", reads),
+        ("transfer", transfer),
+        ("clients", clients),
+        ("http", fallback),
+    ];
+    let mut total = 0;
+    for (name, workload) in cases {
+        let mut t = Trace::default();
+        workload(&mut t);
+        let m = t.meter;
+        total += m.bytes();
+        println!(
+            "{name}: {} frames {} http {} headers {} payload {} total",
+            m.count,
+            m.http,
+            m.headers,
+            m.payload,
+            m.bytes()
+        );
+    }
+    println!("total {total}");
+}
