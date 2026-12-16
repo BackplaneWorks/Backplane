@@ -10,8 +10,15 @@ bq_slots() { [ -n "${BUILD_SLOTS:-}" ] && { echo "$BUILD_SLOTS"; return; }
   local avail c n; avail=$(bq_mem_gb)
   if [ "$avail" -lt 20 ]; then echo 1; return; fi
   c=$(( $(nproc) / 10 )); n=$c; [ "$n" -lt 1 ] && n=1; [ "$n" -gt 2 ] && n=2; echo "$n"; }
-# a build goes to a Boat only when every local slot is taken AND (it has already waited BQ_OFFLOAD_AFTER seconds, default 420, or free memory is under BQ_LOW_GB, default 8)
-bq_offload_now() { [ "$1" -ge "${BQ_OFFLOAD_AFTER:-420}" ] || [ "$(bq_mem_gb)" -lt "${BQ_LOW_GB:-8}" ]; }
+# When the main builder is running, keep the last auto-sized slot for it.
+# Verify the pidfile like main-build.sh so a stale PID never costs a slot.
+bq_main_running() {
+  local p f=${GPUI_DEV_DIR:-$HOME/.backplane-gpui-dev}/.main-build.pid
+  [ -r "$f" ] && read -r p < "$f" && [[ "$p" =~ ^[1-9][0-9]*$ ]] &&
+    [ -r "/proc/$p/cmdline" ] && grep -azEq '(^|/)main-build[.]sh$' "/proc/$p/cmdline" 2>/dev/null
+}
+# Overflow can use Boat immediately when a local slot is reserved for main.
+bq_offload_now() { [ "$1" -ge "${BQ_OFFLOAD_AFTER:-${2:-420}}" ] || [ "$(bq_mem_gb)" -lt "${BQ_LOW_GB:-8}" ]; }
 # cargo -j for one build holding a slot: about 2 GB a job from this slot's share of what is free (every slot may fill at once: each sizing itself from all the free memory
 # is how three builds asked for 60 GB on a 62 GB machine, Nov 12), a share of the cores, capped at 12 (BQ_MAX_JOBS), at least 1.
 # Main takes one of these same slots (below). Its reservation is not an extra build.
@@ -80,11 +87,11 @@ bq_start() { [ -r "/proc/$1/stat" ] && sed 's/^.*) //' "/proc/$1/stat" | cut -d'
 bq_line() { local d=$1 pre=${2:-line} f p st r; for f in "$d"/"$pre".*; do [ -e "$f" ] || continue; r=${f##*/"$pre".}; p=$(printf '%s' "$r" | cut -d. -f2); st=$(printf '%s' "$r" | cut -d. -f3)
   { kill -0 "$p" 2>/dev/null && [ "$(bq_start "$p")" = "$st" ]; } || { rm -f "$f"; continue; }; echo "$f"; done | sort; }
 bq_slot_busy() { [ -e "$1" ] && ! flock -n "$1" true 2>/dev/null; }
-bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n sn busy mslot rc waited=0 tick=0 tk= said=-60 pl qpre=line; shift; mkdir -p "$d"; bq_scope
+bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n sn busy mslot rc waited=0 tick=0 tk= said=-60 pl qpre=line offload_after; shift; mkdir -p "$d"; bq_scope
   [ -z "${BQ_MAIN:-}" ] && [ "$(bq_slots)" = 0 ] && qpre=boatline
   local run=("$@")
   # BQ_FAIR: a newcomer joins its queue at once when someone already waits in it, rather than taking a slot/box from under them
-  if [ -n "${BQ_FAIR:-}" ] && [ -n "$(bq_line "$d" "$qpre")" ]; then waited=1; [ -n "$cb" ] && "$cb" "$(bq_slots)"; tk=$d/$qpre.$(date +%s%N).$$.$(bq_start $$); : > "$tk"; trap 'rm -f "$tk"' EXIT; fi
+  if [ -n "${BQ_FAIR:-}" ] && [ -n "$(bq_line "$d" "$qpre")" ]; then waited=1; [ -n "$cb" ] && "$cb" "$(bq_slots)"; tk=$d/$qpre.$(date +%s%N).$$.$(bq_start $$); : > "$tk"; trap "$(printf 'rm -f -- %q' "$tk")" EXIT; fi
   while :; do n=$(bq_slots)
     if [ -n "$tk" ]; then                                   # in the line: only its head tries
       [ -e "$tk" ] || : > "$tk"
@@ -105,7 +112,8 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
         while :; do
           n=$(bq_slots)
           [ "$n" -le 0 ] && break
-          for ((i = 0; i < n; i++)); do
+          # Prefer the reserved slot so a lane can still acquire slot.0.
+          for ((i = n - 1; i >= 0; i--)); do
             exec 9>"$d/slot.$i"
             if flock -n 9; then mslot=$i; break; fi
             exec 9>&-
@@ -128,18 +136,21 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
       fi
       exec 8>&-
     fi
-    sn=$n
+    sn=$n; offload_after=420
+    if [ "$n" -gt 1 ] && [ -z "${BUILD_SLOTS:-}${BQ_MAIN:-}${BP_ON_BOAT:-}" ] && bq_main_running; then
+      sn=$((n - 1)); offload_after=0
+    fi
     if [ -z "${BQ_MAIN:-}" ] && bq_slot_busy "$d/slot.main"; then
       busy=0; for ((i = 0; i < n; i++)); do bq_slot_busy "$d/slot.$i" && busy=$((busy + 1)); done
       [ "$busy" -ge $((n - 1)) ] && sn=0
     fi
     for ((i = 0; i < sn; i++)); do flock -n -E 200 -o "$d/slot.$i" ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}"; rc=$?; [ "$rc" -ne 200 ] && { [ -z "$tk" ] || rm -f "$tk"; return "$rc"; }; done
-    # every slot is taken: with BQ_OFFLOAD=1, and only once the wait is long or memory is low (bq_offload_now), the same command runs on a Boat box (scripts/lib-boat.sh;
+    # every lane slot is taken: with BQ_OFFLOAD=1 and bq_offload_now, the same command runs on a Boat box (scripts/lib-boat.sh;
     # the command sees BP_BOAT_IDX and does the run there). 98 = no box could be used (it said why): keep waiting locally. 200 = the boxes are busy too: look again every few seconds.
-    if [ -n "${BQ_OFFLOAD:-}" ] && [ -z "${BQ_MAIN:-}" ] && [ $((tick % 5)) = 0 ] && bq_offload_now "$tick" && bo_ready; then
+    if [ -n "${BQ_OFFLOAD:-}" ] && [ -z "${BQ_MAIN:-}" ] && [ $((tick % 5)) = 0 ] && bq_offload_now "$tick" "$offload_after" && bo_ready; then
       [ -z "$tk" ] || rm -f "$tk"; bo_try "$@"; rc=$?; case "$rc" in 98|200) [ -z "$tk" ] || : > "$tk";; *) return "$rc";; esac; fi
     if [ "$waited" = 0 ]; then waited=1; [ -n "$cb" ] && "$cb" "$n"
-      [ -z "${BQ_FAIR:-}" ] || { tk=$d/$qpre.$(date +%s%N).$$.$(bq_start $$); : > "$tk"; trap 'rm -f "$tk"' EXIT; }; fi
+      [ -z "${BQ_FAIR:-}" ] || { tk=$d/$qpre.$(date +%s%N).$$.$(bq_start $$); : > "$tk"; trap "$(printf 'rm -f -- %q' "$tk")" EXIT; }; fi
     # BQ_WAIT_MAX (seconds; the merge gate sets it): a wait that long ends with a line instead of waiting for good
     if [ -n "${BQ_WAIT_MAX:-}" ] && [ "$tick" -ge "$BQ_WAIT_MAX" ]; then [ -z "$tk" ] || rm -f "$tk"; echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s ($n here$([ -n "${BQ_OFFLOAD:-}" ] && echo ', and no Boat box free' || echo ', Boat not usable for this command')): giving up" >&2; return 75; fi
     tick=$((tick + 1)); sleep 1; done; }
