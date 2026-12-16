@@ -8,6 +8,7 @@
 #   P1 control: with the pointer over the composer the keys land in it
 #   P2 with the pointer over the pane they land in the composer too (else: which window got them, and whether KiCad opened something)
 #   P3 a click in the pane (KiCad's keys), a click in the composer and at once a key over the pane, RACE (20) times: all in the composer
+#   P4 i3 workspace away and back, with the pointer over the editor, and a rapid switch away from KiCad
 #   P4 another X window focused and back: Backplane inactive then active, keys over the pane in the composer
 #   P6 a dead key (us intl) and a letter over the pane compose in the composer   P5 the wheel over the pane still zooms KiCad (no click)
 set -uo pipefail
@@ -24,10 +25,14 @@ start_xvfb_and_wm
 export BACKPLANE_KICAD_DEBUG=1 BACKPLANE_GPUI_BLINK_MS=0
 start_hub
 CASE=${CASE:-b}
-if [ "$CASE" = a ]; then OPEN='{"select":0},{"press":"rail:Board"},{"kicad":{"attach":"board","why":"auto"}}'
+KIND=PCB
+if [ "$CASE" = sch ]; then
+  KIND=SCH
+  OPEN='{"select":0},{"wait":1500},{"click":"rail:Schematic"},{"wait":1500},{"click":"ui:Edit"}'
+elif [ "$CASE" = a ]; then OPEN='{"select":0},{"press":"rail:Board"},{"kicad":{"attach":"board","why":"auto"}}'
 else OPEN='{"select":0},{"wait":1500},{"click":"rail:Board"},{"wait":1500},{"click":"ui:Edit"}'; fi
 cat >"$OUT/script.json" <<JSON
-[$OPEN,{"kicad":{"wait_painted":120000,"kind":"PCB","tag":"up"}},{"wait":3000},{"kicad":{"report":true,"tag":"ready"}},{"mark":"ready"},
+[$OPEN,{"kicad":{"wait_painted":120000,"kind":"$KIND","tag":"up"}},{"wait":3000},{"kicad":{"report":true,"tag":"ready"}},{"mark":"ready"},
  {"wait":${COMPOSER_READ_MS:-90000}},{"read":"composer"},{"mark":"done"},{"wait":600000}]
 JSON
 # a UTF-8 locale for the client, as a person has (its compose table: P6)
@@ -86,6 +91,20 @@ W0=$(kicad_wins)
 [ "${KEYS_OVER_PANE:-1}" = 1 ] && type_word pan; sleep 1.0
 say "after typing over the pane"
 W1=$(kicad_wins)
+
+# Only this test's private i3. With the pointer over KiCad, i3 can send the
+# top-level FocusOut(Virtual) followed by FocusIn(Pointer) on the way out.
+if [ "${KEMBED_WM:-i3}" = i3 ] && [ -S "$OUT/i3.sock" ]; then
+  i3-msg -s "$OUT/i3.sock" 'workspace 2' >/dev/null
+  sleep 0.7
+  say "i3 workspace 2"
+  check "P4 the hidden workspace stays inactive" "$(grep '"window_active":' "$OUT/client.log" | tail -1 | grep -q ':false' && echo 1 || echo 0)"
+  i3-msg -s "$OUT/i3.sock" 'workspace 1' >/dev/null
+  sleep 0.7
+  say "i3 workspace 1"
+  check "P4 the workspace is active on return" "$(grep '"window_active":' "$OUT/client.log" | tail -1 | grep -q ':true' && echo 1 || echo 0)"
+  type_word ws
+fi
 
 # P3 (the race a click opens): KiCad given the keys by a click in the pane, then a click in the composer and at once the pointer back over
 # the pane and a key: RACE times, each "r" must reach the composer
@@ -208,6 +227,9 @@ echo "INFO composer: $TEXT; named windows on screen before/after typing over the
 grep -o '"kicad_ev":"[^"]*"\|"kicad_keys_flip":{"to":[a-z]*' "$OUT/client.log" | tail -5 | sed 's/^/INFO client: /'
 check "P1 control: with the pointer over the composer the keys land in it" "$(echo "$TEXT" | grep -q ctl && echo 1 || echo 0)" "$TEXT"
 check "P2 with the pointer over the pane (no click) the keys land in the composer too" "$(echo "$TEXT" | grep -q "ctlpan" && echo 1 || echo 0)" "$TEXT; windows $W0 -> $W1"
+if [ "${KEMBED_WM:-i3}" = i3 ] && [ -S "$OUT/i3.sock" ]; then
+  check "P4 typing after workspace return reaches chat without a click" "$(echo "$TEXT" | grep -q panws && echo 1 || echo 0)" "$TEXT"
+fi
 RS=$(python3 -c 'import json,sys; t=json.loads(sys.argv[1]) or ""; print(t.count("r"))' "$TEXT")
 check "P3 the race: a click back into Backplane and a key at once over the pane, $RACE times: every key in the composer" "$([ "$RS" -ge "$RACE" ] && echo 1 || echo 0)" "$RS of $RACE"
 check "P4 another window focused and back: keys over the pane land in the composer" "$(echo "$TEXT" | grep -q "back" && echo 1 || echo 0)" "$TEXT"

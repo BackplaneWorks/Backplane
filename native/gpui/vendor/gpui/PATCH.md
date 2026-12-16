@@ -18,7 +18,8 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
   Browser tab and SolidCraft pane place native child windows over their panes and hide or clip them against overlays (`viewers/cef_page.rs`, `viewers/solidcraft_pane.rs`).
 - `src/platform/linux/x11/window.rs`: `X11Window` gives its window id as a raw window handle (upstream: `unimplemented!()`), the parent of Chromium's window.
 - `src/platform/linux/x11/client.rs`: a `FocusOut` with detail `Inferior` (the keyboard went to a child window of ours: the Browser tab's Chromium, or the
-  window's key proxy below) leaves the window active.
+  window's key proxy below) leaves the window active. A `FocusIn` with detail `Pointer` activates it only in X's `PointerRoot` mode. Otherwise,
+  switching i3 workspaces with the pointer over the window can undo the preceding `FocusOut(Virtual)` while the keyboard is elsewhere.
 - `src/platform/linux/x11/client.rs`: each window gets a key proxy (`key_proxy`: an InputOnly 1x1 child outside the window, selecting only key events, named in the
   window's `_BACKPLANE_KEY_PROXY` property), and a key it reads is the window's own (`from_key_proxy`). With the X focus on the window itself, core X gives a key
   to the window under the pointer when that is inside it, so a native child (the embedded KiCad pane) took keys typed with the pointer resting over it; the client
