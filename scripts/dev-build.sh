@@ -42,7 +42,7 @@ start=$(date +%s); PH=$(mktemp "$DEV/.phase.XXXX"); echo "hub" > "$PH"; LOG=$(mk
 status() { printf '{"phase":"%s","text":"%s","done":%s,"total":%s}\n' "$1" "$2" "${3:-0}" "${4:-0}" > "$ST.$$" && mv -f "$ST.$$" "$ST"; }
 # every 2 s: the phase, the seconds, the bar; it is also what keeps the file fresh while one crate compiles for a minute
 # the phase: the one being built here, or, on a Boat box, the last one its build said (lines "bp-phase: NAME" in the log)
-phase() { if [ -n "$BX" ]; then local p; p=$(tail -c 30000 "$LOG" 2>/dev/null | sed -n 's/^bp-phase: //p' | tail -1); cat "$PH" > /dev/null; echo "${p:-$(cat "$PH" 2>/dev/null)}"; else cat "$PH" 2>/dev/null; fi; }
+phase() { if [ -n "$BX" ] && [ "$(cat "$PH" 2>/dev/null)" = boat ]; then local p; p=$(tail -c 30000 "$LOG" 2>/dev/null | sed -n 's/^bp-phase: //p' | tail -1); cat "$PH" > /dev/null; echo "${p:-$(cat "$PH" 2>/dev/null)}"; else cat "$PH" 2>/dev/null; fi; }
 ticker() { while :; do e=$(( $(date +%s) - start )); d=$e; [ "$d" -gt $((est*95/100)) ] && d=$((est*95/100)); left=$((est-e)); [ "$left" -lt 0 ] && left=0
   [ -n "${BP_REMOTE_CORE:-}" ] && { p=$(cat "$PH" 2>/dev/null); [ "$p" = "${lastp:-}" ] || { echo "bp-phase: $p" >&2; lastp=$p; }; }   # on a Boat box: the phase goes to the caller on stderr
   eta=; [ "$left" -gt 0 ] && eta=", about ${left}s to go"
@@ -140,11 +140,18 @@ boat_core() {
   grep -E '^(gate: |build: |time: (compiling tests|testing) )' "$LOG"
   if [ "$GATE" = 1 ] && [ "${ok:-0}" = 1 ] && [ "$(gate_clean_head)" = "$GATE_HEAD" ] && grep -Fxq "gate-compiler: $GATE_COMPILER" "$LOG"; then for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] || { g=$(grep "^gate: $k tests" "$LOG" | tail -1); case "$g" in *" 0 failed"*) gok_put "$k" "${KEY[$k]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "$g (on Boat bp-build-$BX)";; esac; }; done; fi
   f=$(sed -n 's/^bp-features: //p' "$LOG" 2>/dev/null | tail -1); [ -z "$f" ] || FEATURES=$f   # (what the box ended up building the window with)
-  mark "copying"; PULL=$(mktemp -d "$DEV/.pull.XXXX")
-  bo_pull "$BOXID" "$BJOB" /home/user/target "$PULL" >> "$LOG" 2>&1 || { rm -rf "$PULL"; fail "copy from the box"; }
-  cpart() { mkdir -p "$2/$PROFILE"; cp -f "$PULL/$1/$PROFILE/$3" "$2/$PROFILE/"; }
+  mark "copying"; PULL=$(mktemp -d "$DEV/.pull.XXXX") || fail "create download directory"
+  # The previous executables are a read-only basis for rsync. Reconstruct
+  # into a separate directory and verify the complete files before installing.
+  local basis=$PULL/basis
+  mkdir -p "$basis"
+  ln -sr "$HT" "$basis/native-host"; ln -sr "$GT" "$basis/native-gpui"
+  ln -sr "$VT" "$basis/native-voice"; ln -sr "$UT" "$basis/native-guard"
+  bo_pull "$BOXID" "$BJOB" /home/user/target "$PULL/files" "$basis" >> "$LOG" 2>&1 || { rm -rf "$PULL"; fail "copy from the box"; }
+  # Cargo hard-links these names into deps/. Never overwrite those inodes.
+  cpart() { mkdir -p "$2/$PROFILE" && cp --remove-destination "$PULL/files/$1/$PROFILE/$3" "$2/$PROFILE/" || fail "install $3"; }
   cpart native-host "$HT" backplane-hub; cpart native-gpui "$GT" backplane-gpui; cpart native-voice "$VT" backplane-voice; cpart native-guard "$UT" backplane
-  [ "$pullcef" = 1 ] && cp -a "$PULL/native-gpui/$PROFILE/." "$GT/$PROFILE/"
+  if [ "$pullcef" = 1 ]; then cp -a --remove-destination "$PULL/files/native-gpui/$PROFILE/." "$GT/$PROFILE/" || fail "install CEF"; fi
   rm -rf "$PULL"; echo "built on Boat bp-build-$BX ($BOXID)" > "$DEV/.built-on-boat"; }
 # land-gate and this builder share only successful suites on clean, matching trees.
 . "$HERE/lib-gate-cache.sh"

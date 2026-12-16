@@ -116,14 +116,18 @@ bo_run() { local id=$1 job=$2 cwd=$3 body=$4 s
   trap 'kill -TERM "$BO_PID" 2>/dev/null; wait "$BO_PID" 2>/dev/null; exit 143' TERM HUP; trap 'kill -INT "$BO_PID" 2>/dev/null; wait "$BO_PID" 2>/dev/null; exit 130' INT
   wait "$BO_PID"; local rc=$?; trap - TERM HUP INT; [ "$rc" = 97 ] && { bo_say "lost the connection to $id; running locally instead"; return 98; }; return "$rc"; }
 
-# bo_pull ID JOB REMOTEBASE LOCALBASE: the files listed in the job's `artifacts` (paths relative to REMOTEBASE), verified against the job's `sha256`, into LOCALBASE
+# bo_pull ID JOB REMOTEBASE LOCALBASE [BASIS]: the files listed in the job's `artifacts` (paths relative to REMOTEBASE), verified against the job's `sha256`, into LOCALBASE
 bo_pull() { local id=$1 job=$2 rb=$3 lb=$4 lf sf rc=0
   lf=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-art.XXXXXX"); sf=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-sha.XXXXXX")
   bo_b exec "$id" --json --timeout 60 "cat ~/.bpjobs/$job/artifacts" 2>/dev/null | bo_py 'import sys,json;sys.stdout.write(json.load(sys.stdin)["stdout"])' > "$lf"
   bo_b exec "$id" --json --timeout 60 "cat ~/.bpjobs/$job/sha256" 2>/dev/null | bo_py 'import sys,json;sys.stdout.write(json.load(sys.stdin)["stdout"])' > "$sf"
   [ -s "$lf" ] || { rm -f "$lf" "$sf"; return 0; }
   mkdir -p "$lb"
-  rsync -rlp --no-times --files-from="$lf" -e "$BO_HERE/boat-ssh.sh" "$id:$rb/" "$lb/" > /dev/null || rc=$?
+  local -a delta=()
+  if [ -n "${5:-}" ] && [ -d "$5" ]; then
+    delta=(--checksum --copy-dest="$(cd "$5" && pwd -P)")
+  fi
+  rsync -rlp "${delta[@]}" --no-times --files-from="$lf" -e "$BO_HERE/boat-ssh.sh" "$id:$rb/" "$lb/" > /dev/null || rc=$?
   # the artifact is hashed again here: what was built on the box is what is on this disk
   [ "$rc" = 0 ] && { (cd "$lb" && sha256sum -c --quiet "$sf" > /dev/null) || { bo_say "an artifact does not match the hash computed on the box"; rc=99; }; }
   rm -f "$lf" "$sf"; return "$rc"; }
