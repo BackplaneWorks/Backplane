@@ -64,8 +64,19 @@ function parseMsg(path: string): Record<string, string> {
   return map;
 }
 
+function literalI18nKeys(tsFiles: string[]): string[] {
+  const keys = new Set<string>();
+  const re = /\bt\(\s*["']([a-zA-Z0-9_.-]+)["']/g;
+  for (const f of tsFiles) {
+    const txt = readFileSync(f, "utf8");
+    for (const m of txt.matchAll(re)) keys.add(m[1]);
+  }
+  return [...keys].sort();
+}
+
 function collectI18nKeys(tsFiles: string[]): string[] {
   const keys = new Set<string>([
+    ...literalI18nKeys(tsFiles),
     "common.cancel",
     "common.close",
     "common.copy",
@@ -301,19 +312,13 @@ function collectI18nKeys(tsFiles: string[]): string[] {
     "memory.conflict.prompt.many",
     "memory.conflict.keep",
   ]);
-  const re = /\bt\(\s*["']([a-zA-Z0-9_.-]+)["']/g;
-  for (const f of tsFiles) {
-    const txt = readFileSync(f, "utf8");
-    for (const m of txt.matchAll(re)) keys.add(m[1]);
-  }
   for (const k of Object.keys(parseMsg(join(I18N_DIR, "en.msg")))) {
     if (k.startsWith("push.ui.") || k.startsWith("machines.setup.ui.")) keys.add(k);
   }
   return [...keys].sort();
 }
 
-function buildI18nBundle(tsFiles: string[]): string {
-  const keys = collectI18nKeys(tsFiles);
+function buildI18nBundle(keys: string[]): string {
   const catalogs: Record<string, Record<string, string>> = {};
   for (const lang of ["en", "es", "ja"]) {
     const all = parseMsg(join(I18N_DIR, `${lang}.msg`));
@@ -377,9 +382,10 @@ async function buildInto(outDir: string): Promise<void> {
   mkdirSync(assetsDir, { recursive: true });
 
   const tsFiles = walkFiles(SRC_DIR).filter((f) => f.endsWith(".ts"));
-  const i18nSource = buildI18nBundle(tsFiles);
+  const i18nKeys = collectI18nKeys(tsFiles);
+  const i18nSource = buildI18nBundle(i18nKeys);
 
-  const i18nPlugin: Bun.BunPlugin = {
+  const i18nPlugin = (source: string): Bun.BunPlugin => ({
     name: "backplane-i18n",
     setup(build) {
       build.onResolve({ filter: /^virtual:i18n$/ }, () => ({
@@ -387,11 +393,11 @@ async function buildInto(outDir: string): Promise<void> {
         namespace: "bp-i18n",
       }));
       build.onLoad({ filter: /.*/, namespace: "bp-i18n" }, () => ({
-        contents: i18nSource,
+        contents: source,
         loader: "ts",
       }));
     },
-  };
+  });
 
   const providerMarksSource = buildProviderMarksBundle();
   const providerMarksPlugin: Bun.BunPlugin = {
@@ -458,7 +464,7 @@ async function buildInto(outDir: string): Promise<void> {
     },
   };
 
-  const entrypoints = [join(SRC_DIR, "app.ts"), join(SRC_DIR, "pair.ts")];
+  const entrypoints = [join(SRC_DIR, "app.ts")];
   const wasmEntry = join(SRC_DIR, "wasm.ts");
   if (existsSync(wasmEntry)) entrypoints.push(wasmEntry);
   const workerEntry = join(SRC_DIR, "viewers/mesh-worker.ts");
@@ -469,21 +475,29 @@ async function buildInto(outDir: string): Promise<void> {
   const editorEntry = join(SRC_DIR, "viewers/editor.ts");
   if (existsSync(editorEntry)) entrypoints.push(editorEntry);
 
-  const res = await Bun.build({
-    entrypoints,
-    outdir: assetsDir,
-    target: "browser",
-    format: "esm",
-    minify: true,
-    sourcemap: "none",
-    splitting: false,
-    naming: "[name].[ext]",
-    plugins: [i18nPlugin, providerMarksPlugin, viewerPlugin, xtermCspPlugin],
-    define: { __BP_DEV_PROFILE__: DEV_PROFILE ? "true" : "false" },
-  });
-  if (!res.success) {
-    for (const log of res.logs) console.error(log);
-    process.exit(1);
+  // Pairing runs before the app loads and uses only literal t() calls in pair.ts.
+  // Build it separately so it doesn't ship a second copy of the app's catalogs.
+  const pair = join(SRC_DIR, "pair.ts");
+  for (const [entries, catalog] of [
+    [entrypoints, i18nSource],
+    [[pair], buildI18nBundle(literalI18nKeys([pair]))],
+  ] as const) {
+    const res = await Bun.build({
+      entrypoints: [...entries],
+      outdir: assetsDir,
+      target: "browser",
+      format: "esm",
+      minify: true,
+      sourcemap: "none",
+      splitting: false,
+      naming: "[name].[ext]",
+      plugins: [i18nPlugin(catalog), providerMarksPlugin, viewerPlugin, xtermCspPlugin],
+      define: { __BP_DEV_PROFILE__: DEV_PROFILE ? "true" : "false" },
+    });
+    if (!res.success) {
+      for (const log of res.logs) console.error(log);
+      process.exit(1);
+    }
   }
   for (const f of walkFiles(assetsDir)) {
     if (!f.endsWith(".js")) continue;
@@ -525,7 +539,6 @@ async function buildInto(outDir: string): Promise<void> {
     if (existsSync(f)) inputs[relative(ROOT, f).replace(/\\/g, "/")] = sha256(readFileSync(f));
   }
   const styleTokensSha256 = sha256(extractBaseTokens(readFileSync(STYLE_SRC, "utf8")));
-  const i18nKeys = collectI18nKeys(tsFiles);
   const i18nSubsetSha256 = sha256(i18nSource);
 
   const outputs: Record<string, { bytes: number; gzipBytes: number; sha256: string }> = {};
