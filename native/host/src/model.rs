@@ -665,14 +665,15 @@ impl ModelSave {
 fn before_seq(v: &[Ent], s: u64) -> usize { v.partition_point(|e| (e.seq as u64) < s) }
 
 impl Model {
-    pub fn build(store: &Store) -> Result<Model> { Self::fold_from(Model::default(), store) }
+    pub fn build(store: &Store) -> Result<Model> { Self::fold_from(Model::default(), store, |_, _| {}) }
     /// The checkpoint (ckpt/model.bin) when it is of this log, then only the lines past it; else the whole log.
-    pub fn open(store: &Store) -> Result<Model> {
+    pub fn open(store: &Store) -> Result<Model> { Self::open_with(store, |_, _| {}) }
+    pub fn open_with(store: &Store, consume: impl FnMut(usize, Vec<String>)) -> Result<Model> {
         // a checkpoint is only ever a shortcut: one that cannot be read, however badly, is one that is not there
         let from = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::load(store))).unwrap_or_else(|_| { eprintln!("model: the checkpoint broke its reader: folding the log"); None });
         if let Some(m) = from.as_ref() { crate::ckpt::saved("model", m.lines as usize); crate::startup::mark(&format!("model checkpoint loaded ({} lines)", m.lines)); }
         let loaded = from.is_some();
-        let mut m = Self::fold_from(from.unwrap_or_default(), store)?;
+        let mut m = Self::fold_from(from.unwrap_or_default(), store, consume)?;
         // When folded cold on a large log (e.g. first start or format upgrade), persist fmt-2 `model.bin`
         // and reopen disk-backed so settings/all/own/sent leave anonymous heap immediately.
         if !loaded && store.len() > 20_000 && m.save(store).unwrap_or(false) {
@@ -741,12 +742,12 @@ impl Model {
         let all: Vec<u8> = all_v.iter().flat_map(|s| s.to_le_bytes()).collect();
         json!({"next_ord": self.next_ord, "lines": self.lines, "all": [all_v.len(), crate::ckpt::fnv(&all)], "own": Value::Object(own_map), "sent": Value::Object(sent_map), "threads": self.threads, "projects": self.projects, "settings": self.merged_settings()})
     }
-    fn fold_from(mut m: Model, store: &Store) -> Result<Model> {
-        let from = m.lines as usize;
-        for a in (from..store.len()).step_by(4096) {
-            for (i, l) in store.range(a, a + 4096)?.iter().enumerate() { store.fold(a + i, l, |l| m.apply_line((a + i + 1) as u32, l)); }
+    fn fold_from(mut m: Model, store: &Store, mut consume: impl FnMut(usize, Vec<String>)) -> Result<Model> {
+        store.replay(m.lines as usize, store.len(), |a, lines| {
+            for (i, l) in lines.iter().enumerate() { store.fold(a + i, l, |l| m.apply_line((a + i + 1) as u32, l)); }
             m.settle(store);
-        }
+            consume(a, lines);
+        })?;
         Ok(m)
     }
     fn path(store: &Store) -> std::path::PathBuf { crate::ckpt::dir(store.path()).join("model.bin") }

@@ -2796,3 +2796,66 @@ async fn turn_block_unlocked_and_bot_view_from_no_nested_state_lock() {
         d_tb.as_secs_f64() * 1_000.0,
     );
 }
+
+#[test]
+fn startup_stalled_bot_reader_cannot_block_the_model() {
+    let (mut send, batches) = batch_pipe();
+    let (finished, wait) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        for i in 0..100 { send(i, vec![]); }
+        finished.send(()).unwrap();
+    });
+    // Deliberately don't poll the consumer until the producer has finished.
+    wait.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(batches.map(|(at, _)| at).collect::<Vec<_>>(), [0, 1]);
+    worker.join().unwrap();
+}
+
+#[test]
+fn startup_bot_preload_handles_shared_batches_gaps_quarantine_and_live_tail() {
+    for mode in ["shared", "gap", "warm-model", "overlap"] {
+        let dir = crate::plat::tmp::dir("bots-preload");
+        let path = dir.join("events.jsonl");
+        let first = r#"{"$":"SettingSet","key":"agent.model","value":"first"}"#;
+        let poison = r#"{"$":"SettingSet","key":"agent.model","value":"bad"}"#;
+        let last = r#"{"$":"SettingSet","key":"mail.on","value":"on"}"#;
+        std::fs::write(&path, format!("{first}\n{poison}\n{last}\n")).unwrap();
+        let store = crate::store::Store::open(&path).unwrap();
+        let mut feed = super::rpc::preload(&store);
+        let batch = store.range(0, store.len()).unwrap();
+        store.quarantine(1, poison);
+        match mode {
+            "shared" => feed(0, batch),
+            "gap" => feed(2, batch[2..].to_vec()),
+            "overlap" => { feed(0, batch[..1].to_vec()); feed(0, batch); }
+            _ => {}
+        }
+        drop(feed);
+        store.append(r#"{"$":"SettingSet","key":"agent.model","value":"tail"}"#).unwrap();
+        let mut world = crate::ckpt::take("bots", &store, || None::<super::world::World>).unwrap();
+        assert_eq!(world.seen(), 3, "{mode}");
+        assert_eq!(world.setting("agent.model", ""), "first", "{mode}");
+        assert_eq!(world.setting("mail.on", ""), "on", "{mode}");
+        world.sync(&store).unwrap();
+        assert_eq!(world.setting("agent.model", ""), "tail");
+        assert_eq!(world.seen(), 4);
+    }
+}
+
+#[test]
+fn startup_setting_filter_matches_the_full_bot_fold() {
+    let mut filtered = super::world::World::default();
+    let mut reference = super::world::World::default();
+    for line in [
+        r#"{"$":"SettingSet","key":"unused","value":"agent.model"}"#,
+        r#"{"$":"SettingSet","key":"machine.id","value":"m"}"#,
+        r#"{"$":"SettingSet","key":"agent.model","value":"a"}"#,
+        r#"{"$":"SettingSet","key":"unused","key":"mail.on","value":"on"}"#,
+        r#"{"$":"SettingSet","key":"agent.\u0070rovider","value":"p"}"#,
+        r#"{"$":"SettingSet","value":"a","key":"recall.a"}"#,
+    ] {
+        filtered.apply_line(line);
+        reference.apply("SettingSet", &serde_json::from_str(line).unwrap());
+    }
+    assert_eq!(serde_json::to_value(filtered).unwrap(), serde_json::to_value(reference).unwrap());
+}

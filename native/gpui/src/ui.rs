@@ -132,6 +132,25 @@ fn rail_sections(scroll: ScrollHandle, reveal: Option<Pixels>, pages: Vec<AnyEle
     }, |_, mut sections, window, cx| sections.paint(window, cx)).size_full()
 }
 
+fn has_workspace_projects(data: &Value) -> bool {
+    // A folded or filtered section can have no visible rows.
+    data["projects"].as_array().is_some_and(|p| !p.is_empty())
+        || data["sections"].as_array().is_some_and(|sections| sections.iter().any(|s|
+            s["kind"] == "projects" && s["count"].as_u64().unwrap_or(0) > 0))
+        || crate::screens::projects::side_rows(data) > 0
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use serde_json::json;
+    #[test]
+    fn onboarding_is_for_a_truly_empty_snapshot() {
+        assert!(!super::has_workspace_projects(&json!({"projects":[],"sections":[]})));
+        assert!(super::has_workspace_projects(&json!({"projects":[{"id":"p"}],"sections":[]})));
+        assert!(super::has_workspace_projects(&json!({"sections":[{"kind":"projects","fold":true,"count":2,"rows":[]}]})));
+    }
+}
+
 pub(crate) fn rail_enabled(viewer: &Value, id: &str) -> bool {
     viewer["rail"].as_array().is_none_or(|rows| rows.iter().any(|r| r["id"] == id && r["state"] != "disabled"))
 }
@@ -1306,7 +1325,7 @@ impl Backplane {
             .when(no_rows, |d| {
                 let loading = has_thread && thread["loading"] == true;
                 let is_bot = has_thread && (thread["isBot"] == true || !string(thread, "bot").is_empty());
-                let has_projects = crate::screens::projects::side_rows(&self.data) > 0;
+                let has_projects = has_workspace_projects(&self.data);
                 d.child(crate::screens::onboard::empty_timeline(cx, light, has_thread, loading, is_bot, has_projects))
             })
             .when(!no_rows, |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col()
@@ -1465,7 +1484,28 @@ impl Render for Backplane {
         // the crew pill for the top bar's right group (screens/crewbar.rs); the sidebar's fold it reads is last frame's (a full-window
         // KiCad folds the top bar to no height, the pill with it)
         let top_crew = self.top_crew(cx, light);
-        let sidebar_el = self.sidebar_shell(cx);
+        use crate::screens::hubbar::Workspace;
+        let workspace = self.workspace();
+        let loading = workspace != Workspace::Loaded;
+        let waiting = matches!(workspace, Workspace::Starting | Workspace::Restarting);
+        let startup_title = match workspace {
+            Workspace::Starting => crate::i18n::t("gpui.startup.title"),
+            Workspace::Restarting => crate::i18n::t("hub.restarting"),
+            Workspace::Unavailable => trs("The hub is not answering"),
+            Workspace::Loaded => String::new(),
+        };
+        let sidebar_el = if loading {
+            let mut rows = div().id("workspace-loading-side").size_full().flex().flex_col().gap_4().px_4().py_4()
+                .text_color(c("dim")).child(if waiting { crate::i18n::t("gpui.startup.workspace") } else { startup_title.clone() });
+            if waiting {
+                for width in [0.65, 0.85, 0.52, 0.73, 0.58] {
+                    rows = rows.child(div().flex().items_center().gap_2()
+                        .child(div().size(px(12.)).bg(c("line")))
+                        .child(div().h(px(8.)).w(relative(width)).bg(c("line"))));
+                }
+            }
+            rows.into_any_element()
+        } else { self.sidebar_shell(cx) };
         let thread = &self.data["thread"];
         let dictating = self.screens.voice.views.get(&self.selected).map_or(false, |v| v["on"] == true);
         let has_thread = thread.is_object();
@@ -1944,7 +1984,7 @@ impl Render for Backplane {
                 .when(kscreen || sc_full, |d| d.h(px(0.)).border_b_0().overflow_hidden())
                 .child(div().relative().min_w_0().flex().items_center().gap_2().child(crate::screens::head::measure(cx, self.screens.head.left.clone()))
                     .child(div().relative().size(px(18.)).child(art::logo(light, 18., "logo"))
-                        .child(div().absolute().right(px(-2.)).bottom(px(-1.)).size(px(6.)).bg(if connected { c("ok") } else { c("bad") })))
+                        .child(div().absolute().right(px(-2.)).bottom(px(-1.)).size(px(6.)).bg(if waiting { c("accent") } else if connected { c("ok") } else { c("bad") })))
                     .child(div().font_weight(FontWeight::BOLD).child("Backplane"))
                     /* i18n-ok: UI automation identifier */ .when(self.screens.streamer.why.is_none(), |d| d.child(with_rect(div().id("streamer-off"), || "ui:Streamer mode".to_string())
                         .flex().items_center().justify_center().size(px(22.)).cursor_pointer().hover(|h| h.bg(c("raise")))
@@ -2024,7 +2064,7 @@ impl Render for Backplane {
                     .child(div().flex_1().min_h_0().child(sidebar_el))
                     // this app beside its hub: a newer build waiting (Restart to update), or the two versions apart (selfupdate.rs)
                     .children(crate::selfupdate::notice(cx, light))
-                    .child(div().px_3().py_1().border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(crate::i18n::trs(&self.status)))
+                    .child(div().px_3().py_1().border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(if waiting { crate::i18n::t("gpui.startup.hub") } else { trs(&self.status) }))
                     // held Ctrl: the short legend over the sidebar's foot (0.14's keys-legend)
                     .when(self.screens.held == crate::keys::Held::Threads, |d| d.child(crate::screens::hints::legend(cx, light, &self.local))))
                 // the open sidebar's right edge: drag to resize, double click for the default (screens/viewer.rs side_handle); no width of its own
@@ -2041,11 +2081,20 @@ impl Render for Backplane {
                     } }, |_, _, _, _| {}).absolute().size_0()))
                     .when(has_home && !page_list, |d| d.child(div().id("home").track_scroll(&self.screens.home_scroll).overflow_y_scroll().flex_1().min_h_0().child(timeline_center_shell().child(div().w_full().min_w_0().max_w(px(930.)).p_4().child(div().w_full().flex().flex_col().gap_3().children(home_els))))))
                     // a list: only the rows on screen are drawn, however much of the thread is held, and it keeps the reader's place as rows land above them
-                    .when(!has_home && !bot_room && !has_swarm, |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col().child(self.screens.parts.el(Backplane::timeline_part, StyleRefinement::default().flex_1().min_h_0(), cx))
+                    .when(loading && !has_home && !bot_room && !has_swarm && !has_thread, |d| {
+                        let detail = if self.screens.hubbar.starting {
+                            self.screens.hubbar.bar.as_ref().map(|b| trs(&b.text))
+                        } else { None }.unwrap_or_else(|| crate::i18n::t("gpui.startup.workspace"));
+                        d.child(div().id("workspace-loading").flex_1().flex().flex_col().items_center().justify_center().gap_3()
+                            .child(art::logo(light, 36., "loading-logo"))
+                            .child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(18.)).child(startup_title))
+                            .when(waiting, |d| d.child(div().text_color(c("dim")).child(detail))))
+                    })
+                    .when(!has_home && !bot_room && !has_swarm && (!loading || has_thread), |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col().child(self.screens.parts.el(Backplane::timeline_part, StyleRefinement::default().flex_1().min_h_0(), cx))
                         // the viewer out in its own window: Focus viewer and Dock back over the thread's top right, taking no room from the top bar (screens/detach.rs)
                         .children(viewer_pill.map(|p| div().absolute().top(px(8.)).right(px(12.)).child(p)))))
                     // (in the composer's column: their left edge is the box's)
-                    .when(!self.error.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().flex().flex_wrap().items_center().gap_2()
+                    .when(!self.error.is_empty() && (!loading || self.error != crate::hub::disconnected_text()), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().flex().flex_wrap().items_center().gap_2()
                         .child(div().text_color(c("bad")).child(crate::i18n::trs(&self.error)))
                         .children(crate::screens::provider_notice::error_action(cx, light, &self.error)))))
                     .when(!self.note.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::trs(&self.note)))))

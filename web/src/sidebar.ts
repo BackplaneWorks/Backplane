@@ -3778,8 +3778,24 @@ export class SidebarView {
     }
   }
 
+  private workspaceStatus = "";
+
+  public setWorkspaceStatus(text: string): void {
+    if (this.workspaceStatus === text) return;
+    this.workspaceStatus = text;
+    this.render();
+  }
+
   public render(): void {
     this.addShown = false;
+    if (this.workspaceStatus) {
+      const el = document.createElement("div");
+      el.className = "bp-side-empty";
+      el.setAttribute("role", "status");
+      el.textContent = this.workspaceStatus;
+      this.listEl.replaceChildren(el);
+      return;
+    }
     const q = this.filterText;
 
     // Save existing pane scroll positions before replacing children

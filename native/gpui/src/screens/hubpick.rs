@@ -80,6 +80,7 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
                 this.ensure_app_updates(cx);
             }
             this.screens.offers.on_home = None;
+            this.screens.hubbar.snapshot = false;
             this.error.clear();
             this.note.clear();
             super::sound::reset();

@@ -1711,7 +1711,22 @@ export class ChatView {
     );
   }
 
+  private workspaceStatus = "";
+
+  public setWorkspaceStatus(text: string): void {
+    if (this.workspaceStatus === text) return;
+    this.workspaceStatus = text;
+    if (!this.thread) this.renderEntries(false);
+  }
+
   private buildNoThreadEmpty(): HTMLElement {
+    if (this.workspaceStatus) {
+      const el = document.createElement("div");
+      el.className = "bp-empty-state bp-empty-workspace bp-empty-card-title";
+      el.setAttribute("role", "status");
+      el.textContent = this.workspaceStatus;
+      return el;
+    }
     const hasProj = this.cb.hasProjects ? this.cb.hasProjects() : false;
     if (!this.cb.onAddProject && !this.cb.onNewChat) {
       const empty = document.createElement("div");

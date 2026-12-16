@@ -190,14 +190,14 @@ impl Hub {
         let store = Store::open(&cfg.home.join("events.jsonl"))?;
         crate::startup::mark("store indexed");
         { let s = store.clone(); crate::ckpt::preload("agents", &store, move || crate::agents::world::World::load(&s)); }
-        { let s = store.clone(); crate::ckpt::preload("bots", &store, move || crate::bots::world::World::load(&s)); }
+        let bots = (!crate::guard::skipped("bots") && !crate::guard::skipped("agents")).then(|| crate::bots::rpc::preload(&store));
         crate::statehost::preload(&store);
         let auth = Auth::load(&cfg.home);
         let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs().to_string();
         let (ctx, crx) = tokio::sync::mpsc::unbounded_channel::<Commit>();
         let (tx, _) = broadcast::channel(64);
         let (ftx, _) = broadcast::channel(1024);
-        let model = Model::open(&store)?;
+        let model = match bots { Some(feed) => Model::open_with(&store, feed)?, None => Model::open(&store)? };
         crate::startup::mark("model built");
         let hub = Arc::new(Hub { cfg, auth, epoch, presenter, store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
             quiet: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default() });
