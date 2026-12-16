@@ -935,6 +935,7 @@ pub(crate) fn set_draining_for_test(home: &Path, link: &str, reason: &str, build
             until: std::time::Instant::now() + dur,
         },
     );
+    super::bump_enrich_state();
 }
 
 /// Accept an inbound `/far/ws` WebSocket upgrade on the hub's HTTP listener.
@@ -1099,7 +1100,9 @@ where
     let key = (hub.cfg.home.clone(), link.clone());
     {
         let mut r = reg().lock().unwrap();
-        r.draining.remove(&key);
+        if r.draining.remove(&key).is_some() {
+            super::bump_enrich_state();
+        }
         if let Some(prev) = r.peers.insert(key.clone(), handle.clone()) {
             let _ = prev.shutdown_tx.send(true);
         }
@@ -1304,6 +1307,7 @@ where
                                             until: std::time::Instant::now() + Duration::from_millis(deadline_ms),
                                         },
                                     );
+                                    super::bump_enrich_state();
                                     hub.bump_views();
                                 }
                             }

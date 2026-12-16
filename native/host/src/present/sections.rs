@@ -653,22 +653,22 @@ fn fold_name(n: &str) -> String { n.split_whitespace().collect::<Vec<_>>().join(
 /// Pre-scanned sparse `sidebar.*` setting maps built once per `sections::build_with` via `settings_prefix`,
 /// eliminating hundreds of per-project `format!` allocations and 100k-entry `BTreeMap` lookups.
 struct SidebarLookups<'a> {
-    wait: HashMap<&'a str, &'a str>,
-    pin: HashMap<&'a str, u64>,
-    archived: HashMap<&'a str, u64>,
-    visit: HashMap<&'a str, u64>,
-    fold: HashMap<&'a str, u64>,
-    group_of: HashMap<&'a str, &'a str>,
+    wait: crate::state::FastMap<&'a str, &'a str>,
+    pin: crate::state::FastMap<&'a str, u64>,
+    archived: crate::state::FastMap<&'a str, u64>,
+    visit: crate::state::FastMap<&'a str, u64>,
+    fold: crate::state::FastMap<&'a str, u64>,
+    group_of: crate::state::FastMap<&'a str, &'a str>,
     groups_enabled: bool,
 }
 impl<'a> SidebarLookups<'a> {
     fn of(st: &'a State) -> Self {
-        let parse_u64_map = |pre: &str| -> HashMap<&'a str, u64> {
+        let parse_u64_map = |pre: &str| -> crate::state::FastMap<&'a str, u64> {
             st.settings_prefix(pre)
                 .filter_map(|(k, v)| k.strip_prefix(pre).and_then(|id| v.parse::<u64>().ok().filter(|&n| n > 0).map(|n| (id, n))))
                 .collect()
         };
-        let str_map = |pre: &str| -> HashMap<&'a str, &'a str> {
+        let str_map = |pre: &str| -> crate::state::FastMap<&'a str, &'a str> {
             st.settings_prefix(pre)
                 .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix(pre).map(|id| (id, v.as_str()))).flatten())
                 .collect()
@@ -1734,12 +1734,12 @@ pub fn build_and_jump_cached_with_chats(
     let (sections, built_groups_to, built_chats, facts_build, facts_flags, facts_jump_overrides, swarm_cache, swarms_by_proj) = {
         prof!("present.sections");
         let has_remote_projects = rows.iter().any(|p| p.ids.iter().any(|(m, _)| !m.is_empty()));
-        let hidden_map: HashMap<&str, u64> = if has_remote_projects {
+        let hidden_map: crate::state::FastMap<&str, u64> = if has_remote_projects {
             st.settings_prefix("sidebar.hide.")
                 .filter_map(|(k, v)| k.strip_prefix("sidebar.hide.").and_then(|id| v.parse::<u64>().ok().filter(|&at| at > 0).map(|at| (id, at))))
                 .collect()
         } else {
-            HashMap::new()
+            crate::state::FastMap::default()
         };
         let uber_local = st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|x| !x.is_empty());
         let pre_local = StateFactsPre::of(st);
@@ -2624,6 +2624,11 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             let has_ov = ov.contains_key(&pi);
             let list = ov.get(&pi).map(Vec::as_slice).unwrap_or_else(|| pf[pi].as_slice());
             let mut rem_special = if !has_ov { flags_opt.map(|ff| ff[pi].special_count) } else { None };
+            // O(1) project skip: when a project has 0 special (needs/show) threads and either rank-3
+            // slots are already full or even its newest thread is older than `cutoff_activity`, skip it entirely.
+            if rem_special == Some(0) && (top_cands.len() >= JUMP || p.last_activity < cutoff_activity) {
+                continue;
+            }
             for f in list {
                 let t = f.t;
                 if f.needs || f.show {
@@ -2632,7 +2637,7 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
                     let label = if t.title.is_empty() { "New thread" } else { t.title.as_ref() };
                     top_cands.push(JumpCand { rank, activity: t.activity, label, label_owned: None, kind: JumpKind::Thread { p, t, word: f.word } });
                 } else {
-                    if t.activity < cutoff_activity {
+                    if top_cands.len() >= JUMP || t.activity < cutoff_activity {
                         if rem_special == Some(0) { break }
                         continue
                     }

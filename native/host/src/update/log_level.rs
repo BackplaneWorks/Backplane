@@ -222,6 +222,7 @@ pub fn save(home: &Path, state: &LogLevelFile) -> Result<(), String> {
         format!("install log.level: {e}")
     })?;
     level_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(home.to_path_buf(), (std::time::Instant::now(), state.clone()));
+    crate::net::bump_enrich_state();
     Ok(())
 }
 

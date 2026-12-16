@@ -561,15 +561,17 @@ impl Hub {
             store_fallback: usize,
             enrich_info_gen: u64,
             mirror_gen: u64,
+            enrich_net_gen: u64,
             bot_name: Option<String>,
             at: std::time::Instant,
             payload: Arc<EnrichPayload>,
         }
         static ENRICH_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<EnrichCached>>> = std::sync::LazyLock::new(Default::default);
-        const ENRICH_TTL: std::time::Duration = std::time::Duration::from_millis(5000);
+        const ENRICH_TTL: std::time::Duration = std::time::Duration::from_millis(60_000);
 
         let enrich_info_gen = self.enrich_info_gen();
         let mirror_gen = self.mirrors().generation();
+        let enrich_net_gen = crate::net::enrich_state_gen();
         let policy = crate::statehost::policy_of(self);
         let policy_rev = policy.as_ref().map_or(0, |p| p.enrich_rev());
         let store_fallback = if policy_rev == 0 { self.store.len() } else { 0 };
@@ -588,6 +590,7 @@ impl Hub {
                     && c.store_fallback == store_fallback
                     && c.enrich_info_gen == enrich_info_gen
                     && c.mirror_gen == mirror_gen
+                    && c.enrich_net_gen == enrich_net_gen
                     && c.bot_name.as_deref() == bot_name_ref
                     && c.at.elapsed() < ENRICH_TTL
             }).map(|c| Arc::clone(&c.payload))
@@ -674,7 +677,8 @@ impl Hub {
                     || pd["code"].is_object()
             });
             let draining = !home_link.is_empty() && crate::net::peerws::is_draining(&self.cfg.home, &home_link);
-            (home_val, presence_val, fleet_val, sm, conflicts, !is_moving && !pairing_active && !draining)
+            let fleet_timed = matches!(fleet_val["label_key"].as_str(), Some("fleet.soak" | "fleet.probation"));
+            (home_val, presence_val, fleet_val, sm, conflicts, !is_moving && !pairing_active && !draining && !fleet_timed)
         } else {
             let home_facts = crate::net::home::read(&me).await;
             let here_name = home_facts.me_name.clone();
@@ -696,7 +700,8 @@ impl Hub {
                     || pd["code"].is_object()
             });
             let draining = !home_link.is_empty() && crate::net::peerws::is_draining(&self.cfg.home, &home_link);
-            (home_val, presence_val, fleet_val, sm, conflicts, !is_moving && !pairing_active && !draining)
+            let fleet_timed = matches!(fleet_val["label_key"].as_str(), Some("fleet.soak" | "fleet.probation"));
+            (home_val, presence_val, fleet_val, sm, conflicts, !is_moving && !pairing_active && !draining && !fleet_timed)
         };
         if cacheable {
             let payload = Arc::new(EnrichPayload {
@@ -707,7 +712,7 @@ impl Hub {
                 conflicts: conflicts_val.clone(),
             });
             let mut cache = ENRICH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            cache.retain(|c| c.hub_key != hub_key);
+            cache.retain(|c| !(c.hub_key == hub_key && c.bot_name == bot_name));
             if cache.len() >= 16 { cache.remove(0); }
             cache.push(EnrichCached {
                 hub_key,
@@ -715,6 +720,7 @@ impl Hub {
                 store_fallback,
                 enrich_info_gen,
                 mirror_gen,
+                enrich_net_gen,
                 bot_name,
                 at: std::time::Instant::now(),
                 payload,

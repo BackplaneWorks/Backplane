@@ -211,7 +211,7 @@ impl Outbox {
     pub fn hold_m(&self, thread: &str, link: &str, m: &str, msg: &str, p: Value, now: u64) {
         let msg = msg.to_string();
         { let mut v = self.items.lock().unwrap();
-          if !v.iter().any(|h| h.msg == msg) { v.push(Held { msg, thread: thread.into(), link: link.into(), p, since: now, next: now, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: m.into() }); }
+          if !v.iter().any(|h| h.msg == msg) { v.push(Held { msg, thread: thread.into(), link: link.into(), p, since: now, next: now, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: m.into() }); super::bump_enrich_state(); }
           self.save(&v); }
         self.kick.notify_one();
     }
@@ -219,7 +219,7 @@ impl Outbox {
     pub fn remove(&self, thread: &str, msg: &str) -> Option<String> {
         let mut v = self.items.lock().unwrap();
         let i = v.iter().position(|h| h.thread == thread && h.msg == msg)?;
-        let h = v.remove(i); self.save(&v); Some(h.text().to_string())
+        let h = v.remove(i); self.save(&v); super::bump_enrich_state(); Some(h.text().to_string())
     }
     /// The owner's answer to a post of `msg`.
     pub fn answered(&self, msg: &str, code: u16, body: &str, now: u64) {
@@ -236,6 +236,7 @@ impl Outbox {
                 }
             }
             self.save(&v);
+            super::bump_enrich_state();
         }
         // The original MCP call returned "queued". A terminal refusal has no remote
         // child to report it, so deliver the owner's answer through our launch inbox.

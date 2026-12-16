@@ -96,6 +96,7 @@ impl Peering {
         let expires = r["expiresAt"].as_u64().unwrap_or(0);
         let addresses = self.routes.addresses(&address);
         self.flow.inner.lock().unwrap().made = Some(Made { code: code.clone(), peer, address: address.clone(), addresses: addresses.clone(), expires_ms: expires });
+        super::bump_enrich_state();
         Ok(json!({"code": code, "address": address, "addresses": addresses, "expiresAt": expires}))
     }
 
@@ -119,6 +120,7 @@ impl Peering {
         let shown = if name.is_empty() { machines::hostport(&url).to_string() } else { name };
         let rec = Incoming { id: id.clone(), peer: claim["peer"].as_str().unwrap_or("").into(), name: shown, url, check, at: self.now_s(), poll: digest(&poll), state: In::Pending };
         self.flow.inner.lock().unwrap().incoming.push(rec);
+        super::bump_enrich_state();
         self.announce(hub).await;
         jreply("200 OK", &json!({"id": id, "poll": poll, "wait": WAIT_S}))
     }
@@ -131,8 +133,8 @@ impl Peering {
         let Some(at) = g.incoming.iter().position(|x| x.id == id && super::owner::same(&x.poll, &poll)) else { return jreply("404 Not Found", &json!({"state": "unknown"})) };
         match g.incoming[at].state.clone() {
             In::Pending => jreply("200 OK", &json!({"state": "pending"})),
-            In::Approved(inv) => { g.incoming.remove(at); jreply("200 OK", &json!({"state": "approved", "invite": inv})) }
-            In::Denied => { g.incoming.remove(at); jreply("200 OK", &json!({"state": "denied"})) }
+            In::Approved(inv) => { g.incoming.remove(at); super::bump_enrich_state(); jreply("200 OK", &json!({"state": "approved", "invite": inv})) }
+            In::Denied => { g.incoming.remove(at); super::bump_enrich_state(); jreply("200 OK", &json!({"state": "denied"})) }
         }
     }
 
@@ -154,7 +156,7 @@ impl Peering {
         }
         {
             let mut g = self.flow.inner.lock().unwrap();
-            match g.incoming.iter_mut().find(|x| x.id == id) { Some(r) => r.state = In::Approved(sign::invite_make(&addr, &peer, &secret)), None => return Err("that request has expired".into()) }
+            match g.incoming.iter_mut().find(|x| x.id == id) { Some(r) => { r.state = In::Approved(sign::invite_make(&addr, &peer, &secret)); super::bump_enrich_state(); } None => return Err("that request has expired".into()) }
         }
         self.announce(hub).await;
         Ok(())
@@ -162,7 +164,7 @@ impl Peering {
     pub async fn deny(&self, hub: &Arc<Hub>, id: &str) -> Result<(), String> {
         {
             let mut g = self.flow.inner.lock().unwrap(); self.sweep(&mut g);
-            match g.incoming.iter_mut().find(|x| x.id == id && x.state == In::Pending) { Some(r) => r.state = In::Denied, None => return Err("that request has expired, or was answered".into()) }
+            match g.incoming.iter_mut().find(|x| x.id == id && x.state == In::Pending) { Some(r) => { r.state = In::Denied; super::bump_enrich_state(); } None => return Err("that request has expired, or was answered".into()) }
         }
         self.announce(hub).await;
         Ok(())
@@ -177,6 +179,7 @@ impl Peering {
         self.attempt_push(Outgoing { id: id.clone(), address: normalize(address).unwrap_or_default(), check: String::new(), at: self.now_s(), state: Out::Connecting });
         let result = self.pair_as(hub, address, code, false).await;
         self.flow.inner.lock().unwrap().outgoing.retain(|o| o.id != id);
+        super::bump_enrich_state();
         result
     }
     /// `pair_with` for a machine reached through a door that leads one way only (a relay bridge on this computer's loopback, say): this hub
@@ -220,6 +223,7 @@ impl Peering {
         let mut g = self.flow.inner.lock().unwrap();
         g.outgoing.retain(|x| match x.state { Out::Connecting | Out::Waiting => true, Out::Linked(_) => x.address != o.address, Out::Refused(_) | Out::Failed(_) => false });
         g.outgoing.push(o);
+        super::bump_enrich_state();
     }
     /// A pairing from the page that could not start: kept as an attempt so the page says why (`address` as typed; normalized when it is one).
     pub fn pair_failed(&self, address: &str, why: &str) {
@@ -229,7 +233,7 @@ impl Peering {
     fn finish(&self, id: &str, end: Out) {
         let mut g = self.flow.inner.lock().unwrap();
         let now = self.now_s();
-        if let Some(o) = g.outgoing.iter_mut().find(|o| o.id == id) { o.state = end; o.at = now }
+        if let Some(o) = g.outgoing.iter_mut().find(|o| o.id == id) { o.state = end; o.at = now; super::bump_enrich_state(); }
     }
     async fn wait_for(&self, hub: &Arc<Hub>, base: &str, rid: &str, poll: &str, over_link: bool) -> Out {
         let every = std::time::Duration::from_millis(if cfg!(test) { 60 } else { 1500 });

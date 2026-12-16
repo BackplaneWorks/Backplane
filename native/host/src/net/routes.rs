@@ -48,7 +48,14 @@ impl AuthRoutes {
     /// Pairing.known: the owner's machines this hub found, and the urls of the links it verified as the owner's.
     /// The machines list as the finder last reported it.
     pub fn machines_value(&self) -> Value { self.state.lock().unwrap().machines.clone() }
-    pub fn machines(&self, machines: Value, peers: Vec<String>) { let mut g = self.state.lock().unwrap(); g.machines = machines; g.peers = peers }
+    pub fn machines(&self, machines: Value, peers: Vec<String>) {
+        let mut g = self.state.lock().unwrap();
+        if g.machines != machines || g.peers != peers {
+            g.machines = machines;
+            g.peers = peers;
+            super::bump_enrich_state();
+        }
+    }
 
     fn secret(req: &Req) -> String {
         let b = req.header("authorization");

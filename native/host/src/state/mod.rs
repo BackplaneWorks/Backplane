@@ -9,7 +9,34 @@
 //! WorktreeSet/Skipped/Removed, ThreadMerged, SettingSet, ThreadParentSet, ThreadForked, ProviderSet, ModesSet, UsageSet (the usage.<thread> setting). Not folded here: bots,
 //! mail, tasks, asks, devices, nav, queues, TurnUsage's token totals (tok.*), deploy, routines, todos lists.
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Fast non-cryptographic FNV-1a hasher for ephemeral per-frame maps/sets keyed by trusted local IDs
+/// (project IDs, thread IDs, setting suffixes) — avoids SipHash-1-3 overhead across 10k-thread scans.
+#[derive(Default)]
+pub struct Fnv1aHasher(u64);
+impl Hasher for Fnv1aHasher {
+    #[inline]
+    fn finish(&self) -> u64 { self.0 }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = if self.0 == 0 { 0xcbf29ce484222325 } else { self.0 };
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        self.0 = h;
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        let mut h = if self.0 == 0 { 0xcbf29ce484222325 } else { self.0 };
+        h ^= i as u64;
+        self.0 = h.wrapping_mul(0x100000001b3);
+    }
+}
+pub type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<Fnv1aHasher>>;
+pub type FastSet<K> = HashSet<K, BuildHasherDefault<Fnv1aHasher>>;
 
 pub mod pebble;
 // the digest-skipped families (UberOp, wakes, locks, TurnUsage, deploys, todos by tools/person/agent, Reminded): the state lane's
@@ -268,6 +295,7 @@ fn is_enrich_setting(k: &str) -> bool {
             | "bot.tools.gate.v1"
     ) || k.starts_with("machine.steps.hide.")
         || k.starts_with("bot.tools.")
+        || (k.starts_with("uber.r.") && k.contains(".memx:"))
 }
 
 /// every event name decoder knows
