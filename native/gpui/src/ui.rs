@@ -629,8 +629,7 @@ impl Backplane {
         let home = &self.screens.projects.home;
         let n = if home.pid == pid { home.readme.len() } else { 0 };
         let reg = self.screens.reg.clone();
-        // (its width as the page's render measured it: the list's own state is borrowed while it lays out its items)
-        let doc = crate::screens::timeline::Doc { imgs: &self.screens.images, target: self.screens.attacher.target.as_ref(), width: self.screens.home_doc_w };
+        let doc = crate::screens::timeline::Doc { imgs: &self.screens.images, target: self.screens.attacher.target.as_ref() };
         let mut ctl = Vec::new();
         let el = match pr::item(ix, n) {
             Item::Head => div().flex().flex_col().gap_3().pb_3().children(pr::page(cx, &reg, light, &self.data, home, &pid, &mut ctl, &doc, Part::Head,&self.local)).into_any_element(),
@@ -1534,8 +1533,7 @@ impl Render for Backplane {
         // a project's page: a list, so only what is on screen is laid out and painted (Hubble_DK's README drawn whole: 135 ms a frame,
         // every hover); its controls are all listed for the drivers, drawn or not
         let page_list = if let (false, Some(p)) = (home.is_object(), page.as_ref()) {
-            self.screens.home_doc_w = page_doc_w(&self.screens.home_list);
-            let doc = crate::screens::timeline::Doc { imgs: &self.screens.images, target: self.screens.attacher.target.as_ref(), width: self.screens.home_doc_w };
+            let doc = crate::screens::timeline::Doc { imgs: &self.screens.images, target: self.screens.attacher.target.as_ref() };
             for part in [crate::screens::projects::Part::Head, crate::screens::projects::Part::Tail] { let _ = crate::screens::projects::page(cx, &self.screens.reg.clone(), light, &self.data, &self.screens.projects.home, p, &mut ctl, &doc, part,&self.local); }
             let n = if self.screens.projects.home.pid == *p { self.screens.projects.home.readme.len() } else { 0 };
             let want = crate::screens::projects::items(n);
@@ -2248,9 +2246,6 @@ impl Render for Backplane {
 /// What follows the pointer while dragging: the label in a small box.
 pub struct Ghost(pub String);
 impl Render for Ghost { fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div().px_3().py_1().bg(gpui::rgb(0x2a2f3a)).border_1().border_color(gpui::rgb(0x4a5060)).text_color(gpui::rgb(0xe6e8ee)).text_size(crate::scale::tpx(12.)).child(self.0.clone()) } }
-
-/// The width a project page's README is laid out to: the list's, in the page's 930 px column less its padding.
-pub fn page_doc_w(l: &ListState) -> f32 { (f32::from(l.viewport_bounds().size.width).min(930.) - 32.).max(300.) }
 
 /// Centered horizontal row container for a timeline item (`div().w_full().flex().justify_center()`).
 /// Keeps `timeline_row_shell` (`w_full().min_w_0().max_w(930)`) on the horizontal main axis where

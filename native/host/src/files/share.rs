@@ -486,7 +486,7 @@ fn roots_for(who: Who, home: &Path) -> Vec<PathBuf> {
 pub fn ctype(name: &str) -> &'static str {
     let l = name.to_ascii_lowercase(); let e = l.rsplit('.').next().unwrap_or("");
     match e {
-        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "bmp" => "image/bmp",
+        "svg" => "image/svg+xml", "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "bmp" => "image/bmp",
         "mp4" => "video/mp4", "mov" => "video/quicktime", "m4v" => "video/x-m4v", "webm" => "video/webm", "3gp" => "video/3gpp", "mkv" => "video/x-matroska",
         "avif" => "image/avif", "ico" => "image/x-icon", "tif" | "tiff" => "image/tiff", "ogv" => "video/ogg",
         "mp3" => "audio/mpeg", "wav" => "audio/wav", "ogg" | "oga" => "audio/ogg", "opus" => "audio/ogg; codecs=opus", "flac" => "audio/flac", "m4a" => "audio/mp4", "aac" => "audio/aac", "weba" => "audio/webm",

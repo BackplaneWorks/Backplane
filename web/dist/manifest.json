@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 811954,
+  "totalAssetGzipBytes": 813008,
   "styleTokensSha256": "42cabf2dec672dd07bf6bb9a646c129cee8f4e1630cd9c0dfdf28d53b35d7bae",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1045,7 +1045,7 @@
     "web/src/logout.ts": "9d29482c4671deee1e868ee477b123e067a4c22f7d8ac30b4c2420cf71b8ebe2",
     "web/src/machine-setup.ts": "7ad0de5e99ee8ed5ec1eff421be3973402a3ffde425dd52ce87e58272643b005",
     "web/src/machines-tools.ts": "cdfd0d81be30f04d7ff70f48edfd565b674c583852e9bdd5be6ff396d6f07778",
-    "web/src/md.ts": "e728f8000a479e6e86acbc31c3cbd1fe4cac08a56b5139e494c854c211264620",
+    "web/src/md.ts": "1880fc677a889693f868563dd51abd56bd2f348ca40b23a0901f4bee26bc75f3",
     "web/src/memory-conflicts.ts": "b681134277f8db40e7546036c66cae155ec5c12bd121914793d815f1120ca360",
     "web/src/message-delete.ts": "ae70b4cbcf4238b7d6074ee5875e43ab4028e928b524d911fcbad53d398c7489",
     "web/src/mgmt-model.ts": "6a6a7ae35fed91fd2ef7c628fcae30df2c8c36d74506c5d735d8d2abf64d9085",
@@ -1074,7 +1074,7 @@
     "web/src/second-machine.ts": "dae5492c3fc0a7f9849eb263d3185f28e26488d2a09bc332781b31cd8109fe00",
     "web/src/settings-model.ts": "584d7742dd6b45d0cfed5cf8d5e99948c1316d9364c8fddb0517270b04f944d1",
     "web/src/settings.ts": "5026aebe280cf5d9c4dd274553ec5e5959e9e4f733f7bd22061f2edbfeacd4a0",
-    "web/src/shell.css": "31cdd72f07efe8d71213e89bccb6078483cbc440a027cb0ab9da7f230100db94",
+    "web/src/shell.css": "afd20662be2e430eb546f326d1e546c56a774fa0dfe0db0b5bf9b5fc76f0ab45",
     "web/src/sidebar-lifecycle.css": "02495ab2eec14370f5ef827762d8690e9571c1b1ff165b7f7293bb82db4697e1",
     "web/src/sidebar.ts": "3534481c83fb200fbf7713a7b652c42a242b4a28adc0124db415d83aa927fbaf",
     "web/src/skill-pill-view.ts": "a112d822c1f7df82b4e5d784c8aaf306ec38b66f01d1567275528c42a302f3e6",
@@ -1098,9 +1098,9 @@
     "web/src/viewers/browser.ts": "6763a2d5c6f46440905f5a64d0c24fe7fe46b7553423df564ad00b3385cfe110",
     "web/src/viewers/cbor.ts": "b38de524ebeb12543a78c7728f70063140da500a7923ad28c0cf1e53e72ac8a5",
     "web/src/viewers/editor.ts": "ef17c38f2c7c409e048e97c38d73fd908ff56c94dd3f37738bce66c24f647984",
-    "web/src/viewers/files-explorer.ts": "a5adb73cfcfc184e82170b80bb25c302f3ce47d130b25f7d48110f0e4c5eca5f",
+    "web/src/viewers/files-explorer.ts": "b249f0675041fdffaa630b5dd94b8ac0b6c8a7c0257d52b3ba70077a67561409",
     "web/src/viewers/files-model.ts": "736f7956ab495bb61042d3db9b390a7d1437ae0d6b7e8fa5c4408ba961eecbea",
-    "web/src/viewers/files.css": "6d4ed751f2bb7a3fb7ecb3f40ec0254fb511ef27b68d890c92808b56a21485e2",
+    "web/src/viewers/files.css": "274f3ff6b416c278ada04333b6ed88ca5c21da63a3a8f038cc35fd3aae855b7b",
     "web/src/viewers/inline-terminal.ts": "361ee54e6172b09a6c181fc34fe2024c4cdc65196d06ae34234a9b2e9f4a4bb4",
     "web/src/viewers/mech-picker.ts": "6c576aa5c96b398d5e39d417c104fab8e294aaf79d0f25545711819b099db724",
     "web/src/viewers/media-player.ts": "141619ae9a4f71e2f609aa299ec300cc99b412778085d86391c8701b67d6570e",
@@ -1145,9 +1145,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1172144,
-      "gzipBytes": 338523,
-      "sha256": "92fa560f180ba0bd1bec8c30151ce6f6cba454be9085a058f7f59e9cd3616a8e"
+      "bytes": 1174526,
+      "gzipBytes": 339557,
+      "sha256": "792497dc4a0b25d2b864281c4dd6faa5763fb39ec5f595f243de4b1b97324cea"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1202724,
@@ -1185,9 +1185,9 @@
       "sha256": "e46682861b39e346fd8fd759905a7580038bf439150ac2a22459c7cd7a1b50df"
     },
     "assets/style.css": {
-      "bytes": 244025,
-      "gzipBytes": 39901,
-      "sha256": "4bbaf06475f318b8fd2e6265fe57221ce2beae9cf470972521c91d6eb7db5985"
+      "bytes": 244068,
+      "gzipBytes": 39921,
+      "sha256": "6d2ccbd5c248490256a65cd518a03ada150bb594c7c36c4c5ae94493177a0720"
     },
     "assets/terminal.js": {
       "bytes": 312719,

@@ -363,6 +363,26 @@ mod tests {
         assert!(!o.contains("&lt;") && !o.contains("<p"), "no raw HTML left: {o}");
         assert!(o.ends_with(r#"{"tag":"p","kids":[{"text":"next"}]}]"#), "{o}");
     }
+    #[test] fn linked_badges_and_relative_markdown_images_keep_the_document_base() {
+        let o = j(r#"<p align="left">
+  <a href="README.es.md"><img src="media/es.svg" width="92" height="28" alt="ES"></a>
+  <a href="../README.jp.md"><img src="./media/ja.svg" width="92" height="28" alt="JA"></a>
+</p>
+
+![Board](../shots/board%201.png?v=2#view)
+"#);
+        let nodes: serde_json::Value = serde_json::from_str(&o).unwrap();
+        assert_eq!(nodes[0]["align"], "left");
+        let badges = &nodes[0]["kids"];
+        for (i, href, src) in [(0, "/p/docs/README.es.md", "/p/docs/media/es.svg"), (2, "/p/README.jp.md", "/p/docs/media/ja.svg")] {
+            assert_eq!(badges[i]["href"], href);
+            let img = &badges[i]["kids"][0];
+            assert_eq!(img["src"], src);
+            assert_eq!(img["width"], "92");
+            assert_eq!(img["height"], "28");
+        }
+        assert_eq!(nodes[1]["kids"][0]["src"], "/p/shots/board 1.png");
+    }
     #[test] fn markdown_inside_details_is_markdown() {
         let o = j("<details>\n<summary>More</summary>\n\nSome **bold**\n\n- a\n\n</details>\n\nafter");
         assert!(o.starts_with(r#"[{"tag":"details","kids":[{"tag":"summary","kids":[{"text":"More"}]},{"tag":"p","kids":[{"text":"Some "},{"tag":"strong","kids":[{"text":"bold"}]}]},{"tag":"ul""#), "{o}");

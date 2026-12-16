@@ -953,6 +953,14 @@ fn preview_name(file: &Value, light: bool) -> Stateful<Div> {
         .tooltip(crate::keys::tip_raw(&tip, "", light)).child(name.to_string())
 }
 
+// Clamp the column on the horizontal flex axis before measuring its children.
+// With max_w on a column directly under the scroll pane, Taffy measures text
+// at the pane width, then wraps at 860px without reserving the additional lines.
+pub(super) fn markdown_page() -> Div { div().w_full().min_w_0().flex().items_start() }
+pub(super) fn markdown_column() -> Div {
+    div().w_full().min_w_0().max_w(px(860.)).flex().flex_col().gap_3().p_4()
+}
+
 /// An image, PDF or text file the hub opened from the Files tab: a bar (Back, name, Download) over the preview.
 pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool, open: &str, viewer: &Value, ui: &FilesUi, images: &super::images::Images, target: Option<&Target>, actions: AnyElement) -> AnyElement {
     prof!("ui.viewer.preview");
@@ -1075,11 +1083,11 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
             let rendered = (d.view == super::codeedit::View::Rendered && viewer["file"]["blocks"].as_array().map_or(false, |b| !b.is_empty())).then(|| {
                 let blocks: Vec<Value> = viewer["file"]["blocks"].as_array().cloned().unwrap_or_default();
                 let parsed = super::md::parse(&blocks);
-                let doc = super::timeline::Doc { imgs: images, target, width: (f32::from(ui.preview_scroll.bounds().size.width) - 24.).max(240.) };
-                div().id("fm-md").size_full().overflow_y_scroll().track_scroll(&ui.preview_scroll).child(div().flex().flex_col().gap_3().p_4().max_w(px(860.)).text_size(crate::scale::tpx(14.))
+                let doc = super::timeline::Doc { imgs: images, target };
+                div().id("fm-md").size_full().overflow_y_scroll().track_scroll(&ui.preview_scroll).child(markdown_page().child(markdown_column().text_size(crate::scale::tpx(14.))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
                     .on_mouse_move(cx.listener(|this, e, _, cx| this.doc_move(e, cx)))
-                    .children(super::timeline::doc_blocks(cx, reg, light, &parsed, "file", &doc))).into_any_element()
+                    .children(super::timeline::doc_blocks(cx, reg, light, &parsed, "file", &doc)))).into_any_element()
             });
             return preview.child(bar).child(div().flex_1().min_h_0().child(super::codeedit::body(cx, light, d, rendered))).into_any_element();
         }
@@ -1089,7 +1097,7 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
             // a Markdown note: the hub sent its nodes, drawn as the chat draws a reply
             let blocks: Vec<Value> = viewer["file"]["blocks"].as_array().cloned().unwrap_or_default();
             let parsed = super::md::parse(&blocks);
-            let doc = super::timeline::Doc { imgs: images, target, width: (f32::from(ui.preview_scroll.bounds().size.width) - 24.).max(240.) };
+            let doc = super::timeline::Doc { imgs: images, target };
             div().flex().flex_col().gap_3().p_3().text_size(crate::scale::tpx(14.))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))

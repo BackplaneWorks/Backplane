@@ -16,6 +16,8 @@ export interface MarkdownFileLink {
 }
 
 export interface RenderMarkdownOptions {
+  /** Files preview only. Chat may draw only hub shares and blobs. */
+  document?: { thread: string; path: string };
   onOpenLink?: (href: string, project?: string) => void;
   files?: MarkdownFileLink[];
   /** Whether bare relative paths (e.g. `mech/case_top.stl`) are auto-linkified. False in bot / unbound conversations. */
@@ -432,6 +434,74 @@ function strongEnd(text: string, start: number): number {
   return -1;
 }
 
+/** Paths in a document are relative to the note, or to the project for /path. */
+function documentPath(path: string, src: string): string | null {
+  let rel: string;
+  try { rel = decodeURIComponent(src.split(/[?#]/)[0]); } catch { return null; }
+  if (!rel || /^(?:[a-z][a-z\d+.-]*:|\/\/|~\/)|[\\\0-\x1f]/i.test(rel)) return null;
+  const parts = rel.startsWith("/") ? [] : path.split("/").slice(0, -1);
+  for (const part of rel.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") { if (!parts.length) return null; parts.pop(); }
+    else parts.push(part);
+  }
+  return parts.join("/") || null;
+}
+
+function documentImage(doc: RenderMarkdownOptions["document"], src: string): string | null {
+  if (!doc) return null;
+  if (/^https?:\/\//i.test(src)) {
+    const url = safeUrl(src);
+    return url && `/webimg?url=${encodeURIComponent(url)}`;
+  }
+  const path = documentPath(doc.path, src);
+  return path && `/files/get?thread=${encodeURIComponent(doc.thread)}&path=${encodeURIComponent(path)}&inline=1`;
+}
+
+// Recognise only an image, optionally wrapped in a link. Never parse arbitrary
+// markup into a DOM (even an inert document could fetch the original src).
+function attributes(tag: string): Map<string, string> {
+  const attrs = new Map<string, string>();
+  for (const m of tag.matchAll(/\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))/g)) {
+    const value = m[2] ?? m[3] ?? m[4];
+    attrs.set(m[1].toLowerCase(), value.replace(/&(?:amp|quot|lt|gt|#39);/g, s =>
+      ({ "&amp;": "&", "&quot;": '"', "&lt;": "<", "&gt;": ">", "&#39;": "'" }[s] ?? s)));
+  }
+  return attrs;
+}
+
+function htmlPicture(text: string, start: number, inLink: boolean) {
+  const match = /(?:(<a\s[^<>]*>)\s*)?(<img\s(?:[^<>"']|"[^"]*"|'[^']*')*>)/iy;
+  match.lastIndex = start;
+  const m = match.exec(text);
+  if (!m) return null;
+  if (m[1]) {
+    const close = /^\s*<\/a\s*>/i.exec(text.slice(match.lastIndex));
+    if (!close || inLink) return null;
+    return { isImg: false, label: m[2], rawDest: attributes(m[1]).get("href") ?? "", end: match.lastIndex + close[0].length };
+  }
+  const attrs = attributes(m[2]);
+  return { isImg: true, label: attrs.get("alt") ?? "", rawDest: attrs.get("src") ?? "", attrs, end: match.lastIndex };
+}
+
+function imageDimensions(img: HTMLImageElement, attrs: Map<string, string>): void {
+  for (const name of ["width", "height"]) {
+    const m = /^(\d+(?:\.\d+)?)(%|px)?$/i.exec(attrs.get(name)?.trim() ?? "");
+    if (!m || !(Number(m[1]) > 0)) continue;
+    const percent = m[2] === "%";
+    img.setAttribute(name, String(Math.min(Number(m[1]), percent ? 100 : 4000)) + (percent ? "%" : ""));
+  }
+  // The attributes reserve the requested ratio until load. Once known, fit
+  // the intrinsic ratio inside both limits, including a height-only request.
+  const height = img.getAttribute("height");
+  if (height) img.addEventListener("load", () => {
+    if (!img.naturalHeight) return;
+    const cap = parseFloat(height) * img.naturalWidth / img.naturalHeight + (height.endsWith("%") ? "%" : "px");
+    const width = img.getAttribute("width");
+    img.style.width = width ? `min(${width}${width.endsWith("%") ? "" : "px"}, ${cap})` : cap;
+  });
+}
+
 function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOptions, inLink = false): void {
   let last = 0;
   let i = 0;
@@ -545,23 +615,26 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
         continue;
       }
     }
-    if (!inLink && ((c === "!" && text[i + 1] === "[") || c === "[")) {
-      const m = matchBracketLink(text, i);
+    if (c === "<" || (c === "!" && text[i + 1] === "[") || (!inLink && c === "[")) {
+      const html = c === "<" ? htmlPicture(text, i, inLink) : null;
+      const m = c === "<" ? html : matchBracketLink(text, i);
       if (m) {
         flushPlain(i);
         if (m.isImg) {
-          const src = normalizeLinkDest(m.rawDest);
+          const src = html ? html.rawDest.trim() : normalizeLinkDest(m.rawDest);
           const shareSrc = parseShareRoute(src);
           const blobSrc = /^\/blob\/[A-Za-z0-9._-]+$/.test(src) && !src.includes("..") ? src : null;
-          const imgSrc = shareSrc ?? blobSrc;
+          const imgSrc = shareSrc ?? blobSrc ?? documentImage(opts?.document, src);
           if (imgSrc) {
             const img = document.createElement("img");
             img.className = shareSrc ? "bp-md-img bp-md-img-share" : "bp-md-img";
-            img.alt = m.label || imgSrc;
+            img.alt = m.label || src;
             img.loading = "lazy";
             img.decoding = "async";
+            if (html?.attrs) imageDimensions(img, html.attrs);
+            img.addEventListener("error", () => img.replaceWith(document.createTextNode(img.alt)));
             img.src = imgSrc;
-            if (shareSrc) {
+            if (shareSrc && !inLink) {
               img.setAttribute("data-bp-share", shareSrc);
               if (opts?.onOpenLink) {
                 img.addEventListener("click", (e) => {
@@ -574,17 +647,18 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
           } else {
             const span = document.createElement("code");
             span.className = "bp-code-inline";
-            span.textContent = m.label ? `${m.label} (${src})` : src;
+            span.textContent = m.label && src ? `${m.label} (${src})` : m.label || src;
             parent.appendChild(span);
           }
         } else {
-          const dest = normalizeLinkDest(m.rawDest);
+          const dest = html ? html.rawDest.trim() : normalizeLinkDest(m.rawDest);
           const isHttp = /^https?:\/\//i.test(dest);
           const httpHref = isHttp ? safeUrl(dest) : null;
           const shareRoute = parseShareRoute(dest);
           const fileUrl = parseFileUrl(dest);
           const isBp = dest.startsWith("backplane://");
-          const hubPath = !isHttp && !shareRoute && (fileUrl !== null || isBp || isHubPath(dest));
+          const local = opts?.document && !isHttp && !shareRoute && !fileUrl && !isBp ? documentPath(opts.document.path, dest) : null;
+          const hubPath = !isHttp && !shareRoute && (fileUrl !== null || isBp || (opts?.document ? !!local : isHubPath(dest)));
           if (httpHref) {
             const a = document.createElement("a");
             a.href = httpHref;
@@ -608,7 +682,7 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
             appendInline(a, m.label || shareRoute, opts, true);
             parent.appendChild(a);
           } else if (hubPath) {
-            const target = fileUrl ?? normalizeHubTarget(dest);
+            const target = local ? withLineAnchor(local, dest) : fileUrl ?? normalizeHubTarget(dest);
             const matched = matchFileLink(target, opts?.files);
             if (opts?.allowRelativePaths === false && !isAbsoluteOrSelfRootedPath(dest) && !matched?.absPath) {
               appendInline(parent, m.label || m.rawDest, opts, true);
@@ -627,6 +701,8 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
               appendInline(a, m.label || target, opts, true);
               parent.appendChild(a);
             }
+          } else if (html) {
+            appendInline(parent, m.label, opts, true);
           } else {
             const code = document.createElement("code");
             code.className = "bp-code-inline";
@@ -665,6 +741,7 @@ function parseTableAlign(line: string): Array<"left" | "center" | "right" | ""> 
   return aligns;
 }
 
+const P_OPEN = /^\s*<p[\s>]/i;
 const LIST_ITEM_RE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const HR_RE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
 
@@ -676,7 +753,7 @@ function isBlockStarter(lines: string[], idx: number): boolean {
   if (/^#{1,6}\s+/.test(line)) return true;
   if (HR_RE.test(line)) return true;
   if (line.startsWith("> ") || line === ">") return true;
-  if (LIST_ITEM_RE.test(line)) return true;
+  if (LIST_ITEM_RE.test(line) || P_OPEN.test(line)) return true;
   if (line.includes("|") && idx + 1 < lines.length && parseTableAlign(lines[idx + 1]) !== null) return true;
   return false;
 }
@@ -874,6 +951,24 @@ export function renderMarkdown(
       frag.appendChild(listEl);
       i = next;
       continue;
+    }
+
+    // HTML picture rows use whitespace between badges, not Markdown hard breaks.
+    if (P_OPEN.test(line)) {
+      let end = i;
+      while (end + 1 < lines.length && !/<\/p>\s*$/i.test(lines[end])
+        && lines[end + 1].trim() && !P_OPEN.test(lines[end + 1])) end++;
+      const row = /^(<p(?:\s[^<>]*)?>)([\s\S]*)<\/p>$/i.exec(lines.slice(i, end + 1).join(" ").trim());
+      if (row && /<img\s/i.test(row[2])) {
+        const p = document.createElement("p");
+        p.className = "bp-md-p";
+        const align = attributes(row[1]).get("align")?.toLowerCase();
+        if (align && ["left", "center", "right"].includes(align)) p.setAttribute("align", align);
+        appendInline(p, row[2].trim(), opts);
+        frag.appendChild(p);
+        i = end + 1;
+        continue;
+      }
     }
 
     // Paragraph (join consecutive non-special lines)

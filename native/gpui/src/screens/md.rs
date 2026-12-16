@@ -272,9 +272,10 @@ fn img_of(n: &Value, link: Option<Link>) -> Option<Img> {
 fn flow_parts(n: &Value, style: &Style, out: &mut Vec<Inline>, depth: usize) {
     if depth > MAX_DEPTH { return; }
     let tag = n["tag"].as_str().unwrap_or("");
-    if matches!(tag, "img" | "picture") { if let Some(i) = img_of(n, style.link.clone()) { out.push(Inline::Img(i)) } return; }
+    let picture = matches!(tag, "img" | "picture");
+    if picture && let Some(i) = img_of(n, style.link.clone()) { out.push(Inline::Img(i)); return; }
     if tag == "br" { out.push(Inline::Break); return; }
-    if n["text"].is_string() || !has_img(n, 0) {
+    if picture || n["text"].is_string() || !has_img(n, 0) {
         let mut spans = match out.last_mut() { Some(Inline::Text(s)) => std::mem::take(s), _ => vec![] };
         inline(n, style, &mut spans, depth);
         match out.last_mut() { Some(Inline::Text(s)) => *s = spans, _ => if !spans.is_empty() { out.push(Inline::Text(spans)) } }
@@ -576,6 +577,12 @@ mod doc_tests {
         let Block::Flow(parts, 0) = &inner[0] else { panic!() };
         let [Inline::Img(i)] = parts.as_slice() else { panic!("{parts:?}") };
         assert_eq!((i.src.as_str(), i.alt.as_str(), i.width), ("/p/img/a.png", "A", Some(Dim::Pct(50.))));
+    }
+    #[test] fn a_missing_image_source_keeps_the_alt_text_in_order() {
+        let b = parse(&j(r#"[{"tag":"p","kids":[{"text":"Before "},{"tag":"img","alt":"diagram"},{"text":" after"}]}]"#));
+        let [Block::Flow(parts, 0)] = b.as_slice() else { panic!("{b:?}") };
+        let [Inline::Text(spans)] = parts.as_slice() else { panic!("{parts:?}") };
+        assert_eq!(plain(spans), "Before diagram after");
     }
     #[test] fn badges_in_links_keep_their_link_and_text_runs_between() {
         let b = parse(&j(r#"[{"tag":"p","kids":[{"text":"Built "},{"tag":"a","href":"https://ci.io","file":false,"kids":[{"tag":"img","kids":[],"src":"https://x/b.svg","alt":"CI"}]},{"text":" "},{"tag":"img","kids":[],"src":"https://x/c.svg"}]}]"#));

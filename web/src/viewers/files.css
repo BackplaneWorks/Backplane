@@ -113,7 +113,7 @@ html.light .fx-ic-img { color: #a3399a; } html.light .fx-ic-code-javascript { co
 .bp-fx-md { padding: 22px 28px 40px; }
 .bp-fx-mdart { max-width: 820px; margin: 0 auto; line-height: 1.6; font-size: 14px; }
 .bp-fx-mdart .bp-md-h { font-size: 1.25em; margin: 1.2em 0 .5em; padding-bottom: .25em; border-bottom: 1px solid var(--line); }
-.bp-fx-mdart img { max-width: 100%; }
+.bp-fx-mdart .bp-md-img { max-height: none; }
 .bp-fx-mdart pre { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; overflow: auto; }
 .bp-fx-mdart table { border-collapse: collapse; margin: 8px 0; }
 .bp-fx-mdart th, .bp-fx-mdart td { border: 1px solid var(--line); padding: 4px 8px; }
