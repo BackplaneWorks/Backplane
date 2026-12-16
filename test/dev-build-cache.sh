@@ -21,7 +21,8 @@ SH
 echo 'exit "${WIN_RC:-0}"' > scripts/windows-check.sh
 chmod +x scripts/cargo-q
 echo '#[path = "../../host/src/shared.rs"] mod shared;' > native/gpui/src/main.rs
-touch native/{host,gpui}/Cargo.toml native/host/src/{shared,main}.rs
+mkdir -p native/guard/src
+touch native/guard/src/scripts.rs native/{host,gpui,guard}/Cargo.toml native/host/src/{shared,main}.rs
 snapshot() { git add .; git commit -qm fixture; }
 snapshot
 export LAND_GATE_BASE=$(git rev-parse HEAD)
@@ -30,7 +31,7 @@ snapshot
 . scripts/lib-gate-cache.sh
 declare -A KEY
 gate_keys
-hub=${KEY[hub]}; window=${KEY[window]}
+hub=${KEY[hub]}; window=${KEY[window]}; guard=${KEY[guard]}; guard_build=${KEY[guard_build]}
 absent() { if gok_get hub "$hub"; then echo "unexpected pass" >&2; exit 1; fi; }
 gate() { bash scripts/land-gate.sh > "$d/log" 2>&1; }
 if TEST_RC=1 gate; then exit 1; fi
@@ -42,6 +43,7 @@ absent
 LAND_GATE_CARGO=$ROOT/scripts/cargo-q gate
 absent
 gate
+gok_get guard "$guard" | grep -q '5 passed, 0 failed, 1 ignored (land-gate)'
 gok_get hub "$hub" | grep -q '5 passed, 0 failed, 1 ignored (land-gate)'
 # A pass never skips the next merge gate.
 if TEST_RC=1 gate; then exit 1; fi
@@ -50,6 +52,7 @@ if gate_keys; then exit 1; fi
 snapshot
 gate_keys
 [ "${KEY[hub]}" = "$hub" ] && [ "${KEY[window]}" != "$window" ] || exit 1
+[ "${KEY[guard]}" != "$guard" ] && [ "${KEY[guard_build]}" = "$guard_build" ] || exit 1
 window=${KEY[window]}
 echo 'new input' > web/src/style.css
 snapshot
