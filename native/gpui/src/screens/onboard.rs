@@ -42,11 +42,26 @@ pub fn form_fields(data: &Value) -> Vec<Field> {
     out
 }
 
-/// Enter in a field presses its row's first button, as a click would.
+/// Enter in a field presses its row's first button, or launches on Step 3 (`obproject` / `obfirst`).
 pub fn submit(this: &mut Backplane, name: &str, cx: &mut Context<Backplane>) -> bool {
     if name == "obcloudtoken" {
         settings::flush_fields(this);
         let _ = this.tx.try_send(Command::Action("ob-cloud-token".into(), String::new()));
+        cx.notify();
+        return true;
+    }
+    if matches!(name, "obproject" | "obfirst") && this.data["tour"]["id"] == "start" {
+        settings::flush_fields(this);
+        this.error.clear();
+        this.arm_new();
+        let _ = this.tx.try_send(Command::Action("ob-finish".into(), String::new()));
+        cx.notify();
+        return true;
+    }
+    if name == "obubername" {
+        settings::flush_fields(this);
+        this.error.clear();
+        let _ = this.tx.try_send(Command::Action("ob-uber".into(), "go".into()));
         cx.notify();
         return true;
     }
@@ -77,7 +92,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         if let Some(url) = open_once(&id, &string(t, "open_url")) {
             this.screens.setup.want_open = false;
             cx.open_url(&url);
-        } else if id != "cloud" {
+        } else if id != "welcome" && id != "cloud" {
             this.screens.setup.want_open = false;
         }
     }
@@ -95,8 +110,8 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
 }
 
-/// The sign-in page to open after Continue: the hub's, on the account step only, and only a web address.
-pub fn open_once(step: &str, url: &str) -> Option<String> { (step == "cloud" && settings::openable(url)).then(|| url.to_string()) }
+/// The sign-in page to open after Continue: the hub's, on the welcome/account step only, and only a web address.
+pub fn open_once(step: &str, url: &str) -> Option<String> { (matches!(step, "welcome" | "cloud") && settings::openable(url)).then(|| url.to_string()) }
 
 /// A sign-in finished while setup is up: the checks run again, so the step turns done.
 pub fn accounts_changed(this: &mut Backplane) {
@@ -149,7 +164,7 @@ fn action_btn(cx: &mut Context<Backplane>, light: bool, id: impl Into<SharedStri
 }
 
 /// A footer button; none when the hub sends no label for it.
-fn foot(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: String, action: &'static str, primary: bool) -> Option<AnyElement> {
+fn foot(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: String, action: String, primary: bool) -> Option<AnyElement> {
     if label.trim().is_empty() { return None }
     let c = |n: &str| theme::color(light, n);
     let d = div().id(id).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
@@ -158,7 +173,10 @@ fn foot(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: Strin
     d.child(label).on_click(cx.listener(move |this, _, _, cx| {
         settings::flush_fields(this);
         this.error.clear();
-        let _ = this.tx.try_send(Command::Action(action.into(), String::new()));
+        if action == "ob-finish" || (action == "ob-next" && this.data["tour"]["id"] == "start") {
+            this.arm_new();
+        }
+        let _ = this.tx.try_send(Command::Action(action.clone(), String::new()));
         cx.notify();
     })).into_any_element().into()
 }
@@ -238,43 +256,23 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
 
     let rows = settings::parse(&serde_json::json!({"rows": tour["rows"]}));
     let mut body: Div;
-    let mut hide_footer_primary = false;
+    let hide_footer_primary = false;
 
-    if on == "welcome" {
-        // Focal centered Welcome: logo mark, headline, 1-line subhead, single Get started CTA, quiet data/usage line.
-        hide_footer_primary = true;
-        let col_w = avail.min(520.);
-        body = div().flex().flex_col().items_center().text_center().gap_4().w(px(col_w)).max_w_full().py_6()
-            .child(crate::art::logo(light, 44., "onboard-logo"))
-            .child(div().text_size(crate::scale::tpx(26.)).font_weight(FontWeight::BOLD).child(trs(&string(tour, "title"))))
-            .child(div().text_size(crate::scale::tpx(14.)).text_color(c("dim")).line_height(crate::scale::tpx(21.)).child(trs(&string(tour, "body"))))
-            .child(div().pt_2().w(px(220.)).child(action_btn(cx, light, "setup-welcome-start", trs(&string(tour, "next")), "ob-next".into(), String::new(), true, true)));
-
-        // Quiet one-line anonymous usage disclosure (no bare truncated path)
-        let usage_on = rows.iter().find(|r| r.label == "Share anonymous usage").and_then(|r| r.buttons.first()).is_some_and(|b| b.on);
-        let next_usage = if usage_on { "off" } else { "on" };
-        let usage_lbl = if usage_on { trs("Anonymous usage: On") } else { trs("Anonymous usage: Off") };
-        let quiet = div().pt_6().flex().items_center().justify_center().text_size(crate::scale::tpx(11.)).text_color(c("faint"))
-            .child(div().id("setup-welcome-usage").cursor_pointer().underline().hover(|s| s.text_color(c("text"))).child(usage_lbl).on_click(cx.listener(move |this, _, _, cx| {
-                let _ = this.tx.try_send(Command::Action("ob-usage".into(), next_usage.into()));
-                cx.notify();
-            })));
-        body = body.child(quiet);
-        // If 0.14 import rows exist, render them below
-        for (i, r) in rows.iter().enumerate().skip(2) {
-            body = body.child(div().w_full().text_left().child(settings::row_el(cx, light, fields, None, None, term, r, 1000 + i, col_w)));
-        }
-    } else if has_cards {
-        // Focal centered Choice screen: two equal-weight cards with icons & full-width buttons, stacking <= 540px.
+    if has_cards {
+        // Focal centered Welcome + Sign-In Choice: logo mark, headline, 1-line subhead, two equal-weight cards, quiet usage/folder footer, optional 0.14 import rows.
         let col_w = avail.min(680.);
         let stack = col_w < 540.;
-        let counter = string(tour, "counter");
         body = div().flex().flex_col().items_center().gap_4().w(px(col_w)).max_w_full().py_4();
         let mut head = div().flex().flex_col().items_center().text_center().gap_2().w_full();
-        if !counter.is_empty() { head = head.child(div().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs(&counter))); }
-        head = head.child(div().text_size(crate::scale::tpx(24.)).font_weight(FontWeight::BOLD).child(trs(&string(tour, "title"))));
+        if on == "welcome" {
+            head = head.child(crate::art::logo(light, 40., "onboard-logo"));
+        } else {
+            let counter = string(tour, "counter");
+            if !counter.is_empty() { head = head.child(div().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs(&counter))); }
+        }
+        head = head.child(div().text_size(crate::scale::tpx(26.)).font_weight(FontWeight::BOLD).child(trs(&string(tour, "title"))));
         let body_text = string(tour, "body");
-        if !body_text.is_empty() { head = head.child(div().text_size(crate::scale::tpx(14.)).text_color(c("dim")).child(trs(&body_text))); }
+        if !body_text.is_empty() { head = head.child(div().text_size(crate::scale::tpx(14.)).text_color(c("dim")).line_height(crate::scale::tpx(21.)).child(trs(&body_text))); }
         body = body.child(head);
 
         let mut grid = div().id("setup-choice-cards").pt_2().w_full().flex().gap_4();
@@ -307,6 +305,29 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             grid = grid.child(card_el);
         }
         body = body.child(grid);
+
+        if on == "welcome" {
+            let usage_on = rows.iter().find(|r| r.label == "Share anonymous usage").and_then(|r| r.buttons.first()).is_some_and(|b| b.on);
+            let next_usage = if usage_on { "off" } else { "on" };
+            let usage_lbl = if usage_on { trs("Anonymous usage: On") } else { trs("Anonymous usage: Off") };
+            let mut quiet = div().pt_4().flex().flex_wrap().items_center().justify_center().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint"))
+                .child(div().id("setup-welcome-usage").cursor_pointer().underline().hover(|s| s.text_color(c("text"))).child(usage_lbl).on_click(cx.listener(move |this, _, _, cx| {
+                    let _ = this.tx.try_send(Command::Action("ob-usage".into(), next_usage.into()));
+                    cx.notify();
+                })));
+            let can_change_home = rows.iter().find(|r| r.label == "Data folder").is_some_and(|r| r.buttons.iter().any(|b| b.action == "ob-home"));
+            if can_change_home {
+                quiet = quiet.child(div().child("·")).child(div().id("setup-welcome-home").cursor_pointer().underline().hover(|s| s.text_color(c("text"))).child(trs("Change data folder")).on_click(cx.listener(|_, _, _, cx| {
+                    crate::launch::forget();
+                    if let Ok(me) = std::env::current_exe() { let _ = std::process::Command::new(me).args(std::env::args().skip(1)).spawn(); }
+                    cx.quit();
+                })));
+            }
+            body = body.child(quiet);
+            for (i, r) in rows.iter().enumerate().skip(2) {
+                body = body.child(div().w_full().text_left().child(settings::row_el(cx, light, fields, None, None, term, r, 1000 + i, col_w)));
+            }
+        }
     } else if ef.is_object() {
         // Focal centered Enterprise Sign-In / Waiting / Policy-Blocked / Signed-In
         let col_w = avail.min(460.);
@@ -402,35 +423,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                 body = body.child(form);
             }
         }
-    } else if on == "done" {
-        // Focal centered Ready screen (1:1 with mobile: check icon, headline, single org line if Enterprise, optional seat pill, single Open workspace CTA)
-        hide_footer_primary = true;
-        let col_w = avail.min(520.);
-        body = div().flex().flex_col().items_center().text_center().gap_4().w(px(col_w)).max_w_full().py_6()
-            .child(crate::art::icon("circle-check", 36., c("ok")))
-            .child(div().text_size(crate::scale::tpx(26.)).font_weight(FontWeight::BOLD).child(trs(&string(tour, "title"))));
-        let email = string(&tour["org_configured"], "email");
-        if !email.is_empty() {
-            body = body.child(div().text_size(crate::scale::tpx(13.)).text_color(c("text")).child(email));
-        }
-        let body_text = string(tour, "body");
-        if !body_text.is_empty() {
-            body = body.child(div().id("setup-org-summary").w_full().text_size(crate::scale::tpx(14.)).text_color(c("dim")).line_height(crate::scale::tpx(21.)).child(trs(&body_text)));
-        }
-        let pricing = string(&tour["org_configured"], "pricing_line");
-        if !pricing.is_empty() {
-            body = body.child(div().px_3().py_1().bg(c("panel")).border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs(&pricing)));
-        }
-        body = body.child(div().pt_2().w(px(220.)).child(action_btn(cx, light, "setup-ready-open", trs("Open workspace"), "ob-uber-open".into(), String::new(), true, true)));
-        if !rows.is_empty() {
-            let mut skipped_box = div().pt_4().w_full().text_left().flex().flex_col();
-            for (i, r) in rows.iter().enumerate() {
-                skipped_box = skipped_box.child(settings::row_el(cx, light, fields, None, None, term, r, 1000 + i, col_w));
-            }
-            body = body.child(skipped_box);
-        }
     } else {
-        // Task steps (Agents, Design tools, Assistant, Always-on, First project): centered balanced column
+        // Task steps (Agents & tools, Start building): centered balanced column
         body = div().flex().flex_col().flex_shrink_0().w(px(avail)).max_w_full();
         let mut head = div().flex().flex_col().gap_2().w(px(avail)).max_w_full().pb_4().mb_1().border_b_1().border_color(c("line"));
         let counter = string(tour, "counter");
@@ -446,9 +440,14 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         if !body_text.is_empty() {
             head = head.child(settings::words(cx, light, div().flex_shrink_0().w(px(avail)).max_w_full().text_size(crate::scale::tpx(14.)).text_color(c("dim")).line_height(crate::scale::tpx(21.)), trs(&body_text)));
         }
+        let pricing = string(&tour["org_configured"], "pricing_line");
+        if on == "start" && !pricing.is_empty() {
+            head = head.child(div().pt_1().flex().child(div().px_2().py(px(2.)).bg(c("panel")).border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&pricing))));
+        }
         body = body.child(head);
         let raw_rows = tour["rows"].as_array();
         let has_make_row = rows.iter().any(|r| r.label == "Make it");
+        let starters: Vec<String> = tour["starters"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
         for (i, r) in rows.iter().enumerate() {
             let cost_card = raw_rows.and_then(|arr| arr.get(i)).and_then(|raw| raw.get("costCard")).filter(|v| v.is_object());
             if let Some(cc) = cost_card {
@@ -457,6 +456,25 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                 }
             }
             body = body.child(settings::row_el(cx, light, fields, None, None, term, r, 1000 + i, avail));
+            if r.label == "First task" && !starters.is_empty() {
+                let mut chips = div().id("setup-starters").flex().flex_wrap().gap_2().pb_3().border_b_1().border_color(c("line"));
+                for (si, prompt) in starters.iter().enumerate() {
+                    let p_val = prompt.clone();
+                    chips = chips.child(
+                        div().id(SharedString::from(format!("setup-starter-{si}")))
+                            .px_3().py(px(5.)).bg(c("panel")).border_1().border_color(c("line"))
+                            .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
+                            .hover(|s| s.bg(c("raise")).border_color(c("accent")).text_color(c("text")))
+                            .child(trs(prompt))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                settings::flush_fields(this);
+                                let _ = this.tx.try_send(Command::Action("ob-starter".into(), p_val.clone()));
+                                cx.notify();
+                            })),
+                    );
+                }
+                body = body.child(chips);
+            }
             if let Some(cc) = cost_card {
                 if !has_make_row && r.note.starts_with("Chosen") {
                     if let Some(card) = super::cloud_cost_card::card_el(cx, light, cc, i, false) { body = body.child(card); }
@@ -465,14 +483,32 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         }
         let panel = string(tour, "panel");
         if !panel.is_empty() { body = body.child(div().pt_3().flex().flex_col().gap_2().children(super::accounts::panel(cx, light, acct, &panel))); }
+
+        let guide = tour["guide"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+        if !guide.is_empty() {
+            let mut cards_row = div().id("setup-guide").pt_4().w_full().flex().flex_wrap().gap_2();
+            let card_w = if avail < 540. { avail } else { (avail - 8.) / 2. };
+            for (gi, g) in guide.iter().enumerate() {
+                cards_row = cards_row.child(
+                    div().id(SharedString::from(format!("setup-guide-{gi}")))
+                        .w(px(card_w)).p_3().bg(c("panel")).border_1().border_color(c("line"))
+                        .flex().flex_col().gap_1()
+                        .child(div().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&string(g, "title"))))
+                        .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).line_height(crate::scale::tpx(17.)).child(trs(&string(g, "desc")))),
+                );
+            }
+            body = body.child(cards_row);
+        }
     }
 
-    // Footer: Back on left, at most ONE quiet exit ("Skip setup") + primary Next when not already focal
+    // Footer: Back on left, at most ONE quiet exit ("Skip setup" or "Skip project") + primary Next when not already focal
     let mut left = div().flex().gap_2();
-    if tour["first"] != true { left = left.children(foot(cx, light, "setup-back", trs(&string(tour, "back")), "ob-back", false)); }
-    let next_btn = if hide_footer_primary { None } else { foot(cx, light, "setup-next", trs(&string(tour, "next")), "ob-next", tour["quiet_next"] != true) };
-    let skip_btn = foot(cx, light, "setup-later", trs(&string(tour, "skip")), "ob-skip", false);
-    let show_footer = tour["first"] != true || skip_btn.is_some() || next_btn.is_some() || !refused.is_empty();
+    let show_back = tour["first"] != true || ef_mode == "idle";
+    if show_back { left = left.children(foot(cx, light, "setup-back", trs(&string(tour, "back")), "ob-back".into(), false)); }
+    let next_btn = if hide_footer_primary { None } else { foot(cx, light, "setup-next", trs(&string(tour, "next")), "ob-next".into(), tour["quiet_next"] != true) };
+    let skip_action = { let a = string(tour, "skip_action"); if a.is_empty() { "ob-skip".to_string() } else { a } };
+    let skip_btn = foot(cx, light, "setup-later", trs(&string(tour, "skip")), skip_action, false);
+    let show_footer = show_back || skip_btn.is_some() || next_btn.is_some() || !refused.is_empty();
     let footer = if show_footer {
         Some(div().flex().justify_between().items_center().gap_3().px_6().py_3().bg(c("panel")).border_t_1().border_color(c("rule")).child(left)
             .child(div().id("setup-refused").flex_1().min_w_0().child(settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("bad")), trs(refused))))
@@ -481,7 +517,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         None
     };
 
-    let center_vertically = focal && (on != "welcome" || rows.len() <= 2) && (on != "done" || rows.is_empty());
+    let center_vertically = focal && (on != "welcome" || rows.len() <= 2);
     let content_area = if center_vertically {
         div().id("setup-main").flex_1().min_h_0().w_full().flex().flex_col().items_center().justify_center().px_6().py_6().child(body)
     } else {
@@ -497,6 +533,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             if e.keystroke.key == "enter" && !e.keystroke.modifiers.modified() {
                 settings::flush_fields(this);
                 this.error.clear();
+                if this.data["tour"]["id"] == "start" { this.arm_new(); }
                 let _ = this.tx.try_send(Command::Action("ob-next".into(), String::new()));
                 cx.notify();
             }
@@ -514,13 +551,93 @@ pub fn resume_row(cx: &mut Context<Backplane>, light: bool, data: &Value) -> Opt
     Some(div().id("setup-resume").mx_2().my_1().px_3().py_2().bg(c("raise")).border_l_2().border_color(c("accent")).text_size(crate::scale::tpx(12.)).cursor_pointer().hover(|x| x.bg(c("line"))).child(trs(&string(r, "label"))).on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action(a.clone(), v.clone())); cx.notify(); })).into_any_element())
 }
 
+/// Starter prompts for a brand-new empty thread or assistant chat.
+pub fn thread_starters(is_bot: bool) -> &'static [&'static str] {
+    if is_bot {
+        &["What can you help me with?", "Set up a daily reminder", "Help me start a new hardware project"] // i18n-ok: drawn through trs
+    } else {
+        &["Create a 2-layer USB-C blinky board", "Review this project and list next steps", "Model a snap-fit enclosure in SolidCraft"] // i18n-ok: drawn through trs
+    }
+}
+
+/// Actionable empty timeline view (replaces dead-end passive text when no thread or no messages exist yet).
+pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool, loading: bool, is_bot: bool, has_projects: bool) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    if has_thread && loading {
+        return div().flex_1().flex().justify_center().items_end()
+            .child(div().w_full().max_w(px(930.)).px_4().py_6().text_color(c("dim")).child(trs("Loading…")))
+            .into_any_element();
+    }
+    if has_thread {
+        let mut chips = div().flex().flex_wrap().gap_2();
+        for (i, prompt) in thread_starters(is_bot).iter().enumerate() {
+            let p_str = (*prompt).to_string();
+            chips = chips.child(
+                div().id(SharedString::from(format!("empty-starter-{i}")))
+                    .px_3().py(px(6.)).bg(c("panel")).border_1().border_color(c("line"))
+                    .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
+                    .hover(|s| s.bg(c("raise")).border_color(c("accent")).text_color(c("text")))
+                    .child(trs(prompt))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.input.update(cx, |inp, cx| inp.set(p_str.clone(), cx));
+                        window.focus(&this.input.focus_handle(cx));
+                        cx.notify();
+                    })),
+            );
+        }
+        let hints = div().flex().items_center().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint"))
+            .child(div().id("empty-hint-keys").cursor_pointer().hover(|s| s.text_color(c("text")).underline())
+                .child(trs("Shortcuts (?)"))
+                .on_click(cx.listener(|this, _, _, cx| this.keysheet_toggle(cx))))
+            .child(div().child("·"))
+            .child(div().id("empty-hint-palette").cursor_pointer().hover(|s| s.text_color(c("text")).underline())
+                .child(trs("Commands"))
+                .on_click(cx.listener(|this, _, _, cx| this.palette_open(cx))));
+        return div().flex_1().flex().justify_center().items_end()
+            .child(div().w_full().max_w(px(930.)).px_4().py_6().flex().flex_col().gap_3()
+                .child(div().text_size(crate::scale::tpx(14.)).text_color(c("dim")).child(trs("Start a conversation.")))
+                .child(chips)
+                .child(hints))
+            .into_any_element();
+    }
+
+    let (title, sub) = if has_projects {
+        ("Pick a thread or start one", "Select a thread on the left, or start a new chat or project.") // i18n-ok: drawn through trs
+    } else {
+        ("Start your first project", "Open an existing folder or create a new hardware project.") // i18n-ok: drawn through trs
+    };
+    let mk_btn = |id: &'static str, label: String, primary: bool| {
+        let d = div().id(id).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
+        if primary { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)).child(label) }
+        else { d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line"))).child(label) }
+    };
+    let acts = div().flex().flex_wrap().gap_2().pt_1()
+        .child(mk_btn("empty-add-project", trs("Add project"), !has_projects).on_click(cx.listener(|this, _, _, cx| {
+            let _ = this.tx.try_send(super::projects::open_cmd());
+            cx.notify();
+        })))
+        .child(mk_btn("empty-new-chat", trs("New chat"), has_projects).on_click(cx.listener(|this, _, _, cx| {
+            this.new_chat(cx);
+        })))
+        .child(mk_btn("empty-shortcuts", trs("Shortcuts (?)"), false).on_click(cx.listener(|this, _, _, cx| {
+            this.keysheet_toggle(cx);
+        })));
+    div().flex_1().flex().justify_center().items_center()
+        .child(div().w(px(520.)).max_w_full().p_6().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().gap_3()
+            .child(div().text_size(crate::scale::tpx(18.)).font_weight(FontWeight::BOLD).text_color(c("text")).child(trs(title)))
+            .child(div().text_size(crate::scale::tpx(13.)).text_color(c("dim")).line_height(crate::scale::tpx(19.)).child(trs(sub)))
+            .child(acts))
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn the_sign_in_page_opens_only_on_the_account_step_and_only_a_web_address() {
+    #[test] fn the_sign_in_page_opens_only_on_the_welcome_or_account_step_and_only_a_web_address() {
+        assert_eq!(open_once("welcome", "https://cloud.example.com/start?x=1").as_deref(), Some("https://cloud.example.com/start?x=1"));
         assert_eq!(open_once("cloud", "https://cloud.example.com/start?x=1").as_deref(), Some("https://cloud.example.com/start?x=1"));
-        assert_eq!(open_once("cloud", ""), None); assert_eq!(open_once("agents", "https://cloud.example.com/start"), None);
-        assert_eq!(open_once("cloud", "file:///etc/passwd"), None); assert_eq!(open_once("cloud", "backplane://settings"), None);
+        assert_eq!(open_once("welcome", ""), None); assert_eq!(open_once("setup", "https://cloud.example.com/start"), None);
+        assert_eq!(open_once("welcome", "file:///etc/passwd"), None); assert_eq!(open_once("welcome", "backplane://settings"), None);
     }
     #[test] fn setup_fits_a_small_window() {
         assert_eq!(fit(1400.), (220., 720.)); assert_eq!(fit(1024.), (220., 720.)); assert_eq!(fit(860.), (170., 642.)); assert_eq!(fit(520.), (0., 472.));

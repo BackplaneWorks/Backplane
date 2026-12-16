@@ -335,11 +335,21 @@ impl OnboardRpc {
         let checks: Value = hub.setting("onboard.checks").await.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         super::tools_install::start(hub, tool, checks["winget"] == true, checks["node"] == true, |h| Box::pin(async move { OnboardRpc::check(&h, &json!({})).await; crate::files::kicad::ipc::publish_cad(&h).await; h.bump_views(); })).await
     }
-    /// On the Design tools step with no KiCad found and a package for this computer, the install starts by itself, once per version (a failure shows Try again
+    /// Proactive startup check on a fresh home so agents, accounts, KiCad, SolidCraft, FreeCAD and Git
+    /// are already detected before the user even reaches Step 2.
+    pub fn check_soon(hub: &Arc<Hub>) {
+        let h = hub.clone();
+        tokio::spawn(async move {
+            if h.setting("onboard.done").await.as_deref() == Some("1") { return }
+            if h.setting("onboard.checks").await.is_some_and(|v| !v.is_empty()) { return }
+            Self::check(&h, &json!({})).await;
+        });
+    }
+    /// On the Agents & tools step with no KiCad found and a package for this computer, the install starts by itself, once per version (a failure shows Try again
     /// and is not retried): the person reached the step, the step says what is downloaded, and the install checks the digest and stages as before.
     async fn auto_kicad(hub: &Arc<Hub>) {
         use crate::files::kicad::install::{decide, package, Action};
-        if hub.setting("onboard.step").await.as_deref() != Some("tools") { return }
+        if !matches!(hub.setting("onboard.step").await.as_deref(), Some("setup" | "tools")) { return }
         let info = hub.info_now();
         let state: Value = serde_json::from_str(info["kicad.install"].as_str().unwrap_or("")).unwrap_or_default();
         let Some(p) = package() else { return };
@@ -391,7 +401,8 @@ impl OnboardRpc {
     async fn uber(hub: &Arc<Hub>, who: &Caller) {
         for name in ["Bub", "Bub2", "Bub3"] { if Self::inner(hub, who, "bots.create", json!({"name": name, "uber": true})).await["ok"] == true { break } }
     }
-    /// `onboard.view` for Web desktop clients (`p["web"] == true`): returns the same hub-driven `tour` as GPUI.
+    /// `onboard.view` for Web desktop clients (`p["web"] == true`): returns the same hub-driven `tour` as GPUI,
+    /// plus `resume` when setup was skipped for now so Web can show a Finish setup banner.
     /// Phones (`web != true`) keep D9 behavior (`tour: null`).
     async fn web_view(hub: &Arc<Hub>, p: &Value) -> Value {
         use crate::present::onboard as ob;
@@ -401,14 +412,21 @@ impl OnboardRpc {
         let session = json!({"rid": 1, "drafts": drafts, "open": {}});
         let info = hub.info_now();
         let c = ob::Client { phone: false, os: hub.cfg.os.clone(), launcher: false };
-        let tour = pol.with_state(|st| {
-            if p["force"] == true {
+        let (tour, resume, needs_check) = pol.with_state(|st| {
+            let tour = if p["force"] == true {
                 Some(ob::page(st, &session, &info, &c, &ob::home_dir()))
             } else {
                 ob::view(st, &session, &info, &c, &ob::home_dir())
-            }
-        }).flatten();
-        json!({"tour": tour})
+            };
+            let resume = ob::resume(st, &session);
+            let needs_check = tour.is_some() && st.settings.get("onboard.checks").map_or(true, |v| v.is_empty());
+            (tour, resume, needs_check)
+        }).unwrap_or((None, Value::Null, false));
+        if needs_check {
+            let h = hub.clone();
+            tokio::spawn(async move { OnboardRpc::check(&h, &json!({})).await });
+        }
+        json!({"tour": tour, "resume": resume})
     }
 
     /// `onboard.act` for Web desktop clients (`p["web"] == true`) or phone import card (`ob-import`).
@@ -432,19 +450,52 @@ impl OnboardRpc {
                 }
             }
         }
+        let mut made_thread = String::new();
+        let mut made_bot = String::new();
         for cmd in &o.cmds {
             if let Ok(r) = serde_json::from_str::<Value>(cmd["text"].as_str().unwrap_or("")) {
                 if let Some(h) = r["m"].as_str().and_then(|m| hub.rpc_for(m)) {
                     let m = r["m"].as_str().unwrap_or("");
-                    h.call(hub, who, &r["id"], m, &r["p"]).await;
+                    let replies = h.call(hub, who, &r["id"], m, &r["p"]).await;
+                    if let Some(rep) = replies.into_iter().next() {
+                        if matches!(m, "project.new" | "project.start" | "thread.create") {
+                            if let Some(th) = rep["thread"].as_str().or_else(|| rep["result"]["thread"].as_str()).filter(|s| !s.is_empty()) {
+                                made_thread = th.to_string();
+                            }
+                        } else if m == "bots.create" {
+                            if let Some(bid) = rep["bot"].as_str().or_else(|| rep["id"].as_str()).or_else(|| rep["result"]["bot"].as_str()).filter(|s| !s.is_empty()) {
+                                made_bot = bid.to_string();
+                            }
+                        }
+                    }
                 }
             }
         }
         if !is_web { return json!({"tour": Value::Null}) }
+        let is_ended = ob::ended(a, &o.patch);
         let info_after = hub.info_now();
         let session_after = json!({"rid": 1, "drafts": drafts.clone(), "open": {}});
-        let tour = pol.with_state(|st| ob::view(st, &session_after, &info_after, &c, &ob::home_dir())).flatten();
-        json!({"tour": tour, "drafts": drafts, "ended": ob::ended(a, &o.patch)})
+        let (tour, resume, land) = pol.with_state(|st| {
+            let tour = ob::view(st, &session_after, &info_after, &c, &ob::home_dir());
+            let resume = ob::resume(st, &session_after);
+            let land = if is_ended {
+                if matches!(a, "ob-skip-project" | "ob-uber-open") {
+                    ob::land_uber(st).or_else(|| (!made_bot.is_empty()).then(|| made_bot.clone())).map(|id| json!({"kind": "bot", "id": id})).unwrap_or(Value::Null)
+                } else if !made_thread.is_empty() {
+                    json!({"kind": "thread", "id": made_thread})
+                } else if let Some(tid) = ob::land(st) {
+                    json!({"kind": "thread", "id": tid})
+                } else if let Some(bid) = ob::land_uber(st).or_else(|| (!made_bot.is_empty()).then(|| made_bot.clone())) {
+                    json!({"kind": "bot", "id": bid})
+                } else {
+                    Value::Null
+                }
+            } else {
+                Value::Null
+            };
+            (tour, resume, land)
+        }).unwrap_or((None, Value::Null, Value::Null));
+        json!({"tour": tour, "resume": resume, "drafts": drafts, "ended": is_ended, "land": land})
     }
 }
 impl RpcHandler for OnboardRpc {

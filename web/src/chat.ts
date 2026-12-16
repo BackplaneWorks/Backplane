@@ -212,6 +212,12 @@ export interface ChatCallbacks {
   onOpenSideTerminal?: (key: string, title: string) => void;
   /** Return keyboard focus to the composer (e.g. Shift+Esc from an inline terminal). */
   onFocusComposer?: () => void;
+  /** Actionable empty-workspace & empty-thread affordances (1:1 parity with GPUI). */
+  onAddProject?: () => void;
+  onNewChat?: () => void;
+  onStarterPrompt?: (text: string) => void;
+  onOpenPalette?: () => void;
+  hasProjects?: () => boolean;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -1680,28 +1686,19 @@ export class ChatView {
       this.resetRowCaches();
       this.latestAnchorEl.classList.add("bp-hidden");
       this.latestBtn.classList.add("bp-hidden");
-      const empty = document.createElement("div");
-      empty.className = "bp-empty-state";
-      empty.textContent = t("web.chat.choose", "Choose a project thread on the left to begin.");
-      this.listEl.replaceChildren(empty);
+      this.listEl.replaceChildren(this.buildNoThreadEmpty());
       return;
     }
     if (this.entries.length === 0) {
       this.resetRowCaches();
-      const empty = document.createElement("div");
-      empty.className = "bp-empty-state";
-      empty.textContent = t("web.chat.empty", "No messages yet. Type below to start a turn.");
-      this.listEl.replaceChildren(empty);
+      this.listEl.replaceChildren(this.buildEmptyThread());
       this.proposalModal.sync([]);
       return;
     }
     this.renderPushSummaryBar();
     if (this.displayRows.length === 0) {
       this.lastWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
-      const empty = document.createElement("div");
-      empty.className = "bp-empty-state";
-      empty.textContent = t("web.chat.empty", "No messages yet. Type below to start a turn.");
-      this.listEl.replaceChildren(empty);
+      this.listEl.replaceChildren(this.buildEmptyThread());
       this.proposalModal.sync(
         this.entries.filter((e) => e.kind === "ask" && e.ask).map((e) => e.ask!),
       );
@@ -1711,6 +1708,114 @@ export class ChatView {
     this.proposalModal.sync(
       this.entries.filter((e) => e.kind === "ask" && e.ask).map((e) => e.ask!),
     );
+  }
+
+  private buildNoThreadEmpty(): HTMLElement {
+    const hasProj = this.cb.hasProjects ? this.cb.hasProjects() : false;
+    if (!this.cb.onAddProject && !this.cb.onNewChat) {
+      const empty = document.createElement("div");
+      empty.className = "bp-empty-state";
+      empty.textContent = t("web.chat.choose", "Choose a project thread on the left to begin.");
+      return empty;
+    }
+    const wrap = document.createElement("div");
+    wrap.className = "bp-empty-state bp-empty-workspace";
+    const card = document.createElement("div");
+    card.className = "bp-empty-card";
+    card.setAttribute("data-testid", "empty-workspace-card");
+    const title = document.createElement("div");
+    title.className = "bp-empty-card-title";
+    title.textContent = trs(hasProj ? "Pick a thread or start one" : "Start your first project");
+    const sub = document.createElement("div");
+    sub.className = "bp-empty-card-sub";
+    sub.textContent = trs(
+      hasProj
+        ? "Select a thread on the left, or start a new chat or project."
+        : "Open an existing folder or create a new hardware project.",
+    );
+    const acts = document.createElement("div");
+    acts.className = "bp-empty-card-acts";
+    if (this.cb.onAddProject) {
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = `bp-ob-btn${!hasProj ? " is-primary" : ""}`;
+      addBtn.setAttribute("data-testid", "empty-add-project");
+      addBtn.textContent = trs("Add project");
+      addBtn.addEventListener("click", () => this.cb.onAddProject?.());
+      acts.append(addBtn);
+    }
+    if (this.cb.onNewChat) {
+      const chatBtn = document.createElement("button");
+      chatBtn.type = "button";
+      chatBtn.className = `bp-ob-btn${hasProj ? " is-primary" : ""}`;
+      chatBtn.setAttribute("data-testid", "empty-new-chat");
+      chatBtn.textContent = trs("New chat");
+      chatBtn.addEventListener("click", () => this.cb.onNewChat?.());
+      acts.append(chatBtn);
+    }
+    if (this.cb.onOpenPalette) {
+      const palBtn = document.createElement("button");
+      palBtn.type = "button";
+      palBtn.className = "bp-ob-btn";
+      palBtn.setAttribute("data-testid", "empty-commands");
+      palBtn.textContent = trs("Commands");
+      palBtn.addEventListener("click", () => this.cb.onOpenPalette?.());
+      acts.append(palBtn);
+    }
+    card.append(title, sub, acts);
+    wrap.append(card);
+    return wrap;
+  }
+
+  private buildEmptyThread(): HTMLElement {
+    const empty = document.createElement("div");
+    empty.className = "bp-empty-state bp-empty-thread";
+    const head = document.createElement("div");
+    head.className = "bp-empty-thread-head";
+    head.textContent = t("web.chat.empty", "No messages yet. Type below to start a turn.");
+    empty.append(head);
+
+    if (this.cb.onStarterPrompt) {
+      const tAny = this.thread as unknown as { isBot?: boolean; bot?: string } | null;
+      const isBot = Boolean(tAny?.isBot || tAny?.bot);
+      const prompts = isBot
+        ? [
+            "What can you help me with?",
+            "Set up a daily reminder",
+            "Help me start a new hardware project",
+          ]
+        : [
+            "Create a 2-layer USB-C blinky board",
+            "Review this project and list next steps",
+            "Model a snap-fit enclosure in SolidCraft",
+          ];
+      const chips = document.createElement("div");
+      chips.className = "bp-empty-starters";
+      chips.setAttribute("data-testid", "empty-thread-starters");
+      for (let i = 0; i < prompts.length; i++) {
+        const prompt = prompts[i];
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "bp-ob-starter-chip";
+        chip.setAttribute("data-testid", `empty-starter-${i}`);
+        chip.textContent = trs(prompt);
+        chip.addEventListener("click", () => this.cb.onStarterPrompt?.(prompt));
+        chips.append(chip);
+      }
+      empty.append(chips);
+    }
+    if (this.cb.onOpenPalette) {
+      const hints = document.createElement("div");
+      hints.className = "bp-empty-hints";
+      const pal = document.createElement("button");
+      pal.type = "button";
+      pal.className = "bp-ob-quiet-link";
+      pal.textContent = trs("Commands");
+      pal.addEventListener("click", () => this.cb.onOpenPalette?.());
+      hints.append(pal);
+      empty.append(hints);
+    }
+    return empty;
   }
 
   private reconcileWindow(scrollToBottom: boolean, forceIncludeIdx = -1, anchorOverride?: ViewportAnchor): void {

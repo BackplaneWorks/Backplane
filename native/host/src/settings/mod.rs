@@ -158,6 +158,8 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
     crate::net::homemove::install(&hub);
     crate::net::presence::install(&hub);
     hub.register_rpc(Arc::new(onboard::OnboardRpc));
+    #[cfg(not(test))]
+    onboard::OnboardRpc::check_soon(&hub);
     hub.register_rpc(Arc::new(improvements::ImprovementsRpc));
     hub.register_http(Arc::new(diagnostics_http::DiagnosticsJson));
     hub.register_rpc(Arc::new(secret::SecretRpc { agents }));

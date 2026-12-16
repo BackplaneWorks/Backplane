@@ -1656,24 +1656,32 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
     } else if let Some(o)=super::onboard::act(st,hub,&session,hub_info,&super::onboard::Client::of(p),&super::onboard::home_dir(),action,value) {
         let ended=super::onboard::ended(action,&o.patch);
         crate::session::patch::merge(&mut session,&o.patch); cmds=[read_cmds.clone(),o.cmds].concat();
-        // setup ended with no thread open: the person lands in their newest thread (the step said they could write in it after setup),
-        // not on a page whose message box sends nowhere
-        // Open the uberbot on Done: its chat, once this home has one
-        if ended && action=="ob-uber-open" { if let Some(id)=super::onboard::land_uber(st) {
-            if let Some(o)=session.as_object_mut() { o.remove("route"); }
-            return Some(plain(json!({"remoteReady":false,"nextTarget":{"kind":"bot","id":id},"session":session,"cmds":cmds,
-                "local":p.get("local").cloned().unwrap_or(json!({"local.native.sidebar.pages":"","local.native.sidebar.context":"","local.native.sidebar.key":"","local.native.sidebar.budget":""}))})));
-        } }
-        if ended && text(&session,"sel").is_empty() { if let Some(id)=super::onboard::land(st) {
-            let mut a=p.clone(); a["session"]=session.clone(); a["action"]=json!("select"); a["value"]=json!(format!("{hub}|{id}"));
-            if let Some(out)=crate::session::dispatch::dispatch(&crate::session::dispatch::StateFacts(st),&a) {
-                session=out.session; cmds.extend(out.cmds);
-                if let Some(target)=out.next_target {
-                    return Some(plain(json!({"remoteReady":false,"nextTarget":target,"session":session,"cmds":cmds,
-                        "local":p.get("local").cloned().unwrap_or(json!({"local.native.sidebar.pages":"","local.native.sidebar.context":"","local.native.sidebar.key":"","local.native.sidebar.budget":""}))})));
-                }
+        // Setup ended: if a new project/thread was just started (`@want.new` armed), let its reply select that thread;
+        // if Skip project / Open uberbot was pressed, open the assistant; otherwise land in the newest project thread, falling back to the assistant.
+        let want_new = !text(&session["drafts"], "@want.new").is_empty();
+        if ended && matches!(action, "ob-uber-open" | "ob-skip-project") {
+            if let Some(id)=super::onboard::land_uber(st) {
+                if let Some(o)=session.as_object_mut() { o.remove("route"); }
+                return Some(plain(json!({"remoteReady":false,"nextTarget":{"kind":"bot","id":id},"session":session,"cmds":cmds,
+                    "local":p.get("local").cloned().unwrap_or(json!({"local.native.sidebar.pages":"","local.native.sidebar.context":"","local.native.sidebar.key":"","local.native.sidebar.budget":""}))})));
             }
-        } }
+        }
+        if ended && !want_new && text(&session,"sel").is_empty() {
+            if let Some(id)=super::onboard::land(st) {
+                let mut a=p.clone(); a["session"]=session.clone(); a["action"]=json!("select"); a["value"]=json!(format!("{hub}|{id}"));
+                if let Some(out)=crate::session::dispatch::dispatch(&crate::session::dispatch::StateFacts(st),&a) {
+                    session=out.session; cmds.extend(out.cmds);
+                    if let Some(target)=out.next_target {
+                        return Some(plain(json!({"remoteReady":false,"nextTarget":target,"session":session,"cmds":cmds,
+                            "local":p.get("local").cloned().unwrap_or(json!({"local.native.sidebar.pages":"","local.native.sidebar.context":"","local.native.sidebar.key":"","local.native.sidebar.budget":""}))})));
+                    }
+                }
+            } else if let Some(id)=super::onboard::land_uber(st) {
+                if let Some(o)=session.as_object_mut() { o.remove("route"); }
+                return Some(plain(json!({"remoteReady":false,"nextTarget":{"kind":"bot","id":id},"session":session,"cmds":cmds,
+                    "local":p.get("local").cloned().unwrap_or(json!({"local.native.sidebar.pages":"","local.native.sidebar.context":"","local.native.sidebar.key":"","local.native.sidebar.budget":""}))})));
+            }
+        }
     } else if let Some(o)=super::swarmform::act(st,hub,&session,action,value) {
         crate::session::patch::merge(&mut session,&o.patch); cmds=[read_cmds.clone(),o.cmds].concat();
     } else if let Some(o)=super::botforms::act(st,hub,&session,action,value) {

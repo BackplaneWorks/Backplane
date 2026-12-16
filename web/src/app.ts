@@ -3,6 +3,7 @@
 // sidebar (This computer, ACTIVE/BOTS/ROOMS, bottom-left Connected status),
 // bottom-anchored chat timeline, tall composer + toolbar row, hub-driven right rail
 // with PR #1367 `has` reconciliation + `railGen` staleness guard, and Settings › Devices modal.
+import { AccountsPanel } from "./accounts";
 import { AddProjectDialog } from "./addproject";
 import { DEV_PROFILE, devStart } from "./dev-profile";
 import { FocusView } from "./focus";
@@ -871,6 +872,14 @@ function mountApp(): void {
       if (activeRailKind !== "terminal") openViewer("terminal");
     },
     onFocusComposer: () => { composer.focus(); },
+    onAddProject: () => { addProject.open({ mode: "folder" }); },
+    onNewChat: () => { void createThread(CHATS); },
+    onStarterPrompt: (text) => {
+      composer.setDraft(text);
+      composer.focus();
+    },
+    onOpenPalette: () => { palette.open(); },
+    hasProjects: () => projects.length > 0,
     onLoadOlder: () => { void loadOlderEntries(); },
     onGoToEntry: (id) => { void goToEntry(id); },
     onOpenLink: (href, project) => { void handleMessageLink(href, project); },
@@ -1643,10 +1652,54 @@ function mountApp(): void {
       window.location.replace("/");
     }),
   });
+  const onboardResumeEl = document.createElement("button");
+  onboardResumeEl.type = "button";
+  onboardResumeEl.className = "bp-ob-resume-banner bp-hidden";
+  onboardResumeEl.setAttribute("data-testid", "ob-resume-banner");
+  onboardResumeEl.addEventListener("click", () => { void onboard.open("resume"); });
+  sidebarEl.prepend(onboardResumeEl);
+
+  let onboardAccountsPanel: AccountsPanel | null = null;
   const onboard = new OnboardOverlay({
     rpc: (method, params) => hub.rpc(method, params),
-    onClose: () => { sendDeskLook(); },
+    onClose: (land) => {
+      onboardAccountsPanel?.dispose();
+      onboardAccountsPanel = null;
+      sendDeskLook();
+      void loadLists().then(() => {
+        if (!land) return;
+        if (land.kind === "thread") {
+          void openThread(land.id);
+        } else if (land.kind === "bot") {
+          const b = bots.find((x) => x.id === land.id);
+          if (b?.thread) void openThread(b.thread);
+        }
+      });
+    },
     onOpenAccounts: () => { void settings.open("accounts"); },
+    onResumeChange: (resume) => {
+      if (resume?.label) {
+        onboardResumeEl.textContent = trs(resume.label);
+        onboardResumeEl.classList.remove("bp-hidden");
+      } else {
+        onboardResumeEl.classList.add("bp-hidden");
+      }
+    },
+    mountConnectPanel: (host) => {
+      onboardAccountsPanel?.dispose();
+      onboardAccountsPanel = new AccountsPanel({
+        page: () => hub.rpc("accounts.page", {}),
+        view: (profile) => hub.rpc("account.view", { profile }),
+        act: async (params) => {
+          const res = await hub.rpc("account.act", params as unknown as Record<string, unknown>);
+          if (onboard.isOpen()) void hub.rpc("onboard.check", {}).catch(() => {});
+          return res;
+        },
+        hubName: () => hostDisplayName,
+      });
+      host.append(onboardAccountsPanel.root);
+      void onboardAccountsPanel.load();
+    },
   });
   (window as unknown as Record<string, unknown>).__bpRenderOnboard = renderOnboardTour;
   const deskPresence = new DeskPresenceTracker();
@@ -3367,7 +3420,7 @@ function mountApp(): void {
     }
     if (frame.t !== "d") return;
     const p = frame as DataPush;
-    if (onboard.isOpen() && (p.k === "enterprise" || p.k === "enterprise.status" || p.k === "info" || p.k === "setting" || p.k === "onboard")) {
+    if (onboard.isOpen() && (p.k === "enterprise" || p.k === "enterprise.status" || p.k === "info" || p.k === "setting" || p.k === "onboard" || p.k === "project" || p.k === "bot" || p.k === "accounts")) {
       void onboard.refresh();
     }
     if (p.k === "notify") {

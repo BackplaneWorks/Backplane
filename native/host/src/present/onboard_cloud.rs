@@ -1,4 +1,4 @@
-//! Setup's step 2 ("Sign in"): equal-weight choice between Backplane Enterprise and Local.
+//! Setup's step 1 ("Welcome"): combines Welcome with the equal-weight choice between Backplane Enterprise and Local.
 //! Signing in links this computer, pulls org policies and providers, and auto-skips redundant steps;
 //! Local uses your own provider logins with no account needed. Both paths are reversible anytime in Settings → Accounts.
 use super::onboard::{draft, Ask, Facts, Step};
@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 
 /// "local" once the person chose Local; empty until then. Signing in needs no mark: the sign-in is the choice.
 pub const CHOICE: &str = "onboard.cloud";
-pub const TITLE: &str = "How will you sign in?";
-pub const BODY: &str = "Change anytime in Settings → Accounts.";
+pub const TITLE: &str = "Welcome to Backplane";
+pub const BODY: &str = "Agents that design boards, schematics, and mechanical parts with you.";
 const FIELD_URL: &str = "obcloudurl";
 const FIELD_ORG: &str = "obcloudorg";
 const FIELD_TOKEN: &str = "obcloudtoken";
@@ -132,12 +132,10 @@ pub fn org_configured(f: &Facts) -> OrgConfigured {
         || hub["proxy"]["enabled"] == true;
 
     let mut skipped_steps = vec![];
-    if providers_managed { skipped_steps.push("agents"); }
-    if seat_tier == "bot_only" {
-        skipped_steps.push("tools");
-        skipped_steps.push("project");
+    // Bot-Only seats skip design tools & projects; when providers are also org-managed, the entire Agents & tools step is skipped.
+    if providers_managed && seat_tier == "bot_only" {
+        skipped_steps.push("setup");
     }
-    if cloud_bot_home { skipped_steps.push("alwayson"); }
 
     let pricing_line = match (pricing_enabled, seat_tier.as_str()) {
         (true, "bot_only") => "Bot-Only · $5/mo".to_string(),
@@ -314,8 +312,8 @@ pub fn step(f: &Facts, session: &Value) -> Step {
     }
 
     Step {
-        id: "cloud",
-        rail_title: "Sign in",
+        id: "welcome",
+        rail_title: "Welcome",
         group: "",
         title,
         body,
@@ -397,9 +395,9 @@ mod tests {
         let i = info(json!({"connected": false}), json!({"signedIn": false}));
         let f = Facts::of(&st, &i);
         let x = step(&f, &json!({}));
-        assert_eq!(x.rail_title, "Sign in");
-        assert_eq!(x.title, "How will you sign in?");
-        assert_eq!(x.body, "Change anytime in Settings → Accounts.");
+        assert_eq!(x.rail_title, "Welcome");
+        assert_eq!(x.title, "Welcome to Backplane");
+        assert_eq!(x.body, "Agents that design boards, schematics, and mechanical parts with you.");
         assert_eq!(x.choice_cards.len(), 2);
         assert_eq!(x.choice_cards[0]["id"], "enterprise");
         assert_eq!(x.choice_cards[1]["id"], "local");
@@ -478,7 +476,8 @@ mod tests {
             "enterprise.policy": json!({"enforced": true, "status": "active", "seatTier": "enterprise_full", "constraints": {"allowedProviders": ["anthropic"]}}).to_string(),
         });
         let oc = org_configured(&Facts::of(&st, &i));
-        assert_eq!(oc.skipped_steps, vec!["agents"]);
+        assert!(oc.providers_managed);
+        assert!(oc.skipped_steps.is_empty(), "full seat keeps setup for design tools while hiding local agent login");
         assert_eq!(oc.summary, "Providers and policy set by Acme.");
         assert_eq!(oc.pricing_line, "Enterprise Full · $49/mo");
 
@@ -488,7 +487,7 @@ mod tests {
             "enterprise.policy": json!({"enforced": true, "status": "active", "seatTier": "bot_only", "constraints": {"allowedProviders": ["anthropic"]}}).to_string(),
         });
         let oc_bot = org_configured(&Facts::of(&st, &i_bot));
-        assert_eq!(oc_bot.skipped_steps, vec!["agents", "tools", "project", "alwayson"]);
+        assert_eq!(oc_bot.skipped_steps, vec!["setup"]);
         assert_eq!(oc_bot.pricing_line, "Bot-Only · $5/mo");
         assert_eq!(oc_bot.summary, "Providers, policy and Cloud Hub set by Acme.");
     }
