@@ -1015,12 +1015,19 @@ export function mountFilesExplorer(
     grip.addEventListener("pointerup", up);
   });
   const onKey = (e: KeyboardEvent) => {
-    if (!root.isConnected) return;
+    // Leave the privacy toggle available everywhere, including here.
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.altKey && e.code === "KeyS") return;
+    // Let CodeMirror and the file fields handle the key first. Keep typing and
+    // editor chords out of the window shortcuts without cancelling text input.
+    if (e.target instanceof Element && e.target.closest(".cm-editor, input, textarea, [contenteditable=true]")) {
+      e.stopPropagation();
+    }
+    if (e.defaultPrevented || e.isComposing || e.shiftKey || e.altKey) return;
     const mod = isMac ? e.metaKey : e.ctrlKey;
-    if (mod && e.key.toLowerCase() === "s" && root.contains(document.activeElement)) { e.preventDefault(); const d = docs[active]; if (d && editor) void saveDoc(d); }
-    if (mod && e.key.toLowerCase() === "w" && root.contains(document.activeElement) && docs[active]) { e.preventDefault(); closeDoc(active); }
+    if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); const d = docs[active]; if (d && editor) void saveDoc(d); }
+    if (mod && e.key.toLowerCase() === "w" && docs[active]) { e.preventDefault(); closeDoc(active); }
   };
-  document.addEventListener("keydown", onKey);
+  root.addEventListener("keydown", onKey);
   const beforeUnload = (e: BeforeUnloadEvent) => { if (docs.some((d) => d.dirty)) { e.preventDefault(); e.returnValue = ""; } };
   window.addEventListener("beforeunload", beforeUnload);
 
@@ -1061,7 +1068,7 @@ export function mountFilesExplorer(
       if (editor) editor.destroy();
       if (rich) { rich.destroy(); rich = null; }
       document.removeEventListener("mousedown", outside, true);
-      document.removeEventListener("keydown", onKey);
+      root.removeEventListener("keydown", onKey);
       window.removeEventListener("beforeunload", beforeUnload);
     },
   };
