@@ -159,6 +159,87 @@ static POOL: Mutex<Vec<Buffers>> = Mutex::new(Vec::new());
 pub(crate) fn release_buffers() {
     let buffers = std::mem::take(&mut *POOL.lock().unwrap_or_else(|e| e.into_inner()));
     drop(buffers);
+    release_hot_packed();
+}
+
+// Bounded hot-decoded tier for active sidebar/snap Packed values so view.delta
+// does not repeatedly deflate-decompress + JSON-parse old_snap / new_snap on
+// every update. Cleared by trim_when_idle() via release_buffers().
+struct HotPacked {
+    key: std::sync::Weak<[u8]>,
+    value: Arc<Value>,
+    bytes: usize,
+}
+static HOT_PACKED: Mutex<Vec<HotPacked>> = Mutex::new(Vec::new());
+const HOT_PACKED_BYTES: usize = 512 << 10;
+const HOT_PACKED_ITEM_MAX: usize = 384 << 10;
+const HOT_PACKED_CAP: usize = 6;
+
+pub(crate) fn release_hot_packed() {
+    let entries = std::mem::take(&mut *HOT_PACKED.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(entries);
+}
+
+fn hot_packed_get(data: &Arc<[u8]>) -> Option<Arc<Value>> {
+    let mut g = HOT_PACKED.lock().unwrap_or_else(|e| e.into_inner());
+    let key = Arc::downgrade(data);
+    let pos = g.iter().position(|e| e.key.ptr_eq(&key))?;
+    let last = g.len() - 1;
+    if pos != last {
+        let item = g.remove(pos);
+        g.push(item);
+    }
+    Some(Arc::clone(&g.last().unwrap().value))
+}
+
+fn hot_packed_put(data: &Arc<[u8]>, value: Arc<Value>) -> Arc<Value> {
+    let bytes = crate::json_budget::weight(&value);
+    if bytes > HOT_PACKED_ITEM_MAX {
+        return value;
+    }
+    let key = Arc::downgrade(data);
+    let mut g = HOT_PACKED.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|e| e.key.strong_count() > 0 && !e.key.ptr_eq(&key));
+    let mut total = bytes + g.iter().map(|e| e.bytes).sum::<usize>();
+    let mut evicted = Vec::new();
+    while g.len() >= HOT_PACKED_CAP || total > HOT_PACKED_BYTES {
+        let old = g.remove(0);
+        total = total.saturating_sub(old.bytes);
+        evicted.push(old);
+    }
+    g.push(HotPacked { key, value: Arc::clone(&value), bytes });
+    drop(g);
+    drop(evicted);
+    value
+}
+
+pub enum PackedRef<'a> {
+    Borrowed(&'a Value),
+    Shared(Arc<Value>),
+    Owned(Value),
+}
+
+impl std::ops::Deref for PackedRef<'_> {
+    type Target = Value;
+    #[inline]
+    fn deref(&self) -> &Value {
+        match self {
+            Self::Borrowed(v) => v,
+            Self::Shared(v) => v,
+            Self::Owned(v) => v,
+        }
+    }
+}
+
+impl PackedRef<'_> {
+    #[inline]
+    pub fn into_owned(self) -> Value {
+        match self {
+            Self::Borrowed(v) => v.clone(),
+            Self::Shared(v) => Arc::unwrap_or_clone(v),
+            Self::Owned(v) => v,
+        }
+    }
 }
 
 fn with_buffers<T>(f: impl FnOnce(&mut Buffers) -> T) -> T {
@@ -208,15 +289,15 @@ impl Buffers {
 #[derive(Clone, Debug)]
 pub enum Packed {
     Small(serde_json::Value),
-    Deflated(Arc<[u8]>, Option<Arc<[u64]>>, usize),
+    Deflated(Arc<[u8]>, Option<Arc<[u64]>>, usize, Option<u32>),
 }
 
 impl From<serde_json::Value> for Packed {
     fn from(value: serde_json::Value) -> Self {
         match Self::pack(&value) {
-            Some(Self::Deflated(data, ids, size)) => {
+            Some(Self::Deflated(data, ids, size, array_len)) => {
                 Originals::save(&data, value);
-                Self::Deflated(data, ids, size)
+                Self::Deflated(data, ids, size, array_len)
             }
             _ => Self::Small(value),
         }
@@ -224,20 +305,48 @@ impl From<serde_json::Value> for Packed {
 }
 
 impl Packed {
+    /// Pack a sidebar/snap field; its original `Value` transfers via `Originals`
+    /// and is promoted into `HOT_PACKED` on first `get_hot()` access so only
+    /// actively diffed fields occupy the hot-decoded tier.
+    pub fn from_hot(value: serde_json::Value) -> Self {
+        Self::from(value)
+    }
+
     pub fn timeline(rows: Vec<serde_json::Value>) -> Self {
         let array = serde_json::Value::Array(rows);
-        if let Some(Self::Deflated(data, _, size)) = Self::pack(&array) {
+        if let Some(Self::Deflated(data, _, size, array_len)) = Self::pack(&array) {
             let keys = crate::delta::row_keys(array.as_array().unwrap());
             Originals::save(&data, array);
-            return Self::Deflated(data, keys.map(Into::into), size);
+            return Self::Deflated(data, keys.map(Into::into), size, array_len);
         }
         Self::Small(array)
     }
+
+    /// Length of the JSON array without decompressing or parsing `Deflated` streams.
+    #[inline]
+    pub fn array_len(&self) -> Option<usize> {
+        match self {
+            Self::Small(v) => v.as_array().map(Vec::len),
+            Self::Deflated(_, _, _, len) => len.map(|n| n as usize),
+        }
+    }
+
+    /// Check whether `hash` (from `delta::ident_hash`) appears in this timeline's
+    /// sorted unique-key table. Returns `None` if no unique-key table is stored;
+    /// `Some(false)` proves the key is not present in the array.
+    #[inline]
+    pub fn contains_key_hash(&self, hash: u64) -> Option<bool> {
+        match self {
+            Self::Deflated(_, Some(keys), _, _) => Some(keys.binary_search(&hash).is_ok()),
+            _ => None,
+        }
+    }
+
     // Unequal hashes prove inequality. A collision or a duplicate key
     // always falls back to the normal structural diff.
     pub fn disjoint(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Deflated(_, Some(a), _), Self::Deflated(_, Some(b), _)) =>
+            (Self::Deflated(_, Some(a), _, _), Self::Deflated(_, Some(b), _, _)) =>
                 a.iter().all(|key| b.binary_search(key).is_err()),
             _ => false,
         }
@@ -255,9 +364,10 @@ impl Packed {
         if !value.is_object() && !value.is_array() || !within_depth(value, 120) {
             return None;
         }
+        let array_len = value.as_array().and_then(|a| u32::try_from(a.len()).ok());
         with_buffers(|buf| {
             serde_json::to_writer(&mut buf.raw, value).expect("serialize JSON value");
-            (buf.raw.len() >= 1024).then(|| Self::Deflated(buf.encode(), None, buf.raw.len()))
+            (buf.raw.len() >= 1024).then(|| Self::Deflated(buf.encode(), None, buf.raw.len(), array_len))
         })
     }
 }
@@ -278,14 +388,37 @@ impl Packed {
     pub fn get(&self) -> std::borrow::Cow<'_, serde_json::Value> {
         match self {
             Self::Small(v) => std::borrow::Cow::Borrowed(v),
-            Self::Deflated(data, _, size) => std::borrow::Cow::Owned(
-                Originals::take(data).unwrap_or_else(|| with_buffers(|buf| buf.decode(data, *size)))),
+            Self::Deflated(data, _, size, _) => std::borrow::Cow::Owned(
+                Originals::take(data)
+                    .or_else(|| hot_packed_get(data).map(Arc::unwrap_or_clone))
+                    .unwrap_or_else(|| with_buffers(|buf| buf.decode(data, *size)))),
         }
     }
+
+    /// Borrow from `Small` or `HOT_PACKED` without cloning; on a cold miss,
+    /// decode once and promote into `HOT_PACKED` when within budget.
+    pub fn get_hot(&self) -> PackedRef<'_> {
+        match self {
+            Self::Small(v) => PackedRef::Borrowed(v),
+            Self::Deflated(data, _, size, _) => {
+                if let Some(hit) = hot_packed_get(data) {
+                    return PackedRef::Shared(hit);
+                }
+                let val = Originals::take(data)
+                    .unwrap_or_else(|| with_buffers(|buf| buf.decode(data, *size)));
+                if crate::json_budget::weight(&val) <= HOT_PACKED_ITEM_MAX {
+                    PackedRef::Shared(hot_packed_put(data, Arc::new(val)))
+                } else {
+                    PackedRef::Owned(val)
+                }
+            }
+        }
+    }
+
     pub fn bytes(&self) -> usize {
         match self {
             Self::Small(v) => crate::json_budget::weight(v),
-            Self::Deflated(data, ids, _) => data.len() + ids.as_ref().map_or(0, |v| v.len() * 8),
+            Self::Deflated(data, ids, _, _) => data.len() + ids.as_ref().map_or(0, |v| v.len() * 8),
         }
     }
 }
@@ -293,10 +426,20 @@ impl Packed {
 #[cfg(test)]
 #[test]
 fn packed_round_trip_preserves_order_and_unicode() {
+    assert!(std::mem::size_of::<Packed>() <= std::mem::size_of::<serde_json::Value>());
     let value = serde_json::json!({"z":["🧩".repeat(4096), 1.25], "a":null});
     let packed = Packed::from(value.clone());
     assert!(packed.bytes() < 1024);
+    assert_eq!(packed.array_len(), None);
     assert_eq!(value.to_string(), packed.get().to_string());
+    let arr: Vec<Value> = (0..64).map(|i| serde_json::json!({"id": format!("r{i}"), "text": "x".repeat(64)})).collect();
+    let tl = Packed::timeline(arr.clone());
+    assert_eq!(tl.array_len(), Some(64));
+    let hot = Packed::from_hot(Value::Array(arr.clone()));
+    assert_eq!(hot.array_len(), Some(64));
+    assert_eq!(*hot.get_hot(), Value::Array(arr.clone()));
+    release_hot_packed();
+    assert_eq!(*hot.get_hot(), Value::Array(arr));
     let mut nested = value;
     for _ in 0..130 { nested = serde_json::Value::Array(vec![nested]); }
     assert!(matches!(Packed::from(nested), Packed::Small(_)));

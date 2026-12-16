@@ -243,7 +243,7 @@ pub struct SidebarMap(Vec<(String, crate::retained::Packed)>);
 
 impl From<serde_json::Map<String, Value>> for SidebarMap {
     fn from(fields: serde_json::Map<String, Value>) -> Self {
-        Self(fields.into_iter().map(|(k, v)| (k, v.into())).collect())
+        Self(fields.into_iter().map(|(k, v)| (k, crate::retained::Packed::from_hot(v))).collect())
     }
 }
 impl SidebarMap {
@@ -251,8 +251,8 @@ impl SidebarMap {
         self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
     pub fn contains_key(&self, key: &str) -> bool { self.field(key).is_some() }
-    fn get(&self, key: &str) -> Option<std::borrow::Cow<'_, Value>> {
-        self.field(key).map(crate::retained::Packed::get)
+    fn get(&self, key: &str) -> Option<crate::retained::PackedRef<'_>> {
+        self.field(key).map(crate::retained::Packed::get_hot)
     }
     fn bytes(&self) -> usize {
         self.0.iter().map(|(k, v)| k.len() + v.bytes() + 112).sum()
@@ -318,7 +318,7 @@ impl SnapFields {
     }
 
     #[inline]
-    pub fn get(&self, key: &str) -> Option<std::borrow::Cow<'_, Value>> {
+    pub fn get(&self, key: &str) -> Option<crate::retained::PackedRef<'_>> {
         if let Some(v) = self.fields.get(key) {
             return Some(v);
         }
@@ -329,9 +329,9 @@ impl SnapFields {
         }
         if let Some(inv) = &self.inv {
             return match key {
-                "rooms" => Some(std::borrow::Cow::Borrowed(inv.rooms.as_ref())),
-                "groupsTo" => Some(std::borrow::Cow::Borrowed(&inv.groups_to)),
-                "jump" => Some(inv.jump.get()),
+                "rooms" => Some(crate::retained::PackedRef::Borrowed(inv.rooms.as_ref())),
+                "groupsTo" => Some(crate::retained::PackedRef::Borrowed(&inv.groups_to)),
+                "jump" => Some(inv.jump.get_hot()),
                 _ => None,
             };
         }
@@ -2245,11 +2245,11 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
     let (mut shown, ns_local, out_snap, snap_bots_in_body, snap_id, inv_id, out_project_page) = if let Some(s) = cached_snap {
         let sf = &s.fields;
         let get_f = |k: &str| -> Value {
-            if defer_snap { Value::Null } else { sf.get(k).map(std::borrow::Cow::into_owned).unwrap_or(Value::Null) }
+            if defer_snap { Value::Null } else { sf.get(k).map(crate::retained::PackedRef::into_owned).unwrap_or(Value::Null) }
         };
         let bots_in_body = defer_snap && bot_page.is_object();
         let bots_val = if !defer_snap || bots_in_body {
-            sf.get("bots").map(std::borrow::Cow::into_owned).unwrap_or(Value::Null)
+            sf.get("bots").map(crate::retained::PackedRef::into_owned).unwrap_or(Value::Null)
         } else {
             Value::Null
         };
@@ -2520,10 +2520,10 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             // `legacy`, `conversationHistory`, and `olderProjects` directly from `Arc<CoreFields>`!
             let cf = &core.fields.fields;
             let get_c = |k: &str| -> Value {
-                if defer_snap { Value::Null } else { cf.get(k).map(std::borrow::Cow::into_owned).unwrap_or(Value::Null) }
+                if defer_snap { Value::Null } else { cf.get(k).map(crate::retained::PackedRef::into_owned).unwrap_or(Value::Null) }
             };
             let bots_val = if !defer_snap || bot_page.is_object() {
-                cf.get("bots").map(std::borrow::Cow::into_owned).unwrap_or(Value::Null)
+                cf.get("bots").map(crate::retained::PackedRef::into_owned).unwrap_or(Value::Null)
             } else {
                 Value::Null
             };
@@ -2693,7 +2693,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                           let raw = shown.as_object_mut().and_then(|sm| sm.get_mut("rooms")).map(|slot| std::mem::replace(slot, Value::Null)).unwrap_or(Value::Null);
                           Arc::new(raw)
                       });
-                      let inv_vals = Arc::new(InvValues { rooms: rooms_shared, groups_to: groups_to_val, jump: jump_val.into() });
+                      let inv_vals = Arc::new(InvValues { rooms: rooms_shared, groups_to: groups_to_val, jump: crate::retained::Packed::from_hot(jump_val) });
                       let entry = Arc::new(InvariantEntry {
                           id: new_id,
                           key: ik,
@@ -2712,7 +2712,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                       let inv_vals = Arc::new(InvValues {
                           rooms: rooms_shared,
                           groups_to: groups_to_val.clone(),
-                          jump: jump_val.clone().into(),
+                          jump: crate::retained::Packed::from_hot(jump_val.clone()),
                       });
                       let entry = Arc::new(InvariantEntry {
                           id: new_id,
@@ -8468,8 +8468,8 @@ mod selected_thread_tests {
         let s2 = b2["shown"].as_object().unwrap();
         for (k, v1) in s1 {
             let v2 = &s2[k];
-            let r1 = p1.snap.as_deref().and_then(|sf| sf.get(k)).unwrap_or(std::borrow::Cow::Borrowed(v1));
-            let r2 = p2.snap.as_deref().and_then(|sf| sf.get(k)).unwrap_or(std::borrow::Cow::Borrowed(v2));
+            let r1 = p1.snap.as_deref().and_then(|sf| sf.get(k)).unwrap_or(crate::retained::PackedRef::Borrowed(v1));
+            let r2 = p2.snap.as_deref().and_then(|sf| sf.get(k)).unwrap_or(crate::retained::PackedRef::Borrowed(v2));
             let tk = std::time::Instant::now();
             let mut ops_len = 0;
             for _ in 0..iters_d {
