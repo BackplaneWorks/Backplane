@@ -28,6 +28,10 @@ impl ContextState {
         shown
     }
     pub fn render(&self, light: bool, w: &Window, cx: &mut Context<BrowserPage>) -> Option<AnyElement> {
+        // Wait for the hit test so a link or image cannot shift actions under the pointer.
+        if self.pending != 0 {
+            return None;
+        }
         let menu = self.menu.as_ref()?;
         Some(browser_menu::popup(
             menu.at,
@@ -57,10 +61,15 @@ impl BrowserPage {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         self.bar.context.pending = id;
         let args = json!({"op":"context","bot":self.bar.owner,"x":x,"y":y,"action":action,"source":source});
-        let _ = self
+        if self
             .bar
             .hub
-            .try_send(crate::hub::Command::Ask("bots.browser".into(), args, id));
+            .try_send(crate::hub::Command::Ask("bots.browser".into(), args, id))
+            .is_err()
+        {
+            self.bar.context = ContextState::default();
+            self.tools.update(cx, |t, cx| t.error(crate::i18n::trs("Browser is offline"), cx));
+        }
         cx.notify();
     }
     pub fn context_answer(&mut self, id: u64, reply: &Value, cx: &mut Context<Self>) {

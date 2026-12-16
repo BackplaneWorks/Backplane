@@ -29,7 +29,7 @@ pub fn web(u: &str) -> bool {
     u.starts_with("http://") || u.starts_with("https://")
 }
 impl Hit {
-    pub fn items(&self, inspect: bool) -> Vec<(String, MenuAction)> {
+    pub fn items(&self, embedded: bool) -> Vec<(String, MenuAction)> {
         use MenuAction::*;
         let mut items = vec![];
         let mut add = |label: &str, action| items.push((trs(label), action));
@@ -45,10 +45,16 @@ impl Hit {
         if !self.image.is_empty()
             && (web(&self.image) || self.image.starts_with("data:image/") || self.image.starts_with("blob:"))
         {
-            add("Open image in new tab", Open(self.image.clone()));
+            // The streamed helper only opens and saves HTTP(S) URLs.
+            let can_navigate = embedded || web(&self.image);
+            if can_navigate {
+                add("Open image in new tab", Open(self.image.clone()));
+            }
             add("Copy image", CopyImage(self.image.clone()));
             add("Copy image address", CopyText(self.image.clone()));
-            add("Save image as…", Save(self.image.clone()));
+            if can_navigate {
+                add("Save image as…", Save(self.image.clone()));
+            }
         }
         if self.editable {
             add("Cut", Cut);
@@ -80,7 +86,7 @@ impl Hit {
         add("Reload", Reload);
         add("Copy page URL", CopyText(self.page.clone()));
         add("Save page as…", SavePage);
-        if inspect {
+        if embedded {
             add("Inspect", Inspect);
         }
         items
@@ -88,7 +94,7 @@ impl Hit {
 }
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Hit, MenuAction};
     #[test]
     fn linked_image_editing_and_search_are_contextual() {
         let hit = Hit {

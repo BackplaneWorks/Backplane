@@ -28,7 +28,19 @@ pub struct Frame { pub w: u32, pub h: u32, pub bgra: Vec<u8> }
 #[derive(Default)]
 pub struct State { pub frame: Option<Frame>, pub fresh: bool, pub got_focus_seq: u64, pub click_seq: u64, pub key_seq: u64, pub keys: Vec<(String, KeyEvent)>, pub took_focus_seq: u64, pub url: String, pub title: String, pub loading: bool, pub back: bool, pub forward: bool, pub popups: Vec<String>, pub popup_tabs: Vec<Arc<Tab>>, pub dialogs: Vec<Dialog>, pub requests: Vec<Request>, pub transfers: Vec<Update>,
     destinations: Vec<(String, PathBuf, std::time::Instant)>,
+    targets: std::collections::HashMap<u32, Option<PathBuf>>,
     staging: std::collections::HashMap<u32, (PathBuf,String)>, pub closed: bool, pub load_error: String }
+impl State {
+    // Bind a Save As request when the transfer starts. A slow download can outlive
+    // the pending request timeout and two downloads of one URL can finish in reverse.
+    fn destination(&mut self, id: u32, url: &str, done: bool) -> Option<PathBuf> {
+        self.targets.entry(id).or_insert_with(|| {
+            let i = self.destinations.iter().position(|(u, _, at)| u == url && at.elapsed().as_secs() < 120)?;
+            Some(self.destinations.remove(i).1)
+        });
+        if done { self.targets.remove(&id).flatten() } else { None }
+    }
+}
 /// A file dialog CEF asked for (OSR has none of its own): the page shows gpui's picker and answers through `cb`.
 pub struct Dialog { pub save: bool, pub multiple: bool, pub folder: bool, pub title: String, pub cb: FileDialogCallback }
 unsafe impl Send for Dialog {}
@@ -201,17 +213,15 @@ wrap_download_handler! {
             let mut name = safe_name(&suggested);
             let complete = item.is_complete()!=0;
             let stopped = item.is_canceled()!=0 || item.is_interrupted()!=0;
-            let mut target = None;
+            let mut st = self.tab.st.lock().unwrap();
+            let target = st.destination(id, &url, complete || stopped);
             if complete || stopped {
-                let mut st = self.tab.st.lock().unwrap();
                 if let Some((part, original)) = st.staging.remove(&id) {
                     name = original;
                     if stopped || part!=full { let _=std::fs::remove_file(part); }
                 }
-                if let Some(i)=st.destinations.iter().position(|(u,_,at)|u==&url && at.elapsed().as_secs()<120) {
-                    target=Some(st.destinations.remove(i).1);
-                }
             }
+            drop(st);
             let phase = if complete {
                 // Attached CDP can bypass on_before_download and supply a GUID in its own directory.
                 if !full.is_file() { return }
@@ -738,6 +748,20 @@ fn child_of(wi: &mut WindowInfo, h: native::Host, r: native::R) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::downloads::unique_path;
+    #[test] fn save_as_tracks_the_download_even_when_the_same_url_finishes_first() {
+        let mut s = State::default();
+        let url = "https://example.org/file";
+        assert_eq!(s.destination(1, url, false), None);
+        for id in [2, 3] {
+            s.destinations.push((url.into(), PathBuf::from(id.to_string()), std::time::Instant::now()));
+            assert_eq!(s.destination(id, url, false), None);
+        }
+        assert_eq!(s.destination(3, url, true), Some(PathBuf::from("3")));
+        assert_eq!(s.destination(1, url, true), None);
+        assert_eq!(s.destination(2, url, true), Some(PathBuf::from("2")));
+        assert!(s.targets.is_empty());
+    }
     #[test] fn downloads_never_overwrite_and_names_are_plain() {
         let d = crate::tmp::dir("dl-cef");
         assert_eq!(unique_path(&d, "a.txt"), d.join("a.txt")); std::fs::write(d.join("a.txt"), b"x").unwrap();

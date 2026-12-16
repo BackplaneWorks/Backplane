@@ -53,7 +53,7 @@ Chromium's widget at the new size. `test/cef/windowed_e2e.sh` (Linux, with a win
 placement, overlays, views, tabs, the window manager's resizing and the keyboard.
 
 Input is native: windowed, Chromium's window takes the mouse, keys, IME and cursor shapes itself (off screen they come through gpui's input handler); file dialogs are
-Chromium's own on Windows and macOS and gpui's picker on Linux, popups as tabs, **F12 / Ctrl+Shift+I** (DevTools in a window of its own). Downloads go to `~/Downloads`.
+Chromium's own on Windows and macOS and gpui's picker on Linux, popups as tabs, **F12 / Ctrl+Shift+I** (DevTools in a window of its own).
 
 ## Build and runtime
 - `scripts/dev-build.sh` builds the window with `GPUI_FEATURES=cef` (default; `GPUI_FEATURES=` for none). `scripts/mac-build.sh` (Mac mini, `MAC_DEST` for a lane's own
@@ -77,9 +77,22 @@ Chromium's own on Windows and macOS and gpui's picker on Linux, popups as tabs, 
 - In the hub-frame fallback the page takes the pane's size (the window tells the hub, `bots.browser {op: "viewport"}`), so it fills the pane.
 
 ## The chrome
-One themed bar for both pages (`viewers/chrome.rs`): an always-visible tab strip (title, close, +), a 40 px toolbar (back, forward, reload/stop icons with hover and disabled states), a
-bordered address field that shows the page's address when not being edited (the first key typed replaces it), and "Hand back" when the person has the page. Colours are the
-app's tokens, light and dark.
+Both engines share the address bar and navigation controls in `viewers/chrome.rs`.
+**Downloads** opens a shelf above the page. Transfers stay with the browser
+across tabs and navigation for this session. Pause, resume or cancel a transfer,
+copy its URL, open a saved file or reveal it in its folder. Clearing the list
+leaves saved files in place. The first configured location wins among
+`BACKPLANE_GPUI_DOWNLOADS`, `XDG_DOWNLOAD_DIR` and `~/Downloads`. Duplicate
+names get a number before the extension.
+
+Right-click to act on a link, image, selection, editable field or page.
+Windowed Chromium uses a native menu. Off-screen and streamed pages use a
+GPUI menu. Escape dismisses the menu. Save page writes HTML without linked
+assets. On streamed pages, context saves and image copies use a 6 MiB limit,
+and transfer controls apply once the hub has received the file.
+
+**Teach robot** records actions for review and saves a [browser task](teach.md).
+The recording indicator stays visible while the timeline is collapsed.
 
 ## Tests
 `test/cef/agent_proof.py CLIENT HUB HELPER ASSETS OUT` runs on any desktop (Linux X11 or Wayland, macOS, Windows; e2e-macos.yml job `browser`, test/windows/rig/sess.sh on
@@ -93,7 +106,6 @@ and with a cef client whose runtime was taken away (it must start and fall back)
 shared `flock /tmp/bp-heavy.lock` rules.
 
 ## Known gaps
-- **Downloads:** `can_download` is called, but CEF never reaches `on_before_download`, so nothing is saved (`test/cef/cef_e2e.sh` reports it red).
 - **Popups keep no opener:** `window.open` pages open as tabs and load, but `window.opener` is not set in them (red in the same script).
 - DevTools (F12) opens a window of Chromium's own, outside gpui. GPU rendering is untested on macOS and Windows beyond the proof runs; no video codecs.
 - Native Wayland: the client itself is X11-only (gpui's `x11` backend), so a Wayland desktop runs it, and Chromium, through XWayland.
