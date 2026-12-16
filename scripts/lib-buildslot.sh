@@ -24,6 +24,13 @@ bq_offload_now() { [ "$1" -ge "${BQ_OFFLOAD_AFTER:-${2:-420}}" ] || [ "$(bq_mem_
 # Main takes one of these same slots (below). Its reservation is not an extra build.
 bq_jobs() { local n s g c j maxj=${BQ_MAX_JOBS:-12}; n=$(bq_slots); s=$n; [ "$s" -lt 1 ] && s=1
   g=$(( $(bq_mem_gb) / (2 * s) )); c=$(( $(nproc) / s )); j=$g; [ "$c" -lt "$j" ] && j=$c; [ "$j" -gt "$maxj" ] && j=$maxj; [ "$j" -lt 1 ] && j=1; echo "$j"; }
+# Minimum available GiB for overlapping the two fast builds. A warm Boat
+# has 16 GiB total and runs a single job. Keep cold builds and desktops at 24.
+bq_parallel_build_gb() {
+  if [ -n "${BQ_SEQ_BUILD_GB:-}" ]; then echo "$BQ_SEQ_BUILD_GB"
+  elif [ -n "${BP_ON_BOAT:-}" ] && [ "$1" = fast ] && [ -x "$2/fast/backplane-hub" ] && [ -x "$3/fast/backplane-gpui" ]; then echo 14
+  else echo 24; fi
+}
 # Dynamic slice headroom in MiB (same formula as native/host/src/memscope.rs `slice_limits_for`):
 # MemoryHigh = 40% of total RAM (capped so >= 24 GiB stays free on >= 48 GiB machines);
 # MemoryMax  = 50% of total RAM (capped so >= 24 GiB stays free on >= 48 GiB machines, >= MemoryHigh).

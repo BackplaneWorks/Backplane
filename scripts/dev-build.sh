@@ -99,11 +99,11 @@ winstep() {
 }
 # `backplane`, the guard (native/guard): a small crate of its own, built first
 guardstep() { mark "guard"; CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$J" > "$LOG" 2>&1 || fail guard; }
-# the four builds: four crates, four target dirs, so no cargo lock is shared. When free memory is tight (under BQ_SEQ_BUILD_GB, default 24 GB),
+# the four builds: four crates, four target dirs, so no cargo lock is shared. When free memory is tight (under BQ_SEQ_BUILD_GB, default 24 GiB or 14 on warm Boat fast builds),
 # finish host+guard+voice before linking/building the window so hub and gpui do not double peak RSS and trigger systemd-oomd.
 buildall() {
   mark "builds"; local i jp=$(( (J + 1) / 2 )); [ "$jp" -lt 1 ] && jp=1; BL=$(mktemp -d "$DEV/.bl.XXXX"); local -a bp=() bn=()
-  local seq=0; [ "$(bq_mem_gb)" -lt "${BQ_SEQ_BUILD_GB:-24}" ] && seq=1
+  local seq=0; [ "$(bq_mem_gb)" -lt "$(bq_parallel_build_gb "$PROFILE" "$HT" "$GT")" ] && seq=1
   echo "build: jobs=$J sequential=$seq"
   if [ "$seq" = 1 ]; then
     ( CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$jp" > "$BL/guard" 2>&1 ) & bp+=($!); bn+=(guard)
@@ -137,7 +137,7 @@ boat_core() {
   bo_run "$BOXID" "$BJOB" "" "$body" > "$LOG" 2>&1; rc=$?
   [ "$rc" = 98 ] && { bo_down "the build could not run on $BOXID"; exit 98; }
   [ "$rc" = 0 ] || fail "$(phase)"
-  grep '^gate: ' "$LOG"
+  grep -E '^(gate: |build: |time: (compiling tests|testing) )' "$LOG"
   if [ "$GATE" = 1 ] && [ "${ok:-0}" = 1 ] && [ "$(gate_clean_head)" = "$GATE_HEAD" ] && grep -Fxq "gate-compiler: $GATE_COMPILER" "$LOG"; then for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] || { g=$(grep "^gate: $k tests" "$LOG" | tail -1); case "$g" in *" 0 failed"*) gok_put "$k" "${KEY[$k]}" "$(git -C "$ROOT" rev-parse --short HEAD)" "$g (on Boat bp-build-$BX)";; esac; }; done; fi
   f=$(sed -n 's/^bp-features: //p' "$LOG" 2>/dev/null | tail -1); [ -z "$f" ] || FEATURES=$f   # (what the box ended up building the window with)
   mark "copying"; PULL=$(mktemp -d "$DEV/.pull.XXXX")

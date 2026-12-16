@@ -9,6 +9,18 @@ T=$(mktemp -d "${BP_TMP:-${TMPDIR:-/tmp}}/bp-bqscope-XXXX"); trap 'rm -rf "$T"' 
 fail() { echo "FAIL: $*"; exit 1; }
 . "$HERE/scripts/lib-buildslot.sh"
 export BUILD_LOCK_DIR=$T/locks BUILD_SLOTS=1 BP_NO_BOAT=1
+(
+  unset BP_ON_BOAT BQ_SEQ_BUILD_GB
+  mkdir -p "$T"/{host,gpui}/fast
+  threshold() { bq_parallel_build_gb "$1" "$T/host" "$T/gpui"; }
+  [ "$(BP_ON_BOAT=1 threshold fast)" = 24 ] || fail "cold Boat builds must stay sequential at 16 GiB"
+  touch "$T/host/fast/backplane-hub" "$T/gpui/fast/backplane-gpui"
+  chmod +x "$T/host/fast/backplane-hub" "$T/gpui/fast/backplane-gpui"
+  [ "$(threshold fast)" = 24 ] || fail "changed the desktop threshold"
+  [ "$(BP_ON_BOAT=1 threshold release)" = 24 ] || fail "changed the release threshold"
+  [ "$(BP_ON_BOAT=1 threshold fast)" = 14 ] || fail "warm Boat stays sequential"
+  [ "$(BP_ON_BOAT=1 BQ_SEQ_BUILD_GB=30 threshold fast)" = 30 ] || fail "ignored the override"
+)
 if [ -z "$(BQ_NO_SCOPE= bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_scope; echo \${BQ_SCOPE[*]-}")" ]; then echo "skip: no user systemd here"; exit 0; fi
 rc=0; bq_run '' sh -c 'cat /proc/self/cgroup > "$1"; ls -l /proc/self/fd > "$1.fd"; exit 7' sh "$T/cg" || rc=$?
 [ "$rc" = 7 ] || fail "exit code $rc, not 7"
