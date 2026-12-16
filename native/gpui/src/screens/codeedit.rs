@@ -305,16 +305,45 @@ fn toggle_find(this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>
     cx.notify();
 }
 
+#[derive(Debug, PartialEq)]
+enum DocKey { Save, Find, Replace, Escape }
+
+fn doc_key(stroke: &Keystroke) -> Option<DocKey> {
+    let m = &stroke.modifiers;
+    // A suppressed app chord (e.g. Ctrl+Shift+S) or an AltGr character must not save the file.
+    if m.shift || m.alt || m.function { return None }
+    match (m.control, m.platform, stroke.key.as_str()) {
+        (false, false, "escape") => Some(DocKey::Escape),
+        (true, false, "s") | (false, true, "s") => Some(DocKey::Save),
+        (true, false, "f") | (false, true, "f") => Some(DocKey::Find),
+        (true, false, "h") | (false, true, "h") => Some(DocKey::Replace),
+        _ => None,
+    }
+}
+
 /// The body for the document: loading, the editor, the rendered view or the diff, with the find bar, the conflict bar and a status line.
 pub fn body(cx: &mut Context<Backplane>, light: bool, d: &Doc, rendered: Option<AnyElement>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let mut col = div().size_full().flex().flex_col().min_h_0().key_context("FilesDoc").on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
-        let m = &e.keystroke.modifiers; let k = e.keystroke.key.as_str();
-        if m.control || m.platform {
-            match k { "s" => { save(this, false, cx); cx.stop_propagation(); } "f" => { toggle_find(this, w, cx); cx.stop_propagation(); }
-                "h" => { if let Some(d) = this.screens.files.doc.as_mut() { if !d.find_open { d.find_open = true; } let r = d.repl.read(cx).focus_handle(cx); w.focus(&r); } cx.notify(); cx.stop_propagation(); }
-                _ => {} }
-        } else if k == "escape" { if let Some(d) = this.screens.files.doc.as_mut() { if d.find_open { d.find_open = false; let f = d.ed.read(cx).focus_handle(cx); w.focus(&f); cx.notify(); cx.stop_propagation(); } } }
+        match doc_key(&e.keystroke) {
+            Some(DocKey::Save) => save(this, false, cx),
+            Some(DocKey::Find) => toggle_find(this, w, cx),
+            Some(DocKey::Replace) => {
+                if let Some(d) = this.screens.files.doc.as_mut() {
+                    d.find_open = true;
+                    w.focus(&d.repl.read(cx).focus_handle(cx));
+                    cx.notify();
+                }
+            }
+            Some(DocKey::Escape) => {
+                let Some(d) = this.screens.files.doc.as_mut().filter(|d| d.find_open) else { return };
+                d.find_open = false;
+                w.focus(&d.ed.read(cx).focus_handle(cx));
+                cx.notify();
+            }
+            None => return,
+        }
+        cx.stop_propagation();
     }));
     if let Some(sha) = &d.conflict {
         let _ = sha;
@@ -605,6 +634,16 @@ fn diff_view(light: bool, d: &Doc, cx: &mut Context<Backplane>) -> AnyElement {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test] fn file_editor_document_keys_are_exact() {
+        let key = |s| doc_key(&Keystroke::parse(s).unwrap());
+        assert_eq!(key("secondary-s"), Some(DocKey::Save));
+        assert_eq!(key("secondary-f"), Some(DocKey::Find));
+        assert_eq!(key("ctrl-h"), Some(DocKey::Replace));
+        assert_eq!(key("escape"), Some(DocKey::Escape));
+        for s in ["s", "w", "ctrl-shift-s", "ctrl-alt-s", "ctrl-shift-f", "shift-escape"] {
+            assert_eq!(key(s), None, "{s}");
+        }
+    }
     #[test] fn csv_quotes_newlines_and_separators() {
         assert_eq!(parse_csv("a,b\r\n\"x, y\",\"say \"\"hi\"\"\"\n\"two\nlines\",3\n", ',', 100), vec![vec!["a", "b"], vec!["x, y", "say \"hi\""], vec!["two\nlines", "3"]]);
         assert_eq!(sep_of("p.tsv", "a,b"), '\t'); assert_eq!(sep_of("p.csv", "a;b;c"), ';'); assert_eq!(sep_of("p.csv", "a,b"), ',');

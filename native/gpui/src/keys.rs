@@ -13,39 +13,48 @@ actions!(keys, [NewThread, NewChat, OpenDiff, OpenFiles, StopTurn, ModelPicker, 
     Thread1, Thread2, Thread3, Thread4, Thread5, Thread6, Thread7, Thread8, Thread9,
     RailBoard, RailSchematic, Rail3d, RailGerbers, RailSimulation, RailSplit, RailMech, RailFiles, RailDiff, RailReview, RailBrowser, ToggleTerminal, DismissTerminal, ShowKeys, RenameThread, TextBigger, TextSmaller, TextReset, FoldProject, UnfoldProject, MgmtBom, MgmtChecks, MgmtLife, MgmtFab, MgmtPlan, TogglePlanMode, CommentKicad, Quit, CloseWindow, HideApp, HideOthers, ShowAll, ToggleViewerWindow, TimelinePageUp, TimelinePageDown, TimelineHome, TimelineEnd]);
 
+// Shared exclusions keep the rail, timeline and viewer shortcuts in sync when a field is added.
+macro_rules! outside_fields {
+    /* i18n-ok: key contexts */ ($extra:literal) => { concat!("!TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !CodeInput && ", $extra) };
+}
+macro_rules! file_shortcut_scope {
+    /* i18n-ok: key contexts */ () => { "!FilesDoc && !CodeInput && !(FilesPage > AskInput)" };
+}
+/// GPUI resolves actions before FilesDoc's key-down handler. Leave the focused
+/// editor and its Find/Replace fields their document commands, even after rebinding.
+/* i18n-ok: key contexts */ pub const APP_SHORTCUT: Option<&str> = Some(file_shortcut_scope!());
 /// Where no text field, file list or viewer has the keyboard: a bare key may act.
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ pub const FREE: &str = "!AccountMenu && !Composer && !TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !Viewer && !BrowserBar && !FilesPage";
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ pub const FREE: &str = outside_fields!("!AccountMenu && !Composer && !Viewer && !BrowserBar && !FilesPage");
 /// Where a rail letter acts: as `FREE`, and from a board or schematic plot too. A plot takes no typing, and a click on it is where the keyboard
 /// goes when a person looks at a board; with the letters dead there they never acted (the message box has the keyboard everywhere else).
 /// The 3D and Mech views keep their own letters (F fits, 1-6 turn), and a web page, the terminal and the Files page their typing.
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ pub const RAIL: &str = "!AccountMenu && !Composer && !TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && (!Viewer || Plot) && !BrowserBar && !FilesPage";
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ pub const RAIL: &str = outside_fields!("!AccountMenu && !Composer && (!Viewer || Plot) && !BrowserBar && !FilesPage");
 /// Where Left and Right fold a project row: the sidebar has the keyboard (a press on a project row gives it), and no field or viewer is in it.
-/* i18n-ok: key contexts */ const SIDE: &str = "Sidebar && !TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !Picker";
+/* i18n-ok: key contexts */ const SIDE: &str = outside_fields!("Sidebar && !Picker");
 /// Where "/" puts the keyboard in the message box: as `FREE`, and from a viewer too (a web page's own "/" is kept: `focus_composer`).
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const SLASH: &str = "!AccountMenu && !Composer && !TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !BrowserBar && !FilesPage";
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const SLASH: &str = outside_fields!("!AccountMenu && !Composer && !BrowserBar && !FilesPage");
 /// No text field has the keyboard (so a chord that edits text there is the field's: Option+digit types a character on a Mac, Ctrl+C copies).
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_MAC_COMPOSER: &str = "!Composer && !TextInput && !PickInput && !FindInput && !AskInput && !ImpInput";
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_MAC_COMPOSER: &str = outside_fields!("!Composer");
 /// Where Esc is the field's or the page's own: the viewer does not shut under it.
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const ESC_OWNERS: [&str; 10] = ["TextInput", "PickInput", "FindInput", "AskInput", "ImpInput", "Terminal", "BrowserBar", "BrowserView", "CefBar", "CefPage"];
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const ESC_OWNERS: [&str; 11] = ["CodeInput", "TextInput", "PickInput", "FindInput", "AskInput", "ImpInput", "Terminal", "BrowserBar", "BrowserView", "CefBar", "CefPage"];
 /// Where a bare backtick shows the terminal: nowhere that types. Every text field (the message box too, #1172: a backtick there is typed, for code),
-/// the shell and a viewer keep their backticks; Ctrl+J (Cmd+J on a Mac) shows the terminal from all of them.
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const TERM_BARE: &str = "!Composer && !TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !Viewer && !BrowserBar && !FilesPage && !Terminal";
+/// the shell and a viewer keep their backticks; Ctrl+J (Cmd+J on a Mac) remains available outside file editing.
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const TERM_BARE: &str = outside_fields!("!Composer && !Viewer && !BrowserBar && !FilesPage && !Terminal");
 /// Where Ctrl+H is the viewer's: everywhere but the small fields, the terminal and web pages, whose own it stays (it deletes a character in many fields and in a shell, and opens a web page's history).
 /// The composer is included, as in the old client: the board beside it answers without a click on the canvas. With no plot on show the key goes on to the composer (`key_layers`).
-/// Ctrl+L to the message box: everywhere but the shell (its Ctrl+L clears the screen) and the Browser page (its address bar)
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_SHELL: &str = "!Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage";
+/// Ctrl+L and thread Find leave file editing, the shell and the browser their own shortcuts.
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_SHELL: &str = concat!(file_shortcut_scope!(), " && !Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage");
 /// Where F2 renames the open thread: no small text field, no shell, no web page has the keyboard. The message box may: it keeps the keyboard
 /// nearly always (a click on the timeline leaves it there) and F2 types nothing in it.
 /// Where Ctrl+=/-/0 change the text size: as `NOT_SHELL`, and not over a picture's lightbox (images.rs) or Files image preview (filesui/picture.rs).
-/* i18n-ok: key contexts */ const ZOOM: &str = "!Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage && !Lightbox && !FileImagePreview";
-/* i18n-ok: key contexts */ const NO_FIELD: &str = "!TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage";
-/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_FIELD: &str = "!TextInput && !PickInput && !FindInput && !AskInput && !ImpInput && !Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage";
+/* i18n-ok: key contexts */ const ZOOM: &str = concat!(file_shortcut_scope!(), " && !Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage && !Lightbox && !FileImagePreview");
+/* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_FIELD: &str = outside_fields!("!Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage");
 /// The open model menu has its keys wherever the keyboard is: the window says `Picker` while it is open, and these bind at the depth of each text field, after the field's own keys, so they come first.
 /* i18n-ok: key contexts */ const PICK_SCOPES: [&str; 6] = ["Picker", "Picker > Composer", "Picker > PickInput", "Picker > TextInput", "Picker > AskInput", "Picker > ImpInput"];
 /// An open right-click menu (ctxmenu.rs) has its keys wherever the keyboard is, as the model menu: the window says `CtxMenu` while it is open, and
 /// these bind at the depth of each place that has keys of its own (the fields, the shell, a copy button, a viewer), after theirs, so they come first
 /// and nothing behind the menu moves (Down leaves the caret, Enter sends nothing).
-/* i18n-ok: key contexts */ const MENU_SCOPES: [&str; 14] = ["CtxMenu", "CtxMenu > Composer", "CtxMenu > PickInput", "CtxMenu > TextInput", "CtxMenu > AskInput", "CtxMenu > ImpInput",
+/* i18n-ok: key contexts */ const MENU_SCOPES: [&str; 15] = ["CtxMenu > CodeInput", "CtxMenu", "CtxMenu > Composer", "CtxMenu > PickInput", "CtxMenu > TextInput", "CtxMenu > AskInput", "CtxMenu > ImpInput",
     /* i18n-ok: key contexts */ "CtxMenu > FindInput", "CtxMenu > PadLength", "CtxMenu > Terminal", "CtxMenu > Copyable", "CtxMenu > CopyRun", "CtxMenu > Viewer", "CtxMenu > FilesPage", "CtxMenu > Sidebar"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -233,35 +242,35 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
     ]);
     let k = |id: &str| l.key(id);
     v.extend([KeyBinding::new(&k("send"), crate::Send, Some("Composer")), KeyBinding::new("ctrl-enter", crate::Send, Some("Composer")),
-        KeyBinding::new(&k("close"), crate::ClosePopup, None), KeyBinding::new("secondary-c", crate::CopySelection, Some(NOT_MAC_COMPOSER)),
+        KeyBinding::new(&k("close"), crate::ClosePopup, Some("(!FilesDoc && !CodeInput) || CtxMenu || Picker || AccountMenu")), KeyBinding::new("secondary-c", crate::CopySelection, Some(NOT_MAC_COMPOSER)),
         // outside a field, a terminal or a web page, Ctrl+A (Cmd+A) selects the thread (or the open document) as a browser selects its page
         /* i18n-ok: key contexts */ KeyBinding::new("secondary-a", crate::SelectAllKey, Some(&format!("{NOT_FIELD} && !Composer"))),
-        KeyBinding::new(&k("sidebar"), crate::ToggleSidebarKey, None), KeyBinding::new(&k("search"), crate::FocusSearchKey, None),
-        KeyBinding::new(&k("palette"), crate::OpenPaletteKey, None), KeyBinding::new("secondary-shift-p", crate::OpenPaletteKey, None),
-        KeyBinding::new(&k("new"), NewThread, None), KeyBinding::new(&k("new-chat"), NewChat, None), KeyBinding::new(&k("diff"), OpenDiff, None), KeyBinding::new(&k("files"), OpenFiles, None),
-        KeyBinding::new(&k("stop"), StopTurn, None), KeyBinding::new(&k("models"), ModelPicker, None), KeyBinding::new(&k("account"), AccountMenu, None),
-        KeyBinding::new(&k("prev"), PrevThread, None), KeyBinding::new(&k("next"), NextThread, None),
+        KeyBinding::new(&k("sidebar"), crate::ToggleSidebarKey, APP_SHORTCUT), KeyBinding::new(&k("search"), crate::FocusSearchKey, APP_SHORTCUT),
+        KeyBinding::new(&k("palette"), crate::OpenPaletteKey, APP_SHORTCUT), KeyBinding::new("secondary-shift-p", crate::OpenPaletteKey, APP_SHORTCUT),
+        KeyBinding::new(&k("new"), NewThread, APP_SHORTCUT), KeyBinding::new(&k("new-chat"), NewChat, APP_SHORTCUT), KeyBinding::new(&k("diff"), OpenDiff, APP_SHORTCUT), KeyBinding::new(&k("files"), OpenFiles, APP_SHORTCUT),
+        KeyBinding::new(&k("stop"), StopTurn, APP_SHORTCUT), KeyBinding::new(&k("models"), ModelPicker, APP_SHORTCUT), KeyBinding::new(&k("account"), AccountMenu, APP_SHORTCUT),
+        KeyBinding::new(&k("prev"), PrevThread, APP_SHORTCUT), KeyBinding::new(&k("next"), NextThread, APP_SHORTCUT),
         // back and forward through the places this window showed (screens/navhist.rs), as a mouse's thumb buttons; a field, the shell and a web page keep the chord
         // (Alt+Left is a word in a field on a Mac and in a shell, and a web page's own Back)
         KeyBinding::new(&k("back"), GoBack, Some(NOT_FIELD)), KeyBinding::new(&k("forward"), GoForward, Some(NOT_FIELD)),
-        KeyBinding::new(&k("uber"), UberChat, None), KeyBinding::new(&k("always"), AlwaysOn, None), KeyBinding::new(&k("settle"), SettleThread, None), KeyBinding::new(&k("layers"), CycleLayers, Some(NOT_FIELD)), KeyBinding::new(&k("perf"), PerfOverlay, None), KeyBinding::new(&k("viewer-window"), ToggleViewerWindow, None),
+        KeyBinding::new(&k("uber"), UberChat, APP_SHORTCUT), KeyBinding::new(&k("always"), AlwaysOn, APP_SHORTCUT), KeyBinding::new(&k("settle"), SettleThread, APP_SHORTCUT), KeyBinding::new(&k("layers"), CycleLayers, Some(NOT_FIELD)), KeyBinding::new(&k("perf"), PerfOverlay, APP_SHORTCUT), KeyBinding::new(&k("viewer-window"), ToggleViewerWindow, APP_SHORTCUT),
         KeyBinding::new("/", FocusComposer, Some(SLASH)), KeyBinding::new(&k("focus-key"), FocusComposer, Some(NOT_SHELL)), KeyBinding::new(&k("find"), crate::FindInThreadKey, Some(NOT_SHELL)),
-        KeyBinding::new("?", ShowKeys, Some(FREE)), KeyBinding::new("shift-/", ShowKeys, Some(FREE)), KeyBinding::new("shift-?", ShowKeys, Some(FREE)), KeyBinding::new("f1", ShowKeys, None), KeyBinding::new("f2", RenameThread, Some(NO_FIELD)),
+        KeyBinding::new("?", ShowKeys, Some(FREE)), KeyBinding::new("shift-/", ShowKeys, Some(FREE)), KeyBinding::new("shift-?", ShowKeys, Some(FREE)), KeyBinding::new("f1", ShowKeys, APP_SHORTCUT), KeyBinding::new("f2", RenameThread, Some(NOT_FIELD)),
         // the text size (Settings, This device, Text size), as a browser, an editor or a terminal zooms: Ctrl+= or Ctrl++ up, Ctrl+- down, Ctrl+0 back to 100%.
         // Not from the shell or a web page, whose own they stay, nor over a picture's lightbox, which zooms the picture (images.rs)
         KeyBinding::new("secondary-=", TextBigger, Some(ZOOM)), KeyBinding::new("secondary-+", TextBigger, Some(ZOOM)), KeyBinding::new("secondary-shift-=", TextBigger, Some(ZOOM)),
         KeyBinding::new("secondary--", TextSmaller, Some(ZOOM)), KeyBinding::new("secondary-0", TextReset, Some(ZOOM)),
-        KeyBinding::new("ctrl-;", CommentKicad, None), KeyBinding::new(&k("term"), ToggleTerminal, None), KeyBinding::new("`", ToggleTerminal, Some(TERM_BARE)), KeyBinding::new("shift-escape", DismissTerminal, None)]);
+        KeyBinding::new("ctrl-;", CommentKicad, APP_SHORTCUT), KeyBinding::new(&k("term"), ToggleTerminal, APP_SHORTCUT), KeyBinding::new("`", ToggleTerminal, Some(TERM_BARE)), KeyBinding::new("shift-escape", DismissTerminal, APP_SHORTCUT)]);
     // Super+` (off a Mac: Cmd+` there goes from window to window) toggles the terminal too, from the shell as well, as in the old client
-    if !mac() { v.push(KeyBinding::new("super-`", ToggleTerminal, None)); }
+    if !mac() { v.push(KeyBinding::new("super-`", ToggleTerminal, APP_SHORTCUT)); }
     // Shift with a symbol arrives as the shifted symbol and no Shift (Ctrl+Shift+] is "ctrl-}" from Linux): the chords that hold one are bound that way too
-    for (key, a) in [(k("prev"), Box::new(PrevThread) as Box<dyn Action>), (k("next"), Box::new(NextThread)), (k("stop"), Box::new(StopTurn))] {
-        if let Some(alias) = shifted(&key) { v.push(KeyBinding::load(&alias, a, None, false, None, &DummyKeyboardMapper).expect("a valid keystroke")); }
-    }
+    if let Some(alias) = shifted(&k("prev")) { v.push(KeyBinding::new(&alias, PrevThread, APP_SHORTCUT)); }
+    if let Some(alias) = shifted(&k("next")) { v.push(KeyBinding::new(&alias, NextThread, APP_SHORTCUT)); }
+    if let Some(alias) = shifted(&k("stop")) { v.push(KeyBinding::new(&alias, StopTurn, APP_SHORTCUT)); }
     v.extend([KeyBinding::new("1", Account1, Some("AccountMenu")), KeyBinding::new("2", Account2, Some("AccountMenu")), KeyBinding::new("3", Account3, Some("AccountMenu")), KeyBinding::new("4", Account4, Some("AccountMenu")), KeyBinding::new("5", Account5, Some("AccountMenu")),
         KeyBinding::new("6", Account6, Some("AccountMenu")), KeyBinding::new("7", Account7, Some("AccountMenu")), KeyBinding::new("8", Account8, Some("AccountMenu")), KeyBinding::new("9", Account9, Some("AccountMenu"))]);
-    let alt = if mac() { Some(NOT_MAC_COMPOSER) } else { None };
-    macro_rules! digits { ($($n:literal $p:ident $t:ident),*) => { v.extend([$(KeyBinding::new(concat!("alt-", $n), $p, alt), KeyBinding::new(concat!("secondary-", $n), $t, None)),*]); } }
+    let alt = if mac() { Some(NOT_MAC_COMPOSER) } else { APP_SHORTCUT };
+    macro_rules! digits { ($($n:literal $p:ident $t:ident),*) => { v.extend([$(KeyBinding::new(concat!("alt-", $n), $p, alt), KeyBinding::new(concat!("secondary-", $n), $t, APP_SHORTCUT)),*]); } }
     digits!("1" Project1 Thread1, "2" Project2 Thread2, "3" Project3 Thread3, "4" Project4 Thread4, "5" Project5 Thread5, "6" Project6 Thread6, "7" Project7 Thread7, "8" Project8 Thread8, "9" Project9 Thread9);
     /* i18n-ok: key contexts */ v.extend([KeyBinding::new("left", FoldProject, Some(SIDE)), KeyBinding::new("right", UnfoldProject, Some(SIDE))]);
     v.extend([KeyBinding::new("b", RailBoard, Some(RAIL)), KeyBinding::new("s", RailSchematic, Some(RAIL)), KeyBinding::new("3", Rail3d, Some(RAIL)), KeyBinding::new("v", RailSplit, Some(RAIL)),
@@ -269,7 +278,7 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
         KeyBinding::new("g", RailGerbers, Some(RAIL)), KeyBinding::new("i", RailSimulation, Some(RAIL)), KeyBinding::new("w", RailBrowser, Some(RAIL))]);
     v.extend([KeyBinding::new(&k("mgmt-bom"), MgmtBom, alt), KeyBinding::new(&k("mgmt-checks"), MgmtChecks, alt), KeyBinding::new(&k("mgmt-life"), MgmtLife, alt), KeyBinding::new(&k("mgmt-fab"), MgmtFab, alt), KeyBinding::new(&k("mgmt-plan"), MgmtPlan, alt),
         KeyBinding::new(&k("plan-mode"), TogglePlanMode, Some("Composer"))]);
-    /* i18n-ok: key contexts */ const TIMELINE_PAGE: &str = "!AccountMenu && !Picker && !CtxMenu && !Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage && !FilesPage && !TextInput && !PickInput && !FindInput && !AskInput && !ImpInput";
+    /* i18n-ok: key contexts */ const TIMELINE_PAGE: &str = outside_fields!("!AccountMenu && !Picker && !CtxMenu && !Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage && !FilesPage");
     v.extend([KeyBinding::new("pageup", TimelinePageUp, Some(TIMELINE_PAGE)), KeyBinding::new("pagedown", TimelinePageDown, Some(TIMELINE_PAGE)),
         KeyBinding::new("home", TimelineHome, Some(FREE)), KeyBinding::new("end", TimelineEnd, Some(FREE))]);
     let key = |id: &str| find(id).map_or("", |x| x.key);
@@ -780,13 +789,39 @@ mod tests {
         assert_eq!(d("shift-tab", &["Picker", "Composer"]), "keys::PickBackTab");
         assert_eq!(d("alt-shift-p", &[]), "keys::MgmtPlan");
     }
+    #[test] fn file_editor_keeps_typing_and_document_commands() {
+        assert_eq!(d("w", &[]), "keys::RailBrowser");
+        assert_eq!(d("ctrl-k", &["FilesPage", "AskInput"]), "");
+        assert_eq!(d("escape", &["FilesPage", "AskInput"]), "backplane::ClosePopup");
+        assert_eq!(d("escape", &["CtxMenu", "FilesDoc", "CodeInput"]), "backplane::ClosePopup");
+        assert_eq!(d("ctrl-alt-shift-s", &["FilesDoc", "CodeInput"]), "keys::StreamerToggle");
+        for field in ["CodeInput", "FindInput", "AskInput"] {
+            let ctx = &["FilesDoc", field];
+            for key in ["w", "b", "s", "3", "v", "m", "f", "d", "r", "g", "i", "/", "?", "`",
+                        "ctrl-b", "ctrl-k", "ctrl-j", "ctrl-1", "alt-1", "ctrl-s", "ctrl-f", "ctrl-h", "ctrl-alt-i", "escape"] {
+                assert_eq!(d(key, ctx), "", "{key} in {field}");
+            }
+            for (key, action) in [("ctrl-z", "Undo"), ("ctrl-shift-z", "Redo"), ("ctrl-a", "SelectAll"), ("ctrl-c", "Copy"), ("home", "Home")] {
+                assert_eq!(d(key, ctx), format!("composer::{action}"), "{key} in {field}");
+            }
+        }
+        assert_eq!(d("enter", &["FilesDoc", "CodeInput"]), "composer::Newline");
+        assert_eq!(d("tab", &["FilesDoc", "CodeInput"]), "composer::Tab");
+        assert_eq!(d("enter", &["FilesDoc", "FindInput"]), "composer::Go");
+    }
+    #[test] fn file_editor_mutes_rebound_app_shortcuts_only_while_focused() {
+        let mut l = Local::default();
+        assert!(l.set("shortcut", "new\u{1f}ctrl-alt-n"));
+        assert_eq!(does(&l, "ctrl-alt-n", &[]), "keys::NewThread");
+        assert_eq!(does(&l, "ctrl-alt-n", &["FilesDoc", "CodeInput"]), "");
+    }
     #[test] fn timeline_scope_bare_keys_act_only_outside_fields_and_viewers() {
         assert_eq!(d("/", &[]), "keys::FocusComposer"); assert_eq!(d("b", &[]), "keys::RailBoard"); assert_eq!(d("3", &[]), "keys::Rail3d"); assert_eq!(d("d", &[]), "keys::RailDiff");
         for (key, action) in [("g", "keys::RailGerbers"), ("i", "keys::RailSimulation")] {
             assert_eq!(d(key, &[]), action);
             assert_eq!(d(key, &["Viewer Plot"]), action);
         }
-        for c in ["Composer", "TextInput", "PickInput", "AskInput", "ImpInput", "Viewer", "BrowserBar", "FilesPage"] { for k in ["/", "b", "s", "3", "g", "i", "v", "m", "f", "d", "r", "w"] { if k == "/" && c == "Viewer" { continue } assert_eq!(d(k, &[c]), "", "{k} in {c}"); } }
+        for c in ["Composer", "TextInput", "PickInput", "AskInput", "ImpInput", "FindInput", "CodeInput", "Viewer", "BrowserBar", "FilesPage"] { for k in ["/", "b", "s", "3", "g", "i", "v", "m", "f", "d", "r", "w"] { if k == "/" && c == "Viewer" { continue } assert_eq!(d(k, &[c]), "", "{k} in {c}"); } }
         assert_eq!(d("/", &["Viewer"]), "keys::FocusComposer", "a key back to the message box from the board, schematic or 3D");
         // from a board or schematic plot the rail's letters act (a click on the board is where the keyboard is while a person looks at it); the 3D view keeps F and its digits
         assert_eq!(d("s", &["Viewer Plot"]), "keys::RailSchematic"); assert_eq!(d("3", &["Viewer Plot"]), "keys::Rail3d"); assert_eq!(d("b", &["Viewer Plot"]), "keys::RailBoard"); assert_eq!(d("f", &["Viewer Plot"]), "keys::RailFiles");
