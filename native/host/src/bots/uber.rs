@@ -115,6 +115,11 @@ impl World {
 /// How long the restart wake waits for the uberbot's chat to be idle, and how often it looks.
 const WAKE_IDLE_WAIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 const WAKE_IDLE_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+/// Historical wakes predate the final privacy sentence. Only system rows
+/// can start a check, never a person's message quoting these words.
+pub(super) fn restart_wake(text: &str) -> bool {
+    text.trim_start().starts_with("You were restarted")
+}
 /// What the uberbot is told when the hub comes back. It is short: the bot reads the plane itself.
 pub fn restarted_text(why: &str) -> String {
     let why = why.trim(); let why = if why.is_empty() { String::new() } else { format!(" ({why})") };

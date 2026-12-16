@@ -27,6 +27,7 @@ pub mod swarm;
 pub mod mesh;
 pub mod ledger;
 pub mod plane;
+mod memory;
 pub mod recall;
 pub mod post;
 pub mod relocate;

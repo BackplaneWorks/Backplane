@@ -187,11 +187,19 @@
     },
     "text": {
      "type": "string",
-     "description": "What to remember, one or two sentences."
+     "description": "Keep it short, ideally under 400 characters (800 for notes)."
     },
     "tags": {
      "type": "string",
      "description": "Words that help find it later (optional)."
+    },
+    "pinned": {
+     "type": "boolean",
+     "description": "Prioritize a standing rule. Omit to keep its current setting."
+    },
+    "scope": {
+     "type": "string",
+     "description": "global for a standing rule, project:<id> to inject only on that project, or empty to clear. Omit to preserve."
     }
    },
    "required": [
@@ -214,6 +222,10 @@
     "limit": {
      "type": "number",
      "description": "How many (default 8)."
+    },
+    "include_archived": {
+     "type": "boolean",
+     "description": "Include notes older than 30 days. Defaults to false."
     }
    },
    "required": [
@@ -246,6 +258,10 @@
     "kind": {
      "type": "string",
      "description": "user, pref, fact, howto or note (optional)."
+    },
+    "include_archived": {
+     "type": "boolean",
+     "description": "Include notes older than 30 days. Defaults to false."
     }
    },
    "required": []
@@ -360,13 +376,13 @@
  },
  {
   "name": "project_list",
-  "description": "List the person's projects (id, name, folder). With `state` true or a `disposition` filter, each also has disposition, last_active, running (when >0), goal (falling back to cached .backplane/intent.md), next_action, and last_state/last_state_at. Start work in one with thread_launch and its `project`; thread_list, thread_read, thread_send and thread_wait reach threads in any of them.",
+  "description": "Up to 20 projects ordered by running work, disposition and recency. Includes id, name, folder, disposition, last_active (Unix seconds), goal, state, next and running thread count. Pass all=true for the complete catalog and unabridged fields.",
   "inputSchema": {
    "type": "object",
    "properties": {
     "state": {
      "type": "boolean",
-     "description": "Also give each project's disposition, last_active, goal, next_action and last_state"
+     "description": "Legacy alias for all."
     },
     "disposition": {
      "type": "string",
@@ -377,7 +393,11 @@
       "settled",
       "archived"
      ],
-     "description": "Filter projects to this disposition (implies state: true)"
+     "description": "Filter projects by disposition."
+    },
+    "all": {
+     "type": "boolean",
+     "description": "List all matching projects with full details."
     }
    },
    "required": []

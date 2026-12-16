@@ -641,6 +641,8 @@ fn event_affects_sidebar(kind: &str) -> bool {
             | "ModesSet"
             | "RecallNoted"
             | "RecallView"
+            | "RecallNotedV2"
+            | "RecallViewV2"
             | "MessageAttached"
             | "MessageDeleted"
             | "RoomPostDeleted"

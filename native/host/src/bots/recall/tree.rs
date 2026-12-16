@@ -1,17 +1,21 @@
 //! The memory tree and its view, after UniiChat's Memory.ts (github.com/VictorTaelin/uniichat): pure functions, no I/O.
 //!
 //! Message i of a thread's conversation is leaf (0, i); node (l, i) merges (l-1, 2i) and (l-1, 2i+1), so it covers messages
-//! i·2^l to (i+1)·2^l - 1. Every node is a line of at most NODE bytes: a leaf whose message fits is its own line, any other
+//! i·2^l to (i+1)·2^l - 1. Leaf lines take at most NODE bytes and merges at most MERGED: a leaf whose message fits is its own line, any other
 //! node is written by the compactor. A view lists nodes covering the conversation from its start, oldest first: recent
 //! messages one line each, older ones covered by broader lines. Between batches it only grows at its end (each message
 //! appends its leaf), so a provider's prompt cache keeps all of it but its end. Past `high` bytes a batch merges the most due
 //! adjacent pairs whose parent is written (the oldest since its last message, counted in halves: detail fades with age)
-//! down to half, and the view is kept as it then stands.
+//! to a lower watermark, and the view is kept as it then stands.
 use std::cmp::Ordering;
 
 /// A line's most bytes (about 70 words).
 pub const NODE: usize = 512;
-/// The view's most bytes: past it a batch merges it down to half, so it is 64 to 128 KB once the conversation is long.
+pub const MERGED: usize = 768;
+/// Keep more verbatim questions in a bounded view. Longer replies get a
+/// one-message summary, with the original text still a single zoom away.
+pub fn leaf_limit(who: u8) -> usize { if who == 0 { NODE } else { 240 } }
+/// Maximum bytes of conversation lines in a view.
 pub const HIGH: usize = 128_000;
 /// What a line not written yet says (a merge whose halves the compactor has not reached).
 pub const WAIT: &str = "(not summarized yet: zoom it)";
@@ -73,11 +77,16 @@ impl PartialOrd for Pair { fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
 /// The most due first; of equals, the oldest.
 impl Ord for Pair { fn cmp(&self, o: &Self) -> Ordering { self.d.partial_cmp(&o.d).unwrap_or(Ordering::Equal).then_with(|| o.k.cmp(&self.k)) } }
 
-/// A view's most due pairs merged down to `high`/2, as far as written parents allow: a pair whose parent is written, most due
+/// A view's most due pairs merged down to the lower watermark, as far as written parents allow: a pair whose parent is written, most due
 /// first ((T + 1) / 2^l - i, T the view's end: its age from its last message, in halves), the oldest of equals. Answers the new
 /// lines and their bytes.
 pub fn merge(parts: &[Part], size: &dyn Fn(Part) -> usize, built: &dyn Fn(Part) -> bool, high: usize) -> (Vec<Part>, usize) {
-    let (t, low) = (end(parts), high / 2);
+    let t = end(parts);
+    // Long histories reserve 1/4 for append-only growth. Keep most of the
+    // remaining bytes in recent individual messages, with a small band per
+    // older level. Avoid collapsing the verbatim window at every checkpoint.
+    let long = t >= 2048;
+    let low = if long { high * 3 / 4 } else { high / 2 };
     let len = parts.len();
     let mut view: Vec<Option<Part>> = parts.iter().copied().map(Some).collect();
     let mut next: Vec<usize> = (1..=len).collect();
@@ -87,7 +96,13 @@ pub fn merge(parts: &[Part], size: &dyn Fn(Part) -> usize, built: &dyn Fn(Part) 
         let Some(k) = k else { return };
         let (Some(a), Some(Some(b))) = (view[k], view.get(next[k])) else { return };
         if a.1 % 2 != 0 || b.0 != a.0 || b.1 != a.1 + 1 || !built(parent(a)) { return }
-        heap.push(Pair { d: (t + 1) as f64 / (1u64 << a.0) as f64 - a.1 as f64, k, a, b: *b });
+        // Charge the same initial age to every pair in a long history,
+        // then scale by span. This gives the tail ~100 times as many lines
+        // as an older level, while retaining detail across all older levels.
+        let width = (1u64 << a.0) as f64;
+        let d = if long { (t - span(*b).1) as f64 / (99.0 + width) }
+            else { (t + 1) as f64 / width - a.1 as f64 };
+        heap.push(Pair { d, k, a, b: *b });
     };
     let mut total: usize = parts.iter().map(|p| size(*p)).sum();
     for k in 0..len { offer(Some(k), &view, &next, &mut heap) }
@@ -133,12 +148,12 @@ pub fn clip(said: &str) -> String { if said.len() <= NODE { said.to_string() } e
 pub const DOC: &str = "# Your memory: one conversation that never ends\n\n\
 Each turn starts fresh, and your memory of the whole conversation in this thread is the view below, oldest first, inside <chat> tags, as one-line summaries:\n\n\
   id+n|text   the n messages from id on, summarized (newlines shown as spaces)\n\n\
-Each message starts with who wrote it: user (the person, or a report, mail or another bot's message that reached you), you (your replies), tool (your tool calls), note (Backplane's notes). \
+Each message starts with who wrote it: user (the person, or a report, mail or another bot's message that reached you), you (your replies), note (Backplane's notes). \
 The summaries form a binary tree: each message is compressed into a line (a short message is its own line, word for word), then adjacent lines are merged in pairs, again and again. \
 Recent lines cover one message each; the older the messages, the more a line covers. A line not summarized yet shows cut, ending \"(zoom it)\", or as \"(not summarized yet: zoom it)\".\n\n\
 memory_zoom(id, n) opens line id+n into the two lines it was made from; memory_zoom(id, 1) gives message id whole, with who wrote it and when. \
-The view is your memory, and its latest word on a thing is the truth: whenever you need something from earlier, find its latest mention in the view and zoom until you have it whole before you act, guess or ask. \
-Summaries keep little of tool output, so say in your reply what you learned that will matter later. Your <memory> notes (memory_save) still hold what must always be at hand.\n";
+Use memory_search(query, from_date, to_date, last_hours, role, limit) for exact ids across the entire conversation, even outside this view. Dates are UTC. Check the latest relevant message with memory_zoom(id, 1) before acting. \
+The tree omits tool calls, so say in your reply what you learned that will matter later. Your <memory> notes (memory_save) still hold what must always be at hand.\n";
 
 /// The block a fresh turn starts with: the doc, then the lines in <chat>. Over `high` (a backlog the compactor has not
 /// merged yet) the oldest lines are left out, said in one line that never changes.

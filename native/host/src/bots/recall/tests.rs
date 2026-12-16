@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const BOT: &str = "b1"; const TH: &str = "tb1";
 
-/// The stand-in compactor: a line per task, "S<l/i>" and the start of its input, so a line says what it was made from.
+/// The stand-in compactor: one dated extract per task.
 /// `skip`: the calls it answers with nothing (an outage); `drop_last`: it leaves out the last task of each answer.
 #[derive(Default)] struct StandIn { calls: AtomicUsize, skip: AtomicUsize, drop_last: bool }
 impl Writer for StandIn {
@@ -19,8 +19,13 @@ impl Writer for StandIn {
             for t in input.split("<task id=\"").skip(1) {
                 let (id, rest) = t.split_once('"').unwrap();
                 let body = rest.split_once("\">\n").unwrap().1.split("\n</task>").next().unwrap();
-                out.push(format!("{id}|S{id}: {}", tree::cut(&tree::flat(body), 60)));
+                let (l,i) = id.split_once('/').unwrap();
+                let part = (l.parse().unwrap(), i.parse().unwrap());
+                let answer = compact::extract(part, body).expect("grounded stand-in");
+                out.push(format!("{id}|{answer}"));
             }
+            assert!(out.len() <= BATCH);
+            assert!(out.iter().all(|s| s.split_once('/').unwrap().0 == out[0].split_once('/').unwrap().0));
             if self.drop_last { out.pop(); }
             Ok(out.join("\n"))
         })
@@ -37,7 +42,6 @@ impl super::super::rpc::Inbox for NoInbox {
 /// Message i of the stand-in conversation: the person and the bot in turn, a tool call now and then, every 7th long.
 fn text(i: usize) -> String { if i % 7 == 3 { format!("long{i} ") .repeat(200) } else { format!("message {i} about item-{i}") } }
 fn msg(i: usize) -> String {
-    if i % 5 == 4 { return json!({"$":"ActivityLogged","thread":TH,"act":format!("a{i}"),"tone":"tool","kind":"tool","summary":format!("Bash: ls dir-{i}"),"at":1700000000 + i}).to_string() }
     json!({"$":"MessagePosted","thread":TH,"msg":format!("m{i}"),"role":if i % 2 == 0 { "user" } else { "assistant" },"text":text(i),"at":1700000000 + i}).to_string()
 }
 fn base(n: usize) -> String {
@@ -46,7 +50,9 @@ fn base(n: usize) -> String {
     s += &json!({"$":"SettingSet","key":"recall.bots","value":"on","at":1700000000}).to_string(); s.push('\n');
     // rows that are no message of the conversation: never in the tree
     s += &json!({"$":"ActivityLogged","thread":TH,"act":"x","tone":"info","kind":"note","summary":"not a message","at":1700000000}).to_string(); s.push('\n');
-    for i in 0..n { s += &msg(i); s.push('\n') }
+    for i in 0..n {
+        if i % 5 == 4 { s += &json!({"$":"ActivityLogged","thread":TH,"act":format!("a{i}"),"tone":"tool","kind":"tool","summary":"Bash: ls","at":1700000000+i}).to_string(); s.push('\n'); }
+        s += &msg(i); s.push('\n') }
     s
 }
 struct Rig { hub: Arc<Hub>, bots: Arc<Bots>, rc: Arc<Recall>, w: Arc<StandIn>, home: crate::plat::tmp::TempDir }
@@ -63,7 +69,7 @@ async fn rig(name: &str, n: usize, w: StandIn) -> Rig {
 impl Rig {
     async fn build(&self) -> usize { let mut n = 0; loop { let k = self.rc.round().await; if k == 0 { return n } n += k } }
     async fn add(&self, from: usize, to: usize) { let ev: Vec<Value> = (from..to).map(|i| serde_json::from_str(&msg(i)).unwrap()).collect(); self.hub.commit_many(&ev).await.unwrap(); }
-    async fn kept(&self) -> Kept { self.bots.world().await.recall.get(TH).cloned().unwrap_or_default() }
+    async fn kept(&self) -> Kept { self.bots.world().await.recall_v2.get(TH).cloned().unwrap_or_default() }
     fn log(&self) -> Vec<Value> { self.hub.store.range(0, usize::MAX).unwrap().iter().filter_map(|l| serde_json::from_str(l).ok()).collect() }
 }
 
@@ -95,41 +101,38 @@ impl Rig {
     let written = r.build().await;
     let kept = r.kept().await;
     // every node of the tree over 40 messages: long leaves (every 7th from 3) and all 8+4+2+1 merges under the roots 32 and 8
-    let long = (0..40).filter(|i| i % 7 == 3 && i % 5 != 4).count();
+    let long = (0..40).filter(|i| i % 7 == 3).count();
     assert_eq!(written, long + (16 + 8 + 4 + 2 + 1) + (4 + 2 + 1), "{written}");
     assert_eq!(tree::roots(40), vec![(5, 0), (3, 4)]);
     for p in tree::roots(40) { assert!(kept.at(p).is_some(), "root {p:?}") }
-    let noted: Vec<Value> = r.log().into_iter().filter(|e| e["$"] == "RecallNoted").flat_map(|e| e["nodes"].as_array().unwrap().clone()).collect();
+    let noted: Vec<Value> = r.log().into_iter().filter(|e| e["$"] == "RecallNotedV2").flat_map(|e| e["nodes"].as_array().unwrap().clone()).collect();
     let mut ids: Vec<String> = noted.iter().map(|n| format!("{}/{}", n[0], n[1])).collect(); let k = ids.len(); ids.sort(); ids.dedup(); assert_eq!(ids.len(), k, "no node written twice");
     // a merge reads its two halves, oldest first; a long leaf its message
     let reader = Reader::new(&r.hub.store, &kept, &leaves);
-    assert!(reader.line((1, 0)).unwrap().starts_with("S1/0: 0+1|user: message 0"), "{:?}", reader.line((1, 0)));
-    assert!(reader.line((0, 3)).unwrap().starts_with("S0/3: you: long3"));
+    assert!(reader.line((1, 0)).unwrap().starts_with("[11/14–11/14] user: message 0"), "{:?}", reader.line((1, 0)));
+    assert!(reader.line((0, 3)).unwrap().starts_with("you: long3"));
     assert!(r.w.calls.load(Relaxed) < written, "several lines a call");
 }
 
-#[tokio::test(flavor = "multi_thread")] async fn a_call_that_fails_holds_the_thread_and_an_unanswered_node_is_asked_again_then_cut() {
+#[tokio::test(flavor = "multi_thread")] async fn outages_hold_the_thread_and_repeated_invalid_answers_never_persist_raw_sources() {
     let r = rig("fail", 8, StandIn { skip: AtomicUsize::new(1), ..Default::default() }).await;
+    // The stand-in fails exactly one call. With two jobs a concurrent
+    // successful call would correctly clear the hold.
+    r.hub.commit_many(&[json!({"$":"SettingSet","key":"recall.jobs","value":"1","at":1700000000})]).await.unwrap();
     assert_eq!(r.rc.round().await, 0, "the outage writes nothing");
     assert_eq!(r.rc.round().await, 0, "and the thread waits");
     assert!(r.kept().await.written() == 0);
-    // a compactor that never answers the last task: that node is asked TRIES times, then its source cut is its line
-    let r = rig("drop", 2, StandIn { drop_last: true, ..Default::default() }).await;
-    // one call at a time: with two in flight (recall.jobs' default), which nodes share a call, and so which one is each call's dropped last task, depends on whether
-    // a call has let its nodes go when the round picks the next batch; under load (1,0) went unanswered three times alone and was cut, and the root's line was cut from that
-    r.hub.commit_many(&[json!({"$":"SettingSet","key":"recall.jobs","value":"1","at":1700000000})]).await.unwrap();
-    r.add(2, 4).await; // 4 messages, leaf 3 long: one call has leaf 3 and nothing else ready
+    let r = rig("drop", 4, StandIn { drop_last: true, ..Default::default() }).await;
     r.build().await;
-    let kept = r.kept().await; let leaves = r.rc.leaves(TH).await; let reader = Reader::new(&r.hub.store, &kept, &leaves);
-    // each call's last task goes unanswered: leaf 3 and (1,0) are written in later calls, (1,1) and the root, alone in theirs, end cut
-    assert!(reader.line((0, 3)).unwrap().starts_with("S0/3: you: long3"), "{:?}", reader.line((0, 3)));
-    let cut = reader.line((1, 1)).unwrap(); assert!(cut.starts_with("2+1|user: message 2 about item-2 3+1|S0/3") && cut.len() <= NODE, "{cut}");
-    assert!(reader.line((2, 0)).unwrap().starts_with("0+2|S1/0"), "{:?}", reader.line((2, 0)));
+    assert!(r.rc.deferred.lock().unwrap().contains_key(&(TH.to_owned(),(0,3))));
+    let kept = r.kept().await;
+    assert!(kept.at((0,3)).is_none() && kept.at((2,0)).is_none());
+    assert!(r.rc.stats(TH).await.2 > 0);
+    assert!(!r.rc.view(TH).await.contains("0+2|0+1|"));
 }
 
 /// Wider short message (~280 B, still < NODE=512) for 128 KB view-bound tests so crossing HIGH takes ~1000 messages instead of 5000.
 fn msg_wide(i: usize) -> String {
-    if i % 5 == 4 { return json!({"$":"ActivityLogged","thread":TH,"act":format!("a{i}"),"tone":"tool","kind":"tool","summary":format!("Bash: ls dir-{i} {}", "arg ".repeat(60)),"at":1700000000 + i}).to_string() }
     let t = if i % 7 == 3 { format!("long{i} ").repeat(200) } else { format!("message {i} about item-{i} {}", "detail ".repeat(35)) };
     json!({"$":"MessagePosted","thread":TH,"msg":format!("m{i}"),"role":if i % 2 == 0 { "user" } else { "assistant" },"text":t,"at":1700000000 + i}).to_string()
 }
@@ -146,15 +149,15 @@ fn base_wide(n: usize) -> String {
     // before the compactor: the backlog is cut to the newest lines, said once
     let v0 = r.rc.view(TH).await;
     assert!(v0.len() <= HIGH + tree::DOC.len() + 200, "{}", v0.len());
-    assert!(v0.contains("older lines are left out") && v0.contains("1597+1|you: message 1597") && v0.contains("1599+1|tool: Bash: ls dir-1599"), "{}", &v0[v0.len() - 300..]);
+    assert!(v0.contains("older lines are left out") && v0.contains("1597+1|you: message 1597") && v0.contains("1599+1|you: long1599"), "{}", &v0[v0.len() - 300..]);
     r.build().await;
     let v = r.rc.view(TH).await;
     assert!(v.len() <= HIGH + tree::DOC.len() + 200, "{}", v.len());
     assert!(!v.contains("left out"), "merged lines cover all of it");
     assert!(v.contains("\n0+") , "the view starts at the first message");
-    assert!(v.contains("1597+1|you: message 1597") && v.contains("1599+1|tool: Bash: ls dir-1599"), "the newest are their own lines");
+    assert!(v.contains("1597+1|you: message 1597") && v.contains("1599+1|you: long1599"), "the newest are their own lines");
     // a batch merged it to about half and kept that
-    assert!(r.log().iter().any(|e| e["$"] == "RecallView" && e["thread"] == TH));
+    assert!(r.log().iter().any(|e| e["$"] == "RecallViewV2" && e["thread"] == TH));
     assert!(v.len() <= tree::DOC.len() + HIGH / 2 + 64, "merged to half: {}", v.len());
     // the oldest lines cover the most
     let first: u64 = v.split("<chat>\n").nth(1).unwrap().split('|').next().unwrap().split('+').nth(1).unwrap().parse().unwrap();
@@ -183,7 +186,7 @@ fn base_wide(n: usize) -> String {
     let home = crate::plat::tmp::dir("recall-cache"); std::fs::write(home.join("events.jsonl"), base_wide(520)).unwrap();
     let r = rig_in(home, StandIn::default()).await; r.build().await;
     let (mut prev, mut broke, mut n) = (r.rc.view(TH).await, 0usize, 520usize);
-    let views0 = r.log().iter().filter(|e| e["$"] == "RecallView").count();
+    let views0 = r.log().iter().filter(|e| e["$"] == "RecallViewV2").count();
     for _ in 0..25 {
         let ev: Vec<Value> = (n..n + 12).map(|i| serde_json::from_str(&msg_wide(i)).unwrap()).collect();
         r.hub.commit_many(&ev).await.unwrap(); n += 12; r.build().await;
@@ -192,14 +195,14 @@ fn base_wide(n: usize) -> String {
         if !v.starts_with(head) { broke += 1 }
         prev = v;
     }
-    let views = r.log().iter().filter(|e| e["$"] == "RecallView").count() - views0;
+    let views = r.log().iter().filter(|e| e["$"] == "RecallViewV2").count() - views0;
     assert!(views >= 1, "320 wide messages more pass 128 KB again");
     assert_eq!(broke, views, "the view changes before its end only when a batch merges it");
     assert!(views <= 3, "{views} batches");
 }
 
 #[tokio::test(flavor = "multi_thread")] async fn the_turns_own_messages_are_left_to_the_turn() {
-    let r = rig("own", 5, StandIn::default()).await; // 0 user, 1 you, 2 user, 3 you (long), 4 tool
+    let r = rig("own", 5, StandIn::default()).await; // 0 user, 1 you, 2 user, 3 you (long), 4 user
     r.add(5, 7).await; // 5 you, 6 user: the turn's message
     let v = r.rc.view(TH).await;
     assert!(v.contains("5+1|you: message 5") && !v.contains("6+1|"), "{v}");
@@ -220,7 +223,7 @@ fn base_wide(n: usize) -> String {
     assert_eq!(r2.kept().await, before, "the tree and the kept view fold from the log");
     assert_eq!(r2.rc.view(TH).await, v1, "the same view, so the cache holds across the restart");
     r2.build().await;
-    let noted: Vec<String> = r2.log().into_iter().filter(|e| e["$"] == "RecallNoted").flat_map(|e| e["nodes"].as_array().unwrap().iter().map(|n| format!("{}/{}", n[0], n[1])).collect::<Vec<_>>()).collect();
+    let noted: Vec<String> = r2.log().into_iter().filter(|e| e["$"] == "RecallNotedV2").flat_map(|e| e["nodes"].as_array().unwrap().iter().map(|n| format!("{}/{}", n[0], n[1])).collect::<Vec<_>>()).collect();
     let mut u = noted.clone(); u.sort(); u.dedup(); assert_eq!(u.len(), noted.len(), "nothing written before the restart is written again");
     let kept = r2.kept().await; for p in tree::roots(500) { assert!(kept.at(p).is_some()) }
 }
@@ -232,7 +235,7 @@ fn base_wide(n: usize) -> String {
     r.hub.commit_many(&[json!({"$":"SettingSet","key":"recall.jobs","value":"1","at":1700000000})]).await.unwrap();
     let _ = r.bots.world().await;
     // nothing written: the long messages are behind, the short ones are their own lines already
-    let p = r.rc.measure(TH).await; let long = (0..40).filter(|i| i % 7 == 3 && i % 5 != 4).count() as u64;
+    let p = r.rc.measure(TH).await; let long = (0..40).filter(|i| i % 7 == 3).count() as u64;
     assert_eq!((p.messages, p.total, p.behind), (40, progress::lines(40), long)); assert_eq!(p.done, 40 - long); assert!(p.left > 0 && p.view > 0 && p.retry.is_none());
     let mut frames = r.hub.frames.subscribe();
     // the outage holds the thread: its words say so, with the time it is asked again, and the clients hear it
@@ -257,12 +260,12 @@ fn base_wide(n: usize) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn measure_and_view_avoid_per_leaf_store_get_and_match_exact_sizes() {
-    let n = 4000usize;
+    let n = 5000usize;
     let r = rig("scale-measure", n, StandIn::default()).await;
     // Write a few batches so the tree has both written RecallNoted nodes and thousands of unwritten leaves.
-    for _ in 0..4 {
+    while r.kept().await.written() < 32 {
         let b = r.rc.batch(TH).await.unwrap();
-        r.rc.write(TH, b).await;
+        assert!(r.rc.write(TH, b).await > 0);
     }
     let leaves = r.rc.leaves(TH).await;
     let kept = r.kept().await;
@@ -289,7 +292,7 @@ async fn measure_and_view_avoid_per_leaf_store_get_and_match_exact_sizes() {
     let mut old_bytes = 0usize;
     for (i, l) in leaves.iter().enumerate() {
         let raw = r.hub.store.get(l.seq as usize - 1).unwrap();
-        let (w, t, _) = leaf_of(&raw).unwrap();
+        let (w, t, _) = message_of(&raw).unwrap();
         let s = tree::said(WHO[w as usize], &t);
         let shown = if s.len() <= tree::NODE { s } else { tree::clip(&s) };
         old_bytes += tree::line((0, i as u64), &shown).len() + 1;
@@ -315,4 +318,177 @@ async fn measure_and_view_avoid_per_leaf_store_get_and_match_exact_sizes() {
         "bench bots::recall ({n} leaves): old_per_leaf_store_get={:?}, new_measure={:?}, new_view={:?}",
         old_dur, measure_dur, view_dur
     );
+}
+
+#[test]
+fn strict_answers_need_both_halves_and_the_real_dates() {
+    let task=((3,7),"[2026-11-30 23:59] user: router revision\n[2026-12-01 00:01] you: shipped dock".to_string());
+    for bad in ["router dock", "router revision is ready", "flying pink elephants",
+        "shipped dock with no left half", "1/123|router revision shipped dock", "router 2+4|shipped dock",
+        "router is not a summary of shipped dock","router MALFORMED shipped dock","router cannot emit shipped dock",
+        "router not provided shipped dock","Reply format only. router shipped dock",
+        "[10/01–12/01] router and shipped dock"] {
+        assert!(compact::answers(&format!("3/7|{bad}"),std::slice::from_ref(&task)).is_empty(),"{bad}");
+    }
+    let good=format!("router revision {} shipped dock","x".repeat(550));
+    let answers=compact::answers(&format!("3/7|{good}\n1/0|unrequested"),&[task]);
+    assert_eq!(answers.len(),1);
+    assert_eq!(answers[&(3,7)],format!("[11/30–12/01] {good}"));
+}
+
+#[tokio::test]
+async fn pending_checks_cross_reads_but_never_hide_a_person_or_an_alert(){
+    let r=rig("pending",0,StandIn::default()).await;
+    let post=|msg:&str,role:&str,text:&str|json!({"$":"MessagePosted","thread":TH,"msg":msg,"role":role,"text":text,"at":1700000000});
+    let wake=|id:&str|post(id,"system",&crate::bots::uber::restarted_text("upgrade"));
+    let tool=|s:&str|json!({"$":"ActivityLogged","thread":TH,"tone":"tool","act":"a","kind":"tool","summary":s,"at":1700000000});
+    r.hub.commit_many(&[wake("r1"),tool("Bash: echo notify_person")]).await.unwrap();
+    assert!(r.rc.leaves(TH).await.is_empty());
+    r.hub.commit_many(&[post("a1","assistant","Restart check complete."),wake("r2"),tool("mcp__backplane__notify_person"),
+        post("a2","assistant","Restart check complete, notified."),wake("r3"),post("tell:1","assistant","Need a decision"),
+        post("a3","assistant","Done."),wake("r4"),post("u","user","You were restarted"),post("a4","assistant","Real answer")]).await.unwrap();
+    let leaves=r.rc.leaves(TH).await;
+    assert_eq!(leaves.iter().map(|l|l.who).collect::<Vec<_>>(),vec![3,1,3,1,1,0,1]);
+    assert!(r.rc.zoom(TH,3,1,0).await.contains("Need a decision"));
+    r.hub.commit_many(&[wake("r5"),post("t:worker:1","user","[Backplane] worker update"),post("a5","assistant","Restart check complete.")]).await.unwrap();
+    assert_eq!(r.rc.leaves(TH).await.len(),8);
+    assert!(r.rc.zoom(TH,7,1,0).await.contains("worker update"));
+    assert_eq!(r.log().iter().filter(|e| e["$"]=="ActivityLogged" && e["tone"]=="tool").count(),2);
+}
+
+#[tokio::test]
+async fn legacy_and_archived_rows_replay_in_separate_trees_and_search_opens_the_original(){
+    let r=rig("archive",320,StandIn::default()).await;
+    let old=r.hub.store.len();
+    r.hub.commit_many(&[json!({"$":"RecallNoted","thread":TH,"nodes":[[1,0,"legacy summary"]],"at":1}),
+        json!({"$":"RecallView","thread":TH,"parts":[[1,0]],"at":2})]).await.unwrap();
+    let report=r.hub.store.compact(&crate::store::CompactConfig{trigger_bytes:8192,hot_target_bytes:4096,segment_bytes:16384,frame_bytes:4096,min_archive_bytes:2048}).unwrap();
+    assert!(report.lines_archived>10);
+    let w=r.bots.world().await;
+    assert_eq!(w.recall[TH].at((1,0)),Some((old+1,0)));
+    assert_eq!(w.recall[TH].parts,vec![(1,0)]);
+    assert!(!w.recall_v2.contains_key(TH));
+    let mut checkpoint=serde_json::to_value(&*w).unwrap();
+    checkpoint.as_object_mut().unwrap().remove("recall_v2");
+    let legacy:World=serde_json::from_value(checkpoint).unwrap();
+    assert_eq!(legacy.recall[TH].parts,vec![(1,0)]);
+    assert!(legacy.recall_v2.is_empty());
+    drop(w);
+    r.rc.migrate(TH).await;
+    let kept=r.kept().await;
+    assert!(kept.indexed && kept.at((1,0)).unwrap().0>old+2);
+    assert_eq!(r.rc.stats(TH).await.2,0);
+    let n=r.hub.store.len();
+    r.rc.migrate(TH).await;
+    assert_eq!(r.hub.store.len(),n);
+    let tools=Tools(r.rc.clone());
+    assert_eq!(tools.list(TH)[1]["name"],"memory_search");
+    assert!(!tools.call("unrelated","memory_search",&json!({})).await.0);
+    let (ok,hits)=tools.call(TH,"memory_search",&json!({"query":"message 2 about","role":"user","from_date":"2023-11-14","to_date":"2023-11-14","limit":1})).await;
+    assert!(ok);
+    assert_eq!(hits[0]["id"],2);
+    assert!(hits[0]["date_iso"].as_str().unwrap().starts_with("2023-11-14T"));
+    let (ok,whole)=tools.call(TH,"memory_zoom",&json!({"id":hits[0]["id"],"n":1})).await;
+    assert!(ok && whole.as_str().unwrap().ends_with(&text(2)));
+    let last=r.rc.search(TH,&json!({"last_hours":1,"role":"assistant","query":""}),1700003917).await.unwrap();
+    assert_eq!(last.as_array().unwrap().len(),2);
+    assert_eq!((last[0]["id"].as_u64(),last[1]["id"].as_u64()),(Some(319),Some(317)));
+    assert!(r.rc.search(TH,&json!({"from_date":"2023-02-29"}),0).await.is_err());
+    assert_eq!(r.rc.search(TH,&json!({"to_date":"2023-11-13"}),0).await.unwrap(),json!([]));
+    assert!(r.rc.zoom(TH,0,2,0).await.contains("message 0"));
+    assert!(!r.rc.view(TH).await.contains("legacy summary"));
+}
+
+#[tokio::test]
+async fn poisoned_nodes_and_their_parents_can_be_replaced(){
+    let r=rig("repair",8,StandIn::default()).await;
+    r.build().await;
+    let prior=r.kept().await;
+    r.hub.commit_many(&[json!({"$":"RecallNotedV2","thread":TH,"nodes":[[1,0,"[11/14–11/14] summary of unrelated elephants"]],"at":1}),
+        json!({"$":"RecallViewV2","thread":TH,"parts":[[1,0]],"at":2})]).await.unwrap();
+    assert!(!r.rc.view(TH).await.contains("elephants"));
+    assert!(r.rc.stats(TH).await.2>0);
+    r.build().await;
+    let after=r.kept().await;
+    for p in [(1,0),(2,0),(3,0)] {assert!(after.at(p).unwrap().0>prior.at(p).unwrap().0);}
+    assert_eq!(after.at((1,1)),prior.at((1,1)));
+    assert_eq!(r.rc.stats(TH).await.2,0);
+}
+
+/// Optional local replay. Supply a per-thread event export, never a live hub
+/// home. All writes go to a temporary store and only aggregate metrics are printed.
+#[tokio::test]
+#[ignore = "requires an offline thread export and BACKPLANE_COPY=1"]
+async fn audit_export(){
+    assert_eq!(std::env::var("BACKPLANE_COPY").as_deref(),Ok("1"));
+    let file=std::env::var("RECALL_EXPORT").unwrap();
+    let th=std::env::var("RECALL_THREAD").unwrap();
+    let bot=std::env::var("RECALL_BOT").unwrap();
+    let home=crate::plat::tmp::dir("recall-audit");
+    let mut bytes=std::fs::read(file).unwrap();
+    bytes.extend_from_slice(b"\n{\"$\":\"SettingSet\",\"key\":\"recall.bots\",\"value\":\"on\",\"at\":1}\n");
+    std::fs::write(home.join("events.jsonl"),bytes).unwrap();
+    let r=rig_in(home,StandIn::default()).await;
+    assert!(r.rc.on(&th));
+    let before=r.hub.store.len();
+    if std::env::var_os("RECALL_OBSERVE").is_none(){r.rc.migrate(&th).await;}
+    let leaves=r.rc.leaves(&th).await;
+    let kept=r.rc.kept(&th,&leaves).await;
+    let stats=r.rc.stats(&th).await;
+    let view=r.rc.view(&th).await;
+    let mut first=None;
+    let mut whole=None;
+    let mut l0=0;
+    let mut verbatim=0;
+    let mut merges=0;
+    let mut dates=0;
+    for line in view.split_once("\n<chat>\n").unwrap().1.lines(){
+        let Some((name,text))=line.split_once('|') else {continue};
+        let Some((id,size))=name.split_once('+') else {continue};
+        let id=id.parse::<usize>().unwrap();
+        if size=="1"{
+            l0+=1;
+            first.get_or_insert(leaves[id].at);
+            if kept.at((0,id as u64)).is_none() && leaves[id].bytes<=tree::NODE as u32 {
+                whole.get_or_insert(leaves[id].at);
+                verbatim+=1;
+            }
+        } else {
+            merges+=1;
+            if text.starts_with('[') && text.get(6..).is_some_and(|t|t.starts_with('–')) {dates+=1}
+        }
+    }
+    let now=leaves.last().unwrap().at;
+    let hours=|t:Option<u64>| now.saturating_sub(t.unwrap_or(now)) as f64/3600.0;
+    let invalid=r.rc.audit.lock().await[&th].bad.len();
+    eprintln!("AUDIT appended={} leaves={} written={} ready={} invalid={invalid} view={} l0={l0} verbatim={verbatim} horizon={:.2} verbatim_horizon={:.2} merged={merges} dated={dates} omitted={}",r.hub.store.len()-before,stats.0,stats.1,stats.2,view.len(),hours(first),hours(whole),view.contains("older lines are left out"));
+    let mut levels=vec![];
+    for level in 0..=20 {
+        let reader=Reader::new(&r.hub.store,&kept,&leaves);
+        let missing:Vec<_>=(0..(leaves.len() as u64>>level)).filter(|i|!reader.built((level,*i))).collect();
+        if !missing.is_empty(){levels.push((level,missing.len(),missing[0]));}
+    }
+    eprintln!("AUDIT missing={levels:?}");
+    let qs:Vec<Value>=serde_json::from_str(&std::env::var("RECALL_QUERIES").unwrap_or("[]".into())).unwrap();
+    for (i,args) in qs.iter().enumerate(){
+        let hits=r.rc.search(&th,args,now).await.unwrap();
+        let id=hits[0]["id"].as_u64().unwrap();
+        let full=r.rc.zoom(&th,id,1,0).await;
+        let query=args["query"].as_str().unwrap_or("");
+        let exact=query.split_whitespace().all(|term|full.to_lowercase().contains(&term.to_lowercase()));
+        eprintln!("AUDIT query={i} id={id} date={} one_hop={exact}",hits[0]["date_iso"]);
+        assert!(exact);
+    }
+    let w=r.bots.world_read().await;
+    let ms:Vec<_>=w.mems.values().filter(|m|m.bot==bot).collect();
+    let archived=ms.iter().filter(|m|crate::bots::memory::archived(m,now)).count();
+    let query=std::env::var("RECALL_MEMORY_QUERY").unwrap_or_default();
+    let block=crate::bots::mail::route::mem_block(&ms,&query,now);
+    let kinds=["pref","fact","howto","note"].map(|k|block.matches(&format!("- [{k}] ")).count());
+    let stale=ms.iter().filter(|m|crate::bots::memory::archived(m,now) && block.contains(&crate::bots::mail::route::mem_line(m))).count();
+    eprintln!("AUDIT memories={} archived={archived} stale_shown={stale} kinds={kinds:?}",ms.len());
+    assert!(levels.is_empty());
+    assert!(!view.contains("older lines are left out"));
+    assert_eq!(invalid+stale,0);
+    assert_eq!(merges,dates);
 }

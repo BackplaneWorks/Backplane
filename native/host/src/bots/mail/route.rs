@@ -363,57 +363,19 @@ impl<'a> Ctx<'a> {
 }
 
 // ---- the brief (Run.brief, Triage.brief, Mem.block) ----
-/// Words.of: runs of letters and digits, lower case, three or more long
-fn words(s: &str) -> Vec<String> {
-    let (mut out, mut cur) = (vec![], String::new());
-    for c in s.chars() { if c.is_alphanumeric() { cur.extend(c.to_lowercase()) } else { if cur.chars().count() >= 3 { out.push(std::mem::take(&mut cur)) } cur.clear() } }
-    if cur.chars().count() >= 3 { out.push(cur) }
-    out
-}
-const STOP: [&str; 24] = ["the", "and", "for", "you", "your", "with", "that", "this", "are", "was", "can", "will", "what", "how", "please", "from", "have", "not", "but", "about", "into", "our", "any", "all"];
 pub fn mem_line(m: &crate::bots::world::Mem) -> String { format!("- [{}] {}: {}{}", m.kind, m.key, m.text, if m.tags.is_empty() { String::new() } else { format!(" ({})", m.tags) }) }
-/// Mem.block: the lines that always stay (user, pref) and the six best matches of the rest, as many as fit 2400 characters
 pub fn mem_block(mems: &[&crate::bots::world::Mem], text: &str, now: u64) -> String {
-    let mut ms: Vec<&crate::bots::world::Mem> = mems.to_vec(); ms.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.key.cmp(&b.key)));
-    let always: Vec<_> = ms.iter().filter(|m| m.kind == "user" || m.kind == "pref").copied().collect();
-    let others: Vec<_> = ms.iter().filter(|m| !(m.kind == "user" || m.kind == "pref") && (m.kind != "note" || now <= m.updated + 2592000)).copied().collect();
-    let mut counts: HashMap<String, u64> = HashMap::new();
-    for w in words(text) {
-        if !STOP.contains(&w.as_str()) {
-            *counts.entry(w).or_insert(0) += 1;
-        }
-    }
-    let weighted: Vec<(String, u64)> = counts.into_iter().collect();
-    let mut hits: Vec<(u64, &crate::bots::world::Mem)> = if weighted.is_empty() {
-        Vec::new()
-    } else {
-        others.iter().filter_map(|m| {
-            let (hay, t) = (format!("{} {}", m.key, m.tags).to_lowercase(), m.text.to_lowercase());
-            let sc: u64 = weighted.iter().map(|(w, c)| {
-                let mut pts = 0u64;
-                if hay.contains(w.as_str()) { pts += 3; }
-                if t.contains(w.as_str()) { pts += 1; }
-                pts * *c
-            }).sum();
-            if sc == 0 { None } else { Some((sc, *m)) }
-        }).collect()
-    };
-    hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.updated.cmp(&a.1.updated)));
-    let lines: Vec<String> = always.iter().copied().chain(hits.iter().take(6).map(|h| h.1)).map(mem_line).collect();
-    let (mut room, mut fit) = (2400usize, vec![]);
-    for l in lines { let n = 1 + l.chars().count(); if n > room { break } room -= n; fit.push(l) }
-    if fit.is_empty() { String::new() } else { format!("<memory>\n{}\n</memory>", fit.join("\n")) }
+    crate::bots::memory::block(mems, text, now, "", "")
 }
 
-/// Pref.block: the owner's standing rules (`pref` memories, or keys under `pref.`) for its mailroom lanes, which the 2400-character <memory> block cuts to the
-/// newest few: the ones about telling and reporting first, then the newest, as many as fit 6000 characters. They rule over the generic briefs.
+/// Mailroom-specific standing rules retain the extra reporting priority.
 pub fn pref_block(mems: &[&crate::bots::world::Mem]) -> String {
     const ABOUT: [&str; 14] = ["report", "tell", "told", "notif", "updat", "quiet", "status", "finish", "complet", "landed", "mailroom", "triage", "chatter", "escalat"];
-    let mut ps: Vec<(bool, &crate::bots::world::Mem)> = mems.iter().copied()
-        .filter(|m| m.kind == "pref" || m.key.starts_with("pref."))
+    let mut ps: Vec<((bool, bool), &crate::bots::world::Mem)> = mems.iter().copied()
+        .filter(|m| !m.scope.starts_with("project:") && (m.kind == "pref" || m.key.starts_with("pref.")))
         .map(|m| {
             let h = format!("{} {}", m.key, m.text).to_lowercase();
-            (ABOUT.iter().any(|w| h.contains(w)), m)
+            ((crate::bots::memory::priority(m), ABOUT.iter().any(|w| h.contains(w))), m)
         })
         .collect();
     ps.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.updated.cmp(&a.1.updated)).then_with(|| a.1.key.cmp(&b.1.key)));
@@ -457,7 +419,7 @@ impl<'a> Ctx<'a> {
         let mems: Vec<_> = self.w.mems.values().filter(|m| m.bot == bot).collect();
         let decisions: String = self.w.mail.decisions(bot, 30).iter().map(|d| format!("{} — {}\n", d.text, d.reason)).collect();
         format!("<charter>\n{}\n</charter>\n{}\n<task_board>\n{}</task_board>\n<live_state>\n{}</live_state>\n<decisions>\n{}</decisions>\n<conversation>\n{}\n{}\n{}\n</conversation>\n{}You are {}'s mailroom for this conversation. Act within the charter. Record each decision with `decide`. Anything outside the charter: `escalate`. Reply in the conversation with `mail`. End your turn when done.\n{}",
-            self.w.mail.charter(bot), take(&mem_block(&mems, &c.subject, c.last), 8000), take(&self.board(bot), 6000), take(&self.live_state(), 6000), take(&decisions, 6000),
+            self.w.mail.charter(bot), mem_block(&mems, &c.subject, self.now), take(&self.board(bot), 6000), take(&self.live_state(), 6000), take(&decisions, 6000),
             conv, c.subject, c.parts.join(", "), self.triage_brief(bot), self.bot_name(bot), self.disposition_help(bot, conv))
     }
     /// Triage.context + Triage.brief: only for the owner

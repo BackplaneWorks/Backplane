@@ -43,7 +43,7 @@ pub const THREAD: &str = "thread:";
 /// A RoomSet's life (ephemeral, closed): `state::room_life`
 pub use crate::state::room_life as life;
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Mem { pub bot: String, pub key: String, pub kind: String, pub text: String, pub tags: String, pub created: u64, pub updated: u64 }
+pub struct Mem { pub bot: String, pub key: String, pub kind: String, pub text: String, pub tags: String, pub created: u64, pub updated: u64, #[serde(default)] pub pinned: bool, #[serde(default)] pub scope: String }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Routine { pub id: String, pub bot: String, pub name: String, pub cron: String, pub prompt: String, pub on: bool, pub last: u64, pub created: u64, pub deleted: bool,
     pub once: u64, pub tz: String, pub kind: String, pub done: bool, pub slot: u64,
@@ -108,6 +108,8 @@ pub struct World {
     #[serde(skip)] pub steps: Vec<StepEnd>,
     /// a thread's memory tree (bots/recall): where each written line is in the log, and its view as last kept
     #[serde(default)] pub recall: HashMap<String, super::recall::kept::Kept>,
+    /// V2 has its own numbering. Never reinterpret a V1 pointer or view.
+    #[serde(default)] pub recall_v2: HashMap<String, super::recall::kept::Kept>,
     /// Executive Focus & Chief-of-Staff state (opt-in extension of the uberbot)
     #[serde(default)] pub focus: super::focus::FocusState,
     /// Set by `apply` whenever an event is folded that could change `Bots::refresh_threads`
@@ -328,7 +330,7 @@ impl World {
     pub fn apply_numbered(&mut self, line: usize, text: &str) { self.line = line; self.apply_line(text); self.seen = self.seen.max(line); self.steps.clear(); }
     pub fn apply_line(&mut self, line: &str) {
         let Some(t) = crate::session::event_type(line) else { return };
-        const READ: [&str; 59] = ["RecallNoted", "RecallView", "TurnUsage", "MessageFrom", "DeviceRegistered", "DeviceDropped", "DevicePrefs", "ThreadLaunched", "ActivityLogged", "RunSet", "CharterSet", "DecisionLogged", "ModesSet", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "RoomPosted", "HookSet", "HookHit", "RoutineSet", "RoutineDeleted", "RoutineFired",
+        const READ: [&str; 61] = ["RecallNotedV2", "RecallViewV2", "RecallNoted", "RecallView", "TurnUsage", "MessageFrom", "DeviceRegistered", "DeviceDropped", "DevicePrefs", "ThreadLaunched", "ActivityLogged", "RunSet", "CharterSet", "DecisionLogged", "ModesSet", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "RoomPosted", "HookSet", "HookHit", "RoutineSet", "RoutineDeleted", "RoutineFired",
             "MemorySaved", "MemoryForgot", "SpaceSet", "SpacePageSet", "PeerSet", "RoutinePlan", "RoutineSlot", "RoutineDone", "SettingSet", "MessagePosted", "ThreadCreated", "TaskSet", "UberSet", "UberOp", "ConvSet", "MailPosted", "MailMarked", "MailTagged", "TurnChanged", "AskOpened", "AskClosed", "QueueTaken", "BotWoke", "ProjectCreated", "ProjectRemoved", "MessageDeleted", "RoomPostDeleted",
             "FocusPillarSet", "FocusDecisionSet", "FocusDecisionActed", "FocusCommitmentSet", "FocusCommitmentActed", "FocusBriefLogged", "FocusOvernightLaunched", "FocusCalendarBlockLogged", "ProjectStateSet"];
         if !READ.contains(&t) { return }
@@ -350,7 +352,7 @@ impl World {
             let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
             if !self.bot_threads.contains(th) && !line.contains("\"role\":\"user\"") { return }
         }
-        if t == "MessageFrom" || t == "MessageDeleted" {
+        if t == "MessageFrom" {
             let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
             if !self.bot_threads.contains(th) { return }
         }
@@ -432,7 +434,7 @@ impl World {
             "RoomPostDeleted" => { let (room, id) = (s(e, "room").to_string(), s(e, "id").to_string());
                 if let Some(m) = self.room_meta.get_mut(&room) { m.retain(|p| p.id != id) }
                 self.room_dead.push((room, id, self.line)); }
-            "MessageDeleted" => { self.msgs.remove(&(s(e, "thread").to_string(), s(e, "msg").to_string())); }
+            "MessageDeleted" => { self.recall_v2.remove(s(e, "thread")); self.msgs.remove(&(s(e, "thread").to_string(), s(e, "msg").to_string())); }
             "RoomPosted" => {
                 // Room.answer: a bot that posted in the room it was asked in has answered there itself
                 if let (Some(room), Some(th)) = (self.rooms.get(s(e, "room")).map(|r| r.name.to_lowercase()), self.named(s(e, "from")).map(|b| b.thread.clone())) { if let Some(rt) = self.room_turns.get_mut(&th) { if rt.1.to_lowercase() == room { rt.1.clear() } } }
@@ -471,9 +473,14 @@ impl World {
             "RoutineDone" => { self.routine_mut(&id).done = true }
             "MemorySaved" => {
                 let (bot, key) = (s(e, "bot"), s(e, "key")); let k = mem_at(bot, key);
-                let created = self.mems.get(&k).map_or(0, |m| m.created);
-                self.mems.insert(k, Mem { bot: bot.into(), key: key.into(), kind: s(e, "kind").into(), text: s(e, "text").into(), tags: s(e, "tags").into(), created: if created == 0 { at } else { created }, updated: at });
+                let old = self.mems.get(&k);
+                let created = old.map_or(0, |m| m.created);
+                let pinned = e["pinned"].as_bool().unwrap_or_else(|| old.is_some_and(|m| m.pinned));
+                let scope = e["scope"].as_str().or_else(|| old.map(|m| m.scope.as_str())).unwrap_or_default().to_owned();
+                self.mems.insert(k, Mem { pinned, scope, bot: bot.into(), key: key.into(), kind: s(e, "kind").into(), text: s(e, "text").into(), tags: s(e, "tags").into(), created: if created == 0 { at } else { created }, updated: at });
             }
+            "RecallNotedV2" => { let line = self.line; self.recall_v2.entry(s(e, "thread").to_string()).or_default().noted(line, e) }
+            "RecallViewV2" => { self.recall_v2.entry(s(e, "thread").to_string()).or_default().viewed(e) }
             "RecallNoted" => { let line = self.line; self.recall.entry(s(e, "thread").to_string()).or_default().noted(line, e) }
             "RecallView" => { self.recall.entry(s(e, "thread").to_string()).or_default().viewed(e) }
             "MemoryForgot" => { self.mems.remove(&mem_at(s(e, "bot"), s(e, "key"))); }

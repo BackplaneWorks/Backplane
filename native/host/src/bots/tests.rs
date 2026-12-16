@@ -876,6 +876,16 @@ mod store_tests {
 }
 
 // ---- the bots' MCP tools against the recorded JS hub (test/bots/record_tools.mjs) ----
+/// Recorded project lists predate the activity fields. Compare every original
+/// column and require the added columns on each row.
+fn recorded_columns(name: &str, result: &Value) -> Value {
+    if name != "project_list" { return result.clone() }
+    Value::Array(result.as_array().unwrap().iter().map(|row| {
+        for field in ["goal","state","next","disposition"] { assert!(row[field].is_string()); }
+        assert!(row["running"].is_u64() && row["last_active"].is_u64());
+        json!({"id":row["id"],"name":row["name"],"folder":row["folder"]})
+    }).collect())
+}
 fn tool_norm(v: &Value) -> Value {
     fn id_like(s: &str) -> bool { let b = s.as_bytes(); b.len() > 12 && "brotp".contains(b[0] as char) && b[1..11].iter().all(u8::is_ascii_digit) && b[11] == b'-' }
     fn go(k: &str, v: &Value) -> Value {
@@ -916,7 +926,7 @@ fn tool_norm(v: &Value) -> Value {
         let (ok, body) = bots.tool_call(&th, name, &args).await;
         let want: Value = serde_json::from_str(c["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(c["result"]["isError"].as_bool().unwrap(), !ok, "{name} {args}");
-        assert_eq!(tool_norm(&body), tool_norm(&want), "{name} {args}");
+        assert_eq!(tool_norm(&recorded_columns(name, &body)), tool_norm(&want), "{name} {args}");
         if name == "room_list" && room.is_empty() { room = body[0]["id"].as_str().unwrap().to_string() }
         if name == "person_timezone" && args["zone"] == "Europe/Helsinki" { // the settings lane resolves the zone and sets it
             hub.commit(&json!({"$":"SettingSet","key":"person.tz","value":"Europe/Helsinki","at":1})).await.unwrap();
@@ -1380,7 +1390,7 @@ fn stored(e: &Value) -> Value {
         let got: Value = serde_json::from_str(&unwork(body.to_string())).unwrap();
         // Push.gate: the JS hub let any bot reach the phone; here only the uberbot does, and this recording has none
         let mut want = want; if name == "notify_person" && want["note"] == "sent to the person" { want["note"] = json!(DESK_ONLY) }
-        assert_eq!(scrubbed(&got), scrubbed(&want), "{name} {args}");
+        assert_eq!(scrubbed(&recorded_columns(name, &got)), scrubbed(&want), "{name} {args}");
         if let (Some(a), Some(b)) = (want["id"].as_str(), body["id"].as_str()) { ids.push((a.to_string(), b.to_string())) }
         // what the call left in the log; a mark an alert gets is the state lane's (no Transform on this hub)
         let mine: Vec<Value> = log(&hub)[at..].iter().filter(|e| tool_line(e)).map(stored).collect();
