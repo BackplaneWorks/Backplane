@@ -233,7 +233,11 @@ impl Agents {
         let tier = tier::ModelTier::classify(provider, model, &tier_ov, &tier_extra);
         let bot_prompt = match self.mailroom() { Some(m) => m.prompt_tiered(th, tier).await, None => String::new() };
         let (base_part, include_hardware) = self.prompt_base_tiered(th, cwd, tier, !bot_prompt.is_empty(), turn_text).await;
-        let base = format!("{base_part}{bot_prompt}");
+        let mut base = format!("{base_part}{bot_prompt}");
+        if let Some(driver) = crate::term::driver::get(&self.hub) {
+            let tasks = driver.task_block(&crate::term::driver::browser_owner(&self.hub, th)).await;
+            if !tasks.is_empty() { base.push_str("\n"); base.push_str(&tasks); }
+        }
         let include_cad_skills = include_hardware || buy;
         let env = skills::env_from(&self.host.user_home, &self.host.home, self.host.kistack.as_deref());
         let (cwd, provider, model) = (cwd.to_string(), provider.to_string(), model.to_string());

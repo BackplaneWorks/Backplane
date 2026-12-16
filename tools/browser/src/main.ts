@@ -531,6 +531,7 @@ async function adopt(o: Owner, p: Page): Promise<void> {
     titleChanged(o, p);
     if (p === o.active) send({ event: "load", page: o.name, url: p.url() });
   });
+  p.on("download", (d) => recordDownload(o, p, d.suggestedFilename()));
   // a download the person started on the page (a link, a button): saved, then handed to the hub, which gives it to the
   // window that shows this page; Chrome's own copy would be dropped with its temporary profile (`personDownload`)
   if (engine !== "cef") p.on("download", (d) => { if (!o.fetching) void personDownload(o, d).catch((e) => log(`download: ${e}`)); });
@@ -570,9 +571,15 @@ async function recorderSet(o: Owner, on: boolean): Promise<void> {
   for (const t of [...o.tabs]) {
     if (t.isClosed()) continue;
     for (const f of t.frames()) {
-      await f.evaluate((v) => { (window as any).__bpRecSet?.(v); }, on).catch(() => {});
+      await f.evaluate((v) => (window as any).__bpRecSet?.(v), on).catch(() => {});
     }
   }
+}
+
+// Only the suggested name belongs in a task. Download addresses often carry temporary credentials.
+function recordDownload(o: Owner, p: Page, name: string): void {
+  if (o.recording && p === o.active && !o.fetching)
+    send({ event: "record", page: o.name, step: { do: "download", value: basename(name).slice(0, 200), at: Date.now() } });
 }
 
 function recordNavigate(o: Owner, url: string): void {
@@ -585,10 +592,9 @@ function recordNavigate(o: Owner, url: string): void {
 // step is rebuilt here from known keys, and a secret's value is dropped
 // whatever the page sent.
 function onRecord(source: { page: Page; frame: any }, ev: Json): any {
-  if (process.env.BACKPLANE_BROWSER_DEBUG) log(`record ${JSON.stringify(ev).slice(0, 200)}`);
   const o = ownerOf.get(source.page);
   if (ev?.q === "on?") return Boolean(o?.recording);
-  if (!o || !o.recording) return;
+  if (!o || !o.recording || source.page !== o.active) return;
   const s = ev?.step;
   if (!s || typeof s !== "object" || !STEP_KEYS.has(s.do)) return;
   const t: Json = {};
@@ -1054,7 +1060,17 @@ function quick(name: string): void {
 const external = new Map<string, Awaited<ReturnType<typeof pwChromium.connectOverCDP>>>();
 const externalPages = new WeakSet<Page>();
 const externalCtx = new WeakSet<object>();
+// Several address notifications can race the first CDP connection. Two connections
+// to one target both receive binding events and duplicate every recorded action.
+const attaching = new Map<string, Promise<Json>>();
 async function attachExternal(a: Json, name: string): Promise<Json> {
+  const ep = String(a.endpoint);
+  const run = (attaching.get(ep) ?? Promise.resolve()).catch(() => {}).then(() => attachOnce(a, name));
+  attaching.set(ep, run);
+  try { return await run; }
+  finally { if (attaching.get(ep) === run) attaching.delete(ep); }
+}
+async function attachOnce(a: Json, name: string): Promise<Json> {
   const ep = String(a.endpoint ?? "");
   if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+\/?$/.test(ep)) throw new Error("attach needs a loopback http endpoint");
   let b = external.get(ep);
@@ -1077,7 +1093,10 @@ async function attachExternal(a: Json, name: string): Promise<Json> {
     ownerOf.set(p, o); externalPages.add(p); p.setDefaultTimeout(DEFAULT_TIMEOUT);
     p.on("console", (m) => pushLog(o, { level: m.type(), text: m.text() }));
     p.on("pageerror", (e) => pushLog(o, { level: "error", text: String(e) }));
-    p.on("framenavigated", (f) => { if (f === p.mainFrame()) { tellTabs(o); if (p === o.active) send({ event: "navigated", page: o.name, url: f.url() }); } });
+    p.on("download", (d) => recordDownload(o, p, d.suggestedFilename()));
+    p.on("framenavigated", (f) => { if (f === p.mainFrame()) {
+      if (o.recording && p === o.active) recordNavigate(o, f.url());
+      tellTabs(o); if (p === o.active) send({ event: "navigated", page: o.name, url: f.url() }); } });
     // playwright has no title event: poll the attached page's title (and address) once a second, telling the clients only when one changed
     const poll = setInterval(() => {
       if (p.isClosed()) { clearInterval(poll); return; }
@@ -1094,9 +1113,9 @@ async function attachExternal(a: Json, name: string): Promise<Json> {
     await ctx.addInitScript(RECORDER_SCRIPT).catch(() => {});
   }
   await p.evaluate(RECORDER_SCRIPT).catch(() => {}); // the page already loaded: install the recorder in it now too
-  if (o.recording) await recorderSet(o, true);
   o.tabs = o.tabs.filter((t) => externalPages.has(t) && !t.isClosed()); if (!o.tabs.includes(p)) o.tabs.push(p);
   o.active = p; tellTabs(o);
+  if (o.recording) { recordNavigate(o, p.url()); await recorderSet(o, true); }
   log(`attached ${name}: ${p.url()} (${o.tabs.length} tabs)`);
   await startShots(o).catch((e) => log(`attach shots: ${e}`));
   return { attached: true, url: p.url() };
@@ -1241,6 +1260,47 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
     await p.keyboard.press("ControlOrMeta+x").catch(() => {});
     await shotNow(name);
     return { text };
+  },
+  // Context hit-test for the hub-frame client. Never accept a script, local path
+  // or arbitrary download address from the caller. A save rechecks the target.
+  async context(a, name) {
+    const p = await ensurePage(name);
+    const hit = await p.evaluate(({ x, y }) => {
+      const el = document.elementFromPoint(innerWidth*x/1000, innerHeight*y/1000);
+      const image = el instanceof HTMLImageElement ? el.currentSrc || el.src : "";
+      const link = el?.closest("a[href]") as HTMLAnchorElement | null;
+      const editable = el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement || (el as HTMLElement)?.isContentEditable;
+      let selection = window.getSelection()?.toString() || "";
+      if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+        selection = el.type === "password" ? "" : el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0);
+      }
+      if (editable && el instanceof HTMLElement && el !== document.activeElement) el.focus({preventScroll:true});
+      const rect = el?.getBoundingClientRect();
+      return { page:location.href, link:link?.href || "", image, selection:selection.slice(0, 32000), editable:!!editable,
+        rect:rect && {x:rect.x+scrollX,y:rect.y+scrollY,width:rect.width,height:rect.height} };
+    }, { x:a.x, y:a.y });
+    if (!a.action) return hit;
+    if (a.action === "image" && hit.image === a.source && hit.rect && hit.rect.width * hit.rect.height <= 8_000_000) {
+      const png = await p.screenshot({clip:hit.rect});
+      if (png.length > 6<<20) throw new Error("Image too large for clipboard");
+      return {png:png.toString("base64")};
+    }
+    if (a.action === "page") {
+      const html = await p.content();
+      if (Buffer.byteLength(html)>6<<20) throw new Error("Page too large to save");
+      return {html};
+    }
+    if (a.action === "save" && a.source && [hit.link,hit.image].includes(a.source) && /^https?:\/\//i.test(a.source)) {
+      const response = await p.context().request.get(a.source, {timeout:30000});
+      if (!response.ok()) throw new Error("Download failed ("+response.status()+")");
+      try {
+        const data = await response.body();
+        if (data.length>6<<20) throw new Error("Use a download link for files larger than 6 MB");
+        recordDownload(ownerFor(name),p,basename(new URL(a.source).pathname));
+        return {file:data.toString("base64"),filename:basename(new URL(a.source).pathname)};
+      } finally { await response.dispose(); }
+    }
+    throw new Error("Page changed. Open the menu again.");
   },
   async click(a, name) {
     const p = await ensurePage(name);
@@ -1468,10 +1528,11 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
       await ensurePage(name);
       o.recording = true;
       o.lastNav = "";
+      if (o.active) recordNavigate(o, o.active.url());
       await recorderSet(o, true);
     } else {
-      o.recording = false;
       await recorderSet(o, false);
+      o.recording = false;
     }
     return { on: o.recording, page: name };
   },

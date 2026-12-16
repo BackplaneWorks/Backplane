@@ -464,6 +464,10 @@ impl Mcp {
     /// Compute the live MCP `tools/list` payload for `thread` (shared by JSON-RPC `"tools/list"` and `--harness-audit`).
     pub async fn list_tools(&self, ag: &Arc<Agents>, thread: &str) -> Vec<Value> {
         let mut tools = self.tools.clone();
+        if let Some(driver) = crate::term::driver::get(&ag.hub) {
+            let owner = crate::term::driver::browser_owner(&ag.hub, thread);
+            if !driver.task_block(&owner).await.is_empty() { tools.extend(crate::term::teach::replay_tools()); }
+        }
         tools.extend(crate::settings::order::listed(ag, thread).await);
         for s in ag.tool_sets() { tools.extend(s.list(thread)) }
         let (cwd, tier, is_bot, th_hw, th_title) = {

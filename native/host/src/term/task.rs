@@ -72,7 +72,7 @@ pub fn json(t: &Task) -> J {
 /// A record-event step of the browser helper. A record with secret:true becomes a Secret(label) and its "value", if any, is ignored; a submit is a click
 /// that sends something; a note's words are its text.
 pub fn step_of_record(r: &J, n: u64) -> Step {
-    let act = gs(r, "do"); let secret = r.get("secret").and_then(J::as_bool).unwrap_or(false); let v = gs(r, "value");
+    let act = gs(r, "do"); let secret = r.get("secret").and_then(J::as_bool).unwrap_or(false); let v = if act == "press" { first(&gs(r, "key"), &gs(r, "value")) } else { gs(r, "value") };
     let tg = r.get("target").cloned().unwrap_or(J::Null);
     let label = first(&gs(r, "label"), &first(&gs(&tg, "label"), &gs(&tg, "name")));
     let note = act == "note";

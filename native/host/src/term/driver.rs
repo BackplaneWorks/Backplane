@@ -2,8 +2,8 @@
 //! `bots.task` requests, the task_* tools, recording events, run folders and the pause ask. The pure rules are task.rs and teach.rs.
 //! A "bot" here is the page owner (a thread's id until the bots lane says which threads are a bot's). Tasks are folded from the log's
 //! TaskSet/TaskDeleted events (a copy of each goes to <home>/bots/<bot>/tasks/<slug>.json). Bounded: MAX_RUNS runs in memory, MAX_WAITERS parked
-//! pauses per thread (not in all), the person's input queued per page (INPUT_QUEUE, MAX_PAGES pages), a run keeps its last 20 folders, the draft file is capped with the draft (400 steps), tool arguments are cut as in .
-//! Until `Driver::answered` is wired by the agents lane a `task_pause` waits up to PAUSE_WAIT_MS (24 h) for an answer nobody delivers. Seams for other lanes: `Driver::set_wake` (the bots lane wakes a bot with a message), `Driver::answered` (the agents lane calls it when an ask of kind
+//! pauses per thread (not in all), the person's input queued per page (INPUT_QUEUE, MAX_PAGES pages), a run keeps its last 20 folders, the draft file is capped with the draft (200 steps), tool arguments are cut as in .
+//! Seams for other lanes: `Driver::set_wake` (the bots lane wakes a bot with a message), `Driver::answered` (the agents lane calls it when an ask of kind
 //! browser/tool task_pause is answered), `Driver::info` (for a joining client's info).
 use super::{browser::Browser, now_s, task::{self, In, Run}, teach::{self, Teach, TeachBot}};
 use crate::{api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler}, auth::Req, hub::Hub};
@@ -62,7 +62,8 @@ pub fn toolbar_args_with_home(cmd: &str, o: &Value, home: Option<&str>) -> Value
     match cmd {
         "navigate" => json!({"url": cef_url(s(o, "url"))}),
         "tabs" => if o.get("new").and_then(Value::as_bool).unwrap_or(false) {
-            json!({"new": home.unwrap_or("about:blank")})
+            let url = s(o, "url");
+            json!({"new": if url.starts_with("https://") || url.starts_with("http://") {url} else {home.unwrap_or("about:blank")} })
         } else if !s(o, "selectId").is_empty() {
             json!({"selectId": s(o, "selectId")})
         } else {
@@ -77,6 +78,11 @@ fn ok_result(id: &Value, result: Value) -> Vec<Value> {
 }
 fn err(id: &Value, m: &str) -> Vec<Value> { vec![json!({"t":"reply","id":id,"ok":false,"error":m})] }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
+
+/// GPUI keys bot tabs by bot id. Task asks and activity still belong to the invoking thread.
+pub fn browser_owner(hub: &Arc<Hub>, thread: &str) -> String {
+    crate::bots::api::of(hub).and_then(|b| b.thread_bot(thread)).unwrap_or_else(|| thread.into())
+}
 
 impl Driver {
     pub fn set_wake(&self, w: Wake) { *self.wake.lock().unwrap() = Some(w) }
@@ -126,7 +132,7 @@ impl Driver {
 
     // ---- bots.browser ----
     /// A page owner is a thread the log knows (or, with bots, a live bot): Cef.page.ok.
-    async fn known_owner(&self, bot: &str) -> bool { !bot.is_empty() && Self::safe(bot) && self.hub.model().await.threads.contains_key(bot) }
+    async fn known_owner(&self, bot: &str) -> bool { !bot.is_empty() && Self::safe(bot) && (self.hub.model().await.threads.contains_key(bot) || crate::bots::api::chat_thread(&self.hub, bot).await.is_some()) }
     /// bots.browser {bot, op, ...}. None: the reply comes later (a toolbar command's own).
     async fn browser(self: &Arc<Self>, p: &Value, client: u64, gen: &str, id: &Value) -> Option<Result<Value, String>> {
         let bot = s(p, "bot"); let op = s(p, "op");
@@ -207,6 +213,14 @@ impl Driver {
                 });
                 Some(Ok(Value::Null))
             }
+            "context" => {
+                if !self.set_teach(&mut g, b.takeover()).await { return Some(Err("too many pages are taken over".into())) }
+                drop(g);
+                let args = json!({"x":p["x"].as_u64().unwrap_or(0).min(1000),"y":p["y"].as_u64().unwrap_or(0).min(1000),
+                    "action":s(p,"action"),"source":s(p,"source")});
+                let line: Value = serde_json::from_str(&self.br.ask(bot,"context",&args).await).unwrap_or_default();
+                Some(if line["ok"]==true { Ok(line["result"].clone()) } else { Err(s(&line,"error").into()) })
+            }
             "takeover" => { let nb = b.takeover(); if !self.set_teach(&mut g, nb).await { return Some(Err("too many pages are taken over".into())) } Some(Ok(Value::Null)) }
             "handback" => {
                 let was_takeover = b.drive == "takeover";
@@ -267,17 +281,40 @@ impl Driver {
     // ---- bots.teach ----
     async fn teach(&self, p: &Value) -> Result<Value, String> {
         let bot = s(p, "bot"); let op = s(p, "op"); let now = now_s();
-        if bot.is_empty() || !Self::safe(bot) { return Err("unknown browser owner".into()) }
-        let mut g = self.st.lock().await; let b = g.teach.get(bot);
+        if !self.known_owner(bot).await { return Err("unknown browser owner".into()) }
+        if op == "save" { self.sync().await; }
+        let mut g = self.st.lock().await;
+        let b = g.teach.get(bot);
         match op {
             "start" => {
+                if !b.mode.is_empty() { return Err("Finish the current recording first".into()) }
                 let nb = TeachBot::started(bot, now); if !self.set_teach(&mut g, nb).await { return Err("too many pages are taken over".into()) }
-                drop(g); let _ = std::fs::remove_file(self.dir(bot).join(".draft.jsonl")); self.br.ask(bot, "record", &json!({"on":true})).await; Ok(json!({}))
+                drop(g); let _ = std::fs::remove_file(self.dir(bot).join(".draft.jsonl")); let reply: Value = serde_json::from_str(&self.br.ask(bot, "record", &json!({"on":true})).await).unwrap_or_default();
+                if reply["ok"] != true {
+                    self.set_teach(&mut *self.st.lock().await, b).await;
+                    return Err(format!("Could not start recording. {}", s(&reply, "error")))
+                }
+                Ok(json!({}))
             }
-            "note" => {
-                let nb = b.add(&teach::note(&s(p, "text").trim().chars().take(500).collect::<String>())); let line = nb.last(); self.set_teach(&mut g, nb).await; drop(g); self.draft_add(bot, &line); Ok(json!({}))
+            "note" | "wait" | "checkpoint" | "edit" => {
+                let text = s(p, "text").trim().chars().take(500).collect::<String>();
+                let nb = b.annotate(op, p["step"].as_u64().unwrap_or(0), &text)?;
+                if op == "edit" {
+                    let lines = nb.steps.iter().map(|st| format!("{}\n", task::step_json(st))).collect::<String>();
+                    let _ = std::fs::write(self.dir(bot).join(".draft.jsonl"), lines);
+                } else { self.draft_add(bot, &nb.last()); }
+                self.set_teach(&mut g, nb).await;
+                Ok(json!({}))
             }
-            "stop" => { let nb = b.stop(); self.set_teach(&mut g, nb).await; drop(g); self.br.ask(bot, "record", &json!({"on":false})).await; Ok(json!({})) }
+            "stop" => {
+                // The helper flushes the active field before acknowledging stop.
+                drop(g);
+                self.br.ask(bot, "record", &json!({"on":false})).await;
+                let mut g = self.st.lock().await;
+                let current = g.teach.get(bot);
+                if current.start == b.start { self.set_teach(&mut g, current.stop()).await; }
+                Ok(json!({}))
+            }
             "discard" => { self.set_teach(&mut g, TeachBot::blank(bot)).await; drop(g); let _ = std::fs::remove_file(self.dir(bot).join(".draft.jsonl")); self.br.ask(bot, "record", &json!({"on":false})).await; Ok(json!({})) }
             "save" => {
                 let name = s(p, "name").trim().to_string();
@@ -285,9 +322,12 @@ impl Driver {
                 let marks: Vec<Value> = p.get("params").and_then(Value::as_array).cloned().unwrap_or_default();
                 let t = teach::build(&b, &name, s(p, "description"), &marks, now);
                 if t.steps.len() > 200 { return Err("at most 200 steps".into()) }
-                self.set_teach(&mut g, TeachBot::blank(bot)).await; drop(g);
                 let (slug, js) = (t.slug.clone(), task::json(&t).to_string());
-                self.set_task(bot, &slug, &js, now).await;
+                if g.tasks.contains_key(&(bot.into(), slug.clone())) { return Err("A task with this name already exists. Choose another name.".into()) }
+                self.hub.commit(&json!({"$":"TaskSet","bot":bot,"slug":slug,"json":js,"at":now})).await.map_err(|_| "Could not save task")?;
+                self.set_teach(&mut g, TeachBot::blank(bot)).await; drop(g);
+                self.sync().await;
+                self.copy_task(bot, &slug, &js);
                 self.br.ask(bot, "record", &json!({"on":false})).await; let _ = std::fs::remove_file(self.dir(bot).join(".draft.jsonl"));
                 self.wake(bot, teach::taught(&name, &t)); Ok(json!({"slug": slug}))
             }
@@ -304,7 +344,10 @@ impl Driver {
     /// TaskSet: logged, folded, and copied to <home>/bots/<bot>/tasks/<slug>.json (a plain id and slug only).
     pub async fn set_task(&self, bot: &str, slug: &str, js: &str, now: u64) {
         let _ = self.hub.commit(&json!({"$":"TaskSet","bot":bot,"slug":slug,"json":js,"at":now})).await;
-        { self.sync().await; let mut g = self.st.lock().await; }
+        self.sync().await;
+        self.copy_task(bot, slug, js);
+    }
+    fn copy_task(&self, bot: &str, slug: &str, js: &str) {
         if Self::safe(bot) && teach::part_ok(slug, false) { let d = self.dir(bot); let _ = std::fs::create_dir_all(&d); let _ = std::fs::write(d.join(format!("{slug}.json")), js); }
     }
     async fn task_rpc(&self, p: &Value) -> Result<Value, String> {
@@ -342,7 +385,15 @@ impl Driver {
         match s(o, "event") {
             "record" => {
                 let mut g = self.st.lock().await; let b = g.teach.get(&page);
-                if b.recording() { let nb = b.add(&o["step"]); let line = nb.last(); self.set_teach(&mut g, nb).await; drop(g); self.draft_add(&page, &line) }
+                if b.recording() {
+                    let mut nb = b.add(&o["step"]);
+                    let full = nb.steps.len() >= teach::MAX_STEPS;
+                    if full { nb = nb.stop(); }
+                    self.draft_add(&page, &nb.last());
+                    self.set_teach(&mut g, nb).await;
+                    drop(g);
+                    if full { self.br.ask(&page, "record", &json!({"on":false})).await; }
+                }
             }
             "shield-click" => { let mut g = self.st.lock().await; let nb = g.teach.get(&page).takeover(); if !nb.idle() { self.set_teach(&mut g, nb).await; } }
             _ => {}
@@ -361,9 +412,21 @@ impl Driver {
     /// The person's answer also hands the browser back (TeachBack).
     async fn back(&self, bot: &str) { let mut g = self.st.lock().await; let nb = g.teach.get(bot).handback(); if nb.drive != g.teach.get(bot).drive { self.set_teach(&mut g, nb).await; } }
 
+    pub async fn task_block(&self, owner: &str) -> String {
+        if !Self::safe(owner) { return String::new() }
+        // The startup fold and each successful save/delete refresh the task index.
+        // Avoid scanning unrelated events on every prompt and tools/list request.
+        if self.st.lock().await.seen == 0 { self.sync().await; }
+        let g = self.st.lock().await;
+        let mut rows: Vec<_> = g.tasks.iter().filter(|((id, _), _)| id == owner)
+            .map(|((_, slug), js)| (slug.clone(), js.clone())).collect();
+        rows.sort();
+        teach::block(&rows)
+    }
+
     // ---- the task_* tools ----
     pub async fn tool(self: &Arc<Self>, thread: &str, name: &str, a: &Value) -> (bool, Value) {
-        let bot = thread; let now = now_s(); let fail = |m: &str| (false, json!({"error": m}));
+        let owner = browser_owner(&self.hub, thread); let bot = owner.as_str(); let now = now_s(); let fail = |m: &str| (false, json!({"error": m}));
         match name {
             "task_list" => { self.sync().await; let mut g = self.st.lock().await; let mut rows: Vec<(String, String)> = g.tasks.iter().filter(|((b, _), _)| b == bot).map(|((_, sl), j)| (sl.clone(), j.clone())).collect(); rows.sort();
                 (true, Value::Array(rows.iter().map(|(sl, j)| match task::read(j) { Some(t) => json!({"slug":sl,"name":t.name,"description":t.description,"params":t.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>()}), None => json!({"slug":sl,"name":sl}) }).collect())) }
@@ -383,7 +446,7 @@ impl Driver {
     }
     pub(crate) fn run_dir(&self, bot: &str, run: &str) -> PathBuf { crate::bots::relocate::root(&self.hub.cfg.home).join(bot).join(teach::run_dir(run)) }
     async fn run(&self, thread: &str, a: &Value, now: u64) -> (bool, Value) {
-        let bot = thread; let slug = task::slug(s(a, "slug")); let fail = |m: &str| (false, json!({"error": m}));
+        let owner = browser_owner(&self.hub, thread); let bot = owner.as_str(); let slug = task::slug(s(a, "slug")); let fail = |m: &str| (false, json!({"error": m}));
         if !Self::safe(bot) { return fail("no bot") }
         let js = { self.sync().await; let mut g = self.st.lock().await; g.tasks.get(&(bot.to_string(), slug.clone())).cloned() };
         let Some(js) = js else { return fail("no such task: task_list shows yours") };
@@ -398,7 +461,7 @@ impl Driver {
         (true, json!({"run": run, "plan": teach::plan(&filled)}))
     }
     async fn step(&self, thread: &str, a: &Value, now: u64) -> (bool, Value) {
-        let bot = thread; let run = s(a, "run");
+        let owner = browser_owner(&self.hub, thread); let bot = owner.as_str(); let run = s(a, "run");
         if !teach::run_ok(run) || !Self::safe(bot) { return (false, json!({"error":"no such run"})) }
         let n = a.get("n").and_then(Value::as_u64).unwrap_or(0); let shot = a.get("shot").and_then(Value::as_bool).unwrap_or(false); let dir = self.run_dir(bot, run); let _ = std::fs::create_dir_all(&dir);
         append(&dir.join("log.jsonl"), &json!({"n":n,"ok":a.get("ok").and_then(Value::as_bool).unwrap_or(true),"note":s(a, "note").chars().take(500).collect::<String>(),"shot": if shot { teach::step_file(n) } else { String::new() },"at":now}).to_string());
@@ -407,7 +470,7 @@ impl Driver {
         (true, json!({"ok":true,"shot": if shot { format!("/bots/{bot}/tasks/shot?run={run}&f={}", teach::step_file(n)) } else { String::new() }}))
     }
     async fn pause(&self, thread: &str, a: &Value, now: u64) -> (bool, Value) {
-        let bot = thread; let run = s(a, "run");
+        let owner = browser_owner(&self.hub, thread); let bot = owner.as_str(); let run = s(a, "run");
         if !teach::run_ok(run) || !Self::safe(bot) { return (false, json!({"error":"no such run"})) }
         let (n, kind, risky) = (a.get("n").and_then(Value::as_u64).unwrap_or(now), if s(a, "kind").is_empty() { "stuck" } else { s(a, "kind") }, a.get("risky").and_then(Value::as_bool).unwrap_or(false));
         let question: String = s(a, "question").chars().take(300).collect(); let dir = self.run_dir(bot, run); let _ = std::fs::create_dir_all(&dir);
@@ -435,7 +498,7 @@ impl Driver {
         (true, Value::String(teach::pause_reply(&answer)))
     }
     async fn end(&self, thread: &str, a: &Value, now: u64) -> (bool, Value) {
-        let bot = thread; let run = s(a, "run");
+        let owner = browser_owner(&self.hub, thread); let bot = owner.as_str(); let run = s(a, "run");
         if !teach::run_ok(run) || !Self::safe(bot) { return (false, json!({"error":"no such run"})) }
         let (status, summary) = (if s(a, "status").is_empty() { "ok" } else { s(a, "status") }, s(a, "summary").to_string()); let dir = self.run_dir(bot, run);
         append(&dir.join("log.jsonl"), &json!({"end":true,"status":status,"summary":summary.chars().take(500).collect::<String>(),"at":now}).to_string());
@@ -539,7 +602,7 @@ pub fn far_download_event(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
     } else if let Some(id) = p["id"].as_str().filter(|i| !i.is_empty()) {
         let far_id = crate::net::far::id(link, id);
         let bytes = p["bytes"].as_u64().unwrap_or(0);
-        hub.push_all(&json!({"t":"browser.download","bot":far_bot,"id":far_id,"name":name,"bytes":bytes}));
+        hub.push_all(&json!({"t":"browser.download","bot":far_bot,"id":far_id,"name":name,"bytes":bytes,"url":p["url"]}));
     }
     json!({"t":"reply","ok":true})
 }

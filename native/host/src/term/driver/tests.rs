@@ -345,3 +345,31 @@ async fn browser_tab_actions_reach_the_page_in_order() {
     assert_eq!(tabs[1]["selectId"], "b");
     assert_eq!(tabs[2]["closeId"], "a");
 }
+
+#[tokio::test]
+async fn teaching_checkpoints_waits_and_downloads_survive_replay() {
+    let (hub, d, _, _tmp) = setup("teach-plan").await;
+    let teach = |op: &'static str, text: &'static str| {
+        let h = hub.clone();
+        async move { rpc(&h, "bots.teach", json!({"bot":"b1","op":op,"text":text,"step":1,"name":"Receipts"})).await }
+    };
+    assert_eq!(teach("start", "").await["ok"], true);
+    assert_eq!(teach("checkpoint", "Sign in").await["ok"], true);
+    d.event(&json!({"event":"record","page":"b1","step":{"do":"press","key":"Enter"}})).await;
+    assert_eq!(teach("wait", "Ready").await["ok"], true);
+    d.event(&json!({"event":"record","page":"b1","step":{"do":"download","value":"receipt.pdf"}})).await;
+    assert_eq!(teach("stop", "").await["ok"], true);
+    assert_eq!(teach("edit", "Confirm login").await["ok"], true);
+    assert_eq!(teach("save", "").await["ok"], true);
+    assert!(d.task_block("b1").await.contains("receipts"));
+    assert!(d.task_block("b2").await.is_empty());
+    let (ok, run) = d.tool("b1", "task_run", &json!({"slug":"receipts"})).await;
+    assert!(ok, "{run}");
+    let steps = &run["plan"]["steps"];
+    assert_eq!(steps[0]["risk"], "confirm");
+    assert_eq!(steps[0]["note"], "Confirm login");
+    assert_eq!(steps[1]["value"], "Enter");
+    assert_eq!(steps[2]["wait"]["text"], "Ready");
+    assert_eq!(steps[3]["value"], "receipt.pdf");
+    for tool in teach::replay_tools() { assert!(teach::TOOLS.contains(&tool["name"].as_str().unwrap())); }
+}

@@ -50,7 +50,7 @@ fn toggle_tabs(state: &Entity<Option<(usize, bool)>>, count: usize, cx: &mut App
     });
 }
 
-pub fn render<T: 'static>(owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[TabView], i: NavIn, window: &mut Window, cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>), key: fn(&mut T, &KeyDownEvent, &mut Window, &mut Context<T>)) -> (AnyElement, AnyElement) {
+pub fn render<T: 'static>(tools: &Entity<super::browser_tools::BrowserTools>, owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[TabView], i: NavIn, window: &mut Window, cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>), key: fn(&mut T, &KeyDownEvent, &mut Window, &mut Context<T>)) -> (AnyElement, AnyElement) {
     let count = tabs.len();
     let state = window.use_keyed_state(("browser-tab-disclosure", cx.entity_id()), cx, |_, _| None::<(usize, bool)>);
     if state.read(cx).is_some_and(|(previous, _)| previous != count) {
@@ -75,11 +75,12 @@ pub fn render<T: 'static>(owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[
                 toggle_tabs(&state, count, cx);
             }
         });
-    let field = div().w_full().min_w_0().flex().items_center().gap_px().child(address(&i, cx, on, key)).when(count > 0, |d| d.child(toggle)).into_any_element();
+    let field = div().w_full().min_w_0().flex().items_center().gap_px().child(address(&i, cx, on, key)).when(count > 0, |d| d.child(toggle)).child(tools.update(cx, |t,cx|t.buttons(i.light,cx))).into_any_element();
+    let teaching = tools.read(cx).teaching();
     let header = if let Some(owner) = owner.and_then(|o| o.upgrade()) {
         owner.update(cx, |app, cx| {
             use crate::screens::pane_header::{button, content, Press};
-            let mut tools: Vec<_> = nav_tools(i.have, i.can_back, i.can_forward, i.loading, i.taken).into_iter().map(|nav| {
+            let mut tools: Vec<_> = nav_tools(i.have, i.can_back, i.can_forward, i.loading, i.taken).into_iter().filter(|nav| !teaching || nav.icon.is_some()).map(|nav| {
                 let hand_back = matches!(nav.action, Act::HandBack);
                 let mut tool = button(cx, nav.id, nav.label, Press::Browser(nav.action));
                 tool.icon = nav.icon;
@@ -98,7 +99,7 @@ pub fn render<T: 'static>(owner: Option<&WeakEntity<crate::Backplane>>, tabs: &[
         })
     } else {
         // Bot pages have no viewer header, but use the same field and disclosure.
-        navigation(&i, field, cx, on)
+        navigation(&i, field, teaching, cx, on)
     };
     let strip = if open { tab_strip(i.light, tabs, cx, on) } else { div().h_0().into_any_element() };
     (header, strip)
@@ -138,7 +139,7 @@ pub fn nav_tools(have: bool, back: bool, forward: bool, loading: bool, taken: bo
     tools
 }
 
-fn navigation<T: 'static>(i: &NavIn, field: AnyElement, cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>)) -> AnyElement {
+fn navigation<T: 'static>(i: &NavIn, field: AnyElement, teaching: bool, cx: &mut Context<T>, on: fn(&mut T, Act, &mut Window, &mut Context<T>)) -> AnyElement {
     let light = i.light; let c = |n: &str| theme::color(light, n);
     let mut bar = div().h(crate::scale::tpx(40.)).flex().flex_row().items_center().gap_1().px_2().bg(c("bg")).border_b_1().border_color(c("line"));
     let mut handoff = None;
@@ -147,7 +148,7 @@ fn navigation<T: 'static>(i: &NavIn, field: AnyElement, cx: &mut Context<T>, on:
             bar = bar.child(icon_button(light, tool.id, icon, tool.enabled)
                 .tooltip(crate::keys::tip(&tool.label, "", light))
                 .when(tool.enabled, |d| d.on_click(cx.listener(move |this, _, w, cx| on(this, tool.action.clone(), w, cx)))));
-        } else { handoff = Some(tool); }
+        } else if !teaching { handoff = Some(tool); }
     }
     let bar = bar
         .child(div().flex_1().min_w_0().child(field))

@@ -9,7 +9,12 @@ export const RECORDER_SCRIPT = String.raw`(() => {
   Object.defineProperty(window, "__bpRecInstalled", { value: true });
   let on = false;
   const send = (ev) => { try { const r = window.__bpRec(ev); if (r && r.catch) r.catch(() => {}); return r; } catch (e) { return null; } };
-  window.__bpRecSet = (v) => { on = !!v; };
+  window.__bpRecSet = (v) => {
+    const active = document.activeElement;
+    const last = on && !v && dirty.has(active) ? flush(active) : undefined;
+    on = !!v;
+    return last;
+  };
   try { const r = send({ q: "on?" }); if (r && r.then) r.then((v) => { if (v) on = true; }, () => {}); } catch (e) {}
 
   // words, not substrings: "footprint" or "discard" are not secrets
@@ -157,7 +162,7 @@ export const RECORDER_SCRIPT = String.raw`(() => {
 
   const secretLabel = (el) => labelText(el) || clip(el.getAttribute("aria-label"), 80) || clip(el.getAttribute("placeholder"), 80) || clip(el.getAttribute("name") || el.id, 80) || "secret";
 
-  const emit = (step) => { send({ step: step }); };
+  const emit = (step) => send({ step });
 
   const actionable = (t) => {
     if (!t || t.nodeType !== 1) t = t && t.parentElement;
@@ -167,6 +172,7 @@ export const RECORDER_SCRIPT = String.raw`(() => {
 
   // fields: the value last reported (or present at focus), so a field edit is one step
   const seen = new WeakMap();
+  const dirty = new WeakSet();
   const valueOf = (el) => el.isContentEditable && lower(el.tagName) !== "input" && lower(el.tagName) !== "textarea" ? String(el.innerText || "") : String(el.value == null ? "" : el.value);
   const typable = (el) => {
     if (!el || el.nodeType !== 1) return false;
@@ -181,8 +187,9 @@ export const RECORDER_SCRIPT = String.raw`(() => {
     if (seen.has(el) && seen.get(el) === v) return;
     if (!seen.has(el) && v === "") return;
     seen.set(el, v);
-    if (isSecret(el)) emit({ do: "type", target: describe(el), secret: true, label: secretLabel(el) });
-    else emit({ do: "type", target: describe(el), value: v });
+    dirty.delete(el);
+    if (isSecret(el)) return emit({ do: "type", target: describe(el), secret: true, label: secretLabel(el) });
+    return emit({ do: "type", target: describe(el), value: v });
   };
 
   let lastLabelClick = 0;
@@ -192,6 +199,7 @@ export const RECORDER_SCRIPT = String.raw`(() => {
     try { fn(e); } catch (err) {}
   }, true);
 
+  hook("input", (e) => { if (typable(e.target)) dirty.add(e.target); });
   hook("focusin", (e) => { const t = e.target; if (typable(t) && !seen.has(t)) seen.set(t, valueOf(t)); });
   hook("click", (e) => {
     const el = actionable(e.target);
