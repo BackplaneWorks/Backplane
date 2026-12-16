@@ -22,7 +22,7 @@ From your own worktree: `scripts/land.sh`. It fetches, rebases onto `origin/main
 
 ## Where the time goes, and what is skipped
 
-The builder logs phase times in `~/.backplane-gpui-dev/main-build.log`. Cargo builds the window alongside the hub and helpers when memory permits. Their Cargo times overlap. The bar estimates remaining time from the last successful run with the same set of test suites outstanding, including staging and smoke time.
+The builder logs phase times in `~/.backplane-gpui-dev/main-build.log`. Cargo builds the window alongside the hub and helpers when memory permits. Their Cargo times overlap. A warm Boat worker with both fast binaries can overlap these builds with 14 GiB available. Cold workers and desktops keep the 24 GiB threshold. Set `BQ_SEQ_BUILD_GB` to override it. The bar estimates remaining time from the last successful run with the same set of test suites outstanding, including staging and smoke time.
 
 Each test binary gets 600 seconds by default, including a fresh deadline for an isolated retry. Set `BP_GATE_TEST_SECS` to a positive whole number of seconds to change it. The timer starts after compilation. On timeout the gate sends TERM to the test process group, escalates to KILL after 10 seconds if needed, and records the binary in `$GPUI_DEV_DIR/.last-failure.log`. A timed-out run fails the gate even if individual tests printed failures eligible for retry.
 

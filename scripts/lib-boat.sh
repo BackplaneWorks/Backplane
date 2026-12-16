@@ -71,7 +71,7 @@ print(*(s[0]["id"], s[0]["state"]) if s else ("", "none"))' "$name") || { bo_say
 bo_env() { local v; for v in $(compgen -e); do
     case "$v" in
       *TOKEN*|*KEY*|*SECRET*|*PASS*|*CRED*|*AUTH*|*COOKIE*|*SESSION*) continue;;
-      RUST_BACKTRACE|RUST_LOG|RUST_TEST_THREADS|RUSTFLAGS|RUSTDOCFLAGS|CARGO_INCREMENTAL|CARGO_TERM_*|CARGO_PROFILE_*|CARGO_BUILD_JOBS|BACKPLANE_COMMIT|PROFILE|GPUI_FEATURES|NO_SCCACHE|JOBS|BP_TEST_*|BPT_KEEP) ;;
+      RUST_BACKTRACE|RUST_LOG|RUST_TEST_THREADS|RUSTFLAGS|RUSTDOCFLAGS|CARGO_INCREMENTAL|CARGO_TERM_*|CARGO_PROFILE_*|CARGO_BUILD_JOBS|BACKPLANE_COMMIT|PROFILE|GPUI_FEATURES|NO_SCCACHE|JOBS|BQ_SEQ_BUILD_GB|BP_TEST_*|BPT_KEEP) ;;
       *) case " ${BP_BOAT_PASS:-} " in *" $v "*) ;; *) continue;; esac;;
     esac
     printf 'export %s=%q\n' "$v" "${!v}"
