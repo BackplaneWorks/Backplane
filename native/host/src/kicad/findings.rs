@@ -330,7 +330,7 @@ pub struct Sched {
     pub disk_rev: String,
     /// when `disk_rev` was first seen differing from the one before it (the last save)
     pub changed_at: u64,
-    /// the person pressed Run (or a client asked for a first result)
+    /// an explicit Run request from the person or an agent
     pub demand: bool,
     /// an agent turn holds the document's lock, since when
     pub agent_since: u64,
@@ -339,6 +339,8 @@ pub struct Sched {
     /// a run going: since when, and of which revision
     pub running_since: u64,
     pub running_rev: String,
+    /// An explicit check in KiCad finishes even if a save arrives while it runs.
+    pub running_editor: bool,
     /// memory available now (MB; 0 unknown: this platform cannot say), what a run is expected to take at its peak (MB)
     pub free_mb: u64,
     pub need_mb: u64,
@@ -347,7 +349,7 @@ pub struct Sched {
     pub heavy: String,
 }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Do { Nothing, Wait(u64), Run, Cancel, /** not now, for this reason; look again in ms */ Defer(String, u64) }
+pub enum Do { Nothing, Wait(u64), Run, RunEditor, Cancel, /** not now, for this reason; look again in ms */ Defer(String, u64) }
 
 /// Memory kept free for the person's desktop, the hub and KiCad itself beside a run (MB).
 pub const MEM_MARGIN_MB: u64 = 1536;
@@ -394,17 +396,19 @@ pub fn machine_guard(s: &Sched) -> String {
 /// never two runs of one check at once. Wait(ms) is when to look again. A run that may go is still Deferred while the machine cannot
 /// take it (machine_guard), on demand too.
 pub fn next(now: u64, s: &Sched) -> Do {
-    match next_ignoring_machine(now, s) {
+    match next_ignoring_machine(now, s, false) {
         Do::Run => { let why = machine_guard(s); if why.is_empty() { Do::Run } else { Do::Defer(why, DEFER_MS) } }
         d => d,
     }
 }
-pub fn next_ignoring_machine(now: u64, s: &Sched) -> Do {
+/// Only an explicit request may put markers on the canvas. A watch, save or turn end always
+/// uses kicad-cli (Run), even when the project has an editor that supports RunChecks.
+pub fn next_ignoring_machine(now: u64, s: &Sched, editor_ready: bool) -> Do {
     let pending = s.disk_rev != s.ran_rev;
     if s.running_since > 0 {
-        return if pending && !s.running_rev.is_empty() && s.running_rev != s.disk_rev { Do::Cancel } else { Do::Nothing }
+        return if !s.running_editor && pending && !s.running_rev.is_empty() && s.running_rev != s.disk_rev { Do::Cancel } else { Do::Nothing }
     }
-    if s.demand { return Do::Run }
+    if s.demand { return if editor_ready { Do::RunEditor } else { Do::Run } }
     if !pending { return Do::Nothing }
     let mut wait = 0u64;
     let until = |t: u64, d: u64| (t + d).saturating_sub(now);
@@ -539,6 +543,26 @@ mod tests {
         assert_eq!(filter(&d, "error", "").len(), 3);
         assert_eq!(filter(&d, "", "sw3").len(), 1); assert_eq!(filter(&d, "", "GND clearance").len(), 1); assert_eq!(filter(&d, "", "J5.SH").len(), 1);
         assert_eq!(filter(&d, "warning", "nothing").len(), 0);
+    }
+    #[test] fn background_checks_use_cli_even_with_a_capable_editor() {
+        let mut s = Sched { disk_rev: "a".into(), ..Default::default() };
+        let step = |s: &Sched| next_ignoring_machine(20_000, s, true);
+        assert_eq!(step(&s), Do::Run, "initial watch");
+        s.ran_rev = "a".into();
+        s.person_at = 10_000;
+        assert_eq!(step(&s), Do::Nothing, "activity alone");
+        s.changed_at = 18_000;
+        s.disk_rev = "b".into();
+        assert_eq!(step(&s), Do::Run, "save after debounce");
+        s.agent_since = 12_000;
+        assert!(matches!(step(&s), Do::Wait(_)));
+        s.agent_since = 0;
+        assert_eq!(step(&s), Do::Run, "agent released the document");
+        s.running_since = 19_000;
+        s.running_rev = "a".into();
+        assert_eq!(step(&s), Do::Cancel, "a new save supersedes a CLI run");
+        s.running_editor = true;
+        assert_eq!(step(&s), Do::Nothing, "finish an explicit editor run first");
     }
     #[test] fn the_rerun_policy() {
         let fresh = Sched { ran_rev: "a".into(), disk_rev: "a".into(), ..Default::default() };

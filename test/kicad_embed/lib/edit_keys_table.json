@@ -157,12 +157,12 @@
       "wrong": "a real item missing after an undo, a dialog, or an agent read refused",
       "gating": true,
       "since": "fork d2ce4ba5c6 (the undo-markers fix)",
-      "how": "Linux and Windows count and check over KiCad's socket (GetItems, RunChecks); macOS reaches KiCad only through the hub, so its counts are the hub's kicad_ipc GetItems (that call is also the agent read) and its check the hub's RunChecks, else KiCad's own check after each edit (ET_CHECKS_DONE), the output saying which"
+      "how": "Linux and Windows count and check over KiCad's socket (GetItems, RunChecks); macOS reaches KiCad only through the hub, so its counts are the hub's kicad_ipc GetItems (that call is also the agent read) and its check the hub's RunChecks (ET_CHECKS_DONE)"
     },
     {
       "id": "redo_after_check",
       "keys": {
-        "linux": "Ctrl+A, Delete, Ctrl+Z, (the automatic check finishes), Ctrl+Y, (check), Ctrl+Z",
+        "linux": "Ctrl+A, Delete, Ctrl+Z, (the requested check finishes), Ctrl+Y, (check), Ctrl+Z",
         "windows": "same",
         "macos": "Cmd+A, fn+Delete, Cmd+Z, (check), Cmd+Shift+Z, (check), Cmd+Z"
       },
@@ -191,7 +191,7 @@
         "windows": "Ctrl+A",
         "macos": "Cmd+A"
       },
-      "when": "a freshly opened editor, no click on it at all, once its startup check has reported",
+      "when": "a freshly opened editor, no click on it at all, once a requested check has reported",
       "works": "KiCad's selection holds more than one item",
       "gating": true
     },

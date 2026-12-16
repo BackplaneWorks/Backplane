@@ -10,12 +10,11 @@
 #       such; the .kicad_pro keeps its bytes. CHECKS_STALE_EXPECT=1 makes it a check (a runtime with the fix), else it is informational.
 #   K2  with the board open in the embedded editor, both checks run there (summary in_editor), with the CLI's rows: the same ids, the
 #       same counts (nothing unsaved yet); the bar follows KiCad's ET_PROGRESS while DRC runs
-#   K3  an edit in KiCad, not saved (a track added over its API, as the person's tools do): DRC runs again by itself, in the editor, on
+#   K3  an edit in KiCad, not saved (a track added over its API, as the person's tools do): Run requests DRC in the editor on
 #       the unsaved board (unsaved true, "live, unsaved"); the earlier rows keep their ids, the new track's finding joins; the board file
 #       on disk is unchanged
 #   K4  a focus on a finding with board items selects those exact items in KiCad (SelectItems ids, the box round them)
-#   K7  (canvas-idle, batch 8) a wheel zoom over KiCad's canvas, an unsaved edit made during it: the automatic DRC is held for the
-#       canvas (KiCad's RunChecks refusal) and runs in KiCad once the canvas has been quiet the hub's 3 s
+#   K7  an edit during a wheel zoom leaves the previous result stale, with no editor check during or after the gesture
 #   K5  (click-marker, batch 8) ClickMarker on a DRC marker: the panel shows its row, as a click on it would. Without the capability,
 #       informational: a click on one of KiCad's own DRC markers in the canvas on one of KiCad's own DRC markers in the canvas (XTest; the view centred on the marker by SelectItems at_nm and a box,
 #       the marker found by its colour near the centre) shows its row: info review.clicked.<digest> names the finding of its items
@@ -261,9 +260,10 @@ else check "The bar followed KiCad's progress while DRC ran (a fraction seen)" "
 # K3: an edit in KiCad, not saved
 SHA0=$(sha256sum "$PCB" | cut -d' ' -f1)
 ADD=$(python3 "$IPC_PY" agent-add-track "$SOCK" "$(python3 -c "print($TX-2)")" "$TY" "$(python3 -c "print($TX+2)")" "$TY" 0.25 3 2>>"$OUT/ipc.err" || echo '{}'); echo "INFO add track: $ADD"
+hub_rpc "[{\"method\":\"kicad.checks.run\",\"params\":{\"project\":\"$PRO\",\"source\":\"drc\"}}]" >>"$OUT/rpc.log" 2>&1 || true
 S3=$(wait_summary 'd["in_editor"] and d["unsaved"]' 240) || true
 L3D=$(list drc)
-check "An unsaved edit in KiCad: DRC ran again in the editor on it (unsaved)" "$(python3 -c 'import json,sys; d=json.loads(sys.argv[1])["result"]["drc"]; print(int(d["in_editor"] and d["unsaved"] and d["at"] > int(sys.argv[2])))' "$S3" "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["result"]["drc"]["at"])' "$S1")" 2>/dev/null || echo 0)" "$S3"
+check "An unsaved edit in KiCad: Run checked it in the editor (unsaved)" "$(python3 -c 'import json,sys; d=json.loads(sys.argv[1])["result"]["drc"]; print(int(d["in_editor"] and d["unsaved"] and d["at"] > int(sys.argv[2])))' "$S3" "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["result"]["drc"]["at"])' "$S1")" 2>/dev/null || echo 0)" "$S3"
 NEW=$(python3 -c 'import sys; a=set(sys.argv[1].split()); b=set(sys.argv[2].split()); print(" ".join(sorted(b-a)))' "$(ids "$L1D")" "$(ids "$L3D")")
 GONE=$(python3 -c 'import sys; a=set(sys.argv[1].split()); b=set(sys.argv[2].split()); print(" ".join(sorted(a-b)))' "$(ids "$L1D")" "$(ids "$L3D")")
 check "The earlier rows keep their ids; the new track's finding joins ($NEW)" "$([ -n "$NEW" ] && [ -z "$GONE" ] && echo 1 || echo 0)" "new: $NEW gone: $GONE"
@@ -300,23 +300,6 @@ tot = [r["selected"] for r in rows if "selected" in r]
 if tot: print(f"total: median {statistics.median(tot):.1f} ms, max {max(tot):.1f} ({len(tot)} focuses)")
 PY
 echo "INFO focus in the hub (step: own time): $(tr '\n' ';' <"$OUT/focus_timing.txt")"
-# K7: a wheel zoom holds the automatic run (canvas-idle)
-if echo "$CAPS" | grep -q 'canvas-idle'; then
-  R7=$(last_kicad_report "$OUT/client.log" ready)
-  read -r WX WY < <(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); f=next((f for f in r.get("frames",[]) if f.get("xid")==r.get("shown")),{}); print(f.get("root_x",0)+f.get("w",0)//2, f.get("root_y",0)+f.get("h",0)//2+45)' "$R7")
-  H0=$(grep -c "held for its canvas" "$OUT/hub.log" || true)
-  python3 "$KEMBED_LIB/rt_input.py" wheel "$WX" "$WY" 14 30 >"$OUT/k7_wheel.json" 2>>"$OUT/ipc.err" &
-  WP=$!; sleep 1
-  ADD7=$(python3 "$IPC_PY" agent-add-track "$SOCK" "$(python3 -c "print($TX-2)")" "$(python3 -c "print($TY+3)")" "$(python3 -c "print($TX+2)")" "$(python3 -c "print($TY+3)")" 0.25 3 2>>"$OUT/ipc.err" || echo '{}')
-  wait "$WP" || true
-  TW1=$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["t1"]))' "$OUT/k7_wheel.json" 2>/dev/null || echo 0)
-  S7=$(wait_summary "d['in_editor'] and d['at'] > $TW1" 120) || true
-  H1=$(grep -c "held for its canvas" "$OUT/hub.log" || true)
-  AT7=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["result"]["drc"]["at"])' "$S7" 2>/dev/null || echo 0)
-  echo "INFO K7: wheel $(cat "$OUT/k7_wheel.json" 2>/dev/null | cut -c1-120); edit $(echo "$ADD7" | cut -c1-80); held $((H1 - H0)) times: $(grep "held for its canvas" "$OUT/hub.log" | tail -1 | cut -c1-200); DRC ended $((AT7 - TW1)) ms after the last notch"
-  check "A wheel zoom in KiCad's canvas held the automatic DRC (canvas-idle), which ran in KiCad once the canvas was quiet" "$([ "$((H1 - H0))" -gt 0 ] && [ "$TW1" -gt 0 ] && [ "$((AT7 - TW1))" -ge 2500 ] && echo 1 || echo 0)" "held $((H1 - H0)), DRC ended $((AT7 - TW1)) ms after the wheel"
-fi
-
 # K5: KiCad's own marker clicked in the canvas. GetMarkers gives an error marker's place and items; SelectItems centres the view on it in
 # a 4 mm box; the marker is KiCad's DRC error colour (default theme rgba(215, 91, 107), blended) nearest the frame's centre.
 ask kicad_ipc "{\"path\":\"$PCB\",\"type\":\"kiapi.backplane.embed.GetMarkers\",\"message\":{\"kind\":\"FK_PCB\"}}" >"$OUT/markers.txt"
@@ -402,4 +385,21 @@ print(next((f["id"] for f in fs if f["rule"]==sys.argv[3] and set(a.get("uuid") 
 else
   echo "INFO no error marker with a place and items: the marker click is left to the unit tests"
 fi
+
+# K7: no automatic run during a gesture or after the old quiet period.
+if echo "$CAPS" | grep -q 'canvas-idle'; then
+  R7=$(last_kicad_report "$OUT/client.log" ready)
+  read -r WX WY < <(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); f=next((f for f in r.get("frames",[]) if f.get("xid")==r.get("shown")),{}); print(f.get("root_x",0)+f.get("w",0)//2, f.get("root_y",0)+f.get("h",0)//2+45)' "$R7")
+  H0=$(grep -c "in KiCad starts" "$OUT/hub.log" || true)
+  python3 "$KEMBED_LIB/rt_input.py" wheel "$WX" "$WY" 14 30 >"$OUT/k7_wheel.json" 2>>"$OUT/ipc.err" &
+  WP=$!; sleep 1
+  ADD7=$(python3 "$IPC_PY" agent-add-track "$SOCK" "$(python3 -c "print($TX-2)")" "$(python3 -c "print($TY+3)")" "$(python3 -c "print($TX+2)")" "$(python3 -c "print($TY+3)")" 0.25 3 2>>"$OUT/ipc.err" || echo '{}')
+  wait "$WP" || true
+  sleep 6
+  S7=$(watch)
+  H1=$(grep -c "in KiCad starts" "$OUT/hub.log" || true)
+  check "An unsaved edit during zoom leaves the previous DRC stale without running checks in KiCad" \
+    "$(python3 -c 'import json,sys; d=json.loads(sys.argv[1])["result"]["drc"]; print(int(json.loads(sys.argv[2])["ok"] and d["state"]=="stale" and sys.argv[3]==sys.argv[4]))' "$S7" "$ADD7" "$H0" "$H1" 2>/dev/null || echo 0)" "runs $H0 -> $H1, edit $ADD7, summary $S7"
+fi
+
 finish_suite "embed_editor_checks_e2e ($EMBED_MODE)"

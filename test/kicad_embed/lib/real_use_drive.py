@@ -1514,14 +1514,15 @@ if "undo" in JOURNEYS and SOCK:
         v1 = bom("BP-REDO", "panel_edit")
         rt("click", EXs, EYs); time.sleep(0.4); shot("undo_focus_click")
         rz = rt("key", "z", "ctrl"); time.sleep(1.2); v2 = val(); steps_u.append(["ctrl_z", v2])
-        # Between Ctrl+Z and Ctrl+Y the person stays on the schematic while an agent edits the board: the hub's automatic DRC then runs
+        # Between Ctrl+Z and Ctrl+Y the person stays on the schematic while an agent edits the board: request DRC explicitly
         # in KiCad. With schematic parity, bp.13 batch 5 Raise()s the hidden board (no actor) and a hub before 0decc2de6 followed it: the
         # pane went to the board and the Ctrl+Y with it (Nov 13, realuse-tab-oldhub2). Batch 6 (fork 532da6fbf3) sends no such request.
         idle = float(os.environ.get("KEMBED_UNDO_IDLE_S", "10") or 0)
         if idle > 0:
             hub_log = os.path.join(OUT, "hub.log"); log_at = os.path.getsize(hub_log) if os.path.exists(hub_log) else 0
             ipc("agent-add-track", SOCK, 10, 10, 12, 10, 0.25)  # off the parts, on the board copy only
-            t_idle = time.time() * 1000; time.sleep(idle)  # no key, no IPC read: the hub's checks wait for a quiet KiCad
+            rpc([{"method": "kicad.checks.run", "params": {"project": KPRO, "source": "drc"}}])
+            t_idle = time.time() * 1000; time.sleep(idle)
             new = open(hub_log, errors="ignore").read()[log_at:] if os.path.exists(hub_log) else ""
             drc = [l for l in new.splitlines() if "drc in KiCad starts" in l]
             held = [l for l in new.splitlines() if "KiCad asked to show" in l and "not followed" in l]
@@ -1576,8 +1577,7 @@ elif "checks" in JOURNEYS and SOCK:
         since = ipc("events", SOCK, "0").get("next", 0)
         box = {}
         th = None
-        # the hub's own check lines as they appear, timestamped here (hub.log has no clock): its automatic DRC starts and the times
-        # KiCad held one for its canvas ("canvas in use"), against the pan (canvas-idle, bp.13 batch 11)
+        # Timestamp any other checks during the pan here because hub.log has no clock.
         tl, stop_tl = [], threading.Event()
         def tail_hub():
             hp = os.path.join(OUT, "hub.log"); at = os.path.getsize(hp) if os.path.exists(hp) else 0
