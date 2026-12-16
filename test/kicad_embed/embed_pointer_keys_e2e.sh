@@ -21,7 +21,7 @@ discover_kicad
 init_isolated_dirs
 python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
 start_xvfb_and_wm
-export BACKPLANE_KICAD_DEBUG=1
+export BACKPLANE_KICAD_DEBUG=1 BACKPLANE_GPUI_BLINK_MS=0
 start_hub
 CASE=${CASE:-b}
 if [ "$CASE" = a ]; then OPEN='{"select":0},{"press":"rail:Board"},{"kicad":{"attach":"board","why":"auto"}}'
@@ -75,6 +75,7 @@ say "after open"
 # the keyboard back to Backplane: a click in the composer
 python3 "$XINPUT_PY" click "$CX" "$CY" >/dev/null; sleep 1.2
 say "after a click in the composer"
+shot composer-focus
 type_word ctl; sleep 0.5
 # the pointer parked over the pane's canvas, one move, no click
 python3 "$XINPUT_PY" move "$PAX" "$PAY" >/dev/null; sleep 1.0
@@ -95,6 +96,7 @@ python3 "$HERE/lib/focus_trace.py" watch $((RACE * 2 + 5)) >"$OUT/race-focus.log
 : >"$OUT/race-keys.log"
 for k in $(seq "$RACE"); do
   python3 "$XINPUT_PY" click "$PAX" "$PAY" >/dev/null; sleep 0.6
+  if [ "$k" = 1 ]; then shot pane-focus; say "pane focused"; fi
   t0=$(date +%s%3N); python3 "$XINPUT_PY" click "$CX" "$CY" >/dev/null
   python3 "$XINPUT_PY" move "$PAX" "$PAY" >/dev/null; t2=$(date +%s%3N); python3 "$XINPUT_PY" key r >/dev/null; t3=$(date +%s%3N)
   echo "$k $t0 $t2 $t3" >>"$OUT/race-keys.log"
@@ -113,6 +115,7 @@ OW=""; for _ in $(seq 40); do OW=$(xwininfo -root -tree 2>/dev/null | grep -m1 '
 [ "${KEMBED_WM:-i3}" = mutter ] || i3-msg -s "$OUT/i3.sock" '[title="other window"] floating enable, move position 20 20' >/dev/null 2>&1; sleep 0.5
 [ -n "$OW" ] && python3 "$KEMBED_LIB/wm_ctl.py" activate "$OW" >/dev/null 2>&1; sleep 1.0
 say "another window focused"
+shot other-focus
 FOC_OTHER=$(xfocus_chain | grep -q "other window\|zenity" && echo 1 || echo 0)
 INACTIVE=$(tail -n +"$((A0 + 1))" <(grep '"window_active":' "$OUT/client.log") | grep -q '"window_active":false' && echo 1 || echo 0)
 A1=$(grep -c '"window_active":' "$OUT/client.log" || true)
@@ -121,6 +124,20 @@ ACTIVE=$(tail -n +"$((A1 + 1))" <(grep '"window_active":' "$OUT/client.log") | t
 python3 "$XINPUT_PY" move "$PAX" "$PAY" >/dev/null; sleep 0.5
 [ "${KEYS_OVER_PANE:-1}" = 1 ] && type_word back; sleep 0.5
 say "back, typed over the pane"
+# Leave KiCad within its click-repair interval. That retry must never take
+# the keyboard away from the window we just switched to.
+if [ "${KEMBED_WM:-i3}" = i3 ] && [ -n "$OW" ]; then
+  python3 "$XINPUT_PY" click "$PAX" "$PAY" >/dev/null
+  sleep 0.1
+  xfocus_chain | grep -qi "$CONT:" && WAS_PANE=1 || WAS_PANE=0
+  python3 "$XINPUT_PY" focus "other window"
+  say "immediately after leaving KiCad"
+  sleep 0.8
+  check "P4 switching away immediately after clicking KiCad leaves focus in the other app" \
+    "$( [ "$WAS_PANE" = 1 ] && xfocus_chain | grep -qi "$OW:" && echo 1 || echo 0 )" "$(xfocus_chain)"
+  python3 "$XINPUT_PY" click "$CX" "$CY" >/dev/null; sleep 0.5
+  python3 "$XINPUT_PY" move "$PAX" "$PAY" >/dev/null
+fi
 kill "$XM" 2>/dev/null
 # P6: a dead key over the pane (us intl: ' is dead_acute, then e): the composed letter reaches the composer, nothing of it KiCad
 if [ "${DEADKEY:-1}" = 1 ] && command -v setxkbmap >/dev/null; then
@@ -140,6 +157,31 @@ if [ "${DEADKEY:-1}" = 1 ] && command -v setxkbmap >/dev/null; then
   [ "${DEADKEY_OVER:-pane}" = composer ] && { python3 "$XINPUT_PY" move "$CX" "$CY" >/dev/null; sleep 0.5; }
   python3 "$XINPUT_PY" key dead_acute >/dev/null; sleep 0.2; python3 "$XINPUT_PY" key e >/dev/null; sleep 0.5
   restore_layout; sleep 0.5
+fi
+# Read the actual ring and caret. Learn the accent and box edges from the
+# focused shot, independent of the theme. Blinking is disabled for this test.
+if [ "$RACE" -gt 0 ]; then
+  FOCUS_PAINT=$(python3 - "$OUT/shots" "$CX" "$CY" <<'PYFOCUS'
+import sys
+from PIL import Image
+def shot(name):
+    return Image.open(f"{sys.argv[1]}/{name}.png").convert("RGB")
+x, y = map(int, sys.argv[2:])
+ref = shot("composer-focus")
+top = next(j for j in range(y-1, 0, -1) if ref.getpixel((x,j)) != ref.getpixel((x,y)))
+accent = ref.getpixel((x,top))
+left = next(i for i in range(x-1, 0, -1) if ref.getpixel((i,top)) != accent) + 1
+bottom = next(j for j in range(y+1, ref.height) if ref.getpixel((x,j)) == accent)
+def paint(name):
+    im = shot(name)
+    inside = im.crop((left+2, top+2, x, bottom-1))
+    caret = sum(n for n, color in inside.getcolors(65536) if color == accent)
+    return (im.getpixel((x,top)) == accent, caret >= 10)
+print(int(all(paint(n) == (on, on) for n, on in [
+    ("composer-focus", True), ("pane-focus", False), ("after-race", True), ("other-focus", False)])))
+PYFOCUS
+)
+  check "P4 only the composer with the keyboard paints its ring and caret" "$FOCUS_PAINT"
 fi
 # P5: the wheel over the pane still reaches KiCad's canvas with Backplane holding the keys (no click): the pane's picture changes
 shot wheel-before

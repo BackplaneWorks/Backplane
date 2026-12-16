@@ -1618,6 +1618,11 @@ impl Render for Backplane {
         // a project's page over a thread: its Send starts a new thread on the default model, so nothing of the open thread is drawn there
         // (its dock, its asks and queue, its model, plan and context chips): they would act on the thread, not on what the page sends
         let on_page = has_home; let chrome = thread_chrome_on(on_page, !string(thread, "id").is_empty());
+        // Keep GPUI's text target for hand-back and IME. The native pane has its own
+        // keyboard focus even while GPUI considers the top-level active.
+        let native_keys = self.screens.kicad.as_ref().is_some_and(|p| p.read(cx).has_keyboard_in(window));
+        if self.input.read(cx).native_keys != native_keys { self.input.update(cx, |i, _| i.native_keys = native_keys); }
+        let composer_focused = self.input.read(cx).has_keyboard(window);
         let quiet = Value::Null; let box_thread = if chrome { thread } else { &quiet };
         crate::keys::set_tip_font(&self.local.font);
         crate::keys::set_tip_menu(self.screens.ctx.is_some());
@@ -2065,7 +2070,7 @@ impl Render for Backplane {
                         .children(crate::screens::attach::chips(cx, light, &self.screens.attacher.previews, thread))
                         // the messages waiting for the agent (screens/queue.rs)
                         .when(chrome, |d| d.children(crate::screens::queue::strip(cx, light, thread, &self.screens.unsent.rows(thread["id"].as_str().unwrap_or("")))))
-                        .child(div().id("composer-box").relative().child(canvas({ let at = self.screens.box_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).border_1().border_color(c(crate::screens::planmode::composer_border(box_thread))).bg(c("view")).px_3().py_2().min_h(px(60.)).cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.solidcraft_reclaim_to(window, cx); this.input.focus_handle(cx).focus(window); })).child(self.input.clone()))
+                        .child(div().id("composer-box").relative().child(canvas({ let at = self.screens.box_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).border_1().border_color(c(crate::screens::planmode::composer_border(box_thread, composer_focused))).bg(c("view")).px_3().py_2().min_h(px(60.)).cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.solidcraft_reclaim_to(window, cx); this.input.focus_handle(cx).focus(window); })).child(self.input.clone()))
                         // another machine's thread: where an agent sent from here runs
                         .children(if self.project_page.is_some() { None } else { crate::screens::badge::runs_text(&thread["mark"]).map(|r| div().id("runs-on").flex().items_center().gap(px(3.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(ic(light, "link", 11., "dim")).child(r)) })
                         // a project's page: what the hub said when it would not do what the page asked (a New thread refused), one line by the box
@@ -2888,7 +2893,7 @@ mod home_tests {
         let planning = json!({"planMode": {"phase": "planning", "interaction": "plan", "once": false}, "send": "Send", "sendAct": "send"});
         assert_eq!(crate::screens::planmode::send_button(&planning, false), ("Plan".into(), "input"));
         assert_eq!(crate::screens::planmode::send_button(&Value::Null, false), ("Send".into(), "accent"));
-        assert_eq!(crate::screens::planmode::composer_border(&Value::Null), "accent");
+        assert_eq!(crate::screens::planmode::composer_border(&Value::Null, true), "accent");
     }
 
     #[test]

@@ -174,7 +174,14 @@ fn shape_rows(window: &mut Window, text: &str, base: &TextRun, marked: Option<&R
     rows
 }
 
+// GPUI remembers the last text field across activation changes. A native child can
+// also own the keyboard without deactivating its containing window.
+fn owns_keyboard(active: bool, focused: bool, native_keys: bool) -> bool {
+    active && focused && !native_keys
+}
+
 pub struct Composer {
+    pub native_keys: bool,
     focus: FocusHandle,
     ed: Editor,
     pub content: SharedString,
@@ -224,10 +231,14 @@ pub fn ext_of(f: ImageFormat) -> &'static str {
 }
 
 impl Composer {
+    pub fn has_keyboard(&self, window: &Window) -> bool {
+        owns_keyboard(window.is_window_active(), self.focus.is_focused(window), self.native_keys)
+    }
+
     /* i18n-ok: key contexts */ pub fn new(cx: &mut Context<Self>) -> Self { Self::with_context(cx, "Composer") }
     /// A composer with its own key context: "Composer" sends on Enter (main.rs), "AskInput" emits Submit.
     pub fn with_context(cx: &mut Context<Self>, ctx: &'static str) -> Self {
-        /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, pills: Default::default(), placeholder: "Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw".into(),
+        /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { native_keys: false, blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, pills: Default::default(), placeholder: "Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw".into(),
             rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None,
             code: ctx == "CodeInput", syntax: vec![], marks: vec![], gutter: 0. }
     }
@@ -636,6 +647,7 @@ impl gpui::Element for Element_ {
         Prepaint { rows, carets, sel, pills: pill_quads, empty, scroll, scroll_x: sx, total, follow_sig }
     }
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), pre: &mut Prepaint, window: &mut Window, cx: &mut App) {
+        let focused = self.input.read(cx).has_keyboard(window);
         let focus = self.input.read(cx).focus.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.input.clone()), cx);
         let lh = window.line_height();
@@ -673,10 +685,9 @@ impl gpui::Element for Element_ {
                 if y > bounds.bottom() { break }
                 if let Some(l) = &r.line { let _ = l.paint(point(origin.x, y), lh, TextAlign::Left, Some(bounds), window, cx); }
             }
-            if focus.is_focused(window) && self.input.read(cx).blink.shown() { for q in pre.carets.drain(..) { window.paint_quad(q); } }
+            if focused && self.input.read(cx).blink.shown() { for q in pre.carets.drain(..) { window.paint_quad(q); } }
         });
         // the blink: solid after an edit or a move, then the platform's phases; one repaint per phase change, only while focused
-        let focused = focus.is_focused(window);
         let sig = { let i = self.input.read(cx); super::blink::sig(&i.content, i.ed.head(), i.ed.selection().start) };
         let wait = self.input.update(cx, |i, _| { i.blink.seen(sig, focused); if focused && !i.blink.pending { let w = i.blink.wait(); if w.is_some() { i.blink.pending = true; } w } else { None } });
         if let Some(w) = wait {
@@ -836,6 +847,14 @@ fn view_scroll(scroll: Pixels, caret_y: Option<Pixels>, lh: Pixels, view: Pixels
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+    #[test]
+    fn remembered_composer_only_shows_focus_while_it_has_the_keyboard() {
+        assert!(owns_keyboard(true, true, false)); // including the X11 key proxy
+        assert!(!owns_keyboard(false, true, false)); // another OS window
+        assert!(!owns_keyboard(true, true, true)); // embedded editor, same active window
+        assert!(!owns_keyboard(true, false, false)); // another GPUI control
+    }
+
     /// The editing action `key` does in the message box with these bindings, "" for none.
     fn edit_key(mac: bool, key: &str, ctx: &str) -> String {
         let map = gpui::Keymap::new(bindings_for(mac));

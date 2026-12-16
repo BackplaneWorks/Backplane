@@ -1048,6 +1048,30 @@ mod imp {
         let viewable = c.get_window_attributes(w).ok().and_then(|r| r.reply().ok()).map_or(false, |a| a.map_state == MapState::VIEWABLE);
         if viewable { let _ = c.set_input_focus(InputFocus::PARENT, w, x11rb::CURRENT_TIME); let _ = c.flush(); }
     }
+    fn host_has_keys(focus: u32, top: u32, home: u32) -> bool {
+        focus > 1 && (focus == top || focus == home)
+    }
+
+    /// Repair a click or dialog close that the WM redirected to our top-level
+    /// (possibly already redirected again to its proxy). A queued request must
+    /// never take the keyboard from another app, dialog or native child.
+    pub fn restore_from_host(top: u64, frame: u64) -> bool {
+        let Some(g) = conn() else { return false };
+        let c = g.as_ref().unwrap();
+        let (top, frame) = (top as u32, frame as u32);
+        let home = home_of(top);
+        let mut sent = false;
+        with_server_grab(c, || {
+            let Some(focus) = c.get_input_focus().ok().and_then(|q| q.reply().ok()) else { return };
+            if host_has_keys(focus.focus, top, home)
+                && c.get_window_attributes(frame).ok().and_then(|q| q.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE)
+            {
+                sent = c.set_input_focus(InputFocus::PARENT, frame, x11rb::CURRENT_TIME).is_ok();
+            }
+        });
+        sent
+    }
+
     /// Pointer input over the container off (`off`) or back: while Backplane's own window over the editor has the keyboard, X would hand every key
     /// to KiCad when the pointer rests over it (keys go to the window under the pointer when it is inside the focus window), so its input region
     /// is emptied for that while; the editor stays drawn.
@@ -1076,18 +1100,23 @@ mod imp {
     }
     /// Whether the X keyboard focus is in a top-level window of the program `pid` (a KiCad dialog: its own top-level, outside the pane):
     /// the keyboard is KiCad's there, never taken back to the frame or to Backplane while it is.
-    pub fn focus_in_pid(pid: u32) -> bool {
-        if pid == 0 { return false }
-        let Some(g) = conn() else { return false }; let c = g.as_ref().unwrap();
-        let Some(mut w) = c.get_input_focus().ok().and_then(|r| r.reply().ok()).map(|f| f.focus) else { return false };
+    pub fn focus_in_pid(pid: u32) -> bool { focused_pid_window(pid).is_some() }
+
+    /// The actual KiCad window holding focus, so we can distinguish a dialog
+    /// closing from the user switching apps while it remains open.
+    pub fn focused_pid_window(pid: u32) -> Option<u64> {
+        if pid == 0 { return None }
+        let g = conn()?;
+        let c = g.as_ref()?;
+        let mut w = c.get_input_focus().ok()?.reply().ok()?.focus;
         let pid_atom = atom(c, "_NET_WM_PID");
         let root = root(c).unwrap_or(0);
         for _ in 0..32 {
-            if w == root || w <= 1 { return false }
-            if prop32(c, w, pid_atom, AtomEnum::CARDINAL).first() == Some(&pid) { return true }
-            match c.query_tree(w).ok().and_then(|r| r.reply().ok()) { Some(t) => w = t.parent, None => return false }
+            if w == root || w <= 1 { return None }
+            if prop32(c, w, pid_atom, AtomEnum::CARDINAL).first() == Some(&pid) { return Some(w.into()) }
+            w = c.query_tree(w).ok()?.reply().ok()?.parent;
         }
-        false
+        None
     }
     /// Whether the X keyboard focus is in `container` (on one of its frames or their windows): the editor has the keys.
     pub fn has_focus(container: u64) -> bool {
@@ -1195,6 +1224,16 @@ mod imp {
                 assert!(cap.recheck(start + ms(1005)));
                 assert_eq!(cap.recheck_timeout(start + ms(1005)), -1);
                 assert!(!cap.recheck(start + ms(1006)));
+            }
+        }
+
+        #[test]
+        fn click_retry_only_repairs_focus_returned_to_this_host() {
+            assert!(host_has_keys(10, 10, 11));
+            assert!(host_has_keys(11, 10, 11));
+            assert!(host_has_keys(10, 10, 10)); // no proxy
+            for other in [0, 1, 12, 20, 21] {
+                assert!(!host_has_keys(other, 10, 11));
             }
         }
 
@@ -3149,6 +3188,9 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg(not(target_os = "linux"))]
+pub fn restore_from_host(_top: u64, frame: u64) -> bool { focus(frame); true }
 
 #[cfg(target_os = "linux")]
 pub fn place_shaped(container: u64, r: Option<R>, show: Option<u64>, managed: Option<&[u64]>, keep: Option<&[R]>, last_root: &mut (i32, i32)) {

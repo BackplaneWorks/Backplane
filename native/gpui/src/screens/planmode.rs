@@ -50,7 +50,8 @@ pub fn accent_token(m: &PlanMode) -> &'static str {
 }
 
 /// Composer box border color token driven by the thread's Plan Mode phase.
-pub fn composer_border(thread: &Value) -> &'static str {
+pub fn composer_border(thread: &Value, focused: bool) -> &'static str {
+    if !focused { return "line" }
     match parse(&thread["planMode"]) {
         Some(m) if matches!(m.phase, Phase::Armed | Phase::Planning | Phase::Pending) => "input",
         Some(m) if m.phase == Phase::Executing => "ok",
@@ -213,14 +214,16 @@ mod tests {
     fn parses_phases_and_drives_composer_visuals() {
         assert_eq!(parse(&Value::Null), None);
         let t_off = json!({"planMode": {"phase": "off", "interaction": "default", "once": false}, "send": "Send", "sendAct": "send"});
-        assert_eq!(composer_border(&t_off), "accent");
+        assert_eq!(composer_border(&t_off, false), "line");
+        assert_eq!(composer_border(&t_off, true), "accent");
         assert_eq!(send_button(&t_off, false), ("Send".into(), "accent"));
         assert_eq!(cycle_rpc("t1", &parse(&t_off["planMode"]).unwrap()), Some(("thread.planonce", json!({"thread": "t1", "on": true}))));
 
         let t_once = json!({"planMode": {"phase": "armed", "interaction": "plan", "once": true}, "send": "Send", "sendAct": "send"});
         let m = parse(&t_once["planMode"]).unwrap();
         assert!(active(&m) && m.once && m.interaction);
-        assert_eq!(composer_border(&t_once), "input");
+        assert_eq!(composer_border(&t_once, false), "line");
+        assert_eq!(composer_border(&t_once, true), "input");
         assert_eq!(send_button(&t_once, false), ("Plan".into(), "input"));
         assert_eq!(cycle_rpc("t1", &m), Some(("thread.modes", json!({"thread": "t1", "interaction": "plan"}))));
 
@@ -234,7 +237,8 @@ mod tests {
         assert_eq!(cycle_rpc("t1", &mp), Some(("thread.planonce", json!({"thread": "t1", "on": true}))));
 
         let t_exec = json!({"planMode": {"phase": "executing", "interaction": "default", "once": false}, "send": "Send", "sendAct": "send"});
-        assert_eq!(composer_border(&t_exec), "ok");
+        assert_eq!(composer_border(&t_exec, false), "line");
+        assert_eq!(composer_border(&t_exec, true), "ok");
         assert_eq!(send_button(&t_exec, false), ("Send".into(), "ok"));
     }
 
