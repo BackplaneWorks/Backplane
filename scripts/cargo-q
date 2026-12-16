@@ -17,6 +17,16 @@ if [ -n "${BP_BOAT_IDX:-}" ]; then bo_cargo "$@"; rc=$?; [ "$rc" = 98 ] && exit 
 # Emit this on the actual worker, after offload. A pool box with an older
 # toolchain can gate a merge but cannot supply a pass for a different compiler.
 if [ "${BP_TEST_REPORT_COMPILER:-}" = 1 ]; then
+  # Older pool snapshots may predate the caller's stable compiler. Use its
+  # exact version for this job only, keeping the box's default and Windows
+  # toolchain intact. If unavailable the normal gate still runs, uncached.
+  if [ -n "${BP_ON_BOAT:-}" ] && [[ "${BP_TEST_RUST:-}" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] &&
+     [ "$(rustc -V | awk '{print $2}')" != "$BP_TEST_RUST" ]; then
+    if rustup run "$BP_TEST_RUST" rustc -V >/dev/null 2>&1 ||
+       timeout 90 rustup toolchain install "$BP_TEST_RUST" --profile minimal --no-self-update; then
+      export RUSTUP_TOOLCHAIN=$BP_TEST_RUST
+    fi
+  fi
   . "$HERE/lib-gate-cache.sh"
   if signature=$(gate_compiler); then echo "gate-compiler: $signature" >&2; fi
 fi

@@ -61,7 +61,10 @@ if [ -z "${LAND_GATE_CARGO:-}${LAND_GATE_WINCHECK:-}" ] && [ -f "$ROOT/scripts/l
   if gate_keys; then cache=1; fi
 fi
 run_crate_test() {
-  [ "$cache" = 0 ] || export BP_TEST_REPORT_COMPILER=1
+  if [ "$cache" = 1 ]; then
+    export BP_TEST_REPORT_COMPILER=1
+    BP_TEST_RUST=$(rustc -V | awk '{print $2}'); export BP_TEST_RUST
+  fi
   local c=$1 d=$2
   if [ "$c" = host ]; then (cd "$d" && "$cargo" test --locked --offline -- "${skips[@]}")
   elif [ "$c" = voice ]; then (cd "$d" && RUSTC_WRAPPER= "$cargo" test --all-targets --locked --offline)

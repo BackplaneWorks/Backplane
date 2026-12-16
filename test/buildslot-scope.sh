@@ -19,6 +19,8 @@ rc=0; BQ_NO_SCOPE=1 bq_run '' sh -c 'cat /proc/self/cgroup > "$1"' sh "$T/cg2" |
 # -j: three slots and 30 GB free give 5 jobs each (2 GB a job from a third of it), never all 15
 J=$(BUILD_SLOTS=3 bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_mem_gb() { echo 30; }; nproc() { echo 32; }; bq_jobs")
 [ "$J" = 5 ] || fail "bq_jobs gave $J with 3 slots and 30 GB, not 5"
+J=$(BUILD_SLOTS=2 BQ_MAIN=1 bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_mem_gb() { echo 40; }; nproc() { echo 32; }; bq_jobs")
+[ "$J" = 10 ] || fail "main was budgeted as an extra slot (got $J jobs, expected 10)"
 # slots: capped at 2 on large desktops, and drops to 1 when MemAvailable < 20 GiB
 S_HI=$(BUILD_SLOTS= bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_mem_gb() { echo 40; }; nproc() { echo 32; }; bq_slots")
 [ "$S_HI" = 2 ] || fail "bq_slots gave $S_HI with 32 cores and 40 GB, not 2"
