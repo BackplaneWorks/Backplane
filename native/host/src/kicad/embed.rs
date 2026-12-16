@@ -664,9 +664,13 @@ pub fn frame_refused(kind: &str, caps: &[String]) -> Option<&'static str> {
 pub fn unsaved_name(f: &Frame) -> String {
     if !f.doc.is_empty() { f.doc.clone() } else if !f.title.trim().is_empty() { f.title.clone() } else if f.kind == "SIMULATOR" { "Simulation workbook".into() } else { f.title.clone() }
 }
+static SIM_FRAME_CAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The selected runtime's capabilities as last read (each attach, warm and restart reads its manifest): what the presenter gates the
 /// rail's Simulation entry on. True when they changed (the views are drawn again).
-pub fn note_runtime(env: &Env) -> bool { note_runtime_in(runtime_caps_cell(), env) }
+pub fn note_runtime(env: &Env) -> bool {
+    SIM_FRAME_CAP.store(env.caps.iter().any(|c| c == SIM_FRAME), std::sync::atomic::Ordering::Relaxed);
+    note_runtime_in(runtime_caps_cell(), env)
+}
 /// `note_runtime` on `cell`: the process's one (`runtime_caps_cell`, a hub's) or a test's own. Tests share the process, and every one that
 /// attaches or warms an embedded KiCad notes its runtime in the process's cell, so a test of the rule keeps its own (Nov 19: the rail test
 /// read another test's note in the full suite).
@@ -676,6 +680,10 @@ fn note_runtime_in(cell: &std::sync::Mutex<Vec<String>>, env: &Env) -> bool {
     *c = env.caps.clone(); true
 }
 fn runtime_caps_cell() -> &'static std::sync::Mutex<Vec<String>> { static C: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new(); C.get_or_init(Default::default) }
+/// Zero-I/O, lock-free version of `rail_simulation` when the caller already knows whether the project has a schematic.
+pub fn rail_simulation_for(has_schematic: bool) -> Option<&'static str> {
+    (has_schematic && SIM_FRAME_CAP.load(std::sync::atomic::Ordering::Relaxed)).then_some("SIMULATOR")
+}
 /// The rail's Simulation entry for a project folder: the frame it opens ("SIMULATOR"), when the runtime embeds the Simulator and the
 /// project has a schematic; None otherwise (no entry).
 pub fn rail_simulation(root: &str) -> Option<&'static str> { rail_simulation_in(runtime_caps_cell(), root) }

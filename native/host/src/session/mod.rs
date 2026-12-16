@@ -548,6 +548,13 @@ impl Hub {
 
     pub(crate) async fn enrich_shown(&self, o: &mut Map<String, Value>, snap: Option<&crate::present::screen::SnapFields>) {
         prof!("view.enrich");
+        struct EnrichPayload {
+            home: Value,
+            presence: Value,
+            fleet: Value,
+            second_machine_prompt: Option<Value>,
+            conflicts: Option<(Value, String)>,
+        }
         struct EnrichCached {
             hub_key: std::path::PathBuf,
             policy_rev: u64,
@@ -556,11 +563,7 @@ impl Hub {
             mirror_gen: u64,
             bot_name: Option<String>,
             at: std::time::Instant,
-            home: Value,
-            presence: Value,
-            fleet: Value,
-            second_machine_prompt: Option<Value>,
-            conflicts: Option<(Value, String)>,
+            payload: Arc<EnrichPayload>,
         }
         static ENRICH_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<EnrichCached>>> = std::sync::LazyLock::new(Default::default);
         const ENRICH_TTL: std::time::Duration = std::time::Duration::from_millis(5000);
@@ -577,9 +580,9 @@ impl Hub {
             .filter(|s| !s.is_empty())
             .or_else(|| snap.and_then(|s| s.first_bot_name.as_deref()));
         let hub_path = self.store.path();
-        {
+        let hit_payload = {
             let cache = ENRICH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(hit) = cache.iter().find(|c| {
+            cache.iter().find(|c| {
                 c.hub_key.as_path() == hub_path
                     && c.policy_rev == policy_rev
                     && c.store_fallback == store_fallback
@@ -587,27 +590,33 @@ impl Hub {
                     && c.mirror_gen == mirror_gen
                     && c.bot_name.as_deref() == bot_name_ref
                     && c.at.elapsed() < ENRICH_TTL
-            }) {
-                o.insert("home".into(), hit.home.clone());
-                o.insert("presence".into(), hit.presence.clone());
-                o.insert("fleet".into(), hit.fleet.clone());
-                if let Some(sm) = &hit.second_machine_prompt {
-                    o.insert("secondMachinePrompt".into(), sm.clone());
-                }
-                if let Some((conflicts, uid)) = &hit.conflicts {
-                    o.insert("memoryConflicts".into(), conflicts.clone());
-                    o.insert("memoryConflictUid".into(), json!(uid));
-                }
-                return;
+            }).map(|c| Arc::clone(&c.payload))
+        };
+        if let Some(hit) = hit_payload {
+            o.insert("home".into(), hit.home.clone());
+            o.insert("presence".into(), hit.presence.clone());
+            o.insert("fleet".into(), hit.fleet.clone());
+            if let Some(sm) = &hit.second_machine_prompt {
+                o.insert("secondMachinePrompt".into(), sm.clone());
             }
+            if let Some((conflicts, uid)) = &hit.conflicts {
+                o.insert("memoryConflicts".into(), conflicts.clone());
+                o.insert("memoryConflictUid".into(), Value::String(uid.clone()));
+            }
+            return;
         }
 
         let me = self.arc();
-        let info_arc = self.info_arc();
+        let info_arc = self.enrich_info_arc();
         let bot_name = bot_name_ref.map(str::to_string);
         let hub_key = hub_path.to_path_buf();
 
         let page_data = crate::net::start::peering().map(|p| crate::net::machinespage::with_presence(self, p.page_data()));
+        let mirror_links: Vec<String> = if bot_name.is_some() {
+            self.mirrors().names().into_iter().map(|(link, _)| link).collect()
+        } else {
+            Vec::new()
+        };
         // Snapshot all `lean_keeps` settings needed by `home`, `machinespage`, `presence`, and `second_machine_prompt`
         // in a single `state.read` acquisition instead of 10-16 separate `setting_lean` calls.
         let snap_settings = policy.and_then(|p| {
@@ -619,11 +628,11 @@ impl Hub {
                 let uber_uid = get("uber.uid");
                 let stays_on = st.settings.get(crate::net::alwayson::other::STAYS_ON).map(String::as_str) == Some("on");
                 let picked = get(crate::net::alwayson::other::PICKED);
-                let gate_active = st.settings.get(crate::present::fleet::prompts::BOT_TOOLS_GATE_KEY).map(String::as_str) == Some("1");
                 let mut hidden = Vec::new();
                 let mut tools = Vec::new();
-                if let Some(pd) = page_data.as_ref() {
-                    for l in pd["linked"].as_array().into_iter().flatten() {
+                if let Some(linked) = page_data.as_ref().and_then(|pd| pd["linked"].as_array()).filter(|a| !a.is_empty()) {
+                    let gate_active = st.settings.get(crate::present::fleet::prompts::BOT_TOOLS_GATE_KEY).map(String::as_str) == Some("1");
+                    for l in linked {
                         let lid = l["id"].as_str().unwrap_or("");
                         if st.settings.get(&format!("machine.steps.hide.{lid}")).is_some_and(|v| !v.is_empty()) {
                             hidden.push(lid.to_string());
@@ -638,9 +647,12 @@ impl Hub {
                         }
                     }
                 }
-                let bot_tools: std::collections::HashMap<String, String> = st.settings_prefix("bot.tools.")
-                    .filter_map(|(k, v)| k.strip_prefix("bot.tools.").map(|id| (id.to_string(), v.clone())))
-                    .collect();
+                let mut bot_tools = std::collections::HashMap::with_capacity(mirror_links.len());
+                for link in &mirror_links {
+                    if let Some(v) = st.settings.get(&format!("bot.tools.{link}")) {
+                        bot_tools.insert(link.clone(), v.clone());
+                    }
+                }
                 (home_at, boat, moving, uber_uid, stays_on, picked, hidden, tools, bot_tools)
             })
         });
@@ -687,6 +699,13 @@ impl Hub {
             (home_val, presence_val, fleet_val, sm, conflicts, !is_moving && !pairing_active && !draining)
         };
         if cacheable {
+            let payload = Arc::new(EnrichPayload {
+                home: home_val.clone(),
+                presence: presence_val.clone(),
+                fleet: fleet_val.clone(),
+                second_machine_prompt: second_machine_prompt.clone(),
+                conflicts: conflicts_val.clone(),
+            });
             let mut cache = ENRICH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             cache.retain(|c| c.hub_key != hub_key);
             if cache.len() >= 16 { cache.remove(0); }
@@ -698,11 +717,7 @@ impl Hub {
                 mirror_gen,
                 bot_name,
                 at: std::time::Instant::now(),
-                home: home_val.clone(),
-                presence: presence_val.clone(),
-                fleet: fleet_val.clone(),
-                second_machine_prompt: second_machine_prompt.clone(),
-                conflicts: conflicts_val.clone(),
+                payload,
             });
         }
         o.insert("home".into(), home_val);

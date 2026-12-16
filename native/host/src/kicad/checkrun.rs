@@ -535,10 +535,42 @@ fn panel_json(p: &Proj, mut v: Value) -> Value {
     v["groups"] = Value::Array(fd::groups_within(&all, 48_000));
     v
 }
+fn counts_of_slice(counts: Counts, findings: &[Finding]) -> Counts {
+    if counts.error + counts.warning + counts.info + counts.excluded == findings.len() {
+        counts
+    } else {
+        fd::counts(findings)
+    }
+}
+fn trust_counts(p: &Proj) -> Counts {
+    use crate::review::stockdrc as sd;
+    if !p.guard.unguarded || p.ext.contains_key(sd::SOURCE) || !p.has("drc") {
+        return Counts::default();
+    }
+    static TRUST_COUNTS: OnceLock<Counts> = OnceLock::new();
+    *TRUST_COUNTS.get_or_init(|| fd::counts(&sd::findings(false, true, None).0))
+}
+fn open_counts_of(p: &Proj) -> (usize, bool) {
+    let erc = counts_of_slice(p.erc.counts, &p.erc.findings);
+    let drc = counts_of_slice(p.drc.counts, &p.drc.findings);
+    let tr = trust_counts(p);
+    let mut errors = erc.error + drc.error + tr.error;
+    let mut warnings = erc.warning + drc.warning + tr.warning;
+    if !p.ext.is_empty() {
+        for (id, _) in EXT_SOURCES.lock().unwrap().iter() {
+            if let Some(e) = p.ext.get(id) {
+                let c = counts_of_slice(e.counts, &e.findings);
+                errors += c.error;
+                warnings += c.warning;
+            }
+        }
+    }
+    (errors + warnings, errors > 0)
+}
 /// Like `open_findings`, when the canonical `.kicad_pro` path is already resolved (skips `embed::resolve_pro` disk walk).
 pub fn open_findings_for_pro(pro: &str) -> (usize, bool) {
     if pro.is_empty() { return (0, false) }
-    with(pro, |p| { let c = fd::counts(&all_findings(p, "")); (c.error + c.warning, c.error > 0) }).unwrap_or((0, false))
+    with(pro, open_counts_of).unwrap_or((0, false))
 }
 /// The rail's Review badge (present/rail.rs): the Checks panel's own count (errors and warnings) and whether one is an error; (0, false) for
 /// a project with no result. `project` is a project file or its folder.
@@ -1723,6 +1755,155 @@ mod tests {
 
         // Cleanup state + temp dir
         state().lock().unwrap().remove(&pro_str);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn open_counts_of_matches_all_findings_across_sources_and_trust() {
+        register_source("fab-test", "Fab rules");
+        let mut p = Proj::default();
+        p.files.pcb = "/tmp/board.kicad_pcb".into();
+        p.erc.findings = vec![
+            Finding { source: "erc".into(), severity: "warning".into(), rule: "r1".into(), title: "w".into(), ..Default::default() },
+            Finding { source: "erc".into(), severity: "info".into(), rule: "r2".into(), title: "i".into(), ..Default::default() },
+        ];
+        p.erc.counts = fd::counts(&p.erc.findings);
+        p.drc.findings = vec![
+            Finding { source: "drc".into(), severity: "error".into(), rule: "r3".into(), title: "e".into(), ..Default::default() },
+            Finding { source: "drc".into(), severity: "excluded".into(), rule: "r4".into(), title: "x".into(), ..Default::default() },
+        ];
+        p.drc.counts = fd::counts(&p.drc.findings);
+        let ext_fs = vec![
+            Finding { source: "fab-test".into(), severity: "warning".into(), rule: "r5".into(), title: "w2".into(), ..Default::default() },
+        ];
+        p.ext.insert("fab-test".into(), Ext { at: 1, counts: fd::counts(&ext_fs), findings: ext_fs, rev: String::new(), meta: json!({}) });
+        let expected = |proj: &Proj| { let c = fd::counts(&all_findings(proj, "")); (c.error + c.warning, c.error > 0) };
+        assert_eq!(open_counts_of(&p), expected(&p));
+        assert_eq!(open_counts_of(&p), (3, true));
+
+        // Unguarded DRC adds trust warning without cloning findings
+        p.guard.unguarded = true;
+        assert_eq!(open_counts_of(&p), expected(&p));
+        assert_eq!(open_counts_of(&p), (4, true));
+
+        // Un-synced findings (like a test fixture mutating findings directly) still match
+        p.drc.findings.push(Finding { source: "drc".into(), severity: "warning".into(), rule: "r6".into(), title: "w3".into(), ..Default::default() });
+        assert_eq!(open_counts_of(&p), expected(&p));
+        assert_eq!(open_counts_of(&p), (5, true));
+    }
+
+    #[test]
+    fn bench_viewer_kicad_editing_hotpath() {
+        let d = crate::plat::tmp::canonical("bench-viewer-kicad-hot");
+        let pro = d.join("board.kicad_pro");
+        let pcb = d.join("board.kicad_pcb");
+        let sch = d.join("board.kicad_sch");
+        std::fs::write(&pro, "{}").unwrap();
+        std::fs::write(&pcb, "(kicad_pcb)").unwrap();
+        std::fs::write(&sch, "(kicad_sch)").unwrap();
+        let mfg = d.join("mfg");
+        std::fs::create_dir_all(&mfg).unwrap();
+        std::fs::write(mfg.join("board-F_Cu.gbr"), "G04 test*\nM02*\n").unwrap();
+        std::fs::write(mfg.join("board-B_Cu.gbr"), "G04 test*\nM02*\n").unwrap();
+        for i in 0..50 {
+            std::fs::write(d.join(format!("note_{i:02}.txt")), format!("file content {i}\n")).unwrap();
+        }
+        let root_str = d.to_string_lossy().to_string();
+        let pro_str = pro.to_string_lossy().to_string();
+        let pcb_str = pcb.to_string_lossy().to_string();
+
+        // Seed 200 DRC + 100 ERC findings with realistic anchors & counts
+        {
+            let mut m = state().lock().unwrap();
+            let mut proj = Proj::default();
+            proj.files.pro = pro_str.clone();
+            proj.files.pcb = pcb_str.clone();
+            proj.files.sch = sch.to_string_lossy().to_string();
+            let make = |src: &str, n: usize| -> Vec<Finding> {
+                (0..n).map(|i| Finding {
+                    id: format!("{src}:{i}"),
+                    source: src.into(),
+                    severity: if i % 10 == 0 { "error" } else if i % 3 == 0 { "warning" } else { "info" }.into(),
+                    rule: format!("clearance_{}", i % 12),
+                    title: format!("Clearance violation between Track [Net-(U1-Pad{i})] and Pad {i}"),
+                    detail: format!("Actual 0.12mm < required 0.15mm on F.Cu at ({i}.0, 12.5) mm"),
+                    fix: "Widen clearance or reroute track away from pad".into(),
+                    anchors: vec![fd::Anchor {
+                        doc: src.into(),
+                        uuid: format!("00000000-0000-0000-0000-{i:012}"),
+                        reference: format!("U{}", i % 20),
+                        pin: format!("{}", i % 16),
+                        net: format!("NET_{i}"),
+                        layer: "F.Cu".into(),
+                        x: i as f64,
+                        y: 12.5,
+                        at: true,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }).collect()
+            };
+            proj.drc.findings = make("drc", 200);
+            proj.drc.counts = fd::counts(&proj.drc.findings);
+            proj.erc.findings = make("erc", 100);
+            proj.erc.counts = fd::counts(&proj.erc.findings);
+            m.insert(pro_str.clone(), proj);
+        }
+
+        let mut st = crate::state::State::new();
+        st.lean = true;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"MainBoard","root":root_str,"at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Route","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
+        let layout = json!({
+            "version": 1,
+            "root": {
+                "type": "split", "id": "s1", "axis": "row", "ratio": 0.65,
+                "a": {"type": "tile", "id": "x1", "kind": "board", "source": "board.kicad_pcb"},
+                "b": {"type": "tile", "id": "x2", "kind": "files", "source": ""}
+            },
+            "focus": "x1", "maximized": null
+        });
+        let sess = json!({
+            "sel": "t1", "rid": 1, "panel": false, "info": {},
+            "drafts": {
+                "@view:t1": "board",
+                "@view.board:t1": "board.kicad_pcb",
+                "@view.layout:t1": layout.to_string()
+            }
+        });
+        let tmpl = json!({"open":"","key":"","layers":"","choices":[]});
+
+        // Warm caches once
+        let first = crate::present::viewer::viewer_json_with_defer(&st, &tmpl, &sess, true).unwrap().0;
+        assert_eq!(first["designPanels"]["checks"]["project"], pro_str);
+        assert!(first["tiles"]["x2"]["files"]["rows"].as_array().is_some_and(|r| r.len() >= 50));
+
+        let iters = 200usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(open_findings_for_pro(&pro_str));
+        }
+        let open_findings_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::present::viewer::design_panels(&pcb_str, ""));
+        }
+        let design_panels_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::present::viewer::viewer_json_with_defer(&st, &tmpl, &sess, true));
+        }
+        let viewer_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        eprintln!(
+            "VIEWER_KICAD_BENCH ({iters} iters): open_findings_for_pro={open_findings_us:.1}us | design_panels(pcb)={design_panels_us:.1}us | viewer_json_with_defer={viewer_us:.1}us"
+        );
+
+        state().lock().unwrap().remove(&pro_str);
+        crate::files::watch_dir::forget_root(&root_str);
+        crate::present::viewer::forget_root_scan(&root_str);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

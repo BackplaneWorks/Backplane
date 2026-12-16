@@ -3,12 +3,16 @@
 //! the signature of what it drew (`touch`, from present/viewer.rs); a 400 ms poll compares the folder's listing now and, on a difference, bumps once. Entries
 //! expire five minutes after the last draw, and at most 32 folders are kept, so a closed panel costs nothing for long.
 use crate::hub::Hub;
-use std::{collections::{hash_map::DefaultHasher, HashMap}, hash::{Hash, Hasher}, path::Path, sync::{Arc, LazyLock, Mutex}, time::{Duration, Instant}};
+use std::{collections::{hash_map::DefaultHasher, HashMap}, hash::{Hash, Hasher}, path::Path, sync::{atomic::{AtomicU64, Ordering}, Arc, LazyLock, Mutex}, time::{Duration, Instant}};
 
 const KEEP: Duration = Duration::from_secs(300);
 const MAX: usize = 32;
 type Key = (String, String);
 static WATCHED: LazyLock<Mutex<HashMap<Key, (Instant, u64)>>> = LazyLock::new(Default::default);
+static WATCH_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic generation bumped whenever `poll()` observes a changed folder listing.
+pub fn generation() -> u64 { WATCH_GEN.load(Ordering::Relaxed) }
 
 pub fn signature(listing: &str) -> u64 { let mut h = DefaultHasher::new(); listing.hash(&mut h); h.finish() }
 /// A view drew `dir` of `root` showing a listing with this signature.
@@ -27,6 +31,7 @@ pub fn poll() -> usize {
         let now = signature(&super::dir::list(Path::new(&root), &dir).unwrap_or_default());
         if now != sig { if let Some(e) = WATCHED.lock().unwrap().get_mut(&(root, dir)) { e.1 = now; changed += 1; } }
     }
+    if changed > 0 { WATCH_GEN.fetch_add(1, Ordering::Relaxed); }
     changed
 }
 pub fn start(hub: Arc<Hub>) {

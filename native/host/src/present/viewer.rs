@@ -1211,7 +1211,7 @@ fn page(template: &Value, kind: &str, root: &str, drafts: &Value, sel: &str, sou
             shown.path = p.to_string_lossy().into_owned();
             if !sel.contains('~') && !root.is_empty() {
                 let time = sources.newest.as_ref().filter(|(path, _)| path == &p).map(|(_, t)| *t);
-                (files, shown.made_at) = crate::files::kicad::gerber::shown_set(std::path::Path::new(root), &p, time);
+                (files, shown.made_at) = cached_shown_gerber_set(root, &p, time);
             }
         }
         shown.has = (!sel.contains('~') && !root.is_empty()).then_some(!files.is_empty());
@@ -1367,21 +1367,164 @@ pub fn files_trail_at(first: Value, dir: &str) -> Vec<Value> {
     v
 }
 fn project_title(st: &State, sel: &str) -> String { st.threads.get(sel).and_then(|t| st.projects.get(&t.project)).map(|p| p.title.clone()).unwrap_or_default() }
+const FILES_DIR_CACHE_CAP: usize = 32;
+const FILES_DIR_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+const FILES_DIR_TOUCH_MIN: std::time::Duration = std::time::Duration::from_secs(30);
+const FILES_DIR_STAMP_MIN: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 0 } else { 250 });
+
+struct CachedFilesDir {
+    listing: String,
+    sig: u64,
+    mfg: bool,
+    dir_mtime: Option<std::time::SystemTime>,
+    root_mtime: Option<std::time::SystemTime>,
+    watch_gen: u64,
+    at: std::time::Instant,
+    checked: std::time::Instant,
+    touched_at: std::time::Instant,
+    rows_for_sel: Option<(String, std::sync::Arc<Vec<Value>>)>,
+}
+
+fn files_dir_cache() -> &'static std::sync::Mutex<std::collections::HashMap<(String, String), CachedFilesDir>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(String, String), CachedFilesDir>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn files_dir_target(root: &str, dir: &str) -> std::path::PathBuf {
+    let base = std::path::Path::new(root);
+    if dir.is_empty() { base.to_path_buf() } else { base.join(dir) }
+}
+
+fn cached_files_dir_local(root: &str, sel: &str, dir: &str) -> Result<(Vec<Value>, bool), String> {
+    let key = (root.to_string(), dir.to_string());
+    let wgen = crate::files::watch_dir::generation();
+    let target = files_dir_target(root, dir);
+    let root_path = std::path::Path::new(root);
+
+    let hit = {
+        let mut g = files_dir_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = g.get_mut(&key) {
+            if entry.watch_gen == wgen && entry.at.elapsed() < FILES_DIR_TTL {
+                if entry.checked.elapsed() < FILES_DIR_STAMP_MIN {
+                    let need_touch = entry.touched_at.elapsed() >= FILES_DIR_TOUCH_MIN;
+                    if need_touch { entry.touched_at = std::time::Instant::now(); }
+                    let rows = match &entry.rows_for_sel {
+                        Some((s, r)) if s == sel => Some(std::sync::Arc::clone(r)),
+                        _ => None,
+                    };
+                    Some((entry.listing.clone(), entry.sig, entry.mfg, rows, need_touch, None))
+                } else {
+                    Some((
+                        entry.listing.clone(),
+                        entry.sig,
+                        entry.mfg,
+                        entry.rows_for_sel.as_ref().filter(|(s, _)| s == sel).map(|(_, r)| std::sync::Arc::clone(r)),
+                        entry.touched_at.elapsed() >= FILES_DIR_TOUCH_MIN,
+                        Some((entry.dir_mtime, entry.root_mtime, entry.at)),
+                    ))
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+
+    if let Some((listing, sig, mfg, rows_opt, need_touch, stamp_check)) = hit {
+        let valid = match stamp_check {
+            None => true,
+            Some((dm, rm, at)) => {
+                let cur_dm = path_mtime(&target);
+                let cur_rm = if dir.is_empty() { cur_dm } else { path_mtime(root_path) };
+                if cur_dm == dm && cur_rm == rm {
+                    let mut g = files_dir_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(e) = g.get_mut(&key) {
+                        if e.at == at {
+                            e.checked = std::time::Instant::now();
+                            if need_touch { e.touched_at = std::time::Instant::now(); }
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if valid {
+            if need_touch {
+                crate::files::watch_dir::touch(root, dir, sig);
+            }
+            let rows = match rows_opt {
+                Some(r) => (*r).clone(),
+                None => {
+                    let built = std::sync::Arc::new(rows_of(&listing, sel, dir));
+                    let mut g = files_dir_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(e) = g.get_mut(&key) {
+                        e.rows_for_sel = Some((sel.to_string(), std::sync::Arc::clone(&built)));
+                    }
+                    (*built).clone()
+                }
+            };
+            return Ok((rows, mfg));
+        }
+    }
+
+    let listing = crate::files::dir::list(root_path, dir)
+        .map_err(|e| crate::plat::privacy_block(root).unwrap_or_else(|| e.to_string()))?;
+    let sig = crate::files::watch_dir::signature(&listing);
+    crate::files::watch_dir::touch(root, dir, sig);
+    let mfg = dir != "mfg" && root_path.join("mfg").is_dir();
+    let dir_mtime = path_mtime(&target);
+    let root_mtime = if dir.is_empty() { dir_mtime } else { path_mtime(root_path) };
+    let built_rows = std::sync::Arc::new(rows_of(&listing, sel, dir));
+    let out_rows = (*built_rows).clone();
+    let now = std::time::Instant::now();
+    {
+        let mut g = files_dir_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() >= FILES_DIR_CACHE_CAP && !g.contains_key(&key) {
+            if let Some(oldest) = g.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone()) {
+                g.remove(&oldest);
+            }
+        }
+        g.insert(key, CachedFilesDir {
+            listing,
+            sig,
+            mfg,
+            dir_mtime,
+            root_mtime,
+            watch_gen: wgen,
+            at: now,
+            checked: now,
+            touched_at: now,
+            rows_for_sel: Some((sel.to_string(), built_rows)),
+        });
+    }
+    Ok((out_rows, mfg))
+}
+
 /// The Files page: trail, rows, the folder's zip (Files.json).
 fn files_page(st: &State, root: &str, sel: &str, dir: &str) -> Value {
     // the folder is watched on disk while this page shows it (files/watch_dir.rs): a change there makes the hub tell the views to draw it again
-    // a project on another machine (`<link>~<id>`): its folder is listed there, not read from this disk
     // a project on another machine (`<link>~<id>`): its folder is listed there and the listing comes over (net/farfiles.rs); its files download through here
     let far = sel.contains('~');
     let trail = if far { files_trail(dir) } else { files_trail_at(files_root_crumb(root, &st.threads.get(sel).map(|t| t.title.clone()).unwrap_or_default()), dir) };
-    let listed = if far { match crate::net::farfiles::listing(sel, dir) { Some(r) => r, None => return json!({"trail": trail, "rows": [], "ready": false, "error": "", "zip": "", "zipName": ""}) } }
-        else if root.is_empty() { Err("This thread has no project folder.".to_string()) } else { crate::files::dir::list(std::path::Path::new(root), dir).map_err(|e| crate::plat::privacy_block(root).unwrap_or_else(|| e.to_string())) };
-    if let (false, Ok(t)) = (far, &listed) { crate::files::watch_dir::touch(root, dir, crate::files::watch_dir::signature(t)); }
-    let (mut rows, err) = match listed { Ok(t) => (rows_of(&t, sel, dir), String::new()), Err(e) => (vec![], e) };
+    let (mut rows, err, mfg) = if far {
+        match crate::net::farfiles::listing(sel, dir) {
+            Some(Ok(t)) => (rows_of(&t, sel, dir), String::new(), false),
+            Some(Err(e)) => (vec![], e, false),
+            None => return json!({"trail": trail, "rows": [], "ready": false, "error": "", "zip": "", "zipName": ""}),
+        }
+    } else if root.is_empty() {
+        (vec![], "This thread has no project folder.".to_string(), false)
+    } else {
+        match cached_files_dir_local(root, sel, dir) {
+            Ok((r, m)) => (r, String::new(), m),
+            Err(e) => (vec![], e, dir != "mfg" && std::path::Path::new(root).join("mfg").is_dir()),
+        }
+    };
     // a file of another machine downloads through this hub (files/share.rs streams it over the link, piece by piece); a folder's zip does not
     if far { for r in rows.iter_mut() { if r["kind"] == "folder" { r["down"] = json!(""); } } }
-    // the project's manufacturing outputs (mfg/: Gerbers, BOM, CPL) one press away, from anywhere else in its files
-    let mfg = !far && dir != "mfg" && !root.is_empty() && std::path::Path::new(root).join("mfg").is_dir();
     let mut listing = json!({"trail": trail, "rows": rows, "ready": true, "error": err, "zip": if far { String::new() } else { down_url(sel, dir, true) }, "zipName": zip_name(&project_title(st, sel), dir), "mfg": if mfg { "mfg" } else { "" }});
     // the folder on this machine the rows are in: the desktop drags a row out as that file (a linked machine's rows have none here)
     if !far && !root.is_empty() { listing["localRoot"] = json!(root); }
@@ -1503,6 +1646,7 @@ pub struct RailSources {
     pub pcb: String,
     pub sch: String,
     pub gerber_set: String,
+    has_project_sch: bool,
     docs: Value,
     root_sheet: String,
     newest: Option<(std::path::PathBuf, std::time::SystemTime)>,
@@ -1555,6 +1699,7 @@ struct RootScan {
     files: crate::files::kicad::project::Files,
     newest: Option<(std::path::PathBuf, std::time::SystemTime)>,
     mech: bool,
+    has_project_sch: bool,
     backends: crate::files::kicad::project::Backends,
 }
 
@@ -1605,11 +1750,15 @@ fn scan_root_uncached(root: &str) -> CachedRootScan {
     let newest = crate::files::kicad::gerber::newest_set(std::path::Path::new(root))
         .map(|(rel, time)| (std::path::Path::new(root).join(rel), time));
     let mech = crate::solidcraft::catalog::has_any_cad(root);
+    let has_project_sch = std::path::Path::new(root).is_absolute()
+        && !files.pro.is_empty()
+        && !files.sch.is_empty()
+        && std::path::Path::new(&files.sch).is_file();
     let backends = crate::files::kicad::project::backends(root);
     let extra_dirs = extra_dirs_for(root, &files, &newest);
     let stamp = root_stamp(root, &extra_dirs);
     CachedRootScan {
-        scan: RootScan { files, newest, mech, backends },
+        scan: RootScan { files, newest, mech, has_project_sch, backends },
         backend_gen: bgen,
         stamp,
         extra_dirs,
@@ -1697,11 +1846,17 @@ fn cached_root_scan_every(root: &str, stamp_min: std::time::Duration) -> RootSca
 #[cfg(test)]
 pub(crate) fn clear_rail_sources_cache() {
     root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    resolve_pro_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    files_dir_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    shown_gerber_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 #[cfg(test)]
 pub(crate) fn forget_root_scan(root: &str) {
     root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(root);
+    resolve_pro_cache().lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !k.starts_with(root));
+    files_dir_cache().lock().unwrap_or_else(|e| e.into_inner()).retain(|(r, _), _| r != root);
+    shown_gerber_cache().lock().unwrap_or_else(|e| e.into_inner()).retain(|(r, _), _| r != root);
 }
 
 pub(crate) fn cached_project_files(root: &str) -> crate::files::kicad::project::Files {
@@ -1711,16 +1866,166 @@ pub(crate) fn cached_project_files(root: &str) -> crate::files::kicad::project::
     cached_root_scan(root).files
 }
 
+const RESOLVE_PRO_CAP: usize = 64;
+const RESOLVE_PRO_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+const RESOLVE_PRO_STAMP_MIN: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 0 } else { 250 });
+
+struct CachedResolvePro {
+    pro: Option<String>,
+    parent_dir: std::path::PathBuf,
+    parent_mtime: Option<std::time::SystemTime>,
+    at: std::time::Instant,
+    checked: std::time::Instant,
+}
+
+fn resolve_pro_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, CachedResolvePro>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, CachedResolvePro>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+const SHOWN_GERBER_CAP: usize = 16;
+const SHOWN_GERBER_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+const SHOWN_GERBER_STAMP_MIN: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 0 } else { 250 });
+
+struct CachedShownGerber {
+    files: Vec<String>,
+    made_at: Option<u64>,
+    set_mtime: Option<std::time::SystemTime>,
+    newest: Option<std::time::SystemTime>,
+    at: std::time::Instant,
+    checked: std::time::Instant,
+}
+
+fn shown_gerber_cache() -> &'static std::sync::Mutex<std::collections::HashMap<(String, String), CachedShownGerber>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(String, String), CachedShownGerber>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cached_shown_gerber_set(root: &str, set: &std::path::Path, newest: Option<std::time::SystemTime>) -> (Vec<String>, Option<u64>) {
+    let key = (root.to_string(), set.to_string_lossy().into_owned());
+    let hit = {
+        let mut g = shown_gerber_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = g.get_mut(&key) {
+            if e.newest == newest && e.at.elapsed() < SHOWN_GERBER_TTL {
+                if e.checked.elapsed() < SHOWN_GERBER_STAMP_MIN {
+                    Some((e.files.clone(), e.made_at, None))
+                } else {
+                    Some((e.files.clone(), e.made_at, Some((e.set_mtime, e.at))))
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some((files, made_at, check)) = hit {
+        let valid = match check {
+            None => true,
+            Some((sm, at)) => {
+                if path_mtime(set) == sm {
+                    let mut g = shown_gerber_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(e) = g.get_mut(&key) {
+                        if e.at == at { e.checked = std::time::Instant::now(); }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if valid {
+            return (files, made_at);
+        }
+    }
+    let (files, made_at) = crate::files::kicad::gerber::shown_set(std::path::Path::new(root), set, newest);
+    let set_mtime = path_mtime(set);
+    let now = std::time::Instant::now();
+    let mut g = shown_gerber_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() >= SHOWN_GERBER_CAP && !g.contains_key(&key) {
+        if let Some(oldest) = g.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone()) {
+            g.remove(&oldest);
+        }
+    }
+    g.insert(key, CachedShownGerber {
+        files: files.clone(),
+        made_at,
+        set_mtime,
+        newest,
+        at: now,
+        checked: now,
+    });
+    (files, made_at)
+}
+
 fn cached_resolve_pro(path: &str) -> Option<String> {
     if path.trim().is_empty() {
         return None;
     }
     let p = std::path::Path::new(path);
-    if p.is_absolute() && p.is_dir() {
+    if !p.is_absolute() {
+        return crate::files::kicad::embed::resolve_pro(path).ok();
+    }
+    // Check file-path cache first (avoids even a `stat` / `is_dir()` on repeated calls for `.kicad_pcb` etc.)
+    let hit = {
+        let mut g = resolve_pro_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = g.get_mut(path) {
+            if e.at.elapsed() < RESOLVE_PRO_TTL {
+                if e.checked.elapsed() < RESOLVE_PRO_STAMP_MIN {
+                    Some((e.pro.clone(), None))
+                } else {
+                    Some((e.pro.clone(), Some((e.parent_dir.clone(), e.parent_mtime, e.at))))
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some((pro, check)) = hit {
+        let valid = match check {
+            None => true,
+            Some((dir, pm, at)) => {
+                if path_mtime(&dir) == pm {
+                    let mut g = resolve_pro_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(e) = g.get_mut(path) {
+                        if e.at == at { e.checked = std::time::Instant::now(); }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if valid {
+            return pro;
+        }
+    }
+    if p.is_dir() {
         let pro = cached_project_files(&crate::files::kicad::canonical::design_root(path)).pro;
         return (!pro.is_empty()).then_some(pro);
     }
-    crate::files::kicad::embed::resolve_pro(path).ok()
+    let pro = crate::files::kicad::embed::resolve_pro(path).ok();
+    let parent_dir = p.parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| p.to_path_buf());
+    let parent_mtime = path_mtime(&parent_dir);
+    let now = std::time::Instant::now();
+    {
+        let mut g = resolve_pro_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() >= RESOLVE_PRO_CAP && !g.contains_key(path) {
+            if let Some(oldest) = g.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone()) {
+                g.remove(&oldest);
+            }
+        }
+        g.insert(path.to_string(), CachedResolvePro {
+            pro: pro.clone(),
+            parent_dir,
+            parent_mtime,
+            at: now,
+            checked: now,
+        });
+    }
+    pro
 }
 
 pub fn rail_sources(root: &str) -> RailSources {
@@ -1737,7 +2042,7 @@ fn working_file(file: &str) -> &str {
 fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &str) -> RailSources {
     use std::path::Path;
     if root.is_empty() { return RailSources::default(); }
-    let RootScan { files, newest, mech, backends } = cached_root_scan(root);
+    let RootScan { files, newest, mech, has_project_sch, backends } = cached_root_scan(root);
     let file = working_file(file);
     let board_path = if matches!(kind,"board"|"3d") && !file.is_empty() { file } else if selected.is_empty() { &files.pcb } else { selected };
     let root_sheet = if selected.is_empty() || files.sch.to_ascii_lowercase().ends_with(".schdoc") {
@@ -1754,11 +2059,16 @@ fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &
     let (sch, schematic) = doc(sheet_path);
     let gerber_set = newest.as_ref().map(|(path, _)| path.to_string_lossy().into_owned()).unwrap_or_default();
     let docs = json!({"board":pcb, "hasBoard":board, "sheet":sch, "hasSheet":schematic});
+    let has_project_sch = if selected.is_empty() && sheet.is_empty() && file.is_empty() {
+        !files.pro.is_empty() && schematic
+    } else {
+        has_project_sch
+    };
     RailSources {
         board, schematic, docs, root_sheet,
         mech, gerbers: newest.is_some(), newest,
         altium: crate::files::kicad::project::is_altium(&files),
-        pro: files.pro, pcb: files.pcb, sch: files.sch, gerber_set,
+        pro: files.pro, pcb: files.pcb, sch: files.sch, gerber_set, has_project_sch,
         backends,
     }
 }
@@ -1810,7 +2120,11 @@ pub fn viewer_json_with_defer(st: &State, template: &Value, session: &Value, def
         if (sources.board || sources.schematic) && !sources.altium && matches!(s(&v, "open"), "review" | "board" | "schematic" | "3d" | "split") {
             let picked = board_file("board", &root, &chosen_board(&session["drafts"], sel, &root));
             let versions = if v["open"] == "review" { s(&session["drafts"], &format!("@rp.versions:{sel}")) } else { "" };
-            v["designPanels"] = design_panels(if picked.is_empty() { &root } else { &picked }, versions);
+            v["designPanels"] = if picked.is_empty() && !sources.pro.is_empty() {
+                panel_scope(&sources.pro, versions)
+            } else {
+                design_panels(if picked.is_empty() { &root } else { &picked }, versions)
+            };
         }
         if v["open"] == "review" && !sources.schematic && v["review"]["tabs"].as_array().is_some_and(|tabs| tabs.iter().any(|t| t["page"] == "bom" && t["on"] == true))
             && s(&session["drafts"], &format!("@rp.versions:{sel}")).is_empty() {
@@ -1825,7 +2139,7 @@ pub fn viewer_json_with_defer(st: &State, template: &Value, session: &Value, def
                 v["edaActive"] = json!(eb.active);
             }
         }
-        if let Some(f) = crate::files::kicad::embed::rail_simulation(&root) { if let Some(o) = v.as_object_mut() { o.insert("simFrame".into(), json!(f)); } }
+        if let Some(f) = crate::files::kicad::embed::rail_simulation_for(sources.has_project_sch) { if let Some(o) = v.as_object_mut() { o.insert("simFrame".into(), json!(f)); } }
     }
     // A restored template can already show the default set before the thread has a page draft.
     if local && v["gerbers"] == true && shown.has.is_none() && !root.is_empty() {
@@ -2515,7 +2829,7 @@ fn hub_kicad_guard(
         let pro = if picked_board_abs.is_empty() {
             cached_resolve_pro(root)
         } else {
-            crate::files::kicad::embed::resolve_pro(picked_board_abs).ok()
+            cached_resolve_pro(picked_board_abs)
         };
         let dlg = pro
             .as_deref()
@@ -5447,5 +5761,55 @@ mod tests {
         let v2 = viewer_json(&st, &tmpl, &sess).unwrap();
         assert_eq!(v2["key"], "0|/tmp/proj|");
         assert!(v2.get("netColor").is_none());
+    }
+
+    #[test]
+    fn files_page_cache_hits_and_invalidates_on_file_and_mfg_changes() {
+        let d = crate::plat::tmp::dir("viewer-files-cache");
+        let root = d.to_string_lossy().replace('\\', "/");
+        std::fs::write(d.join("a.txt"), "hello").unwrap();
+        let mut st = State::new();
+        st.lean = true;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":root,"at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","at":2}));
+
+        let first = files_page(&st, &root, "t1", "");
+        let second = files_page(&st, &root, "t1", "");
+        assert_eq!(first, second, "cached files_page must match cold listing");
+        assert_eq!(first["mfg"], "");
+        assert_eq!(first["rows"].as_array().unwrap().len(), 1);
+
+        // Adding a file + mfg directory updates dir_mtime/root_mtime -> immediate invalidation
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::write(d.join("b.txt"), "world").unwrap();
+        std::fs::create_dir_all(d.join("mfg")).unwrap();
+        let third = files_page(&st, &root, "t1", "");
+        assert_eq!(third["mfg"], "mfg", "newly created mfg/ must be reflected immediately");
+        assert_eq!(third["rows"].as_array().unwrap().len(), 3, "new file and mfg/ must appear immediately");
+
+        forget_root_scan(&root);
+    }
+
+    #[test]
+    fn shown_gerber_cache_hits_and_invalidates_on_change() {
+        let d = crate::plat::tmp::dir("viewer-gerber-cache");
+        let root = d.to_string_lossy().replace('\\', "/");
+        let mfg = d.join("mfg");
+        std::fs::create_dir_all(&mfg).unwrap();
+        std::fs::write(mfg.join("b-F_Cu.gbr"), "G04 test*\nM02*\n").unwrap();
+
+        let (f1, m1) = cached_shown_gerber_set(&root, &mfg, None);
+        let (f2, m2) = cached_shown_gerber_set(&root, &mfg, None);
+        assert_eq!((&f1, m1), (&f2, m2));
+        assert_eq!(f1.len(), 1);
+
+        // Adding a job file changes mfg/ mtime -> immediate invalidation to job file
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::write(mfg.join("b-job.gbrjob"), "{}").unwrap();
+        let (f3, _) = cached_shown_gerber_set(&root, &mfg, None);
+        assert_eq!(f3.len(), 1);
+        assert!(f3[0].ends_with("b-job.gbrjob"), "expected job file after invalidation, got {f3:?}");
+
+        forget_root_scan(&root);
     }
 }
