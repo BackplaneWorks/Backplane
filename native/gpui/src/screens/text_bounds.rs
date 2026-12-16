@@ -101,7 +101,9 @@ mod tests {
     #[ignore = "needs a private X display and home (scripts/gpui-text-bounds.sh)"]
     fn split_pane_paint_bounds() {
         assert_eq!(std::env::var("BACKPLANE_BOUNDS_TEST").as_deref(), Ok("1"));
-        Application::new().with_assets(art::Assets).run(|cx| {
+        let tmp = crate::tmp::dir("text-bounds");
+        let token_file = tmp.join("unused");
+        Application::new().with_assets(art::Assets).run(move |cx| {
             art::load_fonts(cx);
             let mut failures = Vec::new();
             for (width, pct) in [
@@ -114,6 +116,7 @@ mod tests {
                 scale::set(pct);
                 gpui::audit::start_extents();
                 let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1800.), px(2800.)));
+                let token_file = token_file.clone();
                 cx.open_window(
                     WindowOptions {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -123,7 +126,7 @@ mod tests {
                         let app = cx.new(|cx| {
                             let config = hub::Config {
                                 hub: String::new(),
-                                token_file: std::env::temp_dir().join("unused"),
+                                token_file,
                                 unpaired: true,
                                 paired: false,
                                 pending: false,
