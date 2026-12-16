@@ -16,6 +16,23 @@ use gpui::{prelude::*, *};
 use serde_json::{json, Value};
 use std::{cell::RefCell, sync::Mutex, time::{Duration, Instant}};
 
+// Dev cuts stage COMMIT beside the executable. Read it once for both the
+// trace and HUD so a hub-only commit can reuse the same window executable.
+// Standalone builds can still supply the tag at compile time.
+fn profile_commit() -> &'static str {
+    static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TAG.get_or_init(|| {
+        if let Some(tag) = option_env!("BACKPLANE_COMMIT").filter(|s| !s.is_empty()) {
+            return tag.to_owned();
+        }
+        std::env::current_exe().ok()
+            .and_then(|exe| std::fs::read_to_string(exe.with_file_name("COMMIT")).ok())
+            .map(|text| text.trim().to_owned())
+            .filter(|s| (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .unwrap_or_else(|| "unknown".into())
+    })
+}
+
 /// Starts the snapshots (once). The folder: `BACKPLANE_DEV_PROFILE_DIR`'s parent, else the hub's home (`BACKPLANE_HOME`, the one this app started, the default).
 pub fn start() {
     let home = std::env::var_os("BACKPLANE_DEV_PROFILE_HOME").or_else(|| std::env::var_os("BACKPLANE_HOME")).filter(|h| !h.is_empty()).map(std::path::PathBuf::from)
@@ -23,7 +40,7 @@ pub fn start() {
     let _ = gpui::NOTIFY_HOOK.set(on_notify);
     let Some(home) = home else { return };
     let every = std::env::var("BACKPLANE_DEV_PROFILE_INTERVAL").ok().and_then(|v| v.parse().ok()).unwrap_or(10u64);
-    bp_prof::start(bp_prof::Config { app: "gpui", home, commit: option_env!("BACKPLANE_COMMIT").unwrap_or("unknown").to_string(), dirty: option_env!("BACKPLANE_DEV_DIRTY") == Some("1"), // i18n-ok: developer-only HUD and tags (dev-profile builds)
+    bp_prof::start(bp_prof::Config { app: "gpui", home, commit: profile_commit().to_string(), dirty: option_env!("BACKPLANE_DEV_DIRTY") == Some("1"), // i18n-ok: developer-only HUD and tags (dev-profile builds)
         interval: Duration::from_secs(every), scale: Some(Box::new(|| SCALE.lock().unwrap().clone())) });
 }
 static SCALE: Mutex<Value> = Mutex::new(Value::Null);
@@ -191,7 +208,7 @@ pub fn hud_lines() -> Vec<(String, u8)> {
     let get = |n: &str| spans.iter().find(|(k, _)| *k == n).map(|(_, h)| h);
     let c = |n: &str| counters.iter().find(|(k, _)| *k == n).map_or(0, |(_, v)| *v);
     let mut l: Vec<(String, u8)> = vec![];
-    l.push((format!("dev-profile · {} · last {:.0}s", option_env!("BACKPLANE_COMMIT").unwrap_or("unknown"), secs), 1)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
+    l.push((format!("dev-profile · {} · last {:.0}s", profile_commit(), secs), 1)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
     match get("frame") {
         Some(h) => {
             let ms = |q: f64| h.q(q) as f64 / 1e6;

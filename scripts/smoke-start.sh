@@ -37,21 +37,21 @@ wait_ckpt() { # wait_ckpt PID PREV_COUNT MAX_SECS: wait until the hub finishes a
   local p=$1 c0=${2:-0} max=${3:-12} i=0 c
   while [ $i -lt $((max * 5)) ]; do
     kill -0 "$p" 2>/dev/null || return 1
-    c=$(grep -c 'checkpoint: saved through' "$W/hub.log" 2>/dev/null || true)
+    c=$(grep -Ec 'checkpoint: (saved through|round finished without a write)' "$W/hub.log" 2>/dev/null || true)
     [ "${c:-0}" -gt "$c0" ] && return 0
     sleep 0.2; i=$((i + 1))
   done
   return 0
 }
 direct() { # a hub on its own, for the build before: started, asked, stopped
-  local c0; c0=$(grep -c 'checkpoint: saved through' "$W/hub.log" 2>/dev/null || true)
+  local c0; c0=$(grep -Ec 'checkpoint: (saved through|round finished without a write)' "$W/hub.log" 2>/dev/null || true)
   "$1/backplane-hub" --home "$H" --port "$PORT" --host 127.0.0.1 --no-tailscale --foreground >> "$W/hub.log" 2>&1 < /dev/null & HP=$!
   local i=0 ok=1; while [ $i -lt $((BOOT*5)) ]; do if curl -sf -m2 -o /dev/null "http://$A/hello"; then ok=0; break; fi; kill -0 "$HP" 2>/dev/null || break; sleep 0.2; i=$((i+1)); done
   [ "$ok" != 0 ] || [ "${2:-0}" -eq 0 ] || wait_ckpt "$HP" "${c0:-0}" "${2:-12}"
   kill "$HP" 2>/dev/null; wait "$HP" 2>/dev/null; HP=; return $ok
 }
 if [ -n "$P" ] && [ -x "$P/backplane-hub" ]; then direct "$P" 12 || echo "warning: the build before did not start on this home (not this build's fault)"; fi
-CKPT_BEFORE=$(grep -c 'checkpoint: saved through' "$W/hub.log" 2>/dev/null || true)
+CKPT_BEFORE=$(grep -Ec 'checkpoint: (saved through|round finished without a write)' "$W/hub.log" 2>/dev/null || true)
 "$B/backplane" hub run --home "$H" --port "$PORT" --host 127.0.0.1 --bin "$B" --log "$W/hub.log" -- --no-tailscale --foreground >> "$W/hub.log" 2>&1 < /dev/null & GP=$!
 well() {
   local i=0 s

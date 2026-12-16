@@ -1578,7 +1578,7 @@ fn ring_form(words: &str, audio: &[u8], at: u64) -> Vec<u8> {
     assert_eq!(call_ring(&hub, &hid, t, b"--bnd\r\nContent-Disposition: form-data; name=\"client\"\r\n\r\nring\r\n--bnd--\r\n").await.0, "200 OK");
     let (st, body) = call_ring(&hub, &hid, hs("d-1", "single-click-hold"), &ring_form("Remind me to call Jeff at five", audio, now - 7200)).await;
     assert_eq!((st.as_str(), String::from_utf8_lossy(&body).as_ref()), ("200 OK", "received"));
-    for _ in 0..400 { if rec.got.lock().unwrap().iter().any(|g| g.2.starts_with("[voice note from your Pebble ring")) { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
+    for _ in 0..400 { if rec.got.lock().unwrap().iter().any(|g| g.2.starts_with("<voice_message via=\"ring\"") && g.2.contains("[voice note from your Pebble ring")) { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
     let got: Vec<_> = rec.got.lock().unwrap().iter().filter(|g| g.2.contains("[voice note")).cloned().collect(); assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].2.starts_with("<voice_message via=\"ring\""), "a ring note is a spoken message like any other (voice/mark.rs): {}", got[0].2);
     assert!(got[0].2.contains("Hold & talk") && got[0].2.contains("came 2 h after it was said") && crate::voice::mark::split(&got[0].2).0.ends_with("\nRemind me to call Jeff at five"), "{}", got[0].2);

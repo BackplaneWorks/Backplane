@@ -40,7 +40,7 @@ fn read(p: &str) -> String { std::fs::read_to_string(root().join(p)).unwrap_or_e
 }
 fn has_marker(bytes: &[u8]) -> bool {
     let marker = marker(); let marker = marker.as_bytes();
-    bytes.windows(marker.len()).any(|w| w == marker)
+    memchr::memmem::find(bytes, marker).is_some()
 }
 #[test] fn binary_scan_requires_the_exact_marker() {
     let mut bytes = vec![0xff, 0];
