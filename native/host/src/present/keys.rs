@@ -540,7 +540,8 @@ pub fn account_sections(st: &State, id: &str, now_s: u64) -> Vec<Value> {
     // a provider without accounts (Antigravity, Grok...) has no account to pick: its own login's usage only (#1337)
     if !matches!(provider, "claude" | "codex") { return usage_section(&combo_of(st, id, now_s)).into_iter().collect() }
     let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
-    let bound = serde_json::from_str::<Value>(get(&format!("account.thread.{id}.{provider}"))).ok().and_then(|b| b["id"].as_str().map(str::to_string)).unwrap_or_default();
+    let binding: Value = serde_json::from_str(get(&format!("account.thread.{id}.{provider}"))).unwrap_or_default();
+    let bound = binding["id"].as_str().unwrap_or("");
     let left = |a: &Value| limiting_allowance(a, provider, &t.model, now_s, false).map(|a| format!(" · {}% left", a.left)).unwrap_or_default();
     let dflt: Value = serde_json::from_str(get(&format!("allowance.{provider}"))).unwrap_or(Value::Null);
     let mut choices = vec![json!({"label":format!("Default (CLI login){}", left(&dflt)),"value":"","on":bound.is_empty(),"ok":true,"why":""})];
@@ -550,7 +551,7 @@ pub fn account_sections(st: &State, id: &str, now_s: u64) -> Vec<Value> {
         // a gateway account says so (it has no allowance to show)
         let what = if p["kind"] == "gateway" { " \u{b7} gateway".to_string() } else { left(&profile_allowance(&p, provider)) };
         choices.push(json!({"label":format!("{}{}", p["label"].as_str().unwrap_or(""), what),"value":format!("{}\u{1f}{}", p["id"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0)),
-            "on":p["id"].as_str() == Some(bound.as_str()),"ok":ok,"why":why}));
+            "on":p["id"] == bound && p["epoch"] == binding["epoch"],"ok":ok,"why":why}));
     }
     let mut out = vec![json!({"title":"Account","action":"account","choices":choices})];
     out.extend(usage_section(&combo_of(st, id, now_s)));
@@ -1623,6 +1624,10 @@ mod tests {
         assert_eq!(a[0]["choices"], json!([{"label":"Default (CLI login) · 63% left","value":"","on":false,"ok":true,"why":""},{"label":"alex@example.net · 36% left","value":"k\u{1f}2","on":true,"ok":true,"why":""},
             {"label":"Work","value":"w\u{1f}1","on":false,"ok":false,"why":"Sign-in expired. Sign in again in Settings, Accounts."}]));
         assert_eq!((a[1]["title"].clone(), a[1]["choices"][0]["label"].clone(), a[1]["choices"][0]["ok"].clone()), (json!("Usage"), json!("Weekly  36% left"), json!(false)));
+        st.apply(&json!({"$":"SettingSet","key":"account.thread.t1.claude","value":"{\"id\":\"k\",\"epoch\":1}","at":4}));
+        let stale = account_sections(&st, "t1", 100);
+        let pick = &stale[0]["choices"][1];
+        assert_eq!((pick["on"].as_bool(), pick["ok"].as_bool(), pick["value"].as_str()), (Some(false), Some(true), Some("k\u{1f}2")));
         st.apply(&json!({"$":"ThreadCreated","id":"t2","project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"grok","model":"","at":1})); assert!(account_sections(&st, "t2", 100).is_empty());
     }
     #[test] fn claude_five_hour_live_cli_and_stream_windows_keep_5_hour_label() {

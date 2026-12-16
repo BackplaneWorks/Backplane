@@ -395,7 +395,9 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 "account" => {
                     let (profile, epoch) = value.split_once('\u{1f}').map_or((value, 0), |(a, b)| (a, b.parse::<u64>().unwrap_or(0)));
                     let provider = hub.model().await.threads.get(th).map(|t| t.provider.clone()).unwrap_or_default();
-                    let expected = setting_of(&crate::settings::accounts::binding_key(th, &provider));
+                    // A native picker can be the first accounts request on a data/1 connection.
+                    if !is_browser { crate::settings::accounts_hub::grant_client(&c.gen, c.client); }
+                    let expected = hub.setting(&crate::settings::accounts::binding_key(th, &provider)).await.unwrap_or_default();
                     rpc(hub, c, "accounts.select", json!({"thread":th,"profile":profile,"epoch":epoch,"expected":expected})).await
                 }
                 "usage" => return Some(Err(err("usage rows are to read"))),

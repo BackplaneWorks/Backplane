@@ -246,9 +246,12 @@ pub fn menu(cx: &mut Context<Backplane>, light: bool, thread: &Value, this: &Bac
     }
     // the picker (screens/picker.rs: agent, model and effort, each column with its own head and keys) takes the menu's whole width, Account and Usage under it
     // Account and Usage keep to their own room: they scroll inside it rather than push the picker's lists out of the window
-    let side = div().id("combo-side").max_h(px((f.menu_h * 0.35).max(120.))).overflow_y_scroll().child(side);
+    let repairs = accounts::default_repairs(cx, light, st);
+    let show_side = accounts_on || !repairs.is_empty();
+    let side = div().id("combo-side").max_h(px((f.menu_h * 0.35).max(120.))).overflow_y_scroll()
+        .children(repairs).when(!accounts_on && !st.notice.is_empty(), |d| d.child(crate::i18n::trs(&st.notice))).child(side);
     let model_col = div().w_full().min_w_0().flex().flex_col().children(model);
-    let body = div().flex().flex_col().child(model_col).when(accounts_on, |d| d.child(div().h(px(1.)).bg(c("line"))).child(side));
+    let body = div().flex().flex_col().child(model_col).when(show_side, |d| d.child(div().h(px(1.)).bg(c("line"))).child(side));
     // its height while open: never less than it has been (hold), so neither edge moves as its lists change
     let held = this.screens.pick.held.clone();
     let floor = held_h(held.get(), f.w, f.menu_h);

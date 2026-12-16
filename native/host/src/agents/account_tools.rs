@@ -106,7 +106,7 @@ impl Agents {
         let chosen: Value = serde_json::from_str(&self.hub.setting(&ac::chosen_key(target, &tprov)).await.unwrap_or_default()).unwrap_or(Value::Null);
         let settings = self.hub.settings_batch(&["account.limit."], &["account.default.claude", "account.default.codex"]).await;
         let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
-        let is_default = |p: &str, id: &str, e: u64| serde_json::from_str::<Value>(&get(&format!("account.default.{p}"))).map_or(id.is_empty(), |d| d["id"].as_str().unwrap_or("") == id && d["epoch"].as_u64().unwrap_or(0) == e);
+        let default_for = |p: &str| serde_json::from_str::<Value>(&get(&format!("account.default.{p}"))).unwrap_or_default();
         let want = s(a, "provider"); let now = now_s();
         let mut out = vec![]; let (all, logins, live_claude, live_codex) = self.accounts_snapshot().await;
         for prov in ["claude", "codex"] { // the CLI's own login first, as the menus list it
@@ -118,8 +118,9 @@ impl Agents {
                 all.iter().find(|p| p["provider"] == prov && p["sameAsDefault"] == true).map(|p| p["allowance"].clone()).unwrap_or(al)
             } else { al };
             let who = &logins[prov];
-            let own = json!({"id":"","epoch":0,"provider":prov,"label":"Default account","state":"connected","allowance":al,"identity":{"email":who["email"],"plan":who["plan"]}});
-            let mut row = account_json(&own, &all, &get, now, &model, (prov == tprov).then_some(("", 0)).filter(|_| current.0.is_empty()), is_default(prov, "", 0));
+            let state = if who["state"] == "signed-out" { "disconnected" } else { "connected" };
+            let own = json!({"id":"","epoch":0,"provider":prov,"label":"Default account","state":state,"allowance":al,"identity":{"email":who["email"],"plan":who["plan"]}});
+            let mut row = account_json(&own, &all, &get, now, &model, (prov == tprov).then_some(("", 0)).filter(|_| current.0.is_empty()), s(&default_for(prov), "id").is_empty());
             if who["state"] != "known" { row["whoUnknown"] = json!(who["reason"].as_str().unwrap_or(if who["state"] == "signed-out" { "the CLI is signed out" } else { "not checked yet" })) }
             out.push(row);
         }
@@ -132,7 +133,12 @@ impl Agents {
         for p in all.iter() {
             let prov = p["provider"].as_str().unwrap_or(""); if !want.is_empty() && want != prov { continue }
             let on = (prov == tprov).then_some((current.0.as_str(), current.1));
-            out.push(account_json(p, &all, &get, now, &model, on, is_default(prov, p["id"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0))));
+            let d = default_for(prov);
+            let named = d["id"] == p["id"];
+            let default = named && d["epoch"] == p["epoch"];
+            let mut row = account_json(p, &all, &get, now, &model, on, default);
+            if named && !default { row["defaultStale"] = json!(true) }
+            out.push(row);
         }
         (true, json!({"accounts":out,"threadId":target,"pinnedByPerson":chosen["by"] == "person"}))
     }
