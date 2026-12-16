@@ -158,8 +158,9 @@ mod tests {
         let r = tmp("inline");
         let (a, b) = (r.join("a.png"), r.join("b.jpg"));
         std::fs::write(&a, [1]).unwrap(); std::fs::write(&b, [2]).unwrap();
-        let text = crate::bots::reply::wrap("m", "old [Image 1]", &format!(
-            "Compare [Image 2] with [Image 1] — fix [Image 2]\n\n[attachment: {}]\n[attachment: x.pdf]\n[attachment: {}]", a.display(), b.display()));
+        let quote = "old [Image 1]";
+        let text = format!("<in_reply_to msg=m chars={}>\n{quote}\n</in_reply_to>\n\nCompare [Image 2] with [Image 1] — fix [Image 2]\n\n[attachment: {}]\n[attachment: x.pdf]\n[attachment: {}]",
+            quote.chars().count(), a.display(), b.display());
         let line: Value = serde_json::from_str(&claude_line_blocks(&text, "U", true)).unwrap();
         assert_eq!(line["priority"], "now");
         let blocks = line["message"]["content"].as_array().unwrap();
