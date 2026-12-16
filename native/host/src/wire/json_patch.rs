@@ -218,3 +218,74 @@ fn byte_exact_with_wrapped_sequences_and_reordered_inputs() {
     }
     assert!(History::default().restore(&[1, 0]).is_none());
 }
+
+/// Shared Rust/TypeScript fixture. Compare production compressed bytes and
+/// decode the exact requests sent by the browser, including a text request
+/// that bypasses the 256 KiB dictionary and leaves its sequence unchanged.
+#[test]
+fn browser_patch_vectors() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../test/fixtures/json_patch.json")).unwrap();
+    let mut z = super::z::Deflater::new();
+    let mut replies = History::default();
+    let mut requests = History::default();
+    let mut client = History::default();
+    let mut inflater = flate2::Decompress::new(false);
+    let mut modes = Vec::new();
+    for frame in vectors["frames"].as_array().unwrap() {
+        let text = frame["text"]
+            .as_str()
+            .unwrap()
+            .repeat(frame["repeat"].as_u64().unwrap() as usize);
+        let raw = serde_json::json!({"text":text}).to_string().into_bytes();
+        let bytes = hex::decode(frame["reply"].as_str().unwrap()).unwrap();
+        assert_eq!(z.patched(&mut replies, &raw), bytes);
+        assert_eq!(bytes[0], 7);
+        let mut mode = (bytes[1], 0);
+        let decoded = if matches!(bytes[1], 0 | 3) {
+            let mut out = Vec::with_capacity(if bytes[1] == 0 { raw.len() + 1 } else { 513 });
+            let start = inflater.total_in();
+            inflater
+                .decompress_vec(&bytes[2..], &mut out, flate2::FlushDecompress::Sync)
+                .unwrap();
+            assert_eq!(inflater.total_in() - start, bytes.len() as u64 - 2);
+            if bytes[1] == 3 {
+                assert!(out.len() <= 512);
+                mode.1 = out[0];
+                client.delta(&out).unwrap()
+            } else {
+                client.remember(&out);
+                out
+            }
+        } else {
+            client.restore(&bytes[1..]).unwrap()
+        };
+        assert_eq!(decoded, raw);
+        modes.push(mode);
+        if raw.len() > LIMIT {
+            assert!(frame["request"].is_null());
+        } else {
+            let request = hex::decode(frame["request"].as_str().unwrap()).unwrap();
+            assert_eq!(request[0], 255);
+            assert_eq!(requests.restore(&request[1..]).unwrap(), raw);
+        }
+    }
+    assert_eq!(
+        modes,
+        [
+            (0, 0),
+            (1, 0),
+            (2, 0),
+            (3, 1),
+            (3, 2),
+            (3, 3),
+            (0, 0),
+            (0, 0)
+        ]
+    );
+    let overflow = super::z::Deflater::new().frame(&[0; 513]);
+    assert_eq!(
+        vectors["overflow"],
+        format!("0703{}", hex::encode(overflow))
+    );
+}

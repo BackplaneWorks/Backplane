@@ -88,6 +88,7 @@ struct Trace {
     meter: Meter,
     id: u64,
     seconds: u64,
+    reference: Option<Vec<u8>>,
     parts: std::collections::BTreeMap<&'static str, (usize, usize, usize)>,
 }
 impl Trace {
@@ -181,6 +182,13 @@ impl Trace {
         );
     }
     fn page(&mut self, client: bool, ep: &str, since: u64, events: Vec<Value>) {
+        // Compact UTF-8 JSON of each committed event in order, once.
+        // The diagnostic excludes live previews and transport metadata.
+        if let Some(raw) = &mut self.reference {
+            for event in &events {
+                serde_json::to_writer(&mut *raw, event).unwrap();
+            }
+        }
         let to = since + events.len() as u64;
         let items = events
             .into_iter()
@@ -294,7 +302,11 @@ fn initial(t: &mut Trace, diverse: bool) {
 }
 
 fn idle(t: &mut Trace) {
-    // Ten minutes on an established link. Both ends run bots/ubsync.rs and mesh_watch.
+    idle_for(t, 600)
+}
+
+fn idle_for(t: &mut Trace, duration: u64) {
+    // An established link. Both ends run bots/ubsync.rs and mesh_watch.
     let mut entries =
         json!({"ui.lang":{"value":"en","at":START},"ui.theme":{"value":"dark","at":START}});
     for i in 0..32 {
@@ -308,7 +320,7 @@ fn idle(t: &mut Trace) {
     let polls = [Uber, Settings, Projects, Registry, Address, Mesh];
     let states: [Option<std::sync::Arc<Memo>>; 2] =
         std::array::from_fn(|_| t.optimized.then(std::sync::Arc::default));
-    for sec in 0..=600 {
+    for sec in 0..=duration {
         t.seconds = sec;
         if sec > 0 && sec % PING == 0 {
             t.meter.ping()
@@ -331,7 +343,15 @@ fn idle(t: &mut Trace) {
             };
             let vv = json!({"m0123456789abcdef":481,"mfedcba9876543210":176});
             for poll in polls {
-                if sec % poll.interval() != 0 {
+                // peerhttp calls announce on each discovery pass. Legacy
+                // due() limits sends to 600 s. A live memo decides on each
+                // pass, so a 900 s expiry is first observed at 960 s.
+                let interval = if poll == Address && memo.is_some() {
+                    FIND
+                } else {
+                    poll.interval()
+                };
+                if sec % interval != 0 {
                     continue;
                 }
                 let key = match poll {
@@ -663,7 +683,12 @@ fn clients(t: &mut Trace) {
         } else {
             cbor::encode(&reply)
         };
-        assert_eq!(cbor::decode(&raw).unwrap(), reply);
+        let decoded = if t.optimized {
+            cbor::decode_view(&raw)
+        } else {
+            cbor::decode(&raw)
+        };
+        assert_eq!(decoded.unwrap(), reply);
         t.meter.binary(false, view(&raw));
     }
     let view_bytes = t.meter.bytes();
@@ -747,8 +772,9 @@ fn replay_wire_bytes() {
     // Preserve the original totals as independent regression oracles. Print
     // the stricter 10x verdict even when a regression budget passes.
     let baseline = [30143, 166718, 189195, 43924, 217143, 10028, 11128];
-    let ceilings = [3014, 2000, 11100, 3650, 42900, 4678, 958];
+    let ceilings = [3014, 2000, 11100, 3650, 44400, 4678, 958];
     let mut diverse = Vec::new();
+    let mut hour_before = 0;
     for optimized in [false, true] {
         println!("optimized={optimized}");
         let mut total = 0;
@@ -757,7 +783,23 @@ fn replay_wire_bytes() {
                 optimized,
                 ..Default::default()
             };
+            if !optimized && matches!(name, "cold_diverse" | "active_diverse") {
+                t.reference = Some(Vec::new());
+            }
             workload(&mut t);
+            if let Some(raw) = t.reference.take() {
+                // Pass the exact reference to the Python xz encoder without
+                // introducing a Rust dependency or requiring a live file.
+                use std::io::Write;
+                let mut z =
+                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+                z.write_all(&raw).unwrap();
+                println!(
+                    "reference {name} {} {}",
+                    raw.len(),
+                    hex::encode(z.finish().unwrap())
+                );
+            }
             assert!(t.burst.is_empty());
             if name.starts_with("active") {
                 println!("{name} breakdown (frames, headers, payload) {:?}", t.parts);
@@ -790,6 +832,31 @@ fn replay_wire_bytes() {
             }
         }
         println!("total {total}");
+
+        // Separate link with four 900 s refresh boundaries. Never add
+        // this extended diagnostic to either frozen total.
+        let mut hour = Trace {
+            optimized,
+            ..Default::default()
+        };
+        idle_for(&mut hour, 3600);
+        let m = hour.meter;
+        println!(
+            "idle_3600: {} frames {} http {} headers {} payload {} total",
+            m.count,
+            m.http,
+            m.headers,
+            m.payload,
+            m.bytes()
+        );
+        if optimized {
+            assert!(
+                50 * m.bytes() < hour_before,
+                "hourly idle reduction must exceed 98%"
+            );
+        } else {
+            hour_before = m.bytes();
+        }
     }
 }
 

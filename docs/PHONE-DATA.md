@@ -523,10 +523,14 @@ the new uplink. The dict value is the FNV-1a/128 identifier of the ordered,
 NUL-separated vocabulary in native/view_keys.rs, including a final NUL.
 It covers the static keys and the UI labels in the shipped English, Spanish
 and Japanese catalogs. A changed catalog falls back to ordinary CBOR.
-The identifier has no role in authentication. The greeting always uses the original dictionary. Subsequent view
-replies can use the additional keys in native/view_keys.rs starting at 64.
-Word indices starting at 256 refer to this exact vocabulary.
-The original CBOR prefixes and the z response negotiation stay intact.
+The identifier has no role in authentication. The first greeting always
+uses the original dictionary and fixes the codec for the socket. Further
+greetings cannot change that choice or reset the inflater. Only negotiated
+view replies use the first 50 original keys and 61 original words plus the
+extension in native/view_keys.rs. Extended keys start at 64 and extended
+words start at 256. The gaps are reserved. Appends to wire_dict.rs cannot
+override these symbols. Other CBOR paths decode only the ordinary
+dictionary. The z response negotiation stays intact.
 An earlier desktop offering only up=1 gets plain requests and the original
 response dictionary. An earlier server selecting only up=1 gets plain CBOR.
 
@@ -569,6 +573,6 @@ Inner modes 1 and 2 have the same meaning as above. Inner mode 3 uses
 LEB128 integers containing a copy length shifted left by two plus an opcode.
 After copying, opcode 0 replaces a byte, 1 inserts a byte and 2 skips a
 source byte. The first two operations take a literal. The unconsumed source
-tail is copied without changes. The script is bounded to 512 bytes.
-Every request still passes through the
-normal JSON parser, browser authorization and Enterprise policy checks.
+tail is copied without changes. For outer mode 3 the inflater enforces a
+512-byte output limit while decoding. Every request still passes through
+the normal JSON parser, browser authorization and Enterprise policy checks.

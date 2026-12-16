@@ -1199,12 +1199,13 @@ where
                                 // A second hello may update the advertised models. The codec
                                 // cannot change while there are in-flight frames.
                                 if !received_hello {
-                                    negotiated.store(peerpack::offered(&v), Ordering::Release);
                                     received_hello = true;
-                                    if negotiated.load(Ordering::Acquire){
-                                        if let Some(version)=v["version"].as_str().and_then(super::quiet::version){
-                                            let _=handle.memo.version.set(version);
+                                    if peerpack::offered(&v) {
+                                        if let Some(version) = v["version"].as_str().and_then(super::quiet::version) {
+                                            let _ = handle.memo.version.set(version);
                                         }
+                                        // Publish the version with the negotiated socket.
+                                        negotiated.store(true, Ordering::Release);
                                         hub.quiet.connected();
                                     }
                                 }

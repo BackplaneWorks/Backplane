@@ -442,22 +442,18 @@ impl History {
         }
         if best.1.len() > 96 {
             let blob = kind == RAW && body.first() == Some(&TAG_BLOB) && body.len() >= 4096;
-            if blob {
-                if let Some(z) = uuid_text(body).filter(|z| z.len() < best.1.len()) {
-                    best = (UUID_TEXT, z)
+            // UUID extraction already compressed the text. Do at most one
+            // level-nine pass, even if a previous reference is smaller.
+            let candidate = if blob {
+                match uuid_text(body) {
+                    Some(z) => Some((UUID_TEXT, z)),
+                    None => compress_at(body, Compression::best()).map(|z| (ZLIB, z)),
                 }
-            }
-            if let Some(z) = compress_at(
-                body,
-                if blob {
-                    Compression::best()
-                } else {
-                    Compression::default()
-                },
-            )
-            .filter(|z| z.len() < best.1.len())
-            {
-                best = (ZLIB, z)
+            } else {
+                compressed(body).map(|z| (ZLIB, z))
+            };
+            if let Some(shorter) = candidate.filter(|(_, z)| z.len() < best.1.len()) {
+                best = shorter;
             }
             if kind == TABLE {
                 if let Some(z) = zero_runs(body, false)
@@ -716,6 +712,7 @@ fn split(b: &[u8]) -> Option<(u8, Option<u64>, Vec<u8>)> {
         }
         // Keep formats that v2 already compressed out of both the CPU and
         // dictionary budgets. The file offer operates before blob encoding.
+        TAG_BLOB if looks_incompressible(b.get(57..)?) => None,
         TAG_BLOB_RPC if b.get(2)? & BLOB_RPC_FLAG_DEFLATE != 0 => None,
         TAG_OPS if b.get(9)? == &OPS_FLAG_DEFLATE => None,
         TAG_VRAW | TAG_VJSON | TAG_BLOB | TAG_BLOB_RPC | TAG_OPS | TAG_EXEC_STREAM => {
@@ -1102,6 +1099,25 @@ mod tests {
 
     fn reply(id: u64, body: &str) -> Vec<u8> {
         encode_json(&json!({"k":"rep","id":id,"code":200,"body":body}))
+    }
+
+    #[test]
+    fn compressed_uploads_bypass_the_writer_and_its_history() {
+        let mut tx = History::default();
+        for signature in [
+            &b"\x89PNG"[..],
+            b"\xff\xd8\xff",
+            b"%PDF",
+            b"PK\x03\x04",
+            b"\0\0\0\x20ftyp",
+        ] {
+            let mut file = signature.to_vec();
+            file.resize(8192, 0);
+            let wire = encode_blob(1, [0; 32], 0, file.len() as u64, &file);
+            assert!(split(&wire).is_none());
+            assert_eq!(tx.encode(wire.clone()), wire);
+            assert_eq!(tx.serial, 0);
+        }
     }
 
     #[test]

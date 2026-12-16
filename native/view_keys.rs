@@ -294,3 +294,56 @@ pub fn version() -> &'static str {
         format!("{h:032x}")
     })
 }
+
+/// The view extension occupies a separate index space. A future append to
+/// the ordinary wire dictionary must never shadow a negotiated view symbol.
+#[derive(Clone, Copy)]
+pub(super) enum Dictionary {
+    Legacy,
+    View,
+}
+
+impl Dictionary {
+    pub(super) fn key(self, n: usize) -> Option<&'static str> {
+        match self {
+            Self::Legacy => super::KEYS.get(n),
+            Self::View => super::KEYS[..50].get(n).or_else(|| lookup(n)),
+        }
+        .copied()
+    }
+
+    pub(super) fn word(self, n: usize) -> Option<&'static str> {
+        match self {
+            Self::Legacy => super::WORDS.get(n).copied(),
+            Self::View => super::WORDS[..61].get(n).copied().or_else(|| word(n)),
+        }
+    }
+}
+
+// Compiled against both independent CBOR readers.
+#[test]
+fn negotiated_indices_never_alias_legacy_entries() {
+    use super::{decode, decode_view};
+    let key = [0xa1, 24, 64, 1];
+    let value = [198, 25, 1, 0];
+    assert_eq!(decode_view(&key).unwrap()["viewRevision"], 1);
+    assert_eq!(decode_view(&value).unwrap(), "viewRevision");
+    // As the append-only dictionaries grow, legacy decoding may resolve
+    // these indices only to the corresponding ordinary entries.
+    match super::KEYS.get(64) {
+        None => assert!(decode(&key).is_err()),
+        Some(name) => assert_eq!(decode(&key).unwrap()[*name], 1),
+    }
+    match super::WORDS.get(256) {
+        None => assert!(decode(&value).is_err()),
+        Some(word) => assert_eq!(decode(&value).unwrap(), *word),
+    }
+    let end = decode_view(&[0xa1, 24, 49, 198, 24, 60]).unwrap();
+    assert_eq!(end[super::KEYS[49]], super::WORDS[60]);
+    for i in 50..64 {
+        assert!(decode_view(&[0xa1, 24, i, 1]).is_err());
+    }
+    for i in 61..=255 {
+        assert!(decode_view(&[198, 24, i]).is_err());
+    }
+}

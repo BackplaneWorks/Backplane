@@ -93,8 +93,17 @@ fn encode_with(value: &Value, keys: &HashMap<&str, u32>, words: &HashMap<&str, u
 
 pub const MAX_FRAME: usize = 524288;
 pub fn decode(bytes: &[u8]) -> Result<Value> {
+    decode_with(bytes, view_keys::Dictionary::Legacy)
+}
+
+/// Use only for responses after the socket accepts the v2 view dictionary.
+pub fn decode_view(bytes: &[u8]) -> Result<Value> {
+    decode_with(bytes, view_keys::Dictionary::View)
+}
+
+fn decode_with(bytes: &[u8], dictionary: view_keys::Dictionary) -> Result<Value> {
     ensure!(bytes.len() <= MAX_FRAME, "frame exceeds 512 KiB");
-    struct R<'a> { b: &'a [u8], at: usize, nodes: usize }
+    struct R<'a> { b: &'a [u8], at: usize, nodes: usize, dictionary: view_keys::Dictionary }
     impl R<'_> {
         fn byte(&mut self) -> Result<u8> { let x = *self.b.get(self.at).ok_or_else(|| anyhow::anyhow!("truncated CBOR"))?; self.at += 1; Ok(x) }
         fn arg(&mut self, ai: u8) -> Result<usize> {
@@ -111,7 +120,7 @@ pub fn decode(bytes: &[u8]) -> Result<Value> {
                 ensure!(ai == 6 || ai == 7, "unknown tag");
                 let v = self.item(depth + 1)?;
                 return match ai {
-                    6 => Ok(Value::String({let n=v.as_u64().ok_or_else(|| anyhow::anyhow!("bad word"))? as usize; WORDS.get(n).copied().or_else(||view_keys::word(n))}.ok_or_else(|| anyhow::anyhow!("unknown word"))?.to_string())),
+                    6 => Ok(Value::String({let n=v.as_u64().ok_or_else(|| anyhow::anyhow!("bad word"))? as usize; self.dictionary.word(n)}.ok_or_else(|| anyhow::anyhow!("unknown word"))?.to_string())),
                     _ => { let s = v.as_str().ok_or_else(|| anyhow::anyhow!("bad number text"))?; Ok(Value::Number(s.parse::<Number>()?)) }
                 };
             }
@@ -121,13 +130,13 @@ pub fn decode(bytes: &[u8]) -> Result<Value> {
                 3 => { let end = self.at.checked_add(n).ok_or_else(|| anyhow::anyhow!("length"))?; let t = std::str::from_utf8(self.b.get(self.at..end).ok_or_else(|| anyhow::anyhow!("truncated text"))?)?; self.at = end; Value::String(t.to_string()) }
                 4 => { let mut a = Vec::new(); for _ in 0..n { a.push(self.item(depth + 1)?) } Value::Array(a) }
                 5 => { let mut o = Map::new(); for _ in 0..n {
-                    let k = match self.item(depth + 1)? { Value::String(s) => s, Value::Number(i) => {let n=i.as_u64().ok_or_else(||anyhow::anyhow!("bad key"))? as usize; KEYS.get(n).or_else(||view_keys::lookup(n))}.ok_or_else(|| anyhow::anyhow!("unknown key"))?.to_string(), _ => bail!("bad key") };
+                    let k = match self.item(depth + 1)? { Value::String(s) => s, Value::Number(i) => {let n=i.as_u64().ok_or_else(||anyhow::anyhow!("bad key"))? as usize; self.dictionary.key(n)}.ok_or_else(|| anyhow::anyhow!("unknown key"))?.to_string(), _ => bail!("bad key") };
                     let v = self.item(depth + 1)?; o.insert(k, v) ; } Value::Object(o) }
                 _ => bail!("unsupported major type"),
             })
         }
     }
-    let mut r = R { b: bytes, at: 0, nodes: 0 };
+    let mut r = R { b: bytes, at: 0, nodes: 0, dictionary };
     let v = r.item(0)?; ensure!(r.at == bytes.len(), "trailing CBOR"); Ok(v)
 }
 
