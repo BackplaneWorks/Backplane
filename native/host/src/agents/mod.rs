@@ -277,7 +277,11 @@ impl Agents {
             let th_hw = t.is_some_and(|t| t.hardware_intent);
             let th_title = t.map(|t| t.title.clone()).unwrap_or_default();
             (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(&w.setting(crate::plan::SETTING)), th_hw, th_title) };
-        let turn_hw = turn_text.is_some_and(prompt::has_hardware_intent);
+        // Codex receives the composed turn here. Old hardware mentions in
+        // injected memory, projects or triage must not switch the system prompt.
+        let turn_hw = turn_text.is_some_and(|text| if is_bot {
+            prompt::has_hardware_intent(&skills::own_words(text))
+        } else { prompt::has_hardware_intent(text) });
         let (root, home, mut host) = (cwd.to_string(), self.host.home.clone(), self.host.clone());
         // the KiCad the hub has selected, resolved for this turn: the prompt names it, and the turn runs with its env and shims (kicadsel.rs)
         if let Some(k) = self.refresh_kicad_env().await { host.kicad = k; }
@@ -1590,6 +1594,8 @@ impl Actor {
         let text_rv = if self.ag.in_review(&th).await { format!("{text_rv}\n\n{}", snapguard::REVIEW_NOTE) } else { text_rv }; // #1305: a review's agent is told it is read-only, and how the person lifts it
         let agent_text = if role == "user" && origin.is_none() { let n = crate::term::tools::on_person_message(&self.ag.hub, &th).await; if n.is_empty() { text_rv.clone() } else { format!("{text_rv}\n\n{n}") } } else { text_rv.clone() };
         let agent_text = if takes_ride && !codex { format!("{}\n\n{}", codex::ride_input(&ride), agent_text) } else { agent_text }; // what waited for the person goes with their next message
+        // Keep dynamic project, memory and triage blocks on the turn. Both provider
+        // paths prepend the stable recall view to this complete message below.
         let agent_text = match self.ag.mailroom() { Some(m) => { let b = m.turn_block(&th, &agent_text).await; if b.is_empty() { agent_text } else { format!("{b}\n\n{agent_text}") } } None => agent_text }; // Bots.turn: a bot's memory
         let agent_text = if handed.is_empty() { agent_text } else { format!("{handed}\n\n{agent_text}") };
         let agent_text = { let w = self.ag.world().await; let rm: HashMap<String, String> = w.st.entries_with_prefix("rule.").into_iter().collect(); rules::rules_agent(&rules::rules_block(&rm, w.bot(&th), &t.project), &agent_text) }; // Rules.agent: the standing rules come first

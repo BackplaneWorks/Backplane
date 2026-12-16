@@ -287,7 +287,7 @@ impl Bots {
         }
         act
     }
-    /// `project_list` (tool) and `bots.projects` (RPC): when `state` is false and `disposition` is empty, answers the exact legacy `{id, name, folder}`
+    /// `bots.projects` (RPC): when `state` is false and `disposition` is empty, answers the exact legacy `{id, name, folder}`
     /// array; otherwise returns enriched rows with `disposition`, `last_active`, `running`, `next_action`, `last_state`/`last_state_at`, and `goal`
     /// (falling back to cached `.backplane/intent.md`), optionally filtered by `disposition`.
     pub(crate) async fn projects_json(&self, state: bool, disposition: &str) -> Result<Value, String> {
@@ -311,6 +311,27 @@ impl Bots {
             out.push(enriched_row_json(id, name, root, st, &self.intents.goal(root), last_active.max(st.last_state_at), running));
         }
         Ok(Value::Array(out))
+    }
+    /// Keep the historical RPC shape separate from the agent tool. The compact
+    /// list leads with running and priority projects, then recent activity.
+    pub(crate) async fn project_list(&self, all: bool, disposition: &str) -> Result<Value, String> {
+        let Value::Array(mut rows) = self.projects_json(true, disposition).await? else { unreachable!() };
+        for row in &mut rows {
+            row["state"] = json!(row["last_state"].as_str().unwrap_or_default());
+            row["next"] = json!(row["next_action"].as_str().unwrap_or_default());
+            if row["goal"].is_null() { row["goal"] = json!(""); }
+            if row["running"].is_null() { row["running"] = json!(0); }
+            if !all {
+                for key in ["goal", "next", "state"] { row[key] = json!(flat(row[key].as_str().unwrap_or_default(), 110)); }
+                for key in ["next_action", "last_state", "last_state_at"] { row.as_object_mut().unwrap().remove(key); }
+            }
+        }
+        if !all {
+            rows.sort_by_key(|r| (r["running"] == 0, DISPOSITIONS.iter().position(|d| r["disposition"] == *d),
+                std::cmp::Reverse(r["last_active"].as_u64())));
+            rows.truncate(20);
+        }
+        Ok(Value::Array(rows))
     }
     /// The index for a turn starting now. The world is read and let go, then the model; the intent files are behind `Intents`.
     pub(crate) async fn project_index(&self, now: u64) -> String {

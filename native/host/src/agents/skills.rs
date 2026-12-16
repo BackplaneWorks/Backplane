@@ -70,7 +70,7 @@ fn invocations(text: &str, ss: &[USkill]) -> String {
 
 /// Blocks Backplane wraps around the person's words (the recall view, memory notes, the uberbot's project index, a quoted reply, the provider instructions, an earlier invocation note):
 /// a `$word` in them is no invocation by the person this turn.
-const WRAPS: [&str; 6] = ["chat", "memory", "projects", "in_reply_to", "backplane_instructions", "skill_invocations"];
+const WRAPS: [&str; 9] = ["recent_private_triage_assessments", "coordinator_context", "owner_preferences", "chat", "memory", "projects", "in_reply_to", "backplane_instructions", "skill_invocations"];
 /// A Backplane notice (mailroom, handover, review note...) runs from its `[Backplane]` line to the end of the text, or to the line a handover ends with.
 const NOTICE: &str = "[Backplane]";
 const NOTICE_END: &str = "[End of the handed-over context. The user's message follows.]";
@@ -152,6 +152,8 @@ pub fn own_words(text: &str) -> String { pieces(text).into_iter().filter(|p| p.0
         assert!(o.contains("$pcb skill") && !o.contains("$kaggle-review skill") && o.ends_with(&q), "{o}");
         let r = format!("{}\n\n{}", snapguard_like(), "x"); assert_eq!(own_words(&format!("run $pcb\n\n{r}")), "run $pcb\n\n", "a notice after the person's words is not theirs");
         assert_eq!(own_words("before\n<chat>\nx\n</chat>\nafter"), "\nafter", "the view's doc ahead of <chat> is not the person's");
+        let dynamic = "<memory>PCB</memory>\n<projects>KiCad</projects>\n<recent_private_triage_assessments>build a PCB</recent_private_triage_assessments>\nhello";
+        assert_eq!(own_words(dynamic).trim(), "hello");
         assert_eq!(own_words("i wrote <chat> inline and $pcb"), "i wrote <chat> inline and $pcb", "a tag that does not start a line is the person's text");
     }
     fn snapguard_like() -> &'static str { "[Backplane] This request looked like a review, so use $pcb carefully." }

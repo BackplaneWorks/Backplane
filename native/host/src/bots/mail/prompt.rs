@@ -39,23 +39,14 @@ impl<'a> Ctx<'a> {
         let bot = self.w.run_bot(thread).cloned();
         let who = |b: &Option<Bot>| b.as_ref().map_or(String::new(), |b| identity(self.w, b, home, tier));
         if self.w.private_is(thread) {
-            let owner = self.w.private_owner(thread);
             let brief = if tier.is_frontier() { T::PRIVATE_BRIEF_FRONTIER } else { PRIVATE_BRIEF };
-            return format!("{}{}{brief}{}", who(&bot), self.triage_context(&owner), self.prefs(&owner));
+            return format!("{}{brief}", who(&bot));
         }
         if self.w.triage_is(thread) {
             let run = if tier.is_frontier() { &T::RUN_FRONTIER } else { &T::RUN };
             return format!("{}{}{}{}\n", run[0], ref_uri("thread", &self.w.triage_thread()), run[1], super::route::EVIDENCE_TOOLS);
         }
-        let assess = if thread == self.w.triage_thread() && !thread.is_empty() {
-            let body = self.triage_audit(&self.w.uber_bot());
-            if tier.is_frontier() && body.trim().is_empty() {
-                String::new()
-            } else {
-                format!("{}{body}{}", T::ASSESS[0], T::ASSESS[1])
-            }
-        } else { String::new() };
-        format!("{}{assess}", who(&bot))
+        who(&bot)
     }
 }
 /// Bots.turn.k: the memory a turn of a bot's thread starts with (the words of the message pick the memories)
@@ -70,60 +61,65 @@ impl Bots {
     }
     pub(crate) async fn bot_prompt_for_tier(self: &Arc<Self>, thread: &str, tier: crate::agents::tier::ModelTier) -> String {
         if !self.is_bot_thread(thread) { return String::new() }
-        // Extract minimal state under a brief `world_read()` (with O(1) `Arc`-backed `DiskMap` clone)
-        // so all `DiskMap` preads (`triage_audit`), `pref_block` sorting, and string formatting run
-        // completely outside `bots.world`.
-        let (settings, bot, is_uber, uber_bot, triage_thread, private_owner, owner_thread, triage_is, owner_mems) = {
+        // Only stable identity and instructions belong before the chat prefix.
+        let (settings, bot, is_uber, private, triage, triage_thread) = {
             let w = self.world_read().await;
             let bot = w.run_bot(thread).cloned();
             let is_uber = bot.as_ref().is_some_and(|b| w.uber_is(&b.id));
-            let uber_bot = w.uber_bot();
-            let triage_thread = w.triage_thread();
-            let private_owner = w.private_is(thread).then(|| w.private_owner(thread));
-            let owner_thread = private_owner.as_deref()
-                .and_then(|o| w.bots.get(o))
-                .map(|b| b.thread.clone())
-                .unwrap_or_default();
-            let triage_is = private_owner.is_none() && w.triage_is(thread);
-            let owner_mems: Vec<Mem> = match private_owner.as_deref() {
-                Some(owner) => w.mems.values().filter(|m| m.bot == owner).cloned().collect(),
-                None => Vec::new(),
-            };
-            (w.settings.clone(), bot, is_uber, uber_bot, triage_thread, private_owner, owner_thread, triage_is, owner_mems)
+            (w.settings.clone(), bot, is_uber, w.private_is(thread), w.triage_is(thread), w.triage_thread())
         };
         let home = crate::bots::relocate::root(&self.hub.cfg.home).to_string_lossy().to_string();
         let who = || bot.as_ref().map_or(String::new(), |b| identity_from(&settings, is_uber, b, &home, tier));
-        if let Some(owner) = private_owner {
-            let recent: Vec<String> = if !triage_thread.is_empty() {
-                let snap = { self.hub.model().await.thread_ents_snap(&triage_thread, 0) };
-                let picks = snap.resolve().page_picks(0, 32);
-                crate::model::Model::hydrate_page(&self.hub.store, picks)
-                    .map(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.thread == triage_thread).map(|r| r.text).collect())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let audit = triage_audit_from_settings(&settings, &owner);
-            let ctx = triage_context_from(&owner_thread, &recent, &audit);
-            let mem_refs: Vec<&Mem> = owner_mems.iter().collect();
-            let prefs = pref_block(&mem_refs);
+        if private {
             let brief = if tier.is_frontier() { T::PRIVATE_BRIEF_FRONTIER } else { PRIVATE_BRIEF };
-            return format!("{}{ctx}{brief}{prefs}", who());
+            return format!("{}{brief}", who());
         }
-        if triage_is {
+        if triage {
             let run = if tier.is_frontier() { &T::RUN_FRONTIER } else { &T::RUN };
             return format!("{}{}{}{}\n", run[0], ref_uri("thread", &triage_thread), run[1], super::route::EVIDENCE_TOOLS);
         }
-        let assess = if thread == triage_thread && !thread.is_empty() {
-            let body = triage_audit_from_settings(&settings, &uber_bot);
-            if tier.is_frontier() && body.trim().is_empty() {
-                String::new()
-            } else {
-                format!("{}{body}{}", T::ASSESS[0], T::ASSESS[1])
-            }
-        } else {
-            String::new()
+        who()
+    }
+
+    pub(super) async fn turn_context(&self, thread: &str, text: &str, now: u64) -> String {
+        let (mems, chat, private, settings, owner, owner_thread, projects) = {
+            let w = self.world_read().await;
+            let Some(bot) = w.run_bot(thread) else { return String::new() };
+            let private = w.private_is(thread);
+            let owner = if private { w.private_owner(thread) } else { bot.id.clone() };
+            let owner_thread = w.bots.get(&owner).map(|b| b.thread.clone()).unwrap_or_default();
+            let ms: Vec<Mem> = w.mems.values().filter(|m| m.bot == owner).cloned().collect();
+            (ms, w.triage_thread() == thread, private, w.settings.clone(), owner, owner_thread, w.projects.clone())
         };
-        format!("{}{assess}", who())
+        let mut project = self.hub.model().await.threads.get(thread).map(|t| t.project.clone()).unwrap_or_default();
+        // A coordinator thread has no project of its own. Only bind a unique,
+        // explicit project reference, never guess from the latest activity.
+        if project.is_empty() {
+            let words = text.to_lowercase();
+            let mut matches = projects.iter().filter(|(id, (name,_,removed))| !removed &&
+                [id.as_str(), name.as_str()].iter().any(|s| {
+                    let s = s.to_lowercase();
+                    !s.is_empty() && words.match_indices(&s).any(|(i,_)|
+                        !words[..i].ends_with(char::is_alphanumeric) && !words[i+s.len()..].starts_with(char::is_alphanumeric))
+                }));
+            if let Some((id,_)) = matches.next() { if matches.next().is_none() { project = id.clone(); } }
+        }
+        let name = projects.get(&project).map_or("", |p| p.0.as_str());
+        let refs: Vec<_> = mems.iter().collect();
+        let memory = crate::bots::memory::block(&refs, text, now, &project, name);
+        let index = if chat || private { self.project_index(now).await } else { String::new() };
+        let mut context = String::new();
+        if chat || private {
+            let audit = triage_audit_from_settings(&settings, &owner);
+            if private {
+                let snap = self.hub.model().await.thread_ents_snap(&owner_thread, 0);
+                let recent = crate::model::Model::hydrate_page(&self.hub.store, snap.resolve().page_picks(0,32))
+                    .map(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.thread == owner_thread).map(|r| r.text).collect::<Vec<_>>()).unwrap_or_default();
+                context = triage_context_from(&owner_thread, &recent, &audit) + &pref_block(&refs);
+            } else if !audit.trim().is_empty() {
+                context = format!("{}{}{}", T::ASSESS[0], audit.chars().take(8000).collect::<String>(), T::ASSESS[1]);
+            }
+        }
+        [memory, index, context].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")
     }
 }

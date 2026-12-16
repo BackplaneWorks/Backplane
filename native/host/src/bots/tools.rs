@@ -32,20 +32,12 @@ fn gn(a: &Value, k: &str, d: usize) -> usize { match a.get(k) { Some(Value::Numb
 pub fn defs() -> Vec<Value> { serde_json::from_str(TOOLS_JSON).unwrap_or_default() }
 pub fn owns(name: &str) -> bool { NAMES.contains(&name) || super::ledger::NAMES.contains(&name) }
 
-/// Words.of: runs of letters and digits, lower case, three or more long (Mem.score counts a repeated word each time)
-fn words(s: &str) -> Vec<String> {
-    let mut out = vec![]; let mut cur = String::new();
-    for c in s.chars().chain(std::iter::once(' ')) {
-        if c.is_alphanumeric() { cur.extend(c.to_lowercase()) } else { if cur.chars().count() >= 3 { out.push(std::mem::take(&mut cur)) } else { cur.clear() } }
-    }
-    out
+fn mem_json(m: &super::world::Mem) -> Value {
+    let mut v = json!({"key":m.key,"kind":m.kind,"text":m.text,"tags":m.tags,"updated":m.updated});
+    if m.pinned { v["pinned"] = json!(true) }
+    if !m.scope.is_empty() { v["scope"] = json!(m.scope) }
+    v
 }
-const STOP: [&str; 24] = ["the", "and", "for", "you", "your", "with", "that", "this", "are", "was", "can", "will", "what", "how", "please", "from", "have", "not", "but", "about", "into", "our", "any", "all"];
-fn score(qs: &[String], key: &str, tags: &str, text: &str) -> usize {
-    let (hay, text) = (format!("{key} {tags}").to_lowercase(), text.to_lowercase());
-    qs.iter().filter(|w| !STOP.contains(&w.as_str())).map(|w| (if hay.contains(w.as_str()) { 3 } else { 0 }) + (if text.contains(w.as_str()) { 1 } else { 0 })).sum()
-}
-fn mem_json(m: &super::world::Mem) -> Value { json!({"key":m.key,"kind":m.kind,"text":m.text,"tags":m.tags,"updated":m.updated}) }
 /// the bot's memories, newest first (the key decides equal times)
 fn mems<'a>(w: &'a World, bot: &str) -> Vec<&'a super::world::Mem> {
     let mut v: Vec<_> = w.mems.values().filter(|m| m.bot == bot).collect(); v.sort_by(|a, c| c.updated.cmp(&a.updated).then_with(|| a.key.cmp(&c.key))); v
@@ -145,13 +137,28 @@ impl Bots {
         }
         if name == "project_list" {
             { let w = self.world_read().await; if w.run_bot(thread).is_none() { return fail("unknown tool") } }
-            return match self.projects_json(gb(a, "state", false), gs(a, "disposition")).await {
+            return match self.project_list(gb(a, "all", false) || gb(a, "state", false), gs(a, "disposition")).await {
                 Ok(v) => (true, v),
                 Err(e) => fail(&e),
             };
         }
         if name == "room_post" && self.world_read().await.run_bot(thread).is_none() { return self.thread_tool(thread, name, a).await }
-        if matches!(name, "bot_whoami" | "room_list" | "memory_recall" | "memory_list" | "space_get" | "routine_list")
+        if matches!(name, "memory_recall" | "memory_list") {
+            let ms = {
+                let w = self.world_read().await;
+                let Some(bot) = w.run_bot(thread) else { return fail("unknown tool") };
+                mems(&w, &bot.id).into_iter().filter(|m| gb(a, "include_archived", false) || !super::memory::archived(m, now)).cloned().collect::<Vec<_>>()
+            };
+            let hits = if name == "memory_list" {
+                let k = gs(a, "kind");
+                ms.iter().filter(|m| k.is_empty() || m.kind == k).map(mem_json).collect()
+            } else {
+                super::memory::rank(&ms.iter().collect::<Vec<_>>(), gs(a, "query")).into_iter()
+                    .filter(|(score, _)| *score > 0.0).take(gn(a, "limit", 8)).map(|(_, m)| mem_json(m)).collect()
+            };
+            return (true, Value::Array(hits))
+        }
+        if matches!(name, "bot_whoami" | "room_list" | "space_get" | "routine_list")
             || (name == "person_timezone" && gs(a, "zone").trim().is_empty())
         {
             let w = self.world_read().await;
@@ -179,12 +186,6 @@ impl Bots {
                     "webhooks":hooks.into_iter().map(|h| json!({"id":h.id,"name":h.name,"path":format!("/hook/{}",h.id),"last":h.last,"count":h.count})).collect::<Vec<_>>()}))
             }
             "room_list" => (true, Value::Array(rooms(w).into_iter().map(room_json).collect())),
-            "memory_recall" => {
-                let qs = words(gs(a, "query")); let mut hits: Vec<_> = mems(w, &b.id).into_iter().map(|m| (score(&qs, &m.key, &m.tags, &m.text), m)).filter(|(s, _)| *s > 0).collect();
-                hits.sort_by(|x, y| y.0.cmp(&x.0).then_with(|| y.1.updated.cmp(&x.1.updated)).then_with(|| x.1.key.cmp(&y.1.key)));
-                (true, Value::Array(hits.into_iter().take(gn(a, "limit", 8)).map(|(_, m)| mem_json(m)).collect()))
-            }
-            "memory_list" => { let k = gs(a, "kind"); (true, Value::Array(mems(w, &b.id).into_iter().filter(|m| k.is_empty() || m.kind == k).map(mem_json).collect())) }
             "space_get" => (true, json!({"spec":w.spaces.get(&b.id).cloned().unwrap_or_default(),"page":w.pages.get(&b.id).map(|p| p.0.clone()).unwrap_or_default()})),
             "routine_list" => { let z = Zones { settings: &w.settings }; (true, Value::Array(routines_of(w, &b.id).into_iter().map(|r| routine_json(&z, r, now)).collect())) }
             "person_timezone" => {
@@ -240,12 +241,25 @@ impl Bots {
             }
             "memory_save" => {
                 let key = super::rpc::mem_key(gs(a, "key"));
-                let evs = {
+                let kind = super::rpc::mem_kind(gs(a, "kind"));
+                let text = gs(a, "text");
+                let mut ev = json!({"$":"MemorySaved","bot":b.id,"key":key,"kind":kind,"text":text,"tags":gs(a, "tags"),"at":now});
+                if let Some(v) = a.get("pinned") {
+                    if !v.is_boolean() { return fail("pinned must be a boolean") }
+                    ev["pinned"] = v.clone();
+                }
+                if let Some(v) = a.get("scope") {
+                    let Some(scope) = v.as_str().map(str::trim) else { return fail("scope must be a string") };
+                    if !matches!(scope, "" | "global") && !scope.strip_prefix("project:").is_some_and(|id| !id.is_empty() && !id.contains(char::is_whitespace)) {
+                        return fail("use global, project:<id>, or an empty scope")
+                    }
+                    ev["scope"] = json!(scope);
+                }
+                let (evs, note) = {
                     let w = self.world_read().await;
-                    let ev = json!({"$":"MemorySaved","bot":b.id,"key":key,"kind":super::rpc::mem_kind(gs(a, "kind")),"text":gs(a, "text"),"tags":gs(a, "tags"),"at":now});
-                    w.also(now, vec![ev])
+                    (w.also(now, vec![ev]), super::memory::guidance(&mems(&w, &b.id), &key, &kind, text))
                 };
-                self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said(&format!("remembered {key}")))
+                self.commit_evs(evs).await.map_or_else(|e| fail(&e), |_| said(&note))
             }
             "project_state_set" => self.project_state_set(&format!("bot:{}", b.id), a, now).await.map_or_else(|e| fail(&e), |row| (true, row)),
             "memory_forget" => {

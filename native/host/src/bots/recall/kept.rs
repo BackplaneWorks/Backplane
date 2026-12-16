@@ -5,13 +5,26 @@ use super::tree::Part;
 /// A thread's tree as the log holds it: each written line's place (`line`·64 + its place in its RecallNoted, 0 none) by level and
 /// index, and the view a batch merge last kept.
 #[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Kept { pub nodes: Vec<Vec<u64>>, pub parts: Vec<Part> }
+pub struct Kept { pub nodes: Vec<Vec<u64>>, pub parts: Vec<Part>,
+    #[serde(default)] pub revision: usize,
+    #[serde(default)] pub indexed: bool,
+}
 impl Kept {
     /// RecallNoted at log line `line` (1-based): its lines, [[l, i, text], ...]
     pub fn noted(&mut self, line: usize, e: &Value) {
+        self.revision = line;
         for (k, n) in e["nodes"].as_array().into_iter().flatten().enumerate().take(64) {
             let (Some(l), Some(i)) = (n[0].as_u64(), n[1].as_u64()) else { continue };
             if l > 40 || i > (1 << 40) { continue }
+            // A repaired line supersedes any summaries made from its old text.
+            if e["$"] == "RecallNotedV2" {
+                if i >= line as u64 { continue }
+                let mut parent = super::tree::parent((l as u32, i));
+                while parent.0 < self.nodes.len() as u32 {
+                    if let Some(ptr) = self.nodes[parent.0 as usize].get_mut(parent.1 as usize) { *ptr = 0; }
+                    parent = super::tree::parent(parent);
+                }
+            }
             let (l, i) = (l as usize, i as usize);
             if self.nodes.len() <= l { self.nodes.resize(l + 1, vec![]) }
             if self.nodes[l].len() <= i { self.nodes[l].resize(i + 1, 0) }
@@ -20,6 +33,7 @@ impl Kept {
     }
     /// RecallView: the kept view, [[l, i], ...]
     pub fn viewed(&mut self, e: &Value) {
+        self.indexed |= e["indexed"] == true;
         self.parts = e["parts"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_u64()? as u32, p[1].as_u64()?))).collect();
     }
     /// Where a written line is: (log line, 1-based; its place in that event)

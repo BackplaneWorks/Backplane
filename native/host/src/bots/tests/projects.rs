@@ -18,7 +18,12 @@ async fn state_of(bots: &Bots, id: &str) -> crate::bots::projstate::ProjectState
     let r_str = r_root.to_string_lossy().to_string();
     hub.commit_many(&[project("p1", "Router", &r_str), project("p2", "Dock", "/work/dock"), project("p3", "Gone", "/work/gone"), json!({"$":"ProjectRemoved","id":"p3","at":2})]).await.unwrap();
     let plain = json!([{"id":"p1","name":"Router","folder":r_str}, {"id":"p2","name":"Dock","folder":"/work/dock"}]);
-    assert_eq!(bots.tool_call(&th, "project_list", &json!({})).await, (true, plain.clone()), "untouched projects list exactly as before");
+    let (ok, rows) = bots.tool_call(&th, "project_list", &json!({})).await;
+    assert!(ok);
+    assert_eq!(rows[0]["goal"], "Build a 4-port router");
+    assert_eq!(rows[0]["running"], 0);
+    assert_eq!(rows[0]["state"], "");
+    assert_eq!(rows[0]["next"], "");
 
     let (ok, row) = bots.tool_call(&th, "project_state_set", &json!({"project":"router","disposition":"priority","next_action":"order the rev B boards"})).await;
     assert!(ok, "{row}");
@@ -38,10 +43,15 @@ async fn state_of(bots: &Bots, id: &str) -> crate::bots::projstate::ProjectState
     assert_eq!(rpc(&hub, "bots.project_state", json!({"project":"p2","disposition":"x"})).await["ok"], false);
     let want = json!([{"id":"p1","name":"Router","folder":r_str,"disposition":"priority","goal":"Build a 4-port router","next_action":"order the rev B boards","last_active":0},
         {"id":"p2","name":"Dock","folder":"/work/dock","disposition":"snoozed","goal":"a dock for the bench","last_active":0}]);
-    assert_eq!(bots.tool_call(&th, "project_list", &json!({"state":true})).await, (true, want.clone()));
-    assert_eq!(bots.tool_call(&th, "project_list", &json!({"disposition":"priority"})).await, (true, json!([want[0]])), "disposition filter implies enriched state");
+    let full = bots.tool_call(&th, "project_list", &json!({"all":true})).await;
+    assert_eq!(bots.tool_call(&th, "project_list", &json!({"state":true})).await, full);
+    assert_eq!(full.1[0]["next_action"], want[0]["next_action"]);
+    assert_eq!(full.1[0]["next"], want[0]["next_action"]);
+    let (ok, compact) = bots.tool_call(&th, "project_list", &json!({})).await;
+    assert!(ok);
+    assert_eq!(compact[0]["next"], want[0]["next_action"]);
+    assert_eq!(bots.tool_call(&th, "project_list", &json!({"disposition":"priority"})).await, (true, json!([compact[0]])), "disposition filter implies enriched state");
     assert_eq!(bots.tool_call(&th, "project_list", &json!({"disposition":"invalid"})).await, (false, json!({"error":"disposition is one of: priority, active, snoozed, settled, archived"})));
-    assert_eq!(bots.tool_call(&th, "project_list", &json!({})).await, (true, plain.clone()), "a plain call answers as it always did, whatever is set");
     assert_eq!(rpc(&hub, "bots.projects", json!({})).await["projects"], want);
     assert_eq!(rpc(&hub, "bots.projects", json!({"disposition":"snoozed"})).await["projects"], json!([want[1]]));
     assert_eq!(states(&hub).pop().unwrap()["by"], "person");
@@ -154,4 +164,58 @@ async fn state_of(bots: &Bots, id: &str) -> crate::bots::projstate::ProjectState
     let ada = bot(&hub, "ada").await;
     let ada_th = bots.world_read().await.bot(&ada).unwrap().thread.clone();
     assert!(!room.turn_block(&ada_th, "hello").await.contains("<projects"));
+}
+
+#[tokio::test]
+async fn memory_tools_keep_metadata_warn_without_refusing_and_archive_only_notes(){
+    let (hub,bots,_r,bub,th)=uber("memory-tools").await;
+    let now=now_s();
+    let args=json!({"kind":"pref","key":"pref.ui.render.default","text":"Keep the UI square","scope":"global","pinned":true});
+    assert!(bots.tool_call_at(&th,"memory_save",&args,now).await.0);
+    let (ok,warning)=bots.tool_call_at(&th,"memory_save",&json!({"kind":"pref","key":"pref.ui.render.default.layout","text":"x".repeat(401)}),now).await;
+    assert!(ok && warning["note"].as_str().unwrap().contains("400") && warning["note"].as_str().unwrap().contains("pref.ui.render.default."));
+    let (_,update)=bots.tool_call_at(&th,"memory_save",&json!({"kind":"pref","key":"pref.ui.render.default","text":"Prefer square UI panels"}),now).await;
+    assert!(!update["note"].as_str().unwrap().contains("Similar"));
+    let (_,prefs)=bots.tool_call_at(&th,"memory_recall",&json!({"query":"panels"}),now).await;
+    assert_eq!((prefs[0]["pinned"].as_bool(),prefs[0]["scope"].as_str()),(Some(true),Some("global")));
+    let old=now-30*86400-1;
+    for kind in ["note","fact"]{
+        assert!(bots.tool_call_at(&th,"memory_save",&json!({"kind":kind,"key":format!("{kind}.router"),"text":"RF pipeline"}),old).await.0);
+    }
+    let (_,list)=bots.tool_call_at(&th,"memory_list",&json!({"kind":"note"}),now).await;
+    assert_eq!(list,json!([]));
+    for (archive,n) in [(false,1),(true,2)]{
+        let (_,hits)=bots.tool_call_at(&th,"memory_recall",&json!({"query":"RF","include_archived":archive}),now).await;
+        assert_eq!(hits.as_array().unwrap().len(),n);
+    }
+    let mut w=World::default(); w.sync(&hub.store).unwrap();
+    assert!(w.mems[&crate::bots::world::mem_at(&bub,"pref.ui.render.default")].pinned);
+    assert_eq!(w.mems.len(),4);
+}
+
+#[tokio::test]
+async fn triage_changes_only_the_dynamic_turn_and_project_scope_follows_the_thread(){
+    let (hub,bots,_r,bub,th)=uber("memory-prefix").await;
+    let room=Room(Arc::downgrade(&bots));
+    let now=now_s();
+    let mut events:Vec<_>=(0..24).map(|i|project(&format!("p{i}"),&format!("Example {i}"),"")).collect();
+    events.extend([thread("build","p23","Build"),
+        json!({"$":"TurnChanged","thread":"build","state":"running","at":now}),
+        json!({"$":"MemorySaved","bot":bub,"kind":"fact","key":"fact.special","scope":"project:p23","text":"Feature board","at":now})]);
+    hub.commit_many(&events).await.unwrap();
+    let (_,compact)=bots.tool_call(&th,"project_list",&json!({})).await;
+    let (_,full)=bots.tool_call(&th,"project_list",&json!({"all":true})).await;
+    assert_eq!(compact.as_array().unwrap().len(),20);
+    assert_eq!(compact[0]["running"],1);
+    assert_eq!(compact[0]["last_active"],now);
+    assert_eq!(full.as_array().unwrap().len(),24);
+    let system=bots.bot_prompt(&th).await;
+    assert!(!room.turn_block(&th,"something else").await.contains("fact.special"));
+    let first=room.turn_block(&th,"Example 23").await;
+    assert!(first.contains("fact.special"));
+    hub.commit(&json!({"$":"SettingSet","key":format!("triage.audit.{bub}.1"),"value":"new evidence","at":now})).await.unwrap();
+    assert_eq!(system,bots.bot_prompt(&th).await);
+    let second=room.turn_block(&th,"Example 23").await;
+    assert!(second.starts_with(&first) && second.contains("<recent_private_triage_assessments>") && second.contains("new evidence"));
+    assert!(!crate::agents::skills::own_words(&second).contains("new evidence"));
 }

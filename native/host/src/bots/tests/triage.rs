@@ -333,7 +333,7 @@ fn triage_view(ev: &[Value]) -> Vec<String> {
     let p = bots.bot_prompt(&at).await; assert!(p.contains("# You are ada, a Backplane bot") && p.contains("dry and brief") && crate::plat::tmp::sl(&p).contains(&format!("/bots/{ada})")), "{p}"); assert!(!p.contains("You are the uberbot"));
     assert!(p.contains("full absolute path under that project's folder"), "regular bot prompt instructs absolute paths: {p}");
     assert!(p.contains("A room pauses after 12 messages in a row") && p.contains("in their time zone, which is "), "{p}"); // the zone itself is the host's, or whatever TZ another test of this process set
-    let u = bots.bot_prompt(&chat).await; assert!(u.contains("# You are the uberbot") && u.contains("<recent_private_triage_assessments>"), "{u}");
+    let u = bots.bot_prompt(&chat).await; assert!(u.contains("# You are the uberbot") && !u.contains("<recent_private_triage_assessments>"), "{u}");
     assert!(u.contains("full absolute paths rooted in the owning project's folder"), "uberbot prompt instructs absolute paths: {u}");
     assert!(u.contains("Always delegate coding, debugging, codebase investigation, and repository work to a new thread (thread_launch)"), "uberbot prompt instructs delegating repo/code work: {u}");
     assert!(!p.contains("Always delegate coding, debugging, codebase investigation, and repository work"), "regular bot prompt does not include uberbot-only delegation rule: {p}");
@@ -485,7 +485,7 @@ async fn open_escalation_lane(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str, name:
 }
 
 #[test] fn the_owners_preferences_reach_the_mailroom_lanes_reporting_ones_first() {
-    let m = |k: &str, t: &str, at: u64| crate::bots::world::Mem { bot: "b".into(), key: k.into(), kind: "pref".into(), text: t.into(), tags: String::new(), created: at, updated: at };
+    let m = |k: &str, t: &str, at: u64| crate::bots::world::Mem { bot: "b".into(), key: k.into(), kind: "pref".into(), text: t.into(), tags: String::new(), created: at, updated: at, pinned: false, scope: String::new() };
     let mut ms: Vec<crate::bots::world::Mem> = (0..40).map(|i| m(&format!("pref.other-{i}"), &"x".repeat(400), 100 + i)).collect();
     ms.push(m("pref.report-completions", "When work the person asked for lands or finishes, tell them right away in one short line.", 1));
     let refs: Vec<&crate::bots::world::Mem> = ms.iter().collect();
