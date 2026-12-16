@@ -508,12 +508,34 @@ impl TailEntsSnap {
 }
 
 /// Snapshot of a thread's `own` slice taken under `model.read()` so `DiskModel` preads run outside the lock.
+#[derive(Clone)]
 pub(crate) struct OwnEntsSnap {
     disk: Option<std::sync::Arc<DiskModel>>,
     own_disk: Option<DiskSlice>,
     own_ram: Vec<Ent>,
 }
 impl OwnEntsSnap {
+    /// Total entry count and last 1-based log seq without reading `DiskModel`.
+    pub(crate) fn tip(&self) -> (usize, u32) {
+        let (dlen, dlast) = self.own_disk.map_or((0, 0), |s| (s.len as usize, s.last_seq));
+        let total = dlen + self.own_ram.len();
+        let last = self.own_ram.last().map_or(dlast, |e| e.seq);
+        (total, last)
+    }
+    /// When `cached_len` falls in or right at the boundary of `own_ram` and matches `last_seq`,
+    /// returns the appended tail `&self.own_ram[..]` without touching `DiskModel`.
+    pub(crate) fn ram_delta(&self, cached_len: usize, last_seq: u32) -> Option<&[Ent]> {
+        let (dlen, dlast) = self.own_disk.map_or((0, 0), |s| (s.len as usize, s.last_seq));
+        if cached_len == 0 {
+            return (dlen == 0).then_some(self.own_ram.as_slice());
+        }
+        if cached_len < dlen || cached_len > dlen + self.own_ram.len() {
+            return None;
+        }
+        let rem = cached_len - dlen;
+        let at_prev = if rem == 0 { dlast } else { self.own_ram[rem - 1].seq };
+        (at_prev == last_seq).then_some(&self.own_ram[rem..])
+    }
     /// Materialize the thread's own entries (oldest first) outside `model.read()`.
     pub(crate) fn read(self) -> Vec<Ent> {
         let mut own = match (&self.disk, self.own_disk) {

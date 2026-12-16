@@ -141,6 +141,8 @@ struct Inner {
     rows: std::sync::Mutex<RowCache>,
     att: std::sync::Mutex<AttachCache>,
     #[cfg(test)]
+    get_calls: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
     get_many_calls: std::sync::atomic::AtomicUsize,
 }
 
@@ -258,6 +260,8 @@ impl Store {
                 held: std::sync::RwLock::new(held),
                 rows: Default::default(),
                 att: Default::default(),
+                #[cfg(test)]
+                get_calls: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
                 get_many_calls: std::sync::atomic::AtomicUsize::new(0),
             }),
@@ -457,6 +461,8 @@ impl Store {
     pub fn instance_id(&self) -> u64 { self.inner.id }
     pub fn get(&self, i: usize) -> Result<String> {
         prof!("store.get");
+        #[cfg(test)]
+        self.inner.get_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.is_held(i) {
             if i >= self.len() { return Err(anyhow::anyhow!("no line {i}")) }
             return Ok(QUARANTINED.to_string());
@@ -485,6 +491,10 @@ impl Store {
             }
         }
     }
+    #[cfg(test)]
+    pub fn get_calls(&self) -> usize { self.inner.get_calls.load(std::sync::atomic::Ordering::Relaxed) }
+    #[cfg(test)]
+    pub fn reset_get_calls(&self) { self.inner.get_calls.store(0, std::sync::atomic::Ordering::Relaxed); }
     #[cfg(test)]
     pub fn get_many_calls(&self) -> usize { self.inner.get_many_calls.load(std::sync::atomic::Ordering::Relaxed) }
     #[cfg(test)]

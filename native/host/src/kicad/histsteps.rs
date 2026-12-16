@@ -4,9 +4,9 @@
 //! or a schematic), oldest first; each comes with its words ("Step 3 of 26", "Saved Nov 6 14:08 · After Bash · ...", what it followed in the
 //! thread) and the version paths a client watches to show it (old: the step before, new: the step), so a client only draws. The bar's own words
 //! (the live title "Live · 21 of 27 changes", the note under it) come along. `git`/`top`/`pcb`/`sch` are the project's, as before.
-use crate::{files::git as fgit, hub::Hub};
+use crate::{files::git as fgit, hub::Hub, model::{Ent, OwnEntsSnap}, store::Store};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, OnceLock}, time::{Duration, Instant}};
+use std::{borrow::Cow, collections::HashMap, sync::{atomic::{AtomicU64, Ordering}, Arc, Mutex, OnceLock}, time::{Duration, Instant}};
 use tokio::sync::watch;
 
 /// A thread entry as the history reads it: a message (role user/assistant) or an act (role = its tone, kind = the tool).
@@ -78,17 +78,157 @@ pub fn paths_match_on(windows: bool, a: &str, b: &str) -> bool {
     }
 }
 
-fn step_of(e: &Src) -> Option<Step> { step_of_on(cfg!(windows), e) }
+fn de_opt_str<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Cow<'de, str>, D::Error> {
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = Cow<'de, str>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("any json value") }
+        fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> { Ok(Cow::Borrowed(v)) }
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> { Ok(Cow::Owned(v.to_owned())) }
+        fn visit_string<E>(self, v: String) -> Result<Self::Value, E> { Ok(Cow::Owned(v)) }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok(Cow::Borrowed("")) }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok(Cow::Borrowed("")) }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok(Cow::Borrowed("")) }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok(Cow::Borrowed("")) }
+        fn visit_none<E>(self) -> Result<Self::Value, E> { Ok(Cow::Borrowed("")) }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok(Cow::Borrowed("")) }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(Cow::Borrowed(""))
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+            Ok(Cow::Borrowed(""))
+        }
+    }
+    d.deserialize_any(V)
+}
+
+fn de_opt_u64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = u64;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("any json value") }
+        fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> { Ok(v) }
+        fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> { Ok(if v >= 0 { v as u64 } else { 0 }) }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok(0) }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok(0) }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok(0) }
+        fn visit_none<E>(self) -> Result<Self::Value, E> { Ok(0) }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok(0) }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(0)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+            Ok(0)
+        }
+    }
+    d.deserialize_any(V)
+}
+
+fn de_opt_files<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<(String, String)>, D::Error> {
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = Vec<(String, String)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("any json value") }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(item) = seq.next_element::<OptStr>()? {
+                if let Some((st, rel)) = item.0.split_once('\t') {
+                    if !st.is_empty() && !rel.is_empty() {
+                        out.push((st.to_string(), rel.to_string()));
+                    }
+                }
+            }
+            Ok(out)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_none<E>(self) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok(Vec::new()) }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+            Ok(Vec::new())
+        }
+    }
+    struct OptStr<'a>(Cow<'a, str>);
+    impl<'de> serde::Deserialize<'de> for OptStr<'de> {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> { Ok(OptStr(de_opt_str(d)?)) }
+    }
+    d.deserialize_any(V)
+}
+
+/// Deserializes `w` distinguishing absent (`None`), `"start"` (`Some(true)`), and any other present value (`Some(false)`).
+fn de_step_w<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    struct V;
+    impl<'de> serde::de::Visitor<'de> for V {
+        type Value = Option<bool>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("any json value") }
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> { Ok(Some(v == "start")) }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> { Ok(Some(false)) }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> { Ok(Some(false)) }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> { Ok(Some(false)) }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> { Ok(Some(false)) }
+        fn visit_none<E>(self) -> Result<Self::Value, E> { Ok(Some(false)) }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> { Ok(Some(false)) }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(Some(false))
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?.is_some() {}
+            Ok(Some(false))
+        }
+    }
+    d.deserialize_any(V)
+}
+
+#[derive(serde::Deserialize)]
+struct RawStep<'a> {
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    e: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    c: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    p: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    g: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    t: Cow<'a, str>,
+    #[serde(default, deserialize_with = "de_opt_files")]
+    f: Vec<(String, String)>,
+    #[serde(default, deserialize_with = "de_step_w")]
+    w: Option<bool>,
+}
+
+fn step_of_str(windows: bool, id: &str, at: u64, text: &str) -> Option<Step> {
+    let v: RawStep<'_> = serde_json::from_str(text).ok()?;
+    if v.c.is_empty() { return None }
+    // Step.base: a thread's first step taken at a turn's start (or an old record that says only that it is first) is the design as it was before, no change
+    let base = v.p.is_empty() && v.w != Some(false);
+    let po = !v.p.is_empty();
+    Some(Step {
+        id: id.to_string(),
+        entry: v.e.into_owned(),
+        c: v.c.into_owned(),
+        po,
+        p: v.p.into_owned(),
+        g: norm_win_sep(windows, &v.g),
+        top: norm_win_sep(windows, &v.t),
+        files: v.f,
+        at,
+        base,
+    })
+}
+
 fn step_of_on(windows: bool, e: &Src) -> Option<Step> {
     if e.msg || e.role != "step" { return None }
-    let v: Value = serde_json::from_str(&e.text).ok()?;
-    let g = |k: &str| v[k].as_str().unwrap_or("").to_string();
-    let files = v["f"].as_array().into_iter().flatten().filter_map(|l| { let mut it = l.as_str()?.splitn(2, '\t'); let (st, rel) = (it.next()?, it.next()?); (!st.is_empty() && !rel.is_empty()).then(|| (st.to_string(), rel.to_string())) }).collect();
-    let p = g("p");
-    // Step.base: a thread's first step taken at a turn's start (or an old record that says only that it is first) is the design as it was before, no change
-    let base = p.is_empty() && (v["w"] == "start" || v.get("w").is_none());
-    if g("c").is_empty() { return None }
-    Some(Step { id: e.id.clone(), entry: g("e"), c: g("c"), po: !p.is_empty(), p, g: norm_win_sep(windows, &g("g")), top: norm_win_sep(windows, &g("t")), files, at: e.at, base })
+    step_of_str(windows, &e.id, e.at, &e.text)
 }
 
 fn ends_with_ascii_ci(s: &str, suffix: &[u8]) -> bool {
@@ -133,13 +273,16 @@ fn past_cd(l: &str) -> &str {
     let next = rest.strip_prefix("&&").or_else(|| rest.strip_prefix(';')).or(if gap.contains('\n') { Some(rest) } else { None });
     match next { Some(x) if !x.trim().is_empty() => x.trim_start(), _ => l }
 }
+fn source_from_parts(msg: bool, role: &str, kind: &str, text: &str) -> String {
+    if msg && role == "user" { join("Turn started", &line(text)) }
+    else if msg { join("After reply", &line(text)) }
+    else { let k = crate::present::thread::shown_name(kind); let t = if text == kind { String::new() } else { line(past_cd(text)) }; join(&format!("After {k}"), &t) }
+}
 /// Hs.source: what the step followed in the thread.
 fn source(es: &HashMap<&str, &Src>, entry: &str) -> String {
     if entry.is_empty() { return "Turn ended".into() }
     match es.get(entry) {
-        Some(e) if e.msg && e.role == "user" => join("Turn started", &line(&e.text)),
-        Some(e) if e.msg => join("After reply", &line(&e.text)),
-        Some(e) => { let k = crate::present::thread::shown_name(&e.kind); let t = if e.text == e.kind { String::new() } else { line(past_cd(&e.text)) }; join(&format!("After {k}"), &t) }
+        Some(e) => source_from_parts(e.msg, &e.role, &e.kind, &e.text),
         None => "Source unavailable".into(),
     }
 }
@@ -168,19 +311,16 @@ pub fn bar(es: &[Src], kind: u8, file: &str, when: &dyn Fn(u64) -> String) -> Va
 pub fn bar_on(windows: bool, es: &[Src], kind: u8, file: &str, when: &dyn Fn(u64) -> String) -> Value {
     bar_of_on(windows, es.iter().filter_map(|e| step_of_on(windows, e)).collect(), es, kind, file, when)
 }
-/// The same from steps already read (and placed: `locate`).
-pub fn bar_of(all: Vec<Step>, es: &[Src], kind: u8, file: &str, when: &dyn Fn(u64) -> String) -> Value { bar_of_on(cfg!(windows), all, es, kind, file, when) }
-pub fn bar_of_on(windows: bool, all: Vec<Step>, es: &[Src], kind: u8, file: &str, when: &dyn Fn(u64) -> String) -> Value {
-    let by: HashMap<&str, &Src> = es.iter().map(|e| (e.id.as_str(), e)).collect();
-    // the thread's row a step points at: a message is its own row; a tool call or a step sits in a run the thread folds, "fold:<its first>"
-    let mut fold: HashMap<&str, String> = HashMap::new(); let mut first: Option<&str> = None;
-    for e in es {
-        let base = step_of_on(windows, e).is_some_and(|s| s.base);
-        if !e.msg && (e.role == "tool" || e.role == "step" || (e.role == "info" && e.kind == "steer")) && !base { let f = *first.get_or_insert(e.id.as_str()); fold.insert(e.id.as_str(), format!("fold:{f}")); }
-        else if !base { first = None }
-    }
-    let row = |s: &Step| -> String { match by.get(s.entry.as_str()) { Some(e) if e.msg => e.id.clone(), _ => fold.get(s.entry.as_str()).or_else(|| fold.get(s.id.as_str())).cloned().unwrap_or_default() } };
-    let tr = track_on(windows, &all, kind, file);
+fn build_bar(
+    windows: bool,
+    all: &[Step],
+    kind: u8,
+    file: &str,
+    when: &dyn Fn(u64) -> String,
+    source_for: &dyn Fn(&Step) -> String,
+    row_for: &dyn Fn(&Step) -> String,
+) -> Value {
+    let tr = track_on(windows, all, kind, file);
     let n = tr.len();
     let rows: Vec<Value> = tr.iter().enumerate().map(|(i, s)| {
         // the file as this step left it: the one on show when the step changed it (preserving Git tree casing), else the first of the kind it changed (Step.file)
@@ -195,11 +335,26 @@ pub fn bar_of_on(windows: bool, all: Vec<Step>, es: &[Src], kind: u8, file: &str
         json!({"c": s.c, "p": s.p, "t": s.at, "id": s.id, "entry": s.entry, "base": s.base,
             "old": if s.po { version_on(windows, &s.g, &s.top, &s.p, &f) } else { String::new() }, "new": version_on(windows, &s.g, &s.top, &s.c, &f),
             "label": format!("Step {}", i + 1), "tip": format!("Step {} · {at}", i + 1), "title": title,
-            "detail": format!("Saved {at} · {}", source(&by, &s.entry)), "files": names(&s.files), "row": row(s)})
+            "detail": format!("Saved {at} · {}", source_for(s)), "files": names(&s.files), "row": row_for(s)})
     }).collect();
     let (c, total) = (tr.iter().filter(|s| !s.base).count(), all.iter().filter(|s| !s.base).count());
     json!({"steps": rows, "live": live_words(c, total), "liveTip": live_tip(n, c, total),
         "note": if n == 0 { "The live file. Compare it with any commit, branch or tag." } else { "The live file. Each tick is a saved snapshot; pick one or play the history." }})
+}
+
+/// The same from steps already read (and placed: `locate`).
+pub fn bar_of(all: Vec<Step>, es: &[Src], kind: u8, file: &str, when: &dyn Fn(u64) -> String) -> Value { bar_of_on(cfg!(windows), all, es, kind, file, when) }
+pub fn bar_of_on(windows: bool, all: Vec<Step>, es: &[Src], kind: u8, file: &str, when: &dyn Fn(u64) -> String) -> Value {
+    let by: HashMap<&str, &Src> = es.iter().map(|e| (e.id.as_str(), e)).collect();
+    // the thread's row a step points at: a message is its own row; a tool call or a step sits in a run the thread folds, "fold:<its first>"
+    let mut fold: HashMap<&str, String> = HashMap::new(); let mut first: Option<&str> = None;
+    for e in es {
+        let base = step_of_on(windows, e).is_some_and(|s| s.base);
+        if !e.msg && (e.role == "tool" || e.role == "step" || (e.role == "info" && e.kind == "steer")) && !base { let f = *first.get_or_insert(e.id.as_str()); fold.insert(e.id.as_str(), format!("fold:{f}")); }
+        else if !base { first = None }
+    }
+    let row = |s: &Step| -> String { match by.get(s.entry.as_str()) { Some(e) if e.msg => e.id.clone(), _ => fold.get(s.entry.as_str()).or_else(|| fold.get(s.id.as_str())).cloned().unwrap_or_default() } };
+    build_bar(windows, &all, kind, file, when, &|s| source(&by, &s.entry), &row)
 }
 
 /// Where each step's commit is. A step names the history.git it was taken in; when a hub did not know that folder (its trust registry
@@ -271,23 +426,299 @@ pub async fn latest<F>(key: String, work: F) -> Option<Value> where F: std::futu
     out
 }
 
-/// A thread's entries read off the log (the model's lock held only to snapshot disk handles + RAM tail).
-async fn entries(hub: &Arc<Hub>, thread: &str) -> Vec<Src> {
-    let snap = { hub.model().await.own_ents_snap(thread) };
-    let ents = snap.read();
-    let mut out = Vec::with_capacity(ents.len());
-    for e in ents {
-        let Ok(l) = hub.store.get(e.seq as usize - 1) else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
-        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-        let at = v["at"].as_u64().unwrap_or(0);
-        out.push(match v["$"].as_str().unwrap_or("") {
-            "MessagePosted" => Src { id: s("msg"), msg: true, role: s("role"), kind: String::new(), text: s("text"), at },
-            "ActivityLogged" => Src { id: s("act"), msg: false, role: s("tone"), kind: s("kind"), text: s("summary"), at },
-            _ => continue,
-        });
+/// Bounded chunk size for `store.get_many`: keeps peak RAM modest while still decoding each zstd frame at most once.
+const ENTRY_CHUNK: usize = 4096;
+/// Max cached threads in the incremental scan cache.
+const CACHE_CAP: usize = 64;
+
+#[derive(serde::Deserialize)]
+struct RawEntry<'a> {
+    #[serde(rename = "$", default, borrow, deserialize_with = "de_opt_str")]
+    tag: Cow<'a, str>,
+    #[serde(default, deserialize_with = "de_opt_u64")]
+    at: u64,
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    msg: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    role: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    text: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    act: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    tone: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    kind: Cow<'a, str>,
+    #[serde(default, borrow, deserialize_with = "de_opt_str")]
+    summary: Cow<'a, str>,
+}
+
+struct ParsedItem {
+    id: Box<str>,
+    msg: bool,
+    in_fold: bool,
+    is_base: bool,
+    source: Box<str>,
+    step: Option<Step>,
+}
+
+fn parse_line(windows: bool, line: &str) -> Option<ParsedItem> {
+    let e: RawEntry<'_> = serde_json::from_str(line).ok()?;
+    match e.tag.as_ref() {
+        "MessagePosted" => {
+            let source = source_from_parts(true, &e.role, "", &e.text).into_boxed_str();
+            Some(ParsedItem {
+                id: e.msg.into_owned().into_boxed_str(),
+                msg: true,
+                in_fold: false,
+                is_base: false,
+                source,
+                step: None,
+            })
+        }
+        "ActivityLogged" => {
+            let step = if e.tone == "step" { step_of_str(windows, &e.act, e.at, &e.summary) } else { None };
+            let is_base = step.as_ref().is_some_and(|s| s.base);
+            let in_fold = (e.tone == "tool" || e.tone == "step" || (e.tone == "info" && e.kind == "steer")) && !is_base;
+            let source = source_from_parts(false, &e.tone, &e.kind, &e.summary).into_boxed_str();
+            Some(ParsedItem {
+                id: e.act.into_owned().into_boxed_str(),
+                msg: false,
+                in_fold,
+                is_base,
+                source,
+                step,
+            })
+        }
+        _ => None,
     }
-    out
+}
+
+struct EntryMeta {
+    msg: bool,
+    source: Box<str>,
+    fold: Option<Arc<str>>,
+}
+
+struct CachedScan {
+    cached_len: usize,
+    last_seq: u32,
+    steps: Vec<Step>,
+    fold_first: Option<Arc<str>>,
+    meta: HashMap<Box<str>, EntryMeta>,
+    last_used: u64,
+}
+
+impl CachedScan {
+    fn new(last_used: u64) -> Self {
+        Self { cached_len: 0, last_seq: 0, steps: Vec::new(), fold_first: None, meta: HashMap::new(), last_used }
+    }
+    fn apply(&mut self, items: Vec<ParsedItem>, new_len: usize, new_last_seq: u32) {
+        for item in items {
+            let fold_val = if item.in_fold {
+                let f = self.fold_first.get_or_insert_with(|| Arc::from(format!("fold:{}", item.id)));
+                Some(Arc::clone(f))
+            } else {
+                if !item.is_base {
+                    self.fold_first = None;
+                }
+                None
+            };
+            if let Some(step) = item.step {
+                self.steps.push(step);
+            }
+            self.meta
+                .entry(item.id)
+                .and_modify(|m| {
+                    m.msg = item.msg;
+                    m.source = item.source.clone();
+                    if let Some(ref fv) = fold_val {
+                        m.fold = Some(Arc::clone(fv));
+                    }
+                })
+                .or_insert(EntryMeta { msg: item.msg, source: item.source, fold: fold_val });
+        }
+        self.cached_len = new_len;
+        self.last_seq = new_last_seq;
+    }
+    fn resolve(&self) -> ResolvedSteps {
+        let mut sources = HashMap::with_capacity(self.steps.len());
+        let mut rows = HashMap::with_capacity(self.steps.len());
+        for s in &self.steps {
+            if !s.entry.is_empty() && !sources.contains_key(&s.entry) {
+                let src = match self.meta.get(s.entry.as_str()) {
+                    Some(m) => m.source.to_string(),
+                    None => "Source unavailable".to_string(),
+                };
+                sources.insert(s.entry.clone(), src);
+            }
+            let rkey = (s.entry.clone(), s.id.clone());
+            if !rows.contains_key(&rkey) {
+                let row = match self.meta.get(s.entry.as_str()) {
+                    Some(m) if m.msg => s.entry.clone(),
+                    _ => self.meta.get(s.entry.as_str()).and_then(|m| m.fold.as_deref())
+                        .or_else(|| self.meta.get(s.id.as_str()).and_then(|m| m.fold.as_deref()))
+                        .unwrap_or("")
+                        .to_string(),
+                };
+                rows.insert(rkey, row);
+            }
+        }
+        ResolvedSteps { steps: self.steps.clone(), sources, rows }
+    }
+}
+
+struct ResolvedSteps {
+    steps: Vec<Step>,
+    sources: HashMap<String, String>,
+    rows: HashMap<(String, String), String>,
+}
+
+impl ResolvedSteps {
+    fn source_for(&self, s: &Step) -> String {
+        if s.entry.is_empty() { return "Turn ended".into() }
+        self.sources.get(&s.entry).cloned().unwrap_or_else(|| "Source unavailable".into())
+    }
+    fn row_for(&self, s: &Step) -> String {
+        self.rows.get(&(s.entry.clone(), s.id.clone())).cloned().unwrap_or_default()
+    }
+}
+
+#[derive(Default)]
+struct ScanCache {
+    clock: u64,
+    entries: HashMap<(u64, String), CachedScan>,
+}
+
+impl ScanCache {
+    fn tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+    fn evict_if_needed(&mut self) {
+        while self.entries.len() > CACHE_CAP {
+            let Some(oldest) = self.entries.iter().min_by_key(|(_, v)| v.last_used).map(|(k, _)| k.clone()) else { break };
+            self.entries.remove(&oldest);
+        }
+    }
+}
+
+fn scan_cache() -> &'static Mutex<ScanCache> {
+    static C: OnceLock<Mutex<ScanCache>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+fn read_and_parse_ents(store: &Store, ents: &[Ent], windows: bool) -> Vec<ParsedItem> {
+    let mut items = Vec::new();
+    let mut seqs: Vec<usize> = Vec::with_capacity(ents.len().min(ENTRY_CHUNK));
+    for chunk in ents.chunks(ENTRY_CHUNK) {
+        seqs.clear();
+        for e in chunk {
+            if let Some(i) = (e.seq as usize).checked_sub(1) {
+                seqs.push(i);
+            }
+        }
+        if seqs.is_empty() { continue }
+        match store.get_many(&seqs) {
+            Ok(lines) => {
+                for l in &lines {
+                    if let Some(item) = parse_line(windows, l) {
+                        items.push(item);
+                    }
+                }
+            }
+            Err(_) => {
+                for &i in &seqs {
+                    if let Ok(l) = store.get(i) {
+                        if let Some(item) = parse_line(windows, &l) {
+                            items.push(item);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    items
+}
+
+/// Load a thread's parsed steps and step metadata using batched `store.get_many` and an incremental per-`(store, thread)` cache.
+fn load_thread_steps(store: &Store, thread: &str, snap: OwnEntsSnap, windows: bool) -> ResolvedSteps {
+    let key = (store.instance_id(), thread.to_string());
+    let (total_len, total_last) = snap.tip();
+
+    // Fast path: check cache under a brief lock; if already up-to-date, return immediately with zero disk I/O.
+    let base = {
+        let mut cache = scan_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let now = cache.tick();
+        if let Some(entry) = cache.entries.get_mut(&key) {
+            if entry.cached_len == total_len && (total_len == 0 || entry.last_seq == total_last) {
+                entry.last_used = now;
+                return entry.resolve();
+            }
+            Some((entry.cached_len, entry.last_seq))
+        } else {
+            None
+        }
+    };
+
+    // Perform DiskModel reads, batched store.get_many, and JSON parsing completely outside the cache lock.
+    let (incremental_from, items) = match base {
+        Some((base_len, base_last)) => {
+            if let Some(delta) = snap.ram_delta(base_len, base_last) {
+                (Some((base_len, base_last)), read_and_parse_ents(store, delta, windows))
+            } else {
+                let ents = snap.clone().read();
+                if base_len > 0 && ents.len() >= base_len && ents[base_len - 1].seq == base_last {
+                    (Some((base_len, base_last)), read_and_parse_ents(store, &ents[base_len..], windows))
+                } else {
+                    (None, read_and_parse_ents(store, &ents, windows))
+                }
+            }
+        }
+        None => {
+            let ents = snap.clone().read();
+            (None, read_and_parse_ents(store, &ents, windows))
+        }
+    };
+
+    // Merge into the cache under a brief lock.
+    let mut cache = scan_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let now = cache.tick();
+    match incremental_from {
+        Some((base_len, base_last)) => {
+            if let Some(entry) = cache.entries.get_mut(&key) {
+                if entry.cached_len == base_len && entry.last_seq == base_last {
+                    entry.apply(items, total_len, total_last);
+                    entry.last_used = now;
+                    return entry.resolve();
+                }
+                if entry.cached_len >= total_len && (total_len == 0 || entry.last_seq >= total_last) {
+                    entry.last_used = now;
+                    return entry.resolve();
+                }
+            }
+            // Rare race: cache entry was evicted or mutated concurrently while we scanned only the delta; fall back to full scan.
+            drop(cache);
+            let ents = snap.read();
+            let full_items = read_and_parse_ents(store, &ents, windows);
+            let mut cache = scan_cache().lock().unwrap_or_else(|e| e.into_inner());
+            let now = cache.tick();
+            let mut scan = CachedScan::new(now);
+            scan.apply(full_items, total_len, total_last);
+            let resolved = scan.resolve();
+            cache.entries.insert(key, scan);
+            cache.evict_if_needed();
+            resolved
+        }
+        None => {
+            let mut scan = CachedScan::new(now);
+            scan.apply(items, total_len, total_last);
+            let resolved = scan.resolve();
+            cache.entries.insert(key, scan);
+            cache.evict_if_needed();
+            resolved
+        }
+    }
 }
 
 /// `history.steps`: one run per thread and file at a time (a repeat replaces the one still going), its git bounded in time.
@@ -302,19 +733,38 @@ async fn steps_now(hub: &Arc<Hub>, thread: &str, kind: &str, file: &str, until: 
     let cwd = super::canonical::design_root(&cwd.to_string_lossy());
     let out = tokio::time::timeout(GIT_LIMIT, fgit::repo_dirs(&cwd)).await.unwrap_or_default(); let mut ls = out.split('\n');
     let (gd, top) = (norm_win_sep(cfg!(windows), ls.next().unwrap_or("").trim()), norm_win_sep(cfg!(windows), ls.next().unwrap_or("").trim()));
-    let f = super::project::read(&cwd);
     let k = kind_no(kind);
+    let snap = { hub.model().await.own_ents_snap(thread) };
+    let (store, thread_owned, cwd_owned) = (hub.store.clone(), thread.to_string(), cwd.clone());
+    let Ok((f, resolved, aside)) = tokio::task::spawn_blocking(move || {
+        let f = super::project::read(&cwd_owned);
+        let resolved = load_thread_steps(&store, &thread_owned, snap, cfg!(windows));
+        let mut aside: HashMap<String, Vec<String>> = HashMap::new();
+        for s in &resolved.steps {
+            if !aside.contains_key(&s.g) {
+                aside.insert(s.g.clone(), moved_aside(&s.g));
+            }
+        }
+        (f, resolved, aside)
+    }).await else {
+        return json!({"thread": thread, "steps": [], "live": "Live", "note": ""});
+    };
     let file = if !file.is_empty() && !file.contains('\t') && !file.contains('\n') { file.to_string() } else if k == 1 { f.sch.clone() } else { f.pcb.clone() };
-    let es = entries(hub, thread).await;
     let zone = hub.setting("tz.machine").await.unwrap_or_default(); let now = crate::agents::now_s();
     // where each step's commit is now (git, off the async workers' hot path: one rev-list a folder)
-    let steps: Vec<Step> = es.iter().filter_map(step_of).collect();
     let mut dirs: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for s in &steps { for d in std::iter::once(s.g.clone()).chain(moved_aside(&s.g)) { let v = dirs.entry(d).or_default(); v.push(s.c.clone()); if !s.p.is_empty() { v.push(s.p.clone()) } } }
+    for s in &resolved.steps {
+        let sibs = aside.get(&s.g).map(Vec::as_slice).unwrap_or(&[]);
+        for d in std::iter::once(s.g.as_str()).chain(sibs.iter().map(String::as_str)) {
+            let v = dirs.entry(d.to_string()).or_default();
+            v.push(s.c.clone());
+            if !s.p.is_empty() { v.push(s.p.clone()) }
+        }
+    }
     let mut known: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
     for (d, mut cs) in dirs { cs.sort(); cs.dedup(); if let Some(h) = have(&d, &cs, until).await { known.insert(d, h); } }
-    let steps = place(steps, &mut |d, want| known.get(d).map(|h| want.iter().filter(|c| h.contains(*c)).cloned().collect()).unwrap_or_default(), &moved_aside);
-    let mut v = bar_of(steps, &es, k, &file, &|t| crate::agents::rules::when(&zone, t, now));
+    let steps = place(resolved.steps.clone(), &mut |d, want| known.get(d).map(|h| want.iter().filter(|c| h.contains(*c)).cloned().collect()).unwrap_or_default(), &|g| aside.get(g).cloned().unwrap_or_default());
+    let mut v = build_bar(cfg!(windows), &steps, k, &file, &|t| crate::agents::rules::when(&zone, t, now), &|s| resolved.source_for(s), &|s| resolved.row_for(s));
     for (key, val) in [("thread", thread.to_string()), ("git", gd), ("top", top), ("pcb", f.pcb), ("sch", f.sch), ("kind", if k == 1 { "schematic".into() } else { "board".into() }), ("file", file)] { v[key] = json!(val); }
     v
 }
@@ -488,5 +938,236 @@ mod tests {
             "git\tC:/EDA/Demo/.git\tabc1234\t11\tC:/EDA/Demo/Sub/Sheet.kicad_sch");
         assert_eq!(version_on(false, "/p/.git", "/p", "abc1234", r"/p\b.kicad_pcb"), "");
         assert_eq!(version_on(false, "/p/.git", "/P", "abc1234", "/p/b.kicad_pcb"), "");
+    }
+
+    fn legacy_entries(store: &Store, ents: &[Ent]) -> Vec<Src> {
+        let mut out = Vec::with_capacity(ents.len());
+        for e in ents {
+            let Ok(l) = store.get(e.seq as usize - 1) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+            let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            let at = v["at"].as_u64().unwrap_or(0);
+            out.push(match v["$"].as_str().unwrap_or("") {
+                "MessagePosted" => Src { id: s("msg"), msg: true, role: s("role"), kind: String::new(), text: s("text"), at },
+                "ActivityLogged" => Src { id: s("act"), msg: false, role: s("tone"), kind: s("kind"), text: s("summary"), at },
+                _ => continue,
+            });
+        }
+        out
+    }
+
+    fn legacy_bar(store: &Store, model: &crate::model::Model, thread: &str, kind: u8, file: &str) -> Value {
+        let ents = model.own_ents(thread);
+        let es = legacy_entries(store, &ents);
+        let steps: Vec<Step> = es.iter().filter_map(|e| step_of_on(false, e)).collect();
+        bar_of_on(false, steps, &es, kind, file, &|t| format!("T{t}"))
+    }
+
+    fn optimized_bar(store: &Store, model: &crate::model::Model, thread: &str, kind: u8, file: &str) -> Value {
+        let snap = model.own_ents_snap(thread);
+        let resolved = load_thread_steps(store, thread, snap, false);
+        build_bar(false, &resolved.steps, kind, file, &|t| format!("T{t}"), &|s| resolved.source_for(s), &|s| resolved.row_for(s))
+    }
+
+    fn push_event(store: &Store, model: &mut crate::model::Model, ev: &Value) {
+        let line = ev.to_string();
+        let seq = (store.append_many(&[line.as_str()]).unwrap() + 1) as u32;
+        model.apply_line(seq, &line);
+    }
+
+    fn push_events_batch(store: &Store, model: &mut crate::model::Model, evs: &[String]) {
+        let refs: Vec<&str> = evs.iter().map(String::as_str).collect();
+        let first_0 = store.len();
+        store.append_many(&refs).unwrap();
+        for (i, line) in evs.iter().enumerate() {
+            model.apply_line((first_0 + i + 1) as u32, line);
+        }
+    }
+
+    #[test]
+    fn batched_cache_matches_legacy_on_cold_warm_append_delete_and_new_store() {
+        let dir = crate::plat::tmp::dir("histsteps-parity");
+        let log_path = dir.join("events.jsonl");
+        let store = Store::open(&log_path).unwrap();
+        let mut model = crate::model::Model::default();
+        let th = "th-parity";
+
+        let long_msg = format!("{} extra", "a".repeat(180));
+        push_event(&store, &mut model, &json!({"$":"MessagePosted","thread":th,"msg":"m1","role":"user","text":long_msg,"at":100,"extra":{"nested":[1,2,3]}}));
+        push_event(&store, &mut model, &json!({"$":"ActivityLogged","thread":th,"act":"step:c0","tone":"step","kind":"kicad","summary":json!({"e":"m1","c":"c0","p":"","g":"/p/.git","t":"/p","f":["A\tb.kicad_pcb","A\ts.kicad_sch"],"w":"start"}).to_string(),"at":101}));
+        push_event(&store, &mut model, &json!({"$":"ActivityLogged","thread":th,"act":"s1","tone":"info","kind":"steer","summary":"Steered: widen +5V","at":105}));
+        push_event(&store, &mut model, &json!({"$":"ActivityLogged","thread":th,"act":"tu1","tone":"tool","kind":"Bash","summary":"cd /p && python3 widen.py\nline2","at":110}));
+        push_event(&store, &mut model, &json!({"$":"ActivityLogged","thread":th,"act":"step:c1","tone":"step","kind":"kicad","summary":json!({"e":"tu1","c":"c1","p":"c0","g":"/p/.git","t":"/p","f":["M\tb.kicad_pcb"],"w":""}).to_string(),"at":111}));
+        // Non-string/null edge fields and noise lines to ensure archive compaction + skip parity
+        for i in 0..120 {
+            push_event(&store, &mut model, &json!({"$":"ActivityLogged","thread":th,"act":format!("n{i}"),"tone":"tool","kind":"Read","summary":format!("reading file {i} with padding {}", "x".repeat(80)),"at":120 + i}));
+        }
+        push_event(&store, &mut model, &json!({"$":"MessagePosted","thread":th,"msg":"m_null","role":null,"text":12345,"at":"not_a_number"}));
+        push_event(&store, &mut model, &json!({"$":"ActivityLogged","thread":th,"act":"tu2","tone":"tool","kind":"mcp__backplane__kicad_sch_edit","summary":"mcp__backplane__kicad_sch_edit","at":300}));
+        push_event(&store, &mut model, &json!({"$":"ActivityLogged","thread":th,"act":"step:c2","tone":"step","kind":"kicad","summary":json!({"e":"tu2","c":"c2","p":"c1","g":"/p/.git","t":"/p","f":["M\ts.kicad_sch"],"w":""}).to_string(),"at":301}));
+
+        // Compact into zstd archive + hot tail so both paths are exercised.
+        let cfg = crate::store::CompactConfig {
+            trigger_bytes: 4 * 1024,
+            hot_target_bytes: 2 * 1024,
+            segment_bytes: 4 * 1024,
+            frame_bytes: 2 * 1024,
+            min_archive_bytes: 2 * 1024,
+        };
+        let rep = store.compact(&cfg).unwrap();
+        assert!(rep.compacted, "expected archive compaction for parity test");
+
+        // 1. Cold scan: exact parity, 0 store.get calls, 1 store.get_many call.
+        store.reset_get_calls();
+        store.reset_get_many_calls();
+        let opt_cold = optimized_bar(&store, &model, th, 0, "/p/b.kicad_pcb");
+        assert_eq!(store.get_calls(), 0, "cold scan must not call store.get");
+        assert_eq!(store.get_many_calls(), 1, "cold scan must batch via store.get_many");
+        let leg_cold = legacy_bar(&store, &model, th, 0, "/p/b.kicad_pcb");
+        assert_eq!(opt_cold, leg_cold, "cold scan output must match legacy");
+
+        // 2. Warm scan (0 new entries): exact parity, 0 store.get & 0 store.get_many calls.
+        store.reset_get_calls();
+        store.reset_get_many_calls();
+        let opt_warm = optimized_bar(&store, &model, th, 1, "/p/s.kicad_sch");
+        assert_eq!(store.get_calls(), 0, "warm scan must not call store.get");
+        assert_eq!(store.get_many_calls(), 0, "warm scan must not call store.get_many");
+        let leg_warm = legacy_bar(&store, &model, th, 1, "/p/s.kicad_sch");
+        assert_eq!(opt_warm, leg_warm, "warm scan output must match legacy");
+
+        // 3. Incremental append (+3 entries including a new step): 1 get_many for only the delta.
+        push_event(&store, &mut model, &json!({"$":"MessagePosted","thread":th,"msg":"a1","role":"assistant","text":"Done: routed.","at":400}));
+        push_event(&store, &mut model, &json!({"$":"ActivityLogged","thread":th,"act":"step:c3","tone":"step","kind":"kicad","summary":json!({"e":"a1","c":"c3","p":"c2","g":"/p/.git","t":"/p","f":["M\tb.kicad_pcb","D\told.kicad_pcb"],"w":""}).to_string(),"at":401}));
+        push_event(&store, &mut model, &json!({"$":"ActivityLogged","thread":th,"act":"step:c4","tone":"step","kind":"kicad","summary":json!({"e":"","c":"c4","p":"c3","g":"/p/.git","t":"/p","f":["M\tb.kicad_pcb"],"w":""}).to_string(),"at":402}));
+        store.reset_get_calls();
+        store.reset_get_many_calls();
+        let opt_inc = optimized_bar(&store, &model, th, 0, "/p/b.kicad_pcb");
+        assert_eq!(store.get_calls(), 0, "incremental scan (>1 line) must not call store.get");
+        assert_eq!(store.get_many_calls(), 1, "incremental scan must batch only the delta");
+        let leg_inc = legacy_bar(&store, &model, th, 0, "/p/b.kicad_pcb");
+        assert_eq!(opt_inc, leg_inc, "incremental append output must match legacy");
+
+        // 4. Deletion (MessageDeleted removes m1 from own_ents): cache detects prefix change and rescans cleanly.
+        push_event(&store, &mut model, &json!({"$":"MessageDeleted","thread":th,"msg":"m1","role":"user","at":450}));
+        model.settle(&store);
+        store.reset_get_calls();
+        store.reset_get_many_calls();
+        let opt_del = optimized_bar(&store, &model, th, 0, "/p/b.kicad_pcb");
+        assert_eq!(store.get_calls(), 0, "rescan after delete must not call store.get");
+        assert_eq!(store.get_many_calls(), 1, "rescan after delete must batch via store.get_many");
+        let leg_del = legacy_bar(&store, &model, th, 0, "/p/b.kicad_pcb");
+        assert_eq!(opt_del, leg_del, "post-delete rescan output must match legacy");
+
+        // 5. Reopening the store gets a fresh instance_id and rescans cleanly.
+        let store2 = Store::open(&log_path).unwrap();
+        store2.reset_get_calls();
+        store2.reset_get_many_calls();
+        let opt_reopen = optimized_bar(&store2, &model, th, 0, "/p/b.kicad_pcb");
+        assert_eq!(store2.get_calls(), 0);
+        assert_eq!(store2.get_many_calls(), 1);
+        assert_eq!(opt_reopen, leg_del, "new store instance must match legacy");
+    }
+
+    /// Release benchmark simulating the live 45k-entry thread stall (`snap[1010]` / `snap[1045]`).
+    /// Run with: `scripts/cargo-q test --offline --release histsteps::tests::bench_histsteps_45k -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_histsteps_45k_archived_and_hot() {
+        let dir = crate::plat::tmp::dir("histsteps-bench-45k");
+        let log_path = dir.join("events.jsonl");
+        let store = Store::open(&log_path).unwrap();
+        let mut model = crate::model::Model::default();
+        let th = "th-bench-45k";
+
+        let total_entries = 45_000usize;
+        let pad = "p".repeat(180);
+        let mut step_n = 0usize;
+        let mut prev_c = String::new();
+        let mut batch = Vec::with_capacity(total_entries + 64);
+        for i in 0..total_entries {
+            let at = 1_700_000_000u64 + i as u64;
+            if i % 1500 == 0 {
+                let mid = format!("m{i}");
+                batch.push(json!({"$":"MessagePosted","thread":th,"msg":mid,"role":"user","text":format!("turn {i}: route power rail\n{pad}"),"at":at,"meta":{"k":"v","n":i}}).to_string());
+                let c = format!("c{step_n}");
+                let w = if step_n == 0 { "start" } else { "" };
+                batch.push(json!({"$":"ActivityLogged","thread":th,"act":format!("step:{c}"),"tone":"step","kind":"kicad","summary":json!({"e":mid,"c":c,"p":prev_c,"g":"/p/.git","t":"/p","f":["M\tb.kicad_pcb"],"w":w}).to_string(),"at":at + 1}).to_string());
+                prev_c = c;
+                step_n += 1;
+            } else if i % 10 == 0 {
+                batch.push(json!({"$":"MessagePosted","thread":th,"msg":format!("a{i}"),"role":"assistant","text":format!("step reply {i} {pad}"),"at":at}).to_string());
+            } else {
+                batch.push(json!({"$":"ActivityLogged","thread":th,"act":format!("t{i}"),"tone":"tool","kind":"Bash","summary":format!("cd /p && echo {i} {pad}"),"at":at}).to_string());
+            }
+        }
+        push_events_batch(&store, &mut model, &batch);
+
+        // Compact most of the log into seekable zstd archive frames (64 KB frames, 512 KB segments, 256 KB hot tail).
+        let cfg = crate::store::CompactConfig {
+            trigger_bytes: 512 * 1024,
+            hot_target_bytes: 256 * 1024,
+            segment_bytes: 512 * 1024,
+            frame_bytes: 64 * 1024,
+            min_archive_bytes: 256 * 1024,
+        };
+        let rep = store.compact(&cfg).unwrap();
+        assert!(rep.compacted);
+
+        // Legacy (before): per-entry store.get + serde_json::Value + full bar_of_on.
+        store.reset_get_calls();
+        store.reset_get_many_calls();
+        let t0 = Instant::now();
+        let leg = legacy_bar(&store, &model, th, 0, "/p/b.kicad_pcb");
+        let legacy_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let legacy_gets = store.get_calls();
+
+        // Optimized cold (after): chunked store.get_many + lightweight typed serde + cache populate.
+        store.reset_get_calls();
+        store.reset_get_many_calls();
+        let t1 = Instant::now();
+        let opt_cold = optimized_bar(&store, &model, th, 0, "/p/b.kicad_pcb");
+        let cold_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let cold_gets = store.get_calls();
+        let cold_get_manys = store.get_many_calls();
+        assert_eq!(opt_cold, leg, "cold optimized output must match legacy");
+
+        // Optimized warm (0 new entries).
+        store.reset_get_calls();
+        store.reset_get_many_calls();
+        let t2 = Instant::now();
+        let opt_warm = optimized_bar(&store, &model, th, 0, "/p/b.kicad_pcb");
+        let warm_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        let warm_gets = store.get_calls();
+        let warm_get_manys = store.get_many_calls();
+        assert_eq!(opt_warm, leg, "warm optimized output must match legacy");
+
+        // Optimized incremental (+5 new entries including 1 new step).
+        for j in 0..4 {
+            push_event(&store, &mut model, &json!({"$":"ActivityLogged","thread":th,"act":format!("tail{j}"),"tone":"tool","kind":"Edit","summary":format!("edit {j}"),"at":1_800_000_000 + j}));
+        }
+        push_event(&store, &mut model, &json!({"$":"ActivityLogged","thread":th,"act":"step:c_tail","tone":"step","kind":"kicad","summary":json!({"e":"tail3","c":"c_tail","p":prev_c,"g":"/p/.git","t":"/p","f":["M\tb.kicad_pcb"],"w":""}).to_string(),"at":1_800_000_010}));
+        store.reset_get_calls();
+        store.reset_get_many_calls();
+        let t3 = Instant::now();
+        let opt_inc = optimized_bar(&store, &model, th, 0, "/p/b.kicad_pcb");
+        let inc_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        let inc_gets = store.get_calls();
+        let inc_get_manys = store.get_many_calls();
+        let leg_inc = legacy_bar(&store, &model, th, 0, "/p/b.kicad_pcb");
+        assert_eq!(opt_inc, leg_inc, "incremental optimized output must match legacy");
+
+        eprintln!(
+            "BENCH 45k entries (archived_segments={}, steps={}):\n  legacy:      {legacy_ms:.2} ms (store.get={legacy_gets})\n  opt cold:    {cold_ms:.2} ms (store.get={cold_gets}, get_many={cold_get_manys}, speedup={:.1}x)\n  opt warm:    {warm_ms:.4} ms (store.get={warm_gets}, get_many={warm_get_manys}, speedup={:.0}x)\n  opt +5 inc:  {inc_ms:.4} ms (store.get={inc_gets}, get_many={inc_get_manys}, speedup={:.0}x)",
+            rep.segments_written,
+            step_n,
+            legacy_ms / cold_ms,
+            legacy_ms / warm_ms.max(0.0001),
+            legacy_ms / inc_ms.max(0.0001),
+        );
+        assert_eq!(cold_gets, 0);
+        assert_eq!(warm_gets, 0);
+        assert_eq!(warm_get_manys, 0);
+        assert_eq!(inc_gets, 0);
+        assert_eq!(inc_get_manys, 1);
     }
 }
