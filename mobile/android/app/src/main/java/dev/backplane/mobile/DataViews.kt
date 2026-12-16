@@ -1532,7 +1532,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         DLine()
         if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
         review?.let { r -> ReviewBar(r, !reviewing) { if (!reviewing) { reviewing = true; scope.launch { try { review = DataClient.reviewSet(id, r.value) } catch (e: Exception) { notice = e.message ?: "" } finally { reviewing = false } } } } }
-        order?.let { OrderCard(it) }
+        order?.let { OrderCard(id, it) }
         if (!hintsDismissed) MentionPopup(field, id) { DataClient.setField(id, it, typed = false) }
         DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
         if (queue.isNotEmpty()) {
@@ -2674,30 +2674,37 @@ internal fun NoProviderBanner(onOpenAccounts: () -> Unit) {
 
 /** A buy thread's Order card: the steps, the hub's line, the total and what it covers about customs, and Buy now (the hub's link, opened in the browser). */
 @Composable
-private fun OrderCard(o: DataClient.Order) {
+private fun OrderCard(thread: String, o: DataClient.Order) {
+    var folded by remember(thread, o) { mutableStateOf(false) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).clip(dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).background(dcs.surfaceVariant).padding(10.dp).testTag("thread.order"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        DMono(if (o.name.isEmpty()) Msg.android_order_head else Msg.android_order_named(o.name), dcs.onSurface, 12, bold = true)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            o.steps.forEachIndexed { i, s ->
-                if (i > 0) DMono("›", dcs.outlineVariant, 11)
-                val sl = Tr.t(s.label); when (s.mark) { "done" -> DMono("✓ $sl", dcs.onSurfaceVariant, 11); "on" -> DMono(sl, dcs.primary, 11, bold = true); else -> DMono(sl, dcs.outlineVariant, 11) }
-            }
+        Row(Modifier.fillMaxWidth().clickable { folded = !folded }.padding(vertical = 6.dp).testTag("thread.order.fold"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (o.name.isEmpty()) Msg.android_order_head else Msg.android_order_named(o.name), Modifier.weight(1f), maxLines = 1, color = dcs.onSurface)
+            if (folded && o.total.isNotEmpty()) DMono(o.total, dcs.onSurface, 12, bold = true)
+            DMono(if (folded) Msg.gpui_c_term_expand else Msg.gpui_c_term_collapse, dcs.primary, 12)
         }
-        DMono(Tr.t(o.line), if (o.waiting) dcs.onSurfaceVariant else dcs.onSurface, 12, lines = 4) // the card's words wrap, as on iOS and in the window
-        if (o.total.isNotEmpty()) DMono(o.total, dcs.onSurface, 14, bold = true)
-        if (o.customs.isNotEmpty()) DMono(Tr.t(o.customs), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.customs"), lines = 4)
-        if (o.leadDays > 0) DMono(Msg.order_lead_days(o.leadDays), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.lead"))
-        if (o.estimateWarnings.isNotEmpty()) DMono(Msg.order_estimate_warnings(o.estimateWarnings), dwarn, 11, Modifier.testTag("thread.order.warnings"), lines = 4)
-        // every board's specs before Buy now (the hub's words: layers, finish in words, quantity, assembly)
-        o.specs.forEach { b ->
-            Column(Modifier.fillMaxWidth().testTag("thread.order.specs"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (b.name.isNotEmpty()) DMono(b.name, dcs.onSurface, 12, bold = true)
-                b.rows.forEach { (l, v) -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { DMono(Tr.t(l), dcs.onSurfaceVariant, 11, Modifier.width(120.dp), lines = 2); DMono(Tr.t(v), dcs.onSurface, 11, lines = 2) } }
+        if (!folded) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                o.steps.forEachIndexed { i, s ->
+                    if (i > 0) DMono("›", dcs.outlineVariant, 11)
+                    val sl = Tr.t(s.label); when (s.mark) { "done" -> DMono("✓ $sl", dcs.onSurfaceVariant, 11); "on" -> DMono(sl, dcs.primary, 11, bold = true); else -> DMono(sl, dcs.outlineVariant, 11) }
+                }
             }
-        }
-        if (o.pay.startsWith("https://") || o.pay.startsWith("http://")) DBtn(Tr.t(o.label.ifEmpty { "Buy now" }), true, modifier = Modifier.testTag("thread.order.pay")) {
-            runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(o.pay))) }
+            DMono(Tr.t(o.line), if (o.waiting) dcs.onSurfaceVariant else dcs.onSurface, 12, lines = 4) // the card's words wrap, as on iOS and in the window
+            if (o.total.isNotEmpty()) DMono(o.total, dcs.onSurface, 14, bold = true)
+            if (o.customs.isNotEmpty()) DMono(Tr.t(o.customs), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.customs"), lines = 4)
+            if (o.leadDays > 0) DMono(Msg.order_lead_days(o.leadDays), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.lead"))
+            if (o.estimateWarnings.isNotEmpty()) DMono(Msg.order_estimate_warnings(o.estimateWarnings), dwarn, 11, Modifier.testTag("thread.order.warnings"), lines = 4)
+            // every board's specs before Buy now (the hub's words: layers, finish in words, quantity, assembly)
+            o.specs.forEach { b ->
+                Column(Modifier.fillMaxWidth().testTag("thread.order.specs"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (b.name.isNotEmpty()) DMono(b.name, dcs.onSurface, 12, bold = true)
+                    b.rows.forEach { (l, v) -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { DMono(Tr.t(l), dcs.onSurfaceVariant, 11, Modifier.width(120.dp), lines = 2); DMono(Tr.t(v), dcs.onSurface, 11, lines = 2) } }
+                }
+            }
+            if (o.pay.startsWith("https://") || o.pay.startsWith("http://")) DBtn(Tr.t(o.label.ifEmpty { "Buy now" }), true, modifier = Modifier.testTag("thread.order.pay")) {
+                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(o.pay))) }
+            }
         }
     }
 }

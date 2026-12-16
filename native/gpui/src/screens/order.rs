@@ -13,6 +13,29 @@ pub type Spec = (String, Vec<(String, String)>);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card { pub name: String, pub steps: Vec<(String, String)>, pub line: String, pub waiting: bool, pub total: String, pub customs: String, pub pay: String, pub label: String, pub requote: bool, pub lead_days: u64, pub estimate_warnings: String, pub cancellable: bool, pub dismissable: bool, pub specs: Vec<Spec> }
 
+/// Local to this window and thread. Remember only a digest, never a checkout URL.
+/// A new question, quote or payment state opens the card again.
+#[derive(Default)]
+pub struct Folded(std::collections::HashMap<String, u64>);
+
+fn digest(order: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    order.hash(&mut h);
+    h.finish()
+}
+impl Folded {
+    pub fn contains(&self, thread: &str, order: &Value) -> bool {
+        self.0.get(thread).is_some_and(|v| *v == digest(order))
+    }
+    fn sync(&mut self, thread: &str, order: &Value) {
+        if !self.contains(thread, order) { self.0.remove(thread); }
+    }
+    fn toggle(&mut self, thread: &str, key: u64) {
+        if self.0.remove(thread) != Some(key) { self.0.insert(thread.to_owned(), key); }
+    }
+}
+
 /// The notes box of the card on screen: which thread it is for, what the hub said when it did not take them, and whether Buy now waits on it.
 #[derive(Default)]
 pub struct Notes { pub thread: String, pub input: Option<Entity<Composer>>, pub error: String, pub busy: bool }
@@ -44,6 +67,7 @@ pub fn pay_request(thread: &str, notes: &str) -> Option<Result<Value, ()>> {
 }
 /// The box for the card's thread, made when a payable card shows and new for another thread (its text is that quote's only).
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    this.screens.folded_orders.sync(&this.selected, &this.data["thread"]["order"]);
     let pays = parse(&this.data["thread"]["order"]).is_some_and(|c| payable(&c));
     if !pays { if this.screens.order_notes.thread != this.selected { this.screens.order_notes = Notes::default(); } return }
     if this.screens.order_notes.thread == this.selected && this.screens.order_notes.input.is_some() { return }
@@ -131,7 +155,7 @@ pub fn bom_readiness_banner(bom: &Value) -> Option<(&'static str, String)> {
     Some(("ok", format!("✓ {total} {} ({detail})", trs("BOM lines in fab stock")))) // i18n-ok: formatted with trs label
 }
 
-pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value, notes: &Notes) -> Option<AnyElement> {
+pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value, notes: &Notes, folded: bool) -> Option<AnyElement> {
     let card = parse(order)?;
     let c = |n: &str| theme::color(light, n);
     let steps = div().flex().flex_wrap().gap_1().items_center().children(card.steps.iter().enumerate().map(|(i, (label, mark))| {
@@ -142,6 +166,18 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value
     }).collect::<Vec<_>>());
     let mut head = div().flex().items_center().justify_between().gap_2()
         .child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).child(if card.name.is_empty() { trs("Order") } else { tf("gpui.order.named", &[("name", card.name.as_str().into())]) }));
+    let key = digest(order);
+    let toggle = div().id("order-fold").cursor_pointer().px_2().py_1().text_size(crate::scale::tpx(12.)).text_color(c("accent"))
+        .hover(|s| s.bg(c("raise")))
+        .child(if folded { trs("Expand") } else { trs("Collapse") })
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.screens.folded_orders.toggle(&this.selected, key);
+            cx.notify();
+        }));
+    if folded {
+        return Some(head.px_3().py_1().bg(c("panel")).child(card.total).child(toggle).into_any_element())
+    }
+    head = head.child(toggle);
     if card.cancellable || card.dismissable {
         let lbl = if card.cancellable { trs("Cancel") } else { trs("Dismiss") };
         /* i18n-ok: a ui: id is what drivers press */ head = head.child(crate::ui::with_rect(div().id("order-cancel"), || "ui:Cancel order".to_string())
@@ -154,8 +190,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value
                 cx.notify();
             })));
     }
-    let mut col = div().id("order-card").flex().flex_col().gap_2().p_3().bg(c("panel")).border_1().border_color(c("line"))
-        .child(head)
+    let mut col = div().id("order-body").max_h(px(260.)).overflow_y_scroll().flex().flex_col().gap_2()
         .child(steps)
         .child(div().text_size(crate::scale::tpx(12.)).text_color(if card.waiting { c("dim") } else { c("text") }).child(trs(&card.line)));
     if let Some((tone, text)) = bom_readiness_banner(bom) {
@@ -196,7 +231,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value
             .bg(c("accent")).text_color(c("on-accent")).border_1().border_color(c("accent")).child(tf("gpui.order.requote", &[]))
             .on_click(cx.listener(move |this, _, _, cx| { let r = requote_request(&this.selected); let _ = this.tx.try_send(crate::hub::Command::Ask("turn.start".into(), r, REQUOTE_TAG)); cx.notify(); }))));
     }
-    Some(col.into_any_element())
+    Some(div().id("order-card").flex().flex_col().gap_2().p_3().bg(c("panel")).border_1().border_color(c("line"))
+        .child(head).child(col).into_any_element())
 }
 
 #[cfg(test)]
@@ -208,6 +244,20 @@ mod tests {
         let c = parse(&v).unwrap(); assert!(c.requote && !payable(&c), "no Buy now beside Re-quote");
         let r = requote_request("hub|t_9"); assert_eq!(r["thread"], "t_9"); assert_eq!(r["mode"], "steer"); assert!(r["text"].as_str().unwrap().contains("new quote"));
         assert!(!parse(&serde_json::json!({"name":"b"})).unwrap().requote);
+    }
+    #[test] fn folding_is_local_and_a_changed_card_reopens() {
+        let quote = serde_json::json!({"pay":"https://example.com/quote/1","total":"$5"});
+        let mut folded = Folded::default();
+        folded.toggle("a", digest(&quote));
+        folded.sync("a", &quote);
+        assert!(folded.contains("a", &quote) && !folded.contains("b", &quote));
+        let next = serde_json::json!({"pay":"https://example.com/quote/2","total":"$5"});
+        assert!(!folded.contains("a", &next));
+        folded.sync("a", &next);
+        assert!(!folded.contains("a", &quote));
+        folded.toggle("a", digest(&quote));
+        folded.toggle("a", digest(&quote));
+        assert!(!folded.contains("a", &quote));
     }
     #[test] fn a_thread_without_an_order_has_no_card() { assert_eq!(parse(&Value::Null), None); }
     #[test] fn the_specs_are_the_hubs_and_notes_go_only_when_written() {
