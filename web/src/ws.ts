@@ -276,7 +276,7 @@ export class HubClient {
           let raw: Uint8Array;
           try {
             const b = new Uint8Array(ev.data);
-            raw = this.replies ? this.replies.reply(b, x => this.inflater!.feed(x)) : this.inflater.feed(b);
+            raw = this.replies ? this.replies.reply(b, (x, max) => this.inflater!.feed(x, max)) : this.inflater.feed(b);
           } catch {
             // Broken deflate stream: close and reconnect.
             ws.close();

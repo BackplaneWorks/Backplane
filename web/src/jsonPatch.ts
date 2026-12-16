@@ -38,7 +38,7 @@ export class JsonPatch {
     this.remember(raw);
     return bytes;
   }
-  reply(b: Uint8Array, inflate: (bytes: Uint8Array) => Uint8Array): Uint8Array {
+  reply(b: Uint8Array, inflate: (bytes: Uint8Array, maxBytes?: number) => Uint8Array): Uint8Array {
     // At a sync-flush boundary 111 is a reserved DEFLATE block type.
     if (b[0] !== 7) return inflate(b);
     if (b.length < 2) throw new Error("patch");
@@ -48,7 +48,7 @@ export class JsonPatch {
       return raw;
     }
     if (b[1] === 3) {
-      const edits = inflate(b.subarray(2));
+      const edits = inflate(b.subarray(2), 512);
       if (!edits.length || edits.length > 512) throw new Error("patch size");
       b = new Uint8Array(edits.length+1);
       b.set(edits, 1);

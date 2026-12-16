@@ -17,12 +17,12 @@ markers before reporting a result. Only display values are rounded.
 | idle | 166718 | 1833 | 98.9005% | 90.9536× | pass |
 | active | 189195 | 11054 | 94.1574% | 17.1155× | pass |
 | reads | 43924 | 3632 | 91.7312% | 12.0936× | pass |
-| transfer | 217143 | 42822 | 80.2794% | 5.0708× | below 10× (cold data) |
+| transfer | 217143 | 44299 | 79.5992% | 4.9018× | below 10× (cold data) |
 | clients | 10028 | 4589 | 54.2381% | 2.1852× | below 10× (cold data) |
 | http | 11128 | 958 | 91.3911% | 11.6159× | pass |
 | desktop | 71055 | 1788 | 97.4836% | 39.7399× | pass |
-| five peers | 647123 | 61989 | 90.4208% | 10.4393× | pass |
-| all eight | 739334 | 69324 | 90.6235% | 10.6649× | pass |
+| five peers | 647123 | 63466 | 90.1926% | 10.1964× | pass |
+| all eight | 739334 | 70801 | 90.4237% | 10.4424× | pass |
 
 | Workload | B₀ frames / HTTP / WS headers / WS payload | B₁ same units |
 | --- | --- | --- |
@@ -30,7 +30,7 @@ markers before reporting a result. Only display values are rounded.
 | idle | 544 / 2530 / 2984 / 161204 | 156 / 0 / 624 / 1209 |
 | active | 2624 / 0 / 6400 / 182795 | 832 / 0 / 2440 / 8614 |
 | reads | 144 / 0 / 816 / 43108 | 144 / 0 / 582 / 3050 |
-| transfer | 20 / 457 / 100 / 216586 | 20 / 457 / 94 / 42271 |
+| transfer | 20 / 457 / 100 / 216586 | 20 / 457 / 94 / 43748 |
 | clients | 69 / 0 / 274 / 9754 | 69 / 0 / 274 / 4315 |
 | http | 0 / 11128 / 0 / 0 | 0 / 958 / 0 / 0 |
 | desktop | 120 / 0 / 960 / 70095 | 120 / 0 / 722 / 1066 |
@@ -51,11 +51,27 @@ Reference codecs are empirical comparisons. Neither proves an entropy lower boun
 | idle | 166718 | 1833 | 98.9005% | 90.9536× | pass |
 | active | 189195 | 11054 | 94.1574% | 17.1155× | pass |
 | reads | 43924 | 3632 | 91.7312% | 12.0936× | pass |
-| transfer | 179103 | 4782 | 97.3300% | 37.4536× | pass |
+| transfer | 179103 | 6259 | 96.5054% | 28.6153× | pass |
 | clients | 5944 | 505 | 91.5040% | 11.7703× | pass |
 | http | 11128 | 958 | 91.3911% | 11.6159× | pass |
 | desktop | 71055 | 1788 | 97.4836% | 39.7399× | pass |
-| total | 697210 | 27200 | 96.0987% | 25.6327× | pass |
+| total | 697210 | 28677 | 95.8869% | 24.3125× | pass |
+
+### Table 2 supplement — No credit against other client traffic
+
+| Workload | B₀ | B₁ | Reduction | Factor | 10× |
+| --- | ---: | ---: | ---: | ---: | --- |
+| view replies (wire) | 4421 | 3312 | 25.0848% | 1.3348× | below 10× |
+| browser JSON (wire) | 5607 | 1277 | 77.2249% | 4.3908× | below 10× |
+| view replies (raw JSON comparison) | 42890 | 3312 | 92.2779% | 12.9499× | pass |
+| browser (raw JSON comparison) | 134419 | 1277 | 99.0500% | 105.2616× | pass |
+| clients (equal capped deduction) | 6716 | 1277 | 80.9857% | 5.2592× | below 10× |
+| total (equal capped deduction) | 697982 | 29449 | 95.7808% | 23.7014× | pass |
+| clients (independent clamp) | 5944 | 1277 | 78.5162% | 4.6547× | below 10× |
+| total (independent clamp) | 697210 | 29449 | 95.7762% | 23.6752× | pass |
+
+Equal deductions use 3312 B on each side. Independent clamping uses max(0, view bytes − 4084) on each side. Browser bytes are counted in full.
+The optimized view stream beats the xz reference by 772 B. The 32 masked requests require at least 192 B of headers.
 
 ### Table 3 — Diverse traffic and warm edit
 
@@ -68,6 +84,11 @@ Reference codecs are empirical comparisons. Neither proves an entropy lower boun
 
 The first three diverse replays contain new prose. The warm edit has a known base.
 All four use complete frame sizes with no reference deductions.
+
+Committed event JSON in raw / LZMA-9 bytes for cold_diverse 320560 / 61840 and active_diverse 42112 / 7560.
+
+The separate idle_3600 replay measures 1001583 → 10102 B (98.9914%, 99.1470×).
+Frames / HTTP / WS headers / WS payload are 3264 / 15180 / 17904 / 968499 → 988 / 0 / 3956 / 6146.
 
 | Activity | B₀ frames / headers / payload | B₁ same units |
 | --- | --- | --- |
@@ -96,7 +117,7 @@ active_diverse streaming pass 2 incl tool events 44646
 active_diverse streaming pass 3 incl tool events 45169
 Optimized
 stage board including RPCs 30976 bytes
-stage PNG including RPCs 10188 bytes
+stage PNG including RPCs 11665 bytes
 board readback 359 bytes
 reconnect and catch-up 1299 bytes
 raw client requests 1718, replies 132701
@@ -107,7 +128,7 @@ active_diverse streaming pass 2 incl tool events 6340
 active_diverse streaming pass 3 incl tool events 6533
 ```
 
-Aggregate headroom 4609 B, peer headroom 2723 B
+Aggregate headroom 3132 B, peer headroom 1246 B
 
 ### Interpreting the residuals
 
@@ -129,6 +150,14 @@ that credit. The actual browser requests and replies cost 1,277 bytes
 together, down from 5,607 (77.2249%). The uplink alone fell from 1,910
 to 431 bytes. At one request per masked frame, even 32 empty requests
 cost 32 × 6 = 192 bytes of framing, above a 191-byte 10× budget.
+
+The supplement removes the 772-byte credit in two ways. Deducting
+min(4,084, 4,421, 3,312) = 3,312 on both sides leaves 1,109 → 0 bytes
+for views and 6,716 → 1,277 bytes for clients. Applying max(0, B − 4,084)
+to each view subtotal independently leaves 337 → 0 for views and
+5,944 → 1,277 for clients. The transfer inputs exceed their respective
+reference sizes in both passes. Neither client diagnostic changes the
+original Table 2 gate.
 
 The frozen active and reads rows pass the 10× test but exceed the narrower
 5,000 and 2,000 byte goals. Active spends 2,440 bytes on WebSocket framing.
@@ -152,8 +181,11 @@ then checks and stages a twenty-line metadata edit, repeats that upload and
 reads it back. Both sides count the same preflight calls. The baseline
 sends the edited bytes in full. These four samples never enter Table 1.
 New prose has no agreed prior copy in the diverse cold and streaming
-cases. No comparable cold-reference credit is assigned to these runs.
-In the edited transfer both hubs already have the exact original file.
+cases. The diverse references concatenate compact UTF-8 JSON for each
+committed event once in feed order. They exclude live previews, ACKs
+and transport envelopes. The Python harness compresses each such stream
+with xz preset 9. No reference credit is assigned to Table 3. In the
+edited transfer both hubs already have the exact original file.
 
 ## Scope
 
@@ -230,11 +262,18 @@ desktop up=1 with upv=2 and an exact vocabulary identifier and in-band JSON patc
 The idle trace starts with successfully acknowledged application state in
 both directions. Neither compressor nor byte dictionary is primed. The
 production Poll and Plan decisions are evaluated at their due times.
+A separate one-hour diagnostic repeats the same decisions on a new trace,
+including four project and mesh refreshes at 900-second intervals.
+Address checks run on discovery passes every 120 seconds. A 900-second
+expiry first triggers renewal at 960 seconds, then at 1,920 and 2,880.
+This diagnostic checks 50 × B₁ < B₀ separately from the frozen sums.
+
 A new socket has no acknowledgements. A later poll or invalidation
 supersedes an in-flight reply. A failed or changed exchange remains due.
 
 - A verified live socket supplies a nonempty version only for its exact
-  discovery URL. Unknown versions and disconnected candidates use HTTP.
+  discovery URL. The version is initialized before publishing negotiation
+  with release ordering. Unknown versions and disconnected candidates use HTTP.
 - Settings writes still push. Unchanged state is checked at ten minutes
   by SHA-256. A mismatch requires the full merge. Uber operations wake the
   sync task. Matching uid, machine id and version vector with no pending
@@ -287,10 +326,12 @@ five-byte marker ff 42 50 52 31, transformed length in unsigned LEB128
 and the zlib stream. The HTTP decoder enforces 1 MiB before inflation and
 during row expansion. Without an offer the original JSON travels unchanged.
 
-Raw uploads and negotiated binary replies use best compression for large
-payloads. Canonical UUIDs in UTF-8 files may travel as 16-byte literals
-outside the compressed text. The reversible placeholder ff cannot occur
-in UTF-8. For warm edits, stage.delta copies runs from a verified base
+Recognized compressed upload formats such as PNG, JPEG, ZIP and MP4
+bypass the peer packer. Other large uploads and negotiated binary replies
+use best compression. Canonical UUIDs in UTF-8 files may travel as 16-byte
+literals outside the compressed text. A successful UUID transform skips
+the second compression pass over the original file. The reversible
+placeholder ff cannot occur in UTF-8. For warm edits, stage.delta copies runs from a verified base
 on the same owner link or inserts literal bytes. The owner bounds both
 the output and offsets, verifies the final SHA and stages the reconstructed
 bytes. Missing bases and failures fall back to a normal upload. Completion
@@ -322,6 +363,47 @@ connections and inject bad references, gaps and truncation. The data/1
 socket tests reconnect with and without the browser opt-in. Mobile devices
 and a deployed Enterprise relay were outside this test run.
 
+### Iteration 3 checks
+
+Both CBOR readers exercise the legacy and view namespaces, including
+indices 64 and 256 and the unused ranges in between. The view socket
+checks a real view.changed push after each greeting. A second greeting
+cannot change the dictionary or reset the negotiated stream.
+
+Rust and Bun share `test/fixtures/json_patch.json`. The Rust test reproduces
+each reply byte with the production deflater and restores browser requests.
+Bun reproduces the requests and decodes each Rust reply with RawInflater
+on a nonzero byte offset. The fixture includes literal, sparse and linear
+blocks, all three compressed script modes, a 262,157-byte request sent
+as plain text and its successor. An intentionally invalid 513-byte script
+is rejected by the inflater at its 512-byte limit.
+
+The iteration 3 checks used the worktree's own `scripts/cargo-q` directly
+with local scheduling. A restart interrupted the initial host run in the
+queue and the Windows run while waiting for GPUI. Neither process left
+a final exit code. The table records the completed replacements. The
+two-log invocation used temporary replay output. The no-argument command
+regenerates all three tables from a clean worktree.
+
+| Command | Exit | Result |
+| --- | ---: | --- |
+| `cd native/gpui && ../../scripts/cargo-q test --offline --bin backplane-gpui wire:: -- --nocapture` | 0 | 9 passed, 0 ignored |
+| `cd native/host && ../../scripts/cargo-q test --offline --bin backplane-hub -- wire_budget peerpack view_uplink json_patch negotiated_indices --nocapture` | 0 | 20 passed during vector generation |
+| `python3 scripts/wire-budget.py .backplane/wire3/host_probe.log .backplane/wire3/gpwire.log` | 0 | Identical tables to the full replay |
+| `cd web && bun build.ts` | 0 | Bundle regenerated |
+| `cd web && bun test` | 0 | 395 passed |
+| `cd web && bunx --package typescript@7.0.2 tsc --noEmit -p .` | 0 | Type check passed |
+| `cd web && bun build.ts --check` | 0 | Bundle current |
+| `bash scripts/i18n-gate.sh` | 0 | 6,384 keys |
+| `cd native/host && ../../scripts/cargo-q test --offline -- --test-threads=6` | 0 | 5,820 passed, 61 ignored |
+| `cd native/gpui && ../../scripts/cargo-q test --offline` | 0 | 1,512 passed, 9 ignored |
+| `scripts/windows-check.sh all` | 0 | Linux cross-check |
+| `python3 scripts/wire-budget.py` | 0 | All required gates passed |
+| `git diff --cached --check` | 0 | Clean |
+| `git diff 0391ecf8c8 --check` | 0 | Clean |
+
+### Iteration 2 ledger
+
 The ledger records exit codes in run order for each command in iteration 2.
 Paths are relative to the worktree root. Builds used local slots with
 `BP_NO_BOAT=1`. For queued jobs a blocking flock on the shared cargo-q slot
@@ -350,7 +432,7 @@ The initial Rust compile failed on a borrow lifetime in the stream reader.
 The web type check required an ArrayBuffer-backed request and a test in
 the test directory. Regenerating the bundle updated the stale manifest.
 
-The final host run passed 5,817 tests across 14 test reports with 61
+The iteration 2 host run passed 5,817 tests across 14 test reports with 61
 ignored. GPUI passed 1,510 with 9 ignored. Bun passed 393. The i18n check
 covered 6,384 keys. The Windows check compiled all targets on Linux.
 Both full budget runs produced identical rows in all three tables.

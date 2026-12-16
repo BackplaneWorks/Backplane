@@ -8,12 +8,26 @@ mod uplink;
 
 /// The hub must explicitly select the uplink in the uncompressed greeting.
 /// A new socket always starts uncompressed, even after switching hubs.
-pub struct Requests<S> { socket: S, z: Option<uplink::Encoder> }
-impl<S> Requests<S> where S: futures_util::Sink<tokio_tungstenite::tungstenite::Message, Error=tokio_tungstenite::tungstenite::Error> + Unpin {
-    pub fn new(socket:S)->Self { Self{socket,z:None} }
-    pub fn negotiate(&mut self, greeting:&Value) {
-        self.z = (greeting["up"] == 1 && greeting["upv"] == 2 && greeting["dict"] == view_keys::version()).then(uplink::Encoder::default);
+pub struct Requests<S> {
+    socket: S,
+    greeted: bool,
+    z: Option<uplink::Encoder>,
+}
+impl<S> Requests<S> {
+    pub fn new(socket: S) -> Self { Self { socket, greeted: false, z: None } }
+    pub fn extended(&self) -> bool { self.z.is_some() }
+
+    /// Return true only once, even on a legacy socket. A duplicate greeting
+    /// must not reset the request sequence or the reply inflater.
+    pub fn negotiate(&mut self, greeting: &Value) -> bool {
+        if self.greeted { return false }
+        self.greeted = true;
+        self.z = (greeting["up"] == 1 && greeting["upv"] == 2
+            && greeting["dict"] == view_keys::version()).then(uplink::Encoder::default);
+        true
     }
+}
+impl<S> Requests<S> where S: futures_util::Sink<tokio_tungstenite::tungstenite::Message, Error=tokio_tungstenite::tungstenite::Error> + Unpin {
     pub async fn send(&mut self, mut m:tokio_tungstenite::tungstenite::Message) -> Result<()> {
         use futures_util::SinkExt;
         use tokio_tungstenite::tungstenite::Message;
@@ -32,8 +46,17 @@ fn uplink_value(b:&[u8])->Option<Value>{decode(b).ok()}
 /// It was 50 000, and a long thread's view (Nov 16: the Thalassa thread, under 512 KiB) went over it: the window dropped the connection and reconnected forever.
 pub const NODE_BUDGET: usize = MAX_FRAME + 1;
 pub fn decode(bytes: &[u8]) -> Result<Value> {
+    decode_with(bytes, view_keys::Dictionary::Legacy)
+}
+
+/// Use only for responses after the socket accepts the v2 view dictionary.
+pub fn decode_view(bytes: &[u8]) -> Result<Value> {
+    decode_with(bytes, view_keys::Dictionary::View)
+}
+
+fn decode_with(bytes: &[u8], dictionary: view_keys::Dictionary) -> Result<Value> {
     /* i18n-ok: decoder errors, logged */ ensure!(bytes.len() <= MAX_FRAME, "hub frame exceeds 16 MiB");
-    struct Reader<'a> { bytes: &'a [u8], at: usize, nodes: usize }
+    struct Reader<'a> { bytes: &'a [u8], at: usize, nodes: usize, dictionary: view_keys::Dictionary }
     impl Reader<'_> {
         /* i18n-ok: decoder errors, logged */ fn byte(&mut self) -> Result<u8> { let b = *self.bytes.get(self.at).ok_or_else(|| anyhow::anyhow!("truncated CBOR"))?; self.at += 1; Ok(b) }
         /* i18n-ok: decoder errors, logged */ fn arg(&mut self, ai:u8) -> Result<usize> { Ok(match ai {0..=23=>ai as usize,24=>self.byte()? as usize,25=>(self.byte()? as usize)<<8|self.byte()? as usize,26=>{let mut n=0;for _ in 0..4 {n=(n<<8)|self.byte()? as usize;}n},_=>bail!("unsupported CBOR width")}) }
@@ -41,18 +64,18 @@ pub fn decode(bytes: &[u8]) -> Result<Value> {
             /* i18n-ok: decoder errors, logged */ self.nodes+=1;ensure!(depth<64 && self.nodes<=NODE_BUDGET,"CBOR nesting/node budget");
             let h=self.byte()?;let major=h>>5;let ai=h&31;
             /* i18n-ok: decoder errors, logged */ if major==7 {return Ok(match ai {20=>Value::Bool(false),21=>Value::Bool(true),22=>Value::Null,_=>bail!("unsupported CBOR scalar")});}
-            /* i18n-ok: decoder errors, logged */ if major==6 {ensure!(ai==6||ai==7,"unknown CBOR tag");let v=self.item(depth+1)?;return match ai {6=>Ok(Value::String({let n=v.as_u64().ok_or_else(||anyhow::anyhow!("invalid word"))? as usize; WORDS.get(n).copied().or_else(||view_keys::word(n))}.ok_or_else(||anyhow::anyhow!("unknown word"))?.to_string())),7=>Ok(Value::Number(v.as_str().ok_or_else(||anyhow::anyhow!("invalid number"))?.parse::<Number>()?)),_=>unreachable!()};}
+            /* i18n-ok: decoder errors, logged */ if major==6 {ensure!(ai==6||ai==7,"unknown CBOR tag");let v=self.item(depth+1)?;return match ai {6=>Ok(Value::String({let n=v.as_u64().ok_or_else(||anyhow::anyhow!("invalid word"))? as usize; self.dictionary.word(n)}.ok_or_else(||anyhow::anyhow!("unknown word"))?.to_string())),7=>Ok(Value::Number(v.as_str().ok_or_else(||anyhow::anyhow!("invalid number"))?.parse::<Number>()?)),_=>unreachable!()};}
             /* i18n-ok: decoder errors, logged */ let n=self.arg(ai)?;ensure!(major < 3 || n<=MAX_FRAME,"CBOR item budget");
             Ok(match major {
                 0=>Value::from(n as u64),1=>Value::from(-1-(n as i64)),
                 /* i18n-ok: decoder errors, logged */ 3=>{let end=self.at.checked_add(n).ok_or_else(||anyhow::anyhow!("length overflow"))?;let text=std::str::from_utf8(self.bytes.get(self.at..end).ok_or_else(||anyhow::anyhow!("truncated text"))?)?;self.at=end;Value::String(text.to_string())},
                 4=>{let mut a=Vec::new();for _ in 0..n {a.push(self.item(depth+1)?);}Value::Array(a)},
-                /* i18n-ok: decoder errors, logged */ 5=>{let mut o=Map::new();for _ in 0..n {let k=self.item(depth+1)?;let k=match k {Value::String(s)=>s,Value::Number(i)=>{let n=i.as_u64().ok_or_else(||anyhow::anyhow!("invalid key"))? as usize; KEYS.get(n).or_else(||view_keys::lookup(n))}.ok_or_else(||anyhow::anyhow!("unknown key"))?.to_string(),_=>bail!("invalid map key")};let v=self.item(depth+1)?;o.insert(k,v);}Value::Object(o)},
+                /* i18n-ok: decoder errors, logged */ 5=>{let mut o=Map::new();for _ in 0..n {let k=self.item(depth+1)?;let k=match k {Value::String(s)=>s,Value::Number(i)=>{let n=i.as_u64().ok_or_else(||anyhow::anyhow!("invalid key"))? as usize; self.dictionary.key(n)}.ok_or_else(||anyhow::anyhow!("unknown key"))?.to_string(),_=>bail!("invalid map key")};let v=self.item(depth+1)?;o.insert(k,v);}Value::Object(o)},
                 /* i18n-ok: decoder errors, logged */ _=>bail!("unsupported CBOR major type")
             })
         }
     }
-    /* i18n-ok: decoder errors, logged */ let mut r=Reader{bytes,at:0,nodes:0};let value=r.item(0)?;ensure!(r.at==bytes.len(),"trailing CBOR");Ok(value)
+    /* i18n-ok: decoder errors, logged */ let mut r=Reader{bytes,at:0,nodes:0,dictionary};let value=r.item(0)?;ensure!(r.at==bytes.len(),"trailing CBOR");Ok(value)
 }
 /// Maximum decompressed frame size for `?view=1&z=deflate` (matches the plot cap; `decode` still enforces `MAX_FRAME` for CBOR).
 pub const MAX_INFLATED: usize = 32 << 20;
@@ -146,11 +169,27 @@ mod request_budget {
     }
 
     #[test]
+    fn only_the_first_greeting_can_select_the_dictionary() {
+        let offer = json!({"up":1,"upv":2,"dict":view_keys::version()});
+        for legacy in [json!({}), json!({"up":1}), json!({"up":1,"upv":2,"dict":"old"})] {
+            let mut plain = Requests::new(());
+            assert!(plain.negotiate(&legacy));
+            assert!(!plain.negotiate(&offer));
+            assert!(!plain.extended());
+            let mut extended = Requests::new(());
+            assert!(!extended.extended());
+            assert!(extended.negotiate(&offer));
+            assert!(!extended.negotiate(&legacy));
+            assert!(extended.extended());
+        }
+    }
+
+    #[test]
     fn extended_view_keys_and_catalog_words(){
         let first=view_keys::START as u8;
         let word=view_keys::words().len()-1;
         let index=(view_keys::WORD_START+word) as u16;
-        let result=decode(&[0xa1,24,first,198,25,(index>>8) as u8,index as u8]).unwrap();
+        let result=decode_view(&[0xa1,24,first,198,25,(index>>8) as u8,index as u8]).unwrap();
         assert_eq!(result[view_keys::KEYS[0]],view_keys::words()[word]);
         assert_eq!(view_keys::version().len(),32);
     }

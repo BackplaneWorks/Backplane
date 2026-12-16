@@ -358,12 +358,27 @@ async fn clients_own_turn_start_notifies_view_immediately_without_change_gap() {
 
 #[tokio::test]
 async fn view_uplink_is_opt_in_and_restarts_on_each_connection() {
-    let (_hub,port) = test_hub("view-uplink", FIXTURE).await;
+    let (hub,port) = test_hub("view-uplink", FIXTURE).await;
     for want in [true, false, true] {
         let param = if want { format!("&up=1&upv=2&dict={}",cbor::view_keys::version()) } else { "&up=1&upv=2&dict=old".to_owned() };
         let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&token=tok{param}")).await.unwrap();
         let greeting = ws.next().await.unwrap().unwrap().into_data();
         assert_eq!(cbor::decode(&greeting).unwrap()["up"] == 1, want);
+        let read = if want { cbor::decode_view } else { cbor::decode };
+        let expected = json!({"t":"view.changed","viewRevision":7,"value":"viewRevision"});
+        hub.push_all(&expected);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let bytes = ws.next().await.unwrap().unwrap().into_data();
+                let value = read(&bytes).unwrap();
+                if value["t"] == "view.changed" {
+                    assert_eq!(value, expected);
+                    let encoded = if want { cbor::encode_view(&expected) } else { cbor::encode(&expected) };
+                    assert_eq!(bytes, encoded);
+                    break;
+                }
+            }
+        }).await.unwrap();
         let mut tx = uplink::Encoder::default();
         for id in 1..=3 {
             let raw = cbor::encode(&json!({"id":id,"m":"test.invalid","p":{"pad":"test".repeat(100)}}));
@@ -372,7 +387,7 @@ async fn view_uplink_is_opt_in_and_restarts_on_each_connection() {
             tokio::time::timeout(Duration::from_secs(5),async {
                 loop {
                     let b = ws.next().await.unwrap().unwrap().into_data();
-                    let v = cbor::decode(&b).unwrap();
+                    let v = read(&b).unwrap();
                     if v["t"] == "reply" { assert_eq!(v["id"],id); break }
                 }
             }).await.unwrap();
@@ -484,8 +499,11 @@ async fn json_patch_needs_a_client_offer_and_restarts_empty() {
         let mut rx = json_patch::History::default();
         let mut stream = flate2::Decompress::new(false);
         for id in 1..=5 {
-            let req = json!({"id":id,"m":"projects.list","p":{}}).to_string();
-            let m = if opt {
+            // The browser leaves oversized requests as text. Its next
+            // compact request must still refer to the pre-bypass history.
+            let p = if opt && id == 3 { json!({"pad":"x".repeat(256 << 10)}) } else { json!({}) };
+            let req = json!({"id":id,"m":"projects.list","p":p}).to_string();
+            let m = if opt && req.len() <= 256 << 10 {
                 Message::Binary(tx.request(req.as_bytes()))
             } else {
                 Message::Text(req)
