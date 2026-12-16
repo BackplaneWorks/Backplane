@@ -1,6 +1,6 @@
 # Seeds for gpui-copy-rows (run inside gpui-f-rows.py, before the hub starts): what each chat surface says, written as an agent would.
 INLINE = 'sudo apt-get install -y rootlesskit slirp4netns'
-def reply(marker): return ('One thing needs you: please run `%s` first. Commit `3552c7cfd` has the fix.\n\n```bash\necho zq > %s\n```\n\nThen tell me.' % (INLINE, marker))
+def reply(marker): return ('One thing needs you: please run `%s` first. Commit `3552c7cfd` has the fix.\n\n```bash\necho zq > %s\n```\n\nThen press `Ctrl+R` to reload.' % (INLINE, marker))
 seed += [{'$': 'ThreadCreated', 'id': 't5', 'project': 'p1', 'title': 'Needs a package', 'env': 'local', 'branch': '', 'worktree': '', 'provider': 'claude', 'model': '', 'at': now + 6},
          {'$': 'ThreadPinned', 'id': 't5', 'pinned': True, 'at': now + 6},
          {'$': 'MessagePosted', 'thread': 't5', 'msg': 'cp0', 'role': 'user', 'text': 'zqshort can you speed up the builds?', 'at': now + 6},

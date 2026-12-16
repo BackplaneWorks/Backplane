@@ -1319,12 +1319,12 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-path-wrap.is-copied .bp-md-path {
   text-decoration-color: var(--accent);
 }
+/* Reserve the icon's space even when hidden. A wrapped span has no safe
+   floating edge, since both neighboring lines can contain text or links. */
 .bp-inline-copy {
-  position: absolute;
-  bottom: 100%;
-  right: 0;
-  z-index: 5;
   display: inline-flex;
+  vertical-align: middle;
+  margin-inline-start: 2px;
   align-items: center;
   justify-content: center;
   width: 18px;
@@ -1359,6 +1359,7 @@ button.bp-proj-quick:hover { color: var(--accent); }
 html.light .bp-code-block { background: var(--panel); }
 .bp-code-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   padding: 3px 8px;
@@ -1370,9 +1371,6 @@ html.light .bp-code-block { background: var(--panel); }
 .bp-code-copy { user-select: none; }
 /* Run in terminal (copyable.rs run_button): on a command block, words beside Copy; on an inline command, an icon beside its copy icon */
 .bp-code-run { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; margin-right: 6px; user-select: none; }
-/* an inline command's copy + run pair overlays the span's own right end, 2px apart, so the words after it stay readable */
-.bp-code-wrap.bp-code-cmd .bp-inline-copy { left: auto; right: 0; margin-left: 0; }
-.bp-code-wrap.bp-code-cmd .bp-inline-copy.bp-inline-run { right: 20px; }
 .bp-code-inline.bp-code-plain { cursor: text; }
 .bp-code-block pre { margin: 0; padding: 10px; overflow-x: auto; font-family: var(--mono); font-size: 12px; }
 
