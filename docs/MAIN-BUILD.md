@@ -17,6 +17,7 @@ From your own worktree: `scripts/land.sh`. It fetches, rebases onto `origin/main
 - Per new tip: the tests of both crates (minus `scripts/gate-skip.txt`), then builds of `backplane-hub` and `backplane-gpui`, then `dev-cut.sh`. A red test or a failed compile publishes nothing, marks that tip bad and leaves the bar red with the reason until a newer tip lands. So a bad merge never reaches the app, and the next merge fixes it.
 - Coalesces, never drops: a merge while a build runs lets that build finish and publish (if it passed), then the newest tip is built.
 - Waits (bar red) when under 20 GB is free (`MAIN_MIN_FREE_GB`), after trying `scripts/worktree-gc.sh --apply`. Takes one build slot like every `dev-build.sh` and `scripts/cargo-q` (`scripts/lib-buildslot.sh`), `-j` from free memory, at low priority; compiled dependencies come from `sccache`.
+- When the builder runs on a two-slot desktop, it gets first use of the last slot. Other lanes share the first slot and eligible overflow can go straight to Boat. An explicit `BUILD_SLOTS` keeps the original shared pool. `BQ_OFFLOAD_AFTER` sets the wait before offload and `BP_NO_BOAT=1` keeps work local. Existing builds retain their slots until they finish.
 - Runs without `BACKPLANE_AGENT_OWNER` (the hub reaps marked processes).
 
 ## Where the time goes, and what is skipped

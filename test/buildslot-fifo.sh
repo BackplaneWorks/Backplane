@@ -117,3 +117,30 @@ dt=$(( $(date +%s) - t0 ))
 [ "$dt" -le 2 ] || fail "Boat-only waiter was delayed ${dt}s behind local waiter"
 
 echo "ok: Boat-only and local-slot FIFO queues do not head-of-line block each other"
+
+# An active main watcher keeps the last auto-sized slot free, even before a
+# commit arrives. Stub Boat and use real, private flocks with no compilation.
+(
+  . "$HERE/scripts/lib-buildslot.sh"
+  unset BUILD_SLOTS BP_ON_BOAT BQ_MAIN BQ_OFFLOAD_AFTER BQ_FAIR
+  export GPUI_DEV_DIR=$T/builder BUILD_LOCK_DIR=$T/main-locks
+  mkdir -p "$GPUI_DEV_DIR" "$BUILD_LOCK_DIR"
+  bq_slots() { echo 2; }
+  bo_ready() { return 0; }
+  bo_try() { echo remote > "$T/ran"; return 0; }
+  echo "$$" > "$GPUI_DEV_DIR/.main-build.pid"
+  if bq_main_running; then fail "unrelated PID reserved a slot"; fi
+  bash -c '. "$1/scripts/lib-buildslot.sh"; echo "$$" > "$GPUI_DEV_DIR/.main-build.pid"; bq_main_running' "$T/main-build.sh" "$HERE" || fail "missing main builder"
+  bq_main_running() { return 0; }
+  (
+    exec 7>"$BUILD_LOCK_DIR/slot.0"; flock 7
+    BQ_OFFLOAD=1 BQ_WAIT_MAX=1 bq_run '' sh -c 'echo local > "$1"' sh "$T/ran" || fail "no overflow run"
+    [ "$(cat "$T/ran")" = remote ] || fail "a lane took main's reserved slot"
+    BQ_MAIN=1 BQ_WAIT_MAX=1 bq_run '' true || fail "main could not use the last slot"
+    BUILD_SLOTS=2 BQ_WAIT_MAX=1 bq_run '' true || fail "explicit slot count ignored"
+  )
+  bq_main_running() { return 1; }
+  exec 7>"$BUILD_LOCK_DIR/slot.0"; flock 7
+  BQ_WAIT_MAX=1 bq_run '' true || fail "inactive builder reserved a slot"
+)
+echo "ok: main reservation, offload and explicit pool size"
