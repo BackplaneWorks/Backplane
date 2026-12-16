@@ -2521,7 +2521,7 @@ impl Run<'_> {
                     if spec.optional { return Ok(json!({"deleted": 0})) }
                     return Err(format!("nothing matches {}", &op["delete"]))
                 }
-                self.begin().await?; let mut by: Vec<(Value, Vec<Value>)> = vec![];
+                self.begin_update().await?; let mut by: Vec<(Value, Vec<Value>)> = vec![];
                 for (id, sheet) in ids { match by.iter_mut().find(|(s, _)| *s == sheet) { Some((_, v)) => v.push(id), None => by.push((sheet, vec![id])) } }
                 let mut n = 0usize;
                 for (sheet, ids) in by {
@@ -3609,7 +3609,7 @@ mod tests {
     }
 
     /// A stand-in KiCad: a board with two footprints, a track and a zone; it records every command.
-    struct Fake { log: Mutex<Vec<(String, Value)>>, open: Mutex<bool>, fail: Option<&'static str>, busy: Mutex<u32>, save: Value, texts: Option<Vec<String>>, caps: Vec<String>, served: Option<&'static str>, zones: Option<Value>, libs: Option<Mutex<Libs>>, board_rules: bool }
+    struct Fake { hierarchy: bool, log: Mutex<Vec<(String, Value)>>, open: Mutex<bool>, fail: Option<&'static str>, busy: Mutex<u32>, save: Value, texts: Option<Vec<String>>, caps: Vec<String>, served: Option<&'static str>, zones: Option<Value>, libs: Option<Mutex<Libs>>, board_rules: bool }
     /// Footprint libraries loading as in the live editor (#1204's sibling, b5 Fix 1): each library's status before and from its poll `at`
     /// of GetLibraryStatuses, and the footprints it has; KiCad answers "not found" for a footprint until its library is LOADED.
     struct LibRow { kind: &'static str, nick: &'static str, before: &'static str, after: &'static str, at: u32, has: &'static [&'static str] }
@@ -3622,7 +3622,7 @@ mod tests {
             if ty.ends_with("UpdateItems") { let mut b = self.busy.lock().unwrap(); if *b > 0 { *b -= 1; return Err("KiCad answered AS_BUSY: a task is running: DRC (token 7)".into()) } }
             if ty.ends_with("SaveDocument") { return Ok(self.save.clone()) }
             Ok(match ty.rsplit('.').next().unwrap_or("") {
-                "GetSchematicHierarchy" => json!({"top_level_sheets": [{"path":{"path":[{"value":"root"}],"path_human_readable":"/"},"children":[{"path":{"path":[{"value":"root"},{"value":"sub"}],"path_human_readable":"/sub/"}}]}]}),
+                "GetSchematicHierarchy" if self.hierarchy => json!({"top_level_sheets": [{"path":{"path":[{"value":"root"}],"path_human_readable":"/"},"children":[{"path":{"path":[{"value":"root"},{"value":"sub"}],"path_human_readable":"/sub/"}}]}]}),
                 "GetOpenDocuments" => if *self.open.lock().unwrap() { json!({"documents": [{"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}]}) } else { return Err("no handler".into()) },
                 "OpenDocument" => { *self.open.lock().unwrap() = true; json!({"document": {"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}}) }
                 "GetItems" => match msg["types"][0].as_str().unwrap_or("") {
@@ -3680,7 +3680,7 @@ mod tests {
         fn caps(&self) -> Vec<String> { self.caps.clone() }
         fn served(&self) -> Option<&'static str> { self.served }
     }
-    fn fake(fail: Option<&'static str>) -> Fake { Fake { log: Mutex::new(vec![]), open: Mutex::new(false), fail, busy: Mutex::new(0), save: json!({}), texts: None, caps: vec![], served: None, zones: None, libs: None, board_rules: false } }
+    fn fake(fail: Option<&'static str>) -> Fake { Fake { hierarchy: false, log: Mutex::new(vec![]), open: Mutex::new(false), fail, busy: Mutex::new(0), save: json!({}), texts: None, caps: vec![], served: None, zones: None, libs: None, board_rules: false } }
     fn names(f: &Fake) -> Vec<String> { f.log.lock().unwrap().iter().map(|(t, _)| t.clone()).collect() }
     fn sent(f: &Fake, ty: &str) -> Value { f.log.lock().unwrap().iter().find(|(t, _)| t == ty).map(|(_, m)| m.clone()).unwrap_or(Value::Null) }
     fn go(f: &Fake, a: Value) -> Result<Value, String> { go_on(f, "/p/b.kicad_pcb", a) }
@@ -3797,11 +3797,12 @@ mod tests {
     }
     #[test] fn a_selectors_sheet_must_be_there_and_matches_that_sheet_only() {
         // Kestrel report 08: a plan's clear on one sheet ({kind: "symbol", ref: "*", sheet}) never reaches another sheet's items
-        let f = fake(None);
-        let out = go_on(&f, "/p/b.kicad_sch", json!({"ops": [{"find": {"kind": "symbol", "ref": "*", "sheet": "/"}}, {"find": {"kind": "symbol", "ref": "*"}}]})).unwrap();
+        let mut f = fake(None); f.hierarchy = true;
+        let out = go_on(&f, "/p/b.kicad_sch", json!({"ops": [{"find": {"kind": "symbol", "ref": "*", "sheet": "/"}}, {"find": {"kind": "symbol", "ref": "*"}}, {"find": {"kind": "symbol", "ref": "*", "sheet": "/sub/"}}]})).unwrap();
         assert_eq!((out["results"][0]["rows"].as_array().unwrap().len(), out["results"][1]["rows"].as_array().unwrap().len()), (0, 1), "{out}");
+        assert_eq!(out["results"][2]["rows"].as_array().unwrap().len(), 1, "{out}");
         // a sheet that is not there is an error, not a selector that matches every row
-        let e = go_on(&fake(None), "/p/b.kicad_sch", json!({"ops": [{"delete": {"kind": "wire", "near": [0, 0, 5000], "sheet": "/Nope/"}}]})).unwrap_err(); assert!(e.contains("no sheet `/Nope/`"), "{e}");
+        let e = go_on(&f, "/p/b.kicad_sch", json!({"ops": [{"delete": {"kind": "wire", "near": [0, 0, 5000], "sheet": "/Nope/"}}]})).unwrap_err(); assert!(e.contains("no sheet `/Nope/`"), "{e}");
     }
     #[test] fn what_is_set_on_a_sub_sheets_symbol_is_read_back_from_the_saved_files() {
         let sheet = |v: &str, mpn: &str| format!("(kicad_sch\n\t(lib_symbols\n\t\t(symbol \"R\")\n\t)\n\t(symbol\n\t\t(lib_id \"Device:R\")\n\t\t(property \"Value\" \"{v}\")\n\t\t(property \"MPN\" \"{mpn}\")\n\t\t(instances (path \"/a/b\" (reference \"R1\")))\n\t)\n\t(symbol\n\t\t(lib_id \"Device:R\")\n\t\t(property \"Value\" \"1k\")\n\t\t(instances (path \"/a/b\" (reference \"R2\")))\n\t)\n)");
