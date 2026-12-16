@@ -439,6 +439,19 @@ impl Agents {
         let shown = kc::route(path);
         let cwd = self.world().await.cwd(thread); let roots = [kc::design_root(&cwd), cwd];
         if let Some(why) = crate::present::viewer::show_refusal(kind, &shown, &roots) { return fail(&why) }
+        // If SolidCraft is already showing this exact CAD file and the file changed on disk,
+        // reload it before replying so `viewer_show` never leaves stale geometry in the live CAD pane.
+        let mut sc_reload_note: Option<String> = None;
+        if crate::solidcraft::is_cad(&shown) && !roots[0].is_empty() {
+            let abs = if crate::plat::fs::is_abs(&shown) {
+                shown.clone()
+            } else {
+                std::path::Path::new(&roots[0]).join(&shown).to_string_lossy().into_owned()
+            };
+            if let Err(why) = crate::solidcraft::embed::refresh_if_changed(&self.hub, &roots[0], &abs).await {
+                sc_reload_note = Some(why);
+            }
+        }
         // the window holding the project's embedded KiCad shows another frame (the person's strip tab): its pane is brought to this one,
         // unless KiCad is busy, which the answer says (issue 1355; a kicad_edit's own push never comes here while the page holds KiCad)
         let before = crate::files::kicad::watch::viewer_state(thread).0;
@@ -452,7 +465,12 @@ impl Agents {
         { let (hub, ann) = (self.hub.clone(), json!({"thread":thread,"path":shown.clone(),"kind":kind})); tokio::spawn(async move { hub.far_announce("viewer.show", &ann).await }); }
         // a CAD file: what it is (assembly, sub-assembly, part, export, build output, broken), from the project's catalog (solidcraft/catalog.rs)
         let about = |r: String, p: String| async move { if crate::solidcraft::is_cad(&p) { tokio::task::spawn_blocking(move || crate::solidcraft::catalog::describe(&r, &p)).await.ok().flatten() } else { None } };
-        let note = |mut v: Value, file: Option<Value>| { if !busy.is_empty() { v["kicad"] = json!(busy) } if let Some(f) = file { v["file"] = f } v };
+        let note = |mut v: Value, file: Option<Value>| {
+            if !busy.is_empty() { v["kicad"] = json!(busy) }
+            if let Some(ref why) = sc_reload_note { v["solidcraft_reload_skipped"] = json!(why) }
+            if let Some(f) = file { v["file"] = f }
+            v
+        };
         if !wait { let f = about(roots[0].clone(), shown.clone()).await; return (true, note(json!({"shown":shown}), f)) }
         // settled: the picture the client reports is, now or when it reports, exactly the page and source asked (already showing counts), in the frame
         // brought; a show the hub refused (a KiCad dialog is open) answers with its reason instead of waiting out the time

@@ -7,7 +7,11 @@ description: "Use for modelling, editing, measuring, rendering or exporting mech
 
 SolidCraft is the parametric CAD editor behind Backplane's 3D pane. The backplane tools `solidcraft_*` are SolidCraft's own MCP tools, run by Backplane: one session per project. When SolidCraft is open in the person's pane, the session acts on the design in that window and they watch each change; otherwise it is headless and works on the design's file. `solidcraft_status` says which. Units are millimetres and degrees, Z is up.
 
-Files: keep each part as `mech/<part>.sc` (the design, with its parameters and timeline) and export `mech/<part>.step` beside it (and `.stl` or `.3mf` for printing). Paths may be given from the project root. A STEP that is opened has no design file until you `solidcraft_save {path: "mech/<part>.sc"}`. Show the result to the person with `viewer_show`.
+Files and editing discipline:
+- **Edit the canonical `mech/<part>.sc` file in place.** Prefer working in the canonical `.sc` design directly (with its parameters and timeline), then export `mech/<part>.step` beside it via `solidcraft_export` (and `.stl` or `.3mf` for printing) and show the result with `viewer_show`.
+- **Never create revision-suffixed copies** (`*_B.sc`, `*_C.sc`, `*_D.sc`, `*_v2.sc`) to preserve prior versions — git and `solidcraft_checkpoint` already preserve history. Only create a separate named file if the person explicitly asks for an alternate variant or experiment.
+- **Always use the `solidcraft_*` MCP tools, never shell `solidcraft-cli` runs**, to create and edit designs so edits land live in the person's open SolidCraft pane. Never write `.sc` files behind SolidCraft's back with `solidcraft-cli` or scripts while SolidCraft is open.
+- Paths may be given from the project root. A STEP that is opened has no design file until you `solidcraft_save {path: "mech/<part>.sc"}`.
 
 ## The loop
 

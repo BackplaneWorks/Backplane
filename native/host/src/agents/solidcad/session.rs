@@ -120,8 +120,13 @@ impl Session {
     }
 
     /// Fail-closed pre-edit dirty check for a bridged SolidCraft window.
-    /// Returns `Ok(open_path)` only when `inspect_design` confirms `dirty == false`.
-    async fn probe_dirty_bridged(c: &Client) -> Result<(Option<String>, bool), String> {
+    /// Returns `Ok((open_path, false))` when the buffer is clean OR confirmed to be an untouched
+    /// imported non-design file (`.step`, `.stp`, `.iges`, `.stl`, `.3mf`, `.obj`, `.glb`).
+    async fn probe_dirty_bridged(
+        c: &Client,
+        opened_file: Option<&str>,
+        baseline_rev: Option<u64>,
+    ) -> Result<(Option<String>, bool), String> {
         let res = c
             .call(
                 "inspect_design",
@@ -135,25 +140,66 @@ impl Session {
         }
         let j = client::first_json(&res)
             .ok_or_else(|| "could not verify whether SolidCraft has unsaved edits: inspect_design returned non-JSON".to_string())?;
-        let dirty = j
-            .get("dirty")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| "could not verify whether SolidCraft has unsaved edits: inspect_design omitted dirty flag".to_string())?;
+        let dirty = crate::solidcraft::has_unsaved_user_edits(&j, opened_file, baseline_rev)
+            .map_err(|why| format!("could not verify whether SolidCraft has unsaved edits: {why}"))?;
         let path = j.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
         Ok((path, dirty))
     }
 
     /// Coordinates a bridged agent mutation with unsaved user edits in the embedded SolidCraft pane.
-    /// - Clean buffer (`dirty == false`): returns `Ok(open_path)` immediately.
+    /// - Clean buffer or untouched import (`dirty == false`): returns `Ok(open_path)` immediately.
     /// - Probe failure/timeout/malformed JSON: fails closed with `coedit.blocked = "busy"`.
-    /// - Dirty buffer (`dirty == true`): publishes `waiting_save` banner and waits up to `gate_wait_duration()`
-    ///   for the user's one-click resolution (`Save & Continue`, `Keep Editing`, or `Reload`).
+    /// - Real unsaved user edits (`dirty == true`): publishes `waiting_save` banner and waits up to
+    ///   `gate_wait_duration()` for the user's one-click resolution (`Save & Continue`, `Keep Editing`, or `Reload`).
+    /// Compare active document identity before vs after acquiring `root_locks.docs`.
+    /// For backed designs (`Some(path)`), compares canonical paths (and `doc_id` if both present).
+    /// For unbacked imports (`None`), requires matching `doc_id` whenever an embedded window is live
+    /// so switching between two different unbacked imports is always caught.
+    fn active_doc_matches(
+        expected: &(Option<String>, Option<String>),
+        actual: &(Option<String>, Option<String>),
+        embed_live: bool,
+    ) -> bool {
+        match (&expected.0, &actual.0) {
+            (Some(e), Some(a)) => {
+                crate::files::kicad::canonical::same_file(e) == crate::files::kicad::canonical::same_file(a)
+                    && match (&expected.1, &actual.1) {
+                        (Some(eid), Some(aid)) => eid == aid,
+                        _ => true,
+                    }
+            }
+            (None, None) => {
+                if embed_live {
+                    matches!((&expected.1, &actual.1), (Some(eid), Some(aid)) if eid == aid)
+                } else {
+                    expected.1 == actual.1
+                }
+            }
+            _ => false,
+        }
+    }
+
+    async fn resolve_doc_identity(root_str: &str, path: Option<String>) -> Result<(Option<String>, Option<String>), String> {
+        let doc_id = if path.is_none() {
+            crate::solidcraft::embed::active_doc_id(root_str).await?
+        } else {
+            None
+        };
+        Ok((path, doc_id))
+    }
+
     async fn gate_bridged_dirty(&self, inner: &mut Inner, tool: &str) -> Result<Option<String>, Value> {
         let Some(c) = inner.client.as_ref().filter(|c| matches!(c.mode, Mode::Bridged { .. })) else {
             return Ok(inner.design.clone());
         };
-        let (open_path, dirty) = match Self::probe_dirty_bridged(c).await {
+        let root_str = self.root.to_string_lossy().into_owned();
+        let (embed_file, baseline_rev, force_dirty) = match crate::solidcraft::embed::active_import_context_live(&root_str).await {
             Ok(v) => v,
+            Err(why) => return Err(json!({"error": why, "coedit": {"blocked": "busy"}})),
+        };
+        let opened_hint = embed_file.or_else(|| inner.source.clone());
+        let (open_path, dirty) = match Self::probe_dirty_bridged(c, opened_hint.as_deref(), baseline_rev).await {
+            Ok((p, d)) => (p, d || force_dirty),
             Err(why) => return Err(json!({"error": why, "coedit": {"blocked": "busy"}})),
         };
         if open_path.is_some() {
@@ -162,10 +208,13 @@ impl Session {
         if !dirty {
             return Ok(open_path);
         }
-        let root_str = self.root.to_string_lossy().into_owned();
         let gate = crate::solidcraft::embed::coedit_gate(&root_str);
         gate.clear();
-        let file_label = open_path.clone().or_else(|| inner.design.clone()).unwrap_or_default();
+        let file_label = open_path
+            .clone()
+            .or_else(|| inner.design.clone())
+            .or_else(|| opened_hint.clone())
+            .unwrap_or_default();
         let mut clear = CoeditClear::new(self.hub.clone(), root_str.clone());
         clear.arm();
         self.publish_coedit(json!({
@@ -179,7 +228,7 @@ impl Session {
             | Some(crate::solidcraft::embed::CoeditDecision::Reload) => {
                 match inner.client.as_ref().filter(|c| matches!(c.mode, Mode::Bridged { .. })) {
                     None => Err(json!({"error": "SolidCraft session closed while waiting for save", "coedit": {"blocked": "busy"}})),
-                    Some(c) => match Self::probe_dirty_bridged(c).await {
+                    Some(c) => match Self::probe_dirty_bridged(c, opened_hint.as_deref(), None).await {
                         Ok((new_path, false)) => {
                             if new_path.is_some() {
                                 inner.design = new_path.clone();
@@ -372,11 +421,31 @@ impl Session {
                 ));
         let is_bridged = inner.client.as_ref().is_some_and(|c| matches!(c.mode, Mode::Bridged { .. }));
         // Fail-closed dirty-buffer gate in bridged mode: never clobber, replace, or silently auto-save unsaved user edits.
-        if (changing || saves_open_doc) && is_bridged {
-            if let Err(blocked) = self.gate_bridged_dirty(inner, tool).await {
-                return fail(noted(blocked, &notes));
+        // `expected_active_doc`: `Some((path, doc_id))` captures the active document identity (including `doc_id` for
+        // unbacked imports) validated before acquiring `root_locks.docs` so tab switches (even between two unbacked
+        // imports) are detected for Edit/Replace/Write/Save.
+        let root_str_pre = self.root.to_string_lossy().into_owned();
+        let expected_active_doc: Option<(Option<String>, Option<String>)> = if (changing || saves_open_doc) && is_bridged {
+            match self.gate_bridged_dirty(inner, tool).await {
+                Ok(p) => match Self::resolve_doc_identity(&root_str_pre, p).await {
+                    Ok(ident) => Some(ident),
+                    Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
+                },
+                Err(blocked) => return fail(noted(blocked, &notes)),
             }
-        }
+        } else if class == Class::Write && is_bridged {
+            let c = inner.client.as_ref().unwrap();
+            let Some(j) = Self::probe_inspect(c).await else {
+                return fail(noted(json!({"error": "could not verify active SolidCraft document before write", "coedit": {"blocked": "busy"}}), &notes));
+            };
+            let p = j.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+            match Self::resolve_doc_identity(&root_str_pre, p).await {
+                Ok(ident) => Some(ident),
+                Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
+            }
+        } else {
+            None
+        };
         // the turn's snapshot of the project files this call writes (the design's own file, saved after an edit; a save's or export's target)
         let mut touched = h::written_paths(tool, &args);
         for p in &touched {
@@ -412,13 +481,170 @@ impl Session {
             })).await;
         }
         let flight = InFlight::new(&self.interrupted, tool, matches!(class, Class::Edit | Class::Replace | Class::Write));
-        let got = inner.client.as_ref().unwrap().call(tool, &args, self.budget(tool, class)).await;
+        let root_str = self.root.to_string_lossy().into_owned();
+        let open_target = (tool == "open"
+            || (tool == "execute" && args.get("command").and_then(Value::as_str) == Some("doc.open")))
+            .then(|| args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str).map(str::to_string))
+            .flatten()
+            .filter(|s| !s.is_empty());
+        // In bridged mode with a live embedded SolidCraft pane, calling `doc.open` on a file that is
+        // already open and changed on disk would leave stale geometry in the GUI tab (for `.sc`) or
+        // pile up duplicate import tabs (for `.step`/mesh). Route same-path reload through `embed::reload_file`.
+        let reloaded_via_embed = if is_bridged {
+            if let (Some(ref hub), Some(ref target)) = (&self.hub, &open_target) {
+                if crate::solidcraft::embed::is_live(&root_str)
+                    && crate::solidcraft::embed::same_path(&crate::solidcraft::embed::open_file_of(&root_str), target)
+                    && crate::solidcraft::embed::is_disk_changed(&root_str, target)
+                {
+                    let exp_doc_id = expected_active_doc.as_ref().and_then(|(_, id)| id.as_deref());
+                    let exp_path_mismatch = expected_active_doc
+                        .as_ref()
+                        .and_then(|(p, _)| p.as_deref())
+                        .is_some_and(|p| {
+                            crate::files::kicad::canonical::same_file(p) != crate::files::kicad::canonical::same_file(target)
+                        });
+                    if exp_path_mismatch {
+                        Some(Err(format!("SolidCraft switched active document before reloading {target}")))
+                    } else {
+                        match crate::solidcraft::embed::reload_file_expecting_active(hub, &root_str, target, exp_doc_id).await {
+                            Ok(()) => Some(Ok(json!({"content": [{"type": "text", "text": json!({"reloaded": target}).to_string()}]}))),
+                            Err(why) => Some(Err(why)),
+                        }
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let pre_open_stamp = if is_bridged {
+            open_target.as_deref().and_then(crate::solidcraft::embed::snapshot_file_stamp)
+        } else {
+            None
+        };
+        let did_embed_reload = reloaded_via_embed.is_some();
+        // Serialize bridged mutating RPCs (`Edit`, `Replace`, `Write`) AND their post-edit auto-save
+        // against embed open/reload/watcher via `root_locks.docs` (strict lock order: Session::inner -> root_locks.docs).
+        // Never held during `gate_bridged_dirty` (so `coedit_resolve` can acquire `docs` without deadlocking)
+        // or when `reloaded_via_embed` ran (which acquires `docs` itself), and dropped before `sync_bridged_file` / `refresh_if_changed`.
+        let docs_lock = (is_bridged
+            && !did_embed_reload
+            && matches!(class, Class::Edit | Class::Replace | Class::Write))
+            .then(|| crate::solidcraft::embed::root_locks(&root_str));
+        let mut docs_guard = match docs_lock.as_ref() {
+            Some(l) => Some(l.docs.lock().await),
+            None => None,
+        };
+        // Non-blocking TOCTOU re-validation under `root_locks.docs` right before mutating/replacing/writing:
+        // guarantees no concurrent tab switch or user edit slipped in between pre-checks and acquiring `docs`.
+        if is_bridged && !did_embed_reload && docs_guard.is_some() {
+            let embed_live = crate::solidcraft::embed::is_live(&root_str);
+            if changing || saves_open_doc {
+                let (embed_file, baseline_rev, force_dirty) = match crate::solidcraft::embed::active_import_context_live(&root_str).await {
+                    Ok(v) => v,
+                    Err(why) => {
+                        drop(docs_guard.take());
+                        flight.done();
+                        if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
+                        return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes));
+                    }
+                };
+                let opened_hint = embed_file.or_else(|| inner.source.clone());
+                let c = inner.client.as_ref().unwrap();
+                match Self::probe_dirty_bridged(c, opened_hint.as_deref(), baseline_rev).await {
+                    Ok((now_path, d)) if d || force_dirty => {
+                        drop(docs_guard.take());
+                        flight.done();
+                        if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
+                        let f = now_path.or_else(|| expected_active_doc.as_ref().and_then(|(p, _)| p.clone())).unwrap_or_default();
+                        return fail(noted(json!({"error": "SolidCraft gained unsaved local edits before this call ran; ask the person to save first.", "coedit": {"blocked": "unsaved_user_edits", "file": f}}), &notes));
+                    }
+                    Ok((now_path, _)) => {
+                        if let Some(ref exp) = expected_active_doc {
+                            let actual = match Self::resolve_doc_identity(&root_str, now_path).await {
+                                Ok(v) => v,
+                                Err(why) => {
+                                    drop(docs_guard.take());
+                                    flight.done();
+                                    if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
+                                    return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes));
+                                }
+                            };
+                            if !Self::active_doc_matches(exp, &actual, embed_live) {
+                                drop(docs_guard.take());
+                                flight.done();
+                                if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
+                                let label = exp.0.as_deref().unwrap_or("active import");
+                                return fail(noted(json!({"error": format!("SolidCraft switched away from {label} before {tool} ran; retry on the active design."), "coedit": {"blocked": "busy", "file": exp.0.as_deref().unwrap_or("")}}), &notes));
+                            }
+                        }
+                    }
+                    Err(why) => {
+                        drop(docs_guard.take());
+                        flight.done();
+                        if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
+                        return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes));
+                    }
+                }
+            } else if let Some(ref exp) = expected_active_doc {
+                // Non-save Class::Write (e.g. export): confirm active document (including unbacked doc_id) did not switch.
+                let c = inner.client.as_ref().unwrap();
+                let Some(j) = Self::probe_inspect(c).await else {
+                    drop(docs_guard.take());
+                    flight.done();
+                    if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
+                    return fail(noted(json!({"error": "could not verify active SolidCraft document before write", "coedit": {"blocked": "busy"}}), &notes));
+                };
+                let now_path = j.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+                let actual = match Self::resolve_doc_identity(&root_str, now_path).await {
+                    Ok(v) => v,
+                    Err(why) => {
+                        drop(docs_guard.take());
+                        flight.done();
+                        if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
+                        return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes));
+                    }
+                };
+                if !Self::active_doc_matches(exp, &actual, embed_live) {
+                    drop(docs_guard.take());
+                    flight.done();
+                    if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
+                    let label = exp.0.as_deref().unwrap_or("active import");
+                    return fail(noted(json!({"error": format!("SolidCraft switched away from {label} before {tool} ran; retry on the active design."), "coedit": {"blocked": "busy", "file": exp.0.as_deref().unwrap_or("")}}), &notes));
+                }
+            }
+            if !tab_targets.is_empty() {
+                if let Err(blocked) = self.check_inactive_dirty_targets(&tab_targets).await {
+                    drop(docs_guard.take());
+                    flight.done();
+                    if coedit_clear.armed { coedit_clear.disarm(); self.publish_coedit(Value::Null).await; }
+                    return fail(noted(blocked, &notes));
+                }
+            }
+        }
+        let got = match reloaded_via_embed {
+            Some(Ok(r)) => Ok(r),
+            Some(Err(why)) => {
+                drop(docs_guard.take());
+                flight.done();
+                if coedit_clear.armed {
+                    coedit_clear.disarm();
+                    self.publish_coedit(Value::Null).await;
+                }
+                return fail(noted(json!({"error": why}), &notes));
+            }
+            None => inner.client.as_ref().unwrap().call(tool, &args, self.budget(tool, class)).await,
+        };
         flight.done();
         let res = match got {
             Ok(r) => r,
-            Err(CallErr::Rpc(m)) => { let mut v = json!({"error": m}); if let Some(n) = inner.repeats.record(tool, &args, false) { v["stuck"] = json!(h::repeat_advice(tool, n)) } return fail(noted(v, &notes)) }
-            Err(CallErr::Timeout) => return fail(noted(self.recover(seam, inner, tool, class, true, "").await, &notes)),
+            Err(CallErr::Rpc(m)) => { drop(docs_guard.take()); let mut v = json!({"error": m}); if let Some(n) = inner.repeats.record(tool, &args, false) { v["stuck"] = json!(h::repeat_advice(tool, n)) } return fail(noted(v, &notes)) }
+            Err(CallErr::Timeout) => { drop(docs_guard.take()); return fail(noted(self.recover(seam, inner, tool, class, true, "").await, &notes)) }
             Err(CallErr::Exited(why)) => {
+                drop(docs_guard.take());
                 let told = self.recover(seam, inner, tool, class, false, &why).await;
                 // a read loses nothing by being asked again of the new child
                 let again = if matches!(class, Class::Read | Class::Look) { match &inner.client { Some(c) => c.call(tool, &args, self.budget(tool, class)).await.ok(), None => None } } else { None };
@@ -443,7 +669,11 @@ impl Session {
                     let mut saved_note: Option<(&'static str, String)> = None;
                     if is_edit {
                         let dirty = i.as_ref().and_then(|i| i.get("dirty")).and_then(Value::as_bool).unwrap_or(false);
-                        if let (Some(p), true, false) = (&path, dirty, crate::copy::on()) {
+                        let same_as_expected = match &expected_active_doc {
+                            Some(exp) => Self::active_doc_matches(exp, &(path.clone(), None), false),
+                            None => true,
+                        };
+                        if let (Some(p), true, true, false) = (&path, dirty, same_as_expected, crate::copy::on()) {
                             match c.call("save", &json!({}), save_budget).await {
                                 Ok(r) if !client::is_error(&r) => {
                                     saved_note = Some(("saved", p.clone()));
@@ -457,10 +687,53 @@ impl Session {
                     (i, path, saved_note)
                 };
                 let ((i, path, saved_note), m) = tokio::join!(inspect_and_save, Self::probe_measure(c));
+                // Release `root_locks.docs` after mutating RPC + auto-save complete, before `sync_bridged_file` / `refresh_if_changed`.
+                drop(docs_guard.take());
                 if class == Class::Replace { inner.source = args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str).map(str::to_string); inner.design = None; inner.edits_since_look = 1 }
                 if path.is_some() { inner.design = path.clone() }
                 if is_edit { inner.edits_since_look += 1; }
-                if let Some((k, v)) = saved_note { bp.insert(k.into(), json!(v)); }
+                let did_save = saved_note.as_ref().is_some_and(|(k, _)| *k == "saved");
+                if let Some((k, v)) = saved_note {
+                    if k == "saved" && is_bridged {
+                        crate::solidcraft::embed::note_saved(&root_str, &v);
+                    }
+                    bp.insert(k.into(), json!(v));
+                }
+                if is_bridged {
+                    if let Some(ref hub) = self.hub {
+                        if class == Class::Replace && !did_embed_reload {
+                            if let Some(opened_path) = path.as_deref().or(inner.source.as_deref()) {
+                                crate::solidcraft::embed::sync_bridged_file_with_stamp(hub, &root_str, opened_path, pre_open_stamp).await;
+                            }
+                        } else if saves_open_doc {
+                            if let Some(saved_path) = path.as_deref().or_else(|| args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str)) {
+                                // Save As (e.g. saving an imported `.step` as `.sc`) changes the tab's backing path:
+                                // sync full tab identity so the old `.step` doc_id mapping is retired cleanly.
+                                let current_pane = crate::solidcraft::embed::open_file_of(&root_str);
+                                if !current_pane.is_empty() && !crate::solidcraft::embed::same_path(&current_pane, saved_path) {
+                                    crate::solidcraft::embed::sync_bridged_file(hub, &root_str, saved_path).await;
+                                } else {
+                                    crate::solidcraft::embed::note_saved(&root_str, saved_path);
+                                }
+                            }
+                        }
+                    }
+                }
+                if did_save || class == Class::Write || h::writes_files(tool, &args) {
+                    crate::solidcraft::catalog::forget(&root_str);
+                    // After exporting/writing a CAD file (e.g. `solidcraft_export` updating `mech/<part>.step`),
+                    // immediately refresh the live SolidCraft pane if it is displaying that exact file.
+                    if let Some(ref hub) = self.hub {
+                        if crate::solidcraft::embed::is_live(&root_str) {
+                            let pane_file = crate::solidcraft::embed::open_file_of(&root_str);
+                            for wp in h::written_paths(tool, &args) {
+                                if crate::solidcraft::is_cad(&wp) && crate::solidcraft::embed::same_path(&pane_file, &wp) {
+                                    let _ = crate::solidcraft::embed::refresh_if_changed(hub, &root_str, &wp).await;
+                                }
+                            }
+                        }
+                    }
+                }
                 let d = h::digest(i.as_ref(), m.as_ref());
                 if class != Class::Write { let hint = h::next_hint(inner.edits_since_look, &d, inner.design.is_some()); if !hint.is_empty() { bp.insert("next".into(), json!(hint)); } }
                 bp.insert("design".into(), d);
@@ -486,13 +759,29 @@ impl Session {
             "save" => {
                 let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let mut notes = vec![];
                 if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
+                let is_bridged = inner.client.as_ref().is_some_and(|c| matches!(c.mode, Mode::Bridged { .. }));
+                let root_str = self.root.to_string_lossy().into_owned();
+                let docs_lock = is_bridged.then(|| crate::solidcraft::embed::root_locks(&root_str));
+                let _docs_guard = match docs_lock.as_ref() {
+                    Some(l) => Some(l.docs.lock().await),
+                    None => None,
+                };
                 let c = inner.client.as_ref().unwrap();
                 let (i, _) = Self::probe(c).await;
                 let Some(p) = i.as_ref().and_then(|i| i.get("path")).and_then(Value::as_str).map(str::to_string) else { return fail(json!({"error": format!("the design has no file yet: {}save {{path}} first, then checkpoint it", h::PREFIX)})) };
                 if i.as_ref().and_then(|i| i.get("dirty")).and_then(Value::as_bool).unwrap_or(false) && !crate::copy::on() {
                     if Path::new(&p).starts_with(&self.root) { if let Err(why) = guard(vec![p.clone()]).await { return fail(json!({"error": why})) } }
-                    match c.call("save", &json!({}), self.budget("save", Class::Write)).await { Ok(r) if !client::is_error(&r) => {}, Ok(r) => return fail(json!({"error": client::first_text(&r)})), Err(e) => return fail(json!({"error": client::say(&e)})) }
+                    match c.call("save", &json!({}), self.budget("save", Class::Write)).await {
+                        Ok(r) if !client::is_error(&r) => {
+                            if is_bridged {
+                                crate::solidcraft::embed::note_saved(&root_str, &p);
+                            }
+                        }
+                        Ok(r) => return fail(json!({"error": client::first_text(&r)})),
+                        Err(e) => return fail(json!({"error": client::say(&e)})),
+                    }
                 }
+                drop(_docs_guard);
                 inner.design = Some(p.clone());
                 match self.checkpoint_file(&p, a.get("note").and_then(Value::as_str).unwrap_or("saved by the agent"), true) {
                     Ok(Some(c)) => (true, json!({"checkpoint": {"id": c.id, "file": c.file, "bytes": c.bytes}})),
@@ -503,11 +792,18 @@ impl Session {
                 let mut notes = vec![];
                 if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
                 let is_bridged = inner.client.as_ref().is_some_and(|c| matches!(c.mode, Mode::Bridged { .. }));
-                if is_bridged {
-                    if let Err(blocked) = self.gate_bridged_dirty(inner, "checkpoint.restore").await {
-                        return fail(noted(blocked, &notes));
+                let root_str_pre = self.root.to_string_lossy().into_owned();
+                let expected_active = if is_bridged {
+                    match self.gate_bridged_dirty(inner, "checkpoint.restore").await {
+                        Ok(p) => match Self::resolve_doc_identity(&root_str_pre, p).await {
+                            Ok(ident) => Some(ident),
+                            Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
+                        },
+                        Err(blocked) => return fail(noted(blocked, &notes)),
                     }
-                }
+                } else {
+                    None
+                };
                 // the file a restore overwrites is a project file like any other: check inactive dirty tabs + turn's snapshot first
                 let target = { let all = self.checkpoints(); match a.get("id").and_then(Value::as_u64) { Some(i) => all.iter().find(|c| c.id == i).cloned(), None => all.last().cloned() } };
                 if let Some(t) = &target {
@@ -527,10 +823,53 @@ impl Session {
                         "file": target.as_ref().map(|t| t.file.as_str()).unwrap_or(""),
                     })).await;
                 }
+                let root_str = self.root.to_string_lossy().into_owned();
+                let docs_lock = is_bridged.then(|| crate::solidcraft::embed::root_locks(&root_str));
+                let _docs_guard = match docs_lock.as_ref() {
+                    Some(l) => Some(l.docs.lock().await),
+                    None => None,
+                };
+                if is_bridged {
+                    let (embed_file, baseline_rev, force_dirty) = match crate::solidcraft::embed::active_import_context_live(&root_str).await {
+                        Ok(v) => v,
+                        Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
+                    };
+                    let opened_hint = embed_file.or_else(|| inner.source.clone());
+                    let c = inner.client.as_ref().unwrap();
+                    let embed_live = crate::solidcraft::embed::is_live(&root_str);
+                    match Self::probe_dirty_bridged(c, opened_hint.as_deref(), baseline_rev).await {
+                        Ok((p, d)) if d || force_dirty => return fail(noted(json!({"error": "SolidCraft gained unsaved local edits before checkpoint restore; save first.", "coedit": {"blocked": "unsaved_user_edits", "file": p.unwrap_or_default()}}), &notes)),
+                        Ok((now_path, _)) => {
+                            if let Some(ref exp) = expected_active {
+                                let actual = match Self::resolve_doc_identity(&root_str, now_path).await {
+                                    Ok(v) => v,
+                                    Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
+                                };
+                                if !Self::active_doc_matches(exp, &actual, embed_live) {
+                                    let label = exp.0.as_deref().unwrap_or("active import");
+                                    return fail(noted(json!({"error": format!("SolidCraft switched away from {label} before checkpoint restore; retry on the active design."), "coedit": {"blocked": "busy", "file": exp.0.as_deref().unwrap_or("")}}), &notes));
+                                }
+                            }
+                        }
+                        Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
+                    }
+                    if let Some(t) = &target {
+                        if let Err(blocked) = self.check_inactive_dirty_targets(std::slice::from_ref(&t.file)).await {
+                            return fail(noted(blocked, &notes));
+                        }
+                    }
+                }
                 let (ck, kept) = match self.restore_file(a.get("id").and_then(Value::as_u64)) { Ok(x) => x, Err(e) => return fail(json!({"error": e})) };
+                let pre_restore_stamp = crate::solidcraft::embed::snapshot_file_stamp(&ck.file);
                 let c = inner.client.as_ref().unwrap();
                 let opened = c.call("open", &json!({"path": ck.file}), self.budget("open", Class::Replace)).await;
                 let (i, m) = Self::probe(c).await;
+                drop(_docs_guard);
+                if is_bridged && opened.as_ref().is_ok_and(|r| !client::is_error(r)) {
+                    if let Some(ref hub) = self.hub {
+                        crate::solidcraft::embed::sync_bridged_file_with_stamp(hub, &root_str, &ck.file, pre_restore_stamp).await;
+                    }
+                }
                 if coedit_clear.armed {
                     coedit_clear.disarm();
                     self.publish_coedit(Value::Null).await;
@@ -655,7 +994,8 @@ impl ExternalGuard {
         let Some(j) = client::first_json(&res) else {
             return Some(ExternalBlock::Busy(fallback_path));
         };
-        let Some(dirty) = j.get("dirty").and_then(Value::as_bool) else {
+        let open_hint = self.inner.design.as_deref().or(self.inner.source.as_deref());
+        let Ok(dirty) = crate::solidcraft::has_unsaved_user_edits(&j, open_hint, None) else {
             return Some(ExternalBlock::Busy(fallback_path));
         };
         if !dirty { return None }

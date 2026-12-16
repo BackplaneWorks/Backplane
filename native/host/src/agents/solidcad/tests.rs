@@ -26,13 +26,22 @@ while IFS= read -r line; do
     inspect_design)
       if [ -f "$S/inspect_fail" ]; then bad "$id" "editor busy"; continue; fi
       if [ -f "$S/inspect_no_dirty" ]; then ok "$id" "{\\\"path\\\":null,\\\"timeline\\\":[]}"; continue; fi
+      if [ -f "$S/untouched_import" ]; then
+        ok "$id" "{\\\"path\\\":null,\\\"dirty\\\":true,\\\"undo\\\":0,\\\"redo\\\":0,\\\"marker\\\":1,\\\"active_sketch\\\":null,\\\"params\\\":[],\\\"sketches\\\":[],\\\"revision\\\":3,\\\"timeline\\\":[{\\\"id\\\":1,\\\"name\\\":\\\"part\\\",\\\"type\\\":\\\"BaseFeature\\\"}]}"
+        continue
+      fi
+      if [ -f "$S/edited_import" ]; then
+        ok "$id" "{\\\"path\\\":null,\\\"dirty\\\":true,\\\"undo\\\":1,\\\"redo\\\":0,\\\"marker\\\":2,\\\"active_sketch\\\":null,\\\"params\\\":[],\\\"sketches\\\":[],\\\"revision\\\":4,\\\"timeline\\\":[{\\\"id\\\":1,\\\"name\\\":\\\"part\\\",\\\"type\\\":\\\"BaseFeature\\\"}]}"
+        continue
+      fi
       p=null; [ -s "$S/path" ] && p="\\\"$(cat "$S/path")\\\""
       d=false; [ -f "$S/dirty" ] && d=true
       ok "$id" "{\\\"path\\\":$p,\\\"dirty\\\":$d,\\\"timeline\\\":[{\\\"id\\\":1,\\\"name\\\":\\\"Base\\\"}],\\\"params\\\":[]}";;
     measure) if [ -f "$S/die_once" ]; then rm "$S/die_once"; echo "kernel panic" >&2; exit 3; fi
       ok "$id" "{\\\"bodies\\\":[{\\\"name\\\":\\\"Body1\\\",\\\"closed\\\":true,\\\"bbox\\\":{\\\"min\\\":[0,0,0],\\\"max\\\":[4,2,1]},\\\"volume_mm3\\\":8}],\\\"body_count\\\":1,\\\"total\\\":{\\\"volume_mm3\\\":8}}";;
-    open) printf '%s' "$path" > "$S/path"; case "$path" in *.step) : > "$S/path";; esac; rm -f "$S/dirty"; ok "$id" "{}";;
-    save) [ -n "$path" ] && printf '%s' "$path" > "$S/path"; rm -f "$S/dirty"; n=$(grep -c "call save" "$S/log"); printf 'saved %s' "$n" > "$(cat "$S/path")"; ok "$id" "{}";;
+    open) printf '%s' "$path" > "$S/path"; case "$path" in *.step) : > "$S/path";; esac; rm -f "$S/dirty" "$S/untouched_import" "$S/edited_import"; ok "$id" "{}";;
+    save) [ -n "$path" ] && printf '%s' "$path" > "$S/path"; rm -f "$S/dirty" "$S/untouched_import" "$S/edited_import"; n=$(grep -c "call save" "$S/log"); printf 'saved %s' "$n" > "$(cat "$S/path")"; ok "$id" "{}";;
+    export) [ -n "$path" ] && printf 'exported-%s' "$(grep -c "call export" "$S/log")" > "$path"; ok "$id" "{}";;
     execute) case "$cmd" in
         hang) exec sleep 600;;
         slow) sleep 1; : > "$S/dirty"; ok "$id" "{}";;
@@ -478,4 +487,125 @@ fn a_design_argument_names_a_project_cad_file_or_is_refused() {
     for (bad, why) in [("mech/gone.sc", "does not exist"), ("notes.md", "not a CAD file"), ("/elsewhere/x.sc", "not in this project")] {
         let e = super::design_target(&root, bad).unwrap_err(); assert!(e.contains(why) && e.contains("nothing was done"), "{bad}: {e}");
     }
+}
+
+#[tokio::test]
+async fn untouched_step_import_allows_bridged_open_and_edited_import_blocks_it() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mut r = rig();
+    r.pane.store(true, Ordering::SeqCst);
+    r.s.gate_wait = Some(Duration::ZERO);
+    let step = r.root.join("key_switch.step");
+    let sc = r.root.join("key_switch.sc");
+    std::fs::write(&step, "STEP-V1").unwrap();
+    std::fs::write(&sc, "SC-V1").unwrap();
+    let step_s = step.to_string_lossy().into_owned();
+    let root_str = r.root.to_string_lossy().into_owned();
+
+    // Mock SolidCraft control server reporting active imported STEP with path: null, dirty: true
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let undo_count = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let uc = undo_count.clone();
+    let srv = tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let uc = uc.clone();
+            tokio::spawn(async move {
+                let mut rd = BufReader::new(&mut s);
+                let mut line = String::new();
+                if rd.read_line(&mut line).await.unwrap_or(0) == 0 { return }
+                let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                let cmd = v["params"]["command"].as_str().unwrap_or("");
+                let res = match cmd {
+                    "document.list" => json!({"ok": true, "id": v["id"], "result": {"documents": [
+                        {"document_id": "imp-1", "name": "key_switch", "path": null, "active": true, "dirty": true}
+                    ]}}),
+                    "document.inspect" => json!({"ok": true, "id": v["id"], "result": {
+                        "name": "key_switch", "path": null, "dirty": true, "undo": uc.load(Ordering::SeqCst), "redo": 0,
+                        "active_sketch": null, "params": [], "sketches": [], "revision": 3
+                    }}),
+                    _ => json!({"ok": true, "id": v["id"], "result": {"ok": true}}),
+                };
+                let _ = s.write_all(format!("{res}\n").as_bytes()).await;
+            });
+        }
+    });
+    crate::solidcraft::embed::set_control_for_test(&root_str, port, "tok", &step_s);
+
+    // 1. Untouched STEP import (`path: null, dirty: true, undo: 0`): MUST NOT trip the unsaved-edits guard!
+    std::fs::write(r.state.join("untouched_import"), "1").unwrap();
+    let (ok, v) = r.call("open", json!({"path": "key_switch.step"})).await;
+    assert!(ok, "untouched STEP import must not trigger Save & Continue guard: {v}");
+    std::fs::write(r.state.join("untouched_import"), "1").unwrap();
+    let (ok, v) = r.call("open", json!({"path": "key_switch.sc"})).await;
+    assert!(ok, "switching from untouched STEP import to canonical .sc must succeed: {v}");
+
+    // 2. Real user edit on the imported STEP (`undo: 1`): MUST trip the unsaved-edits guard!
+    undo_count.store(1, Ordering::SeqCst);
+    std::fs::write(r.state.join("edited_import"), "1").unwrap();
+    let (ok, v) = r.call("open", json!({"path": "key_switch.sc"})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "edited STEP import must trip guard: {v}");
+
+    crate::solidcraft::embed::set_live_for_test(&root_str, false);
+    srv.abort();
+}
+
+#[tokio::test]
+async fn export_refreshes_displayed_step_in_live_pane() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let base = crate::plat::tmp::short_dir("sc-exp-ref");
+    let home = base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let cfg = crate::hub::Cfg { home, version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+    let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+
+    let mut r = rig();
+    r.s.hub = Some(hub);
+    let step = r.root.join("key_switch.step");
+    std::fs::write(&step, "STEP-OLD").unwrap();
+    let step_s = step.to_string_lossy().into_owned();
+    let root_str = r.root.to_string_lossy().into_owned();
+
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let reopened = Arc::new(AtomicBool::new(false));
+    let re_c = reopened.clone();
+    let srv = tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let re_c = re_c.clone();
+            tokio::spawn(async move {
+                let mut rd = BufReader::new(&mut s);
+                let mut line = String::new();
+                if rd.read_line(&mut line).await.unwrap_or(0) == 0 { return }
+                let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                let cmd = v["params"]["command"].as_str().unwrap_or("");
+                let res = match cmd {
+                    "doc.open" => {
+                        re_c.store(true, Ordering::SeqCst);
+                        json!({"ok": true, "id": v["id"], "result": {"bodies": ["key_switch"]}})
+                    }
+                    "document.list" => json!({"ok": true, "id": v["id"], "result": {"documents": [
+                        {"document_id": "imp-1", "name": "key_switch", "path": null, "active": true, "dirty": true}
+                    ]}}),
+                    "document.inspect" => json!({"ok": true, "id": v["id"], "result": {
+                        "name": "key_switch", "path": null, "dirty": true, "undo": 0, "redo": 0,
+                        "active_sketch": null, "params": [], "sketches": [], "revision": 3
+                    }}),
+                    _ => json!({"ok": true, "id": v["id"], "result": {"ok": true}}),
+                };
+                let _ = s.write_all(format!("{res}\n").as_bytes()).await;
+            });
+        }
+    });
+    crate::solidcraft::embed::set_control_for_test(&root_str, port, "tok", &step_s);
+
+    // Headless or bridged export overwrites `key_switch.step` while live pane displays `key_switch.step` -> auto-refreshes!
+    let (ok, v) = r.call("export", json!({"path": "key_switch.step"})).await;
+    assert!(ok, "{v}");
+    assert!(reopened.load(Ordering::SeqCst), "solidcraft_export must refresh displayed STEP in live SolidCraft pane");
+
+    crate::solidcraft::embed::set_live_for_test(&root_str, false);
+    srv.abort();
 }
