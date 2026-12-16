@@ -66,6 +66,15 @@ pub mod start;
 pub mod tailnet;
 pub use start::routes;
 
+/// Monotonic generation bumped whenever net/peering/outbox/draining/home-move/log-level state
+/// read by `Hub::enrich_shown` changes, so `ENRICH_CACHE` invalidates immediately (0 ms staleness)
+/// without needing a short TTL.
+static ENRICH_STATE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[inline]
+pub fn enrich_state_gen() -> u64 { ENRICH_STATE_GEN.load(std::sync::atomic::Ordering::Acquire) }
+#[inline]
+pub fn bump_enrich_state() { ENRICH_STATE_GEN.fetch_add(1, std::sync::atomic::Ordering::Release); }
+
 /// The mirrors: open them off the async workers, tell the hub (`FarView`), show them to the presenter (state and the last
 /// message of each thread, not their history), accept `/far/push`, and pull every five minutes from each of the owner's
 /// machines (anti-entropy; a gap or another epoch pulls at once).

@@ -31,10 +31,14 @@ impl Peers {
                 let keep = |was: &str, now: String| if now.is_empty() { was.to_string() } else { now };
                 self.rows.insert(id.clone(), PeerRow { id, name: keep(&old.name, text(&e["name"])), url: keep(&old.url, text(&e["url"])),
                     created: if old.revoked { at } else { old.created }, revoked: e["revoked"].as_bool().unwrap_or(false) });
+                super::bump_enrich_state();
             }
             Some("SettingSet") => {
                 let (k, v) = (text(&e["key"]), text(&e["value"]));
-                if watched(&k) { if v.is_empty() { self.settings.remove(&k); } else { self.settings.insert(k, v); } }
+                if watched(&k) {
+                    if v.is_empty() { self.settings.remove(&k); } else { self.settings.insert(k, v); }
+                    super::bump_enrich_state();
+                }
             }
             _ => {}
         }
@@ -99,6 +103,7 @@ impl PeerTable {
         let pending = std::mem::take(&mut g.pending);
         g.peers = local;
         for (first, evs) in pending { apply(&mut g.peers, &evs, first) }
+        super::bump_enrich_state();
     }
     /// Register on the hub (so every later commit is seen), then read the log as it stands in chunks off the async
     /// workers, folding only the lines that can matter into a local table; the lock is held only to swap it in.

@@ -2569,6 +2569,51 @@ async fn enrich_shown_and_view_bots_meta_cache_speedup_and_invalidation() {
 }
 
 #[tokio::test]
+async fn enrich_cache_retains_per_bot_and_invalidates_on_net_state_gen() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (hub, bots, _r) = start("enrich-netgen", "").await;
+    let sh = crate::statehost::start_unshared(hub.clone());
+    for _ in 0..100 { if sh.enrich_rev() > 0 { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+    assert!(sh.enrich_rev() > 0, "statehost must finish booting");
+    let ada = bot(&hub, "ada").await;
+    let _ = rpc(&hub, "bots.uber", json!({"bot": ada})).await;
+    let _ = bots.world_read().await;
+
+    // Seed both bot_name=Some("ada") and bot_name=None entries in ENRICH_CACHE.
+    let mut o_named = serde_json::Map::new();
+    o_named.insert("bots".into(), json!([{"name": "ada"}]));
+    hub.enrich_shown(&mut o_named, None).await;
+    let mut o_none = serde_json::Map::new();
+    hub.enrich_shown(&mut o_none, None).await;
+
+    // Alternating between bot_name=Some("ada") and None must NOT evict each other (0 world acquires).
+    let acq_before = bots.world_acquires.load(Relaxed);
+    for _ in 0..10 {
+        let mut a = serde_json::Map::new();
+        a.insert("bots".into(), json!([{"name": "ada"}]));
+        hub.enrich_shown(&mut a, None).await;
+        let mut b = serde_json::Map::new();
+        hub.enrich_shown(&mut b, None).await;
+    }
+    assert_eq!(bots.world_acquires.load(Relaxed), acq_before, "alternating bot_name must hit per-(hub, bot_name) ENRICH_CACHE");
+
+    // Net state mutations (peerver, peerws draining) must bump enrich_state_gen immediately.
+    let g0 = crate::net::enrich_state_gen();
+    crate::net::peerver::record_full(&hub.cfg.home, "L-test", "0.17.1", "abcdef1", vec!["f1".into()], 1, 1, 1, 1);
+    let g1 = crate::net::enrich_state_gen();
+    assert!(g1 > g0, "peerver::record_full must bump enrich_state_gen");
+    crate::net::peerws::set_draining_for_test(&hub.cfg.home, "L-test", "restart", "b1", std::time::Duration::from_secs(10));
+    let g2 = crate::net::enrich_state_gen();
+    assert!(g2 > g1, "peerws::set_draining must bump enrich_state_gen");
+
+    // Memory-conflict settings must bump enrich_rev immediately.
+    let er0 = sh.enrich_rev();
+    hub.commit(&json!({"$":"SettingSet","key":"uber.r.uber.memx:k1","value":"{}","at":1_800_000_050})).await.unwrap();
+    for _ in 0..50 { if sh.enrich_rev() > er0 { break } tokio::time::sleep(std::time::Duration::from_millis(5)).await; }
+    assert!(sh.enrich_rev() > er0, "uber.r.*.memx:* SettingSet must bump enrich_rev");
+}
+
+#[tokio::test]
 async fn bench_enrich_shown_miss_under_info_churn() {
     let (hub, bots, _r) = start("enrich-churn", "").await;
     let sh = crate::statehost::start_unshared(hub.clone());

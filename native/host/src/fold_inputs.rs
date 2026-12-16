@@ -57,6 +57,7 @@ pub const NOT_INPUT: &[(&str, &str, &str)] = &[
     ("net/feed.rs", "super::outbox", "the push queue's type; Index::fold takes the event and far.rs"),
     ("net/feed.rs", "super::sign", "signing a reply; Index::fold takes the event and far.rs"),
     ("net/peers.rs", "crate::hub", "the host; Peers::fold takes the event"),
+    ("net/peers.rs", "super::bump_enrich_state", "in-memory cache invalidation counter for view.enrich; nothing from it is folded or saved"),
     ("state/host.rs", "crate::hub", "the host; the state folds log lines"),
     ("state/host.rs", "crate::agents::summarizer", "a ticker's job at run time; the state folds log lines"),
     ("state/host.rs", "crate::mirror::warm_project_roots_async", "background cache warm-up after boot; nothing from it is folded or saved"),

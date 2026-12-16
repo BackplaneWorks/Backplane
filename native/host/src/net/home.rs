@@ -144,8 +144,7 @@ pub(crate) fn now_with_facts_and_settings(
 ) -> Value {
     let mut h = home_of(facts);
     if let Some(pd) = page_data {
-        let rows = super::machinespage::page_now_with_presence(pd, info, has_local_uber, bot_name, home_at_raw, stays_on, hidden, tools);
-        let (steps, machines) = super::machinespage::mirror(&rows, pd, info);
+        let (steps, machines) = super::machinespage::mirror_now_with_presence(pd, info, has_local_uber, bot_name, home_at_raw, stays_on, hidden, tools);
         if steps.as_array().is_some_and(|a| !a.is_empty()) { h["steps"] = steps }
         if machines.as_array().is_some_and(|a| !a.is_empty()) { h["machines"] = machines }
     }

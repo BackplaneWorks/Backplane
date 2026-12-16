@@ -560,8 +560,8 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
 pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool) -> Plan<'a> {
     prof!("present.sidebar.plan");
     let mut kids_by: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut projects_with_kids: HashSet<&str> = HashSet::new();
-    {
+    let mut projects_with_kids: crate::state::FastSet<&str> = crate::state::FastSet::default();
+    if st.pebble.thread_parents().next().is_some() {
         let mut all: Vec<(&str, &Thread)> = st.pebble.thread_parents()
             .filter_map(|(i, _)| st.threads.get_key_value(i).map(|(k, t)| (k.as_str(), t)))
             .collect();
@@ -595,7 +595,7 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         snoozed: Vec<(&'a str, u64)>,
     }
     let mut buckets: Vec<Bucket<'a>> = Vec::with_capacity(st.projects.len());
-    let mut proj_idx: HashMap<&'a str, usize> = HashMap::with_capacity(st.projects.len());
+    let mut proj_idx: crate::state::FastMap<&'a str, usize> = crate::state::FastMap::with_capacity_and_hasher(st.projects.len(), Default::default());
     for (id, p) in &st.projects {
         if p.removed && id != open_project { continue }
         // Side.projs.keep: the Scratch project and Quick Chats sentinel are not listed among projects

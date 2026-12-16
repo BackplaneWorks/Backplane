@@ -133,7 +133,7 @@ pub fn record_full(
     let mut g = store().lock().unwrap();
     let key = (home.to_path_buf(), link.to_string());
     let changed = match g.get(&key) {
-        Some(prev) => prev.version != version || prev.commit != short_commit || prev.features != features,
+        Some(prev) => prev.version != version || prev.commit != short_commit || prev.features != features || prev.log_read != log_read || prev.log_write != log_write,
         None => true,
     };
     g.insert(
@@ -149,6 +149,9 @@ pub fn record_full(
             log_write,
         },
     );
+    if changed {
+        super::bump_enrich_state();
+    }
     changed
 }
 
@@ -184,10 +187,14 @@ pub fn get(home: &Path, link: &str) -> Option<PeerInfo> {
 }
 
 pub fn forget(home: &Path, link: &str) {
-    store()
+    if store()
         .lock()
         .unwrap()
-        .remove(&(home.to_path_buf(), link.to_string()));
+        .remove(&(home.to_path_buf(), link.to_string()))
+        .is_some()
+    {
+        super::bump_enrich_state();
+    }
 }
 
 /// Parse leading `major.minor.patch` numeric tuple from a version string like `0.16.0-dev`.

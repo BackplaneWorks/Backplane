@@ -54,11 +54,36 @@ pub fn hide_key(id: &str) -> String { format!("machine.steps.hide.{id}") }
 
 /// What a linked machine is, in the page's words: a Cloud VM (the always-on one this computer made, or the one Backplane Enterprise's bridge
 /// reaches) or a computer. (A machine "reached over its own link" is the computer behind a Cloud VM's door, seen from that VM: a computer.)
-pub fn is_cloud(l: &Value, info: &Value) -> bool {
-    let (aon, ent) = (parsed(info, "alwayson"), parsed(info, "enterprise"));
+/// Pre-parsed JSON fields from `info` and `home_at`, computed once per `page()` / `mirror_now_with_presence()`
+/// so `setup_rows`, `linked_rows`, `is_cloud`, and `mirror` do not re-parse the same JSON strings 10-20x per call.
+struct ParsedInfo {
+    at: Value,
+    aon: Value,
+    ent: Value,
+    sums: Value,
+    panel: Value,
+    mv: Value,
+}
+impl ParsedInfo {
+    fn from(info: &Value, home_at: &str) -> Self {
+        Self {
+            at: if home_at.is_empty() { Value::Null } else { serde_json::from_str(home_at).unwrap_or(Value::Null) },
+            aon: parsed(info, "alwayson"),
+            ent: parsed(info, "enterprise"),
+            sums: parsed(info, "signin.summary"),
+            panel: crate::present::signin_there::of(info),
+            mv: parsed(info, "home.move"),
+        }
+    }
+}
+pub(crate) fn is_cloud_parsed(l: &Value, aon: &Value, ent: &Value) -> bool {
     let listeners = ent["bridges"].as_array().into_iter().flatten().chain(std::iter::once(&ent["bridge"]));
     (!s(l, "id").is_empty() && s(&aon["boat"], "link") == s(l, "id"))
-        || listeners.map(|b| s(b,"peerListen")).any(|listen| !listen.is_empty() && super::machines::hostport(s(l,"url")) == super::machines::hostport(listen))
+        || listeners.map(|b| s(b, "peerListen")).any(|listen| !listen.is_empty() && super::machines::hostport(s(l, "url")) == super::machines::hostport(listen))
+}
+pub fn is_cloud(l: &Value, info: &Value) -> bool {
+    let (aon, ent) = (parsed(info, "alwayson"), parsed(info, "enterprise"));
+    is_cloud_parsed(l, &aon, &ent)
 }
 /// What a machine's agents are, in words, from its summary (settings/accounts_there.rs `summary_of`). `signed`: at least one is signed in;
 /// `known`: the machine has answered; `uber`: whether the uberbot's own provider (`uber_id`) is signed in there (None: it cannot say, or the
@@ -105,16 +130,20 @@ fn panel_rows(id: &str, info: &Value) -> Vec<Value> {
 /// The set-up list of one paired machine, shown until its agents are signed in and the uberbot lives there (or the person puts it away): what
 /// to do next after a pairing, in order, with the sign-in panel right under its step when it is open. None once there is nothing left to do.
 pub fn setup_rows(l: &Value, f: &Facts) -> Vec<Value> {
+    let pi = ParsedInfo::from(f.info, f.home_at);
+    setup_rows_parsed(l, f, &pi)
+}
+fn setup_rows_parsed(l: &Value, f: &Facts, pi: &ParsedInfo) -> Vec<Value> {
     let (id, name) = (s(l, "id"), s(l, "name"));
-    let at: Value = serde_json::from_str(f.home_at).unwrap_or(Value::Null);
-    let lives = s(&at, "link") == id;
+    let at = &pi.at;
+    let lives = s(at, "link") == id;
     // the uberbot already lives on another machine: this one is not where it goes
-    if s(l, "state") != "paired" || f.hidden.iter().any(|h| h == id) || (!s(&at, "link").is_empty() && !lives) { return vec![] }
+    if s(l, "state") != "paired" || f.hidden.iter().any(|h| h == id) || (!s(at, "link").is_empty() && !lives) { return vec![] }
     // the machine the uberbot lives on does not answer: no list saying it is all set up, in green, under the line saying it cannot be reached
     if lives && l["away"] == true { return vec![] }
-    let sums = parsed(f.info, "signin.summary");
-    let Agents { note: _, signed, known, uber, uber_title } = agents_note(name, &sums[id], s(&sums, "@uber"));
-    let provider = crate::settings::agent_versions::program(if s(&sums,"@uber").is_empty() { "claude" } else { s(&sums,"@uber") });
+    let sums = &pi.sums;
+    let Agents { note: _, signed, known, uber, uber_title } = agents_note(name, &sums[id], s(sums, "@uber"));
+    let provider = crate::settings::agent_versions::program(if s(sums,"@uber").is_empty() { "claude" } else { s(sums,"@uber") });
     let installed = known.then(|| sums[id]["providers"].as_array().and_then(|ps| ps.iter().find(|p| s(p,"id")==provider)).and_then(|p| p["installed"].as_bool())).flatten();
     let online = l["away"] != true;
     let fix = |done: Option<bool>| if online && done != Some(true) { vec![btn("Manage sign-ins","machine-signin-open",id,false)] } else { vec![] };
@@ -132,8 +161,8 @@ pub fn setup_rows(l: &Value, f: &Facts) -> Vec<Value> {
         done["phase"] = json!("moved");
         return vec![done]
     }
-    let open = s(&crate::present::signin_there::of(f.info), "link") == id;
-    let what = if is_cloud(l, f.info) { "Cloud VM" } else { "computer" };
+    let open = s(&pi.panel, "link") == id;
+    let what = if is_cloud_parsed(l, &pi.aon, &pi.ent) { "Cloud VM" } else { "computer" };
     let mut intro = row(&format!("Set up {name}"), &format!("{name} is a {what} of yours. Pair it, sign in your agents, then choose where Uberbot runs."), vec![]);
     intro["intro"] = json!(true);
     let mut r = vec![intro, step(true, &format!("1. Paired with {name}"), "Its threads and projects show in your sidebar, and you can start threads there.", vec![])];
@@ -149,66 +178,70 @@ pub fn setup_rows(l: &Value, f: &Facts) -> Vec<Value> {
           // it did not answer (after the hub's own tries): ask it again from here
           if !s(&sums[id], "error").is_empty() && sums[id]["known"] != true { b.push(btn("Check again", "machine-steps-check", id, false)) } b }));
     if open { r.extend(panel_rows(id, f.info)) }
-    let mv = parsed(f.info, "home.move");
-    let err = parsed(f.info, "alwayson")["move_err"].as_str().unwrap_or("").to_string();
+    let mv = &pi.mv;
+    let err = pi.aon["move_err"].as_str().unwrap_or("");
     let mut m = step(lives, &format!("3. Move Uberbot to {name}"), "You can move it back at any time.",
         vec![btn(&format!("Move Uberbot to {name}"), "alwayson-move", id, signed && uber == Some(true)), btn("Not now", "machine-steps-hide", id, false)]);
     if lives { m["label"] = json!(format!("3. Uberbot runs on {name}")); m["note"] = json!("Bots, routines, reminders and phone alerts run there too."); m["buttons"] = json!([]); }
     // the uberbot runs on one provider, and could not answer on a machine not signed in to it: the move waits for step 2 (a provider that
     // cannot say whether it is signed in does not hold it back; the move's own check there has the last word)
-    else if (uber == Some(false) || !known) && s(&mv, "state") != "moving" {
+    else if (uber == Some(false) || !known) && s(mv, "state") != "moving" {
         let why = if known { format!("Uberbot runs on {uber_title}. Sign in {uber_title} on {name} first (step 2).") } else { format!("Waiting for {name} to say which agents are signed in.") };
         m["note"] = json!(format!("{why}\n{}", s(&m, "note"))); m["buttons"] = json!([btn("Not now", "machine-steps-hide", id, false)]);
     }
-    else { match s(&mv, "state") {
+    else { match s(mv, "state") {
         _ if !err.is_empty() => { m["note"] = json!(format!("The move did not start: {err}")); m["tone"] = json!("bad"); }
         // (a move back says so in words: its step word and the name of the machine it leaves read "Moving now: back hub-b")
-        "moving" if s(&mv, "step") == "back" => { m["note"] = json!("Moving back to this computer now."); m["buttons"] = json!([]); }
-        "moving" => { m["note"] = json!(format!("Moving now: {}", [s(&mv, "step"), s(&mv, "note")].join(" ").trim())); m["buttons"] = json!([]); }
+        "moving" if s(mv, "step") == "back" => { m["note"] = json!("Moving back to this computer now."); m["buttons"] = json!([]); }
+        "moving" => { m["note"] = json!(format!("Moving now: {}", [s(mv, "step"), s(mv, "note")].join(" ").trim())); m["buttons"] = json!([]); }
         "failed" => {
-            m["note"] = json!(format!("The move did not finish: {}\nNothing was lost: Uberbot still runs on this computer.", s(&mv, "note")));
+            m["note"] = json!(format!("The move did not finish: {}\nNothing was lost: Uberbot still runs on this computer.", s(mv, "note")));
             m["tone"] = json!("bad");
-            if mv["replace_needed"] == true && (s(&mv, "link").is_empty() || s(&mv, "link") == id) {
+            if mv["replace_needed"] == true && (s(mv, "link").is_empty() || s(mv, "link") == id) {
                 m["buttons"] = json!([btn(&format!("Replace and move to {name}"), "alwayson-move-replace", id, true), btn("Not now", "machine-steps-hide", id, false)]);
             }
         }
         _ => {}
     } }
     m["readiness"] = readiness;
-    m["phase"] = json!(if lives { "moved" } else if s(&mv,"state") == "moving" { "moving" }
+    m["phase"] = json!(if lives { "moved" } else if s(mv,"state") == "moving" { "moving" }
         else if m["tone"] == "bad" { "failed" } else if l["away"] == true { "offline" }
         else if uber == Some(true) { "ready" } else { "checking" });
-    if l["away"] == true && !lives && s(&mv,"state") != "moving" {
+    if l["away"] == true && !lives && s(mv,"state") != "moving" {
         m["note"] = json!(format!("Waiting for {name} to reconnect before moving Uberbot."));
         m["buttons"] = json!([btn("Not now","machine-steps-hide",id,false)]);
     } else if m["phase"] == "ready" {
         m["note"] = json!(format!("{uber_title} is ready on {name}.\n{}", s(&m,"note")));
     }
-    if let Some(w) = super::homemove::warn_note(&mv) { if !lives { let mut x = row("Not signed in there yet", &w, vec![]); x["tone"] = json!("warn"); r.push(m); r.push(x); return r } }
+    if let Some(w) = super::homemove::warn_note(mv) { if !lives { let mut x = row("Not signed in there yet", &w, vec![]); x["tone"] = json!("warn"); r.push(m); r.push(x); return r } }
     r.push(m);
     r
 }
 
 /// The linked machines, each in plain words: what it is, whether the uberbot runs there, its agents; then its version and address.
 pub fn linked_rows(f: &Facts) -> Vec<Value> {
+    let pi = ParsedInfo::from(f.info, f.home_at);
+    linked_rows_parsed(f, &pi, None)
+}
+fn linked_rows_parsed(f: &Facts, pi: &ParsedInfo, setup_flags: Option<&[bool]>) -> Vec<Value> {
     let mut r = vec![];
-    let at: Value = serde_json::from_str(f.home_at).unwrap_or(Value::Null);
-    let panel = s(&crate::present::signin_there::of(f.info), "link").to_string();
-    let sums = parsed(f.info, "signin.summary");
-    for l in f.d["linked"].as_array().into_iter().flatten() {
+    let at = &pi.at;
+    let panel = s(&pi.panel, "link");
+    let sums = &pi.sums;
+    for (idx, l) in f.d["linked"].as_array().into_iter().flatten().enumerate() {
         let (id, name) = (s(l, "id"), s(l, "name"));
-        let cloud = is_cloud(l, f.info);
-        let setting_up = !setup_rows(l, f).is_empty();
+        let cloud = is_cloud_parsed(l, &pi.aon, &pi.ent);
+        let setting_up = setup_flags.and_then(|fs| fs.get(idx).copied()).unwrap_or_else(|| !setup_rows_parsed(l, f, pi).is_empty());
         let (mut note, mut b) = match s(l, "state") {
             // one of the owner's machines: its agents can be signed in from here (present/signin_there.rs)
             "paired" => {
                 // (eight sentences, each one in the catalogs)
-                let mut n = format!("{} · {}{}", if cloud { "Cloud VM" } else { "Computer" }, if l["away"] == true { "Not answering right now" } else { "Connected" }, if s(&at, "link") == id { " · Uberbot runs here" } else { "" });
+                let mut n = format!("{} · {}{}", if cloud { "Cloud VM" } else { "Computer" }, if l["away"] == true { "Not answering right now" } else { "Connected" }, if s(at, "link") == id { " · Uberbot runs here" } else { "" });
                 // (while its set-up list is up, the list says what its agents are)
                 // a machine that does not answer: its agents cannot be checked or signed in from here, and the row says so in place of the button
                 let away = l["away"] == true;
                 if away { n.push('\n'); n.push_str(&format!("Its agents cannot be checked or signed in while {name} does not answer.")) }
-                else if !setting_up { n.push('\n'); n.push_str(&agents_note(name, &sums[id], s(&sums, "@uber")).note) }
+                else if !setting_up { n.push('\n'); n.push_str(&agents_note(name, &sums[id], s(sums, "@uber")).note) }
                 (n, if setting_up || away { vec![] } else if panel == id { vec![btn("Close", "machine-signin-close", id, false)] } else { vec![crate::present::signin_there::open_button(id)] })
             }
             "no" => ("Linked, but marked as not yours: nothing of yours is shared with it.".to_string(), vec![btn("It is mine", "machine-mine", id, false)]),
@@ -306,76 +339,96 @@ pub fn fleet_update_row(f: &Facts) -> Option<Value> {
 /// The whole page, top to bottom: this computer in a sentence, requests to answer, each new machine's set-up list, the machines, the uberbot's
 /// place, then the ways to add a machine. Rarely needed rows are marked by `present::settings::mark_adv`.
 pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
+    let pi = ParsedInfo::from(f.info, f.home_at);
+    page_parsed(f, &pi, draft, false)
+}
+fn page_parsed(f: &Facts, pi: &ParsedInfo, draft: &dyn Fn(&str) -> String, for_mirror: bool) -> Vec<Value> {
     let d = f.d;
-    let linked = d["linked"].as_array().cloned().unwrap_or_default();
-    let at: Value = serde_json::from_str(f.home_at).unwrap_or(Value::Null);
-    let aon = super::alwayson::rows::view_of(f.info);
+    let linked = d["linked"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let at = &pi.at;
+    let aon = &pi.aon;
     let made = !s(&aon["boat"], "id").is_empty() || aon["steps"].as_array().map_or(false, |a| !a.is_empty());
     let mut r = vec![];
-    let mut top = row(&if s(d, "me").is_empty() { "This computer".to_string() } else { format!("This computer: {}", s(d, "me")) }, &if !s(&at, "name").is_empty() { format!("Projects and hardware stay here; assistant runs on {}.", s(&at, "name")) }
-        else if linked.is_empty() && !made { "Everything runs locally. Add a Cloud VM or another computer below for always-on hosting.".to_string() }
-        else { "Projects, hardware, and assistant currently run on this computer.".to_string() }, vec![]);
-    top["intro"] = json!(true);
-    // the machine that holds the uberbot does not answer: the page says that, once, and offers no move (nothing takes the home over while it is
-    // away, docs/remote-architecture.md 9.7; the presence line says since when and what waits)
-    let home_away = !s(&at, "link").is_empty() && linked.iter().any(|l| s(l, "id") == s(&at, "link") && l["away"] == true);
-    if let Some(fleet_row) = fleet_update_row(f) { r.push(fleet_row); }
-    if home_away { top["note"] = json!(format!("Projects stay here; assistant on {} is currently unreachable.", s(&at, "name"))); }
-    r.push(top);
-    for q in d["requests"].as_array().into_iter().flatten() {
-        r.push(row(&format!("{} wants to pair", s(q, "name")), &format!("{} · check code {} (it must match the one on that machine) · {}", s(q, "url"), s(q, "check"), left_words(q["left"].as_u64().unwrap_or(0))),
-            vec![btn("Approve", "machine-approve", s(q, "id"), true), btn("Deny", "machine-deny", s(q, "id"), false)]));
+    let home_away = !s(at, "link").is_empty() && linked.iter().any(|l| s(l, "id") == s(at, "link") && l["away"] == true);
+    if !for_mirror {
+        let mut top = row(&if s(d, "me").is_empty() { "This computer".to_string() } else { format!("This computer: {}", s(d, "me")) }, &if !s(at, "name").is_empty() { format!("Projects and hardware stay here; assistant runs on {}.", s(at, "name")) }
+            else if linked.is_empty() && !made { "Everything runs locally. Add a Cloud VM or another computer below for always-on hosting.".to_string() }
+            else { "Projects, hardware, and assistant currently run on this computer.".to_string() }, vec![]);
+        top["intro"] = json!(true);
+        // the machine that holds the uberbot does not answer: the page says that, once, and offers no move (nothing takes the home over while it is
+        // away, docs/remote-architecture.md 9.7; the presence line says since when and what waits)
+        if let Some(fleet_row) = fleet_update_row(f) { r.push(fleet_row); }
+        if home_away { top["note"] = json!(format!("Projects stay here; assistant on {} is currently unreachable.", s(at, "name"))); }
+        r.push(top);
+        for q in d["requests"].as_array().into_iter().flatten() {
+            r.push(row(&format!("{} wants to pair", s(q, "name")), &format!("{} · check code {} (it must match the one on that machine) · {}", s(q, "url"), s(q, "check"), left_words(q["left"].as_u64().unwrap_or(0))),
+                vec![btn("Approve", "machine-approve", s(q, "id"), true), btn("Deny", "machine-deny", s(q, "id"), false)]));
+        }
     }
-    for l in &linked { r.extend(setup_rows(l, f)) }
-    if !linked.is_empty() || made || !s(&at, "name").is_empty() {
-        r.push(head("Your machines"));
-        r.extend(linked_rows(f));
+    let mut setup_flags = Vec::with_capacity(linked.len());
+    for l in linked {
+        let sr = setup_rows_parsed(l, f, pi);
+        setup_flags.push(!sr.is_empty());
+        r.extend(sr);
+    }
+    if !linked.is_empty() || made || !s(at, "name").is_empty() {
+        if !for_mirror { r.push(head("Your machines")); }
+        r.extend(linked_rows_parsed(f, pi, Some(&setup_flags)));
         // the always-on Cloud VM this computer made: how it is, what it costs, Restart, Resize, Delete
-        r.extend(super::alwayson::rows::cloud_rows(&aon));
-        let offer: Vec<&Value> = linked.iter().filter(|l| s(l, "state") == "paired" && setup_rows(l, f).is_empty()).collect();
-        let home_rows = super::homemove::rows_with_fleet(
-            f.uber,
-            f.home_at,
-            f.info["home.move"].as_str().unwrap_or(""),
-            &json!(offer),
-            f.info["home.preflight"].as_str().unwrap_or(""),
-            f.info["home.reclaim"].as_str().unwrap_or(""),
-            f.info["home.reclaim.confirm"].as_str().unwrap_or("") == "1",
-            home_away,
-            f.info["fleet.update"].as_str().unwrap_or(""),
-        );
-        r.extend(home_rows);
+        r.extend(super::alwayson::rows::cloud_rows(aon));
+        if !for_mirror {
+            let offer: Vec<&Value> = linked.iter().enumerate().filter(|(i, l)| s(l, "state") == "paired" && !setup_flags[*i]).map(|(_, l)| l).collect();
+            let home_rows = super::homemove::rows_with_fleet(
+                f.uber,
+                f.home_at,
+                f.info["home.move"].as_str().unwrap_or(""),
+                &json!(offer),
+                f.info["home.preflight"].as_str().unwrap_or(""),
+                f.info["home.reclaim"].as_str().unwrap_or(""),
+                f.info["home.reclaim.confirm"].as_str().unwrap_or("") == "1",
+                home_away,
+                f.info["fleet.update"].as_str().unwrap_or(""),
+            );
+            r.extend(home_rows);
+        }
     }
-    // machines the linked ones are linked to: one press asks for a code through them, the person approves on that machine
-    for v in d["via"].as_array().into_iter().flatten() {
-        if linked.iter().any(|l| super::machines::hostport(s(l, "url")) == super::machines::hostport(s(v, "url"))) { continue }
-        r.push(row(if s(v, "name").is_empty() { s(v, "url") } else { s(v, "name") }, &format!("{} · linked to {}, not to this computer yet. Pairing asks you to approve on that machine.", s(v, "url"), s(v, "via_name")),
-            vec![btn("Pair", "machine-introduce", &format!("{}\u{1f}{}", s(v, "via"), s(v, "url")), true)]));
+    if !for_mirror {
+        // machines the linked ones are linked to: one press asks for a code through them, the person approves on that machine
+        for v in d["via"].as_array().into_iter().flatten() {
+            if linked.iter().any(|l| super::machines::hostport(s(l, "url")) == super::machines::hostport(s(v, "url"))) { continue }
+            r.push(row(if s(v, "name").is_empty() { s(v, "url") } else { s(v, "name") }, &format!("{} · linked to {}, not to this computer yet. Pairing asks you to approve on that machine.", s(v, "url"), s(v, "via_name")),
+                vec![btn("Pair", "machine-introduce", &format!("{}\u{1f}{}", s(v, "via"), s(v, "url")), true)]));
+        }
     }
-    let ent = parsed(f.info, "enterprise");
-    if ent["signedIn"] == true {
-        r.push(head("Cloud Hubs"));
+    if pi.ent["signedIn"] == true {
+        if !for_mirror { r.push(head("Cloud Hubs")); }
         r.extend(super::enterprise_hub::rows(f.info, draft));
     }
-    r.push(head("Add a machine"));
     let add_at = r.len();
+    if !for_mirror {
+        r.push(head("Add a machine"));
+    }
     if !made {
         // the price before the press that makes it, on the row that offers it and on Make it (the card the setup step draws: one card, every client)
-        let mut cloud = super::alwayson::rows::new_cloud_rows(&aon);
-        if let Some(card) = crate::present::onboard_alwayson::cost_card_of(&aon) {
-            for x in &mut cloud { if s(x, "label") == "New always-on Cloud VM" || x["buttons"].as_array().into_iter().flatten().any(|b| s(b, "action") == "alwayson-make") { x["costCard"] = card.clone() } }
+        let mut cloud = super::alwayson::rows::new_cloud_rows(aon);
+        if !for_mirror {
+            if let Some(card) = crate::present::onboard_alwayson::cost_card_of(aon) {
+                for x in &mut cloud { if s(x, "label") == "New always-on Cloud VM" || x["buttons"].as_array().into_iter().flatten().any(|b| s(b, "action") == "alwayson-make") { x["costCard"] = card.clone() } }
+            }
         }
         r.extend(cloud);
     }
-    // Enterprise sign-in lives on Settings → Enterprise (never duplicated on Machines).
-    for x in d["found"].as_array().into_iter().flatten() {
-        let mut y = row(s(x, "name"), &format!("{} · found on the network{}", s(x, "url"), if x["same_user"] == false { ", another account's" } else { "" }), vec![btn("Pair", "machine-pair", s(x, "url"), true)]);
-        y["fields"] = json!([field("fcode", "Code from that machine", &draft("fcode"))]);
-        r.push(y);
+    if !for_mirror {
+        // Enterprise sign-in lives on Settings → Enterprise (never duplicated on Machines).
+        for x in d["found"].as_array().into_iter().flatten() {
+            let mut y = row(s(x, "name"), &format!("{} · found on the network{}", s(x, "url"), if x["same_user"] == false { ", another account's" } else { "" }), vec![btn("Pair", "machine-pair", s(x, "url"), true)]);
+            y["fields"] = json!([field("fcode", "Code from that machine", &draft("fcode"))]);
+            r.push(y);
+        }
+        let mut p = row("Pair another computer", "Enter the other machine's address and pairing code.", vec![btn("Pair", "machine-pair", "", false)]);
+        p["fields"] = json!([field("maddr", "https://host:3787", &draft("maddr")), crate::present::settings::field_w("mcode", "Code", &draft("mcode"), 10)]);
+        r.push(p);
     }
-    let mut p = row("Pair another computer", "Enter the other machine's address and pairing code.", vec![btn("Pair", "machine-pair", "", false)]);
-    p["fields"] = json!([field("maddr", "https://host:3787", &draft("maddr")), crate::present::settings::field_w("mcode", "Code", &draft("mcode"), 10)]);
-    r.push(p);
     // attempts made from here, under the form so the form does not move when one appears. One that ended in a link says nothing more: the
     // machine is in the list above, with its set-up list
     for o in d["outgoing"].as_array().into_iter().flatten() {
@@ -391,32 +444,34 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         x["phase"] = json!(st.split(':').next().unwrap_or(st));
         if !matches!(st, "waiting" | "connecting") {
             x["tone"] = json!("bad");
-            if !s(o, "address").is_empty() {
+            if !for_mirror && !s(o, "address").is_empty() {
                 x["buttons"] = json!([btn("Retry pairing", "machine-pair", s(o,"address"), false)]);
                 x["fields"] = json!([field("fcode", "New code from that machine", &draft("fcode"))]);
             }
         }
         r.push(x);
     }
-    let c = &d["code"];
-    r.push(if c.is_object() {
-        let addrs: Vec<&str> = c["addresses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        let at = if addrs.is_empty() { s(c, "address").to_string() } else { addrs.join(" or ") };
-        row("Code for this computer", &format!("{} · enter it with {} on the other machine · works once, {}. You approve its request here.", s(c, "code"), at, left_words(c["left"].as_u64().unwrap_or(0))), vec![btn("Make another", "machine-code", "", false)])
-    } else { row("Let another machine pair with this one", "Generate a one-time pairing code for another machine.", vec![btn("Make a code", "machine-code", "", false)]) });
-    if !linked.is_empty() {
-        let mut x = row("Rename a machine", "Short name used by agents and ~mentions.", vec![btn("Rename", "machine-rename", "", false)]);
-        x["fields"] = json!([field("rfrom", "Machine now called", &draft("rfrom")), field("rname", "New name", &draft("rname"))]);
-        r.push(x);
+    if !for_mirror {
+        let c = &d["code"];
+        r.push(if c.is_object() {
+            let addrs: Vec<&str> = c["addresses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let at = if addrs.is_empty() { s(c, "address").to_string() } else { addrs.join(" or ") };
+            row("Code for this computer", &format!("{} · enter it with {} on the other machine · works once, {}. You approve its request here.", s(c, "code"), at, left_words(c["left"].as_u64().unwrap_or(0))), vec![btn("Make another", "machine-code", "", false)])
+        } else { row("Let another machine pair with this one", "Generate a one-time pairing code for another machine.", vec![btn("Make a code", "machine-code", "", false)]) });
+        if !linked.is_empty() {
+            let mut x = row("Rename a machine", "Short name used by agents and ~mentions.", vec![btn("Rename", "machine-rename", "", false)]);
+            x["fields"] = json!([field("rfrom", "Machine now called", &draft("rfrom")), field("rname", "New name", &draft("rname"))]);
+            r.push(x);
+        }
+        // while a set-up list is up, its lit button is the page's one next thing to do: the ways to add another machine are all quiet
+        if r.iter().any(|x| x["step"] == "todo") {
+            for x in &mut r[add_at..] { for b in x["buttons"].as_array_mut().into_iter().flatten() { if matches!(s(b, "action"), "alwayson-login" | "enterprise-login" | "machine-pair" | "alwayson-make" | "machine-introduce" | "open-url") { b["on"] = json!(false) } } }
+        }
+        r.extend(remove_rows(d));
+        let mut stays = super::alwayson::rows::stays_on_row(f.stays_on, super::alwayson::other::under_systemd());
+        stays["adv"] = json!(true);
+        r.push(stays);
     }
-    // while a set-up list is up, its lit button is the page's one next thing to do: the ways to add another machine are all quiet
-    if r.iter().any(|x| x["step"] == "todo") {
-        for x in &mut r[add_at..] { for b in x["buttons"].as_array_mut().into_iter().flatten() { if matches!(s(b, "action"), "alwayson-login" | "enterprise-login" | "machine-pair" | "alwayson-make" | "machine-introduce" | "open-url") { b["on"] = json!(false) } } }
-    }
-    r.extend(remove_rows(d));
-    let mut stays = super::alwayson::rows::stays_on_row(f.stays_on, super::alwayson::other::under_systemd());
-    stays["adv"] = json!(true);
-    r.push(stays);
     r
 }
 /// The page's facts as this hub has them now, for a caller with the hub and no presenter state (the phones' `machines.page`, the web's mirror).
@@ -450,10 +505,23 @@ pub(crate) async fn page_now_with_uber_and_data(hub: &Arc<Hub>, page_data: &Valu
 pub(crate) fn page_now_with_presence(page_data: &Value, info: &Value, uber: bool, bot: &str, home_at: &str, stays_on: bool, hidden: Vec<String>, tools: Vec<String>) -> Vec<Value> {
     page(&Facts { d: page_data, info, uber, home_at, stays_on, hidden, bot, tools }, &|_| String::new())
 }
+/// Fast `mirror(&page_now_with_presence(...), page_data, info)` that parses `info` once and skips
+/// building page-only rows (`fleet_update_row`, `found`, forms, `remove_rows`, `stays_on_row`) that `mirror` discards.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mirror_now_with_presence(page_data: &Value, info: &Value, uber: bool, bot: &str, home_at: &str, stays_on: bool, hidden: Vec<String>, tools: Vec<String>) -> (Value, Value) {
+    let pi = ParsedInfo::from(info, home_at);
+    let f = Facts { d: page_data, info, uber, home_at, stays_on, hidden, bot, tools };
+    let rows = page_parsed(&f, &pi, &|_| String::new(), true);
+    mirror_parsed(&rows, page_data, &pi)
+}
 /// What a browser may see of the page (it is refused `machines.page`: data/webpolicy.rs): the set-up steps as words alone, and each linked
 /// machine as a name, a kind and a line. No buttons, no fields, no address, no code.
 pub fn mirror(rows: &[Value], d: &Value, info: &Value) -> (Value, Value) {
-    let panel = crate::present::signin_there::of(info);
+    let pi = ParsedInfo::from(info, "");
+    mirror_parsed(rows, d, &pi)
+}
+fn mirror_parsed(rows: &[Value], d: &Value, pi: &ParsedInfo) -> (Value, Value) {
+    let panel = &pi.panel;
     let mut steps: Vec<Value> = rows.iter().filter(|r| r["step"].is_string() || (r["intro"] == true && s(r, "label").starts_with("Set up "))).map(|r| {
         let mut o = json!({"label": s(r, "label"), "note": s(r, "note")});
         if r["vmId"].is_string() { o["note"] = json!("View Cloud Hub connection details in authorized Machines settings."); }
@@ -464,11 +532,11 @@ pub fn mirror(rows: &[Value], d: &Value, info: &Value) -> (Value, Value) {
         for k in ["step", "tone", "intro", "phase"] { if !r[k].is_null() { o[k] = r[k].clone() } }
         o
     }).collect();
-    if let Some(machine) = d["linked"].as_array().into_iter().flatten().find(|l| s(l,"id") == s(&panel,"link") && s(l,"state") == "paired") {
+    if let Some(machine) = d["linked"].as_array().into_iter().flatten().find(|l| s(l,"id") == s(panel,"link") && s(l,"state") == "paired") {
         let label = format!("2. Sign in your agents on {}", s(machine,"name"));
         if let Some(i) = steps.iter().position(|r| s(r,"label") == label) {
             let mut status = vec![json!({"label":"Claude on all your machines","note":"One browser approval can sign Claude in across linked machines.","sub":true,"phase":"sync"})];
-            if !s(&panel,"error").is_empty() { status.push(json!({"label":"Could not check agents","note":"Check the connection and try again.","sub":true,"phase":"failed","tone":"bad"})); }
+            if !s(panel,"error").is_empty() { status.push(json!({"label":"Could not check agents","note":"Check the connection and try again.","sub":true,"phase":"failed","tone":"bad"})); }
             for p in panel["data"]["providers"].as_array().into_iter().flatten() {
                 let Some(provider) = crate::settings::accounts_there::provider(s(p,"id")) else { continue };
                 let (phase,note,tone) = match (s(&p["install"],"state"), p["session"]["running"] == true, s(p,"signed")) {
@@ -487,7 +555,7 @@ pub fn mirror(rows: &[Value], d: &Value, info: &Value) -> (Value, Value) {
     }
     let machines: Vec<Value> = d["linked"].as_array().into_iter().flatten().map(|l| {
         let note = rows.iter().find(|r| s(r, "machine") == s(l, "id")).map(|r| s(r, "note").lines().next().unwrap_or("").to_string()).unwrap_or_default();
-        let mut o = json!({"name": s(l, "name"), "kind": if is_cloud(l, info) { "Cloud VM" } else { "Computer" }, "note": note});
+        let mut o = json!({"name": s(l, "name"), "kind": if is_cloud_parsed(l, &pi.aon, &pi.ent) { "Cloud VM" } else { "Computer" }, "note": note});
         if s(l,"state") == "paired" && l["away"] != true { o["terminalLink"] = json!(s(l,"id")); }
         // whether the bot may run builds and tools there, as the sentence alone: the answer is changed on the computer or the phone
         if let Some(t) = rows.iter().find(|r| s(r, "tools") == s(l, "id") && !s(l, "id").is_empty()) { o["tools"] = json!(s(t, "label")) }
@@ -978,5 +1046,60 @@ mod tests {
         let rs_other = page(&facts(&d, &other, ""), &|_| String::new());
         let step3_other = rs_other.iter().find(|r| s(r, "label") == "3. Move Uberbot to cloud-vm").expect("step 3");
         assert_eq!(step3_other["buttons"][0]["action"], "alwayson-move");
+    }
+    #[test]
+    fn mirror_now_with_presence_matches_full_page_mirror_and_is_faster() {
+        let d = json!({
+            "me": "desk",
+            "linked": [
+                {"id": "p1", "name": "cloud-vm", "url": "https://vm.example:3787", "state": "paired", "versionLabel": "v0.17.1 (abcdef1)"},
+                {"id": "p2", "name": "mac-mini", "url": "https://mac.example:3787", "state": "paired", "away": true, "versionLabel": "v0.17.1 (abcdef1)"},
+                {"id": "p3", "name": "win-box", "url": "https://win.example:3787", "state": "paired", "versionLabel": "v0.17.1 (abcdef1)"},
+                {"id": "p4", "name": "unpaired-box", "url": "https://other.example:3787", "state": "unpaired"}
+            ],
+            "found": [{"name": "lan-box", "url": "http://192.168.1.50:3787", "same_user": true}],
+            "outgoing": [{"id": "o1", "address": "https://new.example:3787", "check": "123456", "status": "waiting"}],
+            "requests": [{"id": "r1", "name": "laptop", "url": "https://lap.example:3787", "check": "654321", "left": 120}],
+            "via": [{"via": "p1", "via_name": "cloud-vm", "name": "far-box", "url": "https://far.example:3787"}],
+            "code": {"code": "ABCD-1234", "address": "https://desk.example:3787", "addresses": ["https://desk.example:3787"], "left": 300}
+        });
+        let fleet_items: Vec<Value> = (0..40).map(|i| json!({
+            "machine": format!("m{i}"), "provider": "claude", "status": "upToDate", "version": "1.0.0", "detail": "already current on this machine"
+        })).collect();
+        let info = json!({
+            "alwayson": json!({"boat": {"id": "b1", "link": "p1"}, "account": {"email": "person@example.com", "plan": "Pro", "hours": 100.0, "hours_left": 80.0}}).to_string(),
+            "enterprise": json!({
+                "signedIn": true, "url": "https://enterprise.example.com", "email": "person@example.com",
+                "vms": [{"id": "11111111-2222-3333-4444-555555555555", "name": "Org VM", "state": "running", "tunnelState": "connected_mtls"}],
+                "bridge": {"peerListen": "127.0.0.1:9999"}
+            }).to_string(),
+            "signin.summary": json!({
+                "@uber": "claude",
+                "p1": {"known": true, "providers": [{"id": "claude", "title": "Claude", "installed": true, "signed": "yes"}, {"id": "codex", "title": "Codex", "installed": true, "signed": "no"}]},
+                "p2": {"known": true, "providers": [{"id": "claude", "title": "Claude", "installed": true, "signed": "yes"}]},
+                "p3": {"known": false, "error": "timeout"}
+            }).to_string(),
+            "signin.there": json!({"link": "p1", "data": {"providers": [{"id": "claude", "installed": true, "signed": "yes"}]}}).to_string(),
+            "fleet.update": json!({"running": false, "startedAt": 1700000000, "finishedAt": 1700000042, "summary": {"upToDate": 40}, "items": fleet_items}).to_string()
+        });
+        let home_at = json!({"link": "p1", "name": "cloud-vm"}).to_string();
+        let full_rows = page_now_with_presence(&d, &info, true, "Bub", &home_at, true, vec!["p3".into()], vec!["p1".into()]);
+        let expected = mirror(&full_rows, &d, &info);
+        let fast = mirror_now_with_presence(&d, &info, true, "Bub", &home_at, true, vec!["p3".into()], vec!["p1".into()]);
+        assert_eq!(fast, expected, "mirror_now_with_presence must match full page + mirror byte-for-byte");
+
+        let iters = 100u32;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let rows = page_now_with_presence(&d, &info, true, "Bub", &home_at, true, vec!["p3".into()], vec!["p1".into()]);
+            std::hint::black_box(mirror(&rows, &d, &info));
+        }
+        let full_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(mirror_now_with_presence(&d, &info, true, "Bub", &home_at, true, vec!["p3".into()], vec!["p1".into()]));
+        }
+        let fast_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!("MACHINESPAGE_MIRROR_BENCH: full_page+mirror={full_us:.1}us/op | mirror_now_with_presence={fast_us:.1}us/op ({:.2}x)", full_us / fast_us.max(0.1));
     }
 }

@@ -229,12 +229,14 @@ pub(crate) fn read_with_settings(hub: &Arc<Hub>, home: super::home::Facts, (bid,
         let listen = enterprise_peer_listen(info);
         let held = super::farsend::global().map(|o| o.items()).unwrap_or_default();
         let bots = crate::bots::api::of(hub);
+        let aon: Value = info["alwayson"].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
+        let ent: Value = info["enterprise"].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
         for l in d["linked"].as_array().into_iter().flatten().filter(|l| l["state"] == "paired") {
             let link = l["id"].as_str().unwrap_or("").to_string();
             let org = !listen.is_empty() && super::machines::hostport(l["url"].as_str().unwrap_or("")) == super::machines::hostport(&listen);
             machines.push(Machine {
                 mid: bots.as_ref().and_then(|b| b.mid_known(&link)).unwrap_or_default(), name: l["name"].as_str().unwrap_or("").to_string(),
-                cloud: super::machinespage::is_cloud(l, info) && !org, org, away_since: hub.mirrors().away_since(&link),
+                cloud: super::machinespage::is_cloud_parsed(l, &aon, &ent) && !org, org, away_since: hub.mirrors().away_since(&link),
                 queued: held.iter().filter(|h| h.link == link).count(), link,
             });
         }
