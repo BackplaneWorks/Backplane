@@ -39,7 +39,19 @@ fn number(out: &mut Vec<u8>, raw: &str) {
 }
 
 pub fn encode(value: &Value) -> Vec<u8> {
-    let (keys, words) = (index(KEYS, &K), index(WORDS, &W));
+    encode_with(value, index(KEYS, &K), index(WORDS, &W))
+}
+
+/// The pack1 hello promises these exact dictionary prefixes. Future
+/// append-only entries must continue to travel as literals to pack1 peers.
+pub(crate) const PACK_KEYS: &[&str] = KEYS.split_at(50).0;
+pub(crate) fn encode_pack1(value: &Value) -> Vec<u8> {
+    static PK: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
+    static PW: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
+    encode_with(value, index(PACK_KEYS, &PK), index(&WORDS[..61], &PW))
+}
+
+fn encode_with(value: &Value, keys: &HashMap<&str, u32>, words: &HashMap<&str, u32>) -> Vec<u8> {
     fn go(v: &Value, out: &mut Vec<u8>, keys: &HashMap<&str, u32>, words: &HashMap<&str, u32>) {
         match v {
             Value::Null => out.push(246),

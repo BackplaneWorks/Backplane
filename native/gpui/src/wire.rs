@@ -2,6 +2,27 @@
 use anyhow::{bail, ensure, Result};
 use serde_json::{Map, Value, Number};
 include!("wire_dict.rs");
+#[path = "../../view_uplink.rs"]
+mod uplink;
+
+/// The hub must explicitly select the uplink in the uncompressed greeting.
+/// A new socket always starts uncompressed, even after switching hubs.
+pub struct Requests<S> { socket: S, z: Option<uplink::Encoder> }
+impl<S> Requests<S> where S: futures_util::Sink<tokio_tungstenite::tungstenite::Message, Error=tokio_tungstenite::tungstenite::Error> + Unpin {
+    pub fn new(socket:S)->Self { Self{socket,z:None} }
+    pub fn negotiate(&mut self, greeting:&Value) {
+        self.z = (greeting["up"] == 1).then(uplink::Encoder::default);
+    }
+    pub async fn send(&mut self, mut m:tokio_tungstenite::tungstenite::Message) -> Result<()> {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+        if let (Some(z), Message::Binary(b)) = (&mut self.z, &m) {
+            /* i18n-ok: connection errors, logged */ m=Message::Binary(z.frame(b).ok_or_else(||anyhow::anyhow!("view uplink compression failed"))?.into());
+        }
+        self.socket.send(m).await?;
+        Ok(())
+    }
+}
 /// A frame the window takes: 16 MiB. It was 512 KiB, and a long thread's view on a tall window went over it (Nov 16): the window dropped the connection and reconnected forever.
 const MAX_FRAME: usize = 16 << 20;
 fn arg(out: &mut Vec<u8>, major: u8, n: u32) {
@@ -147,6 +168,9 @@ mod request_budget {
     fn view_update_wire_budget() {
         // One established view session. Interleaved updates and draft edits.
         let mut total = 0;
+        let mut packed=0;
+        let mut tx=uplink::Encoder::default();
+        let mut rx=uplink::Decoder::default();
         let mut draft = String::new();
         for i in 1..=120 {
             if i % 3 == 0 { draft.push_str("Review J"); draft.push_str(&i.to_string()); draft.push(' '); }
@@ -160,8 +184,13 @@ mod request_budget {
             }});
             let b = encode(&v);
             assert_eq!(decode(&b).unwrap(),v);
+            let packet=tx.frame(&b).unwrap();
+            assert_eq!(rx.frame(&packet).unwrap(), b);
+            packed += masked(packet);
             total += masked(b);
         }
-        println!("GPUI requests {total}");
+        println!("GPUI requests {total} -> {packed}");
+        assert_eq!(total, 71055, "view request baseline drift");
+        assert!(10 * packed <= total, "including client masking");
     }
 }

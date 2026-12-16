@@ -514,3 +514,17 @@ A reference word (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`, 
 - A pill: the sigil in the accent colour and the rest of the word, on the accent's tint with a border: every kind the same. A `missing` skill is dim, with a dashed border. Pointing at it (a tap on a phone) says the label, what kind it is (the catalog's `pill.kind.*`; a skill's `skill.pill.ok` / `skill.pill.file` / `skill.pill.missing`) and `desc`; a thread, project, bot or room opens from there (`pill.open`), a skill's SKILL.md where the client can show it.
 - In the composer a word with a ref is a pill unless it is the word being typed (`nextLive`): typing inside a word (no white space, not the whole word at once) keeps it text until the caret leaves it or a space or punctuation ends it; a pasted or picked word is a pill at once. A pill is one thing to the caret: Left and Right cross it in one step, a tap inside goes to the nearer edge, a selection takes it whole, Backspace after it and Delete before it remove it. A letter typed at its edge makes it text again.
 - `test/fixtures/skill_pills.json` holds the cases every client passes (`tokens`, `words`, `all`, `live`, `pills` and the caret's): `web/src/skill-pills.ts`, `native/gpui/src/screens/pills.rs`, the hub's `agents/skills.rs` (`mention_tokens`) and `session/mention.rs` (`sigil_words`), and the phone apps' own copies.
+
+### Desktop view request compression
+
+A desktop client may offer `up=1` on `/ws?view=1&mobile=1`. Only a plain
+view greeting containing `"up":1` enables it. This negotiation is independent
+of the existing `z` response codec. The data/1 client-to-hub protocol is
+unchanged.
+
+After acceptance, a binary request may start with byte `0xff`, a zero-based
+unsigned LEB128 sequence modulo 2^32, a three-byte little-endian decoded
+length, then raw DEFLATE bytes ending in a sync flush. Requests of 128 bytes
+through 256 KiB use one compressor for the socket. Plain CBOR and WebSocket
+control frames stay outside its history. A sequence or length error ends the
+connection. A new connection always starts with fresh codec state.

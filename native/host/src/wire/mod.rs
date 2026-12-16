@@ -224,7 +224,13 @@ pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
         }
         other => match hub.http_for(other) {
             // DEFAULT-DENY: the credential is checked here for every route unless its handler says `own_auth`
-            Some(h) if h.own_auth() || hub.auth.allowed(&req) => { let r = h.call_with(&hub.arc(), &req, hub.fresh_client()).await; response_for(r.status, &r.ctype, &r.extra, &r.body) }
+            Some(h) if h.own_auth() || hub.auth.allowed(&req) => {
+                let mut r = h.call_with(&hub.arc(), &req, hub.fresh_client()).await;
+                if matches!(other, "/far/log" | "/far/rpc" | "/far/push") {
+                    crate::net::botnet::compress_reply(&mut r, req.header("accept-encoding"));
+                }
+                response_for(r.status, &r.ctype, &r.extra, &r.body)
+            }
             Some(_) => response_for("401 Unauthorized", "text/plain; charset=utf-8", &format!("Cache-Control: private, no-store\r\n{}", crate::files::serve::MEDIA_SECURITY_HEADERS), b"this Backplane needs its pairing token"),
             // The routes between the owner's machines (/far/rpc, /far/push, /far/log, /far/tunnel) are registered a moment after the hub
             // starts serving, once the mirrors are open (net::farhttp_start). A linked machine that asks in that moment is told "not yet",
@@ -244,17 +250,19 @@ pub fn pack(_c: &Conn, v: &Value) -> Message { Message::Binary(cbor::encode(v).i
 pub fn change_gap(cost: Duration) -> Duration { cost.clamp(Duration::from_millis(50), Duration::from_millis(500)) }
 /// A view stream with no credential of its own (tests, no pairing registry installed). Fails closed once one is.
 pub async fn socket(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool) -> Result<()> {
-    socket_inner(hub, s, cbor_wanted, String::new(), false, None).await
+    socket_inner(hub, s, cbor_wanted, String::new(), false, None, false).await
 }
 /// `token` is the credential the /ws upgrade presented (`Auth::credential`).
 /// `z`: the frame codec the request asked for and this hub has (wire/z.rs), None for frames as they are.
-pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token: String, local_view_socket: bool, z: Option<&'static str>) -> Result<()> {
+pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token: String, local_view_socket: bool, z: Option<&'static str>, up: bool) -> Result<()> {
     let _ = s.set_nodelay(true);
     let mut cfg = WebSocketConfig::default(); cfg.max_message_size = Some(524288); cfg.max_frame_size = Some(524288);
     let (tx, mut rx) = tokio_tungstenite::accept_async_with_config(s, Some(cfg)).await?.split();
     let mut tx = z::ZSink::new(tx, z);
     let (mut conn, mut greeting) = hub.connect(cbor_wanted);
     if let (Some(c), Some(o)) = (z, greeting.as_object_mut()) { o.insert("z".into(), json!(c)); }
+    let mut uplink = up.then(uplink::Decoder::default);
+    if up { greeting["up"] = json!(1); }
     conn.local_view_socket = local_view_socket;
     if local_view_socket { crate::settings::signin_remote::note_local(conn.client) }
     let mut outbox = hub.attach(conn.client);
@@ -277,6 +285,13 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                 let Some(m) = m else { return Ok(()) };
                 let m = m?;
                 if matches!(m, Message::Close(_)) { return Ok(()) }
+                let m = match (uplink.as_mut(), m) {
+                    (Some(z), Message::Binary(b)) if b.first()==Some(&0xff) => {
+                        let Some(raw) = z.frame(&b) else { return Ok(()) };
+                        Message::Binary(raw)
+                    }
+                    (_,m) => m,
+                };
                 let v = match decode(&m) { None => continue, Some(Err(reply)) => { tx.send(pack(&conn, &reply)).await?; continue } Some(Ok(v)) => v };
                 let view_request = v.get("m").and_then(Value::as_str).is_some_and(|m| m.starts_with("view."));
                 let asked = std::time::Instant::now();
@@ -431,7 +446,7 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
             s.write_all(&response("400 Bad Request", "text/plain; charset=utf-8", "", b"this hub serves renderer mobile only")).await?; s.shutdown().await.ok(); return Ok(());
         }
         let local = local_view_socket(req.peer.is_some_and(|p| p.ip().is_loopback()), &req.headers);
-        return socket_inner(hub, s, req.param("enc") == "cbor", Auth::credential(&req), local, z::choose(&req.param("z"))).await;
+        return socket_inner(hub, s, req.param("enc") == "cbor", Auth::credential(&req), local, z::choose(&req.param("z")), req.param("up") == "1").await;
     }
     let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;
     http(&hub, s, req).await
@@ -443,3 +458,5 @@ pub fn rejected(e: &str) -> ErrorResponse { let mut r = ErrorResponse::new(Some(
 #[cfg(test)]
 mod tests;
 pub mod z;
+#[path = "../../../view_uplink.rs"]
+mod uplink;

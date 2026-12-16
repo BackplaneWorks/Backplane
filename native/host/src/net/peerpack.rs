@@ -1,0 +1,931 @@
+//! Per-direction /far/ws pack1 state. A connection starts empty. The reliable,
+//! ordered WebSocket is the acknowledgement for this *transport* dictionary.
+//! FarStore acknowledgements and RPC request IDs still have their own lifetimes.
+//!
+//! [tag][sequence][kind | coding][optional rpc id][payload]
+//! Integers use unsigned LEB128. A reference is a distance in the bounded
+//! dictionary of decoded bodies, never a pointer into another peer or socket.
+use super::{far::Item, farprefetch::DeltaFrame, peerws::*};
+use crate::cbor;
+use flate2::{write::ZlibEncoder, Compression, Decompress, FlushDecompress, Status};
+use serde_json::{json, Value};
+use std::{collections::VecDeque, io::Write};
+
+pub(super) const TAG: u8 = 9;
+pub(super) const FEATURE: &str = "pack1";
+const RAW: u8 = 0;
+const REQUEST: u8 = 1;
+const REPLY: u8 = 2;
+const LIVE: u8 = 3;
+const FEED: u8 = 4;
+const TABLE: u8 = 5;
+const LIVE_END: u8 = 6;
+const FULL: u8 = 0;
+const ZLIB: u8 = 0x10;
+const REF: u8 = 0x20;
+const PATCH: u8 = 0x30;
+const SPARSE: u8 = 0x40;
+const ROWS: u8 = 0x50;
+const REPEAT: u8 = 0x60;
+const CAP: usize = 4 << 20;
+const SLOTS: usize = 64;
+pub(super) const BATCH: usize = 32;
+
+pub(super) fn offered(v: &Value) -> bool {
+    v["k"] == "hello"
+        && v["proto"]["min"].as_u64().is_some_and(|n| n <= 2)
+        && v["proto"]["max"].as_u64().is_some_and(|n| n >= 2)
+        && v["features"]
+            .as_array()
+            .is_some_and(|xs| xs.iter().any(|x| x == FEATURE))
+}
+
+fn put(out: &mut Vec<u8>, mut i: u64) {
+    while i >= 128 {
+        out.push(i as u8 | 128);
+        i >>= 7;
+    }
+    out.push(i as u8);
+}
+fn get(b: &mut &[u8]) -> Option<u64> {
+    let mut n = 0;
+    for shift in (0..64).step_by(7) {
+        let x = b.split_off_first().copied()?;
+        if shift == 63 && x > 1 {
+            return None;
+        }
+        n |= ((x & 127) as u64) << shift;
+        if x < 128 {
+            return Some(n);
+        }
+    }
+    None
+}
+fn size(b: &mut &[u8]) -> Option<usize> {
+    get(b)?.try_into().ok()
+}
+fn bytes<'a>(b: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let n = size(b)?;
+    b.split_off(..n)
+}
+fn field(out: &mut Vec<u8>, b: &[u8]) {
+    put(out, b.len() as u64);
+    out.extend(b);
+}
+
+/// Bound the allocation before inflating. Require a complete stream including
+/// the checksum and reject trailing data, even if it follows a valid frame.
+fn inflate(mut b: &[u8]) -> Option<Vec<u8>> {
+    let n = size(&mut b)?;
+    if n > CAP {
+        return None;
+    }
+    let mut out = vec![0; n + 1];
+    let mut z = Decompress::new(true);
+    if z.decompress(b, &mut out, FlushDecompress::Finish).ok()? != Status::StreamEnd
+        || z.total_in() != b.len() as u64
+        || z.total_out() != n as u64
+    {
+        return None;
+    }
+    out.truncate(n);
+    Some(out)
+}
+
+/// Turn successive same-width rows into byte differences before DEFLATE.
+/// The slot is chosen only by width. This predictor cannot duplicate a row
+/// or amplify the input, and costs one extra length per row on JSON arrays.
+fn predict(row: &mut [u8], previous: &mut [Vec<u8>], reverse: bool) {
+    let index = row.len() % previous.len();
+    let base = &mut previous[index];
+    if base.len() == row.len() {
+        for (x, old) in row.iter_mut().zip(base.iter_mut()) {
+            if reverse {
+                *x = x.wrapping_add(*old);
+                *old = *x;
+            } else {
+                let new = *x;
+                *x = x.wrapping_sub(*old);
+                *old = new;
+            }
+        }
+    } else {
+        base.clear();
+        base.extend_from_slice(row)
+    }
+}
+
+fn json_rows(mut input: &[u8], reverse: bool) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut previous = vec![Vec::new(); 128];
+    while !input.is_empty() {
+        let row = if reverse {
+            bytes(&mut input)?
+        } else {
+            let n = input
+                .windows(3)
+                .position(|w| w == b"},{")
+                .map_or(input.len(), |i| i + 2);
+            put(&mut out, n as u64);
+            input.split_off(..n)?
+        };
+        if row.is_empty() {
+            return None;
+        }
+        let pos = out.len();
+        out.extend_from_slice(row);
+        predict(&mut out[pos..], &mut previous, reverse);
+        if out.len() > CAP {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn compressed(body: &[u8]) -> Option<Vec<u8>> {
+    let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+    z.write_all(body).ok()?;
+    let mut result = vec![];
+    put(&mut result, body.len() as u64);
+    result.extend(z.finish().ok()?);
+    Some(result)
+}
+
+#[derive(Default)]
+pub(super) struct History {
+    serial: u64,
+    used: usize,
+    recent: VecDeque<(u8, Vec<u8>)>,
+}
+impl History {
+    fn remember(&mut self, kind: u8, body: Vec<u8>) {
+        self.serial += 1;
+        while self.used + body.len() > CAP || self.recent.len() >= SLOTS {
+            self.used -= self.recent.pop_back().unwrap().1.len();
+        }
+        self.used += body.len();
+        self.recent.push_front((kind, body));
+    }
+    fn choose(&self, kind: u8, body: &[u8]) -> (u8, Vec<u8>) {
+        let mut best = (FULL, body.to_vec());
+        // Identical reads, stable version vectors and resending a chunk. Only
+        // exact byte equality authorizes a reference, including binary data.
+        for (i, (k, base)) in self.recent.iter().enumerate() {
+            if *k != kind {
+                continue;
+            }
+            if body == base {
+                return (REF, vec![i as u8]);
+            }
+            if body.len() < 12 || base.len() < 12 {
+                continue;
+            }
+            let prefix = body.iter().zip(base).take_while(|(x, y)| x == y).count();
+            let suffix = body[prefix..]
+                .iter()
+                .rev()
+                .zip(base[prefix..].iter().rev())
+                .take_while(|(x, y)| x == y)
+                .count();
+            let middle = &body[prefix..body.len() - suffix];
+            // Sparse edits to an existing row or a new row following
+            // the same pattern in a growing transcript. In the second
+            // case the insertion point is measured from the fixed tail.
+            if middle.len() > 8 && body.len() <= 16384 && best.1.len() > 4 {
+                let mut changes = vec![i as u8];
+                let pattern = if base.len() == body.len() {
+                    Some((SPARSE, prefix))
+                } else if prefix + suffix == base.len() && middle.len() <= prefix {
+                    put(&mut changes, suffix as u64);
+                    put(&mut changes, middle.len() as u64);
+                    Some((REPEAT, prefix - middle.len()))
+                } else {
+                    None
+                };
+                if let Some((mode, start)) = pattern {
+                    let mut last = if mode == REPEAT { start } else { 0 };
+                    let limit = best.1.len().min(96);
+                    for (j, &byte) in middle.iter().enumerate() {
+                        let at = start + j;
+                        if base[at] != byte {
+                            put(&mut changes, (at - last) as u64);
+                            changes.push(byte);
+                            last = at + 1;
+                            if changes.len() >= limit {
+                                break;
+                            }
+                        }
+                    }
+                    if changes.len() < limit {
+                        best = (mode, changes)
+                    }
+                }
+            }
+            if middle.len() + 3 >= best.1.len() {
+                continue;
+            }
+            let mut patch = vec![i as u8];
+            put(&mut patch, prefix as u64);
+            put(&mut patch, suffix as u64);
+            if middle.len() + patch.len() < best.1.len() {
+                patch.extend(middle);
+                best = (PATCH, patch);
+            }
+        }
+        if best.1.len() > 96 {
+            if let Some(z) = compressed(body).filter(|z| z.len() < best.1.len()) {
+                best = (ZLIB, z)
+            }
+            if matches!(kind, REQUEST | REPLY)
+                && body.len() >= 4096
+                && body.windows(3).any(|w| w == b"},{")
+            {
+                if let Some(z) = json_rows(body, false)
+                    .and_then(|v| compressed(&v))
+                    .filter(|z| z.len() < best.1.len())
+                {
+                    best = (ROWS, z)
+                }
+            }
+        }
+        best
+    }
+    /// Drain an ordered prefix of what the writer already has, without a timer.
+    pub(super) fn next(&mut self, ready: &mut [Vec<u8>]) -> (Vec<u8>, usize) {
+        let n = ready.iter().take(BATCH).take_while(|b| is_live(b)).count();
+        if n > 0 {
+            if let Some(b) = self.live(&ready[..n]) {
+                return (b, n);
+            }
+        }
+        (self.encode(std::mem::take(&mut ready[0])), 1)
+    }
+
+    /// Single-frame fallback is byte-for-byte v2 if packing would grow it.
+    /// Neither side advances the dictionary for a v2 message.
+    fn encode(&mut self, b: Vec<u8>) -> Vec<u8> {
+        if b.len() > CAP {
+            return b;
+        }
+        let Some((kind, id, body)) = split(&b) else {
+            return b;
+        };
+        self.wrap(kind, id, body, b.len()).unwrap_or(b)
+    }
+    fn wrap(&mut self, kind: u8, id: Option<u64>, body: Vec<u8>, limit: usize) -> Option<Vec<u8>> {
+        if body.len() > CAP {
+            return None;
+        }
+        let (coding, payload) = self.choose(kind, &body);
+        let mut packet = vec![TAG];
+        put(&mut packet, self.serial);
+        packet.push(kind | coding);
+        if let Some(id) = id {
+            put(&mut packet, id);
+        }
+        if packet.len() + payload.len() >= limit {
+            return None;
+        }
+        packet.extend(payload);
+        self.remember(kind, body);
+        Some(packet)
+    }
+    /// Only adjacent, already queued live text messages can share a packet.
+    /// The receiver reconstructs a separate delta for each (also empty text).
+    fn live(&mut self, frames: &[Vec<u8>]) -> Option<Vec<u8>> {
+        if frames.is_empty() || frames.len() > BATCH {
+            return None;
+        }
+        let mut body = Vec::new();
+        let mut limit = 0;
+        let mut last = None;
+        for b in frames {
+            let Frame::Json(v) = decode_frame(b)? else {
+                return None;
+            };
+            if v.as_object()?.len() != 3 {
+                return None;
+            }
+            field(&mut body, v["thread"].as_str()?.as_bytes());
+            let text = v["text"].as_str()?;
+            if last.as_deref() == Some(text) {
+                put(&mut body, 0)
+            } else {
+                put(&mut body, text.len() as u64 + 1);
+                body.extend_from_slice(text.as_bytes());
+                last = Some(text.to_owned());
+            }
+            limit += b.len();
+        }
+        self.wrap(LIVE, None, body, limit)
+    }
+    pub(super) fn decode(&mut self, mut b: &[u8]) -> Option<Vec<Frame>> {
+        if b.split_off_first() != Some(&TAG) || get(&mut b)? != self.serial {
+            return None;
+        }
+        let mode = *b.split_off_first()?;
+        let kind = mode & 15;
+        let id = if matches!(kind, REQUEST | REPLY) {
+            get(&mut b)?
+        } else {
+            0
+        };
+        if b.len() > CAP {
+            return None;
+        }
+        let body = match mode & 0xf0 {
+            FULL => b.to_vec(),
+            ZLIB => inflate(b)?,
+            ROWS if matches!(kind, REQUEST | REPLY) => json_rows(&inflate(b)?, true)?,
+            coding @ (REF | PATCH | SPARSE | REPEAT) => {
+                let (k, base) = self.recent.get(*b.split_off_first()? as usize)?;
+                if *k != kind {
+                    return None;
+                }
+                if matches!(coding, SPARSE | REPEAT) {
+                    let mut out = base.clone();
+                    let mut at = 0usize;
+                    let target = if coding == REPEAT {
+                        let pos = base.len().checked_sub(size(&mut b)?)?;
+                        let n = size(&mut b)?;
+                        if n == 0 || n > pos || base.len() + n > CAP {
+                            return None;
+                        }
+                        out.splice(pos..pos, base[pos - n..pos].iter().copied());
+                        &mut out[pos..pos + n]
+                    } else {
+                        if b.is_empty() {
+                            return None;
+                        }
+                        &mut out[..]
+                    };
+                    while !b.is_empty() {
+                        at = at.checked_add(size(&mut b)?)?;
+                        *target.get_mut(at)? = *b.split_off_first()?;
+                        at += 1;
+                    }
+                    out
+                } else if coding == REF {
+                    if !b.is_empty() {
+                        return None;
+                    }
+                    base.clone()
+                } else {
+                    let (p, s) = (size(&mut b)?, size(&mut b)?);
+                    let keep = p.checked_add(s)?;
+                    if keep > base.len() || keep + b.len() > CAP {
+                        return None;
+                    }
+                    [&base[..p], b, &base[base.len() - s..]].concat()
+                }
+            }
+            _ => return None,
+        };
+        let frames = join(kind, id, &body)?;
+        self.remember(kind, body);
+        Some(frames)
+    }
+}
+
+fn is_live(b: &[u8]) -> bool {
+    b.len() <= 256 && b.starts_with(b"\0{\"k\":\"live\",\"thread\":")
+}
+
+fn split(b: &[u8]) -> Option<(u8, Option<u64>, Vec<u8>)> {
+    match *b.first()? {
+        TAG_JSON | TAG_JSON_Z => {
+            let Frame::Json(v) = decode_frame(b)? else {
+                return None;
+            };
+            if v["k"] == "live_end" && v.as_object()?.len() == 2 {
+                return Some((LIVE_END, None, v["thread"].as_str()?.as_bytes().to_vec()));
+            }
+            if v.as_object()?.len() != 4 {
+                return None;
+            }
+            let kind = match v["k"].as_str()? {
+                "req" if v["path"] == "/far/rpc" => REQUEST,
+                "rep" if v["code"] == 200 => REPLY,
+                _ => return None,
+            };
+            let body = v["body"].as_str()?.as_bytes();
+            if body.len() > CAP {
+                return None;
+            }
+            Some((kind, Some(v["id"].as_u64()?), body.to_owned()))
+        }
+        TAG_FAR_DELTA => {
+            let Frame::FarDelta(d) = decode_frame(b)? else {
+                return None;
+            };
+            if d.items.len() >= 64 {
+                if let Some(body) = column_body(&d) {
+                    return Some((TABLE, None, body));
+                }
+            }
+            Some((FEED, None, feed_body(&d)?))
+        }
+        // Keep formats that v2 already compressed out of both the CPU and
+        // dictionary budgets. The file offer operates before blob encoding.
+        TAG_BLOB_RPC if b.get(2)? & BLOB_RPC_FLAG_DEFLATE != 0 => None,
+        TAG_OPS if b.get(9)? == &OPS_FLAG_DEFLATE => None,
+        TAG_BLOB if looks_incompressible(b.get(57..)?) => None,
+        TAG_VRAW | TAG_VJSON | TAG_BLOB | TAG_BLOB_RPC | TAG_OPS | TAG_EXEC_STREAM => {
+            Some((RAW, None, b.to_vec()))
+        }
+        _ => None,
+    }
+}
+fn join(kind: u8, id: u64, mut body: &[u8]) -> Option<Vec<Frame>> {
+    let f = match kind {
+        RAW if matches!(
+            *body.first()?,
+            TAG_VRAW | TAG_VJSON | TAG_BLOB | TAG_BLOB_RPC | TAG_OPS | TAG_EXEC_STREAM
+        ) =>
+        {
+            decode_frame(body)?
+        }
+        REQUEST | REPLY => {
+            let text = std::str::from_utf8(body).ok()?;
+            Frame::Json(if kind == REQUEST {
+                json!({"k":"req","id":id,"path":"/far/rpc","body":text})
+            } else {
+                json!({"k":"rep","id":id,"code":200,"body":text})
+            })
+        }
+        FEED => Frame::FarDelta(feed_page(body)?),
+        TABLE => Frame::FarDelta(column_page(body)?),
+        LIVE_END => Frame::Json(json!({"k":"live_end","thread":std::str::from_utf8(body).ok()?})),
+        LIVE => {
+            let mut out = vec![];
+            let mut last = None;
+            while !body.is_empty() {
+                if out.len() >= BATCH {
+                    return None;
+                }
+                let thread = std::str::from_utf8(bytes(&mut body)?).ok()?;
+                let n = size(&mut body)?;
+                let text = if n == 0 {
+                    last?
+                } else {
+                    std::str::from_utf8(body.split_off(..n - 1)?).ok()?
+                };
+                if thread.len() + text.len() > 256 {
+                    return None;
+                }
+                last = Some(text);
+                out.push(Frame::Json(json!({"k":"live","thread":thread,"text":text})));
+            }
+            return (!out.is_empty()).then_some(out);
+        }
+        _ => return None,
+    };
+    Some(vec![f])
+}
+
+// The stable CBOR dictionary encodes field names. Gaps are relative to the
+// preceding event number (private log lines need not be contiguous).
+// Large pages keep one value stream per frozen field tag. This separates
+// changing IDs and timestamps from the more slowly changing strings. Rows
+// carry their field order explicitly. Unknown schemas use the row format.
+const COLUMNS: usize = cbor::PACK_KEYS.len();
+
+#[derive(Default)]
+struct Column {
+    bytes: Vec<u8>,
+    previous: Vec<Vec<u8>>,
+}
+impl Column {
+    fn predict(&mut self, raw: &mut [u8], reverse: bool) {
+        if self.previous.is_empty() {
+            self.previous.resize_with(128, Vec::new);
+        }
+        predict(raw, &mut self.previous, reverse)
+    }
+}
+
+fn column_body(d: &DeltaFrame) -> Option<Vec<u8>> {
+    let mut out = feed_header(d)?;
+    let mut columns: [Column; COLUMNS] = std::array::from_fn(|_| Column::default());
+    let mut prev = d.since_seq;
+    let mut budget = super::farprefetch::MAX_DELTA_DECODED;
+    let mut left = CAP;
+    let mut rows = Vec::new();
+    for item in &d.items {
+        let map = item.c.as_object()?;
+        budget = budget.checked_sub(item.c.to_string().len() + 32)?;
+        put(&mut rows, item.n.checked_sub(prev)?);
+        prev = item.n;
+        rows.push(map.len().try_into().ok()?);
+        for (key, value) in map {
+            let tag = cbor::PACK_KEYS.iter().position(|&k| k == key)?;
+            rows.push(tag as u8);
+            let mut raw = cbor::encode_pack1(value);
+            left = left.checked_sub(raw.len())?;
+            if cbor::decode(&raw).ok()?.to_string() != value.to_string() {
+                return None;
+            }
+            let col = &mut columns[tag];
+            col.predict(&mut raw, false);
+            field(&mut col.bytes, &raw);
+        }
+    }
+    field(&mut out, &rows);
+    for column in columns {
+        field(&mut out, &column.bytes);
+    }
+    (out.len() <= CAP).then_some(out)
+}
+
+fn column_page(mut b: &[u8]) -> Option<DeltaFrame> {
+    let mut d = read_header(&mut b)?;
+    let mut rows = bytes(&mut b)?;
+    let mut values = [&[][..]; COLUMNS];
+    let mut columns: [Column; COLUMNS] = std::array::from_fn(|_| Column::default());
+    for stream in &mut values {
+        *stream = bytes(&mut b)?;
+    }
+    if !b.is_empty() {
+        return None;
+    }
+    let mut prev = d.since_seq;
+    let mut budget = super::farprefetch::MAX_DELTA_DECODED;
+    while !rows.is_empty() {
+        let n = prev.checked_add(get(&mut rows)?)?;
+        let count = *rows.split_off_first()? as usize;
+        let mut map = serde_json::Map::new();
+        for &tag in rows.split_off(..count)? {
+            let tag = tag as usize;
+            let name = cbor::PACK_KEYS.get(tag)?;
+            let mut raw = bytes(&mut values[tag])?.to_vec();
+            columns[tag].predict(&mut raw, true);
+            if map
+                .insert(name.to_string(), cbor::decode(&raw).ok()?)
+                .is_some()
+            {
+                return None;
+            }
+        }
+        let c = Value::Object(map);
+        budget = budget.checked_sub(c.to_string().len() + 32)?;
+        d.items.push(Item { n, c });
+        prev = n;
+    }
+    values.iter().all(|v| v.is_empty()).then_some(d)
+}
+
+fn feed_header(d: &DeltaFrame) -> Option<Vec<u8>> {
+    let mut out = vec![d.flags & !super::farprefetch::DELTA_FLAG_DEFLATE];
+    field(&mut out, d.epoch.as_bytes());
+    put(&mut out, d.since_seq);
+    put(&mut out, d.to_seq.checked_sub(d.since_seq)?);
+    Some(out)
+}
+
+fn feed_body(d: &DeltaFrame) -> Option<Vec<u8>> {
+    let mut out = feed_header(d)?;
+    let mut prev = d.since_seq;
+    let mut previous = vec![Vec::new(); 128];
+    let mut budget = super::farprefetch::MAX_DELTA_DECODED;
+    for it in &d.items {
+        put(&mut out, it.n.checked_sub(prev)?);
+        prev = it.n;
+        let mut c = cbor::encode_pack1(&it.c);
+        let original = it.c.to_string();
+        budget = budget.checked_sub(original.len() + 32)?;
+        // v2 can carry events beyond the smaller CBOR size/depth/node caps.
+        if cbor::decode(&c).ok()?.to_string() != original {
+            return None;
+        }
+        predict(&mut c, &mut previous, false);
+        field(&mut out, &c);
+        if out.len() > CAP {
+            return None;
+        }
+    }
+    Some(out)
+}
+fn read_header(b: &mut &[u8]) -> Option<DeltaFrame> {
+    let flags = *b.split_off_first()?;
+    let epoch = std::str::from_utf8(bytes(b)?).ok()?;
+    if epoch.len() > 256 {
+        return None;
+    }
+    let since_seq = get(b)?;
+    let to_seq = since_seq.checked_add(get(b)?)?;
+    Some(DeltaFrame {
+        flags,
+        since_seq,
+        to_seq,
+        epoch: epoch.to_owned(),
+        items: vec![],
+    })
+}
+
+fn feed_page(mut b: &[u8]) -> Option<DeltaFrame> {
+    let mut d = read_header(&mut b)?;
+    let mut prev = d.since_seq;
+    let mut previous = vec![Vec::new(); 128];
+    let mut budget = super::farprefetch::MAX_DELTA_DECODED;
+    while !b.is_empty() {
+        let n = prev.checked_add(get(&mut b)?)?;
+        let mut raw = bytes(&mut b)?.to_vec();
+        predict(&mut raw, &mut previous, true);
+        let c = cbor::decode(&raw).ok()?;
+        budget = budget.checked_sub(c.to_string().len() + 32)?;
+        d.items.push(Item { n, c });
+        prev = n;
+    }
+    Some(d)
+}
+
+/// The last four completed uploads to this peer, weak so eviction from the
+/// content cache also evicts the offer. A request pins the exact bytes it
+/// advertised until that reply is decoded, even across cache eviction.
+#[derive(Default)]
+pub(super) struct Uploads(VecDeque<(String, std::sync::Weak<Vec<u8>>)>);
+pub(super) type Held = Vec<(String, std::sync::Arc<Vec<u8>>)>;
+impl Uploads {
+    pub(super) fn completed(&mut self, hash: String, data: &std::sync::Arc<Vec<u8>>) {
+        self.0.retain(|(h, _)| h != &hash);
+        self.0.push_front((hash, std::sync::Arc::downgrade(data)));
+        self.0.truncate(4);
+    }
+    pub(super) fn offer(&self, meta: &mut Value) -> Held {
+        if meta["m"] != "files.get" || meta["p"]["at"] != 0 {
+            return vec![];
+        }
+        let held: Held = self
+            .0
+            .iter()
+            .filter_map(|(h, weak)| Some((h.clone(), weak.upgrade()?)))
+            .collect();
+        if !held.is_empty() {
+            meta["keptSha"] = json!(held.iter().map(|(h, _)| h).collect::<Vec<_>>())
+        }
+        held
+    }
+}
+
+/// The normal permission checks and file read always precede this decision.
+pub(super) fn file_reply<'a>(req: &Value, meta: &mut Value, data: &'a [u8]) -> &'a [u8] {
+    if req["m"] == "files.get"
+        && meta["ok"] == true
+        && meta["at"] == 0
+        && meta["size"] == data.len()
+        && data.len() >= 512
+    {
+        if let Some(hashes) = req["keptSha"].as_array() {
+            let sha = super::farblob::sha256_hex(data);
+            if hashes.iter().take(4).any(|x| x.as_str() == Some(&sha)) {
+                meta["reuseSha"] = json!(sha);
+                return &[];
+            }
+        }
+    }
+    data
+}
+
+pub(super) fn restore_file(
+    held: &[(String, std::sync::Arc<Vec<u8>>)],
+    meta: &mut Value,
+    body: Vec<u8>,
+) -> Option<Vec<u8>> {
+    let Some(reuse) = meta.get("reuseSha") else {
+        return Some(body);
+    };
+    let (sha, bytes) = held.iter().find(|(h, _)| reuse.as_str() == Some(h))?;
+    if meta["at"] != 0
+        || meta["size"] != bytes.len()
+        || !body.is_empty()
+        || super::farblob::sha256_hex(bytes) != *sha
+    {
+        return None;
+    }
+    meta.as_object_mut()?.remove("reuseSha");
+    Some(bytes.as_ref().clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn reply(id: u64, body: &str) -> Vec<u8> {
+        encode_json(&json!({"k":"rep","id":id,"code":200,"body":body}))
+    }
+
+    #[test]
+    fn only_a_current_v2_hello_can_negotiate_pack() {
+        let mut hello =
+            json!({"k":"hello","proto":{"min":1,"max":2},"features":["peerwsV2","farDelta"]});
+        assert!(!offered(&hello));
+        hello["features"] = json!(crate::net::peerver::PEER_FEATURES);
+        assert!(offered(&hello));
+        assert_eq!(
+            History::default().encode(encode_json(&hello)),
+            encode_json(&hello)
+        );
+        for bad in [
+            json!(null),
+            json!({"min":1,"max":1}),
+            json!({"min":3,"max":4}),
+        ] {
+            hello["proto"] = bad;
+            assert!(!offered(&hello));
+        }
+    }
+
+    #[test]
+    fn lost_duplicate_and_reconnected_references_fail_closed() {
+        let (mut tx, mut rx) = (History::default(), History::default());
+        let body = "one exact reply including 🧰 and a zero \0".repeat(8);
+        let first = tx.encode(reply(1, &body));
+        // An isolated v2 reply can already be smaller than pack1. Prime with a
+        // short response which the v2 encoder leaves uncompressed.
+        let short = "immutable result";
+        let seed = tx.encode(reply(2, short));
+        if first[0] == TAG {
+            rx.decode(&first).unwrap();
+        }
+        assert!(rx.decode(&seed).is_some());
+        let lost = tx.encode(reply(3, short));
+        let later = tx.encode(reply(4, short));
+        assert!(rx.decode(&later).is_none());
+        assert_eq!(
+            rx.decode(&lost).unwrap(),
+            vec![decode_frame(&reply(3, short)).unwrap()]
+        );
+        assert!(rx.decode(&lost).is_none());
+        assert!(History::default().decode(&later).is_none());
+        let full = History::default().encode(reply(4, short));
+        assert_eq!(
+            History::default().decode(&full).unwrap(),
+            vec![decode_frame(&reply(4, short)).unwrap()]
+        );
+    }
+
+    #[test]
+    fn bounded_history_replays_ids_binary_and_ordered_live_batches() {
+        let (mut tx, mut rx) = (History::default(), History::default());
+        for n in 0..256 {
+            let text = format!("prefix {n} 日本語 — suffix");
+            let mut batch = vec![
+                encode_json(&json!({"k":"live","thread":"t1","text":text})),
+                encode_json(&json!({"k":"live","thread":"t2","text":"\n\0"})),
+                encode_json(&json!({"k":"live_end","thread":"t1"})),
+                reply(u64::MAX - n, &text),
+                encode_ops(n, text.as_bytes()),
+                encode_exec_stream(n, EXEC_STDOUT, n, &[0, 1, 255, 2]),
+                encode_vraw(n, &[0; 120]),
+                encode_vjson(n, &json!({"k":text})),
+            ];
+            let want: Vec<_> = batch.iter().map(|b| decode_frame(b).unwrap()).collect();
+            let mut got = vec![];
+            let mut at = 0;
+            while at < batch.len() {
+                let (packet, taken) = tx.next(&mut batch[at..]);
+                if at == 0 {
+                    assert_eq!(taken, 2);
+                }
+                if packet[0] == TAG {
+                    got.extend(rx.decode(&packet).unwrap())
+                } else {
+                    got.push(decode_frame(&packet).unwrap())
+                }
+                at += taken;
+            }
+            assert_eq!(got, want);
+            assert!(rx.used <= CAP && rx.recent.len() <= SLOTS);
+        }
+    }
+
+    #[test]
+    fn invalid_patch_and_truncated_inflate_do_not_advance_the_cursor() {
+        let mut rx = History::default();
+        for b in [
+            vec![TAG, 0, REF | REPLY, 1, 0],
+            vec![TAG, 0, 0xff],
+            vec![TAG, 0, PATCH | RAW, 0, 255],
+            vec![TAG, 0, LIVE, 2, b'a'],
+            vec![TAG, 0, FEED, 0],
+            vec![255; 32],
+        ] {
+            assert!(rx.decode(&b).is_none());
+        }
+        let mut tx = History::default();
+        let mut valid = tx.encode(encode_vraw(0, &[42; 4000]));
+        assert_eq!(valid[2], ZLIB | RAW);
+        for n in 0..valid.len() {
+            assert!(rx.decode(&valid[..n]).is_none());
+        }
+        valid.push(0);
+        assert!(rx.decode(&valid).is_none());
+        valid.pop();
+        assert!(rx.decode(&valid).is_some());
+        let mut bomb = vec![TAG, 1, ZLIB | RAW];
+        put(&mut bomb, (CAP + 1) as u64);
+        assert!(rx.decode(&bomb).is_none());
+        let mut bad = vec![TAG, 1, PATCH | RAW, 0];
+        put(&mut bad, u64::MAX);
+        put(&mut bad, 2);
+        assert!(rx.decode(&bad).is_none());
+        assert_eq!(rx.serial, 1);
+    }
+
+    #[test]
+    fn private_gaps_and_large_numbers_are_exact() {
+        let page = DeltaFrame {
+            flags: 2,
+            epoch: "peer-1".into(),
+            since_seq: 124,
+            to_seq: u64::MAX,
+            items: vec![
+                Item {
+                    n: 130,
+                    c: json!({"$":"MessagePosted","text":"é","at":4294967296u64}),
+                },
+                Item {
+                    n: u64::MAX,
+                    c: serde_json::from_str(r#"{"v":1.2300,"big":18446744073709551616}"#).unwrap(),
+                },
+            ],
+        };
+        let copy = feed_page(&feed_body(&page).unwrap()).unwrap();
+        assert_eq!(page, copy);
+        assert_eq!(page.items[1].c.to_string(), copy.items[1].c.to_string());
+    }
+
+    #[test]
+    fn sparse_insertion_preserves_transcript_tail() {
+        let mut tx = History::default();
+        let mut rx = History::default();
+        let first = tx.encode(reply(1, "history [line 1 updates the panel]"));
+        rx.decode(&first).unwrap();
+        let next = reply(
+            2,
+            "history [line 1 updates the panel][line 2 updates the panel]",
+        );
+        let packet = tx.encode(next.clone());
+        assert_eq!(packet[2], REPEAT | REPLY);
+        for bad in [
+            vec![TAG, 1, REPEAT | REPLY, 2, 0, 255, 2, 1],
+            vec![TAG, 1, REPEAT | REPLY, 2, 0, 0, 1, 1, 65],
+        ] {
+            assert!(rx.decode(&bad).is_none());
+        }
+        assert_eq!(
+            rx.decode(&packet).unwrap(),
+            vec![decode_frame(&next).unwrap()]
+        );
+    }
+
+    #[test]
+    fn field_columns_preserve_order_and_reject_incomplete_pages() {
+        let mut page = DeltaFrame {
+            flags: 2, epoch: "epoch".into(), since_seq: 23, to_seq: 400,
+            items: (0..100).map(|i| Item { n: i * 3 + 24, c: if i % 2 == 0 {
+                json!({"id":i,"at":1234+i,"title":"日本語","result":{"v":[null, {"ok":true}]}})
+            } else {
+                json!({"at":i,"id":"thread","text":format!("row {i}")})
+            }}).collect(),
+        };
+        let mut body = column_body(&page).unwrap();
+        let restored = column_page(&body).unwrap();
+        assert_eq!(restored, page);
+        for (left, right) in page.items.iter().zip(&restored.items) {
+            assert_eq!(left.c.to_string(), right.c.to_string());
+        }
+        for end in [0, 3, body.len() / 2, body.len() - 1] {
+            assert!(column_page(&body[..end]).is_none());
+        }
+        body.push(0);
+        assert!(column_page(&body).is_none());
+        page.items[4].c["new_field"] = json!(1);
+        assert!(column_body(&page).is_none());
+        assert_eq!(feed_page(&feed_body(&page).unwrap()).unwrap(), page);
+    }
+
+    #[test]
+    fn a_file_offer_pins_bytes_and_rejects_mismatches() {
+        let mut uploads = Uploads::default();
+        let bytes = Arc::new(vec![1; 2000]);
+        let sha = crate::net::farblob::sha256_hex(&bytes);
+        uploads.completed(sha.clone(), &bytes);
+        let mut req = json!({"m":"files.get","p":{"at":0}});
+        let mut meta = json!({"ok":true,"size":bytes.len(),"at":0});
+        assert_eq!(file_reply(&req, &mut meta, &bytes), bytes.as_slice());
+        let held = uploads.offer(&mut req);
+        assert_eq!(file_reply(&req, &mut meta, &[2; 2000]), [2; 2000]);
+        assert!(file_reply(&req, &mut meta, &bytes).is_empty());
+        drop(bytes);
+        assert!(restore_file(&[], &mut meta, vec![]).is_none());
+        assert!(restore_file(&held, &mut meta, vec![0]).is_none());
+        assert_eq!(
+            restore_file(&held, &mut meta, vec![]).unwrap(),
+            vec![1; 2000]
+        );
+        drop(held);
+        assert!(uploads.offer(&mut req).is_empty());
+    }
+}

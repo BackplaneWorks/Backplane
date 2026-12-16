@@ -28,6 +28,7 @@ pub const PEER_FEATURES: &[&str] = &[
     "enterprise_sync",
     "reclaim_epoch",
     "peerModels",
+    super::peerpack::FEATURE,
 ];
 
 /// Capabilities a target hub MUST advertise before `home.move` commits any transfer,
