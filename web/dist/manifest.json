@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 856066,
+  "totalAssetGzipBytes": 811058,
   "styleTokensSha256": "42cabf2dec672dd07bf6bb9a646c129cee8f4e1630cd9c0dfdf28d53b35d7bae",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1129,7 +1129,7 @@
     "web/vendor/xterm/addon-fit.js": "bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089",
     "web/vendor/xterm/xterm.css": "ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6",
     "web/vendor/xterm/xterm.js": "1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495",
-    "web/build.ts": "cd74e25a599434bce0cb1da406a3583280c146a2de4af0c68e8834bc6893449a",
+    "web/build.ts": "e4d79131fe9a1ca768e20c0faf0132d1477aa3bb3ef4d920c2239651807a436f",
     "assets/providers/claude.svg": "2d6fda79eb18ddccca35b799eeb3cece0dfabc22520ce3b10abd25668df9fa93",
     "assets/providers/codex.svg": "71f7c8cae66142a92f69e2681dff60da996b64e1a64495a21e14c1ef40f3b277",
     "assets/providers/grok.svg": "752909b823c8d6e0262a7495b76a09950bcd11652a46c5796b47499ada6226ec",
@@ -1179,9 +1179,9 @@
       "sha256": "23c849480377ea9b365a8c7bf83d83c598ab1c77410a96d2a1a371c5625e56d8"
     },
     "assets/pair.js": {
-      "bytes": 177655,
-      "gzipBytes": 50876,
-      "sha256": "c32da6e35cee47d59860989e2e0002f93af934493cc4c88d77e4b6c27270ae7a"
+      "bytes": 15945,
+      "gzipBytes": 5868,
+      "sha256": "e46682861b39e346fd8fd759905a7580038bf439150ac2a22459c7cd7a1b50df"
     },
     "assets/style.css": {
       "bytes": 243967,
