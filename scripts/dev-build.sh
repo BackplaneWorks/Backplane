@@ -312,7 +312,7 @@ esac
 # the last gate: this hub, under this guard, starts and restarts on a real-shaped home, and the build now current can still read what it wrote. Nothing is published otherwise.
 if [ -z "${SKIP_SMOKE:-}" ] || [ -n "$BX" ]; then   # (a build made on a Boat box is always smoke-started here, whatever SKIP_SMOKE says)
   # The smoke start can be skipped when the hub's inputs and the guard's are those of the last smoke start that passed (the binaries differ only in the commit they name); logged
-  SK=; [ -n "${KEY[hub]:-}" ] && SK="${KEY[guard]}-${KEY[hub]}-${DEVF:-default}"
+  SK=; [ -n "${KEY[hub]:-}" ] && SK="${KEY[guard_build]}-${KEY[hub]}-${DEVF:-default}"
   if [ -n "$SK" ] && [ -z "${GATE_FULL:-}" ] && [ -z "$BX" ] && r=$(gok_get smoke "$SK"); then echo "skip: smoke start: hub and guard inputs identical ($SK) to the smoke start that passed at $(printf '%s\n' "$r" | sed -n 2p)"
   else
   mark "smoke start"

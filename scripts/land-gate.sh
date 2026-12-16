@@ -83,6 +83,13 @@ for c in host gpui guard voice; do
   hits=$(printf '%s\n' "$changed" | while IFS= read -r f; do [ -n "$f" ] || continue
     case "$f" in "$d"/*) echo "$f"; continue;; esac
     for i in $out; do if [ "$f" = "$i" ] || [ "${f#"$i"/}" != "$f" ]; then echo "$f"; break; fi; done; done); fi
+  # The guard's temp-path audit walks these Rust sources at test time.
+  # If only the scanned files changed, the guard binary itself is unchanged.
+  if [ "$c" = guard ] && [ -z "$hits" ] && [ -f "$d/src/scripts.rs" ] &&
+     printf '%s\n' "$changed" | grep -Eq '^native/(host|gpui)/src/.*[.]rs$'; then
+    run_task guard_test "guard: unit tests" run_crate_test guard "$d"
+    continue
+  fi
   [ -n "$hits" ] || continue
   # web/dist alone (the hub embeds it, it does not compile it): no cargo, no build slot; a file the crate's sources name must not go
   if [ -n "$scan" ] && [ -z "$(printf '%s\n' "$hits" | grep -v '^web/dist/')" ]; then
