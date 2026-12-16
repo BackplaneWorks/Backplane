@@ -29,7 +29,9 @@ pub fn card(this: &mut Backplane, cx: &mut Context<Backplane>, light: bool, e: &
     }
     let mut acts = div().flex().flex_wrap().items_center().gap_2().mt_2();
     if !done.is_empty() {
-        acts = acts.child(div().min_w_0().flex().items_center().gap_1().text_size(px(12.)).text_color(c("ok")).child(ic(light, "circle-check", 12., "ok")).child(crate::ui::flex_label().child(trs(&done))));
+        acts = acts.child(div().flex_none().min_w_0().max_w_full().flex().items_center().gap_1().text_size(px(12.)).text_color(c("ok"))
+            .child(div().flex_none().child(ic(light, "circle-check", 12., "ok")))
+            .child(crate::ui::icon_label().child(trs(&done))));
     }
     for (i, b) in e["buttons"].as_array().into_iter().flatten().enumerate() {
         let (label, action, value, primary) = (string(b, "label"), string(b, "action"), string(b, "value"), b["primary"] == true);
@@ -41,7 +43,7 @@ pub fn card(this: &mut Backplane, cx: &mut Context<Backplane>, light: bool, e: &
     }
     if !detail.trim().is_empty() {
         let key = id.clone();
-        acts = acts.child(div().id(SharedString::from(format!("halt-d-{id}"))).ml_auto().flex().items_center().gap_1().text_size(px(11.)).text_color(c("faint")).cursor_pointer().hover(|s| s.text_color(c("dim")))
+        acts = acts.child(div().id(SharedString::from(format!("halt-d-{id}"))).ml_auto().flex_none().whitespace_nowrap().flex().items_center().gap_1().text_size(px(11.)).text_color(c("faint")).cursor_pointer().hover(|s| s.text_color(c("dim")))
             .child(ic(light, if open { "chevron-down" } else { "chevron-right" }, 11., "faint")).child(t("gpui.halt.details"))
             .on_click(cx.listener(move |this, _, _, cx| { if !this.screens.halt_open.remove(&key) { this.screens.halt_open.insert(key.clone()); } cx.notify(); })));
     }

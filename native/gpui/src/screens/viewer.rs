@@ -237,7 +237,7 @@ pub fn bar_wrap(light: bool) -> Div {
     div().flex_shrink_0().min_h(crate::scale::tpx(super::head::ROW_H)).flex().flex_wrap().items_center().gap_x_2().gap_y_1().px_3().py(px(3.5)).border_b_1().border_color(theme::color(light, "rule"))
 }
 /// A button of a viewer bar: the header's tool height, its content centred.
-pub fn tall<E: Styled>(e: E) -> E { e.h(crate::scale::tpx(super::head::BTN_H)).flex().items_center() }
+pub fn tall<E: Styled>(e: E) -> E { e.h(crate::scale::tpx(super::head::BTN_H)).flex().items_center().whitespace_nowrap() }
 
 fn btn(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: bool, cmd: Command) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
@@ -520,7 +520,7 @@ fn mech_strip(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &sup
         let label = if !links.is_empty() { tf("gpui.mech.links", &[("n", (links.len() as u64).into())]) } else { tf("gpui.mech.usedin", &[("n", (used.len() as u64).into())]) };
         let open = pv.mech_refs_open && pv.mech_refs_rel == rel;
         let at = rel.clone();
-        crate::ui::with_rect(div().id("mech-refs"), || "mech-refs".into()).relative().flex_none().flex().items_center().gap_1().px_2().h(crate::scale::tpx(20.)).border_1().border_color(c("line")).cursor_pointer()
+        crate::ui::with_rect(div().id("mech-refs"), || "mech-refs".into()).relative().flex_none().whitespace_nowrap().flex().items_center().gap_1().px_2().h(crate::scale::tpx(20.)).border_1().border_color(c("line")).cursor_pointer()
             .when(open, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise"))).text_size(crate::scale::tpx(11.))
             .child(crate::art::icon("link", 11., c("dim"))).child(label)
             .when(missing > 0, |d| d.child(div().text_color(c("bad")).child(tf("gpui.mech.missing", &[("n", (missing as u64).into())]))))

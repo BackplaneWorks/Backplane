@@ -88,19 +88,21 @@ fn rich(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, key: &str, item:
     }
 }
 
+// Wrap between actions. Only a link wider than the row needs to shorten its label.
+fn actions_frame() -> Div { div().w_full().min_w_0().flex().flex_wrap().items_center().gap(px(6.)) }
+
+fn pill_frame() -> Div {
+    div().flex_none().min_w_0().max_w_full().flex().items_center().gap(px(5.)).px(px(7.)).py(px(2.)).border_1()
+}
+
+fn link_icon() -> Div { div().flex_none().size(px(10.)) }
+
 /// A link of a card: a quiet pill (a hairline, the words, the arrow that says it leaves), in the accent for the one a person must act on.
 fn pill(cx: &mut Context<Backplane>, light: bool, elem_id: String, label: String, url: String, primary: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let tok = if primary { "accent" } else { "dim" };
-    div()
+    pill_frame()
         .id(SharedString::from(elem_id))
-        .min_w_0()
-        .flex()
-        .items_center()
-        .gap(px(5.))
-        .px(px(7.))
-        .py(px(2.))
-        .border_1()
         .border_color(if primary { c("accent") } else { c("line") })
         .bg(c("bg"))
         .font(art::mono_font())
@@ -108,8 +110,8 @@ fn pill(cx: &mut Context<Backplane>, light: bool, elem_id: String, label: String
         .text_color(c(if primary { "accent" } else { "text" }))
         .cursor_pointer()
         .hover(|s| s.border_color(c("accent")).text_color(c("accent")))
-        .child(crate::ui::flex_label().child(label))
-        .child(ic(light, "external-link", 10., tok))
+        .child(crate::ui::icon_label().child(label))
+        .child(link_icon().child(ic(light, "external-link", 10., tok)))
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.open_link(&link_of(&url), cx);
@@ -118,11 +120,12 @@ fn pill(cx: &mut Context<Backplane>, light: bool, elem_id: String, label: String
 }
 
 /// A link with no box: in a folded row, where the line stays one line.
-fn text_link(cx: &mut Context<Backplane>, light: bool, elem_id: String, label: String, url: String) -> AnyElement {
+fn text_link(cx: &mut Context<Backplane>, light: bool, elem_id: String, label: String, url: String) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
     div()
         .id(SharedString::from(elem_id))
-        .flex_shrink_0()
+        .min_w_0()
+        .max_w(relative(0.4))
         .flex()
         .items_center()
         .gap(px(4.))
@@ -131,13 +134,12 @@ fn text_link(cx: &mut Context<Backplane>, light: bool, elem_id: String, label: S
         .text_color(c("dim"))
         .cursor_pointer()
         .hover(|s| s.text_color(c("accent")))
-        .child(label)
-        .child(ic(light, "external-link", 10., "faint"))
+        .child(crate::ui::icon_label().child(label))
+        .child(link_icon().child(ic(light, "external-link", 10., "faint")))
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.open_link(&link_of(&url), cx);
         }))
-        .into_any_element()
 }
 
 /// A word that acts (Mark all read, Show more, Expand all): no box, dim until the pointer is on it.
@@ -146,6 +148,7 @@ fn word(id: String, label: String, light: bool) -> Stateful<Div> {
     div()
         .id(SharedString::from(id))
         .flex_shrink_0()
+        .whitespace_nowrap()
         .font(art::mono_font())
         .text_size(crate::scale::tpx(11.))
         .text_color(c("dim"))
@@ -160,6 +163,7 @@ fn badge(light: bool, tone: &str, label: String, lit: bool) -> Div {
     let dot = div().size(px(6.)).flex_shrink_0();
     div()
         .flex_shrink_0()
+        .whitespace_nowrap()
         .flex()
         .items_center()
         .gap(px(6.))
@@ -270,6 +274,8 @@ fn collapsed_receipt(cx: &mut Context<Backplane>, light: bool, id: &str, clock: 
     div().id(SharedString::from(format!("e-{id}"))).w_full().py(px(3.)).child(row).into_any_element()
 }
 
+fn checks_frame() -> Div { div().flex_none().min_w_0().max_w_full().pl(px(4.)).flex().items_center().gap(px(4.)) }
+
 /// Whether its checks passed, in a word and its colour.
 fn checks_el(light: bool, checks: &str) -> Option<AnyElement> {
     let c = |n: &str| theme::color(light, n);
@@ -278,7 +284,9 @@ fn checks_el(light: bool, checks: &str) -> Option<AnyElement> {
         "failed" => ("x", "bad", t("push.card.checks.failed")),
         _ => return None,
     };
-    Some(div().flex_shrink_0().flex().items_center().gap(px(4.)).font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c(tok)).child(ic(light, icon, 11., tok)).child(label).into_any_element())
+    Some(checks_frame().font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c(tok))
+        .child(div().flex_none().child(ic(light, icon, 11., tok)))
+        .child(crate::ui::icon_label().child(label)).into_any_element())
 }
 
 /// What to do next: the word in the accent, the step beside it wrapping inside the card.
@@ -309,12 +317,12 @@ fn actions_row(cx: &mut Context<Backplane>, light: bool, key: &str, item: &Value
         return None;
     }
     let urgent = item["kind"] == "needs_you";
-    let mut row = div().w_full().min_w_0().flex().flex_wrap().items_center().gap(px(6.));
+    let mut row = actions_frame();
     for (i, (label, url)) in links.into_iter().enumerate() {
         row = row.child(pill(cx, light, format!("push-link-{key}-{i}"), label, url, urgent && i == 0 && from == 0));
     }
     if let Some(ch) = checks {
-        row = row.child(div().pl(px(4.)).child(ch));
+        row = row.child(ch);
     }
     Some(row.into_any_element())
 }
@@ -442,7 +450,7 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, i
         });
         if !row_open {
             if let Some((label, url)) = links.first().cloned() {
-                top = top.child(div().pt(px(2.)).flex_shrink_0().child(text_link(cx, light, format!("push-ref-{id}-{idx}"), label, url)));
+                top = top.child(text_link(cx, light, format!("push-ref-{id}-{idx}"), label, url).pt(px(2.)));
             }
         }
         if has_detail && !urgent_item && !all_open {
@@ -482,6 +490,18 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, i
     div().id(SharedString::from(format!("e-{id}"))).w_full().py(px(6.)).child(shell(light, id, urgent, acked).child(hdr).child(rows)).into_any_element()
 }
 
+fn card_inner() -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .px_3()
+        .pt(px(8.))
+        .pb(px(10.))
+}
+
 fn single_card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, id: &str, clock: &str, acked: bool, item: &Value, tools: AnyElement) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let tone = tone_token(item["tone"].as_str().unwrap_or("dim"));
@@ -498,15 +518,7 @@ fn single_card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, id: &str,
     }
     top = top.child(ack_button(cx, light, id, acked));
 
-    let mut inner = div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(6.))
-        .px_3()
-        .pt(px(8.))
-        .pb(px(10.))
+    let mut inner = card_inner()
         .child(top)
         .child(div().w_full().min_w_0().text_size(crate::scale::tpx(13.5)).font_weight(FontWeight::SEMIBOLD).child(rich(cx, light, r, &format!("{key}t"), item, "title", &title)));
     let fold_key = format!("push-body:{id}");
@@ -521,6 +533,101 @@ fn single_card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, id: &str,
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn style_of(mut el: impl Styled) -> Style {
+        let mut style = Style::default();
+        style.refine(el.style());
+        style
+    }
+
+    fn node(tag: &str, el: impl Styled, children: Vec<TestLayoutNode>) -> TestLayoutNode {
+        TestLayoutNode::Container { tag: Some(tag.into()), style: style_of(el), children }
+    }
+
+    #[core::prelude::v1::test]
+    fn footer_labels_truncate_instead_of_wrapping_beside_the_icon() {
+        let style = style_of(crate::ui::icon_label());
+        assert_eq!(style.text.white_space, Some(WhiteSpace::Nowrap));
+        assert!(style.text.text_overflow.is_some());
+        assert_eq!(style.overflow.x, Overflow::Hidden);
+        assert_eq!(style.overflow.y, Overflow::Hidden);
+        assert_eq!(pill_frame().style().flex_shrink, Some(0.));
+        assert_eq!(link_icon().style().flex_shrink, Some(0.));
+    }
+
+    // Fixed advances and the timeline's 20 px line height. Intrinsic sizing
+    // sees the whole string, truncation uses the definite width left by the icon.
+    fn label(value: &str) -> TestLayoutNode {
+        let style = style_of(crate::ui::icon_label());
+        let nowrap = style.text.white_space == Some(WhiteSpace::Nowrap);
+        let natural = px(7. * value.chars().count() as f32);
+        let text = TestLayoutNode::Leaf {
+            tag: Some(value.into()), style: Style::default(),
+            measure: Box::new(move |known, available| {
+                let width = known.width.unwrap_or(match available.width {
+                    AvailableSpace::Definite(w) => w,
+                    _ => natural,
+                }).min(natural);
+                let lines = if nowrap { 1. } else { (f32::from(natural) / f32::from(width).max(7.)).ceil() };
+                size(width, px(20. * lines))
+            }),
+        };
+        TestLayoutNode::Container { tag: None, style, children: vec![text] }
+    }
+
+    #[core::prelude::v1::test]
+    fn footer_actions_keep_one_line_inside_each_border() {
+        for width in [1280., 640., 220., 140., 100.] {
+            let pill = |tag: &str, word: &str| node(tag, pill_frame(), vec![
+                label(word), node(&format!("{tag}-icon"), link_icon(), vec![]),
+            ]);
+            let actions = node("actions", actions_frame(), vec![
+                pill("pr", "PR #2567"), pill("thread", "Open thread"),
+                node("checks", checks_frame(), vec![
+                    node("check", div().flex_none().size(px(11.)), vec![]),
+                    label("checks passed"),
+                ]),
+            ]);
+            let inner = node("inner", card_inner(), vec![
+                node("body", div().h(px(60.)), vec![]),
+                node("footer", div().pt(px(3.)), vec![actions]),
+            ]);
+            let card = node("card", shell(true, "test", false, false), vec![inner]);
+            let entry = node("entry", div().w_full().py(px(6.)), vec![card]);
+            let row = node("row", crate::ui::timeline_row_shell(false, true), vec![entry]);
+            let root = node("root", crate::ui::timeline_center_shell(), vec![row]);
+            let (_, m) = compute_test_layout(root, size(px(width).into(), AvailableSpace::MinContent), px(16.));
+            let b = |name: &str| m[name].bounds;
+            let actions = b("actions");
+            assert!(actions.left() > b("card").left() && actions.right() < b("card").right());
+            assert!(actions.top() > b("body").bottom() && actions.bottom() < b("card").bottom());
+            for (tag, word) in [("pr", "PR #2567"), ("thread", "Open thread")] {
+                let button = b(tag);
+                let text = b(word);
+                let icon = b(&format!("{tag}-icon"));
+                assert_eq!(button.size.height, px(26.), "{tag} at {width}");
+                assert_eq!(text.size.height, px(20.));
+                assert_eq!(icon.size, size(px(10.), px(10.)));
+                // Two 8 px insets (padding + border), a 5 px gap and a 10 px arrow.
+                assert_eq!(text.size.width, px(7. * word.len() as f32).min(actions.size.width - px(31.)));
+                assert!(text.left() > button.left() && text.right() < icon.left() && icon.right() < button.right());
+                for child in [text, icon] {
+                    assert!(child.top() > button.top() && child.bottom() < button.bottom());
+                }
+                assert!(button.top() >= actions.top() && button.bottom() <= actions.bottom());
+                assert!(button.left() >= actions.left() && button.right() <= actions.right());
+            }
+            assert_eq!(b("checks passed").size.height, px(20.));
+            if width >= 640. {
+                assert_eq!(b("thread").top(), b("pr").top());
+                assert!(b("thread").left() > b("pr").right());
+                assert_eq!(actions.size.height, px(26.));
+            } else {
+                assert!(b("thread").top() > b("pr").bottom());
+                assert!(b("checks").top() > b("thread").bottom());
+            }
+        }
+    }
 
     #[core::prelude::v1::test]
     fn a_cards_buttons_are_the_hubs_links_or_an_older_hubs_one_ref() {

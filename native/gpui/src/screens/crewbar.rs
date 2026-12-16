@@ -95,10 +95,10 @@ impl Backplane {
             }
             let head = div().flex_none().flex().items_center().gap(px(4.)).h(px(28.)).pl(px(10.)).pr(px(4.)).border_b_1().border_color(c("line"))
                 .child(div().flex_1().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c("faint")).child(format!("{} {}", trs("Crew").to_uppercase(), bots.len())))
-                .child(div().id("crew-switch-new").h(px(20.)).px(px(4.)).flex().items_center().gap(px(3.)).cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
+                .child(div().id("crew-switch-new").whitespace_nowrap().h(px(20.)).px(px(4.)).flex().items_center().gap(px(3.)).cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
                     .child(ic(light, "plus", 11., "dim")).child(trs("New bot"))
                     .on_click(cx.listener(|this, _, _, cx| { this.screens.crew_open = false; let _ = this.tx.try_send(Command::Action("bot-new".into(), String::new())); cx.notify(); })))
-                .child(div().id("crew-switch-tab").h(px(20.)).px(px(4.)).flex().items_center().gap(px(2.)).cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
+                .child(div().id("crew-switch-tab").whitespace_nowrap().h(px(20.)).px(px(4.)).flex().items_center().gap(px(2.)).cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
                     .child(trs("Crew")).child(ic(light, "chevron-right", 11., "dim"))
                     // the sidebar's Crew pane (opened if folded), the sidebar unfolded if it was folded
                     .on_click(cx.listener(|this, _, _, cx| {

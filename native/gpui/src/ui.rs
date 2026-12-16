@@ -464,12 +464,17 @@ pub(crate) fn bubble_frame(wide: bool) -> Div {
 }
 
 pub(crate) fn bubble_footer() -> Div { div().min_w_0().flex().flex_wrap().justify_end().items_center() }
-fn message_actions() -> Div { div().min_w_0().flex().flex_wrap().items_center().gap_2() }
+fn message_actions() -> Div { div().min_w_0().whitespace_nowrap().flex().flex_wrap().items_center().gap_2() }
 
 /// GPUI measures intrinsic text as one unwrapped line. A flex item's default
 /// minimum keeps that entire width even on its own flex line. With justify_end
 /// the excess lands to the left. Let Taffy assign a definite width for wrapping.
 pub(crate) fn flex_label() -> Div { div().min_w_0().max_w_full() }
+
+/// A compact label beside an icon. GPUI can measure a shrinkable label at
+/// zero width even when the button has room. Keep it on one line through
+/// those passes and ellipsize only within the space left by the icon.
+pub(crate) fn icon_label() -> Div { div().min_w_0().truncate() }
 
 fn error_banner() -> Div { div().w_full().min_w_0().max_w(px(930.)).px_4().py_2().flex().flex_wrap().items_center().gap_2() }
 
