@@ -360,7 +360,7 @@ async fn clients_own_turn_start_notifies_view_immediately_without_change_gap() {
 async fn view_uplink_is_opt_in_and_restarts_on_each_connection() {
     let (_hub,port) = test_hub("view-uplink", FIXTURE).await;
     for want in [true, false, true] {
-        let param = if want { "&up=1" } else { "" };
+        let param = if want { format!("&up=1&upv=2&dict={}",cbor::view_keys::version()) } else { "&up=1&upv=2&dict=old".to_owned() };
         let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&token=tok{param}")).await.unwrap();
         let greeting = ws.next().await.unwrap().unwrap().into_data();
         assert_eq!(cbor::decode(&greeting).unwrap()["up"] == 1, want);
@@ -376,6 +376,154 @@ async fn view_uplink_is_opt_in_and_restarts_on_each_connection() {
                     if v["t"] == "reply" { assert_eq!(v["id"],id); break }
                 }
             }).await.unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signed_curl_negotiates_both_http_encodings_and_legacy_is_plain() {
+    use crate::{
+        api::{Fut, HttpHandler, HttpReply},
+        auth::Req,
+        net::{botnet, sign},
+    };
+    struct Reply;
+    fn data(rows: bool) -> String {
+        if rows {
+            Value::Array((0..256).map(|i|json!({"id":format!("t{i:04}"),"root":format!("/work/p{i:04}"),"at":100000+i,"status":"settled"})).collect()).to_string()
+        } else {
+            json!({"text":"large response ".repeat(100)}).to_string()
+        }
+    }
+    impl HttpHandler for Reply {
+        fn routes(&self) -> &'static [&'static str] {
+            &["/far/log"]
+        }
+        fn own_auth(&self) -> bool {
+            true
+        }
+        fn call<'a>(&'a self, _: &'a Arc<Hub>, req: &'a Req) -> Fut<'a, HttpReply> {
+            Box::pin(async move {
+                let body = std::str::from_utf8(&req.body).unwrap();
+                let key = botnet::check_peer(
+                    &"ab".repeat(32),
+                    123456,
+                    "p1",
+                    req.header("x-backplane-timestamp"),
+                    req.header("x-backplane-signature"),
+                    body,
+                );
+                if key.is_empty() {
+                    return HttpReply::text("403 Forbidden", "signature");
+                }
+                HttpReply::ok("application/json", data(body.contains("rows")).into_bytes())
+            })
+        }
+    }
+    let (hub, port) = test_hub("signed-http", "").await;
+    hub.register_http(Arc::new(Reply));
+    let url = format!("http://127.0.0.1:{port}");
+    let secret = "ab".repeat(32);
+    for (rows, codec) in [(true, "bp-rows1"), (false, "gzip")] {
+        let body = if rows { "\"rows\"" } else { "\"plain\"" };
+        let reply = botnet::signed(
+            &hub.cfg.home,
+            &url,
+            "p1",
+            &secret,
+            123456,
+            "/far/log",
+            true,
+            body,
+        )
+        .await;
+        assert_eq!(reply.code, 200, "{}", reply.body);
+        assert_eq!(reply.body, data(rows));
+        for offered in [false, true] {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let sig = sign::header(&secret, 123456, body);
+            let offer = if offered {
+                "Accept-Encoding: bp-rows1, gzip\r\n"
+            } else {
+                ""
+            };
+            let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            socket.write_all(format!("POST /far/log HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Backplane-Peer: p1\r\nX-Backplane-Timestamp: 123456\r\nX-Backplane-Signature: {sig}\r\n{offer}Content-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+            let mut bytes = Vec::new();
+            socket.read_to_end(&mut bytes).await.unwrap();
+            let split = bytes.windows(4).position(|x| x == b"\r\n\r\n").unwrap() + 4;
+            let head = std::str::from_utf8(&bytes[..split]).unwrap();
+            if offered {
+                assert!(
+                    head.contains(&format!("Content-Encoding: {codec}")),
+                    "{head}"
+                )
+            } else {
+                assert!(!head.contains("Content-Encoding:"));
+                assert_eq!(&bytes[split..], data(rows).as_bytes())
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn json_patch_needs_a_client_offer_and_restarts_empty() {
+    let (_hub, port) = test_hub("json-patch", FIXTURE).await;
+    for opt in [false, true, false] {
+        let (mut ws, _) = connect_async(format!(
+            "ws://127.0.0.1:{port}/ws?data=1&enc=json&z=deflate&token=tok"
+        ))
+        .await
+        .unwrap();
+        let hello: Value =
+            serde_json::from_slice(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
+        assert_eq!(hello["jsonPatch"], 1);
+        let mut tx = json_patch::History::default();
+        let mut rx = json_patch::History::default();
+        let mut stream = flate2::Decompress::new(false);
+        for id in 1..=5 {
+            let req = json!({"id":id,"m":"projects.list","p":{}}).to_string();
+            let m = if opt {
+                Message::Binary(tx.request(req.as_bytes()))
+            } else {
+                Message::Text(req)
+            };
+            ws.send(m).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let Message::Binary(bytes) = ws.next().await.unwrap().unwrap() else {
+                        continue;
+                    };
+                    let patched = bytes.first() == Some(&7);
+                    assert!(opt || !patched);
+                    let raw = if patched && matches!(bytes[1],1|2) {
+                        rx.restore(&bytes[1..]).unwrap()
+                    } else {
+                        let b = if patched { &bytes[2..] } else { &bytes[..] };
+                        let mut raw = Vec::with_capacity(1 << 20);
+                        let begin = stream.total_in();
+                        stream
+                            .decompress_vec(b, &mut raw, flate2::FlushDecompress::Sync)
+                            .unwrap();
+                        assert_eq!(stream.total_in() - begin, b.len() as u64);
+                        if patched && bytes[1]==3 {raw=rx.delta(&raw).unwrap()}
+                        else if patched {
+                            rx.remember(&raw)
+                        }
+                        raw
+                    };
+                    let v: Value = serde_json::from_slice(&raw).unwrap();
+                    if v["t"] == "reply" {
+                        assert_eq!(patched, opt);
+                        assert_eq!(v["id"], id);
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
         }
     }
 }

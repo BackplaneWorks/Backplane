@@ -484,3 +484,6 @@ mod tests {
         assert!(remaining <= 2, "expected <= 2 files after sweep to 80% of 2500B, got {remaining}");
     }
 }
+
+#[cfg(test)]
+pub(super) fn evict_test_home(home:&Path){MEM.lock().unwrap().clear_home(home)}

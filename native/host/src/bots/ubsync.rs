@@ -7,6 +7,7 @@
 //! A machine whose uberbot is another one (or none) answers its own uid and takes nothing. Each machine runs a round with each of the owner's machines
 //! every ROUND (and again at once while either side is behind); a round that gets through is also that machine's heartbeat.
 use super::world::World;
+use crate::net::quiet::{Plan,Poll,Action};
 use crate::hub::Hub;
 use serde_json::{json, Map, Value};
 use std::{collections::HashMap, sync::Arc};
@@ -16,7 +17,7 @@ const BATCH: usize = 64;
 // Leave room for the version vector and the envelope in the 256 KiB RPC body.
 const PUSH_BYTES: usize = 192 << 10;
 /// How often each linked machine is asked when nothing is behind.
-const ROUND: std::time::Duration = std::time::Duration::from_secs(15);
+const ROUND: std::time::Duration = std::time::Duration::from_secs(Poll::Uber.interval());
 
 fn get<'a>(w: &'a World, k: &str) -> &'a str {
     w.ub.settings.get(k).map(String::as_str).unwrap_or("")
@@ -168,6 +169,8 @@ pub(crate) async fn sync_with(
         if uid.is_empty() {
             return Ok(took);
         }
+        let plan=Plan::for_peer(&hub.cfg.home,link,Poll::Uber,json!([uid,vv,mid]).to_string());
+        if plan.action==Action::Skip && ops.is_empty() && peer.as_ref().is_some_and(|(u,v)|u==&uid && v==&vv){break}
         // Oversized events still travel in the response to the other machine's pull.
         let mut bytes = 0;
         let count = ops
@@ -213,6 +216,7 @@ pub(crate) async fn sync_with(
             next.first()
                 .is_some_and(|op| op.to_string().len() < PUSH_BYTES)
         };
+        if counts==&vv && !can_push && result["more"]==false && ops.is_empty(){plan.ack(Value::Null)}
         let was_known = peer.is_some();
         *peer = Some((uid, counts.clone()));
         if !(result["more"] == true && received > 0 || can_push && (!was_known || count > 0)) {
@@ -227,12 +231,15 @@ pub fn start(hub: &Arc<Hub>) {
     if crate::copy::on() {
         return;
     }
+    let wake=hub.quiet.clone();
     let h = Arc::downgrade(hub);
     tokio::spawn(async move {
         let mut seen = HashMap::new();
+        let mut tick=tokio::time::interval_at(tokio::time::Instant::now()+ROUND,ROUND);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tokio::time::sleep(ROUND).await;
-            let Some(hub) = h.upgrade() else { return };
+            let timer=tokio::select!{_=tick.tick()=>true,_=wake.sync.notified()=>false};
+            let Some(hub)=h.upgrade() else{return};
             let links: Vec<String> = hub
                 .far_machines()
                 .into_iter()
@@ -242,7 +249,7 @@ pub fn start(hub: &Arc<Hub>) {
             let home: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default())
                 .unwrap_or(Value::Null);
             let home_link = home["link"].as_str().unwrap_or("");
-            if !home_link.is_empty() {
+            if !home_link.is_empty() && timer {
                 // A retired source has no uid to sync, but its clients still need the home's presence, version, and shared settings.
                 let (hcode, hbody) = hub.far_raw_paired(home_link, "home.state", &json!({})).await;
                 if hcode == 200 {
@@ -261,7 +268,7 @@ pub fn start(hub: &Arc<Hub>) {
                 {
                     eprintln!("bots: {e}");
                 }
-                if link != home_link {
+                if link != home_link || !timer {
                     if let Err(e) = crate::net::settings_sync::sync_with(&hub, &link).await {
                         eprintln!("settings: {e}");
                     }

@@ -1,119 +1,190 @@
-//! Negotiated desktop-to-hub CBOR compression. A fresh compressor per socket,
-//! raw DEFLATE, sync flush per request. The initial 0xff is never a CBOR map.
-//! Small frames stay plain and do not advance either stream.
-use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
-const MARK: u8 = 0xff;
-const MAX: usize = 256 << 10; // Leave ample headroom under the 512 KiB socket cap.
-
-pub struct Encoder {
-    stream: Compress,
-    next: u32,
-}
-impl Default for Encoder {
-    fn default() -> Self {
-        Self {
-            stream: Compress::new(Compression::default(), false),
-            next: 0,
+//! Negotiated desktop CBOR. The 0xff marker cannot start a CBOR map.
+//! A plain frame never changes either dictionary.
+#[path = "wire_stream.rs"]
+mod stream;
+use serde_json::Value;
+const MARK: u8 = 255;
+const MAX: usize = 256 << 10;
+fn arg(out: &mut Vec<u8>, major: u8, n: u32) {
+    let h = major << 5;
+    match n {
+        0..=23 => out.push(h | n as u8),
+        24..=255 => out.extend([h | 24, n as u8]),
+        256..=65535 => {
+            out.push(h | 25);
+            out.extend((n as u16).to_be_bytes());
+        }
+        _ => {
+            out.push(h | 26);
+            out.extend(n.to_be_bytes());
         }
     }
+}
+pub fn encode(value: &Value) -> Vec<u8> {
+    fn go(v: &Value, out: &mut Vec<u8>) {
+        match v {
+            Value::Null => out.push(246),
+            Value::Bool(b) => out.push(if *b { 245 } else { 244 }),
+            Value::Number(n) => {
+                if let Some(n) = n.as_u64().filter(|n| *n <= u32::MAX as u64) {
+                    arg(out, 0, n as u32)
+                } else {
+                    out.push(199);
+                    go(&Value::String(n.to_string()), out);
+                }
+            }
+            Value::String(s) => {
+                arg(out, 3, s.len() as u32);
+                out.extend(s.as_bytes());
+            }
+            Value::Array(xs) => {
+                arg(out, 4, xs.len() as u32);
+                for x in xs {
+                    go(x, out);
+                }
+            }
+            Value::Object(xs) => {
+                arg(out, 5, xs.len() as u32);
+                for (k, v) in xs {
+                    go(&Value::String(k.clone()), out);
+                    go(v, out);
+                }
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    go(value, &mut bytes);
+    bytes
+}
+
+fn put(mut n: usize, out: &mut Vec<u8>) {
+    while n >= 128 {
+        out.push(n as u8 | 128);
+        n >>= 7
+    }
+    out.push(n as u8);
+}
+fn take(b: &mut &[u8]) -> Option<usize> {
+    let mut n = 0;
+    for shift in (0..32).step_by(7) {
+        let v = *b.split_off_first()?;
+        if shift == 28 && v > 15 {
+            return None;
+        }
+        n |= usize::from(v & 127) << shift;
+        if v < 128 {
+            return Some(n);
+        }
+    }
+    None
+}
+fn next(v: &mut Value) -> Option<()> {
+    *v = if let Some(s) = v.as_str() {
+        s.parse::<u64>().ok()?.checked_add(1)?.to_string().into()
+    } else {
+        v.as_u64()?.checked_add(1)?.into()
+    };
+    Some(())
+}
+fn prediction(last: &[u8]) -> Option<Value> {
+    if last.first()? >> 5 != 5 {
+        return None;
+    }
+    let mut v = super::uplink_value(last)?;
+    if v["m"] != "view.update" || encode(&v) != last {
+        return None;
+    }
+    next(v.get_mut("id")?)?;
+    next(v.pointer_mut("/p/requestRevision")?)?;
+    if let Some(t) = v.pointer_mut("/p/viewDelta/token") {
+        next(t)?
+    }
+    Some(v)
+}
+fn draft(v: &mut Value) -> Option<&mut Value> {
+    let session = v.pointer_mut("/p/session")?;
+    let id = session["sel"].as_str()?.to_owned();
+    session.get_mut("drafts")?.get_mut(id)
+}
+fn append(mut v: Value, bytes: &[u8]) -> Option<Vec<u8>> {
+    if !bytes.is_empty() {
+        let d = draft(&mut v)?;
+        *d = (d.as_str()?.to_owned() + std::str::from_utf8(bytes).ok()?).into();
+    }
+    let out = encode(&v);
+    (out.len() <= MAX).then_some(out)
+}
+fn edit(last: &[u8], raw: &[u8]) -> Option<Vec<u8>> {
+    let mut v = prediction(last)?;
+    if encode(&v) == raw {
+        return Some(vec![]);
+    }
+    let mut target = super::uplink_value(raw)?;
+    let diff = draft(&mut target)?
+        .as_str()?
+        .strip_prefix(draft(&mut v)?.as_str()?)?
+        .as_bytes();
+    (append(v, diff)? == raw).then(|| diff.to_vec())
+}
+#[derive(Default)]
+pub struct Encoder {
+    stream: stream::Writer,
+    next: u32,
+    last: Vec<u8>,
 }
 impl Encoder {
     pub fn frame(&mut self, input: &[u8]) -> Option<Vec<u8>> {
         if !(128..=MAX).contains(&input.len()) {
             return Some(input.to_vec());
         }
-        let mut out = Vec::with_capacity(input.len() + 1024);
-        out.push(MARK);
-        // Unsigned LEB128 sequence followed by a 3-byte little-endian length.
-        let mut n = self.next;
-        while n >= 128 {
-            out.push((n as u8) | 128);
-            n >>= 7;
+        let mut out = vec![MARK];
+        put(self.next as usize, &mut out);
+        if let Some(change) = edit(&self.last, input).filter(|x| x.len() + 12 < input.len()) {
+            put(change.len() * 2 + 1, &mut out);
+            out.extend(change);
+        } else if let Some((tag, data)) = self.stream.trial(input, input.len() - 12) {
+            put(tag * 2, &mut out);
+            out.extend(data);
+        } else {
+            return Some(input.to_vec());
         }
-        out.push(n as u8);
-        out.extend(&(input.len() as u32).to_le_bytes()[..3]);
-        let start = self.stream.total_in();
-        loop {
-            let used = (self.stream.total_in() - start) as usize;
-            out.reserve(1024);
-            let before = out.len();
-            let status = self
-                .stream
-                .compress_vec(&input[used..], &mut out, FlushCompress::Sync)
-                .ok()?;
-            let done = (self.stream.total_in() - start) as usize;
-            if status == Status::StreamEnd || out.len() > 512 << 10 {
-                return None;
-            }
-            if done == input.len() && out.len() < out.capacity() {
-                break;
-            }
-            if used == done && out.len() == before {
-                return None;
-            }
-        }
-        if !out.ends_with(&[0, 0, 255, 255]) {
-            return None;
-        }
+        self.last = input.to_vec();
         self.next = self.next.wrapping_add(1);
         Some(out)
     }
 }
-
+#[derive(Default)]
 pub struct Decoder {
-    stream: Decompress,
+    stream: stream::Reader,
     next: u32,
-}
-impl Default for Decoder {
-    fn default() -> Self {
-        Self {
-            stream: Decompress::new(false),
-            next: 0,
-        }
-    }
+    last: Vec<u8>,
 }
 impl Decoder {
-    /// Reject a missing, truncated or oversized request before dispatch.
-    /// A failed stream must be discarded with the connection.
     pub fn frame(&mut self, b: &[u8]) -> Option<Vec<u8>> {
         if b.first() != Some(&MARK) {
             return Some(b.to_vec());
         }
-        let mut seq = 0u32;
         let mut data = &b[1..];
-        for shift in (0..32).step_by(7) {
-            let x = *data.split_off_first()?;
-            if shift == 28 && x > 15 {
+        if take(&mut data)? != self.next as usize {
+            return None;
+        }
+        let tag = take(&mut data)?;
+        let out = if tag & 1 != 0 {
+            if data.len() != tag >> 1 || data.len() > MAX {
                 return None;
             }
-            seq |= ((x & 127) as u32) << shift;
-            if x < 128 {
-                break;
-            }
-        }
-        let len = data.split_off(..3)?;
-        let n = u32::from_le_bytes([len[0], len[1], len[2], 0]) as usize;
-        if seq != self.next || !(128..=MAX).contains(&n) || !data.ends_with(&[0, 0, 255, 255]) {
+            append(prediction(&self.last)?, data)?
+        } else {
+            self.stream.read(tag >> 1, data, MAX)?
+        };
+        if out.len() < 128 {
             return None;
         }
-        let mut out = vec![0; n + 1];
-        let (i, o) = (self.stream.total_in(), self.stream.total_out());
-        if self
-            .stream
-            .decompress(data, &mut out, FlushDecompress::Sync)
-            .ok()?
-            == Status::StreamEnd
-            || self.stream.total_in() - i != data.len() as u64
-            || self.stream.total_out() - o != n as u64
-        {
-            return None;
-        }
-        out.pop();
         self.next = self.next.wrapping_add(1);
+        self.last = out.clone();
         Some(out)
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +212,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             let frame = tx.frame(&input).unwrap();
+            assert!(frame.len() <= n);
             assert_eq!(rx.frame(&frame).unwrap(), input);
         }
     }

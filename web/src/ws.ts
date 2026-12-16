@@ -1,5 +1,6 @@
 // data/1 JSON + binary CBOR WebSocket client for Backplane web UI.
 // Authenticates strictly via the HttpOnly __Host-bp_web cookie (never ?token=).
+import { JsonPatch } from "./jsonPatch";
 import { RawInflater } from "./inflate";
 import { DEV_PROFILE, devRecord } from "./dev-profile";
 import type { NoProviderNotice } from "./provider-notice";
@@ -70,6 +71,7 @@ export interface HelloFrame {
   epoch: string;
   now: number;
   z?: string;
+  jsonPatch?: number;
   home?: HomeInfo;
   presence?: PresenceInfo | null;
   fleet?: FleetInfo | null;
@@ -120,6 +122,8 @@ export class HubClient {
   private reconnectDelay = 500;
   private reconnectTimer: number | null = null;
   private closed = false;
+  private requests: JsonPatch | null = null;
+  private replies: JsonPatch | null = null;
   private inflater: RawInflater | null = null;
   private textDecoder = new TextDecoder();
 
@@ -187,7 +191,8 @@ export class HubClient {
         reject,
         timer,
       });
-      this.ws.send(JSON.stringify({ id, m: method, p: params }));
+      const text = JSON.stringify({ id, m: method, p: params });
+      this.ws.send(this.requests?.request(text) ?? text);
     });
   }
 
@@ -206,6 +211,7 @@ export class HubClient {
 
   private openSocket(): void {
     if (this.closed) return;
+    this.requests = this.replies = null;
     this.inflater = null;
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const url = `${proto}//${window.location.host}/ws?data=1&enc=json&z=deflate`;
@@ -232,6 +238,10 @@ export class HubClient {
         this.hello = frame as HelloFrame;
         this.features = new Set(this.hello.features ?? []);
         this.inflater = this.hello.z === "deflate" ? new RawInflater() : null;
+        if (this.inflater && this.hello.jsonPatch === 1) {
+          this.requests = new JsonPatch();
+          this.replies = new JsonPatch();
+        }
         this.reconnectDelay = 500;
         this.setState("connected");
       } else if (frame.t === "reply" && typeof frame.id === "number") {
@@ -265,7 +275,8 @@ export class HubClient {
         if (this.inflater) {
           let raw: Uint8Array;
           try {
-            raw = this.inflater.feed(new Uint8Array(ev.data));
+            const b = new Uint8Array(ev.data);
+            raw = this.replies ? this.replies.reply(b, x => this.inflater!.feed(x)) : this.inflater.feed(b);
           } catch {
             // Broken deflate stream: close and reconnect.
             ws.close();

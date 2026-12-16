@@ -389,8 +389,11 @@ pub async fn hello_with(copy: bool, url: &str) -> String {
 }
 /// Every Machines.every(): the owner's online tailnet peers and BACKPLANE_PEERS, each asked GET /hello at once.
 pub async fn find(status: &str, port: u16, extra: &str) -> Value {
+    find_cached(status,port,extra,&Default::default()).await
+}
+pub(super) async fn find_cached(status:&str,port:u16,extra:&str,cache:&std::collections::HashMap<String,String>)->Value{
     let mut all = cands(&online(peers(status)), port); all.extend(named(extra));
-    let probes = all.iter().map(|c| hello(&c.url));
+    let probes = all.iter().map(|c| async move {match cache.get(c.url.trim_end_matches('/')){ Some(v)=>v.clone(),None=>hello(&c.url).await }});
     let versions = futures_util::future::join_all(probes).await;
     let found: Vec<(Cand, String)> = all.into_iter().zip(versions).collect();
     machines_json(status, port, &found)

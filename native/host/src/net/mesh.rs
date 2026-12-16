@@ -38,7 +38,7 @@ impl Peering {
 static TOLD: std::sync::Mutex<Vec<(String, String, u64)>> = std::sync::Mutex::new(Vec::new());
 fn due(told: &mut Vec<(String, String, u64)>, link: &str, url: &str, now: u64) -> bool {
     match told.iter_mut().find(|t| t.0 == link) {
-        Some(t) if t.1 == url && now < t.2 + 600 => false,
+        Some(t) if t.1 == url && now < t.2 + super::quiet::Poll::Address.interval() => false,
         Some(t) => { t.1 = url.to_string(); t.2 = now; true }
         None => { told.push((link.to_string(), url.to_string(), now)); true }
     }
@@ -56,10 +56,12 @@ pub async fn announce(hub: &Arc<Hub>, peering: &Peering) {
         if here_loop && !super::machines::loopback(&url) { continue } // a loopback address means nothing to a machine that is not on this computer
         // a link made through a one-way door (a relay bridge): that machine reaches this hub over the reverse link, and no address of this hub's would work from there
         if hub.setting(&super::peering::over_link_key(&id)).await.as_deref() == Some("1") { continue }
-        if !due(&mut TOLD.lock().unwrap(), &id, &here, now) { continue }
+        use super::quiet::{Plan,Poll,Action};
+        let plan=Plan::for_peer(&hub.cfg.home,&id,Poll::Address,here.clone());
+        if plan.action==Action::Skip || (!plan.negotiated && !due(&mut TOLD.lock().unwrap(), &id, &here, now)) {continue}
         let body = serde_json::json!({"id": 0, "m": "peer.address", "p": {"url": here}}).to_string();
         let r = super::botnet::to_peer(&peering.home, &url, &id, now, "/far/rpc", true, &super::rpc::nonced(&body)).await;
-        if r.code != 200 { TOLD.lock().unwrap().retain(|t| t.0 != id); } // not taken (away, or an older build): asked again at the next pass
+        if r.code == 200 { plan.ack(serde_json::Value::Null) } else { TOLD.lock().unwrap().retain(|t| t.0 != id); } // not taken (away, or an older build): asked again at the next pass
     }
 }
 fn preserve_relay_bridge_url(cur_url: &str, new_url: &str, here_url: &str) -> bool {

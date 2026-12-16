@@ -107,7 +107,7 @@ pub async fn dispatch_blob_rpc(
     hub: &Arc<Hub>,
     link: &str,
     meta: &Value,
-    _payload: Vec<u8>,
+    payload: Vec<u8>,
 ) -> (Value, Vec<u8>) {
     let fail = |e: &str| (json!({"ok": false, "error": e}), Vec::new());
     if crate::copy::on() {
@@ -118,6 +118,25 @@ pub async fn dispatch_blob_rpc(
     }
     let m = meta["m"].as_str().unwrap_or("");
     let p = meta.get("p").cloned().unwrap_or(Value::Null);
+    // As with TAG_BLOB, staging acts only on this authenticated link's
+    // staging area. A staged hash confers no permission to read a project.
+    if m=="stage.delta" && super::peerws::memo(&hub.cfg.home,link).is_some(){
+        let home=hub.cfg.home.clone();
+        let link=link.to_owned();
+        let result=tokio::task::spawn_blocking(move||{
+            let base=p["base"].as_str()?;
+            let sha=p["sha256"].as_str()?;
+            let len=usize::try_from(p["total"].as_u64()?).ok()?;
+            if !is_sha(base) || !is_sha(sha) || len>MAX_RAW_PIECE{return None}
+            if std::fs::metadata(stage_dir(&home,&link)?.join(base)).ok()?.len()>MAX_RAW_PIECE as u64{return None}
+            let old=staged(&home,&link,base)?;
+            let data=super::blob_delta::apply(&old,&payload,len)?;
+            if sha256_hex(&data)!=sha{return None}
+            let (_,done)=put_raw(&home,&link,sha,0,len as u64,&data).ok()?;
+            done.then_some(())
+        }).await;
+        return if matches!(result,Ok(Some(()))){(json!({"ok":true,"done":true}),vec![])}else{fail("stage base or checksum mismatch")}
+    }
     let Some(feed) = sync.feed.get() else {
         return fail("not ready");
     };
@@ -211,7 +230,25 @@ pub async fn upload(hub: &Arc<Hub>, link: &str, bytes: &[u8]) -> Result<String, 
     let v2 = super::peerws::supports_v2(&hub.cfg.home, link);
     // Small blobs over v2 skip the extra `stage.has` RTT and send directly in 1 binary frame.
     let skip_has = v2 && bytes.len() <= SMALL_DIRECT_UPLOAD;
-    if !skip_has && ask(hub, link, "stage.has", &json!({"sha256": sha})).await?["have"] == true { return Ok(sha) }
+    if !skip_has && ask(hub, link, "stage.has", &json!({"sha256": sha})).await?["have"] == true {
+        super::peerws::completed(&hub.cfg.home,link,&sha);
+        return Ok(sha)
+    }
+    if v2 && !skip_has && bytes.len()<=MAX_RAW_PIECE {
+        for (base,old) in super::peerws::uploads(&hub.cfg.home,link){
+            if base==sha{continue}
+            if let Some(patch)=super::blob_delta::diff(&old,bytes){
+                let p=json!({"base":base,"sha256":sha,"total":bytes.len()});
+                if let Some(Ok((v,_)))=super::peerws::call_blob_rpc(&hub.cfg.home,link,"stage.delta",&p,&patch).await{
+                    if v["done"]==true{
+                        super::peerws::completed(&hub.cfg.home,link,&sha);
+                        return Ok(sha)
+                    }
+                }
+                break
+            }
+        }
+    }
     let total = bytes.len() as u64;
     if v2 {
         let mut at = 0usize;
@@ -494,6 +531,28 @@ mod tests {
         }
         assert!(peerws::supports_blob_rpc(&b.home, &link), "Hub B negotiated binBlob over /far/ws");
 
+        {
+            use crate::net::blob_delta::{BOARD,edited};
+            use std::sync::atomic::Ordering::Relaxed;
+            let stats=peerws::memo(&b.home,&link).unwrap();
+            let sha=upload(&b.hub,&link,BOARD).await.unwrap();
+            assert_eq!(staged(&a.home,&link,&sha).unwrap(),BOARD);
+            let edit=edited();
+            let next=upload(&b.hub,&link,&edit).await.unwrap();
+            assert_eq!(stats.deltas.load(Relaxed),1);
+            assert_eq!(staged(&a.home,&link,&next).unwrap(),edit);
+            farblob_cache::evict_test_home(&b.home);
+            assert_eq!(upload(&b.hub,&link,&edit).await.unwrap(),next);
+            let file=proj.join("edit.txt");
+            let req=json!({"thread":"t1","path":"edit.txt","at":0,"len":4<<20});
+            for (i,data) in [&edit,&kicad_bytes,&edit].into_iter().enumerate(){
+                if i==2{farblob_cache::evict_test_home(&b.home)}
+                std::fs::write(&file,data).unwrap();
+                let (_,got)=peerws::call_blob_rpc(&b.home,&link,"files.get",&req,&[]).await.unwrap().unwrap();
+                assert_eq!(got.len(),data.len());assert_eq!(&got,data);
+                assert_eq!(stats.reused.load(Relaxed),1);
+            }
+        }
         // 1. Measure Loopback: Legacy base64 JSON `files.get` vs Binary `TAG_BLOB_RPC` cold vs Warm cache hit
         let mut legacy_ms = Vec::new();
         let mut bin_cold_ms = Vec::new();

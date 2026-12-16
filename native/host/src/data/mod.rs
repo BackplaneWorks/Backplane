@@ -1811,6 +1811,9 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
         hello["memoryConflictUid"] = conflicts_sent["memoryConflictUid"].clone();
         hello["memoryConflicts"] = conflicts_sent["memoryConflicts"].clone();
     }
+    let offer=json_mode && z==Some("deflate");
+    let mut requests=wire::json_patch::History::default();
+    if offer{hello["jsonPatch"]=json!(1)}
     tx.send(pack(&hello, json_mode)).await?;
     tx.arm(); // the hello went as it is: what follows is compressed (when a codec was chosen)
     let no_provider_now = crate::settings::provider_notice::for_hub(&hub).await.map_or(Value::Null, |n| n.json());
@@ -1828,6 +1831,15 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
             m = rx.next() => {
                 let Some(m) = m else { return Ok(()) }; let m = m?;
                 if matches!(m, Message::Close(_)) { return Ok(()) }
+                let m=match m{
+                    Message::Binary(b) if offer && b.first()==Some(&255)=>{
+                        let Some(raw)=requests.restore(&b[1..]) else{return Ok(())};
+                        let Ok(text)=String::from_utf8(raw) else{return Ok(())};
+                        tx.enable_patch();
+                        Message::Text(text)
+                    }
+                    m=>m
+                };
                 let v = match wire::decode(&m) { None => continue, Some(Err(r)) => { tx.send(pack(&r, json_mode)).await?; continue } Some(Ok(v)) => v };
                 let (method, params) = (s(&v, "m"), v.get("p").unwrap_or(&Value::Null));
                 let ent_pol = crate::enterprise::policy::state_for(&hub.cfg.home);

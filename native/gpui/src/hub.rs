@@ -811,7 +811,7 @@ fn dock_watch_request(request: &Value, thread: &Value) -> Value {
 async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mut VecDeque<Command>,events:&async_channel::Sender<Event>,v:&mut View,back:Option<String>)->Result<SessionEnd> {
     let token=std::fs::read_to_string(&config.token_file)?;
     /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ ensure!(token.trim().chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_'),"invalid token file");
-    let url=format!("{}/ws?view=1&mobile=1&z=deflate&up=1&token={}",config.hub.trim_end_matches('/'),token.trim());
+    let url=format!("{}/ws?view=1&mobile=1&z=deflate&up=1&upv=2&dict={}&token={}",config.hub.trim_end_matches('/'),wire::view_keys::version(),token.trim());
     let limits=WebSocketConfig::default().max_message_size(Some(64<<20)).max_frame_size(Some(64<<20));
     let (socket,_)=tokio::time::timeout(Duration::from_secs(5),tokio_tungstenite::connect_async_with_config(url,Some(limits),true)).await??;
     let (sink,mut source)=socket.split();let mut sink=wire::Requests::new(sink);let mut last=tokio::time::Instant::now();let mut inflater:Option<wire::Inflater>=None;

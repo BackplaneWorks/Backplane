@@ -2,6 +2,7 @@
 use anyhow::{bail, ensure, Result};
 use serde_json::{Map, Value, Number};
 include!("wire_dict.rs");
+#[path="../../view_keys.rs"] pub(crate) mod view_keys;
 #[path = "../../view_uplink.rs"]
 mod uplink;
 
@@ -11,7 +12,7 @@ pub struct Requests<S> { socket: S, z: Option<uplink::Encoder> }
 impl<S> Requests<S> where S: futures_util::Sink<tokio_tungstenite::tungstenite::Message, Error=tokio_tungstenite::tungstenite::Error> + Unpin {
     pub fn new(socket:S)->Self { Self{socket,z:None} }
     pub fn negotiate(&mut self, greeting:&Value) {
-        self.z = (greeting["up"] == 1).then(uplink::Encoder::default);
+        self.z = (greeting["up"] == 1 && greeting["upv"] == 2 && greeting["dict"] == view_keys::version()).then(uplink::Encoder::default);
     }
     pub async fn send(&mut self, mut m:tokio_tungstenite::tungstenite::Message) -> Result<()> {
         use futures_util::SinkExt;
@@ -25,28 +26,8 @@ impl<S> Requests<S> where S: futures_util::Sink<tokio_tungstenite::tungstenite::
 }
 /// A frame the window takes: 16 MiB. It was 512 KiB, and a long thread's view on a tall window went over it (Nov 16): the window dropped the connection and reconnected forever.
 const MAX_FRAME: usize = 16 << 20;
-fn arg(out: &mut Vec<u8>, major: u8, n: u32) {
-    let h = major << 5;
-    match n {
-        0..=23 => out.push(h | n as u8),
-        24..=255 => out.extend([h | 24, n as u8]),
-        256..=65535 => { out.push(h | 25); out.extend((n as u16).to_be_bytes()); },
-        _ => { out.push(h | 26); out.extend(n.to_be_bytes()); }
-    }
-}
-pub fn encode(value: &Value) -> Vec<u8> {
-    fn go(v: &Value, out: &mut Vec<u8>) {
-        match v {
-            Value::Null => out.push(246),
-            Value::Bool(b) => out.push(if *b {245} else {244}),
-            Value::Number(n) => if let Some(n) = n.as_u64().filter(|n| *n <= u32::MAX as u64) { arg(out, 0, n as u32) } else { out.push(199); go(&Value::String(n.to_string()), out); },
-            Value::String(s) => { arg(out, 3, s.len() as u32); out.extend(s.as_bytes()); },
-            Value::Array(xs) => { arg(out, 4, xs.len() as u32); for x in xs {go(x, out);} },
-            Value::Object(xs) => { arg(out, 5, xs.len() as u32); for (k,v) in xs {go(&Value::String(k.clone()),out);go(v,out);} }
-        }
-    }
-    let mut bytes = Vec::new(); go(value, &mut bytes); bytes
-}
+pub use uplink::encode;
+fn uplink_value(b:&[u8])->Option<Value>{decode(b).ok()}
 /// Values a frame may hold: every value takes at least a byte, so the frame's own cap (MAX_FRAME) already bounds it; this only stops a malformed frame early.
 /// It was 50 000, and a long thread's view (Nov 16: the Thalassa thread, under 512 KiB) went over it: the window dropped the connection and reconnected forever.
 pub const NODE_BUDGET: usize = MAX_FRAME + 1;
@@ -60,13 +41,13 @@ pub fn decode(bytes: &[u8]) -> Result<Value> {
             /* i18n-ok: decoder errors, logged */ self.nodes+=1;ensure!(depth<64 && self.nodes<=NODE_BUDGET,"CBOR nesting/node budget");
             let h=self.byte()?;let major=h>>5;let ai=h&31;
             /* i18n-ok: decoder errors, logged */ if major==7 {return Ok(match ai {20=>Value::Bool(false),21=>Value::Bool(true),22=>Value::Null,_=>bail!("unsupported CBOR scalar")});}
-            /* i18n-ok: decoder errors, logged */ if major==6 {ensure!(ai==6||ai==7,"unknown CBOR tag");let v=self.item(depth+1)?;return match ai {6=>Ok(Value::String(WORDS.get(v.as_u64().ok_or_else(||anyhow::anyhow!("invalid word"))? as usize).ok_or_else(||anyhow::anyhow!("unknown word"))?.to_string())),7=>Ok(Value::Number(v.as_str().ok_or_else(||anyhow::anyhow!("invalid number"))?.parse::<Number>()?)),_=>unreachable!()};}
+            /* i18n-ok: decoder errors, logged */ if major==6 {ensure!(ai==6||ai==7,"unknown CBOR tag");let v=self.item(depth+1)?;return match ai {6=>Ok(Value::String({let n=v.as_u64().ok_or_else(||anyhow::anyhow!("invalid word"))? as usize; WORDS.get(n).copied().or_else(||view_keys::word(n))}.ok_or_else(||anyhow::anyhow!("unknown word"))?.to_string())),7=>Ok(Value::Number(v.as_str().ok_or_else(||anyhow::anyhow!("invalid number"))?.parse::<Number>()?)),_=>unreachable!()};}
             /* i18n-ok: decoder errors, logged */ let n=self.arg(ai)?;ensure!(major < 3 || n<=MAX_FRAME,"CBOR item budget");
             Ok(match major {
                 0=>Value::from(n as u64),1=>Value::from(-1-(n as i64)),
                 /* i18n-ok: decoder errors, logged */ 3=>{let end=self.at.checked_add(n).ok_or_else(||anyhow::anyhow!("length overflow"))?;let text=std::str::from_utf8(self.bytes.get(self.at..end).ok_or_else(||anyhow::anyhow!("truncated text"))?)?;self.at=end;Value::String(text.to_string())},
                 4=>{let mut a=Vec::new();for _ in 0..n {a.push(self.item(depth+1)?);}Value::Array(a)},
-                /* i18n-ok: decoder errors, logged */ 5=>{let mut o=Map::new();for _ in 0..n {let k=self.item(depth+1)?;let k=match k {Value::String(s)=>s,Value::Number(i)=>KEYS.get(i.as_u64().ok_or_else(||anyhow::anyhow!("invalid key"))? as usize).ok_or_else(||anyhow::anyhow!("unknown key"))?.to_string(),_=>bail!("invalid map key")};let v=self.item(depth+1)?;o.insert(k,v);}Value::Object(o)},
+                /* i18n-ok: decoder errors, logged */ 5=>{let mut o=Map::new();for _ in 0..n {let k=self.item(depth+1)?;let k=match k {Value::String(s)=>s,Value::Number(i)=>{let n=i.as_u64().ok_or_else(||anyhow::anyhow!("invalid key"))? as usize; KEYS.get(n).or_else(||view_keys::lookup(n))}.ok_or_else(||anyhow::anyhow!("unknown key"))?.to_string(),_=>bail!("invalid map key")};let v=self.item(depth+1)?;o.insert(k,v);}Value::Object(o)},
                 /* i18n-ok: decoder errors, logged */ _=>bail!("unsupported CBOR major type")
             })
         }
@@ -165,10 +146,21 @@ mod request_budget {
     }
 
     #[test]
+    fn extended_view_keys_and_catalog_words(){
+        let first=view_keys::START as u8;
+        let word=view_keys::words().len()-1;
+        let index=(view_keys::WORD_START+word) as u16;
+        let result=decode(&[0xa1,24,first,198,25,(index>>8) as u8,index as u8]).unwrap();
+        assert_eq!(result[view_keys::KEYS[0]],view_keys::words()[word]);
+        assert_eq!(view_keys::version().len(),32);
+    }
+
+    #[test]
     fn view_update_wire_budget() {
         // One established view session. Interleaved updates and draft edits.
         let mut total = 0;
         let mut packed=0;
+        let (mut raw,mut coded)=(0,0);
         let mut tx=uplink::Encoder::default();
         let mut rx=uplink::Decoder::default();
         let mut draft = String::new();
@@ -186,10 +178,12 @@ mod request_budget {
             assert_eq!(decode(&b).unwrap(),v);
             let packet=tx.frame(&b).unwrap();
             assert_eq!(rx.frame(&packet).unwrap(), b);
+            raw+=b.len();coded+=packet.len();
             packed += masked(packet);
             total += masked(b);
         }
         println!("GPUI requests {total} -> {packed}");
+        println!("GPUI headers {} -> {}",total-raw,packed-coded);
         assert_eq!(total, 71055, "view request baseline drift");
         assert!(10 * packed <= total, "including client masking");
     }

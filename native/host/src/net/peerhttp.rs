@@ -36,9 +36,12 @@ async fn find_with(hub: &Arc<Hub>, peering: &Peering, table: &PeerTable, status:
     // (this machine first, at once, but only while nothing has been published: a later pass would take every peer off the list for the
     // seconds the probes take and bring them back, a flicker in the switcher; publishes only after a probe)
     if peering.routes.machines_value().get("self").is_none() { hub.set_info("machines", &tailnet::machines_json(&status, peering.port, &[]).to_string()).await; }
-    let j = tailnet::find(&status, peering.port, &extra).await;
-    let mut j = j;
     let links: Vec<(String, String, String)> = table.with(|p| p.live().into_iter().filter(|x| p.verified(&x.id)).map(|x| (x.id, x.name, x.url)).collect());
+    let cached=links.iter().filter_map(|(id,_,url)| {
+        let m=super::peerws::memo(&hub.cfg.home,id)?;
+        Some((url.trim_end_matches('/').to_string(),m.version.get()?.clone()))
+    }).collect();
+    let mut j=tailnet::find_cached(&status,peering.port,&extra,&cached).await;
     // an approved link is looked for at its own address too: a hub that listens on loopback behind `tailscale serve` (https, another port) is never at
     // `http://<tailnet ip>:<this hub's port>`, and without this the finder never lists it and its requests are refused as not the owner's
     for (id, name, url) in links {
@@ -76,7 +79,7 @@ async fn missing_answers(hub: &Hub, peering: &Peering, table: &PeerTable) -> boo
     false
 }
 /// How long until the next pass of the finder: every two minutes, every 15 seconds while an approved link is not found.
-fn next_find(missing: bool) -> Duration { Duration::from_secs(if missing { 15 } else { 120 }) }
+fn next_find(missing: bool) -> Duration { Duration::from_secs(if missing { 15 } else { super::quiet::FIND }) }
 pub fn spawn_loops(hub: Arc<Hub>, table: Arc<PeerTable>, peering: Arc<Peering>) {
     let (t2, p2) = (table.clone(), peering.clone());
     tokio::spawn(async move {

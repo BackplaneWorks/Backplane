@@ -262,7 +262,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
     let (mut conn, mut greeting) = hub.connect(cbor_wanted);
     if let (Some(c), Some(o)) = (z, greeting.as_object_mut()) { o.insert("z".into(), json!(c)); }
     let mut uplink = up.then(uplink::Decoder::default);
-    if up { greeting["up"] = json!(1); }
+    if up { greeting["up"] = json!(1); greeting["upv"] = json!(2); greeting["dict"]=json!(cbor::view_keys::version()); }
     conn.local_view_socket = local_view_socket;
     if local_view_socket { crate::settings::signin_remote::note_local(conn.client) }
     let mut outbox = hub.attach(conn.client);
@@ -272,6 +272,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
     if !hub.admit_blocking(conn.client, token.clone()).await { return Ok(()) }
     tx.send(pack(&conn, &greeting)).await?;
     tx.arm(); // the greeting went as it is: what follows is compressed (when a codec was chosen)
+    let pack=|c:&Conn,v:&Value| if up {Message::Binary(cbor::encode_view(v))} else {self::pack(c,v)};
     if let Some(info) = hub.view_info_frame() { tx.send(pack(&conn, &info)).await?; }
     let mut changes = hub.changed.subscribe();
     let mut beat = tokio::time::interval(Duration::from_millis(15000)); beat.tick().await;
@@ -446,7 +447,7 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
             s.write_all(&response("400 Bad Request", "text/plain; charset=utf-8", "", b"this hub serves renderer mobile only")).await?; s.shutdown().await.ok(); return Ok(());
         }
         let local = local_view_socket(req.peer.is_some_and(|p| p.ip().is_loopback()), &req.headers);
-        return socket_inner(hub, s, req.param("enc") == "cbor", Auth::credential(&req), local, z::choose(&req.param("z")), req.param("up") == "1").await;
+        return socket_inner(hub, s, req.param("enc") == "cbor", Auth::credential(&req), local, z::choose(&req.param("z")), req.param("up") == "1" && req.param("upv") == "2" && req.param("dict")==cbor::view_keys::version()).await;
     }
     let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;
     http(&hub, s, req).await
@@ -457,6 +458,8 @@ pub fn rejected(e: &str) -> ErrorResponse { let mut r = ErrorResponse::new(Some(
 
 #[cfg(test)]
 mod tests;
+pub(crate) mod json_patch;
 pub mod z;
 #[path = "../../../view_uplink.rs"]
 mod uplink;
+fn uplink_value(b:&[u8])->Option<Value>{cbor::decode(b).ok()}

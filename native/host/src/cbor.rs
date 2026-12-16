@@ -7,6 +7,29 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 include!("wire_dict.rs");
+#[path = "../../view_keys.rs"]
+pub(crate) mod view_keys;
+pub(crate) fn encode_view(value: &Value) -> Vec<u8> {
+    static EXT: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
+    let keys = EXT.get_or_init(|| {
+        let mut keys = index(PACK_KEYS, &K_VIEW).clone();
+        for (i, &name) in view_keys::KEYS.iter().enumerate() {
+            let prev = keys.insert(name, (view_keys::START + i) as u32);
+            debug_assert!(prev.is_none());
+        }
+        keys
+    });
+    static K_VIEW: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
+    static W_VIEW: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
+    let words=W_VIEW.get_or_init(||{
+        let mut words:HashMap<&str,u32>=WORDS[..61].iter().enumerate().map(|(i,&w)|(w,i as u32)).collect();
+        for (i,w) in view_keys::words().iter().enumerate(){
+            words.entry(w.as_str()).or_insert((view_keys::WORD_START+i) as u32);
+        }
+        words
+    });
+    encode_with(value,keys,words)
+}
 
 fn index(list: &'static [&'static str], cell: &'static OnceLock<HashMap<&'static str, u32>>) -> &'static HashMap<&'static str, u32> {
     cell.get_or_init(|| list.iter().enumerate().map(|(i, s)| (*s, i as u32)).collect())
@@ -88,7 +111,7 @@ pub fn decode(bytes: &[u8]) -> Result<Value> {
                 ensure!(ai == 6 || ai == 7, "unknown tag");
                 let v = self.item(depth + 1)?;
                 return match ai {
-                    6 => Ok(Value::String(WORDS.get(v.as_u64().ok_or_else(|| anyhow::anyhow!("bad word"))? as usize).ok_or_else(|| anyhow::anyhow!("unknown word"))?.to_string())),
+                    6 => Ok(Value::String({let n=v.as_u64().ok_or_else(|| anyhow::anyhow!("bad word"))? as usize; WORDS.get(n).copied().or_else(||view_keys::word(n))}.ok_or_else(|| anyhow::anyhow!("unknown word"))?.to_string())),
                     _ => { let s = v.as_str().ok_or_else(|| anyhow::anyhow!("bad number text"))?; Ok(Value::Number(s.parse::<Number>()?)) }
                 };
             }
@@ -98,7 +121,7 @@ pub fn decode(bytes: &[u8]) -> Result<Value> {
                 3 => { let end = self.at.checked_add(n).ok_or_else(|| anyhow::anyhow!("length"))?; let t = std::str::from_utf8(self.b.get(self.at..end).ok_or_else(|| anyhow::anyhow!("truncated text"))?)?; self.at = end; Value::String(t.to_string()) }
                 4 => { let mut a = Vec::new(); for _ in 0..n { a.push(self.item(depth + 1)?) } Value::Array(a) }
                 5 => { let mut o = Map::new(); for _ in 0..n {
-                    let k = match self.item(depth + 1)? { Value::String(s) => s, Value::Number(i) => KEYS.get(i.as_u64().ok_or_else(|| anyhow::anyhow!("bad key"))? as usize).ok_or_else(|| anyhow::anyhow!("unknown key"))?.to_string(), _ => bail!("bad key") };
+                    let k = match self.item(depth + 1)? { Value::String(s) => s, Value::Number(i) => {let n=i.as_u64().ok_or_else(||anyhow::anyhow!("bad key"))? as usize; KEYS.get(n).or_else(||view_keys::lookup(n))}.ok_or_else(|| anyhow::anyhow!("unknown key"))?.to_string(), _ => bail!("bad key") };
                     let v = self.item(depth + 1)?; o.insert(k, v) ; } Value::Object(o) }
                 _ => bail!("unsupported major type"),
             })
