@@ -6407,6 +6407,40 @@ onboard.starter.enclosure	Model a snap-fit enclosure in SolidCraft	SolidCraftで
 onboard.starter.bot.help	What can you help me with?	何を手伝ってくれますか?	¿En qué me puedes ayudar?
 onboard.starter.bot.remind	Set up a daily reminder	毎日のリマインダーを設定	Configurar un recordatorio diario
 onboard.starter.bot.new	Help me start a new hardware project	新しいハードウェアプロジェクトを開始したい	Ayúdame a iniciar un nuevo proyecto de hardware
+gpui.browser.confirm	Ask for confirmation	確認を求める	Pedir confirmación
+gpui.browser.offline	Browser is offline	ブラウザーはオフラインです	Navegador sin conexión
+gpui.browser.canceled	Canceled	キャンセル済み	Cancelado
+gpui.browser.checkpoint	Checkpoint	確認ポイント	Punto de control
+gpui.browser.clear	Clear completed	完了した項目を消去	Borrar finalizadas
+gpui.browser.click	Click	クリック	Hacer clic
+gpui.browser.copyimageurl	Copy image address	画像のアドレスをコピー	Copiar dirección de la imagen
+gpui.browser.copylink	Copy link address	リンクのアドレスをコピー	Copiar dirección del enlace
+gpui.browser.copypage	Copy page URL	ページのURLをコピー	Copiar URL de la página
+gpui.browser.imageerror	Could not copy image	画像をコピーできませんでした	No se pudo copiar la imagen
+gpui.browser.interrupted	Download interrupted	ダウンロードが中断されました	Descarga interrumpida
+gpui.browser.downloads	Downloads	ダウンロード	Descargas
+gpui.browser.editnote	Edit note	メモを編集	Editar nota
+gpui.browser.neednote	Enter a note or condition	メモまたは条件を入力してください	Introduce una nota o condición
+gpui.browser.needname	Enter a task name	タスク名を入力してください	Introduce un nombre de tarea
+gpui.browser.goto	Go to	移動先	Ir a
+gpui.browser.inspect	Inspect	検証	Inspeccionar
+gpui.browser.empty	No downloads yet	まだダウンロードはありません	Aún no hay descargas
+gpui.browser.hint	Note, confirmation or text to wait for	メモ、確認内容、または表示を待つテキスト	Nota, confirmación o texto que esperar
+gpui.browser.openimage	Open image in new tab	画像を新しいタブで開く	Abrir imagen en una pestaña nueva
+gpui.browser.openlink	Open link in new tab	リンクを新しいタブで開く	Abrir enlace en una pestaña nueva
+gpui.browser.press	Press	キーを押す	Pulsar
+gpui.browser.recording	Recording	記録中	Grabando
+gpui.browser.savelink	Save link as…	名前を付けてリンク先を保存…	Guardar enlace como…
+gpui.browser.savepage	Save page as…	名前を付けてページを保存…	Guardar página como…
+gpui.browser.savetask	Save task	タスクを保存	Guardar tarea
+gpui.browser.search	Search web for	ウェブで検索	Buscar en la web
+gpui.browser.showsteps	Show the steps in this browser	このブラウザーで操作を実演してください	Muestra los pasos en este navegador
+gpui.browser.review	Stop & review	停止して確認	Detener y revisar
+gpui.browser.taskname	Task name	タスク名	Nombre de la tarea
+gpui.browser.teach	Teach robot	ロボットに教える	Enseñar al robot
+gpui.browser.type	Type	入力	Escribir
+gpui.browser.wait	Wait for	表示を待つ	Esperar
+gpui.browser.waittext	Wait for text	テキストを待つ	Esperar texto
 gpui.startup.title	Starting Backplane…	Backplane を起動しています…	Iniciando Backplane…
 gpui.startup.workspace	Loading projects and conversations…	プロジェクトと会話を読み込んでいます…	Cargando proyectos y conversaciones…
 gpui.startup.bots	Loading bots and rooms…	ボットとルームを読み込んでいます…	Cargando bots y salas…

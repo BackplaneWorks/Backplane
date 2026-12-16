@@ -58,8 +58,8 @@ impl Transfer {
             size.push_str(&format!(" / {}", bytes(self.total)));
         }
         match &self.phase {
-            Phase::Running => format!("{size}   ·   {}/s", bytes(self.speed)),
-            Phase::Paused => format!("{size}   ·   {}", trs("Paused")),
+            Phase::Running => format!("{size}   ·   {}/s", bytes(self.speed)), // i18n-ok: units and separators between localized or user-supplied values
+            Phase::Paused => format!("{size}   ·   {}", trs("Paused")), // i18n-ok: units and separators between localized or user-supplied values
             Phase::Saved(_) => size,
             Phase::Canceled => trs("Canceled"),
             Phase::Failed(why) => trs(why),
@@ -74,7 +74,7 @@ fn bytes(n: u64) -> String {
             return if unit == "B" {
                 format!("{n} B")
             } else {
-                format!("{v:.1} {unit}")
+                format!("{v:.1} {unit}") // i18n-ok: units and separators between localized or user-supplied values
             };
         }
         v /= 1024.;
@@ -115,27 +115,27 @@ fn step_label(s: &Value) -> String {
         .unwrap_or("");
     let value = s["value"].as_str().unwrap_or("");
     let action = s["do"].as_str().unwrap_or("");
-    let verb = trs(match action {
-        "navigate" => "Go to",
-        "click" => "Click",
-        "press" => "Press",
-        "type" => "Type",
-        "select" => "Select",
-        "check" => "Ask for confirmation",
-        "wait" => "Wait for",
-        "download" => "Download",
-        "note" => "Note",
-        _ => action,
-    });
+    let verb = match action {
+        "navigate" => trs("Go to"),
+        "click" => trs("Click"),
+        "press" => trs("Press"),
+        "type" => trs("Type"),
+        "select" => trs("Select"),
+        "check" => trs("Ask for confirmation"),
+        "wait" => trs("Wait for"),
+        "download" => trs("Download"),
+        "note" => trs("Note"),
+        _ => action.to_owned(),
+    };
     let subject = match action {
         "navigate" => s["url"].as_str().unwrap_or("").to_string(),
-        "type" | "select" if s["value"].is_object() => format!("••••   ·   {target}"),
-        "type" | "select" => format!("{value}   ·   {target}"),
+        "type" | "select" if s["value"].is_object() => format!("••••   ·   {target}"), // i18n-ok: units and separators between localized or user-supplied values
+        "type" | "select" => format!("{value}   ·   {target}"), // i18n-ok: units and separators between localized or user-supplied values
         "press" | "download" => value.to_string(),
         _ => target.to_string(),
     };
     let note = s["note"].as_str().unwrap_or("");
-    let mut line = format!("{verb} {subject}").trim_end().to_string();
+    let mut line = format!("{verb} {subject}").trim_end().to_string(); // i18n-ok: units and separators between localized or user-supplied values
     if !note.is_empty() {
         line.push_str("   ·   ");
         line.push_str(note);
@@ -347,8 +347,8 @@ impl BrowserTools {
         let badge = if active > 0 { active } else { self.downloads.0.len() };
         let count = self.draft.last().and_then(|s| s["n"].as_u64()).unwrap_or(0);
         let teach = match self.mode.as_str() {
-            "rec" => format!("● {} {count}", trs("Recording")),
-            "review" => format!("{} {count}", trs("Review")),
+            "rec" => format!("● {} {count}", trs("Recording")), // i18n-ok: units and separators between localized or user-supplied values
+            "review" => format!("{} {count}", trs("Review")), // i18n-ok: units and separators between localized or user-supplied values
             _ => trs("Teach robot"),
         };
         let mut bar = div().flex().flex_none().items_center().gap_px().text_size(tpx(12.));
@@ -371,7 +371,7 @@ impl BrowserTools {
                 if badge == 0 {
                     "↓".into()
                 } else {
-                    format!("↓ {badge}")
+                    format!("↓ {badge}") // i18n-ok: units and separators between localized or user-supplied values
                 },
                 light,
             )
@@ -470,14 +470,14 @@ impl Render for BrowserTools {
                     let paused = item.phase == Phase::Paused;
                     for (id, label, action) in [
                         if paused {
-                            ("br-pause", "Resume", Control::Resume)
+                            ("br-pause", trs("Resume"), Control::Resume)
                         } else {
-                            ("br-pause", "Pause", Control::Pause)
+                            ("br-pause", trs("Pause"), Control::Pause)
                         },
-                        ("br-cancel", "Cancel", Control::Cancel),
+                        ("br-cancel", trs("Cancel"), Control::Cancel),
                     ] {
                         let k = key.clone();
-                        actions = actions.child(button((id, idx), trs(label), light).on_click(cx.listener(
+                        actions = actions.child(button((id, idx), label, light).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 if let Some(r) = this.downloads.0.iter_mut().find(|i| i.key == k && i.phase.live())
                                 {
@@ -561,8 +561,8 @@ impl Render for BrowserTools {
                 })
                 .child(list);
         }
-        let command = |id: &'static str, label: &str| {
-            button(id, trs(label), light).on_click(cx.listener(move |this, _, _, cx| this.send(id, cx)))
+        let command = |id: &'static str, label: String| {
+            button(id, label, light).on_click(cx.listener(move |this, _, _, cx| this.send(id, cx)))
         };
         let field = |input: &Entity<TextInput>| {
             div()
@@ -585,13 +585,13 @@ impl Render for BrowserTools {
                         .text_color(c("dim"))
                         .child(trs("Show the steps in this browser")),
                 )
-                .child(command("stop", "Stop & review").text_color(c("accent")));
+                .child(command("stop", trs("Stop & review")).text_color(c("accent")));
         } else {
             header = header
                 .child(field(&self.name))
-                .child(command("save", "Save task").text_color(c("accent")));
+                .child(command("save", trs("Save task")).text_color(c("accent")));
         }
-        shelf = shelf.child(header.child(command("discard", "Discard")).child(close));
+        shelf = shelf.child(header.child(command("discard", trs("Discard"))).child(close));
         let mut list = div().id("br-steps").h(tpx(100.)).overflow_y_scroll();
         for step in self.draft.iter().rev() {
             let n = step["n"].as_u64().unwrap_or(0);
@@ -623,7 +623,7 @@ impl Render for BrowserTools {
         }
         let mut footer = row().child(field(&self.note));
         if let Some(n) = self.edit {
-            footer = footer.child(command("edit", "Update").child(format!(" #{n}"))).child(
+            footer = footer.child(command("edit", trs("Update")).child(format!(" #{n}"))).child(
                 button("br-reset", trs("Cancel"), light).on_click(cx.listener(|this, _, _, cx| {
                     this.edit = None;
                     this.note.update(cx, |i, cx| i.set(String::new(), cx));
@@ -632,9 +632,9 @@ impl Render for BrowserTools {
             );
         } else {
             footer = footer
-                .child(command("note", "Note"))
-                .child(command("wait", "Wait for text"))
-                .child(command("checkpoint", "Checkpoint"));
+                .child(command("note", trs("Note")))
+                .child(command("wait", trs("Wait for text")))
+                .child(command("checkpoint", trs("Checkpoint")));
         }
         shelf.child(list).child(footer)
     }

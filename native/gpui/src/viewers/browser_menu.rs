@@ -32,14 +32,14 @@ impl Hit {
     pub fn items(&self, embedded: bool) -> Vec<(String, MenuAction)> {
         use MenuAction::*;
         let mut items = vec![];
-        let mut add = |label: &str, action| items.push((trs(label), action));
+        let mut add = |label: String, action| items.push((label, action));
         if !self.link.is_empty() {
             if web(&self.link) {
-                add("Open link in new tab", Open(self.link.clone()));
+                add(trs("Open link in new tab"), Open(self.link.clone()));
             }
-            add("Copy link address", CopyText(self.link.clone()));
+            add(trs("Copy link address"), CopyText(self.link.clone()));
             if web(&self.link) {
-                add("Save link as…", Save(self.link.clone()));
+                add(trs("Save link as…"), Save(self.link.clone()));
             }
         }
         if !self.image.is_empty()
@@ -48,23 +48,23 @@ impl Hit {
             // The streamed helper only opens and saves HTTP(S) URLs.
             let can_navigate = embedded || web(&self.image);
             if can_navigate {
-                add("Open image in new tab", Open(self.image.clone()));
+                add(trs("Open image in new tab"), Open(self.image.clone()));
             }
-            add("Copy image", CopyImage(self.image.clone()));
-            add("Copy image address", CopyText(self.image.clone()));
+            add(trs("Copy image"), CopyImage(self.image.clone()));
+            add(trs("Copy image address"), CopyText(self.image.clone()));
             if can_navigate {
-                add("Save image as…", Save(self.image.clone()));
+                add(trs("Save image as…"), Save(self.image.clone()));
             }
         }
         if self.editable {
-            add("Cut", Cut);
+            add(trs("Cut"), Cut);
         }
         if self.editable || !self.selection.is_empty() {
-            add("Copy", Copy);
+            add(trs("Copy"), Copy);
         }
         if self.editable {
-            add("Paste", Paste);
-            add("Select all", SelectAll);
+            add(trs("Paste"), Paste);
+            add(trs("Select all"), SelectAll);
         }
         if !self.selection.trim().is_empty() {
             let query: String = self.selection.trim().chars().take(2048).collect();
@@ -74,20 +74,20 @@ impl Hit {
                 short.push('…')
             }
             add(
-                &format!("{} “{short}”", trs("Search web for")),
+                format!("{} “{short}”", trs("Search web for")), // i18n-ok: translated label and quoted selection
                 Search(format!(
                     "https://www.google.com/search?q={}",
                     super::downloads::pct(&query)
                 )),
             );
         }
-        add("Back", Back);
-        add("Forward", Forward);
-        add("Reload", Reload);
-        add("Copy page URL", CopyText(self.page.clone()));
-        add("Save page as…", SavePage);
+        add(trs("Back"), Back);
+        add(trs("Forward"), Forward);
+        add(trs("Reload"), Reload);
+        add(trs("Copy page URL"), CopyText(self.page.clone()));
+        add(trs("Save page as…"), SavePage);
         if embedded {
-            add("Inspect", Inspect);
+            add(trs("Inspect"), Inspect);
         }
         items
     }

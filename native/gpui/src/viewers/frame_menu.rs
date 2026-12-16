@@ -137,7 +137,7 @@ impl BrowserPage {
                     cx.write_to_clipboard(ClipboardItem::new_string(menu.hit.selection));
                 }
                 if a == MenuAction::Cut {
-                    self.bar.input(json!({"op":"press","key":"ControlOrMeta+x"}));
+                    self.bar.input(json!({"op":"press","key":"ControlOrMeta+x"})); // i18n-ok: Playwright keyboard shortcut
                 }
             }
             MenuAction::Paste => {
@@ -145,7 +145,7 @@ impl BrowserPage {
                     self.bar.input(json!({"op":"type","text":text}));
                 }
             }
-            MenuAction::SelectAll => self.bar.input(json!({"op":"press","key":"ControlOrMeta+a"})),
+            MenuAction::SelectAll => self.bar.input(json!({"op":"press","key":"ControlOrMeta+a"})), // i18n-ok: Playwright keyboard shortcut
             MenuAction::Open(url) | MenuAction::Search(url) => {
                 self.bar.toolbar("tabs", json!({"new":true,"url":url}))
             }
