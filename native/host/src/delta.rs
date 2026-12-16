@@ -26,13 +26,17 @@ fn ident_ref(v: &Value) -> Option<(u8, &str)> {
     }
     None
 }
-pub(crate) fn row_keys(rows: &[Value]) -> Option<Vec<u64>> {
+#[inline]
+fn ident_hash(id: (u8, &str)) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    id.hash(&mut h);
+    h.finish()
+}
+pub(crate) fn row_keys(rows: &[Value]) -> Option<Vec<u64>> {
     let mut keys = Vec::with_capacity(rows.len());
     for row in rows {
-        let mut h = DefaultHasher::new();
-        ident_ref(row)?.hash(&mut h);
-        keys.push(h.finish());
+        keys.push(ident_hash(ident_ref(row)?));
     }
     keys.sort_unstable();
     (!keys.windows(2).any(|pair| pair[0] == pair[1])).then_some(keys)
@@ -111,7 +115,7 @@ fn resolve_snap_val<'a>(
     body_val: &'a Value,
     snap: Option<&'a crate::present::screen::SnapFields>,
     bots_in_body: bool,
-) -> std::borrow::Cow<'a, Value> {
+) -> crate::retained::PackedRef<'a> {
     if let Some(s) = snap {
         if !(bots_in_body && key == "bots") {
             if let Some(v) = s.get(key) {
@@ -119,10 +123,10 @@ fn resolve_snap_val<'a>(
             }
         }
         if key == "settingsPages" && body_val.is_null() {
-            return std::borrow::Cow::Borrowed(crate::present::screen::palette_pages_ref());
+            return crate::retained::PackedRef::Borrowed(crate::present::screen::palette_pages_ref());
         }
     }
-    std::borrow::Cow::Borrowed(body_val)
+    crate::retained::PackedRef::Borrowed(body_val)
 }
 
 fn hydrate_tile_clone(
@@ -464,7 +468,7 @@ fn diff_node<'a>(
                             }
                             let rx = resolve_snap_val(kstr, x, sc.old_snap, sc.old_bots_in_body);
                             let ry = resolve_snap_val(kstr, y, sc.new_snap, sc.new_bots_in_body);
-                            if kstr != "thread" && std::ptr::eq(rx.as_ref(), ry.as_ref()) {
+                            if kstr != "thread" && std::ptr::eq(&*rx, &*ry) {
                                 continue;
                             }
                             let next_snap = if kstr == "thread" && sc.has_any_thread_defer() {
@@ -472,7 +476,7 @@ fn diff_node<'a>(
                             } else {
                                 None
                             };
-                            if let (std::borrow::Cow::Borrowed(x), std::borrow::Cow::Borrowed(y)) = (&rx, &ry) {
+                            if let (crate::retained::PackedRef::Borrowed(x), crate::retained::PackedRef::Borrowed(y)) = (&rx, &ry) {
                                 at.push(StepRef::Key(kstr));
                                 if !diff_node(x, y, at, ops, fuel, &[], next_snap) { return false }
                                 at.pop();
@@ -505,7 +509,7 @@ fn diff_node<'a>(
                                     if oe.tail.len() == ne.tail.len()
                                         && oe.tail.iter().zip(&ne.tail).all(|(a, b)| ident_ref(a) == ident_ref(b))
                                     {
-                                        let base_len = oe.base.get().as_array().map_or(0, Vec::len);
+                                        let base_len = oe.base.array_len().unwrap_or(0);
                                         at.push(StepRef::Key(ka.as_str()));
                                         for (j, (ox, ny)) in oe.tail.iter().zip(&ne.tail).enumerate() {
                                             if std::sync::Arc::ptr_eq(ox, ny) { continue; }
@@ -515,6 +519,46 @@ fn diff_node<'a>(
                                         }
                                         at.pop();
                                         continue;
+                                    }
+                                    if let Some(base_len) = oe.base.array_len() {
+                                        let tail_ids: Option<Vec<(u8, &str)>> = {
+                                            let mut ids = Vec::with_capacity(ne.tail.len());
+                                            let mut ok = true;
+                                            for v in &ne.tail {
+                                                let Some(id) = ident_ref(v) else { ok = false; break; };
+                                                if ids.contains(&id) || oe.base.contains_key_hash(ident_hash(id)) != Some(false) {
+                                                    ok = false;
+                                                    break;
+                                                }
+                                                ids.push(id);
+                                            }
+                                            ok.then_some(ids)
+                                        };
+                                        if let Some(new_tail_ids) = tail_ids {
+                                            if *fuel == 0 { return false }
+                                            *fuel -= 1;
+                                            let mut specs = Vec::with_capacity(base_len + ne.tail.len());
+                                            for i in 0..base_len { specs.push(Spec::Old(i)); }
+                                            let mut reused_tail: Vec<(usize, usize)> = Vec::with_capacity(ne.tail.len());
+                                            for (j, (ny, id)) in ne.tail.iter().zip(new_tail_ids).enumerate() {
+                                                if let Some(k) = oe.tail.iter().position(|ov| ident_ref(ov) == Some(id)) {
+                                                    specs.push(Spec::Old(base_len + k));
+                                                    reused_tail.push((k, j));
+                                                } else {
+                                                    specs.push(Spec::New((**ny).clone()));
+                                                }
+                                            }
+                                            at.push(StepRef::Key(ka.as_str()));
+                                            ops.push(Op::Rebuild(materialize_path(at), specs));
+                                            for (k, j) in reused_tail {
+                                                if std::sync::Arc::ptr_eq(&oe.tail[k], &ne.tail[j]) { continue; }
+                                                at.push(StepRef::At(base_len + j));
+                                                if !diff_node(&oe.tail[k], &ne.tail[j], at, ops, fuel, &[], None) { return false }
+                                                at.pop();
+                                            }
+                                            at.pop();
+                                            continue;
+                                        }
                                     }
                                     let old_mat = oe.materialize_cow();
                                     let new_mat = ne.materialize_cow();

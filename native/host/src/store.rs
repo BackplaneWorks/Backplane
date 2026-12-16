@@ -160,7 +160,7 @@ struct Inner {
 /// Two-generation bounded cache of parsed `model::Row`s keyed by `(1-based seq, cut)`.
 /// Log lines are immutable once written (except quarantine, which evicts the key).
 type RowCache = crate::retained::Cache<(u32, bool), Arc<crate::model::Row>, 512, ROW_BYTES>;
-const ROW_BYTES: usize = 384 << 10;
+const ROW_BYTES: usize = 768 << 10;
 fn row_cost(r: &crate::model::Row) -> usize {
     std::mem::size_of_val(r) + 64 + r.id.capacity() + r.thread.capacity() + r.src.capacity()
         + r.role.capacity() + r.akind.capacity() + r.text.capacity()
@@ -445,21 +445,29 @@ impl Store {
             return Ok(QUARANTINED.to_string());
         }
         enum Loc {
+            Recent(Arc<str>),
             Archived(Arc<archive::Archive>),
             Hot(Arc<File>, u64, u32),
         }
         let loc = {
             let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
-            let arch_n = idx.archived_lines();
-            if i < arch_n {
-                Loc::Archived(idx.archive.clone())
+            let total = idx.len();
+            let recent_start = total - idx.recent.len();
+            if i >= recent_start && i < total {
+                Loc::Recent(Arc::clone(&idx.recent[i - recent_start]))
             } else {
-                let (off, len) = idx.hot_get(i - arch_n).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
-                let read = idx.hot_read.clone().ok_or_else(|| anyhow::anyhow!("hot read handle closed"))?;
-                Loc::Hot(read, off, len)
+                let arch_n = idx.archived_lines();
+                if i < arch_n {
+                    Loc::Archived(idx.archive.clone())
+                } else {
+                    let (off, len) = idx.hot_get(i - arch_n).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                    let read = idx.hot_read.clone().ok_or_else(|| anyhow::anyhow!("hot read handle closed"))?;
+                    Loc::Hot(read, off, len)
+                }
             }
         };
         match loc {
+            Loc::Recent(line) => Ok(clean(&line).into_owned()),
             Loc::Archived(arch) => arch.get(i),
             Loc::Hot(read, off, len) => {
                 let mut b = vec![0u8; len as usize];
@@ -486,6 +494,7 @@ impl Store {
         if lines.is_empty() { return Ok(Vec::new()) }
         if lines.len() == 1 { return Ok(vec![self.get(lines[0])?]) }
         let mut out = vec![String::new(); lines.len()];
+        let mut recent_hits: Vec<(usize, Arc<str>)> = Vec::new();
         let mut arch_reqs: Vec<(usize, usize)> = Vec::new();
         let mut hot_spans: Vec<(usize, u64, u32)> = Vec::new();
         let (archive, hot_read) = {
@@ -493,6 +502,7 @@ impl Store {
             let held = self.inner.held.read().unwrap_or_else(|e| e.into_inner());
             let arch_n = idx.archived_lines();
             let total = idx.len();
+            let recent_start = total - idx.recent.len();
             // The disk index is columnar. Fetch both columns once per
             // contiguous run, instead of two preads for every message.
             // Keep the requested order, including repeats and held lines.
@@ -502,13 +512,15 @@ impl Store {
                 if i >= total { return Err(anyhow::anyhow!("no line {i}")) }
                 if held.contains(&i) {
                     out[pos] = QUARANTINED.to_string();
+                } else if i >= recent_start {
+                    recent_hits.push((pos, Arc::clone(&idx.recent[i - recent_start])));
                 } else if i < arch_n {
                     arch_reqs.push((pos, i));
                 } else {
                     let mut end = pos + 1;
                     // Timeline windows usually arrive newest first.
                     let descending = lines.get(end).is_some_and(|&next| next < i);
-                    while end < lines.len() && (arch_n..total).contains(&lines[end])
+                    while end < lines.len() && (arch_n..recent_start).contains(&lines[end])
                         && !held.contains(&lines[end])
                         && if descending { lines[end] + 1 == lines[end-1] } else { lines[end] == lines[end-1] + 1 } {
                         end += 1;
@@ -526,6 +538,9 @@ impl Store {
             }
             (idx.archive.clone(), idx.hot_read.clone())
         };
+        for (pos, line) in recent_hits {
+            out[pos] = clean(&line).into_owned();
+        }
         if !arch_reqs.is_empty() {
             archive.get_many(&arch_reqs, &mut out)?;
         }

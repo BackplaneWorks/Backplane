@@ -75,7 +75,10 @@ struct Frozen {
     snap: Option<Arc<crate::present::screen::SnapFields>>,
     snap_bots_in_body: bool,
     inv_id: u64,
+    picker_agents: Option<(u64, Arc<Value>)>,
     entries: Option<crate::presenter::DeferredEntries>,
+    viewer_mech: Option<crate::presenter::DeferredViewerMech>,
+    project_page: Option<(u64, Arc<Value>)>,
 }
 
 type Freeze = std::sync::LazyLock<Option<Frozen>, Box<dyn FnOnce() -> Option<Frozen> + Send>>;
@@ -84,25 +87,58 @@ pub struct Archive {
     frozen: Arc<Freeze>,
 }
 
-impl SentPicture {
-    fn freeze(mut self) -> Option<Frozen> {
-        use crate::present::screen::*;
-        if let Some(sm) = self.body.get_mut("shown").and_then(Value::as_object_mut) {
-            if let Some((_, agents)) = &self.picker_agents { hydrate_picker_agents_in_place(sm, agents); }
-            if let Some(m) = &self.viewer_mech { hydrate_viewer_mech_in_place(sm, m); }
-            if let Some((_, p)) = &self.project_page { hydrate_project_page_in_place(sm, p); }
+/// Cache `frame_bytes` for immutable shared `Arc<Value>` payloads (`picker_agents`,
+/// `viewer_mech`, `project_page`) so `demote()` does not recursively walk them on
+/// every `view.update` tick. Uses a fixed-size ring buffer (0 heap allocations).
+fn cached_arc_frame_bytes(id: u64, v: &Arc<Value>) -> usize {
+    const CAP: usize = 32;
+    static CACHE: std::sync::Mutex<([(usize, u64, usize); CAP], usize)> =
+        std::sync::Mutex::new(([(0, 0, 0); CAP], 0));
+    let ptr = Arc::as_ptr(v) as usize;
+    {
+        let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(_, _, bytes)) = g.0.iter().find(|&&(p, i, _)| p == ptr && i == id) {
+            return bytes;
         }
+    }
+    let bytes = crate::hub::frame_bytes(v);
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if !g.0.iter().any(|&(p, i, _)| p == ptr && i == id) {
+        let slot = g.1 % CAP;
+        g.0[slot] = (ptr, id, bytes);
+        g.1 = g.1.wrapping_add(1);
+    }
+    bytes
+}
+
+impl SentPicture {
+    fn freeze(self) -> Option<Frozen> {
         let bytes = crate::cbor::encode(&self.body);
         if bytes.len() > crate::cbor::MAX_FRAME { return None; }
-        Some(Frozen { body: bytes.into_boxed_slice(), snap: self.snap, inv_id: self.inv_id,
-            snap_bots_in_body: self.snap_bots_in_body, entries: self.thread_entries })
+        Some(Frozen {
+            body: bytes.into_boxed_slice(),
+            snap: self.snap,
+            inv_id: self.inv_id,
+            snap_bots_in_body: self.snap_bots_in_body,
+            picker_agents: self.picker_agents,
+            entries: self.thread_entries,
+            viewer_mech: self.viewer_mech,
+            project_page: self.project_page,
+        })
     }
 
     fn thaw(archive: &Archive) -> Option<Self> {
         let old = archive.frozen.as_ref().as_ref()?;
-        Some(Self { body: crate::cbor::decode(&old.body).ok()?, snap: old.snap.clone(),
-            snap_bots_in_body: old.snap_bots_in_body, inv_id: old.inv_id, picker_agents: None,
-            thread_entries: old.entries.clone(), viewer_mech: None, project_page: None })
+        Some(Self {
+            body: crate::cbor::decode(&old.body).ok()?,
+            snap: old.snap.clone(),
+            snap_bots_in_body: old.snap_bots_in_body,
+            inv_id: old.inv_id,
+            picker_agents: old.picker_agents.clone(),
+            thread_entries: old.entries.clone(),
+            viewer_mech: old.viewer_mech.clone(),
+            project_page: old.project_page.clone(),
+        })
     }
 }
 
@@ -114,16 +150,14 @@ fn demote(old: Box<SentPicture>) -> Option<Picture> {
         + old.snap.as_ref().map_or(0, |s| s.bytes())
         + old.thread_entries.as_ref().map_or(0, |e| e.base.bytes() +
             e.tail.iter().map(|v| crate::json_budget::weight(v)).sum::<usize>())
-        + old.picker_agents.as_ref().map_or(0, |(_, a)| crate::hub::frame_bytes(a))
-        + old.viewer_mech.as_ref().map_or(0, |m| crate::hub::frame_bytes(&m.value))
-        + old.project_page.as_ref().map_or(0, |(_, p)| crate::hub::frame_bytes(p));
+        + old.picker_agents.as_ref().map_or(0, |(id, a)| cached_arc_frame_bytes(*id, a))
+        + old.viewer_mech.as_ref().map_or(0, |m| cached_arc_frame_bytes(m.id, &m.value))
+        + old.project_page.as_ref().map_or(0, |(id, p)| cached_arc_frame_bytes(*id, p));
     if bytes > COLD_BODY_BYTES {
         crate::present::screen::drop_off_thread(old);
         return None;
     }
-    if private <= 8192 && old.picker_agents.is_none() && old.viewer_mech.is_none()
-        && old.project_page.is_none()
-    {
+    if private <= 8192 {
         let expanded = crate::json_budget::weight(&old.body);
         // A short serialized object can still have many tiny nodes.
         let charge = bytes - private + expanded;
@@ -199,10 +233,22 @@ fn compact_bases_round_trip_and_hold_eight_targets() {
 #[test]
 fn large_private_shell_round_trips_through_archive() {
     let body = json!({"shown":{"text":"🧩".repeat(4096)}});
+    let pa = Arc::new(json!({"claude":{"ok":true}}));
     let picture = SentPicture { body: body.clone(), snap: None, snap_bots_in_body: false,
-        inv_id: 0, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None };
+        inv_id: 0, picker_agents: Some((7, pa.clone())), thread_entries: None, viewer_mech: None, project_page: None };
     let Some(Picture::Previous(saved)) = demote(Box::new(picture)) else { panic!() };
-    assert_eq!(SentPicture::thaw(&saved).unwrap().body, body);
+    let thawed = SentPicture::thaw(&saved).unwrap();
+    assert_eq!(thawed.body, body);
+    assert_eq!(thawed.picker_agents.as_ref().map(|(id, _)| *id), Some(7));
+    assert!(Arc::ptr_eq(&thawed.picker_agents.unwrap().1, &pa));
+
+    // Small private shell with picker_agents stays in Picture::Shell (no CBOR freeze/thaw)
+    let small_body = json!({"shown":{"thread":{"id":"t1","pickerAgents":null}}});
+    let small_pic = SentPicture { body: small_body.clone(), snap: None, snap_bots_in_body: false,
+        inv_id: 0, picker_agents: Some((7, pa.clone())), thread_entries: None, viewer_mech: None, project_page: None };
+    let Some(Picture::Shell(shell, _)) = demote(Box::new(small_pic)) else { panic!("expected Picture::Shell") };
+    assert_eq!(shell.body, small_body);
+    assert!(Arc::ptr_eq(&shell.picker_agents.unwrap().1, &pa));
 }
 
 #[test]
@@ -319,7 +365,7 @@ struct HotWindow {
 }
 
 static HOT_WINDOWS: std::sync::Mutex<Vec<HotWindow>> = std::sync::Mutex::new(Vec::new());
-const HOT_WINDOW_BYTES: usize = 2 << 20;
+const HOT_WINDOW_BYTES: usize = 1280 << 10;
 
 pub(crate) fn release_hot_windows() {
     let entries = std::mem::take(&mut *HOT_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()));
@@ -1637,5 +1683,172 @@ mod read_tests {
                 assert!(!rows.as_array().unwrap().is_empty(), "sigil '{draft}' must return rows");
             }
         }
+    }
+
+    #[test]
+    fn perf_view_delta_packed_microbench() {
+        use crate::present::screen::{CoreFields, InvValues, SidebarMap, SnapFields};
+        use crate::presenter::DeferredEntries;
+        use crate::retained::{Originals, Packed};
+
+        // 1. Streaming tail update: oe.base_id == ne.base_id, 64-entry Packed::timeline base (~120 KB JSON)
+        let rows: Vec<Value> = (0..64).map(|i| {
+            let chunk = "Analysis of power rail impedance, decoupling network, and trace geometry. ".repeat(24);
+            json!({"id": format!("m{i}"), "kind": if i % 2 == 0 { "user" } else { "assistant" }, "text": format!("Msg {i}: {chunk}"), "blocks": [{"t": "p", "text": chunk}], "images": [], "stamp": "12:00"})
+        }).collect();
+        let base_packed = Arc::new(Packed::timeline(rows));
+        let tail_old = vec![Arc::new(json!({"id": "@working:t1", "kind": "assistant", "text": "Working on step 1", "blocks": [], "images": [], "stamp": ""}))];
+        let tail_new = vec![Arc::new(json!({"id": "@working:t1", "kind": "assistant", "text": "Working on step 2 — streaming delta text", "blocks": [], "images": [], "stamp": ""}))];
+        let old_entries = DeferredEntries { base_id: 42, base: base_packed.clone(), tail: tail_old };
+        let new_entries = DeferredEntries { base_id: 42, base: base_packed.clone(), tail: tail_new };
+        let body_shell = json!({"shown": {"thread": {"id": "t1", "entries": null, "pickerAgents": null}}, "window": {"remaining": 0}, "session": {"sel": "t1"}});
+        let ctx_stream = crate::delta::SnapDiffCtx {
+            old_snap: None, new_snap: None,
+            old_bots_in_body: false, new_bots_in_body: false, skip_inv: true,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: Some(&old_entries), new_thread_entries: Some(&new_entries),
+            old_viewer_mech: None, new_viewer_mech: None,
+            old_project_page: None, new_project_page: None,
+        };
+        let iters_stream = 200usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters_stream {
+            let ops = crate::delta::diff_with_snaps(&body_shell, &body_shell, &ctx_stream).unwrap();
+            assert_eq!(ops.len(), 1);
+            std::hint::black_box(ops);
+        }
+        let stream_us = t0.elapsed().as_secs_f64() * 1e6 / iters_stream as f64;
+
+        // 2. Sidebar SnapFields diff (old_snap != new_snap) + keep_sent/demote with picker_agents
+        let make_sidebar_map = |rev: usize| -> (serde_json::Map<String, Value>, serde_json::Map<String, Value>) {
+            let mut core = serde_json::Map::new();
+            let sections: Vec<Value> = (0..120).map(|i| json!({
+                "id": format!("sec-{i}"), "key": format!("sec-{i}"), "title": format!("Project Section {i}"),
+                "ago": if i == 0 { format!("{rev}s") } else { "5m".into() },
+                "threads": (0..4).map(|j| json!({"id": format!("t-{i}-{j}"), "title": format!("Thread {i}/{j} layout review"), "ago": "2m", "running": false})).collect::<Vec<_>>()
+            })).collect();
+            core.insert("sections".into(), Value::Array(sections));
+            core.insert("bots".into(), json!([]));
+            core.insert("machines".into(), json!([]));
+            core.insert("sideTabs".into(), json!([]));
+            core.insert("active".into(), json!([]));
+            core.insert("activeSettled".into(), json!([]));
+            core.insert("legacy".into(), json!([]));
+            core.insert("conversationHistory".into(), json!([]));
+            core.insert("olderProjects".into(), json!([]));
+
+            let mut snap = serde_json::Map::new();
+            let projects: Vec<Value> = (0..120).map(|i| json!({
+                "id": format!("p-{i}"), "key": format!("p-{i}"), "title": format!("Hardware Project {i}"),
+                "badge": if i == 0 { rev } else { 0 }, "open": i < 5
+            })).collect();
+            snap.insert("projects".into(), Value::Array(projects));
+            snap.insert("sidebarPages".into(), json!({"projects": 0}));
+            (core, snap)
+        };
+        let jump_arr = Value::Array((0..200).map(|i| json!({"id": format!("t-{i}"), "label": format!("Jump target {i}"), "project": format!("p-{}", i % 40)})).collect());
+        let inv = Arc::new(InvValues { rooms: Arc::new(json!([])), groups_to: json!({}), jump: Packed::from(jump_arr) });
+        let make_snap = |id: u64, rev: usize| -> Arc<SnapFields> {
+            let (cm, sm) = make_sidebar_map(rev);
+            let core = Arc::new(CoreFields { id, fields: SidebarMap::from(cm), first_bot_name: None });
+            Arc::new(SnapFields { charge: Default::default(), id, inv_id: 1, fields: SidebarMap::from(sm), core: Some(core), inv: Some(inv.clone()), first_bot_name: None })
+        };
+        let t_pack = std::time::Instant::now();
+        let snap1 = make_snap(1, 1);
+        let snap2 = make_snap(2, 2);
+        let pack_ms = t_pack.elapsed().as_secs_f64() * 1e3 / 2.0;
+
+        let picker_agents = Arc::new(json!({
+            "claude": {"ok": true, "models": (0..60).map(|i| json!({"value": format!("model-{i}"), "label": format!("Model {i}"), "note": "fast", "efforts": ["low","medium","high"]})).collect::<Vec<_>>()},
+            "codex": {"ok": true, "models": (0..40).map(|i| json!({"value": format!("gpt-{i}"), "label": format!("GPT {i}"), "note": "reasoning"})).collect::<Vec<_>>()}
+        }));
+        let mut conn = Conn {
+            local_view_socket: false, sent: Vec::new(), client: 0, gen: "1".into(),
+            view_id: "1:1".into(), target: json!({"kind": "thread", "id": "t1"}), cbor: true, lastrev: 0,
+        };
+        let make_result = || json!({
+            "remoteReady": true,
+            "shown": {
+                "projects": null, "sidebarPages": null, "rooms": null, "bots": null, "machines": null,
+                "sections": null, "sideTabs": null, "jump": null, "groupsTo": null, "active": null,
+                "activeSettled": null, "legacy": null, "conversationHistory": null, "olderProjects": null,
+                "thread": {"id": "t1", "entries": null, "pickerAgents": null}
+            },
+            "window": {"remaining": 0},
+            "session": {"sel": "t1"}
+        });
+        // Prime rev 1 and rev 2
+        let p1 = json!({"requestRevision": 1, "viewDelta": {"version": 1, "token": ""}});
+        let _ = Hub::delta_reply(&mut conn, &p1, make_result(), Some(snap1.clone()), false, 1, Some((10, picker_agents.clone())), Some(old_entries.clone()), None, None);
+        let p2 = json!({"requestRevision": 2, "viewDelta": {"version": 1, "token": "1"}});
+        let _ = Hub::delta_reply(&mut conn, &p2, make_result(), Some(snap2.clone()), false, 1, Some((10, picker_agents.clone())), Some(new_entries.clone()), None, None);
+
+        // Measure steady-state delta_reply with alternating old_snap != new_snap + picker_agents + demote
+        let iters_delta = 100usize;
+        let t1 = std::time::Instant::now();
+        for k in 0..iters_delta {
+            let rev = (k + 3) as u64;
+            let base_tok = (rev - 1).to_string();
+            let p = json!({"requestRevision": rev, "viewDelta": {"version": 1, "token": base_tok}});
+            let snap = if k % 2 == 0 { snap1.clone() } else { snap2.clone() };
+            let ents = if k % 2 == 0 { old_entries.clone() } else { new_entries.clone() };
+            let mut orig = Originals::default();
+            let out = orig.run(|| Hub::delta_reply(&mut conn, &p, make_result(), Some(snap), false, 1, Some((10, picker_agents.clone())), Some(ents), None, None));
+            assert!(out["viewDelta"]["ops"].is_array());
+            std::hint::black_box(out);
+        }
+        let delta_snap_ms = t1.elapsed().as_secs_f64() * 1e3 / iters_delta as f64;
+
+        // Measure rev-2 pipelined token offer (hits demoted Picture::Shell vs Picture::Previous::thaw)
+        let iters_stale = 100usize;
+        let t2 = std::time::Instant::now();
+        for k in 0..iters_stale {
+            let rev = (iters_delta + k + 3) as u64;
+            let base_tok = (rev - 2).to_string();
+            let p = json!({"requestRevision": rev, "viewDelta": {"version": 1, "token": base_tok}});
+            let snap = if k % 2 == 0 { snap1.clone() } else { snap2.clone() };
+            let out = Hub::delta_reply(&mut conn, &p, make_result(), Some(snap), false, 1, Some((10, picker_agents.clone())), Some(new_entries.clone()), None, None);
+            assert!(out["viewDelta"]["ops"].is_array());
+            std::hint::black_box(out);
+        }
+        let delta_stale_ms = t2.elapsed().as_secs_f64() * 1e3 / iters_stale as f64;
+
+        // 3. store.get_many / RowCache under 2 active threads (32 rows each, ~8 KB/row = ~512 KB working set)
+        let d = crate::plat::tmp::dir("bench-rowcache");
+        let path = d.join("events.jsonl");
+        let msg_body = "Detailed PCB review note covering impedance, ground return path, and via stitching. ".repeat(90);
+        let mut raw = String::new();
+        raw.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"\",\"at\":1}\n");
+        raw.push_str("{\"$\":\"ThreadCreated\",\"id\":\"ta\",\"project\":\"p1\",\"title\":\"A\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
+        raw.push_str("{\"$\":\"ThreadCreated\",\"id\":\"tb\",\"project\":\"p1\",\"title\":\"B\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
+        for i in 0..128u64 {
+            let th = if i % 2 == 0 { "ta" } else { "tb" };
+            raw.push_str(&json!({"$":"MessagePosted","thread":th,"msg":format!("m{i}"),"role":"assistant","text":format!("{i}: {msg_body}"),"at":100 + i}).to_string());
+            raw.push('\n');
+        }
+        std::fs::write(&path, raw).unwrap();
+        let store = crate::store::Store::open(&path).unwrap();
+        let model = crate::model::Model::open(&store).unwrap();
+        let picks_a = model.page_picks("ta", 0, 32);
+        let picks_b = model.page_picks("tb", 0, 32);
+        // Warmup once
+        let _ = crate::model::Model::hydrate_page(&store, picks_a.clone()).unwrap();
+        let _ = crate::model::Model::hydrate_page(&store, picks_b.clone()).unwrap();
+        store.reset_get_many_calls();
+        let iters_store = 100usize;
+        let t3 = std::time::Instant::now();
+        for _ in 0..iters_store {
+            let pa = crate::model::Model::hydrate_page(&store, picks_a.clone()).unwrap();
+            let pb = crate::model::Model::hydrate_page(&store, picks_b.clone()).unwrap();
+            std::hint::black_box((pa, pb));
+        }
+        let store_ms = t3.elapsed().as_secs_f64() * 1e3 / (iters_store * 2) as f64;
+        let gm_calls = store.get_many_calls();
+        let _ = std::fs::remove_dir_all(&d);
+
+        eprintln!(
+            "PERF_VIEW_DELTA_PACKED: stream_tail={stream_us:.1}us | sidebar_pack={pack_ms:.3}ms | delta_snap_diff={delta_snap_ms:.3}ms | delta_rev_minus_2={delta_stale_ms:.3}ms | hydrate_2threads={store_ms:.3}ms (get_many_calls={gm_calls}/{})",
+            iters_store * 2
+        );
     }
 }
