@@ -43,5 +43,31 @@ t=; [ -n "$is_test" ] && { t=$(bpt_new) || exit 1; }; pid=
 stop() { trap - EXIT INT TERM HUP; [ -n "$pid" ] && { kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; }; bpt_rm "$t"; exit "$1"; }
 trap 'stop 130' INT; trap 'stop 143' TERM HUP; trap 'stop 1' EXIT
 # (a background job starts with SIGINT ignored; the subshell puts it back so ^C still stops cargo)
-( trap - INT; [ -z "$t" ] || export TMPDIR=$t; exec nice -n 10 cargo "${@:1:n}" "${j[@]}" "${@:n+1}" <&0 9>&- ) & pid=$!
-wait "$pid"; rc=$?; pid=; trap - EXIT INT TERM HUP; bpt_end "$t" "$rc"; exit "$rc"
+run_cargo() {
+  local status
+  ( trap - INT; [ -z "$t" ] || export TMPDIR=$t; exec nice -n 10 cargo "$@" <&0 9>&- ) & pid=$!
+  wait "$pid"; status=$?; pid=; return "$status"
+}
+# The hub's integration tests require the normal executable too. Two rustc
+# processes for main.rs at once can exhaust a 16 GiB worker or the shared
+# desktop slice. For a plain suite, build the harness first, as dev-build
+# does. Cargo reuses it in the full invocation, which runs every test once.
+rc=0
+if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
+  plain=1; flags=()
+  for a in "${@:2}"; do
+    case "$a" in
+      --) break;;
+      --locked|--offline|--frozen) flags+=("$a");;
+      *) plain=0; break;;
+    esac
+  done
+  if [ "$plain" = 1 ]; then
+    echo "cargo-q: compiling the hub harness before the integration executable" >&2
+    run_cargo test "${j[@]}" "${flags[@]}" --no-run --bin backplane-hub > "$t/harness.log" 2>&1 || {
+      rc=$?; cat "$t/harness.log" >&2
+    }
+  fi
+fi
+[ "$rc" != 0 ] || run_cargo "${@:1:n}" "${j[@]}" "${@:n+1}" || rc=$?
+trap - EXIT INT TERM HUP; bpt_end "$t" "$rc"; exit "$rc"
