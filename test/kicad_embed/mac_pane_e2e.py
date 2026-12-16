@@ -53,21 +53,16 @@ if DRIVER == 'quartz':
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, e)
             time.sleep(0.03)
 
-        # KiCad's View Preset Switcher waits for Control to come up. Flags on Tab alone
-        # leave it open across the full-screen and pop-out checks.
-        mods = [(bit, k) for bit, k in ((CTRL, 59), (SHIFT, 56)) if code == K_TAB and flags & bit]
-        held = 0
+        # Attach the chord to Tab itself. A separate Control-down can open the PCB
+        # View Preset Switcher before the embedded frame sees the reserved chord.
+        # Release the modifiers as well, even if the key changed the active frame.
         try:
-            for bit, k in mods:
-                held |= bit
-                post(k, True, held)
             post(code, True, flags)
             post(code, False, flags)
         finally:
-            for bit, k in reversed(mods):
-                if held & bit:
-                    held &= ~bit
-                    post(k, False, held)
+            if code == K_TAB and flags & CTRL:
+                if flags & SHIFT: post(56, False, CTRL)
+                post(59, False, 0)
 
     def click(x, y, button='left'):
         down, up, b = (Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft) if button == 'left' else (Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight)
@@ -2627,22 +2622,67 @@ try:
     matches(f'after a side panel (Checks) opens ({bool(chip)})')
     if chip: click(cw[3][0] + chip['x'] + chip['w'] / 2, cw[3][1] + 28 + chip['y'] + chip['h'] / 2); time.sleep(1.5)
     # ---- the reserved chords from inside KiCad: Cmd+J, and Ctrl+Tab (the physical Ctrl key: Cmd+Tab is macOS's) ----
-    p = last_push()
-    if p: click(p[0][0] + p[0][2] * 0.1, p[0][1] + p[0][3] * 0.9); time.sleep(0.6)
-    j0 = client_log().count('"kicad_key"')
+    def pane_events(offset=0):
+        for line in hub_log()[offset:].splitlines():
+            _, sep, payload = line.partition('kicad embed event: ')
+            if sep:
+                try: yield json.loads(payload)
+                except ValueError: continue
+
+    def canvas_ready(kind):
+        # A window can be on screen before its drawing panel has accepted input.
+        k = kicad_frame()
+        if not k or k[1] != kpid or not active(kpid): return False
+        return any(e.get('type') == 'ET_FRAME_DRAWN' and e['frame'].get('kind') == kind
+                   and str(e['frame'].get('window')) == str(k[0]) for e in pane_events())
+
+    def focus_canvas():
+        k = wait_for(kicad_frame, 4)
+        if not k or k[1] != kpid: return False
+        x, y, w, h = k[3]
+        # Stay clear of the bottom status bar and the column of tool buttons.
+        click(x + w * 0.25, y + h * 0.65)
+        if not wait_for(lambda: active(kpid), 4): return False
+        time.sleep(0.5)
+        key(K_ESC); time.sleep(0.4)
+        return True
+
+    def switched(offset, index, source, target):
+        # A warm schematic emits FK_SCH progress while hidden. Only accept a new
+        # reserved chord from the source followed by a shown frame at the pane.
+        seen = False
+        for e in pane_events(offset):
+            frame = e.get('frame', {})
+            if e.get('type') == 'ET_RESERVED_KEY' and frame.get('kind') == source:
+                seen = e.get('reserved_key', {}).get('index') == index
+            if seen and e.get('type') == 'ET_FRAME_SHOWN' and frame.get('kind') == target:
+                k = kicad_frame()
+                return bool(k and k[1] == kpid and str(k[0]) == str(frame.get('window')) and active(kpid))
+        return False
+
+    check(focus_canvas(), 'the board canvas is active before Cmd+J')
+    j0 = client_log().count('"kicad_key":"cmd-j"')
     key(K_J, CMD)
-    check(bool(wait_for(lambda: client_log().count('"kicad_key"') > j0, 5)), 'Cmd+J pressed in KiCad reaches Backplane')
-    key(K_J, CMD); time.sleep(0.6)
-    if p: click(p[0][0] + p[0][2] * 0.1, p[0][1] + p[0][3] * 0.9); time.sleep(0.6)
-    s0 = hub_log().count('FK_SCH')
+    check(bool(wait_for(lambda: client_log().count('"kicad_key":"cmd-j"') > j0, 5)), 'Cmd+J pressed in KiCad reaches Backplane')
+    check(bool(wait_for(lambda: active(client.pid), 3)), 'Cmd+J gives Backplane the keyboard')
+    key(K_J, CMD); time.sleep(0.8)
+    check(focus_canvas() and bool(wait_for(lambda: canvas_ready('FK_PCB'), 5)), 'the board is drawn and active before Ctrl+Tab')
+    start = len(hub_log())
     key(K_TAB, CTRL)
-    check(bool(wait_for(lambda: hub_log().count('FK_SCH') > s0, 10)), 'Ctrl+Tab pressed in KiCad goes to the next editor tab (the schematic)')
-    time.sleep(2); shot('02b-ctrl-tab')
-    pcb_shown = '"type":"ET_FRAME_SHOWN","frame":{"kind":"FK_PCB"'
-    b0 = hub_log().count(pcb_shown)
-    key(K_TAB, CTRL | SHIFT); time.sleep(3)
-    check(bool(wait_for(lambda: hub_log().count(pcb_shown) > b0, 10)), 'Ctrl+Shift+Tab returns to the board editor')
-    f = kicad_frame() or f
+    forward = check(bool(wait_for(lambda: switched(start, 2, 'FK_PCB', 'FK_SCH'), 12)),
+                    'Ctrl+Tab pressed in KiCad goes to the next editor tab (the schematic)')
+    time.sleep(1); shot('02b-ctrl-tab')
+    if forward:
+        start = len(hub_log())
+        key(K_TAB, CTRL | SHIFT)
+        check(bool(wait_for(lambda: switched(start, 3, 'FK_SCH', 'FK_PCB'), 12)), 'Ctrl+Shift+Tab returns to the board editor')
+    else:
+        check(False, 'Ctrl+Shift+Tab could not start on the schematic')
+    # Never send the reverse chord from Board: that requests 3D and invalidates
+    # every board-only check that follows.
+    if not check(bool(wait_for(lambda: canvas_ready('FK_PCB'), 5)), 'Board is drawn and active before full screen'):
+        raise SystemExit(1)
+    f = kicad_frame()
     # ---- full screen: hidden, then back over the pane ----
     win_full(client.pid, True)
     time.sleep(3)
@@ -2721,10 +2761,37 @@ try:
         if wait_for(lambda: hub_log().count('ET_MODIFIED_CHANGED') + hub_log().count('ET_DOCUMENT_EDITED') > m0, 2.5): RES[f'delete_{tag}'] = 'backspace'; return
         key(K_FDEL); RES[f'delete_{tag}'] = 'forward delete' if wait_for(lambda: hub_log().count('ET_MODIFIED_CHANGED') + hub_log().count('ET_DOCUMENT_EDITED') > m0, 2.5) else 'neither'
         print(f'INFO delete ({tag}): Backspace did not delete the selection in KiCad; {RES[f"delete_{tag}"]} did', flush=True)
+    def select_board(tag):
+        if not wait_for(lambda: canvas_ready('FK_PCB'), 6) and not focus_canvas(): return False
+        if not wait_for(lambda: canvas_ready('FK_PCB'), 6): return False
+        # A freshly opened frame may still be replacing the canvas. Check the
+        # selection in this exact frame before sending an editing key.
+        frame = kicad_frame()[0]
+        key(K_ESC); time.sleep(0.35)
+        start = len(hub_log())
+        key(K_A, CMD)
+        def selected():
+            rows = [e for e in pane_events(start) if e.get('type') == 'ET_SELECTION_CHANGED'
+                    and str(e.get('frame', {}).get('window')) == str(frame)]
+            return rows and 'U1' in rows[-1].get('selection', {}).get('references', [])
+        ok = wait_for(selected, 5)
+        shot('selection-' + tag)
+        return bool(ok)
+
+    def modified_since(offset, window):
+        return any(e.get('type') == 'ET_MODIFIED_CHANGED' and e.get('frame', {}).get('kind') == 'FK_PCB'
+                   and str(e['frame'].get('window')) == str(window) and e['frame'].get('modified') is True
+                   for e in pane_events(offset))
+
     def unsaved_edit():
-        # one item: a click on the board's middle selects what is there (U1's footprint); the Save case then writes the board without it
-        p = last_push(); click(p[0][0] + p[0][2] * 0.5, p[0][1] + p[0][3] * 0.5); time.sleep(0.8)
-        delete_selection('cmd-w'); time.sleep(0.6)
+        # Rotate the selection so the subsequent quit check still has a board
+        # to edit. The centre of the window can fall on empty space at any zoom.
+        if not check(select_board('cmd-w'), 'Cmd+W setup selected the board including U1'): return False
+        start, window = len(hub_log()), kicad_frame()[0]
+        if DRIVER == 'vnc': KEYNAME[15] = 'r'
+        key(15)  # R
+        return check(bool(wait_for(lambda: modified_since(start, window), 6)),
+                     'Cmd+W setup changed the open board')
     # nothing unsaved: Cmd+W closes the editor, the pane goes back to View, Edit opens a fresh one
     p = last_push(); click(p[0][0] + p[0][2] * 0.1, p[0][1] + p[0][3] * 0.9); time.sleep(0.6)
     fr = kicad_frame(); key(K_W, CMD)
@@ -2732,7 +2799,9 @@ try:
     check(bool(gone) and bool(wait_for(edit_offered, 6)), 'Cmd+W with nothing unsaved: the editor closes and the pane is back to View (Edit offered)')
     check(bool(edit_again()), 'Edit opens a fresh editor over the pane')
     # an unsaved edit, then Cancel in KiCad's prompt (Escape): the editor stays
-    unsaved_edit(); before = open(board, 'rb').read()
+    before = open(board, 'rb').read()
+    if not unsaved_edit(): raise SystemExit(1)
+    time.sleep(0.6)
     key(K_W, CMD); time.sleep(1.5); shot('07-close-prompt'); key(K_ESC); time.sleep(1.5)
     check(bool(kicad_frame()) and open(board, 'rb').read() == before, 'Cmd+W with an unsaved edit, then Cancel: the editor stays, nothing written')
     # the same, then Save (Return, the prompt's default): written, closed, the pane in View
@@ -2742,11 +2811,10 @@ try:
     check(bool(edit_again()), 'and Edit opens it again')
     # ---- quitting Backplane with unsaved changes: KiCad keeps them, nothing is written, Edit brings them back ----
     board = os.path.join(OUT, 'proj', 'ecc83-pp.kicad_pcb'); before_bytes = open(board, 'rb').read()
-    p = last_push()
-    if p: click(p[0][0] + p[0][2] * 0.1, p[0][1] + p[0][3] * 0.9); time.sleep(0.6)
-    m0 = hub_log().count('ET_MODIFIED_CHANGED')
-    key(K_A, CMD); time.sleep(0.6); delete_selection('quit'); time.sleep(1.0)
-    check(bool(wait_for(lambda: hub_log().count('ET_MODIFIED_CHANGED') > m0, 5)), 'the person\'s edit leaves the board unsaved in KiCad')
+    if not check(select_board('quit'), 'quit setup selected the board including U1'): raise SystemExit(1)
+    start, window = len(hub_log()), kicad_frame()[0]
+    delete_selection('quit'); time.sleep(1.0)
+    check(bool(wait_for(lambda: modified_since(start, window), 5)), 'the person\'s edit leaves the board unsaved in KiCad')
     fr = kicad_frame()
     client.terminate(); client.wait(10)
     check(bool(fr) and bool(wait_for(lambda: not any(w[0] == fr[0] for w in wins()), 3, 0.05)), 'Backplane quit: KiCad\'s frame leaves the screen at once')
