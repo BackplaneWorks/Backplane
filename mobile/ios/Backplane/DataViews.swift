@@ -1879,7 +1879,7 @@ struct DataThreadView: View {
             conversation
             if !id.contains("~") { DataNoProviderBanner(client: client) }
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
-            if let order { DataOrderCard(order: order) }
+            if let order { DataOrderCard(order: order).id(id) }
             if let m = thread?.mark { Text(dAway(SidebarText.machineLine(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
             if !hintsDismissed { DataMentionBar(client: client, text: text, selection: mentionSelection, thread: id, dismiss: { hintsDismissed = true }) { new, at, m in
                 text = new; client.setDraft(id, new)
@@ -4000,40 +4000,55 @@ struct DataNoProviderBanner: View {
 
 /// A buy thread's Order card: the steps, the hub's line, the total and what it covers about customs, and Buy now (the hub's link, opened in the browser). As the Android app's OrderCard.
 struct DataOrderCard: View {
+    @State private var folded = false
     let order: DOrder
     @Environment(\.openURL) private var openURL
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(order.name.isEmpty ? Tr.t("Order").uppercased() : Tr.ios_order_named(name: order.name).uppercased()).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(Array(order.steps.enumerated()), id: \.offset) { i, s in
-                        if i > 0 { Text("›").dmono(11).foregroundStyle(BackplaneDesign.faint) }
-                        switch s.mark {
-                        case "done": Text("✓ " + Tr.t(s.label)).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                        case "on": Text(Tr.t(s.label)).dmono(11, bold: true).foregroundStyle(BackplaneDesign.accentText)
-                        default: Text(Tr.t(s.label)).dmono(11).foregroundStyle(BackplaneDesign.faint)
+            Button { folded.toggle() } label: {
+                HStack {
+                    Text(order.name.isEmpty ? Tr.t("Order").uppercased() : Tr.ios_order_named(name: order.name).uppercased()).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                    Spacer()
+                    if folded && !order.total.isEmpty { Text(order.total).dmono(12, bold: true) }
+                    Text(Tr.t(folded ? "Expand" : "Collapse")).dui(12).foregroundStyle(BackplaneDesign.accentText)
+                }.padding(.vertical, 5).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("thread.order.fold")
+            if !folded {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(Array(order.steps.enumerated()), id: \.offset) { i, s in
+                                    if i > 0 { Text("›").dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                                    switch s.mark {
+                                    case "done": Text("✓ " + Tr.t(s.label)).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                                    case "on": Text(Tr.t(s.label)).dmono(11, bold: true).foregroundStyle(BackplaneDesign.accentText)
+                                    default: Text(Tr.t(s.label)).dmono(11).foregroundStyle(BackplaneDesign.faint)
+                                    }
+                                }
+                            }
                         }
-                    }
-                }
+                        Text(Tr.t(order.line)).dmono(12).foregroundStyle(order.waiting ? BackplaneDesign.dim : BackplaneDesign.text)
+                        if !order.total.isEmpty { Text(Tr.t(order.total)).dmono(14, bold: true).foregroundStyle(BackplaneDesign.text) }
+                        if !order.customs.isEmpty { Text(Tr.t(order.customs)).dmono(11).foregroundStyle(BackplaneDesign.dim) }
+                        if order.leadDays > 0 { Text(Tr.order_lead_days(days: order.leadDays)).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("thread.order.lead") }
+                        if !order.estimateWarnings.isEmpty { Text(Tr.order_estimate_warnings(warnings: order.estimateWarnings)).dmono(11).foregroundStyle(BackplaneDesign.warn).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("thread.order.warnings") }
+                        // every board's specs before Buy now (the hub's words: layers, finish in words, quantity, assembly)
+                        ForEach(Array(order.specs.enumerated()), id: \.offset) { _, b in
+                            VStack(alignment: .leading, spacing: 2) {
+                                if !b.name.isEmpty { Text(b.name).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text) }
+                                ForEach(Array(b.rows.enumerated()), id: \.offset) { _, r in
+                                    HStack(alignment: .top, spacing: 8) { Text(Tr.t(r.label)).dmono(11).foregroundStyle(BackplaneDesign.dim).frame(width: 120, alignment: .leading); Text(Tr.t(r.value)).dmono(11).foregroundStyle(BackplaneDesign.text) }
+                                }
+                            }.accessibilityIdentifier("thread.order.specs")
+                        }
+                        if let u = order.payURL { Button(Tr.t(order.label.isEmpty ? "Buy now" : order.label)) { openURL(u) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("thread.order.pay") }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 220)
             }
-            Text(Tr.t(order.line)).dmono(12).foregroundStyle(order.waiting ? BackplaneDesign.dim : BackplaneDesign.text)
-            if !order.total.isEmpty { Text(Tr.t(order.total)).dmono(14, bold: true).foregroundStyle(BackplaneDesign.text) }
-            if !order.customs.isEmpty { Text(Tr.t(order.customs)).dmono(11).foregroundStyle(BackplaneDesign.dim) }
-            if order.leadDays > 0 { Text(Tr.order_lead_days(days: order.leadDays)).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("thread.order.lead") }
-            if !order.estimateWarnings.isEmpty { Text(Tr.order_estimate_warnings(warnings: order.estimateWarnings)).dmono(11).foregroundStyle(BackplaneDesign.warn).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("thread.order.warnings") }
-            // every board's specs before Buy now (the hub's words: layers, finish in words, quantity, assembly)
-            ForEach(Array(order.specs.enumerated()), id: \.offset) { _, b in
-                VStack(alignment: .leading, spacing: 2) {
-                    if !b.name.isEmpty { Text(b.name).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text) }
-                    ForEach(Array(b.rows.enumerated()), id: \.offset) { _, r in
-                        HStack(alignment: .top, spacing: 8) { Text(Tr.t(r.label)).dmono(11).foregroundStyle(BackplaneDesign.dim).frame(width: 120, alignment: .leading); Text(Tr.t(r.value)).dmono(11).foregroundStyle(BackplaneDesign.text) }
-                    }
-                }.accessibilityIdentifier("thread.order.specs")
-            }
-            if let u = order.payURL { Button(Tr.t(order.label.isEmpty ? "Buy now" : order.label)) { openURL(u) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("thread.order.pay") }
         }
         .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+        .onChange(of: order) { _, _ in folded = false }
         .padding(.horizontal, 12).padding(.vertical, 6).accessibilityElement(children: .contain).accessibilityIdentifier("thread.order") // a container: Buy now keeps its own identifier
     }
 }
