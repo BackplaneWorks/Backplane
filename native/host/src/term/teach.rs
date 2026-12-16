@@ -224,9 +224,17 @@ mod tests {
         assert_eq!(b.last().contains("\"n\":1"), true);
     }
     #[test] fn a_long_draft_in_the_info_keeps_its_newest_steps_within_the_bound() {
-        let mut b = TeachBot::started("b1", 1); for i in 0..400 { b = b.add(&note(&format!("{i} {}", "x".repeat(900)))) }
-        let t = b.draft_text_max(INFO_MAX); assert!(t.len() <= INFO_MAX && t.len() > 10_000, "{}", t.len()); assert!(t.contains("399 xxx") && !t.contains("\"0 xxx"), "newest kept, oldest left out");
-        assert_eq!(b.draft_text().len() > INFO_MAX, true); assert_eq!(TeachBot::blank("b1").draft_text_max(10), "");
+        let mut b = TeachBot::started("b1", 1);
+        for i in 0..MAX_STEPS { b = b.add(&note(&format!("{i} {}", "x".repeat(900)))) }
+        let t = b.draft_text_max(INFO_MAX);
+        assert!(t.len() <= INFO_MAX && t.len() > 10_000, "{}", t.len());
+        let visible: Vec<J> = serde_json::from_str(&t).unwrap();
+        let full: Vec<J> = serde_json::from_str(&b.draft_text()).unwrap();
+        assert_eq!(full.len(), MAX_STEPS);
+        assert!(!visible.is_empty() && visible.len() < full.len());
+        assert_eq!(visible, &full[full.len() - visible.len()..], "only the oldest steps may be dropped");
+        assert!(b.draft_text().len() > INFO_MAX);
+        assert_eq!(TeachBot::blank("b1").draft_text_max(10), "");
     }
     #[test] fn teach_pause_options() { assert_eq!(pause_options(true), "confirm\nskip\nstop"); assert_eq!(pause_options(false), "continue\nskip\nstop"); assert!(pause_reply("stop").contains("task_end")); assert_eq!(pause_reply("later"), "The person answered: later") }
     #[test] fn teach_run_ids_and_files_are_plain_names() {

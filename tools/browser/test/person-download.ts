@@ -22,5 +22,10 @@ try {
   check("a download event came", !!ev, JSON.stringify(ev ?? {}));
   check("it names the page and the file", ev?.page === "p1" && ev?.name === "file.txt");
   check("the file holds what the page sent", !!ev?.path && readFileSync(ev.path, "utf8") === body && ev.bytes === body.length);
-} finally { try { proc.stdin.end(); } catch {} proc.kill(); srv.stop(); }
+} finally {
+  // Keep reading tab-close events until the helper has shut down.
+  proc.stdin.end();
+  check("helper shut down cleanly", (await proc.exited) === 0);
+  srv.stop();
+}
 process.exit(failed ? 1 : 0);
