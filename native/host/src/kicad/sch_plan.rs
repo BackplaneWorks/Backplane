@@ -11,6 +11,37 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const BLOCK_KEYS: [&str; 6] = ["parts", "wires", "power", "labels", "nc", "flags"];
+/// What a plan and each of its parts may say (references/plan-format.md); a key that is none of these is refused by name, never
+/// dropped. `path` is the schematic the plan was written for; a block's `box`, a note's `text`/`at` and top-level content are the
+/// older form's.
+const PLAN_KEYS: &[&str] = &["paper", "title", "rev", "company", "date", "comments", "blocks", "rows", "netclasses", "notes", "legend", "path", "parts", "wires", "power", "labels", "nc", "flags"];
+const BLOCK_ALL: &[&str] = &["title", "color", "parts", "wires", "power", "labels", "nc", "flags", "box"];
+const PART_KEYS: &[&str] = &["ref", "lib", "value", "at", "rot", "mirror", "unit", "fp", "footprint", "mpn", "fields", "text"];
+const POWER_KEYS: &[&str] = &["pin", "at", "net", "stub", "dir", "drop", "symbol"];
+const LABEL_KEYS: &[&str] = &["pin", "at", "net", "stub", "dir", "global"];
+const NETCLASS_KEYS: &[&str] = &["name", "color", "nets"];
+const NOTE_KEYS: &[&str] = &["text", "at", "size", "bold", "color"];
+/// The keys of `v` (an object) that are not in `allowed`, each as an error naming where it is and what may be there.
+fn unknown(v: &Value, allowed: &[&str], what: &str, out: &mut Vec<String>) {
+    for k in v.as_object().into_iter().flatten().map(|(k, _)| k).filter(|k| !allowed.contains(&k.as_str())) { out.push(format!("{what}: no key `{k}` (it takes {})", allowed.join(", "))) }
+}
+/// Every key of a plan that the plan format does not have: its top level, blocks, parts, power and label entries, net classes, notes.
+pub fn unknown_keys(d: &Value) -> Vec<String> {
+    let mut out = vec![];
+    unknown(d, PLAN_KEYS, "plan", &mut out);
+    let content = |b: &Value, at: &str, out: &mut Vec<String>| {
+        for (i, q) in b["parts"].as_array().into_iter().flatten().enumerate() { unknown(q, PART_KEYS, &format!("{at}parts[{i}]{}", q["ref"].as_str().map(|r| format!(" ({r})")).unwrap_or_default()), out) }
+        for (k, keys) in [("power", POWER_KEYS), ("labels", LABEL_KEYS)] { for e in entries(&b[k]) { unknown(&e, keys, &format!("{at}{k} {}", e["net"].as_str().or(e["pin"].as_str()).unwrap_or("entry")), out) } }
+    };
+    content(d, "", &mut out);
+    for (i, b) in d["blocks"].as_array().into_iter().flatten().enumerate() {
+        let at = b["title"].as_str().map(|t| format!("block \"{t}\"")).unwrap_or_else(|| format!("blocks[{i}]"));
+        unknown(b, BLOCK_ALL, &at, &mut out); content(b, &format!("{at} "), &mut out);
+    }
+    for (i, n) in d["netclasses"].as_array().into_iter().flatten().enumerate() { unknown(n, NETCLASS_KEYS, &format!("netclasses[{i}]"), &mut out) }
+    for (i, n) in d["notes"].as_array().into_iter().flatten().enumerate() { unknown(n, NOTE_KEYS, &format!("notes[{i}]"), &mut out) }
+    out
+}
 /// Units between a block's content and its border (the title sits in the top pad), between blocks, and kept free along the sheet edge.
 const PAD_L: i64 = 4; const PAD_R: i64 = 4; const PAD_T: i64 = 7; const PAD_B: i64 = 4;
 const GAP: i64 = 4;
@@ -194,7 +225,7 @@ impl<'l> Plan<'l> {
         let mut p = Plan { libs, d: data.clone(), m: Model::default(), errors: vec![], local: vec![], legend: vec![], fit: None, rows: Value::Null, paper: String::new(),
             parts: BTreeMap::new(), field_ops: vec![], powers: vec![], flags: vec![], blocks: vec![], polys: vec![], stub_ends: vec![] };
         if !data.is_object() { p.errors.push("a plan is a JSON object".into()); return p }
-        if !sub { p.expand_blocks() }
+        if !sub { p.errors.extend(unknown_keys(data)); p.expand_blocks() }
         p.paper = p.d["paper"].as_str().unwrap_or("A3").to_string();
         p.m.page = if sub { (5000.0, 5000.0) } else { paper_mm(&p.paper).unwrap_or((420.0, 297.0)) };
         p.m.name = "plan".into();
@@ -390,8 +421,10 @@ impl<'l> Plan<'l> {
             let Some(ls) = self.libs.load(lib, name) else { self.err(format!("{refd}: symbol {lib_id} not found (check the name with {{pins: \"{lib_id}\"}})")); continue };
             let mut rot = int(&pd["rot"]).unwrap_or(0);
             if ![0, 90, 180, 270].contains(&rot) { self.err(format!("{refd}: rot {rot} must be 0, 90, 180 or 270")); rot = 0 }
+            // a mirror flips the library drawing first, then it is turned (KiCad's own order): the pins are placed through both
+            let mirror = match &pd["mirror"] { Value::Null => "", Value::String(m) if ["", "x", "y"].contains(&m.as_str()) => m.as_str(), m => { self.err(format!("{refd}: mirror {m} must be \"x\" (top and bottom swapped) or \"y\" (left and right swapped)")); "" } }.to_string();
             let unit = int(&pd["unit"]).unwrap_or(1).max(1) as u32; let at = self.upt(&pd["at"], &format!("{refd} at"));
-            let (mut body, _, pins) = au::place(Some(&ls), at, rot, "", unit, 1, &refd);
+            let (mut body, _, pins) = au::place(Some(&ls), at, rot, &mirror, unit, 1, &refd);
             if body.x1 - body.x0 < 1.6 && (body.centre().0 - at.0).abs() < 1.0 { body = B::new(at.0 - 0.9, body.y0, at.0 + 0.9, body.y1) }
             if body.y1 - body.y0 < 1.6 && (body.centre().1 - at.1).abs() < 1.0 { body = B::new(body.x0, at.1 - 0.9, body.x1, at.1 + 0.9) }
             let mut full = body; for p in pins.iter().filter(|p| !p.hidden) { full = B::new(full.x0.min(p.at.0), full.y0.min(p.at.1), full.x1.max(p.at.0), full.y1.max(p.at.1)) }
@@ -401,7 +434,7 @@ impl<'l> Plan<'l> {
             if let Some(m) = pd["mpn"].as_str() { fields.insert("MPN".into(), m.into()); }
             if self.parts.get(&refd).is_some_and(|ix| ix.iter().any(|j| self.m.symbols[*j].unit == unit)) { self.err(format!("{refd}: placed twice (unit {unit})")) }
             let mut props: BTreeMap<String, String> = [("Reference".to_string(), refd.clone()), ("Value".into(), value.clone()), ("Footprint".into(), fp.clone())].into_iter().collect(); props.extend(fields.clone());
-            let sym = Sym { refd: refd.clone(), value, lib: lib_id.clone(), at, rot, mirror: String::new(), unit, body, full, pins, power: false, props, on_board: true, fields, fp, two_pin: ls.two_pin(), ..Default::default() };
+            let sym = Sym { refd: refd.clone(), value, lib: lib_id.clone(), at, rot, mirror, unit, body, full, pins, power: false, props, on_board: true, fields, fp, two_pin: ls.two_pin(), ..Default::default() };
             let ix = self.m.symbols.len(); self.m.symbols.push(sym); self.parts.entry(refd.clone()).or_default().push(ix);
             let multi = self.parts[&refd].len() > 1; for j in self.parts[&refd].clone() { self.m.symbols[j].multi = multi }
             self.fields(ix, pd["text"].as_str(), &ls);
@@ -412,11 +445,12 @@ impl<'l> Plan<'l> {
         let s = &self.m.symbols[ix]; let (x, y) = s.at; let b = s.body; let (cx, cy) = b.centre(); let (refd, val) = (s.refd.clone(), s.value.clone());
         let sides: HashSet<&str> = s.pins.iter().filter(|p| !p.hidden).map(|p| p.side).collect();
         let horizontal = s.two_pin && sides.iter().all(|x| *x == "left" || *x == "right");
-        let (two, rot) = (s.two_pin, s.rot);
+        let (two, rot, mirrored) = (s.two_pin, s.rot, !s.mirror.is_empty());
         let mode = match mode {
             Some(m) => m.to_string(),
             None => {
-                if rot == 0 && !two {
+                // the library's places hold for the part as drawn in the library: a mirrored IC gets its texts placed like a rotated one
+                if rot == 0 && !two && !mirrored {
                     for (n, txt) in [("Reference", &refd), ("Value", &val)] {
                         let Some(p) = ls.prop(n) else { continue }; if p.eff.hidden { continue }
                         let (ax, ay) = (x + p.at.0, y - p.at.1);
@@ -759,13 +793,14 @@ pub fn to_units(msg: &str, plan: &Plan) -> String {
 /// A `set` that puts a placed part's reference and value where the plan says, drawn horizontally.
 fn field_set_op(s: &Sym, lay: &Lay) -> Value {
     let ang = if s.rot.rem_euclid(180) == 90 { 90 } else { 0 };
-    // KiCad draws a field through its symbol's transform: at 90 (text angle 90) and at 180 the left/right justification comes out mirrored
-    let flipped = s.rot == 90 || s.rot == 180;
+    // KiCad draws a field through its symbol's transform: at 90 (text angle 90) and at 180 the left/right justification comes out mirrored,
+    // and once more by a mirror "y" (the texts are drawn horizontally; a mirror "x" leaves a horizontal text's justification)
+    let flipped = (s.rot == 90 || s.rot == 180) != (s.mirror == "y");
     let mut raw = Map::new();
     for (n, ax, ay, hj) in lay {
         let hj = if flipped { match *hj { "left" => "right", "right" => "left", o => o } } else { hj };
         let mut t = json!({"position": xy_nm((*ax, *ay))});
-        if !(s.rot == 0 && s.lib_hj.get(n) == Some(&(hj, 0))) { t["attributes"] = json!({"angle": {"value_degrees": ang}, "horizontal_alignment": format!("HA_{}", hj.to_uppercase()), "vertical_alignment": "VA_CENTER"}) }
+        if !(s.rot == 0 && s.mirror.is_empty() && s.lib_hj.get(n) == Some(&(hj, 0))) { t["attributes"] = json!({"angle": {"value_degrees": ang}, "horizontal_alignment": format!("HA_{}", hj.to_uppercase()), "vertical_alignment": "VA_CENTER"}) }
         raw.insert(if n == "Reference" { "reference_field".into() } else { "value_field".into() }, json!({"text": t}));
     }
     // one unit of a multi-unit part is named by its unit: the reference alone would move the texts of every unit to one place
@@ -779,7 +814,7 @@ pub fn ops(plan: &Plan) -> Vec<Value> {
     let mut syms = vec![];
     for s in m.symbols.iter().filter(|s| !s.power) {
         let mut it = json!({"lib": s.lib, "ref": s.refd, "value": s.value, "at": [s.at.0, s.at.1]});
-        if s.rot != 0 { it["rot"] = json!(s.rot) } if s.unit != 1 { it["unit"] = json!(s.unit) }
+        if s.rot != 0 { it["rot"] = json!(s.rot) } if !s.mirror.is_empty() { it["mirror"] = json!(s.mirror) } if s.unit != 1 { it["unit"] = json!(s.unit) }
         if !s.fp.is_empty() { it["footprint"] = json!(s.fp) } if !s.fields.is_empty() { it["fields"] = json!(s.fields) }
         syms.push(json!({"symbol": it}));
     }
@@ -823,7 +858,8 @@ pub fn ops(plan: &Plan) -> Vec<Value> {
     out
 }
 
-/// Ops that empty a saved sheet so a plan is drawn on a clean page: selectors for what `kicad_edit` matches, ids for drawings.
+/// Ops that empty a saved sheet so a plan is drawn on a clean page: selectors for what `kicad_edit` matches, ids for drawings. Each one
+/// is `optional`: what an earlier one took with it (KiCad drops a wire's junctions with the wire) is not an error.
 pub fn clear_ops(text: &[u8]) -> Vec<Value> {
     let Some(forms) = sexpr::forms(text) else { return vec![] };
     let forms: Vec<Sx> = forms.iter().map(|f| sexpr::parse(f)).collect();
@@ -836,6 +872,7 @@ pub fn clear_ops(text: &[u8]) -> Vec<Value> {
     if has(&["no_connect"]) { ops.push(json!({"delete": {"kind": "no_connect", "near": [0, 0, 5000]}})) }
     let ids: Vec<String> = forms.iter().filter(|f| ["rectangle", "polyline", "text", "text_box", "circle", "arc"].contains(&f.name())).map(|f| f.attr("uuid").to_string()).filter(|u| !u.is_empty()).collect();
     if !ids.is_empty() { ops.push(json!({"delete": ids})) }
+    for o in &mut ops { o["optional"] = json!(true) }
     ops
 }
 

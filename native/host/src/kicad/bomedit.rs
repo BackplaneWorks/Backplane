@@ -328,7 +328,16 @@ where F: Fn(&'static str, Value) -> Fut, Fut: std::future::Future<Output = Value
     let mut n = 0;
     for (doc, items) in todo {
         let begun = call("kiapi.common.commands.BeginCommit", json!({"header": {"document": doc}})).await;
-        let id = ok_of(&begun)?["id"].clone();
+        // one that timed out may still be opened by KiCad, late, under the hub's client: dropped (no id; KiCad takes it after the
+        // BeginCommit), else every later edit of the schematic is refused "already has a commit in progress" (Kestrel report 03). This
+        // edit holds the schematic's lock, so no other commit of the hub's is open there
+        let id = match ok_of(&begun) { Ok(m) => m["id"].clone(), Err(e) => {
+            if super::kedit::begin_unknown(&e) {
+                let drop = call("kiapi.common.commands.EndCommit", json!({"action": "CMA_DROP", "header": {"document": doc}}));
+                let confirmed = tokio::time::timeout(std::time::Duration::from_secs(5), drop).await.is_ok_and(|v| v["ok"] == true);
+                return Err(format!("{e}. CMA_DROP {}", if confirmed { "succeeded" } else { "could not be confirmed" }))
+            }
+            return Err(e) } };
         // ended on every path: committed, or dropped when anything fails (a commit left open holds the editor's handler for that client)
         let up = call("kiapi.common.commands.UpdateItems", json!({"header": {"document": doc}, "items": items})).await;
         if let Err(e) = ok_of(&up) { call("kiapi.common.commands.EndCommit", end_msg(&id, "CMA_DROP", "", doc)).await; return Err(format!("UpdateItems: {e}")) }
@@ -418,6 +427,10 @@ pub async fn edit(hub: &Arc<Hub>, pro: &str, sch: &str, p: &Value) -> Result<Val
             }
         };
         let plan = prepare(&call, &doc, Some(&doc_path), &refs, &field, &value).await?;
+        let live = super::kedit::Live::new(format!("{pro}|sch"))?;
+        if !live.reserve_cleanup() || crate::agents::design::raw_commit_open(pro) {
+            return Err("A KiCad edit is in progress. Retry the BOM change when it finishes.".into())
+        }
         let n = commit(&call, &plan.todo, &field, &refs, &value).await?;
         if n > 0 {
             read_back(&call, &doc, Some(&doc_path), &refs, &field, &value).await?;
@@ -523,6 +536,19 @@ mod tests {
             let got: Vec<(String, Value)> = log.lock().unwrap().iter().filter(|(t, _)| t.ends_with("EndCommit")).cloned().collect();
             assert_eq!(got.iter().map(|(_, m)| m["action"].as_str().unwrap().to_string()).collect::<Vec<_>>(), ends, "{fail}");
             assert!(got.iter().all(|(_, m)| m["header"]["document"] == doc && m["id"]["value"] == "c1"), "every EndCommit names the schematic: {got:?}");
+        }
+    }
+    /// A BeginCommit that timed out is followed by a drop (report 03); one KiCad refused is not.
+    #[tokio::test] async fn a_begin_commit_that_timed_out_is_dropped() {
+        let doc = json!({"type": "DOCTYPE_SCHEMATIC", "sheet_path": {}});
+        for (err, drops) in [("BeginCommit timed out (KiCad did not answer in 15 s; request outcome unknown if bytes reached KiCad)", 1), ("KiCad answered AS_BAD_REQUEST: no", 0)] {
+            let log: Arc<std::sync::Mutex<Vec<(String, Value)>>> = Arc::new(std::sync::Mutex::new(vec![]));
+            let l = log.clone();
+            let call = move |ty: &'static str, msg: Value| { let l = l.clone(); async move { l.lock().unwrap().push((ty.to_string(), msg)); if ty.ends_with("BeginCommit") { json!({"ok": false, "error": err}) } else { json!({"ok": true, "message": {}}) } } };
+            let e = commit(&call, &[(doc.clone(), vec![sym("R1", 1, vec![])])], "mpn", &["R1".to_string()], "X").await.unwrap_err();
+            let ends: Vec<Value> = log.lock().unwrap().iter().filter(|(t, _)| t.ends_with("EndCommit")).map(|(_, m)| m.clone()).collect();
+            assert_eq!(ends.len(), drops, "{err}: {ends:?}"); assert!(ends.iter().all(|m| m["action"] == "CMA_DROP" && m["header"]["document"] == doc && m["id"].is_null()));
+            assert_eq!(e.contains("CMA_DROP"), drops == 1, "{e}");
         }
     }
     /// A sheet used twice: one symbol (one id), an instance per sheet with its own reference; the edit writes the symbol once, through

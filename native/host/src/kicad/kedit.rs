@@ -58,7 +58,7 @@ pub struct Timeouts {
     pub busy_step: std::time::Duration,
     /// Max wall-clock wait for a single library to load in `from_library`.
     pub lib_wait: std::time::Duration,
-    /// Max wall-clock time for the `route` blocking router.
+    /// Default time for routing without an explicit budget. The total timeout still bounds the call.
     pub route: std::time::Duration,
     /// Max wait for pre-edit `check_before` (DRC/ERC).
     pub check_before: std::time::Duration,
@@ -119,6 +119,16 @@ fn ipc_timed_out(e: &str) -> bool {
     e.contains("timed out") || e.contains("KiCad did not answer")
 }
 
+/// How `Run::drop_stale` words a drop that was done.
+const DROPPED: &str = "It was dropped (EndCommit CMA_DROP)";
+/// Route.budget: the router's time limit. An explicit `budget` (seconds, 0 to 300, or to `default` when that is configured longer) wins
+/// over `default` (`Timeouts::route`, 60 s unless BACKPLANE_KEDIT_ROUTE_TIMEOUT_SECS sets it, the limit without one); either is bounded by
+/// `left`, what the call's own overall limit (`Timeouts::total`) leaves.
+pub fn route_budget(asked: Option<f64>, default: std::time::Duration, left: std::time::Duration) -> std::time::Duration {
+    let most = default.as_secs_f64().max(300.0);
+    asked.map_or(default, |b| std::time::Duration::from_secs_f64(if b.is_finite() { b.clamp(0.0, most) } else { 0.0 })).min(left)
+}
+
 fn fmt_dur(d: std::time::Duration) -> String {
     let s = d.as_secs_f64();
     if s >= 1.0 && (s - s.round()).abs() < 0.05 { format!("{} s", s.round() as u64) } else { format!("{s:.2} s") }
@@ -151,6 +161,52 @@ pub trait Call: Sync {
     fn make_dir(&self, _dir: &str) {}
     /// The KiCad runtime's `(root, version)` for library table discovery (`lib_inspect` / `lib_search`).
     fn kicad_runtime(&self) -> (String, String) { (String::new(), String::new()) }
+    /// An agent's own commit (`kicad_ipc` BeginCommit) is open on this document's project: KiCad keys commits by client name, which it
+    /// may share with this edit, so a commit KiCad says is in progress may be that one and is never dropped blind.
+    fn raw_commit_open(&self) -> bool { false }
+}
+/// A BeginCommit whose outcome is unknown: it timed out or its connection went after it was sent, so KiCad may still open the commit,
+/// later, under the hub's client name (Kestrel report 03: the first library placement on a cold KiCad blocks it for ~40 s). Not a
+/// refusal of KiCad's ("KiCad answered ..."), a request never sent (past the deadline, a dial that failed, a route refused) or a KiCad
+/// that is gone (nothing of it is left open, and a request to it would start a new one).
+pub fn begin_unknown(e: &str) -> bool {
+    const NOT_SENT: &[&str] = &["KiCad answered ", " before IPC call ", "dial ipc://", "was not sent", "no longer", "since been replaced", "exited and its stale session", "actor is not running", "actor stopped"];
+    const UNKNOWN: &[&str] = &["timed out", "outcome unknown", "did not answer", "no reply", "closed the connection", "connection closed", "connection failed"];
+    !NOT_SENT.iter().any(|w| e.contains(w)) && UNKNOWN.iter().any(|w| e.contains(w))
+}
+/// All headless requests share a client name. Reserve cleanup atomically with the
+/// check for other callers, including raw BeginCommit requests still in flight.
+/// Never hold the registry mutex across IPC. A cancelled future releases its entry.
+#[derive(Default)]
+struct Users { count: usize, cleaning: bool }
+fn live_commits() -> &'static std::sync::Mutex<std::collections::HashMap<String, Users>> {
+    static L: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Users>>> = std::sync::OnceLock::new();
+    L.get_or_init(Default::default)
+}
+pub(crate) struct Live(String);
+impl Live {
+    pub(crate) fn new(key: String) -> Result<Self, String> {
+        let mut map = live_commits().lock().unwrap();
+        let users = map.entry(key.clone()).or_default();
+        if users.cleaning { return Err("An earlier KiCad commit is being cleaned up. Retry after that edit finishes.".into()) }
+        users.count += 1;
+        Ok(Self(key))
+    }
+    pub(crate) fn reserve_cleanup(&self) -> bool {
+        let mut map = live_commits().lock().unwrap();
+        let users = map.get_mut(&self.0).unwrap();
+        if users.count != 1 { return false }
+        users.cleaning = true;
+        true
+    }
+}
+impl Drop for Live {
+    fn drop(&mut self) {
+        let mut map = live_commits().lock().unwrap();
+        let users = map.get_mut(&self.0).unwrap();
+        users.count -= 1;
+        if users.count == 0 { map.remove(&self.0); }
+    }
 }
 /// KiCad's task gate (a check or refill is running: AS_BUSY "a task is running: ...") is waited out, asked again every BUSY_STEP for at most
 /// BUSY_WAIT, so a check that happens to run does not fail a whole edit. Any other refusal (an open dialog, which the answer names) is the answer.
@@ -168,6 +224,7 @@ struct Patient<'a> {
     ipc: std::time::Duration,
     heavy: Option<std::time::Duration>,
     save: std::time::Duration,
+    cleanup: std::time::Duration,
     total: std::time::Duration,
     deadline: std::time::Instant,
     /// Set once `CMA_COMMIT` lands so post-commit zone refill and `SaveDocument` are not starved
@@ -184,7 +241,8 @@ impl Call for Patient<'_> {
         };
         let after_commit = self.post_commit.load(std::sync::atomic::Ordering::Relaxed)
             && matches!(short, "RefillZones" | "GetItems" | "SaveDocument");
-        let grace = std::time::Duration::from_secs(if after_commit { 60 } else { 0 });
+        let grace = if after_commit { std::time::Duration::from_secs(60) }
+            else if short == "EndCommit" && msg["action"] == "CMA_DROP" { self.cleanup } else { std::time::Duration::ZERO };
         let hard = self.deadline + grace;
         let busy_until = (std::time::Instant::now() + self.wait).min(hard);
         loop {
@@ -222,6 +280,7 @@ impl Call for Patient<'_> {
     fn routed(&self, path: &str) -> String { self.c.routed(path) }
     fn make_dir(&self, dir: &str) { self.c.make_dir(dir) }
     fn kicad_runtime(&self) -> (String, String) { self.c.kicad_runtime() }
+    fn raw_commit_open(&self) -> bool { self.c.raw_commit_open() }
 }
 /// A route's net name against a board net: as written, or a root-sheet net without its sheet's "/" ("N1" for "/N1", the name the
 /// person and the schematic's label give it).
@@ -651,11 +710,17 @@ pub fn sym_field(raw: &mut Value, name: &str, t: &str) {
     let fs = raw["user_fields"].as_array_mut().unwrap();
     match fs.iter_mut().find(|f| f["name"] == json!(name)) { Some(f) => f["text"]["text"] = json!(t), None => fs.push(new) }
 }
+/// A symbol's `mirror` ("x": top and bottom swapped, "y": left and right) as KiCad's transform's (mirror_x, mirror_y).
+pub fn sym_mirror(v: &Value) -> Result<(bool, bool), String> {
+    match v["mirror"].as_str() { _ if v["mirror"].is_null() => Ok((false, false)), Some("") => Ok((false, false)), Some("x") => Ok((true, false)), Some("y") => Ok((false, true)), _ => Err(format!("symbol.mirror is \"x\" or \"y\", not {}", v["mirror"])) }
+}
 /// A placed symbol's pins: (number, name, where a wire joins it, the direction away from the body), in the sheet's millimetres.
 pub fn sym_pins(raw: &Value) -> Vec<(String, String, (f64, f64), (f64, f64))> {
     let (px, py) = (mm(&raw["position"]["x_nm"]), mm(&raw["position"]["y_nm"])); let (sn, cs) = (sso(&raw["transform"]["orientation"]) as f64).to_radians().sin_cos();
     let unit = raw["unit"]["unit"].as_u64().unwrap_or(1); let r3 = |v: f64| (v * 1e4).round() / 1e4;
-    let turn = |x: f64, y: f64| (x * cs + y * sn, -x * sn + y * cs);
+    // KiCad mirrors the library drawing first, then turns it (SCH_SYMBOL::SetOrientation: the mirror is the incremental transform)
+    let (mx, my) = (raw["transform"]["mirror_x"].as_bool() == Some(true), raw["transform"]["mirror_y"].as_bool() == Some(true));
+    let turn = |x: f64, y: f64| { let (x, y) = (if my { -x } else { x }, if mx { -y } else { y }); (x * cs + y * sn, -x * sn + y * cs) };
     raw["definition"]["items"].as_array().into_iter().flatten().filter(|i| i["item"]["@type"].as_str().is_some_and(|t| t.ends_with(".SchematicPin")) && matches!(i["unit"]["unit"].as_u64(), None | Some(0)) | (i["unit"]["unit"].as_u64() == Some(unit))).map(|i| { let p = &i["item"];
         let (x, y) = turn(mm(&p["position"]["x_nm"]), mm(&p["position"]["y_nm"]));
         let o = match p["orientation"].as_str().unwrap_or("") { "SPO_UP" => (0.0, 1.0), "SPO_DOWN" => (0.0, -1.0), "SPO_LEFT" => (1.0, 0.0), _ => (-1.0, 0.0) }; let (ox, oy) = turn(o.0, o.1);
@@ -685,11 +750,31 @@ pub const HOLLOW: &str = "Nothing was placed from it. KiCad gives a symbol of fi
 fn raw_by_lib(it: &Value) -> bool {
     it["@type"].as_str().is_some_and(|t| t.ends_with(".SchematicSymbolInstance")) && it["definition"]["id"]["entry_name"].is_string() && it["definition"]["items"].as_array().map_or(true, |a| a.is_empty())
 }
+/// A footprint's fields go with it when it moves or turns: KiCad takes each field's place as the update sends it, an absolute board
+/// place, so a field sent where it was stays behind (report 09). Each turns about the old anchor and goes with it, p' = to + R(dθ)(p - from),
+/// R turning as KiCad does on its y-down board (as pads turn, `kroute::Shape::moved`). Its text angle is left as KiCad gives it.
+pub fn carry_fields(raw: &mut Value, to: (f64, f64), rot: f64) {
+    let (fx, fy) = (nm_of(&raw["position"]["x_nm"]), nm_of(&raw["position"]["y_nm"]));
+    let (s, c) = (rot - raw["orientation"]["value_degrees"].as_f64().unwrap_or(0.0)).to_radians().sin_cos();
+    let (s, c) = (if s.abs() < 1e-12 { 0.0 } else { s }, if c.abs() < 1e-12 { 0.0 } else { c });
+    let m = |f: &mut Value| { let p = &f["text"]["text"]["position"]; if !p.is_object() { return }
+        let (x, y) = (nm_of(&p["x_nm"]) - fx, nm_of(&p["y_nm"]) - fy);
+        f["text"]["text"]["position"] = json!({"x_nm": ((to.0 * 1e6 + x * c + y * s).round() as i64).to_string(), "y_nm": ((to.1 * 1e6 - x * s + y * c).round() as i64).to_string()}) };
+    let own: Vec<String> = raw.as_object().into_iter().flat_map(|o| o.keys()).filter(|k| k.ends_with("_field")).cloned().collect();
+    for k in own { m(&mut raw[k.as_str()]) }
+    for f in raw["definition"]["items"].as_array_mut().into_iter().flatten().filter(|i| i["@type"].as_str().is_some_and(|t| t.ends_with(".Field"))) { m(f) }
+}
 /// Apply a row's keys to the raw item (`set`). Says whether a footprint's body (its `definition`) changed, so the update may leave it out.
 pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> {
     if matches!(kind, "shape" | "text") { graphics::apply(kind, raw, with)?; return Ok(false) }
     let Some(o) = with.as_object() else { return Err("with is an object of row keys".into()) };
     let mut body = false;
+    // a footprint moved or turned: its fields first, about the old place, then the place itself (so a field added below is at the new one)
+    if kind == "footprint" && (o.contains_key("at") || o.contains_key("rot")) {
+        let to = match o.get("at") { Some(v) => pair(v).ok_or("at is [x, y] in mm")?, None => (mm(&raw["position"]["x_nm"]), mm(&raw["position"]["y_nm"])) };
+        let rot = match o.get("rot") { Some(v) => v.as_f64().ok_or("rot is a number (mm or degrees)")?, None => raw["orientation"]["value_degrees"].as_f64().unwrap_or(0.0) };
+        carry_fields(raw, to, rot); raw["position"] = to_xy(to.0, to.1); raw["orientation"] = json!({"value_degrees": rot});
+    }
     for (k, v) in o {
         let s = || v.as_str().map(str::to_string).ok_or(format!("{k} is text"));
         let n = || v.as_f64().ok_or(format!("{k} is a number (mm or degrees)"));
@@ -788,6 +873,7 @@ fn build_for(item: &Value, board: bool) -> Result<Vec<Value>, String> {
         "symbol" => { let lib = text("lib"); let (nick, entry) = lib.split_once(':').ok_or("symbol.lib is Library:Symbol")?; let id = json!({"library_nickname": nick, "entry_name": entry});
             let mut s = json!({"@type": format!("{ST}SchematicSymbolInstance"), "position": point(&v["at"], "at")?, "definition": {"id": id}, "lib_id": id, "unit": {"unit": v["unit"].as_u64().unwrap_or(1)},
                 "transform": {"orientation": format!("SSO_{}", v["rot"].as_i64().unwrap_or(0))}, "reference_field": {"name": "Reference", "text": {"text": text("ref")}}});
+            let (mx, my) = sym_mirror(v)?; if mx { s["transform"]["mirror_x"] = json!(true) } if my { s["transform"]["mirror_y"] = json!(true) }
             if v["value"].is_string() { s["value_field"] = json!({"name": "Value", "text": {"text": text("value")}}) }
             let mut fs: Vec<Value> = v["fields"].as_object().into_iter().flatten().map(|(n, t)| sch_field(n, t.as_str().unwrap_or(""), &s)).collect();
             if let Some(f) = v["footprint"].as_str() { fs.retain(|x| x["name"] != "Footprint"); fs.push(sch_field("Footprint", f, &s)) }
@@ -990,6 +1076,18 @@ pub fn lib_scope_enum(s: &str) -> Result<&'static str, String> {
         "global" | "lts_global" => Ok("LTS_GLOBAL"),
         _ => Err(format!("unknown library scope `{s}` (use project or global)")),
     }
+}
+/// The ops of a failing call that act outside its commit (`batch::is_nontransactional_verb`), which dropping the commit does not undo
+/// (report 10), each with where it is kept: a rule is written to the board's .kicad_dru at once, the others are in KiCad's open
+/// document or project.
+pub fn kept_outside(ops: &[Value], path: &str) -> Vec<String> {
+    let dru = format!("{}.kicad_dru", std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("the board's"));
+    ops.iter().map(verb).filter(|v| batch::is_nontransactional_verb(v)).map(|v| match v {
+        "rule" => format!("rule (written to {dru})"),
+        "netclass" => "netclass (in the project's net classes)".to_string(),
+        "refill" | "import_netlist" | "page_settings" | "title_block" => format!("{v} (in the open document)"),
+        _ => v.to_string(),
+    }).collect()
 }
 /// Build `ReloadLibrary` or `LoadAllLibraries` for one `reload_library` op.
 pub fn reload_library_msg(v: &Value, board: bool) -> Result<(String, Value), String> {
@@ -1541,7 +1639,37 @@ struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed:
     /// Schematic `add` quality tracking for wall-of-labels lint.
     sch_added: bool, symbols_added: usize, pin_stubs_added: usize, explicit_wires_added: usize,
     /// Per-step timeouts and overall wall-clock deadline for this `kicad_edit` call.
-    timeouts: Timeouts, deadline: std::time::Instant }
+    timeouts: Timeouts, deadline: std::time::Instant,
+    /// This call's place among the hub's calls with a commit on its KiCad editor (`live_commits`), from its first BeginCommit.
+    live: Option<Live>,
+    /// The open commit made items KiCad's reads do not show until it ends (an add, a placement, a raw write), and the footprints it updated:
+    /// KiCad stages a footprint's update as the old one removed and a new one added under its id, so a read shows the old one (an update of
+    /// any other item changes it in place).
+    staged: bool, replaced: std::collections::HashSet<String> }
+/// A footprint's pads, in its file's order.
+fn footprint_pads(fp: &Value) -> Vec<&Value> { fp["definition"]["items"].as_array().into_iter().flatten().filter(|i| i["@type"].as_str().is_some_and(|t| t.ends_with(".Pad"))).collect() }
+/// The pad number a footprint swap lines the new footprint up on (Kestrel report 05): one both footprints have, once each, so the two
+/// anchor pads are the same pad of the part: "1", else the first such number in natural order (A1, A9, A12, B1). None when they share
+/// none: the new footprint keeps the old origin. (Each side's first pad in file order was taken before: a board's NPTH "" against the
+/// library's A1, and the part moved.)
+fn swap_anchor(old: &Value, new: &Value) -> Option<String> {
+    let once = |fp: &Value| { let mut m: std::collections::HashMap<String, usize> = Default::default(); for p in footprint_pads(fp) { *m.entry(p["number"].as_str().unwrap_or("").to_string()).or_default() += 1 } m };
+    let (a, b) = (once(old), once(new));
+    let mut both: Vec<&String> = a.iter().filter(|(n, c)| !n.is_empty() && **c == 1 && b.get(*n) == Some(&1)).map(|(n, _)| n).collect();
+    if both.iter().any(|n| *n == "1") { return Some("1".into()) }
+    both.sort_by(|x, y| natural(x, y)); both.first().map(|n| n.to_string())
+}
+/// Text order with each run of digits compared as a number ("A9" before "A12").
+fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    fn runs(s: &str) -> Vec<(bool, &str)> { let mut v = vec![]; let mut st = 0; let bs = s.as_bytes();
+        for i in 1..=bs.len() { if i == bs.len() || bs[i].is_ascii_digit() != bs[st].is_ascii_digit() { v.push((bs[st].is_ascii_digit(), &s[st..i])); st = i } } v }
+    let (x, y) = (runs(a), runs(b));
+    for (p, q) in x.iter().zip(&y) {
+        let o = if p.0 && q.0 { let (p, q) = (p.1.trim_start_matches('0'), q.1.trim_start_matches('0')); p.len().cmp(&q.len()).then(p.cmp(q)) } else { p.1.cmp(q.1) };
+        if o != std::cmp::Ordering::Equal { return o }
+    }
+    x.len().cmp(&y.len()).then(a.cmp(b))
+}
 /// Rows a change answers with: what the items are now, so nothing is read again to check it.
 /// What `from_library` does next after KiCad answered "not found": wait for the library, ask once more at once, or give up (its words, or
 /// empty for KiCad's own "not found").
@@ -1634,12 +1762,16 @@ impl Run<'_> {
         }
         Ok(self.sheets.clone().unwrap_or_default())
     }
-    /// The sheet a `sheet` key names ("/", "/psu/" or "psu"): its path for a header; Null is the root.
+    /// An explicit sheet, including "/", resolves to its exact hierarchy path. Omission keeps the default.
     async fn sheet(&mut self, name: &Value) -> Result<Value, String> {
-        let Some(n) = name.as_str().filter(|n| !self.board && n.trim_matches('/') != "") else { return Ok(Value::Null) };
+        let Some(n) = name.as_str().filter(|_| !self.board) else { return Ok(Value::Null) };
         let all = self.sheets().await?;
-        all.iter().find(|(h, _)| h.trim_matches('/') == n.trim_matches('/') || h.trim_matches('/').rsplit('/').next() == Some(n.trim_matches('/'))).map(|(_, p)| p.clone())
-            .ok_or(format!("no sheet `{n}`: {}", all.iter().map(|(h, _)| h.as_str()).collect::<Vec<_>>().join(", ")))
+        let mut found = all.iter().filter(|(h, _)| h.trim_matches('/') == n.trim_matches('/')
+            || (!n.contains('/') && h.trim_matches('/').rsplit('/').next() == Some(n)));
+        let Some((_, p)) = found.next() else { return Err(format!("no sheet `{n}`: {}", all.iter().map(|(h, _)| h.as_str()).collect::<Vec<_>>().join(", "))) };
+        if found.next().is_some() { return Err(format!("ambiguous sheet `{n}`. Give its full path")) }
+        if p["path"].as_array().is_none_or(Vec::is_empty) { return Err(format!("KiCad returned no sheet path for `{n}`")) }
+        Ok(p.clone())
     }
     /// Every raw item of a kind, with the sheet it is on (Null on a board; a symbol's own path).
     async fn items(&mut self, kind: &str) -> Result<Vec<(Value, Value)>, String> {
@@ -1674,15 +1806,70 @@ impl Run<'_> {
     /// The raw items a selector picks, each with its sheet.
     async fn pick(&mut self, sel: &Value) -> Result<Vec<(Value, Value)>, String> {
         let kind = sel["kind"].as_str().unwrap_or("").to_string();
-        let human: std::collections::HashMap<String, String> = if self.board || sel["sheet"].is_null() { Default::default() } else { self.sheets().await?.into_iter().map(|(h, p)| (p.to_string(), h)).collect() };
-        Ok(self.items(&kind).await?.into_iter().filter(|(raw, sheet)| { let mut r = row(&kind, raw, true); if r.get("sheet").is_none() { if let Some(h) = human.get(&sheet.to_string()) { r["sheet"] = json!(h) } } matches(sel, &r) }).collect())
+        // Sheet names are literal, never globs. Compare instance paths even for symbols
+        // whose human-readable path was omitted, so they cannot leak into a root clear.
+        let mut filter = sel.clone();
+        let target = if !self.board && !sel["sheet"].is_null() {
+            if !sel["sheet"].is_string() { return Err("sheet must name one sheet".into()) }
+            filter.as_object_mut().unwrap().remove("sheet");
+            Some(self.sheet(&sel["sheet"]).await?)
+        } else { None };
+        Ok(self.items(&kind).await?.into_iter().filter(|(raw, sheet)| {
+            target.as_ref().is_none_or(|p| p == sheet) && matches(&filter, &row(&kind, raw, true))
+        }).collect())
     }
     async fn begin(&mut self) -> Result<(), String> {
-        if self.commit.is_none() { self.commit = Some(self.c.call(&format!("{C}BeginCommit"), json!({"header": self.header(&Value::Null)})).await?["id"].clone()) }
+        self.begin_update().await?;
+        self.staged = true;
+        Ok(())
+    }
+    async fn begin_update(&mut self) -> Result<(), String> {
+        if self.commit.is_none() { self.commit = Some(self.begin_commit().await?) }
         self.wrote = true; self.cache.clear(); Ok(())
+    }
+    /// BeginCommit, its id; never a commit left open in KiCad under the hub's client (Kestrel report 03). One whose outcome is unknown
+    /// (`begin_unknown`) is followed by a CMA_DROP, which KiCad takes after it: what it opens late is dropped. KiCad's "already has a commit in
+    /// progress" with no commit of this call's open is potentially stale: dropped and begun once more, when nothing else of the
+    /// hub's can hold it (`Live::reserve_cleanup`, `raw_commit_open`: the one writer per document is this call, and headless or not it is the only
+    /// commit of the hub's on this editor). Each error says what was done.
+    async fn begin_commit(&mut self) -> Result<Value, String> {
+        if self.live.is_none() {
+            let key = { let routed = self.c.routed(&self.path); let pro = super::ipc::pro_of(&routed);
+            format!("{}|{}", if pro.is_empty() { std::path::Path::new(&routed).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or(routed.clone()) } else { pro }, if self.board { "pcb" } else { "sch" }) };
+            self.live = Some(Live::new(key)?);
+        }
+        let msg = json!({"header": self.header(&Value::Null)});
+        let e = match self.c.call(&format!("{C}BeginCommit"), msg.clone()).await { Ok(r) => return Ok(r["id"].clone()), Err(e) => e };
+        if begin_unknown(&e) { return Err(format!("{e}. {}", self.drop_stale(false).await)) }
+        if !e.contains("already has a commit in progress") || self.commit.is_some() { return Err(e) }
+        let dropped = self.drop_stale(true).await;
+        if !dropped.starts_with(DROPPED) { return Err(format!("{e}. {dropped}")) }
+        match self.c.call(&format!("{C}BeginCommit"), msg).await {
+            Ok(r) => Ok(r["id"].clone()),
+            Err(e2) if begin_unknown(&e2) => Err(format!("{e}. {dropped}, but BeginCommit again: {e2}. {}", self.drop_stale(false).await)),
+            Err(e2) => Err(format!("{e}. {dropped}, but BeginCommit again: {e2}")),
+        }
+    }
+    /// EndCommit CMA_DROP with no id (KiCad drops whatever this client has open in the editor), within the cleanup bound, when no other
+    /// call of the hub can hold that commit: what was done, in words. `stale`: KiCad said a commit is in progress (else: a BeginCommit's
+    /// outcome is unknown).
+    async fn drop_stale(&mut self, stale: bool) -> String {
+        let what = if stale { "the commit KiCad has open under this hub's client" } else { "any commit this BeginCommit opens late" };
+        if !self.live.as_ref().is_some_and(Live::reserve_cleanup) || self.c.raw_commit_open() {
+            return format!("{what} was not dropped: another edit of this hub has a commit open on this document's KiCad and could own it; send this edit again once that one has ended")
+        }
+        let ty = format!("{C}EndCommit"); let end = self.c.call(&ty, json!({"header": self.header(&Value::Null), "action": "CMA_DROP"}));
+        match tokio::time::timeout(self.timeouts.cleanup, end).await {
+            Ok(Ok(_)) if stale => format!("{DROPPED}: an earlier edit that failed had left it open, and its changes were never saved"),
+            Ok(Ok(_)) => "The commit it opened was dropped (EndCommit CMA_DROP): nothing of this edit is left open in KiCad".into(),
+            Ok(Err(d)) if d.contains("does not has a commit") || d.contains("does not have a commit") => if stale { format!("{what} had ended meanwhile") } else { "No commit was left open in KiCad (a CMA_DROP found none)".into() },
+            Ok(Err(d)) => format!("A CMA_DROP of {what} failed ({d}); if the next edit says a commit is in progress, it is dropped then"),
+            Err(_) => format!("CMA_DROP of {what} timed out after {}. Cleanup is unconfirmed", fmt_dur(self.timeouts.cleanup)),
+        }
     }
     async fn end(&mut self, action: &str, message: &str) -> Result<(), String> {
         let Some(id) = self.commit.take() else { return Ok(()) };
+        self.staged = false; self.replaced.clear();
         self.c.call(&format!("{C}EndCommit"), json!({"header": self.header(&Value::Null), "id": id, "action": action, "message": message})).await.map(|_| ())
     }
     /// One thing placed by KiCad from its library in a commit that is dropped: the item as KiCad makes it (a symbol's reference and value where
@@ -1699,7 +1886,7 @@ impl Run<'_> {
             if std::time::Instant::now() >= lib_deadline {
                 return Err(format!("library load for `{nick}` timed out after {}", fmt_dur(self.timeouts.lib_wait)));
             }
-            let id = self.c.call(&format!("{C}BeginCommit"), json!({"header": self.header(&Value::Null)})).await?["id"].clone();
+            let id = self.begin_commit().await?;
             let made = self.c.call(ty, msg.clone()).await;
             self.c.call(&format!("{C}EndCommit"), json!({"header": self.header(&Value::Null), "id": id, "action": "CMA_DROP"})).await?;
             let e = match made { Ok(v) => return Ok(v["item"].clone()), Err(e) if e.contains("not found") => e, Err(e) => return Err(e) };
@@ -1745,10 +1932,12 @@ impl Run<'_> {
         }
     }
     async fn symbol_template(&mut self, it: &Value, sheet: &Value) -> Result<Value, String> {
-        let v = &it["symbol"]; let lib = v["lib"].as_str().unwrap_or(""); let (nick, entry) = lib.split_once(':').ok_or("symbol.lib is Library:Symbol")?;
+        let v = &it["symbol"]; let lib = v["lib"].as_str().unwrap_or(""); let (nick, entry) = lib.split_once(':').ok_or("symbol.lib is Library:Symbol")?; let (mx, my) = sym_mirror(v)?;
         let mut msg = json!({"header": self.header(sheet), "lib_id": {"library_nickname": nick, "entry_name": entry}, "position": point(&v["at"], "at")?, "orientation": format!("SSO_{}", v["rot"].as_i64().unwrap_or(0)), "unit": {"unit": v["unit"].as_u64().unwrap_or(1)}});
         if let Some(r) = v["ref"].as_str() { msg["reference"] = json!(r) }
-        let t = self.from_library(&format!("{S}PlaceSymbolFromLibrary"), msg).await.map_err(|e| format!("symbol {lib}: {e}"))?;
+        let mut t = self.from_library(&format!("{S}PlaceSymbolFromLibrary"), msg).await.map_err(|e| format!("symbol {lib}: {e}"))?;
+        // PlaceSymbolFromLibrary takes no mirror: the placement is given it, so its pins (what wires join) and the item sent are mirrored
+        if mx { t["transform"]["mirror_x"] = json!(true) } if my { t["transform"]["mirror_y"] = json!(true) }
         if hollow(&t) && v["allow_empty"].as_bool() != Some(true) { return Err(format!("symbol {lib}: the template KiCad placed is empty: its definition has no pins and nothing drawn, only fields ({}). {HOLLOW}", fields_named(&t))) }
         Ok(t)
     }
@@ -1783,6 +1972,7 @@ impl Run<'_> {
                     "rot": sso(&it["transform"]["orientation"]), "unit": it["unit"]["unit"].as_u64().unwrap_or(1), "allow_empty": it["allow_empty"].as_bool().unwrap_or(false)}});
                 let rf = it["reference_field"]["text"]["text"].as_str().filter(|r| !r.is_empty()).map(str::to_string);
                 if let Some(r) = &rf { entry["symbol"]["ref"] = json!(r) }
+                match (it["transform"]["mirror_x"].as_bool() == Some(true), it["transform"]["mirror_y"].as_bool() == Some(true)) { (true, false) => entry["symbol"]["mirror"] = json!("x"), (false, true) => entry["symbol"]["mirror"] = json!("y"), _ => {} }
                 let t = self.symbol_template(&entry, &sheet).await?;
                 if let Some(r) = rf { self.planned.insert(r, t.clone()); }
                 // KiCad's definition stays whole (its body, pins, the part's fields, what it extends): the raw item's {id} is what it was
@@ -1841,17 +2031,18 @@ impl Run<'_> {
         } }
         Ok(out)
     }
-    /// A board footprint exchanged for another library footprint: KiCad places the new one where the old stands (pad 1 on the old pad 1,
-    /// the same side and rotation), and the old part keeps its identity (reference, value, fields, its symbol) and each pad its net by number.
+    /// A board footprint exchanged for another library footprint: KiCad places the new one where the old stands (a pad both have on the
+    /// same pad of the old, `swap_anchor`; none: the old origin; the same side and rotation), and the old part keeps its identity
+    /// (reference, value, fields, its symbol) and each pad its net by number.
     async fn swap(&mut self, old: &Value, lib: &str) -> Result<Value, String> {
         let (nick, entry) = lib.split_once(':').ok_or("footprint is Library:Footprint")?;
-        let pad1 = |fp: &Value| { let pads: Vec<&Value> = fp["definition"]["items"].as_array().into_iter().flatten().filter(|i| i["@type"].as_str().is_some_and(|t| t.ends_with(".Pad"))).collect();
-            pads.iter().find(|p| p["number"] == "1").or(pads.first()).map(|p| (mm(&p["position"]["x_nm"]), mm(&p["position"]["y_nm"]))) };
+        let pad_at = |fp: &Value, n: &str| footprint_pads(fp).into_iter().find(|p| p["number"] == n).map(|p| (mm(&p["position"]["x_nm"]), mm(&p["position"]["y_nm"])));
         let (ox, oy) = (mm(&old["position"]["x_nm"]), mm(&old["position"]["y_nm"]));
         let hdr = self.header(&Value::Null); let msg = |x: f64, y: f64| { let mut m = json!({"header": hdr, "lib_id": {"library_nickname": nick, "entry_name": entry}, "position": to_xy(x, y), "layer": old["layer"]}); if old["orientation"]["value_degrees"].is_number() { m["orientation"] = old["orientation"].clone() } m };
         let ty = format!("{B}PlaceFootprintFromLibrary"); let first = msg(ox, oy);
         let mut t = self.from_library(&ty, first).await.map_err(|e| format!("footprint {lib}: {e}"))?;
-        if let (Some(a), Some(b)) = (pad1(old), pad1(&t)) { let (dx, dy) = (a.0 - b.0, a.1 - b.1); if dx.abs() > 1e-6 || dy.abs() > 1e-6 { let again = msg(ox + dx, oy + dy); t = self.from_library(&ty, again).await? } }
+        let anchor = swap_anchor(old, &t).and_then(|n| Some((pad_at(old, &n)?, pad_at(&t, &n)?)));
+        if let Some((a, b)) = anchor { let (dx, dy) = (a.0 - b.0, a.1 - b.1); if dx.abs() > 1e-6 || dy.abs() > 1e-6 { let again = msg(ox + dx, oy + dy); t = self.from_library(&ty, again).await? } }
         let nets: std::collections::HashMap<String, Value> = old["definition"]["items"].as_array().into_iter().flatten().filter(|i| i["@type"].as_str().is_some_and(|t| t.ends_with(".Pad"))).map(|p| (p["number"].as_str().unwrap_or("").to_string(), p["net"].clone())).collect();
         let field = |i: &&Value| i["@type"].as_str().is_some_and(|t| t.ends_with(".Field"));
         let mut items: Vec<Value> = t["definition"]["items"].as_array().into_iter().flatten().filter(|i| !field(i)).cloned().collect();
@@ -1958,7 +2149,11 @@ impl Run<'_> {
     }
     /// Update raw items, each on its own sheet.
     async fn update(&mut self, kind: &str, items: Vec<(Value, Value, bool)>) -> Result<Value, String> {
-        self.begin().await?; let n = items.len(); let mut by: Vec<(Value, Vec<Value>)> = vec![];
+        self.begin_update().await?;
+        if kind == "footprint" {
+            for (raw, _, _) in &items { self.replaced.insert(text3(&raw["reference_field"]).to_string()); }
+        }
+        let n = items.len(); let mut by: Vec<(Value, Vec<Value>)> = vec![];
         let fields = items.iter().any(|(_, _, body)| *body) || kind == "symbol";
         let rows: Vec<Value> = items.iter().take(SHOWN).map(|(raw, _, _)| { let mut r = row(kind, raw, fields); if let Some(o) = r.as_object_mut() { o.remove("id"); } r }).collect();
         let only = std::mem::take(&mut self.only);
@@ -1979,7 +2174,7 @@ impl Run<'_> {
     // Let KiCad mirror the entire footprint (including custom pads, fields and local geometry).
     async fn flip(&mut self, picked: Vec<(Value, Value)>, target: Option<&str>) -> Result<Value, String> {
         let mut ids = vec![];
-        for (fp, _) in picked {
+        for (fp, _) in &picked {
             let layer = fp["layer"].as_str().ok_or("missing footprint layer")?;
             if !matches!(layer, "BL_F_Cu" | "BL_B_Cu") { return Err(format!("unexpected footprint layer {layer}")) }
             if target == Some(layer) { continue }
@@ -1988,7 +2183,8 @@ impl Run<'_> {
         }
         let mut rows = vec![];
         if !ids.is_empty() {
-            self.begin().await?;
+            self.begin_update().await?;
+            self.replaced.extend(picked.iter().map(|(raw, _)| text3(&raw["reference_field"]).to_string()));
             let r = self.c.call(&format!("{B}FlipItems"), json!({"header": self.header(&Value::Null), "items": ids, "direction": "BFD_LEFT_RIGHT"})).await?;
             if let Some(bad) = status_bad(&r, "flipped_items") { return Err(bad) }
             let results = r["flipped_items"].as_array().ok_or("FlipItems returned no results")?;
@@ -2166,10 +2362,30 @@ impl Run<'_> {
                     self.settle(i).await?;
                     target
                 } else { None };
-                let mut picked = self.pick(&sel).await?;
-                // a symbol this call added a moment ago is in the document only once its commit has ended
+                // a symbol this call added a moment ago is in the document only once its commit has ended; so is all the open commit made
+                // (`staged`) and every footprint it updated (`replaced`, below): read before, a move after a swap wrote the old footprint back
+                // and a set found no zone added earlier in the call (Kestrel reports 06, 12.4)
                 let mine = match &sel["ref"] { Value::String(r) => self.planned.contains_key(r), Value::Array(a) => a.iter().filter_map(Value::as_str).any(|r| self.planned.contains_key(r)), _ => false };
-                if mine && self.commit.is_some() { self.settle(i).await?; picked = self.pick(&sel).await? }
+                // Test the reference before reading. A staged replacement may be absent entirely,
+                // or the new value/position may be the very thing the selector matches.
+                let changed = kind == "footprint" && self.replaced.iter().any(|r| sel["ref"].is_null() || same(&sel["ref"], &json!(r)));
+                // A typo in an unrelated reference can still abort this entire commit.
+                if changed && !self.staged {
+                    if let Some(refs) = sel["ref"].as_array() {
+                        let unchanged: Vec<_> = refs.iter().filter_map(Value::as_str)
+                            .filter(|r| !r.contains(['*', '?']) && !self.replaced.contains(*r)).collect();
+                        if !unchanged.is_empty() {
+                            let items = self.items("footprint").await?;
+                            for name in unchanged {
+                                if !items.iter().any(|(raw, _)| text3(&raw["reference_field"]) == name) {
+                                    return Err(format!("no footprint `{name}`"))
+                                }
+                            }
+                        }
+                    }
+                }
+                if self.commit.is_some() && (mine || self.staged || changed) { self.settle(i).await? }
+                let picked = self.pick(&sel).await?;
                 if picked.is_empty() { return Err(format!("nothing matches {sel}")) }
                 // every reference asked for by name must be there: a typo is an error, not a smaller edit
                 if let Some(want) = sel["ref"].as_array() { for w in want.iter().filter_map(Value::as_str).filter(|w| !w.contains(['*', '?'])) { if !picked.iter().any(|(r, _)| row(&kind, r, false)["ref"] == json!(w)) { return Err(format!("no {kind} `{w}`")) } } }
@@ -2192,6 +2408,9 @@ impl Run<'_> {
                         if pads_total > CAP_PADS { pads.truncate(CAP_PADS); out["pads"] = json!(pads); out["pads_total"] = json!(pads_total); out["pads_truncated"] = json!(pads_total - CAP_PADS); } else { out["pads"] = json!(pads); }
                         return Ok(out) }
                     return Err("footprint goes in a set of its own (then set the other keys)".into()) }
+                if kind == "footprint" && (with.contains_key("ref") || with.contains_key("raw")) {
+                    self.replaced.extend(picked.iter().map(|(raw, _)| text3(&raw["reference_field"]).to_string()));
+                }
                 for (mut raw, sheet) in picked {
                     let mut w = with.clone();
                     if let Some((dx, dy)) = op.get("by").map(|b| pair(b).ok_or("by is [dx, dy] in mm")).transpose()? { let at = row(&kind, &raw, false); let k = if at.get("at").is_some() { "at" } else { return Err(format!("a {kind} moves with set: from/to")) };
@@ -2349,13 +2568,10 @@ impl Run<'_> {
                 let ws: Vec<f64> = nets.iter().map(|n| width(n)).collect(); if let Some(k) = ws.iter().position(|w| *w <= 0.0) { return Err(format!("{} has no track width: give width", nets[k])) }
                 let wof: std::collections::HashMap<String, f64> = nets.iter().cloned().zip(ws).collect(); let copper = board.layers.clone();
                 let stands: Vec<kr::Item> = board.items.iter().filter(|i| matches!(i.kind, kr::Kind::Pad | kr::Kind::Via) && self.vacated.iter().any(|v| v.0 == i.net)).cloned().collect();
-                let route_limit = self.timeouts.route.min(self.deadline.saturating_duration_since(std::time::Instant::now()));
-                if route_limit.is_zero() { return Err(format!("kicad_edit timed out after {} before board routing", fmt_dur(self.timeouts.total))) }
-                // the route's time budget (seconds; default 210, at most 300, bounded by route_limit): when it runs out, the copper
-                // routed by then is committed and the rest named, so a long job is never lost whole (the 2026-11-23 run's first
-                // route call ran past the limit and saved nothing)
-                let budget = op["budget"].as_f64().unwrap_or(210.0).clamp(0.0, 300.0);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(budget).min(route_limit);
+                let left = self.deadline.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() { return Err(format!("kicad_edit timed out after {} before board routing", fmt_dur(self.timeouts.total))) }
+                let route_limit = route_budget(op["budget"].as_f64(), self.timeouts.route, left);
+                let deadline = std::time::Instant::now() + route_limit;
                 type Res = Vec<(String, Result<kr::Routed, (kr::Routed, String)>)>;
                 let (res, wof, budgeted, unrouted) = tokio::time::timeout(route_limit + std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || { let mut order = nets; let all = order.clone();
                     let mut best: Option<Res> = None; let mut budgeted = false;
@@ -2367,8 +2583,8 @@ impl Run<'_> {
                         // a net with no way on the signal layers is tried once more with the plane layers too
                         for n in &order {
                             if out_of(Some(deadline)) { cut = true; break }
-                            let snap = b.clone(); let o = kr::Opts { width: wof[n], layers: layers.clone(), vias, via, planes: false, deadline: Some(deadline) };
-                            let r = match kr::route_net(&mut b, n, &o) { Err(_) if layers.is_empty() && b.planes != 0 => { b = snap; kr::route_net(&mut b, n, &kr::Opts { planes: true, ..o }) } r => r };
+                            let snap = b.clone(); let o = kr::Opts { width: wof[n], layers: layers.clone(), vias, via, planes: false, deadline: Some(deadline), steps: None };
+                            let r = match kr::route_net(&mut b, n, &o) { Err(_) if layers.is_empty() && b.planes != 0 && !out_of(Some(deadline)) => { b = snap; kr::route_net(&mut b, n, &kr::Opts { planes: true, ..o }) } r => r };
                             res.push((n.clone(), r));
                             if out_of(Some(deadline)) { cut = true; break }
                         }
@@ -2401,6 +2617,7 @@ impl Run<'_> {
                     match why {
                         None => routed.push(row),
                         Some(e) => {
+                            if e.contains("time budget ran out") { row["budgeted"] = json!(true) }
                             row["why"] = json!(e);
                             if let Some(fields) = r.diagnostics.as_object() { row.as_object_mut().unwrap().extend(fields.clone()) }
                             failed.push(row)
@@ -2408,7 +2625,9 @@ impl Run<'_> {
                     }
                 }
                 if atomic && (budgeted || !failed.is_empty() || !unrouted.is_empty()) {
-                    return Ok(plan.skipped(&routed, &failed, &unrouted, &crossing, budgeted))
+                    let mut skipped = plan.skipped(&routed, &failed, &unrouted, &crossing, budgeted);
+                    if budgeted { skipped["budget_s"] = json!(route_limit.as_secs_f64()) }
+                    return Ok(skipped)
                 }
                 self.touched.extend(wof.keys().cloned());
                 // a part's nets (its pads moved: a footprint was exchanged): what is left of an old track past where it still joins something is
@@ -2499,7 +2718,12 @@ impl Run<'_> {
                     let ft = failed.len();
                     if ft > CAP_ITEMS { failed.truncate(CAP_ITEMS); out["failed"] = json!(failed); out["failed_total"] = json!(ft); out["failed_truncated"] = json!(ft - CAP_ITEMS); } else { out["failed"] = json!(failed) }
                 }
-                if budgeted { out["budgeted"] = json!(true); if !unrouted.is_empty() { out["unrouted"] = json!(unrouted); out["note"] = json!("the time budget ran out: the nets in `unrouted` were not routed; the copper routed is kept and saved. Send the same op again for those nets (ripup: false keeps what is there).") } }
+                if budgeted {
+                    out["budgeted"] = json!(true);
+                    out["budget_s"] = json!(route_limit.as_secs_f64());
+                    if !unrouted.is_empty() { out["unrouted"] = json!(unrouted) }
+                    out["note"] = json!("The time budget ran out. Retry unattempted nets in `unrouted` and interrupted nets marked `budgeted` in `failed` with a larger budget. Use ripup: false to keep existing copper.");
+                }
                 Ok(out)
             }
             // Check.kedit: a dry run of planned copper against the board's own numbers (kroute::check_item): what it would violate,
@@ -2840,6 +3064,7 @@ pub async fn run_with_timeouts_err(
         ipc: timeouts.ipc,
         heavy: timeouts.heavy,
         save: timeouts.save,
+        cleanup: timeouts.cleanup,
         total: timeouts.total,
         deadline,
         post_commit: std::sync::atomic::AtomicBool::new(false),
@@ -2858,7 +3083,7 @@ pub async fn run_with_timeouts_err(
             .map_err(|e| batch::RunError::plain(if ipc_timed_out(&e) { format!("document open: {e}") } else { e }))?
     };
     let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board, closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
-        message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, ambiguous_retained: vec![], templates: Default::default(), timeouts: timeouts.clone(), deadline,
+        message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, ambiguous_retained: vec![], templates: Default::default(), timeouts: timeouts.clone(), deadline, live: None, staged: false, replaced: Default::default(),
         dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![] };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
     let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "find" | "reload_library" | "lib_inspect" | "lib_search" | "revert" | "close" | ""));
@@ -2905,7 +3130,9 @@ pub async fn run_with_timeouts_err(
                     .filter(|v| batch::is_nontransactional_verb(v))
                     .map(str::to_string)
                     .collect();
-                let ran = if ran_vec.is_empty() { String::new() } else { format!(" (already applied, not undone: {})", ran_vec.join(", ")) };
+                // the message says where each is kept, so an agent does not send it again (report 10); `ran_vec` stays the bare verbs
+                let kept = kept_outside(&ops[..i], path);
+                let ran = if kept.is_empty() { String::new() } else { format!(" (already applied, not undone: {})", kept.join(", ")) };
                 let retained_ids = std::mem::take(&mut r.ambiguous_retained);
                 let replay_unsafe = !retained_ids.is_empty();
                 // an op that needed the changes so far in the document (a find, a delete or set of what this call added, a symbol's placement)
@@ -2989,7 +3216,11 @@ pub async fn run_with_timeouts_err(
                         retained_ids,
                     ));
                 }
-                return Err(batch::RunError::plain(format!("op {} ({}): {e}. Nothing was saved; this call's item changes were dropped{ran}.", i + 1, verb(op))));
+                // what is kept comes first: an agent told "nothing was saved" sends those again (report 10)
+                if !kept.is_empty() {
+                    return Err(batch::RunError::plain(format!("op {} ({}): {e}. Already applied, not undone: {}. This call's item changes were dropped and the document was not saved.", i + 1, verb(op), kept.join(", "))));
+                }
+                return Err(batch::RunError::plain(format!("op {} ({}): {e}. Nothing was saved; this call's item changes were dropped.", i + 1, verb(op))));
             }
         }
     }
@@ -3177,6 +3408,36 @@ mod tests {
         assert_eq!(row("zone", &z, false), json!({"id": "z", "name": "", "net": "+1V8", "layers": ["B.Cu"], "priority": 0, "clearance": 0.15, "min_width": 0.15, "corners": 3, "type": ""}));
         assert!(matches(&json!({"layers": ["B.Cu"]}), &row("zone", &z, false)) && matches(&json!({"layers": "B.Cu"}), &json!({"layers": ["B.Cu", "F.Cu"]})) && !matches(&json!({"layers": ["B.Cu"]}), &json!({"layers": ["B.Cu", "F.Cu"]})));
     }
+    #[test] fn a_moved_footprint_takes_its_fields_along() {
+        // report 09: C226 at (42.255, 66.485) rot 0, its Reference 2.3 mm above it, moved to (241, 131) rot 90
+        let at = |x: f64, y: f64| json!({"x_nm": nm(x), "y_nm": nm(y)});
+        let field = |name: &str, x: f64, y: f64| json!({"@type": format!("{BT}Field"), "name": name, "text": {"text": {"text": name, "position": at(x, y)}}});
+        let c226 = || json!({"position": at(42.255, 66.485), "orientation": {"value_degrees": 0.0}, "reference_field": {"text": {"text": {"text": "C226", "position": at(42.255, 64.185)}}},
+            "value_field": {"text": {"text": {"text": "22uF", "position": at(42.255, 68.785)}}}, "datasheet_field": {"text": {"text": {"text": "~", "position": at(42.255, 66.485)}}},
+            "definition": {"items": [field("MPN", 43.255, 66.485), {"@type": format!("{BT}Pad"), "number": "1", "position": at(40.78, 66.485)}]}});
+        let place = |f: &Value, k: &str| (mm(&f[k]["text"]["text"]["position"]["x_nm"]), mm(&f[k]["text"]["text"]["position"]["y_nm"]));
+        let mut f = c226();
+        assert_eq!(apply("footprint", &mut f, &json!({"at": [241, 131], "rot": 90})), Ok(false));
+        assert_eq!((f["position"].clone(), f["orientation"]["value_degrees"].clone()), (at(241.0, 131.0), json!(90.0)));
+        // 2.3 mm from the new origin, turned with it (KiCad's +90 takes the part's up, -y, to -x), not left at (42.255, 64.185)
+        assert_eq!(place(&f, "reference_field"), (238.7, 131.0));
+        assert_eq!(place(&f, "value_field"), (243.3, 131.0));
+        assert_eq!(place(&f, "datasheet_field"), (241.0, 131.0));
+        // a field of the body too, for an update that sends the body
+        assert_eq!((mm(&f["definition"]["items"][0]["text"]["text"]["position"]["x_nm"]), mm(&f["definition"]["items"][0]["text"]["text"]["position"]["y_nm"])), (241.0, 130.0));
+        // pads are KiCad's to move (the update goes without the body)
+        assert_eq!(f["definition"]["items"][1]["position"], at(40.78, 66.485));
+        // a move alone: every field by the same step (C101 by [20, 0])
+        let mut f = json!({"position": at(18.175, 52.125), "orientation": {"value_degrees": 0.0}, "reference_field": {"text": {"text": {"text": "C101", "position": at(18.18, 50.27)}}}});
+        apply("footprint", &mut f, &json!({"at": [38.175, 52.125]})).unwrap();
+        assert_eq!(place(&f, "reference_field"), (38.18, 50.27));
+        // a turn alone, about where it is: back from 90 to 0 puts the Reference above the part again
+        let mut f = c226(); apply("footprint", &mut f, &json!({"at": [241, 131], "rot": 90})).unwrap(); apply("footprint", &mut f, &json!({"rot": 0})).unwrap();
+        assert_eq!((f["position"].clone(), place(&f, "reference_field"), place(&f, "value_field")), (at(241.0, 131.0), (241.0, 128.7), (241.0, 133.3)));
+        // a field without a place is left as it is, and a bad `at` is still an error
+        let mut f = fp("R1", "10k", 1000000, 2000000); apply("footprint", &mut f, &json!({"at": [3, 4], "rot": 0})).unwrap(); assert!(f["reference_field"]["text"]["text"].get("position").is_none());
+        assert!(apply("footprint", &mut fp("R1", "10k", 0, 0), &json!({"at": "here"})).is_err());
+    }
     #[test] fn set_changes_only_what_it_names() {
         let mut f = fp("R1", "10k", 1000000, 2000000);
         assert_eq!(apply("footprint", &mut f, &json!({"at": [3, 4.5], "rot": 90, "value": "10k 1%"})), Ok(false));
@@ -3361,6 +3622,7 @@ mod tests {
             if ty.ends_with("UpdateItems") { let mut b = self.busy.lock().unwrap(); if *b > 0 { *b -= 1; return Err("KiCad answered AS_BUSY: a task is running: DRC (token 7)".into()) } }
             if ty.ends_with("SaveDocument") { return Ok(self.save.clone()) }
             Ok(match ty.rsplit('.').next().unwrap_or("") {
+                "GetSchematicHierarchy" => json!({"top_level_sheets": [{"path":{"path":[{"value":"root"}],"path_human_readable":"/"},"children":[{"path":{"path":[{"value":"root"},{"value":"sub"}],"path_human_readable":"/sub/"}}]}]}),
                 "GetOpenDocuments" => if *self.open.lock().unwrap() { json!({"documents": [{"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}]}) } else { return Err("no handler".into()) },
                 "OpenDocument" => { *self.open.lock().unwrap() = true; json!({"document": {"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}}) }
                 "GetItems" => match msg["types"][0].as_str().unwrap_or("") {
@@ -3393,6 +3655,7 @@ mod tests {
                 "PlaceFootprintFromLibrary" => json!({"item": {"id": {"value": "fp-new-1"}, "@type": format!("{BT}FootprintInstance"), "position": msg["position"], "orientation": msg.get("orientation").cloned().unwrap_or(json!({"value_degrees": 0.0})), "layer": msg["layer"],
                     "reference_field": {"text": {"text": {"text": "REF**"}}}, "value_field": {"text": {"text": {"text": msg["lib_id"]["entry_name"]}}},
                     "definition": {"id": msg["lib_id"], "items": [{"@type": format!("{BT}Pad"), "id": {"value": "np1"}, "number": "1", "net": {"name": ""}, "position": msg["position"]}]}}}),
+                "ReloadLibrary" if msg["nickname"].as_array().is_some_and(|a| a.contains(&json!("Missing"))) => json!({"code":"LCS_NOT_FOUND"}),
                 "ReloadLibrary" if msg["scope"] == "LTS_PROJECT" && msg["nickname"].as_array().is_some_and(|a| a.contains(&json!("GlobalOnly"))) => json!({"code":"LCS_NOT_FOUND"}),
                 "ImportNetlist" => json!({"error_count": 0, "warning_count": 1, "new_footprint_count": 2, "report": "Updated 2 footprints"}),
                 "GetPageSettings" => json!({"page_size": "PS_A4", "orientation": "PO_LANDSCAPE"}),
@@ -3423,6 +3686,93 @@ mod tests {
     fn go(f: &Fake, a: Value) -> Result<Value, String> { go_on(f, "/p/b.kicad_pcb", a) }
     fn go_on(f: &Fake, path: &str, a: Value) -> Result<Value, String> { tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(run(f, path, &a)) }
 
+    /// Kestrel reports 06 and 12.4: a set or move after a change KiCad shows only once the commit ends (a swap, an add) ends the commit
+    /// first, so it reads the board as changed (an add: a zone, or here a track); after updates made in place (a zone's) it reads within the one commit.
+    #[test] fn a_move_after_a_swap_reads_the_swapped_footprint() {
+        let commits = |f: &Fake| names(f).iter().zip(f.log.lock().unwrap().iter()).filter(|(n, (_, m))| *n == "EndCommit" && m["action"] == "CMA_COMMIT").count();
+        let f = fake(None);
+        go(&f, json!({"ops": [{"set": "R1", "footprint": "A:X"}, {"move": "R1", "by": [1, 0]}]})).unwrap();
+        let n = names(&f); let swapped = n.iter().position(|x| x == "UpdateItems").unwrap();
+        assert_eq!(n[swapped + 1..swapped + 3], ["EndCommit", "GetItems"], "the swap is committed before the move reads R1 again: {n:?}");
+        assert_eq!(commits(&f), 2);
+        // footprints updated in one call that are not read again stay in one commit; one moved, then set, is read again
+        let f = fake(None); go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}, {"set": "C1", "value": "2u2"}]})).unwrap(); assert_eq!(commits(&f), 1);
+        let f = fake(None); go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}, {"set": "R1", "value": "1k"}]})).unwrap(); assert_eq!(commits(&f), 2);
+        let f = fake(None);
+        go(&f, json!({"ops": [{"add": {"track": {"from": [0, 0], "to": [10, 0], "width": 0.2, "layer": "F.Cu", "net": "GND"}}}, {"set": {"kind": "zone", "net": "+1V8"}, "name": "Z"}]})).unwrap();
+        assert_eq!(commits(&f), 2, "{:?}", names(&f));
+        let f = fake(None);
+        go(&f, json!({"ops": [{"set": {"kind": "zone", "net": "+1V8"}, "name": "Z"}, {"set": {"kind": "zone", "net": "+1V8"}, "priority": 2}]})).unwrap();
+        assert_eq!(commits(&f), 1, "{:?}", names(&f));
+        // a zone added in the call (12.4) is read by a later set only after its commit ended
+        let f = fake(None);
+        go(&f, json!({"ops": [{"add": {"zone": {"net": "GND", "layer": "B.Cu", "outline": [[0, 0], [20, 0], [20, 20]]}}}, {"set": {"kind": "zone", "net": "+1V8"}, "name": "Z"}]})).unwrap();
+        let n = names(&f); let made = n.iter().position(|x| x == "CreateItems").unwrap();
+        assert_eq!(n[made + 1..made + 3], ["EndCommit", "GetItems"], "the added zone is committed before the set reads zones: {n:?}");
+        // a flip changes the footprint in place: another footprint is read in the same commit, the flipped one after it ended
+        let f = fake(None); go(&f, json!({"ops": [{"flip": "R1"}, {"move": "R2", "by": [1, 0]}]})).unwrap(); assert_eq!(commits(&f), 1, "{:?}", names(&f));
+        let f = fake(None); go(&f, json!({"ops": [{"flip": "R1"}, {"move": "R1", "by": [1, 0]}]})).unwrap(); assert_eq!(commits(&f), 2, "{:?}", names(&f));
+    }
+    /// Kestrel report 05: a swap lines up a pad both footprints have once (not each side's first pad: a board's NPTH "" against a
+    /// library's A1), else keeps the old origin.
+    #[test] fn a_swap_anchors_on_a_pad_both_footprints_have() {
+        let fp = |nums: &[&str]| json!({"definition": {"items": nums.iter().map(|n| json!({"@type": format!("{BT}Pad"), "number": n})).collect::<Vec<_>>()}});
+        assert_eq!(swap_anchor(&fp(&["", "", "A1", "B12", "S1", "S1"]), &fp(&["A1", "B12", "S1", "S1", "", ""])).as_deref(), Some("A1"));
+        assert_eq!(swap_anchor(&fp(&["2", "1"]), &fp(&["1", "2"])).as_deref(), Some("1"));
+        assert_eq!(swap_anchor(&fp(&["1", "1", "A12", "A9"]), &fp(&["A9", "A12", "1"])).as_deref(), Some("A9"), "a pad 1 twice is no anchor; A9 before A12");
+        assert_eq!(swap_anchor(&fp(&["", "1"]), &fp(&["", "A1"])), None, "no pad in common: the old origin is kept");
+        assert_eq!(swap_anchor(&fp(&[]), &fp(&["1"])), None);
+        let mut v = vec!["B1", "A12", "A9", "10", "9", "A09x"]; v.sort_by(|a, b| natural(a, b)); assert_eq!(v, ["9", "10", "A9", "A09x", "A12", "B1"]);
+    }
+    /// KiCad's BeginCommit answering `errs` in turn, then as `Fake` does; `raw`: an agent's own kicad_ipc commit is open on the project.
+    struct Begins { base: Fake, errs: Mutex<Vec<&'static str>>, raw: bool }
+    impl Call for Begins {
+        fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> { Box::pin(async move {
+            if ty.ends_with("BeginCommit") { let e = { let mut v = self.errs.lock().unwrap(); (!v.is_empty()).then(|| v.remove(0)) }; if let Some(e) = e { self.base.log.lock().unwrap().push(("BeginCommit".into(), msg)); return Err(e.to_string()) } }
+            let mut reply = self.base.call(ty, msg.clone()).await?;
+            if ty.ends_with("OpenDocument") {
+                reply["document"]["project"]["path"] = json!(std::path::Path::new(msg["path"].as_str().unwrap()).parent().unwrap());
+            }
+            Ok(reply) }) }
+        fn raw_commit_open(&self) -> bool { self.raw }
+    }
+    /// Kestrel report 03: a BeginCommit that timed out is followed by a drop, so what KiCad opens late is not left open; a commit an earlier
+    /// edit left open under the hub's client is dropped and the commit begun again, unless another commit of the hub's could be that one.
+    #[test] fn no_commit_is_left_open_after_a_begin_commit_timed_out() {
+        const LATE: &str = "BeginCommit timed out (KiCad did not answer in 15 s; request outcome unknown if bytes reached KiCad) and a follow-up Ping failed (KiCad did not answer in 3 s); the headless KiCad process for b is still running and was marked unresponsive (not starting a duplicate server)";
+        const STALE: &str = "KiCad answered AS_BAD_REQUEST: the client backplane-1 already has a commit in progress";
+        let begins = |errs: Vec<&'static str>, raw: bool| Begins { base: fake(None), errs: Mutex::new(errs), raw };
+        let ends = |b: &Begins| -> Vec<Value> { b.base.log.lock().unwrap().iter().filter(|(t, _)| t == "EndCommit").map(|(_, m)| m.clone()).collect() };
+        let mv = json!({"ops": [{"move": "R1", "by": [1, 0]}]});
+        let rt = || tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        // timed out: the drop (no id) goes after it, and the answer says so
+        let b = begins(vec![LATE], false);
+        let e = rt().block_on(run(&b, "/p03a/b.kicad_pcb", &mv)).unwrap_err();
+        assert!(e.contains("timed out") && e.contains("was dropped (EndCommit CMA_DROP)") && e.contains("Nothing was saved"), "{e}");
+        assert_eq!(ends(&b).len(), 1); assert!(ends(&b)[0]["action"] == "CMA_DROP" && ends(&b)[0]["id"].is_null(), "{:?}", ends(&b));
+        // KiCad's own refusal opened nothing: no drop
+        let b = begins(vec!["KiCad answered AS_BAD_REQUEST: no"], false);
+        rt().block_on(run(&b, "/p03b/b.kicad_pcb", &mv)).unwrap_err(); assert!(ends(&b).is_empty());
+        // a stale commit: dropped, begun again, and the edit goes on
+        let b = begins(vec![STALE], false);
+        assert_eq!(rt().block_on(run(&b, "/p03c/b.kicad_pcb", &mv)).unwrap()["saved"], "/p03c/b.kicad_pcb");
+        assert_eq!(names(&b.base), ["GetOpenDocuments", "OpenDocument", "GetItems", "BeginCommit", "EndCommit", "BeginCommit", "UpdateItems", "EndCommit", "SaveDocument"]);
+        assert_eq!(ends(&b).iter().map(|m| m["action"].clone()).collect::<Vec<_>>(), [json!("CMA_DROP"), json!("CMA_COMMIT")]);
+        // an agent's own kicad_ipc commit, or another kicad_edit of the hub on the same editor, may be that commit: never dropped
+        let b = begins(vec![STALE], true);
+        let e = rt().block_on(run(&b, "/p03d/b.kicad_pcb", &mv)).unwrap_err();
+        assert!(e.contains("already has a commit in progress") && e.contains("was not dropped"), "{e}"); assert!(ends(&b).is_empty());
+        let other = Live::new("/p03e|pcb".into()).unwrap();
+        let recovering = Live::new("/recover|pcb".into()).unwrap();
+        assert!(recovering.reserve_cleanup());
+        assert!(Live::new("/recover|pcb".into()).is_err());
+        for errs in [vec![STALE], vec![LATE]] {
+            let b = begins(errs, false);
+            let e = rt().block_on(run(&b, "/p03e/b.kicad_pcb", &mv)).unwrap_err(); assert!(e.contains("was not dropped"), "{e}"); assert!(ends(&b).is_empty());
+        }
+        drop(other); assert!(!live_commits().lock().unwrap().contains_key("/p03e|pcb"), "a call's place is given up when it ends");
+        assert!(begin_unknown("IPC call BeginCommit timed out after 45 s") && !begin_unknown("kicad_edit timed out after 210 s before IPC call BeginCommit") && !begin_unknown(STALE));
+    }
     #[test] fn the_save_gate_and_kicads_task_gate_are_kept() {
         // the save gate's "nothing written" is not a save; a real save says what else it wrote
         let mut f = fake(None); f.save = json!({"not_saved": "KiCad says the document is not modified: nothing was written"});
@@ -3444,6 +3794,14 @@ mod tests {
         let f = fake(None); go(&f, json!({"ops": [{"find": "zone"}, {"set": {"kind": "zone", "net": "+1V8"}, "name": "Z"}, {"delete": {"kind": "track", "net": "GND"}}, {"netclass": {"name": "N", "clearance": 0.2}}, {"refill": true}]})).unwrap();
         const SENT: &[&str] = &["GetOpenDocuments", "OpenDocument", "GetItems", "BeginCommit", "UpdateItems", "DeleteItems", "EndCommit", "SetNetClasses", "GetNetClasses", "GetNetClassAssignments", "RefillZones", "SaveDocument"];
         assert!(names(&f).iter().all(|n| SENT.contains(&n.as_str())), "{:?}", names(&f));
+    }
+    #[test] fn a_selectors_sheet_must_be_there_and_matches_that_sheet_only() {
+        // Kestrel report 08: a plan's clear on one sheet ({kind: "symbol", ref: "*", sheet}) never reaches another sheet's items
+        let f = fake(None);
+        let out = go_on(&f, "/p/b.kicad_sch", json!({"ops": [{"find": {"kind": "symbol", "ref": "*", "sheet": "/"}}, {"find": {"kind": "symbol", "ref": "*"}}]})).unwrap();
+        assert_eq!((out["results"][0]["rows"].as_array().unwrap().len(), out["results"][1]["rows"].as_array().unwrap().len()), (0, 1), "{out}");
+        // a sheet that is not there is an error, not a selector that matches every row
+        let e = go_on(&fake(None), "/p/b.kicad_sch", json!({"ops": [{"delete": {"kind": "wire", "near": [0, 0, 5000], "sheet": "/Nope/"}}]})).unwrap_err(); assert!(e.contains("no sheet `/Nope/`"), "{e}");
     }
     #[test] fn what_is_set_on_a_sub_sheets_symbol_is_read_back_from_the_saved_files() {
         let sheet = |v: &str, mpn: &str| format!("(kicad_sch\n\t(lib_symbols\n\t\t(symbol \"R\")\n\t)\n\t(symbol\n\t\t(lib_id \"Device:R\")\n\t\t(property \"Value\" \"{v}\")\n\t\t(property \"MPN\" \"{mpn}\")\n\t\t(instances (path \"/a/b\" (reference \"R1\")))\n\t)\n\t(symbol\n\t\t(lib_id \"Device:R\")\n\t\t(property \"Value\" \"1k\")\n\t\t(instances (path \"/a/b\" (reference \"R2\")))\n\t)\n)");
@@ -3560,7 +3918,12 @@ mod tests {
         assert!(e.starts_with("op 2 (set): no footprint `R9`. Nothing was saved"), "{e}");
         assert_eq!(sent(&f, "EndCommit")["action"], "CMA_DROP"); assert!(!names(&f).contains(&"SaveDocument".to_string()));
         let f = fake(Some("CreateItems")); let e = go(&f, json!({"ops": [{"netclass": {"name": "USB", "clearance": 0.2}}, {"add": {"via": {"at": [1, 1], "size": 0.6, "drill": 0.3, "net": "GND"}}}]})).unwrap_err();
-        assert!(e.contains("op 2 (add): KiCad answered AS_BAD_REQUEST: no") && e.contains("already applied, not undone: netclass"), "{e}");
+        assert!(e.starts_with("op 2 (add): KiCad answered AS_BAD_REQUEST: no. Already applied, not undone: netclass (in the project's net classes). This call's item changes were dropped") && !e.contains("Nothing was saved"), "{e}");
+        // report 10: a rule is on disk at once; the answer leads with it rather than "Nothing was saved"
+        let e = go(&fake(None), json!({"ops": [{"rule": {"name": "J1 slots", "condition": "A.memberOfFootprint('J1')", "constraints": [{"type": "hole_to_hole", "min": 0}]}}, {"reload_library": "Local"}, {"set": ["R1", "R9"], "value": "1k"}]})).unwrap_err();
+        assert!(e.starts_with("op 3 (set): no footprint `R9`. Already applied, not undone: rule (written to b.kicad_dru), reload_library. This call's item changes were dropped and the document was not saved."), "{e}");
+        assert!(!e.contains("Nothing was saved"), "{e}");
+        assert_eq!(kept_outside(&[json!({"move": "R1"}), json!({"title_block": {}}), json!({"find": {}})], "/p/main.kicad_pcb"), ["title_block (in the open document)"]);
         assert!(go(&fake(None), json!({"ops": [{"paint": 1}]})).unwrap_err().starts_with("op 1: an op is one of") && go(&fake(None), json!({})).is_err());
         assert!(go(&fake(None), json!({"ops": [{"delete": {"kind": "track"}}]})).unwrap_err().contains("delete needs more than a kind"));
     }
@@ -3618,6 +3981,9 @@ mod tests {
         let out = go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}, {"find": {"kind": "footprint", "ref": "R1"}}, {"set": "R9", "value": "x"}]})).unwrap_err();
         assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "GetItems", "BeginCommit", "UpdateItems", "EndCommit", "GetItems", "SaveDocument"], "the find ended the commit and read the footprints again; the failed op had no commit to drop");
         assert!(out.contains("op 3 (set)") && out.contains("before op 2 (find) were already committed and are saved"), "{out}");
+        // report 10: a split answer names where an op outside the commit is kept, too
+        let out = go(&fake(None), json!({"ops": [{"netclass": {"name": "USB", "clearance": 0.2}}, {"move": "R1", "by": [1, 0]}, {"find": {"kind": "footprint", "ref": "R1"}}, {"set": "R9", "value": "x"}]})).unwrap_err();
+        assert!(out.contains("the later ones were dropped (already applied, not undone: netclass (in the project's net classes))."), "{out}");
         // a symbol: KiCad places it from the library in a dropped commit, and the real one keeps that placement with the asked texts
         let t = json!({"id": {"value": "probe"}, "path": {}, "position": {"x_nm": "1", "y_nm": "2"}, "lib_id": {"library_nickname": "Device", "entry_name": "R"}, "definition": {"items": [1, 2, 3]},
             "reference_field": {"visible": true, "text": {"position": {"x_nm": "5"}, "text": "R"}}, "value_field": {"visible": true, "text": {"position": {"x_nm": "6"}, "text": "R"}}});
@@ -3704,6 +4070,13 @@ mod tests {
             {"item": {"@type": "x.SchematicPin", "number": "1", "name": "A", "position": {"y_nm": "-4000000"}, "orientation": "SPO_DOWN"}, "unit": {"unit": 1}}, {"item": {"@type": "x.SchematicPin", "number": "9", "position": {}, "orientation": "SPO_UP"}, "unit": {"unit": 2}}]}});
         assert_eq!(sym_pins(&sym("SSO_0")), vec![("1".to_string(), "A".to_string(), (10.0, 16.0), (0.0, -1.0))], "the other unit's pin is not this symbol's");
         assert_eq!(sym_pins(&sym("SSO_90"))[0].2, (6.0, 20.0)); assert_eq!(sym_pins(&sym("SSO_90"))[0].3, (-1.0, 0.0));
+        // a mirror flips the library drawing before it is turned (Kestrel report 08)
+        let mirrored = |rot: &str, k: &str| { let mut s = sym(rot); s["transform"][k] = json!(true); s };
+        assert_eq!((sym_pins(&mirrored("SSO_0", "mirror_x"))[0].2, sym_pins(&mirrored("SSO_0", "mirror_x"))[0].3), ((10.0, 24.0), (0.0, 1.0)));
+        assert_eq!(sym_pins(&mirrored("SSO_90", "mirror_x"))[0].2, (14.0, 20.0)); assert_eq!(sym_pins(&mirrored("SSO_0", "mirror_y"))[0].2, (10.0, 16.0));
+        let b = build(&json!({"symbol": {"lib": "Device:Q", "ref": "Q1", "at": [1, 2], "rot": 90, "mirror": "y"}})).unwrap();
+        assert_eq!(b[0]["transform"], json!({"orientation": "SSO_90", "mirror_y": true}));
+        assert!(build(&json!({"symbol": {"lib": "Device:Q", "ref": "Q1", "at": [1, 2], "mirror": "z"}})).unwrap_err().contains("mirror"));
         // pins: {pin: net}: a short wire off each pin and the net's power symbol at its end; a net the power library lacks gets a label
         let f = fake(None); let out = go_on(&f, "/p/b.kicad_sch", json!({"ops": [{"add": [{"symbol": {"lib": "Device:D", "ref": "D7", "at": [10, 20], "footprint": "L:F", "pins": {"A": "+3V3", "2": "GND"}}}, {"wire": ["D7.1", [14, 10]]}, {"label": {"text": "X", "at": "D7.K"}}]}]})).unwrap();
         let made = sent(&f, "CreateItems"); let items = made["items"].as_array().unwrap();
@@ -3775,6 +4148,22 @@ mod tests {
         library_free(&mut clean, "drc");
         assert_eq!(clean["violations"].as_array().unwrap().len(), 1, "nothing of the board's own findings goes");
     }
+    /// Route.budget: an explicit budget wins over the default route limit (it was capped at 60 s before), clamped to 300 s (or to a
+    /// longer configured route limit) and to what the call has left; without one, the default limit.
+    #[test] fn an_explicit_route_budget_wins_over_the_default_limit() {
+        let s = std::time::Duration::from_secs;
+        assert_eq!(route_budget(Some(150.0), s(60), s(200)), s(150));
+        assert_eq!(route_budget(None, s(60), s(200)), s(60));
+        assert_eq!(route_budget(Some(10.0), s(60), s(200)), s(10));
+        assert_eq!(route_budget(Some(400.0), s(60), s(1000)), s(300));
+        assert_eq!(route_budget(Some(150.0), s(60), s(100)), s(100));
+        assert_eq!(route_budget(Some(-3.0), s(60), s(100)), s(0)); assert_eq!(route_budget(Some(f64::NAN), s(60), s(100)), s(0));
+        // a route limit configured past 300 s (BACKPLANE_KEDIT_ROUTE_TIMEOUT_SECS) is not lowered by an explicit budget
+        assert_eq!(route_budget(Some(600.0), s(900), s(1800)), s(600)); assert_eq!(route_budget(Some(1200.0), s(900), s(1800)), s(900));
+        assert_eq!(route_budget(None, s(900), s(500)), s(500));
+        // a route limit lowered below 60 s is the limit without a budget only: an explicit budget still wins, bounded by what total leaves
+        assert_eq!(route_budget(Some(150.0), s(20), s(200)), s(150)); assert_eq!(route_budget(None, s(20), s(200)), s(20));
+    }
     /// Route.budget: a long job answers with its finished copper instead of being killed whole (the 2026-11-23 run's first route call
     /// ran past the tool limit and saved nothing). A budget of 0 is out at once, deterministically: the net is named `unrouted`, the
     /// answer says `budgeted`, and nothing was created.
@@ -3785,7 +4174,7 @@ mod tests {
         assert_eq!(r["budgeted"], json!(true), "{out}");
         assert_eq!(r["unrouted"], json!(["GND"]));
         assert_eq!(r["routed"], json!([]));
-        assert!(r["note"].as_str().unwrap().contains("budget ran out"), "{}", r["note"]);
+        assert_eq!(r["budget_s"], json!(0.0)); assert!(r["note"].as_str().unwrap().contains("budget ran out"), "{}", r["note"]);
         assert!(!names(&f).iter().any(|n| n == "BeginCommit" || n == "CreateItems" || n == "SaveDocument"), "a budget cut before the first net creates nothing: {:?}", names(&f));
     }
     /// Check.kedit: a planned track's clearances answered against the board's own numbers, before anything is created.
@@ -4056,13 +4445,21 @@ mod tests {
     #[test] fn reload_only_falls_back_for_missing_implicit_project_names() {
         assert!(reload_library_msg(&json!({"scope":"both"}), true).is_err());
         let f = fake(None);
+        let err = go(&f, json!({"ops":[{"reload_library":{"nickname":"GlobalOnly","scope":"project"}}]})).unwrap_err();
+        assert!(err.contains("LCS_NOT_FOUND"), "{err}");
+        assert_eq!(names(&f).iter().filter(|t| *t == "ReloadLibrary").count(), 1);
+        for names in [json!("Missing"), json!(["Local", "Missing"])] {
+            let err = go(&fake(None), json!({"ops":[{"reload_library":names}]})).unwrap_err();
+            assert!(err.contains("LCS_NOT_FOUND") && err.contains("Missing"), "{err}");
+        }
+        let f = fake(None);
         go_on(&f, "/p/b.kicad_sch", json!({"ops":[
             {"reload_library":{"nickname":"GlobalOnly"}},
-            {"reload_library":{"nickname":"GlobalOnly","scope":"project"}},
+
             {"reload_library":["Local","GlobalOnly"]}
         ]})).unwrap();
         let scopes = f.log.lock().unwrap().iter().filter(|(t,_)| t.ends_with("ReloadLibrary")).map(|(_,m)| m["scope"].clone()).collect::<Vec<_>>();
-        assert_eq!(json!(scopes), json!(["LTS_PROJECT","LTS_GLOBAL","LTS_PROJECT","LTS_PROJECT","LTS_PROJECT","LTS_PROJECT","LTS_GLOBAL"]));
+        assert_eq!(json!(scopes), json!(["LTS_PROJECT","LTS_GLOBAL","LTS_PROJECT","LTS_PROJECT","LTS_PROJECT","LTS_GLOBAL"]));
     }
     #[test] fn reload_library_and_import_netlist_drive_ipc() {
         // reload_library alone does not save or begin a commit

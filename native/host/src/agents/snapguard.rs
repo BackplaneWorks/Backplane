@@ -391,10 +391,7 @@ impl Agents {
         let lines = design_losses(&g.top, &g.reference).await;
         let changed = if g.review { review_changes(&g.top, &g.reference).await } else { vec![] };
         if lines.is_empty() && changed.is_empty() { return }
-        let mut why = vec![];
-        if !lines.is_empty() { why.push(format!("This turn removed a large part of the design: {}.", lines.join("; "))) }
-        if !changed.is_empty() { why.push(format!("This turn was a review but changed design files: {}.", changed.iter().take(6).cloned().collect::<Vec<_>>().join(", "))) }
-        let detail = format!("{} The project as it was before this turn is snapshot {} (turn {}). Restoring makes a new commit, and this turn's state is kept as a commit too.", why.join(" "), short_of(&g.top, &g.reference).await, g.turn);
+        let detail = restore_detail(&lines, &changed, &short_of(&g.top, &g.reference).await, g.turn);
         let now = now_s(); let id = hub_id("q", now, self.seq_n());
         let pend = self.pending_ev(th, 1, "", now).await;
         self.commit_events(vec![
@@ -468,6 +465,14 @@ impl Agents {
     }
 }
 
+// A snapshot comparison sees all writers, including KiCad local history restores.
+/// Keep the loss warning and recovery option without attributing the write to a turn.
+fn restore_detail(lines: &[String], changed: &[String], snapshot: &str, turn: u64) -> String {
+    let mut why = Vec::new();
+    if !lines.is_empty() { why.push(format!("A large part of the design is missing compared with the snapshot. {}.", lines.join(", "))) }
+    if !changed.is_empty() { why.push(format!("Design files changed during the review. {}.", changed.iter().take(6).cloned().collect::<Vec<_>>().join(", "))) }
+    format!("{} The comparison cannot identify who made the changes. Check for a KiCad restore or other edits before restoring snapshot {snapshot} from before turn {turn}. Restoring makes a new commit and keeps the current state in another commit.", why.join(" "))
+}
 async fn short_of(top: &str, r: &str) -> String { crate::files::git::run_ro(top, &["rev-parse", "--short", r]).await.out.trim().to_string() }
 /// The boards and schematics a snapshot has that lost a mass of their items on disk since (or are gone).
 pub async fn design_losses(top: &str, reference: &str) -> Vec<String> {
@@ -499,6 +504,11 @@ pub async fn review_changes(top: &str, reference: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn concurrent_changes_are_not_attributed_to_the_turn() {
+        let detail = restore_detail(&["board: 86% removed".into()], &["board".into()], "abc", 7);
+        assert!(detail.contains("86% removed") && detail.contains("KiCad restore") && detail.contains("snapshot abc"));
+        assert!(!detail.contains("This turn removed") && !detail.contains("review but changed"));
+    }
     #[test] fn review_mode_starts_with_a_review_request_and_ends_with_a_change_request() {
         assert!(review_next(false, true, "review my project and make a task list"));
         assert!(review_next(true, false, "thanks, and the schematic?"), "a follow-up stays a review");

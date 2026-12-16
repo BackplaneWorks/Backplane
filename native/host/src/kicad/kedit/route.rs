@@ -250,6 +250,7 @@ mod tests {
             assert_eq!(r["routed"], json!([]));
             assert_eq!(r["would_change"][0]["ripup"], 1);
             if budget == 0 {
+                assert_eq!(r["budget_s"], json!(0.0));
                 assert_eq!(r["unrouted"], json!(["DONE"]))
             } else {
                 assert_eq!(r["failed"][0]["blockers"][0]["id"], "wall", "{r}");

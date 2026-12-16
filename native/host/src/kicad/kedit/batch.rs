@@ -330,7 +330,7 @@ fn validate_add_entry(
                 return Err("`symbol` is for a schematic (.kicad_sch); use `place_footprint` on a board".into());
             }
             if !v.is_object() {
-                return Err("symbol is {lib: \"Library:Symbol\", at: [x, y], ref?, value?, footprint?, rot?, unit?, fields?, pins?}".into());
+                return Err("symbol is {lib: \"Library:Symbol\", at: [x, y], ref?, value?, footprint?, rot?, mirror?, unit?, fields?, pins?}".into());
             }
             let lib = v["lib"].as_str().unwrap_or("");
             let Some((nick, entry)) = lib.split_once(':') else {
@@ -340,6 +340,7 @@ fn validate_add_entry(
                 return Err("symbol.lib is Library:Symbol".into());
             }
             validate_sch_point(&v["at"], "at")?;
+            sym_mirror(v)?;
             if let Some(pins) = v.get("pins") {
                 let Some(po) = pins.as_object() else {
                     return Err("pins is {pin: net name}".into());
@@ -1646,6 +1647,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("multiple op verbs"), "{e}");
+
+        // A symbol's mirror other than "x" or "y" -> caught.
+        let e = validate_ops(&[json!({"add": [{"symbol": {"lib": "Device:Q", "at": [1, 2], "mirror": "z"}}]})], false, "/p/b.kicad_sch").unwrap_err();
+        assert!(e.contains("symbol.mirror is \"x\" or \"y\", not \"z\""), "{e}");
 
         // Board-only op on schematic -> caught.
         let e = validate_ops(&[json!({"import_netlist": true})], false, "/p/b.kicad_sch").unwrap_err();

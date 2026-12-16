@@ -7,7 +7,7 @@ description: "Draw a KiCad schematic from a known circuit (parts + connections) 
 
 Capture a schematic as a **plan**: JSON that describes each functional block in whole grid units. `kicad_edit` proves the plan correct **before** KiCad is touched (netlist, ERC pin types, overlaps), sizes and places the blocks on the sheet, and draws it in one commit. Typing millimetre coordinates for 60 parts straight into `add` ops fails in predictable ways (off-grid pins, labels over parts, unreadable rotated text, missing junction dots, cramped or half-empty blocks); the plan removes those by construction and leaves you the part that needs judgement: how each block is drawn.
 
-Everything below is a `kicad_edit {path, ops}` call on the root `.kicad_sch` (`path`). The read-only ops (`pins`, `plan_check`, `audit`, `nets`, `render`) and `localsym` go in a call of their own; they never open the document in KiCad. Never write `.kicad_sch` / `.kicad_pro` / `.kicad_sym` text yourself. The full op reference is in `docs/kicad-edit.md` ("Schematic capture") and `harness_guide("kicad")`.
+Everything below is a `kicad_edit {path, ops}` call on the root `.kicad_sch` (`path`); to draw a sub-sheet, `path` is that sheet's file (`plan_apply` then draws and clears that sheet only). The read-only ops (`pins`, `plan_check`, `audit`, `nets`, `render`) and `localsym` go in a call of their own; they never open the document in KiCad. Never write `.kicad_sch` / `.kicad_pro` / `.kicad_sym` text yourself. The full op reference is in `docs/kicad-edit.md` ("Schematic capture") and `harness_guide("kicad")`.
 
 ## The loop
 

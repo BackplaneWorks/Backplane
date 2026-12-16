@@ -120,6 +120,13 @@ impl Agents {
         let path = a["path"].as_str().unwrap_or(""); let ty = kedit::full_type(a["type"].as_str().unwrap_or(""));
         let short = ty.rsplit('.').next().unwrap_or("").to_string();
         let pro = ipc::pro_of(path); let key = format!("{pro}|{thread}");
+        // Cover the gap between sending a raw BeginCommit and recording it below.
+        let _opening = if short == "BeginCommit" {
+            let sch = a["message"]["header"]["document"]["type"] == "DOCTYPE_SCHEMATIC" || path.ends_with(".kicad_sch");
+            match kedit::Live::new(format!("{pro}|{}", if sch { "sch" } else { "pcb" })) {
+                Ok(guard) => Some(guard), Err(e) => return fail(&e),
+            }
+        } else { None };
         let (ok, mut v) = self.tool_kicad_ipc_inner(thread, a).await;
         if !ok { return (ok, v) }
         // an agent's change in the person's open KiCad is saved by the hub when it lands (a commit, or an item write outside one), as
@@ -250,6 +257,7 @@ impl Agents {
             fn routed(&self, path: &str) -> String { kc::route(path) }
             fn make_dir(&self, dir: &str) { let _ = std::fs::create_dir_all(kc::route(dir)); }
             fn kicad_runtime(&self) -> (String, String) { (self.rt_root.clone(), self.rt_version.clone()) }
+            fn raw_commit_open(&self) -> bool { raw_commit_open(&crate::files::kicad::ipc::pro_of(self.path)) }
         }
         let path = a["path"].as_str().unwrap_or("");
         if !crate::plat::fs::is_abs(path) { return fail("path must be the absolute path of the board (.kicad_pcb) or schematic (.kicad_sch) to edit") }
@@ -273,15 +281,28 @@ impl Agents {
             }
             return sch_tool::offline(&self.hub, &routed, &all_ops).await
         }
+        let apply_plan = sch_tool::has_plan_apply(&a["ops"]);
+        let requested = kc::route(path);
+        let (document, sheet) = if !creating && path.ends_with(".kicad_sch") && std::path::Path::new(&requested).is_file() {
+            let target = requested.clone();
+            match tokio::task::spawn_blocking(move || sch_tool::schematic_target(&target, apply_plan)).await {
+                Ok(Ok(t)) => t, Ok(Err(e)) => return fail(&e), Err(e) => return fail(&e.to_string()),
+            }
+        } else { (requested.clone(), "/".to_string()) };
         let expanded;
-        let a = if sch_tool::has_plan_apply(&a["ops"]) {
-            let (routed, root, a2) = (kc::route(path), crate::files::kicad::ipc::runtime(&self.hub).await.root, a.clone());
-            match tokio::task::spawn_blocking(move || { let libs = sch_tool::libs_for(&routed, &root); let existing = std::fs::read(&routed).ok(); sch_tool::expand(&a2, &libs, existing.as_deref()) }).await {
+        let a = if apply_plan {
+            let (root, a2, doc) = (crate::files::kicad::ipc::runtime(&self.hub).await.root, a.clone(), document.clone());
+            match tokio::task::spawn_blocking(move || {
+                let libs = sch_tool::libs_for(&doc, &root);
+                let existing = if creating { None } else { Some(std::fs::read(&requested).map_err(|e| json!({"error": format!("Cannot read sheet {requested}: {e}")}))?) };
+                sch_tool::expand(&a2, &libs, existing.as_deref(), &sheet)
+            }).await {
                 Ok(Ok(v)) => { expanded = v; &expanded }
                 Ok(Err(e)) => return (false, e),
                 Err(e) => return fail(&e.to_string()),
             }
         } else { a };
+        let path = if !creating && path.ends_with(".kicad_sch") { document.as_str() } else { path };
         let no_ops = a["ops"].as_array().map_or(a["ops"].is_null(), |o| o.is_empty());
         // a new file is planned before anything else is asked: a path that exists, a second project in a folder or a bad setting is refused here
         if creating { if let Err(e) = self.kicad_create_plan(thread, path, &a["create"]).await { return fail(&e) } }
@@ -782,6 +803,10 @@ fn chrono_stamp() -> String {
 }
 
 /// The agents' open commits in the person's KiCad ("<project>|<thread>"): an item write inside one lands with its EndCommit.
+pub(crate) fn raw_commit_open(pro: &str) -> bool {
+    let prefix = format!("{pro}|");
+    open_commits().lock().unwrap().iter().any(|k| k.starts_with(&prefix))
+}
 fn open_commits() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     static S: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
     S.get_or_init(Default::default)
