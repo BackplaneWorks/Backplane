@@ -34,10 +34,17 @@ impl Pty {
     /// (`claude setup-token`, settings/accounts_io.rs).
     pub fn spawn_as(kind: crate::proc::Kind, cmd: &str, args: &[String], cwd: &str, cols: u16, rows: u16, env: &mut dyn FnMut(&mut Command)) -> std::io::Result<Spawned> {
         let (master, slave) = unsafe {
-            let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY); // (Darwin takes only these two flags)
-            if m >= 0 { libc::fcntl(m, libc::F_SETFD, libc::FD_CLOEXEC); }
+            // Set CLOEXEC at open: a concurrent fork between open and fcntl can leak
+            // the slave into another shell, keeping the reader alive after child exit.
+            let flags = libc::O_RDWR | libc::O_NOCTTY;
+            #[cfg(target_os = "linux")]
+            let flags = flags | libc::O_CLOEXEC;
+            let m = libc::posix_openpt(flags);
             if m < 0 { return Err(std::io::Error::last_os_error()) }
             let m = OwnedFd::from_raw_fd(m);
+            // Darwin posix_openpt accepts only O_RDWR | O_NOCTTY.
+            #[cfg(not(target_os = "linux"))]
+            if libc::fcntl(m.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) < 0 { return Err(std::io::Error::last_os_error()) }
             if libc::grantpt(m.as_raw_fd()) != 0 || libc::unlockpt(m.as_raw_fd()) != 0 { return Err(std::io::Error::last_os_error()) }
             let mut name = [0 as libc::c_char; 128];
             #[cfg(target_os = "linux")]
@@ -48,9 +55,8 @@ impl Pty {
               let p = libc::ptsname(m.as_raw_fd()); if p.is_null() { return Err(std::io::Error::last_os_error()) }
               let b = std::ffi::CStr::from_ptr(p).to_bytes_with_nul(); if b.len() > name.len() { return Err(std::io::Error::other("pty name too long")) }
               for (i, c) in b.iter().enumerate() { name[i] = *c as libc::c_char } }
-            let s = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+            let s = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
             if s < 0 { return Err(std::io::Error::last_os_error()) }
-            libc::fcntl(s, libc::F_SETFD, libc::FD_CLOEXEC);
             let ws = winsize(cols, rows);
             libc::ioctl(m.as_raw_fd(), libc::TIOCSWINSZ, &ws);
             (File::from(m), File::from_raw_fd(s))
