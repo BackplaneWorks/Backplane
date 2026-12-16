@@ -642,7 +642,8 @@ impl Render for BrowserTools {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Downloads, Phase, Transfer, step_label};
+    use serde_json::json;
     fn file(id: &str, phase: Phase) -> Transfer {
         Transfer {
             key: id.into(),
