@@ -1,5 +1,8 @@
 //! Setup's checks (`onboard.check`): what is installed, whether it runs, who is signed in. The answer is the info `onboard.checks`, which the pure step list
 //! in `present/onboard.rs` reads, kept in the setting `onboard.checks`. `onboard.uber` makes the uberbot.
+//! Agents are found where a terminal finds them (`agents::proc::search_dirs`: the hub's PATH, the login shell's, the usual install folders), so
+//! one installed before Backplane shows as it is with nothing typed: its version, and its sign-in from its own status command (Claude, Codex,
+//! Antigravity) or its sign-in store (`store_file`: Grok, Muse, OpenCode, Pi).
 //! `onboard.view` and `onboard.act` are the phones' way in (data/1 has no presenter): phones have no setup, so the view is always empty and act
 //! only carries out the 0.14 import card's buttons.
 //! A check only reads: `--version`, `auth status`, `login status`. Nothing here signs in or installs.
@@ -153,6 +156,38 @@ async fn freecad(hub: &Arc<Hub>, typed: &str) -> Value {
     }
 }
 
+/// Where a CLI that has no status command keeps its sign-ins: Grok, Muse, OpenCode and Pi each write one JSON file under the person's folder
+/// (measured Dec 2026: grok 1.0, muse 1.5, opencode 1.x, pi 1.9). None for a CLI with no such file (Oh My Pi keeps a database).
+/// `env`: the hub's environment, for the folders a variable moves.
+pub fn store_file(id: &str, home: &Path, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let or = |var: &str, under: &str| env(var).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(under));
+    Some(match id {
+        "grok" => home.join(".grok").join("auth.json"),
+        "muse" => or("XDG_CONFIG_HOME", ".config").join("muse").join("auth.json"),
+        "opencode" => or("XDG_DATA_HOME", ".local/share").join("opencode").join("auth.json"),
+        "pi" => or("PI_CODING_AGENT_DIR", ".pi/agent").join("auth.json"),
+        _ => return None,
+    })
+}
+/// Whether a sign-in store's text holds a sign-in: a JSON object with an entry that is itself a filled object. Each CLI keys its entries by
+/// provider or issuer; Muse nests them under `providers`. Only this yes or no leaves here: no name, no token.
+pub fn store_signed(text: &str) -> bool {
+    let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let filled = |o: &Value| o.as_object().is_some_and(|m| m.values().any(|e| e.as_object().is_some_and(|e| !e.is_empty())));
+    if v["providers"].is_object() { filled(&v["providers"]) } else { filled(&v) }
+}
+/// The sign-in of a CLI with a store: "yes" when its store holds one, else "unknown" (never "no": a key in the environment signs these in
+/// with no file). Stand-in agents (`BACKPLANE_AGENTS`) are never judged by the person's own folder.
+fn store_says(cli: &crate::agents::proc::Cli, id: &str) -> &'static str {
+    if cli.test_mode() { return "unknown" }
+    let home = PathBuf::from(crate::plat::dirs::home_or_empty());
+    if home.as_os_str().is_empty() { return "unknown" }
+    let Some(file) = store_file(id, &home, &|k| std::env::var(k).ok()) else { return "unknown" };
+    // a store is a few KB: a huge file is not one
+    let small = std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= 1 << 20);
+    if small && std::fs::read_to_string(&file).is_ok_and(|t| store_signed(&t)) { "yes" } else { "unknown" }
+}
+
 async fn agents(cli: &crate::agents::proc::Cli) -> Value {
     let child_path = cli.child_path();
     let cp = child_path.as_deref();
@@ -165,7 +200,7 @@ async fn agents(cli: &crate::agents::proc::Cli) -> Value {
                 "claude" => run_with_path(Kind::Agent, p, &["auth", "status"], cp, TIMEOUT).await.map_or(("unknown", String::new()), |r| claude_signed(r.0, &r.1)),
                 "codex" => (run_with_path(Kind::Agent, p, &["login", "status"], cp, TIMEOUT).await.map_or("unknown", |r| codex_signed(r.0, &r.1, &r.2)), String::new()),
                 "agy" => (probe_agy_signed(p, cp, TIMEOUT).await, String::new()),
-                _ => ("unknown", String::new()),
+                id => (store_says(cli, id), String::new()),
             }
         };
         let (v_res, (signed, who)) = tokio::join!(v_fut, s_fut);
@@ -397,9 +432,10 @@ impl OnboardRpc {
         snap["onboard"] = json!({"provider": provider, "connected": false, "profile": pid});
         snap
     }
-    /// The uberbot for a home with no bots: Bub, or a name that is free.
+    /// The uberbot for a home with no bots, made where nobody was asked for a name (a home move with none yet): the neutral default, or the
+    /// next one that is free. The person renames it in its Settings tab.
     async fn uber(hub: &Arc<Hub>, who: &Caller) {
-        for name in ["Bub", "Bub2", "Bub3"] { if Self::inner(hub, who, "bots.create", json!({"name": name, "uber": true})).await["ok"] == true { break } }
+        for name in crate::present::onboard_uber::default_names().take(3) { if Self::inner(hub, who, "bots.create", json!({"name": name, "uber": true})).await["ok"] == true { break } }
     }
     /// `onboard.view` for Web desktop clients (`p["web"] == true`): returns the same hub-driven `tour` as GPUI,
     /// plus `resume` when setup was skipped for now so Web can show a Finish setup banner.
@@ -521,6 +557,42 @@ mod tests {
     #[test] fn gits_version_and_the_minimum() {
         assert_eq!(git_version("git version 2.43.0\n"), "2.43.0"); assert_eq!(git_version("git version 2.56.1.windows.1"), "2.56.1"); assert_eq!(git_version("git version 2.39.5 (Apple Git-154)"), "2.39.5");
         assert!(git_new_enough("2.43.0") && git_new_enough("3.0") && !git_new_enough("2.30.9") && !git_new_enough(""));
+    }
+    /// A CLI with no status command is signed in when its own store holds a sign-in; an empty or broken store, or none, says nothing.
+    #[test] fn a_sign_in_store_says_yes_only_when_it_holds_a_sign_in() {
+        // the four shapes on disk (Dec 2026): keyed by issuer (grok), nested under providers (muse), keyed by provider (opencode, pi)
+        assert!(store_signed(r#"{"https://auth.example.com::0000":{"key":"k","auth_mode":"oauth","email":"person@example.com"}}"#));
+        assert!(store_signed(r#"{"schema_version":1,"providers":{"meta":{"access":"a"}}}"#));
+        assert!(store_signed(r#"{"openai":{"type":"oauth","access":"a","refresh":"r","expires":1},"xai":{"type":"api","key":"k"}}"#));
+        assert!(store_signed(r#"{"inference-net":{"type":"api_key","key":"k"}}"#));
+        for none in ["", "{}", "[]", "null", "not json", r#"{"schema_version":1,"providers":{}}"#, r#"{"schema_version":1}"#, r#"{"openai":{}}"#, r#"{"version":"2"}"#] { assert!(!store_signed(none), "{none:?}"); }
+        // where each store is, and the variables that move it
+        let home = Path::new("/home/user");
+        let none = |_: &str| None;
+        assert_eq!(store_file("grok", home, &none), Some("/home/user/.grok/auth.json".into()));
+        assert_eq!(store_file("muse", home, &none), Some("/home/user/.config/muse/auth.json".into()));
+        assert_eq!(store_file("opencode", home, &none), Some("/home/user/.local/share/opencode/auth.json".into()));
+        assert_eq!(store_file("pi", home, &none), Some("/home/user/.pi/agent/auth.json".into()));
+        let moved = |k: &str| match k { "XDG_CONFIG_HOME" => Some("/c".to_string()), "XDG_DATA_HOME" => Some("/d".to_string()), "PI_CODING_AGENT_DIR" => Some("/p".to_string()), _ => None };
+        assert_eq!((store_file("muse", home, &moved), store_file("opencode", home, &moved), store_file("pi", home, &moved)), (Some("/c/muse/auth.json".into()), Some("/d/opencode/auth.json".into()), Some("/p/auth.json".into())));
+        let blank = |_: &str| Some(String::new());
+        assert_eq!(store_file("opencode", home, &blank), Some("/home/user/.local/share/opencode/auth.json".into()), "an empty variable is no folder");
+        for id in ["claude", "codex", "agy", "omp", ""] { assert_eq!(store_file(id, home, &none), None, "{id}: asked, or no store") }
+        // stand-in agents are never judged by the person's own folder
+        let d = crate::plat::tmp::dir("onboard-store");
+        for id in ["grok", "muse", "opencode", "pi"] { assert_eq!(store_says(&crate::agents::proc::Cli::standin(&d), id), "unknown"); }
+    }
+    /// What setup finds on this very computer, with the person's own folder and sign-ins (nothing is changed, no turn runs): run by hand,
+    /// `cargo-q test --offline real_home_agents -- --ignored --nocapture`, to see what a first launch here would show. Accounts are not printed.
+    #[tokio::test(flavor = "multi_thread")] #[ignore] async fn real_home_agents_as_setup_finds_them() {
+        let cli = crate::agents::proc::Cli::from_env();
+        let found = agents(&cli).await;
+        for a in crate::present::onboard::AGENTS {
+            let v = &found[a.id];
+            let path = v["path"].as_str().unwrap_or("");
+            println!("{:<12} {:<9} signed={:<8} who={} version={} support={}", a.name, if path.is_empty() { "missing" } else { "found" }, v["signed"].as_str().unwrap_or("-"),
+                if v["who"].as_str().unwrap_or("").is_empty() { "-" } else { "(an account)" }, v["version"].as_str().unwrap_or("-"), v["support"]["state"].as_str().unwrap_or("-"));
+        }
     }
     #[test] fn resolve_git_check_distinguishes_not_installed_from_transient_error() {
         use crate::files::git::GitProbe;

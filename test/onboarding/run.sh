@@ -106,6 +106,16 @@ sleep 3; shot 90-finished
 s=$(setting onboard.skipped); case ",$s," in *,setup,*) ok "unfinished steps were recorded as skipped: $s";; *) bad "skipped list: $s";; esac
 [ "$(setting alwayson.choice)" = here ] && ok "Finish took Stay on this computer by default" || bad "alwayson.choice is '$(setting alwayson.choice)'"
 [ "$(setting onboard.done)" = 1 ] && ok "Start building finished setup in one press" || bad "onboard.done is '$(setting onboard.done)'"
+# the assistant nobody named: the neutral default, never a name of ours
+bots() { log | python3 -c "
+import sys,json
+n={}
+for l in sys.stdin:
+    try: e=json.loads(l)
+    except Exception: continue
+    if e.get('\$')=='BotSet': n[e.get('id')]=e.get('name','')
+print(' '.join(n.values()))"; }
+wait_for '[ -n "$(bots)" ]' 20; [ "$(bots)" = Assistant ] && ok "an assistant left unnamed is named Assistant" || bad "the bots after setup: '$(bots)'"
 
 # 3. a later launch stays out of the way, and Settings runs it again
 kill "$client"; wait "$client" 2>/dev/null; client=; launch "$R/agents"; sleep 8; shot 91-second-launch

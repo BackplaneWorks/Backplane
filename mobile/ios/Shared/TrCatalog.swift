@@ -6441,6 +6441,16 @@ gpui.browser.teach	Teach robot	ロボットに教える	Enseñar al robot
 gpui.browser.type	Type	入力	Escribir
 gpui.browser.wait	Wait for	表示を待つ	Esperar
 gpui.browser.waittext	Wait for text	テキストを待つ	Esperar texto
+onboard.agents.label	Coding agents	コーディングエージェント	Agentes de programación
+onboard.agents.found.ready	Found on this computer. A tick marks an agent that is ready for tasks.	このコンピューターで見つかりました。チェックの付いたエージェントはタスクを実行できます。	Encontrados en este equipo. Una marca indica un agente listo para tareas.
+onboard.agents.found.todo	Found on this computer. None is ready yet: finish one below.	このコンピューターで見つかりました。まだ準備できたものはありません。下のいずれかを完了してください。	Encontrados en este equipo. Ninguno está listo todavía: completa uno abajo.
+onboard.agents.install.another	Install another	別のものをインストール	Instalar otro
+onboard.assistant.label	Your assistant	あなたのアシスタント	Tu asistente
+onboard.assistant.role	Often the main way to use Backplane. Talk to it directly to create and coordinate threads across your projects. Its persistent memory keeps your projects, preferences, and context over time.	多くの場合、Backplane を使うときの中心になります。直接話しかけて、プロジェクトをまたいでスレッドを作成・調整できます。永続的なメモリが、プロジェクト、好み、コンテキストを長く覚えています。	Suele ser la forma principal de usar Backplane. Háblale directamente para crear y coordinar hilos en todos tus proyectos. Su memoria persistente conserva tus proyectos, preferencias y contexto a lo largo del tiempo.
+onboard.assistant.name.blank	Left blank, it is named Assistant.	空欄のままにすると、名前は Assistant になります。	Si lo dejas en blanco, se llamará Assistant.
+onboard.assistant.name.hint	Name your assistant	アシスタントに名前を付ける	Ponle nombre a tu asistente
+onboard.assistant.what	What it does	できること	Qué hace
+onboard.guide.assistant.desc	Talk to it to start and coordinate threads across projects. It remembers your work.	話しかけて、プロジェクトをまたいでスレッドを開始・調整できます。作業内容を覚えています。	Háblale para iniciar y coordinar hilos entre proyectos. Recuerda tu trabajo.
 gpui.startup.title	Starting Backplane…	Backplane を起動しています…	Iniciando Backplane…
 gpui.startup.workspace	Loading projects and conversations…	プロジェクトと会話を読み込んでいます…	Cargando proyectos y conversaciones…
 gpui.startup.bots	Loading bots and rooms…	ボットとルームを読み込んでいます…	Cargando bots y salas…

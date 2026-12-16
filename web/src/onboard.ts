@@ -69,6 +69,10 @@ export interface OnboardRow {
   label: string;
   note?: string;
   tone?: string;
+  /** One of a list where some are ready and some are not (setup's agents): "done" draws a tick before the label, "todo" an empty box. */
+  mark?: string;
+  /** Cat picker: the name an empty name box gets when the bot is made. */
+  blank?: string;
   progress?: number;
   buttons?: OnboardButton[];
   fields?: OnboardField[];
@@ -200,6 +204,9 @@ export function _keepOnboardI18nKeys(): string[] {
     t("onboard.empty.pick.title"), t("onboard.empty.pick.sub"),
     t("onboard.starter.blinky"), t("onboard.starter.review"), t("onboard.starter.enclosure"),
     t("onboard.starter.bot.help"), t("onboard.starter.bot.remind"), t("onboard.starter.bot.new"),
+    t("onboard.agents.label"), t("onboard.agents.found.ready"), t("onboard.agents.found.todo"), t("onboard.agents.install.another"),
+    t("onboard.assistant.label"), t("onboard.assistant.role"), t("onboard.assistant.name.blank"),
+    t("onboard.assistant.name.hint"), t("onboard.assistant.what"), t("onboard.guide.assistant.desc"),
   ];
 }
 
@@ -311,6 +318,11 @@ function makeErrorBanner(title: string, detail: string): HTMLElement {
   return box;
 }
 
+/** Whether coming back to the page asks the hub for its checks again: only on the step that shows them. */
+export function recheckOnReturn(tour: OnboardTour | null): boolean {
+  return !!tour && tour.id === "setup";
+}
+
 function renderCatRow(r: OnboardRow, cb: OnboardCallbacks): HTMLElement {
   const act = r.act || "ob-uber";
   const presets = r.presets?.length
@@ -341,7 +353,9 @@ function renderCatRow(r: OnboardRow, cb: OnboardCallbacks): HTMLElement {
     const inp = el("input", "bp-input bp-ob-input");
     inp.type = "text";
     inp.setAttribute("data-field", nameField.name);
+    // an empty box is named by the hub when the bot is made (`blank`): the hint says the name it would get
     inp.placeholder = trs(nameField.hint || "Name");
+    if (r.blank) inp.setAttribute("data-blank", r.blank);
     inp.value = nameField.value ?? "";
     inp.autocomplete = "off";
     inp.addEventListener("input", () => cb.onFieldChange(nameField.name, inp.value));
@@ -434,7 +448,18 @@ function renderStandardRow(
 ): HTMLElement {
   const rowEl = el("div", `bp-ob-row${r.tone === "warn" ? " is-warn" : ""}`);
   const textCol = el("div", "bp-ob-row-text");
-  textCol.append(el("div", "bp-ob-row-label", trs(r.label)));
+  if (r.mark === "done" || r.mark === "todo") {
+    // ready or not, before the name: the same tick and empty box as the desktop's
+    rowEl.classList.add("has-mark");
+    rowEl.setAttribute("data-mark", r.mark);
+    const line = el("div", "bp-ob-row-labelline");
+    const mark = el("span", `bp-ob-rowmark is-${r.mark}`, r.mark === "done" ? "✓" : "");
+    mark.setAttribute("aria-hidden", "true");
+    line.append(mark, el("div", "bp-ob-row-label", trs(r.label)));
+    textCol.append(line);
+  } else {
+    textCol.append(el("div", "bp-ob-row-label", trs(r.label)));
+  }
   if (r.note) textCol.append(el("div", "bp-ob-row-note", trs(r.note)));
   if (typeof r.progress === "number" && Number.isFinite(r.progress)) {
     const bar = el("div", "bp-ob-progress");
@@ -462,7 +487,8 @@ function renderStandardRow(
       inp.addEventListener("keydown", (ev) => {
         if (ev.key !== "Enter") return;
         ev.preventDefault();
-        if ((f.name === "obproject" || f.name === "obfirst") && tourId === "start") {
+        // the last step's own boxes launch (the assistant's name too, while it is not inside the cat control, whose Enter is its own)
+        if ((f.name === "obproject" || f.name === "obfirst" || f.name === "obubername") && tourId === "start") {
           cb.onAction("ob-finish", "");
         } else if (r.buttons?.[0]) {
           triggerBtn(r.buttons[0].action, r.buttons[0].value);
@@ -902,6 +928,10 @@ export class OnboardOverlay {
     document.body.append(this.host);
     this.keyHandler = (ev: KeyboardEvent) => this.onKeyDown(ev);
     window.addEventListener("keydown", this.keyHandler);
+    // back in this tab while setup shows its agents: one installed or signed in somewhere else (a terminal, another tab) is found now
+    window.addEventListener("focus", () => {
+      if (recheckOnReturn(this.tour)) void this.rpc("onboard.check", {}).catch(() => {});
+    });
   }
 
   public isOpen(): boolean {
@@ -977,7 +1007,11 @@ export class OnboardOverlay {
     this.host.classList.remove("bp-hidden");
     renderOnboardTour(this.host, tour, {
       onAction: (action, value) => { void this.act(action, value); },
-      onFieldChange: (name, text) => { this.drafts[`@f.${name}`] = text; },
+      onFieldChange: (name, text) => {
+        this.drafts[`@f.${name}`] = text;
+        // a new name: what the last one was refused for is no longer kept
+        if (name === "obubername") delete this.drafts["@ob.uber.err"];
+      },
       onOpenAccounts: () => {
         this.close();
         this.onOpenAccounts();

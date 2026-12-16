@@ -108,15 +108,6 @@ pub fn rows(f: &Facts, session: &Value, _c: &Client) -> Vec<Value> {
     v
 }
 
-/// Short human label for where the assistant runs (for Step 3's compact summary row).
-pub fn summary_place(f: &Facts, session: &Value) -> &'static str {
-    match picked(f, session) {
-        "boat" => "Cloud VM",
-        "machine" => "Another machine",
-        _ => "This computer",
-    }
-}
-
 /// Done once a choice is saved. Stay on this computer is preselected (D2) and Next saves it, so the step is one press; but a step the person
 /// has not reached is not marked done (a new install showed it ticked and counted in "1 of 5 done" before it was ever seen).
 pub fn done(f: &Facts) -> bool { !chosen(f).is_empty() }

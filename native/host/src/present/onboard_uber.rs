@@ -13,8 +13,22 @@ use super::onboard::{draft, Ask, Facts, Step};
 use crate::bots::cat;
 use serde_json::{json, Value};
 
-/// The name the field starts with on a home with no uberbot.
-pub const DEFAULT_NAME: &str = "Bub";
+/// The name an uberbot gets when the person gave none. The name box starts empty on a home with no uberbot (its hint asks for a name): the
+/// person names their own, and only a box left blank, or a skip, falls back to this. A bot already made keeps the name it has.
+pub const DEFAULT_NAME: &str = "Assistant";
+/// The name box's hint, while it is empty.
+pub const NAME_HINT: &str = "Name your assistant";
+/// What the assistant is, said where it is named: often the main way in, it starts and coordinates threads, and it remembers.
+pub const ROLE: &str = "Often the main way to use Backplane. Talk to it directly to create and coordinate threads across your projects. Its persistent memory keeps your projects, preferences, and context over time.";
+/// What an empty name box means, said beside it on a home with no uberbot yet.
+pub const NAME_BLANK: &str = "Left blank, it is named Assistant.";
+
+/// The default name, then the next ones to try when a bot already has it: Assistant, Assistant2, Assistant3...
+pub fn default_names() -> impl Iterator<Item = String> { (1u32..).map(|n| if n == 1 { DEFAULT_NAME.to_string() } else { format!("{DEFAULT_NAME}{n}") }) }
+/// The default name that no bot of this home has.
+pub fn free_default(f: &Facts) -> String {
+    default_names().find(|n| !f.st.bots_nav.values().any(|b| b.name.eq_ignore_ascii_case(n))).unwrap_or_else(|| DEFAULT_NAME.to_string())
+}
 
 /// The cat control. `field`/`name`: the name box and its text; `look`: a picked look, None for the name's; `color` "#rrggbb" or "";
 /// `act`: the action its presses send, with values `color\u{1f}#rrggbb` (or empty: the coat's own), `custom`, `shuffle`, `auto`, `go`;
@@ -38,10 +52,15 @@ fn uber<'a>(f: &'a Facts) -> Option<(&'a str, &'a crate::state::BotNav)> {
     let u = f.st.settings.get("uber.bot").map(String::as_str).unwrap_or("");
     f.st.bots_nav.get_key_value(u).map(|(k, b)| (k.as_str(), b))
 }
-/// What the step shows: the name, the look (None: the name's), the colour.
+/// The name box's text: what was typed in this view, else the uberbot's own name, else nothing (the hint shows).
+pub fn typed(f: &Facts, session: &Value) -> String {
+    if session["drafts"]["@f.obubername"].is_string() { draft(session, "@f.obubername").to_string() } else { uber(f).map_or(String::new(), |(_, b)| b.name.clone()) }
+}
+/// What the step shows: the name, the look (None: the name's), the colour. The name is the one typed; a box left blank is the uberbot's own
+/// name when there is one (a rename to nothing is no rename), else empty: the caller that makes the bot then takes `free_default`.
 pub fn shown(f: &Facts, session: &Value) -> (String, Option<u64>, String) {
     let u = uber(f);
-    let name = if session["drafts"]["@f.obubername"].is_string() { draft(session, "@f.obubername").to_string() } else { u.map_or(DEFAULT_NAME.to_string(), |(_, b)| b.name.clone()) };
+    let name = { let t = typed(f, session); if t.trim().is_empty() { u.map_or(String::new(), |(_, b)| b.name.clone()) } else { t } };
     let look = match draft(session, "@ob.uber.look") { "auto" => None, "" => u.filter(|(_, b)| !b.auto).map(|(_, b)| b.look), n => n.parse().ok() };
     let color = match draft(session, "@ob.uber.color") { "none" => String::new(), "" => u.map_or(String::new(), |(_, b)| b.color.clone()), c => c.to_string() };
     (name.trim().to_string(), look, color)
@@ -49,20 +68,22 @@ pub fn shown(f: &Facts, session: &Value) -> (String, Option<u64>, String) {
 
 /// The cat row for setup's inline assistant customization (and Bot-Only start step).
 pub fn row_of(f: &Facts, session: &Value) -> Value {
-    let (name, look, color) = shown(f, session);
+    let (_, look, color) = shown(f, session);
     let u = uber(f);
     let spawn = if draft(session, "@ob.uber.made") == "1" { u.map_or(String::new(), |(id, b)| format!("{id}:{}:{}:{}", b.name, b.look, b.color)) } else { String::new() };
     let spawn = spawn.as_str();
-    let typed = if session["drafts"]["@f.obubername"].is_string() { draft(session, "@f.obubername").to_string() } else { name.clone() };
-    let mut r = cat_row("obubername", "obubercustom", &typed, draft(session, "@f.obubercustom"), look, &color, "ob-uber", Some(if u.is_some() { "Save" } else { "Say hello" }), spawn);
+    let mut r = cat_row("obubername", "obubercustom", &typed(f, session), draft(session, "@f.obubercustom"), look, &color, "ob-uber", Some(if u.is_some() { "Save" } else { "Say hello" }), spawn);
+    r["fields"][0]["hint"] = json!(NAME_HINT);
+    // the name an empty box gets: its cat is the one drawn meanwhile
+    if u.is_none() { r["blank"] = json!(free_default(f)); }
     let err = draft(session, "@ob.uber.err");
     if !err.is_empty() { r["note"] = json!(err); r["tone"] = json!("warn"); }
     else if u.is_some() && spawn.is_empty() { r["note"] = json!("Your assistant is ready. Change its name or colour and press Save."); }
     r
 }
 
-/// Ensures an assistant exists when finishing setup, applying any customized name/look/colour in one go.
-/// Returns Err(patch) if the user typed an invalid custom name.
+/// Ensures an assistant exists when finishing setup, applying any customized name/look/colour in one go: the name typed, or
+/// `free_default` for a box left blank. Returns Err(patch) if the name typed cannot be a bot's: the step stays, and says why at the box.
 pub fn ensure_on_finish(f: &Facts, session: &Value, ask: &mut Ask) -> Result<(), Value> {
     let (name, look, color) = shown(f, session);
     let u = uber(f);
@@ -71,9 +92,9 @@ pub fn ensure_on_finish(f: &Facts, session: &Value, ask: &mut Ask) -> Result<(),
         || !draft(session, "@ob.uber.color").is_empty();
     match u {
         None => {
-            let final_name = if name.is_empty() { DEFAULT_NAME.to_string() } else { name };
+            let final_name = if name.is_empty() { free_default(f) } else { name };
             if let Some(e) = name_problem(f, &final_name, None) {
-                return Err(json!({"drafts": {"@ob.uber.err": e, "@ob.extra.uber": "1"}}));
+                return Err(json!({"drafts": {"@ob.uber.err": e}}));
             }
             let mut p = json!({"name": final_name, "uber": true, "color": color});
             if let Some(l) = look { p["look"] = json!(l); }
@@ -82,7 +103,7 @@ pub fn ensure_on_finish(f: &Facts, session: &Value, ask: &mut Ask) -> Result<(),
         }
         Some((id, b)) if edited => {
             if let Some(e) = name_problem(f, &name, Some(id)) {
-                return Err(json!({"drafts": {"@ob.uber.err": e, "@ob.extra.uber": "1"}}));
+                return Err(json!({"drafts": {"@ob.uber.err": e}}));
             }
             if b.name != name || b.color != color || (look.is_some() && (b.auto || Some(b.look) != look)) || (look.is_none() && !b.auto) {
                 let mut p = json!({"bot": id, "name": name, "color": color});
@@ -109,6 +130,8 @@ pub fn next_label(f: &Facts) -> Option<&'static str> { uber(f).is_none().then_so
 fn go(f: &Facts, session: &Value, ask: &mut Ask) -> Result<Value, Value> {
     let (name, look, color) = shown(f, session);
     let u = uber(f);
+    // Say hello with the box left blank: the neutral default
+    let name = if name.is_empty() && u.is_none() { free_default(f) } else { name };
     if let Some(e) = name_problem(f, &name, u.map(|(id, _)| id)) { return Err(json!({"drafts": {"@ob.uber.err": e}})) }
     match u {
         None => {
@@ -142,7 +165,7 @@ pub fn act(f: &Facts, session: &Value, value: &str, ask: &mut Ask) -> Option<Val
             Some(c) => json!({"drafts": {"@ob.uber.color": cat::color_hex(c), "@ob.uber.err": ""}}),
             None => json!({"drafts": {"@ob.uber.err": "Type a colour like #6fb3f2."}}),
         },
-        ("shuffle", _) => json!({"drafts": {"@ob.uber.look": cat::shuffled(look.unwrap_or_else(|| cat::look_of(&name))).to_string(), "@ob.uber.err": ""}}),
+        ("shuffle", _) => json!({"drafts": {"@ob.uber.look": cat::shuffled(look.unwrap_or_else(|| cat::look_of(if name.is_empty() { DEFAULT_NAME } else { &name }))).to_string(), "@ob.uber.err": ""}}),
         ("auto", _) => json!({"drafts": {"@ob.uber.look": "auto", "@ob.uber.err": ""}}),
         ("go", _) => match go(f, session, ask) { Ok(p) | Err(p) => p },
         _ => return None,

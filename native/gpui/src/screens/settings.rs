@@ -34,7 +34,7 @@ pub fn parse(settings: &Value) -> Vec<Row> {
         fields: r["fields"].as_array().into_iter().flatten().map(|f| { let vault = f["vault"].as_bool().unwrap_or(false); Field { name: string(f, "name"), hint: string(f, "hint"), secret: f["secret"].as_bool().unwrap_or(false), value: if vault { String::new() } else { string(f, "value") }, vault } }).collect(),
         qr: r["qr"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect(),
         qrnote: string(r, "qrnote"), local: r["local"].as_bool().unwrap_or(false), tone: string(r, "tone"),
-        kind: string(r, "kind"), raw: if r["kind"].is_string() || r["in"] == true || r["progress"].is_number() || r["sublink"].is_object() || r["adv"] == true || r["changed"] == true || r["intro"] == true || r["step"].is_string() || r["head"] == true || r["sub"] == true
+        kind: string(r, "kind"), raw: if r["kind"].is_string() || r["in"] == true || r["progress"].is_number() || r["sublink"].is_object() || r["adv"] == true || r["changed"] == true || r["intro"] == true || r["step"].is_string() || r["mark"].is_string() || r["head"] == true || r["sub"] == true
             || r["provider"].is_string() || r["vmId"].is_string() || r["readiness"].is_object() || r["select"].is_object()
             || r["fields"].as_array().map_or(false, |f| f.iter().any(|f| f["w"].is_u64())) { r.clone() } else { Value::Null },
     }).collect();
@@ -715,6 +715,8 @@ pub fn device_section(page: &str, rows: &[Row]) -> Vec<Row> {
 /// Whether a row is marked rarely needed (the hub's `adv`, or this device's fixed keys): drawn under the page's Advanced fold.
 pub fn is_adv(r: &Row) -> bool { r.raw["adv"] == true }
 /// A section heading (a label and nothing else, or a paragraph that opens a group: the hub's `intro`), not a setting: the Advanced fold counts the settings only.
+/// Whether a row has the box before its label: a step of a set-up list (`step`) or one of a list of ready and not ready (`mark`).
+pub fn marked(raw: &Value) -> bool { raw["step"].is_string() || raw["mark"].is_string() }
 pub fn is_heading(r: &Row) -> bool { r.raw["intro"] == true || r.raw["head"] == true || r.raw["step"].is_null() && r.kind.is_empty() && r.note.is_empty() && r.buttons.is_empty() && r.fields.is_empty() && r.qr.is_empty() && r.raw["slider"].is_null() }
 /// Whether a page's Advanced fold is drawn open: it was opened, or a search is typed that one of its folded rows matches.
 pub fn adv_open(rows: &[Row], q: &str, opened: bool) -> bool {
@@ -1243,11 +1245,13 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     if !r.label.is_empty() {
         let label = words(cx, light, div().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::MEDIUM).text_color(c("text")), trs(&r.label));
         // a step of a set-up list (the hub's `step`): a tick in a filled box when done, an empty box when still to do, before its label
-        let label = match r.raw["step"].as_str() {
-            Some(st) => { let done = st == "done";
+        // the same box for a row that is one of a list where some are ready and some are not (the hub's `mark`: setup's agents): a tick for
+        // one that is ready, an empty box for one that is not. Its label keeps its colour: a ready one is what the person came to see.
+        let label = match r.raw["step"].as_str().map(|st| (st, true)).or_else(|| r.raw["mark"].as_str().map(|st| (st, false))) {
+            Some((st, quiet)) => { let done = st == "done";
                 let failed = matches!(r.raw["phase"].as_str(), Some("failed" | "refused"));
                 let mark = div().flex_none().size(crate::scale::tpx(14.)).mt(px(2.)).flex().items_center().justify_center().border_1().border_color(c(if done { "ok" } else if failed { "bad" } else { "rule" })).when(done, |d| d.child(crate::art::icon("check", 10., c("ok"))));
-                div().flex().items_start().gap_2().child(mark).child(label.min_w_0().when(done, |d| d.text_color(c("dim")))) }
+                div().flex().items_start().gap_2().child(mark).child(label.min_w_0().when(done && quiet, |d| d.text_color(c("dim")))) }
             None => label,
         };
         // changed from what a fresh install has: a mark after the label on its line, and Reset when the row says what puts it back (the label stays where it is)
@@ -1291,7 +1295,7 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     }
     let note_text = r.note.lines().filter(|line| !(readiness.is_object() && (line.starts_with("Moves to ") || line.starts_with("Stays on "))) && !r.raw["deviceCode"].as_str().is_some_and(|code| !code.is_empty() && line.contains(code))).collect::<Vec<_>>().join("\n");
     if !note_text.is_empty() {
-        let note = words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(match r.tone.as_str() { "warn" => "warn", "bad" => "bad", "ok" => "ok", _ => "dim" })).when(r.raw["step"].is_string(), |d| d.pl(crate::scale::tpx(22.))), tr_lines(&note_text));
+        let note = words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(match r.tone.as_str() { "warn" => "warn", "bad" => "bad", "ok" => "ok", _ => "dim" })).when(marked(&r.raw), |d| d.pl(crate::scale::tpx(22.))), tr_lines(&note_text));
         // a value to copy (the hub's `copy`: a path, an id, a link): its copy button shows while the pointer is on the row
         left = match r.raw["copy"].as_str().filter(|v| !v.is_empty()) { Some(v) => left.child(super::copyable::value(light, format!("set-note-{i}"), note, v.to_string(), false, cx)), None => left.child(note) };
     }
@@ -2421,6 +2425,16 @@ mod tests {
             assert!(lang != "ja" || !rest.chars().any(|c| c.is_ascii_alphabetic()), "ja: {t}");
             assert!(!rest.contains("builds") && !rest.contains("llow"), "{lang}: {t}");
         } }); }
+    }
+    #[test] fn a_marked_row_keeps_its_mark_for_the_tick_before_its_label() {
+        // setup's agents: one ready (a tick), one not (an empty box); a row with neither is drawn as before
+        let r = parse(&j(r#"{"rows":[{"label":"Claude Code","note":"Version 2.1.0. Connected.","buttons":[],"mark":"done"},
+            {"label":"Codex","note":"Version 0.9. Not connected.","mark":"todo","buttons":[{"label":"Connect","action":"ob-connect","value":"codex","on":true}]},
+            {"label":"KiCad","note":"KiCad 10 · installed","buttons":[]}]}"#));
+        assert_eq!((r[0].raw["mark"].as_str(), r[1].raw["mark"].as_str()), (Some("done"), Some("todo")));
+        assert!(marked(&r[0].raw) && marked(&r[1].raw) && !marked(&r[2].raw));
+        assert!(!is_heading(&r[0]) && !is_heading(&r[1]));
+        assert!(marked(&serde_json::json!({"step": "todo"})), "a set-up list's step has the same box");
     }
     #[test] fn a_set_up_step_is_a_row_with_its_mark_and_a_head_is_a_heading() {
         let r = parse(&j(r#"{"rows":[{"label":"Your machines","note":"","buttons":[],"head":true},{"label":"1. Paired with vm","note":"","buttons":[],"step":"done","tone":"ok"},

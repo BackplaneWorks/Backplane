@@ -338,8 +338,29 @@ fn install_btns(f: &Facts, tool: &str, guide: &str) -> (String, Vec<Value>, bool
     }
 }
 
-/// One agent's row: Install, Connect, or who it is connected as.
+/// How an agent stands on this computer, from the checks. `Ready`: installed and its sign-in found. `SignIn`: installed, and it said it is
+/// signed out. `Unsure`: installed, and nothing says whether it is signed in (it has no status command and no sign-in store, or its store
+/// is empty while a key in the environment may sign it in). `Update`: installed, older than Backplane supports.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AgentState { Checking, Missing, Update, Ready, SignIn, Unsure }
+pub fn agent_state(f: &Facts, a: &Agent) -> AgentState {
+    if !f.checked { return AgentState::Checking }
+    if !f.found(a.id) { return AgentState::Missing }
+    if f.agent(a.id)["support"]["state"] == "old" { return AgentState::Update }
+    match a.id {
+        "claude" | "codex" => if f.signed(a.id) { AgentState::Ready } else { AgentState::SignIn },
+        _ => match s(f.agent(a.id), "signed") { "yes" => AgentState::Ready, "no" => AgentState::SignIn, _ => AgentState::Unsure },
+    }
+}
+
+/// One agent's row: Install, Connect, or who it is connected as. Its `mark` is the tick every client draws before the name: "done" for an
+/// agent that is ready, "todo" for one that still needs an install, an update or a sign-in.
 fn agent_row(f: &Facts, a: &Agent) -> Value {
+    let mut r = agent_row_words(f, a);
+    r["mark"] = json!(if agent_state(f, a) == AgentState::Ready { "done" } else { "todo" });
+    r
+}
+fn agent_row_words(f: &Facts, a: &Agent) -> Value {
     let c = f.agent(a.id);
     if !f.checked { return row(a.name, looking(f), vec![]) }
     if !f.found(a.id) {
@@ -367,41 +388,33 @@ fn agent_row(f: &Facts, a: &Agent) -> Value {
             row(a.name, &if who.is_empty() { format!("{at} Connected.") } else { format!("{at} Connected as {who}.") }, vec![])
         }
         "claude" | "codex" => row(a.name, &format!("{at} Not connected."), vec![btn("Connect", "ob-connect", a.id, true)]),
-        "agy" if f.signed(a.id) => row(a.name, &format!("{at} Connected."), vec![]),
+        // a sign-in the CLI itself reported (Antigravity) or keeps in its store (Grok, Muse, OpenCode, Pi: settings/onboard.rs `store_file`)
+        _ if s(c, "signed") == "yes" => row(a.name, &format!("{at} Connected."), vec![]),
         "agy" if s(c, "signed") == "no" => row(a.name, &format!("{at} Not signed in. Run {} in a terminal to sign in.", a.sign_in.split(',').next().unwrap_or(a.sign_in)), vec![copy(a.sign_in.split(',').next().unwrap_or(a.sign_in))]),
-        // the others sign in with their own command, which Backplane cannot check
+        // no sign-in found: it signs in with its own command, and a key in its environment would not show here
         // Antigravity's sign_in already says "then sign in" ("run agy, then sign in in a terminal"): the hint names only its command
         _ => { let cmd = a.sign_in.split(',').next().unwrap_or(a.sign_in);
             row(a.name, &format!("{at} If it is not signed in yet, run {} in a terminal.", if a.id == "agy" { cmd } else { a.sign_in }), vec![copy(cmd)]) }
     }
 }
 
-/// Whether at least one coding agent is ready on this machine.
+/// Whether at least one coding agent can run a task on this machine: Claude or Codex signed in, or another one installed that did not say
+/// it is signed out (one Backplane cannot ask counts, as before: its first turn says so if it is not).
 fn has_ready_agent(f: &Facts) -> bool {
-    f.signed("claude") || f.signed("codex") || AGENTS[2..].iter().any(|a| f.found(a.id) && !(a.id == "agy" && s(f.agent(a.id), "signed") == "no"))
+    f.signed("claude") || f.signed("codex") || AGENTS[2..].iter().any(|a| f.found(a.id) && s(f.agent(a.id), "signed") != "no")
 }
 
-/// Concise summary of connected coding agents for the collapsed ready row.
-fn connected_agents_summary(f: &Facts) -> String {
-    let mut parts: Vec<String> = vec![];
-    for a in AGENTS {
-        let ready = match a.id {
-            "claude" | "codex" => f.signed(a.id),
-            "agy" => f.signed("agy") || (f.found("agy") && s(f.agent("agy"), "signed") != "no"),
-            _ => f.found(a.id),
-        };
-        if !ready { continue }
-        let who = s(f.agent(a.id), "who");
-        let names = f.accounts(a.id);
-        let acct = if !who.is_empty() { who.to_string() } else { names.join(", ") };
-        if !acct.is_empty() && parts.is_empty() {
-            parts.push(format!("{} as {}", a.name, acct));
-        } else {
-            parts.push(a.name.to_string());
-        }
-    }
-    if parts.is_empty() { "Connected.".into() } else { format!("Connected: {}.", parts.join(", ")) }
+/// The agents found on this computer, in the order the step lists them: the ready ones first, then the ones to sign in or update, then
+/// the ones whose sign-in nothing tells; within each as `AGENTS` has them.
+pub fn found_agents(f: &Facts) -> Vec<&'static Agent> {
+    let rank = |a: &Agent| match agent_state(f, a) { AgentState::Ready => Some(0), AgentState::SignIn | AgentState::Update => Some(1), AgentState::Unsure => Some(2), AgentState::Missing | AgentState::Checking => None };
+    let mut v: Vec<(u8, &'static Agent)> = AGENTS.iter().filter_map(|a| rank(a).map(|r| (r, a))).collect();
+    v.sort_by_key(|(r, _)| *r);
+    v.into_iter().map(|(_, a)| a).collect()
 }
+/// The line over the agents found here: what the ticks mean, or that none is ready yet.
+pub const FOUND_READY: &str = "Found on this computer. A tick marks an agent that is ready for tasks.";
+pub const FOUND_TODO: &str = "Found on this computer. None is ready yet: finish one below.";
 
 /// The Agents step's word on spending: a per-task budget is optional and off (unlimited) until set in Settings.
 pub const SPEND_NOTE: &str = "Off by default. Set a per-task budget in Settings → Threads and git.";
@@ -587,23 +600,34 @@ fn setup_with(f: &Facts, st: &State, session: &Value, oc: &super::onboard_cloud:
     let bot_only = oc.seat_tier == "bot_only";
     let has_agent = has_ready_agent(f);
     let panel = match draft(session, "@ob.panel") { p @ ("claude" | "codex") => p.to_string(), _ => String::new() };
-    let show_all_agents = !has_agent || draft(session, "@ob.agents.all") == "1" || !panel.is_empty();
     let mut rows = vec![];
 
     if oc.providers_managed {
         let org_lbl = if oc.org.is_empty() { "your organization" } else { oc.org.as_str() };
         rows.push(row("Coding agents", &format!("Managed by {org_lbl}."), vec![]));
-    } else if !show_all_agents {
-        rows.push(row("Coding agents", &connected_agents_summary(f), vec![btn("Manage", "ob-agents-all", "", false)]));
     } else {
-        if has_agent {
-            rows.push(row("Coding agents", &connected_agents_summary(f), vec![btn("Done managing", "ob-agents-all", "", false)]));
+        // every agent found on this computer has a row of its own, as it is, with nothing asked: ticked when ready, else what it still
+        // needs. The ones not installed are offered when none is found, and behind Install another once one is.
+        let found = found_agents(f);
+        let others = found.is_empty() || draft(session, "@ob.agents.all") == "1";
+        if !found.is_empty() {
+            let any_ready = found.iter().any(|a| agent_state(f, a) == AgentState::Ready);
+            let missing = AGENTS.len() - found.len();
+            rows.push(row("Coding agents", if any_ready { FOUND_READY } else { FOUND_TODO }, if missing == 0 { vec![] } else { vec![btn(if others { "Hide" } else { "Install another" }, "ob-agents-all", "", false)] }));
+            rows.extend(found.iter().map(|a| agent_row(f, a)));
         }
-        let more = draft(session, "@ob.more") == "1";
-        rows.extend(AGENTS[..MAIN_AGENTS].iter().map(|a| agent_row(f, a)));
-        let rest: Vec<&str> = AGENTS[MAIN_AGENTS..].iter().map(|a| a.name).collect();
-        rows.push(row("More agents", &format!("{} and {}.", rest[..rest.len() - 1].join(", "), rest[rest.len() - 1]), vec![btn(if more { "Hide" } else { "Show" }, "ob-more", "", false)]));
-        if more { rows.extend(AGENTS[MAIN_AGENTS..].iter().map(|a| agent_row(f, a))); }
+        if others {
+            let absent = |a: &&Agent| !found.iter().any(|x| x.id == a.id);
+            rows.extend(AGENTS[..MAIN_AGENTS].iter().filter(absent).map(|a| agent_row(f, a)));
+            let rest: Vec<&Agent> = AGENTS[MAIN_AGENTS..].iter().filter(absent).collect();
+            if !rest.is_empty() {
+                let more = draft(session, "@ob.more") == "1";
+                let names: Vec<&str> = rest.iter().map(|a| a.name).collect();
+                let said = match names.len() { 1 => format!("{}.", names[0]), n => format!("{} and {}.", names[..n - 1].join(", "), names[n - 1]) };
+                rows.push(row("More agents", &said, vec![btn(if more { "Hide" } else { "Show" }, "ob-more", "", false)]));
+                if more { rows.extend(rest.iter().map(|a| agent_row(f, a))); }
+            }
+        }
     }
 
     let (kd, gd) = if bot_only {
@@ -642,7 +666,7 @@ fn setup_with(f: &Facts, st: &State, session: &Value, oc: &super::onboard_cloud:
 }
 
 /// What the uberbot is, in one line: said where it is first named (Settings › Machines).
-pub const UBERBOT: &str = "Your main assistant across projects, bots, reminders, and phone alerts.";
+pub const UBERBOT: &str = "Your main assistant: it starts and coordinates threads across projects, and remembers your work.";
 
 /// The warning for a code that names only this computer (the Machines page's code row, `code.address`).
 pub const LOCAL_CODE: &str = "This code names only this computer (127.0.0.1): another computer cannot reach it. Start the hub with Tailscale on, or set BACKPLANE_URL to an address the other machine can reach, then make a new code.";
@@ -705,6 +729,7 @@ fn start_step(f: &Facts, session: &Value, c: &Client, user_home: &str, oc: &supe
     let mut rows = vec![];
 
     if bot_only {
+        rows.push(row("What it does", super::onboard_uber::ROLE, vec![]));
         rows.push(super::onboard_uber::row_of(f, session));
         if !oc.cloud_bot_home {
             rows.extend(super::onboard_alwayson::rows(f, session, c));
@@ -749,15 +774,22 @@ fn start_step(f: &Facts, session: &Value, c: &Client, user_home: &str, oc: &supe
 
     if let Some(r) = git_row(f) { rows.push(r); }
 
-    let (uname, _, _) = super::onboard_uber::shown(f, session);
-    let place = if oc.cloud_bot_home { "Cloud Hub" } else { super::onboard_alwayson::summary_place(f, session) };
-    let uber_open = draft(session, "@ob.extra.uber") == "1" || !draft(session, "@ob.uber.err").is_empty();
-    rows.push(row("Assistant", &format!("{uname} · {place}. Tracks reminders, bots, and alerts."), vec![btn(if uber_open { "Hide" } else { "Customize" }, "ob-extra", "uber", false)]));
+    // the assistant: what it is, then its name in a row of its own (empty on a new home: the person names it, and a blank one is
+    // `onboard_uber::DEFAULT_NAME`). Customize opens its cat and where it lives, and the name box moves into the cat's control.
+    let uber_open = draft(session, "@ob.extra.uber") == "1";
+    let uber_err = draft(session, "@ob.uber.err");
+    rows.push(row("Your assistant", super::onboard_uber::ROLE, vec![btn(if uber_open { "Hide" } else { "Customize" }, "ob-extra", "uber", false)]));
     if uber_open {
         rows.push(super::onboard_uber::row_of(f, session));
         if !oc.cloud_bot_home {
             rows.extend(super::onboard_alwayson::rows(f, session, c));
         }
+    } else {
+        let mut name = row("Name", if uber_of(f.st).is_some() { "" } else { super::onboard_uber::NAME_BLANK }, vec![]);
+        name["fields"] = json!([{"name": "obubername", "hint": super::onboard_uber::NAME_HINT, "secret": false, "value": super::onboard_uber::typed(f, session)}]);
+        // a name that cannot be a bot's: said here, at the box, and the launch waits
+        if !uber_err.is_empty() { name["note"] = json!(uber_err); name["tone"] = json!("warn"); }
+        rows.push(name);
     }
 
     rows.extend(phone_rows(session));
@@ -845,7 +877,7 @@ pub fn quick_guide() -> Value {
     json!([
         {"title": "Projects", "desc": "Each folder holds your boards, schematics, and code."},
         {"title": "Threads", "desc": "Each thread runs an agent in its own branch."},
-        {"title": "Assistant", "desc": "Your assistant manages reminders, bots, and alerts."},
+        {"title": "Assistant", "desc": "Talk to it to start and coordinate threads across projects. It remembers your work."},
         {"title": "Viewers and keys", "desc": "Boards, schematics, and 3D open beside chat. Press ? for keys."}
     ])
 }
@@ -1045,7 +1077,10 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
     if action == "bfield" {
         let (name, text) = value.split_once('\u{1f}')?;
         if !(matches!(name, "obkicad" | "obfreecad" | "obproject" | "obfirst" | "obubername" | "obubercustom" | "obcloudurl" | "obcloudorg" | "obcloudtoken") || name.starts_with("obaon")) { return None }
-        return Some(Out { patch: json!({"drafts": {format!("@f.{name}"): text}}), cmds: vec![] })
+        let mut drafts = json!({format!("@f.{name}"): text});
+        // a new name: what the last one was refused for is no longer said
+        if name == "obubername" && !draft(session, "@ob.uber.err").is_empty() { drafts["@ob.uber.err"] = json!(""); }
+        return Some(Out { patch: json!({"drafts": drafts}), cmds: vec![] })
     }
     let mut ask = Ask { hub, rid: session["rid"].as_u64().unwrap_or(1), cmds: vec![] };
     let f = Facts::of(st, info);
@@ -1136,7 +1171,7 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
         "ob-agents-all" => json!({"drafts": {"@ob.agents.all": if draft(session, "@ob.agents.all") == "1" { "" } else { "1" }, "@ob.panel": ""}}),
         "ob-extra" if value == "uber" => json!({"drafts": {"@ob.extra.uber": if draft(session, "@ob.extra.uber") == "1" { "" } else { "1" }}}),
         "ob-starter" => json!({"drafts": {"@f.obfirst": value}}),
-        "ob-connect" => { if !matches!(value, "claude" | "codex") { return None } json!({"drafts": {"@ob.panel": value, "@ob.agents.all": "1"}}) }
+        "ob-connect" => { if !matches!(value, "claude" | "codex") { return None } json!({"drafts": {"@ob.panel": value}}) }
         "ob-import" => {
             if let Some(at) = value.strip_prefix("ack:") { ask.put(super::super::import014::ACK, at); return Some(Out { patch: json!({}), cmds: ask.cmds }) }
             if value == "later" { return Some(Out { patch: json!({"drafts": {"@import.later": "1"}}), cmds: ask.cmds }) }
@@ -1256,18 +1291,90 @@ mod tests {
         let accents = |p: &Value| p["rows"].as_array().unwrap().iter().flat_map(|r| r["buttons"].as_array().into_iter().flatten()).filter(|b| b["on"] == true).count();
         assert_eq!((accents(&p), p["quiet_next"].as_bool()), (1, Some(true)), "{}", p["rows"]);
         assert_eq!(accents(&open), 1);
-        // once an agent + KiCad + Git are ready: agents auto-collapse into one crisp Connected row and Next is the accent
+        // nothing found: no claim that anything was, and every row an empty box
+        assert!(!labels.contains(&"Coding agents".to_string()), "no Found on this computer over an empty list");
+        assert!(p["rows"].as_array().unwrap().iter().filter(|r| r["mark"].is_string()).all(|r| r["mark"] == "todo"));
+        assert_eq!(row_of(&p, "KiCad")["mark"], Value::Null, "the tick is the agents' alone");
+        // once an agent + KiCad + Git are ready: the agent found is listed as it is, ticked, the ones not installed are behind Install another, and Next is the accent
         let mut c = blank();
         c["agents"] = json!({"claude": {"path": "/x/claude", "version": "2.1.0", "signed": "yes", "who": "person@example.com"}});
         c["kicad"] = json!({"path": "/usr/bin/kicad-cli", "version": "10.0.7", "runs": true});
         c["git"] = json!(true);
         let d = at(&cst(c.clone(), &[]), "setup", &i, &desk());
         assert_eq!((d["next"].as_str(), d["quiet_next"].as_bool(), accents(&d)), (Some("Next"), Some(false), 0), "{}", d["rows"]);
-        assert!(row_of(&d, "Coding agents")["note"].as_str().unwrap().contains("Claude Code as person@example.com"));
-        assert_eq!(row_of(&d, "Coding agents")["buttons"][0]["action"], "ob-agents-all");
+        let dl: Vec<String> = d["rows"].as_array().unwrap().iter().map(|r| s_(r, "label")).collect();
+        assert_eq!(&dl[..2], ["Coding agents", "Claude Code"], "found with nothing asked: {dl:?}");
+        assert!(!dl.contains(&"Codex".to_string()) && !dl.contains(&"More agents".to_string()), "the ones not installed wait behind Install another: {dl:?}");
+        assert_eq!(row_of(&d, "Coding agents")["note"], FOUND_READY);
+        assert_eq!((row_of(&d, "Claude Code")["note"].as_str(), row_of(&d, "Claude Code")["mark"].as_str()), (Some("Version 2.1.0. Connected as person@example.com."), Some("done")));
+        assert_eq!((row_of(&d, "Coding agents")["buttons"][0]["action"].as_str(), row_of(&d, "Coding agents")["buttons"][0]["label"].as_str()), (Some("ob-agents-all"), Some("Install another")));
+        // Install another: the agent found stays where it is, the rest follow, each once
+        let all = at_with(&cst(c.clone(), &[]), json!({"@ob.step": "setup", "@ob.agents.all": "1", "@ob.more": "1"}), &i);
+        let al: Vec<String> = all["rows"].as_array().unwrap().iter().map(|r| s_(r, "label")).filter(|l| AGENTS.iter().any(|a| a.name == l) || l == "Coding agents" || l == "More agents").collect();
+        assert_eq!(al, ["Coding agents", "Claude Code", "Codex", "Antigravity", "Grok Build", "More agents", "Muse Code", "OpenCode", "Pi", "Oh My Pi"]);
+        assert_eq!(row_of(&all, "Coding agents")["buttons"][0]["label"], "Hide");
+        assert_eq!((row_of(&all, "Grok Build")["mark"].as_str(), row_of(&all, "Grok Build")["buttons"][0]["action"].as_str()), (Some("todo"), Some("ob-install")));
+        assert_eq!(row_of(&all, "Codex")["mark"], "todo");
         assert_eq!(p["refresh_action"], "ob-check");
         assert_eq!(p["skip"], "", "no Skip setup beside Skip step");
         assert_eq!(d["skip"], "Skip setup", "Skip setup shown once Next is available");
+    }
+    /// What is already on the computer is picked up with nothing typed: every agent found has its own row whatever its place in the list,
+    /// ready ones first and ticked, then the ones to sign in or update, then the ones nothing tells about; only the ones not installed fold away.
+    #[test] fn agents_found_on_this_computer_are_listed_as_they_are_ready_first() {
+        let i = info("linux");
+        let mut c = blank();
+        c["agents"] = json!({
+            "claude": {"path": "/x/claude", "version": "2.1.0", "signed": "no"},
+            "codex": {"path": "/x/codex", "version": "0.9", "signed": "yes"},
+            "agy": {"path": "/x/agy", "version": "1.5.27", "signed": "no"},
+            "grok": {"path": ""},
+            "muse": {"path": "/x/muse", "version": "1.5.0", "signed": "unknown"},
+            "opencode": {"path": "/x/opencode", "version": "1.2.0", "signed": "yes"},
+            "pi": {"path": "/x/pi", "version": "1.9.1", "signed": "yes"},
+            "omp": {"path": "/x/omp", "version": "19.4.11", "signed": "unknown", "support": {"state": "old", "version": "19.4.11", "min": "20.0.0"}},
+        });
+        let s0 = cst(c.clone(), &[]);
+        let f = Facts::of(&s0, &i);
+        let state = |id: &str| agent_state(&f, AGENTS.iter().find(|a| a.id == id).unwrap());
+        assert_eq!([state("claude"), state("codex"), state("agy"), state("grok"), state("muse"), state("opencode"), state("pi"), state("omp")],
+            [AgentState::SignIn, AgentState::Ready, AgentState::SignIn, AgentState::Missing, AgentState::Unsure, AgentState::Ready, AgentState::Ready, AgentState::Update]);
+        assert_eq!(found_agents(&f).iter().map(|a| a.id).collect::<Vec<_>>(), ["codex", "opencode", "pi", "claude", "agy", "omp", "muse"]);
+        let p = at(&s0, "setup", &i, &desk());
+        let labels: Vec<String> = p["rows"].as_array().unwrap().iter().map(|r| s_(r, "label")).collect();
+        assert_eq!(&labels[..8], ["Coding agents", "Codex", "OpenCode", "Pi", "Claude Code", "Antigravity", "Oh My Pi", "Muse Code"], "{labels:?}");
+        assert!(!labels.contains(&"Grok Build".to_string()) && !labels.contains(&"More agents".to_string()), "not installed: behind Install another");
+        let marks: Vec<&str> = p["rows"].as_array().unwrap()[1..8].iter().map(|r| r["mark"].as_str().unwrap()).collect();
+        assert_eq!(marks, ["done", "done", "done", "todo", "todo", "todo", "todo"]);
+        // a sign-in found in the agent's own store reads as the ones that were asked do
+        assert_eq!(row_of(&p, "OpenCode")["note"], "Version 1.2.0. Connected."); assert_eq!(row_of(&p, "OpenCode")["buttons"], json!([]));
+        assert_eq!(row_of(&p, "Pi")["note"], "Version 1.9.1. Connected.");
+        // installed and not signed in: said, with the press or the command that signs it in
+        assert_eq!((row_of(&p, "Claude Code")["note"].as_str(), row_of(&p, "Claude Code")["buttons"][0]["action"].as_str()), (Some("Version 2.1.0. Not connected."), Some("ob-connect")));
+        assert!(row_of(&p, "Antigravity")["note"].as_str().unwrap().contains("Not signed in"));
+        assert!(row_of(&p, "Muse Code")["note"].as_str().unwrap().ends_with("If it is not signed in yet, run muse login in a terminal."));
+        assert_eq!(row_of(&p, "Oh My Pi")["buttons"][0]["label"], "Update");
+        // Install another shows the one that is missing, once; with all eight found there is nothing to offer
+        assert_eq!(row_of(&p, "Coding agents")["buttons"][0]["label"], "Install another");
+        let all = at_with(&s0, json!({"@ob.step": "setup", "@ob.agents.all": "1"}), &i);
+        assert_eq!(row_of(&all, "Grok Build")["buttons"][0]["action"], "ob-install");
+        assert_eq!(all["rows"].as_array().unwrap().iter().filter(|r| r["label"] == "Claude Code").count(), 1);
+        assert!(!all["rows"].as_array().unwrap().iter().any(|r| r["label"] == "More agents"), "nothing left to fold");
+        let mut every = c.clone(); every["agents"]["grok"] = json!({"path": "/x/grok", "version": "1.0", "signed": "yes"});
+        assert_eq!(row_of(&at(&cst(every, &[]), "setup", &i, &desk()), "Coding agents")["buttons"], json!([]));
+        // found, and none ready: said, and no tick anywhere
+        let mut none = blank(); none["agents"]["claude"] = json!({"path": "/x/claude", "version": "2.1.0", "signed": "no"});
+        let n = at(&cst(none, &[]), "setup", &i, &desk());
+        assert_eq!(row_of(&n, "Coding agents")["note"], FOUND_TODO);
+        assert_eq!(row_of(&n, "Claude Code")["mark"], "todo");
+        assert_eq!(n["rows"].as_array().unwrap().iter().filter(|r| r["label"] == "Claude Code").count(), 1, "listed once, not again among the ones to install");
+        assert_eq!((row_of(&n, "Claude Code")["buttons"][0]["action"].as_str(), row_of(&n, "Claude Code")["buttons"][0]["on"].as_bool()), (Some("ob-connect"), Some(true)), "the one press that makes it ready is the accent");
+        assert!(!n["rows"].as_array().unwrap().iter().any(|r| r["label"] == "Codex") && row_of(&n, "Coding agents")["buttons"][0]["label"] == "Install another", "the one found comes first: the rest are one press away");
+        assert_eq!(n["next"], "Skip step");
+        // before the checks answer: looking, every box empty
+        let mut blankest = st(&[]); blankest.settings.remove("onboard.checks");
+        let w = at(&blankest, "setup", &i, &desk());
+        assert_eq!((row_of(&w, "Claude Code")["note"].as_str(), row_of(&w, "Claude Code")["mark"].as_str()), (Some("Checking this machine."), Some("todo")));
     }
     #[test] fn ob_go_maps_legacy_and_current_step_ids() {
         let (i, s0) = (info("linux"), cst(blank(), &[]));
@@ -1546,12 +1653,25 @@ mod tests {
         assert_eq!(st_pick.patch["drafts"]["@f.obfirst"], "Create a 2-layer USB-C blinky board");
         let p2 = at_with(&s0, json!({"@ob.step": "start", "@f.obfirst": "Create a 2-layer USB-C blinky board"}), &i);
         assert_eq!(p2["next"], "Create and start");
-        // One atomic finish creates Bub, sets alwayson=here, creates project with first task, arms @want.new, and marks onboard.done=1
+        // the assistant: what it is for, and a name box of its own that starts empty (no name is chosen for the person)
+        let a = row_of(&p, "Your assistant");
+        assert_eq!(a["note"], super::super::onboard_uber::ROLE);
+        for said in ["main way to use Backplane", "create and coordinate threads across your projects", "persistent memory", "projects, preferences, and context"] { assert!(a["note"].as_str().unwrap().contains(said), "{said:?}"); }
+        assert_eq!(a["buttons"][0]["label"], "Customize");
+        assert!(a["fields"].is_null(), "the explanation has the row to itself");
+        let n = row_of(&p, "Name");
+        assert_eq!((n["fields"][0]["name"].as_str(), n["fields"][0]["value"].as_str(), n["fields"][0]["hint"].as_str()), (Some("obubername"), Some(""), Some("Name your assistant")));
+        assert_eq!(n["note"], "Left blank, it is named Assistant.");
+        let labels: Vec<&str> = p["rows"].as_array().unwrap().iter().filter_map(|r| r["label"].as_str()).collect();
+        assert_eq!(labels.iter().position(|l| *l == "Name"), labels.iter().position(|l| *l == "Your assistant").map(|x| x + 1), "the name box sits right under what the assistant is");
+        assert!(!p.to_string().contains("Bub"), "no name of ours anywhere in the step");
+        assert!(p["guide"][2]["desc"].as_str().unwrap().contains("coordinate threads across projects"));
+        // One atomic finish creates the assistant (left unnamed: Assistant), sets alwayson=here, creates project with first task, arms @want.new, and marks onboard.done=1
         let fin = act(&s0, "h", &sess(json!({"@ob.step": "start", "@f.obfirst": "make a blinky"})), &i, &desk(), "/home/x", "ob-finish", "").unwrap();
         assert!(ended("ob-finish", &fin.patch));
         assert_eq!(setting_of(&fin, "onboard.done").as_deref(), Some("1"));
         assert_eq!(setting_of(&fin, super::super::onboard_alwayson::CHOICE).as_deref(), Some("here"));
-        assert_eq!(sent(&fin, "bots.create")[0]["name"], "Bub");
+        assert_eq!(sent(&fin, "bots.create")[0]["name"], "Assistant");
         assert_eq!(sent(&fin, "project.new")[0]["path"], "/home/x/Backplane/first-board");
         assert_eq!(sent(&fin, "project.new")[0]["orAdd"], true);
         assert_eq!(sent(&fin, "project.new")[0]["text"], "make a blinky");
@@ -1560,17 +1680,41 @@ mod tests {
         let bad = act(&s0, "h", &sess(json!({"@ob.step": "start", "@f.obproject": "here"})), &i, &desk(), "/home/x", "ob-finish", "").unwrap();
         assert!(!ended("ob-finish", &bad.patch));
         assert!(s(&bad.patch["drafts"], "@ob.project.err").contains("full path"));
-        // Skip project still ensures Bub and finishes setup cleanly
+        // Skip project still ensures the assistant and finishes setup cleanly
         let sk = act(&s0, "h", &sess(json!({"@ob.step": "start"})), &i, &desk(), "/home/x", "ob-skip-project", "").unwrap();
         assert!(ended("ob-skip-project", &sk.patch));
         assert!(sent(&sk, "project.new").is_empty());
-        assert_eq!(sent(&sk, "bots.create")[0]["name"], "Bub");
+        assert_eq!(sent(&sk, "bots.create")[0]["name"], "Assistant");
+        // a name typed in the box is the name it gets, on Finish and on Skip project alike; spaces around it and a box of only spaces are a blank
+        for (typed, made) in [("Mochi", "Mochi"), ("  Mochi ", "Mochi"), ("   ", "Assistant"), ("", "Assistant")] {
+            for press in ["ob-finish", "ob-skip-project", "ob-next"] {
+                let o = act(&s0, "h", &sess(json!({"@ob.step": "start", "@f.obubername": typed})), &i, &desk(), "/home/x", press, "").unwrap();
+                assert_eq!(sent(&o, "bots.create"), vec![json!({"name": made, "uber": true, "color": ""})], "{typed:?} on {press}");
+            }
+        }
+        // a name that cannot be a bot's: nothing is made, the step stays, and the box says why (the row is not opened into the cat's control)
+        let bad_name = act(&s0, "h", &sess(json!({"@ob.step": "start", "@f.obubername": "two words"})), &i, &desk(), "/home/x", "ob-finish", "").unwrap();
+        assert!(sent(&bad_name, "bots.create").is_empty() && sent(&bad_name, "project.new").is_empty() && !ended("ob-finish", &bad_name.patch));
+        assert_eq!(bad_name.patch["drafts"], json!({"@ob.uber.err": "Use 1 to 24 letters, digits, - or _."}));
+        let said = row_of(&at_with(&s0, json!({"@ob.step": "start", "@f.obubername": "two words", "@ob.uber.err": "Use 1 to 24 letters, digits, - or _."}), &i), "Name");
+        assert_eq!((said["note"].as_str(), said["tone"].as_str(), said["fields"][0]["value"].as_str()), (Some("Use 1 to 24 letters, digits, - or _."), Some("warn"), Some("two words")));
+        // typing a new name takes the refusal away
+        let retyped = act(&s0, "h", &sess(json!({"@ob.step": "start", "@ob.uber.err": "x"})), &i, &desk(), "/home/x", "bfield", "obubername\u{1f}Mochi").unwrap();
+        assert_eq!(retyped.patch["drafts"], json!({"@f.obubername": "Mochi", "@ob.uber.err": ""}));
+        // a home where a bot already has the default name: the next one free, never a refusal the person did not cause
+        let mut taken = s0.clone(); taken.apply(&json!({"$": "BotSet", "id": "b9", "name": "assistant", "thread": "t9", "look": 1, "persona": "", "at": 3}));
+        let o = act(&taken, "h", &sess(json!({"@ob.step": "start"})), &i, &desk(), "/home/x", "ob-finish", "").unwrap();
+        assert_eq!(sent(&o, "bots.create")[0]["name"], "Assistant2");
         // Customize expands cat picker + Always-on choices inline
         let ex = act(&s0, "h", &sess(json!({"@ob.step": "start"})), &i, &desk(), "/home/x", "ob-extra", "uber").unwrap();
         assert_eq!(ex.patch["drafts"]["@ob.extra.uber"], "1");
         let open_ex = at_with(&s0, json!({"@ob.step": "start", "@ob.extra.uber": "1"}), &i);
         assert!(open_ex["rows"].as_array().unwrap().iter().any(|r| r["kind"] == "cat"));
         assert!(open_ex["rows"].as_array().unwrap().iter().any(|r| r["label"] == "Stay on this computer"));
+        // one name box at a time: opened, the name is typed in the cat's control (the same draft), and the row above keeps the explanation
+        let folded = row_of(&open_ex, "Your assistant");
+        assert!(folded["fields"].is_null() && folded["buttons"][0]["label"] == "Hide" && folded["note"] == super::super::onboard_uber::ROLE, "{folded}");
+        assert_eq!(open_ex["rows"].as_array().unwrap().iter().flat_map(|r| r["fields"].as_array().into_iter().flatten()).filter(|f| f["name"] == "obubername").count(), 1);
         // Existing project + first message starts a turn via project.start
         let mut s1 = s0.clone(); s1.apply(&json!({"$":"ProjectCreated","id":"p1","title":"first-board","root":"/h/Backplane/first-board","at":1}));
         let p_ex = at(&s1, "start", &i, &desk()); assert_eq!(p_ex["state"], "done"); assert_eq!(p_ex["next"], "Open workspace");
@@ -1773,7 +1917,10 @@ mod tests {
         let s0 = cst(blank(), &[]);
         let p = at_with(&s0, json!({"@ob.step": "start", "@ob.extra.uber": "1"}), &info("linux"));
         let r = p["rows"].as_array().unwrap().iter().find(|r| r["kind"] == "cat").expect("cat row");
-        assert_eq!((r["kind"].as_str(), r["fields"][0]["name"].as_str(), r["fields"][0]["value"].as_str()), (Some("cat"), Some("obubername"), Some("Bub")), "prefilled");
+        assert_eq!((r["kind"].as_str(), r["fields"][0]["name"].as_str(), r["fields"][0]["value"].as_str(), r["fields"][0]["hint"].as_str()), (Some("cat"), Some("obubername"), Some(""), Some("Name your assistant")), "empty: the person names it");
+        assert_eq!(r["blank"], "Assistant", "the cat drawn for an empty box is the one the default name gets");
+        // Say hello with the box left blank makes the neutral default
+        assert_eq!(sent(&press(&s0, json!({"@ob.step": "start", "@ob.extra.uber": "1"}), "ob-uber", "go"), "bots.create"), vec![json!({"name": "Assistant", "uber": true, "color": ""})]);
         assert!(r["look"].is_null() && r["color"] == "" && r["spawn"] == "" && r["go"]["label"] == "Say hello", "the name's cat, its own colour, nothing arrived yet: {r}");
         assert_eq!(r["presets"].as_array().unwrap().len(), crate::bots::cat::PRESETS.len());
         // typing reaches the drafts; a colour, Different cat, back to the name's
@@ -1808,6 +1955,15 @@ mod tests {
         let r = p["rows"].as_array().unwrap().iter().find(|r| r["kind"] == "cat").unwrap();
         assert_eq!((r["fields"][0]["value"].as_str(), r["color"].as_str(), r["go"]["label"].as_str(), r["spawn"].as_str()), (Some("Pip"), Some("#a98bf0"), Some("Save"), Some("")));
         assert!(r["look"].is_null(), "it follows its name");
+        assert!(r["blank"].is_null());
+        // the name box on the step shows the name it has, and says nothing of a default: a bot made before keeps its name
+        let folded = row_of(&at_with(&s1, json!({"@ob.step": "start"}), &info("linux")), "Name");
+        assert_eq!((folded["fields"][0]["value"].as_str(), folded["note"].as_str()), (Some("Pip"), Some("")));
+        for d in [json!({"@ob.step": "start"}), json!({"@ob.step": "start", "@f.obubername": ""}), json!({"@ob.step": "start", "@f.obubername": "  "}), json!({"@ob.step": "start", "@f.obubername": "Pip"})] {
+            let fin = press(&s1, d.clone(), "ob-finish", "");
+            assert!(sent(&fin, "bots.create").is_empty() && sent(&fin, "bots.edit").is_empty() && ended("ob-finish", &fin.patch), "finishing renames nothing: {d}");
+        }
+        assert_eq!(sent(&press(&s1, json!({"@ob.step": "start", "@f.obubername": "Pippa"}), "ob-finish", ""), "bots.edit"), vec![json!({"bot": "b1", "name": "Pippa", "color": "#a98bf0", "auto": true})], "a rename is the person's own");
         let o = press(&s1, json!({"@ob.step": "start", "@ob.extra.uber": "1", "@f.obubername": "Pippa", "@ob.uber.color": "none"}), "ob-uber", "go");
         assert_eq!(sent(&o, "bots.edit"), vec![json!({"bot": "b1", "name": "Pippa", "color": "", "auto": true})]);
         assert_eq!(o.patch["drafts"], json!({"@ob.uber.err": "", "@ob.uber.made": "1"}));

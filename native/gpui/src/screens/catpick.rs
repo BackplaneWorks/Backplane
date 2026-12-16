@@ -124,7 +124,9 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let act = string(raw, "act"); let w = |k: &str| trs(&string(&raw["words"], k));
     // the look: a picked one, else the one the typed name gives, now
     let typed = fields.get(&name_f).map(|s| s.input.read(cx).content.to_string()).unwrap_or_else(|| string(&raw["fields"][0], "value"));
-    let look = raw["look"].as_u64().unwrap_or_else(|| cat::look_of(&typed));
+    // an empty box is named by the hub when the bot is made (its `blank`): that name's cat meanwhile
+    let blank = string(raw, "blank");
+    let look = raw["look"].as_u64().unwrap_or_else(|| cat::look_of(if typed.trim().is_empty() && !blank.is_empty() { &blank } else { &typed }));
     let color = string(raw, "color");
     let shown = SHOWN.with(|m| { let mut m = m.borrow_mut(); let s = step(m.remove(&name_f), look, &color, &string(raw, "spawn"), Instant::now()); m.insert(name_f.clone(), s.clone()); s });
     let key = if crate::art::rects_on() { format!("catpick:{name_f}") } else { String::new() };
