@@ -70,15 +70,15 @@ Under the cards are the anonymous-usage toggle, Change data folder (on desktop),
 
 ## 2. Agents and tools
 
-Backplane proactively checks this computer on startup and combines coding agents and CAD tools on one screen. Once a coding agent is already connected, the agents list collapses into a single summary row with **Manage** to add more. When none is connected, top agents (Claude Code, Codex, Antigravity, Grok Build, plus More agents) offer one-click Install or Connect.
+Backplane proactively checks this computer on startup and combines coding agents and CAD tools on one screen. Agents already on the computer are picked up with nothing typed: they are looked for where a terminal finds them (the hub's `PATH`, the login shell's, and each agent's usual install folder), and every one found has a row of its own, with a tick when it is ready for tasks. Ready means installed and signed in: Claude Code, Codex and Antigravity are asked with their own status command, and Grok Build, Muse Code, OpenCode and Pi are read from the sign-in file each keeps (only whether it holds a sign-in; no name or key is read out). Ready agents come first, then the ones that still need a sign-in or an update, each with the press or the command that does it. The agents not installed sit behind **Install another**; when none is found they are offered at once (Claude Code, Codex, Antigravity, Grok Build, plus More agents) with one-click Install or Connect. A test hub on stand-in agents (`BACKPLANE_AGENTS`) or a temporary home sees only what is in that folder and that home, never the person's own agents.
 
 Design tools sit right below: **KiCad** (auto-downloads Backplane KiCad when missing), **Git**, **SolidCraft**, and **FreeCAD**. Missing mechanical tools never block setup.
 
 ## 3. Start building
 
-Pick an existing folder or accept the default (`~/Backplane/first-board`), optionally type or click a starter prompt, and press **Create project and open** (or **Create and start**). In one click Backplane creates your project, starts your first thread if you entered a task, creates your assistant (`Bub`), and lands you directly in your workspace.
+Pick an existing folder or accept the default (`~/Backplane/first-board`), optionally type or click a starter prompt, and press **Create project and open** (or **Create and start**). In one click Backplane creates your project, starts your first thread if you entered a task, creates your assistant, and lands you directly in your workspace.
 
-Click **Customize** on the Assistant row to rename your assistant, pick its cat and colour, or move it to an always-on Cloud VM or another machine. **Pair a phone** sits below as an optional QR code row. A four-card quick guide summarizes Projects, Threads, Assistant, and Viewers/Shortcuts (`?`).
+The **Your assistant** row says what the assistant is: often the main way to use Backplane, the one you talk to directly to create and coordinate threads across projects, with a persistent memory of your projects, preferences and context. The **Name** row under it starts empty: you name your own assistant there, and one left blank (or a skipped setup) is named `Assistant`. An assistant made before keeps the name it has. Click **Customize** to pick its cat and colour, or to move it to an always-on Cloud VM or another machine. **Pair a phone** sits below as an optional QR code row. A four-card quick guide summarizes Projects, Threads, Assistant, and Viewers/Shortcuts (`?`).
 
 ## Keyboard shortcuts
 

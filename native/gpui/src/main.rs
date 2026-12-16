@@ -140,7 +140,9 @@ impl Backplane {
         cx.observe_window_activation(window,|this,window,cx|{
             // the window's active state as GPUI keeps it, for the KiCad tests (the Linux focus proxy must leave it right: embed_pointer_keys_e2e P4)
             if std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some(){eprintln!("GPUI_LOG {}",serde_json::json!({"window_active":window.is_window_active()}));}
-            if window.is_window_active(){this.solidcraft_reclaim_if_popped(window,cx);}
+            if window.is_window_active(){this.solidcraft_reclaim_if_popped(window,cx);
+                // back from a terminal or a browser while setup shows its agents: what was installed or signed in there is found now
+                crate::screens::onboard::window_active(this);}
             cx.notify()}).detach();
         // streamer mode as this device left it (on, or watching for a capture), before anything identifying is drawn twice
         cx.spawn(async move |weak,cx|{let _=weak.update(cx,|this,cx|this.streamer_apply(cx));}).detach();

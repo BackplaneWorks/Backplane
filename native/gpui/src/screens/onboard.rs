@@ -61,7 +61,9 @@ pub fn submit(this: &mut Backplane, name: &str, cx: &mut Context<Backplane>) -> 
     if name == "obubername" {
         settings::flush_fields(this);
         this.error.clear();
-        let _ = this.tx.try_send(Command::Action("ob-uber".into(), "go".into()));
+        // in the cat's control Enter is its Say hello or Save; in the step's own name box it launches, as the folder and the first task do
+        if name_enter(&this.data["tour"]) == "ob-finish" { this.arm_new(); let _ = this.tx.try_send(Command::Action("ob-finish".into(), String::new())); }
+        else { let _ = this.tx.try_send(Command::Action("ob-uber".into(), "go".into())); }
         cx.notify();
         return true;
     }
@@ -71,6 +73,23 @@ pub fn submit(this: &mut Backplane, name: &str, cx: &mut Context<Backplane>) -> 
     if settings::is_vault_save(&b) { settings::save_vault(this, &b, cx); } else { let _ = this.tx.try_send(settings::press(&b)); }
     cx.notify(); true
 }
+
+/// What Enter in the assistant's name box does: `ob-uber` (the cat control's own Say hello or Save) when the box is in that control, else
+/// `ob-finish` on the last step, where the box stands beside the folder and the first task.
+pub fn name_enter(tour: &Value) -> &'static str {
+    let in_cat = tour["rows"].as_array().into_iter().flatten().any(|r| r["kind"] == "cat");
+    if !in_cat && tour["id"] == "start" { "ob-finish" } else { "ob-uber" }
+}
+
+/// The window came to the front while setup's Agents and tools step is up: the checks run again, so an agent installed or signed in
+/// somewhere else (a terminal, a browser) is picked up with nothing pressed. True when the checks were asked for.
+pub fn window_active(this: &mut Backplane) -> bool {
+    if !recheck_on_return(&this.data["tour"]) { return false }
+    let _ = this.tx.try_send(Command::Action("ob-check".into(), String::new()));
+    true
+}
+/// Whether coming back to the window asks for the checks again: only on the step that shows them.
+pub fn recheck_on_return(tour: &Value) -> bool { tour.is_object() && tour["id"] == "setup" }
 
 /// Keeps the client's own part of setup in step with the picture.
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
@@ -638,6 +657,17 @@ mod tests {
         assert_eq!(open_once("cloud", "https://cloud.example.com/start?x=1").as_deref(), Some("https://cloud.example.com/start?x=1"));
         assert_eq!(open_once("welcome", ""), None); assert_eq!(open_once("setup", "https://cloud.example.com/start"), None);
         assert_eq!(open_once("welcome", "file:///etc/passwd"), None); assert_eq!(open_once("welcome", "backplane://settings"), None);
+    }
+    #[test] fn enter_in_the_name_box_launches_on_the_last_step_and_says_hello_in_the_cat_control() {
+        let own = serde_json::json!({"id": "start", "rows": [{"label": "Your assistant", "fields": [{"name": "obubername"}]}]});
+        assert_eq!(name_enter(&own), "ob-finish");
+        let cat = serde_json::json!({"id": "start", "rows": [{"label": "Your assistant"}, {"kind": "cat", "fields": [{"name": "obubername"}]}]});
+        assert_eq!(name_enter(&cat), "ob-uber");
+        assert_eq!(name_enter(&serde_json::json!({"id": "setup", "rows": []})), "ob-uber");
+    }
+    #[test] fn coming_back_to_the_window_checks_again_only_on_the_agents_step() {
+        assert!(recheck_on_return(&serde_json::json!({"id": "setup"})));
+        assert!(!recheck_on_return(&serde_json::json!({"id": "start"})) && !recheck_on_return(&serde_json::json!({"id": "welcome"})) && !recheck_on_return(&Value::Null));
     }
     #[test] fn setup_fits_a_small_window() {
         assert_eq!(fit(1400.), (220., 720.)); assert_eq!(fit(1024.), (220., 720.)); assert_eq!(fit(860.), (170., 642.)); assert_eq!(fit(520.), (0., 472.));

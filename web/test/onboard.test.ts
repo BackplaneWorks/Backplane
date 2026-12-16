@@ -86,7 +86,7 @@ afterEach(() => {
   else g.window = savedWin;
 });
 
-const { OnboardOverlay, renderOnboardTour } = await import("../src/onboard");
+const { OnboardOverlay, renderOnboardTour, recheckOnReturn } = await import("../src/onboard");
 
 describe("Web onboarding 3-step parity", () => {
   test("Step 1 Welcome combines equal-weight Enterprise/Local cards, usage toggle, and 0.14 import rows", () => {
@@ -221,10 +221,11 @@ describe("Web onboarding 3-step parity", () => {
             picked: true,
             presets: [{ name: "Copper", color: "#d97757" }, { name: "Sky", color: "#6b9bd2" }],
             fields: [
-              { name: "obubername", hint: "Name", value: "Bub" },
+              { name: "obubername", hint: "Name your assistant", value: "" },
               { name: "obubercustom", hint: "#rrggbb", value: "" },
             ],
             go: { label: "Save" },
+            blank: "Assistant",
           },
           { label: "Pair a phone", qr: ["██ ██", " ██  "], qrnote: "Short code ABCD" },
         ],
@@ -254,6 +255,14 @@ describe("Web onboarding 3-step parity", () => {
     host.byTestId("ob-cat-save")!.click();
     expect(actions).toContainEqual(["ob-uber", "go"]);
 
+    // The cat control's name box starts empty: its hint asks for a name, and no name of ours is prefilled
+    const catName = host.findAll((n) => n.attrs["data-field"] === "obubername")[0];
+    expect(catName.value).toBe("");
+    expect(catName.placeholder).toBe("Name your assistant");
+    expect(catName.attrs["data-blank"]).toBe("Assistant");
+    catName.fire("keydown", { key: "Enter" });
+    expect(actions.filter(([a, v]) => a === "ob-uber" && v === "go").length).toBe(2);
+
     // Enter inside obfirst submits ob-finish
     const firstInput = host.findAll((n) => n.attrs["data-field"] === "obfirst")[0];
     expect(firstInput).toBeDefined();
@@ -270,6 +279,101 @@ describe("Web onboarding 3-step parity", () => {
     // Skip project sends skip_action ("ob-skip-project")
     host.byTestId("ob-skip")!.click();
     expect(actions).toContainEqual(["ob-skip-project", ""]);
+  });
+
+  test("Step 2 lists the agents found with a tick for a ready one and an empty box for one that is not", () => {
+    const host = new StubEl("div");
+    renderOnboardTour(
+      host as unknown as HTMLElement,
+      {
+        id: "setup", step: 1, count: 3, counter: "2 of 3", title: "Agents and tools", body: "", refresh_action: "ob-check",
+        next: "Next", back: "Back", skip: "Skip setup", end: "", first: false, steps: [],
+        rows: [
+          { label: "Coding agents", note: "Found on this computer. A tick marks an agent that is ready for tasks.", buttons: [{ label: "Install another", action: "ob-agents-all", value: "", on: false }] },
+          { label: "Claude Code", note: "Version 2.1.0. Connected as person@example.com.", mark: "done" },
+          { label: "Codex", note: "Version 0.9. Not connected.", mark: "todo", buttons: [{ label: "Connect", action: "ob-connect", value: "codex", on: true }] },
+          { label: "KiCad", note: "KiCad 10.99 · installed" },
+        ],
+      },
+      { onAction: () => {}, onFieldChange: () => {} },
+    );
+    const marked = host.findAll((n) => n.attrs["data-mark"] !== undefined);
+    expect(marked.map((n) => n.attrs["data-mark"])).toEqual(["done", "todo"]);
+    const marks = host.findAll((n) => n.className.startsWith("bp-ob-rowmark"));
+    expect(marks.map((n) => [n.className, n.textContent])).toEqual([["bp-ob-rowmark is-done", "✓"], ["bp-ob-rowmark is-todo", ""]]);
+    // the name still reads beside its mark, and a row with no mark is drawn as before
+    const labels = host.findAll((n) => n.className === "bp-ob-row-label").map((n) => n.textContent);
+    expect(labels).toEqual(["Coding agents", "Claude Code", "Codex", "KiCad"]);
+    expect(host.findAll((n) => n.className === "bp-ob-row-labelline").length).toBe(2);
+  });
+
+  test("Step 3 names the assistant in an empty box of its own, and Enter there launches", () => {
+    const host = new StubEl("div");
+    const actions: Array<[string, string]> = [];
+    const fields: Array<[string, string]> = [];
+    const role = "Often the main way to use Backplane. Talk to it directly to create and coordinate threads across your projects. Its persistent memory keeps your projects, preferences, and context over time.";
+    renderOnboardTour(
+      host as unknown as HTMLElement,
+      {
+        id: "start", step: 2, count: 3, counter: "3 of 3", title: "Start building", body: "",
+        next: "Create project and open", back: "Back", skip: "Skip project", skip_action: "ob-skip-project", end: "", first: false, steps: [],
+        rows: [
+          { label: "Project folder", fields: [{ name: "obproject", hint: "Folder", value: "~/Backplane/first-board" }] },
+          { label: "Your assistant", note: role, buttons: [{ label: "Customize", action: "ob-extra", value: "uber", on: false }] },
+          { label: "Name", note: "Left blank, it is named Assistant.", fields: [{ name: "obubername", hint: "Name your assistant", value: "" }] },
+        ],
+      },
+      { onAction: (a, v) => actions.push([a, v]), onFieldChange: (n, v) => fields.push([n, v]) },
+    );
+    const notes = host.findAll((n) => n.className === "bp-ob-row-note").map((n) => n.textContent);
+    expect(notes).toContain(role);
+    expect(notes).toContain("Left blank, it is named Assistant.");
+    const name = host.findAll((n) => n.attrs["data-field"] === "obubername")[0];
+    expect([name.value, name.placeholder, name.type]).toEqual(["", "Name your assistant", "text"]);
+    name.value = "Mochi";
+    name.fire("input");
+    expect(fields).toContainEqual(["obubername", "Mochi"]);
+    name.fire("keydown", { key: "Enter" });
+    expect(actions).toEqual([["ob-finish", ""]]);
+  });
+
+  test("Coming back to the page checks this computer again only while the agents step is up, and a new name drops the last refusal", async () => {
+    expect(recheckOnReturn(null)).toBe(false);
+    expect(recheckOnReturn({ id: "start" } as never)).toBe(false);
+    expect(recheckOnReturn({ id: "setup" } as never)).toBe(true);
+    const calls: Array<{ m: string; p: Record<string, unknown> }> = [];
+    let step = "setup";
+    const overlay = new OnboardOverlay({
+      rpc: async (m, p) => {
+        calls.push({ m, p: JSON.parse(JSON.stringify(p)) });
+        if (m === "onboard.check") return {};
+        const rows = step === "start" ? [{ label: "Your assistant", note: "Use 1 to 24 letters, digits, - or _.", tone: "warn", fields: [{ name: "obubername", hint: "Name your assistant", value: "two words" }] }] : [];
+        return { tour: { id: step, step: 1, count: 3, counter: "", title: "", body: "", next: "Next", back: "Back", skip: "", end: "", first: false, steps: [], rows }, resume: null, drafts: { "@f.obubername": "two words", "@ob.uber.err": "Use 1 to 24 letters, digits, - or _." } };
+      },
+      onClose: () => {},
+      onOpenAccounts: () => {},
+    });
+    const focus = () => { for (const fn of winListeners.focus ?? []) fn({}); };
+    focus();
+    expect(calls.length).toBe(0); // setup is not up: nothing is asked
+    await overlay.refresh();
+    focus();
+    expect(calls.filter((c) => c.m === "onboard.check").length).toBe(1);
+    step = "start";
+    await overlay.refresh();
+    focus();
+    expect(calls.filter((c) => c.m === "onboard.check").length).toBe(1);
+    // the refusal the hub kept in the drafts goes when the name is typed again
+    for (const fn of winListeners.keydown ?? []) fn({ key: "Enter", target: { tagName: "DIV" }, preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 10));
+    const host = (globalThis as unknown as { document: { body: StubEl } }).document.body;
+    const name = host.findAll((n) => n.attrs["data-field"] === "obubername")[0];
+    name.value = "Mochi";
+    name.fire("input");
+    for (const fn of winListeners.keydown ?? []) fn({ key: "Enter", target: { tagName: "DIV" }, preventDefault() {} });
+    await new Promise((r) => setTimeout(r, 10));
+    const last = calls.filter((c) => c.m === "onboard.act").pop()!;
+    expect(last.p.drafts).toEqual({ "@f.obubername": "Mochi" });
   });
 
   test("OnboardOverlay surfaces resume banner and delivers smart landing target on finish", async () => {
