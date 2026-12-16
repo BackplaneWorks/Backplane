@@ -232,6 +232,7 @@ mod tests {
         assert!(ask(far["link"].as_str().unwrap().to_string(), c.clone()).await.0.starts_with("HTTP/1.1 403"), "a share opens to a browser only within the browser's roots");
         // /blob/<sha256>: unpaired -> 401; paired -> 200 with ETag + immutable private cache + hardened sandbox CSP; If-None-Match -> 304
         hub.register_http(std::sync::Arc::new(crate::files::blob::BlobHttp));
+        hub.register_http(std::sync::Arc::new(crate::files::webimg::WebImg));
         let sha = crate::files::blob::register_bytes(&home, proj.join("mfg/bom.csv"), "text/csv", b"a,b\n");
         let blob_route = format!("/blob/{sha}");
         let (uh_blob, _) = ask(blob_route.clone(), String::new()).await;
@@ -277,6 +278,13 @@ mod tests {
         let svg_bytes = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>";
         let svg_path = proj.join("mfg/evil.svg");
         std::fs::write(&svg_path, svg_bytes).unwrap();
+        // README badges: an img can decode the SVG, direct navigation still downloads it.
+        let (h, b) = ask("/files/get?thread=project-home-p1&path=mfg%2Fevil.svg&inline=1".into(), c.clone()).await;
+        assert!(h.contains("image/svg+xml") && h.contains("Content-Disposition: attachment") && h.contains("sandbox") && b == svg_bytes, "{h}");
+        let remote = "/webimg?url=https%3A%2F%2Flocalhost%2Fbadge.svg";
+        assert!(ask(remote.into(), String::new()).await.0.starts_with("HTTP/1.1 401"));
+        let (h, _) = ask(remote.into(), c.clone()).await;
+        assert!(h.starts_with("HTTP/1.1 400") && h.contains("sandbox"), "the paired browser uses the document image handler's URL checks: {h}");
         let svg_sha = crate::files::blob::register_bytes(&home, svg_path, "image/svg+xml", svg_bytes);
         let (svg_h, svg_b) = ask(format!("/blob/{svg_sha}"), c.clone()).await;
         assert!(svg_h.starts_with("HTTP/1.1 200") && svg_b == svg_bytes, "paired svg /blob: {svg_h}");
@@ -1389,7 +1397,7 @@ fn is_browser_ws_target(target: &str) -> bool {
 }
 
 fn is_protected_asset(path: &str) -> bool {
-    matches!(path, "/files/get" | "/message-image") ||
+    matches!(path, "/files/get" | "/message-image" | "/webimg") ||
         path.strip_prefix("/blob/").is_some_and(|h| h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) ||
         // a ring recording (Settings › Ring): its handler still wants the link's own key (bots/ring.rs `RingAudio`)
         path.strip_prefix("/ring/audio/").is_some_and(|id| crate::voice::ringbox::id_ok(id.trim_end_matches(".m4a"))) ||

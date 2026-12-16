@@ -771,12 +771,7 @@ export function mountFilesExplorer(
       case "markdown": {
         const w = el("div", "bp-fx-md");
         const art = el("article", "bp-fx-mdart");
-        art.append(renderMarkdown(d.text, api.openLink ? { onOpenLink: api.openLink } : undefined));
-        // a picture beside the note: from the project, through the same download route
-        art.querySelectorAll("img").forEach((img) => {
-          const src = img.getAttribute("src") || "";
-          if (src && !/^[a-z]+:|^\//i.test(src)) img.src = `/files/get?thread=${encodeURIComponent(threadId)}&path=${encodeURIComponent(joinPath(parentOf(d.path), src))}&inline=1`;
-        });
+        art.append(renderMarkdown(d.text, { onOpenLink: api.openLink, document: { thread: threadId, path: d.path } }));
         w.append(art);
         body.append(w);
         return;

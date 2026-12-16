@@ -327,6 +327,59 @@ describe("web md in-place copy", () => {
     expect(opened).toEqual([{ href: absPath, project: "p1" }]);
   });
 
+  test("document pictures keep their links, dimensions and order alongside text", () => {
+    makeFakeDom();
+    const src = [
+      '<p align="left">',
+      '  <a href="README.jp.md"><img src="media/a.svg" alt="A" width="92" height="28"></a>',
+      "  <a href='README.es.md'><img src='media/b.svg' width=92 height=28 /></a>",
+      '</p>', '',
+      '<p align="center"><img src="../banner.png" alt="A &amp; B" width="100%" onerror="bad()"></p>',
+      '', 'After ![local](./shots/one%20two.png "photo") then [![CI](https://example.org/b.svg)](https://example.org/ci).',
+    ].join("\n");
+    const frag = renderMarkdown(src, { document: { thread: "t&1", path: "docs/README.md" } });
+    const pictures = findAll(frag, el => el.tagName === "IMG");
+    expect(pictures.map(el => (el as any).src)).toEqual([
+      "/files/get?thread=t%261&path=docs%2Fmedia%2Fa.svg&inline=1",
+      "/files/get?thread=t%261&path=docs%2Fmedia%2Fb.svg&inline=1",
+      "/files/get?thread=t%261&path=banner.png&inline=1",
+      "/files/get?thread=t%261&path=docs%2Fshots%2Fone%20two.png&inline=1",
+      "/webimg?url=https%3A%2F%2Fexample.org%2Fb.svg",
+    ]);
+    expect(pictures[0].getAttribute("width")).toBe("92");
+    expect(pictures[1].getAttribute("height")).toBe("28");
+    expect(pictures[2].getAttribute("onerror")).toBeNull();
+    expect((pictures[2] as any).alt).toBe("A & B");
+    const links = findAll(frag, el => el.tagName === "A");
+    expect(links[0].getAttribute("data-bp-link")).toBe("docs/README.jp.md");
+    expect(links[1].children[0]).toBe(pictures[1]);
+    expect(links[2].href).toBe("https://example.org/ci");
+    const paragraphs = findAll(frag, el => el.tagName === "P");
+    expect(paragraphs[1].getAttribute("align")).toBe("center");
+    expect(findAll(paragraphs[0], el => el.tagName === "BR")).toHaveLength(0);
+  });
+
+  test("loaded pictures fit the intrinsic ratio inside both requested dimensions", () => {
+    makeFakeDom();
+    const doc = renderMarkdown('<img src="a.png" width="50%" height="90"> <img src="b.svg" height="24px">',
+      { document: { thread: "t", path: "README.md" } });
+    const widths = findAll(doc, el => el.tagName === "IMG").map(el => {
+      const img = Object.assign(el, { naturalWidth: 400, naturalHeight: 200, style: { width: "" } });
+      img.listeners.get("load")?.forEach(listener => listener());
+      return img.style.width;
+    });
+    expect(widths).toEqual(["min(50%, 180px)", "48px"]);
+  });
+
+  test("document image paths stay in the project and chat keeps its image allowlist", () => {
+    makeFakeDom();
+    const bad = '![a](../../outside.png) <img src="%2e%2e/%2e%2e/outside.png"> <img src="//host/x"> <img src="javascript:alert(1)"> `<img src="literal.png">`';
+    const doc = renderMarkdown(bad, { document: { thread: "t", path: "docs/page.md" } });
+    expect(findAll(doc, el => el.tagName === "IMG")).toHaveLength(0);
+    const chat = renderMarkdown('<img src="https://example.org/track"> ![local](image.png) <img src="/blob/pic.png">');
+    expect(findAll(chat, el => el.tagName === "IMG").map(el => (el as any).src)).toEqual(["/blob/pic.png"]);
+  });
+
   test("renders /s/ share inline images and invokes onOpenLink on click while rejecting unsafe image sources", () => {
     makeFakeDom();
     const opened: Array<{ href: string; project?: string }> = [];

@@ -1407,8 +1407,7 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
         }
         Block::Flow(parts, level) => flow_el(cx, reg, light, parts, *level, key, media, Align::Left),
         Block::Aligned(a, bs) => {
-            let mut col = div().w_full().flex().flex_col().gap_2();
-            col = match a { Align::Center => col.text_center(), Align::Right => col.text_right(), Align::Left => col };
+            let mut col = aligned_column(*a);
             for (i, b) in bs.iter().enumerate() {
                 let k = format!("{key}-{i}");
                 col = col.child(match b { Block::Flow(p, l) => flow_el(cx, reg, light, p, *l, &k, media, *a), _ => block_el(cx, reg, light, b, &k, media) });
@@ -1547,9 +1546,8 @@ pub fn blocks(cx: &mut Context<Backplane>, reg: &Reg, light: bool, parsed: &[Blo
 pub fn chat_blocks(cx: &mut Context<Backplane>, reg: &Reg, light: bool, parsed: &[Block], key: &str, imgs: &super::images::Images, target: Option<&super::attach::Target>) -> Vec<AnyElement> {
     parsed.iter().enumerate().map(|(i, b)| block_el(cx, reg, light, b, &format!("{key}-{i}"), Some(Media::Chat { imgs, target }))).collect()
 }
-/// What a document's pictures need (a README, a note in the file viewer): the image cache, the hub they come from, and the width the page
-/// gives the document (a `width="50%"` is a share of it).
-pub struct Doc<'a> { pub imgs: &'a super::images::Images, pub target: Option<&'a super::attach::Target>, pub width: f32 }
+/// A document's image cache and the hub it loads from.
+pub struct Doc<'a> { pub imgs: &'a super::images::Images, pub target: Option<&'a super::attach::Target> }
 /// A document's blocks: as `blocks`, with its pictures drawn.
 pub fn doc_blocks(cx: &mut Context<Backplane>, reg: &Reg, light: bool, parsed: &[Block], key: &str, doc: &Doc) -> Vec<AnyElement> {
     parsed.iter().enumerate().map(|(i, b)| block_el(cx, reg, light, b, &format!("{key}-{i}"), Some(Media::Doc(doc)))).collect()
@@ -1585,33 +1583,47 @@ pub fn chat_img_url(src: &str) -> Option<String> {
 pub const CHAT_IMG_MAX_W: f32 = 480.;
 pub const CHAT_IMG_MAX_H: f32 = 360.;
 
-/// Box dimensions for an inline chat image, preserving aspect ratio within `CHAT_IMG_MAX_W` x `CHAT_IMG_MAX_H`.
-pub fn chat_img_size(img: &Img, natural: Option<(f32, f32)>) -> (f32, f32) {
-    if img.width.is_some() || img.height.is_some() {
-        if let Some((w, h)) = doc_img_size(img, natural, CHAT_IMG_MAX_W) {
-            let k = if h > CHAT_IMG_MAX_H { CHAT_IMG_MAX_H / h } else { 1. };
-            return ((w * k).max(1.), (h * k).max(1.));
-        }
-    }
-    match natural {
-        Some((nw, nh)) if nw > 0. && nh > 0. => super::images::fit(nw.round().max(1.) as u32, nh.round().max(1.) as u32, CHAT_IMG_MAX_W, CHAT_IMG_MAX_H),
-        _ => (240., 160.),
-    }
+/// An image has two independent upper bounds on its width. Keep the percentage
+/// in the layout tree so it follows the current column, including list indents,
+/// even on the first frame or during a resize.
+#[derive(Clone, Copy, Debug)]
+struct PictureBox {
+    pixels: Option<f32>,
+    fraction: f32,
+    aspect: f32,
 }
-/// The box a document's picture is drawn in: the size it asks for (a share of `avail` for a percentage, its own aspect for the side it leaves
-/// out), else its own pixels; never wider than `avail`. None while neither the picture nor its attributes say.
-pub fn doc_img_size(img: &Img, natural: Option<(f32, f32)>, avail: f32) -> Option<(f32, f32)> {
-    let px_of = |d: Option<Dim>| d.map(|d| match d { Dim::Px(p) => p, Dim::Pct(p) => avail * p / 100. });
-    let (w, h) = (px_of(img.width), px_of(img.height));
-    let (w, h) = match (w, h, natural) {
-        (Some(w), Some(h), _) => (w, h),
-        (Some(w), None, Some((nw, nh))) => (w, w * nh / nw.max(1.)),
-        (None, Some(h), Some((nw, nh))) => (h * nw / nh.max(1.), h),
-        (None, None, Some(n)) => n,
-        _ => return None,
-    };
-    let k = if w > avail && avail > 0. { avail / w } else { 1. };
-    Some(((w * k).max(1.), (h * k).max(1.)))
+
+impl PictureBox {
+    fn new(img: &Img, natural: Option<(f32, f32)>, chat: bool) -> Option<Self> {
+        // Two declared sides reserve space before the bytes arrive. Once
+        // decoded, treat them as limits on the same, intrinsic aspect ratio.
+        let (w, h) = match (natural, img.width, img.height) {
+            (Some(size), _, _) => size,
+            (None, Some(Dim::Px(w)), Some(Dim::Px(h))) |
+            (None, Some(Dim::Pct(w)), Some(Dim::Pct(h))) => (w, h),
+            _ => return None,
+        };
+        let aspect = w / h;
+        let mut pixels = f32::INFINITY;
+        let mut fraction = 1_f32;
+        if img.width.is_none() && img.height.is_none() { pixels = w; }
+        for (dim, factor) in [(img.width, 1.), (img.height, aspect)] {
+            match dim {
+                Some(Dim::Px(x)) => pixels = pixels.min(x * factor),
+                Some(Dim::Pct(x)) => fraction = fraction.min(x * factor / 100.),
+                None => {}
+            }
+        }
+        if chat { pixels = pixels.min(CHAT_IMG_MAX_W).min(CHAT_IMG_MAX_H * aspect); }
+        Some(Self { pixels: pixels.is_finite().then_some(pixels.max(1.)), fraction, aspect })
+    }
+
+    fn frame(self) -> Div {
+        let width = self.pixels.map_or(relative(self.fraction), |w| px(w).into());
+        let mut frame = div().relative().w(width).max_w(relative(self.fraction)).flex_none().overflow_hidden();
+        frame.style().aspect_ratio = Some(self.aspect);
+        frame
+    }
 }
 
 thread_local! {
@@ -1631,36 +1643,41 @@ fn doc_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, doc: 
     let name = if img.alt.is_empty() { src.rsplit('/').next().unwrap_or("").to_string() } else { img.alt.clone() };
     let slot = doc.imgs.peek(&url);
     let ready = match &slot { Some(Slot::Ready(i)) => Some(i.clone()), _ => None };
-    let natural = ready.as_ref().and_then(|i| super::images::dims(&i.bytes)).map(|(w, h)| (w as f32, h as f32));
-    let size = doc_img_size(img, natural, doc.width);
+    let shrunk = ready.as_ref().and_then(|_| doc.imgs.shrunk(&url));
+    let natural = shrunk.or_else(|| ready.as_ref().and_then(|i| super::images::dims(&i.bytes))).map(|(w, h)| (w as f32, h as f32));
+    let size = PictureBox::new(img, natural, false);
     let id = SharedString::from(format!("dimg-{key}"));
     match (ready, slot) {
         (Some(pic), _) => {
-            let (bw, bh) = size.unwrap_or((240., 120.));
-            let mut frame = div().id(id).w(px(bw)).max_w_full().flex_none(); frame.style().aspect_ratio = Some(bw / bh.max(1.0));
+            let frame = size.unwrap_or(PictureBox { pixels: Some(240.), fraction: 1., aspect: 2. }).frame().id(id);
             let (shown, n, link) = (pic.clone(), name.clone(), img.link.clone());
             let src_img = doc.imgs.decoded(&url).map_or(ImageSource::Image(pic), ImageSource::Render);
             // the same menu as a message's pictures; Open, Show in folder and Copy path only for a file named by its full path
             let file = if src.starts_with('/') || src.starts_with("~/") { src.clone() } else { String::new() };
             let file_name = src.rsplit('/').next().unwrap_or("").split(['?', '#']).next().unwrap_or("").to_string();
-            let open = super::images::Shown { img: shown.clone(), name: if file_name.is_empty() { n.clone() } else { file_name }, file, src: doc.target.cloned().map(|t| (t, url.clone())), shrunk: doc.imgs.shrunk(&url) };
+            let open = super::images::Shown { img: shown.clone(), name: if file_name.is_empty() { n.clone() } else { file_name }, file, src: doc.target.cloned().map(|t| (t, url.clone())), shrunk };
             let open2 = open.clone();
-            frame.overflow_hidden().cursor_pointer()
+            frame.cursor_pointer()
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); let s = &open2; this.screens.ctx_img = Some(s.img.clone());
                     this.screens.ctx_save = Some(super::images::Save { img: s.img.clone(), name: s.name.clone(), src: s.src.clone(), shrunk: s.shrunk.is_some() }); this.ctx_open(e.position, super::ctxmenu::image_items(&s.file), cx); }))
                 .on_click(cx.listener(move |this, _, window, cx| { match &link { Some(l) => this.open_link(l, cx), None => this.lightbox_open(open.clone(), window, cx) } cx.notify(); }))
-                .child(gpui::img(src_img).id(SharedString::from(format!("dimg-pic-{key}"))).size_full().object_fit(ObjectFit::Contain)).into_any_element()
+                .child(gpui::img(src_img).id(SharedString::from(format!("dimg-pic-{key}"))).size_full().object_fit(ObjectFit::Contain)
+                    .with_fallback(move || div().child(name.clone()).into_any_element())).into_any_element()
         }
         (None, Some(Slot::Failed)) => {
             // GitHub shows the words of a picture that cannot be drawn
-            div().px_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).border_1().border_color(c("line")).child(name).into_any_element()
+            div().max_w_full().min_w_0().px_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).border_1().border_color(c("line")).child(name).into_any_element()
         }
         (None, slot) => {
-            let sc = crate::scale::s(); let (bw, bh) = size.unwrap_or((if img.alt.is_empty() { 120. * sc } else { (img.alt.chars().count() as f32 * 7. * sc + 16.).min(doc.width) }, 22. * sc));
             let asked = slot.is_some();
             let (imgs, target, u) = (doc.imgs.clone(), doc.target.cloned(), url.clone());
-            let mut b = div().id(id).relative().w(px(bw)).max_w_full().flex_none().border_1().border_color(c("line")).overflow_hidden().text_size(crate::scale::tpx(11.)).text_color(c("faint")).px_1().child(name);
-            b.style().aspect_ratio = Some(bw / bh.max(1.0));
+            // When the aspect is unknown, let the label determine its own height.
+            // A fixed 22px placeholder cuts off wrapped alt text on narrow pages.
+            // Give the label a definite width. The absolute lazy-load canvas
+            // otherwise leaves only the padding when the row measures it.
+            let b = size.map_or_else(|| div().relative().w_full().min_w_0().min_h(crate::scale::tpx(22.)), PictureBox::frame)
+                .id(id).border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("faint"))
+                .when(size.is_none(), |b| b.px_1().child(name));
             b.when(!asked, |b| b.child(canvas(move |bounds, window, _| {
                 // near the screen (a screen's height above or below): ask for it, and draw again so the window keeps polling until it arrives
                 let view = window.viewport_size(); let margin = view.height;
@@ -1678,7 +1695,7 @@ fn chat_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, imgs
     let src = img.source(light).to_string();
     let Some(url) = chat_img_url(&src) else {
         let label = if img.alt.is_empty() { src } else { img.alt.clone() };
-        return div().text_color(c("dim")).child(label).into_any_element();
+        return div().min_w_0().max_w_full().text_color(c("dim")).child(label).into_any_element();
     };
     let name = if img.alt.is_empty() {
         super::linkroute::share_name(&url).unwrap_or_else(|| url.rsplit('/').next().unwrap_or("").to_string())
@@ -1692,13 +1709,13 @@ fn chat_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, imgs
     let id = SharedString::from(format!("cimg-{key}"));
     match imgs.get(target, &url) {
         Slot::Ready(pic) => {
-            let natural = super::images::dims(&pic.bytes).map(|(w, h)| (w as f32, h as f32));
-            let (bw, bh) = chat_img_size(img, natural);
-            let mut frame = div().id(id).w(px(bw)).max_w_full().flex_none().rounded(px(4.)).border_1().border_color(c("line")).overflow_hidden().cursor_pointer();
-            frame.style().aspect_ratio = Some(bw / bh.max(1.0));
+            let shrunk = imgs.shrunk(&url);
+            let natural = shrunk.or_else(|| super::images::dims(&pic.bytes)).map(|(w, h)| (w as f32, h as f32));
+            let size = PictureBox::new(img, natural, true).unwrap_or(PictureBox { pixels: Some(240.), fraction: 1., aspect: 1.5 });
+            let frame = size.frame().id(id).border_1().border_color(c("line")).cursor_pointer();
             let (shown, link) = (pic.clone(), img.link.clone());
             let src_img = imgs.decoded(&url).map_or(ImageSource::Image(pic), ImageSource::Render);
-            let open = super::images::Shown { img: shown, name: file_name, file: String::new(), src: target.cloned().map(|t| (t, url.clone())), shrunk: imgs.shrunk(&url) };
+            let open = super::images::Shown { img: shown, name: file_name, file: String::new(), src: target.cloned().map(|t| (t, url.clone())), shrunk };
             let open2 = open.clone();
             frame
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -1713,18 +1730,21 @@ fn chat_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, imgs
                     match &link { Some(l) => this.open_link(l, cx), None => this.lightbox_open(open.clone(), window, cx) }
                     cx.notify();
                 }))
-                .child(gpui::img(src_img).id(SharedString::from(format!("cimg-pic-{key}"))).size_full().object_fit(ObjectFit::Contain))
+                .child(gpui::img(src_img).id(SharedString::from(format!("cimg-pic-{key}"))).size_full().object_fit(ObjectFit::Contain)
+                    .with_fallback(move || div().child(name.clone()).into_any_element()))
                 .into_any_element()
         }
         Slot::Loading => {
-            div().id(id).px_2().py_1().rounded(px(4.)).border_1().border_color(c("line")).bg(c("raise"))
+            let size = PictureBox::new(img, None, true);
+            size.map_or_else(|| div().max_w_full().min_w_0().px_2().py_1(), PictureBox::frame)
+                .id(id).border_1().border_color(c("line")).bg(c("raise"))
                 .text_size(crate::scale::tpx(12.)).text_color(c("dim"))
-                .child(crate::i18n::tf("gpui.timeline.loading", &[("name", name.as_str().into())]))
+                .when(size.is_none(), |b| b.child(crate::i18n::tf("gpui.timeline.loading", &[("name", name.as_str().into())])))
                 .into_any_element()
         }
         Slot::Failed => {
             let fallback_link = img.link.clone().unwrap_or_else(|| Link { href: url.clone(), file: false });
-            div().id(id).px_2().py_1().rounded(px(4.)).border_1().border_color(c("line"))
+            div().id(id).max_w_full().min_w_0().px_2().py_1().border_1().border_color(c("line"))
                 .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")))
                 .child(name)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1734,15 +1754,24 @@ fn chat_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, imgs
     }
 }
 
+fn aligned_column(align: Align) -> Div {
+    let col = div().w_full().min_w_0().flex_none().flex().flex_col().gap_2();
+    match align { Align::Center => col.text_center(), Align::Right => col.text_right(), Align::Left => col }
+}
+
+fn picture_row() -> Div {
+    div().w_full().min_w_0().flex_none().flex().flex_wrap().items_end().gap_1()
+}
+
 /// A paragraph or heading with pictures: its text and pictures in a row that wraps, aligned as asked.
 fn flow_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, parts: &[Inline], level: u8, key: &str, media: Option<Media<'_>>, align: Align) -> AnyElement {
-    let mut row = div().w_full().flex().flex_wrap().items_end().gap_1();
+    let mut row = picture_row();
     row = match align { Align::Center => row.justify_center(), Align::Right => row.justify_end(), Align::Left => row };
     let is_doc = matches!(media, Some(Media::Doc(_)));
     if level > 0 { row = row.text_size(crate::scale::tpx(if is_doc { doc_heading_size(level) } else { heading_size(level) })).mt_1(); }
     for (i, p) in parts.iter().enumerate() {
         row = match p {
-            Inline::Text(s) => row.child(div().max_w_full().child(text(reg, light, s.clone(), if level > 0 { Kind::Head } else { Kind::Body }))),
+            Inline::Text(s) => row.child(div().min_w_0().max_w_full().child(text(reg, light, s.clone(), if level > 0 { Kind::Head } else { Kind::Body }))),
             Inline::Img(img) => match media {
                 Some(Media::Doc(d)) => row.child(doc_img(cx, light, img, &format!("{key}-{i}"), d)),
                 Some(Media::Chat { imgs, target }) => row.child(chat_img(cx, light, img, &format!("{key}-{i}"), imgs, target)),
@@ -2337,13 +2366,94 @@ mod tests {
         assert_eq!(copy_claim(false, false), Claim::Root);
         assert_eq!(copy_claim(false, true), Claim::Stay);
     }
+
+    fn node(tag: &str, mut el: impl Styled, children: Vec<TestLayoutNode>) -> TestLayoutNode {
+        let mut style = gpui::Style::default();
+        style.refine(el.style());
+        TestLayoutNode::Container { tag: Some(tag.into()), style, children }
+    }
+
+    #[test]
+    fn badges_wrap_as_a_unit_and_the_row_grows() {
+        let badge = Img { width: Some(Dim::Px(92.)), height: Some(Dim::Px(28.)), ..Default::default() };
+        for natural in [None, Some((92., 28.))] {
+            let frame = PictureBox::new(&badge, natural, false).unwrap();
+            for (width, height) in [(200., 28.), (160., 60.)] {
+                let row = node("row", picture_row().w(px(width)), vec![
+                    node("first", frame.frame(), vec![]), node("second", frame.frame(), vec![]),
+                ]);
+                let (_, layout) = compute_test_layout(row, size(px(width).into(), AvailableSpace::MinContent), px(16.));
+                assert_eq!(layout["row"].bounds.size.height, px(height));
+                assert_eq!(layout["second"].bounds.bottom(), px(height));
+            }
+        }
+    }
+
+    #[test]
+    fn markdown_image_flow_reserves_its_painted_height() {
+        // The file viewer sizes its scroll area inside the editor's flex column.
+        // A standalone scroll root misses the intrinsic sizing pass from that column.
+        for width in [1320., 220., 360., 860., 1080., 1600.] {
+            let frame = PictureBox::new(&Img::default(), Some((1600., 450.)), false).unwrap().frame();
+            let mut pic = div().size_full();
+            pic.style().aspect_ratio = Some(1600. / 450.);
+            let row = node("row", picture_row().justify_center(), vec![
+                node("frame", frame, vec![node("pic", pic, vec![])])
+            ]);
+            let col = node("align", aligned_column(Align::Center), vec![row]);
+            let text = TestLayoutNode::Leaf {
+                tag: Some("text".into()), style: gpui::Style::default(),
+                measure: Box::new(|known, avail| {
+                    let width = known.width.or(match avail.width { AvailableSpace::Definite(w) => Some(w), _ => None });
+                    let used = width.map(f32::from).unwrap_or(2200.).clamp(1., 2200.);
+                    size(px(used), px(22. * (2200. / used).ceil()))
+                }),
+            };
+            let doc = node("doc", super::super::filesui::markdown_column(), vec![
+                text, col, node("after", div().h(px(880.)), vec![]),
+            ]);
+            let page = node("page", super::super::filesui::markdown_page(), vec![doc]);
+            let scroll = node("scroll", div().id("fm-md").size_full().overflow_y_scroll(), vec![page]);
+            let body = node("body", div().flex_1().min_h_0().flex().flex_col().overflow_hidden(), vec![scroll]);
+            let editor = node("editor", div().size_full().flex().flex_col().min_h_0(), vec![body]);
+            let root = node("root", div().size_full().flex().flex_col(), vec![
+                node("preview", div().flex_1().min_h_0(), vec![editor])
+            ]);
+            let (_, layout) = compute_test_layout(root, size(px(width).into(), px(250.).into()), px(16.));
+            let pic = layout["pic"].bounds;
+            let text = layout["text"].bounds;
+            let content = width.min(860.) - 32.;
+            let painted_bottom = text.top() + px(22. * (2200. / content).ceil());
+            assert!(pic.top() >= painted_bottom + px(11.), "{width}: {layout:?}");
+            assert!(pic.size.width == px(content), "{width}: {layout:?}");
+            assert!(layout["after"].bounds.top() >= pic.bottom() + px(11.), "{width}: {layout:?}");
+            assert!((f32::from(pic.size.height) - content * 450. / 1600.).abs() < 1., "{width}: {layout:?}");
+        }
+    }
+    fn picture_size(img: &Img, natural: Option<(f32, f32)>, avail: f32, chat: bool) -> Option<(f32, f32)> {
+        let picture = PictureBox::new(img, natural, chat)?;
+        let child = node("picture", picture.frame(), vec![]);
+        let parent = node("row", picture_row().w(px(avail)), vec![child]);
+        let (_, map) = compute_test_layout(parent, size(px(avail).into(), AvailableSpace::MinContent), px(16.));
+        let b = map["picture"].bounds.size;
+        Some((b.width.into(), b.height.into()))
+    }
+
     #[test] fn a_document_picture_takes_the_size_it_asks_for_and_never_more_than_the_page() {
         let img = |w: Option<Dim>, h: Option<Dim>| Img { width: w, height: h, ..Default::default() };
+        let doc_img_size = |img: &Img, natural, avail| picture_size(img, natural, avail, false);
         assert_eq!(doc_img_size(&img(None, None), Some((1200., 600.)), 800.), Some((800., 400.)));
         assert_eq!(doc_img_size(&img(Some(Dim::Px(300.)), None), Some((1200., 600.)), 800.), Some((300., 150.)));
         assert_eq!(doc_img_size(&img(Some(Dim::Pct(50.)), None), Some((100., 100.)), 800.), Some((400., 400.)));
         assert_eq!(doc_img_size(&img(Some(Dim::Px(90.)), Some(Dim::Px(20.))), None, 800.), Some((90., 20.)));
         assert_eq!(doc_img_size(&img(None, None), None, 800.), None);
+        let badge = img(Some(Dim::Px(92.)), Some(Dim::Px(28.)));
+        assert_eq!(doc_img_size(&badge, None, 46.), Some((46., 14.)));
+        assert_eq!(doc_img_size(&badge, Some((92., 28.)), 46.), Some((46., 14.)));
+        let banner = img(Some(Dim::Pct(50.)), Some(Dim::Px(90.)));
+        assert_eq!(doc_img_size(&banner, Some((1600., 450.)), 800.), Some((320., 90.)));
+        assert_eq!(doc_img_size(&banner, Some((1600., 450.)), 320.), Some((160., 45.)));
+        assert_eq!(doc_img_size(&img(None, Some(Dim::Px(75.))), Some((40., 20.)), 800.), Some((150., 75.)));
         assert_eq!(doc_img_url("https://x.io/a b.svg"), format!("/webimg?url={}", super::super::attach::enc("https://x.io/a b.svg")));
         assert!(doc_img_url("/p/img/a.png").starts_with("/img?path="));
         let tok = "0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -2361,10 +2471,11 @@ mod tests {
             assert_eq!(chat_img_url(bad), None, "{bad}");
         }
         let img = |w: Option<Dim>, h: Option<Dim>| Img { width: w, height: h, ..Default::default() };
+        let chat_img_size = |img: &Img, natural| picture_size(img, natural, 800., true).unwrap();
         assert_eq!(chat_img_size(&img(None, None), Some((1920., 1080.))), (480., 270.));
         assert_eq!(chat_img_size(&img(None, None), Some((400., 800.))), (180., 360.));
         assert_eq!(chat_img_size(&img(None, None), Some((120., 80.))), (120., 80.));
-        assert_eq!(chat_img_size(&img(None, None), None), (240., 160.));
+        assert_eq!(picture_size(&img(None, None), Some((1920., 1080.)), 256., true), Some((256., 144.)));
     }
     #[test] fn history_is_asked_for_within_the_runway_of_the_top() {
         assert!(near_top(0., 5000.)); assert!(near_top(RUNWAY - 1., 5000.)); assert!(!near_top(RUNWAY, 5000.));
