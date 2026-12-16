@@ -115,35 +115,60 @@ pub fn binds(w: &Value, model: &str) -> Option<bool> {
     }
     w["model"].as_str().filter(|m| !m.is_empty()).map(matches).or(sub.map(|_| true))
 }
-/// Allowance.chip, simplified: the least remaining percent across the provider's reported windows that apply to the model ("72% left"), or "" when no
-/// window has a current reading (the client says so, never a made-up percentage). A window whose reset has passed is not a current reading.
-/// `snapshot` is the thread's `allowance.<provider>` setting (permille used), or the bound profile's allowance (percent used) from `accounts.inventory`.
-pub fn allowance_text(snapshot: &Value, provider: &str, model: &str, now_s: u64) -> String {
-    allowance_text_inner(snapshot, provider, model, now_s, false)
+/// The percentage and reset must travel together, including when two pools round to the same percentage.
+#[derive(Clone, Copy)]
+struct Allowance {
+    left: u64,
+    resets_at: Option<u64>,
+    shared: bool,
 }
-fn allowance_text_inner(snapshot: &Value, provider: &str, model: &str, now_s: u64, assume_provider_ok: bool) -> String {
-    if !assume_provider_ok && snapshot["provider"].as_str().is_some_and(|p| p != provider) { return String::new() }
-    let m = model.to_lowercase();
-    let mut left: Option<u64> = None; let mut shared = true;
-    for w in snapshot["windows"].as_array().map(Vec::as_slice).unwrap_or_default() {
-        let scope = w["scope"].as_str().unwrap_or("");
-        // a window naming its models binds those (a Claude model's weekly, an Antigravity family's); else every window of a provider but Claude, whose model windows are by scope
-        let applies = match binds(w, &m) {
-            Some(b) => b,
-            None => provider != "claude"
-                || matches!(scope, "shared" | "five_hour" | "seven_day")
-                || (matches!(scope, "opus" | "seven_day_opus") && m.contains("opus"))
-                || (matches!(scope, "sonnet" | "seven_day_sonnet") && m.contains("sonnet")),
-        };
-        if !applies { continue }
-        let used = w["used_permille"].as_f64().or_else(|| w["used_percent"].as_f64().map(|p| p * 10.0));
-        let Some(used) = used.filter(|u| (0.0..=1000.0).contains(u)) else { return String::new() };
-        if w["resets_at"].as_f64().is_some_and(|r| r > 0.0 && (r as u64) <= now_s) { return String::new() }
-        let l = ((1000.0 - used) / 10.0).floor() as u64;
-        left = Some(left.map_or(l, |x| x.min(l)));
+
+fn applies_to(w: &Value, provider: &str, model: &str) -> bool {
+    binds(w, model).unwrap_or_else(|| provider != "claude" || match w["scope"].as_str().unwrap_or("") {
+        "shared" | "five_hour" | "seven_day" => true,
+        "opus" | "seven_day_opus" => model.contains("opus"),
+        "sonnet" | "seven_day_sonnet" => model.contains("sonnet"),
+        _ => false,
+    })
+}
+
+/// A default login's stream reports permille, saved accounts and CLI usage report percent.
+fn used_permille(w: &Value) -> Option<f64> {
+    w["used_permille"].as_f64().or_else(|| w["used_percent"].as_f64().map(|p| p * 10.0))
+        .filter(|u| (0.0..=1000.0).contains(u))
+}
+
+fn reset_at(w: &Value) -> Option<u64> {
+    w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > 0)
+}
+
+fn limiting_allowance(snapshot: &Value, provider: &str, model: &str, now_s: u64, assume_provider_ok: bool) -> Option<Allowance> {
+    if !assume_provider_ok && snapshot["provider"].as_str().is_some_and(|p| p != provider) { return None }
+    let model = model.to_lowercase();
+    let mut binding: Option<(f64, Option<u64>)> = None;
+    let mut shared = true;
+    for w in snapshot["windows"].as_array()? {
+        if !applies_to(w, provider, &model) { continue }
+        let reset = reset_at(w);
+        if reset.is_some_and(|r| r <= now_s) { continue }
+        let used = used_permille(w)?;
+        // Preserve provider order on an exact tie. Never borrow another pool's reset.
+        if binding.is_none_or(|(most_used, _)| used > most_used) {
+            binding = Some((used, reset));
+        }
         shared &= w["shared"].as_bool().unwrap_or(true);
     }
-    left.map(|l| format!("{l}% left{}", if shared { " · shared" } else { "" })).unwrap_or_default()
+    let (used, resets_at) = binding?;
+    Some(Allowance { left: ((1000.0 - used) / 10.0).floor() as u64, resets_at, shared })
+}
+
+fn allowance_label(limit: Option<Allowance>) -> String {
+    limit.map(|a| format!("{}% left{}", a.left, if a.shared { " · shared" } else { "" })).unwrap_or_default()
+}
+
+#[cfg(test)]
+fn allowance_text(snapshot: &Value, provider: &str, model: &str, now_s: u64) -> String {
+    allowance_label(limiting_allowance(snapshot, provider, model, now_s, false))
 }
 pub(crate) fn accounts_inventory_cached_with_id(raw: &str) -> (u64, Option<Arc<Value>>) {
     if raw.is_empty() { return (0, None) }
@@ -357,15 +382,15 @@ pub fn model_short(model: &str) -> String {
 pub fn tone(left: Option<u64>) -> &'static str { match left { Some(l) if l < 10 => "bad", Some(l) if l < 25 => "warn", _ => "" } }
 /// The combined chip of the composer (model, effort, account, the binding limit) and what its menu's Usage part lists, from the thread's allowance snapshot
 /// (`allowance_of`). `full`/`mid`/`short` are the chip's words at each width; `left` the least remaining percent of the windows that apply (None: no current
-/// reading); `windows` every window of the account with its reset (`zone` words it); `extra` the extra-usage line; `tip` all of it for the hover.
+/// reading); `resets_at` its reset in Unix seconds, if known; `windows` every current window of the account with its reset (`zone` words it); `extra` the extra-usage line; `tip` all of it for the hover.
 pub fn combo(snapshot: &Value, provider: &str, model: &str, effort: &str, speed: &str, account: (&str, &str, bool), zone: &super::tz::Rule, now_s: u64) -> Value {
-    let allow = allowance_text_inner(snapshot, provider, model, now_s, false);
-    combo_inner(snapshot, provider, model, effort, speed, account, zone, now_s, &allow, false)
+    let allow = limiting_allowance(snapshot, provider, model, now_s, false);
+    combo_inner(snapshot, provider, model, effort, speed, account, zone, now_s, allow, false)
 }
 #[allow(clippy::too_many_arguments)]
-fn combo_inner(snapshot: &Value, provider: &str, model: &str, effort: &str, speed: &str, account: (&str, &str, bool), zone: &super::tz::Rule, now_s: u64, allow_text: &str, assume_provider_ok: bool) -> Value {
+fn combo_inner(snapshot: &Value, provider: &str, model: &str, effort: &str, speed: &str, account: (&str, &str, bool), zone: &super::tz::Rule, now_s: u64, limit: Option<Allowance>, assume_provider_ok: bool) -> Value {
     let accounts = matches!(provider, "claude" | "codex");
-    let left = allow_text.split('%').next().and_then(|x| x.parse::<u64>().ok());
+    let left = limit.map(|a| a.left);
     let (m, e) = (model_short(model), if effort.is_empty() { "auto".to_string() } else { effort.to_string() });
     let mut full = vec![m.clone(), e.clone()]; let mut mid = vec![m.clone()]; let mut short = vec![m.clone()];
     // the speed dial past Normal, at every width (agents/speed.rs): "Opus 5.5 · high · Fast"
@@ -374,7 +399,9 @@ fn combo_inner(snapshot: &Value, provider: &str, model: &str, effort: &str, spee
     if let Some(l) = left { full.push(format!("{l}% left")); mid.push(format!("{l}%")); short.push(format!("{l}%")); }
     let ml = model.to_lowercase();
     let windows: Vec<Value> = if !assume_provider_ok && snapshot["provider"].as_str().is_some_and(|p| p != provider) { vec![] } else { snapshot["windows"].as_array().into_iter().flatten().filter_map(|w| {
-        let used = w["used_permille"].as_f64().map(|p| p / 10.0).or_else(|| w["used_percent"].as_f64()).filter(|u| (0.0..=100.0).contains(u))?;
+        let reset = reset_at(w);
+        if reset.is_some_and(|r| r <= now_s) { return None }
+        let used = used_permille(w)?;
         let scope = w["scope"].as_str().unwrap_or("");
         let mins = w["duration_minutes"].as_f64().or_else(|| w["window_minutes"].as_f64()).map(|m| m.round() as u64);
         // Claude's live CLI stream reading emits both 5-hour and 7-day windows with scope "shared", distinguished by duration.
@@ -391,11 +418,9 @@ fn combo_inner(snapshot: &Value, provider: &str, model: &str, effort: &str, spee
                 _ => w["name"].as_str().unwrap_or(o).to_string(),
             },
         });
-        let sub_provider = window_sub_provider(w).is_some();
-        let applies = match binds(w, &ml) { Some(b) => b, None => !matches!(scope, "opus" | "seven_day_opus") || ml.contains("opus") } && (!matches!(scope, "sonnet" | "seven_day_sonnet") || ml.contains("sonnet"));
-        if sub_provider && !applies { return None }
-        let reset = w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now_s);
-        let l = ((100.0 - used).floor()).max(0.0) as u64;
+        let applies = applies_to(w, provider, &ml);
+        if window_sub_provider(w).is_some() && !applies { return None }
+        let l = ((1000.0 - used) / 10.0).floor() as u64;
         Some(json!({"label":label,"left":l,"tone":tone(Some(l)),"applies":applies,"resets_at":reset,"resets":reset.map(|r| super::thread::clock(r, now_s, zone)).unwrap_or_default()}))
     }).collect() };
     let x = &snapshot["extra"];
@@ -408,7 +433,7 @@ fn combo_inner(snapshot: &Value, provider: &str, model: &str, effort: &str, spee
     for w in &windows { tip.push(format!("{}  {}% left{}", w["label"].as_str().unwrap_or(""), w["left"], w["resets"].as_str().filter(|r| !r.is_empty()).map(|r| format!(" · resets {r}")).unwrap_or_default())) }
     if !extra.is_empty() { tip.push(extra.clone()) }
     if !note.is_empty() { tip.push(note.clone()) }
-    json!({"model":m,"effort":e,"speed":speed,"account":if accounts { account.0 } else { "" },"email":account.1,"saved":account.2,"left":left,"tone":tone(left),
+    json!({"model":m,"effort":e,"speed":speed,"account":if accounts { account.0 } else { "" },"email":account.1,"saved":account.2,"left":left,"resets_at":limit.and_then(|a| a.resets_at),"tone":tone(left),
         "full":full.join(" · "),"mid":mid.join(" · "),"short":short.join(" · "),"windows":windows,"extra":extra,"note":note,"tip":tip.join("\n")})
 }
 /// Batch cache for `combo_of` across many threads of the same `State`: parses `accounts.inventory`, `allowance.<provider>`, `person_zone`, and `speed::info_now()` once per batch.
@@ -516,7 +541,7 @@ pub fn account_sections(st: &State, id: &str, now_s: u64) -> Vec<Value> {
     if !matches!(provider, "claude" | "codex") { return usage_section(&combo_of(st, id, now_s)).into_iter().collect() }
     let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
     let bound = serde_json::from_str::<Value>(get(&format!("account.thread.{id}.{provider}"))).ok().and_then(|b| b["id"].as_str().map(str::to_string)).unwrap_or_default();
-    let left = |a: &Value| allowance_text(a, provider, &t.model, now_s).split('%').next().and_then(|x| x.parse::<u64>().ok()).map(|l| format!(" · {l}% left")).unwrap_or_default();
+    let left = |a: &Value| limiting_allowance(a, provider, &t.model, now_s, false).map(|a| format!(" · {}% left", a.left)).unwrap_or_default();
     let dflt: Value = serde_json::from_str(get(&format!("allowance.{provider}"))).unwrap_or(Value::Null);
     let mut choices = vec![json!({"label":format!("Default (CLI login){}", left(&dflt)),"value":"","on":bound.is_empty(),"ok":true,"why":""})];
     for p in serde_json::from_str::<Value>(get("accounts.inventory")).ok().and_then(|v| v["profiles"].as_array().cloned()).unwrap_or_default().into_iter().filter(|p| p["provider"] == provider) {
@@ -1421,15 +1446,15 @@ pub fn keys_with_defer(
     } else {
         (&Value::Null, false)
     };
-    let allow_text = allowance_text_inner(allow_ref, provider, &model, now_s, assume_provider_ok);
-    m.insert("allowance".into(), json!(allow_text));
+    let limit = limiting_allowance(allow_ref, provider, &model, now_s, assume_provider_ok);
+    m.insert("allowance".into(), json!(allowance_label(limit)));
     // Combo uses `models` (base models info) for sanitize_model + speed, matching `combo_of_with_info(st, id, now_s, models.as_deref(), ...)`.
     let models_obj = models.as_deref().filter(|v| v.is_object());
     let combo_model = if mine_arc.is_none() { model.clone() } else { crate::settings::models::sanitize_model(provider, &t.model, models_obj) };
-    let combo_allow_text = if combo_model == model {
-        allow_text
+    let combo_limit = if combo_model == model {
+        limit
     } else {
-        allowance_text_inner(allow_ref, provider, &combo_model, now_s, assume_provider_ok)
+        limiting_allowance(allow_ref, provider, &combo_model, now_s, assume_provider_ok)
     };
     let short = |s: &str| s.split('@').next().unwrap_or("").to_string();
     let acct: (String, String, bool) = if thread_bound.is_empty() {
@@ -1447,7 +1472,7 @@ pub fn keys_with_defer(
         Some(z) => z,
         None => { owned_zone = super::thread::person_zone(st).unwrap_or_else(super::tz::Rule::utc); &owned_zone }
     };
-    m.insert("combo".into(), combo_inner(allow_ref, provider, &combo_model, &effort_s, speed, (&acct.0, &acct.1, acct.2), zone_ref, now_s, &combo_allow_text, assume_provider_ok));
+    m.insert("combo".into(), combo_inner(allow_ref, provider, &combo_model, &effort_s, speed, (&acct.0, &acct.1, acct.2), zone_ref, now_s, combo_limit, assume_provider_ok));
     Some((m, out_agents))
 }
 
@@ -1533,6 +1558,24 @@ mod tests {
         assert_eq!(allowance_text(&agy, "antigravity", "claude-opus-5-5-high", 100), "0% left · shared");
         assert_eq!(allowance_text(&json!({"provider":"grok","windows":[{"scope":"seven_day","used_percent":19.0,"resets_at":500}]}), "grok", "grok-4.7", 100), "81% left · shared");
     }
+    #[test]
+    fn chip_reset_never_borrows_another_windows_time() {
+        let utc = super::super::tz::Rule::utc();
+        for reset in [Value::Null, json!(0), json!("unknown")] {
+            let snap = json!({"windows":[{"used_percent":90,"resets_at":reset},{"used_percent":90,"resets_at":500}]});
+            let c = combo(&snap, "codex", "", "", "", ("default", "", false), &utc, 100);
+            assert_eq!(c["short"], "default · 10%");
+            assert!(c["resets_at"].is_null());
+        }
+        let snap = json!({"windows":[{"used_percent":90,"resets_at":100},{"used_percent":40,"resets_at":500}]});
+        let c = combo(&snap, "codex", "", "", "", ("default", "", false), &utc, 100);
+        assert_eq!(c["left"], 60);
+        assert_eq!(c["resets_at"], 500);
+        let expired = combo(&snap, "codex", "", "", "", ("default", "", false), &utc, 500);
+        assert_eq!(expired["short"], "default");
+        assert!(expired["resets_at"].is_null());
+    }
+
     #[test] fn a_models_short_name_is_its_family_and_version() {
         for (id, want) in [("", "default"), ("claude-opus-5-5", "Opus 5.5"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("claude-sonnet-4-5-20250929", "Sonnet 4.5"), ("claude-fable-5-1", "Fable 5.1"), ("opus[1m]", "Opus (1M)"), ("claude-fable-5-2[1m]", "Fable 5.2 (1M)"), ("gpt-5.1-codex", "gpt-5.1-codex"), ("claude-mystery-1", "claude-mystery-1")] {
             assert_eq!(model_short(id), want, "{id}")
@@ -1601,6 +1644,7 @@ mod tests {
         assert_eq!(c["windows"][0]["left"], 90);
         assert_eq!(c["windows"][1]["label"], "Weekly");
         assert_eq!(c["windows"][1]["left"], 63);
+        assert_eq!(c["resets_at"], 5000);
         let tip = c["tip"].as_str().unwrap();
         assert!(tip.contains("5-hour  90% left"), "{tip}");
         assert!(tip.contains("Weekly  63% left"), "{tip}");

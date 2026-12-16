@@ -1863,6 +1863,14 @@ html.light .bp-model-picker {
 }
 .bp-provider-mark svg { display: block; width: 14px; height: 14px; }
 .bp-model-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.bp-model-text:has(.bp-model-reset) { display: flex; white-space: pre; container-type: inline-size; }
+.bp-model-name { overflow: hidden; text-overflow: ellipsis; }
+.bp-model-reset { flex: none; }
+@container (width < 37ch) {
+  .bp-model-reset { font-size: 0; }
+  .bp-model-reset::before { content: attr(data-compact); font-size: 12px; }
+}
+@container (width < 23ch) { .bp-model-reset { display: none; } }
 .bp-ctx-pct { flex-shrink: 0; font-size: 11px; color: var(--faint); }
 .bp-composer-btns { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .bp-composer-tool {

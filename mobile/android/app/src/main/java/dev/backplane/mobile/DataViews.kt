@@ -565,13 +565,29 @@ internal fun FileChip(name: String, modifier: Modifier = Modifier, remove: (() -
 
 /** The composer's model chip: the hub's "claude / opus / high" in a line box; a tap opens the picker. */
 @Composable
-internal fun ModelChip(text: String, tag: String, modifier: Modifier = Modifier, provider: String = "", onClick: () -> Unit) {
+internal fun ModelChip(text: String, tag: String, modifier: Modifier = Modifier, provider: String = "", resetAt: Long = 0, onClick: () -> Unit) {
     val pv = remember(provider, text) { provider.ifEmpty { ProviderMarks.providerOfChip(text) } }
     Box(modifier.height(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable(onClick = onClick).padding(horizontal = 10.dp).testTag(tag), contentAlignment = Alignment.CenterStart) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (pv.isNotEmpty()) ProviderMark(pv, 14.dp)
             val parts = text.split(" / ", limit = 3)
-            if (parts.size == 3 && pv.isNotEmpty()) {
+            val reset = if (resetAt > 0) key(resetAt) {
+                val now by produceState(System.currentTimeMillis() / 1000) {
+                    while (value < resetAt) {
+                        kotlinx.coroutines.delay(((resetAt - value - 1) % 60 + 1) * 1000)
+                        value = System.currentTimeMillis() / 1000
+                    }
+                }
+                chipResetTime(resetAt, now)
+            } else null
+            if (reset != null) {
+                Column(Modifier.weight(1f)) {
+                    Text(text.substringBeforeLast(" · "), color = dcs.onSurface, fontFamily = BpMono, fontSize = 11.sp,
+                        lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${text.substringAfterLast(" · ")} · $reset", color = dcs.onSurface, fontFamily = BpMono,
+                        fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else if (parts.size == 3 && pv.isNotEmpty()) {
                 val model = if (parts[1] == "default") Msg.common_default else parts[1]
                 val effort = if (parts[2] == "auto") Msg.model_level_auto else Tr.t(parts[2])
                 Text(
@@ -1618,7 +1634,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 }
             }
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) ModelChip(thread.chip.ifEmpty { "${thread.provider} / ${thread.model.ifEmpty { Msg.common_default }}" }, "thread.model", Modifier.weight(1f), provider = thread.provider) { models = true } else Spacer(Modifier.weight(1f))
+                if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) ModelChip(thread.chip.ifEmpty { "${thread.provider} / ${thread.model.ifEmpty { Msg.common_default }}" }, "thread.model", Modifier.weight(1f), provider = thread.provider, resetAt = thread.chipResetAt) { models = true } else Spacer(Modifier.weight(1f))
                 if (DataClient.has("plan") && planMode != null) {
                     val pcol = if (planActive) planTint else dcs.onSurfaceVariant
                     Box(

@@ -388,6 +388,14 @@ struct DProject: Codable, Equatable, Identifiable {
 }
 
 struct DThread: Codable, Equatable, Identifiable, NestedThread {
+    static func chipResetTime(at: Int, now: Int) -> String? {
+        guard at > now else { return nil }
+        let minutes = (at - now - 1) / 60 + 1
+        if minutes >= 1440 { return Tr.gpui_acct_in_days(d: String(minutes / 1440), h: String(minutes / 60 % 24)) }
+        if minutes >= 60 { return Tr.gpui_acct_in_hours(h: String(minutes / 60), m: String(minutes % 60)) }
+        return Tr.gpui_acct_in_minutes(m: String(minutes))
+    }
+
     /// Translate the hub's model chip settings while retaining provider and model names.
     static func modelChip(_ chip: String) -> String {
         let fields = chip.components(separatedBy: " / ")
@@ -411,6 +419,7 @@ struct DThread: Codable, Equatable, Identifiable, NestedThread {
     var model: String
     var effort: String
     var runtime: String
+    var chipResetAt: Int?    // epoch seconds for the percentage in chip
     var chip: String    // the composer's "claude / opus / high", in the hub's words
     var preview: String
     var waiting: Int
@@ -423,7 +432,7 @@ struct DThread: Codable, Equatable, Identifiable, NestedThread {
     var planMode: DPlanMode? = nil
     var forkOf = ""      // a fork: the thread it forked from (data/1 `forkOf`); its actions offer Back to the original
     var ctxPct: Int? = nil   // how full its context is, 0...100 (data/1 `ctxPct`, the desktop composer's "ctx N%"); nil while not known
-    enum CodingKeys: String, CodingKey { case id, project, title, state, updatedAt, pinned, pinOrder, settled, settledAt, archived, provider, model, effort, runtime, chip, preview, waiting, parent, history, status, mark, swarm, memory, planMode, forkOf, ctxPct }
+    enum CodingKeys: String, CodingKey { case id, project, title, state, updatedAt, pinned, pinOrder, settled, settledAt, archived, provider, model, effort, runtime, chip, chipResetAt, preview, waiting, parent, history, status, mark, swarm, memory, planMode, forkOf, ctxPct }
     init(id: String, project: String = "", title: String = "", state: String = "idle", updatedAt: Int = 0, pinned: Bool = false, pinOrder: Int = 0, settled: Bool = false, settledAt: Int = 0, archived: Bool = false, provider: String = "", model: String = "", effort: String = "", runtime: String = "", chip: String = "", preview: String = "", waiting: Int = 0, parent: String = "", history: Bool = false, status: String = "", mark: DMark? = nil, swarm: String = "", memory: DMemory? = nil, planMode: DPlanMode? = nil) {
         self.id = id; self.project = project; self.title = title; self.state = state; self.updatedAt = updatedAt
         self.pinned = pinned; self.pinOrder = pinOrder; self.settled = settled; self.settledAt = settledAt; self.archived = archived
@@ -440,6 +449,7 @@ struct DThread: Codable, Equatable, Identifiable, NestedThread {
         memory = try? c.decode(DMemory.self, forKey: .memory)
         planMode = try? c.decode(DPlanMode.self, forKey: .planMode)
         forkOf = c.str(.forkOf)
+        chipResetAt = try? c.decode(Int.self, forKey: .chipResetAt)
         ctxPct = try? c.decode(Int.self, forKey: .ctxPct)
     }
 }

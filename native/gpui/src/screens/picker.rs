@@ -222,7 +222,9 @@ pub fn cap(col: usize, here: usize, n: usize) -> &'static str {
 pub struct PendingFav { pub want: bool, pub seq: u64, pub acked: bool, pub acked_pictures: u8 }
 
 #[derive(Default)]
-pub struct Pick { pub search: Option<Entity<Composer>>, pub q: String, pub scroll: ScrollHandle, pub ascroll: ScrollHandle, pub cur: Option<(String, Cursor)>,
+pub struct Pick {
+    pub reset_tick: Option<(u64, Task<()>)>,
+    pub search: Option<Entity<Composer>>, pub q: String, pub scroll: ScrollHandle, pub ascroll: ScrollHandle, pub cur: Option<(String, Cursor)>,
     pub row: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>, pub chip: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>, pub held: std::rc::Rc<std::cell::Cell<[f32; 3]>>,
     /// the speed dial: where its knob was drawn, the scroll not yet a detent, and whether the press now down has dragged it (then its click is not a click)
     pub dial: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>, pub wheel: std::rc::Rc<std::cell::Cell<f32>>, pub dragged: std::rc::Rc<std::cell::Cell<bool>>,

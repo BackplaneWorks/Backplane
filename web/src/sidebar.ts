@@ -117,6 +117,7 @@ export interface ThreadItem {
   provider?: string;
   model?: string;
   chip?: string;
+  chipResetAt?: number;
   preview?: string;
   waiting?: number;
   parent?: string;

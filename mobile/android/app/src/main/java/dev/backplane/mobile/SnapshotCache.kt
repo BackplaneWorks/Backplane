@@ -196,6 +196,7 @@ class SnapshotCache(private val rootDir: File) {
             .put("effort", t.effort)
             .put("runtime", t.runtime)
             .put("chip", t.chip)
+            .put("chipResetAt", t.chipResetAt)
             .put("preview", t.preview)
             .put("waiting", t.waiting)
             .put("parent", t.parent)

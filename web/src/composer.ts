@@ -28,6 +28,15 @@ import {
 // @ts-ignore virtual module injected by web/build.ts
 import { PROVIDER_MARKS } from "virtual:provider-marks";
 
+/** Local time until the hub-selected allowance window resets, rounded up to the minute. */
+export function chipResetTime(at: number, now: number): string {
+  if (!Number.isSafeInteger(at) || at <= now) return "";
+  const minutes = Math.ceil((at - now) / 60);
+  if (minutes >= 1440) return t("gpui.acct.in.days", "in {d}d {h}h", { d: Math.floor(minutes / 1440), h: Math.floor(minutes / 60) % 24 });
+  if (minutes >= 60) return t("gpui.acct.in.hours", "in {h}h {m}m", { h: Math.floor(minutes / 60), m: minutes % 60 });
+  return t("gpui.acct.in.minutes", "in {m}m", { m: minutes });
+}
+
 export interface SlashCommand {
   word: string;
   label: string;
@@ -175,6 +184,9 @@ export class ComposerView {
   private modelBtn: HTMLButtonElement;
   private providerMarkEl: HTMLElement;
   private modelTextEl: HTMLElement;
+  private modelChip = "default";
+  private resetAt = 0;
+  private resetTimer?: number;
   private ctxEl: HTMLElement;
   private modelPickerEl: HTMLElement;
   private modelSearchInput: HTMLInputElement;
@@ -549,14 +561,41 @@ export class ComposerView {
     this.commands = cmds.map((c) => ({ ...c, word: c.word.replace(/^\//, "") }));
   }
 
-  public setModelChip(chip: string, provider?: string, ctxPct?: number): void {
+  private renderModelChip(): void {
+    window.clearTimeout(this.resetTimer);
+    const now = Math.floor(Date.now() / 1000);
+    const when = chipResetTime(this.resetAt, now);
+    const sep = this.modelChip.lastIndexOf(" · ");
+    if (!when || sep < 0) {
+      this.modelTextEl.textContent = this.modelChip;
+      return;
+    }
+    const name = document.createElement("span");
+    name.className = "bp-model-name";
+    name.textContent = this.modelChip.slice(0, sep);
+    const limit = document.createElement("span");
+    limit.textContent = this.modelChip.slice(sep);
+    const reset = document.createElement("span");
+    reset.className = "bp-model-reset";
+    reset.textContent = " · " + t("gpui.combo.resets", "resets {when}", { when });
+    reset.dataset.compact = " · " + when;
+    this.modelTextEl.replaceChildren(name, limit, reset);
+    const seconds = (this.resetAt - now - 1) % 60 + 1;
+    this.resetTimer = window.setTimeout(() => this.renderModelChip(), seconds * 1000);
+  }
+
+  public setModelChip(chip: string, provider?: string, ctxPct?: number, resetAt = 0): void {
     const badge = providerBadge(provider);
     const svg = badge.mark ? makeProviderMarkSvg(badge.mark) : null;
     if (svg) this.providerMarkEl.replaceChildren(svg);
     else this.providerMarkEl.textContent = badge.glyph;
     this.providerMarkEl.style.color = badge.color;
     this.providerMarkEl.title = badge.title;
-    this.modelTextEl.textContent = chip || "default";
+    if (this.modelChip !== chip || this.resetAt !== resetAt) {
+      this.modelChip = chip || "default";
+      this.resetAt = resetAt;
+      this.renderModelChip();
+    }
     // Context percentage lives on the dedicated clickable usage chip (usageBtn),
     // never inside the model picker button, so clicking it opens the usage popover.
     this.ctxEl.textContent = "";
@@ -812,6 +851,7 @@ export class ComposerView {
   }
 
   public destroy(): void {
+    window.clearTimeout(this.resetTimer);
     document.removeEventListener("mousedown", this.onDocMouseDown);
   }
 
@@ -1195,6 +1235,7 @@ export class ComposerView {
   }
 
   public refreshLocale(): void {
+    this.renderModelChip();
     this.textarea.placeholder = t("composer.placeholder", "Ask anything: @bot, >thread, %project, #room, $skill, /btw");
     this.attachBtn.title = t("web.composer.attach", "Attach image");
     this.attachBtn.setAttribute("aria-label", t("web.composer.attach", "Attach image"));

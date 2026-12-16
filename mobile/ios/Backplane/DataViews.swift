@@ -8,6 +8,38 @@ import UniformTypeIdentifiers
 
 struct DPage: Hashable { var name: String }
 
+// Keep the clock local to the visible chip, even while the rest of the thread is idle.
+private struct ComposerModelLabel: View {
+    let label: String
+    let resetAt: Int
+    @State private var now = Int(Date().timeIntervalSince1970)
+
+    var body: some View {
+        Group {
+            if let reset = DThread.chipResetTime(at: resetAt, now: now),
+               let separator = label.range(of: " · ", options: .backwards) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(String(label[..<separator.lowerBound])).dui(12, weight: .medium)
+                    Text("\(label[separator.upperBound...]) · \(reset)").dmono(11).minimumScaleFactor(0.8)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(Tr.ios_model_label(model: "\(label) · \(Tr.gpui_combo_resets(when: reset))"))
+            } else {
+                Text(label).dui(13, weight: .medium).accessibilityLabel(Tr.ios_model_label(model: label))
+            }
+        }
+        .foregroundStyle(BackplaneDesign.text).lineLimit(1)
+        .task(id: resetAt) {
+            now = Int(Date().timeIntervalSince1970)
+            while resetAt > now {
+                do { try await Task.sleep(for: .seconds((resetAt - now - 1) % 60 + 1)) }
+                catch { return }
+                now = Int(Date().timeIntervalSince1970)
+            }
+        }
+    }
+}
+
 struct DataRoot: View {
     @Bindable var client: DataClient
     @Bindable private var settings = AppSettings.shared
@@ -2300,11 +2332,11 @@ struct DataThreadView: View {
                     Button { modelSheet = true } label: {
                         HStack(spacing: 6) {
                             if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
-                            Text(modelLabel).dui(13, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                            ComposerModelLabel(label: modelLabel, resetAt: thread?.chipResetAt ?? 0)
                         }
                         .padding(.horizontal, 10).frame(minHeight: 40).dbox(fill: BackplaneDesign.panel)
                     }
-                        .buttonStyle(.plain).accessibilityLabel(Tr.ios_model_label(model: modelLabel)).accessibilityIdentifier("data.thread.model")
+                        .buttonStyle(.plain).accessibilityIdentifier("data.thread.model")
                 }
                 Spacer(minLength: 4)
                 if client.has("voice"), client.voice.always || client.voice.alwaysWanted {

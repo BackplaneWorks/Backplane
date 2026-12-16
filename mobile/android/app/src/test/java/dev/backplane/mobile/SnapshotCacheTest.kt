@@ -13,6 +13,14 @@ import java.io.File
 import java.nio.file.Files
 
 class SnapshotCacheTest {
+    @Test fun chipCountdownExpires() {
+        assertEquals(Msg.gpui_acct_in_hours(2, 14), chipResetTime(8140, 100))
+        assertEquals(Msg.gpui_acct_in_days(2, 3), chipResetTime(100 + 51 * 3600L, 100))
+        assertEquals(Msg.gpui_acct_in_minutes(1), chipResetTime(101, 100))
+        assertNull(chipResetTime(100, 100))
+        assertNull(chipResetTime(0, 100))
+    }
+
     private fun tempDir(): File = Files.createTempDirectory("bp-snap-test").toFile()
 
     @Test
@@ -33,7 +41,7 @@ class SnapshotCacheTest {
                         id = "t1", project = "p1", title = "Active PCB Review", state = "idle", updatedAt = 2000L,
                         pinned = true, settled = false, archived = false, provider = "claude", model = "opus",
                         preview = "Checked DRC", waiting = 0, parent = "t0", status = "finished",
-                        pinOrder = 2, history = false, forkOf = "t-orig", ctxPct = 64,
+                        pinOrder = 2, history = false, forkOf = "t-orig", ctxPct = 64, chipResetAt = 1_800_000_000L,
                     ),
                 ),
                 features = setOf("shell", "open", "sections", "seqDelta"),
@@ -63,6 +71,7 @@ class SnapshotCacheTest {
             assertEquals("t0", t.parent)
             assertEquals("t-orig", t.forkOf)
             assertEquals(64, t.ctxPct)
+            assertEquals(1_800_000_000L, t.chipResetAt)
             assertEquals(2, t.pinOrder)
             assertEquals(2, DSideTab.list(loaded.sideTabsJson).size)
             assertEquals("desktop", parseHome(loaded.homeJson)?.name)
