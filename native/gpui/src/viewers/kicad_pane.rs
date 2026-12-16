@@ -902,9 +902,8 @@ pub struct KicadPane {
     unexplained_reposted: bool,
     /// Debug: the last foreground/focus seen by the tick, to log only changes.
     focus_seen: (u64, u64),
-    /// the keyboard was in a KiCad dialog last tick: when it closes, the keyboard goes back to the editor (a window manager hands it to
-    /// Backplane's window)
-    was_dialog: bool,
+    /// X11 dialog holding the keyboard last tick, if any.
+    focused_dialog: Option<u64>,
 }
 
 /// The key an ask for the keyboard remembers: the trigger key only for an ask a key may have pressed (`by_key`). Pure.
@@ -1240,7 +1239,7 @@ impl KicadPane {
             let _ = drained_tx.try_send(());
         } }).detach();
         KicadPane { born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
-            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), was_dialog: false, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
+            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
     pub fn edit_again(&mut self, cx: &mut Context<Self>) {
@@ -1726,6 +1725,10 @@ impl KicadPane {
         self.screen_key = Some(key);
         nc::note_pane_on_screen(key.0, key.1, on);
     }
+    /// A pop-out or a retained pane on another page cannot own this window's keys.
+    pub fn has_keyboard_in(&self, window: &Window) -> bool {
+        self.keys && self.in_page && top_of(window) == Some(self.toplevel)
+    }
     fn want(&self) -> Option<u64> { if self.info.is_null() || (cfg!(windows) && self.info["mode"] == "stock") { return None } pick_local(self.wanted_kind(), &self.info, &self.frames, &self.ever_shown) }
     fn tick(&mut self, cx: &mut Context<Self>) {
         // Windows: Backplane in front with nothing holding the keyboard (a jump away from the editor it was lent from) gets it
@@ -1929,6 +1932,13 @@ impl KicadPane {
         // a click over the editor gives it the keyboard; a click anywhere else in the client's window gives it back
         // a KiCad dialog (its own top-level, outside the pane) has the keyboard: it stays there, Escape and all (lane D: Symbol Properties
         // could not be dismissed with Escape, the keyboard taken back to the frame and Backplane's window)
+        #[cfg(target_os = "linux")]
+        let dialog = if self.info["mode"] == "fork" {
+            nc::focused_pid_window(self.info["pid"].as_u64().unwrap_or(0) as u32).filter(|_| !nc::has_focus(c))
+        } else { None };
+        #[cfg(target_os = "linux")]
+        let in_dialog = dialog.is_some();
+        #[cfg(not(target_os = "linux"))]
         let in_dialog = self.info["mode"] == "fork" && nc::focus_in_pid(self.info["pid"].as_u64().unwrap_or(0) as u32) && !nc::has_focus(c);
         // a press on another top-level over the pane (a KiCad dialog, another program) is not the editor's: nothing is taken or given
         let elsewhere = self.want().is_some_and(|w| nc::button_over(w).is_some() && nc::pointer_on_other_window(w));
@@ -1947,7 +1957,7 @@ impl KicadPane {
                 // that hits one of its DRC markers opens the Checks panel, the pane shrinks under the pointer, and the keyboard went to
                 // Backplane mid-drag (lane B, Hubble: the person's next Escape closed the viewer and the editor with it)
                 (Some(false), true) if !self.press_in && !self.press_gave_keys => nc::focus(self.toplevel),
-                (None, false) => { self.press_in = false; self.press_gave_keys = false; if let Some(pw) = self.press_focus.take() { if pw == w { nc::focus(w); } } }
+                (None, false) => { self.press_in = false; self.press_gave_keys = false; if let Some(pw) = self.press_focus.take() { if pw == w { nc::restore_from_host(self.toplevel, w); } } }
                 (None, true) => { self.press_in = false; self.press_gave_keys = false; self.press_focus = None; }
                 _ => {}
             }
@@ -1970,22 +1980,26 @@ impl KicadPane {
                 has = true;
             }
         }
-        // a KiCad dialog closed with the keyboard in it: to the dialog still open under it (a dialog of a dialog closed: back to its parent),
-        // else to the editor's frame
-        if std::mem::replace(&mut self.was_dialog, in_dialog) && !has {
-            let backplane_focused = nc::has_focus(self.toplevel);
-            let to_dialog = if backplane_focused { None } else { nc::open_dialogs(self.info["pid"].as_u64().unwrap_or(0) as u32).last().copied() };
-            if let Some(d) = to_dialog { nc::activate(d); self.was_dialog = true; has = true; }
-            // On X11 the user may have clicked the composer while KiCad owned focus
-            // outside its container. That transition also clears in_dialog.
-            else if !cfg!(target_os = "linux") || !backplane_focused {
-                if let Some(w) = editor_focus_target(self.in_page, self.want()) { nc::focus(w); has = true; }
+        // Leaving a dialog for chat or another app is not a close. Restore only
+        // when the previous dialog actually disappeared and the WM returned the
+        // keys to this host. A Backplane click clears focused_dialog immediately.
+        #[cfg(target_os = "linux")]
+        if let Some(previous) = std::mem::replace(&mut self.focused_dialog, dialog.filter(|_| !self.dialogs_open.is_empty())) {
+            if !has && self.in_page && nc::mapped(previous) != Some(true) {
+                let parent = nc::open_dialogs(self.info["pid"].as_u64().unwrap_or(0) as u32).last().copied();
+                if let Some(target) = parent.or_else(|| self.want()) {
+                    has = nc::restore_from_host(self.toplevel, target);
+                }
             }
         }
         // KiCad took the keyboard on a click (`_BACKPLANE_FOCUS`) and a window manager that focuses on click (i3) gave it straight back to
         // Backplane's window: the click was KiCad's, so is the keyboard (once, within moments of it)
         if !has && self.keys && self.in_page {
-            if let Some((w, at)) = self.took.take() { if at.elapsed() < std::time::Duration::from_millis(600) { nc::focus(w); has = true; } }
+            if let Some((w, at)) = self.took.take() {
+                if at.elapsed() < std::time::Duration::from_millis(600) && self.want() == Some(w) {
+                    has = nc::restore_from_host(self.toplevel, w);
+                }
+            }
         }
         if has != self.keys && std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some() {
             eprintln!("GPUI_LOG {}", json!({"kicad_keys_flip": {"to": has, "in_dialog": in_dialog, "has_focus": nc::has_focus(c), "why": nc::focus_debug(c)}}));
@@ -2251,7 +2265,7 @@ impl KicadPane {
                 { nc::yield_to(w); self.show_rpc(json!({"project": self.project, "frame": self.wanted_kind(), "focus": true})); }
                 if cfg!(windows) { self.verify_handin = Some((w, std::time::Instant::now())); self.unexplained_reposted = false; cx.notify(); }
                 if cfg!(windows) && !nc::frame_visible(c, w) { self.refocus = Some((w, std::time::Instant::now())); cx.notify(); }
-                if self.want_keys && !self.keys { self.keys = true; nc::grab_escape(self.toplevel, true); self.grab_click(c, false); self.touched(); }
+                if self.want_keys && !self.keys { self.keys = true; nc::grab_escape(self.toplevel, true); self.grab_click(c, false); self.touched(); cx.notify(); }
                 self.want_keys = false;
             }
         }
@@ -2430,7 +2444,7 @@ impl KicadPane {
             self.edit_key = None;
             self.await_close = None;
             self.press_focus = None;
-            self.took = None;
+            self.took = None; self.focused_dialog = None;
             #[cfg(target_os = "macos")]
             nc::cancel_yield();
         }
@@ -2485,6 +2499,8 @@ impl KicadPane {
     /// cancel any pending hand-in / yield fallback and reclaim focus when KiCad held the keys.
     fn on_backplane_click(&mut self, cx: &mut Context<Self>) {
         self.took = None;
+        self.focused_dialog = None;
+        self.press_focus = None;
         let (had_keys, dropped) = cancel_hand_in_on_click(&mut self.keys, &mut self.want_keys, &mut self.await_close);
         if dropped {
             self.edit_key = None;
