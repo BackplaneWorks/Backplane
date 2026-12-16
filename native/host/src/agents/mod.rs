@@ -1952,9 +1952,10 @@ impl Actor {
                 _ => false,
             };
             if is_lost { lost = true; break } // the CLI never had the session: not a failed turn yet (session_lost)
-            let fx = self.cx.codex_line(&v, &self.prov.clone(), &self.model.clone(), at);
+            let mut fx = self.cx.codex_line(&v, &self.prov.clone(), &self.model.clone(), at);
             let end = turn_end(&fx.events);
             let verdict = crate::settings::driver::on_line(&self.ag.hub, self.ag.accounts.get(), &self.th, &v, end.as_deref(), &mut self.limit_seen).await;
+            if let Some(info) = verdict.failure { self.tag_worker_failure(&mut fx.events, info).await }
             let (drop_end, vevents) = (verdict.drop_turn_end, verdict.events); if verdict.act.is_some() { act = verdict.act } dropped |= drop_end;
             if let Some(id) = codex::step_for(&v) { self.jobs_step(&id) }
             for d in &fx.deltas {
@@ -1964,9 +1965,6 @@ impl Actor {
                 let _ = self.ag.hub.live_delta(&self.th, d).await;
             }
             for mut e in fx.events {
-                if e["$"] == "TurnChanged" && e["state"] != "running" {
-                    if let Some(failure) = &verdict.failure { e["providerFailure"] = failure.clone() }
-                }
                 if drop_end && failure_row(&e) { continue }
                 if self.prov == "codex" && e["$"] == "ActivityLogged" && e["tone"] == "error" && e["kind"] == "codex" {
                     if let Some(summary) = e["summary"].as_str() {
@@ -2289,6 +2287,16 @@ impl Actor {
 
     /// The turn ends in an error row and a failed turn (Hub.spawned.fail, Hub.agent_gone).
     async fn fail(&mut self, text: String, kind: &str, act: &str) { self.fail_k(text, kind, act, false, None).await }
+    // The provider metadata is for the launcher's callback. Keep the ordinary failure
+    // event unchanged on a person's own turn, including the provider transcript.
+    async fn tag_worker_failure(&mut self, events: &mut [Value], failure: Value) {
+        let Some(end) = events.iter_mut().rev().find(|e| e["$"] == "TurnChanged" && e["state"] != "running") else { return };
+        let w = self.ag.world().await;
+        if w.launched.contains_key(&self.th) || w.tasks.values().any(|k| k.child == self.th && !k.terminal()) {
+            end["providerFailure"] = failure;
+        }
+    }
+
     /// `ended`: the failure is an agent-gone end; a spawn failure is not marked.
     async fn fail_k(&mut self, text: String, kind: &str, act: &str, ended: bool, failure: Option<Value>) {
         let (now, th) = (now_s(), self.th.clone());
@@ -2303,7 +2311,7 @@ impl Actor {
             }
         }
         let mut ev = vec![json!({"$":"ActivityLogged","thread":th,"act":act,"tone":"error","kind":kind,"summary":text,"at":now}), json!({"$":"TurnChanged","thread":th,"state":"failed","at":now})]; if ended && MARK_ENDS { ev[1]["_end"] = json!(true) };
-        if let Some(info) = failure { ev[1]["providerFailure"] = info }
+        if let Some(info) = failure { self.tag_worker_failure(&mut ev, info).await }
         if ended && !self.last_user.is_empty() { ev.push(set(format!("failed.{}", self.last_user), "1".into(), now)) } // writes failed.<msg> for an agent-gone end, not for a spawn failure
         self.live_close().await; self.commit(ev).await; self.cx.running = false; self.writer_lock_tries = 0; self.jobs_end();
     }
@@ -2427,7 +2435,7 @@ impl Actor {
             }
             let verdict = self.cmds.verdict(self.cx.running, &v); let text = self.cmds.text(&v); self.cmds = self.cmds.see(&v);
             self.sched.see(&v);
-            let fx = match verdict {
+            let mut fx = match verdict {
                 0 => self.cx.line(&v, at),
                 1 => self.cx.line_flow(&v, at, Flow::Quiet),
                 2 => self.cx.line_flow(&v, at, Flow::Stream),
@@ -2446,6 +2454,7 @@ impl Actor {
             };
             let end = turn_end(&fx.events);
             let verdict = crate::settings::driver::on_line(&self.ag.hub, self.ag.accounts.get(), &self.th, &v, end.as_deref(), &mut self.limit_seen).await; // a provider quota/limit line: hold, switch, start the same request again (Fallback.line)
+            if let Some(info) = verdict.failure { self.tag_worker_failure(&mut fx.events, info).await }
             let (drop_end, vevents) = (verdict.drop_turn_end, verdict.events); if verdict.act.is_some() { act = verdict.act } dropped |= drop_end;
             if v["type"] == "user" && v["parent_tool_use_id"].as_str().unwrap_or("").is_empty() { // Steps.claude: a step after the first tool result of a line
                 if let Some(id) = v["message"]["content"].as_array().and_then(|a| a.iter().find(|b| b["type"] == "tool_result")).and_then(|b| b["tool_use_id"].as_str()) { if !id.is_empty() { self.jobs_step(id) } } }
@@ -2457,9 +2466,6 @@ impl Actor {
                 let _ = self.ag.hub.live_delta(&self.th, d).await;
             }
             for mut e in fx.events {
-                if e["$"] == "TurnChanged" && e["state"] != "running" {
-                    if let Some(failure) = &verdict.failure { e["providerFailure"] = failure.clone() }
-                }
                 if drop_end && failure_row(&e) { continue } // the driver commits Interrupted and the switch itself
                 if self.mcp_disconnected && !drop_end && e["$"] == "TurnChanged" && e["state"] == "completed" { e["state"] = json!("failed") }
                 if MARK_ENDS && e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) } // Ended.out runs for a turn an agent line ends (state's policy writes the end records and removes the marker)
