@@ -164,7 +164,7 @@ impl Render for ViewerWindow {
 fn button(light: bool, id: &'static str, icon: &'static str, label: String, primary: bool) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
     let (bg, fg, line) = if primary { (c("accent"), c("on-accent"), c("accent")) } else { (c("raise"), c("text"), c("line")) };
-    crate::ui::with_rect(div().id(id), move || format!("ui:{id}")).h(crate::scale::tpx(26.)).px_2().flex().flex_shrink_0().items_center().gap(px(6.))
+    crate::ui::with_rect(div().id(id), move || format!("ui:{id}")).h(crate::scale::tpx(26.)).px_2().flex().flex_shrink_0().whitespace_nowrap().items_center().gap(px(6.))
         .border_1().border_color(line).bg(bg).text_color(fg).text_size(crate::scale::tpx(12.)).cursor_pointer()
         .hover(move |s| if primary { s.opacity(0.9) } else { s.bg(c("panel")) })
         .child(crate::art::icon(icon, 13., fg)).child(label)
@@ -318,7 +318,7 @@ impl Backplane {
                 let tid = id.clone();
                 let icon: &'static str = crate::art::icon_name(&icon).unwrap_or("panel-right");
                 crate::ui::with_rect(div().id(SharedString::from(format!("vw-tab-{id}"))), move || format!("vw-tab:{tid}"))
-                    .h(crate::scale::tpx(28.)).px_2().flex().flex_shrink_0().items_center().gap(px(5.)).text_size(crate::scale::tpx(12.)).text_color(col)
+                    .h(crate::scale::tpx(28.)).px_2().flex().flex_shrink_0().whitespace_nowrap().items_center().gap(px(5.)).text_size(crate::scale::tpx(12.)).text_color(col)
                     .when(on, |d| d.bg(c("raise")).border_b_2().border_color(c("accent")))
                     .when(enabled && !on, |d| d.cursor_pointer().hover(|s| s.bg(c("raise"))))
                     .when(!key.is_empty(), |d| d.tooltip(crate::keys::tip_raw(&trs(&label), &key.to_uppercase(), light)))
