@@ -153,6 +153,57 @@ pub fn note_origin(text: &str) -> Option<(String, String, String)> {
 /// Bn.safe: a bot id fit to be a folder name
 pub fn safe_id(id: &str) -> bool { !id.is_empty() && id.len() <= 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') }
 
+/// The model can hand off two batches without waiting. If the bot reader
+/// stalls, close the pipe and let it finish from the log under its own watchdog.
+pub(super) fn batch_pipe() -> (impl FnMut(usize, Vec<String>), impl Iterator<Item = (usize, Vec<String>)>) {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Vec<String>)>(2);
+    let (done, ready) = std::sync::mpsc::channel();
+    let mut free = 2;
+    let mut sender = Some(tx);
+    let send = move |at, lines| {
+        if let Some(tx) = &sender {
+            if free > 0 { free -= 1; }
+            else if ready.recv_timeout(std::time::Duration::from_millis(100)).is_err() {
+                sender = None;
+                return;
+            }
+            if tx.send((at, lines)).is_err() { sender = None; }
+        }
+    };
+    (send, rx.into_iter().inspect(move |_| { let _ = done.send(()); }))
+}
+
+/// Start the bot fold alongside the read model. Reuse the model's decoded batches
+/// when both checkpoints are cold. A warm model, a slow or failed bot reader, or
+/// different checkpoint offsets must never hold up the model or leave a gap.
+pub(crate) fn preload(store: &crate::store::Store) -> impl FnMut(usize, Vec<String>) {
+    let (send, batches) = batch_pipe();
+    let s = store.clone();
+    let end = s.len();
+    crate::ckpt::preload("bots", store, move || {
+        let mut w = World::load(&s).unwrap_or_default();
+        let from = w.seen();
+        for (at, mut lines) in batches {
+            if at > w.seen() || w.seen() >= end { break; }
+            s.mask_quarantined(at, &mut lines);
+            w.apply_preloaded(&s, at, &lines);
+            w.steps.clear();
+            if w.seen() >= end { break; }
+        }
+
+        // Only the suffix not supplied by the model. start_with syncs again for
+        // bootstrap and agent recovery events appended after this high-water mark.
+        if let Err(e) = s.replay(w.seen(), end, |at, lines| {
+            w.apply_preloaded(&s, at, &lines);
+            w.steps.clear();
+        }) { eprintln!("bots: preloading the log: {e:#}"); }
+        if w.seen().saturating_sub(from) > 20_000 { w.save(&s); }
+        if w.settings.needs_compaction() { let _ = w.settings.compact_to(&crate::ckpt::dir(s.path()).join("bots_settings.bin")); }
+        Some(w)
+    });
+    send
+}
+
 impl Bots {
     /// Folds the log once, off the runtime's workers, then registers the `bots.*` requests.
     pub async fn start(hub: Arc<Hub>, agents: Arc<Agents>) -> Arc<Bots> {
@@ -175,7 +226,7 @@ impl Bots {
             let from = w.seen();
             if let Err(e) = w.sync(&store) { eprintln!("bots: reading the log: {e:#}") }
             if w.seen().saturating_sub(from) > 20_000 { w.save(&store); }
-            if w.settings.len() > 2_000 { let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin")); }
+            if w.settings.needs_compaction() { let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin")); }
             w
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened

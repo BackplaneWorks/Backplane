@@ -305,6 +305,9 @@ impl DiskMap {
             self.delta.remove(key);
         }
     }
+    /// A loaded checkpoint already has a disk base. Keep small live tails in its
+    /// overlay instead of reading and rewriting the entire base a second time.
+    pub fn needs_compaction(&self) -> bool { self.delta.len() > 2_000 }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
     pub fn len(&self) -> usize {
         let Some(d) = &self.disk else { return self.delta.values().filter(|v| v.is_some()).count() };

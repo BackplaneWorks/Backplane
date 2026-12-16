@@ -93,8 +93,27 @@ pub fn refresh_state(store: &crate::store::Store, slack: usize) -> bool {
     true
 }
 
-/// Begin reading the saved fold now (the start joins it when the policies boot).
-pub fn preload(store: &crate::store::Store) { let s = store.clone(); crate::ckpt::preload("state", store, move || load_state(&s)); }
+/// The first view needs the policy state too. Replay the immutable prefix while
+/// the hub starts. read_log still catches up *after* transform registration.
+pub fn preload(store: &crate::store::Store) {
+    let s = store.clone();
+    let end = s.len();
+    crate::ckpt::preload("state", store, move || {
+        let (mut core, from) = match load_state(&s) {
+            Some((st, lines)) => (Core { st }, lines),
+            None => (Core::new(), 0),
+        };
+        if end.saturating_sub(from) <= 20_000 { return (from > 0).then_some((core.st, from)); }
+        if let Err(e) = s.replay(from, end, |at, lines| {
+            for (i, line) in lines.iter().enumerate() { s.fold(at + i, line, |l| core.fold_line(l)); }
+        }) {
+            eprintln!("state policies: preload failed: {e}");
+            return None;
+        }
+        save_state(&s, &core.st, end);
+        Some((core.st, end))
+    });
+}
 
 /// the lean fold of the log, on a blocking thread, from the saved fold when there is one; the length is read first and the fold stops there
 fn read_log(hub: &Hub) -> (Core, u64) {
@@ -270,6 +289,24 @@ mod tests {
     use crate::hub::Cfg;
     use crate::presenter::Canned;
     use serde_json::json;
+    #[test]
+    fn startup_policy_replays_a_fixed_prefix_then_the_live_tail_once() {
+        let dir = crate::plat::tmp::dir("policy-preload");
+        let path = dir.join("events.jsonl");
+        std::fs::write(&path, concat!(r#"{"$":"SettingSet","key":"agent.model","value":"old"}"#, "\n").repeat(20_001)).unwrap();
+        let store = crate::store::Store::open(&path).unwrap();
+        preload(&store);
+        store.append(r#"{"$":"SettingSet","key":"agent.model","value":"new"}"#).unwrap();
+        let (st, lines) = crate::ckpt::take("state", &store, || None::<(crate::state::State, usize)>).unwrap();
+        assert_eq!((lines, st.seq), (20_001, 20_001));
+        let mut core = Core { st };
+        fold_tail(&store, &mut core, lines, store.len());
+        let mut reference = Core::new();
+        fold_tail(&store, &mut reference, 0, store.len());
+        assert_eq!(core.st.seq, 20_002);
+        assert_eq!(serde_json::to_value(core.st).unwrap(), serde_json::to_value(reference.st).unwrap());
+    }
+
     // Hub.autosettle.upgrade runs once at start: on a log that holds launch mails and no autosettle.version, a real Hub start (bootstrap, then the
     // policies' boot fold) writes the delivery settings and the version, once. The bootstrap must not set the version itself (it would hide the mails).
     #[tokio::test] async fn a_legacy_home_is_upgraded_once_at_a_real_start() {

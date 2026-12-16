@@ -22,7 +22,11 @@ pub struct Act { pub id: String, pub label: String }
 pub struct Bar { pub text: String, pub tone: String, pub acts: Vec<Act> }
 
 #[derive(Default)]
-pub struct State { /** the hub said it is restarting (`hub.restarting`): its words, and when */ pub restarting: Option<(String, Instant)>, pub ever: bool, pub well: bool, pub bar: Option<Bar>, pub said: String, pub confirm: Option<(String, Instant)>, pub target: Option<Target>, pub guard: Option<PathBuf>, pub epoch: u64 }
+pub struct State {
+    /// HTTP and the socket hello can both succeed before a usable view arrives.
+    pub snapshot: bool,
+    pub starting: bool,
+    /** the hub said it is restarting (`hub.restarting`): its words, and when */ pub restarting: Option<(String, Instant)>, pub ever: bool, pub well: bool, pub bar: Option<Bar>, pub said: String, pub confirm: Option<(String, Instant)>, pub target: Option<Target>, pub guard: Option<PathBuf>, pub epoch: u64 }
 
 /* i18n-ok: English, compared and tested; strip draws it through trs */ fn restart() -> Act { Act { id: "restart".into(), label: "Restart hub".into() } }
 fn acts(v: &Value) -> Vec<Act> { v.as_array().into_iter().flatten().filter_map(|a| Some(Act { id: a["id"].as_str()?.into(), label: a["label"].as_str()?.into() })).collect() }
@@ -38,13 +42,36 @@ pub fn bar_of(health: Option<&Value>, status: Option<&Value>, misses: u32, sock:
     let Some(h) = health else { return (!sock.live && misses >= patience).then(|| Bar { text: NO_ANSWER.into(), tone: "bad".into(), acts: vec![restart()] }) };
     let guard = status.map_or(&Value::Null, |s| &s["guard"]);
     match h["status"].as_str().unwrap_or("") {
-        /* i18n-ok: English, compared and tested; strip draws it through trs */ "starting" => Some(Bar { text: match h["phase"].as_str() { Some(p) if !p.is_empty() => format!("The hub is starting: {p}"), _ => "The hub is starting".into() }, tone: "info".into(), acts: vec![] }),
+        "starting" => Some(Bar { text: match h["phase"].as_str() {
+            Some("step:bots") => crate::i18n::t("gpui.startup.bots"),
+            Some("store indexed" | "step:agents" | "step:commands") => crate::i18n::t("gpui.startup.workspace"),
+            Some(p) if !p.is_empty() => crate::i18n::tf("gpui.hubbar.starting.phase", &[("phase", p.into())]),
+            _ => crate::i18n::t("gpui.the.hub.is.starting") }, tone: "info".into(), acts: vec![] }),
         /* i18n-ok: English, compared and tested; strip draws it through trs */ "down" => Some(Bar { text: guard["text"].as_str().filter(|t| !t.is_empty()).map_or_else(|| format!("The hub is down: {}", h["why"].as_str().unwrap_or("")), str::to_string), tone: "bad".into(), acts: or_restart(acts(&guard["actions"])) }),
         /* i18n-ok: English, compared and tested; strip draws it through trs */ "hung" => Some(Bar { text: format!("The hub is stuck in {}", h["hung"].as_array().map_or(String::new(), |a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))), tone: "bad".into(), acts: or_restart(acts(&guard["actions"])) }),
         _ => {
             let n = status.map_or(&Value::Null, |s| &s["notice"]);
             let t = n["text"].as_str().unwrap_or("");
             (!t.is_empty()).then(|| Bar { text: t.to_string(), tone: n["tone"].as_str().unwrap_or("info").to_string(), acts: acts(&n["actions"]) })
+        }
+    }
+}
+
+/// A confirmed outage still has no workspace to show on the first connection.
+/// After a real snapshot an unexpected disconnect keeps the last view and draft.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Workspace { Starting, Restarting, Unavailable, Loaded }
+
+impl State {
+    pub fn workspace(&self, relaunching: bool, now: Instant) -> Workspace {
+        if self.bar.as_ref().is_some_and(|b| b.tone == "bad") && !self.snapshot {
+            Workspace::Unavailable
+        } else if relaunching || restart_bar(self.restarting.as_ref(), false, now).is_some() {
+            Workspace::Restarting
+        } else if !self.snapshot || self.starting {
+            Workspace::Starting
+        } else {
+            Workspace::Loaded
         }
     }
 }
@@ -94,7 +121,7 @@ pub fn watch(cx: &mut Context<Backplane>, target: Option<Target>, token_file: &P
         let Ok(my_epoch) = weak.update(cx, |this, _| {
             let b = &mut this.screens.hubbar;
             b.epoch = b.epoch.wrapping_add(1);
-            b.ever = false; b.well = false; b.bar = None; b.said.clear(); b.confirm = None;
+            b.starting = false; b.restarting = None; b.ever = false; b.well = false; b.bar = None; b.said.clear(); b.confirm = None;
             b.target = target; b.guard = guard;
             b.epoch
         }) else { return };
@@ -106,7 +133,13 @@ pub fn watch(cx: &mut Context<Backplane>, target: Option<Target>, token_file: &P
                 if this.screens.hubbar.epoch != my_epoch { return false; }
                 let live = this.status == "Connected";
                 let b = &mut this.screens.hubbar; b.ever |= live || h.is_some();
-                let now = restart_bar(b.restarting.as_ref(), live, Instant::now()).or_else(|| bar_of(h.as_ref(), s.as_ref(), misses, Sock { live, ever: b.ever }));
+                let starting = h.as_ref().is_some_and(|h| h["status"] == "starting");
+                // A slow HTTP probe can race the first picture.
+                if starting && !live { b.snapshot = false; }
+                b.starting = starting && !live;
+                let now = restart_bar(b.restarting.as_ref(), live, Instant::now()).or_else(|| {
+                    if live && starting { None } else { bar_of(h.as_ref(), s.as_ref(), misses, Sock { live, ever: b.ever }) }
+                });
                 b.well = now.is_none() && (h.is_some() || live); let stale = b.confirm.as_ref().map_or(false, |c| c.1.elapsed() > CONFIRM);
                 if stale { b.confirm = None; }
                 if b.bar != now || stale { if now.is_none() { b.said.clear(); } b.bar = now; cx.notify(); }
@@ -149,11 +182,16 @@ pub fn restart_bar(r: Option<&(String, Instant)>, live: bool, now: Instant) -> O
 /// The hub said it is going: the strip says so at once.
 pub fn restarting(s: &mut State, text: &str) { s.restarting = Some((text.to_string(), Instant::now())); s.said.clear(); s.bar = restart_bar(s.restarting.as_ref(), false, Instant::now()); }
 /// The socket came up: the hub answers, so a strip that said it did not goes at once (the next ask decides anything else).
-pub fn connected(s: &mut State) -> bool { s.ever = true; let was = s.restarting.take().map(|r| r.0); if s.bar.as_ref().map_or(false, |b| b.text == NO_ANSWER || (b.acts.is_empty() && Some(&b.text) == was.as_ref())) { s.bar = None; s.said.clear(); true } else { false } }
+pub fn connected(s: &mut State) -> bool { s.ever = true; let starting = std::mem::take(&mut s.starting); let was = s.restarting.take().map(|r| r.0); if s.bar.as_ref().map_or(false, |b| starting || b.text == NO_ANSWER || (b.acts.is_empty() && Some(&b.text) == was.as_ref())) { s.bar = None; s.said.clear(); true } else { false } }
 
 /* i18n-ok: English, compared and tested; strip draws it through trs */ pub fn label_of(action: &str) -> &'static str { match action { "safe" => "Restart in safe mode", "rollback" => "Roll back hub", _ => "Restart hub" } }
 
 impl Backplane {
+    pub(crate) fn workspace(&self) -> Workspace {
+        let relaunching = self.screens.devbar.as_ref().is_some_and(|b| b.phase == "relaunching");
+        self.screens.hubbar.workspace(relaunching, Instant::now())
+    }
+
     /// The first click asks to be sure; the second, within CONFIRM, does it. The palette's commands come through here too.
     pub(crate) fn hub_click(&mut self, action: &str, cx: &mut Context<Self>) {
         let b = &mut self.screens.hubbar;
@@ -175,6 +213,34 @@ impl Backplane {
 #[cfg(test)]
 mod tests {
     use super::*; use core::prelude::v1::test;
+    #[test] fn the_bot_phase_has_a_readable_label() {
+        let bar = bar_of(Some(&json!({"status":"starting","phase":"step:bots"})), None, 0, UP).unwrap();
+        assert_eq!(bar.text, crate::i18n::t("gpui.startup.bots"));
+        assert!(bar.acts.is_empty());
+    }
+    #[test] fn workspace_waits_for_a_picture_and_keeps_real_disconnects_visible() {
+        let mut s = State::default();
+        let now = Instant::now();
+        assert_eq!(s.workspace(false, now), Workspace::Starting);
+        connected(&mut s);
+        assert_eq!(s.workspace(false, now), Workspace::Starting);
+        s.bar = bar_of(None, None, 9, UP);
+        assert_eq!(s.workspace(false, now), Workspace::Unavailable);
+        s.bar = bar_of(Some(&json!({"status":"starting", "phase":"step:bots"})), None, 0, UP);
+        s.starting = true;
+        s.snapshot = true;
+        assert_eq!(s.workspace(false, now), Workspace::Starting);
+        connected(&mut s);
+        assert!(s.bar.is_none());
+        assert_eq!(s.workspace(false, now), Workspace::Loaded);
+        assert_eq!(s.workspace(true, now), Workspace::Restarting);
+        restarting(&mut s, "restart");
+        assert_eq!(s.workspace(false, now), Workspace::Restarting);
+        assert_eq!(s.workspace(false, now + RESTART_FOR + WELL), Workspace::Loaded);
+        connected(&mut s);
+        s.bar = bar_of(None, None, 9, UP);
+        assert_eq!(s.workspace(false, now), Workspace::Loaded);
+    }
     #[test] fn a_well_hub_shows_nothing() {
         assert_eq!(bar_of(Some(&json!({"status": "ok"})), Some(&json!({"notice": {"text": ""}})), 0, UP), None);
         assert_eq!(bar_of(Some(&json!({"status": "ok"})), None, 0, UP), None, "a hub with no notice to give");

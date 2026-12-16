@@ -38,10 +38,10 @@ A refold is a start without that checkpoint, and it costs what the log costs: on
 
 ## What a start does
 
-1. `Store::open`: load `index.bin`, scan only the bytes past it.
-2. `Model::open`: load `model.bin`, fold the lines past it.
-3. In parallel from the moment the store is open (`ckpt::preload`): the agents' world, the bots' world, the policies' state.
-4. The rest registers and the listener binds. Nothing waits on a fold of history.
+1. `Store::open` loads the index and scans the tail. The hub records the length of the log at this point.
+2. The model, agents, bots and policy state load their checkpoints concurrently. Large replays read ahead in a bounded pool and apply each batch in log order.
+3. The model gives its decoded batches to the bot fold through a two-batch queue. If the bot checkpoint is behind the first batch or the reader stalls, the bot fold reads the missing suffix from the store. Before registering bot requests it catches up with any events appended during bootstrap and recovery.
+4. The listener serves requests once startup registration completes. The policy fold catches up after registering the commit transform. The first workspace view waits for this state, so measure both `serving` and `policy state booted` when profiling a cold start.
 
 ## Proof and measurement
 

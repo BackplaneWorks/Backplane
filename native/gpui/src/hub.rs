@@ -760,8 +760,17 @@ pub fn connect(mut config:Config)->(Sender<Command>,async_channel::Receiver<Even
                             tokio::time::sleep(Duration::from_secs_f64(secs)).await;let _=events.send(Event::NetWake).await;delay=1;continue;
                         }
                         let token=std::fs::read_to_string(&cfg.token_file).unwrap_or_default();let mut text=format!("{error:#}");if !token.trim().is_empty(){text=text.replace(token.trim(),"<token>");}eprintln!("GPUI_LOG {{\"disconnect\":{}}}",serde_json::Value::String(text));
-                        let _=events.send(Event::Error(disconnected_text())).await;
                         view.reset_connection();
+                        // The early listener explicitly answers 503 + Retry-After. Poll it
+                        // promptly instead of sleeping ten seconds past a completed boot.
+                        let starting = matches!(error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
+                            Some(tokio_tungstenite::tungstenite::Error::Http(r)) if r.status() == 503 && r.headers().contains_key("retry-after"));
+                        if starting {
+                            delay = 1;
+                            let _ = events.send(Event::Status("Hub is opening its log…".into())).await; // i18n-ok: protocol status
+                        } else {
+                            let _ = events.send(Event::Error(disconnected_text())).await;
+                        }
                         match backoff_wait(Duration::from_secs(delay), &mut commands, &mut queued).await {
                             Some(SessionEnd::Quit) => return,
                             Some(SessionEnd::Switch(ws, token_file, paired)) => {

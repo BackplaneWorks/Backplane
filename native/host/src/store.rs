@@ -255,6 +255,15 @@ impl Store {
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(q.join("lines.jsonl")) { let _ = writeln!(f, "{}", serde_json::json!({"line": at + 1, "text": line})); }
         if let Some(f) = ON_QUARANTINE.get() { f(at + 1) }
     }
+    /// The model may have quarantined a record after reading this batch.
+    pub fn mask_quarantined(&self, start: usize, lines: &mut [String]) {
+        let held = self.inner.held.read().unwrap_or_else(|e| e.into_inner());
+        if !held.is_empty() {
+            for (i, line) in lines.iter_mut().enumerate() {
+                if held.contains(&(start + i)) { *line = QUARANTINED.to_owned(); }
+            }
+        }
+    }
     fn is_held(&self, i: usize) -> bool { let h = self.inner.held.read().unwrap_or_else(|e| e.into_inner()); !h.is_empty() && h.contains(&i) }
 
     fn index_path(log: &Path) -> PathBuf { crate::ckpt::dir(log).join("index.bin") }
@@ -626,6 +635,46 @@ impl Store {
         }
         Ok(out)
     }
+    /// Overlap archive decoding with the ordered startup fold. The archive
+    /// decodes frames in parallel already. Limit that work to a small pool,
+    /// so each batch doesn't wake every CPU while other folds are running.
+    pub fn replay(&self, start: usize, end: usize, mut apply: impl FnMut(usize, Vec<String>)) -> Result<()> {
+        const BATCH: usize = 4096;
+        let read = |at| self.range(at, (at + BATCH).min(end));
+        let batches = (start..end).step_by(BATCH);
+        if batches.len() < 5 {
+            for at in batches { apply(at, read(at)?); }
+            return Ok(());
+        }
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(6));
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build().ok();
+        let decode = |at| match &pool {
+            Some(pool) => pool.install(|| read(at)),
+            None => read(at),
+        };
+        // Keep at most one batch per reader in flight. Read adjacent batches
+        // concurrently but deliver them to the fold strictly in log order.
+        std::thread::scope(|scope| {
+            let readers = workers.min(3);
+            let mut streams = Vec::new();
+            for i in 0..readers {
+                let (tx, rx) = std::sync::mpsc::sync_channel(0);
+                streams.push(rx);
+                let work = batches.clone().skip(i).step_by(readers);
+                let decode = &decode;
+                scope.spawn(move || {
+                    for at in work {
+                        if tx.send(decode(at)).is_err() { break; }
+                    }
+                });
+            }
+            for (i, at) in batches.enumerate() {
+                apply(at, streams[i % readers].recv()??);
+            }
+            Ok(())
+        })
+    }
+
     /// Stream lines `[start..end)` in bounded chunks of `chunk_size` without allocating the whole log.
     pub fn for_each_chunk(&self, start: usize, end: usize, chunk_size: usize, mut f: impl FnMut(usize, &[String]) -> Result<()>) -> Result<()> {
         let step = chunk_size.max(1);
@@ -1575,6 +1624,16 @@ mod tests {
         assert_eq!(r_q[2], QUARANTINED);
         let gm_q = cold3.get_many(&[99, 100, 101]).unwrap();
         assert_eq!(gm_q[1], QUARANTINED);
+
+        // Ordered replay crosses the archive / hot boundary, including a held
+        // line and a short final batch. It must stop at the captured end.
+        let end = cold3.len() - 2;
+        let mut replayed = Vec::new();
+        cold3.replay(9, end, |at, lines| {
+            assert_eq!(at, 9 + replayed.len());
+            replayed.extend(lines);
+        }).unwrap();
+        assert_eq!(replayed, cold3.range(9, end).unwrap());
 
         eprintln!(
             "bench archive ({arch_n} archived lines, {} picks): seq_get={seq_ms:.2}ms, par_get_many={par_ms:.2}ms ({:.1}x), warm_get_many={warm_ms:.2}ms, par_range_4096={rng_ms:.2}ms",

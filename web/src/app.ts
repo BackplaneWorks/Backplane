@@ -6,6 +6,7 @@
 import { AccountsPanel } from "./accounts";
 import { AddProjectDialog } from "./addproject";
 import { DEV_PROFILE, devStart } from "./dev-profile";
+import { workspacePhase } from "./workspace";
 import { SnapshotCache } from "./snapshot-cache";
 import { FocusView } from "./focus";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
@@ -2522,7 +2523,24 @@ function mountApp(): void {
     }, 150);
   }
 
+  let workspaceLoaded = false;
+  let workspaceTimedOut = false;
+  let workspaceTimer: number | undefined;
+  function waitForWorkspace(timeout: number): void {
+    workspaceLoaded = false;
+    workspaceTimedOut = false;
+    window.clearTimeout(workspaceTimer);
+    workspaceTimer = window.setTimeout(() => {
+      if (workspaceLoaded) return;
+      workspaceTimedOut = true;
+      renderConnStatus(hub.getState());
+    }, timeout);
+  }
+
+  let connection = 0;
+
   async function loadLists(): Promise<void> {
+    const epoch = connection;
     threadSubId = null;
 
     const botsPromise = hub.hasFeature("bots")
@@ -2651,6 +2669,10 @@ function mountApp(): void {
       await hub.rpc("subscribe", { topic: "lists" }).catch(() => {});
     }
 
+    if (connection !== epoch || hub.getState() !== "connected" || hub.restarting) return;
+    workspaceLoaded = true;
+    window.clearTimeout(workspaceTimer);
+    renderConnStatus(hub.getState());
     let targetId = selectedThreadId;
     if (!targetId) {
       let saved = "";
@@ -3280,15 +3302,23 @@ function mountApp(): void {
     return t("hub.restarting", r.text);
   }
 
-  function renderConnStatus(state: string): void {
-    if (state === "connected") {
+  function renderConnStatus(state: ReturnType<HubClient["getState"]>): void {
+    const restart = restartWords(hub.restarting, Date.now());
+    const phase = workspacePhase(state, workspaceLoaded, restart, workspaceTimedOut);
+    const text = phase === "starting" ? t("gpui.startup.title", "Starting Backplane…")
+      : phase === "restarting" ? restart
+      : phase === "revoked" ? t("gpui.acct.sign.in.expired", "Sign-in expired")
+      : phase === "unavailable" ? t("gpui.the.hub.is.not.answering", "The hub is not answering") : "";
+    sidebar.setWorkspaceStatus(phase === "starting" ? t("gpui.startup.workspace", "Loading projects and conversations…") : text);
+    chat.setWorkspaceStatus(text);
+    if (state === "revoked") {
+      sidebar.setConnStatus(text, "bp-bad");
+    } else if (text) {
+      sidebar.setConnStatus(phase === "starting" ? t("gpui.startup.hub", "Starting hub…") : text, phase === "unavailable" ? "bp-warn" : "");
+    } else if (state === "connected") {
       sidebar.setConnStatus(t("gpui.acct.connected", "Connected"), "bp-ok");
-    } else if (state === "reconnecting" && restartWords(hub.restarting, Date.now())) {
-      sidebar.setConnStatus(restartWords(hub.restarting, Date.now()), "");
     } else if (state === "reconnecting") {
       sidebar.setConnStatus("Reconnecting…", "bp-warn");
-    } else if (state === "revoked") {
-      sidebar.setConnStatus(t("gpui.acct.sign.in.expired", "Sign-in expired"), "bp-bad");
     } else {
       sidebar.setConnStatus("Connecting…", "");
     }
@@ -3310,6 +3340,7 @@ function mountApp(): void {
   });
 
   hub.onState((state, hello: HelloFrame | null) => {
+    const epoch = ++connection;
     settings.resetMachineSetup();
     if (state === "connected" && hello) {
       if (hello.locale) {
@@ -3347,7 +3378,14 @@ function mountApp(): void {
       } else {
         helloCommands = [];
       }
-      void loadLists().then(() => refreshM7Live());
+      const sync = () => {
+        if (epoch !== connection || hub.restarting) return;
+        void loadLists().then(() => refreshM7Live(), () => {
+          if (epoch !== connection || workspaceLoaded || hub.restarting) return;
+          window.setTimeout(sync, 3000);
+        });
+      };
+      sync();
       // a clone's pushes may have been missed while the socket was down
       addProject.reconcile();
       void flushOutbox();
@@ -3365,6 +3403,8 @@ function mountApp(): void {
 
   hub.onFrame((frame) => {
     if (frame.t === "hub.restarting") {
+      waitForWorkspace(300_000);
+      renderConnStatus(hub.getState());
       outbox.clearInFlight();
       syncOutboxBubbles(selectedThreadId);
       return;
@@ -3658,6 +3698,8 @@ function mountApp(): void {
   });
   applyStreamer();
 
+  waitForWorkspace(60_000);
+  renderConnStatus(hub.getState());
   hub.connect();
   if (DEV_PROFILE) devStart((m, p) => hub.rpc(m, p));
 }
