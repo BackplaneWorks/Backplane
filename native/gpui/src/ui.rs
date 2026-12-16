@@ -1681,6 +1681,7 @@ impl Render for Backplane {
         // a project's page over a thread: its Send starts a new thread on the default model, so nothing of the open thread is drawn there
         // (its dock, its asks and queue, its model, plan and context chips): they would act on the thread, not on what the page sends
         let on_page = has_home; let chrome = thread_chrome_on(on_page, !string(thread, "id").is_empty());
+        crate::screens::combo::schedule(&mut self.screens.pick.reset_tick, &thread["combo"], chrome, cx);
         // Keep GPUI's text target for hand-back and IME. The native pane has its own
         // keyboard focus even while GPUI considers the top-level active.
         let native_keys = self.screens.kicad.as_ref().is_some_and(|p| p.read(cx).has_keyboard_in(window));

@@ -742,7 +742,7 @@ fn window_name(w: &Value) -> String {
 /// "in 2d 3h" / "in 4h 5m" / "in 12m" / "now" for a reset time in epoch seconds.
 pub fn resets_in(at: u64, now: u64) -> String {
     if at <= now { return t("gpui.acct.now") }
-    let m = (at - now + 59) / 60;
+    let m = (at - now).div_ceil(60);
     if m >= 1440 { tf("gpui.acct.in.days", &[("d", (m / 1440).into()), ("h", ((m % 1440) / 60).into())]) } else if m >= 60 { tf("gpui.acct.in.hours", &[("h", (m / 60).into()), ("m", (m % 60).into())]) } else { tf("gpui.acct.in.minutes", &[("m", m.into())]) }
 }
 /// A window as "5-hour  72% left · resets in 3h 10m".
@@ -756,7 +756,7 @@ pub fn window_line(w: &Value, now: u64) -> Option<String> {
 pub fn refresh_usage(this: &mut Backplane) {
     for p in profiles(&this.screens.acct.snap).iter().filter(|p| matches!(p["state"].as_str(), Some("connected" | "unchecked"))) { ask(this, json!({"op": "status", "profile": string(p, "id")})) }
 }
-fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+pub(super) fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 
 #[cfg(test)]
 mod tests {

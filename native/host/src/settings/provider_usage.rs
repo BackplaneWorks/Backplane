@@ -572,6 +572,44 @@ mod tests {
         assert_eq!(json_out(AGY_LIVE).unwrap()["command"]["name"], "usage");
         assert!(json_out("").is_none() && json_out("Gemini Models\tWeekly Limit Remaining\t94%\n").is_none() && json_out("[1]").is_none());
     }
+    #[test]
+    fn chip_reset_follows_the_limiting_provider_window() {
+        use crate::{present::keys::combo, settings::accounts_io::Accounts};
+        let utc = crate::present::tz::Rule::utc();
+        let check = |provider: &str, model: &str, windows: &[Value], left: u64, at: u64| {
+            let snap = json!({"provider":provider,"windows":windows});
+            let c = combo(&snap, provider, model, "", "", ("default", "", false), &utc, 1_790_000_000);
+            assert_eq!((c["left"].as_u64(), c["resets_at"].as_u64()), (Some(left), Some(at)), "{provider} {model}: {c}");
+        };
+        let claude = Accounts::claude_windows(&json!({"rate_limits_available":true,"rate_limits":{
+            "five_hour":{"utilization":60,"resets_at":1800000000},
+            "seven_day":{"utilization":55,"resets_at":1800086400},
+            "seven_day_opus":{"utilization":85,"resets_at":1800043200}}}));
+        check("claude", "sonnet", &claude, 40, 1800000000);
+        check("claude", "opus", &claude, 15, 1800043200);
+        let codex = Accounts::codex_windows(&json!({"rateLimits":{
+            "primary":{"usedPercent":62.1,"resetsAt":1800000000,"windowDurationMins":300},
+            "secondary":{"usedPercent":62.9,"resetsAt":1800086400,"windowDurationMins":10080}}}));
+        check("codex", "gpt-6", &codex, 37, 1800086400);
+        let agy = agy_usage(&json!({"status":"SUCCESS","command":{"data":{"groups":[
+            {"name":"Gemini Models","buckets":[
+                {"window":"weekly","remaining_fraction":0.38,"reset_time":"2026-11-25T21:50:30Z"},
+                {"window":"5h","remaining_fraction":0.90,"reset_time":"2026-11-20T00:58:05Z"}]},
+            {"name":"Claude and GPT models","buckets":[
+                {"window":"5h","remaining_fraction":0.01,"reset_time":"2026-11-20T00:58:05Z"}]}]}}})).unwrap();
+        check("antigravity", "gemini-4-neon", &agy, 38, 1795643430);
+        check("antigravity", "claude-opus", &agy, 1, 1795136285);
+        let (grok, _) = grok_billing(&json!({"config":{"creditUsagePercent":19,"currentPeriod":{"end":1800000000}}}));
+        check("grok", "grok-4", &grok, 81, 1800000000);
+        let (muse, _) = muse_usage(&json!({"allowance":{"window":{"usedPercent":60,"resetsAtMs":1800000000000u64},
+            "weekly":{"usedPercent":25,"resetsAtMs":1800086400000u64}}})).unwrap();
+        check("muse", "", &muse, 40, 1800000000);
+        let omp = omp_usage(&json!({"reports":[{"limits":[
+            {"scope":{"provider":"anthropic"},"window":{"resetsAt":1800000000000u64},"amount":{"usedFraction":0.25}},
+            {"scope":{"provider":"other"},"window":{"resetsAt":1800086400000u64},"amount":{"usedFraction":0.99}}]}]}));
+        check("omp", "anthropic/opus", &omp, 75, 1800000000);
+    }
+
     #[test] fn grok_billing_is_the_periods_credit_use() {
         let r = json!({"config":{"creditUsagePercent":19.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-11-18T08:10:26.011+00:00","end":"2026-11-25T08:10:26.011+00:00"},"prepaidBalance":{"val":0}},"subscription_tier":"SuperGrok"});
         let (w, tier) = grok_billing(&r);

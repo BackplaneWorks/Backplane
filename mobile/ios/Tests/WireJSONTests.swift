@@ -162,6 +162,13 @@ check(cost?.lines?.billing == "Billed by your hosting provider, not Backplane", 
 check(WireJSON.decode(frame(#"{"label_key":"onboard.cloud.cost.summary","args":[{"k":"plan","v":"Small"},{"k":"monthly","v":1314,"as":"money","currency":"USD"},{"k":"cpu","v":"2"},{"k":"memory","v":"4"}]}"#), as: DCostCard.self).map { $0.lines == nil } == true, "a cost card without its hourly price draws nothing", "")
 check(WireJSON.decode(frame(#"{"label_key":"onboard.cloud.cost.newer","args":[]}"#), as: DCostCard.self).map { $0.lines == nil } == true, "a cost card this build has no words for draws nothing", "")
 
+let timedChip = WireJSON.decode(frame(#"{"id":"t1","chip":"Gemini · 38%","chipResetAt":8140}"#), as: DThread.self)
+check(timedChip?.chipResetAt == 8140, "thread chip reset in epoch seconds", "")
+check(DThread.chipResetTime(at: 8140, now: 100) == "in 2h 14m", "chip hours and minutes", "")
+check(DThread.chipResetTime(at: 100 + 51 * 3600, now: 100) == "in 2d 3h", "weekly chip days and hours", "")
+check(DThread.chipResetTime(at: 101, now: 100) == "in 1m", "last minute rounds up", "")
+check(DThread.chipResetTime(at: 100, now: 100) == nil, "no expired countdown", "")
+
 let delivery = WireJSON.decode(frame(#"{"state":"home_asleep","label_key":"delivery.home.asleep","args":[{"k":"machine","v":"hub-b"},{"k":"bot","v":"hub-b"}]}"#), as: DDelivery.self)
 let conflict = WireJSON.decode(frame(#"{"key":"Stencil","label_key":"memory.conflict.prompt","args":[{"k":"key","v":"Stencil"},{"k":"first","v":"hub-a"},{"k":"second","v":"hub-b"}],"versions":[{"rn":"1","value":"0.12 mm","at":1765000000},{"rn":"2","value":{"size":2}}],"allowed_actions":[{"id":"keep_version","rn":"1","label_key":"memory.conflict.keep","args":[{"k":"machine","v":"hub-a"}]},{"id":"keep_version","rn":"2","label_key":"memory.conflict.keep","args":[{"k":"machine","v":"hub-b"}]}]}"#), as: DMemoryConflict.self)
 for (lang, waiting, keep) in [

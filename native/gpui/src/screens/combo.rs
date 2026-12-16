@@ -56,12 +56,44 @@ pub fn mem_bar(light: bool, m: &Value) -> AnyElement {
     let f = super::bots::fill(&m["done"], &m["total"]);
     div().id("mem-bar").w(px(MEM_BAR - 6.)).h(px(4.)).flex_shrink_0().bg(c("line")).child(div().h_full().w(px(super::halt::meter_w(MEM_BAR - 6., f))).bg(c(tone))).into_any_element()
 }
-/// Chip.words: the longest of the hub's three forms (full, mid, short) that fits `avail` px; the full one while the width is not known yet (0).
-pub fn words(combo: &Value, avail: f32) -> String {
+/// Seconds until the next change of the rounded-up minute, including the final expiry.
+fn next_tick(at: u64, now: u64) -> Option<u64> {
+    (at > now).then(|| now + (at - now - 1) % 60 + 1)
+}
+
+/// Only the displayed composer needs a clock. Reuse its one pending wake across streaming frames.
+/// Replacing the task cancels the old wake when switching threads or losing the reading.
+pub fn schedule(tick: &mut Option<(u64, Task<()>)>, combo: &Value, visible: bool, cx: &mut Context<Backplane>) {
+    let now = accounts::now_s();
+    let next = combo["resets_at"].as_u64().filter(|_| visible).and_then(|at| next_tick(at, now));
+    if tick.as_ref().map(|(at, _)| *at) == next { return }
+    *tick = next.map(|at| (at, cx.spawn(async move |weak, cx| {
+        cx.background_executor().timer(std::time::Duration::from_secs(at - now)).await;
+        let _ = weak.update(cx, |_, cx| cx.notify());
+    })));
+}
+
+/// Keep the countdown with its percentage through the hub's progressively shorter forms.
+/// A very narrow row can still show the original short chip without a clipped countdown.
+fn words_at(combo: &Value, avail: f32, now: u64) -> String {
     let forms: Vec<String> = ["full", "mid", "short"].iter().map(|k| crate::streamer::shown(&string(combo, k))).filter(|s| !s.is_empty()).collect();
     let Some(last) = forms.last().cloned() else { return String::new() };
-    if avail <= 0. { return forms[0].clone() }
-    forms.into_iter().find(|f| FRAME + f.chars().count() as f32 * ch() <= avail).unwrap_or(last)
+    let fits = |s: &str| avail <= 0. || FRAME + s.chars().count() as f32 * ch() <= avail;
+    if let Some(at) = combo["resets_at"].as_u64().filter(|at| *at > now) {
+        let when = accounts::resets_in(at, now);
+        let reset = crate::i18n::tf("gpui.acct.resets", &[("when", when.clone().into())]);
+        for form in &forms {
+            let text = format!("{form}{reset}");
+            if fits(&text) { return text }
+            let compact = [form.as_str(), when.as_str()].join(" · ");
+            if fits(&compact) { return compact }
+        }
+    }
+    forms.into_iter().find(|f| fits(f)).unwrap_or(last)
+}
+
+pub fn words(combo: &Value, avail: f32) -> String {
+    words_at(combo, avail, accounts::now_s())
 }
 /// The colour token of the chip's words: the hub's tone ("warn", "bad"), else plain.
 pub fn tone(combo: &Value) -> &'static str { match combo["tone"].as_str() { Some("bad") => "bad", Some("warn") => "warn", _ => "text" } }
@@ -324,6 +356,28 @@ mod tests {
         assert_eq!(words(&json!({"full":"grok-4 · low","mid":"grok-4","short":"grok-4"}), 120.), "grok-4");
         assert_eq!(words(&Value::Null, 300.), "");
     }
+    #[test]
+    fn chip_countdown_fits_and_expires_as_a_whole() {
+        let mut c = json!({"full":"gemini-4-neon · auto · 38% left","mid":"gemini-4-neon · 38%","short":"gemini-4-neon · 38%"});
+        let base = "gemini-4-neon · auto · 38% left";
+        for missing in [Value::Null, json!("unknown"), json!(0), json!(99), json!(100)] {
+            c["resets_at"] = missing;
+            assert_eq!(words_at(&c, 600., 100), base);
+        }
+        c["resets_at"] = json!(8140);
+        assert_eq!(words_at(&c, 600., 100), format!("{base} · resets in 2h 14m"));
+        assert_eq!(words_at(&c, 409., 100), format!("{base} · in 2h 14m"));
+        assert_eq!(words_at(&c, 300., 160), "gemini-4-neon · 38% · in 2h 13m");
+        assert_eq!(words_at(&c, 200., 100), "gemini-4-neon · 38%");
+        assert_eq!(words_at(&c, 600., 8139), format!("{base} · resets in 1m"));
+        assert_eq!(words_at(&c, 600., 8140), base);
+        c["resets_at"] = json!(100 + 51 * 3600);
+        assert_eq!(words_at(&c, 600., 100), format!("{base} · resets in 2d 3h"));
+        assert_eq!(next_tick(161, 100), Some(101));
+        assert_eq!(next_tick(161, 101), Some(161));
+        assert_eq!(next_tick(161, 161), None);
+    }
+
     #[test] fn the_menu_floats_over_the_row_when_it_fits_there_else_under_it() {
         // the composer at the window's foot (a 900 px window, the row at 856..888): over it, with the room up to the window's top margin
         assert_eq!(spot((856., 888.), 900., 420.), Spot { above: true, room: 856. - GAP - MARGIN });

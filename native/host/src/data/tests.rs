@@ -2627,6 +2627,20 @@ async fn unrelated_thread_deltas_bench() {
 }
 
 #[tokio::test]
+async fn allowance_polls_refresh_the_open_composer_without_a_new_message() {
+    let (hub, _) = up("chip-reset").await;
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Thread("t1".into())));
+    let change = |key| json!({"$":"SettingSet","key":key,"value":"{}","at":1700000012}).to_string();
+    for key in ["allowance.codex", "allowance.seen.claude"] {
+        assert!(deltas(&hub, 0, &[change(key)], &mut subs).await.is_empty());
+    }
+    let frames = deltas(&hub, 0, &[change("allowance.claude"), change("accounts.inventory")], &mut subs).await;
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["thread"]["id"], "t1");
+}
+
+#[tokio::test]
 async fn data_list_keeps_thread_updates_and_each_subscriber_gets_one_post() {
     let (hub, _) = up("delta-targets").await;
     let mut subs = Subs::default();

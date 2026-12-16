@@ -260,6 +260,7 @@ pub(super) struct ThreadRowState {
     runtime: String,
     plan_mode: Value,
     combo_short: String,
+    chip_reset_at: Option<u64>,
     status: String,
     pin_order: u64,
     swarm: String,
@@ -293,13 +294,14 @@ impl ThreadRowBatch {
                 let runtime = st.runtime.get(id).cloned().unwrap_or_default();
                 let plan_mode = crate::present::keys::plan_mode(st, id);
                 let combo_v = combo.combo_for(st, id);
+                let chip_reset_at = combo_v["resets_at"].as_u64();
                 let combo_short = combo_v["short"].as_str().unwrap_or("").to_string();
                 let status = signals.get(id).map_or("", |n| crate::signal::display_name(st, *n, id)).to_string();
                 let pin_order = if pinned { crate::sidebar::pin_place(st, id) } else { 0 };
                 let swarm = st.swarm_of.get(id).cloned().unwrap_or_default();
                 let speed = st.settings.get(&format!("speed.{id}")).cloned().unwrap_or_default();
                 let parent = st.settings.get(&format!("thread.parent.{id}")).cloned().unwrap_or_default();
-                rows.insert(id.clone(), ThreadRowState { pinned, settled, settled_at, model, effort, runtime, plan_mode, combo_short, status, pin_order, swarm, speed, parent });
+                rows.insert(id.clone(), ThreadRowState { pinned, settled, settled_at, model, effort, runtime, plan_mode, combo_short, chip_reset_at, status, pin_order, swarm, speed, parent });
             }
             rows
         };
@@ -325,6 +327,7 @@ pub(super) fn thread_json_batched_from_snap(hub: &Hub, id: &str, snap: &ThreadSn
     let mut row = json!({"id":id,"project":t.project,"title":t.title,"state":state,"updatedAt":ms(t.activity.max(t.created)),"pinned":pinned,"pinOrder":st.map_or(0, |s| s.pin_order),"settled":settled,"settledAt":settled_at,"archived":t.archived,
         "provider":t.provider,"model":model,"effort":effort,"speed":st.map_or("", |s| s.speed.as_str()),"runtime":runtime,"chip":chip,"preview":preview,"waiting":waiting,"status":st.map_or("", |s| s.status.as_str()),"parent":st.map_or("", |s| s.parent.as_str()),"history":t.project == crate::sidebar::SCRATCH,"chat":t.project == crate::sidebar::CHATS,"swarm":st.map_or("", |s| s.swarm.as_str()),
         "memory":crate::bots::recall::progress::shown(&hub.cfg.home, id).unwrap_or(Value::Null)});
+    if let Some(at) = st.and_then(|s| s.chip_reset_at) { row["chipResetAt"] = json!(at) }
     if let Some(pm) = st.map(|s| &s.plan_mode) {
         if !pm.is_null() && pm["phase"] != "off" { row["planMode"] = pm.clone(); }
     }
@@ -362,6 +365,7 @@ pub(super) fn thread_json_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap, asks
         "provider":t.provider,"model":model,"effort":effort,"speed":setting_of(&format!("speed.{id}")),"runtime":runtime,"chip":chip,"preview":preview,"waiting":waiting,"status":status,"parent":setting_of(&format!("thread.parent.{id}")),"history":t.project == crate::sidebar::SCRATCH,"chat":t.project == crate::sidebar::CHATS,"swarm":swarm,
         // infinite context (bots/recall/progress.rs): how far its memory is written, the composer's bar; null for a thread without it
         "memory":crate::bots::recall::progress::shown(&hub.cfg.home, id).unwrap_or(Value::Null)});
+    if let Some(at) = combo["resets_at"].as_u64() { row["chipResetAt"] = json!(at) }
     if !plan_mode.is_null() && plan_mode["phase"] != "off" { row["planMode"] = plan_mode; }
     with_fork_of(&mut row, id); with_ctx(&mut row, &setting_of(&format!("usage.{id}")));
     row
@@ -1401,6 +1405,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
     // Bot.backend: per bot conversation, whether the turn now being written is the person's (the lines before this batch come from the model)
     let mut last_in: HashMap<String, crate::present::thread::Turnk> = HashMap::new();
     let mut viewed: Vec<(u64, String, String)> = vec![];
+    let mut allowances = HashSet::new();
     for l in lines {
         let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
         let opened = if s(&e, "$") == "AskClosed" { ask_opened(hub, s(&e, "id")) } else { None };
@@ -1416,6 +1421,15 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             // the bots, the uberbot or where the home is changed (a home move): the phones read bots.list again, and an open chat of the uberbot follows it
             "BotSet" | "BotDeleted" | "UberSet" => bots_moved = true,
             "SettingSet" if matches!(s(&e, "key"), "home.moving" | "home.at" | crate::present::sections::SIDE_TABS | crate::present::sections::PANE_SHUT | crate::present::sections::PANE_SIZE) => bots_moved = true,
+            // Usage polls have no thread id. Refresh only open composers, including an idle
+            // thread whose provider just reported a new window after the previous one expired.
+            "SettingSet" if s(&e, "key") == "accounts.inventory" => {
+                allowances.extend(["claude".to_string(), "codex".to_string()]);
+            }
+            "SettingSet" if s(&e, "key").starts_with("allowance.") => {
+                let provider = &s(&e, "key")["allowance.".len()..];
+                if !provider.contains('.') { allowances.insert(provider.to_string()); }
+            }
             "SettingSet" if s(&e, "key").starts_with("plan.once.") || s(&e, "key").starts_with("plan.executing.") => {
                 let t = s(&e, "key").rsplit_once('.').map(|x| x.1).unwrap_or("");
                 if !t.is_empty() && !upsert.contains(&t.to_string()) { upsert.push(t.to_string()) }
@@ -1527,10 +1541,9 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
         gone.retain(|th| subs.watches(th));
         projects.clear();
     }
-    if upsert.is_empty() && gone.is_empty() && projects.is_empty() { return out }
+    if upsert.is_empty() && gone.is_empty() && projects.is_empty() && allowances.is_empty() { return out }
     let (snaps, moved, projs) = {
         let g = hub.model().await;
-        let snaps = ThreadSnap::capture_many(hub.store.path(), &g, upsert.iter().map(String::as_str));
         let mut moved: Vec<String> = vec![];
         if !lists.is_empty() {
             for th in &upsert {
@@ -1541,6 +1554,15 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 }
             }
         }
+        if !allowances.is_empty() {
+            for (_, topic) in &subs.subs {
+                let Topic::Thread(th) = topic else { continue };
+                if !upsert.contains(th) && g.threads.get(th).is_some_and(|t| !t.deleted && allowances.contains(&t.provider)) {
+                    upsert.push(th.clone());
+                }
+            }
+        }
+        let snaps = ThreadSnap::capture_many(hub.store.path(), &g, upsert.iter().map(String::as_str));
         let projs = if !moved.is_empty() || projects.iter().any(|(_, alive)| *alive) {
             capture_projects(&g)
         } else {

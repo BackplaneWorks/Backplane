@@ -2095,7 +2095,7 @@ function mountApp(): void {
       pinLbl.textContent = th.pinned ? t("menu.unpin", "Unpin") : t("menu.pin", "Pin");
       settleLbl.textContent = th.settled ? t("phone.unsettle", "Unsettle") : t("menu.settle", "Settle");
       const extra = th as ThreadItem & { ctxPct?: number; contextPct?: number };
-      composer.setModelChip(th.chip || th.model || "default", th.provider, extra.ctxPct ?? extra.contextPct);
+      composer.setModelChip(th.chip || th.model || "default", th.provider, extra.ctxPct ?? extra.contextPct, th.chipResetAt);
       composer.setMemory(th.memory);
     } else {
       composer.setModelChip("default");
