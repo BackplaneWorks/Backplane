@@ -187,7 +187,12 @@ impl Backplane {
     fn before_exit(&mut self) {prof_only!{let _=bp_prof::flush_now();}if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();drop(self.screens.imp.take_recording());}
     fn connection_status(&mut self, s: String) {
         if s == "Hub is opening its log…" { self.screens.hubbar.snapshot = false; } // i18n-ok: protocol status
-        if s != "Connected" { self.remote_disconnected(); }
+        if s != "Connected" {
+            self.remote_disconnected();
+            // The next hub session cannot acknowledge this session's uploads.
+            self.screens.attacher.batches.clear();
+            self.screens.attacher.removing.clear();
+        }
         let back = s != self.status;
         if back {
             eprintln!("GPUI_LOG {}",serde_json::json!({"status":s}));
@@ -558,6 +563,8 @@ impl Backplane {
         if !cur.is_empty()&&self.data["thread"]["loading"]!=true {self.thread_cache.keep(cur,self.data["thread"].take());}
         if let Some(t)=self.thread_cache.take(&raw) {self.data["thread"]=t;self.thread_source="cache";}
         else {let title=self.thread_title(&raw);self.data["thread"]=serde_json::json!({"id":raw,"title":title,"entries":[],"loading":true});self.thread_source="placeholder";}
+        let count = screens::attach::pictures(&self.data["thread"]).len();
+        self.input.update(cx, |i,cx| i.set_images(count, cx));
         self.timeline_show(&raw);
         self.screens.images.leave_thread();
         trim_allocator();
@@ -591,6 +598,8 @@ impl Backplane {
             self.screens.projects.first_send=Some((String::new(),text,Instant::now()));
             self.error.clear(); self.arm_new();let _=self.tx.try_send(cmd);cx.notify();return;
         }
+        // Do not send a text-only draft ahead of a pending upload or accepted attachment.
+        if self.screens.attacher.batches.iter().any(|b| b.thread == self.selected && b.active()) { return; }
         // a picture or file alone is a message too: the hub sends the attachments with whatever text there is (none: just them)
         let has_att=self.data["thread"]["attaching"].as_array().map_or(false,|a|!a.is_empty());
         let replying=self.data["thread"]["replying"].is_object();

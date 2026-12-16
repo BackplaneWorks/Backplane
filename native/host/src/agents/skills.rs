@@ -83,7 +83,7 @@ fn injected_len(rest: &str) -> Option<usize> {
     rest.find(&close).map(|i| i + close.len())
 }
 /// The text as (the person's own words?, piece), in order; the pieces join back to the text. A recall view leads the text, so all before its `<chat>` (the view's doc) is injected too.
-fn pieces(text: &str) -> Vec<(bool, &str)> {
+pub(super) fn pieces(text: &str) -> Vec<(bool, &str)> {
     let (mut out, mut i, mut own): (Vec<(bool, &str)>, usize, usize) = (vec![], 0, 0);
     while i < text.len() {
         if i == 0 || text.as_bytes()[i - 1] == b'\n' {

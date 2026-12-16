@@ -61,6 +61,7 @@ export interface EntryAsk {
   answered?: string;
 }
 export interface EntryAttachment {
+  id?: string;
   name?: string;
   mime?: string;
   path?: string;
@@ -2387,6 +2388,7 @@ export class ChatView {
     if (hasAtts && entry.attachments) {
       const atts = document.createElement("div");
       atts.className = "bp-entry-images";
+      let number = 0;
       for (const a of entry.attachments) {
         const media = mediaKindOf(a.mime, a.name || a.path);
         const src = a.previewUrl || (media && a.path ? attachedFileUrl(a.path, true) : "");
@@ -2397,15 +2399,32 @@ export class ChatView {
           pill.className = "bp-tool-pill bp-video-pill";
           pill.textContent = `${media === "video" ? "▶" : "♪"} ${a.name || a.path || media}`;
           atts.appendChild(pill);
-        } else if (a.previewUrl) {
+        } else if (a.previewUrl || (a.id && a.mime?.startsWith("image/"))) {
           const img = document.createElement("img");
           img.className = "bp-reply-img";
           img.loading = "lazy";
           img.decoding = "async";
-          img.src = a.previewUrl;
+          if (a.previewUrl) img.src = a.previewUrl;
+          else if (a.id && this.cb.hub) {
+            const key = "attachment:" + a.id;
+            const cached = this.imageCache.get(key);
+            if (cached) img.src = cached;
+            else void this.cb.hub.rpc<{ blob?: string; mime?: string; data?: string }>("attachment.get", {
+              id: a.id, metaOnly: this.cb.hub.hasFeature("blobs"),
+            }).then(({ blob, mime, data }) => {
+              const url = blob?.startsWith("/blob/") ? blob : mime && data ? `data:${mime};base64,${data}` : "";
+              if (url) { this.imageCache.set(key, url); img.src = url; }
+            }).catch(() => { /* keep the file name */ });
+          }
           img.alt = a.name || "attachment";
           if (a.path && openPath) this.makeImageOpenable(img, a.path, openPath);
-          atts.appendChild(img);
+          const frame = document.createElement("div");
+          frame.className = "bp-entry-picture";
+          const badge = document.createElement("span");
+          badge.className = "bp-image-number";
+          badge.textContent = String(++number);
+          frame.append(img, badge);
+          atts.appendChild(frame);
         } else if (a.path || a.name) {
           const pill = document.createElement("span");
           pill.className = "bp-tool-pill";

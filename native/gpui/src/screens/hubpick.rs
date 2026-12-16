@@ -60,8 +60,8 @@ fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>)
             let saved_drafts = crate::screens::drafts::load(&drafts_path);
             // The previous socket can already have a page reply in the UI queue.
             this.screens.files.pdf.disconnect();
-            this.screens.attacher.target = new_target.clone();
             this.screens.attacher.show("");
+            this.screens.attacher = super::attach::Attacher::new(new_target.clone());
             this.screens.browser = None;
             this.screens.browser_kept.clear();
             this.screens.browser_tabs.clear();

@@ -59,11 +59,36 @@ impl Backplane {
         if matches!(event, ComposerEvent::PopupPick) { self.popup_pick(cx); return; }
         if matches!(event, ComposerEvent::SelectAllTimeline) { self.select_all_key(None, cx); return; }
         if let ComposerEvent::Recall(d) = event { self.recall_sent(*d, cx); return; }
+        if let ComposerEvent::RemoveImages(numbers) = event { return self.remove_images(numbers, cx); }
         let cap = self.data["thread"]["cap"].as_u64().unwrap_or(DEFAULT_CAP);
         let to = box_thread(&self.selected, self.project_page.is_some()).to_string();
         // on a page, its own line by the box says why (it goes with the page), not the window's error line, which stayed after it
-        if let Err(e) = self.screens.attacher.event(&self.tx, &to, cap, event) { if self.project_page.is_some() { self.screens.projects.refused = e; } else { self.error = e; } }
+        let editor = self.input.read(cx).editor();
+        if let Err(e) = self.screens.attacher.event(&self.tx, &to, cap, event, editor.text(), editor.head()) { if self.project_page.is_some() { self.screens.projects.refused = e; } else { self.error = e; } }
         cx.notify();
+    }
+    pub(super) fn remove_images(&mut self, numbers: &[usize], cx: &mut Context<Self>) {
+        let paths = attach::pictures(&self.data["thread"]);
+        let mut removed = vec![];
+        for &n in numbers {
+            let Some(path) = paths.get(n - 1) else { continue };
+            if self.tx.try_send(Command::Action("detach".into(), path.clone())).is_ok() {
+                self.screens.attacher.removing.push(path.clone());
+                removed.push(n);
+            }
+        }
+        self.sync_removed();
+        self.input.update(cx, |i,cx| i.discard_images(paths.len(), &removed, cx));
+        cx.notify();
+    }
+    // An older picture may arrive between the click and the hub's acknowledgement.
+    fn sync_removed(&mut self) {
+        let removing = &mut self.screens.attacher.removing;
+        if removing.is_empty() { return }
+        if let Some(items) = self.data["thread"]["attaching"].as_array_mut() {
+            removing.retain(|p| items.iter().any(|a| a["path"] == *p));
+            items.retain(|a| !removing.iter().any(|p| a["path"] == *p));
+        }
     }
     pub(crate) fn pick_files(&mut self, cx: &mut Context<Self>) {
         // test hook: BACKPLANE_GPUI_PICK_FILES=<path>:<path> stands in for the system file dialog (a private display has no portal)
@@ -178,6 +203,11 @@ impl Backplane {
             self.screens.popup_shut = false;
             self.screens.popup_fast = None;
             self.input.update(cx, |i, cx| i.set(next, cx));
+        }
+        self.sync_removed();
+        if self.project_page.is_none() {
+            let paths = attach::pictures(&self.data["thread"]);
+            self.input.update(cx, |i, cx| i.uploaded_images(&mut self.screens.attacher.batches, selected, &paths, cx));
         }
         self.place_restore(selected);
         super::viewer::sync_shelf(self);

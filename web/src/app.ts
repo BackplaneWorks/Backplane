@@ -3238,6 +3238,10 @@ function mountApp(): void {
     } catch (e) {
       if (gen === threadGen && selectedThreadId === threadId) {
         chat.removeEntry(localId);
+        composer.setAttachments([
+          ...attachments.map((a) => ({ ...a, previewUrl: `data:${a.mime};base64,${a.data}` })),
+          ...videos.map((v) => ({ ...v, data: "" })),
+        ]);
         composer.setDraft(text);
         if (reply && !replying) startReply(reply);
         showSendError(e, "Failed to send message");

@@ -258,7 +258,9 @@ pub fn args(a: &TurnIn, bases: &[super::agy::Base]) -> Vec<String> {
 /// The one input line: the person's text (Backplane's instructions first in a new conversation; image attachments named by path).
 pub fn input(a: &TurnIn) -> String {
     let mut text = if a.session.is_empty() && !a.prompt.is_empty() { format!("<backplane_instructions>\n{}\n</backplane_instructions>\n\n{}", a.prompt, a.text) } else { a.text.clone() };
-    for p in &a.images { text.push_str(&format!("\n[attached image: {p}]")) }
+    for p in &a.images {
+        if !a.text.contains(&format!("[attachment: {p}]")) { text.push_str(&format!("\n[attached image: {p}]")) }
+    }
     json!({"event":"user","message":{"role":"user","content":text}}).to_string()
 }
 
