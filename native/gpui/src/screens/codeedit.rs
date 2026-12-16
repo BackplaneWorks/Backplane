@@ -248,22 +248,21 @@ pub fn script(this: &mut Backplane, spec: &str, cx: &mut Context<Backplane>) -> 
 
 fn btn(cx: &mut Context<Backplane>, light: bool, id: &str, label: String, on: bool, primary: bool, enabled: bool, f: impl Fn(&mut Backplane, &mut Window, &mut Context<Backplane>) + 'static) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let mut b = super::viewer::tall(div().id(SharedString::from(id.to_string()))).flex_none().whitespace_nowrap().px_2().text_size(crate::scale::tpx(12.)).border_1().rounded(px(4.))
-        .border_color(if primary && enabled { c("accent") } else { c("line") })
-        .bg(if primary && enabled { c("accent") } else if on { c("panel") } else { c("raise") })
-        .text_color(if primary && enabled { c("on-accent") } else if on { c("text") } else { c("text") })
+    let b = super::viewer::tall(div().id(SharedString::from(id.to_string()))).flex_none().whitespace_nowrap().px_2().text_size(crate::scale::tpx(12.)).border_1()
+        .when(primary && enabled, |d| d.border_color(c("accent")).bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::MEDIUM))
+        .when(!(primary && enabled) && on, |d| d.bg(super::viewer::active_tint_bg(light)).border_color(super::viewer::active_tint_border(light)).text_color(c("accent")).font_weight(FontWeight::MEDIUM))
+        .when(!(primary && enabled) && !on, |d| d.border_color(gpui::transparent_black()).text_color(c("dim")))
         .child(label);
-    if on { b = b.border_color(c("rule")); }
-    if !enabled { return b.opacity(0.45).into_any_element() }
-    b.cursor_pointer().hover(|s| s.opacity(0.9)).on_click(cx.listener(move |this, _, w, cx| f(this, w, cx))).into_any_element()
+    if !enabled { return b.opacity(0.35).into_any_element() }
+    b.cursor_pointer().hover(|s| if primary || on { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(cx.listener(move |this, _, w, cx| f(this, w, cx))).into_any_element()
 }
 fn seg(cx: &mut Context<Backplane>, light: bool, items: &[(&'static str, String, View)], cur: View) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let mut s = div().flex_none().flex().items_center().p(px(2.)).gap(px(2.)).border_1().border_color(c("line")).rounded(px(5.)).bg(c("view"));
+    let mut s = super::viewer::seg_track(light, false);
     for (id, label, v) in items {
         let v = *v; let on = v == cur;
-        s = s.child(div().id(*id).px_2().py(px(1.)).rounded(px(3.)).text_size(crate::scale::tpx(12.)).cursor_pointer()
-            .text_color(c(if on { "text" } else { "dim" })).when(on, |d| d.bg(c("raise")).border_1().border_color(c("line")))
+        s = s.child(super::viewer::seg_item(light, on, false, div().id(*id))
+            .cursor_pointer().when(!on, |d| d.hover(|s| s.bg(c("panel")).text_color(c("text"))))
             .child(label.clone()).on_click(cx.listener(move |this, _, _, cx| set_view(this, v, cx))));
     }
     s.into_any_element()
@@ -286,8 +285,8 @@ pub fn tools(cx: &mut Context<Backplane>, light: bool, d: &Doc, far: bool) -> Ve
     if !far {
         // an icon (the bar is a side pane's width); its name in the tooltip, as the platform says it
         let label = if cfg!(target_os = "macos") { trs("Reveal in Finder") } else if cfg!(windows) { trs("Show in File Explorer") } else { trs("Open in Folder") };
-        v.push(super::viewer::tall(div().id("doc-reveal")).flex_none().px_2().flex().items_center().border_1().rounded(px(4.)).border_color(c("line")).bg(c("raise")).cursor_pointer()
-            .hover(|s| s.opacity(0.9)).child(crate::art::icon("folder", 14., c("text"))).tooltip(crate::keys::tip_raw(&label, "", light))
+        v.push(super::viewer::tall(div().id("doc-reveal")).flex_none().size(crate::scale::tpx(super::head::BTN_H)).justify_center().cursor_pointer()
+            .hover(|s| s.bg(c("raise"))).child(crate::art::icon("folder", 14., c("dim"))).tooltip(crate::keys::tip_raw(&label, "", light))
             .on_click(cx.listener(|this, _, _, cx| reveal(this, "reveal", cx))).into_any_element());
     }
     v

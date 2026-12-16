@@ -179,7 +179,7 @@ pub fn header_button(cx: &mut Context<Backplane>, light: bool) -> AnyElement {
     let (id, icon, tip) = if out { ("viewer-dock", "panel-right", trs("Dock the viewer back into the main window")) } else { ("viewer-popout", "external-link", trs("Pop the viewer out into its own window")) };
     let key = HINT.lock().map(|k| k.clone()).unwrap_or_default();
     crate::ui::with_rect(div().id(id), move || format!("ui:{id}")).size(crate::scale::tpx(super::head::BTN_H)).flex().flex_shrink_0().items_center().justify_center()
-        .border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel"))).tooltip(crate::keys::tip_raw(&tip, &key, light))
+        .cursor_pointer().hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip_raw(&tip, &key, light))
         .child(crate::art::icon(icon, 14., c("dim")))
         .on_click(cx.listener(move |this, _, window, cx| if out { this.viewer_dock(cx) } else { this.viewer_popout(Some(window), cx) }))
         .into_any_element()

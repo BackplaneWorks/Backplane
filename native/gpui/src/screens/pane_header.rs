@@ -294,30 +294,32 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
         let (v_lbl, k_lbl, _) = viewer::kicad_mode_labels(false, pending);
         let view_seg = with_rect(div().id("kicad-mode-view"), || "ui:View".into());
         let edit_seg = with_rect(div().id(SharedString::from(tool.id.clone())), || "ui:Edit".into());
-        let view_el = viewer::tall(view_seg.px_2().text_size(crate::scale::tpx(12.))
-            .bg(c("panel")).text_color(c("text"))
+        let view_el = viewer::seg_item(light, true, false, view_seg)
             .tooltip(crate::keys::tip(&trs("Back to Backplane's viewer (KiCad stays open)"), "", light))
-            .child(trs(v_lbl)));
-        let kicad_el = viewer::tall(edit_seg.px_2().border_l_1().border_color(c("line")).text_size(crate::scale::tpx(12.))
-            .bg(c("raise")).text_color(c("dim"))
+            .child(trs(v_lbl));
+        let kicad_el = viewer::seg_item(light, false, true, edit_seg)
             .when_some(tool.action.tip.as_ref(), |d, (text, key)| d.tooltip(crate::keys::tip(text, key, light)))
             .child(trs(k_lbl))
-            .when(tool.enabled, |d| d.cursor_pointer().hover(|s| s.bg(c("panel")).text_color(c("text"))).on_click(listener(entity, press))));
-        return div().id("kicad-mode-switch").flex().flex_shrink_0().items_center().border_1().border_color(c("line")).bg(c("raise"))
+            .when(tool.enabled, |d| d.cursor_pointer().hover(|s| s.bg(c("panel")).text_color(c("text"))).on_click(listener(entity, press)));
+        return viewer::seg_track(light, false).id("kicad-mode-switch")
             .child(view_el)
             .child(kicad_el)
             .into_any_element();
     }
+    let is_compact_layers = tool.id == "layers-btn" && compact_layers && !menu;
+    let is_follow = tool.id == "follow-agent" && !menu;
+    let icon_color = c(if tool.active { "accent" } else { "dim" });
     let d = viewer::tall(div().id(SharedString::from(tool.id.clone())))
-        .px_2().gap_1().text_size(crate::scale::tpx(12.))
-        .when(!menu, |d| d.border_1().border_color(c(if tool.active { "accent" } else { "line" })).bg(c("raise")))
-        .when(menu, |d| d.w_full())
-        .when(tool.active, |d| d.text_color(c("accent")))
+        .px(px(6.)).gap(px(4.)).text_size(crate::scale::tpx(12.))
+        .when(!menu, |d| d.border_1()
+            .when(tool.active, |d| d.bg(viewer::active_tint_bg(light)).border_color(viewer::active_tint_border(light)).text_color(c("accent")).font_weight(FontWeight::MEDIUM))
+            .when(!tool.active, |d| d.border_color(gpui::transparent_black()).text_color(c("dim"))))
+        .when(menu, |d| d.w_full().when(tool.active, |d| d.text_color(c("accent"))))
         .when(!tool.enabled, |d| d.opacity(0.35))
         .when_some(tool.action.tip.as_ref(), |d, (text, key)| d.tooltip(crate::keys::tip(text, key, light)))
-        .children(tool.icon.map(|icon| crate::art::icon(icon, 13., c("text"))));
+        .when(!is_compact_layers, |d| d.children(tool.icon.map(|icon| crate::art::icon(icon, 13., icon_color))));
     let d = if matches!(press, Press::Browser(_)) && !menu {
-        d.border_color(c("bg")).bg(c("bg"))
+        d.border_color(gpui::transparent_black()).bg(gpui::transparent_black())
             .when(tool.icon.is_some(), |d| d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center())
             .when(tool.icon.is_none(), |d| {
                 let hand = tool.id == "br-hand";
@@ -325,7 +327,7 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
                 let owner = if hand { t("secret.you") } else { t("model.col.agent") };
                 d.px_1().justify_center()
                     .when(hand, |d| d.bg(c("accent")).text_color(c("on-accent")))
-                    .when(!hand, |d| d.bg(c("panel")).border_color(c("line")))
+                    .when(!hand, |d| d.bg(c("panel")).border_color(c("line")).text_color(c("text")))
                     .child(div().size(px(6.)).rounded_full().bg(c(if hand { "on-accent" } else { "accent" })))
                     .when(tiny, |d| d.w(px(24.)))
                     .when(room >= 382., |d| d.child(owner).child("·"))
@@ -334,33 +336,42 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
             .tooltip(crate::keys::tip(&tool.label, "", light))
             .when(tool.enabled, |d| d.focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
                 .on_key_down(listener_key(entity.clone(), press.clone()))
-                .cursor_pointer().hover(|s| s.border_color(c("dim"))).on_click(listener(entity, press)))
-    } else if tool.id == "layers-btn" && compact_layers && !menu {
+                .cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text"))).on_click(listener(entity, press)))
+    } else if is_compact_layers {
         d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center()
-            .child(crate::art::icon("layers", 15., c(if tool.active { "accent" } else { "text" })))
+            .child(crate::art::icon("layers", 14., icon_color))
             .focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
             .on_key_down(listener_key(entity.clone(),press.clone()))
-            .cursor_pointer().on_click(listener(entity,press))
+            .cursor_pointer().hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")) }).on_click(listener(entity,press))
     } else if tool.id.ends_with(":add-beside") || tool.id == "mech-add" {
         let key_press = listener_key(entity.clone(), press.clone());
         d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center()
             .focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
-            .on_key_down(key_press).cursor_pointer().on_click(listener(entity, press))
+            .on_key_down(key_press).cursor_pointer()
+            .hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")) })
+            .on_click(listener(entity, press))
     } else if matches!(press, Press::FocusProbe) {
         d.max_w(px(240.)).child(div().id("split-probe-name").min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
             .cursor_pointer().tooltip(crate::keys::tip(&trs("Bring it into view"), "", light)).child(tool.label.clone())
             .on_click(listener(entity, press)))
     } else if matches!(press, Press::ClearProbe) {
-        d.cursor_pointer().child(crate::art::icon("x", 12., c("dim"))).on_click(listener(entity, press))
+        d.px_1().cursor_pointer().hover(|s| s.bg(c("raise"))).child(crate::art::icon("x", 12., c("dim"))).on_click(listener(entity, press))
     } else if let Press::Boards { folder } = press {
-        d.when(!menu, |d| d.w(px(board_width))).cursor_pointer().hover(|s| s.bg(c("panel")))
+        d.when(!menu, |d| d.w(px(board_width)).border_color(c(if tool.active { "accent" } else { "line" })).bg(c("panel")).text_color(c("text")))
+            .cursor_pointer().hover(|s| s.bg(c("raise")))
             .child(div().flex_1().min_w_0().flex().flex_col().justify_center().line_height(crate::scale::tpx(13.))
                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(tool.label.clone()))
                 .when(!folder.is_empty(), |d| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis()
                     .text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(folder.clone()))))
             .child(crate::art::icon("chevron-down", 12., c("dim"))).on_click(listener(entity, press))
+    } else if is_follow {
+        d.child(viewer::follow_dot(light, tool.active)).child(tool.label.clone())
+            .when(tool.enabled, |d| d.cursor_pointer().hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(listener(entity, press)))
+    } else if matches!(press, Press::Sheets) && !menu {
+        d.child(tool.label.clone()).child(crate::art::icon("chevron-down", 12., icon_color))
+            .when(tool.enabled, |d| d.cursor_pointer().hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(listener(entity, press)))
     } else {
-        d.child(tool.label.clone()).when(tool.enabled, |d| d.cursor_pointer().hover(|s| s.bg(c("panel"))).on_click(listener(entity, press)))
+        d.child(tool.label.clone()).when(tool.enabled, |d| d.cursor_pointer().hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(listener(entity, press)))
     };
     match press {
         Press::Edit => with_rect(d, || "ui:Edit".into()).into_any_element(),
@@ -442,15 +453,25 @@ fn browser_address_room(available: f32, button: f32, gap: f32) -> f32 {
     (free - button - gap).clamp(60., 180.)
 }
 
+fn tool_group(id: &str) -> u8 {
+    if id.ends_with(":add-beside") { 3 }
+    else if matches!(id, "kicad-edit" | "kicad-open" | "altium-open" | "solidcraft-full" | "solidcraft-pop")
+        || id.starts_with("eda-") || id.starts_with("mech-view-") { 2 }
+    else if id.starts_with("follow-") { 1 }
+    else { 0 }
+}
+
 fn priority(id: &str, pane_action: bool) -> u8 {
     if matches!(id,"boards-btn" | "mech-add") { return 0 }
     if matches!(id, "br-hand" | "br-take" | "br-url") { return 0 }
     if matches!(id, "br-back" | "br-reload") { return 1 }
     if id == "solidcraft-full" || id == "solidcraft-pop" { return 0 }
+    if id == "kicad-edit" { return 1 }
+    if matches!(id, "rail-gerbers" | "rail-simulation" | "follow-mode") { return 3 }
     if id.starts_with("tile:") && id.ends_with(":fit") { 3 }
     else if id == "layers-btn" || id.starts_with("tile:") && id.ends_with(":layers") || id.starts_with("plot-fit-") || id.starts_with("rv-")
         || id == "fm-up" || id.starts_with("crumb-") { 0 }
-    else if pane_action { 1 } else { 2 }
+    else if pane_action { 2 } else { 3 }
 }
 
 fn shorten(identity: &Identity, basename: &str, room: f32, measure: impl Fn(&str) -> f32) -> String {
@@ -550,7 +571,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
             (None::<usize>, cx.focus_handle().tab_stop(true), std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default())))
         });
         let (selected, focus, trigger_rect) = state.read(cx).clone();
-        let gap = if corner { 0. } else if page == "browser" || tile_focus.is_some() { 2. } else { 4. };
+        let gap = if corner { 0. } else if page == "browser" || tile_focus.is_some() { 2. } else { 3. };
         let more = f32::from(crate::scale::tpx(super::head::BTN_H));
         let (close_width, close) = measured(controls.close, w, cx);
         let grip = identity.grip.take().map(|el| measured(el, w, cx));
@@ -564,19 +585,19 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
         let compact_browser = page == "browser";
         let title_min = if compact_browser { 0. } else if tile_focus.is_some() {
             measure(&identity.text(&readable_source(basename)))
-        } else { measure(&short).min(f32::from(crate::scale::tpx(150.))) } + picker_width;
+        } else { measure(&short).min(f32::from(crate::scale::tpx(136.))) } + picker_width;
         let room = f32::from(bounds.size.width) - grip_room;
         // Reserve Layers before measuring the title and board name. A narrow
         // pane gets the same action and tooltip as a full-size Layers button.
         let picker = tools.iter().any(|t| t.id == "boards-btn");
-        let layer_width = tools.iter().find(|t| t.id == "layers-btn").map(|t| measure(&t.label) + 32.);
+        let layer_width = tools.iter().find(|t| t.id == "layers-btn").map(|t| measure(&t.label) + 38.);
         let compact_layers = layer_width.is_some_and(|width|
-            room < width + close_width + more + gap * 4. + if picker { 230. } else { 124. });
+            room < width + close_width + more + gap * 4. + if picker { 230. } else { 148. });
         let reserve = layer_width.map_or(0., |width| if compact_layers { more + gap } else { width + gap });
         let (board_width,title_min) = if picker {
             board_room(room - reserve,close_width,more,gap,title_min)
         } else if layer_width.is_some() {
-            (260., title_min.min((room - reserve - close_width - more - 2. * gap).max(0.)))
+            (260., title_min.min((room - reserve - close_width - more - 2. * gap - 18.).max(0.)))
         } else { (260., title_min) };
         let address_min = if compact_browser {
             let handoff = tools.iter().find(|t| matches!(t.id.as_str(), "br-take" | "br-hand"))
@@ -605,24 +626,44 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
             widths.push((priority(&id, i >= page_count), width + gap));
             items.push((id, label, tool.active, inline, action, tool.action.popup));
         }
+        let show_dividers = !corner && page != "browser" && tile_focus.is_none();
+        let div_slot = 3. + gap;
+        let max_divs = if show_dividers {
+            let mut seen = [false; 4];
+            for item in &items { seen[tool_group(&item.0) as usize] = true; }
+            let groups = seen.iter().filter(|s| **s).count();
+            groups.saturating_sub(usize::from(seen[3])).min(3)
+        } else { 0 };
+        let div_reserve = (max_divs as f32) * div_slot;
         // Measure the original title before deciding whether the lowest-priority tool fits.
         let has_add = items.last().is_some_and(|item| item.0.ends_with(":add-beside"));
         let legacy = widths.len() - usize::from(has_add);
         let docked = tile_focus.is_some() && has_add;
         let inline_in_dock = docked && tile_add_inline(bounds.size.width.into(), more);
-        let (mut visible, title_room) = if docked {
+        let (mut visible, mut title_room) = if docked {
             let menu_start = items.iter().position(|item| item.0.ends_with(":more:add-beside")).unwrap_or(legacy);
             let reserved_add = if inline_in_dock { widths[legacy].1 } else { 0. };
             let (mut shown, room) = tiled_room(room - reserved_add, close_width, title_min, more, gap, &widths[..menu_start]);
             shown.resize(legacy, false);
             (shown, room)
-        } else { header_room(room, close_width, title_min, more, gap, &widths[..legacy]) };
+        } else { header_room(room - div_reserve, close_width, title_min, more, gap, &widths[..legacy]) };
+        // Keep Follow sub-controls folded whenever Follow agent itself is folded into More.
+        if let Some(fi) = items.iter().position(|item| item.0 == "follow-agent") {
+            if fi < visible.len() && !visible[fi] {
+                for (i, item) in items.iter().enumerate().take(visible.len()) {
+                    if matches!(item.0.as_str(), "follow-mode" | "follow-line" | "follow-resume") && visible[i] {
+                        visible[i] = false;
+                        title_room += widths[i].1;
+                    }
+                }
+            }
+        }
         let address_extra = if items.iter().zip(&visible).any(|(item, show)| item.0 == "br-url" && *show) {
             (title_room - title_min - gap).max(0.)
         } else { 0. };
         let add_room = title_room - address_extra - picker_width;
         let measure = |s: &str| f32::from(w.text_system().shape_line(s.to_owned().into(), crate::scale::tpx(12.), &[w.text_style().to_run(s.len())], None).width).ceil();
-        let mut text = if measure(&full) <= title_room { full.clone() } else if measure(&short) <= title_room { short }
+        let mut text = if measure(&full) <= title_room { full.clone() } else if measure(&short) <= title_room { short.clone() }
             else if tile_focus.is_some() { tile_title(&identity, basename, title_room, measure) }
             else { shorten(&identity, basename, title_room, measure) };
         let mut palette_popup = None;
@@ -641,12 +682,27 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
                 AddPlacement::Omit => palette_popup = items.pop().and_then(|item| item.5),
             }
         }
-        if has_add && visible.len() == widths.len() && visible.last() == Some(&true) {
-            items.rotate_right(1);
-            visible.rotate_right(1);
-        }
         let has_strip = !visible.is_empty();
         let folded = visible.contains(&false);
+        let mut actual_divs = 0usize;
+        if show_dividers {
+            let mut prev: Option<u8> = None;
+            for (item, show) in items.iter().zip(&visible) {
+                if !*show { continue; }
+                let g = tool_group(&item.0);
+                if prev.is_some_and(|p| p != g) { actual_divs += 1; }
+                prev = Some(g);
+            }
+            if prev.is_some_and(|p| p != 3) && (folded || close_width > 0.) {
+                actual_divs += 1;
+            }
+            let unused = div_reserve - (actual_divs as f32) * div_slot;
+            if unused > 0. {
+                title_room += unused;
+                text = if measure(&full) <= title_room { full.clone() } else if measure(&short) <= title_room { short }
+                    else { shorten(&identity, basename, title_room, measure) };
+            }
+        }
         let tooltip = [full, identity.detail].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
         let title = with_rect(div().id("pane-identity"), || format!("pane-identity:{page}:{text}"))
             .flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(12.)).when(tile_focus == Some(false), |d| d.text_color(c("dim")))
@@ -660,6 +716,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
         let mut rows = Vec::new();
         let mut actions = Vec::new();
         let mut popups = Vec::new();
+        let mut prev_group: Option<u8> = None;
         for ((id, label, active, inline, action, popup), show) in items.into_iter().zip(visible) {
             let id = if !show && !id.ends_with(":more:add-beside") {
                 id.strip_suffix(":add-beside").map(|tile| format!("{tile}:more:add-beside")).unwrap_or(id)
@@ -674,6 +731,11 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
                 div().w(px(width)).child(inline).into_any_element()
             } else { inline };
             if show {
+                let g = tool_group(&id);
+                if show_dividers && prev_group.is_some_and(|p| p != g) {
+                    strip = strip.child(viewer::toolbar_divider(light).mx(px(1.)));
+                }
+                prev_group = Some(g);
                 strip = strip.child(div().relative().child(inline).children(popup));
                 continue;
             }
@@ -719,7 +781,11 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
             let button = with_rect(div().id("pane-more"), || format!("pane-more:{page}"))
                 .when(docked, |d| with_rect(with_rect(d, || format!("{scope}:more")), || format!("pane-tool:{page}:{scope}:more")))
                 .track_focus(&focus).tab_stop(true).focus(|s| s.opacity(1.).border_1().border_color(c("accent")))
-                .w(px(if corner { more.min(room) } else { more })).h(px(more)).flex().justify_center().items_center().cursor_pointer().child("⋯")
+                .w(px(if corner { more.min(room) } else { more })).h(px(more)).flex().justify_center().items_center().cursor_pointer()
+                .text_color(c("dim")).when(selected.is_some(), |d| d.bg(c("raise")).text_color(c("text")))
+                .hover(|s| s.bg(c("raise")).text_color(c("text")))
+                .tooltip(crate::keys::tip(&t("common.more"), "", light))
+                .child("⋯")
                 .child(canvas(move |b, _, _| rect.set(b), |_, _, _, _| {}).absolute().inset_0())
                 .on_click(move |_, w, cx| toggle_more(&toggle, w, cx))
                 .on_key_down(move |e, w, cx| {
@@ -749,8 +815,15 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
                     } });
                 anchor = anchor.child(div().absolute().top(px(more)).right_0().child(deferred(anchored().anchor(Corner::TopRight).snap_to_window_with_margin(px(4.)).child(menu)).with_priority(2)));
             }
+            if show_dividers && prev_group.is_some_and(|p| p != 3) {
+                strip = strip.child(viewer::toolbar_divider(light).mx(px(1.)));
+                prev_group = Some(3);
+            }
             strip = strip.child(anchor);
         } else if selected.is_some() { state.update(cx, |s, cx| { s.0 = None; cx.notify(); }); }
+        if show_dividers && prev_group.is_some_and(|p| p != 3) && close_width > 0. {
+            strip = strip.child(viewer::toolbar_divider(light).mx(px(1.)));
+        }
         let mut row = div().size_full().flex().items_center().gap(px(gap)).whitespace_nowrap()
             .children(grip.map(|(_, el)| el)).when(!corner, |r| r.child(title))
             .when(has_strip, |r| r.child(strip)).when(!corner, |r| r.child(close))
@@ -951,5 +1024,21 @@ mod tests {
         assert_eq!(Identity::new("split", &facts).rel, "amp.sch");
         facts["panes"][1] = json!({"page":"board","source":{"rel":"layout/amp.pcb"}});
         assert_eq!(Identity::new("split", &facts).rel, "layout/amp.pcb");
+    }
+
+    #[test]
+    fn kicad_mode_switch_outranks_secondary_views_and_groups_stay_logical() {
+        assert!(priority("layers-btn", false) < priority("kicad-edit", true));
+        assert!(priority("kicad-edit", true) < priority("follow-agent", true));
+        assert!(priority("follow-agent", true) < priority("rail-gerbers", true));
+        assert!(priority("follow-agent", true) < priority("rail-simulation", true));
+        assert!(priority("follow-agent", true) < priority("follow-mode", true));
+        assert_eq!(super::tool_group("layers-btn"), 0);
+        assert_eq!(super::tool_group("plot-fit-0"), 0);
+        assert_eq!(super::tool_group("rail-gerbers"), 0);
+        assert_eq!(super::tool_group("follow-agent"), 1);
+        assert_eq!(super::tool_group("follow-mode"), 1);
+        assert_eq!(super::tool_group("kicad-edit"), 2);
+        assert_eq!(super::tool_group("tile:t1:add-beside"), 3);
     }
 }

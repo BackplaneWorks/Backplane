@@ -107,11 +107,11 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, v: &Video, images: &Images
     let name = v.rel.rsplit('/').next().unwrap_or(&v.rel).to_string();
     let row = v.row;
     let bar = viewer::bar_wrap(light)
-        .child(viewer::tall(div().id("vid-back")).gap_1().px_2().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().border_color(c("line")).bg(c("raise"))
-            .child(crate::art::icon("chevron-left", 13., c("text"))).child(trs("Files")).on_click(cx.listener(|this, _, _, cx| close(this, cx))))
+        .child(viewer::tall(div().id("vid-back")).gap_1().px_2().text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text")))
+            .child(crate::art::icon("chevron-left", 13., c("dim"))).child(trs("Files")).on_click(cx.listener(|this, _, _, cx| close(this, cx))))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(12.)).child(name))
-        .child(viewer::tall(div().id("vid-system")).flex_none().px_2().flex().items_center().border_1().rounded(px(4.)).border_color(c("line")).bg(c("raise")).cursor_pointer()
-            .child(crate::art::icon("external-link", 14., c("text"))).tooltip(crate::keys::tip(&trs("Open in the system player"), "", light))
+        .child(viewer::tall(div().id("vid-system")).flex_none().size(crate::scale::tpx(super::super::head::BTN_H)).justify_center().cursor_pointer().hover(|s| s.bg(c("raise")))
+            .child(crate::art::icon("external-link", 14., c("dim"))).tooltip(crate::keys::tip(&trs("Open in the system player"), "", light))
             .on_click(cx.listener(move |this, _, w, cx| { if let Some(v) = this.screens.files.video.as_mut() { v.playing = false; } act(this, Do::Reveal(row, true), Some(w), cx) })))
         .child(actions);
     let body: AnyElement = if !v.err.is_empty() {

@@ -85,6 +85,7 @@ pub(super) fn tools(
             trs(&strip.head),
             super::pane_header::Press::TileLayers(id.to_owned()),
         );
+        layers.icon = Some("layers");
         layers.active = (focused(thread, row) && screens.plots[slot].layers_open) || strip.mode > 0;
         return vec![layers];
     }
