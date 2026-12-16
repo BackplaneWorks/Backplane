@@ -2199,10 +2199,21 @@ pub(crate) fn mock_gui_route_for_test(
 /// schematic commit whose EndCommit lacks it is never ended ("does not has a commit in progress") while its edit shows staged. A failed
 /// update drops the commit (CMA_DROP, with the header too). Returns UpdateItems' reply.
 pub async fn commit_as(route: &GuiRoute, client: &str, doc: &Value, items: Vec<Value>, message: &str) -> Result<Value, String> {
+    // Desktop and phone panels can use the same client. Keep the whole
+    // transaction exclusive, including cleanup of a late BeginCommit.
+    let live = super::kedit::Live::new(format!("panel|{}|{client}", route.pro))?;
+    if !live.reserve_cleanup() { return Err("Another panel edit is in progress. Retry when it finishes.".into()) }
     let header = json!({"document": doc});
     let err = |o: &Value| o["error"].as_str().unwrap_or("no reply").to_string();
     let begun = gui_call_as(route, "kiapi.common.commands.BeginCommit", json!({"header": header}), client).await;
-    if !begun["ok"].as_bool().unwrap_or(false) { return Err(format!("BeginCommit: {}", err(&begun))) }
+    if begun["ok"] != true {
+        if super::ipc::is_timeout_error(&begun) {
+            let drop = gui_call_timeout(route, "kiapi.common.commands.EndCommit", json!({"header": header, "action":"CMA_DROP"}), client, 5000).await;
+            let status = if drop["ok"] == true { "succeeded" } else { "could not be confirmed" };
+            return Err(format!("BeginCommit: {}. CMA_DROP {status}", err(&begun)))
+        }
+        return Err(format!("BeginCommit: {}", err(&begun)))
+    }
     let id = begun["message"]["id"].clone();
     let up = gui_call_as(route, "kiapi.common.commands.UpdateItems", json!({"header": header, "items": items}), client).await;
     if !up["ok"].as_bool().unwrap_or(false) {

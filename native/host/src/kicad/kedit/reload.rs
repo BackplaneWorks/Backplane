@@ -1,5 +1,14 @@
 use super::{brief, json, reload_library_msg, Call, Value, C};
 
+// Empty success replies omit the code. Every explicit refusal must fail the op,
+// including the last nickname in a mixed project/global request.
+fn checked(msg: &Value, reply: &Value) -> Result<(), String> {
+    let code = &reply["code"];
+    if code.is_null() || code == "LCS_OK" || code == 1 { return Ok(()) }
+    Err(format!("KiCad returned {code} reloading {} from {}. {}",
+        msg.get("nickname").unwrap_or(&msg["type"]), msg["scope"], reply["error_message"].as_str().unwrap_or("")))
+}
+
 pub(super) async fn execute(c: &dyn Call, spec: &Value, board: bool) -> Result<Value, String> {
     let (ty, msg) = reload_library_msg(spec, board)?;
     // KiCad checks the entire list before reloading any entry. A mixed
@@ -42,11 +51,13 @@ pub(super) async fn execute(c: &dyn Call, spec: &Value, board: bool) -> Result<V
                     one["scope"] = json!("LTS_GLOBAL");
                     status = brief(c.call(&ty, one.clone()).await?);
                 }
+                checked(&one, &status)?;
                 results.push(json!({"nickname":name,"scope":one["scope"],"status":status}));
             }
             return Ok(json!({"type":msg["type"],"results":results}));
         }
     }
+    checked(&msg, &r)?;
     let mut out = json!({"reloaded":msg.get("nickname").cloned().unwrap_or(json!("all"))});
     for key in ["type", "scope"] {
         if let Some(v) = msg.get(key) {

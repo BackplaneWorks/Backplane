@@ -2,7 +2,7 @@
 
 Everything is in **whole units of 1.27 mm (50 mil)**; x grows right, y grows **down**. `kicad_edit` `{pins: "Lib:Symbol"}` answers pin offsets in the same units, so a pin sits at `part.at + offset`.
 
-The plan is given inline as `{plan_check: {plan: {...}}}` / `{plan_apply: {plan: {...}}}`, or as the absolute path of a `.json` file (`{plan: "/abs/plan.json"}`); the schematic is the call's `path`.
+The plan is given inline as `{plan_check: {plan: {...}}}` / `{plan_apply: {plan: {...}}}`, or as the absolute path of a `.json` file (`{plan: "/abs/plan.json"}`); the schematic is the call's `path`. A key the format does not have (in the op, the plan, a block, a part or an entry) is refused by name, never ignored.
 
 ## Top level
 
@@ -41,6 +41,7 @@ The plan is given inline as `{plan_check: {plan: {...}}}` / `{plan_apply: {plan:
 
 - `at` is the symbol origin (for most symbols the body centre). Use even numbers.
 - `rot` turns the symbol counter-clockwise: 0, 90, 180, 270. Ask `{pins: {symbols: "Lib:Symbol", rot: 90}}` to see where the pins end up.
+- `mirror`: `"y"` swaps left and right, `"x"` top and bottom (KiCad's own transform: the mirror first, then `rot`). Ask `{pins: {symbols: "Lib:Symbol", rot, mirror: "y"}}` for the pins; a mirrored IC gets its reference and value placed (`text`) like a rotated one.
 - `unit`: for multi-unit symbols (dual op-amps, gate packs) write one entry per unit with the same `ref` and `lib`; `value`/`fp`/`mpn` on one of them is enough. The power unit is a unit too (`{pins}` lists every unit with its pins): place it beside its decoupling capacitor and wire it like any other part.
 - `text`: where the reference and value go: `right`, `left`, `above`, `below`, `split` (reference above, value below). Default: vertical two-pin parts `right`, horizontal ones `split`, ICs keep the library placement (rotated ICs `above`).
 - `fp` and `mpn` are expected on every part; `plan_check` reports the ones missing.

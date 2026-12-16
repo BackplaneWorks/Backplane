@@ -62,7 +62,7 @@ So no secret is ever on a command line or in a file, and every provider gets the
 | Provider | Config | A secret header |
 |---|---|---|
 | Claude Code | `--mcp-config` JSON (`type` http/sse, `url`, `headers`), and `--disallowedTools mcp__<id>__<tool>` for turned-off tools | `headersHelper` runs `backplane-hub --mcp-headers <id> <url>`, which prints the headers |
-| Codex | `-c mcp_servers.<id>.url=…`, `http_headers`, `disabled_tools`, `startup_timeout_sec` | `env_http_headers`: an env variable of the Codex process named `BACKPLANE_MCP_<ID>_<n>_TOKEN`, which Codex's shell policy keeps out of the commands it runs |
+| Codex | `-c mcp_servers.<id>.url=…`, `http_headers`, `disabled_tools`, `startup_timeout_sec`. Backplane’s own server sets `tool_timeout_sec` to 86400 so long operations can finish within their hub deadlines. | `env_http_headers`: an env variable of the Codex process named `BACKPLANE_MCP_<ID>_<n>_TOKEN`, which Codex's shell policy keeps out of the commands it runs |
 | Antigravity, Grok, OpenCode (ACP) | `mcpServers` in `session/new` / `load` / `resume` | `headers` on the agent's stdin |
 | Antigravity CLI (`agy`) | `~/.gemini/config/mcp_config.json` entries calling `backplane-hub --mcp-run <id>` (for stdio, HTTP and SSE servers), plus `pcbparts` as `serverUrl` | `--mcp-run <id>` resolves vault secrets via `backplane/mcp_spec` and passes remote headers to `curl` through a `0700` `-K` config file (never in `mcp_config.json` or `argv`) |
 

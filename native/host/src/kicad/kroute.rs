@@ -351,13 +351,20 @@ pub fn check_item(b: &Board, shape: &Shape, layers: u64, net: &str, kind: Kind, 
 pub struct Opts { pub width: f64, /** copper layers to route on (indices); empty: the layers the net's pads are on, then every signal layer */ pub layers: Vec<usize>, /** false: no vias */ pub vias: bool, /** a via size to use instead of the board's */ pub via: Option<(f64, f64)>, /** plane layers too (a track there costs three times its length where it cuts another net's pour) */ pub planes: bool,
     /// when the routing stops: what it routed by then is kept (kicad_edit's route `budget`, so a long job answers with its finished
     /// copper inside the caller's tool limit instead of being killed whole). None: no budget.
-    pub deadline: Option<std::time::Instant> }
+    pub deadline: Option<std::time::Instant>,
+    /// the search's step budget in each window (None: by the window's size, [`step_budget`])
+    pub steps: Option<usize> }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Routed { pub diagnostics: Value, pub tracks: Vec<(P, P, usize)>, pub vias: Vec<(P, Span)>, pub length: f64 }
 
 const TRACK: u8 = 1; const VIA: u8 = 2; const POUR: u8 = 4; const OWNPAD: u8 = 8; const UVIA: u8 = 16; const NEAR: u8 = 32; const COURT: u8 = 64;
 /// How much room a track is given over its clearance where there is room (a cell nearer than this to other copper costs more).
 const ROOM: f64 = 0.1;
+/// The search's step budget in one window of `cells` grid cells over all its layers: four steps a cell (half its states), at least 8 and at
+/// most 20 million, so a long net's wide window is searched far enough and memory and time stay bounded (the states are capped at 40 million).
+pub fn step_budget(cells: usize) -> usize { cells.saturating_mul(4).clamp(8_000_000, 20_000_000) }
+/// Queued states beyond which the search gives up as out of budget (8 bytes each).
+const HEAP_MAX: usize = 64_000_000;
 const DIRS: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 struct Grid { x0: f64, y0: f64, g: f64, nx: usize, ny: usize, nl: usize, block: Vec<u8>, own: Vec<u32> }
 impl Grid {
@@ -380,6 +387,18 @@ fn scan(gr: &Grid, poly: &[P], mut f: impl FnMut(usize)) {
 impl Eq for Node {}
 impl Ord for Node { fn cmp(&self, o: &Self) -> std::cmp::Ordering { o.0.partial_cmp(&self.0).unwrap_or(std::cmp::Ordering::Equal) } }
 impl PartialOrd for Node { fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> { Some(self.cmp(o)) } }
+
+/// The windows a connection is searched in, round the net's box `bb`: 1.5 mm, then 5 mm, then (when those find no way) a wide one for a long
+/// detour, half the net's larger side round it and 15 mm at least, bounded by the board's outline `ob` (none without an outline, or when the
+/// outline leaves it no larger than the 5 mm one). The search's grid coarsens to keep the wide one under the same 40 million states.
+pub fn windows(bb: (f64, f64, f64, f64), ob: Option<(f64, f64, f64, f64)>) -> Vec<(f64, f64, f64, f64)> {
+    let round = |m: f64| (bb.0 - m, bb.1 - m, bb.2 + m, bb.3 + m);
+    let mut out = vec![round(1.5), round(5.0)];
+    if let Some(ob) = ob { let (m, f) = ((0.5 * (bb.2 - bb.0).max(bb.3 - bb.1)).max(15.0), round(5.0));
+        let w = ((bb.0 - m).max(ob.0 - 0.5).min(f.0), (bb.1 - m).max(ob.1 - 0.5).min(f.1), (bb.2 + m).min(ob.2 + 0.5).max(f.2), (bb.3 + m).min(ob.3 + 0.5).max(f.3));
+        if f.0 - w.0 > 1.0 || f.1 - w.1 > 1.0 || w.2 - f.2 > 1.0 || w.3 - f.3 > 1.0 { out.push(w) } }
+    out
+}
 
 fn find(u: &mut Vec<usize>, mut i: usize) -> usize { while u[i] != i { u[i] = u[u[i]]; i = u[i] } i }
 
@@ -429,12 +448,21 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
     let mut last = String::new();
     let out_of = |d: Option<std::time::Instant>| d.map_or(false, |d| std::time::Instant::now() >= d);
     let mut timed_out = false;
-    for margin in [1.5, 5.0] {
+    // the finest grid searched so far, and whether a search there gave up: a coarser grid (the wide window's, on a large board) inflates
+    // every obstacle by up to 0.75 of its cell, so its "no way" or "no room" proves nothing and never replaces an earlier "gave up"
+    let (mut fine, mut gave) = (f64::MAX, false);
+    // the board's outline (its box): what bounds the wide window
+    let ob = b.items.iter().filter(|i| i.kind == Kind::Edge).map(|i| i.shape.bbox()).reduce(|m, x| (m.0.min(x.0), m.1.min(x.1), m.2.max(x.2), m.3.max(x.3)));
+    for win in windows(bb, ob) {
         if timed_out || out_of(o.deadline) { timed_out = true; break }
-        let (w, h) = (bb.2 - bb.0 + 2.0 * margin, bb.3 - bb.1 + 2.0 * margin);
+        let (w, h) = (win.2 - win.0, win.3 - win.1);
         // a cell is a quarter of the track or finer; the whole search stays under 40 million states
-        let mut g = (o.width / 8.0).clamp(0.0125, 0.025); let cap = 40e6 / (8.0 * route.count_ones() as f64); if w * h / (g * g) > cap { g = (w * h / cap).sqrt() }
-        let mut gr = Grid { x0: bb.0 - margin, y0: bb.1 - margin, g, nx: (w / g).ceil() as usize + 1, ny: (h / g).ceil() as usize + 1, nl, block: vec![], own: vec![] };
+        let mut g = (o.width / 8.0).clamp(0.0125, 0.025); // All layers have storage, even when the request restricts the tracks to one.
+        let cap = 40_000_000 / (8 * nl);
+        g = g.max((w * h / cap as f64).sqrt());
+        while ((w / g).ceil() + 1.0) * ((h / g).ceil() + 1.0) > cap as f64 { g *= 1.001; }
+        let (coarse, finer) = (g > fine * 1.001, fine); fine = fine.min(g);
+        let mut gr = Grid { x0: win.0, y0: win.1, g, nx: (w / g).ceil() as usize + 1, ny: (h / g).ceil() as usize + 1, nl, block: vec![], own: vec![] };
         let n = gr.nx * gr.ny; gr.block = vec![0; n * nl]; gr.own = vec![0; n * nl];
         let eps = 0.75 * g; let mut uf: Vec<usize> = (0..own.len()).collect();
         let region = (gr.x0, gr.y0, gr.x0 + w, gr.y0 + h);
@@ -481,12 +509,12 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         for l in 0..nl { if route & 1 << l == 0 { continue } for c in 0..n { let id = gr.own[l * n + c]; if id != 0 && roots[id as usize - 1] == src && gr.block[l * n + c] & TRACK == 0 {
             for d in 0..8 { let s = (l * n + c) * 8 + d; cost[s] = 0.0; heap.push(Node(est(gr.at(c)), s as u32)) } } } }
         let no_start = heap.is_empty();
-        let (mut goal, mut pops) = (None, 0usize);
+        let (mut goal, mut pops, mut gave_up) = (None, 0usize, false); let steps = o.steps.unwrap_or_else(|| step_budget(n * route.count_ones() as usize));
         while let Some(Node(f, s)) = heap.pop() {
             let s = s as usize; let (lc, d) = (s / 8, s % 8); let (l, c) = (lc / n, lc % n); let gc = cost[s];
             if f > gc + est(gr.at(c)) + 1e-3 { continue }
             let id = gr.own[lc]; if id != 0 && roots[id as usize - 1] != src { goal = Some(s); break }
-            pops += 1; if pops > 8_000_000 { break }
+            pops += 1; if pops > steps || heap.len() >= HEAP_MAX { gave_up = true; break }
             if pops & 4095 == 0 && out_of(o.deadline) { timed_out = true; break }
             let (cx, cy) = ((c % gr.nx) as i32, (c / gr.nx) as i32);
             if track_blocked & (1u64 << l) == 0 {
@@ -512,10 +540,13 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         let Some(goal) = goal else {
             // Diagnose only a failed search. No obstacle maps or per-node logging in A*.
             if timed_out || out_of(o.deadline) { timed_out = true; break }
+            if coarse && (no_start || (gave && !gave_up)) { continue }
             *diagnostics = diagnostics::failure(b, net, o, &gr, &cost, &own, &roots, est,
-                route, no_start, pops <= 8_000_000);
-            last = if no_start { format!("{what}: the net's copper there has no room for a {} mm track at {clr} mm clearance", o.width) }
-            else { format!("{what}: no way for a {} mm track at {clr} mm clearance{}", o.width, if spans.is_empty() { " without vias" } else { "" }) }; continue };
+                route, no_start, !gave_up);
+            if no_start { last = format!("{what}: the net's copper there has no room for a {} mm track at {clr} mm clearance", o.width); }
+            else if gave_up { gave = true; last = format!("{what}: the search gave up after {pops} steps over a {w:.1} x {h:.1} mm window ({g:.3} mm grid): not proven unroutable (a way may need more layers or vias)") }
+            else if coarse { last = format!("{what}: no way for a {} mm track at {clr} mm clearance on a {finer:.3} mm grid round the net, nor on a coarser {g:.3} mm one over a {w:.1} x {h:.1} mm window: not proven unroutable", o.width) }
+            else { last = format!("{what}: no way for a {} mm track at {clr} mm clearance{}", o.width, if spans.is_empty() { " without vias" } else { "" }) }; continue };
         // the way back, as (point, layer)
         let mut path: Vec<(P, usize)> = vec![]; let mut via_at: HashMap<usize, usize> = HashMap::new(); let mut s = goal;
         loop { let lc = s / 8; path.push((gr.at(lc % n), lc / n)); if how[s] != 0 { via_at.insert(path.len() - 1, how[s] as usize - 1); } if from[s] == u32::MAX { break } s = from[s] as usize }
@@ -632,7 +663,7 @@ mod tests {
     use super::*;
     fn pad(r: &str, n: &str, net: &str, c: P, hx: f64, hy: f64, deg: f64) -> Item { Item { shape: Shape::Rect(c, hx, hy, deg, 0.0), layers: 1, net: net.into(), kind: Kind::Pad, of: (r.into(), n.into()), smd: true } }
     fn board(items: Vec<Item>) -> Board { Board { layers: vec!["F.Cu".into(), "B.Cu".into()], items, min_clearance: 0.15, spans: vec![Span { from: 0, to: 1, ty: "VT_THROUGH".into(), size: 0.5, drill: 0.3, n: 1, like: Value::Null }], ..Default::default() } }
-    fn opts() -> Opts { Opts { width: 0.2, layers: vec![], vias: true, via: None, planes: false, deadline: None } }
+    fn opts() -> Opts { Opts { width: 0.2, layers: vec![], vias: true, via: None, planes: false, deadline: None, steps: None } }
     /// every routed track keeps its clearance to every other net's copper (the model's own check, exact)
     fn clean(b: &Board, net: &str, r: &Routed, w: f64) -> bool {
         r.tracks.iter().all(|(a, z, l)| Shape::Capsule(*a, *z, 0.0).samples(0.01).iter().all(|p| b.items.iter().all(|it| it.net == net || it.layers & 1 << l == 0 || it.shape.dist(*p) >= w / 2.0 + 0.15 - 1e-6)))
@@ -734,6 +765,46 @@ mod tests {
         assert_eq!(d["blockers"][0]["ref"],"U2");
         assert_eq!(d["blockers"][0]["pad"],"3");
         assert!(d["blockers"][0]["deficit_mm"].as_f64().unwrap()>0.);
+    }
+    /// A detour wider than 5 mm round the net is found in the wide window, which the board's outline bounds.
+    #[test] fn a_long_detour_inside_the_outline() {
+        let wall = Item { shape: Shape::Capsule(P(2.0, -7.0), P(2.0, 7.0), 0.1), layers: 1, net: "B".into(), kind: Kind::Track, of: Default::default(), smd: false };
+        let edge = |a: P, z: P| Item { shape: Shape::Capsule(a, z, 0.0), layers: 3, net: String::new(), kind: Kind::Edge, of: Default::default(), smd: false };
+        let (a, z) = (P(-10.0, -10.0), P(14.0, 10.0));
+        let outline = vec![edge(a, P(z.0, a.1)), edge(P(z.0, a.1), z), edge(z, P(a.0, z.1)), edge(P(a.0, z.1), a)];
+        let pads = || vec![pad("R1", "1", "A", P(0.0, 0.0), 0.2, 0.2, 0.0), pad("R2", "1", "A", P(4.0, 0.0), 0.2, 0.2, 0.0), wall.clone()];
+        // no outline: the 5 mm window is the widest, and the wall reaches past it
+        assert!(route_net(&mut board(pads()), "A", &Opts { vias: false, ..opts() }).unwrap_err().1.contains("no way"));
+        let mut b = board([pads(), outline].concat());
+        let r = route_net(&mut b, "A", &Opts { vias: false, ..opts() }).unwrap();
+        assert!(r.length > 14.0 && r.tracks.iter().all(|t| t.0 .1.abs() < 10.0 && t.1 .1.abs() < 10.0), "{r:?}"); assert!(clean(&b, "A", &r, 0.2));
+        // the windows: the wide one clipped to the outline, never smaller than the 5 mm one, and none without an outline
+        let bb = (0.0, 0.0, 4.0, 0.0);
+        assert_eq!(windows(bb, None).len(), 2);
+        assert_eq!(windows(bb, Some((-10.0, -10.0, 14.0, 10.0)))[2], (-10.5, -10.5, 14.5, 10.5));
+        assert_eq!(windows(bb, Some((-100.0, -100.0, 100.0, 100.0)))[2], (-15.0, -15.0, 19.0, 15.0));
+        assert_eq!(windows(bb, Some((-2.0, -2.0, 6.0, 2.0))).len(), 2, "an outline inside the 5 mm window: no wide try");
+        assert_eq!(windows((0.0, 0.0, 60.0, 10.0), Some((-100.0, -100.0, 100.0, 100.0)))[2], (-30.0, -30.0, 90.0, 40.0));
+    }
+    /// The wide window of a large board is searched on a coarser grid: when the nearer windows gave up, its "no room" (here a pad of 0.032 mm
+    /// that no cell of its 0.054 mm grid falls in) or "no way" does not replace their "gave up" with a false dead end.
+    #[test] fn a_coarse_wide_window_does_not_claim_a_dead_end() {
+        let edge = |a: P, z: P| Item { shape: Shape::Capsule(a, z, 0.0), layers: 3, net: String::new(), kind: Kind::Edge, of: Default::default(), smd: false };
+        let (a, z) = (P(-100.0, -100.0), P(100.0, 100.0));
+        let items = vec![pad("R1", "1", "A", P(0.0, -0.007), 0.016, 0.016, 0.0), pad("R2", "1", "A", P(60.0, 0.0), 0.2, 0.2, 0.0),
+            edge(a, P(z.0, a.1)), edge(P(z.0, a.1), z), edge(z, P(a.0, z.1)), edge(P(a.0, z.1), a)];
+        let e = route_net(&mut board(items), "A", &Opts { vias: false, steps: Some(500), ..opts() }).unwrap_err().1;
+        assert!(e.contains("gave up after 501 steps") && e.contains("not proven unroutable") && !e.contains("no way") && !e.contains("no room"), "{e}");
+    }
+    /// A search that runs out of steps says so, and is not reported as a dead end; the budget grows with the window (bounded).
+    #[test] fn an_exhausted_search_is_not_a_dead_end() {
+        let wall = Item { shape: Shape::Capsule(P(2.0, -30.0), P(2.0, 30.0), 0.1), layers: 1, net: "B".into(), kind: Kind::Track, of: Default::default(), smd: false };
+        let items = vec![pad("R1", "1", "A", P(0.0, 0.0), 0.2, 0.2, 0.0), pad("R2", "1", "A", P(4.0, 0.0), 0.2, 0.2, 0.0), wall];
+        let e = route_net(&mut board(items.clone()), "A", &Opts { vias: false, steps: Some(500), ..opts() }).unwrap_err().1;
+        assert!(e.contains("R1.1 and R2.1") && e.contains("gave up after 501 steps") && e.contains("mm window") && e.contains("not proven unroutable") && !e.contains("no way"), "{e}");
+        // the whole window searched: a real dead end
+        assert!(route_net(&mut board(items), "A", &Opts { vias: false, ..opts() }).unwrap_err().1.contains("no way"));
+        assert_eq!(step_budget(1000), 8_000_000); assert_eq!(step_budget(3_000_000), 12_000_000); assert_eq!(step_budget(usize::MAX), 20_000_000);
     }
     /// Route.budget: a deadline in the past stops the router at once with its word, one far off changes nothing, and a budget cut
     /// mid-net keeps the copper the earlier connections routed (Err's first field, which kicad_edit commits).

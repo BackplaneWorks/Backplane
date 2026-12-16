@@ -3,6 +3,9 @@
 use serde_json::{json, Value};
 use super::lines::{hub_id, n, s, Cx, Fx};
 
+// Match the Claude MCP allowance for hub tools. External servers keep their own timeouts.
+const TOOL_TIMEOUT_SEC: u64 = 86_400;
+
 fn setting(k: String, v: String, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
 /// Codex.sandbox: flags for fresh `codex exec` (`-s <mode>`) or `codex exec resume` (`-c sandbox_mode=<mode>`).
 /// `codex exec resume` rejects `-s`/`--sandbox` (exit 2), while `--dangerously-bypass-approvals-and-sandbox` and `-c` work on both.
@@ -67,6 +70,8 @@ pub fn profile_toml(a: &ArgsIn) -> String {
     lines.push(format!("mcp_servers.backplane.url = {}", Value::String(split_key(a.mcp_url).0.into())));
     lines.push(format!("mcp_servers.backplane.bearer_token_env_var = \"{BEARER_VAR}\""));
     lines.push(format!("mcp_servers.backplane.default_tools_approval_mode = \"{}\"", backplane_mcp_approval(a.runtime)));
+    // a long kicad_edit (a route, a plan_apply) runs past Codex's 60 s default for one tool call: the hub's tools bound themselves
+    lines.push(format!("mcp_servers.backplane.tool_timeout_sec = {}", TOOL_TIMEOUT_SEC));
     if !a.pcbparts.is_empty() {
         lines.push(format!("mcp_servers.pcbparts.url = {}", Value::String(a.pcbparts.into())));
         lines.push(format!("mcp_servers.pcbparts.default_tools_approval_mode = \"{}\"", backplane_mcp_approval(a.runtime)));
@@ -113,6 +118,7 @@ pub fn args(a: &ArgsIn) -> Vec<String> {
     v.push("-c".into()); v.push(format!("mcp_servers.backplane.url=\"{}\"", split_key(a.mcp_url).0));
     v.push("-c".into()); v.push(format!("mcp_servers.backplane.bearer_token_env_var=\"{BEARER_VAR}\""));
     v.push("-c".into()); v.push(format!("mcp_servers.backplane.default_tools_approval_mode=\"{}\"", backplane_mcp_approval(a.runtime)));
+    v.push("-c".into()); v.push(format!("mcp_servers.backplane.tool_timeout_sec={}", TOOL_TIMEOUT_SEC));
     if !a.pcbparts.is_empty() {
         v.push("-c".into()); v.push(format!("mcp_servers.pcbparts.url=\"{}\"", a.pcbparts));
         v.push("-c".into()); v.push(format!("mcp_servers.pcbparts.default_tools_approval_mode=\"{}\"", backplane_mcp_approval(a.runtime)));
@@ -338,6 +344,7 @@ mod tests {
         let v = args(&a); assert_eq!(&v[..3], ["exec", "--json", "--skip-git-repo-check"]); assert_eq!(v.last().unwrap(), "hi");
         assert!(v.windows(2).any(|w| w == ["-s", "workspace-write"])); assert!(v.windows(2).any(|w| w == ["-m", "m"])); assert!(v.windows(2).any(|w| w == ["--image", "/i.png"]));
         assert!(v.contains(&"developer_instructions=\"P\\\"q\"".to_string())); assert!(v.contains(&"mcp_servers.backplane.url=\"http://u\"".to_string()));
+        assert!(v.windows(2).any(|w| w == ["-c", "mcp_servers.backplane.tool_timeout_sec=86400"]), "Codex's 60 s default would cut a long kicad_edit: {v:?}");
         assert!(v.windows(2).any(|w| w == ["-c", "features.apps=false"]), "codex args must disable built-in apps connector: {v:?}");
         let b = args(&ArgsIn { session: "S", runtime: "full-access", ..a }); assert_eq!(&b[..5], ["exec", "resume", "S", "--json", "--skip-git-repo-check"]); assert!(b.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
         assert!(b.windows(2).any(|w| w == ["-c", "features.apps=false"]), "resumed full-access codex args must disable built-in apps connector: {b:?}");
@@ -345,7 +352,7 @@ mod tests {
         let vp = args_with_profile(&a, "bp-1"); assert_eq!(&vp[..5], ["exec", "-p", "bp-1", "--json", "--skip-git-repo-check"]); assert_eq!(vp.last().unwrap(), "-");
         assert!(!vp.iter().any(|x| x.contains("developer_instructions") || x.contains("mcp_servers") || x == "hi"), "{vp:?}");
         let bp = args_with_profile(&ArgsIn { session: "S", runtime: "full-access", ..a }, "bp-2"); assert_eq!(&bp[..7], ["exec", "-p", "bp-2", "resume", "S", "--json", "--skip-git-repo-check"]);
-        let toml = profile_toml(&a); assert!(toml.contains("developer_instructions = \"P\\\"q\"") && toml.contains("mcp_servers.backplane.url = \"http://u\"") && toml.contains("model_reasoning_effort = \"high\"") && toml.contains("features.apps = false"));
+        let toml = profile_toml(&a); assert!(toml.contains("developer_instructions = \"P\\\"q\"") && toml.contains("mcp_servers.backplane.url = \"http://u\"") && toml.contains("model_reasoning_effort = \"high\"") && toml.contains("features.apps = false") && toml.contains("mcp_servers.backplane.tool_timeout_sec = 86400"));
     }
     #[test] fn backplane_mcp_approval_prevents_exec_mode_cancellation() {
         let base = ArgsIn { model: "m", session: "", runtime: "auto-accept-edits", effort: "", think: false, images: &[], mcp_url: "http://u", pcbparts: "https://p", prompt: "P", text: "hi", extra: &[] };

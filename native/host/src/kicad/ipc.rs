@@ -1691,7 +1691,7 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
         // the hub's own record of an agent's change not on disk (KiCad does not mark a document modified for it)
         if o["ok"].as_bool().unwrap_or(false) && thread.is_some_and(|t| !t.is_empty()) && writes_items(short, &msg_doc, commits) { super::embed::agent_changed(&pro, &doc_file(path, &pro)) }
         let ok = o["ok"].as_bool().unwrap_or(false);
-        if !ok && short == "BeginCommit" { unpin() }
+        if !ok && short == "BeginCommit" && !begin_unknown(&o) { unpin() }
         if !ok && is_conn_error(&o) { super::embed::check_exited(&pro); }
         if !status && !ok && short == "BeginCommit" && is_timeout_error(&o) {
             return Err(explain_begin_commit_timeout_gui(&gui, &pro, &o).await);
@@ -1736,7 +1736,7 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
     let (o, orig_sock, orig_gen) = (outcome.reply, outcome.sock, outcome.launch_gen);
     let ok = o["ok"].as_bool().unwrap_or(false);
     let short = ty.rsplit('.').next().unwrap_or(ty);
-    if !ok && short == "BeginCommit" { unpin() }
+    if !ok && short == "BeginCommit" && !begin_unknown(&o) { unpin() }
     if !status && !ok && short == "BeginCommit" && is_timeout_error(&o) {
         return Err(explain_begin_commit_timeout_headless(i, &pro, &env, &o, &orig_sock, orig_gen).await);
     }
@@ -1794,6 +1794,9 @@ fn dispatch(route: &'static str, short: &str) -> Result<(), String> {
 
 /// A BeginCommit that KiCad refused opened no commit: nothing is kept on its KiCad.
 fn unpin() { let _ = SERVED.try_with(|s| s.borrow_mut().pinned = None); }
+/// A BeginCommit that timed out or lost its connection after it was sent may still open a commit, late (Kestrel report 03): it stays
+/// pinned to its KiCad, so the CMA_DROP kicad_edit sends after it (`kedit::begin_unknown`) goes there and never to the other KiCad.
+fn begin_unknown(o: &Value) -> bool { is_timeout_error(o) || (is_conn_error(o) && !is_dial_refused(o)) }
 
 /// How long a request waits for the editor's KiCad that is starting for its project, and what it is told after.
 const GUI_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 90 });
@@ -1866,6 +1869,14 @@ mod tests {
         assert_eq!(word(&|| { dispatch(HEADLESS, "BeginCommit").unwrap(); unpin(); dispatch(EMBEDDED, "GetItems").unwrap(); }), Some("both"));
         // outside a kicad_edit (kicad_ipc, the hub's own calls) nothing is counted or refused
         dispatch(HEADLESS, "BeginCommit").unwrap(); dispatch(EMBEDDED, "CreateItems").unwrap();
+    }
+    /// A BeginCommit that timed out or lost its connection may still open its commit (report 03): it keeps its KiCad for the drop after it;
+    /// a refusal of KiCad's and a dial that never reached it opened nothing.
+    #[test] fn a_begin_commit_of_unknown_outcome_keeps_its_kicad() {
+        use super::{begin_unknown, failed};
+        assert!(begin_unknown(&failed("KiCad did not answer in 15 s")) && begin_unknown(&failed(super::kipc::CONN_CLOSED)));
+        assert!(!begin_unknown(&failed("dial ipc:///tmp/x.sock: connection refused")));
+        assert!(!begin_unknown(&serde_json::json!({"ok": false, "status": "AS_BAD_REQUEST", "error": "the client backplane-1 already has a commit in progress"})));
     }
     /// A stand-in kicad-cli that, like KiCad, writes its settings: to $KICAD_CONFIG_HOME when set, else to `person` (the person's
     /// kicad_common.json); it logs the folder it was given and answers --version and api-server --describe.
