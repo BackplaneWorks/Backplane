@@ -3760,8 +3760,8 @@ mod tests {
             assert!(contrast(win_fg, win_bg) >= 4.5, "light={light} window contrast too low");
 
             let (btn_bg, btn_fg) = super::strip_button_colors(light);
-            assert_eq!(btn_bg, crate::theme::color(light, "raise"));
-            assert_eq!(btn_fg, crate::theme::color(light, "text"));
+            assert_eq!(btn_bg, crate::theme::color(light, "panel"));
+            assert_eq!(btn_fg, crate::theme::color(light, "dim"));
             assert!(contrast(btn_fg, btn_bg) >= 4.5, "light={light} strip button contrast too low");
             if !light {
                 assert_ne!(btn_fg, gpui::rgb(0x000000).into(), "dark theme button text must not default to black");
@@ -4502,7 +4502,7 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
         let (btn_bg, btn_fg) = strip_button_colors(light);
         // its rect under `kicad:<action>` (kicad:full, kicad:screen, kicad:popout, kicad:popin): a driver clicks the button itself, never a place
         // measured once (real_use's fixed offset for Full size landed on Full screen once it was added beside it)
-        crate::ui::with_rect(div().id(id), move || format!("kicad:{a}")).when(narrow, |d| d.px_1()).when(!narrow, |d| d.px_2()).py(px(3.)).text_size(crate::scale::tpx(12.)).border_1().border_color(c("line")).bg(btn_bg).text_color(btn_fg).cursor_pointer().hover(|s| s.bg(c("panel")))
+        crate::ui::with_rect(div().id(id), move || format!("kicad:{a}")).when(narrow, |d| d.px_1()).when(!narrow, |d| d.px_2()).py(px(3.)).text_size(crate::scale::tpx(11.5)).bg(btn_bg).text_color(btn_fg).cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text")))
             .tooltip(crate::keys::tip(&tip, "", light)).child(label)
             .on_click(cx.listener(move |this, _, window, cx| act(this, a, window, cx)))
     };
@@ -4589,7 +4589,7 @@ fn kicad_window_colors(light: bool) -> (Rgba, Rgba) {
 }
 /// Strip action button (background, text) colours (Full size, Full screen, Pop out, Pop back in).
 fn strip_button_colors(light: bool) -> (Rgba, Rgba) {
-    (crate::theme::color(light, "raise"), crate::theme::color(light, "text"))
+    (crate::theme::color(light, "panel"), crate::theme::color(light, "dim"))
 }
 
 /// The editor in a window of its own (Pop out): the strip and the same pane (the same KiCad, nothing restarted). Closing it pops it back in.

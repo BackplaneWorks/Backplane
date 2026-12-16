@@ -764,8 +764,8 @@ fn upload(this: &mut Backplane, paths: Vec<PathBuf>, dir: &str, cx: &mut Context
 
 fn small_btn(cx: &mut Context<Backplane>, light: bool, id: &str, icon: &'static str, label: &str, d: Do) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    viewer::tall(div().id(SharedString::from(id.to_string()))).gap_1().px_2().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().border_color(c("line")).bg(c("raise")).hover(|s| s.bg(c("panel")))
-        .child(crate::art::icon(icon, 13., c("text"))).child(label.to_string()) // (the label comes in the language in force)
+    viewer::tall(div().id(SharedString::from(id.to_string()))).gap_1().px_2().text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text")))
+        .child(crate::art::icon(icon, 13., c("dim"))).child(label.to_string()) // (the label comes in the language in force)
         .on_click(cx.listener(move |this, _, w, cx| act(this, d.clone(), Some(w), cx))).into_any_element()
 }
 
@@ -1018,13 +1018,13 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
     }
     if open == "pdf" && ui.pdf.show_navigation() {
         let (prev, next) = (ui.pdf.adjacent(-1), ui.pdf.adjacent(1));
-        let pages = div().flex_none().flex().items_center().gap_1().whitespace_nowrap()
-            .child(viewer::tall(div().id("pdf-prev")).px(px(5.)).border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().when(prev.is_none(), |d| d.opacity(0.35))
-                .child(crate::art::icon("chevron-left", 14., c("text")))
+        let pages = div().flex_none().flex().items_center().gap(px(2.)).whitespace_nowrap()
+            .child(viewer::tall(div().id("pdf-prev")).px(px(5.)).cursor_pointer().hover(|s| s.bg(c("raise"))).when(prev.is_none(), |d| d.opacity(0.35))
+                .child(crate::art::icon("chevron-left", 14., c("dim")))
                 .on_click(cx.listener(move |this, _, _, cx| { if let Some(page) = prev { ask_pdf(this, page); cx.notify(); } })))
-            .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(format!("{} / {}", ui.pdf.page, ui.pdf.pages)))
-            .child(viewer::tall(div().id("pdf-next")).px(px(5.)).border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().when(next.is_none(), |d| d.opacity(0.35))
-                .child(crate::art::icon("chevron-right", 14., c("text")))
+            .child(div().px_1().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(format!("{} / {}", ui.pdf.page, ui.pdf.pages)))
+            .child(viewer::tall(div().id("pdf-next")).px(px(5.)).cursor_pointer().hover(|s| s.bg(c("raise"))).when(next.is_none(), |d| d.opacity(0.35))
+                .child(crate::art::icon("chevron-right", 14., c("dim")))
                 .on_click(cx.listener(move |this, _, _, cx| { if let Some(page) = next { ask_pdf(this, page); cx.notify(); } })));
         bar = bar.child(pages);
     }

@@ -119,24 +119,26 @@ impl View {
     pub(super) fn tools(&self, cx: &Context<Backplane>, light: bool, ready: bool) -> Div {
         let c = |n: &str| theme::color(light, n);
         let focus = self.focus.get().cloned();
-        let button = |id: &'static str, label: String, gesture| {
+        let button = |id: &'static str, label: String, gesture, active: bool| {
             // The reader can choose Fit while the next sheet is drawing.
             let enabled = ready || matches!(gesture, Gesture::Fit);
             let focus = focus.clone();
-            viewer::tall(div().id(id)).px_2().border_1().border_color(c("line")).bg(c("raise"))
-                .text_size(crate::scale::tpx(11.)).child(label)
+            viewer::tall(div().id(id)).px_2().border_1()
+                .when(active, |d| d.bg(viewer::active_tint_bg(light)).border_color(viewer::active_tint_border(light)).text_color(c("accent")).font_weight(FontWeight::MEDIUM))
+                .when(!active, |d| d.border_color(gpui::transparent_black()).text_color(c("dim")))
+                .text_size(crate::scale::tpx(11.5)).child(label)
                 .when(!enabled, |d| d.opacity(0.35))
-                .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                .when(enabled, |d| d.cursor_pointer().hover(|s| if active { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(f) = &focus { window.focus(f); }
                     act(this, gesture, cx);
                 })))
         };
         let pct = self.frame.get().filter(|_| ready).map(|f| format!("{}%", self.zoom.percent(&f.geom)));
-        div().flex_none().flex().items_center().gap_1().whitespace_nowrap()
-            .child(button("img-zoom-out", "−".into(), Gesture::Zoom(1. / images::STEP, None))) // i18n-ok: math minus symbol
+        div().flex_none().flex().items_center().gap(px(2.)).whitespace_nowrap()
+            .child(button("img-zoom-out", "−".into(), Gesture::Zoom(1. / images::STEP, None), false)) // i18n-ok: math minus symbol
             .child(div().w(crate::scale::tpx(36.)).flex().justify_center().text_size(crate::scale::tpx(11.)).text_color(c("dim")).children(pct))
-            .child(button("img-zoom-in", "+".into(), Gesture::Zoom(images::STEP, None)))
-            .child(button("img-zoom-fit", trs("Fit"), Gesture::Fit).when(self.zoom.fitted(), |d| d.border_color(c("accent"))))
+            .child(button("img-zoom-in", "+".into(), Gesture::Zoom(images::STEP, None), false))
+            .child(button("img-zoom-fit", trs("Fit"), Gesture::Fit, self.zoom.fitted()))
     }
 
     pub(super) fn body(&self, cx: &Context<Backplane>, light: bool, images: &Images, key: &str, slot: Slot) -> AnyElement {
