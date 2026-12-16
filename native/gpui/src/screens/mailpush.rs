@@ -94,7 +94,7 @@ fn pill(cx: &mut Context<Backplane>, light: bool, elem_id: String, label: String
     let tok = if primary { "accent" } else { "dim" };
     div()
         .id(SharedString::from(elem_id))
-        .flex_shrink_0()
+        .min_w_0()
         .flex()
         .items_center()
         .gap(px(5.))
@@ -108,7 +108,7 @@ fn pill(cx: &mut Context<Backplane>, light: bool, elem_id: String, label: String
         .text_color(c(if primary { "accent" } else { "text" }))
         .cursor_pointer()
         .hover(|s| s.border_color(c("accent")).text_color(c("accent")))
-        .child(label)
+        .child(crate::ui::flex_label().child(label))
         .child(ic(light, "external-link", 10., tok))
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();

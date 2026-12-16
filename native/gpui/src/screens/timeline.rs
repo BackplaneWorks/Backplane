@@ -1443,7 +1443,7 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
             let id = SharedString::from(format!("code-{key}"));
             let app = cx.entity().downgrade();
             div().w_full().bg(c("raise")).border_1().border_color(c("line")).flex().flex_col()
-                .child(div().flex().justify_end().gap_1().px_2().pt_1()
+                .child(div().flex().flex_wrap().justify_end().gap_1().px_2().pt_1()
                     .when(*cmd, |d| d.child(super::copyable::run_button(light, id.clone(), t.clone(), true, app, cx)))
                     .child(div().relative().child(super::copyable::button(light, id.clone(), t.clone(), super::copyable::Opts { word: true, always: true }, cx)).child(copy_probe(reg, copy_ix))))
                 .child(div().id(SharedString::from(format!("code-{key}"))).overflow_x_scroll().px_2().pb_2().text_size(crate::scale::tpx(12.)).whitespace_nowrap().child({ let mut s = SelText::new(reg, plain_spans(t), Kind::Code, light); s.tokens = tokens.clone(); s.into_any_element() }))
@@ -1840,7 +1840,7 @@ fn flow_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, parts: &[Inline]
             Inline::Img(img) => match media {
                 Some(Media::Doc(d)) => row.child(doc_img(cx, light, img, &format!("{key}-{i}"), d)),
                 Some(Media::Chat { imgs, target }) => row.child(chat_img(cx, light, img, &format!("{key}-{i}"), imgs, target)),
-                None => row.child(div().text_color(theme::color(light, "dim")).child(img.alt.clone())),
+                None => row.child(crate::ui::flex_label().text_color(theme::color(light, "dim")).child(img.alt.clone())),
             },
             Inline::Break => row.child(div().w_full().h(px(0.))),
         };
@@ -1940,7 +1940,7 @@ pub fn attachments(cx: &mut Context<Backplane>, light: bool, list: &Value, key: 
     if !files.is_empty() {
         out.push(div().flex().flex_wrap().gap_1().children(files.into_iter().enumerate().map(|(idx, (f, path, is_vid))| {
             let text = if is_vid { format!("▶ {f}") } else { f };
-            let chip = div().id(("att-file", idx)).px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(if is_vid { c("text") } else { c("dim") }).child(text);
+            let chip = crate::ui::flex_label().id(("att-file", idx)).px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(if is_vid { c("text") } else { c("dim") }).child(text);
             if !path.is_empty() {
                 chip.cursor_pointer().hover(|s| s.border_color(c("accent"))).on_click(cx.listener(move |this, _, _, _| {
                     let _ = this.tx.try_send(crate::hub::Command::Rpc("file.open".into(), crate::screens::settings::Secret(serde_json::json!({"path": path, "thread": "", "how": "open"})), "fileopen"));

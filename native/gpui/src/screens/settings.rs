@@ -1355,7 +1355,7 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
             let mut start = 0;
             for n in lines {
                 let (first, chunk) = (start, &r.buttons[start..start + n]); start += n;
-                right = right.child(div().flex().when(!stack, |d| d.justify_end()).gap_1().children(chunk.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, first + k, b, in_flight)).collect::<Vec<_>>()));
+                right = right.child(div().max_w_full().flex().when(!stack, |d| d.justify_end()).gap_1().children(chunk.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, first + k, b, in_flight)).collect::<Vec<_>>()));
             }
         }
     }
@@ -1476,20 +1476,20 @@ fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn
     let c = |n: &str| theme::color(light, n);
     // Read-only active status badge (e.g. "In use" on Hubs): render as a subtle status pill, not a primary CTA button.
     if b.action.is_empty() && b.on {
-        return div().id(SharedString::from(format!("set-{i}-{j}"))).px_2().py(px(3.)).flex().items_center().gap(px(5.))
+        return crate::ui::flex_label().id(SharedString::from(format!("set-{i}-{j}"))).px_2().py(px(3.)).flex().items_center().gap(px(5.))
             .bg(c("bg")).border_1().border_color(c("ok")).text_size(crate::scale::tpx(11.)).text_color(c("ok"))
-            .child(div().size(px(6.)).bg(c("ok"))).child(trs(&b.label)).into_any_element();
+            .child(div().size(px(6.)).bg(c("ok"))).child(crate::ui::flex_label().child(trs(&b.label))).into_any_element();
     }
     if let Some(pending) = in_flight.and_then(|p| p.label_for(&b.action, &b.value)) {
-        let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(5.)).text_size(crate::scale::tpx(12.))
+        let d = crate::ui::flex_label().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(5.)).text_size(crate::scale::tpx(12.))
             .flex().items_center().gap(px(6.)).cursor_default().opacity(0.68).border_1();
         let d = if b.on { d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).border_color(c("line")).text_color(c("dim")) };
         let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
         let dot = div().size(px(6.)).bg(if b.on { c("on-accent") } else { c("accent") });
-        return d.child(dot).child(trs(pending)).into_any_element();
+        return d.child(dot).child(crate::ui::flex_label().child(trs(pending))).into_any_element();
     }
     let b2 = b.clone();
-    let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(5.)).text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
+    let d = crate::ui::flex_label().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(5.)).text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
     let d = if b.on {
         d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD)
     } else {

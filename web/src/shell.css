@@ -6,6 +6,12 @@
 .bp-warn { color: var(--warn); }
 .bp-bad { color: var(--bad); }
 
+/* A single path, URL or server error can exceed the entire pane. Include
+   emergency breaks in the intrinsic width of flex and grid children too. */
+.bp-side-home-text, .bp-banner, .bp-composer-err, .bp-work-error, .bp-queue-error, .bp-home-error,
+.bp-focus-error, .bp-accounts-error, .bp-settings-notice, .bp-swarm-err,
+.bp-swarm-post, .bp-ask-card, .bp-modal, .bp-ob-shell { overflow-wrap: anywhere; }
+
 /* Explicit primary/stop button tokens so accent fill never depends on style.css line count */
 button.primary {
   background: var(--accent);
@@ -961,6 +967,7 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-thread-banners { flex-shrink: 0; display: flex; flex-direction: column; }
 .bp-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -974,7 +981,7 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-no-provider-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .bp-unanswered { border-left: 2px solid var(--bad); }
 .bp-unanswered-body { display: flex; flex-direction: column; gap: 2px; }
-.bp-banner-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.bp-banner-actions { display: flex; flex-wrap: wrap; gap: 6px; flex-shrink: 0; max-width: 100%; }
 
 .bp-timeline-scroll {
   flex: 1;
@@ -1152,6 +1159,7 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-skill-card-open { align-self: flex-start; margin-top: 2px; padding: 1px 6px; font-size: 11px; }
 .bp-entry-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   font-size: 11px;
@@ -1176,8 +1184,8 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-entry-del-ask { display: inline-flex; align-items: center; gap: 8px; }
 .bp-entry-del-go { color: var(--bad); }
 @media (hover: none) { .bp-entry-del { visibility: visible; } }
-.bp-entry-time { color: var(--faint); }
-.bp-reply-quote { font-size: 11px; color: var(--dim); border-left: 2px solid var(--line); padding-left: 8px; cursor: pointer; }
+.bp-entry-time { color: var(--faint); overflow-wrap: anywhere; }
+.bp-reply-quote { overflow-wrap: anywhere; font-size: 11px; color: var(--dim); border-left: 2px solid var(--line); padding-left: 8px; cursor: pointer; }
 .bp-reply-quote:hover { color: var(--text); }
 .bp-entry-flash { outline: 1px solid var(--accent); outline-offset: 2px; }
 .bp-reply-strip { display: flex; align-items: stretch; border: 1px solid var(--line); border-left: 2px solid var(--accent); background: var(--panel); margin-bottom: 6px; }
@@ -1193,6 +1201,7 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-video-pill { text-decoration: none; color: inherit; }
 
 .bp-tool-pill {
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1236,7 +1245,7 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-ask-opt-label { font-weight: 600; }
 .bp-ask-opt-desc { font-size: 11px; color: var(--dim); font-weight: 400; }
 .bp-ask-other { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.bp-ask-other .bp-input { flex: 1 1 180px; }
+.bp-ask-other .bp-input { flex: 1 1 180px; min-width: 0; }
 .bp-ask-answered { font-size: 12px; color: var(--ok); }
 
 /* Markdown */
@@ -3387,7 +3396,7 @@ body.bp-resizing iframe {
 .bp-ap-tab.on { color: var(--text); border-bottom-color: var(--accent); }
 .bp-ap-body { flex: 1; min-height: 0; gap: 10px; }
 .bp-ap-form, .bp-ap-job { display: flex; flex-direction: column; gap: 10px; }
-.bp-ap-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+.bp-ap-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 2px; }
 .bp-ap-foot button { padding: 5px 14px; }
 .bp-ap-err { color: var(--bad); font-size: 12px; }
 .bp-ap-note, .bp-ap-first, .bp-ap-detail { font-size: 12px; }
@@ -5062,7 +5071,7 @@ a.bp-push-pill, a.bp-push-textlink { text-decoration: none; }
   gap: 10px;
 }
 .bp-ob-account-who { font-size: 14px; font-weight: 600; color: var(--text); word-break: break-word; }
-.bp-ob-btn-full { width: 100%; height: 36px; }
+.bp-ob-btn.bp-ob-btn-full { width: 100%; min-height: 36px; height: auto; white-space: normal; overflow-wrap: anywhere; }
 .bp-ob-rows-compact { width: 100%; text-align: left; margin-top: 12px; }
 
 .bp-ob-rows { display: flex; flex-direction: column; }

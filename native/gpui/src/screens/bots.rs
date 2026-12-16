@@ -679,26 +679,26 @@ fn talk_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
             .on_click(move |_, window, cx| { cx.stop_propagation(); super::copyable::copy(&cid, &copy_txt, window, cx); });
         let del = super::msgdel::post_deletable(&room, &post_id, &p.from).then(|| crate::ui::delete_tool(cx, light, ask, super::msgdel::Target::Post { room: room.clone(), id: post_id.clone() }, group.clone()));
         if p.mine {
-            let mut foot = div().flex().justify_end().items_center().gap_2().flex_wrap()
+            let mut foot = crate::ui::bubble_footer().gap_2()
                 .text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(copy_btn).children(del);
-            if !p.ago.is_empty() { foot = foot.child(p.ago.clone()); }
+            if !p.ago.is_empty() { foot = foot.child(crate::ui::flex_label().child(p.ago.clone())); }
             let wide = super::swarm::post_bubble_wide(&p.text, body_els.len(), false);
             let row = if wide {
-                let mut bubble = div().w_full().max_w(px(640.)).ml_auto().px_3().py_2().bg(c("raise")).border_1().border_color(c("line"));
+                let mut bubble = crate::ui::bubble_frame(true).bg(c("raise")).border_color(c("line"));
                 for (bi, el) in body_els.into_iter().enumerate() {
                     bubble = bubble.child(if bi == 0 { el } else { div().mt_2().child(el).into_any_element() });
                 }
                 div().w_full().group(group).child(bubble.child(div().mt_1().child(foot)))
             } else {
-                let mut bubble = div().max_w(px(640.)).px_3().py_2().bg(c("raise")).border_1().border_color(c("line")).flex().flex_col().gap_1();
+                let mut bubble = crate::ui::bubble_frame(false).bg(c("raise")).border_color(c("line"));
                 for el in body_els { bubble = bubble.child(el); }
-                div().w_full().group(group).flex().flex_col().items_end().child(bubble.child(foot))
+                div().w_full().group(group).child(crate::ui::snug_bubble_column().child(bubble.child(foot)))
             };
             list = list.child(row);
         } else {
             list = list.child(div().group(group).flex().flex_col().gap_1()
                 .child(div().flex().items_center().gap_2()
-                    .child(div().font_weight(FontWeight::BOLD).child(who))
+                    .child(crate::ui::flex_label().font_weight(FontWeight::BOLD).child(who))
                     .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(p.ago.clone()))
                     .child(div().flex_1()).child(copy_btn).children(del))
                 .child(div().flex().flex_col().gap_1().children(body_els)));

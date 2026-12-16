@@ -38,16 +38,16 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, e: &Value) -> AnyElement {
             "clean" | "" => {}
             other => parts.push(other.into()),
         }
-        Some(div().px_2().py(px(1.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(c("accent")).child(parts.join(" · ")))
+        Some(crate::ui::flex_label().px_2().py(px(1.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(c("accent")).child(parts.join(" · ")))
     } else {
         None
     };
-    let head = div().flex().items_center().justify_between().gap_2().child(back).children(git_badge);
+    let head = div().flex().flex_wrap().items_center().justify_between().gap_2().child(back).children(git_badge);
     let mut refs = div().flex().flex_wrap().gap_2().mt_1();
     for (i, r) in e["refs"].as_array().into_iter().flatten().enumerate() {
         let (kind, label) = (string(r, "kind"), string(r, "label"));
         let mark = match kind.as_str() { "thread" => "\u{25b8}", "message" => "\u{201c}", "board" => "\u{25a6}", _ => "\u{00b7}" };
-        let mut card = div().id(SharedString::from(format!("ho-ref-{id}-{i}"))).flex().items_center().gap_2().px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.))
+        let mut card = div().id(SharedString::from(format!("ho-ref-{id}-{i}"))).min_w_0().flex().items_center().gap_2().px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.))
             .child(div().text_color(c("accent")).font_weight(FontWeight::BOLD).child(mark)).child(div().max_w(px(260.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(label));
         if let Some((act, val)) = open(r) {
             let msg = string(r, "msg"); let thread = string(r, "thread");

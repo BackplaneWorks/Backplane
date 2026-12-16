@@ -23,7 +23,7 @@ pub fn card_buttons(r: &Row) -> Vec<Btn> {
 fn chip(cx: &mut Context<Backplane>, light: bool, b: &Btn, id: String, small: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let b2 = b.clone();
-    let d = div().id(SharedString::from(id)).px(px(if small { 8. } else { 12. })).py(px(if small { 2. } else { 4. })).text_size(crate::scale::tpx(if small { 11. } else { 12. })).cursor_pointer().whitespace_nowrap();
+    let d = crate::ui::flex_label().id(SharedString::from(id)).px(px(if small { 8. } else { 12. })).py(px(if small { 2. } else { 4. })).text_size(crate::scale::tpx(if small { 11. } else { 12. })).cursor_pointer();
     let d = if b.on { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).hover(|s| s.bg(c("line"))) };
     let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
     d.child(trs(&b.label)).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
@@ -32,7 +32,7 @@ fn chips(cx: &mut Context<Backplane>, light: bool, bs: &[Btn], i: usize, small: 
 /// `primary`: the button drawn as the page's main one (outlined in the accent when it is not lit).
 fn chips_p(cx: &mut Context<Backplane>, light: bool, bs: &[Btn], i: usize, small: bool, primary: Option<usize>) -> AnyElement {
     let c = theme::color(light, "accent");
-    div().flex().flex_wrap().gap_1().children(bs.iter().enumerate().map(|(j, b)| { let e = chip(cx, light, b, format!("set-{i}-{j}"), small); if primary == Some(j) && !b.on { div().border_1().border_color(c).child(e).into_any_element() } else { e } }).collect::<Vec<_>>()).into_any_element()
+    div().min_w_0().flex().flex_wrap().gap_1().children(bs.iter().enumerate().map(|(j, b)| { let e = chip(cx, light, b, format!("set-{i}-{j}"), small); if primary == Some(j) && !b.on { div().min_w_0().border_1().border_color(c).child(e).into_any_element() } else { e } }).collect::<Vec<_>>()).into_any_element()
 }
 /// A switch: a square track, the knob at the end it is set to.
 fn switch(cx: &mut Context<Backplane>, light: bool, t: &Value, id: String) -> Option<AnyElement> {
@@ -77,7 +77,7 @@ pub fn el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fie
         "head" => div().flex().items_start().justify_between().gap_4().pb_3().mb_1().border_b_1().border_color(c("line"))
             .child(note(cx, div().flex().flex_col().gap_1().min_w_0().flex_1(), &r.note, "dim"))
             .child(chips_p(cx, light, &r.buttons, i, false, raw["primary"].as_u64().map(|x| x as usize))).into_any_element(),
-        "group" => div().pt_4().pb(px(4.)).flex().items_baseline().gap_2().min_w_0().child(div().flex_none().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&r.label).to_uppercase()))
+        "group" => div().pt_4().pb(px(4.)).flex().items_baseline().gap_2().min_w_0().child(crate::ui::flex_label().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&r.label).to_uppercase()))
             .when(!r.note.is_empty(), |d| d.child(div().min_w_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).whitespace_nowrap().overflow_hidden().text_ellipsis().child(r.note.clone()))).into_any_element(),
         "notice" => {
             let col = c(tone_token(&r.tone));
@@ -103,7 +103,7 @@ pub fn el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fie
             .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs(&r.note)))
             .children(r.fields.iter().filter_map(|f| field_box(fields, light, raw, &f.name))).into_any_element(),
         "actions" => div().py_3().flex().items_center().justify_between().gap_3()
-            .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c(if r.note.contains("again") { "bad" } else { "dim" })), trs(&r.note)))
+            .child(super::settings::words(cx, light, crate::ui::flex_label().text_size(crate::scale::tpx(11.)).text_color(c(if r.note.contains("again") { "bad" } else { "dim" })), trs(&r.note)))
             .child(chips(cx, light, &r.buttons, i, false)).into_any_element(),
         "tool" => div().ml(px(48.)).py(px(6.)).flex().items_center().gap_3().border_b_1().border_color(c("line"))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
@@ -116,14 +116,14 @@ pub fn el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fie
             let title = string(raw, "title");
             let mut head = div().flex().items_center().gap_2().min_w_0().child(div().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::BOLD).whitespace_nowrap().overflow_hidden().text_ellipsis().child(trs(if title.is_empty() { &r.label } else { &title })));
             let badge = string(raw, "badge");
-            if !badge.is_empty() { head = head.child(div().flex_none().px(px(5.)).text_size(crate::scale::tpx(10.)).text_color(c("dim")).border_1().border_color(c("line")).child(trs(&badge))) }
+            if !badge.is_empty() { head = head.child(crate::ui::flex_label().px(px(5.)).text_size(crate::scale::tpx(10.)).text_color(c("dim")).border_1().border_color(c("line")).child(trs(&badge))) }
             if let Some(p) = pill(light, &raw["pill"]) { head = head.child(p) }
             let (sub, meta) = (string(raw, "sub"), string(raw, "meta"));
             let body = div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(head)
                 .when(!sub.is_empty(), |d| d.child(div().min_w_0().text_size(crate::scale::tpx(11.5)).text_color(c("dim")).child(sub.clone())))
                 .when(!meta.is_empty(), |d| d.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&meta))));
             let extra = card_buttons(r);
-            let mut right = div().flex_none().flex().items_center().gap_2();
+            let mut right = div().min_w_0().max_w_full().flex().items_center().gap_2();
             if !extra.is_empty() { right = right.child(chips(cx, light, &extra, i, true)) }
             if let Some(s) = switch(cx, light, &raw["toggle"], format!("set-{i}-t")) { right = right.child(s) }
             let field = r.fields.iter().find_map(|f| field_box(fields, light, raw, &f.name));

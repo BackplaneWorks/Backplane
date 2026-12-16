@@ -299,7 +299,7 @@ pub(crate) fn block_in(node: &Value, light: bool, depth: usize, reg: Option<&cra
             for (i, item) in node["kids"].as_array().into_iter().flatten().enumerate() {
                 let mut t = String::new(); inline_text(item, &mut t);
                 let mark = if tag == "ol" { format!("{}.", i + 1) } else { "•".to_string() };
-                list = list.child(div().flex().gap_2().child(div().text_color(c("dim")).child(mark)).child(div().flex_1().child(words(t))));
+                list = list.child(div().flex().gap_2().child(div().text_color(c("dim")).child(mark)).child(div().flex_1().min_w_0().child(words(t))));
             }
             list.into_any_element()
         }
@@ -343,7 +343,7 @@ fn node_el(cx: &mut Context<Backplane>, n: &Value, light: bool, depth: usize, pa
         "h2" | "h3" => { let mut t = String::new(); node_text(n, &mut t); div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).child(trs(&t)).into_any_element() }
         "span" | "p" | "a" | "label" | "code" => {
             let mut t = String::new(); node_text(n, &mut t);
-            let mut d = div().child(if tag == "code" { t } else { trs(&t) });
+            let mut d = flex_label().child(if tag == "code" { t } else { trs(&t) });
             if class.contains("eyebrow") || class.contains("faint") || class.contains("dim") { d = d.text_size(crate::scale::tpx(11.)).text_color(c("faint")); }
             if class.contains("error") { d = d.text_color(c("bad")); }
             d.into_any_element()
@@ -351,8 +351,8 @@ fn node_el(cx: &mut Context<Backplane>, n: &Value, light: bool, depth: usize, pa
         "section" if class.contains("card") => div().flex().flex_col().gap_2().p_3().border_1().border_color(c("line")).bg(c("panel")).children(kids(cx, ctl)).into_any_element(),
         _ => {
             let row = class.contains("name") || class.contains("row") || class.contains("head") || class.contains("meta");
-            let d = div().flex().gap_2();
-            (if row { d.items_center() } else { d.flex_col() }).children(kids(cx, ctl)).into_any_element()
+            let d = div().min_w_0().flex().gap_2();
+            (if row { d.flex_wrap().items_center() } else { d.flex_col() }).children(kids(cx, ctl)).into_any_element()
         }
     }
 }
@@ -453,6 +453,26 @@ fn reply_chip(cx: &mut Context<Backplane>, light: bool, replying: &Value) -> Opt
             .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("reply-drop".into(), String::new())); cx.notify(); }))).into_any_element())
 }
 
+// Cap the column first. An items_end child sizes itself to its content, even
+// when the pane is narrower than 640 px, so cap that child at the column width.
+fn bubble_column() -> Div { div().w_full().max_w(px(640.)).ml_auto() }
+pub(crate) fn snug_bubble_column() -> Div { bubble_column().flex().flex_col().items_end() }
+
+pub(crate) fn bubble_frame(wide: bool) -> Div {
+    let frame = if wide { bubble_column() } else { div().max_w_full().flex().flex_col().gap_1() };
+    frame.px_3().py_2().border_1()
+}
+
+pub(crate) fn bubble_footer() -> Div { div().min_w_0().flex().flex_wrap().justify_end().items_center() }
+fn message_actions() -> Div { div().min_w_0().flex().flex_wrap().items_center().gap_2() }
+
+/// GPUI measures intrinsic text as one unwrapped line. A flex item's default
+/// minimum keeps that entire width even on its own flex line. With justify_end
+/// the excess lands to the left. Let Taffy assign a definite width for wrapping.
+pub(crate) fn flex_label() -> Div { div().min_w_0().max_w_full() }
+
+fn error_banner() -> Div { div().w_full().min_w_0().max_w(px(930.)).px_4().py_2().flex().flex_wrap().items_center().gap_2() }
+
 /// Copy and Reply under a message (a reply puts its first line over the composer and the whole text ahead of what is sent, for the agent).
 fn msg_tools(cx: &mut Context<Backplane>, light: bool, id: &str, text: &str, del: Option<AnyElement>) -> Div {
     let c = |n: &str| theme::color(light, n);
@@ -467,7 +487,7 @@ fn msg_tools(cx: &mut Context<Backplane>, light: bool, id: &str, text: &str, del
         .flex().items_center().gap_1().child(crate::art::icon(if done { "check" } else { "copy" }, 11., c(if done { "ok" } else { "faint" })))
         /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
         .relative().child(crate::art::probe_rect(format!("msgcopy:{rid}"))).on_click(move |_, window, cx| { cx.stop_propagation(); crate::screens::copyable::copy(&cid, &copy, window, cx) });
-    /* i18n-ok: drawn through trs in btn */ div().flex().gap_2().child(copy_btn)
+    /* i18n-ok: drawn through trs in btn */ message_actions().child(copy_btn)
         /* i18n-ok: drawn through trs in btn */ .child(btn("reply", "Reply").on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("reply".into(), format!("{rid}\u{1f}{reply}"))); cx.notify(); })))
         .children(del)
 }
@@ -508,7 +528,7 @@ fn restore_confirm(cx: &mut Context<Backplane>, light: bool, thread: &str, id: &
         /* i18n-ok: drawn through trs */ .child(div().text_color(c("text")).child(trs("Restore the project to before this message?")))
         .child(div().text_color(c("faint")).font(art::mono_font()).child(string(r, "info")))
         /* i18n-ok: drawn through trs */ .child(div().text_color(c("dim")).child(trs("Restoring makes a new commit. The project as it is now is kept as a commit too.")))
-        .child(div().flex().justify_end().gap_2().mt_1()
+        .child(div().flex().flex_wrap().justify_end().gap_2().mt_1()
             /* i18n-ok: drawn through trs in btn */ .child(btn("restore-no", "Cancel", false).on_click(cx.listener(|this, _, _, cx| { this.screens.restore_ask.clear(); cx.notify(); })))
             /* i18n-ok: drawn through trs in btn */ .child(btn("restore-go", "Restore", true).on_click(cx.listener(move |this, _, _, cx| { this.screens.restore_ask.clear(); let _ = this.tx.try_send(Command::Rpc("thread.restore".into(), crate::screens::settings::Secret(p.clone()), "restore")); cx.notify(); }))))
 }
@@ -702,7 +722,7 @@ impl Backplane {
                         .flex().items_center().gap_1().child(crate::art::icon(if done { "check" } else { "copy" }, 11., c(if done { "ok" } else { "faint" })))
                         /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
                         .on_click(move |_, window, cx| { cx.stop_propagation(); crate::screens::copyable::copy(&cid, &copy, window, cx) });
-                    let mut row = div().flex().items_center().gap_2().child(copy_btn);
+                    let mut row = message_actions().child(copy_btn);
                     if !local_msg.is_empty() && (is_failed || is_queued) {
                         if is_failed {
                             let m = local_msg.clone();
@@ -728,20 +748,20 @@ impl Backplane {
                 let group = SharedString::from(format!("um-{id}"));
                 let asking = !is_local && e["restore"].is_object() && self.screens.restore_ask == id;
                 let restore = (!is_local && e["restore"].is_object() && !asking).then(|| { let rid = id.clone();
-                    div().id(SharedString::from(format!("restore-{id}"))).px_1().cursor_pointer().invisible().group_hover(group.clone(), |s| s.visible()).hover(|s| s.text_color(c("text")))
+                    flex_label().id(SharedString::from(format!("restore-{id}"))).px_1().cursor_pointer().invisible().group_hover(group.clone(), |s| s.visible()).hover(|s| s.text_color(c("text")))
                         /* i18n-ok: drawn through trs */ .child(trs("Restore to before this")).on_click(cx.listener(move |this, _, _, cx| { this.screens.restore_ask = rid.clone(); cx.notify(); })) });
                 let confirm = asking.then(|| restore_confirm(cx, light, &self.selected, &id, &e["restore"]));
                 let status_el: AnyElement = if is_failed {
                     let msg = if local_why.is_empty() { crate::i18n::t("send.failed") } else { tf("send.failed.why", &[("why", trs(&local_why).into())]) };
-                    div().text_color(c("bad")).child(msg).into_any_element()
+                    flex_label().text_color(c("bad")).child(msg).into_any_element()
                 } else if is_queued {
-                    div().text_color(c("queued")).child(crate::i18n::t("send.queued.retrying")).into_any_element()
+                    flex_label().text_color(c("queued")).child(crate::i18n::t("send.queued.retrying")).into_any_element()
                 } else if local_state == "sending" {
-                    /* i18n-ok: drawn through trs */ div().text_color(c("faint")).child(trs("Sending…")).into_any_element()
+                    /* i18n-ok: drawn through trs */ flex_label().text_color(c("faint")).child(trs("Sending…")).into_any_element()
                 } else {
-                    div().when(unread, |d| d.text_color(c("queued"))).child(crate::i18n::trs(&stamp)).into_any_element()
+                    flex_label().when(unread, |d| d.text_color(c("queued"))).child(crate::i18n::trs(&stamp)).into_any_element()
                 };
-                let stamp_row = div().flex().flex_wrap().justify_end().items_center().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint")).children(restore).children(spoken).child(tools).child(status_el);
+                let stamp_row = bubble_footer().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint")).children(restore).children(spoken).child(tools).child(status_el);
                 let body = div().when(unread || is_queued, |d| d.opacity(0.75)).child(body);
                 let reply_to = e["replyTo"].is_object().then(|| {
                     let (target, quote) = (string(&e["replyTo"], "id"), string(&e["replyTo"], "quote"));
@@ -753,9 +773,9 @@ impl Backplane {
                 // A text that may wrap sits in block layout like a reply's (a shrink-to-fit flex bubble measured it at one width and painted it at another);
                 // a message of short lines keeps the snug flex bubble.
                 if wide {
-                    row.child(div().w_full().max_w(px(640.)).ml_auto().px_3().py_2().bg(c("raise")).border_1().border_color(border_col).children(reply_to).child(body).children(atts.into_iter().map(|a| div().mt_1().child(a))).child(div().mt_1().child(stamp_row))).children(confirm.map(|k| div().w_full().max_w(px(640.)).ml_auto().mt_1().child(k))).into_any_element()
+                    row.child(bubble_frame(true).bg(c("raise")).border_color(border_col).children(reply_to).child(body).children(atts.into_iter().map(|a| div().mt_1().child(a))).child(div().mt_1().child(stamp_row))).children(confirm.map(|k| bubble_column().mt_1().child(k))).into_any_element()
                 } else {
-                    row.flex().flex_col().items_end().child(div().max_w(px(640.)).px_3().py_2().bg(c("raise")).border_1().border_color(border_col).flex().flex_col().gap_1().children(reply_to).child(body).children(atts).child(stamp_row)).children(confirm.map(|k| div().max_w(px(640.)).mt_1().child(k))).into_any_element()
+                    row.child(snug_bubble_column().child(bubble_frame(false).bg(c("raise")).border_color(border_col).children(reply_to).child(body).children(atts).child(stamp_row)).children(confirm.map(|k| div().max_w_full().mt_1().child(k)))).into_any_element()
                 }
             }
             "fold" => {
@@ -796,10 +816,10 @@ impl Backplane {
                 // s04: a reply inside a turn has no stamp of its own; its time (`hover`) shows while the pointer is on it
                 let hover = string(e, "hover"); let group = SharedString::from(format!("msg-{id}"));
                 // (after Copy and Reply, so the hidden time leaves no gap in front of them)
-                let foot = div().flex().items_center().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint"));
+                let foot = div().flex().flex_wrap().items_center().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint"));
                 // (the stamp, "Finished 03:55 · 46s", is selectable as the reply above it is)
-                let foot = if stamp.is_empty() && !hover.is_empty() { foot.child(tools).child(div().invisible().group_hover(group.clone(), |s| s.visible()).child(crate::i18n::trs(&hover))) }
-                    else { foot.child(if stamp.is_empty() { div().into_any_element() } else { crate::screens::timeline::line_text(&reg, light, crate::i18n::trs(&stamp), "") }).child(tools) };
+                let foot = if stamp.is_empty() && !hover.is_empty() { foot.child(tools).child(flex_label().invisible().group_hover(group.clone(), |s| s.visible()).child(crate::i18n::trs(&hover))) }
+                    else { foot.child(if stamp.is_empty() { div().into_any_element() } else { flex_label().child(crate::screens::timeline::line_text(&reg, light, crate::i18n::trs(&stamp), "")).into_any_element() }).child(tools) };
                 col.group(group).child(foot).into_any_element()
             }
             "incoming" => {
@@ -816,7 +836,7 @@ impl Backplane {
                     .child(ic(light, icon_name, 12., icon_tok))
                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).text_size(crate::scale::tpx(12.)).text_color(if tone == "error" { c("bad") } else { c("text") }).child(trs(&label)))
                     .children((!from_title.is_empty()).then(|| div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(from_title)))
-                    .children((!meta.is_empty()).then(|| div().flex_shrink_0().px_1().border_1().border_color(c("line")).bg(c("raise")).font(art::mono_font()).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(meta)));
+                    .children((!meta.is_empty()).then(|| flex_label().px_1().border_1().border_color(c("line")).bg(c("raise")).font(art::mono_font()).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(meta)));
                 if !from.is_empty() {
                     let target = format!("backplane://thread/{from}");
                     left = left.cursor_pointer().hover(|s| s.opacity(0.85)).on_click(cx.listener(move |this, _, _, cx| { this.go("link-open", target.clone(), cx); }));
@@ -886,11 +906,11 @@ impl Backplane {
                 };
                 // a long or many-line row drawn on one line: all of it under the pointer
                 let tip = (!whole && e["blocks"].as_array().map_or(!e["blocks"].is_string(), Vec::is_empty) && act_cut(text)).then(|| text.chars().take(2000).collect::<String>());
-                div().id(SharedString::from(format!("e-{id}"))).w_full().flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(div().flex_shrink_0().text_color(c("faint")).child(crate::i18n::trs(&string(e, "label")))).child(body)
+                div().id(SharedString::from(format!("e-{id}"))).w_full().flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(div().min_w_0().max_w(relative(0.4)).text_color(c("faint")).child(crate::i18n::trs(&string(e, "label")))).child(body)
                     .when_some(tip, |d, t| d.tooltip(crate::keys::tip_raw(&t, "", light))).into_any_element()
             }
             // a call whose summary is only its name (WebSearch, TaskUpdate...): its name alone, so an open fold shows as many rows as it counts
-            _ if !string(e, "label").is_empty() => div().id(SharedString::from(format!("e-{id}"))).flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(string(e, "label")).into_any_element(),
+            _ if !string(e, "label").is_empty() => div().id(SharedString::from(format!("e-{id}"))).flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(flex_label().child(string(e, "label"))).into_any_element(),
             _ => div().into_any_element(),
         };
         // the message the find bar (or Find across threads) is on: a band in the accent beside it
@@ -1346,9 +1366,9 @@ impl Backplane {
                 if this.read(cx).note_far() { cx.defer(move |cx| this.update(cx, |_, cx| cx.notify())); }
             } }, |_, _, _, _| {}).absolute().size_0())
             .when(!no_rows && self.screens.paging_error.is_some(), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
-                .child(div().id("older-retry").flex().items_center().gap_2().px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
+                .child(div().id("older-retry").min_w_0().flex().items_center().gap_2().px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
                     .text_size(crate::scale::tpx(11.)).text_color(c("dim"))
-                    .child(trs("Could not load earlier messages"))
+                    .child(flex_label().child(trs("Could not load earlier messages")))
                     .child(div().id("older-retry-btn").px_2().py_0p5().border_1().border_color(c("line")).bg(c("panel")).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("raise")))
                         .child(trs("Retry"))
                         .on_click(cx.listener(|this, _, _, cx| this.retry_older(cx)))))))
@@ -2094,8 +2114,8 @@ impl Render for Backplane {
                         // the viewer out in its own window: Focus viewer and Dock back over the thread's top right, taking no room from the top bar (screens/detach.rs)
                         .children(viewer_pill.map(|p| div().absolute().top(px(8.)).right(px(12.)).child(p)))))
                     // (in the composer's column: their left edge is the box's)
-                    .when(!self.error.is_empty() && (!loading || self.error != crate::hub::disconnected_text()), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().flex().flex_wrap().items_center().gap_2()
-                        .child(div().text_color(c("bad")).child(crate::i18n::trs(&self.error)))
+                    .when(!self.error.is_empty() && (!loading || self.error != crate::hub::disconnected_text()), |d| d.child(div().flex().justify_center().child(error_banner()
+                        .child(flex_label().text_color(c("bad")).child(crate::i18n::trs(&self.error)))
                         .children(crate::screens::provider_notice::error_action(cx, light, &self.error)))))
                     .when(!self.note.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::trs(&self.note)))))
                     .child(div().flex_shrink_0().relative().child(art::probe("composer")).children(crate::perf::mark("composer")).border_t_1().border_color(c("rule")).flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_3().flex().flex_col().gap_2()
@@ -2122,7 +2142,7 @@ impl Render for Backplane {
                         .children(if self.project_page.is_some() { None } else { crate::screens::badge::runs_text(&thread["mark"]).map(|r| div().id("runs-on").flex().items_center().gap(px(3.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(ic(light, "link", 11., "dim")).child(r)) })
                         // a project's page: what the hub said when it would not do what the page asked (a New thread refused), one line by the box
                         .children((self.project_page.is_some() && !self.screens.projects.refused.is_empty()).then(|| div().id("page-error").flex().flex_wrap().items_center().gap_2()
-                            .child(div().text_size(crate::scale::tpx(11.)).text_color(c("bad")).child(crate::i18n::trs(&self.screens.projects.refused)))
+                            .child(flex_label().text_size(crate::scale::tpx(11.)).text_color(c("bad")).child(crate::i18n::trs(&self.screens.projects.refused)))
                             .children(crate::screens::provider_notice::error_action(cx, light, &self.screens.projects.refused))))
                         // text a page's Send could not deliver while the box held new text: offered back, never merged (Restore puts it in the box, what was there is kept to restore)
                         .children(self.screens.projects.restore.clone().map(|t| { let preview: String = t.chars().take(60).collect();
@@ -3442,6 +3462,121 @@ mod home_tests {
                 r.content_size.height,
                 m["scroll-end"].bounds.bottom(),
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod text_bounds {
+    //! Exercise the production Div styles in GPUI's Taffy engine, including intrinsic passes.
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn node(name: &str, mut el: impl Styled, children: Vec<TestLayoutNode>) -> TestLayoutNode {
+        let mut style = Style::default();
+        style.refine(el.style());
+        TestLayoutNode::Container { tag: Some(name.into()), style, children }
+    }
+
+    // Like TextLayout, report the entire line for intrinsic sizes and wrap only at a
+    // definite width. Fixed advances keep these tests independent of platform fonts.
+    fn text(name: &str, value: &str) -> TestLayoutNode {
+        let chars = value.chars().count() as f32;
+        TestLayoutNode::Leaf {
+            tag: Some(name.into()), style: Style::default(),
+            measure: Box::new(move |known, available| {
+                let width = known.width.or(match available.width {
+                    AvailableSpace::Definite(w) => Some(w),
+                    _ => None,
+                });
+                let columns = width.map_or(chars, |w| (f32::from(w) / 7.).floor().max(1.));
+                size(width.unwrap_or(px(chars * 7.)).min(px(chars * 7.)), px((chars / columns).ceil() * 18.))
+            }),
+        }
+    }
+
+    fn check(root: TestLayoutNode, width: f32, parent: &str, children: &[&str], wrapped: &str) {
+        let (_, layout) = compute_test_layout(root, size(px(width).into(), AvailableSpace::MinContent), px(16.));
+        let b = layout[parent].bounds;
+        assert!(b.left() >= px(0.) && b.right() <= px(width), "{parent} at {width}: {b:?}");
+        for name in children {
+            let t = layout[*name].bounds;
+            assert!(t.left() >= b.left() && t.right() <= b.right() && t.top() >= b.top() && t.bottom() <= b.bottom(),
+                "{name} at {width}: {t:?} outside {parent} {b:?}");
+        }
+        assert!(layout[wrapped].bounds.size.height > px(18.), "{wrapped} did not wrap at {width}");
+    }
+
+    const FAILURE: &str = "Not sent: No AI provider connected yet. Open Settings → Accounts to connect Claude, Codex, Antigravity, or another provider.";
+
+    #[test]
+    fn failed_send_stays_inside_the_bubble() {
+        for width in [899., 360., 220.] {
+            for reason in [FAILURE, &"x".repeat(400)] {
+                for message in ["aaa", &"long message ".repeat(20)] {
+                    let wide = crate::screens::timeline::bubble_full_width(message, &Value::Null);
+                    let actions = node("tools", message_actions(), ["Copy", "Retry", "Edit", "Dismiss"].into_iter()
+                        .map(|label| node(label, div().px_2(), vec![text(&format!("{label}-text"), label)])).collect());
+                    let footer = node("footer", bubble_footer().gap_3(), vec![actions,
+                        node("status", flex_label(), vec![text("reason", reason)])]);
+                    let bubble = node("bubble", bubble_frame(wide), vec![
+                        node("body", div(), vec![text("message", message)]),
+                        if wide { node("spacing", div().mt_1(), vec![footer]) } else { footer },
+                    ]);
+                    let row = div().w_full().py_2();
+                    let bubble = if wide { bubble } else { node("column", snug_bubble_column(), vec![bubble]) };
+                    check(node("row", row, vec![bubble]), width, "bubble",
+                        &["reason", "status", "message", "footer", "tools", "Copy-text", "Retry-text", "Edit-text", "Dismiss-text"], "reason");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_messages_fit_their_content_and_long_attachment_names_wrap() {
+        for width in [899., 220.] {
+            for file in ["notes.txt", &"file".repeat(80)] {
+                let chip = node("chip", flex_label().px_2().py_1().border_1(), vec![text("filename", file)]);
+                let files = node("files", div().flex().flex_wrap().gap_1(), vec![chip]);
+                let frame = node("bubble", bubble_frame(false), vec![files]);
+                let column = node("column", snug_bubble_column(), vec![frame]);
+                let root = node("row", div().w_full(), vec![column]);
+                let (_, layout) = compute_test_layout(root, size(px(width).into(), AvailableSpace::MinContent), px(16.));
+                let bubble = layout["bubble"].bounds;
+                let name = layout["filename"].bounds;
+                assert_eq!(bubble.right(), px(width));
+                assert!(bubble.left() >= px(0.) && name.left() > bubble.left() && name.right() < bubble.right());
+                if file == "notes.txt" {
+                    assert!(bubble.size.width < px(150.));
+                } else {
+                    assert!(name.size.height > px(18.) && name.bottom() < bubble.bottom());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn composer_banner_wraps_with_an_action() {
+        for width in [360., 220.] {
+            let banner = error_banner();
+            check(node("banner", banner, vec![
+                node("error", flex_label(), vec![text("reason", FAILURE)]),
+                node("button", div().px_2().border_1(), vec![text("action", "Accounts")]),
+            ]), width, "banner", &["reason", "action"], "reason");
+        }
+    }
+
+    #[test]
+    fn card_title_wraps_beside_an_icon() {
+        for width in [220., 320., 640.] {
+            let title = node("title", flex_label(), vec![text("label", &"provider".repeat(50))]);
+            let icon = node("icon", div().flex_none().size(px(14.)), vec![]);
+            let head = node("head", div().flex().items_center().gap_2(), vec![icon, title]);
+            let body = node("body", div().flex_1().min_w_0().px_3().py_2().flex().flex_col().gap_1(), vec![
+                head, node("description", div(), vec![text("detail", FAILURE)]),
+            ]);
+            check(node("card", div().w_full().flex().border_1(), vec![body]),
+                width, "card", &["label", "detail", "icon"], "label");
         }
     }
 }

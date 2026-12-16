@@ -139,15 +139,15 @@ pub fn press(this: &mut Backplane, b: &settings::Btn, cx: &mut Context<Backplane
 
 fn action_btn(cx: &mut Context<Backplane>, light: bool, id: impl Into<SharedString>, label: String, action: String, value: String, primary: bool, full_width: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let mut d = div().id(id.into()).h(crate::scale::tpx(36.)).px_4().flex().items_center().justify_center()
-        .text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
-    if full_width { d = d.w_full(); }
+    let d = div().id(id.into()).min_h(crate::scale::tpx(36.)).px_4().flex().items_center().justify_center()
+        .text_size(crate::scale::tpx(13.)).cursor_pointer().text_center();
+    let d = if full_width { d.w_full() } else { d.min_w_0() };
     let d = if primary {
         d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9))
     } else {
         d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).font_weight(FontWeight::MEDIUM).hover(|s| s.bg(c("line")))
     };
-    d.child(label).on_click(cx.listener(move |this, _, _, cx| {
+    d.child(crate::ui::flex_label().child(label)).on_click(cx.listener(move |this, _, _, cx| {
         settings::flush_fields(this);
         this.error.clear();
         if action == "open-url" {
@@ -285,9 +285,9 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             let chosen = card["chosen"] == true;
             let icon_name = if cicon == "cloud" { "cloud" } else { "laptop" };
             let mut top = div().flex().items_center().justify_between().gap_2()
-                .child(div().flex().items_center().gap_2()
+                .child(div().min_w_0().flex().items_center().gap_2()
                     .child(crate::art::icon(icon_name, 18., c("accent")))
-                    .child(div().text_size(crate::scale::tpx(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&ctitle))));
+                    .child(crate::ui::flex_label().text_size(crate::scale::tpx(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&ctitle))));
             if chosen { top = top.child(div().text_size(crate::scale::tpx(11.)).text_color(c("ok")).child(trs("Chosen"))); }
             let cta_label = match cid.as_str() {
                 "enterprise" => t("onboard.choice.enterprise.cta"),
@@ -430,8 +430,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         let counter = string(tour, "counter");
         if !counter.is_empty() { head = head.child(div().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs(&counter))); }
         let refresh_act = string(tour, "refresh_action");
-        let mut title_row = div().flex().items_center().justify_between().gap_2().w_full()
-            .child(div().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(trs(&string(tour, "title"))));
+        let mut title_row = div().flex().flex_wrap().items_center().justify_between().gap_2().w_full()
+            .child(crate::ui::flex_label().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(trs(&string(tour, "title"))));
         if !refresh_act.is_empty() {
             title_row = title_row.child(action_btn(cx, light, "setup-header-refresh", trs("Refresh"), refresh_act, String::new(), false, false));
         }
@@ -442,7 +442,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         }
         let pricing = string(&tour["org_configured"], "pricing_line");
         if on == "start" && !pricing.is_empty() {
-            head = head.child(div().pt_1().flex().child(div().px_2().py(px(2.)).bg(c("panel")).border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&pricing))));
+            head = head.child(div().pt_1().flex().child(crate::ui::flex_label().px_2().py(px(2.)).bg(c("panel")).border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&pricing))));
         }
         body = body.child(head);
         let raw_rows = tour["rows"].as_array();
@@ -461,7 +461,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                 for (si, prompt) in starters.iter().enumerate() {
                     let p_val = prompt.clone();
                     chips = chips.child(
-                        div().id(SharedString::from(format!("setup-starter-{si}")))
+                        crate::ui::flex_label().id(SharedString::from(format!("setup-starter-{si}")))
                             .px_3().py(px(5.)).bg(c("panel")).border_1().border_color(c("line"))
                             .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
                             .hover(|s| s.bg(c("raise")).border_color(c("accent")).text_color(c("text")))
@@ -491,7 +491,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             for (gi, g) in guide.iter().enumerate() {
                 cards_row = cards_row.child(
                     div().id(SharedString::from(format!("setup-guide-{gi}")))
-                        .w(px(card_w)).p_3().bg(c("panel")).border_1().border_color(c("line"))
+                        .w(px(card_w)).max_w_full().min_w_0().p_3().bg(c("panel")).border_1().border_color(c("line"))
                         .flex().flex_col().gap_1()
                         .child(div().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&string(g, "title"))))
                         .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).line_height(crate::scale::tpx(17.)).child(trs(&string(g, "desc")))),
@@ -573,7 +573,7 @@ pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool
         for (i, prompt) in thread_starters(is_bot).iter().enumerate() {
             let p_str = (*prompt).to_string();
             chips = chips.child(
-                div().id(SharedString::from(format!("empty-starter-{i}")))
+                crate::ui::flex_label().id(SharedString::from(format!("empty-starter-{i}")))
                     .px_3().py(px(6.)).bg(c("panel")).border_1().border_color(c("line"))
                     .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
                     .hover(|s| s.bg(c("raise")).border_color(c("accent")).text_color(c("text")))
