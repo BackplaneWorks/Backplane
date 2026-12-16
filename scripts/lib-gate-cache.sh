@@ -13,7 +13,7 @@ gate_compiler() (
 )
 gate_keys() {
   local head compiler k outside path
-  local -a extra=() common=(scripts/dev-build.sh scripts/land-gate.sh scripts/lib-gate-cache.sh
+  local -a extra=() hub_extra=(native/gpui/{Cargo.toml,build.rs,src/install.rs}) common=(scripts/dev-build.sh scripts/land-gate.sh scripts/lib-gate-cache.sh
     scripts/hub-outside-files.py scripts/gate-skip.txt scripts/cargo-q scripts/lib-buildslot.sh
     scripts/sccache-tmp scripts/lib-boat.sh .cargo rust-toolchain rust-toolchain.toml)
   head=$(gate_clean_head) || return 1
@@ -25,12 +25,14 @@ gate_keys() {
   # even though a change elsewhere in the hub cannot affect window tests.
   outside=$(python3 -I "$ROOT/scripts/hub-outside-files.py" --crate native/gpui "$ROOT") || return 1
   while IFS= read -r path; do [ -z "$path" ] || extra+=(":(literal)$path"); done <<< "$outside"
+  outside=$(python3 -I "$ROOT/scripts/hub-outside-files.py" --crate native/host "$ROOT") || return 1
+  while IFS= read -r path; do [ -z "$path" ] || hub_extra+=(":(literal)$path"); done <<< "$outside"
   gate_hash() (
     set -o pipefail
     { printf '%s\n' "$k $compiler ${PROFILE:-fast}"
       git -C "$ROOT" ls-files -sz -- "${common[@]}" "$@" || exit 1
       if [ "$k" = hub ]; then
-        git -C "$ROOT" ls-files -sz -- native/gpui/{Cargo.toml,build.rs,src/install.rs}
+        git -C "$ROOT" ls-files -sz -- "${hub_extra[@]}"
       fi
     } | sha256sum | cut -d' ' -f1
   )
@@ -38,7 +40,7 @@ gate_keys() {
   # workflows, and the window's manifest, resource builder and installer.
   for k in hub window voice guard; do
     case $k in
-      hub) KEY[$k]=$(gate_hash . ':(exclude)mobile' ':(exclude)order' ':(exclude)native/voice' ':(exclude)native/gpui') || return 1;;
+      hub) KEY[$k]=$(gate_hash . ':(exclude,glob)docs/*.md' ':(exclude)mobile' ':(exclude)order' ':(exclude)native/voice' ':(exclude)native/gpui') || return 1;;
       window) KEY[$k]=$(gate_hash native/gpui native/host/Cargo.toml "${extra[@]}") || return 1;;
       voice) KEY[$k]=$(gate_hash native/voice) || return 1;;
       guard) KEY[$k]=$(gate_hash native/guard native/host/src/update native/host/src/scopeprobe.rs native/host/vendor/ed25519-compact native/winres.rs assets/icon/backplane.ico) || return 1;;
@@ -48,7 +50,9 @@ gate_keys() {
 }
 gok_get() {
   local f=$GOK/$1.d/$2
-  [ -n "$2" ] && [ -f "$f" ] && [ "$(head -1 "$f")" = "$2" ] && cat "$f"
+  [ -n "$2" ] && [ -s "$f" ] && [ "$(head -1 "$f")" = "$2" ] || return 1
+  [ "$1" = smoke ] || grep -Eq "^gate: $1 tests [1-9][0-9]* passed, 0 failed," "$f" || return 1
+  cat "$f"
 }
 gok_put() {
   local d=$GOK/$1.d

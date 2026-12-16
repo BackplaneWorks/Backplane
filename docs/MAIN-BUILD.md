@@ -21,11 +21,15 @@ From your own worktree: `scripts/land.sh`. It fetches, rebases onto `origin/main
 
 ## Where the time goes, and what is skipped
 
-Every phase logs `time: PHASE Ns` in `~/.backplane-gpui-dev/main-build.log`. A full gate is about: compile tests 10 s, run tests 75 s (the hub's suite; one test, the restart storm, runs 48 s alone and is the tail, and fails when it shares the machine with the other suites, so it stays where it is), builds 15 s (guard, hub, voice and window side by side), smoke start 17-30 s (fixed waits).
+The builder logs phase times in `~/.backplane-gpui-dev/main-build.log`. Cargo builds the window alongside the hub and helpers when memory permits. Their Cargo times overlap. The bar estimates remaining time from the last successful run with the same set of test suites outstanding, including staging and smoke time.
 
 Each test binary gets 600 seconds by default, including a fresh deadline for an isolated retry. Set `BP_GATE_TEST_SECS` to a positive whole number of seconds to change it. The timer starts after compilation. On timeout the gate sends TERM to the test process group, escalates to KILL after 10 seconds if needed, and records the binary in `$GPUI_DEV_DIR/.last-failure.log`. A timed-out run fails the gate even if individual tests printed failures eligible for retry.
 
-A suite is not run again when its inputs are byte-identical to the last run that passed: the key is git's index of its files (the hub's: everything but `native/gpui`, `native/voice`, `mobile/`, `order/` and the top-level `docs/*.md`; the window's: everything but the other crates and the same three; the voice's: `native/voice`), the compiler and `dev-build.sh`. The log says `skip: hub tests: inputs identical (KEY) to the run that passed at COMMIT`. The smoke start is skipped the same way when the hub's and the guard's inputs are those of the last passing smoke start. Keys are kept in `$GPUI_DEV_DIR/.gate-ok/` and written only after a pass. `GATE_FULL=1` runs everything. The hub is always rebuilt (it names its commit).
+The merge gate always runs its selected checks. After all of them pass, `land-gate.sh` records the Linux suites it actually ran. An older Boat worker tries the caller’s stable Rust version for that job only. A compiler or Cargo mismatch prevents reuse. The main builder recomputes each key after the merge. A different commit ID with unchanged inputs can reuse the result. A changed shared module invalidates both consumers. Missing records, local edits, custom compiler flags and dependency scan failures fall back to running tests. Use `GATE_FULL=1` for a full rerun.
+
+`scripts/lib-gate-cache.sh` hashes tracked inputs, build scripts and toolchain versions. The window key includes external modules and assets from `hub-outside-files.py`. The hub includes the embedded web bundle, freshness checks, external modules and the window files read by its resource tests. Successful runs are stored under `BP_GATE_OK` (default `~/.backplane-gpui-dev/.gate-ok`). The log identifies the passing commit and suite counts.
+
+The hub still embeds the actual commit for the guard’s update check. Test executables omit that volatile tag. The window profiler reads the staged `COMMIT` beside its executable so Cargo can reuse an unchanged window. Only a previous successful smoke run on matching hub, guard and profiling inputs can satisfy the smoke check. A build returned from Boat always runs smoke locally.
 
 ## The bar
 

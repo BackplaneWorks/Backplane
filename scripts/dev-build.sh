@@ -3,7 +3,7 @@
 #   scripts/dev-build.sh [--no-cut] [--gate]    release builds of native/host (backplane-hub), native/voice (backplane-voice) and native/gpui (backplane-gpui), then dev-cut.sh
 #   --gate   run the tests of all three crates first (minus scripts/gate-skip.txt); a red test stops the build and nothing is published
 # Whatever the flags, a build whose hub cannot start on a real-shaped home is not published (scripts/smoke-start.sh; SKIP_SMOKE=1 only when that script itself is what is broken).
-# The strip's bar is time against the last build's time ($DEV/.build-secs, one per mode; a first build guesses 150 s): an incremental build compiles one crate, a full one
+# The strip estimates time from the last successful build with the same test suites outstanding: an incremental build compiles one crate, a full one
 # hundreds, so counting crates says nothing. The bar stops at 95% until the build is done.
 # When every local build slot is taken this queues locally, and runs the tests and builds on a Boat box only after a long wait (BQ_OFFLOAD_AFTER, default 420 s) or with free memory under BQ_LOW_GB (8) (scripts/lib-boat.sh; BP_NO_BOAT=1 forces local) and copies the programs
 # back to the paths a local run writes, after a sha256 check; the stage, the smoke start (always, SKIP_SMOKE is ignored for a box's build) and the publish happen here as ever.
@@ -38,20 +38,21 @@ mkdir -p "$DEV"
 # No build lives that long, and each of these is rewritten while its build runs (Nov 16: 535 stages had piled up, 130 GB).
 find "$DEV" -maxdepth 1 -mindepth 1 \( -name '.stage.????' -o -name '.bl.????' -o -name '.pull.????' -o -name '.phase.????' -o -name '.haiku.????' -o -name '.buildlog.????' -o -name '.t.????' \) -mmin +360 \
   -exec rm -rf -- {} + 2>/dev/null
-est=$(cat "$SECS" 2>/dev/null || echo 150); start=$(date +%s); PH=$(mktemp "$DEV/.phase.XXXX"); echo "hub" > "$PH"; LOG=$(mktemp "$DEV/.buildlog.XXXX")
+start=$(date +%s); PH=$(mktemp "$DEV/.phase.XXXX"); echo "hub" > "$PH"; LOG=$(mktemp "$DEV/.buildlog.XXXX")
 status() { printf '{"phase":"%s","text":"%s","done":%s,"total":%s}\n' "$1" "$2" "${3:-0}" "${4:-0}" > "$ST.$$" && mv -f "$ST.$$" "$ST"; }
 # every 2 s: the phase, the seconds, the bar; it is also what keeps the file fresh while one crate compiles for a minute
 # the phase: the one being built here, or, on a Boat box, the last one its build said (lines "bp-phase: NAME" in the log)
 phase() { if [ -n "$BX" ]; then local p; p=$(tail -c 30000 "$LOG" 2>/dev/null | sed -n 's/^bp-phase: //p' | tail -1); cat "$PH" > /dev/null; echo "${p:-$(cat "$PH" 2>/dev/null)}"; else cat "$PH" 2>/dev/null; fi; }
 ticker() { while :; do e=$(( $(date +%s) - start )); d=$e; [ "$d" -gt $((est*95/100)) ] && d=$((est*95/100)); left=$((est-e)); [ "$left" -lt 0 ] && left=0
   [ -n "${BP_REMOTE_CORE:-}" ] && { p=$(cat "$PH" 2>/dev/null); [ "$p" = "${lastp:-}" ] || { echo "bp-phase: $p" >&2; lastp=$p; }; }   # on a Boat box: the phase goes to the caller on stderr
-  status building "Building $(phase): ${e}s, about ${left}s to go" "$d" "$est"; sleep 2; done; }
+  eta=; [ "$left" -gt 0 ] && eta=", about ${left}s to go"
+  status building "Building $(phase): ${e}s$eta" "$d" "$est"; sleep 2; done; }
 # per-phase seconds, one line each in the build log ("time: compiling tests 41s"), so a slow build says where it went; a phase skipped because its inputs are the last good build's says so ("skip: ...")
 TP=$(date +%s.%N); TN=; mark() { local n; n=$(date +%s.%N); [ -z "$TN" ] || printf 'time: %s %.0fs\n' "$TN" "$(awk -v a="$n" -v b="$TP" 'BEGIN{print a-b}')"; TP=$n; TN=$1; [ -z "$1" ] || echo "$1" > "$PH"; }
-ticker & TK=$!
+TK=
 # a haiku on what this build adds (commits since MAIN_PREV, the tip built before), made by Haiku while the build runs; a miss costs nothing
 HK=$(mktemp "$DEV/.haiku.XXXX"); HKP=
-if [ -n "${MAIN_PREV:-}" ]; then "$HERE/build-haiku.sh" "$ROOT" "$MAIN_PREV" "$(git -C "$ROOT" rev-parse HEAD)" > "$HK" 2>/dev/null & HKP=$!; fi
+if [ -n "${MAIN_PREV:-}" ]; then timeout -k 2 30 "$HERE/build-haiku.sh" "$ROOT" "$MAIN_PREV" "$(git -C "$ROOT" rev-parse HEAD)" > "$HK" 2>/dev/null & HKP=$!; fi
 cleanup() { kill $TK $HKP $(jobs -p) 2>/dev/null; [ -z "${BL:-}" ] || rm -rf "$BL"; rm -f "$ST" "$ST.$$" "$PH" "$HK"; [ -n "${D:-}" ] && rm -rf "$D"; [ -n "${BOXID:-}" ] && bo_finish "$BX" "$BOXID" "$BJOB"; rm -f "$LOG"
   for t in "${tds[@]}"; do [ -e "$t/.bpt-failed" ] || bpt_rm "$t"; done; }  # test temp dirs (below): a passing, interrupted or killed run leaves none; a failed one's stays
 tds=()
@@ -94,6 +95,7 @@ winstep() {
     cp "$LOG" "$DEV/.cef-build.log" 2>/dev/null; echo "warning: the window did not build with $FEATURES (see $DEV/.cef-build.log): building it without${DEVF:+ cef}" >&2; FEATURES=$DEVF; FAILED_CEF=1
   fi
   if [ -z "$FEATURES" ] || [ -n "${FAILED_CEF:-}" ]; then CG "$ROOT/native/gpui" "$GT" build --profile "$PROFILE" $OFFLINE -j "$J" ${DEVF:+--features "$DEVF"} > "$LOG" 2>&1 || fail window; fi
+  grep 'Finished .* profile' "$LOG" | tail -1 | sed 's/^ */build: window /'
 }
 # `backplane`, the guard (native/guard): a small crate of its own, built first
 guardstep() { mark "guard"; CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$J" > "$LOG" 2>&1 || fail guard; }
@@ -108,6 +110,7 @@ buildall() {
     ( CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-voice > "$BL/voice" 2>&1 ) & bp+=($!); bn+=(voice)
     ( CG "$ROOT/native/host" "$HT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-hub "${HOSTF[@]}" > "$BL/hub" 2>&1 ) & bp+=($!); bn+=(hub)
     for i in "${!bp[@]}"; do wait "${bp[$i]}" || { cp "$BL/${bn[$i]}" "$LOG"; rm -rf "$BL"; fail "${bn[$i]}"; }; done
+    grep 'Finished .* profile' "$BL/hub" | tail -1 | sed 's/^ */build: hub /'
     rm -rf "$BL"; winstep
   else
     ( CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$jp" > "$BL/guard" 2>&1 ) & bp+=($!); bn+=(guard)
@@ -115,6 +118,7 @@ buildall() {
     ( CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-voice > "$BL/voice" 2>&1 ) & bp+=($!); bn+=(voice)
     local saved_j=$J; J=$jp; winstep; J=$saved_j; mark "waiting for hub and helpers"
     for i in "${!bp[@]}"; do wait "${bp[$i]}" || { cp "$BL/${bn[$i]}" "$LOG"; rm -rf "$BL"; fail "${bn[$i]}"; }; done
+    grep 'Finished .* profile' "$BL/hub" | tail -1 | sed 's/^ */build: hub /'
     rm -rf "$BL"
   fi; }
 # On a Boat box (every local slot taken, lib-boat.sh): this same script runs there with BP_REMOTE_CORE=1 (the tests and the four builds, no stage, no publish), its output
@@ -153,6 +157,16 @@ if [ "$GATE" = 1 ]; then
     if [ -n "${KEY[$k]:-}" ] && [ -z "${GATE_FULL:-}" ] && r=$(gok_get "$k" "${KEY[$k]}"); then SKIP[$k]=1
       echo "skip: $k tests: inputs identical (${KEY[$k]}) to the run that passed at $(printf '%s\n' "$r" | sed -n 2p); $(printf '%s\n' "$r" | sed -n 3p)"; fi; done
 fi
+# A green merge gate normally leaves no tests to run. Do not price it
+# like the last full gate, or use a cache hit to predict a full rerun.
+guess=150
+if [ "$GATE" = 1 ]; then
+  SECS+=".${SKIP[hub]}${SKIP[window]}${SKIP[voice]}${SKIP[guard]}"
+  if [ "${SKIP[hub]}" = 1 ]; then guess=90; fi
+fi
+est=$(cat "$SECS" 2>/dev/null)
+[[ "$est" =~ ^[1-9][0-9]*$ ]] || est=$guess
+ticker & TK=$!
 if [ -n "$BX" ]; then boat_core
 elif [ "$GATE" = 1 ]; then
   mark "compiling tests"; LH=$(mktemp "$DEV/.t.XXXX"); LW=$(mktemp "$DEV/.t.XXXX"); LV=$(mktemp "$DEV/.t.XXXX"); LG=$(mktemp "$DEV/.t.XXXX"); ph=; pw=; pv=; pg=
@@ -245,7 +259,7 @@ if [ -n "${BP_REMOTE_CORE:-}" ]; then   # on a Boat box: the programs and their 
     for f in "$GT/$PROFILE/locales/"*.pak; do fl+=("${f#$T/}"); done; fi
   printf '%s\n' "${fl[@]}" > "$BP_JOB/artifacts"; sha256sum "${fl[@]}" > "$BP_JOB/sha256"; exit 0
 fi
-mark ""; kill $TK 2>/dev/null; echo $(( $(date +%s) - start )) > "$SECS"; rm -f "$DEV/.last-failure" "$DEV/.last-failure.log"
+mark ""; rm -f "$DEV/.last-failure" "$DEV/.last-failure.log"
 D=$(mktemp -d "$DEV/.stage.XXXX"); mark "stage"
 cp "$HT/$PROFILE/backplane-hub" "$GT/$PROFILE/backplane-gpui" "$VT/$PROFILE/backplane-voice" "$UT/$PROFILE/backplane" "$D/"
 cp "$ROOT/native/voice/vad/silero_vad.onnx" "$D/"   # dictation's VAD beside the helper, as in a release: local-install takes it (no download) when it matches its pin
@@ -294,12 +308,18 @@ if [ -z "${SKIP_SMOKE:-}" ] || [ -n "$BX" ]; then   # (a build made on a Boat bo
   SK=; [ -n "${KEY[hub]:-}" ] && SK="${KEY[guard]}-${KEY[hub]}-${DEVF:-default}"
   if [ -n "$SK" ] && [ -z "${GATE_FULL:-}" ] && [ -z "$BX" ] && r=$(gok_get smoke "$SK"); then echo "skip: smoke start: hub and guard inputs identical ($SK) to the smoke start that passed at $(printf '%s\n' "$r" | sed -n 2p)"
   else
-  mark "smoke start"; status building "Smoke start of $(cat "$D/COMMIT")" "$est" "$est"
+  mark "smoke start"
   SMOKE_DIR="$DEV" "$HERE/smoke-start.sh" "$D" "$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)" > "$LOG" 2>&1 || fail "smoke start"
   [ -z "$SK" ] || [ "$(gate_clean_head)" != "$GATE_HEAD" ] || gok_put smoke "$SK" "$(git -C "$ROOT" rev-parse --short HEAD)" ""
   fi
 fi
 # --no-cut (land.sh's and e2e-linux.sh's gate): nothing reads the stage afterwards, so the EXIT trap removes it (it was kept, one 243 MB folder per land, and 535 piled up by Nov 16); KEEP_STAGE=1 keeps it
-[ "$CUT" = 0 ] && { mark ""; echo "time: total $(( $(date +%s) - start ))s"; if [ -n "${KEEP_STAGE:-}" ]; then echo "built in $D"; D=; fi; exit 0; }
+finish_time() {
+  local elapsed=$(( $(date +%s) - start ))
+  echo "time: total ${elapsed}s"
+  [ "$elapsed" -lt 1 ] || echo "$elapsed" > "$SECS"
+}
+kill "$TK" 2>/dev/null; wait "$TK" 2>/dev/null; TK=
+[ "$CUT" = 0 ] && { mark ""; finish_time; if [ -n "${KEEP_STAGE:-}" ]; then echo "built in $D"; D=; fi; exit 0; }
 status ready "Build $(cat "$D/COMMIT") ready: publishing" "$est" "$est"; mark "publish"
-"$HERE/dev-cut.sh" "$D" 9>&-; rc=$?; mark ""; echo "time: total $(( $(date +%s) - start ))s"; exit $rc
+"$HERE/dev-cut.sh" "$D" 9>&-; rc=$?; mark ""; [ "$rc" != 0 ] || finish_time; exit $rc

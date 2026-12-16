@@ -22,11 +22,11 @@ use std::{cell::RefCell, sync::Mutex, time::{Duration, Instant}};
 fn profile_commit() -> &'static str {
     static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TAG.get_or_init(|| {
-        if let Some(tag) = option_env!("BACKPLANE_COMMIT").filter(|s| !s.is_empty()) {
+        if let Some(tag) = option_env!("BACKPLANE_COMMIT").filter(|s| !s.is_empty()) { // i18n-ok: build environment variable
             return tag.to_owned();
         }
         std::env::current_exe().ok()
-            .and_then(|exe| std::fs::read_to_string(exe.with_file_name("COMMIT")).ok())
+            .and_then(|exe| std::fs::read_to_string(exe.with_file_name("COMMIT")).ok()) // i18n-ok: build metadata file
             .map(|text| text.trim().to_owned())
             .filter(|s| (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()))
             .unwrap_or_else(|| "unknown".into())
