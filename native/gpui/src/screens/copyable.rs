@@ -79,9 +79,9 @@ fn button_impl(light: bool, id: impl Into<SharedString>, text: impl Into<SharedS
     let done = just_copied(&id);
     let focus = focus_of(&id, cx);
     let (i1, t1, i2, t2) = (id.clone(), text.clone(), id.clone(), text.clone());
-    let probe = { let name = format!("copy:{id}"); canvas(|_, _, _| (), move |b, _, w, _| { if art::rects_on() { art::report(&name, b, w.scale_factor()) } }).absolute().size_full() };
+    let probe = { let name = format!("copy:{id}"); canvas(|_, _, _| (), move |b, _, w, _| { if art::rects_on() { art::report(&name, b, w.scale_factor()) } }).absolute().top_0().left_0().size_full() };
     let label = if done { crate::i18n::trs("Copied") } else { crate::i18n::trs("Copy") };
-    div().id(SharedString::from(format!("copy-{id}"))).relative().flex().items_center().gap_1().px_1().h(crate::scale::tpx(18.)).flex_shrink_0()
+    div().id(SharedString::from(format!("copy-{id}"))).relative().flex().items_center().gap_1().px_1().h(crate::scale::tpx(18.)).flex_none().min_w_0().max_w_full().whitespace_nowrap()
         .cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c(if done { "ok" } else { "dim" })).hover(|s| s.text_color(c("text")).bg(c("raise")))
         .track_focus(&focus)
         // hidden until the pointer is over what it copies (`value`'s group) or it has the keyboard; shown while its check is
@@ -89,7 +89,7 @@ fn button_impl(light: bool, id: impl Into<SharedString>, text: impl Into<SharedS
         .when(opts.always || done, |d| d.focus(|s| s.border_1().border_color(c("accent"))))
         .when(!opts.word && !inline, |d| d.tooltip(crate::keys::tip(&label, "", light)))
         .child(art::icon(if done { "check" } else { "copy" }, 13., c(if done { "ok" } else { "dim" })))
-        .when(opts.word, |d| d.child(label.clone()))
+        .when(opts.word, |d| d.child(crate::ui::icon_label().child(label.clone())))
         .child(probe)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| { if !inline { window.focus(&focus); } cx.stop_propagation(); })
         .on_click(move |_, window, cx| { cx.stop_propagation(); copy(&i1, &t1, window, cx) })
@@ -102,14 +102,14 @@ pub fn run_button(light: bool, id: impl Into<SharedString>, cmd: impl Into<Share
     let c = |n: &str| theme::color(light, n);
     let focus = focus_of(&SharedString::from(format!("run:{id}")), cx);
     let (a1, c1, a2, c2) = (app.clone(), cmd.clone(), app, cmd.clone());
-    let probe = { let name = format!("run:{id}"); canvas(|_, _, _| (), move |b, _, w, _| { if art::rects_on() { art::report(&name, b, w.scale_factor()) } }).absolute().size_full() };
+    let probe = { let name = format!("run:{id}"); canvas(|_, _, _| (), move |b, _, w, _| { if art::rects_on() { art::report(&name, b, w.scale_factor()) } }).absolute().top_0().left_0().size_full() };
     let label = crate::i18n::trs("Run in terminal");
-    div().id(SharedString::from(format!("run-{id}"))).relative().flex().items_center().gap_1().px_1().h(crate::scale::tpx(18.)).flex_shrink_0()
+    div().id(SharedString::from(format!("run-{id}"))).relative().flex().items_center().gap_1().px_1().h(crate::scale::tpx(18.)).flex_none().min_w_0().max_w_full().whitespace_nowrap()
         .cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
         .track_focus(&focus).focus(|s| s.border_1().border_color(c("accent")))
         .when(!word, |d| d.tooltip(crate::keys::tip(&label, "", light)))
         .child(art::icon("terminal", 13., c("dim")))
-        .when(word, |d| d.child(label.clone()))
+        .when(word, |d| d.child(crate::ui::icon_label().child(label.clone())))
         .child(probe)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| { cx.stop_propagation(); let _ = a1.update(cx, |this, cx| this.run_in_terminal(&c1, window, cx)); })

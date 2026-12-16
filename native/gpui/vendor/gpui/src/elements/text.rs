@@ -452,7 +452,13 @@ impl TextLayout {
             vec![text_style.to_run(text.len())]
         };
 
-        window.request_measured_layout(Default::default(), {
+        // A truncating text leaf inside a flex label has its own intrinsic
+        // minimum, independent of the label's min-width.
+        let mut style = crate::Style::default();
+        if text_style.text_overflow.is_some() {
+            style.min_size.width = crate::px(0.).into();
+        }
+        window.request_measured_layout(style, {
             let element_state = self.clone();
 
             move |known_dimensions, available_space, window, cx| {
@@ -484,7 +490,7 @@ impl TextLayout {
 
                 if let Some(text_layout) = element_state.0.borrow().as_ref()
                     && text_layout.size.is_some()
-                    && (wrap_width.is_none() || wrap_width == text_layout.wrap_width)
+                    && wrap_width == text_layout.wrap_width
                     && truncate_width == text_layout.truncate_width
                 {
                     return text_layout.size.unwrap();

@@ -618,14 +618,14 @@ fn diff_view(light: bool, d: &Doc, cx: &mut Context<Backplane>) -> AnyElement {
             .child(div().w(px(44.)).flex_none().text_color(c("faint")).px_1().child(if o > 0 { o.to_string() } else { String::new() }))
             .child(div().w(px(44.)).flex_none().text_color(c("faint")).px_1().child(if n > 0 { n.to_string() } else { String::new() }))
             .child(div().w(px(16.)).flex_none().text_color(c(match k { 1 => "ok", 2 => "bad", _ => "faint" })).child(match k { 1 => "+", 2 => "−", _ => " " }))
-            .child(div().flex_1().whitespace_nowrap().child(t.clone())));
+            .child(div().flex_none().whitespace_nowrap().child(t.clone())));
     }
     drop(cache_guard);
     div().size_full().flex().flex_col()
         .child(div().flex().gap_3().px_3().h(px(26.)).items_center().border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.))
             .child(div().text_color(c("ok")).child(format!("+{add}"))).child(div().text_color(c("bad")).child(format!("−{del}")))
-            .child(div().text_color(c("dim")).child(trs("Against the last commit"))))
-        .child(div().id("doc-diff").flex_1().min_h_0().overflow_scroll().child(col))
+            .child(crate::ui::icon_label().text_color(c("dim")).child(trs("Against the last commit"))))
+        .child(div().id("doc-diff").flex_1().min_h_0().flex().items_start().overflow_scroll().child(col.flex_none().min_w_full()))
         .into_any_element()
 }
 

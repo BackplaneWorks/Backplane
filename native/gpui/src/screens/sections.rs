@@ -41,7 +41,7 @@ fn head(this: &Backplane, cx: &mut Context<Backplane>, light: bool, s: &Value, c
         .child(div().flex_shrink_0().flex().items_center()
             .child(div().w(px(10.)).flex().items_center().justify_center().children(fold.then(|| crate::ui::ic(light, if open { "chevron-down" } else { "chevron-right" }, 10., "dim"))))
             .children(Some(string(s, "glyph")).filter(|g| !g.is_empty()).map(|g| div().w(px(super::siderow::GLYPH)).flex().items_center().justify_center().child(crate::art::icon(crate::screens::badge::glyph_name(&g), 11., c(head_token(&id)))))))
-        .child(div().flex_shrink_0().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).child(label))
+        .child(crate::ui::icon_label().font_weight(FontWeight::SEMIBOLD).child(label))
         // what the section says of itself after its count (the hub's `summary`: "Fab in 3d", "2 due", "1 unread"), so a shut one still says when to look
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(summary_color(light, &string(s, "summaryTone"))).child(phrases(&string(s, "summary"))));
     // its one press (the hub's `headAction`: Recent's "Settle 3" puts every project that is ready to settle in Quiet)
@@ -140,11 +140,11 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
         .child(if line { div().w(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(crate::screens::badge::mark_sized(light, p, super::siderow::FOCUS_BADGE)).into_any_element() } else { crate::screens::badge::mark(light, p) })
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::streamer::project_shown(&string(p, "title"))))
         // what it waits on in the world, and when that asks ("Fab", "in 3d"; "due" in the waiting colour once it has)
-        .children(life.wait.as_ref().map(|w| div().flex_shrink_0().flex().items_center().gap(px(5.)).group_hover(proj_group.clone(), |s| s.invisible())
+        .children(life.wait.as_ref().map(|w| div().min_w_0().max_w(relative(0.5)).flex().items_center().gap(px(5.)).group_hover(proj_group.clone(), |s| s.invisible())
             .text_size(crate::scale::tpx(11.))
-            .child(div().text_color(c(super::siderow::WAIT)).child(trs(&w.tag)))
+            .child(crate::ui::icon_label().text_color(c(super::siderow::WAIT)).child(trs(&w.tag)))
             .children((!w.when.is_empty()).then(|| crate::screens::siderow::sep(light)))
-            .children((!w.when.is_empty()).then(|| div().text_color(c(if w.over { super::siderow::WAIT } else { "dim" })).child(trs(&w.when))))))
+            .children((!w.when.is_empty()).then(|| crate::ui::icon_label().text_color(c(if w.over { super::siderow::WAIT } else { "dim" })).child(trs(&w.when))))))
         // how old it is, said only when that says something (the hub's `age`: nothing under a day), on a row with nothing live; a row that waits says when it asks instead
         .children((!life.age.is_empty() && running == 0 && needs_n == 0 && life.wait.as_ref().map_or(true, |w| w.when.is_empty())).then(|| div().flex_shrink_0().group_hover(proj_group.clone(), |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&life.age))))
         .children((!dots.is_empty()).then(|| div().flex().gap_1().items_center().children(dots)))

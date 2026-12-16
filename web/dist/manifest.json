@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 816441,
+  "totalAssetGzipBytes": 816510,
   "styleTokensSha256": "42cabf2dec672dd07bf6bb9a646c129cee8f4e1630cd9c0dfdf28d53b35d7bae",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1083,7 +1083,7 @@
     "web/src/second-machine.ts": "dae5492c3fc0a7f9849eb263d3185f28e26488d2a09bc332781b31cd8109fe00",
     "web/src/settings-model.ts": "584d7742dd6b45d0cfed5cf8d5e99948c1316d9364c8fddb0517270b04f944d1",
     "web/src/settings.ts": "5026aebe280cf5d9c4dd274553ec5e5959e9e4f733f7bd22061f2edbfeacd4a0",
-    "web/src/shell.css": "adaa7e05c39c8633596954ba4f6530987c5e31cdbcfa68b7567d53be745be19d",
+    "web/src/shell.css": "d47ac2f885e3048c5bd3ef1ccfcb060e38f183f90b5ecf3607d069b475261d2b",
     "web/src/sidebar-lifecycle.css": "02495ab2eec14370f5ef827762d8690e9571c1b1ff165b7f7293bb82db4697e1",
     "web/src/sidebar.ts": "eafdde819dd2654a3772f9b35d8ee5191e158517d98102e5fb4beb56e59e625f",
     "web/src/skill-pill-view.ts": "a112d822c1f7df82b4e5d784c8aaf306ec38b66f01d1567275528c42a302f3e6",
@@ -1196,9 +1196,9 @@
       "sha256": "e46682861b39e346fd8fd759905a7580038bf439150ac2a22459c7cd7a1b50df"
     },
     "assets/style.css": {
-      "bytes": 245044,
-      "gzipBytes": 40208,
-      "sha256": "54aaf98b286a6035c2db3a56a4e6a6d54257a1768b3a9701ded5873df1ed1aed"
+      "bytes": 245284,
+      "gzipBytes": 40277,
+      "sha256": "dfbcaae6c4d7fecb641bb1deb58d79db0055c4a48640ee87c4a640a57b10e89b"
     },
     "assets/terminal.js": {
       "bytes": 312719,

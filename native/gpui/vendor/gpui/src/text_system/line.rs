@@ -139,6 +139,21 @@ impl WrappedLine {
             None => self.layout.wrap_width,
         };
 
+        if crate::audit::measuring() && let Some(bounds) = bounds {
+            // WrappedLineLayout::width() caps the result at wrap_width. Use the
+            // very same glyph positions and alignment as paint_line instead.
+            let layout = &self.layout.unwrapped_layout;
+            let mut start = crate::px(0.);
+            let mut y = origin.y;
+            for boundary in self.wrap_boundaries.iter().map(Some).chain([None]) {
+                let end = boundary.map_or(layout.width, |b| layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x);
+                let x = aligned_origin_x(origin, bounds.size.width, start, &align, layout, boundary.as_ref());
+                let row = Bounds::new(point(x, y), crate::size(end - start, line_height));
+                crate::audit::extent(bounds, row, false, Some(&self.text));
+                start = end;
+                y += line_height;
+            }
+        }
         paint_line(
             origin,
             &self.layout.unwrapped_layout,

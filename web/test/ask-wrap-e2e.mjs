@@ -23,7 +23,7 @@ try {
   await page.route("**/*", (r) => {
     const js = modules.get(r.request().url().split("/").pop());
     return r.fulfill(js ? { contentType: "text/javascript", body: js }
-      : { contentType: "text/html", body: '<div id="chat"></div><div id="setup"></div>' });
+      : { contentType: "text/html", body: '<div id="chat"></div><div id="setup"></div><div id="reports"></div>' });
   });
   await page.goto("http://127.0.0.1:39928/");
   await page.addStyleTag({ path: resolve(root, "web/dist/assets/style.css") });
@@ -55,8 +55,31 @@ try {
       { id: "a", kind: "assistant", text: token },
       { id: "q", kind: "ask", ask },
     ], false, null, null);
+    new ChatView(document.querySelector("#reports"), {}).setThread({ id: "r" }, [
+      { id: "report", kind: "assistant", text: "Landed", push: { items: [{
+        kind: "landed", badge: "LANDED", title: "Fixed and landed", body: token,
+        source: token, checks: "passed", links: ["PR #2567", "Open thread", token].map(label => ({ label, url: "https://example.org" })),
+      }] } },
+    ], false, null, null);
     chat.setNoProvider({ head: "No provider", text: token, button: "Accounts" });
   });
+  // A split chat stays narrow even when the window is wide.
+  await page.setViewportSize({ width: 1320, height: 900 });
+  for (const width of [240, 350, 930]) {
+    await page.locator("#reports").evaluate((el, w) => { el.style.width = w + "px"; }, width);
+    const report = await page.getByTestId("push-report").evaluate((card) => {
+      const box = card.getBoundingClientRect();
+      const buttons = [...card.querySelectorAll(".bp-push-pill .bp-push-link-word")];
+      const leaks = [...card.querySelectorAll(".bp-push-head > *, .bp-push-actions > *, .bp-push-body")]
+        .filter(n => n.getBoundingClientRect().left < box.left - 1 || n.getBoundingClientRect().right > box.right + 1);
+      return { leaks: leaks.length, single: buttons.filter(n => {
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        return n.clientWidth > 0 && new Set([...range.getClientRects()].map(r => r.top)).size === 1;
+      }).length, wrapped: getComputedStyle(card.querySelector(".bp-push-head")).flexWrap };
+    });
+    assert.deepEqual(report, { leaks: 0, single: 3, wrapped: width < 560 ? "wrap" : "nowrap" }, `report at ${width}`);
+  }
   for (const width of [930, 280, 420]) {
     await page.setViewportSize({ width, height: 900 });
     await page.locator("#chat").evaluate((el, w) => { el.style.width = w + "px"; }, width);

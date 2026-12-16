@@ -592,9 +592,9 @@ fn mech_strip(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &sup
         let back = mech["back"]["value"].as_str().filter(|v| !v.is_empty()).map(|v| (v.to_string(), string(&mech["back"], "label")));
         // the window below still holds the design shown before: said, so nobody edits it believing the header
         let still = back.as_ref().map(|(_, l)| tf("gpui.mech.broken.still", &[("name", l.clone().into())]));
-        let act = |id: &'static str, label: String, primary: bool| div().id(id).px_2().h(crate::scale::tpx(22.)).flex().items_center().border_1().cursor_pointer().text_size(crate::scale::tpx(11.5))
+        let act = |id: &'static str, label: String, primary: bool| crate::ui::compact_action().id(id).px_2().h(crate::scale::tpx(22.)).flex().items_center().border_1().cursor_pointer().text_size(crate::scale::tpx(11.5))
             .when(primary, |d| d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent"))).when(!primary, |d| d.border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("panel")))).child(label);
-        let mut acts = div().flex().gap_2().mt(px(6.));
+        let mut acts = crate::ui::action_row().gap_2().mt(px(6.));
         if let Some((value, label)) = back {
             acts = acts.child(crate::ui::with_rect(act("mech-back", tf("gpui.mech.broken.back", &[("name", label.into())]), true), || "mech-back".into())
                 .on_click(cx.listener(move |app, _, _, cx| pick_part(app, value.clone(), cx))));
@@ -973,7 +973,7 @@ pub(super) fn diff_body(cx: &mut Context<Backplane>, reg: &Reg, light: bool, dif
     if diff["reverting"] == true {
         col = col.child(div().flex().flex_col().gap_2().px_3().py_2().bg(c("raise")).border_y_1().border_color(c("bad"))
             .child(div().text_color(c("text")).child(trs(REVERT_ASK)))
-            .child(div().flex().gap_2().child(btn(cx, light, "revert-confirm".into(), trs("Revert"), true, Command::Action("revert".into(), "confirm".into())))
+            .child(crate::ui::action_row().gap_2().child(btn(cx, light, "revert-confirm".into(), trs("Revert"), true, Command::Action("revert".into(), "confirm".into())))
                 .child(btn(cx, light, "revert-cancel".into(), trs("Cancel"), false, Command::Action("revert-no".into(), String::new())))));
     }
     let mut budget = MAX_ROWS;
@@ -982,17 +982,20 @@ pub(super) fn diff_body(cx: &mut Context<Backplane>, reg: &Reg, light: bool, dif
     let mut files = doc_text(cx, div().flex().flex_col());
     for f in diff_files(diff) {
         if budget == 0 { break; }
-        files = files.child(div().flex().gap_2().px_3().py_1().mt_1().bg(c("raise")).border_y_1().border_color(c("line")).child(div().flex_1().overflow_hidden().whitespace_nowrap().child(timeline::line_text(reg, light, f.name.clone(), ""))).child(div().text_color(c("dim")).child(f.status.clone())));
+        files = files.child(div().flex().gap_2().px_3().py_1().mt_1().bg(c("raise")).border_y_1().border_color(c("line")).child(div().flex_1().truncate().child(timeline::line_text(reg, light, f.name.clone(), ""))).child(div().text_color(c("dim")).child(f.status.clone())));
         for l in &f.lines {
             if budget == 0 { break; } budget -= 1;
             let bg = match l.k { 1 => Some(theme::color(light, "ok")), 2 => Some(theme::color(light, "bad")), _ => None };
             let mut row = div().flex().gap_2().px_3().font(crate::art::mono_font());
             if let Some(mut b) = bg { b.a = 0.14; row = row.bg(b); }
             if l.k == 4 { row = row.text_color(c("accent")); }
-            files = files.child(row.child(div().w(px(34.)).flex_none().text_color(c("faint")).child(if l.k == 2 { l.old.clone() } else { l.new.clone() })).child(div().w(px(10.)).flex_none().child(diff_sign(l.k))).child(div().flex_1().whitespace_nowrap().child(timeline::line_text(reg, light, l.t.clone(), ""))));
+            files = files.child(row.child(div().w(px(34.)).flex_none().text_color(c("faint")).child(if l.k == 2 { l.old.clone() } else { l.new.clone() })).child(div().w(px(10.)).flex_none().child(diff_sign(l.k))).child(div().flex_none().whitespace_nowrap().child(timeline::line_text(reg, light, l.t.clone(), ""))));
         }
     }
-    col = col.child(files);
+    // Only the code scrolls sideways. The summary and revert actions keep
+    // the pane width, and every line shares one horizontal offset.
+    col = col.child(div().id("diff-lines").min_w_0().overflow_x_scroll().flex()
+        .child(files.flex_none().min_w_full()));
     if budget == 0 { col = col.child(div().px_3().py_1().text_color(c("dim")).child(trs("… the rest of the diff is not shown"))); }
     match header { Some(h) => div().flex().flex_col().child(h).child(main_body(col)).into_any_element(), None => col.into_any_element() }
 }

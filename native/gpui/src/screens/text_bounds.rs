@@ -1,0 +1,243 @@
+//! Production element trees, real fonts, Taffy, prepaint and paint. Run with
+//! scripts/gpui-text-bounds.sh in a private X server and an empty home.
+#[cfg(test)]
+mod tests {
+    use crate::{
+        Backplane, art, hub, scale,
+        screens::{asks, bar, combo, pane_header, provider_notice, viewer},
+    };
+    use gpui::{prelude::*, *};
+    use serde_json::{Value, json};
+    use std::time::Instant;
+
+    fn fixture() -> Value {
+        let hash = "cafedead".repeat(14);
+        let path = format!("/workspace/hardware/{hash}/board.kicad_pcb");
+        let url = format!("https://example.org/builds/{hash}?view=full");
+        let chip = format!("@agent{hash}");
+        let cells: Vec<_> = (0..9)
+            .map(|i| json!({"tag":"td","kids":[{"text":format!("column_{i}")}]}))
+            .collect();
+        json!({
+            "bots":[{"id":"bot","name":format!("Crew{hash}"),"mood":"work","note":path}],
+            "sections":[
+                {"id":"running","kind":"threads","label":"Running","rows":[{"id":"task","title":format!("Focus{hash}"),"project":path,"ago":"2m"}]},
+                {"id":"all","kind":"projects","label":"Projects","rows":[{"id":"p","title":format!("Project{hash}"),"threads":[{"id":"t","title":format!("Thread{hash}")}]}]}
+            ],
+            "thread":{"id":"t","attaching":[{"label":format!("Board{hash}.txt"),"path":path}],"combo":{"full":format!("Model{hash}")},"entries":[
+                {"id":"short","kind":"user","text":"Just run the build","stamp":"10:31"},
+                {"id":"snug","kind":"user","text":"0123456789abcdef0123456789abcdef","stamp":"10:32"},
+                {"id":"terminal","kind":"term","title":path,"key":"tty","rows":24},
+                {"id":"failed","kind":"user","text":"aaa","localState":"failed","localMsg":"m","localWhy":format!("No provider connected. Open Settings → Accounts and retry {url}")},
+                {"id":"pills","kind":"user","text":format!("({chip}) {hash}   more"),"refs":[{"kind":"bot","word":chip,"id":"bot"}]},
+                {"id":"result","kind":"assistant","push":{"items":[{
+                    "kind":"landed","badge":"LANDED","title":"Fixed and landed","body":path,"source":hash,"checks":"passed",
+                    "links":[{"label":"PR #2567","url":url},{"label":"Open thread","url":url},{"label":path,"url":url}]
+                }]}},
+                {"id":"burst","kind":"assistant","push":{"items":[
+                    {"kind":"done","badge":"DONE","title":path,"links":[{"label":path,"url":url}]},
+                    {"kind":"needs_you","badge":"REVIEW","title":"Please review","body":hash,"links":[{"label":"View details","url":url}]}
+                ]}},
+                {"id":"call","kind":"act","run":"one","label":format!("shell_{hash}"),"text":format!("git diff -- {path}")},
+                {"id":"live","kind":"act","now":true,"label":format!("tool_{hash}"),"text":path},
+                {"id":"error","kind":"act","tone":"error","label":"Error","text":format!("Cannot open {path}")},
+                {"id":"reply","kind":"assistant","text":"markdown","blocks":[
+                    {"tag":"h2","kids":[{"text":format!("Heading{hash}")}]},
+                    {"tag":"p","kids":[{"text":"Inspect "},{"tag":"a","href":url,"kids":[{"text":url}]},{"tag":"code","copy":"cmd","kids":[{"text":hash}]},{"text":" with trailing prose"}]},
+                    {"tag":"blockquote","kids":[{"text":format!("Quote{hash}")}]},
+                    {"tag":"ul","kids":[{"tag":"li","kids":[{"text":format!("List{path}")}]}]},
+                    {"tag":"table","kids":[{"tag":"tr","kids":cells}]},
+                    {"tag":"pre","copy":"cmd","kids":[{"text":format!("cargo test -- {hash}")}]}
+                ]}
+            ],"asks":[
+                {"id":"q","kind":"input","head":"The agent asks","detail":path,"buttons":[
+                    {"label":"Wait for both builds","description":format!("Merge these changes and publish {url}"),"value":"q|1"},
+                    {"label":"Ship now","value":"q|2"}]},
+                {"id":"a","kind":"approval","head":"Allow shell?","buttons":[{"label":"Allow once","value":"a|once"},{"label":"Deny","value":"a|decline"}]}
+            ],"diff":{"summary":"Changes","reverting":true,"files":[{"name":path,"status":"modified","lines":[{"k":1,"n":"123","t":format!("added_{hash}")}]}]}}
+        })
+    }
+
+    struct Panes {
+        app: Entity<Backplane>,
+        width: f32,
+    }
+    impl Render for Panes {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.app.update(cx, |app, cx| {
+                let panel = || div().flex_none().w(px(self.width));
+                let mut chat = panel();
+                for i in 0..app.data["thread"]["entries"].as_array().unwrap().len() {
+                    chat = chat.child(app.timeline_row(i, cx));
+                }
+                let reg = &app.screens.reg;
+                let th = &app.data["thread"];
+                let ask = asks::view(cx, reg, false, &Default::default(), &th["asks"], &Default::default(), &Default::default(), None).unwrap();
+                let header = pane_header::pane_header(false,
+                    pane_header::Identity::new("diff", &json!({"source":{"rel":th["diff"]["files"][0]["name"]}})),
+                    viewer::diff_tools(cx, &th["diff"]),
+                    pane_header::Controls {tools: vec![], close: viewer::viewer_close(cx, false, None)});
+                let diff = viewer::diff_body(cx, reg, false, &th["diff"], Some(header));
+                let attachments = crate::screens::attach::chips(cx, false, &app.screens.attacher.previews, th).unwrap();
+                let model = bar::fit(combo::chip(cx, false, th, self.width, ("",""), &Default::default(), false));
+                let error = crate::ui::error_notice(cx, false, &format!("Connection failed {}", th["asks"][0]["detail"]));
+                let notice = provider_notice::view(cx, false, &json!({"head":"No provider","text":th["asks"][0]["detail"],"button":"Accounts"}), false).unwrap();
+                let queue = crate::screens::queue::strip(cx, false, &json!({"queue":[{"msg":"queued","tag":"Queued","text":th["asks"][0]["detail"],
+                    "buttons":[{"action":"q-resume","label":"Resume"},{"action":"q-edit","label":"Edit"},{"action":"q-remove","label":"Remove"}]}]}), &[]).unwrap();
+                let budget = crate::screens::budget::view(cx, false, &json!({"head":"At the limit","text":th["asks"][0]["detail"],
+                    "buttons":[{"action":"continue","label":"Continue"},{"action":"stop","label":"Stop"}]})).unwrap();
+                let side = div().w(px(self.width.min(260.))).flex_none()
+                    .child(div().h(px(160.)).child(app.sidebar_crew_part(window, cx)))
+                    .child(div().h(px(160.)).child(app.sidebar_focus_part(window, cx)))
+                    .child(div().h(px(180.)).child(app.sidebar_projects_part(window, cx)))
+                    .child(div().w(px(3.)).truncate().child("Cannot fit an ellipsis"));
+                div().size_full().flex().items_start().text_size(scale::tpx(13.)).line_height(scale::tpx(20.))
+                    .font_family(app.local.font.clone()).child(side).child(chat).child(panel().child(ask).child(diff).child(notice).child(error).child(budget).child(queue).child(attachments).child(app.input.clone()).child(bar::row().child(model).child(bar::fit(div().flex_none().px_4()).child("Send"))))
+            })
+        }
+    }
+
+    #[core::prelude::v1::test]
+    #[ignore = "needs a private X display and home (scripts/gpui-text-bounds.sh)"]
+    fn split_pane_paint_bounds() {
+        assert_eq!(std::env::var("BACKPLANE_BOUNDS_TEST").as_deref(), Ok("1"));
+        Application::new().with_assets(art::Assets).run(|cx| {
+            art::load_fonts(cx);
+            let mut failures = Vec::new();
+            for (width, pct) in [
+                (210., 100),
+                (283., 125),
+                (360., 100),
+                (480., 125),
+                (740., 100),
+            ] {
+                scale::set(pct);
+                gpui::audit::start_extents();
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1800.), px(2800.)));
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        ..Default::default()
+                    },
+                    move |w, cx| {
+                        let app = cx.new(|cx| {
+                            let config = hub::Config {
+                                hub: String::new(),
+                                token_file: std::env::temp_dir().join("unused"),
+                                unpaired: true,
+                                paired: false,
+                                pending: false,
+                                launched: false,
+                                swatches: false,
+                                gallery: false,
+                                fonts: false,
+                                pair_link: None,
+                                theme: None,
+                                exit_after: None,
+                                script: None,
+                                solid_demo: None,
+                            };
+                            let mut a = Backplane::new(w, cx, config, Instant::now());
+                            a.data = fixture();
+                            a.input.update(cx, |input, cx| {
+                                input.set(format!("Draft @agent {}", "xy".repeat(37)), cx)
+                            });
+                            a
+                        });
+                        cx.new(|_| Panes { app, width })
+                    },
+                )
+                .unwrap();
+                let sample = gpui::audit::take_extents();
+                let texts = sample
+                    .iter()
+                    .filter_map(|r| r.text.as_deref())
+                    .collect::<Vec<_>>();
+                for prefix in [
+                    "Crew",
+                    "Focus",
+                    "Project",
+                    "Thread",
+                    "Not sent",
+                    "agent",
+                    "Heading",
+                    "Inspect",
+                    "List",
+                    "Quote",
+                    "column_8",
+                    "cargo test",
+                    "added_",
+                    "Draft",
+                    "Model",
+                    "Board",
+                    "No provider",
+                    "Connection failed",
+                    "Merge these",
+                ] {
+                    if !texts.iter().any(|s| s.starts_with(prefix)) {
+                        failures.push(format!("{width}/{pct}: missing {prefix}"));
+                    }
+                }
+                let wide = sample
+                    .iter()
+                    .filter(|r| r.scroll && r.child.size.width > r.parent.size.width)
+                    .count();
+                if wide < 3 {
+                    failures.push(format!(
+                        "{width}/{pct}: missing scroll extent for table, diff or code ({wide})"
+                    ));
+                }
+                for r in &sample {
+                    let (p, b) = (r.parent, r.child);
+                    if !r.scroll && (b.left() < p.left() - px(1.) || b.right() > p.right() + px(1.))
+                        || r.text.is_some()
+                            && (b.bottom() > p.bottom() + px(1.) || b.top() < p.top() - px(1.))
+                    {
+                        failures.push(format!("{width}/{pct}: {r:?}"));
+                    }
+                }
+                for label in [
+                    "Open thread",
+                    "Run in terminal",
+                    "Copy",
+                    "PR #2567",
+                    "Retry",
+                    "Edit",
+                    "Dismiss",
+                    "Allow once",
+                    "Deny",
+                    "Ship now",
+                    "Revert",
+                    "Cancel",
+                    "Pop out",
+                    "Expand",
+                    "Send",
+                    "Resume",
+                    "Remove",
+                    "Continue",
+                    "Stop",
+                    "DONE",
+                    "View details",
+                    "LANDED",
+                    "checks passed",
+                ] {
+                    let labels = sample
+                        .iter()
+                        .filter(|r| r.text.as_deref() == Some(label))
+                        .collect::<Vec<_>>();
+                    if labels.is_empty()
+                        || labels.iter().any(|r| {
+                            r.parent.size.height > r.child.size.height + px(1.)
+                                || r.child.size.width <= px(0.)
+                        })
+                    {
+                        failures.push(format!("{width}/{pct}: missing or stacked {label}"));
+                    }
+                }
+            }
+            assert!(failures.is_empty(), "{}", failures.join("\n"));
+            // The X11 event loop starts after this callback returns.
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+}

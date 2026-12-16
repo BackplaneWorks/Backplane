@@ -791,14 +791,14 @@ impl Backplane {
             let k = div().absolute().left(px(cur.x as f32 * cw)).top(px((cur.y - top) as f32 * LINE_PX)).w(px(cw)).h(px(LINE_PX));
             body = body.child(if focused { k.bg(rgba(0xd9dce4aa)) } else { k.border_1().border_color(rgb(0x5a6070)) });
         }
-        let btn = |tag: &str, text: String| div().id(SharedString::from(format!("{tag}-{id}"))).px_1().cursor_pointer().text_color(rgb(0x8a90a0)).hover(|s| s.text_color(rgb(vt::DEFAULT_FG))).child(text);
+        let btn = |tag: &str, text: String| crate::ui::compact_action().id(SharedString::from(format!("{tag}-{id}"))).px_1().cursor_pointer().text_color(rgb(0x8a90a0)).hover(|s| s.text_color(rgb(vt::DEFAULT_FG))).child(text);
         let state_color = if running { c("ok") } else if state == "stopped" || state == "failed to start" || state.starts_with("exited ") && state != "exited 0" { c("bad") } else { rgb(0x8a90a0).into() };
         let (k0, k1, k2, k3, kw) = (key.clone(), key.clone(), key.clone(), key.clone(), key.clone());
-        let head = div().h(crate::scale::tpx(26.)).px_2().flex().items_center().gap_3().border_b_1().border_color(rgb(0x2a2f3a)).text_size(crate::scale::tpx(11.))
+        let head = crate::ui::action_row().min_h(crate::scale::tpx(26.)).px_2().gap_x_3().border_b_1().border_color(rgb(0x2a2f3a)).text_size(crate::scale::tpx(11.))
             .child(div().flex_shrink_0().child(crate::ui::ic(light, "terminal", 12., "dim")))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(vt::DEFAULT_FG)).child(label))
-            .when(focused, |d| d.child(div().whitespace_nowrap().text_color(rgb(0x8a90a0)).child(trs("Shift+Esc back to the message"))))
-            .child(div().whitespace_nowrap().text_color(state_color).child(if popped { tf("gpui.c.term.inpanel", &[("state", state_word(&state).into())]) } else { state_word(&state) }))
+            .when(focused, |d| d.child(crate::ui::compact_action().text_color(rgb(0x8a90a0)).child(trs("Shift+Esc back to the message"))))
+            .child(crate::ui::compact_action().text_color(state_color).child(if popped { tf("gpui.c.term.inpanel", &[("state", state_word(&state).into())]) } else { state_word(&state) }))
             .child(btn("tcopy", trs("Copy")).on_click(cx.listener(move |this, _, _, cx| { this.card_copy(&k0, cx); cx.stop_propagation(); })))
             .child(btn("tstop", if running { trs("Stop") } else { trs("Run again") }).on_click(cx.listener(move |this, _, _, cx| { this.card_stop(&k1, cx); cx.stop_propagation(); })))
             .when(rows as usize > CARD_ROWS || open, |d| d.child(btn("texp", if open { trs("Collapse") } else { trs("Expand") }).on_click(cx.listener(move |this, _, _, cx| { this.card_expand(&k2, cx); cx.stop_propagation(); }))))
@@ -998,7 +998,7 @@ pub(crate) fn signin_term_el(
         .text_size(crate::scale::tpx(11.))
         .child(div().flex_shrink_0().child(crate::ui::ic(light, "terminal", 12., "dim")))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(vt::DEFAULT_FG)).child(label))
-        .child(div().whitespace_nowrap().text_color(state_color).child(status))
+        .child(crate::ui::compact_action().text_color(state_color).child(status))
         .child(btn("paste", trs("Paste")).on_click(cx.listener(move |this, _, _, cx| { this.signin_paste(&k_paste, cx); cx.stop_propagation(); })))
         .when(!ready && !in_flight, |d| {
             d.child(btn("reconn", trs("Reconnect")).on_click(cx.listener(move |this, _, _, cx| { this.signin_request(&k_reconn, cx); cx.stop_propagation(); })))

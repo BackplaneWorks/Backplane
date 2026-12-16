@@ -49,7 +49,7 @@ pub fn btw(cx: &mut Context<Backplane>, light: bool, b: &Value) -> Option<AnyEle
 
 fn btn(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: &'static str, main: bool, f: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
-    let d = crate::ui::with_rect(div().id(id), || format!("ui:{id}")).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
+    let d = crate::ui::with_rect(crate::ui::compact_action().id(id), || format!("ui:{id}")).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
     (if main { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else { d.bg(c("raise")).border_color(c("line")) }).child(crate::i18n::trs(label)).on_click(cx.listener(move |this, _, _, cx| { f(this, cx); cx.notify(); }))
 }
 
@@ -61,7 +61,7 @@ pub fn secret(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String,
     let input = |n: &str| fields.get(n).map(|s| div().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(s.input.clone()));
     let head = if name.is_empty() { crate::i18n::trs("A secret for this chat. Agents use it by name and never see the value.") } else { crate::i18n::tf("gpui.sidebox.secret", &[("name", name.as_str().into())]) };
     let drop = name.clone();
-    /* i18n-ok: button labels drawn through trs in btn */ let mut row = div().flex().gap_2().child(btn(cx, light, "secret-save", "Save", true, move |this, cx| { super::settings::save_vault(this, &Btn { label: "Save".into(), action: "secret-save".into(), value: packed.clone(), on: true }, cx); }))
+    /* i18n-ok: button labels drawn through trs in btn */ let mut row = crate::ui::action_row().gap_2().child(btn(cx, light, "secret-save", "Save", true, move |this, cx| { super::settings::save_vault(this, &Btn { label: "Save".into(), action: "secret-save".into(), value: packed.clone(), on: true }, cx); }))
         /* i18n-ok: button labels drawn through trs in btn */ .child(btn(cx, light, "secret-shut", "Cancel", false, |this, _| { let _ = this.tx.try_send(Command::Action("secret-shut".into(), String::new())); }));
     /* i18n-ok: button labels drawn through trs in btn */ if b["ask"] == true { row = row.child(btn(cx, light, "secret-dismiss", "Not needed", false, move |this, _| { let _ = this.tx.try_send(Command::Action("secret-dismiss".into(), drop.clone())); })); }
     Some(div().id("secret-box").flex().flex_col().gap_2().px_3().py_2().mb_1().border_1().border_color(c("accent")).bg(c("panel")).text_size(crate::scale::tpx(13.))
