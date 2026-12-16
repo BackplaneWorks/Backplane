@@ -39,7 +39,7 @@ fn uber<'a>(f: &'a Facts) -> Option<(&'a str, &'a crate::state::BotNav)> {
     f.st.bots_nav.get_key_value(u).map(|(k, b)| (k.as_str(), b))
 }
 /// What the step shows: the name, the look (None: the name's), the colour.
-fn shown(f: &Facts, session: &Value) -> (String, Option<u64>, String) {
+pub fn shown(f: &Facts, session: &Value) -> (String, Option<u64>, String) {
     let u = uber(f);
     let name = if session["drafts"]["@f.obubername"].is_string() { draft(session, "@f.obubername").to_string() } else { u.map_or(DEFAULT_NAME.to_string(), |(_, b)| b.name.clone()) };
     let look = match draft(session, "@ob.uber.look") { "auto" => None, "" => u.filter(|(_, b)| !b.auto).map(|(_, b)| b.look), n => n.parse().ok() };
@@ -47,20 +47,59 @@ fn shown(f: &Facts, session: &Value) -> (String, Option<u64>, String) {
     (name.trim().to_string(), look, color)
 }
 
-pub fn step(f: &Facts, session: &Value) -> Step {
+/// The cat row for setup's inline assistant customization (and Bot-Only start step).
+pub fn row_of(f: &Facts, session: &Value) -> Value {
     let (name, look, color) = shown(f, session);
     let u = uber(f);
     let spawn = if draft(session, "@ob.uber.made") == "1" { u.map_or(String::new(), |(id, b)| format!("{id}:{}:{}:{}", b.name, b.look, b.color)) } else { String::new() };
     let spawn = spawn.as_str();
-    // the box keeps exactly what is typed (a trimmed copy written back into it while typing dropped spaces and its undo); Say hello / Save trim
     let typed = if session["drafts"]["@f.obubername"].is_string() { draft(session, "@f.obubername").to_string() } else { name.clone() };
-    let mut r = cat_row("obubername", "obubercustom", &typed, draft(session, "@f.obubercustom"), look, &color, "ob-uber", u.map(|_| "Save"), spawn);
+    let mut r = cat_row("obubername", "obubercustom", &typed, draft(session, "@f.obubercustom"), look, &color, "ob-uber", Some(if u.is_some() { "Save" } else { "Say hello" }), spawn);
     let err = draft(session, "@ob.uber.err");
     if !err.is_empty() { r["note"] = json!(err); r["tone"] = json!("warn"); }
-    else if u.is_some() && spawn.is_empty() { r["note"] = json!("Your uberbot is here. A new name or colour is saved with Save."); }
+    else if u.is_some() && spawn.is_empty() { r["note"] = json!("Your assistant is ready. Change its name or colour and press Save."); }
+    r
+}
+
+/// Ensures an assistant exists when finishing setup, applying any customized name/look/colour in one go.
+/// Returns Err(patch) if the user typed an invalid custom name.
+pub fn ensure_on_finish(f: &Facts, session: &Value, ask: &mut Ask) -> Result<(), Value> {
+    let (name, look, color) = shown(f, session);
+    let u = uber(f);
+    let edited = session["drafts"]["@f.obubername"].is_string()
+        || !draft(session, "@ob.uber.look").is_empty()
+        || !draft(session, "@ob.uber.color").is_empty();
+    match u {
+        None => {
+            let final_name = if name.is_empty() { DEFAULT_NAME.to_string() } else { name };
+            if let Some(e) = name_problem(f, &final_name, None) {
+                return Err(json!({"drafts": {"@ob.uber.err": e, "@ob.extra.uber": "1"}}));
+            }
+            let mut p = json!({"name": final_name, "uber": true, "color": color});
+            if let Some(l) = look { p["look"] = json!(l); }
+            ask.send("bots.create", p);
+            Ok(())
+        }
+        Some((id, b)) if edited => {
+            if let Some(e) = name_problem(f, &name, Some(id)) {
+                return Err(json!({"drafts": {"@ob.uber.err": e, "@ob.extra.uber": "1"}}));
+            }
+            if b.name != name || b.color != color || (look.is_some() && (b.auto || Some(b.look) != look)) || (look.is_none() && !b.auto) {
+                let mut p = json!({"bot": id, "name": name, "color": color});
+                match look { Some(l) => p["look"] = json!(l), None => p["auto"] = json!(true) }
+                ask.send("bots.edit", p);
+            }
+            Ok(())
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+pub fn step(f: &Facts, session: &Value) -> Step {
+    let u = uber(f);
     Step { id: "uber", rail_title: "Assistant", group: "", title: "Your assistant".into(),
         body: "Name your main assistant and pick its cat.".into(),
-        rows: vec![r], choice_cards: vec![], enterprise_form: Value::Null, choices: vec![], panel: String::new(), done: u.is_some(), task: true, accept: true }
+        rows: vec![row_of(f, session)], choice_cards: vec![], enterprise_form: Value::Null, choices: vec![], panel: String::new(), done: u.is_some(), task: true, accept: true }
 }
 
 /// The footer's Next on this step: Say hello until the uberbot is made.

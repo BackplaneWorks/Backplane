@@ -1,6 +1,7 @@
 // Hub-driven Onboarding Overlay for Backplane Web UI.
-// 1:1 visual, copy, and state parity with native/gpui/src/screens/onboard.rs and mobile reference.
+// 1:1 visual, copy, and state parity with native/gpui/src/screens/onboard.rs.
 // Driven exclusively by the hub presenter (`onboard.view` / `onboard.act` with `{ web: true }`).
+import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
 import { getLocale, t, trs } from "./i18n";
 
 export interface OnboardStepRail {
@@ -58,7 +59,13 @@ export interface OnboardSublink {
   value: string;
 }
 
+export interface OnboardCatPreset {
+  name: string;
+  color: string;
+}
+
 export interface OnboardRow {
+  kind?: string;
   label: string;
   note?: string;
   tone?: string;
@@ -66,6 +73,24 @@ export interface OnboardRow {
   buttons?: OnboardButton[];
   fields?: OnboardField[];
   sublink?: OnboardSublink;
+  qr?: string[];
+  qrnote?: string;
+  costCard?: CloudVmCostCardView;
+  // Cat picker row fields (`kind === "cat"`)
+  act?: string;
+  look?: number | null;
+  color?: string;
+  presets?: OnboardCatPreset[];
+  picked?: boolean;
+  go?: { label: string } | null;
+  words?: {
+    color?: string;
+    own?: string;
+    custom?: string;
+    use?: string;
+    shuffle?: string;
+    auto?: string;
+  };
 }
 
 export interface OnboardOrgConfigured {
@@ -83,6 +108,22 @@ export interface OnboardOrgConfigured {
   summary?: string;
 }
 
+export interface OnboardGuideItem {
+  title: string;
+  desc: string;
+}
+
+export interface OnboardLandTarget {
+  kind: "thread" | "bot";
+  id: string;
+}
+
+export interface OnboardResumeBanner {
+  label: string;
+  action: string;
+  value: string;
+}
+
 export interface OnboardTour {
   id: string;
   step: number;
@@ -95,15 +136,19 @@ export interface OnboardTour {
   next: string;
   back: string;
   skip: string;
+  skip_action?: string;
   end: string;
   first: boolean;
   quiet_next?: boolean;
   open_url?: string;
+  panel?: string;
   rows?: OnboardRow[];
   choice_cards?: OnboardChoiceCard[];
   enterprise_form?: OnboardEnterpriseForm | null;
   org_configured?: OnboardOrgConfigured | null;
   choices?: Array<{ label: string; action: string; value: string }>;
+  starters?: string[];
+  guide?: OnboardGuideItem[];
   steps: OnboardStepRail[];
   state?: string;
   progress?: string;
@@ -114,6 +159,7 @@ export interface OnboardCallbacks {
   onFieldChange: (name: string, text: string) => void;
   onOpenUrl?: (url: string) => void;
   onOpenAccounts?: () => void;
+  mountConnectPanel?: (host: HTMLElement, provider: string) => void;
 }
 
 // Keep all shared onboarding + rail i18n keys in the Web bundle so dynamic hub `trs(...)` strings translate 100% in es/ja.
@@ -147,6 +193,13 @@ export function _keepOnboardI18nKeys(): string[] {
     t("onboard.enterprise.policy.unverified.title"), t("onboard.enterprise.policy.unverified.body"),
     t("onboard.enterprise.policy.invalid.title"), t("onboard.enterprise.policy.invalid.body"),
     t("onboard.welcome.usage.on"), t("onboard.welcome.usage.off"),
+    t("onboard.welcome.change.folder"), t("onboard.rail.setup"), t("onboard.rail.start"),
+    t("onboard.start.create.open"), t("onboard.start.create.start"), t("onboard.start.open"),
+    t("onboard.start.skip.project"), t("onboard.start.customize"), t("onboard.setup.done.managing"),
+    t("onboard.empty.shortcuts"), t("onboard.empty.first.title"), t("onboard.empty.first.sub"),
+    t("onboard.empty.pick.title"), t("onboard.empty.pick.sub"),
+    t("onboard.starter.blinky"), t("onboard.starter.review"), t("onboard.starter.enclosure"),
+    t("onboard.starter.bot.help"), t("onboard.starter.bot.remind"), t("onboard.starter.bot.new"),
   ];
 }
 
@@ -258,6 +311,188 @@ function makeErrorBanner(title: string, detail: string): HTMLElement {
   return box;
 }
 
+function renderCatRow(r: OnboardRow, cb: OnboardCallbacks): HTMLElement {
+  const act = r.act || "ob-uber";
+  const presets = r.presets?.length
+    ? r.presets
+    : [
+        { name: "Copper", color: "#d97757" },
+        { name: "Sky", color: "#6b9bd2" },
+        { name: "Mint", color: "#68b588" },
+        { name: "Gold", color: "#c8a24e" },
+        { name: "Violet", color: "#a87cc4" },
+        { name: "Rose", color: "#d46a8c" },
+      ];
+  const curColor = r.color || "";
+  const nameField = r.fields?.[0];
+  const customField = r.fields?.[1];
+
+  const wrap = el("div", `bp-ob-cat-card${r.tone === "warn" ? " is-warn" : ""}`);
+  wrap.setAttribute("data-testid", "ob-cat-picker");
+
+  const top = el("div", "bp-ob-cat-top");
+  const preview = el("div", "bp-ob-cat-preview");
+  preview.append(catAvatarSvg(curColor || presets[0]?.color || "#d97757"));
+  top.append(preview);
+
+  const controls = el("div", "bp-ob-cat-controls");
+  if (nameField) {
+    const nameRow = el("div", "bp-ob-fields");
+    const inp = el("input", "bp-input bp-ob-input");
+    inp.type = "text";
+    inp.setAttribute("data-field", nameField.name);
+    inp.placeholder = trs(nameField.hint || "Name");
+    inp.value = nameField.value ?? "";
+    inp.autocomplete = "off";
+    inp.addEventListener("input", () => cb.onFieldChange(nameField.name, inp.value));
+    inp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        cb.onAction(act, "go");
+      }
+    });
+    nameRow.append(inp);
+    if (r.go?.label) {
+      const goBtn = el("button", "bp-ob-btn", trs(r.go.label));
+      goBtn.type = "button";
+      goBtn.setAttribute("data-testid", "ob-cat-save");
+      goBtn.addEventListener("click", () => cb.onAction(act, "go"));
+      nameRow.append(goBtn);
+    }
+    controls.append(nameRow);
+  }
+
+  const swRow = el("div", "bp-ob-swatches");
+  const ownBtn = el("button", `bp-ob-btn bp-ob-btn-sm${!curColor ? " is-active" : ""}`, trs(r.words?.own || "Its own"));
+  ownBtn.type = "button";
+  ownBtn.setAttribute("data-testid", "ob-cat-color-own");
+  ownBtn.addEventListener("click", () => cb.onAction(act, "color\u001f"));
+  swRow.append(ownBtn);
+
+  for (const p of presets) {
+    const sw = el("button", `bp-ob-swatch${p.color.toLowerCase() === curColor.toLowerCase() ? " is-active" : ""}`);
+    sw.type = "button";
+    sw.style.backgroundColor = p.color;
+    sw.title = p.name;
+    sw.setAttribute("data-testid", `ob-cat-swatch-${p.color}`);
+    sw.addEventListener("click", () => cb.onAction(act, `color\u001f${p.color}`));
+    swRow.append(sw);
+  }
+
+  const shufBtn = el("button", "bp-ob-btn bp-ob-btn-sm", trs(r.words?.shuffle || "Different cat"));
+  shufBtn.type = "button";
+  shufBtn.setAttribute("data-testid", "ob-cat-shuffle");
+  shufBtn.addEventListener("click", () => cb.onAction(act, "shuffle"));
+  swRow.append(shufBtn);
+
+  if (r.picked) {
+    const autoBtn = el("button", "bp-ob-btn bp-ob-btn-sm", trs(r.words?.auto || "The name's cat"));
+    autoBtn.type = "button";
+    autoBtn.setAttribute("data-testid", "ob-cat-auto");
+    autoBtn.addEventListener("click", () => cb.onAction(act, "auto"));
+    swRow.append(autoBtn);
+  }
+  controls.append(swRow);
+
+  if (customField) {
+    const customRow = el("div", "bp-ob-fields");
+    const cinp = el("input", "bp-input bp-ob-input bp-ob-input-sm");
+    cinp.type = "text";
+    cinp.setAttribute("data-field", customField.name);
+    cinp.placeholder = trs(customField.hint || "#rrggbb");
+    cinp.value = customField.value ?? "";
+    cinp.autocomplete = "off";
+    cinp.addEventListener("input", () => cb.onFieldChange(customField.name, cinp.value));
+    cinp.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        cb.onAction(act, "custom");
+      }
+    });
+    const useBtn = el("button", "bp-ob-btn bp-ob-btn-sm", trs(r.words?.use || "Use"));
+    useBtn.type = "button";
+    useBtn.setAttribute("data-testid", "ob-cat-custom-use");
+    useBtn.addEventListener("click", () => cb.onAction(act, "custom"));
+    customRow.append(cinp, useBtn);
+    controls.append(customRow);
+  }
+
+  if (r.note) {
+    controls.append(el("div", "bp-ob-row-note", trs(r.note)));
+  }
+
+  top.append(controls);
+  wrap.append(top);
+  return wrap;
+}
+
+function renderStandardRow(
+  r: OnboardRow,
+  tourId: string,
+  triggerBtn: (action: string, value: string) => void,
+  cb: OnboardCallbacks,
+): HTMLElement {
+  const rowEl = el("div", `bp-ob-row${r.tone === "warn" ? " is-warn" : ""}`);
+  const textCol = el("div", "bp-ob-row-text");
+  textCol.append(el("div", "bp-ob-row-label", trs(r.label)));
+  if (r.note) textCol.append(el("div", "bp-ob-row-note", trs(r.note)));
+  if (typeof r.progress === "number" && Number.isFinite(r.progress)) {
+    const bar = el("div", "bp-ob-progress");
+    const fill = el("div", "bp-ob-progress-fill");
+    fill.style.width = `${Math.max(0, Math.min(100, Math.round(r.progress * 100)))}%`;
+    bar.append(fill);
+    textCol.append(bar);
+  }
+  if (Array.isArray(r.qr) && r.qr.length > 0) {
+    const qrPre = el("pre", "bp-ob-qr", r.qr.join("\n"));
+    qrPre.setAttribute("data-testid", "ob-qr");
+    textCol.append(qrPre);
+    if (r.qrnote) textCol.append(el("div", "bp-ob-qr-note", trs(r.qrnote)));
+  }
+  if (Array.isArray(r.fields) && r.fields.length > 0) {
+    const fieldsWrap = el("div", "bp-ob-fields");
+    for (const f of r.fields) {
+      const inp = el("input", "bp-input bp-ob-input");
+      inp.type = f.secret ? "password" : "text";
+      inp.setAttribute("data-field", f.name);
+      inp.placeholder = trs(f.hint);
+      inp.value = f.value ?? "";
+      inp.autocomplete = "off";
+      inp.addEventListener("input", () => cb.onFieldChange(f.name, inp.value));
+      inp.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Enter") return;
+        ev.preventDefault();
+        if ((f.name === "obproject" || f.name === "obfirst") && tourId === "start") {
+          cb.onAction("ob-finish", "");
+        } else if (r.buttons?.[0]) {
+          triggerBtn(r.buttons[0].action, r.buttons[0].value);
+        }
+      });
+      fieldsWrap.append(inp);
+    }
+    textCol.append(fieldsWrap);
+  }
+  if (r.sublink?.label) {
+    const sub = el("button", "bp-ob-sublink", trs(r.sublink.label));
+    sub.type = "button";
+    sub.addEventListener("click", () => triggerBtn(r.sublink!.action, r.sublink!.value));
+    textCol.append(sub);
+  }
+  rowEl.append(textCol);
+  if (Array.isArray(r.buttons) && r.buttons.length > 0) {
+    const btns = el("div", "bp-ob-row-btns");
+    for (const b of r.buttons) {
+      const btnEl = el("button", `bp-ob-btn${b.on ? " is-primary" : ""}`, trs(b.label));
+      btnEl.type = "button";
+      btnEl.setAttribute("data-action", b.action);
+      btnEl.addEventListener("click", () => triggerBtn(b.action, b.value));
+      btns.append(btnEl);
+    }
+    rowEl.append(btns);
+  }
+  return rowEl;
+}
+
 /**
  * Pure renderer for a hub `tour` object into `host`.
  */
@@ -296,11 +531,10 @@ export function renderOnboardTour(
   }
 
   const main = el("div", "bp-ob-main");
-  const isFocal = tour.focal === true || tour.id === "welcome" || tour.id === "cloud" || tour.id === "done";
-  const scroll = el("div", `bp-ob-scroll${isFocal ? " is-focal" : ""}`);
+  const isFocal = tour.focal === true || tour.id === "welcome" || tour.id === "cloud";
+  const scroll = el("div", `bp-ob-scroll${isFocal && (tour.rows?.length ?? 0) <= 2 ? " is-focal" : ""}`);
   const ef = tour.enterprise_form && typeof tour.enterprise_form === "object" ? tour.enterprise_form : null;
   const hasCards = Array.isArray(tour.choice_cards) && tour.choice_cards.length > 0;
-  let hideFooterPrimary = false;
 
   const triggerBtn = (action: string, value: string): void => {
     if (action === "open-url" && isOpenableUrl(value)) {
@@ -314,37 +548,16 @@ export function renderOnboardTour(
     }
   };
 
-  if (tour.id === "welcome") {
-    hideFooterPrimary = true;
-    const col = el("div", "bp-ob-focal bp-ob-focal-narrow");
-    const logo = el("img", "bp-ob-logo");
-    logo.src = document.documentElement.classList.contains("light") ? "/assets/favicon-light.svg" : "/assets/favicon.svg";
-    logo.alt = "Backplane";
-    col.append(
-      logo,
-      el("h1", "bp-ob-focal-title", trs(tour.title)),
-      el("p", "bp-ob-focal-subhead", trs(tour.body)),
-    );
-    const cta = el("button", "bp-ob-btn is-primary bp-ob-focal-cta", trs(tour.next || "Get started"));
-    cta.type = "button";
-    cta.setAttribute("data-testid", "ob-welcome-start");
-    cta.addEventListener("click", () => cb.onAction("ob-next", ""));
-    col.append(cta);
-
-    // Quiet single-line disclosure for anonymous usage (no bare truncated path)
-    const rows = tour.rows || [];
-    const usageRow = rows.find((r) => r.label === "Share anonymous usage");
-    const usageOn = Boolean(usageRow?.buttons?.[0]?.on);
-    const quiet = el("div", "bp-ob-quiet-meta");
-    const usageToggle = el("button", "bp-ob-quiet-link", trs(usageOn ? "Anonymous usage: On" : "Anonymous usage: Off"));
-    usageToggle.type = "button";
-    usageToggle.addEventListener("click", () => cb.onAction("ob-usage", usageOn ? "off" : "on"));
-    quiet.append(usageToggle);
-    col.append(quiet);
-    scroll.append(col);
-  } else if (hasCards) {
+  if (hasCards) {
     const col = el("div", "bp-ob-focal bp-ob-focal-wide");
-    if (tour.counter) col.append(el("div", "bp-ob-counter", formatCounter(tour.counter)));
+    if (tour.id === "welcome") {
+      const logo = el("img", "bp-ob-logo");
+      logo.src = document.documentElement.classList.contains("light") ? "/assets/favicon-light.svg" : "/assets/favicon.svg";
+      logo.alt = "Backplane";
+      col.append(logo);
+    } else if (tour.counter) {
+      col.append(el("div", "bp-ob-counter", formatCounter(tour.counter)));
+    }
     col.append(
       el("h1", "bp-ob-focal-title", trs(tour.title)),
       el("p", "bp-ob-focal-subhead", trs(tour.body)),
@@ -372,6 +585,29 @@ export function renderOnboardTour(
       grid.append(box);
     }
     col.append(grid);
+
+    if (tour.id === "welcome") {
+      const rows = tour.rows || [];
+      const usageRow = rows.find((r) => r.label === "Share anonymous usage");
+      const usageOn = Boolean(usageRow?.buttons?.[0]?.on);
+      const quiet = el("div", "bp-ob-quiet-meta");
+      const usageToggle = el("button", "bp-ob-quiet-link", trs(usageOn ? "Anonymous usage: On" : "Anonymous usage: Off"));
+      usageToggle.type = "button";
+      usageToggle.setAttribute("data-testid", "ob-usage-toggle");
+      usageToggle.addEventListener("click", () => cb.onAction("ob-usage", usageOn ? "off" : "on"));
+      quiet.append(usageToggle);
+      col.append(quiet);
+
+      // Render any 0.14 import rows below
+      const extraRows = rows.slice(2);
+      if (extraRows.length > 0) {
+        const importWrap = el("div", "bp-ob-rows bp-ob-rows-compact");
+        for (const r of extraRows) {
+          importWrap.append(renderStandardRow(r, tour.id, triggerBtn, cb));
+        }
+        col.append(importWrap);
+      }
+    }
     scroll.append(col);
   } else if (ef) {
     const col = el("div", "bp-ob-focal bp-ob-focal-form");
@@ -386,7 +622,7 @@ export function renderOnboardTour(
       col.append(ico);
     }
     col.append(el("h1", "bp-ob-focal-title", trs(tour.title)));
-    if (tour.body) col.append(el("p", "bp-ob-focal-subhead", trs(tour.body)));
+    if (tour.body) col.append(el("p", "bp-ob-focal-subhead", translateOrgSummary(tour)));
 
     const stack = el("div", "bp-ob-ef-stack");
     if (ef.mode === "waiting") {
@@ -425,7 +661,6 @@ export function renderOnboardTour(
       card.append(btns);
       stack.append(card);
     } else {
-      // idle Enterprise Sign-In (Google-first, optional Org, quiet Use API token · Custom server links)
       if (ef.error_title || ef.error_detail) {
         stack.append(makeErrorBanner(ef.error_title || "", ef.error_detail || ""));
       }
@@ -482,6 +717,12 @@ export function renderOnboardTour(
         tokInp.value = ef.token || "";
         tokInp.autocomplete = "off";
         tokInp.addEventListener("input", () => cb.onFieldChange("obcloudtoken", tokInp.value));
+        tokInp.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            cb.onAction("ob-cloud-token", "");
+          }
+        });
         const goTok = el("button", "bp-ob-btn is-primary bp-ob-btn-full", trs("Connect with token"));
         goTok.type = "button";
         goTok.addEventListener("click", () => cb.onAction("ob-cloud-token", ""));
@@ -491,56 +732,8 @@ export function renderOnboardTour(
     }
     col.append(stack);
     scroll.append(col);
-  } else if (tour.id === "done") {
-    hideFooterPrimary = true;
-    const col = el("div", "bp-ob-focal bp-ob-focal-narrow");
-    const ico = el("div", "bp-ob-status-icon is-ok");
-    ico.append(svgIcon("check-circle", 36));
-    col.append(ico, el("h1", "bp-ob-focal-title", trs(tour.title)));
-    const email = tour.org_configured?.email?.trim() || "";
-    if (email) {
-      col.append(el("div", "bp-ob-ready-email", email));
-    }
-    if (tour.body) {
-      const sub = el("p", "bp-ob-focal-subhead", translateOrgSummary(tour));
-      sub.setAttribute("data-testid", "ob-org-summary");
-      col.append(sub);
-    }
-    const pricing = tour.org_configured?.pricing_line?.trim() || "";
-    if (pricing) {
-      col.append(el("div", "bp-ob-seat-pill", trs(pricing)));
-    }
-    const openBtn = el("button", "bp-ob-btn is-primary bp-ob-focal-cta", trs("Open workspace"));
-    openBtn.type = "button";
-    openBtn.setAttribute("data-testid", "ob-ready-open");
-    openBtn.addEventListener("click", () => cb.onAction("ob-uber-open", ""));
-    col.append(openBtn);
-
-    if (Array.isArray(tour.rows) && tour.rows.length > 0) {
-      const rowsWrap = el("div", "bp-ob-rows bp-ob-rows-compact");
-      for (const r of tour.rows) {
-        const rowEl = el("div", "bp-ob-row");
-        const tc = el("div", "bp-ob-row-text");
-        tc.append(el("div", "bp-ob-row-label", trs(r.label)));
-        if (r.note) tc.append(el("div", "bp-ob-row-note", trs(r.note)));
-        rowEl.append(tc);
-        if (r.buttons?.length) {
-          const bw = el("div", "bp-ob-row-btns");
-          for (const b of r.buttons) {
-            const be = el("button", "bp-ob-btn", trs(b.label));
-            be.type = "button";
-            be.addEventListener("click", () => triggerBtn(b.action, b.value));
-            bw.append(be);
-          }
-          rowEl.append(bw);
-        }
-        rowsWrap.append(rowEl);
-      }
-      col.append(rowsWrap);
-    }
-    scroll.append(col);
   } else {
-    // Task steps (Agents, Design tools, Assistant, Always-on, First project): centered balanced column
+    // Task steps (Agents & tools, Start building): centered balanced column
     const body = el("div", "bp-ob-body");
     const head = el("header", "bp-ob-head");
     if (tour.counter) head.append(el("div", "bp-ob-counter", formatCounter(tour.counter)));
@@ -549,102 +742,96 @@ export function renderOnboardTour(
     if (tour.refresh_action) {
       const refBtn = el("button", "bp-ob-btn", trs("Refresh"));
       refBtn.type = "button";
+      refBtn.setAttribute("data-testid", "ob-refresh");
       refBtn.addEventListener("click", () => cb.onAction(tour.refresh_action!, ""));
       titleRow.append(refBtn);
     }
     head.append(titleRow);
-    if (tour.body) head.append(el("p", "bp-ob-subhead", trs(tour.body)));
+    if (tour.body) head.append(el("p", "bp-ob-subhead", translateOrgSummary(tour)));
+    const pricing = tour.org_configured?.pricing_line?.trim() || "";
+    if (tour.id === "start" && pricing) {
+      head.append(el("div", "bp-ob-seat-pill", trs(pricing)));
+    }
     body.append(head);
 
-    if (tour.id === "uber") {
-      // Assistant step: show live cat avatar preview + color swatches matching GPUI
-      const swatches = ["#d97757", "#6b9bd2", "#68b588", "#c8a24e", "#a87cc4", "#d46a8c"];
-      let curColor = swatches[0];
-      for (const r of tour.rows || []) {
-        for (const f of r.fields || []) {
-          if (f.name === "obubercolor" && f.value) curColor = f.value;
-        }
-      }
-      const catWrap = el("div", "bp-ob-cat-card");
-      const preview = el("div", "bp-ob-cat-preview");
-      preview.append(catAvatarSvg(curColor));
-      const swRow = el("div", "bp-ob-swatches");
-      for (const hex of swatches) {
-        const sw = el("button", `bp-ob-swatch${hex.toLowerCase() === curColor.toLowerCase() ? " is-active" : ""}`);
-        sw.type = "button";
-        sw.style.backgroundColor = hex;
-        sw.title = hex;
-        sw.addEventListener("click", () => {
-          cb.onFieldChange("obubercolor", hex);
-          preview.innerHTML = "";
-          preview.append(catAvatarSvg(hex));
-          swRow.querySelectorAll(".bp-ob-swatch").forEach((n) => n.classList.remove("is-active"));
-          sw.classList.add("is-active");
-          const inp = body.querySelector<HTMLInputElement>('input[data-field="obubercolor"]');
-          if (inp) inp.value = hex;
-        });
-        swRow.append(sw);
-      }
-      catWrap.append(preview, swRow);
-      body.append(catWrap);
-    }
+    const rows = tour.rows || [];
+    const hasMakeRow = rows.some((r) => r.label === "Make it");
+    const starters = Array.isArray(tour.starters) ? tour.starters : [];
 
-    if (Array.isArray(tour.rows) && tour.rows.length > 0) {
+    if (rows.length > 0) {
       const rowsWrap = el("div", "bp-ob-rows");
-      for (const r of tour.rows) {
-        const rowEl = el("div", `bp-ob-row${r.tone === "warn" ? " is-warn" : ""}`);
-        const textCol = el("div", "bp-ob-row-text");
-        textCol.append(el("div", "bp-ob-row-label", trs(r.label)));
-        if (r.note) textCol.append(el("div", "bp-ob-row-note", trs(r.note)));
-        if (typeof r.progress === "number" && Number.isFinite(r.progress)) {
-          const bar = el("div", "bp-ob-progress");
-          const fill = el("div", "bp-ob-progress-fill");
-          fill.style.width = `${Math.max(0, Math.min(100, Math.round(r.progress * 100)))}%`;
-          bar.append(fill);
-          textCol.append(bar);
+      for (const r of rows) {
+        if (r.costCard && hasMakeRow && r.label === "Make it") {
+          const cardEl = renderCloudCostCard(r.costCard, { showButtons: false });
+          if (cardEl) rowsWrap.append(cardEl);
         }
-        if (Array.isArray(r.fields) && r.fields.length > 0) {
-          const fieldsWrap = el("div", "bp-ob-fields");
-          for (const f of r.fields) {
-            const inp = el("input", "bp-input bp-ob-input");
-            inp.type = f.secret ? "password" : "text";
-            inp.setAttribute("data-field", f.name);
-            inp.placeholder = trs(f.hint);
-            inp.value = f.value ?? "";
-            inp.autocomplete = "off";
-            inp.addEventListener("input", () => cb.onFieldChange(f.name, inp.value));
-            fieldsWrap.append(inp);
+        if (r.kind === "cat") {
+          rowsWrap.append(renderCatRow(r, cb));
+        } else {
+          rowsWrap.append(renderStandardRow(r, tour.id, triggerBtn, cb));
+        }
+        if (r.label === "First task" && starters.length > 0) {
+          const chips = el("div", "bp-ob-starters");
+          chips.setAttribute("data-testid", "ob-starters");
+          for (let si = 0; si < starters.length; si++) {
+            const prompt = starters[si];
+            const chip = el("button", "bp-ob-starter-chip", trs(prompt));
+            chip.type = "button";
+            chip.setAttribute("data-testid", `ob-starter-${si}`);
+            chip.addEventListener("click", () => cb.onAction("ob-starter", prompt));
+            chips.append(chip);
           }
-          textCol.append(fieldsWrap);
+          rowsWrap.append(chips);
         }
-        if (r.sublink?.label) {
-          const sub = el("button", "bp-ob-sublink", trs(r.sublink.label));
-          sub.type = "button";
-          sub.addEventListener("click", () => triggerBtn(r.sublink!.action, r.sublink!.value));
-          textCol.append(sub);
+        if (r.costCard && !hasMakeRow && r.note?.startsWith("Chosen")) {
+          const cardEl = renderCloudCostCard(r.costCard, { showButtons: false });
+          if (cardEl) rowsWrap.append(cardEl);
         }
-        rowEl.append(textCol);
-        if (Array.isArray(r.buttons) && r.buttons.length > 0) {
-          const btns = el("div", "bp-ob-row-btns");
-          for (const b of r.buttons) {
-            const btnEl = el("button", `bp-ob-btn${b.on ? " is-primary" : ""}`, trs(b.label));
-            btnEl.type = "button";
-            btnEl.addEventListener("click", () => triggerBtn(b.action, b.value));
-            btns.append(btnEl);
-          }
-          rowEl.append(btns);
-        }
-        rowsWrap.append(rowEl);
       }
       body.append(rowsWrap);
     }
+
+    // Inline Connect panel for Claude / Codex when `tour.panel` is set
+    if (tour.panel) {
+      const panelWrap = el("div", "bp-ob-connect-panel");
+      panelWrap.setAttribute("data-testid", "ob-connect-panel");
+      panelWrap.setAttribute("data-provider", tour.panel);
+      if (cb.mountConnectPanel) {
+        cb.mountConnectPanel(panelWrap, tour.panel);
+      } else {
+        const note = el("div", "bp-ob-row-note", trs("Connect your provider account in Settings → Accounts."));
+        const openBtn = el("button", "bp-ob-btn is-primary", trs("Open Settings → Accounts"));
+        openBtn.type = "button";
+        openBtn.addEventListener("click", () => triggerBtn("ob-open-accounts", ""));
+        panelWrap.append(note, openBtn);
+      }
+      body.append(panelWrap);
+    }
+
+    // Concise 4-card Quick Guide on Step 3
+    const guide = Array.isArray(tour.guide) ? tour.guide : [];
+    if (guide.length > 0) {
+      const guideGrid = el("div", "bp-ob-guide");
+      guideGrid.setAttribute("data-testid", "ob-guide");
+      for (const g of guide) {
+        const card = el("div", "bp-ob-guide-card");
+        card.append(
+          el("div", "bp-ob-guide-title", trs(g.title)),
+          el("div", "bp-ob-guide-desc", trs(g.desc)),
+        );
+        guideGrid.append(card);
+      }
+      body.append(guideGrid);
+    }
+
     scroll.append(body);
   }
 
-  // Footer: Back on left, at most ONE quiet exit ("Skip setup") + Next when not focal
-  const hasBack = !tour.first && Boolean(tour.back);
+  // Footer: Back on left, at most ONE quiet exit ("Skip setup" or "Skip project") + primary Next
+  const showBack = !tour.first || ef?.mode === "idle";
+  const hasBack = showBack && Boolean(tour.back);
   const hasSkip = Boolean(tour.skip);
-  const hasNext = !hideFooterPrimary && Boolean(tour.next);
+  const hasNext = Boolean(tour.next);
   const showFooter = hasBack || hasSkip || hasNext || Boolean(refused);
 
   main.append(scroll);
@@ -661,10 +848,11 @@ export function renderOnboardTour(
     const errEl = el("div", "bp-ob-refused", refused ? trs(refused) : "");
     const right = el("div", "bp-ob-footer-right");
     if (hasSkip) {
+      const skipAct = tour.skip_action || "ob-skip";
       const skipBtn = el("button", "bp-ob-btn", trs(tour.skip));
       skipBtn.type = "button";
       skipBtn.setAttribute("data-testid", "ob-skip");
-      skipBtn.addEventListener("click", () => cb.onAction("ob-skip", ""));
+      skipBtn.addEventListener("click", () => cb.onAction(skipAct, ""));
       right.append(skipBtn);
     }
     if (hasNext) {
@@ -689,34 +877,54 @@ export class OnboardOverlay {
   private host: HTMLElement;
   private drafts: Record<string, string> = {};
   private tour: OnboardTour | null = null;
+  private resumeBanner: OnboardResumeBanner | null = null;
   private wantOpen = false;
   private rpc: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
-  private onClose: () => void;
+  private onClose: (land: OnboardLandTarget | null) => void;
   private onOpenAccounts: () => void;
+  private onResumeChange?: (resume: OnboardResumeBanner | null) => void;
+  private mountConnectPanel?: (host: HTMLElement, provider: string) => void;
+  private keyHandler: (ev: KeyboardEvent) => void;
 
   constructor(opts: {
     rpc: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
-    onClose: () => void;
+    onClose: (land: OnboardLandTarget | null) => void;
     onOpenAccounts: () => void;
+    onResumeChange?: (resume: OnboardResumeBanner | null) => void;
+    mountConnectPanel?: (host: HTMLElement, provider: string) => void;
   }) {
     this.rpc = opts.rpc;
     this.onClose = opts.onClose;
     this.onOpenAccounts = opts.onOpenAccounts;
+    this.onResumeChange = opts.onResumeChange;
+    this.mountConnectPanel = opts.mountConnectPanel;
     this.host = el("div", "bp-ob-backdrop bp-hidden");
     document.body.append(this.host);
+    this.keyHandler = (ev: KeyboardEvent) => this.onKeyDown(ev);
+    window.addEventListener("keydown", this.keyHandler);
   }
 
   public isOpen(): boolean {
     return this.tour !== null;
   }
 
+  public getResume(): OnboardResumeBanner | null {
+    return this.resumeBanner;
+  }
+
+  public async open(mode: "start" | "resume" = "resume"): Promise<void> {
+    await this.act("ob-open", mode);
+  }
+
   public async refresh(force = false): Promise<void> {
     try {
       const res = await this.rpc("onboard.view", { web: true, drafts: this.drafts, force });
       const tour = (res?.tour ?? null) as OnboardTour | null;
+      const resume = (res?.resume && typeof res.resume === "object" ? res.resume : null) as OnboardResumeBanner | null;
+      this.setResume(resume);
       this.applyTour(tour);
     } catch {
-      // Older hubs may not return web tour; stay closed.
+      // Older hubs or restricted paired browsers may deny onboard.view; stay closed cleanly.
     }
   }
 
@@ -726,6 +934,33 @@ export class OnboardOverlay {
     this.host.innerHTML = "";
   }
 
+  private setResume(resume: OnboardResumeBanner | null): void {
+    this.resumeBanner = resume;
+    this.onResumeChange?.(resume);
+  }
+
+  private onKeyDown(ev: KeyboardEvent): void {
+    if (!this.tour) return;
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    const tag = (ev.target as HTMLElement | null)?.tagName || "";
+    const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      if (this.tour.id === "welcome" && this.tour.enterprise_form?.mode === "idle") {
+        void this.act("ob-back", "");
+      } else {
+        void this.act("ob-skip", "");
+      }
+      return;
+    }
+    if (ev.key === "Enter" && !inInput) {
+      if (this.tour.next || (this.tour.id === "welcome" && this.tour.choice_cards?.length)) {
+        ev.preventDefault();
+        void this.act("ob-next", "");
+      }
+    }
+  }
+
   private applyTour(tour: OnboardTour | null): void {
     this.tour = tour;
     if (!tour) {
@@ -733,10 +968,10 @@ export class OnboardOverlay {
       this.host.innerHTML = "";
       return;
     }
-    if (this.wantOpen && tour.id === "cloud" && tour.open_url && isOpenableUrl(tour.open_url)) {
+    if (this.wantOpen && (tour.id === "welcome" || tour.id === "cloud") && tour.open_url && isOpenableUrl(tour.open_url)) {
       this.wantOpen = false;
       window.open(tour.open_url, "_blank", "noopener,noreferrer");
-    } else if (tour.id !== "cloud") {
+    } else if (tour.id !== "welcome" && tour.id !== "cloud") {
       this.wantOpen = false;
     }
     this.host.classList.remove("bp-hidden");
@@ -747,6 +982,7 @@ export class OnboardOverlay {
         this.close();
         this.onOpenAccounts();
       },
+      mountConnectPanel: this.mountConnectPanel,
     });
   }
 
@@ -763,10 +999,14 @@ export class OnboardOverlay {
       if (res?.drafts && typeof res.drafts === "object") {
         this.drafts = res.drafts as Record<string, string>;
       }
+      const resume = (res?.resume && typeof res.resume === "object" ? res.resume : null) as OnboardResumeBanner | null;
+      this.setResume(resume);
       const tour = (res?.tour ?? null) as OnboardTour | null;
       this.applyTour(tour);
       if (res?.ended === true || !tour) {
-        this.onClose();
+        const rawLand = res?.land as OnboardLandTarget | null | undefined;
+        const land = rawLand && typeof rawLand === "object" && rawLand.id ? rawLand : null;
+        this.onClose(land);
       }
     } catch {
       // keep current state on transient RPC error

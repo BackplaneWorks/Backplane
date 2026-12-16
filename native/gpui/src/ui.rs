@@ -1306,7 +1306,12 @@ impl Backplane {
             .when(!self.screens.reg.borrow().hover.is_empty(), |d| { let t = self.screens.reg.borrow().hover.clone(); d.child(link_address(light, &t, self.timeline.viewport_bounds().size.width)) })
             .children(self.screens.reg.borrow().tip.clone().map(|(at, t)| skill_tip(light, at, &t)))
             .on_hover(cx.listener(|this, on: &bool, _, cx| { if !*on && this.screens.reg.borrow().tip.is_some() { this.screens.reg.borrow_mut().tip = None; cx.notify(); } }))
-            .when(no_rows, |d| d.child(div().flex_1().flex().justify_center().items_end().child(div().w_full().max_w(px(930.)).px_4().py_6().text_color(c("dim")).child(if has_thread && thread["loading"] == true { trs("Loading…") } else if has_thread { trs("Start a conversation.") } else { trs("Pick a thread, or start one with + next to a project.") }))))
+            .when(no_rows, |d| {
+                let loading = has_thread && thread["loading"] == true;
+                let is_bot = has_thread && (thread["isBot"] == true || !string(thread, "bot").is_empty());
+                let has_projects = crate::screens::projects::side_rows(&self.data) > 0;
+                d.child(crate::screens::onboard::empty_timeline(cx, light, has_thread, loading, is_bot, has_projects))
+            })
             .when(!no_rows, |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col()
                 .child(list(self.timeline.clone(), cx.processor(|this, ix, _, cx| this.timeline_row(ix, cx))).flex_1().min_h_0())
                 .child(crate::screens::scrollbar::bar("timeline", crate::screens::scrollbar::Src::List(self.timeline.clone()), light))))
