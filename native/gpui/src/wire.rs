@@ -130,3 +130,38 @@ impl Inflater {
     }
     #[test] fn reject_malformed() {for b in [&[0x7f][..],&[0x63,0x61][..],&[0xf6,0][..]] {assert!(decode(b).is_err());}}
 }
+
+#[cfg(test)]
+mod request_budget {
+    use super::*;
+    use serde_json::json;
+    use tokio_tungstenite::tungstenite::protocol::frame::{Frame, coding::{OpCode, Data}};
+
+    fn masked(bytes: Vec<u8>) -> usize {
+        let mut frame = Frame::message(bytes, OpCode::Data(Data::Binary), true);
+        frame.header_mut().mask = Some([1, 2, 3, 4]);
+        frame.len()
+    }
+
+    #[test]
+    fn view_update_wire_budget() {
+        // One established view session. Interleaved updates and draft edits.
+        let mut total = 0;
+        let mut draft = String::new();
+        for i in 1..=120 {
+            if i % 3 == 0 { draft.push_str("Review J"); draft.push_str(&i.to_string()); draft.push(' '); }
+            let v = json!({"id":140737488355328_u64+i,"m":"view.update","p":{
+                "version":1,"hub":"http://192.0.2.42:3787","generation":"41","epoch":"1793838629",
+                "requestRevision":i,"target":{"kind":"thread","id":"t00123456"},"viewId":"41:140737488355339",
+                "session":{"sel":"t00123456","drafts":{"t00123456":draft},"sub":""},"cid":"c123456789",
+                "nativeSidebar":1,"tiles":true,"accountProfiles":1,
+                "client":{"kind":"desktop","os":"linux","launcher":true,"browser":"frames"},
+                "viewDelta":{"version":1,"token":i.to_string()}
+            }});
+            let b = encode(&v);
+            assert_eq!(decode(&b).unwrap(),v);
+            total += masked(b);
+        }
+        println!("GPUI requests {total}");
+    }
+}
