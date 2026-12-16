@@ -27,6 +27,7 @@ const PATCH: u8 = 0x30;
 const SPARSE: u8 = 0x40;
 const ROWS: u8 = 0x50;
 const REPEAT: u8 = 0x60;
+const ZERO_RUNS: u8 = 0x70;
 const CAP: usize = 4 << 20;
 const SLOTS: usize = 64;
 pub(super) const BATCH: usize = 32;
@@ -142,8 +143,53 @@ fn json_rows(mut input: &[u8], reverse: bool) -> Option<Vec<u8>> {
     Some(out)
 }
 
+// The same row transform is offered as a separate HTTP content coding.
+// The magic distinguishes it from a JSON answer or gzip on curl's stdout.
+pub(super) const ROW_MAGIC: &[u8] = b"\xffBPR1";
+pub(super) fn http_rows(body: &[u8]) -> Option<Vec<u8>> {
+    if !body.windows(3).any(|w| w == b"},{") {
+        return None;
+    }
+    let mut out = ROW_MAGIC.to_vec();
+    out.extend(compressed(&json_rows(body, false)?)?);
+    Some(out)
+}
+pub(super) fn read_http_rows(packet: &[u8]) -> Option<Vec<u8>> {
+    json_rows(&inflate(packet.strip_prefix(ROW_MAGIC)?)?, true)
+}
+
+// Repeated fields produce long zero runs. Count those runs before DEFLATE
+// so the compressor's 32 KiB window reaches further back in a large page.
+fn zero_runs(mut b: &[u8], reverse: bool) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Some(&x) = b.split_off_first() {
+        if x != 0 {
+            out.push(x);
+        } else if reverse {
+            let n = size(&mut b)?;
+            if n == 0 || n > CAP - out.len() {
+                return None;
+            }
+            out.resize(out.len() + n, 0);
+        } else {
+            let n = b.iter().take_while(|&&v| v == 0).count();
+            b = &b[n..];
+            out.push(0);
+            put(&mut out, n as u64 + 1);
+        }
+        if out.len() > CAP {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 fn compressed(body: &[u8]) -> Option<Vec<u8>> {
-    let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+    compress_at(body, Compression::default())
+}
+
+fn compress_at(body: &[u8], level: Compression) -> Option<Vec<u8>> {
+    let mut z = ZlibEncoder::new(Vec::new(), level);
     z.write_all(body).ok()?;
     let mut result = vec![];
     put(&mut result, body.len() as u64);
@@ -235,6 +281,14 @@ impl History {
         if best.1.len() > 96 {
             if let Some(z) = compressed(body).filter(|z| z.len() < best.1.len()) {
                 best = (ZLIB, z)
+            }
+            if kind == TABLE {
+                if let Some(z) = zero_runs(body, false)
+                    .and_then(|v| compress_at(&v, Compression::best()))
+                    .filter(|z| z.len() < best.1.len())
+                {
+                    best = (ZERO_RUNS, z)
+                }
             }
             if matches!(kind, REQUEST | REPLY)
                 && body.len() >= 4096
@@ -336,6 +390,7 @@ impl History {
         let body = match mode & 0xf0 {
             FULL => b.to_vec(),
             ZLIB => inflate(b)?,
+            ZERO_RUNS if kind == TABLE => zero_runs(&inflate(b)?, true)?,
             ROWS if matches!(kind, REQUEST | REPLY) => json_rows(&inflate(b)?, true)?,
             coding @ (REF | PATCH | SPARSE | REPEAT) => {
                 let (k, base) = self.recent.get(*b.split_off_first()? as usize)?;
@@ -493,6 +548,7 @@ const COLUMNS: usize = cbor::PACK_KEYS.len();
 #[derive(Default)]
 struct Column {
     bytes: Vec<u8>,
+    digits: Vec<u8>,
     previous: Vec<Vec<u8>>,
 }
 impl Column {
@@ -502,6 +558,13 @@ impl Column {
         }
         predict(raw, &mut self.previous, reverse)
     }
+}
+
+// Free text often repeats phrases with different numbers. Separating
+// digits leaves those phrases intact for DEFLATE, regardless of alignment.
+// Apply this reversible transform to bytes, never to parsed numbers.
+fn text_column(key: &str) -> bool {
+    matches!(key, "text" | "title" | "summary")
 }
 
 fn column_body(d: &DeltaFrame) -> Option<Vec<u8>> {
@@ -526,12 +589,22 @@ fn column_body(d: &DeltaFrame) -> Option<Vec<u8>> {
                 return None;
             }
             let col = &mut columns[tag];
-            col.predict(&mut raw, false);
+            if text_column(key) {
+                for x in raw.iter_mut().filter(|x| x.is_ascii_digit()) {
+                    col.digits.push(*x);
+                    *x = b'0';
+                }
+            } else {
+                col.predict(&mut raw, false);
+            }
             field(&mut col.bytes, &raw);
         }
     }
     field(&mut out, &rows);
-    for column in columns {
+    for (key, column) in cbor::PACK_KEYS.iter().zip(columns) {
+        if text_column(key) {
+            field(&mut out, &column.digits);
+        }
         field(&mut out, &column.bytes);
     }
     (out.len() <= CAP).then_some(out)
@@ -542,7 +615,14 @@ fn column_page(mut b: &[u8]) -> Option<DeltaFrame> {
     let mut rows = bytes(&mut b)?;
     let mut values = [&[][..]; COLUMNS];
     let mut columns: [Column; COLUMNS] = std::array::from_fn(|_| Column::default());
-    for stream in &mut values {
+    let mut digits = [&[][..]; COLUMNS];
+    for (tag, stream) in values.iter_mut().enumerate() {
+        if text_column(cbor::PACK_KEYS[tag]) {
+            digits[tag] = bytes(&mut b)?;
+            if !digits[tag].iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+        }
         *stream = bytes(&mut b)?;
     }
     if !b.is_empty() {
@@ -558,7 +638,13 @@ fn column_page(mut b: &[u8]) -> Option<DeltaFrame> {
             let tag = tag as usize;
             let name = cbor::PACK_KEYS.get(tag)?;
             let mut raw = bytes(&mut values[tag])?.to_vec();
-            columns[tag].predict(&mut raw, true);
+            if text_column(name) {
+                for x in raw.iter_mut().filter(|x| **x == b'0') {
+                    *x = *digits[tag].split_off_first()?;
+                }
+            } else {
+                columns[tag].predict(&mut raw, true);
+            }
             if map
                 .insert(name.to_string(), cbor::decode(&raw).ok()?)
                 .is_some()
@@ -571,14 +657,34 @@ fn column_page(mut b: &[u8]) -> Option<DeltaFrame> {
         d.items.push(Item { n, c });
         prev = n;
     }
-    values.iter().all(|v| v.is_empty()).then_some(d)
+    values
+        .iter()
+        .chain(&digits)
+        .all(|v| v.is_empty())
+        .then_some(d)
 }
 
 fn feed_header(d: &DeltaFrame) -> Option<Vec<u8>> {
     let mut out = vec![d.flags & !super::farprefetch::DELTA_FLAG_DEFLATE];
-    field(&mut out, d.epoch.as_bytes());
+    // A literal UTF-8 epoch can never start with ff. Preserve every
+    // noncanonical spelling (including uppercase hex) as a literal.
+    if let Some(hex) = d.epoch.strip_prefix("sha256=").filter(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    }) {
+        put(&mut out, 33);
+        out.push(0xff);
+        out.extend(hex::decode(hex).ok()?);
+    } else {
+        field(&mut out, d.epoch.as_bytes());
+    }
     put(&mut out, d.since_seq);
-    put(&mut out, d.to_seq.checked_sub(d.since_seq)?);
+    if d.flags & super::farprefetch::DELTA_FLAG_REQ != 0 {
+        put(&mut out, d.to_seq);
+    } else {
+        put(&mut out, d.to_seq.checked_sub(d.since_seq)?);
+    }
     Some(out)
 }
 
@@ -607,17 +713,22 @@ fn feed_body(d: &DeltaFrame) -> Option<Vec<u8>> {
 }
 fn read_header(b: &mut &[u8]) -> Option<DeltaFrame> {
     let flags = *b.split_off_first()?;
-    let epoch = std::str::from_utf8(bytes(b)?).ok()?;
-    if epoch.len() > 256 {
-        return None;
-    }
+    let epoch = match bytes(b)? {
+        [0xff, hash @ ..] if hash.len() == 32 => format!("sha256={}", hex::encode(hash)),
+        raw if raw.len() <= 256 => std::str::from_utf8(raw).ok()?.to_owned(),
+        _ => return None,
+    };
     let since_seq = get(b)?;
-    let to_seq = since_seq.checked_add(get(b)?)?;
+    let to_seq = if flags & super::farprefetch::DELTA_FLAG_REQ != 0 {
+        get(b)?
+    } else {
+        since_seq.checked_add(get(b)?)?
+    };
     Some(DeltaFrame {
         flags,
         since_seq,
         to_seq,
-        epoch: epoch.to_owned(),
+        epoch,
         items: vec![],
     })
 }
@@ -801,6 +912,19 @@ mod tests {
     }
 
     #[test]
+    fn predicted_zero_runs_are_bounded() {
+        let raw = [vec![0; 33000], vec![5, 0, 1, 0, 0, 255]].concat();
+        let reduced = zero_runs(&raw, false).unwrap();
+        assert_eq!(zero_runs(&reduced, true).unwrap(), raw);
+        for run in [0, CAP as u64, u64::MAX] {
+            let mut bad = vec![8, 0];
+            put(&mut bad, run);
+            assert!(zero_runs(&bad, true).is_none());
+        }
+        assert!(zero_runs(&[0], true).is_none());
+    }
+
+    #[test]
     fn invalid_patch_and_truncated_inflate_do_not_advance_the_cursor() {
         let mut rx = History::default();
         for b in [
@@ -831,6 +955,23 @@ mod tests {
         put(&mut bad, 2);
         assert!(rx.decode(&bad).is_none());
         assert_eq!(rx.serial, 1);
+    }
+
+    #[test]
+    fn epoch_digest_and_literal_forms_do_not_alias() {
+        for epoch in [
+            "".into(),
+            "v3/ö".into(),
+            format!("sha256={}", "ab".repeat(32)),
+            format!("sha256={}", "AB".repeat(32)),
+        ] {
+            let request = super::super::farprefetch::encode_delta_req(1842, &epoch);
+            let Frame::FarDelta(d) = decode_frame(&request).unwrap() else {
+                panic!()
+            };
+            assert_eq!(feed_page(&feed_body(&d).unwrap()).unwrap(), d);
+            assert_eq!(d.epoch, epoch);
+        }
     }
 
     #[test]

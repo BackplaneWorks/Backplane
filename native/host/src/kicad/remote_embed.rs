@@ -1595,7 +1595,9 @@ mod tests {
         for _ in 0..100 {
             let s_ok = std::fs::read(rig.mirror_dir.join("board.kicad_sch")).unwrap_or_default() == remote_sch_v2;
             let m_ok = std::fs::read(rig.mirror_dir.join("mech/case.step")).unwrap_or_default() == remote_step_v2;
-            if s_ok && m_ok {
+            // The watcher publishes status after the pull has written both files.
+            let reloaded = status_for(&pro)["lastReloadAt"].as_u64().unwrap_or(0) > 0;
+            if s_ok && m_ok && reloaded {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

@@ -341,12 +341,9 @@ fn transfer(t: &mut Trace) {
     let image = include_bytes!("../../../../assets/icon/backplane-512.png");
     let mut uploads = peerpack::Uploads::default();
     let mut cache = vec![];
-    for bytes in [board.as_slice(), image.as_slice()] {
+    for (kind, bytes) in [("board", board.as_slice()), ("PNG", image.as_slice())] {
+        let start = t.meter.bytes();
         let entry = std::sync::Arc::new(bytes.to_vec());
-        if t.optimized {
-            uploads.completed(super::farblob::sha256_hex(bytes), &entry)
-        }
-        cache.push(entry);
         let sha: [u8; 32] = Sha256::digest(bytes).into();
         if bytes.len() > 32 << 10 {
             t.rpc(
@@ -359,7 +356,16 @@ fn transfer(t: &mut Trace) {
         t.id += 1;
         t.send(true, encode_blob(t.id, sha, 0, bytes.len() as u64, bytes));
         t.send(false,encode_json(&json!({"k":"rep","id":t.id,"code":200,"body":json!({"ok":true,"result":{"at":bytes.len(),"done":true}}).to_string()})));
+        if t.optimized {
+            uploads.completed(super::farblob::sha256_hex(bytes), &entry)
+        }
+        cache.push(entry);
+        println!(
+            "stage {kind} including RPCs {} bytes",
+            t.meter.bytes() - start
+        );
     }
+    let start = t.meter.bytes();
     t.id += 1;
     let mut req = json!({"m":"files.get","p":{"thread":"t00000001","path":"board.kicad_pcb","at":0,"len":4<<20}});
     let held = uploads.offer(&mut req);
@@ -373,11 +379,14 @@ fn transfer(t: &mut Trace) {
         board
     );
     assert_eq!(meta, original);
+    println!("board readback {} bytes", t.meter.bytes() - start);
+    let start = t.meter.bytes();
     t.connect();
     t.send(true, encode_delta_req(1824, &epoch()));
     t.page(false,&epoch(),1824,(0..12).map(|i|json!({"$":"ThreadRenamed","id":format!("t{i:08x}"),"title":format!("Review J{i}"),"at":START+i})).collect());
     t.send(false, encode_delta_req(0, ""));
     t.page(true, "", 0, vec![]);
+    println!("reconnect and catch-up {} bytes", t.meter.bytes() - start);
 }
 fn clients(t: &mut Trace) {
     // Established view=1 GPUI frames and data=1 JSON mobile/web. Feed both real deflaters in order.
@@ -404,17 +413,23 @@ fn clients(t: &mut Trace) {
         let reply = json!({"t":"reply","id":i,"ok":true,"result":f["delta"]});
         t.meter.binary(false, view(&cbor::encode(&reply)));
     }
+    let view_bytes = t.meter.bytes();
+    let mut uplink = 0;
     for i in 0..32 {
+        let start = t.meter.bytes();
         let req = json!({"id":i,"m":"thread.open","p":{"thread":format!("t{i:08x}")}});
         t.meter.frame(
             true,
             WsFrame::message(req.to_string().into_bytes(), OpCode::Data(Data::Text), true),
         );
+        uplink += t.meter.bytes() - start;
         let entries=(0..10).map(|j|json!({"id":format!("m{i}-{j}"),"role":"assistant","text":format!("J{j}. {WORDS}"),"at":START+i*10+j})).collect::<Vec<_>>();
         let reply =
             json!({"t":"reply","id":i,"ok":true,"result":{"sub":i,"entries":entries,"h":i*10}});
         t.meter.binary(false, phone(reply.to_string().as_bytes()));
     }
+    let downlink = t.meter.bytes() - view_bytes - uplink;
+    println!("view replies {view_bytes} bytes, JSON requests {uplink} bytes, JSON replies {downlink} bytes");
 }
 fn fallback(t: &mut Trace) {
     // A signed /far/log request from curl 8.18.0, on an HTTP-only link.
@@ -426,7 +441,7 @@ fn fallback(t: &mut Trace) {
     )
     .replace('\n', "\r\n");
     let headers = if t.optimized {
-        headers + &botnet::GZIP_OFFER.replace('\n', "\r\n")
+        headers + &botnet::encoding_offer().replace('\n', "\r\n")
     } else {
         headers
     };
@@ -437,7 +452,8 @@ fn fallback(t: &mut Trace) {
             .to_string();
     let mut reply = crate::api::HttpReply::ok("application/json", answer.as_bytes().to_vec());
     if t.optimized {
-        botnet::compress_reply(&mut reply, "gzip");
+        botnet::compress_reply(&mut reply, botnet::ENCODINGS);
+        assert!(reply.extra.contains("Content-Encoding: bp-rows1"));
     }
     let response = wire::response_for(reply.status, &reply.ctype, &reply.extra, &reply.body);
     reply.body.extend_from_slice(b"\n200");
@@ -460,7 +476,7 @@ fn replay_wire_bytes() {
     // Preserve the original totals as independent regression oracles. Print
     // the stricter 10x verdict even when a regression budget passes.
     let baseline = [30143, 166718, 189195, 43924, 217143, 10028, 11128];
-    let ceilings = [18534, 28625, 43657, 7956, 92657, 10028, 1956];
+    let ceilings = [2981, 16431, 13056, 3605, 49940, 10028, 958];
     for optimized in [false, true] {
         println!("optimized={optimized}");
         let mut total = 0;
@@ -507,6 +523,10 @@ fn http_encoding_is_opt_in_and_bounded() {
     reply.body.extend_from_slice(b"\n200");
     assert_eq!(botnet::peer_response(&reply.body).code, 0);
     assert_eq!(botnet::peer_response(b"{}\n200").body, "{}");
+    let mut rows = peerpack::http_rows(br#"[{"k":1},{"k":2}]"#).unwrap();
+    rows.pop();
+    rows.extend_from_slice(b"\n200");
+    assert_eq!(botnet::peer_response(&rows).code, 0);
     use std::io::Write;
     let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
     z.write_all(&vec![0; (1 << 20) + 1]).unwrap();
