@@ -237,7 +237,7 @@ impl<'a> Ctx<'a> {
     /// Triage.thread.end: an unmanaged thread finished: the uberbot files it for instant pure-Rust push emission, deduplicated per thread turn.
     pub fn triage_thread_end(&mut self, th: &str, state: &str) -> Step {
         let tt = self.w.triage_thread();
-        if tt.is_empty() || th == tt || self.w.managed(th) || self.run_is(th) { return Step::none() }
+        if tt.is_empty() || th == tt || self.w.swarm_member(th) || self.w.managed(th) || self.run_is(th) { return Step::none() }
         let title = self.th(th).title;
         let (reply, err) = self.f.last.get(th).map(|l| (l.0.trim(), l.1.trim())).unwrap_or(("", ""));
         let cur_tok = self.thread_turn_token(th);

@@ -249,7 +249,7 @@ pub fn synthesize(
         return Some(InstantCard { kind: "failed", ref_key: format!("thread:{thread}"), text });
     }
     if state != "completed" { return None }
-    if matches!(thread_status, "monitoring" | "needs" | "limit") {
+    if !matches!(thread_status, "" | "done") {
         return None;
     }
     let reply = reply.trim();
@@ -418,6 +418,22 @@ impl<'a> Ctx<'a> {
     /// with zero debounce hold and zero LLM round-trip. Duplicate turns and quiet/no-change reports stay silent.
     pub fn done_admit(&mut self, body: &Body, bot: &str) -> Option<Step> {
         let m = &body.mail;
+        // Only the room itself sends a synthesis. Its stable mail id survives
+        // owner redelivery and never consumes a member's turn token.
+        if m.kind == "launch" && !m.r#ref.is_empty() && m.from.strip_prefix("room:") == Some(m.r#ref.as_str()) {
+            let mut cs = self.owner_claim(&m.id);
+            if !self.setting(&item_key(&m.id), "").is_empty() {
+                self.replay(&cs);
+                return Some(Step { cs, outs: vec![] });
+            }
+            let key = format!("instant:{}", self.id("done"));
+            let text = format!("{}\n{}", take_chars(&body.text, 600), ref_uri("room", &m.r#ref));
+            let entry = json!({"kind":"completed","ref":m.from,"text":text,"at":self.now});
+            let push = crate::present::mailpush::from_batch(&[entry], |_| String::new(), self.now);
+            cs.push(set(item_key(&m.id), &key, self.now));
+            self.replay(&cs);
+            return Some(Step { cs, outs: vec![] }.cat(self.private_tell_as_with_push(bot, "", &text, &key, Some(push))));
+        }
         let (thread, title, state, source) = if m.kind == "launch" {
             let (th, ti) = done_report(&body.text).or_else(|| done_report(&m.head))?;
             (th, ti, "completed", "launch")
@@ -446,7 +462,9 @@ impl<'a> Ctx<'a> {
         let title = if title.is_empty() { self.th(&thread).title } else { title };
         let body_reply = body.text.split_once('\n').map(|(_, r)| r).unwrap_or("").trim();
         let (last_reply, last_error) = self.f.last.get(&thread).map(|l| (l.0.as_str(), l.1.as_str())).unwrap_or(("", ""));
-        let reply = if source == "launch" && !body_reply.is_empty() {
+        // A launch report carries its own reply, even when empty. Looking up a
+        // previous assistant message would announce it again for an empty turn.
+        let reply = if source == "launch" {
             body_reply
         } else if !last_reply.trim().is_empty() {
             last_reply
@@ -463,6 +481,14 @@ impl<'a> Ctx<'a> {
         let thread_status = self.f.status.get(&thread).map(String::as_str).unwrap_or("");
         let turn_tok = self.thread_turn_token(&thread);
         let mut cs = self.owner_claim(&m.id);
+
+        // Also consume reports already in the outbox, or sent with launch
+        // reporting re-enabled. Falling through would start private triage.
+        if thread_status == "swarm" || self.w.swarm_member(&thread) {
+            cs.push(set(item_key(&m.id), "quiet", self.now));
+            self.replay(&cs);
+            return Some(Step { cs, outs: vec![] });
+        }
 
         if self.is_actively_viewed(&thread) {
             cs.push(set(item_key(&m.id), "viewed", self.now));
@@ -1143,7 +1169,7 @@ mod laws {
         assert!(synthesize("t5", "Nightly macOS", "failed", "", "rate limited", "limit").is_none());
 
         // Non-terminal statuses and empty replies stay silent
-        for st in ["monitoring", "needs", "limit"] {
+        for st in ["monitoring", "needs", "limit", "running", "idle"] {
             assert!(synthesize("t6", "Busy", "completed", "Finished step 1.", "", st).is_none(), "status {st} must be quiet");
         }
         assert!(synthesize("t6", "Empty", "completed", "   ", "", "done").is_none());

@@ -60,6 +60,15 @@ impl FactsInput {
     }
 }
 
+/// A completed turn can still be waiting for a reporting thread_launch child.
+/// A peer's last turn can arrive after its room has already closed.
+fn report_status(st: &crate::state::State, id: &str) -> String {
+    if st.swarm_of.contains_key(id) { return "swarm".into() }
+    let status = crate::state::visible::status(st, id);
+    if status == "done" && !crate::state::fam::turnend::helpers_ready(st, id) { return "monitoring".into() }
+    status.into()
+}
+
 impl Bots {
     /// The facts a step reads from the hub model: needed/active threads, project roots, the coordinator's recent messages, and of the threads in `report` their last reply and error.
     /// Runs completely outside `bots.world` and materializes only bot, live-run, report, extra, and running/failed threads under `model.read()` (avoiding O(all_threads) String clones).
@@ -153,10 +162,10 @@ impl Bots {
             let error = rows.iter().find(|r| r.kind != "msg" && r.role == "error").map(|r| r.text.clone()).unwrap_or_default();
             last.insert(t.clone(), (reply, error));
             if crate::net::far::is(&t) {
-                if let Some(st) = self.hub.mirrors().with_thread(&t, |st| crate::state::visible::status(st, &t).to_string()) {
+                if let Some(st) = self.hub.mirrors().with_thread(&t, |st| report_status(st, &t)) {
                     status.insert(t.clone(), st);
                 }
-            } else if let Some(st) = crate::statehost::with_state_of(&self.hub, |st| crate::state::visible::status(st, &t).to_string()) {
+            } else if let Some(st) = crate::statehost::with_state_of(&self.hub, |st| report_status(st, &t)) {
                 status.insert(t.clone(), st);
             } else if live_report.contains(&t) {
                 need_local_state.push(t);
@@ -170,7 +179,7 @@ impl Bots {
                     st.lean = true;
                     for l in lines { st.apply_line(&l); }
                     for t in need_local_state {
-                        status.insert(t.clone(), crate::state::visible::status(&st, &t).to_string());
+                        status.insert(t.clone(), report_status(&st, &t));
                     }
                 }
             } else {

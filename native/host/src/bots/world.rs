@@ -283,6 +283,11 @@ impl World {
         self.triage_is(thread) || self.private_is(thread) || (!tt.is_empty() && self.bot_threads.contains(thread) && thread != tt) || (!by.is_empty() && (by == tt || self.triage_is(&by)))
     }
     pub fn is_bot_thread(&self, thread: &str) -> bool { self.bot_threads.contains(thread) }
+    /// A peer reports on the board. Keep counting it after synthesis or stop, since
+    /// the room can close before the peer that posted its last message ends its turn.
+    pub fn swarm_member(&self, thread: &str) -> bool {
+        self.member_rooms.get(thread).is_some_and(|rooms| rooms.iter().any(|id| self.room(id).is_some_and(Room::swarm)))
+    }
 
     fn ckpt_path(store: &Store) -> std::path::PathBuf { crate::ckpt::dir(store.path()).join("bots.json") }
     /// The saved world (ckpt/bots.json) when it is of this log; `sync` folds what is past it.

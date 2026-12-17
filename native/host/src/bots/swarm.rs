@@ -415,6 +415,23 @@ impl Bots {
         // after the world lock is let go: a delivery may go through the mailroom, which takes it
         tokio::spawn(async move { let Some(b) = me else { return };
             for th in members { let _ = b.inbox_note(&th, &format!("room:{id}:end"), &note).await; }
+            // For a person or the uberbot, file one room result with the owner.
+            // An ordinary starter still needs the full synthesis to continue its work.
+            if state == "done" {
+                let owner = {
+                    let w = b.world_read().await;
+                    (by.is_empty() || w.chat_is(&by)).then(|| w.uber_bot()).filter(|bot| w.triage_owner(bot))
+                };
+                if let Some(bot) = owner {
+                    let o = super::mail::Origin::new(&format!("room:{id}"), "launch", &id);
+                    let text = format!("**{name}** — swarm complete\n{syn}");
+                    let tx = b.tx_lock().await;
+                    if let Err(e) = b.file_operational_tx(&tx, now, &o, &format!("bot:{bot}"), &text, &format!("t:room:{id}:end"), "fyi", vec![]).await {
+                        eprintln!("swarm: could not file synthesis: {e}");
+                    }
+                    return;
+                }
+            }
             if !by.is_empty() && !b.member_of(&by) {
                 let text = if state == "done" { format!("[Backplane] Swarm \"{name}\" (room {id}) is done. Its synthesis, by {by_name}:\n\n{syn}") } else { format!("[Backplane] Swarm \"{name}\" (room {id}) was stopped, with no synthesis.") };
                 let msg = format!("t:room:{id}:end"); let _ = b.inbox_deliver_raw(&by, &msg, &text, Some((format!("room:{id}"), "launch".into(), id.clone()))).await;

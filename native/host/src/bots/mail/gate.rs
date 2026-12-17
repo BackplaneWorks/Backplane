@@ -139,7 +139,14 @@ pub fn release_out(out: &str, now: u64) -> Result<(), String> {
 /// Gate.quiet: a launched thread's turn-end report whose first line says no change, and asks nothing of the person, is no finish to tell
 pub fn quiet_report(summary: &str) -> bool {
     let t = norm(summary);
-    if has(&t, NO_CHANGE).is_none() { return false }
+    // Match a status at the start, not a deliverable that mentions waiting
+    // (e.g. "Fixed the hang while waiting for the build").
+    let lead = t.trim_start_matches(['*', '_', ' ', '#', '-', '>']);
+    let lead = lead.strip_prefix("i'm ").or_else(|| lead.strip_prefix("i am ")).or_else(|| lead.strip_prefix("i'll ")).unwrap_or(lead);
+    let progress = ["waiting", "wait for", "awaiting", "standing by", "stand by", "acknowledged",
+        "monitoring", "watching for", "checking in", "in progress", "work in progress"]
+        .iter().any(|word| lead.strip_prefix(word).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric)));
+    if !progress && has(&t, NO_CHANGE).is_none() { return false }
     let stripped = t
         .replace("nothing here needs your", "")
         .replace("nothing here needs you", "")
@@ -411,6 +418,7 @@ pub async fn verify(hub: &crate::hub::Hub, r: &Ref, now: u64) -> Result<(), Stri
 }
 
 fn state_thread_completed(st: &crate::state::State, id: &str) -> Result<(), String> {
+    if st.swarm_of.contains_key(id) { return Err("a swarm peer reports through its room's synthesis".into()) }
     if st.run_hidden(id) { return Err("it is an internal mailroom or coordination thread".into()) }
     if st.threads.get(id).map_or(true, |t| t.deleted) { return Err("no such thread in the hub".into()) }
     match crate::state::visible::status(st, id) {
