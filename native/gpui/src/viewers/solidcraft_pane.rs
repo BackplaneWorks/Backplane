@@ -1451,7 +1451,7 @@ impl SolidCraftPane {
                 }
             }
         }
-        let button_over = child.and_then(nc::button_over);
+        let button_over = child.and_then(|w| nc::button_over(self.toplevel, c, w));
         let pointer_elsewhere =
             child.is_some_and(|w| button_over.is_some() && nc::pointer_on_other_window(w));
         let d = decide_tick_focus(

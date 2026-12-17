@@ -213,12 +213,52 @@ export function mountReviewPane(
   root.append(bar, body);
   stage.replaceChildren(root);
 
+  // Keep one field per pane. Refreshes and acknowledgements update only the
+  // list, leaving the browser's selection, composition and focus intact.
+  const form = el("form", "bp-review-form");
+  const input = el("input", "bp-review-input");
+  input.type = "text";
+  input.placeholder = "Add a review note…";
+  const submit = el("button", "bp-v-btn is-primary", "Add");
+  submit.type = "submit";
+  form.append(input, submit);
+  const list = el("div");
+  list.style.display = "contents";
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || ev.isComposing) return;
+    ev.stopPropagation();
+    ev.preventDefault();
+    input.value = "";
+    commentsBtn.focus();
+  });
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const draft = input.value;
+    const text = draft.trim();
+    if (!text || submit.disabled) return;
+    submit.disabled = true;
+    try {
+      await api.hub.rpc("review.comment", { thread: threadId, op: "add", text });
+      if (!alive) return;
+      if (input.value === draft) input.value = "";
+      if (tab === "comments") void load();
+    } catch (err) {
+      if (alive) list.prepend(el("div", "bp-review-err", err instanceof Error ? err.message : String(err)));
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
   function setTab(next: ReviewTab): void {
     tab = next;
     checksBtn.classList.toggle("is-on", tab === "checks");
     bomBtn.classList.toggle("is-on", tab === "bom");
     commentsBtn.classList.toggle("is-on", tab === "comments");
     releaseBtn.classList.toggle("is-on", tab === "release");
+    if (tab === "comments") {
+      if (form.parentNode !== body) body.replaceChildren(form, list);
+      input.focus();
+    }
     void load();
   }
   checksBtn.addEventListener("click", () => setTab("checks"));
@@ -312,49 +352,32 @@ export function mountReviewPane(
     return wrap;
   }
 
+  let generation = 0;
   async function load(): Promise<void> {
-    body.replaceChildren(el("div", "bp-pane-empty", "Loading…"));
+    const request = ++generation;
+    const target = tab === "comments" ? list : body;
+    target.replaceChildren(el("div", "bp-pane-empty", "Loading…"));
     try {
       if (tab === "comments") {
         const res = await api.hub.rpc<{ comments?: ReviewComment[] }>("review.list", { thread: threadId });
-        if (!alive) return;
+        if (!alive || request !== generation) return;
         const comments = Array.isArray(res?.comments) ? res.comments : [];
-        body.replaceChildren();
-
-        const form = el("form", "bp-review-form");
-        const input = el("input", "bp-review-input");
-        input.type = "text";
-        input.placeholder = "Add a review note…";
-        const submit = el("button", "bp-v-btn is-primary", "Add");
-        submit.type = "submit";
-        form.append(input, submit);
-        form.addEventListener("submit", (ev) => {
-          ev.preventDefault();
-          const text = input.value.trim();
-          if (!text) return;
-          submit.disabled = true;
-          void api.hub.rpc("review.comment", { thread: threadId, text }).then(
-            () => { input.value = ""; submit.disabled = false; void load(); },
-            () => { submit.disabled = false; }
-          );
-        });
-        body.append(form);
-
+        list.replaceChildren();
         if (comments.length === 0) {
-          body.append(el("div", "bp-pane-empty", "No review comments yet."));
+          list.append(el("div", "bp-pane-empty", "No review comments yet."));
           return;
         }
         for (const c of comments) {
           const card = el("div", "bp-review-comment" + (c.resolved ? " is-resolved" : ""));
           const meta = [c.by || "review", c.file, c.layer, c.item].filter(Boolean).join(" · ");
           card.append(el("div", "bp-review-comment-meta", meta), el("div", "bp-review-comment-text", c.text));
-          body.append(card);
+          list.append(card);
         }
         return;
       }
 
       const res = await api.hub.rpc<{ report?: ReviewReport }>("review.page", { thread: threadId, page: tab });
-      if (!alive) return;
+      if (!alive || request !== generation) return;
       const rep = res?.report || {};
       body.replaceChildren();
 
@@ -391,8 +414,8 @@ export function mountReviewPane(
           : `No ${tab === "bom" ? "BOM" : "design checks"} report available.`));
       }
     } catch (err) {
-      if (!alive) return;
-      body.replaceChildren(el("div", "bp-pane-empty", err instanceof Error ? err.message : String(err)));
+      if (!alive || request !== generation) return;
+      target.replaceChildren(el("div", "bp-pane-empty", err instanceof Error ? err.message : String(err)));
     }
   }
 

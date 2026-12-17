@@ -319,7 +319,7 @@ pub fn has_focus(_container: u64) -> bool { app_active(KICAD_PID.load(std::sync:
 pub fn has_live_focus(container: u64) -> bool { has_focus(container) }
 /// The app `pid` is the active one (an accessory app is active while it holds the keyboard, though it never owns the menu bar).
 pub fn focus_in_pid(pid: u32) -> bool { app_active(pid as i64) }
-pub fn button_over(_w: u64) -> Option<bool> { None }
+pub fn button_over(_top: u64, _container: u64, _w: u64) -> Option<bool> { None }
 pub fn grab_click(_container: u64, _on: bool) {}
 pub fn grab_escape(_top: u64, _on: bool) {}
 pub fn keep(_holder: u64) {}

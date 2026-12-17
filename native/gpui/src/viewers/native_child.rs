@@ -1134,8 +1134,6 @@ mod imp {
             match c.query_tree(w).ok().and_then(|r| r.reply().ok()) { Some(t) => w = t.parent, None => return false } }
         false
     }
-    /// With a mouse button down now: whether the pointer is over `w` (a click there gives the editor the keyboard, a click elsewhere gives it back).
-    /// None while no button is down.
     /// Whether the pointer is over another top-level window than `w`'s (a KiCad dialog, or another program's window, over the editor):
     /// a press there is not the editor's however the pane lies under it (under mutter the dialog takes the keyboard only as the press
     /// ends, and the editor took it back on the release: Escape never reached the Plot or DRC dialog, editors e2e)
@@ -1152,14 +1150,14 @@ mod imp {
         }
         under != t
     }
-    pub fn button_over(w: u64) -> Option<bool> {
-        let w = w as u32;
+    /// Query the host's immediate child under the pointer. X applies the container's
+    /// bounding and input shapes here, so a press on a GPUI overlay (such as the
+    /// comment field) belongs to the host even inside the editor's rectangle.
+    pub fn button_over(top: u64, container: u64, _frame: u64) -> Option<bool> {
         let g = conn()?; let c = g.as_ref().unwrap();
-        let p = c.query_pointer(w).ok()?.reply().ok()?;
+        let p = c.query_pointer(top as u32).ok()?.reply().ok()?;
         let down = u16::from(p.mask) & (u16::from(KeyButMask::BUTTON1) | u16::from(KeyButMask::BUTTON2) | u16::from(KeyButMask::BUTTON3)) != 0;
-        if !down { return None }
-        let geo = c.get_geometry(w).ok()?.reply().ok()?;
-        Some(p.same_screen && p.win_x >= 0 && p.win_y >= 0 && (p.win_x as i32) < geo.width as i32 && (p.win_y as i32) < geo.height as i32)
+        down.then_some(p.same_screen && p.child == container as u32)
     }
     /// Passive button grab on `container` while unfocused so even a short click transfers X input focus and replays cleanly to KiCad.
     pub fn grab_click(container: u64, on: bool) {
@@ -2655,7 +2653,7 @@ mod imp {
     pub fn pointer_on_other_window(_w: u64) -> bool { false }
     /// When a mouse button is down inside Backplane's top-level window outside `container` (including inside a `SetWindowRgn` hole),
     /// return `Some(false)` so gpui reclaims keyboard focus. Left/middle clicks inside `container` return `Some(true)`; dialogs stay untouched.
-    pub fn button_over(w: u64) -> Option<bool> {
+    pub fn button_over(_top: u64, _container: u64, w: u64) -> Option<bool> {
         unsafe {
             let l_or_m = [0x01, 0x04].iter().any(|k| (GetAsyncKeyState(*k) as u16 & 0x8000) != 0);
             let r_down = (GetAsyncKeyState(0x02) as u16 & 0x8000) != 0;
@@ -3173,7 +3171,7 @@ mod imp {
     pub fn has_live_focus(_container: u64) -> bool { false }
     pub fn focus_in_pid(_pid: u32) -> bool { false }
     pub fn pointer_on_other_window(_w: u64) -> bool { false }
-    pub fn button_over(_w: u64) -> Option<bool> { None }
+    pub fn button_over(_top: u64, _container: u64, _w: u64) -> Option<bool> { None }
     pub fn grab_click(_container: u64, _on: bool) {}
 
     pub fn grab_escape(_top: u64, _on: bool) {}

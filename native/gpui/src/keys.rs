@@ -859,9 +859,18 @@ mod tests {
         assert!(MISSING.iter().all(|(k, why)| !k.contains("drawing pad") && !why.contains("Drawing pad")));
     }
     #[test] fn ctrl_semicolon_comments_on_kicad_from_everywhere_but_the_shell_and_the_pad() {
-        for ctx in [&[][..], &["Composer"][..], &["TextInput"][..], &["AskInput"][..], &["Viewer"][..], &["Viewer", "Plot"][..], &["AskInput", "KComment"][..]] { assert_eq!(d("ctrl-;", ctx), "keys::CommentKicad", "{ctx:?}"); }
+        for ctx in [&[][..], &["Composer"][..], &["TextInput"][..], &["AskInput"][..], &["Viewer"][..], &["Viewer", "Plot"][..], &["KComment", "AskInput"][..]] { assert_eq!(d("ctrl-;", ctx), "keys::CommentKicad", "{ctx:?}"); }
         assert_eq!(d("ctrl-;", &["Terminal"]), "", "the shell's"); assert_eq!(d("ctrl-;", &["DrawPad"]), "", "nothing behind the pad moves");
         assert_eq!((find("kcomment").unwrap().kind, hint(&Local::default(), "kcomment")), (Fixed, if mac() { "⌃;".to_string() } else { "Ctrl+;".to_string() }));
+    }
+    #[test] fn comment_field_keeps_typing_and_editing_in_both_viewer_windows() {
+        for ctx in [&["KComment", "AskInput"][..], &["ViewerWindow", "KComment", "AskInput"][..]] {
+            for key in ["b", "w", "3", "/", ";"] { assert_eq!(d(key, ctx), "", "{key} in {ctx:?}"); }
+            for (key, action) in [("left", "composer::Left"), ("right", "composer::Right"), ("backspace", "composer::Backspace"),
+                ("ctrl-v", "composer::Paste"), ("enter", "composer::Go"), ("escape", "backplane::ClosePopup")] {
+                assert_eq!(d(key, ctx), action, "{key} in {ctx:?}");
+            }
+        }
     }
     #[test] fn ctrl_j_toggles_the_terminal_from_everywhere_including_inside_it() {
         for ctx in [&[][..], &["Composer"][..], &["TextInput"][..], &["PickInput"][..], &["Viewer"][..], &["Terminal"][..]] { assert_eq!(d("ctrl-j", ctx), "keys::ToggleTerminal", "{ctx:?}"); }
