@@ -18,8 +18,8 @@ use anyhow::Result;
 use lines::{hub_id, Cx, Flow};
 use proc::{Cli, Exit};
 use serde_json::{json, Value};
-use std::{collections::{HashMap, VecDeque}, sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc, Mutex as StdMutex}, time::{Duration, Instant}};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use std::{collections::{HashMap, VecDeque}, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}}, Arc, Mutex as StdMutex}, time::{Duration, Instant}};
+use tokio::sync::{mpsc, oneshot, RwLock};
 use world::World;
 
 pub const CMD_QUEUE: usize = 64;      // messages waiting for one thread's actor
@@ -103,7 +103,7 @@ impl JobGuard { fn new(a: &Arc<Agents>) -> JobGuard { a.stats.jobs.fetch_add(1, 
 impl Drop for JobGuard { fn drop(&mut self) { self.0.stats.jobs.fetch_sub(1, Relaxed); } }
 pub fn handle() -> Option<Arc<Agents>> { HANDLE.get().cloned() }
 
-pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub guards: locks::Guards, stopped: std::sync::atomic::AtomicBool, carry_gone: std::sync::atomic::AtomicBool, carrying: std::sync::atomic::AtomicUsize, pub copy_point: StdMutex<(Vec<(String, String, bool)>, Vec<String>)>, pub works: StdMutex<HashMap<String, work::Ctl>>, pub work_lock: tokio::sync::Mutex<()>, pub tool_sets: StdMutex<Vec<Arc<dyn mcp::ToolSet>>>, pub stopped_by: StdMutex<HashMap<String, String>>, pub hub: Arc<Hub>, pub cli: Cli, pub host: host::HostInfo, world: Mutex<World>, actors: StdMutex<HashMap<String, mpsc::Sender<Cmd>>>, pub stats: Stats, n: AtomicU64,
+pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub guards: locks::Guards, stopped: std::sync::atomic::AtomicBool, carry_gone: std::sync::atomic::AtomicBool, carrying: std::sync::atomic::AtomicUsize, pub copy_point: StdMutex<(Vec<(String, String, bool)>, Vec<String>)>, pub works: StdMutex<HashMap<String, work::Ctl>>, pub work_lock: tokio::sync::Mutex<()>, pub tool_sets: StdMutex<Vec<Arc<dyn mcp::ToolSet>>>, pub stopped_by: StdMutex<HashMap<String, String>>, pub hub: Arc<Hub>, pub cli: Cli, pub host: host::HostInfo, world: RwLock<World>, world_seen: AtomicUsize, actors: StdMutex<HashMap<String, mpsc::Sender<Cmd>>>, pub stats: Stats, n: AtomicU64,
     pub driver_asks: StdMutex<HashMap<String, String>>, pub mcp: std::sync::OnceLock<Arc<mcp::Mcp>>, gens: StdMutex<HashMap<String, String>>, pub parked: StdMutex<HashMap<String, mcp::Parked>>, pub order_asks: StdMutex<HashMap<String, crate::settings::order::Asked>>, pub mailroom: std::sync::OnceLock<Arc<dyn mailroom::Mailroom>>, /** the memory tree (bots/recall): a thread with infinite context starts each turn fresh with its view */ pub recall: std::sync::OnceLock<Arc<dyn recall::Recall>>, /** the account manager (set by the accounts mod): a thread bound to a named account is launched through it */ pub accounts: std::sync::OnceLock<Arc<crate::settings::accounts_io::Accounts>>, cut: StdMutex<Vec<String>>, /** the selected KiCad's env for the turn being started (kicadsel.rs), set with its prompt */ pub kicad_env: StdMutex<Vec<(String, String)>>,
     /** locks.rs: background lock ticks done; with lock_tick_manual set (tests that drive locks_tick themselves) the timer loop only counts */ pub lock_ticks: AtomicU64, pub lock_tick_manual: std::sync::atomic::AtomicBool,
     /** snapguard.rs: each running turn's snapshot and review mode */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>>,
@@ -151,26 +151,39 @@ impl Agents {
     pub async fn start_with(hub: Arc<Hub>, cli: Cli) -> Result<Arc<Agents>> { Agents::start_host(hub, cli, host::HostInfo::default()).await }
     pub async fn start_host(hub: Arc<Hub>, cli: Cli, host: host::HostInfo) -> Result<Arc<Agents>> {
         let no_dir = cli.dir().is_none();
-        let ag = Arc::new(Agents { lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(), hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(), carry_gone: Default::default(), carrying: Default::default(), hub: hub.clone(), cli, host, world: Mutex::new(crate::ckpt::take("agents", &hub.store, || World::load(&hub.store)).unwrap_or_default()), actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
+        let mut init_world = crate::ckpt::take("agents", &hub.store, || World::load(&hub.store)).unwrap_or_default();
+        init_world.home = hub.cfg.home.to_string_lossy().into_owned();
+        let init_seen = init_world.seen();
+        let ag = Arc::new(Agents { lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(), hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(), carry_gone: Default::default(), carrying: Default::default(), hub: hub.clone(), cli, host, world: RwLock::new(init_world), world_seen: AtomicUsize::new(init_seen), actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
             mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
             idle_normal_ms: AtomicU64::new(env_secs_ms("BACKPLANE_IDLE_PROC_SECS", DEFAULT_IDLE_PROC_SECS)),
             idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)) });
-        ag.world.lock().await.home = hub.cfg.home.to_string_lossy().into_owned();
         crate::present::bot_tasks::install_rpcs(&hub);
         // reap BEFORE the owner mark is set: marked children of this process (another test's, in a shared test binary) must not be taken for a dead hub's
         if no_dir && !crate::copy::on() { tokio::task::spawn_blocking(|| { let _ = proc::search_dirs(); }); } // the login shell's PATH is read now, off the workers, not inside the person's first send
         crate::startup::mark("agents: world loaded");
         let _ = ag.accounts_mgr(); // the account manager before any turn is carried on (see ACCOUNTS_WAIT)
-        { let a = ag.clone(); crate::ckpt::register(move |store| a.world.blocking_lock().save(store)); }
+        {
+            let a = ag.clone();
+            crate::ckpt::register(move |store| {
+                // Fast pre-check without acquiring `agents.world` when fewer than 5,000 lines have been folded since the last save.
+                if !crate::ckpt::due("agents", a.world_seen.load(Acquire)) { return; }
+                let snap = {
+                    let g = prof_lock!("agents.world", a.world.blocking_read());
+                    if crate::ckpt::due("agents", g.seen()) { Some(g.clone()) } else { None }
+                };
+                if let Some(w) = snap { w.save(store); }
+            });
+        }
         let home = hub.cfg.home.to_string_lossy().into_owned(); let h2 = home.clone();
         let left = tokio::task::spawn_blocking(move || proc::reap_orphans(&h2)).await.unwrap_or(0); proc::set_owner(&home);
         if left > 0 { eprintln!("agents: ended {left} process(es) a previous hub left behind") }
         { let h3 = ag.run_home(); let n = tokio::task::spawn_blocking(move || proc::clear_run_files(&h3)).await.unwrap_or(0); if n > 0 { eprintln!("agents: removed {n} run file(s) a previous hub left behind") } } // their processes are gone (above)
         let _ = tokio::task::spawn_blocking(crate::memscope::init).await; // agents and jobs in memory scopes of their own (memscope.rs), probed once
-        { let cap = ag.world.lock().await.setting("memory.agent.max").to_string(); if !cap.is_empty() { crate::memscope::set_agent_cap(&cap); eprintln!("memscope: this hub's agents are capped at {cap} (Raise limit, memory.agent.max)") } }
+        { let cap = ag.world.read().await.setting("memory.agent.max").to_string(); if !cap.is_empty() { crate::memscope::set_agent_cap(&cap); eprintln!("memscope: this hub's agents are capped at {cap} (Raise limit, memory.agent.max)") } }
         crate::startup::mark("agents: orphans reaped");
         { // bots live in ~/.backplane/bots/<bot>: copy what older builds kept elsewhere (folder, session history, memory) before any turn resumes
-            let moves: Vec<(String, String)> = { let w = ag.world.lock().await; w.bots.iter().filter(|(_, x)| !x.2).map(|(id, x)| (id.clone(), w.threads.get(&x.1).map(|t| t.worktree.clone()).unwrap_or_default())).collect() };
+            let moves: Vec<(String, String)> = { let w = ag.world.read().await; w.bots.iter().filter(|(_, x)| !x.2).map(|(id, x)| (id.clone(), w.threads.get(&x.1).map(|t| t.worktree.clone()).unwrap_or_default())).collect() };
             let h = hub.cfg.home.clone();
             for l in tokio::task::spawn_blocking(move || crate::bots::relocate::run(&h, &moves)).await.unwrap_or_default() { eprintln!("{l}") }
         }
@@ -209,11 +222,54 @@ impl Agents {
         Ok(ag)
     }
 
-    /// The world, caught up with the log.
-    pub async fn world(&self) -> impl std::ops::DerefMut<Target = World> + Send + '_ {
-        let mut w = prof_lock!("agents.world", self.world.lock().await);
-        { prof!("agents.world.sync"); if let Err(e) = w.sync(&self.hub.store) { eprintln!("agents: reading the log: {e:#}") } }
-        w
+    fn preload_tail(&self) -> Option<(usize, Vec<String>)> {
+        let cur = self.world_seen.load(Acquire);
+        let total = self.hub.store.len();
+        let behind = total.saturating_sub(cur);
+        if behind > 0 && behind <= 4096 {
+            self.hub.store.range(cur, total).ok().map(|lines| (cur, lines))
+        } else {
+            None
+        }
+    }
+    async fn sync_world_locked(&self, g: &mut World, preloaded: Option<(usize, Vec<String>)>) {
+        if let Some((from, lines)) = preloaded {
+            if g.seen() >= from && g.seen() < from + lines.len() {
+                prof!("agents.world.sync");
+                g.apply_preloaded(&self.hub.store, from, &lines);
+                self.world_seen.store(g.seen(), Release);
+            }
+        }
+        let behind = self.hub.store.len().saturating_sub(g.seen());
+        if behind > 4096 {
+            let store = self.hub.store.clone();
+            let mut w = std::mem::take(&mut *g);
+            *g = tokio::task::spawn_blocking(move || {
+                if let Err(e) = w.sync(&store) { eprintln!("agents: reading the log: {e:#}") }
+                w
+            }).await.unwrap_or_default();
+        } else if behind > 0 {
+            prof!("agents.world.sync");
+            if let Err(e) = g.sync(&self.hub.store) { eprintln!("agents: reading the log: {e:#}") }
+        }
+        if behind > 0 {
+            self.world_seen.store(g.seen(), Release);
+        }
+    }
+    /// The world, caught up with the log. Shared across concurrent readers.
+    pub async fn world(&self) -> impl std::ops::Deref<Target = World> + Send + '_ {
+        if self.hub.store.len() <= self.world_seen.load(Acquire) {
+            let g = prof_lock!("agents.world", self.world.read().await);
+            if self.hub.store.len() <= g.seen() {
+                return g;
+            }
+        }
+        let pre = self.preload_tail();
+        {
+            let mut g = prof_lock!("agents.world", self.world.write().await);
+            self.sync_world_locked(&mut g, pre).await;
+        }
+        prof_lock!("agents.world", self.world.read().await)
     }
     /// The exact context Backplane prepares for this provider, shared by the launch paths and inspector.
     async fn prompt_context(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool) -> context::Prompt {

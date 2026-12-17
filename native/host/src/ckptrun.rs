@@ -32,20 +32,21 @@ fn round(hub: &crate::hub::Hub) -> bool {
     }
     if due("model", n) {
         let snap = {
-            let m = hub.model.blocking_read();
-            m.prepare_save(n)
+            let m = prof_lock!("model.read", hub.model.blocking_read());
+            m.snapshot_for_save(n)
         };
-        match snap {
-            Ok(Some(s)) => {
-                let lines = s.lines as usize;
-                match s.write(&hub.store) {
-                    Ok(true) => { saved("model", lines); wrote = true; }
-                    Ok(false) => {}
-                    Err(e) => eprintln!("checkpoint: model not saved: {e:#}"),
+        if let Some(snap) = snap {
+            match snap.into_save() {
+                Ok(s) => {
+                    let lines = s.lines as usize;
+                    match s.write(&hub.store) {
+                        Ok(true) => { saved("model", lines); wrote = true; }
+                        Ok(false) => {}
+                        Err(e) => eprintln!("checkpoint: model not saved: {e:#}"),
+                    }
                 }
+                Err(e) => eprintln!("checkpoint: model not saved: {e:#}"),
             }
-            Ok(None) => {}
-            Err(e) => eprintln!("checkpoint: model not saved: {e:#}"),
         }
     }
     if crate::statehost::refresh_state(&hub.store, 5_000) { wrote = true; }

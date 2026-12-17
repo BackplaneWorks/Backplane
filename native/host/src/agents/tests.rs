@@ -4168,3 +4168,129 @@ async fn blender_live_mcp() {
     }
     ag.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agents_world_rwlock_concurrent_readers_and_off_lock_ckpt_bench() {
+    let bin = dir("world-lock-bin");
+    fast_standin(&bin, 1);
+    let (hub, ag, _home, _work) = start("world-lock", |w| base_log(w, 1, ""), |_| Cli::standin(&bin)).await;
+
+    // Populate a realistic multi-thousand-thread + settings world so `agents.json` serialization is non-trivial.
+    let n_threads = 2_000usize;
+    let mut evs = Vec::with_capacity(n_threads * 2 + 500);
+    for i in 0..n_threads {
+        let id = format!("tw-{i:04}");
+        evs.push(json!({"$":"ThreadCreated","id":id,"project":"p1","title":format!("Worker thread {i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"claude-sonnet","at":1700001000 + i as u64}));
+        evs.push(json!({"$":"SettingSet","key":format!("usage.{id}"),"value":format!("{}/200000", 1000 + i),"at":1700005000 + i as u64}));
+    }
+    for i in 0..500usize {
+        evs.push(json!({"$":"SettingSet","key":format!("summary.tw-{i:04}"),"value":"Summary text for benchmark thread state","at":1700009000 + i as u64}));
+    }
+    hub.commit_many(&evs).await.unwrap();
+
+    // Sync world once and verify fast-path `world_seen` matches `store.len()`.
+    {
+        let w = ag.world().await;
+        assert_eq!(w.threads.len(), n_threads + 1);
+        assert_eq!(w.seen(), hub.store.len());
+    }
+    assert_eq!(ag.world_seen.load(std::sync::atomic::Ordering::Acquire), hub.store.len());
+
+    // 1. Prove concurrent `ag.world().await` readers do NOT block each other (would deadlock under Mutex).
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let (ag1, b1) = (ag.clone(), barrier.clone());
+    let (ag2, b2) = (ag.clone(), barrier.clone());
+    let r1 = tokio::spawn(async move {
+        let _w = ag1.world().await;
+        b1.wait().await;
+    });
+    let r2 = tokio::spawn(async move {
+        let _w = ag2.world().await;
+        b2.wait().await;
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        r1.await.unwrap();
+        r2.await.unwrap();
+    })
+    .await
+    .expect("two concurrent ag.world().await readers must hold read guards simultaneously");
+
+    // 2. Verify incremental `apply_preloaded` sync picks up new events cleanly.
+    hub.commit_many(&[json!({"$":"SettingSet","key":"agent.lang","value":"en-GB","at":1700010000})]).await.unwrap();
+    assert_eq!(ag.world().await.setting("agent.lang"), "en-GB");
+    assert_eq!(ag.world_seen.load(std::sync::atomic::Ordering::Acquire), hub.store.len());
+
+    // 3. Benchmark & concurrency check: off-lock `agents.json` checkpointing must not block `ag.world().await` readers.
+    crate::ckpt::saved("agents", 0);
+    let t_save_full = Instant::now();
+    {
+        let snap = {
+            let g = ag.world.read().await;
+            g.clone()
+        };
+        let clone_us = t_save_full.elapsed().as_micros();
+        let store = hub.store.clone();
+        tokio::task::spawn_blocking(move || snap.save(&store)).await.unwrap();
+        let total_save_us = t_save_full.elapsed().as_micros();
+        eprintln!(
+            "AGENTS_WORLD_CKPT_BENCH (threads={n_threads}): clone_under_read_lock={clone_us}us total_save_off_lock={total_save_us}us"
+        );
+    }
+
+    // Measure max reader wait across 4 concurrent reader tasks while a checkpoint save runs on a blocking thread.
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut readers = Vec::new();
+    for _ in 0..4 {
+        let ag_r = ag.clone();
+        let stop_r = stop.clone();
+        readers.push(tokio::spawn(async move {
+            let mut max_wait_us = 0u128;
+            let mut count = 0u32;
+            while !stop_r.load(std::sync::atomic::Ordering::Relaxed) {
+                let t = Instant::now();
+                let w = ag_r.world().await;
+                let wait = t.elapsed().as_micros();
+                if wait > max_wait_us { max_wait_us = wait; }
+                let _ = w.threads.len();
+                drop(w);
+                count += 1;
+                tokio::task::yield_now().await;
+            }
+            (max_wait_us, count)
+        }));
+    }
+
+    // Run 3 off-lock checkpoint saves (exact same pattern as `ckpt::register`).
+    for _ in 0..3 {
+        crate::ckpt::saved("agents", 0);
+        let ag_c = ag.clone();
+        let store = hub.store.clone();
+        tokio::task::spawn_blocking(move || {
+            if !crate::ckpt::due("agents", ag_c.world_seen.load(std::sync::atomic::Ordering::Acquire)) { return; }
+            let snap = {
+                let g = ag_c.world.blocking_read();
+                if crate::ckpt::due("agents", g.seen()) { Some(g.clone()) } else { None }
+            };
+            if let Some(w) = snap { w.save(&store); }
+        }).await.unwrap();
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut overall_max_wait_us = 0u128;
+    let mut total_reads = 0u32;
+    for r in readers {
+        let (mw, c) = r.await.unwrap();
+        if mw > overall_max_wait_us { overall_max_wait_us = mw; }
+        total_reads += c;
+    }
+    let max_wait_ms = overall_max_wait_us as f64 / 1000.0;
+    eprintln!(
+        "AGENTS_WORLD_CONCURRENT_READERS_BENCH: reads={total_reads} max_wait={max_wait_ms:.3}ms"
+    );
+    assert!(total_reads > 0);
+    assert!(
+        max_wait_ms < 5.0 || cfg!(debug_assertions),
+        "concurrent agents.world() reader max wait during off-lock ckpt was {max_wait_ms:.3}ms (expected < 5ms)"
+    );
+
+    ag.shutdown();
+}
