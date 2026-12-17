@@ -20,8 +20,12 @@ python3 "$SEED_PY" "$OUT" "$REPO_ROOT"
 start_xvfb_and_wm
 start_hub
 python3 - "$OUT/script.json" <<'PY'
-import json, sys
+import json, os, sys
 s = [{"select": 0}, {"wait": 2200}, {"click": "rail:Board"}, {"wait": 2500}, {"click": "ui:Edit"}, {"wait": 15000}]
+# KC_WINDOW=viewer or editor exercises the two separate window hosts.
+if os.getenv("KC_WINDOW"): s += [{"kicad": {"report": True, "tag": "docked"}}]
+if os.getenv("KC_WINDOW") == "viewer": s += [{"viewer_window": "out"}, {"wait": 4000}]
+if os.getenv("KC_WINDOW") == "editor": s += [{"click": "kicad:popout"}, {"wait": 4000}]
 for m, w in [("ready", 25000), ("posted", 20000)]:  # posted: the handoff checks run after it (bp.13 batch 4)
     s += [{"mark": m}, {"kicad": {"report": True, "tag": m}}, {"wait": w}]
 json.dump(s, open(sys.argv[1], "w"))
@@ -37,6 +41,10 @@ wait_klog() { for _ in $(seq 100); do [ -n "$(klog "$1")" ] && return 0; sleep 0
 
 wait_mark ready || true; sleep 1; R=$(rep ready); SOCK=$(field "$R" sock); SHOWN=$(field "$R" shown)
 check "the board editor is embedded and shown" "$([ -n "$SOCK" ] && [ -n "$SHOWN" ] && echo 1 || echo 0)" "sock=$SOCK shown=$SHOWN"
+if [ -n "${KC_WINDOW:-}" ]; then
+  DOCKED=$(field "$(rep docked)" toplevel); POPPED=$(field "$R" toplevel)
+  check "the $KC_WINDOW is in a separate window" "$([ "$DOCKED" != "$POPPED" ] && echo 1 || echo 0)" "$DOCKED -> $POPPED"
+fi
 # the keyboard into KiCad (a click on its canvas, as the person gives it), then two parts selected there; after the other editors' pre-warm
 # (2 s after the first is placed), which a click before it races. One click: it reaches KiCad directly (embed_click_e2e.sh)
 sleep 4; click_win_center "$SHOWN"; sleep 0.8
@@ -74,7 +82,24 @@ if grep -qa "capture_only" "$DESC"; then check "bp.13: the capture is CommentSel
 check "the capture names the selection" "$(python3 -c 'import json,sys; c=json.loads(sys.argv[1] or "{}"); print(1 if c.get("ok") and set(c.get("references") or []) >= {"R1","C1"} else 0)' "$CAP")" "$CAP"
 SIZES=$(grep -o 'GPUI_RECT {"name":"kcomment"[^}]*}' "$OUT/client.log" | python3 -c 'import json,sys; print(" ".join(sorted({"%dx%d" % (json.loads(l[10:])["w"], json.loads(l[10:])["h"]) for l in sys.stdin})))')
 check "the card keeps its size when the capture fills it in" "$([ -n "$SIZES" ] && [ "$(echo $SIZES | wc -w)" = 1 ] && echo 1 || echo 0)" "$SIZES"
-python3 "$XINPUT_PY" type "move these closer"; sleep 0.3; shot typed; echo "x focus while typing: $(xfocus)"; python3 "$XINPUT_PY" key Return
+# Press inside the field for longer than a pane tick. A release over the editor's
+# rectangle must not hand the keyboard to the native window behind the card.
+read -r X Y < <(python3 - "$OUT/client.log" "$R" <<'PY'
+import json, sys
+r = next(json.loads(line[10:]) for line in open(sys.argv[1]) if line.startswith('GPUI_RECT {"name":"kcomment"'))
+c = json.loads(sys.argv[2])["container"]
+print(int(c["root_x"] - c["x"] + r["x"] + r["w"] * .6), int(c["root_y"] - c["y"] + r["y"] + r["h"] * .44))
+PY
+)
+HOST_FOCUS=$(xfocus)
+input() { python3 "$XINPUT_PY" "$@"; }
+input type "closer"
+input bdown "$X" "$Y"; sleep 0.2; input bup; sleep 0.3
+AFTER_CLICK=$(xfocus)
+check "clicking the comment field keeps focus in Backplane" "$([ "$HOST_FOCUS" = "$AFTER_CLICK" ] && echo 1 || echo 0)" "$HOST_FOCUS -> $AFTER_CLICK"
+input chord ctrl a; input chord ctrl x
+input type "move thesx "; input key Left; input key BackSpace; input type e; input key Right; input chord ctrl v
+sleep 0.3; shot typed; echo "x focus while typing: $(xfocus)"; python3 "$XINPUT_PY" key Return
 wait_klog post || true; wait_klog closed || true; POST=$(klog post)
 check "Enter posts the comment and the window shuts" "$([ -n "$POST" ] && [ -n "$(klog closed)" ] && echo 1 || echo 0)" "$POST"
 wait_mark posted || true; sleep 1.5; R=$(rep posted)
@@ -92,7 +117,9 @@ if grep -qaE "comment-key-(63|handoff)" "$(dirname "$(dirname "$BACKPLANE_KICAD_
   python3 "$IPC_PY" run-action "$SOCK" common.Control.commentToBackplane >>"$OUT/ipc.err" 2>&1 || true
   for _ in $(seq 60); do [ "$(opens)" -gt "$O0" ] && break; sleep 0.05; done
   check "handoff: the menu item's action opens Backplane's comment window" "$([ "$(opens)" -gt "$O0" ] && echo 1 || echo 0)" "opens $O0->$(opens)"
-  python3 "$XINPUT_PY" key Escape; sleep 0.5
+  input type "cancel"; input key Escape; sleep 0.5
+  CLOSED=$(grep -c '"kcomment":"closed"' "$OUT/client.log" || true)
+  check "Esc cancels the second comment and returns focus to KiCad" "$([ "$CLOSED" = 2 ] && [ "$(xfocus)" = "$(printf 0x%x "$SHOWN")" ] && echo 1 || echo 0)" "closed=$CLOSED focus=$(xfocus)"
 fi
 # the thread: one message from the person, with the note, the names and the picture (never a second one from the capture's own ET_COMMENT)
 MSGS=$(python3 - "$OUT/home/events.jsonl" <<'PY'

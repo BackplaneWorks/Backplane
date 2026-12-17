@@ -20,8 +20,9 @@ pub struct KComment {
     /// the capture (null until it comes), why it could not be made, and whether Enter is waiting on it (`ask`: which request a timeout belongs to)
     pub cap: Value, pub err: String, pub post_on_capture: bool, pub ask: u32,
     pub opened: Instant, painted: Arc<AtomicBool>,
-    /// opened from the pane's event, which has no window: the field takes the keyboard at the next frame
-    pub focus_pending: bool,
+    /// The window that focused the field. A native pane event has no GPUI
+    /// window, so the pane's host takes focus on its first frame.
+    focused_in: std::cell::Cell<Option<AnyWindowHandle>>,
 }
 
 fn list(c: &Value, k: &str) -> Vec<String> { c["names"][k].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect() }
@@ -71,13 +72,14 @@ impl Win {
         let Some(p) = self.screens.kicad.clone() else { eprintln!("GPUI_LOG {}", json!({"kcomment": "no-pane"})); return false };
         let Some((project, frame)) = p.read(cx).comment_target() else { eprintln!("GPUI_LOG {}", json!({"kcomment": "no-editor"})); return false };
         let thread = self.data["thread"]["id"].as_str().unwrap_or("").rsplit('|').next().unwrap_or("").to_string();
-        let input = cx.new(|cx| { let mut c = Composer::with_context(cx, "AskInput"); /* i18n-ok: drawn through trs by the composer */ c.set_placeholder("Comment"); c });
+        let light = self.light();
+        let input = cx.new(|cx| { let mut c = Composer::with_context(cx, "AskInput"); c.light = light; /* i18n-ok: drawn through trs by the composer */ c.set_placeholder("Comment"); c });
         cx.subscribe(&input, |this, _, e: &ComposerEvent, cx| if matches!(e, ComposerEvent::Submit) { this.kcomment_post(cx) }).detach();
-        let focus_pending = match window { Some(w) => { w.focus(&input.focus_handle(cx)); false } None => true };
+        let focused_in = window.map(|w| { w.focus(&input.focus_handle(cx)); w.window_handle() });
         p.update(cx, |p, cx| { p.hold_keys(true); cx.notify(); });
         let _ = self.tx.try_send(Command::Rpc("editor.kicad.capture".into(), Secret(json!({"project": project, "frame": frame})), "kicad"));
         eprintln!("GPUI_LOG {}", json!({"kcomment": "open", "frame": frame, "at_ms": epoch_ms() as u64}));
-        self.screens.kcomment = Some(KComment { project, frame, thread, input, cap: Value::Null, err: String::new(), post_on_capture: false, ask: 0, opened: Instant::now(), painted: Arc::default(), focus_pending });
+        self.screens.kcomment = Some(KComment { project, frame, thread, input, cap: Value::Null, err: String::new(), post_on_capture: false, ask: 0, opened: Instant::now(), painted: Arc::default(), focused_in: focused_in.into() });
         cx.notify();
         eprintln!("GPUI_LOG {}", json!({"kcomment": "opened", "at_ms": epoch_ms() as u64}));
         true
@@ -135,10 +137,22 @@ impl Win {
 }
 
 /// The card over the pane, when the window is open.
-pub fn view(w: &Win, cx: &mut Context<Win>, light: bool, win: Size<Pixels>) -> Option<AnyElement> {
+pub fn view(w: &Win, cx: &mut Context<Win>, light: bool, window: &mut Window) -> Option<AnyElement> {
     let k = w.screens.kcomment.as_ref()?;
+    // Only one window can register the field's input handler. A shortcut in
+    // GPUI stays where it was pressed. A chord from KiCad follows its pane,
+    // including when the viewer or the editor has a window of its own.
+    let editor = w.screens.kicad_window.or(w.screens.detach.window).unwrap_or(w.script_window);
+    let owner = k.focused_in.get().filter(|h| *h == w.script_window || Some(*h) == w.screens.detach.window || Some(*h) == w.screens.kicad_window).unwrap_or(editor);
+    if window.window_handle() != owner { return None }
+    let focus = k.input.focus_handle(cx);
+    if k.focused_in.replace(Some(owner)) != Some(owner) {
+        window.focus(&focus);
+        eprintln!("GPUI_LOG {}", json!({"kcomment": "rendered", "at_ms": epoch_ms() as u64}));
+    }
+    let win = window.viewport_size();
     let c = |n: &str| theme::color(light, n);
-    let pane = w.screens.kicad.as_ref().and_then(|p| p.read(cx).at_px).map(|b| (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)));
+    let pane = w.screens.kicad.as_ref().filter(|_| owner == editor).and_then(|p| p.read(cx).at_px).map(|b| (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height)));
     let (x, y) = place(pane, (f32::from(win.width), f32::from(win.height)));
     let (line, tone) = match names_line(&k.cap, 8) {
         Some(l) => (l, "text"),
@@ -155,7 +169,8 @@ pub fn view(w: &Win, cx: &mut Context<Win>, light: bool, win: Size<Pixels>) -> O
     let (opened, painted) = (k.opened, k.painted.clone());
     let card = div().id("kcomment").key_context("KComment").absolute().left(px(x)).top(px(y)).w(px(W)).flex().flex_col().gap_2().p_3()
         .bg(c("panel")).border_1().border_color(c("accent")).text_color(c("text")).text_size(crate::scale::tpx(13.)).occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_action(cx.listener(|this, _: &crate::ClosePopup, _, cx| this.kcomment_close(cx)))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| { window.focus(&focus); cx.stop_propagation(); })
         // the first paint after the key: how long the window took to appear (and where it is, for the e2e)
         .child(canvas(|_, _, _| (), move |b, _, w, _| { if !painted.swap(true, Ordering::Relaxed) { eprintln!("GPUI_LOG {}", json!({"kcomment": "painted", "ms": ms(opened), "at_ms": epoch_ms() as u64})); } crate::art::report("kcomment", b, w.scale_factor()); }).absolute().size_full())
         .child(div().id("kcomment-names").h(px(16.)).text_size(crate::scale::tpx(12.)).text_color(c(tone)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(line))

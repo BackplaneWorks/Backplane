@@ -949,11 +949,11 @@ pub fn needs_legacy_reshow(macos: bool, info: &Value) -> bool {
 }
 
 /// Whether a mouse press in Backplane's own window is under way right now.
-fn press_in_backplane(top: u64, w: u64) -> bool {
+fn press_in_backplane(top: u64, container: u64, w: u64) -> bool {
     #[cfg(target_os = "macos")]
-    { let _ = w; nc::mouse_down() && nc::window_at_pointer() == top }
+    { let _ = (container, w); nc::mouse_down() && nc::window_at_pointer() == top }
     #[cfg(not(target_os = "macos"))]
-    { let _ = top; nc::button_over(w) == Some(false) }
+    { nc::button_over(top, container, w) == Some(false) }
 }
 
 /// Decide whether a placement hands the keyboard to `show` and which frame to remember
@@ -1941,15 +1941,17 @@ impl KicadPane {
         #[cfg(not(target_os = "linux"))]
         let in_dialog = self.info["mode"] == "fork" && nc::focus_in_pid(self.info["pid"].as_u64().unwrap_or(0) as u32) && !nc::has_focus(c);
         // a press on another top-level over the pane (a KiCad dialog, another program) is not the editor's: nothing is taken or given
-        let elsewhere = self.want().is_some_and(|w| nc::button_over(w).is_some() && nc::pointer_on_other_window(w));
+        let target = editor_focus_target(self.in_page, self.want());
+        let press = target.and_then(|w| nc::button_over(self.toplevel, c, w));
+        let elsewhere = press.is_some() && target.is_some_and(nc::pointer_on_other_window);
         // a pane not in the page (another viewer on show: the Browser tab) takes no press: its frame's rectangle is where that viewer's
         // page now is, and a click there handed the keyboard to the hidden editor's frame, taking it from the page the person clicked
         // (the Browser's Chromium, a click in its page with a KiCad pane in the window: the keys went nowhere they were typed)
         if elsewhere || !self.in_page { self.press_focus = None; self.press_in = false; }
-        if let (Some(w), false, false) = (editor_focus_target(self.in_page, self.want()), in_dialog, elsewhere) {
+        if let (Some(w), false, false) = (target, in_dialog, elsewhere) {
             // BACKPLANE_KICAD_FOCUS_ON_PRESS: the old way (focus mid-press), to check a KiCad that must cope with it
             let fork = self.info["mode"] == "fork" && std::env::var_os("BACKPLANE_KICAD_FOCUS_ON_PRESS").is_none();
-            match (nc::button_over(w), nc::has_focus(c)) {
+            match (press, nc::has_focus(c)) {
                 (Some(true), false) if fork => { self.press_focus = Some(w); self.press_in = true; self.chose("press"); self.busy_in_kicad(); } // i18n-ok: a debug log cause (kicad_auto_to_deliberate)
                 (Some(true), false) => { nc::focus(w); self.press_in = true; self.chose("press"); self.busy_in_kicad(); } // i18n-ok: a debug log cause (kicad_auto_to_deliberate)
                 (Some(true), true) => { self.press_in = true; self.chose("press"); self.busy_in_kicad(); } // i18n-ok: a debug log cause (kicad_auto_to_deliberate)
@@ -2210,7 +2212,7 @@ impl KicadPane {
         // Read live focus/button state before placement unmaps the previous frame on X11/Windows.
         let kicad_active_now = if check_live_switch { nc::has_live_focus(c) } else { false };
         let press = if check_live_switch {
-            show.is_some_and(|w| press_in_backplane(self.toplevel, w))
+            show.is_some_and(|w| press_in_backplane(self.toplevel, c, w))
         } else {
             false
         };
@@ -2257,7 +2259,7 @@ impl KicadPane {
         }
         if decision.hand_in {
             if let Some(w) = show {
-                if self.want_keys && nc::button_over(w) == Some(false) { self.press_gave_keys = true; }
+                if self.want_keys && nc::button_over(self.toplevel, c, w) == Some(false) { self.press_gave_keys = true; }
                 #[cfg(not(target_os = "macos"))]
                 nc::focus(w);
                 // macOS: consent, then ShowFrame{focus}: KiCad activates itself and puts the keyboard on its canvas (nc::yield_to)
@@ -4593,7 +4595,7 @@ fn strip_button_colors(light: bool) -> (Rgba, Rgba) {
 }
 
 /// The editor in a window of its own (Pop out): the strip and the same pane (the same KiCad, nothing restarted). Closing it pops it back in.
-pub struct KicadWindow { checks: crate::screens::mgmt_checks::State, pub pane: Entity<KicadPane>, pub app: WeakEntity<crate::Backplane>, pub light: bool }
+pub struct KicadWindow { comment_open: bool, checks: crate::screens::mgmt_checks::State, pub pane: Entity<KicadPane>, pub app: WeakEntity<crate::Backplane>, pub light: bool }
 impl Render for KicadWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if crate::streamer::is_on() {
@@ -4601,15 +4603,17 @@ impl Render for KicadWindow {
                 .bg(crate::theme::color(self.light, "bg")).text_color(crate::theme::color(self.light, "text"))
                 .child(crate::i18n::t("gpui.streamer.cover"));
         }
-        // the pane's own idea of the theme (Backplane's render sets it; Backplane is never read from here, it may be the one updating)
+        // Use the pane's theme even on the first draw, when Backplane is opening this window.
         let light = self.pane.read(cx).light; self.light = light;
-        let _ = window;
+        let comment = if self.comment_open {
+            self.app.update(cx, |app, cx| crate::screens::kcomment::view(app, cx, light, window)).ok().flatten()
+        } else { None };
         let strip = strip(cx, light, &self.pane, &self.checks, true, false, false, |this: &mut KicadWindow, a, window, cx| {
             if a == "popin" { if let Some(app) = this.app.upgrade() { app.update(cx, |app, cx| app.kicad_popin(cx)); } window.remove_window(); }
         });
         let (win_bg, win_fg) = kicad_window_colors(light);
         let font = crate::keys::tip_font();
-        div().size_full().flex().flex_col().bg(win_bg).text_color(win_fg).text_size(crate::scale::tpx(13.)).line_height(crate::scale::tpx(20.)).when(!font.is_empty(), |d| d.font_family(font)).child(strip).child(div().flex_1().min_h_0().child(self.pane.clone()))
+        div().size_full().flex().flex_col().bg(win_bg).text_color(win_fg).text_size(crate::scale::tpx(13.)).line_height(crate::scale::tpx(20.)).when(!font.is_empty(), |d| d.font_family(font)).relative().child(strip).child(div().flex_1().min_h_0().child(self.pane.clone())).children(comment)
     }
 }
 
@@ -4632,7 +4636,18 @@ impl crate::Backplane {
         match cx.open_window(opts, move |window, cx| {
             let app2 = app.clone();
             window.on_window_should_close(cx, move |window, cx| { let popped = top_of(window).unwrap_or(0); if let Some(a) = app2.upgrade() { a.update(cx, |a, cx| a.kicad_popin_closing(popped, cx)); } true });
-            cx.new(|cx| { cx.observe(&pane, |_, _, cx| cx.notify()).detach(); KicadWindow { pane, app, light, checks } })
+            cx.new(|cx: &mut Context<KicadWindow>| {
+                cx.observe(&pane, |_, _, cx| cx.notify()).detach();
+                // open_window draws synchronously while the app is borrowed.
+                // Observe subsequent comment opens, capture replies and closes.
+                if let Some(main) = app.upgrade() {
+                    cx.observe(&main, |this, main, cx| {
+                        let open = main.read(cx).screens.kcomment.is_some();
+                        if open || this.comment_open { this.comment_open = open; cx.notify(); }
+                    }).detach();
+                }
+                KicadWindow { pane, app, light, checks, comment_open: false }
+            })
         }) {
             // the popped-out window is the person's now: the editor in it gets the keys as on Edit (the window itself is shown
             // active by open_window)

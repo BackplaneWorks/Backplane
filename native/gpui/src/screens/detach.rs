@@ -354,6 +354,7 @@ impl Backplane {
         let root = div().id("viewer-window").size_full().relative().flex().flex_col().bg(c("bg")).text_color(c("text")).text_size(crate::scale::tpx(13.)).line_height(crate::scale::tpx(20.))
             .when(!font.is_empty(), |d| d.font_family(font)).track_focus(focus)
             .child(bar).child(body).children(palette)
+            .children(super::kcomment::view(self, cx, light, window))
             .children(self.screens.ctx.as_ref().filter(|m|m.probe == "preview").map(|m|super::ctxmenu::render(cx,light,m)));
         // the main window's keys, here too; and three that are this window's own (they come first: a deeper handler is asked first)
         let inner = div().size_full().key_context("ViewerWindow")
