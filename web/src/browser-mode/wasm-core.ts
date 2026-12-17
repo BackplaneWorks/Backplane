@@ -73,6 +73,7 @@ interface BpWasmExports {
   bp_result_len: () => number;
   bp_parse_pcb: (ptr: number, len: number, light: number) => number;
   bp_parse_sch: (ptr: number, len: number, light: number) => number;
+  bp_parse_sch_project: (ptr: number, len: number, light: number, pro: number, proLen: number) => number;
   bp_board_summary: (ptr: number, len: number) => number;
   bp_parse_sc: (ptr: number, len: number) => number;
   bp_parse_glb: (ptr: number, len: number) => number;
@@ -83,6 +84,19 @@ export function base64ToBytes(b64: string): Uint8Array {
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
+}
+
+/** Same-stem project first, then an unambiguous project beside or above a sub-sheet. */
+export function schematicProject(path: string, files: string[]): string | undefined {
+  const own = path.replace(/\.kicad_sch$/i, ".kicad_pro");
+  if (files.includes(own)) return own;
+  const projects = files.filter((file) => file.endsWith(".kicad_pro"));
+  const parent = (file: string) => file.slice(0, file.lastIndexOf("/") + 1);
+  for (let dir = parent(path); ; dir = parent(dir.slice(0, -1))) {
+    const matches = projects.filter((file) => parent(file) === dir);
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1 || !dir) return undefined;
+  }
 }
 
 export class BpWasmCore {
@@ -159,9 +173,18 @@ export class BpWasmCore {
     return this.buildPlotResult(json, key, performance.now() - t0);
   }
 
-  parseSch(bytes: Uint8Array, key: string, light = false): WasmPlotResult {
+  parseSch(bytes: Uint8Array, key: string, light = false, project?: Uint8Array): WasmPlotResult {
     const t0 = performance.now();
-    const { result } = this.callWithBytes(bytes, (e, p, l) => e.bp_parse_sch(p, l, light ? 1 : 0));
+    const { result } = this.callWithBytes(bytes, (e, p, l) => {
+      if (!project?.length) return e.bp_parse_sch(p, l, light ? 1 : 0);
+      const pro = e.bp_alloc(project.length);
+      try {
+        new Uint8Array(e.memory.buffer, pro, project.length).set(project);
+        return e.bp_parse_sch_project(p, l, light ? 1 : 0, pro, project.length);
+      } finally {
+        e.bp_free(pro, project.length);
+      }
+    });
     const json = JSON.parse(new TextDecoder().decode(result));
     if (!json.ok) throw new Error(json.error || "Failed to parse .kicad_sch");
     return this.buildPlotResult(json, key, performance.now() - t0);

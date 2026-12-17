@@ -355,7 +355,7 @@ pub fn parse_pcb_plot(bytes: &[u8], light: bool) -> Value {
     build_plot_json(0, items, thick, light, BOARD_LAYERS)
 }
 
-pub fn parse_sch_plot(bytes: &[u8], light: bool) -> Value {
+pub fn parse_sch_plot(bytes: &[u8], light: bool, project: &[u8]) -> Value {
     let Some(forms) = sexpr::forms(bytes) else {
         return json!({ "ok": false, "error": "Unbalanced or incomplete .kicad_sch S-expression" });
     };
@@ -363,7 +363,8 @@ pub fn parse_sch_plot(bytes: &[u8], light: bool) -> Value {
         (0..n).map(f).collect()
     };
     let order: Vec<u32> = (0..forms.len() as u32).collect();
-    let items = schematic::items(&forms, &seq, &order);
+    let settings = schematic::hops::Settings::from_project(project);
+    let items = schematic::items_with_settings(&forms, &seq, &order, settings);
     build_plot_json(1, items, 0, light, SCH_LAYERS)
 }
 

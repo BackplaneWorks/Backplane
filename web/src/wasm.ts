@@ -10,7 +10,7 @@ import { Plot2DViewer, type LayerMasks } from "./viewers/plot2d";
 import { Solid3DViewer } from "./viewers/solid3d";
 import type { SolidViewName } from "./viewers/viewer-tools";
 import { buildZipArchive, OpfsWorkspace, type WorkspaceFileEntry } from "./browser-mode/opfs";
-import { BpWasmCore, type WasmBoardSummary, type WasmSolidCraftDoc } from "./browser-mode/wasm-core";
+import { BpWasmCore, schematicProject, type WasmBoardSummary, type WasmSolidCraftDoc } from "./browser-mode/wasm-core";
 import { getOcctStatus, getSolidCraftWebStatus, loadCadFromOpfs } from "./browser-mode/solidcraft-wasm";
 import { checkIsolationCapabilities, PcbJamBridge } from "./browser-mode/pcbjam-bridge";
 import {
@@ -664,8 +664,10 @@ class BackplaneWasmApp {
     const bytes = await this.workspace.readFile(path);
     let plot;
     try {
+      const pro = isSch ? schematicProject(path, this.files.map((f) => f.path)) : undefined;
+      const project = pro ? await this.workspace.readFile(pro).catch(() => undefined) : undefined;
       plot = isSch
-        ? this.wasmCore.parseSch(bytes, path, this.lightTheme)
+        ? this.wasmCore.parseSch(bytes, path, this.lightTheme, project)
         : this.wasmCore.parsePcb(bytes, path, this.lightTheme);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

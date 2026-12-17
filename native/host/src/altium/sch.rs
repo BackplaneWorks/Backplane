@@ -1042,6 +1042,7 @@ fn draw(rs: &Recs, ctx: Ctx) -> Vec<Item> {
             _ => {}
         }
     }
+    crate::files::kicad::schematic::hops::apply(&mut o.items, Default::default());
     additional(&mut o, &d, &rs.more);
     o.items
 }

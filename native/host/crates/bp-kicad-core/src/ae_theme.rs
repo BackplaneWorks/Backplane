@@ -276,7 +276,9 @@ mod tests {
 
     #[test]
     fn cross_client_tables_match_vendored_jsons() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        // Compiled from both bp-kicad-core and the browser WASM crate.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors()
+            .find(|p| p.join("web/src/viewers/ae-theme.ts").is_file()).expect("web theme in the source tree");
         let web = std::fs::read_to_string(root.join("web/src/viewers/ae-theme.ts")).unwrap();
         let ios = std::fs::read_to_string(root.join("mobile/ios/Backplane/AeTheme.swift")).unwrap();
         let android = std::fs::read_to_string(root.join("mobile/android/app/src/main/java/dev/backplane/mobile/AeTheme.kt")).unwrap();

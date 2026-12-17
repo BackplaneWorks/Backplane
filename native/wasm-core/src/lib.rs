@@ -150,12 +150,24 @@ pub unsafe extern "C" fn bp_parse_pcb(ptr: *const u8, len: usize, light: u32) ->
 
 #[no_mangle]
 pub unsafe extern "C" fn bp_parse_sch(ptr: *const u8, len: usize, light: u32) -> i32 {
+    bp_parse_sch_project(ptr, len, light, std::ptr::null(), 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bp_parse_sch_project(
+    ptr: *const u8, len: usize, light: u32, project: *const u8, project_len: usize,
+) -> i32 {
+    let pro = if project.is_null() || project_len == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(project, project_len)
+    };
     let slice = if ptr.is_null() || len == 0 {
         &[]
     } else {
         std::slice::from_raw_parts(ptr, len)
     };
-    set_json_result(plot2d::parse_sch_plot(slice, light != 0))
+    set_json_result(plot2d::parse_sch_plot(slice, light != 0, pro))
 }
 
 #[no_mangle]
@@ -272,7 +284,7 @@ mod tests {
     #[test]
     fn parses_real_kicad_sch_fixture() {
         let bytes = include_bytes!("../../../test/files/fixtures/plot/ecc83-pp.kicad_sch");
-        let plot = plot2d::parse_sch_plot(bytes, false);
+        let plot = plot2d::parse_sch_plot(bytes, false, &[]);
         assert_eq!(plot["ok"], true);
         assert_eq!(plot["fam"], "sch");
         assert!(plot["chunks"].as_array().unwrap().len() > 3);
