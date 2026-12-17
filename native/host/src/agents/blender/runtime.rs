@@ -135,17 +135,28 @@ async fn extract(file: &Path, to: &Path) -> Result<()> {
             300,
         )
         .await;
-        output(
+        let detached = output(
             tokio_cmd(Kind::Local, "/usr/bin/hdiutil")
                 .arg("detach")
                 .arg(mount),
             60,
         )
-        .await?;
+        .await;
         copied?;
+        detached?;
     } else {
+        let tar = if cfg!(windows) {
+            PathBuf::from(
+                env::var_os("SystemRoot")
+                    .ok_or_else(|| anyhow::anyhow!("Missing Windows system root"))?,
+            )
+            .join("System32")
+            .join("tar.exe")
+        } else {
+            PathBuf::from("tar")
+        };
         output(
-            tokio_cmd(Kind::Local, "tar")
+            tokio_cmd(Kind::Local, tar)
                 .arg("-xf")
                 .arg(file)
                 .arg("-C")
@@ -166,6 +177,42 @@ fn verify(file: &Path, digest: &str) -> Result<()> {
     );
     Ok(())
 }
+/// The install lease is held for this guard's whole lifetime, including cancellation.
+struct Scratch {
+    partial: PathBuf,
+    archive: PathBuf,
+    stage: PathBuf,
+}
+impl Scratch {
+    fn new(root: &Path, suffix: &str) -> Self {
+        Self {
+            partial: root.join(format!("blender-{VERSION}-{suffix}.part")),
+            archive: root.join(format!("blender-{VERSION}-{suffix}")),
+            stage: root.join("extracting"),
+        }
+    }
+    fn cleanup(&self) {
+        let _ = fs::remove_file(&self.partial);
+        let _ = fs::remove_file(&self.archive);
+        let _ = fs::remove_dir_all(&self.stage);
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        self.cleanup()
+    }
+}
+
+fn downloaded(root: &Path) -> Option<u64> {
+    let (suffix, _) = archive().ok()?;
+    let name = format!("blender-{VERSION}-{suffix}");
+    root.join(format!("{name}.part"))
+        .metadata()
+        .or_else(|_| root.join(name).metadata())
+        .ok()
+        .map(|m| m.len())
+}
+
 async fn install(root: &Path) -> Result<()> {
     let dst = root.join(VERSION);
     if dst.exists() {
@@ -173,8 +220,9 @@ async fn install(root: &Path) -> Result<()> {
         return Ok(());
     }
     let (suffix, digest) = archive()?;
-    let file = root.join(format!("blender-{VERSION}-{suffix}"));
-    let stage = root.join("extracting");
+    let scratch = Scratch::new(root, suffix);
+    scratch.cleanup();
+    let stage = &scratch.stage;
     let mut failure = String::new();
     for host in [
         "download.blender.org",
@@ -195,7 +243,7 @@ async fn install(root: &Path) -> Result<()> {
                     "900",
                     "-o",
                 ])
-                .arg(&file)
+                .arg(&scratch.partial)
                 .arg(url),
             910,
         )
@@ -208,18 +256,16 @@ async fn install(root: &Path) -> Result<()> {
         break;
     }
     ensure!(failure.is_empty(), "{failure}");
-    let copy = file.clone();
+    let copy = scratch.partial.clone();
     tokio::task::spawn_blocking(move || verify(&copy, digest)).await??;
-    if stage.exists() {
-        fs::remove_dir_all(&stage)?
-    }
-    extract(&file, &stage).await?;
+    fs::rename(&scratch.partial, &scratch.archive)?;
+    extract(&scratch.archive, stage).await?;
     ensure!(
-        probe(&binary(&stage)).await?.starts_with(VERSION),
+        probe(&binary(stage)).await?.starts_with(VERSION),
         "Unexpected Blender version"
     );
     fs::rename(stage, dst)?;
-    fs::remove_file(file)?;
+
     Ok(())
 }
 pub(super) fn selection(root: &Path) -> String {
@@ -257,14 +303,7 @@ pub(crate) async fn control(home: &Path, a: &Value) -> Result<Value> {
     }
     drop(guard);
     let mode = selection(&root);
-    let bytes = archive()
-        .ok()
-        .and_then(|(suffix, _)| {
-            root.join(format!("blender-{VERSION}-{suffix}"))
-                .metadata()
-                .ok()
-        })
-        .map(|m| m.len());
+    let bytes = downloaded(&root);
     let mut v = json!({"selection":mode,"lts":VERSION,"managed":binary(&root.join(VERSION)).is_file(),"download_bytes":bytes,"extracting":root.join("extracting").exists()});
     match resolve(&root, &mode).await {
         Ok((path, version)) => {
@@ -294,6 +333,28 @@ async fn notify(hub: &Arc<Hub>, v: &Value) {
         hub.bump_views();
     }
 }
+/// MCP waits for completion. Settings returns immediately and uses the same progress stream.
+pub(super) async fn monitored(hub: &Arc<Hub>, p: &Value) -> Result<Value> {
+    ensure!(!crate::copy::on(), "Blender is disabled on copied logs");
+    let job = control(&hub.cfg.home, p);
+    tokio::pin!(job);
+    let root = hub.cfg.home.join("blender");
+    let mut timer = tokio::time::interval(Duration::from_secs(2));
+    let result = loop {
+        tokio::select! {
+            biased;
+            result=&mut job=>break result,
+            _=timer.tick(), if p["action"]=="install"=>{
+                notify(hub,&json!({"running":true,"download_bytes":downloaded(&root),"extracting":root.join("extracting").exists()})).await;
+            }
+        }
+    };
+    match &result {
+        Ok(status) => notify(hub, status).await,
+        Err(e) => notify(hub, &json!({"error":e.to_string()})).await,
+    }
+    result
+}
 pub(crate) async fn request(hub: &Arc<Hub>, p: &Value) -> Result<Value> {
     ensure!(!crate::copy::on(), "Blender is disabled on copied logs");
     if p["action"] == "install" {
@@ -301,32 +362,31 @@ pub(crate) async fn request(hub: &Arc<Hub>, p: &Value) -> Result<Value> {
         let h = hub.clone();
         let args = p.clone();
         tokio::spawn(async move {
-            let installation = control(&h.cfg.home, &args);
-            tokio::pin!(installation);
-            let base = h.cfg.home.join("blender");
-            let mut tick = tokio::time::interval(Duration::from_secs(2));
-            loop {
-                tokio::select! {
-                    r=&mut installation=>{
-                        notify(&h,&r.unwrap_or_else(|e|json!({"error":e.to_string()}))).await;
-                        return
-                    }
-                    _=tick.tick()=>{
-                        let done=archive().ok().and_then(|(suffix,_)|base.join(format!("blender-{VERSION}-{suffix}")).metadata().ok()).map_or(0,|m|m.len());
-                        notify(&h,&json!({"running":true,"download_bytes":done,"extracting":base.join("extracting").exists()})).await;
-                    }
-                }
-            }
+            let _ = monitored(&h, &args).await;
         });
         return Ok(json!({"running":true}));
     }
-    let v = control(&hub.cfg.home, p).await;
-    match &v {
-        Ok(status) => notify(hub, status).await,
-        Err(e) => notify(hub, &json!({"error":e.to_string()})).await,
-    }
-    v
+    monitored(hub, p).await
 }
+
+#[test]
+fn partial_download_and_failed_extraction_leave_no_status() {
+    let root = crate::plat::tmp::dir("blender-cleanup");
+    let Ok((suffix, digest)) = archive() else {
+        return;
+    };
+    {
+        let scratch = Scratch::new(root.path(), suffix);
+        fs::write(&scratch.partial, b"damaged").unwrap();
+        assert_eq!(downloaded(root.path()), Some(7));
+        assert!(verify(&scratch.partial, digest).is_err());
+        fs::create_dir(&scratch.stage).unwrap();
+        fs::write(scratch.stage.join("partial"), b"data").unwrap();
+    }
+    assert_eq!(downloaded(root.path()), None);
+    assert!(!root.path().join("extracting").exists());
+}
+
 pub(crate) struct Rpc;
 impl RpcHandler for Rpc {
     fn methods(&self) -> &'static [&'static str] {

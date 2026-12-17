@@ -60,8 +60,8 @@ pub fn tools() -> Vec<Value> {
     add("import","Append a project STEP/STP, KiCad WRL, GLB/GLTF, STL or OBJ. Normalize to metres, ground and frame. Auto-finish KiCad layers.",json!({"path":{"type":"string"},"expect_refs":{"type":"string","description":"Space-separated expected component refs to check for missing models"},"reference":{"type":"string","description":"Mount this missing component on a KiCad board using its footprint origin. Use absolute board GLB coordinates."},"x_mm":{"type":"number"},"y_mm":{"type":"number"},"lift_mm":{"type":"number"},"side":{"type":"string","enum":["top","bottom"]},"rotation_deg":{"type":"number"},"units":{"type":"string","enum":["mm","m","inch"]},"mask":{"type":"string","enum":materials.iter().filter(|m|m.starts_with("mask_")).collect::<Vec<_>>()},"material":material,"stage":stage,"view":view}),&["path"]);
     add(
         "material",
-        "Replace all slots on matching mesh names (glob). Inspect first.",
-        json!({"target":{"type":"string"},"material":material}),
+        "Replace slots on mesh names matching a glob. Optionally filter by material name glob. Inspect first.",
+        json!({"target":{"type":"string"},"material_match":{"type":"string"},"material":material}),
         &["target", "material"],
     );
     add(
@@ -144,6 +144,9 @@ impl Worker {
         while let Some(line) = self.lines.next_line().await? {
             if let Some(data) = line.strip_prefix("BP_RESULT ") {
                 let mut response: Value = serde_json::from_str(data)?;
+                if response["recoverable"] == true && response["error"].is_string() {
+                    return Ok(response);
+                }
                 if let Some(e) = response["error"].as_str() {
                     bail!("{e}")
                 }
@@ -195,6 +198,34 @@ fn scene_name(a: &Value) -> Result<&str> {
     );
     Ok(name)
 }
+/// Resolve each existing component before creating the next. Reject symlink escapes
+/// even when the final directory does not exist yet.
+fn output_dir(root: &Path, dir: &Path) -> Result<PathBuf> {
+    let relative = dir.strip_prefix(root).context("Path escapes project")?;
+    ensure!(
+        relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "Invalid output path"
+    );
+    let mut parent = root.to_owned();
+    for component in relative.components() {
+        let next = parent.join(component);
+        if !next.try_exists()? {
+            if let Err(e) = fs::create_dir(&next) {
+                if e.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(e.into());
+                }
+            }
+        }
+        parent = next.canonicalize()?;
+        ensure!(
+            parent.starts_with(root) && parent.is_dir(),
+            "Output directory escapes project"
+        );
+    }
+    Ok(parent)
+}
 fn path(root: &Path, a: &Value, op: &str) -> Result<PathBuf> {
     let p = root.join(a["path"].as_str().context("Specify a path")?);
     let ext = p
@@ -223,9 +254,7 @@ fn path(root: &Path, a: &Value, op: &str) -> Result<PathBuf> {
                 "Use .blend for open or .png/.jpg/.mp4 for render"
             );
             ensure!(p.symlink_metadata().is_err(), "Choose a new file");
-            p.parent()
-                .context("No parent")?
-                .canonicalize()?
+            output_dir(root, p.parent().context("No parent")?)?
                 .join(p.file_name().context("No filename")?)
         }
     };
@@ -305,15 +334,20 @@ fn validate(op: &str, a: &Value) -> Result<()> {
     Ok(())
 }
 
+// A cancelled import may leave a blocking mesher in flight. Give it an
+// exclusive directory so a retry cannot observe the previous conversion.
+struct Converted(PathBuf);
+impl Drop for Converted {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 async fn run(home: &Path, project: &Path, op: &str, mut a: Value) -> Result<Value> {
     validate(op, &a)?;
     ensure!(
         !crate::copy::on() || op == "library",
         "Blender is disabled on copied logs"
     );
-    if op == "runtime" {
-        return runtime::control(home, &a).await;
-    }
     if op == "library" {
         return Ok(library());
     }
@@ -340,6 +374,7 @@ async fn run(home: &Path, project: &Path, op: &str, mut a: Value) -> Result<Valu
         *state = Some(Worker::start(&base, &dir, selection).await?)
     }
     let mut output = None;
+    let mut _converted = None;
     if matches!(op, "import" | "render" | "open") {
         let source = path(&root, &a, op)?;
         let ext = source
@@ -348,11 +383,20 @@ async fn run(home: &Path, project: &Path, op: &str, mut a: Value) -> Result<Valu
             .to_string_lossy()
             .to_ascii_lowercase();
         if matches!(ext.as_str(), "step" | "stp" | "wrl") {
-            let dst = dir.join("model.glb");
-            a["path"] = json!(dst);
+            let staged = Converted(stepglb::stage(
+                &dir.join("model").to_string_lossy(),
+                "import",
+            )?);
+            a["path"] = json!(staged.0.join("model.glb"));
             a["native_mm_z"] = json!(true);
             let home = home.to_owned();
-            tokio::task::spawn_blocking(move || convert(&home, &source, &dst)).await??;
+            _converted = Some(
+                tokio::task::spawn_blocking(move || -> Result<Converted> {
+                    convert(&home, &source, &staged.0.join("model.glb"))?;
+                    Ok(staged)
+                })
+                .await??,
+            );
         } else if op == "render" {
             a["path"] = json!(dir.join(format!("image.{ext}")));
             output = Some(source);
@@ -373,6 +417,11 @@ async fn run(home: &Path, project: &Path, op: &str, mut a: Value) -> Result<Valu
     )
     .await
     .context("Blender timeout. Retry from checkpoint.")??;
+    if let Some(message) = value["error"].as_str() {
+        worker.last = Instant::now();
+        *state = Some(worker);
+        bail!("{message}")
+    }
     // Commit only after parsing the complete reply, before letting the next request in.
     // A killed worker can leave a staged save, but never publish it.
     if !matches!(op, "status" | "inspect" | "open") {
@@ -387,6 +436,7 @@ async fn run(home: &Path, project: &Path, op: &str, mut a: Value) -> Result<Valu
     }
     if let Some(dst) = output {
         publish(Path::new(a["path"].as_str().unwrap()), &dst)?;
+        value["bytes"] = json!(dst.metadata()?.len());
         value["path"] = json!(dst);
     }
     if op == "open" {
@@ -413,20 +463,27 @@ fn publish(src: &Path, dst: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub async fn call(home: &Path, project: &str, name: &str, args: &Value) -> (bool, Value) {
+pub async fn call(
+    hub: &Arc<crate::hub::Hub>,
+    project: &str,
+    name: &str,
+    args: &Value,
+) -> (bool, Value) {
     let args = if args.is_null() {
         json!({})
     } else {
         args.clone()
     };
-    match run(
-        home,
-        Path::new(project),
-        name.strip_prefix("blender_").unwrap_or(""),
-        args,
-    )
-    .await
-    {
+    let op = name.strip_prefix("blender_").unwrap_or("");
+    let result = if op == "runtime" {
+        match validate(op, &args) {
+            Ok(()) => runtime::monitored(hub, &args).await,
+            Err(e) => Err(e),
+        }
+    } else {
+        run(&hub.cfg.home, Path::new(project), op, args).await
+    };
+    match result {
         Ok(v) => (true, v),
         Err(e) => (false, json!({"error":format!("{e:#}")})),
     }
@@ -455,6 +512,15 @@ mod tests {
     fn output_paths_and_copy_cannot_overwrite() {
         let temp = crate::plat::tmp::dir("scene-path");
         let root = temp.path().canonicalize().unwrap();
+        let nested = path(&root, &json!({"path":"extra/renders/view.png"}), "render").unwrap();
+        assert!(nested.parent().unwrap().is_dir());
+        assert!(path(
+            &root,
+            &json!({"path":"invalid/../../outside/view.png"}),
+            "render"
+        )
+        .is_err());
+        assert!(!root.join("invalid").exists());
         let png = path(&root, &json!({"path":"test.png"}), "render").unwrap();
         assert!(path(&root, &json!({"path":"../x.jpg"}), "render").is_err());
         assert!(path(&root, &json!({"path":"a.py"}), "render").is_err());
@@ -466,6 +532,7 @@ mod tests {
         {
             std::os::unix::fs::symlink(root.parent().unwrap(), root.join("escape")).unwrap();
             assert!(path(&root, &json!({"path":"escape/test.png"}), "render").is_err());
+            assert!(path(&root, &json!({"path":"escape/new/sub/test.png"}), "render").is_err());
         }
     }
     #[tokio::test]

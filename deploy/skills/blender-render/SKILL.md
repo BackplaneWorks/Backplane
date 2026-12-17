@@ -41,9 +41,9 @@ blender_material {"scene":"case","target":"*","material":"6061_olive"}
 blender_render {"scene":"case","path":"case.jpg","quality":"final"}
 ```
 
-Open each preview and check edge clearance, markings, highlights and missing parts. Show the returned absolute image path on its own line. Use a new filename in an existing directory for each render. Preview defaults to 1200 × 750 at 14 samples. Final uses 1920 × 1200 at 256 samples. Both use denoised Cycles. If noise persists increase samples.
+Open each preview and check edge clearance, markings, highlights and missing parts. Show the returned absolute image path on its own line. Use a new filename for each render. Missing project subdirectories are created automatically. Preview defaults to 1200 × 750 at 14 samples. Final uses 1920 × 1200 at 256 samples. Both use denoised Cycles. If noise persists increase samples.
 
 - Use studio for neutral colour, dark for contrast, rim for anodized aluminium, grid for engineering views (5 mm), macro for close lighting. Top and bottom show layer detail. Turntable takes angle in radians for a single frame. A .mp4 render makes a full orbit at 24 fps with an automatic camera. Start with even dimensions and 24 frames at preview quality. Macro keeps the entire part in frame.
-- Target mesh names with case-sensitive globs. A material replaces **every** slot of matching objects. Avoid "*" on an assembled board. Use mask_green, mask_black, mask_white, mask_blue, mask_red or mask_purple on *soldermask*.
+- Target mesh names with case-sensitive globs. A material replaces **every** slot of matching objects by default. To keep other finishes intact pass a material name glob such as `"material_match":"BP tin"`. Avoid "*" on an assembled board. Use mask_green, mask_black, mask_white, mask_blue, mask_red or mask_purple on *soldermask*.
 - For custom rigs use blender_exec only with trusted code. This runs unsandboxed Python with local user permissions. Set result to JSON-compatible data. An exception discards scene changes and returns a traceback. Files and other external effects cannot be rolled back. Set keep_camera true to render a custom camera without restaging.
 - Only when requested, use blender_open with a new .blend path. It opens a separate editable snapshot in Blender. GUI changes stay in that copy. Keep external textures accessible.
