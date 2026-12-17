@@ -15,6 +15,45 @@ pub const DESIGN_COMMIT_TIMEOUT: std::time::Duration = std::time::Duration::from
 pub const LOCK_WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
+fn ipc_description_query(a: &Value) -> Result<Option<&str>, &'static str> {
+    if let Some(q) = a.get("describe") {
+        if a.get("type").is_some() || a.get("message").is_some() {
+            return Err("Use describe alone with optional path, separately from a command.");
+        }
+        return q.as_str().map(Some).ok_or("describe expects a type name or search string");
+    }
+    if matches!(a["type"].as_str(), Some("describe" | "help" | "capabilities")) {
+        return match a["message"].get("query") {
+            Some(q) => q.as_str().map(Some).ok_or("message.query expects a string"),
+            None => Ok(Some("")),
+        };
+    }
+    Ok(None)
+}
+
+#[test]
+fn ipc_discovery_is_separate_from_command_execution() {
+    assert_eq!(ipc_description_query(&json!({"describe":"Stackup"})), Ok(Some("Stackup")));
+    assert_eq!(ipc_description_query(&json!({"type":"describe","message":{"query":"Track"}})), Ok(Some("Track")));
+    assert_eq!(ipc_description_query(&json!({"type":"GetCapabilities"})), Ok(None));
+    assert!(ipc_description_query(&json!({"type":"SaveDocument","describe":""})).is_err());
+}
+
+#[test]
+fn ipc_discovery_board_setup_changes_take_the_lock_and_save() {
+    use crate::files::kicad::ipc;
+    for name in ["UpdateBoardStackup", "SetBoardEnabledLayers"] {
+        let ty = format!("kiapi.board.commands.{name}");
+        assert!(structural(&ty));
+        assert!(!ipc::is_read(&ty));
+        assert!(ipc::writes_items(name, &Value::Null, false));
+    }
+    for name in ["GetBoardStackup", "GetLibraryItems", "GetItemsFromLibrary"] {
+        assert!(ipc::is_read(name));
+        assert!(!ipc::writes_items(name, &Value::Null, false));
+    }
+}
+
 /// (agents/world.rs `cwd` reads the same key by its text: a fold input reaches nothing outside its inputs)
 pub fn main_key(th: &str) -> String { format!("kicad.main.{th}") }
 /// The trailer key that names the thread a design commit came from (#1188): `git log --format='%(trailers:key=Backplane-Thread,valueonly)'`.
@@ -33,7 +72,7 @@ pub fn design_body(th: &str, title: &str, why: &str, note: &str) -> String {
 }
 /// Commands that rewrite a whole document: the one place a writer still needs the document's lock with a co-editing KiCad.
 pub fn structural(ty: &str) -> bool {
-    matches!(ty.rsplit('.').next().unwrap_or(ty), "ImportNetlist" | "UpdatePCBFromSchematic" | "UpdateSchematicFromPCB" | "Annotate" | "AnnotateSchematic" | "RevertDocument" | "CloseDocument" | "OpenDocument" | "ImportSpecctraSession")
+    matches!(ty.rsplit('.').next().unwrap_or(ty), "ImportNetlist" | "UpdateBoardStackup" | "SetBoardEnabledLayers" | "UpdatePCBFromSchematic" | "UpdateSchematicFromPCB" | "Annotate" | "AnnotateSchematic" | "RevertDocument" | "CloseDocument" | "OpenDocument" | "ImportSpecctraSession")
 }
 
 /// The simulation runs agents started: "<project>|<run id>" -> the thread (kicad_call: StopSimulation is the starter's alone).
@@ -116,8 +155,38 @@ impl Agents {
     /// `$project` in the message stand for the open document and its project, and a command that finds its document closed opens it and
     /// runs again, so none of the three costs the agent a request.
     pub async fn tool_kicad_ipc(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
-        use crate::files::kicad::{embed, ipc, kedit};
-        let path = a["path"].as_str().unwrap_or(""); let ty = kedit::full_type(a["type"].as_str().unwrap_or(""));
+        use crate::files::kicad::{embed, ipc, kedit, kserve, proto};
+        let path = a["path"].as_str().unwrap_or("");
+        let requested = a["type"].as_str().unwrap_or("");
+        let query = match ipc_description_query(a) {
+            Ok(q) => q,
+            Err(e) => return fail(e),
+        };
+        if query.is_none() && (!crate::plat::fs::is_abs(path) || requested.is_empty()) {
+            return fail("Provide an absolute path and command type, or use {\"describe\":\"GetItems\"} to inspect the schema.");
+        }
+        // Use the open editor's descriptor when present. Discovery never opens
+        // a document, obtains a write lock, or starts a headless process.
+        let gui = (!path.is_empty()).then(|| ipc::pro_of(&kc::route(path))).and_then(|p| embed::gui_route(&p));
+        let (desc, version, caps, source) = if let Some(g) = gui {
+            (g.desc, g.version, g.caps, "open editor")
+        } else {
+            let env = ipc::runtime(&self.hub).await;
+            (kserve::desc(&env.root, &env.caps), env.version, env.caps, "selected runtime")
+        };
+        let schema = proto::load(&desc);
+        if let Some(q) = query {
+            let mut report = schema.describe(q);
+            report["runtime"] = json!({"source":source,"version":version,"capabilities":caps});
+            return (true, report);
+        }
+        let canonical = kedit::full_type(requested);
+        let ty = match schema.raw_type(&canonical) {
+            Ok(t) => t, Err(report) => return (false, report),
+        };
+        if let Some(msg) = a.get("message").filter(|v| !v.is_null()) {
+            if let Err(report) = schema.check_raw(&ty, msg) { return (false, report) }
+        }
         let short = ty.rsplit('.').next().unwrap_or("").to_string();
         let pro = ipc::pro_of(path); let key = format!("{pro}|{thread}");
         // Cover the gap between sending a raw BeginCommit and recording it below.
@@ -127,7 +196,7 @@ impl Agents {
                 Ok(guard) => Some(guard), Err(e) => return fail(&e),
             }
         } else { None };
-        let (ok, mut v) = self.tool_kicad_ipc_inner(thread, a).await;
+        let (ok, mut v) = self.tool_kicad_ipc_inner(thread, a, &ty).await;
         if !ok { return (ok, v) }
         // an agent's change in the person's open KiCad is saved by the hub when it lands (a commit, or an item write outside one), as
         // kicad_edit does: a crash never loses it (KiCad marks no document modified for an API commit, so it would neither autosave it nor
@@ -158,9 +227,9 @@ impl Agents {
         }
         (true, v)
     }
-    async fn tool_kicad_ipc_inner(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
+    async fn tool_kicad_ipc_inner(self: &Arc<Self>, thread: &str, a: &Value, ty: &str) -> (bool, Value) {
         use crate::files::kicad::kedit;
-        let path = a["path"].as_str().unwrap_or(""); let ty = kedit::full_type(a["type"].as_str().unwrap_or(""));
+        let path = a["path"].as_str().unwrap_or("");
         let mut msg = a.get("message").cloned().unwrap_or(json!({}));
         let doc_kind = if path.ends_with(".kicad_pcb") { "DOCTYPE_PCB" } else if path.ends_with(".kicad_sch") { "DOCTYPE_SCHEMATIC" } else { "" };
         let short = ty.rsplit('.').next().unwrap_or("").to_string();
@@ -178,20 +247,20 @@ impl Agents {
                     None => match self.kicad_open(thread, path, doc_kind).await { Ok(d) => kedit::fill(&mut msg, &d), Err(e) => return fail(&e) } },
                 None => match self.kicad_open(thread, path, doc_kind).await { Ok(d) => kedit::fill(&mut msg, &d), Err(e) => return fail(&e) } }
         }
-        match self.kicad_call(thread, path, &ty, msg.clone()).await {
+        match self.kicad_call(thread, path, ty, msg.clone()).await {
             Ok(v) => (true, v),
             // its document is not open in this KiCad yet: open it and ask again
             // (never in the person's own KiCad: what it has open is theirs to decide, and no frame is shown or raised for an agent)
             // a command about a project sent without one (GetNetClasses {}): the document's own project, and asked again
             Err(e) if (e.contains("a project name and path must be specified") || e.contains("the requested project  is not open")) && !doc_kind.is_empty() && crate::files::kicad::embed::gui_route(&crate::files::kicad::ipc::pro_of(path)).is_none() => {
                 match self.kicad_open(thread, path, doc_kind).await { Ok(d) => { let mut m = msg; if !m.is_object() { m = json!({}) } m["project"] = d["project"].clone();
-                        match self.kicad_call(thread, path, &ty, m).await { Ok(v) => (true, v), Err(e) => fail(&e) } }
+                        match self.kicad_call(thread, path, ty, m).await { Ok(v) => (true, v), Err(e) => fail(&e) } }
                     Err(_) => fail(&e) }
             }
             Err(e) if e.contains("no handler available for request") && !doc_kind.is_empty() && short != "OpenDocument"
                 && crate::files::kicad::embed::gui_route(&crate::files::kicad::ipc::pro_of(path)).is_none() => {
                 if let Err(e2) = self.kicad_open(thread, path, doc_kind).await { return fail(&format!("{e}; opening {path} failed: {e2}")) }
-                match self.kicad_call(thread, path, &ty, msg).await { Ok(v) => (true, v), Err(e) => fail(&e) }
+                match self.kicad_call(thread, path, ty, msg).await { Ok(v) => (true, v), Err(e) => fail(&e) }
             }
             Err(e) => fail(&e),
         }

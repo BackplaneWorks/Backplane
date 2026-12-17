@@ -1811,7 +1811,7 @@ pub(crate) async fn headless_active(pro: &str) -> bool {
 /// Whether an EndCommit request commits (CMA_COMMIT, the default) rather than drops.
 fn msg_commits(msg: &Value) -> bool { !msg.to_string().contains("CMA_DROP") }
 /// Commands that change items without a commit of their own (KiCad commits each by itself when no commit is open).
-pub const ITEM_WRITES: &[&str] = &["CreateItems", "UpdateItems", "DeleteItems", "MoveItems", "PlaceSymbolFromLibrary", "PlaceFootprintFromLibrary", "ImportNetlist", "SetBoardDesignRules", "FlipItems", "InteractiveMoveItems"];
+pub const ITEM_WRITES: &[&str] = &["CreateItems", "UpdateItems", "DeleteItems", "MoveItems", "PlaceSymbolFromLibrary", "PlaceFootprintFromLibrary", "ImportNetlist", "SetBoardDesignRules", "UpdateBoardStackup", "SetBoardEnabledLayers", "FlipItems", "InteractiveMoveItems"];
 /// Whether this request leaves a change in the document: an EndCommit that commits, or an item write (inside a commit it is the
 /// EndCommit's; outside one KiCad commits it itself, and a later EndCommit is not needed).
 pub fn writes_items(short: &str, _doc: &Value, commits: bool) -> bool { (short == "EndCommit" && commits) || ITEM_WRITES.contains(&short) }
