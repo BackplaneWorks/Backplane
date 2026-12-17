@@ -117,12 +117,19 @@ impl Cad {
         if !crate::copy::on() { let _ = crate::solidcraft::embed::seed_settings(home); }
         crate::solidcraft::embed::data_env(home)
     }
+    pub(crate) fn refresh(self: &Arc<Self>) {
+        *self.defs.lock().unwrap() = None;
+        let cad = self.clone();
+        tokio::spawn(async move { cad.learn().await });
+    }
     async fn learn(&self) {
         if self.defs.lock().unwrap().is_some() { return }
         let Some(program) = (self.seam.cli)() else { return };
         let spawn = client::Spawn { program, mode: client::Mode::Headless, allow: vec![], env: self.env() };
         let Ok(c) = client::Client::start(&spawn, Duration::from_secs(30)).await else { return };
-        if let Ok(tools) = c.tools(Duration::from_secs(30)).await { self.learned(&tools) }
+        if let Ok(tools) = c.tools(Duration::from_secs(30)).await {
+            if (self.seam.cli)().as_ref() == Some(&spawn.program) { self.learned(&tools) }
+        }
         c.kill();
     }
     fn learned(&self, tools: &[Value]) { let v: Vec<Value> = tools.iter().filter_map(h::listed).collect(); if !v.is_empty() { *self.defs.lock().unwrap() = Some(v) } }
@@ -140,6 +147,15 @@ impl Cad {
             s.hub = Some(self.hub.clone());
             Arc::new(s)
         }).clone()
+    }
+
+    /// Local desktop input. Use the agent session's serialization, document checks, checkpoint
+    /// and autosave. A human action has no agent turn to snapshot.
+    pub(crate) async fn pane_script(&self, root: &str, file: &str, source: &str, dry_run: bool) -> Value {
+        let session = self.session(Path::new(root));
+        let args = json!({"source":source, "dry_run":dry_run});
+        let (ok, reply) = session.call_on(&self.seam, "run_script", &args, &|_| Box::pin(async { Ok(()) }), Some(file)).await;
+        script_result(ok, &reply)
     }
 
     /// Whether this thread's project gets the tools up front (harness::wanted).
@@ -240,6 +256,34 @@ impl Cad {
         if self.defs.lock().unwrap().is_none() { if let Ok(t) = s.tools(&self.seam).await { self.learned(&t) } }
         mark(s.call(&self.seam, &tool, &args, &guard).await)
     }
+}
+
+/// Return the script's own output and expression value. Leave the potentially huge per-step
+/// deltas on the MCP side. Surface a failed save separately from a failed program.
+fn script_result(ok: bool, reply: &Value) -> Value {
+    let blocks = reply["$content"].as_array();
+    let text = blocks.and_then(|a| a.first()).and_then(|b| b["text"].as_str()).unwrap_or("");
+    let result = serde_json::from_str::<Value>(text).unwrap_or_else(|_| json!(text));
+    let mut lines = Vec::new();
+    if let Some(output) = result["output"].as_str() { lines.push(output.to_owned()); }
+    if !ok {
+        let error = &result["error"];
+        let detail = error["message"].as_str().or_else(|| error.as_str()).or_else(|| result.as_str().filter(|s| !s.is_empty()))
+            .or_else(|| reply["error"].as_str()).unwrap_or("SolidCraft could not run the script.");
+        lines.push(match error["line"].as_u64() {
+            Some(line) => format!("Line {line}: {detail}"),
+            None => detail.to_string(),
+        });
+    } else if !result["value"].is_null() { lines.push(result["value"].to_string()); }
+    let bp = blocks.and_then(|a| a.get(1)).and_then(|b| b["text"].as_str())
+        .and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or_default();
+    let unsaved = bp["backplane"]["design"]["unsaved"] == true;
+    if unsaved {
+        lines.push(format!("Not saved: {}", bp["backplane"]["not_saved"].as_str().unwrap_or("save the design in SolidCraft")));
+    }
+    if result["rolled_back"] == false { lines.push("Rollback failed. Check the design before continuing.".into()); }
+    json!({"success":ok && !unsaved && result["rolled_back"] != false, "saved":bp["backplane"]["saved"].is_string(),
+        "output": lines.join("\n").chars().take(8192).collect::<String>()})
 }
 
 impl ToolSet for Cad {

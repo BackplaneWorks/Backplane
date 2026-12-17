@@ -6255,6 +6255,11 @@ mech.kind.broken	Broken	破損	Dañado
 mech.kind.export	Export	エクスポート	Exportación
 mech.kind.build	Build	ビルド	Compilación
 mech.kind.file	File	ファイル	Archivo
+gpui.mech.code.open	Code Mode	コードモード	Modo de código
+gpui.mech.code.close	Close Code Mode	コードモードを閉じる	Cerrar modo de código
+gpui.mech.code.dry	Dry run	試行	Simular
+gpui.mech.code.running	Running…	実行中…	Ejecutando…
+gpui.mech.code.result	{label} · {text}	{label} · {text}	{label} · {text}
 gpui.mech.opening	Opening {name}…	{name} を開いています…	Abriendo {name}…
 gpui.mech.broken.head	{name} can't be opened	{name} を開けません	No se puede abrir {name}
 gpui.mech.broken.back	Back to {name}	{name} に戻る	Volver a {name}
@@ -10305,6 +10310,9 @@ gpui.acct.changed	Sign-in changed	ログイン情報が変更されました	Cam
 
     /// gpui.preview.failed = Could not display {file}. Check that the file still exists and the hub is connected, then retry.
     static func gpui_preview_failed(file: String) -> String { f("gpui.preview.failed", ["file": file]) }
+
+    /// gpui.mech.code.result = {label} · {text}
+    static func gpui_mech_code_result(label: String, text: String) -> String { f("gpui.mech.code.result", ["label": label, "text": text]) }
 
     /// gpui.mech.opening = Opening {name}…
     static func gpui_mech_opening(name: String) -> String { f("gpui.mech.opening", ["name": name]) }

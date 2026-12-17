@@ -54,7 +54,7 @@ Después, inicia Backplane:
 | **Android** | Dispositivo Android | Instala [`backplane-v*-android.apk`](https://github.com/BackplaneWorks/Backplane/releases/latest) y vincula desde **Ajustes → Dispositivos** |
 | **iOS** | Xcode (compilación desde fuente) | Compila desde el código fuente ([guía de iOS](docs/ios-build.md)); TestFlight público pendiente de revisión en App Store |
 
-**Primera ejecución:** El asistente inicial detecta las CLIs de agentes instaladas (o te permite instalar/conectar una), descarga automáticamente **Backplane KiCad** y ofrece instalación en un clic para **SolidCraft** (`v0.64.0`) y **FreeCAD** (también disponibles en **Ajustes → CAD**). Al arrancar por primera vez muestra un aviso claro sobre conteos de uso anónimos; vienen activados por defecto y pueden desactivarse en **Ajustes** ([telemetría](docs/telemetry.md)).
+**Primera ejecución:** El asistente inicial detecta las CLIs de agentes instaladas (o te permite instalar/conectar una), descarga automáticamente **Backplane KiCad** y ofrece instalación en un clic para **SolidCraft** (`v0.67.0`) y **FreeCAD** (también disponibles en **Ajustes → CAD**). Al arrancar por primera vez muestra un aviso claro sobre conteos de uso anónimos; vienen activados por defecto y pueden desactivarse en **Ajustes** ([telemetría](docs/telemetry.md)).
 
 <details>
 <summary>Notas por plataforma: Gatekeeper y permisos en macOS, instalación en Windows, servidor sin escritorio, desinstalación</summary>
@@ -85,7 +85,7 @@ Después, inicia Backplane:
 Los visores se actualizan en vivo a medida que tu agente edita el diseño.
 
 - **Board, Schematic y 3D.** Esquemáticos jerárquicos, orden y nombres de capas de KiCad, *cross-probing* en vista dividida y rastreo de redes por color a lo largo del historial.
-- **Mech (SolidCraft y FreeCAD).** **SolidCraft** embebido en escritorio para CAD paramétrico (instalación en un clic de `v0.64.0` en el asistente o en **Ajustes → CAD**) y visualización STEP/GLB en escritorio, web y teléfonos con `backplane-step2glb`. Los agentes crean y editan piezas `.sc`/`.solidcraft` mediante herramientas MCP `solidcraft_*` (o scripts de FreeCAD para `.FCStd`). Las carpetas solo mecánicas no necesitan proyecto de KiCad — consulta la [guía rápida mecánica](docs/mechanical.es.md).
+- **Mech (SolidCraft y FreeCAD).** **SolidCraft** embebido en escritorio para CAD paramétrico (instalación en un clic de `v0.67.0` en el asistente o en **Ajustes → CAD**) y visualización STEP/GLB en escritorio, web y teléfonos con `backplane-step2glb`. Los agentes crean y editan piezas `.sc`/`.solidcraft` mediante herramientas MCP `solidcraft_*` (o scripts de FreeCAD para `.FCStd`). Las carpetas solo mecánicas no necesitan proyecto de KiCad — consulta la [guía rápida mecánica](docs/mechanical.es.md).
 - **Historial y revisión.** Compara revisiones por hoja y capa, fija comentarios en placa o esquemático, ejecuta comprobaciones de BOM/ERC/DRC y verifica Gerbers contra la netlist desde la pestaña **Review**.
 - **Skills.** Incluye las skills de KiCad de [KiStack](https://github.com/BackplaneWorks/kistack) para esquemáticos, layout, huellas (*footprints*), BOM y exportaciones de fabricación.
 - **Pedidos.** Cuando un diseño tiene archivo fab, **Buy it** abre un hilo que comprueba stock y preparación para fabricación y obtiene una cotización. Consulta [pedidos](docs/order.md).

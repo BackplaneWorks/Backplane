@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.64.0.
+/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.67.0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebPin {
     pub version: &'static str,
@@ -28,13 +28,13 @@ pub struct WebPin {
 
 pub const WEB_PIN: WebPin = WebPin {
     version: runtime::VERSION,
-    asset: "solidcraft-web-0.64.0.zip",
-    root: "solidcraft-web-0.64.0",
-    sha256: "bc4d073736ed448d3a3ff8fd1316cdfcf9010a344756d82b77327a1a8480e26a",
-    size: 108_226_609,
+    asset: "solidcraft-web-0.67.0.zip",
+    root: "solidcraft-web-0.67.0",
+    sha256: "c097b3573dffa7e3c4735ff8e2ad4ced4be3e5131d72cb01fc48d4d672495384",
+    size: 110_833_494,
 };
 
-/// Unpacked bundle cap (the 0.64.0 bundle unpacks well under 768 MiB).
+/// Unpacked bundle cap (the 0.67.0 bundle unpacks well under 768 MiB).
 pub const WEB_UNZIP_CAP: u64 = 768 << 20;
 
 /// Where managed web bundles live: `<home>/solidcraft/web` (or `%LOCALAPPDATA%\Backplane\solidcraft\web` on Windows).
@@ -1772,6 +1772,19 @@ pub(crate) async fn handle_save_with(
             return save_reply("403 Forbidden", json!({"ok": false, "error": why}));
         }
     }
+    // Use the same lock order as remote pushes. A browser save must not race a script's
+    // temporary changes or leave the next headless edit working from an old .sc file.
+    let written = [root.join(&rel)];
+    let cad = match crate::agents::solidcad::get() {
+        Some(cad) => cad.lock_external(&root).await,
+        None => None,
+    };
+    if let Some(session) = &cad {
+        if session.unsaved_for(&written).await.is_some() {
+            return save_reply("409 Conflict", json!({"ok":false, "error":"SolidCraft is busy or has unsaved changes. Save them before retrying."}));
+        }
+    }
+    let project = root.to_string_lossy().into_owned();
     let size = body.len();
     let rel_clone = rel.clone();
     let rel_check = rel.clone();
@@ -1812,7 +1825,12 @@ pub(crate) async fn handle_save_with(
     })
     .await;
     match write_res {
-        Ok(Ok(())) => save_reply("200 OK", json!({"ok": true, "path": rel_clone, "size": size})),
+        Ok(Ok(())) => {
+            if let Some(session) = cad { session.reload_written(&written).await; }
+            super::catalog::forget(&project);
+            let _ = super::embed::refresh_if_changed(hub, &project, &written[0].to_string_lossy()).await;
+            save_reply("200 OK", json!({"ok": true, "path": rel_clone, "size": size}))
+        }
         Ok(Err(why)) => save_reply("403 Forbidden", json!({"ok": false, "error": why})),
         Err(_) => save_reply(
             "500 Internal Server Error",
@@ -1904,7 +1922,7 @@ mod tests {
         check_pin(&WEB_PIN).unwrap();
         let bad = WebPin { sha256: "xyz", ..WEB_PIN.clone() };
         assert!(check_pin(&bad).is_err());
-        let bad2 = WebPin { asset: "../x-0.64.0.zip", ..WEB_PIN.clone() };
+        let bad2 = WebPin { asset: "../x-0.67.0.zip", ..WEB_PIN.clone() };
         assert!(check_pin(&bad2).is_err());
         assert!(refusal(false, false, false, false).unwrap().contains("consent"));
         assert!(refusal(true, true, false, false).unwrap().contains("already being"));
@@ -1936,7 +1954,7 @@ mod tests {
         let found = find(&home).unwrap();
         assert_eq!(
             (found.source, found.version.as_str(), found.js.as_str(), found.wasm.as_str(), found.worker.as_str()),
-            ("managed", "0.64.0", "solidcraft-web-abc123.js", "solidcraft-web-abc123_bg.wasm", "workers/c0683560cb48ff374ffb63ed8fd299e9f564acf5659db19c2c5edc9469457cc0/solidcraft-compute-worker_loader.js")
+            ("managed", "0.67.0", "solidcraft-web-abc123.js", "solidcraft-web-abc123_bg.wasm", "workers/c0683560cb48ff374ffb63ed8fd299e9f564acf5659db19c2c5edc9469457cc0/solidcraft-compute-worker_loader.js")
         );
         assert!(!needs_upgrade(Some(&found), WEB_PIN.version));
         let older = WebBundle { version: "0.50.0".into(), ..found.clone() };
@@ -1958,7 +1976,7 @@ mod tests {
     fn self_hosted_html_and_boot_have_zero_external_calls() {
         let mut b = WebBundle {
             dir: PathBuf::from("/tmp/none"),
-            version: "0.64.0".into(),
+            version: "0.67.0".into(),
             source: "managed",
             js: "solidcraft-web-abc123.js".into(),
             wasm: "solidcraft-web-abc123_bg.wasm".into(),

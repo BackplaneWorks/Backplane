@@ -188,7 +188,7 @@ impl Session {
         Ok((path, doc_id))
     }
 
-    async fn gate_bridged_dirty(&self, inner: &mut Inner, tool: &str) -> Result<Option<String>, Value> {
+    async fn gate_bridged_dirty(&self, inner: &mut Inner, tool: &str, interactive: bool) -> Result<Option<String>, Value> {
         let Some(c) = inner.client.as_ref().filter(|c| matches!(c.mode, Mode::Bridged { .. })) else {
             return Ok(inner.design.clone());
         };
@@ -207,6 +207,9 @@ impl Session {
         }
         if !dirty {
             return Ok(open_path);
+        }
+        if interactive {
+            return Err(json!({"error":"Save your changes in SolidCraft before running Code Mode."}));
         }
         let gate = crate::solidcraft::embed::coedit_gate(&root_str);
         gate.clear();
@@ -327,7 +330,11 @@ impl Session {
     /// A live child in the mode this moment calls for. A new headless one reopens the design. Says what it did in `notes`.
     async fn ensure(&self, seam: &Seam, inner: &mut Inner, notes: &mut Vec<String>) -> Result<(), String> {
         let want = self.want(seam);
-        if let Some(c) = &inner.client { if c.alive() && c.mode == want { return Ok(()) } }
+        if let Some(c) = &inner.client { if c.alive() && c.mode == want {
+            // Switch to a newly installed CLI without dropping an unsaved headless design.
+            if (seam.cli)().as_ref() == Some(&c.program) || (want == Mode::Headless
+                && Self::probe_inspect(c).await.is_none_or(|i| i["dirty"] != false)) { return Ok(()) }
+        } }
         let had = inner.client.take();
         let Some(program) = (seam.cli)() else { return Err("SolidCraft is not installed on this machine yet. Tell the person and offer this link on its own line: [Open Settings › CAD](backplane://settings/cad) (opening a CAD file in the viewer offers the same install). Nothing was done.".into()) };
         let _ = std::fs::create_dir_all(&self.dir);
@@ -407,6 +414,16 @@ impl Session {
 
     /// One upstream tool call, with everything the harness does around it.
     pub async fn call(&self, seam: &Seam, tool: &str, args: &Value, guard: &Guard) -> (bool, Value) {
+        self.call_on(seam, tool, args, guard, None).await
+    }
+
+    /// A pane submission is bound to the displayed design. Never follow a tab switch into
+    /// another design or fall back to a headless session if the pane closed while queued.
+    pub(super) async fn call_on(&self, seam: &Seam, tool: &str, args: &Value, guard: &Guard, pane_file: Option<&str>) -> (bool, Value) {
+        if tool == "run_script" && args.get("document").is_some() {
+            return fail(json!({"error":"Use design to target a project file instead of document."}));
+        }
+        let preview = tool == "run_script" && args["dry_run"] == true;
         let args = h::resolve_paths(&self.root, tool, args); let class = h::class(tool, &args);
         if crate::copy::on() && h::writes_files(tool, &args) { return fail(json!({"error": crate::copy::HOME_ONLY})) }
         let mut guard_ = self.inner.lock().await; let inner = &mut *guard_; let mut notes: Vec<String> = vec![];
@@ -414,9 +431,9 @@ impl Session {
         if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
         let changing = matches!(class, Class::Edit | Class::Replace);
         let saves_open_doc = tool == "save"
-            || (tool == "execute"
+            || (matches!(tool, "execute" | "call_command")
                 && matches!(
-                    args.get("command").and_then(Value::as_str),
+                    args.get(if tool == "execute" { "command" } else { "id" }).and_then(Value::as_str),
                     Some("file.save" | "file.save_as")
                 ));
         let is_bridged = inner.client.as_ref().is_some_and(|c| matches!(c.mode, Mode::Bridged { .. }));
@@ -426,7 +443,7 @@ impl Session {
         // imports) are detected for Edit/Replace/Write/Save.
         let root_str_pre = self.root.to_string_lossy().into_owned();
         let expected_active_doc: Option<(Option<String>, Option<String>)> = if (changing || saves_open_doc) && is_bridged {
-            match self.gate_bridged_dirty(inner, tool).await {
+            match self.gate_bridged_dirty(inner, tool, pane_file.is_some()).await {
                 Ok(p) => match Self::resolve_doc_identity(&root_str_pre, p).await {
                     Ok(ident) => Some(ident),
                     Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),
@@ -446,6 +463,12 @@ impl Session {
         } else {
             None
         };
+        if let Some(target) = pane_file {
+            let active = expected_active_doc.as_ref().and_then(|(path, _)| path.as_deref());
+            if !active.is_some_and(|p| crate::solidcraft::embed::same_path(p, target)) {
+                return fail(json!({"error":"The active design changed. Reopen Code Mode on the intended file."}));
+            }
+        }
         // the turn's snapshot of the project files this call writes (the design's own file, saved after an edit; a save's or export's target)
         let mut touched = h::written_paths(tool, &args);
         for p in &touched {
@@ -455,7 +478,7 @@ impl Session {
                 }
             }
         }
-        if changing { touched.extend(inner.design.clone()) }
+        if changing && !preview { touched.extend(inner.design.clone()) }
         let mut tab_targets = touched.clone();
         if class == Class::Replace {
             if let Some(p) = args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str).filter(|s| !s.is_empty()) {
@@ -470,9 +493,9 @@ impl Session {
         touched.retain(|p| Path::new(p).starts_with(&self.root));
         if !touched.is_empty() { if let Err(why) = guard(touched).await { return fail(json!({"error": why})) } }
         let mut ck = None;
-        if changing { if let Some(f) = inner.design.clone() { match self.checkpoint_file(&f, &format!("before {tool}"), false) { Ok(c) => ck = c, Err(e) => notes.push(e) } } }
+        if changing && !preview { if let Some(f) = inner.design.clone() { match self.checkpoint_file(&f, &format!("before {tool}"), false) { Ok(c) => ck = c, Err(e) => notes.push(e) } } }
         let mut coedit_clear = CoeditClear::new(self.hub.clone(), self.root.to_string_lossy().into_owned());
-        if changing && is_bridged {
+        if changing && is_bridged && pane_file.is_none() {
             coedit_clear.arm();
             self.publish_coedit(json!({
                 "state": "editing",
@@ -483,7 +506,8 @@ impl Session {
         let flight = InFlight::new(&self.interrupted, tool, matches!(class, Class::Edit | Class::Replace | Class::Write));
         let root_str = self.root.to_string_lossy().into_owned();
         let open_target = (tool == "open"
-            || (tool == "execute" && args.get("command").and_then(Value::as_str) == Some("doc.open")))
+            || (tool == "execute" && args["command"] == "doc.open")
+            || (tool == "call_command" && args["id"] == "doc.open"))
             .then(|| args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str).map(str::to_string))
             .flatten()
             .filter(|s| !s.is_empty());
@@ -625,6 +649,12 @@ impl Session {
                 }
             }
         }
+        if let Some(target) = pane_file {
+            if crate::solidcraft::embed::is_disk_changed(&root_str, target) || !Path::new(target).is_file() {
+                flight.done();
+                return fail(json!({"error":"The design changed on disk. Reload it before running Code Mode."}));
+            }
+        }
         let got = match reloaded_via_embed {
             Some(Ok(r)) => Ok(r),
             Some(Err(why)) => {
@@ -655,7 +685,7 @@ impl Session {
         let mut blocks = res.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
         let mut bp = serde_json::Map::new();
         if let Some(n) = inner.repeats.record(tool, &args, ok) { bp.insert("stuck".into(), json!(h::repeat_advice(tool, n))); }
-        if ok { match class {
+        if ok && !preview { match class {
             Class::Look => inner.edits_since_look = 0,
             Class::Edit | Class::Replace | Class::Write => {
                 let c = inner.client.as_ref().unwrap();
@@ -794,7 +824,7 @@ impl Session {
                 let is_bridged = inner.client.as_ref().is_some_and(|c| matches!(c.mode, Mode::Bridged { .. }));
                 let root_str_pre = self.root.to_string_lossy().into_owned();
                 let expected_active = if is_bridged {
-                    match self.gate_bridged_dirty(inner, "checkpoint.restore").await {
+                    match self.gate_bridged_dirty(inner, "checkpoint.restore", false).await {
                         Ok(p) => match Self::resolve_doc_identity(&root_str_pre, p).await {
                             Ok(ident) => Some(ident),
                             Err(why) => return fail(noted(json!({"error": why, "coedit": {"blocked": "busy"}}), &notes)),

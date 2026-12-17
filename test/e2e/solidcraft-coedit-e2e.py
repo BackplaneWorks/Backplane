@@ -3,7 +3,7 @@
 
 Spins up isolated Backplane hub(s) (--home in $BP_TMP, dedicated --port, --no-tailscale),
 stand-in agents (BACKPLANE_AGENTS), and a separate GPUI desktop client inside a private Xvfb + i3
-window manager with real SolidCraft (0.54.1+). Never touches ~/.backplane-gpui-fresh or live user data.
+window manager with real SolidCraft (0.67.0+). Never touches ~/.backplane-gpui-fresh or live user data.
 
 Tests:
   1. Clean buffer live agent edit + active editing indicator:
@@ -94,7 +94,7 @@ def find_solidcraft_bin_dir():
     for cand in [
         os.environ.get("SOLIDCRAFT_BIN_DIR", ""),
         os.environ.get("BACKPLANE_SOLIDCRAFT", ""),
-        os.path.expanduser("~/.backplane-gpui-fresh/home/solidcraft/0.54.1/bin"),
+        os.path.expanduser("~/.backplane-gpui-fresh/home/solidcraft/0.67.0/bin"),
         os.path.dirname(shutil.which("solidcraft") or ""),
     ]:
         if cand and os.path.isfile(os.path.join(cand, "solidcraft")) and os.path.isfile(os.path.join(cand, "solidcraft-cli")):
@@ -198,6 +198,7 @@ def main():
     ap.add_argument("out_dir")
     ap.add_argument("--port", type=int, default=3914)
     ap.add_argument("--display", type=int, default=94)
+    ap.add_argument("--code-mode", action="store_true", help="Exercise desktop TypeScript input and live MCP edits only (requires xclip)")
     args = ap.parse_args()
 
     CLIENT = os.path.abspath(args.client_bin)
@@ -247,7 +248,8 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
         os.chmod(P("bin", n), 0o755)
 
     build_box_sc(cli, P("make_box.json"), P("proj/mech/box.sc"), 40)
-    build_box_sc(cli, P("make_owner_box.json"), P("owner_proj/mech/box.sc"), 45)
+    if not args.code_mode:
+        build_box_sc(cli, P("make_owner_box.json"), P("owner_proj/mech/box.sc"), 45)
 
     now = int(time.time())
     seed = [
@@ -311,48 +313,49 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
     try:
         # Start Viewer ("Desk") and Owner ("Bench") hubs
         spawn([HUB, "--home", P("home"), "--port", str(PORT), "--host", "127.0.0.1", "--no-tailscale", "--foreground"], "hub.log", env, cwd=P("proj"))
-        spawn([HUB, "--home", P("owner_home"), "--port", str(OWNER_PORT), "--host", "127.0.0.1", "--no-tailscale", "--foreground"], "owner_hub.log", owner_env, cwd=P("owner_proj"))
         wait_hello(PORT)
-        wait_hello(OWNER_PORT)
         tok = open(P("home/token")).read().strip()
-        owner_tok = open(P("owner_home/token")).read().strip()
+        if not args.code_mode:
+            spawn([HUB, "--home", P("owner_home"), "--port", str(OWNER_PORT), "--host", "127.0.0.1", "--no-tailscale", "--foreground"], "owner_hub.log", owner_env, cwd=P("owner_proj"))
+            wait_hello(OWNER_PORT)
+            owner_tok = open(P("owner_home/token")).read().strip()
 
-        # Pair Desk <-> Bench over real /far/ws and mirror Bench's SolidCraft project
-        rpc(OWNER_PORT, owner_tok, "setting.set", {"key": "onboard.done", "value": "1"})
-        pa = rpc(OWNER_PORT, owner_tok, "project.add", {"path": P("owner_proj"), "title": "Bench CAD"})
-        ta = pa.get("thread") or pa.get("result", {}).get("thread")
-        rpc(OWNER_PORT, owner_tok, "thread.rename", {"thread": ta, "title": "Remote CAD (Bench)"})
-        code = rpc(OWNER_PORT, owner_tok, "machines.code")["code"]
-        pair = rpc(PORT, tok, "machines.pair", {"address": f"http://127.0.0.1:{OWNER_PORT}", "code": code})
-        req = None
-        for _ in range(60):
-            rs = rpc(OWNER_PORT, owner_tok, "machines.requests").get("requests") or []
-            if rs:
-                req = rs[0]
-                break
-            time.sleep(0.15)
-        assert req, "pairing request never arrived on Bench"
-        rpc(OWNER_PORT, owner_tok, "machines.approve", {"request": req["id"]})
-        link_id = ""
-        for _ in range(60):
-            st = rpc(PORT, tok, "machines.attempt", {"attempt": pair["attempt"]})
-            if st.get("state") == "linked":
-                link_id = st.get("link") or ""
-                break
-            time.sleep(0.15)
-        remote_proj_id = ""
-        for _ in range(80):
-            m = rpc(PORT, tok, "mesh.machines", {"refresh": True})
-            for x in m.get("machines") or []:
-                if x.get("name") == "Bench" and x.get("projects"):
-                    link_id = link_id or x.get("link") or x.get("id") or ""
-                    remote_proj_id = x["projects"][0].get("id") or ""
+            # Pair Desk <-> Bench over real /far/ws and mirror Bench's SolidCraft project
+            rpc(OWNER_PORT, owner_tok, "setting.set", {"key": "onboard.done", "value": "1"})
+            pa = rpc(OWNER_PORT, owner_tok, "project.add", {"path": P("owner_proj"), "title": "Bench CAD"})
+            ta = pa.get("thread") or pa.get("result", {}).get("thread")
+            rpc(OWNER_PORT, owner_tok, "thread.rename", {"thread": ta, "title": "Remote CAD (Bench)"})
+            code = rpc(OWNER_PORT, owner_tok, "machines.code")["code"]
+            pair = rpc(PORT, tok, "machines.pair", {"address": f"http://127.0.0.1:{OWNER_PORT}", "code": code})
+            req = None
+            for _ in range(60):
+                rs = rpc(OWNER_PORT, owner_tok, "machines.requests").get("requests") or []
+                if rs:
+                    req = rs[0]
                     break
-            if remote_proj_id:
-                break
-            time.sleep(0.25)
-        remote_tid = f"{link_id}~{ta}" if link_id and ta else ""
-        log("two_hub_far_ws_paired", bool(link_id and remote_proj_id), f"link={link_id} remote_proj={remote_proj_id} remote_tid={remote_tid}")
+                time.sleep(0.15)
+            assert req, "pairing request never arrived on Bench"
+            rpc(OWNER_PORT, owner_tok, "machines.approve", {"request": req["id"]})
+            link_id = ""
+            for _ in range(60):
+                st = rpc(PORT, tok, "machines.attempt", {"attempt": pair["attempt"]})
+                if st.get("state") == "linked":
+                    link_id = st.get("link") or ""
+                    break
+                time.sleep(0.15)
+            remote_proj_id = ""
+            for _ in range(80):
+                m = rpc(PORT, tok, "mesh.machines", {"refresh": True})
+                for x in m.get("machines") or []:
+                    if x.get("name") == "Bench" and x.get("projects"):
+                        link_id = link_id or x.get("link") or x.get("id") or ""
+                        remote_proj_id = x["projects"][0].get("id") or ""
+                        break
+                if remote_proj_id:
+                    break
+                time.sleep(0.25)
+            remote_tid = f"{link_id}~{ta}" if link_id and ta else ""
+            log("two_hub_far_ws_paired", bool(link_id and remote_proj_id), f"link={link_id} remote_proj={remote_proj_id} remote_tid={remote_tid}")
 
         xenv = dict(env, LD_LIBRARY_PATH=XLIB) if XLIB else dict(env)
         spawn([XV, DISP, "-screen", "0", f"{W}x{H}x24", "-nolisten", "tcp", "-xkbdir", "/usr/share/X11/xkb"], "xvfb.log", xenv)
@@ -485,11 +488,63 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
                 if mcp_url:
                     break
             time.sleep(0.25)
-        log("mcp_endpoint_ready", bool(mcp_url), f"url={mcp_url[:64]}")
+        log("mcp_endpoint_ready", bool(mcp_url), "stand-in agent")
         if not mcp_url:
             sys.exit("Could not discover hub MCP URL from stand-in agent")
 
-        # ------------------------------------------------------------------
+        if args.code_mode:
+            def key(*args):
+                subprocess.run(["python3", XIN, *args], env=denv, check=True, timeout=10)
+
+            def wait_for(check):
+                for _ in range(100):
+                    if check():
+                        return
+                    time.sleep(0.15)
+                shot("timeout")
+                raise AssertionError("Code Mode did not reach the expected state")
+
+            design = P("proj/mech/box.sc")
+            original = sha256_file(design)
+            bounds = pane_bounds()
+            assert click_rect("solidcraft:pane")
+            time.sleep(0.5)
+            assert click_rect("solidcraft:code")
+            wait_for(lambda: "solidcraft:run" in latest_probes())
+            # A line comment makes the edit depend on Enter going to the editor, not chat.
+            key("type", "// model")
+            key("key", "Return")
+            key("key", "Tab")
+            src = 'const w: number = 65; parameters.change({name:"w",expression:String(w)}); w'
+            subprocess.run(["xclip", "-selection", "clipboard", "-in"], input=src.encode(), env=denv, check=True)
+            key("chord", "ctrl", "v")
+            time.sleep(0.6)
+            shot("code-editor")
+            assert click_rect("solidcraft:dry-run")
+            wait_for(lambda: "solidcraft:result" in latest_probes())
+            shot("code-preview")
+            assert original == sha256_file(design)
+            ok, summary, _ = mcp_call(mcp_url, "solidcraft_summary", {})
+            assert ok and summary["parameters"][0]["value"] == 40, summary
+            assert click_rect("solidcraft:run")
+            wait_for(lambda: original != sha256_file(design))
+            time.sleep(0.6)
+            shot("code-applied")
+            ok, summary, _ = mcp_call(mcp_url, "solidcraft_summary", {})
+            assert ok and summary["parameters"][0]["value"] == 65, summary
+            assert click_rect("solidcraft:code")
+            wait_for(lambda: pane_bounds() == bounds)
+            after = sha256_file(design)
+            ok, result, texts = mcp_call(mcp_url, "solidcraft_run_script", {
+                "design": "mech/box.sc", "source": 'parameters.change({name:"w",expression:"45 mm"})'
+            })
+            assert ok and after != sha256_file(design), texts
+            assert result["backplane"]["design"]["bbox"]["size"][0] == 45, result
+            assert os.path.exists(f"/proc/{sc_pid}")
+            shot("code-agent")
+            log("code_mode", True, "Enter, Tab, paste, dry run, saved width 65, agent changed width to 45")
+            return
+
         # SCENARIO 1: Clean live agent edit + active editing indicator + 0px shift + camera & focus preserved
         # ------------------------------------------------------------------
         pane_r = latest_probes().get("solidcraft:pane") or rects().get("solidcraft:pane")

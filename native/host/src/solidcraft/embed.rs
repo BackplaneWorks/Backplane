@@ -1794,7 +1794,7 @@ pub fn shutdown_all() {
 
 // Hub wiring & RPC handler --------------------------------------------------------------------------------------------------
 
-const METHODS: &[&str] = &["editor.solidcraft.attach", "editor.solidcraft.open", "editor.solidcraft.detach", "editor.solidcraft.bring_back", "editor.solidcraft.close", "editor.solidcraft.coedit_resolve", "editor.solidcraft.install", "editor.solidcraft.runtime"];
+const METHODS: &[&str] = &["editor.solidcraft.run_script", "editor.solidcraft.attach", "editor.solidcraft.open", "editor.solidcraft.detach", "editor.solidcraft.bring_back", "editor.solidcraft.close", "editor.solidcraft.coedit_resolve", "editor.solidcraft.install", "editor.solidcraft.runtime"];
 pub struct EmbedRpc;
 
 fn ok_reply(id: &Value, payload: Value) -> Vec<Value> {
@@ -1881,6 +1881,20 @@ impl RpcHandler for EmbedRpc {
             if create && !super::is_design(&file) { return err_reply(id, "A new design is a .sc file") }
             // a file outside the project is opened only where the hub may show it (a link the person followed); a new design need not exist yet
             if !file.is_empty() && !path_under(&file, &root) && !crate::files::kicad::known_root(hub, &root, &file).await { return err_reply(id, &format!("{file} is not in a project this hub knows")) }
+            if method == "editor.solidcraft.run_script" {
+                if remote.is_some() || create || !super::is_design(&file) || !path_under(&file, &root)
+                    || !is_live(&root) || !same_path(&open_file_of(&root), &file) {
+                    return err_reply(id, "Open a local project .sc design in SolidCraft to use Code Mode.");
+                }
+                let source = p["source"].as_str().unwrap_or("");
+                if source.trim().is_empty() || source.len() > 256 * 1024 {
+                    return err_reply(id, "Enter a TypeScript program up to 256 KiB.");
+                }
+                let Some(dry_run) = p["dry_run"].as_bool() else { return err_reply(id, "Choose Dry run or Run.") };
+                let Some(cad) = crate::agents::solidcad::get() else { return err_reply(id, "SolidCraft MCP is unavailable.") };
+                let script = cad.pane_script(&root, &file, source, dry_run).await;
+                return ok_reply(id, json!({"root":root,"file":file,"script":script,"dry_run":dry_run}));
+            }
             let (container, toplevel) = (p["container"].as_u64().unwrap_or(0), p["toplevel"].as_u64().unwrap_or(0));
             let locks = root_locks(&root);
             let _start = if matches!(method, "editor.solidcraft.attach" | "editor.solidcraft.bring_back" | "editor.solidcraft.close") { Some(locks.start.lock().await) } else { None };
@@ -2375,7 +2389,7 @@ mod tests {
         assert!(l.ends_with('\n') && !l[..l.len() - 1].contains('\n'));
         assert_eq!(serde_json::from_str::<Value>(&l).unwrap(), json!({"id": 1, "method": "control.capabilities", "params": {}, "token": "ab"}));
         assert_eq!(execute("doc.open", json!({"path": "/p/a.step"})), ("engine.execute", json!({"command": "doc.open", "params": {"path": "/p/a.step"}})));
-        assert_eq!(parse_reply("{\"id\":1,\"ok\":true,\"result\":{\"version\":\"0.64.0\"}}\n").unwrap()["version"], "0.64.0");
+        assert_eq!(parse_reply("{\"id\":1,\"ok\":true,\"result\":{\"version\":\"0.67.0\"}}\n").unwrap()["version"], "0.67.0");
         assert_eq!(parse_reply("{\"ok\":false,\"error\":\"unauthorized: bad token\"}").unwrap_err(), "unauthorized: bad token");
         assert!(parse_reply("nonsense").is_err());
     }
@@ -2427,7 +2441,7 @@ mod tests {
     #[test] fn design_locks_of_a_program_gone_are_removed_and_no_other() {
         let d = crate::plat::tmp::dir("sc-locks"); std::fs::create_dir_all(d.join("mech/sub")).unwrap();
         let host = crate::plat::hub::hostname();
-        let lock = |p: &str, host: &str, pid: u32| std::fs::write(d.join(p), json!({"host": host, "user": "u", "app": "0.64.0", "pid": pid, "process_exe": "solidcraft"}).to_string()).unwrap();
+        let lock = |p: &str, host: &str, pid: u32| std::fs::write(d.join(p), json!({"host": host, "user": "u", "app": "0.67.0", "pid": pid, "process_exe": "solidcraft"}).to_string()).unwrap();
         lock("mech/.~a.sc.lock", &host, 111); lock("mech/sub/.~b.sc.lock", &host, 111);
         lock("mech/.~live.sc.lock", &host, 222); lock("mech/.~far.sc.lock", "another-computer", 111);
         std::fs::write(d.join("mech/.~junk.sc.lock"), "not json").unwrap();
@@ -2509,7 +2523,7 @@ mod tests {
             let Ok((s, _)) = l.accept().await else { return }; let (r, mut w) = s.into_split(); let mut line = String::new();
             if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 { continue }
             let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-            let reply = if v["token"] != token.as_str() { json!({"ok": false, "error": "unauthorized"}) } else if v["method"] == "control.capabilities" { json!({"id": 1, "ok": true, "result": {"version": "0.64.0"}}) }
+            let reply = if v["token"] != token.as_str() { json!({"ok": false, "error": "unauthorized"}) } else if v["method"] == "control.capabilities" { json!({"id": 1, "ok": true, "result": {"version": "0.67.0"}}) }
                 else if v["params"]["command"] == "document.list" { json!({"id": 1, "ok": true, "result": {"documents": []}}) }
                 else { opened.lock().unwrap().push(format!("{} {}", v["params"]["command"].as_str().unwrap_or(""), v["params"]["params"]["path"].as_str().unwrap_or(""))); json!({"id": 1, "ok": true, "result": {}}) };
             let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
@@ -2567,7 +2581,7 @@ mod tests {
                     if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 { return }
                     let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
                     let reply = if v["token"] != token { json!({"ok": false, "error": "unauthorized: wrong token"}) }
-                        else if v["method"] == "control.capabilities" { json!({"id": v["id"], "ok": true, "result": {"version": "0.64.0"}}) }
+                        else if v["method"] == "control.capabilities" { json!({"id": v["id"], "ok": true, "result": {"version": "0.67.0"}}) }
                         else if v["method"] == "engine.execute" && v["params"]["command"] == "doc.open" { json!({"id": v["id"], "ok": true, "result": {"path": v["params"]["params"]["path"]}}) }
                         else if v["method"] == "slow" { tokio::time::sleep(Duration::from_secs(30)).await; json!({}) }
                         else { json!({"id": v["id"], "ok": false, "error": "unknown method"}) };
@@ -2580,7 +2594,7 @@ mod tests {
     #[tokio::test]
     async fn control_calls() {
         let port = stand_in("tok").await;
-        assert_eq!(call(port, "tok", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap()["version"], "0.64.0", "event lines are skipped");
+        assert_eq!(call(port, "tok", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap()["version"], "0.67.0", "event lines are skipped");
         assert!(call(port, "nope", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap_err().contains("unauthorized"));
         assert_eq!(call(port, "tok", "doc.open", json!({}), Duration::from_secs(5)).await.unwrap_err(), "unknown method");
         assert!(call(port, "tok", "slow", json!({}), Duration::from_millis(200)).await.unwrap_err().contains("did not answer slow"));
@@ -2852,7 +2866,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
 
-        // Simulate real SolidCraft 0.64.0 behavior for imported STEP files:
+        // Simulate real SolidCraft 0.67.0 behavior for imported STEP files:
         // - `doc.open` returns no `document_id` and creates a tab with `path: null, dirty: true, name: "key_switch"`
         // - `file.revert_saved` ALWAYS fails on imported STEP ("the design has no file to go back to yet")
         // - `document.inspect` reports `dirty: true, path: null, undo: N, redo: 0, active_sketch: null, params: [], sketches: [], revision: R`
