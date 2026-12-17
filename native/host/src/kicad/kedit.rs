@@ -3949,6 +3949,36 @@ mod tests {
         assert!(go(&fake(None), json!({"ops": [{"paint": 1}]})).unwrap_err().starts_with("op 1: no key of this op names a verb (got `paint`): an op is one of describe, find, ") && go(&fake(None), json!({})).is_err());
         assert!(go(&fake(None), json!({"ops": [{"delete": {"kind": "track"}}]})).unwrap_err().contains("delete needs more than a kind"));
     }
+    /// What kicad_edit can do is asked of kicad_edit (kedit/describe.rs), and a name it does not have is answered with the one it has.
+    #[test] fn describe_runs_in_a_call_and_a_wrong_name_is_told_the_right_one() {
+        // every verb the dispatcher runs has its row, and the registry names no verb the dispatcher lacks
+        for v in verbs() { assert!(op_doc(v).is_some(), "{v}") }
+        assert!(verbs().take(4).eq(["describe", "find", "move", "set"]) && all_ops().contains("lib_table") && all_ops().contains("lib_import"));
+        let f = fake(None);
+        let out = go(&f, json!({"ops": [{"describe": "route"}, {"describe": true}, {"describe": "lib_table"}]})).unwrap();
+        assert_eq!(out["results"][0]["op"], "route"); assert_eq!(out["results"][2]["fields"]["action"]["values"][7], "create_lib");
+        // on a board the index leaves the schematic's ops out
+        let index = out["results"][1].to_string(); assert!(index.contains("\"op\":\"route\"") && !index.contains("\"op\":\"plan_check\""), "{index}");
+        // reads only: nothing committed, nothing saved
+        assert!(out.get("saved").is_none() && !names(&f).iter().any(|n| matches!(n.as_str(), "BeginCommit" | "SaveDocument")), "{:?}", names(&f));
+        assert!(!writes(&json!([{"describe": true}, {"lib_items": {"library": "A"}}, {"lib_table": "list"}, {"lib_import": {"library": "A", "source_path": "a.json", "dry_run": true}}])));
+        assert!(writes(&json!([{"lib_table": {"action": "add", "name": "A", "uri": "a.pretty"}}])) && writes(&json!([{"lib_save": {"id": "A:B", "from": "C:D"}}])));
+        // before KiCad is asked anything
+        for (ops, want) in [
+            (json!([{"rout": ["/A"]}]), "op 1: `rout` is not an op: did you mean `route`? ({\"describe\": \"route\"} shows its keys.) Ops: describe, find"),
+            (json!([{"update": "R1", "value": "1k"}]), "op 1: `update` is not an op: use `set`"),
+            (json!([{"zone": {"net": "GND"}}]), "op 1: `zone` is not an op but an item `add` takes: {\"add\": [{\"zone\": {...}}]}"),
+            (json!([{"find": {"kind": "via"}}, {"route": ["/A"], "ripip": true}]), "op 2 (route): route has no key `ripip`: did you mean `ripup`?"),
+            (json!([{"netclass": {"name": "USB", "trackwidth": 0.2}}]), "op 1 (netclass): netclass's object has no key `trackwidth`: did you mean `track_width`?"),
+            (json!([{"describe": "roote"}]), "op 1 (describe): describe knows no `roote`: did you mean `route`?"),
+            (json!([{"lib_table": {"action": "ad", "name": "A"}}]), "op 1 (lib_table): invalid lib_table action `ad`"),
+            (json!([{"lib_item": {"id": "A:B", "nope": 1}}]), "op 1 (lib_item): lib_item.nope is unknown"),
+        ] {
+            let f = fake(None); let e = go(&f, json!({"ops": ops})).unwrap_err();
+            assert!(e.starts_with(want), "{e}\n  wanted: {want}"); assert!(names(&f).is_empty(), "{e}: {:?}", names(&f));
+        }
+        assert_eq!(kept_outside(&[json!({"lib_table": {"action": "add"}}), json!({"lib_save": {}}), json!({"describe": true})], "/p/main.kicad_pcb"), ["lib_table (in the library table)", "lib_save (in the project library)"]);
+    }
     /// #1169: a refused save after the commit is said with the results (saved: false and why), never as the call's error: the edit is
     /// made, and an agent told "failed" sends it again (every track twice).
     /// #1224: rule areas and graphical zones are not named for a fill (KiCad refuses a rule area by id); pours and teardrops are.
