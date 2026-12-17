@@ -5,12 +5,18 @@ use super::{
     plotview::PlotView,
     settings::Secret,
 };
-use crate::{hub::Command, i18n::trs, theme, viewers::layers::Masks, Backplane};
+use crate::{
+    hub::Command,
+    i18n::{tf, trs},
+    theme,
+    viewers::layers::Masks,
+    Backplane,
+};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
 type Pt = [f32; 2];
-const TOOLS: [&str; 7] = ["Arrow", "Pen", "Ellipse", "Box", "Polygon", "Pin", "Pan"];
-const INTENTS: [&str; 5] = ["Issue", "Keepout", "Placement", "Pour", "Corridor"];
+const TOOLS: [&str; 7] = ["Arrow", "Pen", "Ellipse", "Box", "Polygon", "Pin", "Pan"]; // i18n-ok: protocol values, translated at display
+const INTENTS: [&str; 5] = ["Issue", "Keepout", "Placement", "Pour", "Corridor"]; // i18n-ok: protocol values, translated at display
 const COLORS: [u32; 5] = [0xff636b, 0xffce54, 0x48e6c4, 0x78baff, 0xce96ff];
 #[derive(Clone, serde::Serialize)]
 struct Mark {
@@ -152,7 +158,7 @@ impl State {
             let [x, y] = p[0];
             let [u, z] = *p.last().unwrap();
             let ink = (m.color << 8) | 255;
-            let closed = matches!(m.tool, "Box" | "Ellipse" | "Polygon");
+            let closed = matches!(m.tool, "Box" | "Ellipse" | "Polygon"); // i18n-ok: protocol values, translated at display
             if let Some(field) = &m.label {
                 let text = field.read(cx).content.chars().take(18).collect::<String>();
                 if !text.is_empty() {
@@ -206,8 +212,8 @@ impl State {
                     line(window, &p, (m.color << 8) | 72, 18., closed)
                 }
                 let dash = match (closed, m.intent) {
-                    (true, "Keepout") => Some(3.),
-                    (true, "Placement") => Some(10.),
+                    (true, "Keepout") => Some(3.), // i18n-ok: protocol values, translated at display
+                    (true, "Placement") => Some(10.), // i18n-ok: protocol values, translated at display
                     _ => None,
                 };
                 path_line(window, &p, 0x101722ff, m.stroke_px + 2.4, closed, dash);
@@ -408,7 +414,7 @@ pub fn reply(app: &mut Backplane, r: Value, cx: &mut Context<Backplane>) {
 fn note_input(slot: usize, cx: &mut Context<Backplane>) -> Entity<Composer> {
     let input = cx.new(|cx| {
         let mut c = Composer::with_context(cx, "AskInput");
-        c.set_placeholder("Describe the change…");
+        c.set_placeholder(&trs("Describe the change…"));
         c
     });
     cx.subscribe(&input, move |app, _, event: &ComposerEvent, cx| {
@@ -453,7 +459,7 @@ pub fn toolbar(
             m.label.get_or_insert_with(|| {
                 cx.new(|cx| {
                     let mut field = Composer::with_context(cx, "AskInput");
-                    field.set_placeholder("Label");
+                    field.set_placeholder(&trs("Label"));
                     field
                 })
             });
@@ -468,137 +474,132 @@ pub fn toolbar(
         .bg(c("panel"))
         .text_color(c("text"))
         .text_size(px(12.));
-    let btn = |cx: &mut Context<Backplane>,
-               name: &'static str,
-               id: usize,
-               active: bool,
-               enabled: bool| {
-        let enabled = enabled && !s.sending && !s.down;
-        let icon = match id {
-            0 => "↗",
-            1 => "✎",
-            2 => "○",
-            3 => "□",
-            4 => "⬠",
-            5 => "Pin",
-            6 => "Pan",
-            12 => "↶",
-            13 => "↷",
-            _ => name,
-        };
-        let key = if id <= 6 {
-            (id + 1).to_string()
-        } else if id == 15 {
-            "Enter".into()
-        } else {
-            String::new()
-        };
-        div()
-            .id(("markup", slot * 1000 + id))
-            .tooltip(crate::keys::tip(&trs(name), &key, light))
-            .flex_none()
-            .px_2()
-            .py_1()
-            .border_1()
-            .border_color(c(if active { "accent" } else { "line" }))
-            .bg(c(if active { "raise" } else { "bg" }))
-            .text_color(if (20..24).contains(&id) {
-                rgb(COLORS[id - 20])
+    let btn =
+        |cx: &mut Context<Backplane>, name: String, id: usize, active: bool, enabled: bool| {
+            let enabled = enabled && !s.sending && !s.down;
+            let icon = match id {
+                0 => "↗",
+                1 => "✎",
+                2 => "○",
+                3 => "□",
+                4 => "⬠",
+                12 => "↶",
+                13 => "↷",
+                _ => name.as_str(),
+            };
+            let key = if id <= 6 {
+                (id + 1).to_string()
+            } else if id == 15 {
+                trs("Enter")
             } else {
-                c(if active { "accent" } else { "text" })
-            })
-            .when(id <= 6 || matches!(id, 12 | 13), |d| {
-                d.text_size(px(16.)).w(px(32.)).flex().justify_center()
-            })
-            .child(trs(icon))
-            .when(!enabled, |d| d.opacity(0.45))
-            .when(enabled, |d| {
-                d.cursor_pointer()
-                    .hover(|d| d.border_color(c("accent")))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        if id == 17 {
-                            return send(app, slot, false, cx);
-                        }
-                        let pv = app.screens.pv(slot);
-                        let s = &mut pv.markup;
-                        s.moving = None;
-                        if matches!(id, 12..=14) {
-                            s.preview = false;
-                            s.hits.clear();
-                        }
-                        match id {
-                            0..=6 => s.tool = id,
-                            10 => {
-                                s.open = !s.open;
-                                pv.card = None;
-                                pv.picked = None;
-                                if s.open && s.input.is_none() {
-                                    let input = note_input(slot, cx);
-                                    window.focus(&input.focus_handle(cx));
-                                    s.input = Some(input);
-                                }
+                String::new()
+            };
+            div()
+                .id(("markup", slot * 1000 + id))
+                .tooltip(crate::keys::tip(&name, &key, light))
+                .flex_none()
+                .px_2()
+                .py_1()
+                .border_1()
+                .border_color(c(if active { "accent" } else { "line" }))
+                .bg(c(if active { "raise" } else { "bg" }))
+                .text_color(if (20..24).contains(&id) {
+                    rgb(COLORS[id - 20])
+                } else {
+                    c(if active { "accent" } else { "text" })
+                })
+                .when(id <= 4 || matches!(id, 12 | 13), |d| {
+                    d.text_size(px(16.)).w(px(32.)).flex().justify_center()
+                })
+                .child(icon.to_owned())
+                .when(!enabled, |d| d.opacity(0.45))
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .hover(|d| d.border_color(c("accent")))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            if id == 17 {
+                                return send(app, slot, false, cx);
                             }
-                            11 => {
-                                s.intent = (s.intent + 1) % INTENTS.len();
-                                s.color = s.intent
-                            }
-                            12 => {
-                                if let Some(m) = &mut s.draft {
-                                    m.points.pop();
-                                    if m.points.is_empty() {
-                                        s.draft = None
-                                    }
-                                } else if let Some(prev) = s.undo.pop() {
-                                    s.redo.push(std::mem::replace(&mut s.marks, prev))
-                                }
-                            }
-                            13 => {
-                                if let Some(next) = s.redo.pop() {
-                                    s.undo.push(std::mem::replace(&mut s.marks, next))
-                                }
-                            }
-                            14 => {
-                                s.undo.push(std::mem::take(&mut s.marks));
-                                s.draft = None;
-                                s.redo.clear()
-                            }
-                            15 => s.finish(),
-                            16 => {
-                                s.preview = !s.preview;
-                                if s.preview {
-                                    send(app, slot, true, cx);
-                                    return;
-                                }
-                            }
-                            18 => s.width = (s.width + 1) % 3,
-                            200..=298 if id - 200 < s.marks.len() => {
-                                s.moving = Some(id - 200);
+                            let pv = app.screens.pv(slot);
+                            let s = &mut pv.markup;
+                            s.moving = None;
+                            if matches!(id, 12..=14) {
                                 s.preview = false;
                                 s.hits.clear();
                             }
-                            100..=198 if id - 100 < s.marks.len() => {
-                                s.undo.push(s.marks.clone());
-                                s.marks.remove(id - 100);
-                                s.redo.clear();
-                                if id - 100 < s.hits.len() {
-                                    s.hits.remove(id - 100);
+                            match id {
+                                0..=6 => s.tool = id,
+                                10 => {
+                                    s.open = !s.open;
+                                    pv.card = None;
+                                    pv.picked = None;
+                                    if s.open && s.input.is_none() {
+                                        let input = note_input(slot, cx);
+                                        window.focus(&input.focus_handle(cx));
+                                        s.input = Some(input);
+                                    }
                                 }
+                                11 => {
+                                    s.intent = (s.intent + 1) % INTENTS.len();
+                                    s.color = s.intent
+                                }
+                                12 => {
+                                    if let Some(m) = &mut s.draft {
+                                        m.points.pop();
+                                        if m.points.is_empty() {
+                                            s.draft = None
+                                        }
+                                    } else if let Some(prev) = s.undo.pop() {
+                                        s.redo.push(std::mem::replace(&mut s.marks, prev))
+                                    }
+                                }
+                                13 => {
+                                    if let Some(next) = s.redo.pop() {
+                                        s.undo.push(std::mem::replace(&mut s.marks, next))
+                                    }
+                                }
+                                14 => {
+                                    s.undo.push(std::mem::take(&mut s.marks));
+                                    s.draft = None;
+                                    s.redo.clear()
+                                }
+                                15 => s.finish(),
+                                16 => {
+                                    s.preview = !s.preview;
+                                    if s.preview {
+                                        send(app, slot, true, cx);
+                                        return;
+                                    }
+                                }
+                                18 => s.width = (s.width + 1) % 3,
+                                200..=298 if id - 200 < s.marks.len() => {
+                                    s.moving = Some(id - 200);
+                                    s.preview = false;
+                                    s.hits.clear();
+                                }
+                                100..=198 if id - 100 < s.marks.len() => {
+                                    s.undo.push(s.marks.clone());
+                                    s.marks.remove(id - 100);
+                                    s.redo.clear();
+                                    if id - 100 < s.hits.len() {
+                                        s.hits.remove(id - 100);
+                                    }
+                                }
+                                20..=23 => s.color = id - 20,
+                                _ => {}
                             }
-                            20..=23 => s.color = id - 20,
-                            _ => {}
-                        }
-                        cx.notify()
-                    }))
-            })
-    };
+                            cx.notify()
+                        }))
+                })
+        };
     row = row.child(btn(
         cx,
         if s.open {
-            "Close"
+            trs("Close")
         } else if s.marks.is_empty() {
-            "✎  Mark up"
+            trs("✎  Mark up")
         } else {
-            "Resume markup"
+            trs("Resume markup")
         },
         10,
         false,
@@ -609,40 +610,46 @@ pub fn toolbar(
     }
     let poly = s.draft.as_ref().filter(|m| m.tool == "Polygon");
     for (i, name) in TOOLS.iter().enumerate() {
-        row = row.child(btn(cx, name, i, s.tool == i, poly.is_none()))
+        row = row.child(btn(cx, trs(name), i, s.tool == i, poly.is_none()))
     }
     if let Some(m) = poly {
-        row = row.child(btn(cx, "Finish polygon", 15, true, m.points.len() >= 3))
+        row = row.child(btn(
+            cx,
+            trs("Finish polygon"),
+            15,
+            true,
+            m.points.len() >= 3,
+        ))
     }
-    row = row.child(btn(cx, INTENTS[s.intent], 11, true, poly.is_none()));
+    row = row.child(btn(cx, trs(INTENTS[s.intent]), 11, true, poly.is_none()));
     row = row.child(btn(
         cx,
-        ["Medium", "Bold", "Fine"][s.width],
+        [trs("Medium"), trs("Bold"), trs("Fine")][s.width].clone(),
         18,
         false,
         poly.is_none(),
     ));
     for i in 0..4 {
-        row = row.child(btn(cx, "●", 20 + i, s.color == i, poly.is_none()))
+        row = row.child(btn(cx, "●".into(), 20 + i, s.color == i, poly.is_none()))
     }
     row = row
         .child(btn(
             cx,
-            "Undo",
+            trs("Undo"),
             12,
             false,
             !s.undo.is_empty() || poly.is_some(),
         ))
         .child(btn(
             cx,
-            "Redo",
+            trs("Redo"),
             13,
             false,
             !s.redo.is_empty() && poly.is_none(),
         ))
         .child(btn(
             cx,
-            "Clear",
+            trs("Clear"),
             14,
             false,
             !s.marks.is_empty() || poly.is_some(),
@@ -659,7 +666,7 @@ pub fn toolbar(
         for (index, m) in s.marks.iter().enumerate() {
             let label = if m.tool == "Pin" {
                 number += 1;
-                format!("{} {number}", trs(m.tool))
+                format!("{} {number}", trs(m.tool)) // i18n-ok: localized labels, number or SI unit
             } else {
                 trs(m.tool)
             };
@@ -671,7 +678,7 @@ pub fn toolbar(
                 .collect::<Vec<_>>()
                 .join(" → ");
             let more = if m.points.len() > 3 {
-                format!(" … {} points", m.points.len())
+                tf("gpui.redline.points", &[("n", m.points.len().into())])
             } else {
                 String::new()
             };
@@ -683,7 +690,7 @@ pub fn toolbar(
                     .child(
                         div()
                             .text_color(rgb(m.color))
-                            .child(format!("{label} · {}", trs(m.intent))),
+                            .child(format!("{label} · {}", trs(m.intent))), // i18n-ok: localized labels, number or SI unit
                     )
                     .items_center()
                     .child(
@@ -698,7 +705,7 @@ pub fn toolbar(
                                     .get(index)
                                     .filter(|h| !h.is_empty())
                                     .cloned()
-                                    .unwrap_or_else(|| format!("{pts}{more} mm")),
+                                    .unwrap_or_else(|| format!("{pts}{more} mm")), // i18n-ok: localized labels, number or SI unit
                             ),
                     )
                     .child(
@@ -709,8 +716,8 @@ pub fn toolbar(
                             .bg(c("panel"))
                             .children(m.label.clone()),
                     )
-                    .child(btn(cx, "Move", 200 + index, false, s.draft.is_none()))
-                    .child(btn(cx, "Delete", 100 + index, false, true)),
+                    .child(btn(cx, trs("Move"), 200 + index, false, s.draft.is_none()))
+                    .child(btn(cx, trs("Delete"), 100 + index, false, true)),
             );
         }
         Some(rows)
@@ -733,11 +740,14 @@ pub fn toolbar(
                 .items_center()
                 .p_1()
                 .flex_wrap()
-                .child(btn(cx, "Review", 16, s.preview, !s.marks.is_empty()))
+                .child(btn(cx, trs("Review"), 16, s.preview, !s.marks.is_empty()))
                 .child(if let Some(i) = s.moving {
-                    format!("Drag to move {} · Esc cancels", s.marks[i].tool)
+                    tf(
+                        "gpui.redline.drag",
+                        &[("tool", trs(s.marks[i].tool).into())],
+                    )
                 } else if s.error.is_empty() {
-                    format!("{} marks · mm + PNG", s.marks.len())
+                    tf("gpui.redline.count", &[("n", s.marks.len().into())])
                 } else {
                     s.error.clone()
                 })
@@ -754,11 +764,11 @@ pub fn toolbar(
                 .child(btn(
                     cx,
                     if s.sending && s.inspecting {
-                        "Checking…"
+                        trs("Checking…")
                     } else if s.sending {
-                        "Sending…"
+                        trs("Sending…")
                     } else {
-                        "Send to thread"
+                        trs("Send to thread")
                     },
                     17,
                     true,
