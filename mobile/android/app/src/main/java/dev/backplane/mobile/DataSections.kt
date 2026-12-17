@@ -271,7 +271,7 @@ fun partitionSections(sections: List<DSection>, asked: Int = 0): MobilePartition
             "focus", "crew" -> false
             else -> it.kind == "projects"
         }
-        inProjects && !(it.id == "active" && it.rows.isEmpty())
+        inProjects && !(it.id == "active" && it.rows.isEmpty() && !(it.fold && it.count > 0))
     }
     val needs = (sections.firstOrNull { it.id == "needs" }?.let { maxOf(it.count, it.rows.size) } ?: 0) + asked
     val running = sections.firstOrNull { it.id == "running" }?.let { maxOf(it.count, it.rows.size) } ?: 0

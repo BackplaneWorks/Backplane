@@ -20,6 +20,11 @@ check(Home.tab(section: "stale", kind: "note") == .inbox, "Idle stale note belon
 check(Home.tab(section: "stale", kind: "note", tab: "focus") == .inbox, "explicit focus tab")
 check(Home.tab(section: "chats", kind: "threads", tab: "projects") == .bench, "explicit projects tab overrides fallback")
 check(Home.tab(section: "x", kind: "unknown", tab: "crew") == .crew, "explicit crew tab")
+check(Home.showsInBench(section: "active", kind: "projects", tab: "projects", rowsEmpty: true, fold: true, count: 5), "folded Recent with projects stays visible in Projects")
+check(Home.showsInBench(section: "active", kind: "projects", tab: "projects", rowsEmpty: false, fold: true, count: 5), "expanded Recent with rows stays visible in Projects")
+check(!Home.showsInBench(section: "active", kind: "projects", tab: "projects", rowsEmpty: true, fold: false, count: 0), "truly empty Recent stays hidden")
+check(!Home.showsInBench(section: "active", kind: "projects", tab: "projects", rowsEmpty: true, fold: true, count: 0), "folded Recent with count 0 stays hidden")
+check(!Home.showsInBench(section: "needs", kind: "threads", tab: "focus", rowsEmpty: false, fold: true, count: 2), "Focus section is not in Projects")
 check(HomeTab.parse("focus") == .inbox && HomeTab.parse("projects") == .bench && HomeTab.parse("crew") == .crew && HomeTab.parse("inbox") == .inbox && HomeTab.parse("bench") == .bench, "HomeTab parses focus/projects/crew and legacy names")
 check(Home.allClear([]) && Home.allClear(["recent", "agenda", "chats", "snoozed", "stale"]) && !Home.allClear(["needs", "recent"]) && !Home.allClear(["running", "agenda"]), "All clear when nothing needs you and nothing is running")
 let sideTabs = (try? JSONDecoder().decode([DSideTab].self, from: Data(#"[{"id":"crew","title":"Crew","count":1,"tone":"bad","open":false,"size":250},{"id":"focus","title":"Focus","count":4,"tone":"bad"},{"id":"projects","title":"Projects","count":41,"tone":""}]"#.utf8))) ?? []

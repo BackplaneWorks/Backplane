@@ -165,6 +165,35 @@ class MobileSectionsTest {
         assertTrue(benchShows(listed))
     }
 
+    @Test fun foldedRecentStaysInBenchWhileTrulyEmptyRecentStaysHidden() {
+        val foldedRecent = DSection.list(JSONArray(
+            """[
+                {"id":"active","kind":"projects","tab":"projects","title":"Recent","count":5,"fold":true,"open":false,"toggle":"sec:active.shut","rows":[]}
+            ]"""
+        ))
+        val pFolded = partitionSections(foldedRecent)
+        assertEquals(listOf("active"), pFolded.bench.map { it.id })
+        assertTrue("folded Recent with projects must still draw its expandable header", benchShows(pFolded.bench))
+
+        val emptyRecent = DSection.list(JSONArray(
+            """[
+                {"id":"active","kind":"projects","tab":"projects","title":"Recent","count":0,"fold":false,"open":true,"rows":[]}
+            ]"""
+        ))
+        val pEmpty = partitionSections(emptyRecent)
+        assertTrue("truly empty Recent stays hidden", pEmpty.bench.isEmpty())
+        assertFalse(benchShows(pEmpty.bench))
+
+        val staleFoldedRecent = DSection.list(JSONArray(
+            """[
+                {"id":"active","kind":"projects","tab":"projects","title":"Recent","count":0,"fold":true,"open":false,"toggle":"sec:active.shut","rows":[]}
+            ]"""
+        ))
+        val pStale = partitionSections(staleFoldedRecent)
+        assertTrue("folded Recent with count 0 stays hidden", pStale.bench.isEmpty())
+        assertFalse(benchShows(pStale.bench))
+    }
+
     @Test fun parsesRichInboxFieldsAndRecentAndAgendaSections() {
         val raw = JSONArray(
             """[

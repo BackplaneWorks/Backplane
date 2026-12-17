@@ -310,7 +310,7 @@ struct DataThreadsView: View {
         }
     }
     private var inboxSections: [DSection] { client.sections.filter { Home.tab(section: $0.id, kind: $0.kind, tab: $0.tab) == .inbox } }
-    private var benchSections: [DSection] { client.sections.filter { Home.tab(section: $0.id, kind: $0.kind, tab: $0.tab) == .bench && !($0.id == "active" && $0.rows.isEmpty) } }
+    private var benchSections: [DSection] { client.sections.filter { Home.showsInBench(section: $0.id, kind: $0.kind, tab: $0.tab, rowsEmpty: $0.rows.isEmpty, fold: $0.fold, count: $0.count) } }
     private var needsCount: Int { client.sections.first { $0.id == "needs" }?.count ?? 0 }
     private func sideTab(_ id: String) -> DSideTab? { client.sideTabs.first { $0.id == id } }
     private var focusTabTitle: String { tabTitle("focus", fallback: Tr.t("Focus")) }

@@ -75,6 +75,10 @@ enum Home {
         if inbox.contains(id) { return .inbox }
         return kind == "projects" ? .bench : ((kind == "threads" || kind == "agenda" || kind == "waiting" || kind == "note") ? .inbox : nil)
     }
+    /// Whether a section belongs in the Projects (Bench) list: hides an empty `active` (Recent) section unless it is folded with projects inside.
+    static func showsInBench(section id: String, kind: String, tab: String = "", rowsEmpty: Bool, fold: Bool, count: Int) -> Bool {
+        Self.tab(section: id, kind: kind, tab: tab) == .bench && !(id == "active" && rowsEmpty && !(fold && count > 0))
+    }
     /// The hub's `badge` (sections.rs) for a hub that sends no `label`: the same table, so an older hub's rows read alike.
     static func badge(word: String, want: String) -> (label: String, tone: String) {
         switch (word, want) {
