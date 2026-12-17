@@ -32,11 +32,12 @@ mod tests {
                 {"id":"pills","kind":"user","text":format!("({chip}) {hash}   more"),"refs":[{"kind":"bot","word":chip,"id":"bot"}]},
                 {"id":"result","kind":"assistant","push":{"items":[{
                     "kind":"landed","badge":"LANDED","title":"Fixed and landed","body":path,"source":hash,"checks":"passed",
+                    "project":{"title":path,"icon":"cpu","css":"#5b9cf5"},
                     "links":[{"label":"PR #2567","url":url},{"label":"Open thread","url":url},{"label":path,"url":url}]
                 }]}},
                 {"id":"burst","kind":"assistant","push":{"items":[
-                    {"kind":"done","badge":"DONE","title":path,"links":[{"label":path,"url":url}]},
-                    {"kind":"needs_you","badge":"REVIEW","title":"Please review","body":hash,"links":[{"label":"View details","url":url}]}
+                    {"kind":"done","badge":"DONE","title":path,"project":{"title":hash},"links":[{"label":path,"url":url}]},
+                    {"kind":"needs_you","badge":"NEEDS YOU","project":{"title":path,"icon":"usb"},"title":"Please review","body":hash,"links":[{"label":"View details","url":url}]}
                 ]}},
                 {"id":"call","kind":"act","run":"one","label":format!("shell_{hash}"),"text":format!("git diff -- {path}")},
                 {"id":"live","kind":"act","now":true,"label":format!("tool_{hash}"),"text":path},

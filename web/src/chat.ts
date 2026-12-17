@@ -7,7 +7,7 @@ import { getLocale, t, trs } from "./i18n";
 import { renderMarkdown, type MarkdownFileLink } from "./md";
 import { parseProposal, ProposalModalController } from "./proposal-modal";
 import type { NoProviderNotice } from "./provider-notice";
-import { CHATS, type ThreadItem } from "./sidebar";
+import { CHATS, makeProjectBadge, type ThreadItem } from "./sidebar";
 import { splitUserRefs, type MessageRef } from "./user-refs";
 import { makeRefPill, type SkillPillOptions } from "./skill-pill-view";
 import { DeleteAsk, entryDeletable } from "./message-delete";
@@ -82,6 +82,7 @@ export interface EntryPushItem {
   title: string;
   body?: string;
   source?: string;
+  project?: { id: string; title: string; icon?: string; css?: string };
   ref?: string;
   refLabel?: string;
   refUrl?: string;
@@ -1647,7 +1648,7 @@ export class ChatView {
       e.files?.length ?? 0,
       e.refs?.length ?? 0,
       e.replyTo?.id ?? "",
-      e.push ? `push:${e.push.items.length}:${e.push.acked ? 1 : 0}:${this.expandedPush.has(e.id) ? 1 : 0}:${this.expandedPush.has(`acked:${e.id}`) ? 1 : 0}:${Array.from(this.expandedPush).filter((k) => k.startsWith(`${e.id}:`)).length}` : "",
+      e.push ? `push:${JSON.stringify(e.push.items.map(i => i.project))}:${e.push.acked ? 1 : 0}:${this.expandedPush.has(e.id) ? 1 : 0}:${this.expandedPush.has(`acked:${e.id}`) ? 1 : 0}:${Array.from(this.expandedPush).filter((k) => k.startsWith(`${e.id}:`)).length}` : "",
       delState,
       canDel,
       this.allowsRelativePaths() ? 1 : 0,
@@ -2888,6 +2889,13 @@ export class ChatView {
       k.append(el("span", "bp-push-dot"), el("span", "bp-push-kind-word", label));
       return k;
     };
+    const projectLabel = ({ project }: EntryPushItem): HTMLElement[] => {
+      if (!project?.title?.trim()) return [];
+      const owner = el("span", "bp-push-project");
+      owner.title = project.title;
+      owner.append(makeProjectBadge(project.icon, project.css, 14), el("span", "bp-push-project-name", project.title));
+      return [owner];
+    };
     const arrow = (): SVGSVGElement => makeTinyIcon(["M15 3h6v6", "M10 14 21 3", "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"]);
     const linkBtn = (cls: string, label: string, url: string): HTMLElement => {
       // an address outside Backplane is a real link (a new tab, as a web link in a reply is); the rest is the hub's to resolve
@@ -2925,6 +2933,7 @@ export class ChatView {
       rcpt.append(
         ok,
         el("span", "bp-push-receipt-kind", items.length === 1 ? (first.badge || "UPDATE") : t("push.card.updates", "{n} UPDATES", { n: items.length })),
+        ...projectLabel(first),
         el("span", "bp-push-receipt-title", first.title),
       );
       const link = pushLinks(first)[0];
@@ -3016,7 +3025,7 @@ export class ChatView {
     if (items.length === 1) {
       const item = items[0];
       const head = el("div", "bp-push-head");
-      head.append(kind(item.tone, item.badge || "UPDATE", !acked), el("span", "bp-push-src", item.source ?? ""), makeTools());
+      head.append(kind(item.tone, item.badge || "UPDATE", !acked), ...projectLabel(item), el("span", "bp-push-src", item.source ?? ""), makeTools());
       if (ts) head.appendChild(el("span", "bp-push-time", ts));
       head.appendChild(makeAckBtn());
       card.append(head, rich("bp-push-title bp-push-md", item.titleMd, item.title), ...makeBody(item, entry.id));
@@ -3065,7 +3074,7 @@ export class ChatView {
         row.addEventListener("keydown", (e) => { if (e.target === row && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(rowKey); } });
       }
       const top = el("div", "bp-push-row-top");
-      top.appendChild(kind(item.tone, item.badge || "UPDATE", !acked));
+      top.append(kind(item.tone, item.badge || "UPDATE", !acked), ...projectLabel(item));
       top.appendChild(rowOpen ? rich("bp-push-row-title bp-push-md", item.titleMd, item.title) : el("span", "bp-push-row-title is-line", item.title));
       if (!rowOpen && links[0]) top.appendChild(linkBtn("bp-push-textlink", links[0].label, links[0].url));
       if (opens) top.appendChild(el("span", "bp-push-chev" + (rowOpen ? " open" : "")));

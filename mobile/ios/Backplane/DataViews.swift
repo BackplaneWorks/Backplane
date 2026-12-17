@@ -3199,6 +3199,15 @@ struct DataPushCard: View {
             Text(label).dmono(10, bold: true).foregroundStyle(c).lineLimit(1).fixedSize()
         }
     }
+    @ViewBuilder private func projectLabel(_ item: DPushItem) -> some View {
+        if let p = item.project, !p.title.isEmpty {
+            HStack(spacing: 5) {
+                if p.icon == "backplane" { BrandMark(size: 14) }
+                else { Image(systemName: dataBadgeSymbol(p.icon)).font(.system(size: 14, weight: .medium)).foregroundStyle(Color(css: p.css) ?? BackplaneDesign.ok) }
+                Text(p.title).dmono(11, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+            }
+        }
+    }
     private var ackButton: some View {
         Button { toggleAck() } label: {
             Group {
@@ -3253,7 +3262,10 @@ struct DataPushCard: View {
             HStack(spacing: 7) {
                 Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.faint)
                 Text(push.items.count == 1 ? first.badge : Tr.push_card_updates(n: String(push.items.count))).dmono(10, bold: true).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
-                Text(first.title).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    projectLabel(first)
+                    Text(first.title).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                }
                 Text(dStamp(entry.at)).dmono(10).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
             }
             .padding(.horizontal, 11).padding(.vertical, 8)
@@ -3268,7 +3280,10 @@ struct DataPushCard: View {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 7) {
                         kind(item.tone, item.badge)
-                        Text(item.source).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 2) {
+                            projectLabel(item)
+                            Text(item.source).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         Text(dStamp(entry.at)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize()
                         ackButton
                     }.padding(.top, -3).padding(.trailing, -6)
@@ -3292,6 +3307,7 @@ struct DataPushCard: View {
                     let isOpen = expanded || must || openRows.contains(idx)
                     Rectangle().fill(BackplaneDesign.line).frame(height: 1)
                     VStack(alignment: .leading, spacing: 7) {
+                        projectLabel(item)
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             kind(item.tone, item.badge)
                             if isOpen { DPushInline(md: item.titleText, thread: thread, size: 14, bold: true) }

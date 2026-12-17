@@ -779,6 +779,7 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     let ask_msg = "Flash the new firmware to the target board now? Your call.";
     let r_ask = bots.mail_tool(&lane, "tell_person", &json!({"text":ask_msg,"key":format!("{key}-ask"),"kind":"needs_you","ref":"ask:q-flush"})).await;
     assert!(r_ask.0 && r_ask.1["told"] == "now", "needs_you pushes immediately even right after DONE pushes: {}", r_ask.1);
+    assert!(log(&hub).iter().any(|e| e["push"]["items"][0]["ref"] == "ask:q-flush" && e["push"]["items"][0]["threadId"] == "t-fw-1"));
 
     end(&hub, &lane, "completed").await; settle(&bots).await;
     let shown = shown_lines(&hub, &chat);
@@ -838,6 +839,7 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     let posted: Vec<Value> = log(&hub).into_iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).collect();
     assert_eq!(posted.len(), 3, "only the 3 material events pushed: {posted:?}");
     assert_eq!(posted[0]["push"]["items"][0]["kind"], "completed");
+    assert_eq!(posted[0]["push"]["items"][0]["projectId"], "p_hw");
     assert!(posted[0]["text"].as_str().unwrap().contains("/w/hardware/mech/case.step") && posted[0]["text"].as_str().unwrap().contains("Next: print rev-A test shell"));
     assert_eq!(posted[1]["push"]["items"][0]["kind"], "landed");
     assert_eq!(posted[1]["push"]["items"][0]["ref"], "pr:BackplaneWorks/Backplane#2042");

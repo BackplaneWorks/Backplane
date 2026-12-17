@@ -294,6 +294,28 @@ impl<'a> Ctx<'a> {
             (now + BATCH).max(last + BATCH)
         };
         let mut entry = json!({"key":key,"ref":rkey,"text":text,"lane":lane,"kind":kind,"at":now});
+        // Keep the source of a verified tell. The private lane itself has no project.
+        match ref_parsed {
+            Some(Ref::Thread { id }) => entry["projectId"] = json!(self.th(id).project),
+            Some(Ref::Ask { id }) => {
+                if let Some((thread, ..)) = self.w.asks.get(id) { entry["threadId"] = json!(thread); }
+            }
+            _ if !lane.is_empty() => {
+                let input = self.setting(&format!("mail.private.input.{lane}"), "");
+                let conv = self.setting(&Self::triage_key(bot, &input), "");
+                if let Some(m) = self.w.mail.headers(&conv).iter().find(|m| m.id == input) {
+                    if let Some(thread) = m.from.strip_prefix("thread:") { entry["threadId"] = json!(thread); }
+                    entry["projectId"] = json!(self.w.mail.conv(&conv).project);
+                } else {
+                    let pending = items(&self.setting(&super::done::pending_key(bot), "[]"));
+                    let mut threads = pending.iter().filter(|i| i["lane"] == lane).filter_map(|i| i["thread"].as_str());
+                    if let Some(thread) = threads.next() {
+                        if threads.all(|t| t == thread) { entry["threadId"] = json!(thread); }
+                    }
+                }
+            }
+            _ => {}
+        }
         if let Some(o) = entry.as_object_mut() {
             if matches!(ref_parsed, Some(Ref::Thread { .. })) && !cur_tok.is_empty() {
                 o.insert("turn".into(), json!(cur_tok));

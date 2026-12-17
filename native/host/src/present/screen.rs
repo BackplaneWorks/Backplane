@@ -2132,7 +2132,8 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         if !p["window"].is_object() { return refused("window.missing") }
         let mut peer_models = None;
         let thread_models = models_text_for(thread, hub_info, env.mirrors, &mut peer_models);
-        match super::thread::thread_object_checked_with_models_defer(tst,hub,thread,p,&session,hub_info,thread_models,text(&session["drafts"],thread),defer_snap,defer_snap) {
+        let projects = super::mailpush::Projects { local: st, far, joined: un.far };
+        match super::thread::thread_with_projects(tst,hub,thread,p,&session,hub_info,thread_models,text(&session["drafts"],thread),defer_snap,defer_snap,&projects) {
             Ok((value, pa, te, vm))=>(value, pa, te, vm),
             // a swarm's page stands without its viewer's thread: the page is what the person opened
             Err(reason) if !room_view.is_empty() => { super::refusal::report(reason); (Value::Null, None, None, None) },
