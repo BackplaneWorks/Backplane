@@ -4,6 +4,7 @@
 //! `editor.solidcraft.attach`, adopts SolidCraft's winit/egui top-level by PID, keeps the container
 //! alive across file switches (`editor.solidcraft.open` -> `--control` `doc.open`), and cuts holes
 //! for any GPUI overlays drawn above the pane so there is zero Z-order bleed and zero flicker.
+mod code;
 use super::{kicad_pane, native_child as nc};
 use crate::{hub::Command, i18n::{t, tf, trs, Arg}, screens::settings::Secret, Backplane};
 use gpui::{prelude::*, *};
@@ -775,6 +776,7 @@ pub struct SolidCraftPane {
     pub project_id: String,
     pub remote: Option<String>,
     pub file: String,
+    code: code::Code,
     sent_file: String,
     hub: tokio::sync::mpsc::Sender<Command>,
     pub container: Option<u64>,
@@ -845,6 +847,7 @@ impl SolidCraftPane {
             project_id,
             remote,
             file,
+            code: Default::default(),
             sent_file: String::new(),
             hub,
             container: None,
@@ -2306,6 +2309,8 @@ impl Render for SolidCraftPane {
         };
         // a file asked for that the window does not show yet (a switch, a big assembly loading): which file, while it opens
         let opening = if self.remote.is_none() { opening_file(&self.info, &self.file) } else { None };
+        let can_code = code::available(&self.info, &self.file, self.remote.is_some());
+        let code_panel = if can_code { self.code_panel(cx) } else { None };
         let banner_el: AnyElement = coedit_el.or(remote_el).unwrap_or_else(|| {
             bar_base(crate::ui::with_rect(
                 div().id("solidcraft-coedit-idle"),
@@ -2316,6 +2321,7 @@ impl Render for SolidCraftPane {
                 Some(name) => div().text_color(c("accent")).child(tf("gpui.mech.opening", &[("name", name.clone().into())])),
                 None => div().text_color(c("dim")).child(idle_label),
             })
+            .when(can_code, |bar| bar.child(self.code_button(cx)))
             .into_any_element()
         });
 
@@ -2378,7 +2384,7 @@ impl Render for SolidCraftPane {
                 .inset_0()
             });
 
-        div().size_full().flex().flex_col().child(banner_el).child(body)
+        div().size_full().flex().flex_col().child(banner_el).children(code_panel).child(body)
     }
 }
 
@@ -2624,6 +2630,12 @@ impl Backplane {
 
     /// Handle direct `editor.solidcraft.*` RPC reply.
     pub(crate) fn solidcraft_reply(&mut self, method: String, reply: Value, cx: &mut Context<Self>) {
+        if method == "editor.solidcraft.run_script" {
+            if let Some(p) = self.screens.solidcraft.clone() {
+                p.update(cx, |p, cx| p.code_reply(&reply, cx));
+            }
+            return;
+        }
         if reply["ok"] != true {
             let msg = crate::hub::rpc_error(&reply);
             if let Some(p) = self.screens.solidcraft.clone() {
@@ -3074,8 +3086,8 @@ mod tests {
 
     #[test]
     fn the_install_words_say_the_size_as_settings_does() {
-        let rt = json!({"installed": false, "offer": {"available": true, "version": "0.64.0", "size": 208110782u64}});
-        assert_eq!(crate::i18n::with_lang("en", || install_words(&rt)), "Install SolidCraft 0.64.0 (about 198 MB) to view and edit STEP, SolidCraft, STL, and mesh files.");
+        let rt = json!({"installed": false, "offer": {"available": true, "version": "0.67.0", "size": 214053526u64}});
+        assert_eq!(crate::i18n::with_lang("en", || install_words(&rt)), "Install SolidCraft 0.67.0 (about 204 MB) to view and edit STEP, SolidCraft, STL, and mesh files.");
         assert_eq!(crate::i18n::with_lang("en", || install_words(&json!({"installed": false}))), "Install SolidCraft to view and edit STEP, SolidCraft, STL, and mesh files.");
     }
     #[test]

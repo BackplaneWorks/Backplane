@@ -7,7 +7,8 @@ use std::{path::{Path, PathBuf}, time::Duration};
 /// Every tool of ours starts with this (the upstream tool `measure` is `solidcraft_measure`).
 pub const PREFIX: &str = "solidcraft_";
 /// Upstream tools an agent in Backplane does not get: they act on the person's app, not the design.
-pub const HIDDEN: &[&str] = &["quit_app", "preferences", "agent_cursor", "crash_reports", "documents"];
+pub const HIDDEN: &[&str] = &["quit_app", "preferences", "agent_cursor", "crash_reports", "documents",
+    "assistant_list", "assistant_read", "assistant_send", "assistant_stop", "assistant_reset", "assistant_wait"];
 /// The harness's own tools.
 pub const OWN: &[&str] = &["solidcraft_status", "solidcraft_checkpoint", "solidcraft_summary", "solidcraft_look", "solidcraft_call"];
 
@@ -28,16 +29,17 @@ pub enum Class {
 }
 
 /// Commands run through `execute` that only read (prefixes; everything else through `execute` or `batch` counts as an edit).
-const READ_COMMANDS: &[&str] = &["inspect.", "view.", "select.", "parameters.list", "parameters.users", "parameters.graph", "parameters.complete", "engine.describe", "document.list", "doc.recovery_list", "sketch.inspect", "render.status", "render.preflight", "measure."];
+const READ_COMMANDS: &[&str] = &["inspect.", "view.", "select.", "parameters.list", "parameters.users", "parameters.graph", "parameters.complete", "engine.describe", "engine.script_types", "document.list", "doc.recovery_list", "sketch.inspect", "render.status", "render.preflight", "measure."];
 
 pub fn class(tool: &str, args: &Value) -> Class {
     match tool {
-        "version" | "list_commands" | "describe_command" | "inspect_design" | "measure" | "body_topology" | "skill_reference" | "check_parameters" => Class::Read,
+        "version" | "find_commands" | "list_commands" | "describe_command" | "inspect_design" | "measure" | "body_topology" | "skill_reference" | "check_parameters" => Class::Read,
         "pending" | "cancel" | "running" => Class::Control,
         "screenshot" | "compare_picture" => Class::Look,
         "save" | "export" => Class::Write,
         "open" | "new_design" => Class::Replace,
-        "execute" => { let c = args.get("command").and_then(Value::as_str).unwrap_or("");
+        "run_script" => Class::Edit, // even a dry run temporarily changes the active design
+        "execute" | "call_command" => { let c = args.get(if tool == "execute" { "command" } else { "id" }).and_then(Value::as_str).unwrap_or("");
             if matches!(c, "doc.open" | "doc.new" | "doc.recover" | "file.revert_saved") { Class::Replace }
             else if matches!(c, "file.save" | "file.save_as" | "file.export" | "file.save_mesh") { Class::Write }
             else if READ_COMMANDS.iter().any(|p| c.starts_with(p)) { Class::Read } else { Class::Edit } }
@@ -48,7 +50,7 @@ pub fn class(tool: &str, args: &Value) -> Class {
 /// How long a call may take before it counts as stuck. Opening a large STEP assembly and meshing a fine export are the slow ones.
 pub fn budget(tool: &str, class: Class) -> Duration {
     Duration::from_secs(match (tool, class) {
-        ("open", _) | ("export", _) | ("batch", _) => 600,
+        ("open", _) | ("export", _) | ("batch", _) | ("run_script", _) => 600,
         ("pending", _) => 90, // it waits up to 60 s by itself
         (_, Class::Control) => 20,
         (_, Class::Read) => 120,
@@ -90,7 +92,7 @@ pub fn resolve_paths(root: &Path, tool: &str, args: &Value) -> Value {
     match tool {
         "open" | "save" | "export" | "screenshot" => fix(o, "path"),
         "compare_picture" => fix(o, "reference"),
-        "execute" => { if let Some(p) = o.get_mut("params").and_then(Value::as_object_mut) { fix(p, "path") } }
+        "execute" | "call_command" => { if let Some(p) = o.get_mut("params").and_then(Value::as_object_mut) { fix(p, "path") } }
         "batch" => { fix(o, "path"); if let Some(steps) = o.get_mut("commands").and_then(Value::as_array_mut) { for s in steps { if let Some(p) = s.get_mut("params").and_then(Value::as_object_mut) { fix(p, "path") } } } }
         _ => {}
     }
@@ -101,7 +103,7 @@ pub fn written_paths(tool: &str, args: &Value) -> Vec<String> {
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     match tool {
         "save" | "export" | "screenshot" => s(args, "path").into_iter().collect(),
-        "execute" if matches!(class(tool, args), Class::Write) => args.get("params").and_then(|p| s(p, "path")).into_iter().collect(),
+        "execute" | "call_command" if matches!(class(tool, args), Class::Write) => args.get("params").and_then(|p| s(p, "path")).into_iter().collect(),
         // a batch's steps that write: `save` and `export` as steps, and the file commands
         "batch" => args.get("commands").and_then(Value::as_array).map(|steps| steps.iter().filter(|st| {
             let c = st.get("command").and_then(Value::as_str).unwrap_or("");
@@ -112,7 +114,8 @@ pub fn written_paths(tool: &str, args: &Value) -> Vec<String> {
 }
 /// Whether a call writes a file whatever its path (a save with none writes the design's own file).
 pub fn writes_files(tool: &str, args: &Value) -> bool {
-    matches!(class(tool, args), Class::Write) || tool == "batch" && args.get("commands").and_then(Value::as_array).map_or(false, |steps| steps.iter().any(|st| {
+    // SolidCraft allows file commands in a script unless dry_run is explicitly true.
+    (tool == "run_script" && args["dry_run"] != true) || matches!(class(tool, args), Class::Write) || tool == "batch" && args.get("commands").and_then(Value::as_array).map_or(false, |steps| steps.iter().any(|st| {
         let c = st.get("command").and_then(Value::as_str).unwrap_or(""); matches!(c, "save" | "export") || matches!(class("execute", st), Class::Write) }))
 }
 
@@ -199,6 +202,10 @@ pub fn listed(def: &Value) -> Option<Value> {
         if desc.len() > DESC_MAX { let cut = (0..=DESC_MAX).rev().find(|i| desc.is_char_boundary(*i)).unwrap_or(0); d["description"] = json!(format!("{}… (more: {PREFIX}skill_reference)", &desc[..cut])); }
     }
     if let Some(o) = d.as_object_mut() { o.remove("title"); o.remove("outputSchema"); }
+    if name == "run_script" {
+        // A document override could mutate another tab behind the dirty check and checkpoint.
+        if let Some(p) = d["inputSchema"]["properties"].as_object_mut() { p.remove("document"); }
+    }
     if matches!(class(name, &json!({})), Class::Read | Class::Look) && d.get("annotations").is_none() {
         d["annotations"] = json!({"readOnlyHint": true, "destructiveHint": false});
     }
@@ -309,6 +316,20 @@ mod tests {
         assert_eq!(s["bodies"][0]["mass_g"], 10.2288); assert_eq!(s["bodies"][0]["center_of_mass"], json!([20.167, 10.078, 5.0]));
         assert!(s["bodies"][0].get("kernel").is_none(), "kernel counts are left out");
         assert_eq!(s["total"]["volume_mm3"], 7929.314); assert_eq!(s["features"].as_array().unwrap().len(), 2); assert_eq!(s["unsaved"], true);
+    }
+
+    #[test]
+    fn code_mode_has_edit_guards_and_no_document_override() {
+        let dry = json!({"dry_run":true});
+        assert_eq!(class("run_script", &dry), Class::Edit);
+        assert!(!writes_files("run_script", &dry));
+        assert!(writes_files("run_script", &json!({})));
+        assert_eq!(budget("run_script", Class::Edit), budget("batch", Class::Edit));
+        assert_eq!(class("call_command", &json!({"id":"engine.script_types"})), Class::Read);
+        let d = listed(&json!({"name":"run_script","inputSchema":{"properties":{"source":{},"document":{}}}})).unwrap();
+        assert_eq!(d["name"], "solidcraft_run_script");
+        let p = &d["inputSchema"]["properties"];
+        assert!(p["source"].is_object() && p["design"].is_object() && p.get("document").is_none());
     }
 
     #[test]

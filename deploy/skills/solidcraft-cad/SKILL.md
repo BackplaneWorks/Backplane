@@ -13,6 +13,20 @@ Files and editing discipline:
 - **Always use the `solidcraft_*` MCP tools, never shell `solidcraft-cli` runs**, to create and edit designs so edits land live in the person's open SolidCraft pane. Never write `.sc` files behind SolidCraft's back with `solidcraft-cli` or scripts while SolidCraft is open.
 - Paths may be given from the project root. A STEP that is opened has no design file until you `solidcraft_save {path: "mech/<part>.sc"}`.
 
+## Code Mode (0.67 and later)
+
+Use `solidcraft_run_script` for a sequence with loops, computed picks or checks. It runs TypeScript inside SolidCraft's MCP server, on the same design as the other tools. No UI switch is required. Check `solidcraft_summary` first. Read `solidcraft_skill_reference {skill:"solidcraft-modeling", file:"code-mode.md"}` for examples. Get declarations with `solidcraft_call_command {id:"engine.script_types",params:{commands:["solid.box"]}}`.
+
+On an empty design already saved as `mech/plate.sc`, try
+
+```json
+{"design":"mech/plate.sc","source":"const w: number = 20; solid.box({length:40,width:w,height:3}); expect({bodies:1,volume_mm3:2400})","dry_run":true}
+```
+
+- `dry_run:true` measures the steps and restores the model. Check the result before applying the same source without `dry_run`. The last expression returns a value. Use `check(condition, message)` for custom checks. A failed run normally rolls back. Check `error.line`, `failed_step` and `rolled_back` before retrying.
+- Keep scripts on the active design. Open, save and export separately through Backplane's tools so paths and checkpoints are tracked. Never generate or overwrite the design with a shell script. An applied change to a saved design is auto-saved. Confirm it with `solidcraft_summary` and `solidcraft_look`.
+- If the tool list is compact, use `solidcraft_call {tool:"run_script", arguments:{source:"inspect.measure({})", dry_run:true}}`. For a runtime without Code Mode, use `solidcraft_batch`.
+
 ## The loop
 
 1. Read. `solidcraft_skill_reference {skill: "solidcraft-modeling"}` holds the command shapes, ids and known traps of this version: read it before the first build (`solidcraft-editing` when changing an existing design, `solidcraft-checking` for tests, `solidcraft-mechanisms` for joints). Then `solidcraft_summary`: the file, parameters, features and mass properties of what is open. If a design with features is open and it is not the one you were asked about, ask before `solidcraft_open` or `solidcraft_new_design`: both replace it.

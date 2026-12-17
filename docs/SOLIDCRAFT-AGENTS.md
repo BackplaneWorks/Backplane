@@ -19,6 +19,18 @@ A project gets the whole list when it holds a CAD file (`.sc`, `.solidcraft`, `.
 `solidcraft_call` and `solidcraft_status` (`harness::wanted`, applied in `agents/mcp.rs` `tools/list`). The tool definitions are
 read from the program once, when it is installed; before that only the harness's own are listed.
 
+## Code Mode
+
+SolidCraft 0.67 exposes TypeScript through MCP `run_script`. The desktop Mech pane's **Code Mode** button and agents' `solidcraft_run_script` calls share the project's serialized session. Agents can run scripts with the pane closed. The desktop editor requires an open, local, saved design and rejects a tab switch or stale disk revision. It uses Backplane's multiline code input, so Enter inserts a line and Tab indents. Only **Run** and **Dry run** submit code.
+
+```json
+{"design":"mech/plate.sc","source":"const m = inspect.measure({}); console.log(m.body_count); m.total","dry_run":true}
+```
+
+The last expression supplies `value`, and console messages appear in `output`. A dry run holds the document lock through rollback and skips Backplane's checkpoint and autosave. A normal run keeps the edit safeguards and saves a dirty file. Use separate open, save and export tools for file operations. A rollback restores geometry and cannot undo external writes. See the [upstream guide](https://github.com/tangency-labs/solidcraft/blob/v0.67.0/skills/solidcraft-modeling/code-mode.md).
+
+Backplane sets `SOLIDCRAFT_MCP_ALL_TOOLS=1` so the smaller default 0.67 tool catalog still exposes open, save and export. Runtime changes refresh the catalog. The Web and phone viewers use the WebAssembly bundle. The native MCP runtime on the project hub runs agent scripts.
+
 ## Headless or the pane
 
 `solidcraft::embed::control(root)` gives the control port and token of the SolidCraft running in the project's pane. With one, the

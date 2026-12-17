@@ -1036,7 +1036,7 @@
     "web/src/browser-mode/ai-bridge.ts": "9c3aacda92680403ee04613c5fae38c00ece2f8cf7971e3dec704ddd4220ab97",
     "web/src/browser-mode/opfs.ts": "4f9138820dbf01477d10b1fd8b57c68ea6820eb92c78701609891ac11352a92e",
     "web/src/browser-mode/pcbjam-bridge.ts": "55063037d222dfe2b9228241a9b73bf6611edb6544f342c7e05306e4625bb0ed",
-    "web/src/browser-mode/solidcraft-wasm.ts": "18ad7ea0cbd4fd7635286ef1b4ac4a66a68e57d933c6513e486cfa1dbff7fce2",
+    "web/src/browser-mode/solidcraft-wasm.ts": "12e9ac59de479a9e8aae452be4ee43f9d9a597cf1276a55d2eb5f8d81af97d2e",
     "web/src/browser-mode/wasm-core.ts": "c84baecef20489bf234e68e3a5a2bdf3e43d00914d4092aade883276715351af",
     "web/src/browser-mode/wasm.css": "5427b603dedfb73e0a9c0fd550cc142e9d8bf4ae97478b8caed1bc3cf8f90c44",
     "web/src/budget-notice.ts": "8eae86b5b53bd130b6616b8c9cc7680f8df0515276addd03859f69740fdc4e7c",
@@ -1134,7 +1134,7 @@
     "web/src/viewers/solidcraft-web.ts": "9bfe267c03313481016b46803ea1be7dd32867e849c26e8d18b26ee474843f48",
     "web/src/viewers/terminal-state.ts": "dc9e52a50c65b4dffd02f771eb252f2deb030a6cc3c9400832563fc5354c9929",
     "web/src/viewers/terminal.ts": "10934289a4a8623a1bc8ca712995b641f89c39b7bb043814f5c2ba2be46e6260",
-    "web/src/viewers/viewer-pane.ts": "6bf1401588420785890815a31bf63292819992fe9573ccdf45222d9b55f83c16",
+    "web/src/viewers/viewer-pane.ts": "d20f71c48fb1415bc45381634193236d3df1bc5f339a6ebefa9ecf692fe1c033",
     "web/src/viewers/viewer-tools.ts": "7d2655899facf7d350cc5288358b27dab387f9fc9595d6181d0155e195404243",
     "web/src/voice.ts": "ed64db3a91f7d487cb4a719332f386ded3f64e931c72557f981d8acb93bd5ffb",
     "web/src/wasm.html": "c9f4ec2d55dcd3d4f451d07c1e61ee00cafd58c8797f33a4fa85e6bfc9326785",
@@ -1167,9 +1167,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1188978,
+      "bytes": 1188979,
       "gzipBytes": 344223,
-      "sha256": "c46625fe3cddd58c4e32dba3a8fe8c9939f17c39735f2fea3ed7478caa6e367d"
+      "sha256": "e556169bcdd40d66234efceff83c76e001476aceb3377d62ddb03762b3b023e9"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1246343,
@@ -1224,7 +1224,7 @@
     "assets/wasm.js": {
       "bytes": 126769,
       "gzipBytes": 38525,
-      "sha256": "90cf4cc199b4e2485d994f2732df9d92a2bc5ecc85fff7ea2e4fd8058fd43a35"
+      "sha256": "b677993aa7777b9c3a2460a8b0aa1308950062e8539b19caafddb4c4278f6e1e"
     },
     "assets/xterm.css": {
       "bytes": 5559,

@@ -44,6 +44,7 @@ pub struct Client {
     next: AtomicU64,
     gone: Arc<AtomicBool>,
     stderr: Arc<StdMutex<String>>,
+    pub program: PathBuf,
     pub mode: Mode,
     /// the server's `instructions` (what it says of itself at initialize)
     pub instructions: String,
@@ -57,6 +58,8 @@ impl Client {
     pub async fn start(s: &Spawn, init_budget: Duration) -> Result<Client, String> {
         let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &s.program);
         c.args(args(s)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+        // 0.67 defaults to a small core list. Keep save, open, export and the rest discoverable too.
+        c.env("SOLIDCRAFT_MCP_ALL_TOOLS", "1");
         // never a window on the person's screen from the hub's own environment: a headless session draws on a headless GPU device
         c.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("SOLIDCRAFT_CONTROL_PORT");
         for (k, v) in &s.env { c.env(k, v); }
@@ -87,7 +90,7 @@ impl Client {
             let mut r = BufReader::new(stderr).lines();
             while let Ok(Some(l)) = r.next_line().await { let mut s = e.lock().unwrap(); s.push_str(&l); s.push('\n'); if s.len() > STDERR_KEEP { let cut = s.len() - STDERR_KEEP; let cut = (cut..s.len()).find(|i| s.is_char_boundary(*i)).unwrap_or(s.len()); s.drain(..cut); } }
           }); }
-        let mut cl = Client { child: StdMutex::new(Some(child)), stdin: tokio::sync::Mutex::new(stdin), waiting, next: AtomicU64::new(1), gone, stderr: errs, mode: s.mode.clone(), instructions: String::new() };
+        let mut cl = Client { program: s.program.clone(), child: StdMutex::new(Some(child)), stdin: tokio::sync::Mutex::new(stdin), waiting, next: AtomicU64::new(1), gone, stderr: errs, mode: s.mode.clone(), instructions: String::new() };
         let init = cl.request("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"backplane","version":env!("CARGO_PKG_VERSION")}}), init_budget).await
             .map_err(|e| format!("the SolidCraft MCP server did not start: {}", say(&e)))?;
         cl.instructions = init.pointer("/instructions").and_then(Value::as_str).unwrap_or("").to_string();

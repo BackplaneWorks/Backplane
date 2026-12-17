@@ -36,7 +36,9 @@ tab is for the KiCad board; standalone models belong on **Mech**.
 
 ## Model a part with an agent
 
-Install **SolidCraft** (`v0.64.0`) from onboarding or **Settings → CAD** (one-click download), or set `BACKPLANE_SOLIDCRAFT` when starting the hub; you can also install FreeCAD optionally for legacy `.FCStd` workflows (`BACKPLANE_FREECAD`). Existing GLB models can be viewed without a conversion.
+Install **SolidCraft** (`v0.67.0`) from onboarding or **Settings → CAD** (one-click download), or set `BACKPLANE_SOLIDCRAFT` when starting the hub; you can also install FreeCAD optionally for legacy `.FCStd` workflows (`BACKPLANE_FREECAD`). Existing GLB models can be viewed without a conversion.
+
+In the desktop **Mech** pane, open a local `.sc` file and choose **Code Mode**. Type `inspect.measure({}).total` and choose **Dry run** to see the result. Enter inserts a newline and Tab indents. **Run** applies the TypeScript to the current model and saves changes. Save any manual edits first. **Close Code Mode** returns to the full viewport. Your script stays in memory while the pane is open. The `.sc` file contains the design. From chat, ask an agent to use `solidcraft_run_script` for a checked edit or dry run.
 
 Start with a small, concrete request, for example:
 

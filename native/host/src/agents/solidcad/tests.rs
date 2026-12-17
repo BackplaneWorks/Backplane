@@ -42,6 +42,7 @@ while IFS= read -r line; do
     open) printf '%s' "$path" > "$S/path"; case "$path" in *.step) : > "$S/path";; esac; rm -f "$S/dirty" "$S/untouched_import" "$S/edited_import"; ok "$id" "{}";;
     save) [ -n "$path" ] && printf '%s' "$path" > "$S/path"; rm -f "$S/dirty" "$S/untouched_import" "$S/edited_import"; n=$(grep -c "call save" "$S/log"); printf 'saved %s' "$n" > "$(cat "$S/path")"; ok "$id" "{}";;
     export) [ -n "$path" ] && printf 'exported-%s' "$(grep -c "call export" "$S/log")" > "$path"; ok "$id" "{}";;
+    run_script) case "$line" in *'"dry_run":true'*) ;; *) : > "$S/dirty";; esac; ok "$id" "{}";;
     execute) case "$cmd" in
         hang) exec sleep 600;;
         slow) sleep 1; : > "$S/dirty"; ok "$id" "{}";;
@@ -97,6 +98,31 @@ async fn an_edit_is_checkpointed_saved_and_digested() {
     let (ok, v) = r.s.checkpoint(&r.seam, &json!({"action":"restore"}), &|_| Box::pin(async { Ok(()) })).await; assert!(ok, "{v}");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "v0"); assert_eq!(v["kept"]["note"], "before restoring checkpoint 1");
     assert!(r.log().lines().last().unwrap().starts_with("call measure") && r.log().matches(&format!("call open  {f}")).count() == 2, "{}", r.log());
+}
+
+#[tokio::test]
+async fn scripts_target_one_design_and_only_apply_saves() {
+    let r = rig(); let f = r.opened().await;
+    let script = json!({"source":"solid.box({length: 4, width: 2, height: 1})"});
+    let allow: &session::Guard = &|_| Box::pin(async { Ok(()) });
+    let (ok, _) = r.s.call_on(&r.seam, "run_script", &script, allow, Some(&f)).await;
+    assert!(!ok, "a closed pane must not run headless");
+    assert!(!r.call("run_script", json!({"document":"other","source":"1"})).await.0);
+    let deny: &session::Guard = &|_| Box::pin(async { Err("in review".into()) });
+    assert!(!r.s.call(&r.seam, "run_script", &script, deny).await.0);
+    assert!(!r.log().contains("call run_script"));
+    let (ok, v) = r.call("run_script", json!({"dry_run":true, "source":"1"})).await;
+    assert!(ok && bp(&v).is_null() && r.s.checkpoints().is_empty(), "{v}");
+    let (ok, v) = r.call("run_script", script).await;
+    assert!(ok && bp(&v)["saved"] == f && bp(&v)["checkpoint"]["of"] == f, "{v}");
+}
+
+#[test]
+fn script_panel_reports_output_values_and_line_errors() {
+    let reply = |v: Value| json!({"$content":[{"text":v.to_string()}]});
+    assert_eq!(script_result(true, &reply(json!({"output":"width","value":42})))["output"], "width\n42");
+    assert_eq!(script_result(false, &reply(json!({"error":{"line":2,"message":"wrong size"}})))["output"], "Line 2: wrong size");
+    assert_eq!(script_result(false, &json!({"error":"busy"}))["output"], "busy");
 }
 
 #[tokio::test]
@@ -469,8 +495,19 @@ async fn real_solidcraft_models_a_part() {
     assert!(v["$content"].as_array().unwrap().iter().any(|b| b["type"] == "image"));
     let (ok, v) = s.summary(&seam).await; assert!(ok, "{v}");
     assert_eq!(v["parameters"][0]["name"], "w"); assert!((v["total"]["volume_mm3"].as_f64().unwrap() - 7929.314).abs() < 0.01, "{v}"); assert!(v["bodies"][0]["mass_g"].as_f64().unwrap() > 0.0);
-    let (ok, v) = call("set_parameter", json!({"name":"w","value":80})).await; assert!(ok, "{v}");
-    let b = bp(&v); assert_eq!(b["design"]["bbox"]["size"][0], 80.0, "{b}"); assert!(b["saved"].as_str().unwrap().ends_with("plate.sc")); assert!(b["checkpoint"]["id"].as_u64().is_some());
+    assert!(tools.iter().any(|t| t["name"] == "run_script"));
+    let file = root.join("mech/plate.sc");
+    let before = std::fs::read(&file).unwrap();
+    let script = r#"const width: number = 80; parameters.change({name:"w", expression:String(width)}); width"#;
+    let (ok, v) = call("run_script", json!({"source":script, "dry_run":true})).await;
+    let preview = serde_json::from_str::<Value>(v["$content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(ok && preview["rolled_back"] == true && preview["value"] == 80, "{v}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let (ok, v) = call("run_script", json!({"source":format!("{script}; check(false, 'stop')")})).await;
+    assert!(!ok && v.to_string().contains("stop"), "{v}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    let (ok, v) = call("run_script", json!({"source":script})).await; assert!(ok, "{v}");
+    let b = bp(&v); assert_eq!(b["design"]["bbox"]["size"][0], 80.0, "{b}"); assert!(b["saved"].as_str().unwrap().ends_with("plate.sc")); assert!(!s.checkpoints().is_empty());
     let (ok, v) = s.checkpoint(&seam, &json!({"action":"restore"}), &|_| Box::pin(async { Ok(()) })).await; assert!(ok, "{v}"); assert_eq!(v["design"]["bbox"]["size"][0], 40.0, "{v}");
     for out in ["mech/plate.step", "mech/plate.stl"] { let (ok, v) = call("export", json!({"path":out})).await; assert!(ok, "{v}"); assert!(root.join(out).metadata().unwrap().len() > 100) }
     let (ok, v) = call("execute", json!({"command":"solid.fillet","params":{"radius":500}})).await; assert!(!ok, "{v}");

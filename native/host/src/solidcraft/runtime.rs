@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Arc, OnceLock}};
 
 /// The release this Backplane is tested with.
-pub const VERSION: &str = "0.64.0";
+pub const VERSION: &str = "0.67.0";
 /// Where the releases are (said in the consent note, and the download's base).
 pub const FROM: &str = "github.com/tangency-labs/solidcraft";
 
@@ -24,12 +24,13 @@ pub const FROM: &str = "github.com/tangency-labs/solidcraft";
 #[derive(Debug, PartialEq)]
 pub struct Pin { pub platform: &'static str, pub asset: &'static str, pub root: &'static str, pub sha256: &'static str, pub format: &'static str, pub gui: &'static str, pub cli: &'static str, pub size: u64 }
 
-pub const LINUX_X64: Pin = Pin { platform: "linux-x86_64", asset: "solidcraft-0.64.0-linux-x86_64.tar.gz", root: "solidcraft-0.64.0-linux-x86_64", sha256: "217f6178ae304a14ec6e8015e5f3d502228893a0ff88812a50e3ad9db00cc651", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 208110782 };
-pub const LINUX_ARM64: Pin = Pin { platform: "linux-arm64", asset: "solidcraft-0.64.0-linux-aarch64.tar.gz", root: "solidcraft-0.64.0-linux-aarch64", sha256: "4e3913bf54cf2c80cd5f2222170e525175e59fa5d3a7258a35b129ec40cdf52a", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 191951995 };
-pub const WINDOWS_X64: Pin = Pin { platform: "windows-x86_64", asset: "solidcraft-0.64.0-windows-x64-portable.zip", root: "solidcraft-0.64.0-windows-x64-portable", sha256: "5834a413edd6c2b6fef483d02a5b865836c97a940d73e522ce880b35feec23bd", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 207724841 };
-pub const MAC_ARM64: Pin = Pin { platform: "darwin-arm64", asset: "solidcraft-cli-0.64.0-macos-aarch64.zip", root: "solidcraft-cli-0.64.0-macos-aarch64", sha256: "9c51e39c5661caaf3aa0bf86e2af94c614f899c15cc9682487ea354c631a3f31", format: "zip", gui: "", cli: "solidcraft-cli", size: 136982328 };
-pub const MAC_X64: Pin = Pin { platform: "darwin-x86_64", asset: "solidcraft-cli-0.64.0-macos-x86_64.zip", root: "solidcraft-cli-0.64.0-macos-x86_64", sha256: "0d48025138462a796c65619bb9500571939efebaa9e0b8b1c49c6409036a1e44", format: "zip", gui: "", cli: "solidcraft-cli", size: 153188740 };
-pub const PINS: &[&Pin] = &[&LINUX_X64, &LINUX_ARM64, &WINDOWS_X64, &MAC_ARM64, &MAC_X64];
+pub const LINUX_X64: Pin = Pin { platform: "linux-x86_64", asset: "solidcraft-0.67.0-linux-x86_64.tar.gz", root: "solidcraft-0.67.0-linux-x86_64", sha256: "2ba532dc2e8a245bf36a0045bb0cc8d110143066a9a89509fdda2c2f0b7f1230", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 214053526 };
+pub const LINUX_ARM64: Pin = Pin { platform: "linux-arm64", asset: "solidcraft-0.67.0-linux-aarch64.tar.gz", root: "solidcraft-0.67.0-linux-aarch64", sha256: "3784a1ad8fdfd9e0641e7b06826ec3f25cd497b8891d2c33b7371651e69b6620", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 197642260 };
+pub const WINDOWS_X64: Pin = Pin { platform: "windows-x86_64", asset: "solidcraft-0.67.0-windows-x64-portable.zip", root: "solidcraft-0.67.0-windows-x64-portable", sha256: "442c58665372300769b7bc17f34bbea78d7b6f68614e46f353357254dbf42a1e", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 213995232 };
+pub const WINDOWS_ARM64: Pin = Pin { platform: "windows-arm64", asset: "solidcraft-0.67.0-windows-arm64-portable.zip", root: "solidcraft-0.67.0-windows-arm64-portable", sha256: "9092f09b04c11c629232c1c4d1eeb84e91865ad270f670a23d8fd9688d7537f0", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 194628318 };
+pub const MAC_ARM64: Pin = Pin { platform: "darwin-arm64", asset: "solidcraft-cli-0.67.0-macos-aarch64.zip", root: "solidcraft-cli-0.67.0-macos-aarch64", sha256: "ed6f73ca85a12d11bb292e0e7818a840c9d4fd800968be159c15f8ca4cdacdf7", format: "zip", gui: "", cli: "solidcraft-cli", size: 141597913 };
+pub const MAC_X64: Pin = Pin { platform: "darwin-x86_64", asset: "solidcraft-cli-0.67.0-macos-x86_64.zip", root: "solidcraft-cli-0.67.0-macos-x86_64", sha256: "257826281e86df2bd2afc86e3838e12de8bf7a39df1347b65509c6644cb393e4", format: "zip", gui: "", cli: "solidcraft-cli", size: 158352697 };
+pub const PINS: &[&Pin] = &[&LINUX_X64, &LINUX_ARM64, &WINDOWS_X64, &WINDOWS_ARM64, &MAC_ARM64, &MAC_X64];
 
 /// The asset for an OS and architecture (Rust's names or uname's); None where upstream publishes none the hub can unpack.
 pub fn pick(os: &str, arch: &str) -> Option<&'static Pin> {
@@ -37,7 +38,8 @@ pub fn pick(os: &str, arch: &str) -> Option<&'static Pin> {
     let arch = match arch.as_str() { "amd64" | "x64" => "x86_64", "arm64" => "aarch64", a => a };
     match (os.as_str(), arch) {
         ("linux", "x86_64") => Some(&LINUX_X64), ("linux", "aarch64") => Some(&LINUX_ARM64),
-        ("windows", "x86_64") => Some(&WINDOWS_X64), ("macos" | "darwin", "aarch64") => Some(&MAC_ARM64), ("macos" | "darwin", "x86_64") => Some(&MAC_X64), _ => None,
+        ("windows", "x86_64") => Some(&WINDOWS_X64), ("windows", "aarch64") => Some(&WINDOWS_ARM64),
+        ("macos" | "darwin", "aarch64") => Some(&MAC_ARM64), ("macos" | "darwin", "x86_64") => Some(&MAC_X64), _ => None,
     }
 }
 /// This hub's asset.
@@ -84,7 +86,7 @@ impl Runtime {
     pub fn found(&self) -> bool { self.gui.is_some() || self.cli.is_some() }
     pub fn to_json(&self) -> Value {
         let s = |p: &Option<PathBuf>| p.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        json!({"installed": self.found(), "gui": s(&self.gui), "cli": s(&self.cli), "path": s(&self.gui.clone().or(self.cli.clone())), "source": self.source, "version": self.version})
+        json!({"code_mode": self.cli.is_some() && !version_older(&self.version, "0.67.0"), "installed": self.found(), "gui": s(&self.gui), "cli": s(&self.cli), "path": s(&self.gui.clone().or(self.cli.clone())), "source": self.source, "version": self.version})
     }
 }
 fn exe(name: &str, windows: bool) -> String { if windows { format!("{name}.exe") } else { name.to_string() } }
@@ -92,7 +94,7 @@ fn exe(name: &str, windows: bool) -> String { if windows { format!("{name}.exe")
 fn in_dir(dir: &Path, name: &str, windows: bool) -> Option<PathBuf> {
     [dir.join("bin").join(exe(name, windows)), dir.join(exe(name, windows))].into_iter().find(|f| f.is_file())
 }
-/// Numeric version tuple for ordering ("0.64.0" > "0.56.0" > "0.50.0" > "0.9.0").
+/// Numeric version tuple for ordering ("0.67.0" > "0.56.0" > "0.50.0" > "0.9.0").
 pub fn version_key(n: &str) -> Option<Vec<u64>> {
     if n.is_empty() { return None }
     n.split(['.', '-']).map(|x| x.parse::<u64>().ok()).collect()
@@ -105,7 +107,7 @@ pub fn version_older(have: &str, want: &str) -> bool {
 pub fn needs_upgrade(found: &Runtime, target: &str) -> bool {
     found.source == "managed" && version_older(&found.version, target)
 }
-/// Version folder names, newest first ("0.64.0" over "0.50.0" over "0.9.0"; names that are not versions last, by name).
+/// Version folder names, newest first ("0.67.0" over "0.50.0" over "0.9.0"; names that are not versions last, by name).
 pub fn newest_first(mut names: Vec<String>) -> Vec<String> {
     names.sort_by(|a, b| match (version_key(a), version_key(b)) { (Some(x), Some(y)) => y.cmp(&x), (Some(_), None) => std::cmp::Ordering::Less, (None, Some(_)) => std::cmp::Ordering::Greater, _ => a.cmp(b) });
     names
@@ -189,6 +191,11 @@ pub async fn publish(hub: &Arc<Hub>) -> Runtime {
     *path_setting().lock().unwrap() = set.clone();
     let r = tokio::task::spawn_blocking(move || find(&home)).await.unwrap_or_default();
     let mut v = r.to_json(); v["offer"] = offer(here(), &parent(&hub.cfg.home)); v["set"] = json!(set);
+    // A managed upgrade or a change in Settings can bring new MCP tools into a running hub.
+    let old = hub.info_now()["solidcraft.runtime"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok());
+    if old.as_ref().is_none_or(|prev| prev["cli"] != v["cli"]) {
+        if let Some(cad) = crate::agents::solidcad::get() { cad.refresh(); }
+    }
     hub.set_info("solidcraft.runtime", &v.to_string()).await; hub.bump_views();
     r
 }
@@ -372,21 +379,21 @@ mod tests {
         for p in PINS { check_pin(p).unwrap(); assert!(p.root.contains(VERSION) && p.size > 100 << 20, "{}", p.asset); }
         assert_eq!(pick("linux", "x86_64"), Some(&LINUX_X64)); assert_eq!(pick("Linux", "aarch64"), Some(&LINUX_ARM64)); assert_eq!(pick("linux", "arm64"), Some(&LINUX_ARM64));
         assert_eq!(pick("windows", "amd64"), Some(&WINDOWS_X64)); assert_eq!(pick("macos", "aarch64"), Some(&MAC_ARM64)); assert_eq!(pick("darwin", "arm64"), Some(&MAC_ARM64)); assert_eq!(pick("darwin", "x86_64"), Some(&MAC_X64));
-        assert_eq!(pick("windows", "aarch64"), None); assert_eq!(pick("freebsd", "x86_64"), None);
+        assert_eq!(pick("windows", "aarch64"), Some(&WINDOWS_ARM64)); assert_eq!(pick("freebsd", "x86_64"), None);
         assert!(MAC_ARM64.gui.is_empty() && MAC_X64.gui.is_empty() && !LINUX_X64.gui.is_empty());
         let bad = Pin { sha256: "xyz", ..LINUX_X64 }; assert!(check_pin(&bad).is_err());
-        let bad = Pin { asset: "../x-0.64.0.tar.gz", ..LINUX_X64 }; assert!(check_pin(&bad).is_err());
+        let bad = Pin { asset: "../x-0.67.0.tar.gz", ..LINUX_X64 }; assert!(check_pin(&bad).is_err());
     }
     #[test]
     fn download_base() {
-        assert_eq!(base_url(None), "https://github.com/tangency-labs/solidcraft/releases/download/v0.64.0/");
+        assert_eq!(base_url(None), "https://github.com/tangency-labs/solidcraft/releases/download/v0.67.0/");
         assert_eq!(base_url(Some("http://127.0.0.1:9/feed/")), "http://127.0.0.1:9/feed/");
         assert_eq!(base_url(Some("file:///etc")), base_url(None), "only http(s) feeds");
     }
     #[test]
     fn versions_newest_first() {
-        assert_eq!(newest_first(vec!["0.9.0".into(), "0.64.0".into(), "old".into(), "0.50.0".into()]), vec!["0.64.0", "0.50.0", "0.9.0", "old"]);
-        assert!(version_older("0.50.0", "0.64.0") && version_older("0.56.0", "0.64.0") && !version_older("0.64.0", "0.64.0") && !version_older("0.65.0", "0.64.0"));
+        assert_eq!(newest_first(vec!["0.9.0".into(), "0.67.0".into(), "old".into(), "0.50.0".into()]), vec!["0.67.0", "0.50.0", "0.9.0", "old"]);
+        assert!(version_older("0.50.0", "0.67.0") && version_older("0.56.0", "0.67.0") && !version_older("0.67.0", "0.67.0") && !version_older("0.68.0", "0.67.0"));
     }
     #[test]
     fn found_in_order() {
@@ -400,14 +407,14 @@ mod tests {
         assert!(r.found() && r.to_json()["installed"] == true);
         // a managed install wins, the newest of them, and says its version
         touch(&parent.join("0.9.0/bin/solidcraft")); touch(&parent.join("0.9.0/bin/solidcraft-cli"));
-        touch(&parent.join("0.64.0/bin/solidcraft")); touch(&parent.join("0.64.0/bin/solidcraft-cli"));
+        touch(&parent.join("0.67.0/bin/solidcraft")); touch(&parent.join("0.67.0/bin/solidcraft-cli"));
         std::fs::create_dir_all(parent.join(".partial")).unwrap();
         let r = find_in(None, &parent, &[sys.clone()], false);
-        assert_eq!((r.source, r.version.as_str(), r.gui.clone()), ("managed", "0.64.0", Some(parent.join("0.64.0/bin/solidcraft"))));
+        assert_eq!((r.source, r.version.as_str(), r.gui.clone()), ("managed", "0.67.0", Some(parent.join("0.67.0/bin/solidcraft"))));
         // the override first; with only the CLI there, the window program comes from the next place that has one
         touch(&over.join("solidcraft-cli"));
         let r = find_in(Some(&over), &parent, &[sys.clone()], false);
-        assert_eq!((r.source, r.cli.clone(), r.gui.clone()), ("env", Some(over.join("solidcraft-cli")), Some(parent.join("0.64.0/bin/solidcraft"))));
+        assert_eq!((r.source, r.cli.clone(), r.gui.clone()), ("env", Some(over.join("solidcraft-cli")), Some(parent.join("0.67.0/bin/solidcraft"))));
         // Windows' names
         touch(&d.join("win/solidcraft.exe"));
         assert_eq!(find_in(None, &d.join("none"), &[d.join("win")], true).gui, Some(d.join("win/solidcraft.exe")));
@@ -522,7 +529,7 @@ mod tests {
     #[test]
     fn offers() {
         let o = offer(Some(&LINUX_X64), Path::new("/home/user/.backplane/solidcraft"));
-        assert_eq!(o["available"], true); assert_eq!(o["window"], true); assert!(o["note"].as_str().unwrap().contains("198 MB"));
+        assert_eq!(o["available"], true); assert_eq!(o["window"], true); assert!(o["note"].as_str().unwrap().contains("204 MB"));
         assert_eq!(offer(Some(&MAC_ARM64), Path::new("/x"))["window"], false);
         assert_eq!(offer(None, Path::new("/x"))["available"], false);
     }
