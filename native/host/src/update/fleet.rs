@@ -356,6 +356,24 @@ pub struct DetectedProvider {
     pub page: String,
 }
 
+async fn output_with_etxtbsy_retry(
+    cmd: &mut tokio::process::Command,
+    timeout: Duration,
+) -> Result<std::io::Result<std::process::Output>, tokio::time::error::Elapsed> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut tries = 0u32;
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(rem, cmd.output()).await {
+            Ok(Err(e)) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY) && tries < 40 => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
 async fn probe_cli_version(path: &Path, cli_path: Option<&std::ffi::OsStr>) -> String {
     let mut cmd = proc::tokio_cmd(Kind::Local, path);
     cmd.arg("--version")
@@ -369,7 +387,7 @@ async fn probe_cli_version(path: &Path, cli_path: Option<&std::ffi::OsStr>) -> S
     if let Some(p) = cli_path {
         cmd.env("PATH", p);
     }
-    let Ok(Ok(out)) = tokio::time::timeout(VERSION_TIMEOUT, cmd.output()).await else {
+    let Ok(Ok(out)) = output_with_etxtbsy_retry(&mut cmd, VERSION_TIMEOUT).await else {
         return String::new();
     };
     let text = format!(
@@ -506,7 +524,7 @@ async fn run_provider_update(
                     if let Some(p) = cp {
                         cmd.env("PATH", p);
                     }
-                    match tokio::time::timeout(PROVIDER_TIMEOUT, cmd.output()).await {
+                    match output_with_etxtbsy_retry(&mut cmd, PROVIDER_TIMEOUT).await {
                         Ok(Ok(o)) => Ok(o),
                         Ok(Err(e)) => Err(format!("Could not start {}: {e}", exe)),
                         Err(_) => Err(format!("Timed out after {} s", PROVIDER_TIMEOUT.as_secs())),
