@@ -420,6 +420,52 @@ async fn open_escalation_lane(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str, name:
     lane
 }
 
+#[tokio::test] async fn swarm_peer_turns_stay_private_but_the_room_synthesis_and_real_asks_get_through() {
+    let (hub, bots, rec, _, chat) = uber("peer-quiet").await;
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"Board","root":"/w","at":1}),
+        json!({"$":"ThreadCreated","id":"t-peer","project":"p1","title":"Peer","provider":"claude","model":"","at":1}),
+        json!({"$":"RoomSet","id":"r1","kind":"swarm","name":"Placement","project":"p1","members":"thread:t-peer\nthread:t-other","by":chat,"state":"active","at":2}),
+        json!({"$":"ThreadLaunched","id":"t-peer","by":"t-lead","report":false,"at":2}),
+    ]).await.unwrap();
+    for (state, reply) in [("completed", "Waiting for the candidate routing results"), ("completed", "Exported the final board."), ("failed", "Tool failed")] {
+        turn_said(&hub, "t-peer", state, reply).await;
+        settle(&bots).await;
+    }
+    report(&bots, &chat, "t-peer", "launch", &crate::agents::launch::note("t-peer", "Peer", "completed", "Landed on main.")).await;
+    settle(&bots).await;
+    assert!(shown_lines(&hub, &chat).is_empty() && runs(&hub).is_empty());
+    assert!(bots.owner_records().await.is_empty());
+    let (ok, v) = bots.tool_call("t-peer", "room_post", &json!({"room":"r1","tags":["synthesis"],"text":"Chosen routing passes DRC."})).await;
+    assert!(ok, "{v}");
+    until(&hub, |l| l.iter().any(|e| e["push"]["items"][0]["ref"] == "room:r1")).await;
+    turn_said(&hub, "t-peer", "completed", "Synthesis posted.").await;
+    settle(&bots).await;
+    let lines = shown_lines(&hub, &chat);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("Chosen routing passes DRC."));
+    assert_eq!(rec.notes.lock().unwrap().iter().filter(|n| n.0 == chat && n.2.contains("instant:done")).count(), 1);
+    assert!(!log(&hub).iter().any(|e| e["$"] == "MailPosted" && e["id"].as_str().unwrap_or("").starts_with("triage-end:t-peer:")));
+    hub.commit(&json!({"$":"AskOpened","id":"q-peer","thread":"t-peer","kind":"question","tool":"ask_user","detail":"Which connector?","options":"","at":now_s()})).await.unwrap();
+    settle(&bots).await;
+    assert!(log(&hub).iter().any(|e| e["$"] == "MailPosted" && e["id"] == "triage-ask:q-peer"));
+}
+
+#[tokio::test] async fn delegated_waits_do_not_hide_the_later_deliverable_or_decision() {
+    let (hub, bots, _, _, chat) = uber("wait-quiet").await;
+    for reply in ["Waiting for the candidate routing results", "Standing by for both peers", "Acknowledged the other peer's completion", "I'm awaiting results."] {
+        report(&bots, &chat, "t-worker", "launch", &crate::agents::launch::note("t-worker", "Worker", "completed", reply)).await;
+    }
+    settle(&bots).await;
+    assert!(shown_lines(&hub, &chat).is_empty() && runs(&hub).is_empty());
+    for reply in ["Exported board.step and verified the fit.", "Waiting on you. This needs your approval."] {
+        report(&bots, &chat, "t-worker", "launch", &crate::agents::launch::note("t-worker", "Worker", "completed", reply)).await;
+        settle(&bots).await;
+    }
+    assert_eq!(shown_lines(&hub, &chat).len(), 2);
+    assert!(log(&hub).iter().any(|e| e["push"]["items"][0]["kind"] == "needs_you"));
+}
+
 #[tokio::test] async fn a_launched_thread_finishing_reaches_the_persons_chat_in_under_a_second_without_llm() {
     let (hub, bots, _rec, bub, chat) = uber("done-one").await;
     let text = crate::agents::launch::note("t1794400000-1", "KiCad embed", "completed", "Landed 1a2b3c4 on main: KiCad opens inside the Board tab.\nDetails follow.");

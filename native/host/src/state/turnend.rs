@@ -134,6 +134,9 @@ fn work_ready(st: &State, th: &str) -> bool {
 /// Policy.ready: the thread's work is all done: no request open, no reporting helper it launched still works
 fn ready(st: &State, th: &str) -> bool {
     if !work_ready(st, th) || st.pebble.has_open_ask(th) { return false }
+    helpers_ready(st, th)
+}
+pub(crate) fn helpers_ready(st: &State, th: &str) -> bool {
     lines(&st.get(&format!("launched.{th}"), "")).iter().all(|id| {
         let v = st.get(&format!("launch.{id}"), ""); let reports = v.starts_with('1') && v.chars().count() > 1;
         !(reports && !work_ready(st, id))
@@ -152,7 +155,8 @@ pub fn order_note(notify_settled: &str, prev: &str, seq: u64, now: u64, thread: 
 pub fn policy_end(post: &State, seq: u64, now: u64, thread: &str, state: &str) -> Vec<Value> {
     // a mail run's or a back office's turn is the mailroom's own work: its brief is no message from the person, and its end tells neither a desk nor a phone (Nov 10:
     // "I couldn't dispose of input …" reached the phone). What it leaves undone goes to its bot privately (bots/mail/escalate.rs `run_ended`).
-    if post.runs.contains_key(thread) || post.private_thread(thread) { return vec![] }
+    // A swarm's unit of completion is the room. Peer asks still go through alert_asks.
+    if post.runs.contains_key(thread) || post.private_thread(thread) || post.swarm_of.contains_key(thread) { return vec![] }
     // Triage.managed reads false until mail lands (open work)
     let pid = post.ext.sum.get(thread).map_or("", |s| s.person_id.as_str());
     let mem = parse(&post.get(&format!("alert.{thread}"), "")).settled.to_string();
@@ -360,5 +364,9 @@ mod tests {
         assert_eq!((kind(&st, "completed"), kind(&st, "failed"), kind(&st, "stopped")), ("done".into(), "fail".into(), String::new()), "Everything: every completed or failed end, never a stop");
         let rec = policy_end(&st, 1, 9, "t1", "completed")[0]["value"].as_str().unwrap().to_string();
         assert_eq!(rec, "done\tturn-t1\tm1\t9.1\t", "the settle memory stays where it was");
+        st.apply_line(r#"{"$":"RoomSet","id":"r1","name":"Board","kind":"swarm","members":"thread:t1","at":7}"#);
+        for state in ["completed", "failed"] {
+            assert!(policy_end(&st, 1, 9, "t1", state).is_empty(), "peer turns never alert, even with Everything on");
+        }
     }
 }
