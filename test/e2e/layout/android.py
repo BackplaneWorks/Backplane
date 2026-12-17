@@ -88,10 +88,28 @@ def foreground():
 def launch():
     sh('monkey -p %s -c android.intent.category.LAUNCHER 1' % A.pkg); time.sleep(2.5)
 
+PENDING_LINK = [None, 0.0]
+def clear_pending_link():
+    PENDING_LINK[0], PENDING_LINK[1] = None, 0.0
 def hub_link():
+    # Reuse an unconsumed invitation across pairing retries so transient emulator dialogs (e.g. ANR) never exhaust the hub's open-invitation limit.
+    if PENDING_LINK[0] and time.monotonic() - PENDING_LINK[1] < 300:
+        return PENDING_LINK[0]
     req = urllib.request.Request('http://127.0.0.1:%d/auth/invitations' % A.port, method='POST', headers={'Authorization': 'Bearer ' + FX['token']})
     link = json.loads(urllib.request.urlopen(req, timeout=10).read())['link']
-    return link.replace('127.0.0.1', '10.0.2.2').replace('localhost', '10.0.2.2')
+    url = link.replace('127.0.0.1', '10.0.2.2').replace('localhost', '10.0.2.2')
+    PENDING_LINK[0], PENDING_LINK[1] = url, time.monotonic()
+    return url
+def dismiss_anr(t):
+    """Dismiss Android system ANR dialogs (e.g. 'Pixel Launcher isn't responding') that can appear on slow CI emulators."""
+    for w in reversed(t['windows'] if t else []):
+        if w['pkg'] == A.pkg: continue
+        if not any("isn't responding" in n['text'] for n in w['nodes']): continue
+        btn = next((n for n in w['nodes'] if n['click'] and visible(n) and n['text'] in ('Close app', 'Wait')), None)
+        if btn:
+            tap_node(btn); time.sleep(1.0)
+            return True
+    return False
 def open_link(kind, arg=None):
     u = '%s://%s' % (A.scheme, kind) + ('?url=' + urllib.parse.quote(arg, safe='') if arg else '')
     sh("am start -W -a android.intent.action.VIEW -d '%s' %s" % (u, A.pkg)); time.sleep(1.5)
@@ -572,18 +590,24 @@ def run_combo(size, orient, font):
         sh('cmd window user-rotation lock %d' % (1 if orient == 'landscape' else 0)); time.sleep(1.5)
     if not rot or (rot.group(1) in ('1', '3')) != (orient == 'landscape'): sys.exit('the emulator did not rotate to %s (hierarchy rotation %s): its results would be wrong' % (orient, rot and rot.group(1)))
     findings, seen, paired = [], set(), False
+    clear_pending_link()
     for sc in scen_all:
         t0 = time.time()
         err = home = None
         if sc.get('pre') == 'unpair':
-            open_link('unpair'); time.sleep(0.8); paired = False
+            open_link('unpair'); time.sleep(0.8); paired = False; clear_pending_link()
         else:
             if not paired:
-                open_link('pair', hub_link()); _, t = tree(); n = find(t, r'^Pair$')
-                if n: tap_node(n); time.sleep(4)
+                open_link('pair', hub_link()); _, t = tree()
+                if dismiss_anr(t): _, t = tree()
+                n = find(t, r'^Pair$')
+                if n: tap_node(n); clear_pending_link(); time.sleep(4)
                 else: err = 'no Pair action'
             if not err:
                 home = to_home()
+                if not home:
+                    _, t = tree()
+                    if dismiss_anr(t): home = to_home()
                 paired = bool(home)
                 if not paired: err = 'could not return to home'
         attempt, approach = {}, []

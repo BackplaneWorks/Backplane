@@ -673,19 +673,23 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                 if (pill != null && need == null) StatusPill(pill, dot = !hasLeadingMark)
                                 if (showProjLink && onOpenProject != null) {
                                     if (pill != null && need == null) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)
-                                    Text(
-                                        r.project,
-                                        color = dcs.primary,
-                                        fontFamily = BpUi,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.clickable { onOpenProject() }
+                                    Box(
+                                        Modifier
                                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                            .wrapContentSize(Alignment.CenterStart)
+                                            .clickable { onOpenProject() }
                                             .testTag("home.section.projlink.${r.id}"),
-                                    )
+                                        contentAlignment = Alignment.CenterStart,
+                                    ) {
+                                        Text(
+                                            r.project,
+                                            color = dcs.primary,
+                                            fontFamily = BpUi,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                                 if ((pill != null && need == null || showProjLink) && meta.isNotEmpty()) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)
                                 if (meta.isNotEmpty()) {

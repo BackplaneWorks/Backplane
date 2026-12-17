@@ -19,7 +19,7 @@ printf '#!/bin/sh\nexit 1\n' > "$OUT/bin/backplane-browser"; chmod +x "$OUT/bin/
 python3 - "$OUT" <<'PY'
 import json,sys,time
 R=sys.argv[1]; N=int(time.time())
-ev=[{"$":"ProjectCreated","id":"p1","title":"life","root":R+"/proj","at":N}]+[{"$":"ThreadCreated","id":t,"project":"p1","title":t,"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":N+i} for i,t in enumerate(["t1","t2"])]
+ev=[{"$":"ProjectCreated","id":"p1","title":"life","root":R+"/proj","at":N}]+[{"$":"ThreadCreated","id":t,"project":"p1","title":t,"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":N+i} for i,t in enumerate(["t1","t2","t3","t4"])]
 open(R+"/home/events.jsonl","w").write("".join(json.dumps(e,separators=(",",":"))+"\n" for e in ev))
 PY
 PIDS=""; cleanup() { for p in $PIDS; do kill $p 2>/dev/null || true; done; }; trap cleanup EXIT INT TERM
@@ -34,13 +34,19 @@ n=0; until curl -s -m1 -o /dev/null http://127.0.0.1:$HPORT/hello; do sleep 0.2;
 n=0; until [ -e /tmp/.X11-unix/X${DISP#:} ]; do sleep 0.2; n=$((n+1)); [ $n -gt 50 ] && { echo "FAIL Xvfb did not start"; cat "$OUT/xvfb.log"; exit 1; }; done
 FILEURL="file://$HERE/page/scroll.html"; IDX="http://127.0.0.1:$PPORT/index.html"
 # the script: each `mark` is where this shell looks (the waits after it give it the time)
+# glue.rs keeps BROWSER_KEPT=2 hidden pages across thread switches (3 live pages total), so priming t1..t3 fills the pool and rotating across t4..t1..t2..t3 evicts and drops the oldest page on every cycle.
 cyc() { printf '{"click":"rail:Browser"},{"wait":2500},{"mark":"closed%s"},{"wait":2500},{"click":"rail:Browser"},{"wait":3500},{"cef":{"report":true}},{"mark":"reopened%s"},{"wait":2500},' "$1" "$1"; }
-drop() { printf '{"select":1},{"wait":2500},{"mark":"dropped%s"},{"wait":2500},{"click":"rail:Browser"},{"wait":3000},{"select":0},{"wait":3500},{"cef":{"goto":"%s"}},{"wait":3000},{"cef":{"report":true}},{"mark":"made%s"},{"wait":2500},' "$1" "$IDX" "$1"; }
+drop() { printf '{"mark":"dropped%s"},{"wait":1500},{"select":0},{"wait":3500},{"cef":{"goto":"%s"}},{"wait":3000},{"cef":{"report":true}},{"mark":"made%s"},{"wait":2500},{"select":1},{"wait":2500},{"select":2},{"wait":2500},{"select":3},{"wait":2500},' "$1" "$IDX" "$1"; }
 { printf '[{"select":0},{"wait":1500},{"click":"rail:Browser"},{"wait":3500},'
   [ -n "${E2E_NO_NET:-}" ] || printf '{"cef":{"goto":"%s"}},{"wait":8000},{"cef":{"report":true}},{"mark":"https"},{"wait":1500},' "$HTTPS"
   printf '{"cef":{"goto":"%s"}},{"wait":3500},{"cef":{"report":true}},{"mark":"file"},{"wait":9000},' "$FILEURL"
   printf '{"cef":{"goto":"%s"}},{"wait":3500},{"cef":{"report":true}},{"mark":"nav"},{"cef":{"back":true}},{"wait":3000},{"cef":{"report":true}},{"mark":"back"},{"wait":2500},' "$IDX"
-  cyc 1; cyc 2; cyc 3; drop 1; drop 2; drop 3
+  cyc 1; cyc 2; cyc 3
+  # fill the 3-page pool (t1 kept, t2 kept, t3 active), baseline its helper count, then open t4 to evict t1 before the drop cycles
+  printf '{"select":1},{"wait":2000},{"click":"rail:Browser"},{"wait":3000},{"cef":{"goto":"%s"}},{"wait":1500},' "$IDX"
+  printf '{"select":2},{"wait":2000},{"click":"rail:Browser"},{"wait":3000},{"cef":{"goto":"%s"}},{"wait":1500},{"mark":"pooled"},{"wait":2000},' "$IDX"
+  printf '{"select":3},{"wait":2000},{"click":"rail:Browser"},{"wait":3000},{"cef":{"goto":"%s"}},{"wait":2000},' "$IDX"
+  drop 1; drop 2; drop 3
   printf '{"mark":"end"},{"wait":2500}]'; } > "$OUT/script.json"
 DISPLAY=$DISP BACKPLANE_CEF=$RT LD_LIBRARY_PATH=$RT BACKPLANE_CEF_CDP_PORT=$CDP BACKPLANE_CEF_NO_GPU=1 BACKPLANE_CEF_PROFILE=$OUT/profile LP_NUM_THREADS=2 \
   BACKPLANE_GPUI_ASSETS=$ASSETS HOME=$OUT/fh XDG_CACHE_HOME=$OUT/fh/.cache env ${ICD:+VK_ICD_FILENAMES=$ICD} "$CLIENT" --url http://127.0.0.1:$HPORT --token-file "$OUT/home/token" --script "$OUT/script.json" --exit-after 240 > "$OUT/client.log" 2>&1 & CP=$!
@@ -96,10 +102,12 @@ for c in 1 2 3; do
   waitmark reopened$c 200 || { echo "FAIL no reopened$c mark"; break; }; sleep 1; seen; N=$(count); R=$(report)
   check "close and reopen $c: the page is back ($(field "$R" url)), helpers $N (open: $N0)" "$([ "$N" -le "$N0" ] && [ "$(field "$R" non_white_samples)" -gt 0 ] 2>/dev/null && echo 1 || echo 0)" "$(helpers | tr '\n' ' ')"
 done
+waitmark pooled 200 || echo "FAIL no pooled mark"
+sleep 1; seen; NP=$(count); RP=$(renderers); echo "helpers with full pool (3 threads): $NP ($RP renderers)"
 for c in 1 2 3; do
   waitmark dropped$c 200 || { echo "FAIL no dropped$c mark"; break; }; sleep 1; seen; ND=$(renderers)
   waitmark made$c 200 || { echo "FAIL no made$c mark"; break; }; sleep 1; seen; N=$(count); RN=$(renderers); R=$(report)
-  check "page dropped and made again $c: renderers $RN (open: $R0, dropped: $ND), helpers $N, page $(field "$R" url)" "$([ "$RN" -le "$R0" ] && [ "$N" -le "$N0" ] && case "$(field "$R" url)" in *index.html) echo 1;; *) echo 0;; esac)" "$(helpers | tr '\n' ' ')"
+  check "page evicted and made again $c: renderers $RN (pool: $RP, dropped: $ND), helpers $N (pool: $NP), page $(field "$R" url)" "$([ "$RN" -le "$RP" ] && [ "$N" -le "$NP" ] && case "$(field "$R" url)" in *index.html) echo 1;; *) echo 0;; esac)" "$(helpers | tr '\n' ' ')"
 done
 waitmark end 200 || echo "FAIL no end mark"
 seen; sort -u "$ALL" | awk '{print $1}' | sort -u > "$OUT/helper-pids.txt"
