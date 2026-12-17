@@ -11,13 +11,15 @@ use serde_json::{json, Value};
 type Pt = [f32; 2];
 const TOOLS: [&str; 7] = ["Arrow", "Pen", "Ellipse", "Box", "Polygon", "Pin", "Pan"];
 const INTENTS: [&str; 5] = ["Issue", "Keepout", "Placement", "Pour", "Corridor"];
-const COLORS: [u32; 4] = [0xff636b, 0xffce54, 0x48e6c4, 0x78baff];
+const COLORS: [u32; 5] = [0xff636b, 0xffce54, 0x48e6c4, 0x78baff, 0xce96ff];
 #[derive(Clone, serde::Serialize)]
 struct Mark {
     tool: &'static str,
     intent: &'static str,
     color: u32,
     points: Vec<Pt>,
+    #[serde(skip)]
+    label: Option<Entity<Composer>>,
 }
 #[derive(Default)]
 pub struct State {
@@ -33,6 +35,8 @@ pub struct State {
     input: Option<Entity<Composer>>,
     sending: bool,
     preview: bool,
+    inspecting: bool,
+    hits: Vec<String>,
     camera_style: Option<(Masks, bool)>,
     down: bool,
     error: String,
@@ -41,21 +45,59 @@ impl State {
     pub fn matches(&self, key: &str) -> bool {
         self.key == key
     }
+    pub fn shortcut(&mut self, e: &KeyDownEvent) -> bool {
+        if !self.open
+            || self.sending
+            || self.down
+            || e.keystroke.modifiers.control
+            || e.keystroke.modifiers.platform
+        {
+            return false;
+        }
+        match e.keystroke.key.as_str() {
+            "escape" => {
+                if self.draft.take().is_none() {
+                    self.open = false
+                }
+            }
+            "enter"
+                if self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|m| m.tool == "Polygon" && m.points.len() >= 3) =>
+            {
+                self.finish()
+            }
+            k if self.draft.is_none() => {
+                if let Ok(i @ 1..=7) = k.parse::<usize>() {
+                    self.tool = i - 1
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
     fn finish(&mut self) {
         if let Some(m) = self.draft.take() {
             self.undo.push(self.marks.clone());
             self.redo.clear();
+            self.preview = false;
+            self.hits.clear();
             self.marks.push(m)
         }
     }
-    pub fn paint(&self, window: &mut Window, v: View, b: Bounds<Pixels>) {
+    pub fn paint(&self, window: &mut Window, v: View, b: Bounds<Pixels>, cx: &mut App) {
         if !self.open {
             return;
         }
         let (w, h) = (b.size.width.into(), b.size.height.into());
         let at = |[x, y]: Pt| b.origin + point(px(x), px(y));
         let line = |window: &mut Window, p: &[Pt], color: u32, width: f32, closed: bool| {
-            let mut path = if width == 0. {
+            let mut path = if width < 0. {
+                PathBuilder::stroke(px(-width)).dash_array(&[px(10.), px(5.)])
+            } else if width == 0. {
                 PathBuilder::fill()
             } else {
                 PathBuilder::stroke(px(width))
@@ -93,39 +135,57 @@ impl State {
             let [u, z] = *p.last().unwrap();
             let ink = (m.color << 8) | 255;
             let closed = matches!(m.tool, "Box" | "Ellipse" | "Polygon");
+            if let Some(field) = &m.label {
+                let text = field.read(cx).content.chars().take(18).collect::<String>();
+                if !text.is_empty() {
+                    let width = text.chars().count() as f32 * 8. + 12.;
+                    let left = if x + width + 20. < w {
+                        x + 18.
+                    } else {
+                        x - width - 18.
+                    };
+                    line(
+                        window,
+                        &[
+                            [left, y - 10.],
+                            [left + width, y - 10.],
+                            [left + width, y + 10.],
+                            [left, y + 10.],
+                        ],
+                        0x101722f0,
+                        0.,
+                        true,
+                    );
+                    let center = at([left + width / 2., y]);
+                    super::mgmt_plan_canvas::paint_shaped_text(
+                        window,
+                        cx,
+                        &text,
+                        12.,
+                        rgb(m.color).into(),
+                        center.x.into(),
+                        center.y.into(),
+                        true,
+                    );
+                }
+            }
             match m.tool {
                 "Pin" => {
                     n += 1;
                     let disk = circle(x, y, 13., 13.);
                     line(window, &disk, ink, 0., true);
                     line(window, &disk, 0x101722ff, 2., true);
-                    let digits = n.to_string();
-                    for (i, d) in digits.bytes().enumerate() {
-                        let x = x + (i as f32 - (digits.len() - 1) as f32 / 2.) * 9.;
-                        let bits = [63, 6, 91, 79, 102, 109, 125, 7, 127, 111][(d - b'0') as usize];
-                        let q = [
-                            [-3., -6.],
-                            [3., -6.],
-                            [3., 0.],
-                            [3., 6.],
-                            [-3., 6.],
-                            [-3., 0.],
-                        ];
-                        for (j, (a, b)) in [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0), (5, 2)]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            if bits & (1 << j) != 0 {
-                                line(
-                                    window,
-                                    &[q[a], q[b]].map(|[a, b]| [x + a, y + b]),
-                                    0x101722ff,
-                                    2.,
-                                    false,
-                                )
-                            }
-                        }
-                    }
+                    let center = at([x, y]);
+                    super::mgmt_plan_canvas::paint_shaped_text(
+                        window,
+                        cx,
+                        &n.to_string(),
+                        15.,
+                        rgb(0x101722).into(),
+                        center.x.into(),
+                        center.y.into(),
+                        true,
+                    );
                     continue;
                 }
                 "Box" => p = vec![[x, y], [u, y], [u, z], [x, z]],
@@ -140,13 +200,27 @@ impl State {
                 _ => {}
             }
             if closed && p.len() >= 3 {
-                line(window, &p, (m.color << 8) | 36, 0., true)
+                line(
+                    window,
+                    &p,
+                    (m.color << 8) | if m.intent == "Issue" { 12 } else { 31 },
+                    0.,
+                    true,
+                )
             }
             if p.len() == 1 {
                 line(window, &circle(x, y, 3., 3.), ink, 0., true)
             } else {
-                line(window, &p, 0x101722ff, 6., closed);
-                line(window, &p, ink, 3., closed)
+                if m.intent == "Corridor" {
+                    line(window, &p, (m.color << 8) | 72, 18., closed)
+                }
+                let sign = if closed && matches!(m.intent, "Placement" | "Keepout") {
+                    -1.
+                } else {
+                    1.
+                };
+                line(window, &p, 0x101722ff, 5. * sign, closed);
+                line(window, &p, ink, 2.6 * sign, closed)
             }
         }
     }
@@ -174,6 +248,7 @@ pub fn pointer(pv: &mut PlotView, pos: Point<Pixels>, step: u8) -> bool {
             intent: INTENTS[s.intent],
             color: COLORS[s.color],
             points: vec![],
+            label: None,
         });
         m.points.push(p);
     }
@@ -200,7 +275,7 @@ pub fn pointer(pv: &mut PlotView, pos: Point<Pixels>, step: u8) -> bool {
     }
     true
 }
-fn send(app: &mut Backplane, slot: usize, cx: &mut Context<Backplane>) {
+fn send(app: &mut Backplane, slot: usize, preview: bool, cx: &mut Context<Backplane>) {
     if app.screens.plots.mounted().any(|p| p.markup.sending) {
         return;
     }
@@ -222,9 +297,21 @@ fn send(app: &mut Backplane, slot: usize, cx: &mut Context<Backplane>) {
     let Some((masks, light)) = s.camera_style else {
         return;
     };
-    let p = json!({"thread":thread,"key":s.key,"note":input.read(cx).content.to_string(),"marks":s.marks,
+    let labels = s
+        .marks
+        .iter()
+        .map(|m| {
+            m.label
+                .as_ref()
+                .map(|l| l.read(cx).content.to_string())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>();
+    let p = json!({"preview":preview,"labels":labels,"thread":thread,"key":s.key,"note":input.read(cx).content.to_string(),"marks":s.marks,
  "center":[v.cx/1000.,v.cy/1000.],"scale":v.scale*1000.,"size":[f32::from(b.size.width),f32::from(b.size.height)],
  "off":masks.off,"dim":masks.dim,"lift":masks.lift,"light":light});
+    s.error.clear();
+    s.inspecting = preview;
     s.sending = app
         .tx
         .try_send(Command::Rpc("kicad.redline".into(), Secret(p), "kicad"))
@@ -237,7 +324,16 @@ fn send(app: &mut Backplane, slot: usize, cx: &mut Context<Backplane>) {
 pub fn reply(app: &mut Backplane, r: Value, cx: &mut Context<Backplane>) {
     for pv in app.screens.plots.mounted() {
         if pv.markup.sending {
-            if r["ok"] == true {
+            if pv.markup.inspecting && r["ok"] == true {
+                pv.markup.hits = r["result"]["summaries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|h| h.as_str().unwrap_or("").to_string())
+                    .collect();
+                pv.markup.sending = false;
+                pv.markup.inspecting = false;
+            } else if r["ok"] == true {
                 pv.markup = State::default()
             } else {
                 pv.markup.sending = false;
@@ -246,6 +342,32 @@ pub fn reply(app: &mut Backplane, r: Value, cx: &mut Context<Backplane>) {
         }
     }
     cx.notify()
+}
+fn note_input(slot: usize, cx: &mut Context<Backplane>) -> Entity<Composer> {
+    let input = cx.new(|cx| {
+        let mut c = Composer::with_context(cx, "AskInput");
+        c.set_placeholder("Describe the change…");
+        c
+    });
+    cx.subscribe(&input, move |app, _, event: &ComposerEvent, cx| {
+        if matches!(event, ComposerEvent::Submit) {
+            send(app, slot, false, cx)
+        }
+    })
+    .detach();
+    input
+}
+pub fn open_saved(pv: &mut PlotView, key: &str, cx: &mut Context<Backplane>) {
+    if !pv.markup.matches(key) {
+        pv.markup = State {
+            key: key.into(),
+            ..Default::default()
+        };
+    }
+    pv.card = None;
+    pv.picked = None;
+    pv.markup.open = true;
+    pv.markup.input.get_or_insert_with(|| note_input(0, cx));
 }
 pub fn toolbar(
     cx: &mut Context<Backplane>,
@@ -264,6 +386,17 @@ pub fn toolbar(
         }
     }
     s.camera_style = Some((masks, light));
+    if s.preview {
+        for m in &mut s.marks {
+            m.label.get_or_insert_with(|| {
+                cx.new(|cx| {
+                    let mut field = Composer::with_context(cx, "AskInput");
+                    field.set_placeholder("Label");
+                    field
+                })
+            });
+        }
+    }
     let mut row = div()
         .flex()
         .items_center()
@@ -279,8 +412,28 @@ pub fn toolbar(
                active: bool,
                enabled: bool| {
         let enabled = enabled && !s.sending;
+        let icon = match id {
+            0 => "↗",
+            1 => "✎",
+            2 => "○",
+            3 => "□",
+            4 => "⬠",
+            5 => "①",
+            6 => "✥",
+            12 => "↶",
+            13 => "↷",
+            _ => name,
+        };
+        let key = if id <= 6 {
+            (id + 1).to_string()
+        } else if id == 15 {
+            "Enter".into()
+        } else {
+            String::new()
+        };
         div()
-            .id(("markup", slot * 100 + id))
+            .id(("markup", slot * 1000 + id))
+            .tooltip(crate::keys::tip(&trs(name), &key, light))
             .flex_none()
             .px_2()
             .py_1()
@@ -292,17 +445,24 @@ pub fn toolbar(
             } else {
                 c(if active { "accent" } else { "text" })
             })
-            .child(trs(name))
+            .when(id <= 6 || matches!(id, 12 | 13), |d| {
+                d.text_size(px(16.)).w(px(32.)).flex().justify_center()
+            })
+            .child(trs(icon))
             .when(!enabled, |d| d.opacity(0.45))
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .hover(|d| d.border_color(c("accent")))
                     .on_click(cx.listener(move |app, _, window, cx| {
                         if id == 17 {
-                            return send(app, slot, cx);
+                            return send(app, slot, false, cx);
                         }
                         let pv = app.screens.pv(slot);
                         let s = &mut pv.markup;
+                        if matches!(id, 12..=14) {
+                            s.preview = false;
+                            s.hits.clear();
+                        }
                         match id {
                             0..=6 => s.tool = id,
                             10 => {
@@ -310,25 +470,15 @@ pub fn toolbar(
                                 pv.card = None;
                                 pv.picked = None;
                                 if s.open && s.input.is_none() {
-                                    let input = cx.new(|cx| {
-                                        let mut c = Composer::with_context(cx, "AskInput");
-                                        c.set_placeholder("Describe the change…");
-                                        c
-                                    });
-                                    cx.subscribe(
-                                        &input,
-                                        move |app, _, event: &ComposerEvent, cx| {
-                                            if matches!(event, ComposerEvent::Submit) {
-                                                send(app, slot, cx)
-                                            }
-                                        },
-                                    )
-                                    .detach();
+                                    let input = note_input(slot, cx);
                                     window.focus(&input.focus_handle(cx));
                                     s.input = Some(input);
                                 }
                             }
-                            11 => s.intent = (s.intent + 1) % INTENTS.len(),
+                            11 => {
+                                s.intent = (s.intent + 1) % INTENTS.len();
+                                s.color = s.intent
+                            }
                             12 => {
                                 if let Some(m) = &mut s.draft {
                                     m.points.pop();
@@ -350,7 +500,21 @@ pub fn toolbar(
                                 s.redo.clear()
                             }
                             15 => s.finish(),
-                            16 => s.preview = !s.preview,
+                            16 => {
+                                s.preview = !s.preview;
+                                if s.preview {
+                                    send(app, slot, true, cx);
+                                    return;
+                                }
+                            }
+                            100..=198 if id - 100 < s.marks.len() => {
+                                s.undo.push(s.marks.clone());
+                                s.marks.remove(id - 100);
+                                s.redo.clear();
+                                if id - 100 < s.hits.len() {
+                                    s.hits.remove(id - 100);
+                                }
+                            }
                             20..=23 => s.color = id - 20,
                             _ => {}
                         }
@@ -416,7 +580,7 @@ pub fn toolbar(
             .py_1()
             .bg(c("bg"));
         let mut number = 0;
-        for m in &s.marks {
+        for (index, m) in s.marks.iter().enumerate() {
             let label = if m.tool == "Pin" {
                 number += 1;
                 format!("{} {number}", trs(m.tool))
@@ -445,7 +609,31 @@ pub fn toolbar(
                             .text_color(rgb(m.color))
                             .child(format!("{label} · {}", trs(m.intent))),
                     )
-                    .child(format!("{pts}{more} mm")),
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(85.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(
+                                s.hits
+                                    .get(index)
+                                    .filter(|h| !h.is_empty())
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("{pts}{more} mm")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .min_h(px(24.))
+                            .px_1()
+                            .bg(c("panel"))
+                            .children(m.label.clone()),
+                    )
+                    .child(btn(cx, "Delete", 100 + index, false, true)),
             );
         }
         Some(rows)
@@ -486,7 +674,9 @@ pub fn toolbar(
                 )
                 .child(btn(
                     cx,
-                    if s.sending {
+                    if s.sending && s.inspecting {
+                        "Checking…"
+                    } else if s.sending {
                         "Sending…"
                     } else {
                         "Send to thread"

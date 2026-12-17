@@ -1,5 +1,11 @@
 type Point = [number, number];
-type Mark = { tool: string; color: number; intent: string; points: Point[] };
+type Mark = {
+  label?: string;
+  tool: string;
+  color: number;
+  intent: string;
+  points: Point[];
+};
 type Camera = {
   center: Point;
   scale: number;
@@ -11,7 +17,12 @@ type Camera = {
   lift: number;
 };
 export type PostMarkup = (
-  payload: Camera & { marks: Mark[]; note: string },
+  payload: Camera & {
+    marks: Mark[];
+    note: string;
+    preview?: boolean;
+    labels?: string[];
+  },
 ) => Promise<unknown>;
 
 export function world(c: Camera, [x, y]: Point): Point {
@@ -27,6 +38,25 @@ export function project(c: Camera, [x, y]: Point): Point {
   ];
 }
 
+const palette = {
+  Issue: 0xff636b,
+  Keepout: 0xffce54,
+  Placement: 0x48e6c4,
+  Pour: 0x78baff,
+  Corridor: 0xce96ff,
+};
+const tools = ["Pen", "Arrow", "Ellipse", "Box", "Polygon", "Pin", "Pan"];
+const icons: Record<string, string> = {
+  Pen: "✎",
+  Arrow: "↗",
+  Ellipse: "◯",
+  Box: "□",
+  Polygon: "⬠",
+  Pin: "①",
+  Pan: "✥",
+  Undo: "↶",
+  Redo: "↷",
+};
 export class Redline {
   private bar = document.createElement("div");
   private note = document.createElement("input");
@@ -42,6 +72,8 @@ export class Redline {
   private busy = false;
   private preview = false;
   private error = "";
+  private hits: string[] = [];
+  private revision = 0;
   constructor(
     private canvas: HTMLCanvasElement,
     private camera: () => Camera,
@@ -61,12 +93,42 @@ export class Redline {
         this.refresh();
       }
     });
+    this.canvas.tabIndex = 0;
+    this.canvas.addEventListener("keydown", this.keys);
     this.refresh();
   }
+  private keys = (e: KeyboardEvent) => {
+    if (!this.open || this.busy) return;
+    const i = Number(e.key) - 1;
+    if (tools[i] && !this.pending) {
+      this.tool = tools[i];
+      this.refresh();
+    } else if (
+      e.key === "Enter" &&
+      this.pending?.tool === "Polygon" &&
+      this.pending.points.length >= 3
+    )
+      this.commit();
+    else if (e.key === "Escape") {
+      if (this.pending) this.pending = undefined;
+      else this.open = false;
+      this.refresh();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z")
+      this.bar
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="' + (e.shiftKey ? "Redo" : "Undo") + '"]',
+        )
+        ?.click();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
   get drawing() {
     return this.open;
   }
   reset() {
+    this.revision++;
+    this.hits = [];
     this.marks = [];
     this.past = [];
     this.future = [];
@@ -79,6 +141,8 @@ export class Redline {
     this.refresh();
   }
   destroy() {
+    this.revision++;
+    this.canvas.removeEventListener("keydown", this.keys);
     this.bar.remove();
     this.canvas.parentElement?.classList.remove("bp-mark-active");
   }
@@ -87,7 +151,35 @@ export class Redline {
     this.marks = next;
     this.future = [];
     this.pending = undefined;
+    this.inspect();
     this.refresh();
+  }
+  private inspect() {
+    const rev = ++this.revision;
+    this.hits = [];
+    this.error = "";
+    if (!this.preview || !this.marks.length) return;
+    void this.post({
+      ...this.camera(),
+      marks: this.marks,
+      note: "",
+      preview: true,
+    })
+      .then((result) => {
+        if (rev !== this.revision) return;
+        this.hits = (result as { summaries?: string[] })?.summaries ?? [];
+        this.bar
+          .querySelectorAll(".bp-hit")
+          .forEach(
+            (node, i) => (node.textContent = this.hits[i] || "No named item"),
+          );
+      })
+      .catch((e) => {
+        if (rev === this.revision) {
+          this.error = String(e);
+          this.refresh();
+        }
+      });
   }
   private commit() {
     if (this.pending) this.change([...this.marks, this.pending]);
@@ -99,7 +191,12 @@ export class Redline {
     this.error = "";
     this.refresh();
     try {
-      await this.post({ ...c, marks: this.marks, note: this.note.value });
+      await this.post({
+        ...c,
+        marks: this.marks,
+        labels: this.marks.map((m) => m.label ?? ""),
+        note: this.note.value,
+      });
       if (this.camera().key === c.key) this.reset();
     } catch (e) {
       this.error = e instanceof Error ? e.message : String(e);
@@ -124,7 +221,16 @@ export class Redline {
     ) => {
       const el = document.createElement("button");
       el.type = "button";
-      el.textContent = label;
+      el.textContent = icons[label] ?? label;
+      if (icons[label]) {
+        el.setAttribute("aria-label", label);
+        el.className = "bp-mark-tool";
+        el.title =
+          label +
+          (tools.includes(label)
+            ? "  [" + (tools.indexOf(label) + 1) + "]"
+            : "");
+      }
       el.onclick = act;
       el.disabled = disabled || this.busy;
       if (selected) el.setAttribute("aria-pressed", "true");
@@ -139,24 +245,21 @@ export class Redline {
       return;
     }
     const poly = this.pending?.tool === "Polygon";
-    for (const tool of [
-      "Pen",
-      "Arrow",
-      "Ellipse",
-      "Box",
-      "Polygon",
-      "Pin",
-      "Pan",
-    ])
+    for (const tool of tools)
       button(
         tool,
         () => {
           this.tool = tool;
           this.refresh();
+          this.canvas.focus();
         },
         tool === this.tool,
         poly,
       );
+    const history = document.createElement("div");
+    history.className = "bp-mark-group";
+    const styles = document.createElement("div");
+    styles.className = "bp-mark-group";
     if (poly)
       button(
         "Finish polygon",
@@ -171,8 +274,11 @@ export class Redline {
     select.disabled = this.busy || poly;
     select.onchange = () => {
       this.intent = select.value;
+      this.color = palette[this.intent as keyof typeof palette];
+      this.refresh();
     };
-    b.append(select);
+    select.style.borderColor = "#" + this.color.toString(16);
+    styles.append(select);
     for (const [label, color] of Object.entries({
       Coral: 0xff636b,
       Gold: 0xffce54,
@@ -189,44 +295,57 @@ export class Redline {
         poly,
       );
       el.setAttribute("aria-label", label);
-      el.title = label;
+      el.className = "bp-ink";
+      styles.append(el);
+      el.title = label + " · override stroke color";
       el.style.setProperty("--ink", "#" + color.toString(16));
     }
-    button(
-      "Undo",
-      () => {
-        if (this.pending) {
-          if (this.pending.points.pop() && !this.pending.points.length)
-            this.pending = undefined;
-        } else {
-          this.future.push(this.marks);
-          this.marks = this.past.pop()!;
-        }
-        this.refresh();
-      },
-      false,
-      !this.pending && !this.past.length,
+    history.append(
+      button(
+        "Undo",
+        () => {
+          if (this.pending) {
+            if (this.pending.points.pop() && !this.pending.points.length)
+              this.pending = undefined;
+          } else {
+            this.future.push(this.marks);
+            this.marks = this.past.pop()!;
+            this.inspect();
+          }
+          this.refresh();
+        },
+        false,
+        !this.pending && !this.past.length,
+      ),
     );
-    button(
-      "Redo",
-      () => {
-        this.past.push(this.marks);
-        this.marks = this.future.pop()!;
-        this.refresh();
-      },
-      false,
-      !!this.pending || !this.future.length,
+    history.append(
+      button(
+        "Redo",
+        () => {
+          this.past.push(this.marks);
+          this.marks = this.future.pop()!;
+          this.inspect();
+          this.refresh();
+        },
+        false,
+        !!this.pending || !this.future.length,
+      ),
     );
-    button(
-      "Clear",
-      () => this.change([]),
-      false,
-      !this.marks.length && !this.pending,
+    history.append(
+      button(
+        "Clear",
+        () => this.change([]),
+        false,
+        !this.marks.length && !this.pending,
+      ),
     );
-    button("×", () => {
+    const close = button("Close", () => {
       this.open = false;
       this.refresh();
-    }).title = "Hide markup";
+    });
+    close.title = "Hide markup · Esc";
+    history.append(close);
+    b.append(styles, history);
     const row = document.createElement("div");
     row.className = "bp-mark-row";
     const message = document.createElement("span");
@@ -243,6 +362,7 @@ export class Redline {
           message.textContent,
           () => {
             this.preview = !this.preview;
+            this.inspect();
             this.refresh();
           },
           this.preview,
@@ -269,7 +389,7 @@ export class Redline {
         (c.lift === 255 ? "Visible layers" : "Layer " + c.lift) +
         " · PNG + geometry with part and net hits";
       let pin = 0;
-      for (const mark of this.marks) {
+      for (const [i, mark] of this.marks.entries()) {
         const line = document.createElement("div");
         const tag = document.createElement("b");
         tag.style.color = "#" + mark.color.toString(16);
@@ -291,6 +411,32 @@ export class Redline {
               : "") +
             " mm",
         );
+        const hit = document.createElement("span");
+        hit.className = "bp-hit";
+        hit.textContent = this.hits[i] ?? "Finding hits…";
+        const edit = document.createElement("input");
+        edit.maxLength = 45;
+        edit.placeholder = "Label";
+        edit.setAttribute("aria-label", "Label " + (i + 1));
+        edit.value = mark.label ?? "";
+        edit.oninput = () => {
+          this.marks = this.marks.map((v, j) =>
+            j === i ? { ...v, label: edit.value } : v,
+          );
+          this.repaint();
+        };
+        line.title = coords + " mm";
+        line.className = "bp-mark-line";
+        const name = document.createElement("span");
+        name.append(tag, mark.tool + " · " + mark.intent);
+        line.replaceChildren(
+          name,
+          hit,
+          edit,
+          button("Delete", () =>
+            this.change(this.marks.filter((_, j) => j !== i)),
+          ),
+        );
         preview.append(line);
       }
       b.append(preview);
@@ -304,6 +450,7 @@ export class Redline {
     if (e.type === "pointerdown") {
       if (e.button !== 0) return false;
       if (this.busy || this.pointer !== undefined) return true;
+      this.canvas.focus();
       this.canvas.setPointerCapture(e.pointerId);
       this.pointer = e.pointerId;
       this.pending ??= {
@@ -349,6 +496,19 @@ export class Redline {
       const [x, y] = points[0],
         [u, v] = points.at(-1)!;
       const ink = "#" + mark.color.toString(16);
+      ctx.setLineDash([]);
+      if (mark.label) {
+        ctx.font = "bold 12px system-ui";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        const t = mark.label.slice(0, 18);
+        const width = ctx.measureText(t).width + 12;
+        const left = x + 18 + width < c.size[0] ? x + 18 : x - width - 18;
+        ctx.fillStyle = "#101722";
+        ctx.fillRect(left, y - 10, width, 20);
+        ctx.fillStyle = ink;
+        ctx.fillText(t, left + 6, y);
+      }
       ctx.beginPath();
       if (mark.tool === "Pin") {
         ctx.arc(x, y, 13, 0, 2 * Math.PI);
@@ -388,14 +548,22 @@ export class Redline {
         }
       }
       if (["Polygon", "Box", "Ellipse"].includes(mark.tool)) {
-        ctx.fillStyle = ink + "24";
+        ctx.fillStyle = ink + (mark.intent === "Issue" ? "0c" : "1f");
+        if (["Placement", "Keepout"].includes(mark.intent))
+          ctx.setLineDash([10, 5]);
         ctx.fill("evenodd");
       }
       ctx.strokeStyle = "#101722";
-      ctx.lineWidth = 6;
+      if (mark.intent === "Corridor") {
+        ctx.strokeStyle = ink + "48";
+        ctx.lineWidth = 18;
+        ctx.stroke();
+        ctx.strokeStyle = "#101722";
+      }
+      ctx.lineWidth = 5;
       ctx.stroke();
       ctx.strokeStyle = ink;
-      ctx.lineWidth = 3;
+      ctx.lineWidth = 2.6;
       ctx.stroke();
       if (mark === this.pending && mark.tool === "Polygon")
         for (const p of points) {

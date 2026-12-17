@@ -1139,7 +1139,7 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
     let (w, h) = pv.bounds.map_or((480., 600.), |b| (f32::from(b.size.width), f32::from(b.size.height)));
     let view = super::plotview::ensure_view(pv, frame, w, h);
     // the probe the hub keeps for this board, lit on this source too (after a page switch, a reopening, a new frame)
-    super::plotview::probe_sync(cx, slot, pv, &frame.key, viewer["probe"].as_str().unwrap_or(""));
+    if !pv.markup.open {super::plotview::probe_sync(cx, slot, pv, &frame.key, viewer["probe"].as_str().unwrap_or(""));}
     let mut col = div().size_full().flex().flex_col();
     // the page's bar first (Boards, Layers, Fit, a schematic's Sheets, then the pane's controls at its end), what the page notes under it
     // (the design history bar is under the canvas, screens::histbar)
@@ -1229,7 +1229,7 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
         }
     }
     // Legacy Split's panes (slots 1 and 2) show the probe chip in their top bar; standalone (slot 0) and docked tiles (slot >= 3) show the bottom-left inspector card.
-    if let Some(card) = pv.card.clone().filter(|_| shows_pick_card(slot)) {
+    if let Some(card) = pv.card.clone().filter(|_| !pv.markup.open && shows_pick_card(slot)) {
         area = area.child(pick_card_overlay(cx, light, &slot.to_string(), Some(slot), &card));
     }
     col = col.child(area.when(slot == 0 && !editing, |d| main_body(d)));
@@ -1653,10 +1653,33 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
         // Keep KiCad alive while the saved plot takes over the pane. Unsaved
         // graphics have no watched plot geometry yet.
         let frame_key=viewer["key"].as_str().unwrap_or("");
+        // KiCad's own tab strip may override the rail. Request that drawing
+        // on demand and never paint a held board under a schematic header.
+        let target_kind = match e_frame.as_str() {
+            "SCH" => Some("schematic"), "PCB" => Some("board"), _ => None,
+        };
         let markup_frame=plot.frame_for(frame_key).or_else(||plot.frame.as_ref().filter(|f|f.key==frame_key))
-            .filter(|f| !popped && matches!(open,"board"|"schematic") && f.none.is_empty());
-        let launch=markup_frame.filter(|_| !pv.markup.open || !pv.markup.matches(frame_key))
-            .map(|f|super::redline::toolbar(cx,0,pv,light,&f.key,crate::viewers::layers::masks(viewer)));
+            .filter(|f| !popped && target_kind==Some(open) && f.none.is_empty() &&
+                matches!((open, f.key.split('|').next()), ("board",Some("0"|"5")) | ("schematic",Some("1"))));
+        if let Some(f)=markup_frame {
+            let pending=e.read(cx).markup_request;
+            if let Some((kind,at))=pending {
+                e.update(cx, |pane,_|pane.markup_request=None);
+                if kind==open && at.elapsed().as_secs()<30 { super::redline::open_saved(pv,&f.key,cx); }
+            }
+        }
+        let launch=if let Some(kind)=target_kind.filter(|k|!popped && *k!=open) {
+            let pane=e.clone();
+            Some(div().id("markup-switch").px_2().py_1().cursor_pointer().text_color(theme::color(light,"text"))
+                .child(trs("✎  Mark up")).on_click(cx.listener(move |app,_,_,cx|{
+                    if app.tx.try_send(view_kind(kind)).is_ok() {
+                        pane.update(cx, |p,_|p.markup_request=Some((kind,std::time::Instant::now())));
+                    }
+                })).into_any_element())
+        } else {
+            markup_frame.filter(|_| !pv.markup.open || !pv.markup.matches(frame_key))
+                .map(|f|super::redline::toolbar(cx,0,pv,light,&f.key,crate::viewers::layers::masks(viewer)))
+        };
         let markup_open=markup_frame.is_some() && pv.markup.open;
         e.update(cx,|pane,_|pane.markup_overlay(markup_open));
         let body = if popped {

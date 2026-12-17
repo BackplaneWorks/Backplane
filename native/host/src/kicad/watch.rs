@@ -1303,12 +1303,20 @@ impl RpcHandler for KicadRpc {
                     let Some(chunks) = chunks else { return fail("View changed. Reopen the plot") };
                     let file = self.0.infos(&key);
                     let dir = hub.cfg.home.join("kicad-comments");
-                    let req = p.clone();
+                    let mut req = p.clone();
+                    let board = {
+                        let st = self.0.st.lock().unwrap();
+                        let Some(src) = st.srcs.get(&key) else { return fail("View changed") };
+                        req["source_file"] = json!(src.file);
+                        (src.kind == 1).then(|| self.0.infos(&self::key(0, &src.root, "")))
+                    };
                     let result = tokio::task::spawn_blocking(move || {
+                        let board = board.and_then(|f|std::fs::read_to_string(f).ok()).unwrap_or_default();
                         let infos = std::fs::read_to_string(file).map_err(|_|"Missing plot index")?;
-                        super::redline::render(req, chunks, &infos, dir)
+                        super::redline::render(req, chunks, &infos, &board, dir)
                     }).await;
                     let comment = match result {Ok(Ok(c)) => c, Ok(Err(e))=>return fail(e), _=>return fail("Render failed")};
+                    if p["preview"]==true{return vec![json!({"t":"reply","id":id,"ok":true,"result":comment})]}
                     let Some(handler) = hub.rpc_for("kicad.comment.post") else {return fail("Comments unavailable")};
                     drop(_slot);
                     // Poll the turn on its own task. The nested data/viewer/comment/agent

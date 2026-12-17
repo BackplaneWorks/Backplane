@@ -1600,9 +1600,17 @@ html.light .bp-v-overlay {
 .bp-mark button { cursor:pointer; }
 .bp-mark button:disabled { opacity:.48; cursor:default; }
 .bp-mark button:is([aria-pressed=true],:hover:not(:disabled)) { background:#174468; color:#fff; border-color:#69bfff; }
-.bp-mark button[aria-label]::before { content:""; display:block; width:13px; height:13px; background:var(--ink); border-radius:50%; }
+.bp-mark .bp-ink::before { content:""; display:block; width:13px; height:13px; background:var(--ink); border-radius:50%; }
 .bp-mark-row { display:flex; width:100%; gap:6px; align-items:center; flex-wrap:wrap; }
 .bp-mark-row span { max-width:100%; overflow-wrap:anywhere; }
 .bp-mark-row input { flex:1; min-width:110px; }
 @media(pointer:coarse){ .bp-mark :is(button,input,select) {min-height:40px} }
 .bp-mark-review { width:100%; overflow-wrap:anywhere; padding:4px 8px; line-height:1.65; font:12px/1.65 monospace; }
+.bp-mark-group,.bp-mark-line { display:flex; gap:4px; align-items:center; flex-wrap:wrap }
+.bp-mark .bp-mark-tool { font:18px/1 system-ui; min-width:31px; padding:3px; }
+.bp-mark .bp-ink { padding:4px 6px; }
+.bp-mark-group:last-of-type {margin-left:auto}
+.bp-mark-line {padding-block:3px; border-top:1px solid var(--line)}
+.bp-mark-line input { width:112px; }
+.bp-hit {flex:1;min-width:80px;overflow-wrap:anywhere;color:var(--text)}
+@media(max-width:540px){.bp-mark-row input{order:-1;flex-basis:100%}}
