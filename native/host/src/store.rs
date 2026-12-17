@@ -155,6 +155,8 @@ struct Inner {
     get_calls: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     get_many_calls: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    get_many_items: std::sync::atomic::AtomicUsize,
 }
 
 /// Two-generation bounded cache of parsed `model::Row`s keyed by `(1-based seq, cut)`.
@@ -232,6 +234,8 @@ impl Store {
                 get_calls: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
                 get_many_calls: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                get_many_items: std::sync::atomic::AtomicUsize::new(0),
             }),
             torn_bytes,
             bad,
@@ -483,14 +487,22 @@ impl Store {
     #[cfg(test)]
     pub fn get_many_calls(&self) -> usize { self.inner.get_many_calls.load(std::sync::atomic::Ordering::Relaxed) }
     #[cfg(test)]
-    pub fn reset_get_many_calls(&self) { self.inner.get_many_calls.store(0, std::sync::atomic::Ordering::Relaxed); }
+    pub fn get_many_items(&self) -> usize { self.inner.get_many_items.load(std::sync::atomic::Ordering::Relaxed) }
+    #[cfg(test)]
+    pub fn reset_get_many_calls(&self) {
+        self.inner.get_many_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.inner.get_many_items.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
 
     /// Read multiple arbitrary 0-based lines in input order, coalescing nearby byte spans into batched `pread`s
     /// and grouping archived lines by `(segment, frame)` so each zstd frame is decoded at most once.
     pub fn get_many(&self, lines: &[usize]) -> Result<Vec<String>> {
         prof!("store.get_many");
         #[cfg(test)]
-        self.inner.get_many_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        {
+            self.inner.get_many_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.inner.get_many_items.fetch_add(lines.len(), std::sync::atomic::Ordering::Relaxed);
+        }
         if lines.is_empty() { return Ok(Vec::new()) }
         if lines.len() == 1 { return Ok(vec![self.get(lines[0])?]) }
         let mut out = vec![String::new(); lines.len()];

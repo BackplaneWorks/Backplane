@@ -703,17 +703,115 @@ pub fn health_holds(profiles: &[&Value], get: &dyn Fn(&str) -> String, now: u64)
         Some(set(&fb::hold_key(provider, id, epoch), &lim.json(now), now))
     }).collect()
 }
-/// Per-hub memoized state for `returns()`'s `account.failover.preference.*` scan.
-/// Because `fb::clearable()` intentionally leaves expired `account.limit.*` holds with `reset > 0`
-/// in the store forever, `has_expired_account_hold` stays `true` on every 30s tick once any hold
-/// has expired. Memoizing the exact in-memory input fingerprint + earliest future hold expiry lets
-/// steady-state 30s ticks skip hydrating `account.failover.preference.*` and `account.thread.*`
-/// completely (0 `store.get_many` reads) while immediately re-evaluating on any relevant change.
+/// Per-thread seq-keyed cache of hydrated preference, binding, and resume state for `returns()`.
+/// Pruned to active `live_pref_keys` on every preference scan so memory stays strictly bounded.
+#[derive(Clone, Debug, Default)]
+struct ThreadPrefCache {
+    pref: Option<(u32, String)>,
+    bind: Option<(String, u32, String)>,
+    resume: Option<(u32, bool)>,
+}
+
+/// Snapshot of the last clean full preference scan (when no thread switched and none was ready).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ReturnsMemo {
+struct CleanReturnsMemo {
     fingerprint: (u64, u64),
     eval_now_s: u64,
     next_hold_expiry_s: Option<u64>,
+}
+
+/// Per-hub memoized state for `returns()`'s `account.failover.preference.*` scan.
+///
+/// 1. Caches the canonical `accounts.inventory` readiness fingerprint keyed by `inv_seq`, so
+///    frequent usage/timestamp polling writes to `accounts.inventory` do not invalidate the memo.
+/// 2. Memoizes the last clean preference scan input fingerprint + earliest future hold expiry so
+///    steady-state 30s ticks skip the preference scan completely (0 `store.get_many` reads).
+/// 3. Maintains a per-thread seq-keyed cache of `(pref, bind, resume)` so when a scan does run
+///    (e.g. a thread toggles running/idle, a hold changes, or a profile connects), only the delta
+///    of keys whose `seq` changed is hydrated via `hub.settings_batch` (never overflowing
+///    `SettingCache` with thousands of unchanged historical preferences).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReturnsMemo {
+    inv: Option<(u32, (u64, u64))>,
+    clean: Option<CleanReturnsMemo>,
+    threads: HashMap<String, ThreadPrefCache>,
+}
+
+impl ReturnsMemo {
+    fn clean_matches(&self, fp: (u64, u64), now_s: u64) -> bool {
+        self.clean.as_ref().is_some_and(|c| {
+            c.fingerprint == fp
+                && now_s >= c.eval_now_s
+                && c.next_hold_expiry_s.map_or(true, |next| now_s < next)
+        })
+    }
+}
+
+/// Canonical 128-bit fingerprint of ONLY the `accounts.inventory` fields that `fb::preference_ready`
+/// (and `fb::profile_model`) inspect: connected profiles' `(id, epoch, provider, catalog_restricted,
+/// sorted catalog model ids)`. Volatile usage percentages, allowance windows, checkedAt timestamps,
+/// labels, and revisions are ignored so account polling never invalidates `ReturnsMemo`.
+fn inventory_readiness_fingerprint(inv_raw: &str) -> (u64, u64) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut profiles: Vec<(String, u64, String, bool, Vec<String>)> = serde_json::from_str::<Value>(inv_raw)
+        .ok()
+        .and_then(|v| v["profiles"].as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| {
+            if p["state"].as_str() != Some("connected") { return None }
+            let id = p["id"].as_str().filter(|s| !s.is_empty())?.to_string();
+            let epoch = p["epoch"].as_u64()?;
+            let provider = p["provider"].as_str()?.to_string();
+            let (catalog_restricted, mut catalog_ids) = match p["catalog"].as_array() {
+                Some(arr) if !arr.is_empty() => {
+                    let mut ids: Vec<String> = arr.iter()
+                        .filter_map(|x| x["id"].as_str().map(str::to_string))
+                        .collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    (true, ids)
+                }
+                _ => (false, Vec::new()),
+            };
+            catalog_ids.shrink_to_fit();
+            Some((id, epoch, provider, catalog_restricted, catalog_ids))
+        })
+        .collect();
+    profiles.sort_unstable();
+    profiles.dedup();
+
+    let mut h1 = DefaultHasher::new();
+    let mut h2: u64 = 0xcbf29ce484222325;
+    let mix = |h2: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h2 ^= b as u64;
+            *h2 = h2.wrapping_mul(0x100000001b3);
+        }
+        *h2 ^= 0xff;
+        *h2 = h2.wrapping_mul(0x100000001b3);
+    };
+
+    profiles.len().hash(&mut h1);
+    mix(&mut h2, &(profiles.len() as u64).to_le_bytes());
+    for (id, epoch, provider, restricted, catalog_ids) in &profiles {
+        id.hash(&mut h1);
+        epoch.hash(&mut h1);
+        provider.hash(&mut h1);
+        restricted.hash(&mut h1);
+        catalog_ids.len().hash(&mut h1);
+        mix(&mut h2, id.as_bytes());
+        mix(&mut h2, &epoch.to_le_bytes());
+        mix(&mut h2, provider.as_bytes());
+        mix(&mut h2, &[u8::from(*restricted)]);
+        mix(&mut h2, &(catalog_ids.len() as u64).to_le_bytes());
+        for mid in catalog_ids {
+            mid.hash(&mut h1);
+            mix(&mut h2, mid.as_bytes());
+        }
+    }
+    (h1.finish(), h2)
 }
 
 /// Inspect all `account.limit.*` holds in `globals` at `now_s`:
@@ -746,10 +844,10 @@ fn has_expired_account_hold(globals: &HashMap<String, String>, now_s: u64) -> bo
     account_hold_window(globals, now_s).0
 }
 
-/// Deterministic 128-bit fingerprint (two independent hashes) of all in-memory inputs that can
+/// Deterministic 128-bit fingerprint (two independent hashes) of all inputs that can
 /// affect the `account.failover.preference.*` scan in `returns()`.
 fn returns_pref_fingerprint(
-    inv_seq: u32,
+    inv_fp: (u64, u64),
     limit_seqs: &[(&str, u32)],
     live_pref_keys: &[(String, String, String, String, u32)],
     extra_seqs: &std::collections::BTreeMap<String, u32>,
@@ -767,8 +865,9 @@ fn returns_pref_fingerprint(
     };
     let mix_u32 = |h2: &mut u64, v: u32| mix(h2, &v.to_le_bytes());
 
-    inv_seq.hash(&mut h1);
-    mix_u32(&mut h2, inv_seq);
+    inv_fp.hash(&mut h1);
+    mix(&mut h2, &inv_fp.0.to_le_bytes());
+    mix(&mut h2, &inv_fp.1.to_le_bytes());
 
     limit_seqs.len().hash(&mut h1);
     mix(&mut h2, &(limit_seqs.len() as u64).to_le_bytes());
@@ -857,6 +956,7 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
     if !clear_dead.is_empty() { let _ = hub.commit_many(&clear_dead).await; }
     if live_intent_keys.is_empty() && live_pref_keys.is_empty() { return }
 
+    let extra_seqs = extra_snap.map(|s| s.resolve_seqs()).unwrap_or_default();
     let pref_fingerprint = if !live_pref_keys.is_empty() {
         live_pref_keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut limit_seqs: Vec<(&str, u32)> = seqs.iter()
@@ -864,35 +964,50 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
             .collect();
         limit_seqs.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let inv_seq = seqs.get("accounts.inventory").copied().unwrap_or(0);
-        let extra_seqs = extra_snap.map(|s| s.resolve_seqs()).unwrap_or_default();
-        Some(returns_pref_fingerprint(inv_seq, &limit_seqs, &live_pref_keys, &extra_seqs))
+        let cached_inv_fp = {
+            let g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
+            g.as_ref().and_then(|m| m.inv.filter(|&(s, _)| s == inv_seq).map(|(_, fp)| fp))
+        };
+        let inv_fp = match cached_inv_fp {
+            Some(fp) => fp,
+            None => {
+                let inv_raw = if inv_seq == 0 {
+                    String::new()
+                } else {
+                    hub.setting_lean("accounts.inventory").await.unwrap_or_default()
+                };
+                let fp = inventory_readiness_fingerprint(&inv_raw);
+                let mut g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
+                g.get_or_insert_with(ReturnsMemo::default).inv = Some((inv_seq, fp));
+                fp
+            }
+        };
+        Some(returns_pref_fingerprint(inv_fp, &limit_seqs, &live_pref_keys, &extra_seqs))
     } else {
         None
     };
 
     // Fast path: when there are no fallback intents and nothing in the preference scan inputs
     // has changed since the last clean evaluation (and no active hold has crossed its reset time),
-    // skip `global_world_settings` and `account.failover.preference.*`/`account.thread.*` hydration
-    // completely (0 `store.get_many` reads).
+    // skip `global_world_settings` and preference hydration completely (0 `store.get_many` reads).
     if live_intent_keys.is_empty() {
         if let Some(fp) = pref_fingerprint {
-            let skip = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|memo| {
-                memo.fingerprint == fp
-                    && now_s >= memo.eval_now_s
-                    && memo.next_hold_expiry_s.map_or(true, |next| now_s < next)
-            });
+            let skip = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|memo| memo.clean_matches(fp, now_s));
             if skip { return }
         }
     }
 
-    // Load shared global world settings once (small set: ~20 keys, cached in `Hub.setting_cache`).
+    // Load shared global world settings once (small set: ~20 keys, cached in `PolicyState` / `SettingCache`).
     // If there are no fallback intents and no expired account hold, no preference can be ready,
-    // so skip hydrating `account.failover.preference.*` and `account.thread.*` completely.
+    // so skip preference evaluation completely.
     let (mut globals, caps) = global_world_settings(hub).await;
     let (mut has_expired, mut next_hold_expiry_s) = account_hold_window(&globals, now_s);
     if live_intent_keys.is_empty() && !has_expired {
         if let Some(fp) = pref_fingerprint {
-            *hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner()) = Some(ReturnsMemo {
+            let mut g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
+            g.get_or_insert_with(ReturnsMemo::default).clean = Some(CleanReturnsMemo {
                 fingerprint: fp,
                 eval_now_s: now_s,
                 next_hold_expiry_s,
@@ -932,6 +1047,17 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
     }
 
     if live_pref_keys.is_empty() { return }
+    // Decoupled preference memo check: even when `live_intent_keys` was non-empty, if nothing
+    // switched above and the preference inputs + hold window still match `ReturnsMemo`, skip
+    // the preference scan completely.
+    if switched.is_empty() && !dirty {
+        if let Some(fp) = pref_fingerprint {
+            let skip = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .is_some_and(|memo| memo.clean_matches(fp, now_s));
+            if skip { return }
+        }
+    }
     if dirty {
         let g = global_world_settings(hub).await;
         globals = g.0;
@@ -943,7 +1069,8 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
     if !has_expired {
         if switched.is_empty() {
             if let Some(fp) = pref_fingerprint {
-                *hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner()) = Some(ReturnsMemo {
+                let mut g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
+                g.get_or_insert_with(ReturnsMemo::default).clean = Some(CleanReturnsMemo {
                     fingerprint: fp,
                     eval_now_s: now_s,
                     next_hold_expiry_s,
@@ -953,22 +1080,99 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
         return;
     }
 
-    let pref_and_resume: Vec<String> = live_pref_keys.iter().map(|(k, _, _, _, _)| k.clone())
-        .chain(live_pref_keys.iter().map(|(_, th, _, _, _)| format!("provider.resume.{th}")))
-        .collect();
-    let pref_refs: Vec<&str> = pref_and_resume.iter().map(String::as_str).collect();
-    let pref_vals = hub.settings_batch(&[], &pref_refs).await;
-    let live_prefs: Vec<(String, String, String, String, String)> = live_pref_keys.into_iter()
-        .filter(|(_, th, _, _, _)| !pref_vals.get(&format!("provider.resume.{th}")).is_some_and(|v| !v.is_empty()))
-        .filter_map(|(k, th, provider, model, _)| {
-            let raw = pref_vals.get(&k).filter(|v| !v.is_empty())?.clone();
-            Some((k, th, raw, provider, model))
-        })
-        .collect();
+    // Per-thread seq-keyed delta hydration: only fetch keys whose `seq` changed (or are not yet
+    // cached in `ReturnsMemo.threads`), instead of re-hydrating all 2,500+ historical preferences.
+    let delta_keys: Vec<String> = {
+        let g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
+        let threads = g.as_ref().map(|m| &m.threads);
+        let mut need: Vec<String> = Vec::new();
+        for (k, th, provider, _, pref_seq) in &live_pref_keys {
+            let cached = threads.and_then(|t| t.get(th));
+            let resume_key = format!("provider.resume.{th}");
+            let resume_seq = extra_seqs.get(&resume_key).copied().unwrap_or(0);
+            if resume_seq > 0 && cached.and_then(|c| c.resume).map_or(true, |(s, _)| s != resume_seq) {
+                need.push(resume_key);
+            }
+            if *pref_seq > 0 && cached.and_then(|c| c.pref.as_ref()).map_or(true, |(s, _)| *s != *pref_seq) {
+                need.push(k.clone());
+            }
+            let bind_key = accounts::binding_key(th, provider);
+            let bind_seq = extra_seqs.get(&bind_key).copied().unwrap_or(0);
+            if bind_seq > 0 && cached.and_then(|c| c.bind.as_ref()).map_or(true, |(p, s, _)| p != provider || *s != bind_seq) {
+                need.push(bind_key);
+            }
+        }
+        need
+    };
+    let fetched = if delta_keys.is_empty() {
+        std::collections::BTreeMap::new()
+    } else {
+        let refs: Vec<&str> = delta_keys.iter().map(String::as_str).collect();
+        hub.settings_batch(&[], &refs).await
+    };
+
+    // Update `ReturnsMemo.threads` with any newly fetched deltas, prune to active `live_pref_keys`,
+    // and collect `(k, th, raw_pref, provider, model, raw_bind)` for threads without an active resume.
+    let live_prefs: Vec<(String, String, String, String, String, String)> = {
+        let mut g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
+        let memo = g.get_or_insert_with(ReturnsMemo::default);
+        let active_threads: std::collections::HashSet<&str> = live_pref_keys.iter().map(|(_, th, _, _, _)| th.as_str()).collect();
+        memo.threads.retain(|th, _| active_threads.contains(th.as_str()));
+
+        let mut out = Vec::with_capacity(live_pref_keys.len());
+        for (k, th, provider, model, pref_seq) in live_pref_keys {
+            let entry = memo.threads.entry(th.clone()).or_default();
+
+            let resume_key = format!("provider.resume.{th}");
+            let resume_seq = extra_seqs.get(&resume_key).copied().unwrap_or(0);
+            let has_resume = if resume_seq == 0 {
+                entry.resume = None;
+                false
+            } else if let Some((s, has)) = entry.resume.filter(|&(s, _)| s == resume_seq) {
+                let _ = s;
+                has
+            } else {
+                let has = fetched.get(&resume_key).is_some_and(|v| !v.is_empty());
+                entry.resume = Some((resume_seq, has));
+                has
+            };
+
+            let raw_pref = if pref_seq == 0 {
+                entry.pref = None;
+                String::new()
+            } else if let Some((_, v)) = entry.pref.as_ref().filter(|(s, _)| *s == pref_seq) {
+                v.clone()
+            } else {
+                let v = fetched.get(&k).cloned().unwrap_or_default();
+                entry.pref = Some((pref_seq, v.clone()));
+                v
+            };
+
+            let bind_key = accounts::binding_key(&th, &provider);
+            let bind_seq = extra_seqs.get(&bind_key).copied().unwrap_or(0);
+            let raw_bind = if bind_seq == 0 {
+                entry.bind = None;
+                String::new()
+            } else if let Some((_, _, v)) = entry.bind.as_ref().filter(|(p, s, _)| p == &provider && *s == bind_seq) {
+                v.clone()
+            } else {
+                let v = fetched.get(&bind_key).cloned().unwrap_or_default();
+                entry.bind = Some((provider.clone(), bind_seq, v.clone()));
+                v
+            };
+
+            if !has_resume && !raw_pref.is_empty() {
+                out.push((k, th, raw_pref, provider, model, raw_bind));
+            }
+        }
+        out
+    };
+
     if live_prefs.is_empty() {
         if switched.is_empty() {
             if let Some(fp) = pref_fingerprint {
-                *hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner()) = Some(ReturnsMemo {
+                let mut g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
+                g.get_or_insert_with(ReturnsMemo::default).clean = Some(CleanReturnsMemo {
                     fingerprint: fp,
                     eval_now_s: now_s,
                     next_hold_expiry_s,
@@ -978,16 +1182,13 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
         return;
     }
 
-    let binding_keys: Vec<String> = live_prefs.iter().map(|(_, th, _, provider, _)| accounts::binding_key(th, provider)).collect();
-    let binding_refs: Vec<&str> = binding_keys.iter().map(String::as_str).collect();
-    let bindings = hub.settings_batch(&[], &binding_refs).await;
     let mut inv_profiles: Vec<Value> = serde_json::from_str::<Value>(globals.get("accounts.inventory").map(String::as_str).unwrap_or(""))
         .ok()
         .and_then(|v| v["profiles"].as_array().cloned())
         .unwrap_or_default();
 
     let mut any_ready = false;
-    for (k, th, raw, provider, model) in live_prefs {
+    for (k, th, raw, provider, model, cached_bind) in live_prefs {
         if dirty {
             let g = global_world_settings(hub).await; globals = g.0; dirty = false;
             inv_profiles = serde_json::from_str::<Value>(globals.get("accounts.inventory").map(String::as_str).unwrap_or(""))
@@ -1002,8 +1203,7 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
             let b = hub.setting(&accounts::binding_key(&th, &p)).await.unwrap_or_default();
             (fresh_raw, p, m, b)
         } else {
-            let b = bindings.get(&accounts::binding_key(&th, &provider)).cloned().unwrap_or_default();
-            (raw, provider, model, b)
+            (raw, provider, model, cached_bind)
         };
         let bval: Value = serde_json::from_str(&cur_bind_raw).unwrap_or(Value::Null);
         let (cur_id, cur_epoch) = (bval["id"].as_str().unwrap_or("").to_string(), bval["epoch"].as_u64().unwrap_or(0));
@@ -1022,14 +1222,15 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
 
     if switched.is_empty() && !any_ready {
         if let Some(fp) = pref_fingerprint {
-            *hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner()) = Some(ReturnsMemo {
+            let mut g = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner());
+            g.get_or_insert_with(ReturnsMemo::default).clean = Some(CleanReturnsMemo {
                 fingerprint: fp,
                 eval_now_s: now_s,
                 next_hold_expiry_s,
             });
         }
-    } else {
-        *hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    } else if let Some(memo) = hub.returns_memo.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        memo.clean = None;
     }
 }
 
@@ -1732,6 +1933,228 @@ mod tests {
             cold_dur.as_secs_f64() * 1e3,
             warm_dur.as_secs_f64() * 1e3,
             cold_dur.as_secs_f64() / warm_dur.as_secs_f64().max(1e-9),
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn returns_memo_survives_inventory_polling_churn_delta_updates_and_live_intents() {
+        use std::sync::Mutex;
+        struct ChooseRecorder {
+            hub: std::sync::Weak<Hub>,
+            calls: Arc<Mutex<Vec<(String, String, u64)>>>,
+        }
+        impl crate::api::RpcHandler for ChooseRecorder {
+            fn methods(&self) -> &'static [&'static str] { &["accounts.choose"] }
+            fn call<'a>(
+                &'a self,
+                _hub: &'a Arc<Hub>,
+                _caller: &'a Caller,
+                id: &'a Value,
+                _method: &'a str,
+                p: &'a Value,
+            ) -> crate::api::Fut<'a, Vec<Value>> {
+                let calls = Arc::clone(&self.calls);
+                let hub = self.hub.upgrade();
+                let th = p["thread"].as_str().unwrap_or("").to_string();
+                let prof = p["profile"].as_str().unwrap_or("").to_string();
+                let epoch = p["epoch"].as_u64().unwrap_or(0);
+                let id = id.clone();
+                Box::pin(async move {
+                    calls.lock().unwrap().push((th.clone(), prof.clone(), epoch));
+                    if let Some(hub) = hub {
+                        let _ = hub.commit_many(&[
+                            set(&accounts::binding_key(&th, "claude"), &accounts::binding_show(&prof, epoch), 1),
+                            set(&fb::preference_key(&th), "", 1),
+                        ]).await;
+                    }
+                    vec![json!({"id": id, "ok": true})]
+                })
+            }
+        }
+
+        let dir = crate::plat::tmp::dir("driver_returns_inv_delta");
+        let hub = Hub::start(
+            crate::hub::Cfg {
+                home: dir.to_path_buf(),
+                version: "0.1.0-dev".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+        let calls: Arc<Mutex<Vec<(String, String, u64)>>> = Arc::new(Mutex::new(Vec::new()));
+        hub.register_rpc(Arc::new(ChooseRecorder { hub: Arc::downgrade(&hub), calls: Arc::clone(&calls) }));
+
+        let now = 30_000u64;
+        let mk_inv = |rev: u64, pct: f64, at: u64, d_state: &str, c_catalog: Value| {
+            json!({"version":1,"revision":rev,"profiles":[
+                {"id":"w","provider":"claude","state":"connected","epoch":1,"label":"Work",
+                 "checkedAt":at,"allowance":{"state":"ok","at":at,"windows":[{"scope":"five_hour","used_percent":pct,"resets_at":at + 3600}]}},
+                {"id":"p","provider":"claude","state":"connected","epoch":1,"label":"Personal",
+                 "checkedAt":at,"allowance":{"state":"ok","at":at,"windows":[{"scope":"five_hour","used_percent":pct * 0.5,"resets_at":at + 3600}]}},
+                {"id":"d","provider":"claude","state":d_state,"epoch":1,"label":"Disconnected"},
+                {"id":"c","provider":"claude","state":"connected","epoch":1,"label":"CatalogLimited","catalog":c_catalog}
+            ],"error":""}).to_string()
+        };
+
+        let mut evs: Vec<Value> = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/p","at":1}),
+            set("accounts.inventory", &mk_inv(1, 12.5, now - 10, "disconnected", json!([{"id":"sonnet"}])), 1),
+            // Expired holds on w, d, c so preference_ready checks connectivity & profile_model.
+            set(&fb::hold_key("claude", "w", 1), &json!({"scope":"claude","reset":now - 600,"at":now - 3600}).to_string(), 1),
+            set(&fb::hold_key("claude", "d", 1), &json!({"scope":"claude","reset":now - 600,"at":now - 3600}).to_string(), 1),
+            set(&fb::hold_key("claude", "c", 1), &json!({"scope":"claude","reset":now - 600,"at":now - 3600}).to_string(), 1),
+        ];
+        // 2,500 historical idle preferences (exceeds SettingCache::MAX_BYTES = 512 KiB).
+        for i in 0..2500usize {
+            let th = format!("th-hist-{i}");
+            evs.push(json!({"$":"ThreadCreated","id":th,"project":"p1","title":"hist","env":"local","provider":"claude","model":"opus","at":2}));
+            evs.push(set(
+                &fb::preference_key(&th),
+                &json!({"provider":"claude","activeProvider":"claude","activeBinding":accounts::binding_show("p", 1),"binding":accounts::binding_show("w", 1),"model":"opus","pad":"x".repeat(160)}).to_string(),
+                3,
+            ));
+            evs.push(set(&accounts::binding_key(&th, "claude"), &accounts::binding_show("w", 1), 3));
+        }
+        // Thread waiting for disconnected profile "d" to become connected.
+        evs.push(json!({"$":"ThreadCreated","id":"th-disconn","project":"p1","title":"d","env":"local","provider":"claude","model":"opus","at":2}));
+        evs.push(set(
+            &fb::preference_key("th-disconn"),
+            &json!({"provider":"claude","activeProvider":"claude","activeBinding":accounts::binding_show("p", 1),"binding":accounts::binding_show("d", 1),"model":"opus"}).to_string(),
+            3,
+        ));
+        evs.push(set(&accounts::binding_key("th-disconn", "claude"), &accounts::binding_show("p", 1), 3));
+        // Thread waiting for profile "c" to offer "opus" in its catalog (currently only "sonnet").
+        evs.push(json!({"$":"ThreadCreated","id":"th-cat","project":"p1","title":"c","env":"local","provider":"claude","model":"opus","at":2}));
+        evs.push(set(
+            &fb::preference_key("th-cat"),
+            &json!({"provider":"claude","activeProvider":"claude","activeBinding":accounts::binding_show("p", 1),"binding":accounts::binding_show("c", 1),"model":"opus"}).to_string(),
+            3,
+        ));
+        evs.push(set(&accounts::binding_key("th-cat", "claude"), &accounts::binding_show("p", 1), 3));
+        hub.commit_many(&evs).await.unwrap();
+
+        // Cold tick populates ReturnsMemo.threads + clean memo.
+        hub.store.reset_get_many_calls();
+        let t_cold = std::time::Instant::now();
+        returns(&hub, now).await;
+        let cold_dur = t_cold.elapsed();
+        let cold_items = hub.store.get_many_items();
+        assert!(cold_items >= 2500, "cold scan should hydrate 2500+ prefs, got {cold_items}");
+        assert!(calls.lock().unwrap().is_empty());
+
+        // 1. Live polling churn: updating accounts.inventory with fresh usage %, revision, and timestamps
+        //    (bumping inv_seq without changing connectivity/models) MUST trigger 0 store.get_many reads.
+        hub.store.reset_get_many_calls();
+        let mut churn_total = std::time::Duration::ZERO;
+        for step in 1..=5u64 {
+            let t = now + step * 30;
+            hub.commit_many(&[
+                set("accounts.inventory", &mk_inv(1 + step, 12.5 + step as f64 * 3.1, t - 2, "disconnected", json!([{"id":"sonnet"}])), t),
+            ]).await.unwrap();
+            let t0 = std::time::Instant::now();
+            returns(&hub, t).await;
+            churn_total += t0.elapsed();
+        }
+        let churn_dur = churn_total / 5;
+        assert_eq!(hub.store.get_many_calls(), 0, "accounts.inventory usage/timestamp polling must trigger 0 store.get_many reads");
+        assert!(calls.lock().unwrap().is_empty());
+
+        // 2a. Toggling 1 thread from idle -> running -> idle MUST NOT re-hydrate all 2,500 historical prefs.
+        hub.commit_many(&[json!({"$":"TurnChanged","thread":"th-hist-0","state":"running","at":now + 160})]).await.unwrap();
+        hub.store.reset_get_many_calls();
+        returns(&hub, now + 160).await;
+        // At most the tiny set of global_world_settings keys (~5) that the one-time cold scan evicted
+        // from SettingCache; 0 of the 2,500 historical prefs.
+        assert!(hub.store.get_many_items() <= 8, "idle->running toggle must not hydrate historical prefs, got {}", hub.store.get_many_items());
+        // A second idle->running toggle proves global_world_settings stayed hot in SettingCache -> 0 reads.
+        hub.commit_many(&[json!({"$":"TurnChanged","thread":"th-hist-2","state":"running","at":now + 165})]).await.unwrap();
+        hub.store.reset_get_many_calls();
+        returns(&hub, now + 165).await;
+        assert_eq!(hub.store.get_many_items(), 0, "second idle->running toggle must do 0 store.get_many reads");
+        hub.commit_many(&[json!({"$":"TurnChanged","thread":"th-hist-2","state":"idle","at":now + 166})]).await.unwrap();
+        returns(&hub, now + 166).await;
+
+        hub.commit_many(&[json!({"$":"TurnChanged","thread":"th-hist-0","state":"idle","at":now + 170})]).await.unwrap();
+        hub.store.reset_get_many_calls();
+        let t_toggle = std::time::Instant::now();
+        returns(&hub, now + 170).await;
+        let toggle_dur = t_toggle.elapsed();
+        let toggle_items = hub.store.get_many_items();
+        assert!(toggle_items <= 2, "running->idle toggle must only hydrate that 1 thread's pref/bind delta, got {toggle_items}");
+
+        // 2b. Updating 1 preference key only hydrates that 1 changed key (not all 2,500).
+        hub.commit_many(&[
+            set(
+                &fb::preference_key("th-hist-1"),
+                &json!({"provider":"claude","activeProvider":"claude","activeBinding":accounts::binding_show("p", 1),"binding":accounts::binding_show("w", 1),"model":"opus","pad":"y".repeat(160)}).to_string(),
+                now + 175,
+            ),
+        ]).await.unwrap();
+        hub.store.reset_get_many_calls();
+        returns(&hub, now + 175).await;
+        let delta_items = hub.store.get_many_items();
+        assert!(delta_items <= 2, "updating 1 preference key must only hydrate the 1 changed key, got {delta_items}");
+
+        // 3. Non-empty live_intent_keys still benefits from ReturnsMemo (skips 2,500-pref scan).
+        //    Add an intent thread whose provider cannot switch back yet (fallback.on = off).
+        hub.commit_many(&[
+            set("fallback.on", "off", now + 180),
+            json!({"$":"ThreadCreated","id":"th-intent","project":"p1","title":"intent","env":"local","provider":"codex","model":"gpt-6","at":now + 180}),
+            set("fallback.intent.th-intent", "claude/opus", now + 180),
+        ]).await.unwrap();
+        // Warm the intent key in SettingCache once.
+        returns(&hub, now + 180).await;
+        // Next tick with live_intent_keys non-empty + inventory usage churn: 0 store.get_many reads!
+        hub.commit_many(&[
+            set("accounts.inventory", &mk_inv(99, 77.0, now + 209, "disconnected", json!([{"id":"sonnet"}])), now + 210),
+        ]).await.unwrap();
+        // Keep accounts.inventory warm in SettingCache as sweep_holds does before returns() on a 30s tick.
+        let _ = hub.setting_lean("accounts.inventory").await;
+        hub.store.reset_get_many_calls();
+        returns(&hub, now + 210).await;
+        assert_eq!(hub.store.get_many_calls(), 0, "non-empty live_intent_keys must still hit ReturnsMemo for prefs (0 store.get_many)");
+
+        // 4a. Real connectivity change (disconnected -> connected) immediately invalidates memo and switches th-disconn.
+        hub.commit_many(&[
+            set("accounts.inventory", &mk_inv(100, 10.0, now + 240, "connected", json!([{"id":"sonnet"}])), now + 240),
+        ]).await.unwrap();
+        hub.store.reset_get_many_calls();
+        returns(&hub, now + 240).await;
+        assert_eq!(*calls.lock().unwrap(), vec![("th-disconn".to_string(), "d".to_string(), 1)]);
+        assert!(hub.store.get_many_items() <= 20, "connectivity invalidation must reuse per-thread pref cache, got {} items", hub.store.get_many_items());
+        calls.lock().unwrap().clear();
+
+        // 4b. Real profile_model catalog change (adding "opus" to profile "c") immediately triggers preference_ready for th-cat.
+        hub.commit_many(&[
+            set("accounts.inventory", &mk_inv(101, 10.0, now + 270, "connected", json!([{"id":"sonnet"},{"id":"opus"}])), now + 270),
+        ]).await.unwrap();
+        hub.store.reset_get_many_calls();
+        returns(&hub, now + 270).await;
+        assert_eq!(*calls.lock().unwrap(), vec![("th-cat".to_string(), "c".to_string(), 1)]);
+        assert!(hub.store.get_many_items() <= 20, "catalog invalidation must reuse per-thread pref cache, got {} items", hub.store.get_many_items());
+        calls.lock().unwrap().clear();
+
+        // 4c. Real account.limit.* change immediately triggers preference_ready.
+        hub.commit_many(&[
+            set(&accounts::binding_key("th-hist-2", "claude"), &accounts::binding_show("p", 1), now + 300),
+            set(&fb::hold_key("claude", "w", 1), &json!({"scope":"claude","reset":now + 290,"at":now + 100}).to_string(), now + 300),
+        ]).await.unwrap();
+        hub.store.reset_get_many_calls();
+        returns(&hub, now + 300).await;
+        assert_eq!(*calls.lock().unwrap(), vec![("th-hist-2".to_string(), "w".to_string(), 1)]);
+        assert!(hub.store.get_many_items() <= 20, "account.limit.* invalidation must reuse per-thread pref cache, got {} items", hub.store.get_many_items());
+
+        eprintln!(
+            "PERF_RETURNS_INV_DELTA (2.5k prefs): cold_eval={:.3}ms ({cold_items} items) -> inv_churn_30s_tick={:.3}ms (0 get_many, {:.1}x) | 1_thread_toggle={:.3}ms ({toggle_items} items)",
+            cold_dur.as_secs_f64() * 1e3,
+            churn_dur.as_secs_f64() * 1e3,
+            cold_dur.as_secs_f64() / churn_dur.as_secs_f64().max(1e-9),
+            toggle_dur.as_secs_f64() * 1e3,
         );
     }
 }
