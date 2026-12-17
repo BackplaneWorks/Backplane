@@ -899,9 +899,8 @@ mod fixture {
             let chunks = super::super::plot::parse_child(&data).cs;
             let infos = std::fs::read_to_string(format!("{base}.infos")).unwrap();
             let shots = std::env::var_os("BP_REDLINE_FIXTURES").map(PathBuf::from);
-            let dir = shots
-                .clone()
-                .unwrap_or_else(|| std::env::temp_dir().join(super::super::knew::uuid()));
+            let scratch = crate::plat::tmp::dir("redline");
+            let dir = shots.clone().unwrap_or_else(|| scratch.to_path_buf());
             let mut req = if shots.is_some() {
                 serde_json::from_slice(&std::fs::read(dir.join(format!("{kind}.json"))).unwrap())
                     .unwrap()
@@ -928,9 +927,6 @@ mod fixture {
             if shots.is_some() {
                 std::fs::rename(path, dir.join(format!("{kind}-export.png"))).unwrap();
                 std::fs::write(dir.join(format!("{kind}-payload.txt")), note).unwrap();
-            } else {
-                std::fs::remove_file(path).unwrap();
-                std::fs::remove_dir(dir).unwrap()
             }
         }
     }
