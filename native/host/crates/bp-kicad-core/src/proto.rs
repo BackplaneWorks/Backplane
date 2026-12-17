@@ -158,6 +158,7 @@ pub fn builtin() -> Arc<Schema> {
                     enum_of("FrameKind", &[
                         ("FK_UNKNOWN", 0), ("FK_PCB", 1), ("FK_SCH", 2), ("FK_SYMBOL_EDITOR", 3),
                         ("FK_FOOTPRINT_EDITOR", 4), ("FK_PCB_3D", 5), ("FK_OTHER", 6),
+                        ("FK_GERBVIEW", 7), ("FK_SIMULATOR", 8), ("FK_EM_SIMULATOR", 9),
                     ]),
                     enum_of("EventType", &[
                         ("ET_UNKNOWN", 0), ("ET_FRAME_OPENED", 1), ("ET_FRAME_CLOSED", 2), ("ET_FRAME_SHOWN", 3), ("ET_FRAME_HIDDEN", 4),
@@ -633,6 +634,7 @@ mod tests {
         assert_eq!(rt("kiapi.common.commands.RunAction", json!({"action":"pcbnew.EditorControl.showEeschema"})), json!({"action":"pcbnew.EditorControl.showEeschema"}));
         assert_eq!(rt("kiapi.common.commands.GetOpenDocumentsResponse", json!({"documents":[{"type":"DOCTYPE_PCB","board_filename":"a.kicad_pcb","project":{"name":"a","path":"/p"}}]})),
             json!({"documents":[{"type":"DOCTYPE_PCB","board_filename":"a.kicad_pcb","project":{"name":"a","path":"/p"}}]}));
+        assert_eq!(rt("kiapi.backplane.embed.ShowFrame", json!({"kind":9})), json!({"kind":"FK_EM_SIMULATOR"}));
         assert_eq!(rt("kiapi.backplane.embed.ShowFrame", json!({"kind":"FK_SCH","focus":true,"width":800,"height":600})),
             json!({"kind":"FK_SCH","focus":true,"width":800,"height":600}));
         assert_eq!(rt("kiapi.backplane.embed.GetFramesResponse", json!({"frames":[{"kind":"FK_PCB","document":"/p/a.kicad_pcb","title":"a","modified":true,"window":42,"min_width":320,"min_height":240,"shown":true}],"holder":99,"events_socket":"ipc:///t/api.sock.events"})),

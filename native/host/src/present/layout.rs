@@ -116,11 +116,11 @@ impl PageKind {
     }
 
     /// Map a KiCad embedded pane frame name (matching `native/gpui/src/viewers/kicad_pane.rs` `TABS`:
-    /// `PCB`, `SCH`, `PCB_3D`, `SYMBOL_EDITOR`, `FOOTPRINT_EDITOR`, `GERBVIEW`, `SIMULATOR`)
+    /// `PCB`, `SCH`, `PCB_3D`, `SYMBOL_EDITOR`, `FOOTPRINT_EDITOR`, `GERBVIEW`, `SIMULATOR`, `EM_SIMULATOR`)
     /// to its owning `PageKind`.
     pub fn from_kicad_frame(frame: &str) -> Option<Self> {
         match frame.to_ascii_uppercase().as_str() {
-            "PCB" | "BOARD" | "FOOTPRINT_EDITOR" | "FOOTPRINTS" | "FP" => Some(PageKind::Board),
+            "PCB" | "BOARD" | "FOOTPRINT_EDITOR" | "FOOTPRINTS" | "FP" | "EM_SIMULATOR" => Some(PageKind::Board),
             "SCH" | "SCHEMATIC" | "SYMBOL_EDITOR" | "SYMBOLS" | "SYM" => Some(PageKind::Schematic),
             "PCB_3D" | "3D" | "3DVIEW" => Some(PageKind::Solid3d),
             "SIMULATOR" | "SIMULATION" | "SIM" => Some(PageKind::Simulation),
@@ -1427,7 +1427,7 @@ pub fn set_version(layout: &Layout, target: &str, version: Option<TileVersion>, 
 }
 
 /// Retarget a tile from a KiCad pane frame name (`PCB`, `SCH`, `PCB_3D`, `SYMBOL_EDITOR`,
-/// `FOOTPRINT_EDITOR`, `GERBVIEW`, `SIMULATOR`).
+/// `FOOTPRINT_EDITOR`, `GERBVIEW`, `SIMULATOR`, `EM_SIMULATOR`).
 pub fn retarget_kicad_frame(
     layout: &Layout,
     target: &str,
@@ -2357,6 +2357,7 @@ mod tests {
             ("FOOTPRINT_EDITOR", PageKind::Board),
             ("GERBVIEW", PageKind::Gerbers),
             ("SIMULATOR", PageKind::Simulation),
+            ("EM_SIMULATOR", PageKind::Board),
         ] {
             let next = retarget_kicad_frame(&l, "k1", frame, "main.kicad_pcb".into(), None)
                 .unwrap_or_else(|e| panic!("frame {frame} failed: {e:?}"));

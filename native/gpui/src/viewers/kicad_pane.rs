@@ -45,12 +45,12 @@ pub fn opening_tab(kind: &str, at: &str, opening: Option<&(String, u64, bool)>, 
     }
 }
 /// The editor tabs: (kind, label). Board, Schematic and 3D always; the symbol and footprint editors once KiCad has them (or the person asks).
-pub const TABS: &[(&str, &str)] = &[("PCB", "Board"), ("SCH", "Schematic"), ("PCB_3D", "3D"), ("SYMBOL_EDITOR", "Symbols"), ("FOOTPRINT_EDITOR", "Footprints"), ("GERBVIEW", "Gerbers"), ("SIMULATOR", "Simulation")]; // i18n-ok: wire kinds; labels go through trs
+pub const TABS: &[(&str, &str)] = &[("PCB", "Board"), ("SCH", "Schematic"), ("PCB_3D", "3D"), ("SYMBOL_EDITOR", "Symbols"), ("FOOTPRINT_EDITOR", "Footprints"), ("GERBVIEW", "Gerbers"), ("SIMULATOR", "Simulation"), ("EM_SIMULATOR", "openEMS")]; // i18n-ok: wire kinds; labels go through trs
 /// The editor tab kinds shown on the pane's strip: Board, Schematic and 3D always;
-/// Symbols, Footprints, Gerbers and Simulation once KiCad has them (`have`) or while shown (`at`).
+/// Symbols, Footprints, Gerbers, Simulation and openEMS once KiCad has them (`have`) or while shown (`at`).
 pub fn strip_tabs(at: &str, have: &[String]) -> Vec<&'static str> {
     TABS.iter().filter_map(|(kind, _)| {
-        let extra = matches!(*kind, "SYMBOL_EDITOR" | "FOOTPRINT_EDITOR" | "GERBVIEW" | "SIMULATOR"); // i18n-ok: wire frame kind enum names
+        let extra = matches!(*kind, "SYMBOL_EDITOR" | "FOOTPRINT_EDITOR" | "GERBVIEW" | "SIMULATOR" | "EM_SIMULATOR"); // i18n-ok: wire frame kind enum names
         (!extra || have.iter().any(|h| h == kind) || at == *kind).then_some(*kind)
     }).collect()
 }
@@ -75,13 +75,15 @@ pub fn next_tab(at: &str, step: i32, shown: &[&'static str]) -> &'static str {
     if step >= 0 { shown[0] } else { shown[shown.len() - 1] }
 }
 
-/// Ctrl+Tab's next tab round `shown` (the kinds on the strip), where KiCad's Simulator is only gone to once KiCad has it (`have`: the kinds of its frames):
-/// it is opened from the rail, never by going round the tabs (a runtime without it would refuse; one with it would load the schematic for a key press).
+/// Ctrl+Tab's next tab round `shown` (the kinds on the strip), skipping simulators until opened explicitly.
 pub fn next_open_tab(at: &str, step: i32, shown: &[&'static str], have: &[String]) -> &'static str {
     let mut to = next_tab(at, step, shown);
     let mut left = shown.len();
-    while to == SIM && !have.iter().any(|h| h == SIM) && left > 0 { to = next_tab(to, step, shown); left -= 1; }
-    if to == SIM && !have.iter().any(|h| h == SIM) { return TABS[0].0 }
+    while matches!(to, SIM | "EM_SIMULATOR") && !have.iter().any(|h| h == to) { // i18n-ok: wire frame kind
+        if left == 0 { return TABS[0].0 }
+        to = next_tab(to, step, shown);
+        left -= 1;
+    }
     to
 }
 /// The wanted frame kind to publish on `PaneTab`: `Some(now)` only when the pane's wanted frame changed.
@@ -3574,7 +3576,7 @@ mod tests {
     }
     #[test] fn ctrl_tab_goes_round_the_editor_tabs() {
         let all: Vec<&'static str> = super::TABS.iter().map(|(k, _)| *k).collect();
-        assert_eq!(super::next_tab("PCB", 1, &all), "SCH"); assert_eq!(super::next_tab("PCB", -1, &all), "SIMULATOR"); assert_eq!(super::next_tab("FOOTPRINT_EDITOR", 1, &all), "GERBVIEW"); assert_eq!(super::next_tab("GERBVIEW", 1, &all), "SIMULATOR"); assert_eq!(super::next_tab("SIMULATOR", 1, &all), "PCB");
+        assert_eq!(super::next_tab("PCB", 1, &all), "SCH"); assert_eq!(super::next_tab("PCB", -1, &all), "EM_SIMULATOR"); assert_eq!(super::next_tab("FOOTPRINT_EDITOR", 1, &all), "GERBVIEW"); assert_eq!(super::next_tab("GERBVIEW", 1, &all), "SIMULATOR"); assert_eq!(super::next_tab("SIMULATOR", 1, &all), "EM_SIMULATOR");
         // with Symbols, Footprints, Gerbers and Simulation hidden, Ctrl+Tab cycles only what the strip shows
         let base = super::strip_tabs("PCB", &["PCB".into(), "SCH".into()]);
         assert_eq!(base, vec!["PCB", "SCH", "PCB_3D"]);
@@ -3592,6 +3594,12 @@ mod tests {
         // the Simulator is gone round to only once KiCad has it, even if included in `shown`
         assert_eq!(super::next_open_tab("PCB", -1, &all, &[]), "GERBVIEW"); assert_eq!(super::next_open_tab("GERBVIEW", 1, &all, &["PCB".into()]), "PCB");
         assert_eq!(super::next_open_tab("GERBVIEW", 1, &all, &["SIMULATOR".into()]), "SIMULATOR"); assert_eq!(super::next_open_tab("PCB", -1, &all, &["SIMULATOR".into()]), "SIMULATOR");
+        let both = vec!["PCB".into(), "EM_SIMULATOR".into(), "SIMULATOR".into()];
+        let tabs = super::strip_tabs("PCB", &both);
+        assert_eq!(tabs, ["PCB", "SCH", "PCB_3D", "SIMULATOR", "EM_SIMULATOR"]);
+        assert_eq!(super::next_open_tab("SIMULATOR", 1, &tabs, &both), "EM_SIMULATOR");
+        assert_eq!(super::next_open_tab("EM_SIMULATOR", 1, &tabs, &both), "PCB");
+        assert_eq!(super::after_close("EM_SIMULATOR", "PCB", &serde_json::json!({"frames":[{"kind":"PCB"}]})).as_deref(), Some("PCB"));
         let with_sim = super::strip_tabs("PCB", &["PCB".into(), "SIMULATOR".into()]);
         assert_eq!(with_sim, vec!["PCB", "SCH", "PCB_3D", "SIMULATOR"]);
         assert_eq!(super::next_open_tab("PCB_3D", 1, &with_sim, &["PCB".into(), "SIMULATOR".into()]), "SIMULATOR");

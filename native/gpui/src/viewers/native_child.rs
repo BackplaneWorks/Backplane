@@ -66,6 +66,7 @@ pub fn kind_of_title(title: &str) -> &'static str {
         "Symbol Editor" => "SYMBOL_EDITOR", // i18n-ok: stock KiCad frame titles and wire frame kinds
         "Footprint Editor" => "FOOTPRINT_EDITOR", // i18n-ok: stock KiCad frame titles and wire frame kinds
         "Gerber Viewer" | "GerbView" => "GERBVIEW", // i18n-ok: stock KiCad frame titles and wire frame kinds
+        "EM Simulator (openEMS)" => "EM_SIMULATOR", // i18n-ok: KiCad frame title and wire frame kind
         "SPICE Simulator" | "Simulator" => "SIMULATOR", // i18n-ok: KiCad frame titles and wire frame kinds
         _ if t.starts_with("3D Viewer") => "PCB_3D", // i18n-ok: stock KiCad frame titles and wire frame kinds
         _ => "MANAGER", // i18n-ok: wire frame kind
@@ -3386,6 +3387,7 @@ mod tests {
     #[test] fn titles_name_their_editor() {
         assert_eq!(kind_of_title("pic_programmer — PCB Editor"), "PCB");
         assert_eq!(kind_of_title("*ecc83-pp — Schematic Editor"), "SCH");
+        assert_eq!(kind_of_title("EM Simulator (openEMS)"), "EM_SIMULATOR");
         assert_eq!(kind_of_title("3D Viewer"), "PCB_3D");
         assert_eq!(kind_of_title("Device:R — Symbol Editor"), "SYMBOL_EDITOR");
         assert_eq!(kind_of_title("Hubble_DK-F_Cu.gtl (with X2 attributes) — Gerber Viewer"), "GERBVIEW"); assert_eq!(kind_of_title("rc [Unsaved] — SPICE Simulator"), "SIMULATOR");

@@ -160,7 +160,7 @@ pub(crate) fn rail_enabled(viewer: &Value, id: &str) -> bool {
 /// entry (Schematic and Board); Simulator lights Simulation. Pure mapping: never calls back into the pane.
 pub(crate) fn kicad_rail_id(frame: &str) -> Option<&'static str> {
     match frame {
-        "PCB" | "FOOTPRINT_EDITOR" => Some("board"), // i18n-ok: wire frame kind enum names
+        "PCB" | "FOOTPRINT_EDITOR" | "EM_SIMULATOR" => Some("board"), // i18n-ok: wire frame kind enum names
         "SCH" | "SYMBOL_EDITOR" => Some("schematic"), // i18n-ok: wire frame kind enum names
         "PCB_3D" => Some("3d"), // i18n-ok: wire frame kind enum names
         "GERBVIEW" => Some("gerbers"), // i18n-ok: wire frame kind enum names
@@ -2567,6 +2567,7 @@ mod tests {
             ("PCB_3D", Some("3d")),
             ("GERBVIEW", Some("gerbers")),
             ("SIMULATOR", Some("simulation")),
+            ("EM_SIMULATOR", Some("board")),
             ("UNKNOWN", None),
         ] {
             assert_eq!(kicad_rail_id(frame), rail, "{frame}");
