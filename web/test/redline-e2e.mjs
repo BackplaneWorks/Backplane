@@ -80,7 +80,9 @@ try {
       await page.mouse.wheel(0, -265);
       await page.waitForTimeout(150);
     }
+    await click("Medium");
     await draw("Arrow", [0.19, 0.18], [0.37, 0.36]);
+    await click("Bold");
     await draw("Ellipse", [0.32, 0.3], [0.43, 0.44]);
     await draw("Pin", [0.32, 0.33]);
     await click("Mint");
@@ -122,6 +124,25 @@ try {
     if (kind === "board") {
       await click("6 marks · mm + PNG");
       await page.screenshot({ path: out + "/review.png" });
+      const before = await page.evaluate(() => window.sent.marks[0].points[0]);
+      await page
+        .getByRole("button", { name: "Move", exact: true })
+        .first()
+        .click();
+      await at(0.2, 0.2);
+      await page.mouse.down();
+      await at(0.25, 0.24);
+      await page.mouse.up();
+      await click("6 marks · mm + PNG");
+      const moved = await page.evaluate(() => window.sent.marks[0].points[0]);
+      assert.ok(moved[0] > before[0] && moved[1] > before[1]);
+      await click("6 marks · mm + PNG");
+      await click("Undo");
+      await click("6 marks · mm + PNG");
+      assert.deepEqual(
+        await page.evaluate(() => window.sent.marks[0].points[0]),
+        before,
+      );
       await click("6 marks · mm + PNG");
       await page.setViewportSize({ width: 392, height: 812 });
       await page.waitForTimeout(200);
@@ -132,6 +153,7 @@ try {
     await click("Send to thread");
     const body = await page.evaluate(() => window.sent);
     assert.equal(body.marks.length, 6);
+    assert.equal(body.marks[0].stroke_px, 4.5);
     assert.equal(body.marks[3].points.length, 5);
     await Bun.write(out + "/" + kind + ".json", JSON.stringify(body, null, 2));
     await page.close();
