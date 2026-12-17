@@ -626,7 +626,111 @@ impl SettingsSnapshot {
     }
 }
 
-/// Pre-serialized model snapshot built under the `Model` read lock and written to disk outside the lock.
+/// Lightweight in-memory snapshot of `Model` taken under `model.read()` (no `serde_json`,
+/// no `merged_settings()`, no `DiskModel` `pread` syscalls). Materialize into `ModelSave` outside the lock.
+pub struct ModelSnapshot {
+    pub lines: u32,
+    next_ord: u32,
+    disk: Option<std::sync::Arc<DiskModel>>,
+    all: Vec<u32>,
+    folds: HashMap<String, Vec<u32>>,
+    own: HashMap<String, Vec<Ent>>,
+    sent: HashMap<String, Vec<Ent>>,
+    own_mat: HashSet<String>,
+    sent_mat: HashSet<String>,
+    threads: HashMap<String, ThreadMeta>,
+    projects: HashMap<String, ProjectMeta>,
+    settings: BTreeMap<String, Option<u32>>,
+}
+impl ModelSnapshot {
+    fn merged_settings(&self) -> BTreeMap<String, u32> {
+        let mut m = self.disk.as_ref().map_or_else(BTreeMap::new, |d| d.all_settings());
+        for (k, v) in &self.settings {
+            match v {
+                Some(seq) => { m.insert(k.clone(), *seq); }
+                None => { m.remove(k); }
+            }
+        }
+        m
+    }
+    fn merged_all(&self) -> Vec<u32> {
+        let mut v = self.disk.as_ref().map_or_else(Vec::new, |d| d.all_vec());
+        v.extend_from_slice(&self.all);
+        v
+    }
+    fn read_own(&self, thread: &str) -> Vec<Ent> {
+        let mut out = if !self.own_mat.contains(thread) {
+            self.disk.as_ref().and_then(|d| d.own.get(thread).copied().map(|s| d.read_slice(s))).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some(t) = self.own.get(thread) { out.extend_from_slice(t); }
+        out
+    }
+    fn read_sent(&self, thread: &str) -> Vec<Ent> {
+        let mut out = if !self.sent_mat.contains(thread) {
+            self.disk.as_ref().and_then(|d| d.sent.get(thread).copied().map(|s| d.read_slice(s))).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some(t) = self.sent.get(thread) { out.extend_from_slice(t); }
+        out
+    }
+    fn own_keys_sorted(&self) -> Vec<String> {
+        let mut ks: HashSet<String> = self.own.keys().cloned().collect();
+        if let Some(d) = &self.disk { for k in d.own.keys() { ks.insert(k.to_string()); } }
+        let mut v: Vec<String> = ks.into_iter().collect(); v.sort(); v
+    }
+    fn sent_keys_sorted(&self) -> Vec<String> {
+        let mut ks: HashSet<String> = self.sent.keys().cloned().collect();
+        if let Some(d) = &self.disk { for k in d.sent.keys() { ks.insert(k.to_string()); } }
+        let mut v: Vec<String> = ks.into_iter().collect(); v.sort(); v
+    }
+    /// Serialize `Meta`, merge settings, and read `DiskModel` slices completely off-lock.
+    pub fn into_save(self) -> Result<ModelSave> {
+        #[derive(serde::Serialize)]
+        struct Meta<'a> {
+            threads: &'a HashMap<String, ThreadMeta>,
+            projects: &'a HashMap<String, ProjectMeta>,
+            folds: &'a HashMap<String, Vec<u32>>,
+        }
+        let meta = serde_json::to_vec(&Meta { threads: &self.threads, projects: &self.projects, folds: &self.folds })?;
+        let merged_s = self.merged_settings();
+        let settings_count = merged_s.len();
+        let mut settings_bin = Vec::with_capacity(settings_count * 40);
+        for (k, seq) in &merged_s {
+            let kb = k.as_bytes();
+            let klen = kb.len().min(u16::MAX as usize) as u16;
+            settings_bin.extend_from_slice(&klen.to_le_bytes());
+            settings_bin.extend_from_slice(&kb[..klen as usize]);
+            settings_bin.extend_from_slice(&seq.to_le_bytes());
+        }
+        let all_v = self.merged_all();
+        let own_keys = self.own_keys_sorted();
+        let sent_keys = self.sent_keys_sorted();
+        let mut bin = Vec::with_capacity(all_v.len() * 4);
+        for s in &all_v { bin.extend(s.to_le_bytes()); }
+        let mut own_counts = Vec::with_capacity(own_keys.len());
+        for k in own_keys {
+            let v = self.read_own(&k);
+            if !v.is_empty() {
+                for e in &v { bin.extend(e.seq.to_le_bytes()); bin.extend(e.ord.to_le_bytes()); }
+                own_counts.push((k, v.len()));
+            }
+        }
+        let mut sent_counts = Vec::with_capacity(sent_keys.len());
+        for k in sent_keys {
+            let v = self.read_sent(&k);
+            if !v.is_empty() {
+                for e in &v { bin.extend(e.seq.to_le_bytes()); bin.extend(e.ord.to_le_bytes()); }
+                sent_counts.push((k, v.len()));
+            }
+        }
+        Ok(ModelSave { lines: self.lines, next_ord: self.next_ord, all_len: all_v.len(), settings_count, meta, settings_bin, bin, own_counts, sent_counts })
+    }
+}
+
+/// Pre-serialized model snapshot written to disk outside the `Model` lock (`ModelSave::write`).
 pub struct ModelSave {
     pub lines: u32,
     next_ord: u32,
@@ -751,47 +855,28 @@ impl Model {
         Ok(m)
     }
     fn path(store: &Store) -> std::path::PathBuf { crate::ckpt::dir(store.path()).join("model.bin") }
-    /// Snapshot the model's bytes in memory so the lock can be dropped before fingerprinting, hashing and disk I/O (`ModelSave::write`).
+    /// Clone only the in-memory fields + `Arc<DiskModel>` under `model.read()` so all JSON serialization,
+    /// settings merging, and `DiskModel` `pread` syscalls run completely outside the lock (`ModelSnapshot::into_save`).
+    pub fn snapshot_for_save(&self, store_len: usize) -> Option<ModelSnapshot> {
+        if self.lines as usize != store_len || !self.dead.is_empty() { return None } // a write is between the log and the model: the next round
+        Some(ModelSnapshot {
+            lines: self.lines,
+            next_ord: self.next_ord,
+            disk: self.disk.as_ref().map(std::sync::Arc::clone),
+            all: self.all.clone(),
+            folds: self.folds.clone(),
+            own: self.own.clone(),
+            sent: self.sent.clone(),
+            own_mat: self.own_mat.clone(),
+            sent_mat: self.sent_mat.clone(),
+            threads: self.threads.clone(),
+            projects: self.projects.clone(),
+            settings: self.settings.clone(),
+        })
+    }
+    /// Snapshot and materialize the model's bytes so fingerprinting, hashing and disk I/O run via `ModelSave::write`.
     pub fn prepare_save(&self, store_len: usize) -> Result<Option<ModelSave>> {
-        if self.lines as usize != store_len || !self.dead.is_empty() { return Ok(None) } // a write is between the log and the model: the next round
-        #[derive(serde::Serialize)]
-        struct Meta<'a> {
-            threads: &'a HashMap<String, ThreadMeta>, projects: &'a HashMap<String, ProjectMeta>,
-            folds: &'a HashMap<String, Vec<u32>>,
-        }
-        let meta = serde_json::to_vec(&Meta { threads: &self.threads, projects: &self.projects, folds: &self.folds })?;
-        let merged_s = self.merged_settings();
-        let settings_count = merged_s.len();
-        let mut settings_bin = Vec::with_capacity(settings_count * 40);
-        for (k, seq) in &merged_s {
-            let kb = k.as_bytes();
-            let klen = kb.len().min(u16::MAX as usize) as u16;
-            settings_bin.extend_from_slice(&klen.to_le_bytes());
-            settings_bin.extend_from_slice(&kb[..klen as usize]);
-            settings_bin.extend_from_slice(&seq.to_le_bytes());
-        }
-        let all_v = self.merged_all();
-        let own_keys = self.own_keys_sorted();
-        let sent_keys = self.sent_keys_sorted();
-        let mut bin = Vec::with_capacity(all_v.len() * 4);
-        for s in &all_v { bin.extend(s.to_le_bytes()); }
-        let mut own_counts = Vec::with_capacity(own_keys.len());
-        for k in own_keys {
-            let v = self.read_own(&k);
-            if !v.is_empty() {
-                for e in &v { bin.extend(e.seq.to_le_bytes()); bin.extend(e.ord.to_le_bytes()); }
-                own_counts.push((k, v.len()));
-            }
-        }
-        let mut sent_counts = Vec::with_capacity(sent_keys.len());
-        for k in sent_keys {
-            let v = self.read_sent(&k);
-            if !v.is_empty() {
-                for e in &v { bin.extend(e.seq.to_le_bytes()); bin.extend(e.ord.to_le_bytes()); }
-                sent_counts.push((k, v.len()));
-            }
-        }
-        Ok(Some(ModelSave { lines: self.lines, next_ord: self.next_ord, all_len: all_v.len(), settings_count, meta, settings_bin, bin, own_counts, sent_counts }))
+        self.snapshot_for_save(store_len).map(ModelSnapshot::into_save).transpose()
     }
     /// File (fmt 2): a JSON header line, `meta` bytes of JSON (threads, projects), binary sorted `settings`,
     /// `all` as u32 LE, then every own and sent entry as (seq, ord) u32 LE pairs, in the header's order.
@@ -1787,5 +1872,104 @@ mod tests {
         loaded.apply_line(seq as u32, &del);
         loaded.settle(&s);
         assert_eq!(loaded.own_ents_snap("t1").read(), loaded.own_ents("t1"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn snapshot_for_save_matches_prepare_save_and_unblocks_writers_bench() {
+        let dir = crate::plat::tmp::dir("model-snapshot-for-save");
+        let s = Store::open(&dir.join("events.jsonl")).unwrap();
+        let n_threads = 2_000usize;
+        let n_settings = 10_000usize;
+        let mut lines = Vec::with_capacity(n_threads * 4 + n_settings + 2);
+        lines.push(json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/tmp/p1","at":1}).to_string());
+        for i in 0..n_threads {
+            let th = format!("t-{i:04}");
+            lines.push(json!({"$":"ThreadCreated","id":th,"project":"p1","title":format!("Thread {i}"),"at":10 + i as u64}).to_string());
+            lines.push(json!({"$":"MessagePosted","thread":th,"msg":format!("m-{i}-0"),"role":"user","text":"hello","at":100 + i as u64}).to_string());
+            lines.push(json!({"$":"MessagePosted","thread":th,"msg":format!("m-{i}-1"),"role":"assistant","text":"world","at":200 + i as u64}).to_string());
+        }
+        for i in 0..n_settings {
+            lines.push(json!({"$":"SettingSet","key":format!("k.{i:05}"),"value":format!("v-{i}"),"at":50_000 + i as u64}).to_string());
+        }
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        s.append_many(&refs).unwrap();
+
+        // Persist fmt-2 checkpoint and reload disk-backed so `DiskModel` preads are exercised.
+        let m0 = Model::build(&s).unwrap();
+        assert!(m0.save(&s).unwrap());
+        let mut loaded = Model::load(&s).expect("disk-backed model loaded");
+        assert!(loaded.disk.is_some());
+
+        // Add RAM tail deltas (messages, settings, and a MessageDeleted that materializes `own_mat`).
+        let mut tail = Vec::new();
+        for i in 0..100usize {
+            let th = format!("t-{i:04}");
+            tail.push(json!({"$":"MessagePosted","thread":th,"msg":format!("m-tail-{i}"),"role":"user","text":"tail","at":90_000 + i as u64}).to_string());
+            tail.push(json!({"$":"SettingSet","key":format!("k.{i:05}"),"value":format!("v-updated-{i}"),"at":91_000 + i as u64}).to_string());
+        }
+        tail.push(json!({"$":"MessageDeleted","thread":"t-0000","msg":"m-0-0","role":"user","at":99_000}).to_string());
+        let start_seq = s.len();
+        let tail_refs: Vec<&str> = tail.iter().map(String::as_str).collect();
+        s.append_many(&tail_refs).unwrap();
+        for (i, line) in tail.iter().enumerate() {
+            loaded.apply_line((start_seq + i + 1) as u32, line);
+        }
+        loaded.settle(&s);
+        let total = s.len();
+
+        // 1. Byte-for-byte parity between `prepare_save` and `snapshot_for_save` + `into_save`.
+        let t_old = std::time::Instant::now();
+        let old_save = loaded.prepare_save(total).unwrap().expect("old prepare_save");
+        let old_lock_us = t_old.elapsed().as_micros();
+        assert!(old_save.write(&s).unwrap());
+        let expected_bytes = std::fs::read(Model::path(&s)).unwrap();
+
+        let t_snap = std::time::Instant::now();
+        let snap = loaded.snapshot_for_save(total).expect("snapshot_for_save");
+        let snap_lock_us = t_snap.elapsed().as_micros();
+        let new_save = snap.into_save().unwrap();
+        let into_save_us = t_snap.elapsed().as_micros().saturating_sub(snap_lock_us);
+        assert!(new_save.write(&s).unwrap());
+        let actual_bytes = std::fs::read(Model::path(&s)).unwrap();
+        assert_eq!(actual_bytes, expected_bytes, "ckpt/model.bin must be byte-for-byte identical");
+
+        // 2. Concurrent writer wait during off-lock `into_save()` vs under-lock `prepare_save()`.
+        let rw = std::sync::Arc::new(tokio::sync::RwLock::new(loaded));
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rw_w = rw.clone();
+        let stop_w = stop.clone();
+        let writer = tokio::spawn(async move {
+            let mut max_wait_us = 0u128;
+            let mut acquires = 0u32;
+            while !stop_w.load(std::sync::atomic::Ordering::Relaxed) {
+                let t = std::time::Instant::now();
+                let _g = rw_w.write().await;
+                let w = t.elapsed().as_micros();
+                if w > max_wait_us { max_wait_us = w; }
+                drop(_g);
+                acquires += 1;
+                tokio::time::sleep(std::time::Duration::from_micros(200)).await;
+            }
+            (max_wait_us, acquires)
+        });
+        // Run 3 off-lock snapshot + into_save rounds while the writer hammers `write().await`.
+        for _ in 0..3 {
+            let rw_c = rw.clone();
+            tokio::task::spawn_blocking(move || {
+                let snap = {
+                    let g = rw_c.blocking_read();
+                    g.snapshot_for_save(total).unwrap()
+                };
+                let _save = snap.into_save().unwrap();
+            }).await.unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (max_writer_wait_us, writer_acquires) = writer.await.unwrap();
+        eprintln!(
+            "MODEL_CKPT_BENCH (threads={n_threads}, settings={n_settings}): old_prepare_save_lock={old_lock_us}us new_snapshot_lock={snap_lock_us}us off_lock_into_save={into_save_us}us concurrent_writer_max_wait={max_writer_wait_us}us (acquires={writer_acquires})"
+        );
+        assert!(writer_acquires > 0);
+        // Under-lock snapshot must be much shorter than full prepare_save (which serializes + preads).
+        assert!(snap_lock_us < old_lock_us, "snapshot_for_save ({snap_lock_us}us) must be faster under lock than prepare_save ({old_lock_us}us)");
     }
 }
