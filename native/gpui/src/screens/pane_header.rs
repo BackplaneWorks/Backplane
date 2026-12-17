@@ -496,6 +496,7 @@ fn embedded_identity(frame: &str, facts: &Value) -> Identity {
     let page = crate::ui::kicad_rail_id(frame).unwrap_or("kicad");
     let mut identity = Identity::new(page, &Value::Null);
     match frame {
+        "EM_SIMULATOR" => { identity.label = "openEMS".into(); return identity; } // i18n-ok: product name
         "FOOTPRINT_EDITOR" => { identity.label = t("viewer.footprinteditor"); return identity; }
         "SYMBOL_EDITOR" => { identity.label = t("viewer.symboleditor"); return identity; }
         _ => {}
@@ -849,6 +850,9 @@ mod tests {
     fn embedded_title_only_uses_the_wanted_frames_file() {
         let board = serde_json::json!({"page":"board","source":{"rel":"boards/main.kicad_pcb"}});
         assert_eq!(super::embedded_identity("PCB", &board).rel, "boards/main.kicad_pcb");
+        let em = super::embedded_identity("EM_SIMULATOR", &board);
+        assert_eq!(em.text(""), "openEMS");
+        assert!(em.rel.is_empty());
         let sheet = serde_json::json!({"page":"schematic","source":{"rel":"main.kicad_sch"}});
         for (frame, facts, key) in [("FOOTPRINT_EDITOR", &board, "viewer.footprinteditor"),
                                     ("SYMBOL_EDITOR", &sheet, "viewer.symboleditor")] {

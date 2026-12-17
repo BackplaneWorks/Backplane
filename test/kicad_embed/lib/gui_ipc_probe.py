@@ -302,7 +302,7 @@ def decode_doc_spec(raw: bytes) -> dict:
     return {"type": dtype, "board_filename": board_fn, "sheet_path": sheet_hr, "project_name": proj_name, "project_path": proj_path}
 
 
-EMBED_KIND_MAP = {"pcb": 1, "board": 1, "sch": 2, "schematic": 2, "sym": 3, "fp": 4, "3d": 5, "gerbview": 7}
+EMBED_KIND_MAP = {"pcb": 1, "board": 1, "sch": 2, "schematic": 2, "sym": 3, "fp": 4, "3d": 5, "gerbview": 7, "simulator": 8, "openems": 9}
 
 
 def _decode_frame(raw: bytes) -> dict:

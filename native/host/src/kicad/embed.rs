@@ -418,7 +418,7 @@ impl Session {
             "start_phase": self.start_phase, "start_at": self.start_at, "lock_ask": self.lock_ask,
             "remote": super::remote_embed::status_for(&self.pro),
             // what the embedded editor can do beyond the basics (embed-gerbview, embed-editor-requested, ...): the client gates on these
-            "embed_caps": self.caps.iter().filter(|c| c.starts_with("embed-") || c.starts_with("prewarm-") || *c == SIM_FRAME).collect::<Vec<_>>(),
+            "embed_caps": self.caps.iter().filter(|c| c.starts_with("embed-") || c.starts_with("prewarm-") || *c == SIM_FRAME || *c == EM_SIM_FRAME).collect::<Vec<_>>(),
             // bp.9: the client may map and unmap a frame KiCad has shown once (its tab switches need no round trip)
             // not on macOS: KiCad's frames are its own windows there, shown and hidden through the hub (native_child_mac.rs)
             "local_map": !cfg!(target_os = "macos") && self.mode == "fork" && !self.desc.is_empty() && proto::load(&self.desc).has_field("kiapi.backplane.embed.ShowFrame", "prewarm"),
@@ -598,7 +598,8 @@ pub fn canon_frame(raw: &str) -> &'static str {
         "FOOTPRINT_EDITOR" | "FK_FOOTPRINT_EDITOR" | "FP" => "FOOTPRINT_EDITOR",
         // bp.13: GerbView runs in KiCad's process and embeds like the editors
         "GERBVIEW" | "FK_GERBVIEW" => "GERBVIEW",
-        // bp.13.2: KiCad's Simulator (capability sim-frame), a frame like the editors with no document of its own
+        // Separate PCB and schematic simulators share the project and have no document of their own.
+        "EM_SIMULATOR" | "FK_EM_SIMULATOR" => "EM_SIMULATOR",
         "SIMULATOR" | "FK_SIMULATOR" | "SIMULATION" | "SIM" => "SIMULATOR",
         _ => "OTHER",
     }
@@ -644,6 +645,7 @@ pub fn prewarm_kinds(active: &str, have: &[String]) -> Vec<&'static str> {
 
 /// The runtime capability of the embedded Simulator frame (bp.13.2), in the headless manifest and the editor's GetCapabilities alike.
 pub const SIM_FRAME: &str = "sim-frame";
+const EM_SIM_FRAME: &str = "em-sim-frame";
 /// The editor a rail item opens in the pane's KiCad, or None when this runtime (its capabilities) has none for it: Board, Schematic
 /// and 3D always; Simulation only where KiCad embeds its Simulator (`sim-frame`), so an older runtime has no entry and no error.
 pub fn rail_frame(item: &str, caps: &[String]) -> Option<&'static str> {
@@ -655,9 +657,14 @@ pub fn rail_frame(item: &str, caps: &[String]) -> Option<&'static str> {
         _ => None,
     }
 }
-/// Why `kind` cannot be shown by a session with these capabilities, or None: the Simulator needs `sim-frame`.
+/// The solver APIs can be available even when their windows cannot be embedded.
 pub fn frame_refused(kind: &str, caps: &[String]) -> Option<&'static str> {
-    (canon_frame(kind) == "SIMULATOR" && !caps.iter().any(|c| c == SIM_FRAME)).then_some("this KiCad has no simulation; needs Backplane KiCad bp.13.2")
+    match canon_frame(kind) {
+        "SIMULATOR" if !caps.iter().any(|c| c == SIM_FRAME) => Some("this KiCad has no simulation; needs Backplane KiCad bp.13.2"),
+        "EM_SIMULATOR" if !caps.iter().any(|c| c == EM_SIM_FRAME) => Some("this KiCad cannot embed the openEMS simulator"),
+        "OTHER" => Some("KiCad cannot show an unidentified frame"),
+        _ => None,
+    }
 }
 /// What an unsaved frame is called in the close question: its document, else its title; the Simulator has no document (its `modified`
 /// is its workbook's), so it is named when KiCad gave no title.
@@ -759,6 +766,7 @@ pub fn fk_of(kind: &str) -> &'static str {
         "PCB_3D" => "FK_PCB_3D",
         "GERBVIEW" => "FK_GERBVIEW",
         "SIMULATOR" => "FK_SIMULATOR",
+        "EM_SIMULATOR" => "FK_EM_SIMULATOR",
         _ => "FK_OTHER",
     }
 }
@@ -774,6 +782,7 @@ pub fn kind_of_fk_val(v: &Value) -> &'static str {
         5 => "PCB_3D",
         7 => "GERBVIEW",
         8 => "SIMULATOR",
+        9 => "EM_SIMULATOR",
         _ => "OTHER",
     }
 }
@@ -3864,7 +3873,8 @@ impl Actor {
                     }
                 }
                 let Some(s) = self.sessions.get_mut(&pro) else { return };
-                if let Some(why) = show_not_followed(by_actor, &actor, editor, canon_frame(&kind) != s.active, shows_held(&pro)) {
+                // A rejected ShowFrame would leave the pane waiting on a hidden window.
+                if let Some(why) = frame_refused(&kind, &s.caps).or_else(|| show_not_followed(by_actor, &actor, editor, canon_frame(&kind) != s.active, shows_held(&pro))) {
                     eprintln!("kicad embed: {pro}: KiCad asked to show {kind} ({why}, actor {actor:?}): not followed");
                     let _ = self.me.send(Msg::ForkSync { pro, gen });
                     return;
@@ -5974,6 +5984,15 @@ mod tests {
         assert_eq!(fk_of("PCB_3D"), "FK_PCB_3D");
         assert_eq!(kind_of_fk_val(&json!("FK_FOOTPRINT_EDITOR")), "FOOTPRINT_EDITOR");
         assert_eq!(kind_of_fk_val(&json!(5)), "PCB_3D");
+        // A PCB bench and a schematic simulator can both be open in one project.
+        for id in [json!(9), json!("FK_EM_SIMULATOR")] {
+            let kind = kind_of_fk_val(&id);
+            assert_eq!(kind, "EM_SIMULATOR");
+            assert_eq!(fk_of(kind), "FK_EM_SIMULATOR");
+            assert_eq!(frame_refused(kind, &["em-sim-frame".into()]), None);
+            assert!(frame_refused(kind, &["openems".into(), "sim-frame".into()]).is_some());
+        }
+        assert!(frame_refused(kind_of_fk_val(&json!(6)), &["em-sim-frame".into()]).is_some());
         // bp.13.2: the Simulator, never pre-warmed
         assert_eq!(canon_frame("fk_simulator"), "SIMULATOR"); assert_eq!(fk_of("SIMULATOR"), "FK_SIMULATOR");
         assert_eq!(kind_of_fk_val(&json!(8)), "SIMULATOR"); assert_eq!(kind_of_fk_val(&json!("FK_SIMULATOR")), "SIMULATOR");

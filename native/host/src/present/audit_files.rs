@@ -24,9 +24,9 @@ pub mod kicad { pub mod checkrun { pub fn open_findings(_: &str) -> (usize, bool
     pub fn canon_frame(raw: &str) -> &'static str { match raw.trim().to_ascii_uppercase().as_str() {
         "" | "0" | "PCB" | "FK_PCB" | "BOARD" => "PCB", "1" | "SCH" | "FK_SCH" | "SCHEMATIC" => "SCH", "2" | "PCB_3D" | "FK_PCB_3D" | "3D" | "3D_VIEWER" => "PCB_3D",
         "SYMBOL_EDITOR" | "FK_SYMBOL_EDITOR" | "SYM" => "SYMBOL_EDITOR", "FOOTPRINT_EDITOR" | "FK_FOOTPRINT_EDITOR" | "FP" => "FOOTPRINT_EDITOR",
-        "GERBVIEW" | "FK_GERBVIEW" => "GERBVIEW", "SIMULATOR" | "FK_SIMULATOR" | "SIMULATION" | "SIM" => "SIMULATOR", _ => "OTHER" } }
+        "GERBVIEW" | "FK_GERBVIEW" => "GERBVIEW", "SIMULATOR" | "FK_SIMULATOR" | "SIMULATION" | "SIM" => "SIMULATOR", "EM_SIMULATOR" | "FK_EM_SIMULATOR" => "EM_SIMULATOR", _ => "OTHER" } }
     pub fn kind_of_fk_val(v: &Value) -> &'static str { if let Some(s) = v.as_str() { return canon_frame(s) }
-        match v.as_i64().unwrap_or(0) { 1 => "PCB", 2 => "SCH", 3 => "SYMBOL_EDITOR", 4 => "FOOTPRINT_EDITOR", 5 => "PCB_3D", 7 => "GERBVIEW", 8 => "SIMULATOR", _ => "OTHER" } }
+        match v.as_i64().unwrap_or(0) { 1 => "PCB", 2 => "SCH", 3 => "SYMBOL_EDITOR", 4 => "FOOTPRINT_EDITOR", 5 => "PCB_3D", 7 => "GERBVIEW", 8 => "SIMULATOR", 9 => "EM_SIMULATOR", _ => "OTHER" } }
     pub fn pane_key(_: &str) -> Option<String> { None } pub fn norm_pro_key(p: &str) -> String { p.to_string() }
     pub fn gui_route(_: &str) -> Option<GuiRoute> { None } pub async fn gui_call(_: &GuiRoute, _: &str, _: Value) -> Value { Value::Null } pub fn session_state(_: &str) -> Value { Value::Null } }
 #[allow(dead_code)] pub mod watch { pub fn pane_frame_of(_: &str, _: &str) -> Option<String> { None } pub const MAX_WATCH_SOURCES: usize = 12; pub struct Plots; impl Plots { pub fn keys_for(_: u32, _: &str, _: &str) -> Vec<String> { vec![] } } }
