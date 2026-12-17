@@ -7,6 +7,7 @@ export interface Binding {
   scope: string;
   category: string;
   conflict?: string;
+  other?: string;
   editor?: boolean;
   fixed?: boolean;
   modified: boolean;
@@ -14,13 +15,16 @@ export interface Binding {
 interface Snapshot {
   rows: Binding[];
   status: Record<string, string>;
+  paths?: Record<string, string>;
+  at: number;
 }
 type Rpc = (method: string, params: object) => Promise<unknown>;
 let rpc: Rpc;
-let state: Snapshot = { rows: [], status: {} };
+let state: Snapshot = { rows: [], status: {}, at: 0 };
 const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 const display = (s: string) =>
   s
+    .replace("escape", "Esc")
     .replace(/--$/, "-−")
     .replace("secondary", mac ? "⌘" : "Ctrl")
     .replace("super", "⌘")
@@ -85,6 +89,7 @@ let version = 0;
 async function refresh() {
   const n = ++version;
   const data = (await rpc("keybinds.list", { mac })) as Snapshot;
+  if (n === version) state.at = data.at;
   if (
     n === version &&
     JSON.stringify([data.rows, data.status]) !==
@@ -148,22 +153,43 @@ export function keybindPage() {
   let scope = "All",
     modified = false,
     conflicts = false,
-    rec: Binding | undefined;
+    confirming = false,
+    error = "",
+    held = "",
+    selected = -1;
+  let rec: Binding | undefined,
+    taken: { row: Binding; key: string } | undefined;
+  const scopeLabel = (s: string) =>
+    s === "Chat" ? "Chat & Composer" : s === "Viewer" ? "Viewer & Review" : s;
   search.type = "search";
   search.placeholder =
     "Search actions or keys   ·   rotate, new thread, Ctrl+K";
   search.setAttribute("aria-label", "Search shortcuts");
+  function cancel() {
+    rec = undefined;
+    taken = undefined;
+    held = "";
+    error = "";
+    confirming = false;
+  }
+  function filter() {
+    cancel();
+    selected = -1;
+    draw();
+    root.closest(".bp-settings-pane")?.scrollTo(0, 0);
+  }
   const mod = button("Modified", () => {
     modified = !modified;
-    draw();
+    filter();
   });
   const conflictFilter = button("Conflicts", () => {
     conflicts = !conflicts;
-    draw();
+    filter();
   });
   const reset = button("Reset all", () => {
-    if (confirm("Restore default shortcuts for " + scope + "?"))
-      void save({ reset: scope });
+    cancel();
+    confirming = true;
+    draw();
   });
   tools.append(search, mod, reset);
   const head = el("div", "", "kb-head");
@@ -173,33 +199,78 @@ export function keybindPage() {
   async function save(params: object) {
     try {
       await rpc("keybinds.set", { ...params, mac });
-      rec = undefined;
+      cancel();
       await refresh();
       draw();
     } catch (err) {
-      info.textContent = String(err);
+      error = String(err);
+      taken = undefined;
+      draw();
     }
+  }
+  function record(r: Binding) {
+    if (r.fixed) return;
+    cancel();
+    rec = r;
+    draw();
+  }
+  function jump(id: string) {
+    const target = state.rows.find((r) => r.id === id);
+    if (!target) return;
+    scope = target.scope;
+    search.value = "";
+    modified = false;
+    conflicts = false;
+    filter();
+    const item = Array.from(
+      list.querySelectorAll<HTMLButtonElement>(".kb-keys"),
+    ).find((b) => b.dataset.id === id);
+    item?.scrollIntoView({ block: "center" });
+    item?.focus({ preventScroll: true });
+  }
+  function mark(text: string) {
+    const title = el("strong", text);
+    const q = search.value.trim().toLowerCase(),
+      start = text.toLowerCase().indexOf(q);
+    if (q && start >= 0)
+      title.replaceChildren(
+        text.slice(0, start),
+        el("mark", text.slice(start, start + q.length)),
+        text.slice(start + q.length),
+      );
+    return title;
   }
   function draw() {
     reset.textContent = scope === "All" ? "Reset all" : "Reset scope";
     mod.classList.toggle("active", modified);
     tabs.replaceChildren(
-      ...scopes.map((s) =>
-        button(
+      ...scopes.map((s) => {
+        const b = button(
           s,
           () => {
             scope = s;
-            rec = undefined;
-            draw();
+            filter();
           },
           scope === s,
-        ),
-      ),
+        );
+        b.setAttribute("aria-label", s);
+        b.setAttribute("aria-pressed", String(scope === s));
+        b.append(
+          el(
+            "span",
+            String(
+              state.rows.filter((r) => s === "All" || r.scope === s).length,
+            ),
+            "kb-count",
+          ),
+        );
+        return b;
+      }),
     );
     if (conflicts || state.rows.some((r) => r.conflict)) {
-      tabs.append(conflictFilter);
+      tools.insertBefore(conflictFilter, reset);
       conflictFilter.classList.toggle("active", conflicts);
-    }
+    } else conflictFilter.remove();
     const rank = (r: Binding) =>
       scopes.indexOf(r.scope) * 10 +
       (r.id === "new" ? 0 : r.id === "palette" ? 1 : 2);
@@ -212,64 +283,149 @@ export function keybindPage() {
           matchQuery(r, search.value),
       )
       .sort((a, b) => rank(a) - rank(b));
-    info.textContent = rec
-      ? "Press keys…   ·   Esc to cancel   ·   Backspace to clear"
-      : scope in state.status
-        ? scope +
-          "   ·   " +
-          state.status[scope] +
-          "   ·   Reopen the editor to apply changes"
-        : rows.length + " actions   ·   Click a shortcut to change it";
+    info.replaceChildren();
+    if (confirming) {
+      info.append(
+        el(
+          "span",
+          "Restore defaults for " +
+            (scope === "All" ? "all shortcuts" : scope) +
+            "?",
+          "kb-warn",
+        ),
+        button("Restore defaults", () => void save({ reset: scope }), true),
+        button("Cancel", () => {
+          cancel();
+          draw();
+        }),
+      );
+    } else if (error && !rec) info.append(el("span", error, "kb-warn"));
+    else if (scope in state.status) {
+      const status = state.status[scope],
+        ok = status === "File synced" || status === "Defaults";
+      const sync = button("Refresh", () => {
+        sync.disabled = true;
+        void refresh()
+          .then(draw)
+          .catch((err) => {
+            error = String(err);
+            draw();
+          });
+      });
+      info.append(
+        el("span", "●  " + status, ok ? "kb-synced" : "kb-warn"),
+        el("span", state.paths?.[scope] ?? ""),
+        el(
+          "span",
+          "Checked " + new Date(state.at).toISOString().slice(11, 19) + " UTC",
+        ),
+        sync,
+      );
+      info.append(el("small", "Reopen the editor to apply changes."));
+    } else
+      info.textContent =
+        rows.length + " actions   ·   Click a shortcut or use ↑ ↓ and Enter";
     list.replaceChildren();
     if (!rows.length) list.append(el("p", "No matching shortcuts"));
-    for (const r of rows) {
+    let last = "";
+    const focusRow = (index: number) => {
+      selected = Math.max(0, Math.min(index, rows.length - 1));
+      const target =
+        list.querySelectorAll<HTMLButtonElement>(".kb-keys")[selected];
+      if (target) {
+        target.focus({ preventScroll: true });
+        target.scrollIntoView({ block: "center" });
+      }
+    };
+    for (const [index, r] of rows.entries()) {
+      if (last !== r.scope) {
+        last = r.scope;
+        list.append(el("div", scopeLabel(last), "kb-group"));
+      }
+      const active = rec?.id === r.id;
       const row = el(
         "div",
         "",
-        "kb-row" + (rec?.id === r.id ? " recording" : ""),
+        "kb-row" +
+          (active ? " recording" : "") +
+          (r.modified ? " kb-modified" : ""),
       );
       const label = el("div");
-      label.append(
-        el("strong", (r.modified ? "•  " : "") + r.title),
-        el("small", r.conflict ? "Also used in " + r.conflict : r.detail),
-      );
-      const keys = button("", () => {
-        rec = r;
-        draw();
-      });
-      keys.disabled = !!r.fixed;
+      label.append(mark(r.title), el("small", r.detail));
+      const keys = button("", () => record(r));
+      keys.dataset.id = r.id;
       keys.className = "kb-keys";
+      keys.setAttribute("aria-disabled", String(!!r.fixed));
       keys.setAttribute("aria-label", "Change " + r.title);
-      const caps =
-        rec?.id === r.id
-          ? ["Press keys…"]
-          : r.key
-            ? display(r.key).split("+")
-            : ["Add key"];
-      keys.append(...caps.map((k) => el("kbd", k)));
+      keys.onkeydown = (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          focusRow(index + (e.key === "ArrowDown" ? 1 : -1));
+        }
+      };
+      const caps = active
+        ? [held || "Press keys…"]
+        : r.key
+          ? display(r.key).split("+")
+          : ["Add key"];
+      keys.append(
+        ...caps.map((k) => el("kbd", k, r.key || active ? "" : "kb-empty")),
+      );
       row.append(
         label,
-        el("small", r.editor ? r.category : r.scope),
+        el("span", r.editor ? r.category : r.scope, "kb-badge"),
         keys,
-        r.modified
+        r.modified && !r.fixed
           ? button("Reset", () => void save({ id: r.id }))
           : el("small", r.fixed ? "Fixed" : ""),
       );
+      if (active) {
+        const note = el("div", "", "kb-note");
+        note.setAttribute("role", "status");
+        if (taken) {
+          const { key, row: other } = taken;
+          note.append(
+            el("span", display(key) + " is used by " + other.title, "kb-warn"),
+          );
+          if (!other.fixed) {
+            const apply = (swap: boolean) =>
+              void save({ id: r.id, key, replace: other.id, swap });
+            note.append(button("Replace", () => apply(false), true));
+            if (r.key) note.append(button("Swap", () => apply(true)));
+          }
+          note.append(button("Show action", () => jump(other.id)));
+        } else if (error) note.append(el("span", error, "kb-warn"));
+        else
+          note.textContent =
+            "Press keys   ·   Esc to cancel   ·   Backspace to clear";
+        row.append(note);
+      } else if (r.conflict && r.other) {
+        const warn = el("div", "", "kb-note kb-warn");
+        warn.append(
+          "⚠  Also used by " + r.conflict,
+          button("Show action", () => jump(r.other!)),
+        );
+        if (!r.fixed) warn.append(button("Change", () => record(r)));
+        row.append(warn);
+      }
       list.append(row);
     }
-    search.oninput = () => {
-      rec = undefined;
-      draw();
-    };
+    search.oninput = filter;
     search.onkeydown = (e) => {
-      if (e.key === "Enter") {
+      if (e.key === "ArrowDown" || e.key === "Enter") {
         e.preventDefault();
-        rec = rows.find((r) => !r.fixed);
-        draw();
+        focusRow(0);
       }
     };
   }
   const controller = new AbortController();
+  root.addEventListener("pointerdown", (e) => {
+    if ((e.target as HTMLElement).closest(".kb-note")) return;
+    if (rec && (e.target as HTMLElement).closest("input")) {
+      cancel();
+      draw();
+    }
+  });
   window.addEventListener(
     "keydown",
     (e) => {
@@ -277,17 +433,22 @@ export function keybindPage() {
       e.preventDefault();
       e.stopImmediatePropagation();
       if (e.key === "Escape") {
-        rec = undefined;
+        const id = rec.id;
+        cancel();
         draw();
+        Array.from(list.querySelectorAll<HTMLButtonElement>(".kb-keys"))
+          .find((b) => b.dataset.id === id)
+          ?.focus({ preventScroll: true });
         return;
       }
       if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) {
-        info.textContent =
-          display(pressed(e).split("-").slice(0, -1).join("-")) + " + …";
+        held = display(pressed(e).split("-").slice(0, -1).join("-")) + " + …";
+        draw();
         return;
       }
       const key = e.key === "Backspace" ? "" : pressed(e);
       if (e.repeat) return;
+      held = display(key);
       const other = state.rows.find(
         (r) =>
           rec &&
@@ -301,22 +462,8 @@ export function keybindPage() {
                 rec.category === "KiCad"))),
       );
       if (other) {
-        info.textContent =
-          display(key) + " is already used by " + other.title + "  ";
-        info.append(
-          button(
-            "Show action",
-            () => {
-              rec = undefined;
-              scope = "All";
-              modified = false;
-              conflicts = false;
-              search.value = other.title;
-              draw();
-            },
-            true,
-          ),
-        );
+        taken = { row: other, key };
+        draw();
         return;
       }
       void save({ id: rec.id, key });

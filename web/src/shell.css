@@ -6140,3 +6140,22 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .kb-info button {margin-left:8px}
 .kb-info {padding-bottom:5px}
 .kb-keys kbd {white-space:nowrap}
+
+.kb-group { color:var(--dim);font-weight:600;letter-spacing:.06em;text-transform:uppercase;font-size:11px;padding:12px 0 7px }
+.kb-count { margin-left:6px;font-variant-numeric:tabular-nums;opacity:.72 }
+.kb-row { grid-template-columns:minmax(0,1fr) 108px 162px 48px;gap:8px }
+.kb-row:focus-within,.kb-row:hover {background:var(--raise)}
+.kb-row .kb-badge {background:var(--bg);font-size:11px;color:var(--dim);padding:3px 6px;justify-self:start}
+.kb-keys {justify-content:flex-end}
+.kb-keys:focus-visible {outline:1px solid var(--accent)}
+.kb-row.kb-modified kbd {color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,transparent)}
+.kb kbd {font-weight:550;border-bottom-width:3px}
+.kb kbd.kb-empty {color:var(--dim);border:1px dashed var(--line);background:transparent}
+.kb mark {color:var(--accent);background:color-mix(in srgb,var(--accent) 15%,transparent)}
+.kb-info,.kb-note {display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px}
+.kb-note {grid-column:1/-1;padding:6px 8px;background:var(--bg)}
+.kb .kb-warn {color:var(--warn)}
+.kb .kb-synced {color:var(--ok,#49b68f);background:color-mix(in srgb,currentColor 10%,transparent);padding:4px 7px}
+.kb-info small {width:100%}
+.kb .kb-tools button {padding-inline:7px}
+@media(max-width:840px){.kb-row{grid-template-columns:1fr auto;gap:6px}.kb-row .kb-keys{justify-self:start}.kb .kb-head{position:static}}
