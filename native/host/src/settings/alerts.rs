@@ -203,15 +203,34 @@ impl RpcHandler for DeskRpc {
             };
             self.0.say_full(who.client, thread, focused, now, active_at, kind);
             // Only an actively interacting focused desk marks a thread seen/read (an unattended idle window heartbeat must NOT cancel deferred pushes or mark threads read).
-            let timeout_s = crate::push::desk_timeout_s(hub.setting(crate::push::DESK_TIMEOUT).await.as_deref());
-            let read_window = if timeout_s > 0 { timeout_s } else { WINDOW_S };
-            let active_now = focused && !thread.is_empty() && active_at > 0 && now < active_at.saturating_add(read_window);
+            let active_now = if focused && !thread.is_empty() && active_at > 0 {
+                let timeout_s = crate::push::desk_timeout_s(hub.setting(crate::push::DESK_TIMEOUT).await.as_deref());
+                let read_window = if timeout_s > 0 { timeout_s } else { WINDOW_S };
+                now < active_at.saturating_add(read_window)
+            } else {
+                false
+            };
             if active_now {
                 if let Some(h) = hub.rpc_for("push.seen") { let _ = h.call(hub, who, &Value::Null, "push.seen", &json!({"thread":thread})).await; }
                 if !hub.far().map_or(false, |f| f.has(thread)) {
-                    if let Some(pol) = crate::statehost::policies() {
-                        let evs = pol.read(thread, now).await;
-                        if !evs.is_empty() { let _ = hub.commit_many(&evs).await; }
+                    let evs = if let Some(pol) = crate::statehost::policy_of(hub) {
+                        pol.read(thread, now)
+                    } else if let Some(pol) = crate::statehost::policies() {
+                        pol.read(thread, now).await
+                    } else {
+                        vec![]
+                    };
+                    if !evs.is_empty() {
+                        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                            let hub_c = hub.clone();
+                            #[cfg(test)] let held = self.0.held();
+                            rt.spawn(async move {
+                                #[cfg(test)] let _held = held;
+                                let _ = hub_c.commit_many(&evs).await;
+                            });
+                        } else {
+                            let _ = hub.commit_many(&evs).await;
+                        }
                     }
                 }
             }
@@ -348,5 +367,37 @@ mod tests {
         hub.commit(&json!({"$":"SettingSet","key":"alert.t1","value":"\t\tm2\t1.3\t","at":4})).await.unwrap();
         assert!(recv_notify(&mut o2).await.is_none());
         let _ = (&mut c1, &mut c2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn desk_look_replies_immediately_and_commits_read_mark_asynchronously() {
+        let n = crate::net::peering::tests::node_extra("desk-look-async", false, false, None).await;
+        let hub = n.hub.clone();
+        let _pol = crate::statehost::start_unshared(hub.clone());
+        for _ in 0..100 {
+            if crate::statehost::booted(&hub) { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let _d = start(&hub);
+        hub.commit_many(&[
+            json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}),
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+            json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"assistant","text":"Done.","at":2}),
+        ]).await.unwrap();
+        let (mut c1, _) = hub.connect(false);
+        let _o1 = hub.attach(c1.client);
+        let r = hub.request(&mut c1, &json!({"id":1,"m":"desk.look","p":{"thread":"t1","focused":true}})).await;
+        assert_eq!(r[0]["ok"], true, "{r:?}");
+        assert!(hub.viewed_threads(now_ms() / 1000).contains("t1"), "viewed_threads updates synchronously");
+        // Verify autosettle.read.t1 / sidebar.visit.p1 commit completes asynchronously.
+        let mut saw_read = false;
+        for _ in 0..100 {
+            if hub.setting("autosettle.read.t1").await.as_deref() == Some("m1") {
+                saw_read = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(saw_read, "desk.look must commit autosettle.read asynchronously");
     }
 }

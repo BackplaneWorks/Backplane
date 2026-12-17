@@ -327,14 +327,18 @@ fn parse_bound_id(raw: &str) -> std::borrow::Cow<'_, str> {
 /// The allowance snapshot a thread reads: its bound named profile's, else the default login's `allowance.<provider>` setting.
 fn allowance_of_with_inv(st: &State, id: &str, provider: &str, inv: Option<&Value>) -> Value {
     let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
-    let bound = serde_json::from_str::<Value>(get(&format!("account.thread.{id}.{provider}"))).ok().and_then(|b| b["id"].as_str().map(str::to_string)).unwrap_or_default();
-    if bound.is_empty() { return serde_json::from_str(get(&format!("allowance.{provider}"))).unwrap_or(Value::Null) }
+    let bound = parse_bound_id(get(&format!("account.thread.{id}.{provider}")));
+    if bound.is_empty() {
+        return allowance_json_cached(get(&format!("allowance.{provider}")))
+            .map(|a| (*a).clone())
+            .unwrap_or(Value::Null);
+    }
     let owned_inv;
     let inv_ref = match inv {
         Some(v) => Some(v),
         None => { owned_inv = accounts_inventory_cached(get("accounts.inventory")); owned_inv.as_deref() }
     };
-    let p = inv_ref.and_then(|v| v["profiles"].as_array()).and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_str()))).unwrap_or(&Value::Null);
+    let p = inv_ref.and_then(|v| v["profiles"].as_array()).and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_ref()))).unwrap_or(&Value::Null);
     profile_allowance(p, provider)
 }
 fn allowance_of(st: &State, id: &str, provider: &str) -> Value { allowance_of_with_inv(st, id, provider, None) }
@@ -349,14 +353,14 @@ fn profile_allowance(p: &Value, provider: &str) -> Value {
 fn account_of_with_inv(st: &State, id: &str, provider: &str, snapshot: &Value, inv: Option<&Value>) -> (String, String, bool) {
     let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
     let short = |s: &str| s.split('@').next().unwrap_or("").to_string();
-    let bound = serde_json::from_str::<Value>(get(&format!("account.thread.{id}.{provider}"))).ok().and_then(|b| b["id"].as_str().map(str::to_string)).unwrap_or_default();
+    let bound = parse_bound_id(get(&format!("account.thread.{id}.{provider}")));
     if bound.is_empty() { let e = snapshot["email"].as_str().unwrap_or(""); return (if e.is_empty() { "default".into() } else { short(e) }, e.to_string(), false) }
     let owned_inv;
     let inv_ref = match inv {
         Some(v) => Some(v),
         None => { owned_inv = accounts_inventory_cached(get("accounts.inventory")); owned_inv.as_deref() }
     };
-    let p = inv_ref.and_then(|v| v["profiles"].as_array()).and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_str()))).unwrap_or(&Value::Null);
+    let p = inv_ref.and_then(|v| v["profiles"].as_array()).and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_ref()))).unwrap_or(&Value::Null);
     let (label, email) = (p["label"].as_str().unwrap_or(""), p["identity"]["email"].as_str().unwrap_or(""));
     let name = if label.is_empty() { short(email) } else if label.contains('@') { short(label) } else { label.to_string() };
     (if name.is_empty() { "account".into() } else { name }, email.to_string(), true)
@@ -503,8 +507,113 @@ impl ComboCache {
 
 /// The combined chip of a thread (`combo`), from the state.
 pub fn combo_of(st: &State, id: &str, now_s: u64) -> Value {
-    let info = crate::agents::speed::info_now();
-    combo_of_with_info(st, id, now_s, info.is_object().then_some(&info), None, None, None)
+    let info = crate::agents::speed::info_now_arc();
+    let inv = accounts_inventory_cached(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
+    combo_of_with_info(st, id, now_s, info.is_object().then_some(info.as_ref()), None, inv.as_deref(), None)
+}
+
+/// Fast zero-JSON-allocation extraction of `(quota_left, quota_window, quota_reset)` for `usage_and_chip`,
+/// matching `combo_of(st, id, now_s)`'s binding window selection without cloning `models::info`, `allowance`,
+/// `accounts.inventory`, or constructing the full `combo` JSON object.
+fn binding_quota_window(
+    st: &State,
+    id: &str,
+    provider: &str,
+    raw_model: &str,
+    now_s: u64,
+    kbuf: &mut String,
+) -> (Option<u64>, String, String) {
+    kbuf.clear();
+    kbuf.push_str("account.thread.");
+    kbuf.push_str(id);
+    kbuf.push('.');
+    kbuf.push_str(provider);
+    let bound = parse_bound_id(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or(""));
+    let owned_default_allow: Option<Arc<Value>>;
+    let owned_inv: Option<Arc<Value>>;
+    let (snap, assume_provider_ok): (&Value, bool) = if bound.is_empty() {
+        kbuf.clear();
+        kbuf.push_str("allowance.");
+        kbuf.push_str(provider);
+        owned_default_allow = allowance_json_cached(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or(""));
+        (owned_default_allow.as_deref().unwrap_or(&Value::Null), false)
+    } else {
+        owned_inv = accounts_inventory_cached(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
+        let pr = owned_inv
+            .as_deref()
+            .and_then(|v| v["profiles"].as_array())
+            .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_ref())));
+        match pr {
+            Some(p) => {
+                let a = &p["allowance"];
+                (a, a.is_object())
+            }
+            None => (&Value::Null, false),
+        }
+    };
+    if !assume_provider_ok && snap["provider"].as_str().is_some_and(|p| p != provider) {
+        return (None, String::new(), String::new());
+    }
+    let Some(windows) = snap["windows"].as_array() else {
+        return (None, String::new(), String::new());
+    };
+    if windows.is_empty() {
+        return (None, String::new(), String::new());
+    }
+    let info = crate::agents::speed::info_now_arc();
+    let info_ref = info.is_object().then_some(info.as_ref());
+    let model = crate::settings::models::sanitize_model(provider, raw_model, info_ref);
+    let ml = model.to_lowercase();
+    let mut best: Option<(u64, &Value, Option<u64>)> = None;
+    for w in windows {
+        let reset = reset_at(w);
+        if reset.is_some_and(|r| r <= now_s) {
+            continue;
+        }
+        let Some(used) = used_permille(w) else {
+            continue;
+        };
+        if !applies_to(w, provider, &ml) {
+            continue;
+        }
+        let left = ((1000.0 - used) / 10.0).floor() as u64;
+        if best.is_none_or(|(best_left, _, _)| left < best_left) {
+            best = Some((left, w, reset));
+        }
+    }
+    let Some((left, w, reset)) = best else {
+        return (None, String::new(), String::new());
+    };
+    let scope = w["scope"].as_str().unwrap_or("");
+    let mins = w["duration_minutes"]
+        .as_f64()
+        .or_else(|| w["window_minutes"].as_f64())
+        .map(|m| m.round() as u64);
+    let label = w["label"]
+        .as_str()
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| match scope {
+            "five_hour" => "5-hour".into(),
+            "shared" if mins == Some(300) => "5-hour".into(),
+            "seven_day" | "shared" => "Weekly".into(),
+            "seven_day_opus" | "opus" => "Opus weekly".into(),
+            "seven_day_sonnet" | "sonnet" => "Sonnet weekly".into(),
+            o => match mins {
+                Some(300) => "5-hour".into(),
+                Some(10080) => "Weekly".into(),
+                Some(1440) => "Daily".into(),
+                _ => w["name"].as_str().unwrap_or(o).to_string(),
+            },
+        });
+    let resets = match reset {
+        Some(r) => {
+            let zone = super::thread::person_zone(st).unwrap_or_else(super::tz::Rule::utc);
+            super::thread::clock(r, now_s, &zone)
+        }
+        None => String::new(),
+    };
+    (Some(left), label, resets)
 }
 /// `combo_of` reusing an already-parsed models info, allowance snapshot, inventory, and timezone when available.
 fn combo_of_with_info(st: &State, id: &str, now_s: u64, info: Option<&Value>, pre_snap: Option<&Value>, inv: Option<&Value>, pre_zone: Option<&super::tz::Rule>) -> Value {
@@ -1070,13 +1179,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     tok_td_buf.push_str(tok); tok_td_buf.push_str("td."); tok_td_buf.push_str(id);
     let today_s = get_s(&tok_td_buf);
     let day = crate::state::fam::day_of(now);
-    let combo = combo_of(st, id, now);
-    let binding_win = combo["windows"].as_array().into_iter().flatten()
-        .filter(|w| w["applies"] != false && w["left"].as_u64().is_some())
-        .min_by_key(|w| w["left"].as_u64().unwrap_or(100));
-    let quota_left = binding_win.and_then(|w| w["left"].as_u64()).or_else(|| combo["left"].as_u64());
-    let quota_window = binding_win.and_then(|w| w["label"].as_str()).unwrap_or("");
-    let quota_reset = binding_win.and_then(|w| w["resets"].as_str()).unwrap_or("");
+    let (quota_left, quota_window, quota_reset) = binding_quota_window(st, id, &t.provider, &t.model, now, &mut kbuf);
     let quota_stop_on = crate::agents::quota::parse_pct(get_s(crate::agents::quota::FIVE_HOUR_KEY)).ok().flatten().is_some()
         || crate::agents::quota::parse_pct(get_s(crate::agents::quota::WEEKLY_KEY)).ok().flatten().is_some();
     let effort_s = get_p(&mut kbuf, "effort.", id);
@@ -1087,7 +1190,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         mix: self_mix,
         last_dur_ms,
         price_fn: Some(&crate::agents::prices::estimate),
-        effort: effort_s, quota_left, quota_window, quota_reset, quota_stop_on };
+        effort: effort_s, quota_left, quota_window: &quota_window, quota_reset: &quota_reset, quota_stop_on };
     let mut out = ts::usage(&x);
     let spent_nano = ts::totals(self_tv).1;
     let b = if crate::agents::budget::enabled(get_s(crate::agents::budget::ENABLED_KEY)) {
@@ -1145,7 +1248,10 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
 /// An account's name for the panel: a saved account's label, else the CLI's own login
 fn account_name_with_inv(st: &State, provider: &str, id: &str, inv_parsed: Option<&Value>) -> String {
     if provider.is_empty() { return String::new() }
-    if id.is_empty() { let a = serde_json::from_str::<Value>(st.settings.get(&format!("allowance.{provider}")).map(String::as_str).unwrap_or("")).unwrap_or(Value::Null); return a["email"].as_str().and_then(|e| e.split('@').next()).filter(|e| !e.is_empty()).unwrap_or("").to_string() }
+    if id.is_empty() {
+        let a = allowance_json_cached(st.settings.get(&format!("allowance.{provider}")).map(String::as_str).unwrap_or(""));
+        return a.as_deref().and_then(|v| v["email"].as_str()).and_then(|e| e.split('@').next()).filter(|e| !e.is_empty()).unwrap_or("").to_string();
+    }
     let p = inv_parsed.and_then(|v| v["profiles"].as_array()).and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(id)));
     let l = p.and_then(|p| p["label"].as_str().filter(|l| !l.is_empty()).or_else(|| p["identity"]["email"].as_str())).unwrap_or("saved account");
     l.split('@').next().unwrap_or(l).to_string()
@@ -2305,6 +2411,85 @@ mod tests {
         assert_eq!(u_ep, u_ref_ep);
         assert_eq!(c_ep, c_ref_ep);
         assert_ne!(u_ep, u0);
+    }
+
+    #[test]
+    fn binding_quota_window_matches_combo_of_across_accounts_and_timezones() {
+        let now = 1_794_175_561u64;
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t_dflt","project":"p1","title":"Default","env":"local","provider":"claude","model":"claude-opus-5-5","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t_bound","project":"p1","title":"Bound","env":"local","provider":"claude","model":"claude-fable-5-1","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t_agy","project":"p1","title":"Agy","env":"local","provider":"antigravity","model":"gemini-4-neon","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t_none","project":"p1","title":"None","env":"local","provider":"grok","model":"grok-4","at":1}));
+        // Non-UTC timezone rule (America/New_York)
+        st.apply(&json!({"$":"SettingSet","key":"person.tz","value":"America/New_York","at":2}));
+        st.apply(&json!({"$":"SettingSet","key":"tz.rule.America/New_York","value":"EST5EDT,M3.2.0,M11.1.0","at":2}));
+        // Default Claude allowance with expired + active 5h + active Weekly + tie
+        let claude_allow = json!({
+            "provider": "claude",
+            "state": "ok",
+            "email": "person@example.com",
+            "windows": [
+                {"scope": "shared", "duration_minutes": 300, "used_permille": 950, "resets_at": now - 10},
+                {"scope": "shared", "duration_minutes": 300, "used_permille": 640, "resets_at": now + 3600},
+                {"scope": "shared", "duration_minutes": 10080, "used_permille": 640, "resets_at": now + 86400}
+            ]
+        });
+        // Saved account inventory with Fable-specific window that binds tighter than shared
+        let inv = json!({
+            "version": 1,
+            "revision": 1,
+            "profiles": [{
+                "id": "prof-1",
+                "provider": "claude",
+                "label": "alex@example.com",
+                "epoch": 2,
+                "state": "connected",
+                "identity": {"email": "alex@example.com"},
+                "allowance": {
+                    "state": "ok",
+                    "windows": [
+                        {"scope": "seven_day", "label": "Weekly", "used_percent": 30.0, "resets_at": now + 200_000},
+                        {"scope": "seven_day_fable", "label": "Fable weekly", "model": "fable", "used_percent": 88.5, "resets_at": now + 100_000}
+                    ]
+                }
+            }]
+        });
+        let agy_allow = json!({
+            "provider": "antigravity",
+            "windows": [
+                {"scope": "five_hour_claude", "models": ["claude"], "used_percent": 99.0, "resets_at": now + 500},
+                {"scope": "five_hour_gemini", "models": ["gemini"], "used_percent": 22.0, "resets_at": now + 1500}
+            ]
+        });
+        st.apply(&json!({"$":"SettingSet","key":"allowance.claude","value":claude_allow.to_string(),"at":2}));
+        st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv.to_string(),"at":2}));
+        st.apply(&json!({"$":"SettingSet","key":"account.thread.t_bound.claude","value":"{\"id\":\"prof-1\",\"epoch\":2}","at":2}));
+        st.apply(&json!({"$":"SettingSet","key":"allowance.antigravity","value":agy_allow.to_string(),"at":2}));
+
+        let mut kbuf = String::new();
+        for tid in ["t_dflt", "t_bound", "t_agy", "t_none"] {
+            let t = &st.threads[tid];
+            let fast = binding_quota_window(&st, tid, &t.provider, &t.model, now, &mut kbuf);
+            let combo = combo_of(&st, tid, now);
+            let binding_win = combo["windows"].as_array().into_iter().flatten()
+                .filter(|w| w["applies"] != false && w["left"].as_u64().is_some())
+                .min_by_key(|w| w["left"].as_u64().unwrap_or(100));
+            let expected = (
+                binding_win.and_then(|w| w["left"].as_u64()).or_else(|| combo["left"].as_u64()),
+                binding_win.and_then(|w| w["label"].as_str()).unwrap_or("").to_string(),
+                binding_win.and_then(|w| w["resets"].as_str()).unwrap_or("").to_string(),
+            );
+            assert_eq!(fast, expected, "binding_quota_window parity mismatch for {tid}");
+        }
+        // Spot-check expected values
+        assert_eq!(binding_quota_window(&st, "t_dflt", "claude", "claude-opus-5-5", now, &mut kbuf).0, Some(36));
+        assert_eq!(binding_quota_window(&st, "t_dflt", "claude", "claude-opus-5-5", now, &mut kbuf).1, "5-hour");
+        assert_eq!(binding_quota_window(&st, "t_bound", "claude", "claude-fable-5-1", now, &mut kbuf).0, Some(11));
+        assert_eq!(binding_quota_window(&st, "t_bound", "claude", "claude-fable-5-1", now, &mut kbuf).1, "Fable weekly");
+        assert_eq!(binding_quota_window(&st, "t_agy", "antigravity", "gemini-4-neon", now, &mut kbuf).0, Some(78));
+        assert_eq!(binding_quota_window(&st, "t_none", "grok", "grok-4", now, &mut kbuf), (None, String::new(), String::new()));
     }
 }
 

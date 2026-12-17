@@ -315,8 +315,17 @@ struct WindowValue {
 }
 
 impl WindowValue {
-    fn new(value: &Arc<Value>) -> Self {
-        Self { live: std::sync::Mutex::new(Arc::downgrade(value)), packed: crate::retained::Packed::from_ref(value) }
+    fn pair(a: &Arc<Value>, a_expanded: usize, b: &Arc<Value>, b_expanded: usize) -> (Self, Self) {
+        let (pa, pb) = crate::retained::Packed::from_arc_pair_async(
+            Arc::clone(a),
+            (a_expanded / 3).max(64).min(a_expanded),
+            Arc::clone(b),
+            (b_expanded / 3).max(64).min(b_expanded),
+        );
+        (
+            Self { live: std::sync::Mutex::new(Arc::downgrade(a)), packed: pa },
+            Self { live: std::sync::Mutex::new(Arc::downgrade(b)), packed: pb },
+        )
     }
     fn load(&self) -> Arc<Value> {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -1296,11 +1305,12 @@ impl Hub {
         let window_arc = Arc::new(w);
         let pj_arc = Arc::new(pj);
         if let Some(wkey) = cache_key_opt {
-            let window = WindowValue::new(&window_arc);
-            let page_json = WindowValue::new(&pj_arc);
+            let w_expanded = crate::json_budget::weight(&window_arc);
+            let pj_expanded = crate::json_budget::weight(&pj_arc);
+            let (window, page_json) = WindowValue::pair(&window_arc, w_expanded, &pj_arc, pj_expanded);
             let cached = Arc::new(CachedWindowPage {
                 key: wkey,
-                expanded_bytes: crate::json_budget::weight(&window_arc) + crate::json_budget::weight(&pj_arc),
+                expanded_bytes: w_expanded + pj_expanded,
                 bytes: window.packed.bytes() + page_json.packed.bytes(),
                 window,
                 page_json,
@@ -1849,6 +1859,187 @@ mod read_tests {
         eprintln!(
             "PERF_VIEW_DELTA_PACKED: stream_tail={stream_us:.1}us | sidebar_pack={pack_ms:.3}ms | delta_snap_diff={delta_snap_ms:.3}ms | delta_rev_minus_2={delta_stale_ms:.3}ms | hydrate_2threads={store_ms:.3}ms (get_many_calls={gm_calls}/{})",
             iters_store * 2
+        );
+    }
+
+    /// Microbenchmark for the 4 live 0945fc8fc0 hotspots:
+    /// 1) `usage_and_chip` on cache miss (active streaming thread) vs old `combo_of` + `models::info()` re-parse
+    /// 2) `present.fleet.now` `log_level::load_cached` (stale-while-revalidate) vs sync `load` disk I/O
+    /// 3) `present.unified` `Packed::from_hot` + `from_hot_batch` (async) vs sync `Packed::from` on 10k-thread `jump` + `sections`
+    /// 4) `view.window_for` `WindowValue::pair` (async) vs sync `Packed::from_ref` on a 32-row page
+    /// 5) `rpc.desk.look` (async read-mark commit) vs sync `commit_many` (`fdatasync`)
+    #[tokio::test(flavor = "multi_thread")]
+    async fn perf_usage_fleet_window_desk_bench() {
+        use crate::retained::Packed;
+
+        // 1. usage_and_chip on cache miss (active streaming thread, bound saved account, non-UTC tz)
+        let now = 1_794_175_561u64;
+        let mut st = crate::state::State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Active","env":"local","provider":"claude","model":"claude-opus-5-5","at":1}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":now - 10}));
+        st.apply(&json!({"$":"SettingSet","key":"person.tz","value":"America/New_York","at":2}));
+        st.apply(&json!({"$":"SettingSet","key":"tz.rule.America/New_York","value":"EST5EDT,M3.2.0,M11.1.0","at":2}));
+        let inv = json!({
+            "version": 1, "revision": 1,
+            "profiles": (0..12).map(|i| json!({
+                "id": format!("prof-{i}"), "provider": "claude", "label": format!("user{i}@example.com"),
+                "epoch": 2, "state": "connected", "identity": {"email": format!("user{i}@example.com")},
+                "allowance": {"state": "ok", "windows": [
+                    {"scope": "five_hour", "label": "5-hour", "used_percent": 42.0, "resets_at": now + 3600},
+                    {"scope": "seven_day", "label": "Weekly", "used_percent": 64.0, "resets_at": now + 86400}
+                ]}
+            })).collect::<Vec<_>>()
+        });
+        st.apply(&json!({"$":"SettingSet","key":"accounts.inventory","value":inv.to_string(),"at":2}));
+        st.apply(&json!({"$":"SettingSet","key":"account.thread.t1.claude","value":"{\"id\":\"prof-7\",\"epoch\":2}","at":2}));
+        st.apply(&json!({"$":"SettingSet","key":"tok.t.t1","value":"12/50000/120000/5000/15000/0/1234567890/12/12","at":2}));
+        st.apply(&json!({"$":"SettingSet","key":"usage.t1","value":"48000/200000","at":2}));
+
+        // Before baseline: old combo_of path (re-parsing models::info() + accounts.inventory twice + person_zone + combo JSON)
+        let usage_iters = 200usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..usage_iters {
+            let info: Value = serde_json::from_str(&crate::settings::models::info()).unwrap_or(Value::Null);
+            let inv_a: Value = serde_json::from_str(st.settings.get("accounts.inventory").unwrap()).unwrap();
+            let inv_b: Value = serde_json::from_str(st.settings.get("accounts.inventory").unwrap()).unwrap();
+            let zone = crate::present::tz::Rule::parse("EST5EDT,M3.2.0,M11.1.0").unwrap();
+            let p = inv_a["profiles"].as_array().unwrap().iter().find(|p| p["id"] == "prof-7").unwrap();
+            let mut snap = p["allowance"].clone();
+            snap["provider"] = json!("claude");
+            let p2 = inv_b["profiles"].as_array().unwrap().iter().find(|p| p["id"] == "prof-7").unwrap();
+            let c = crate::present::keys::combo(&snap, "claude", "claude-opus-5-5", "high", "", (p2["label"].as_str().unwrap(), "", true), &zone, now);
+            std::hint::black_box((info, c));
+        }
+        let usage_before_us = t0.elapsed().as_secs_f64() * 1e6 / usage_iters as f64;
+
+        // After: usage_and_chip forced cache miss on every iteration (simulating active turn.live.* streaming)
+        let t0 = std::time::Instant::now();
+        for i in 0..usage_iters {
+            st.apply(&json!({"$":"SettingSet","key":"turn.live.t1","value":format!("{}/100/0/0/10", i + 1),"at":now}));
+            std::hint::black_box(crate::present::keys::usage_and_chip(&st, "t1", now));
+        }
+        let usage_after_us = t0.elapsed().as_secs_f64() * 1e6 / usage_iters as f64;
+
+        // 2. present.fleet.now: log_level::load (sync disk read) vs log_level::load_cached (stale-while-revalidate)
+        let home = crate::plat::tmp::dir("bench-log-level");
+        crate::update::log_level::save(&home, &crate::update::log_level::LogLevelFile {
+            write_level: 1, floor_level: 1, good_since_ms: 1000, min_version: None,
+        }).unwrap();
+        let fleet_iters = 500usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..fleet_iters {
+            std::hint::black_box(crate::update::log_level::load(&home).unwrap());
+        }
+        let fleet_before_us = t0.elapsed().as_secs_f64() * 1e6 / fleet_iters as f64;
+        let t0 = std::time::Instant::now();
+        for _ in 0..fleet_iters {
+            std::hint::black_box(crate::update::log_level::load_cached(&home).unwrap());
+        }
+        let fleet_after_us = t0.elapsed().as_secs_f64() * 1e6 / fleet_iters as f64;
+        let _ = std::fs::remove_dir_all(&home);
+
+        // 3. present.unified: 10k-thread jump + sections sync Packed::from vs async Packed::from_hot / from_hot_batch
+        let jump_val = Value::Array((0..10_000).map(|i| json!({
+            "id": format!("h|t{i}"), "title": format!("Thread {i} optimizing KiCad placement and routing"),
+            "project": format!("Project {}", i % 93), "ago": "2h", "status": "idle"
+        })).collect());
+        let sections_val = Value::Array((0..93).map(|p| json!({
+            "id": format!("p{p}"), "title": format!("Project {p}"),
+            "rows": (0..12).map(|j| json!({"id": format!("h|t{p}-{j}"), "title": format!("Thread {p}-{j}"), "ago": "5m"})).collect::<Vec<_>>()
+        })).collect());
+        let pack_iters = 10usize;
+        let sync_inputs: Vec<(Value, Value)> = (0..pack_iters).map(|_| (jump_val.clone(), sections_val.clone())).collect();
+        let async_inputs: Vec<(Value, serde_json::Map<String, Value>)> = (0..pack_iters).map(|_| {
+            let mut m = serde_json::Map::new();
+            m.insert("sections".into(), sections_val.clone());
+            (jump_val.clone(), m)
+        }).collect();
+        let t0 = std::time::Instant::now();
+        let mut sync_out = Vec::with_capacity(pack_iters);
+        for (jv, sv) in sync_inputs {
+            sync_out.push((Packed::from(jv), Packed::from(sv)));
+        }
+        let pack_before_ms = t0.elapsed().as_secs_f64() * 1e3 / pack_iters as f64;
+        drop(sync_out);
+        let t0 = std::time::Instant::now();
+        let mut async_out = Vec::with_capacity(pack_iters);
+        for (jv, sm) in async_inputs {
+            async_out.push((Packed::from_hot(jv), Packed::from_hot_batch(sm)));
+        }
+        let pack_after_ms = t0.elapsed().as_secs_f64() * 1e3 / pack_iters as f64;
+        drop(async_out);
+
+        // 4. view.window_for: WindowValue sync Packed::from_ref vs async WindowValue::pair on 32-row page (~320 KB)
+        let page_arc = Arc::new(json!({
+            "thread": "t1", "before": 0, "below": 32, "above": 0, "backendBefore": false,
+            "rows": (0..32).map(|i| json!({
+                "id": format!("m{i}"), "kind": "msg", "role": "assistant", "at": now + i,
+                "text": format!("Row {i}: {}", "Detailed tool output and diff hunk context line.\n".repeat(180))
+            })).collect::<Vec<_>>()
+        }));
+        let win_arc = Arc::new(json!({
+            "ids": (0..32).map(|i| format!("m{i}")).collect::<Vec<_>>(),
+            "messageIds": (0..32).map(|i| format!("m{i}")).collect::<Vec<_>>(),
+            "historyUnits": (0..32).map(|i| json!({"id": format!("m{i}"), "text": "x".repeat(400)})).collect::<Vec<_>>(),
+            "remaining": 0, "total": 32
+        }));
+        let win_iters = 20usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..win_iters {
+            let pw = Packed::from_ref(&win_arc);
+            let pp = Packed::from_ref(&page_arc);
+            std::hint::black_box((pw, pp));
+        }
+        let win_before_ms = t0.elapsed().as_secs_f64() * 1e3 / win_iters as f64;
+        let w_exp = crate::json_budget::weight(&win_arc);
+        let p_exp = crate::json_budget::weight(&page_arc);
+        let t0 = std::time::Instant::now();
+        for _ in 0..win_iters {
+            let pair = WindowValue::pair(&win_arc, w_exp, &page_arc, p_exp);
+            std::hint::black_box(pair);
+        }
+        let win_after_ms = t0.elapsed().as_secs_f64() * 1e3 / win_iters as f64;
+
+        // 5. rpc.desk.look: async read-mark commit vs sync commit_many (fdatasync)
+        let n = crate::net::peering::tests::node_extra("bench-desk-look", false, false, None).await;
+        let hub = n.hub.clone();
+        let _pol = crate::statehost::start_unshared(hub.clone());
+        for _ in 0..100 {
+            if crate::statehost::booted(&hub) { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let _desks = crate::settings::alerts::start(&hub);
+        hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1})).await.unwrap();
+        let (mut c1, _) = hub.connect(false);
+        let _o1 = hub.attach(c1.client);
+        let desk_iters = 20usize;
+        for i in 0..desk_iters {
+            hub.commit_many(&[
+                json!({"$":"ThreadCreated","id":format!("dt{i}"),"project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+                json!({"$":"MessagePosted","thread":format!("dt{i}"),"msg":format!("dm{i}"),"role":"assistant","text":"Done.","at":2}),
+            ]).await.unwrap();
+        }
+        let t0 = std::time::Instant::now();
+        for i in 0..desk_iters {
+            let ev = json!({"$":"SettingSet","key":format!("autosettle.read.sync{i}"),"value":format!("dm{i}"),"at":now});
+            hub.commit_many(&[ev]).await.unwrap();
+        }
+        let desk_before_ms = t0.elapsed().as_secs_f64() * 1e3 / desk_iters as f64;
+        let t0 = std::time::Instant::now();
+        for i in 0..desk_iters {
+            let r = hub.request(&mut c1, &json!({"id":i+1,"m":"desk.look","p":{"thread":format!("dt{i}"),"focused":true}})).await;
+            assert_eq!(r[0]["ok"], true);
+        }
+        let desk_after_ms = t0.elapsed().as_secs_f64() * 1e3 / desk_iters as f64;
+
+        eprintln!(
+            "PERF_4_HOTSPOTS:\n  1. usage_and_chip (miss): {usage_before_us:.1}us -> {usage_after_us:.1}us ({:.1}x)\n  2. fleet log_level read:  {fleet_before_us:.1}us -> {fleet_after_us:.1}us ({:.1}x)\n  3. unified Packed (10k):  {pack_before_ms:.3}ms -> {pack_after_ms:.3}ms ({:.1}x)\n  4. window_for WindowVal:  {win_before_ms:.3}ms -> {win_after_ms:.3}ms ({:.1}x)\n  5. rpc.desk.look commit:  {desk_before_ms:.3}ms -> {desk_after_ms:.3}ms ({:.1}x)",
+            usage_before_us / usage_after_us.max(0.001),
+            fleet_before_us / fleet_after_us.max(0.001),
+            pack_before_ms / pack_after_ms.max(0.0001),
+            win_before_ms / win_after_ms.max(0.0001),
+            desk_before_ms / desk_after_ms.max(0.0001),
         );
     }
 }

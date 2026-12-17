@@ -821,12 +821,31 @@ fn state_keys_refusal(st: &State,id: &str) -> &'static str {
 /// a zone with no usable rule reads as UTC, as Sched.person.k does. None: a lean State may have dropped the rule, so the time stamps degrade.
 pub(crate) fn person_zone(st: &State) -> Option<Rule> {
     let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
-    let first = |a: &'static str, b: &'static str, c: &'static str| { for k in [a, b, c] { if !get(k).is_empty() { return get(k).to_string() } } "UTC".to_string() };
-    let name = first("person.tz", "person.tz.device", "tz.machine");
-    if matches!(name.as_str(), "UTC" | "Etc/UTC" | "Etc/UCT" | "UCT") { return Some(Rule::utc()) }
-    let key = format!("tz.rule.{name}");
+    let name = ["person.tz", "person.tz.device", "tz.machine"]
+        .into_iter()
+        .map(get)
+        .find(|v| !v.is_empty())
+        .unwrap_or("UTC");
+    if matches!(name, "UTC" | "Etc/UTC" | "Etc/UCT" | "UCT") { return Some(Rule::utc()) }
+    let mut key = String::with_capacity(8 + name.len());
+    key.push_str("tz.rule.");
+    key.push_str(name);
     if st.lean && !crate::state::fam::policy::lean_keeps(&key) { return None }
-    Some(Rule::parse(get(&key)).unwrap_or_else(Rule::utc))
+    let raw = get(&key);
+    if raw.is_empty() { return Some(Rule::utc()) }
+    thread_local! {
+        static RULE_CACHE: std::cell::RefCell<Vec<(String, Rule)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    Some(RULE_CACHE.with(|cell| {
+        let mut g = cell.borrow_mut();
+        if let Some(pos) = g.iter().position(|(k, _)| k == raw) {
+            return g[pos].1.clone();
+        }
+        let parsed = Rule::parse(raw).unwrap_or_else(Rule::utc);
+        if g.len() >= 8 { g.remove(0); }
+        g.push((raw.to_string(), parsed.clone()));
+        parsed
+    }))
 }
 
 /// #1305: the review bar over the message box, while the thread is read-only (`review.ro.<thread>` "1": a review asked, or the person switched it on)

@@ -51,6 +51,7 @@ mod session {
 mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
     pub use crate::favorites::{FAVORITES_KEY, parse_favorite_keys};
     pub fn info() -> String { String::new() }
+    pub fn info_value() -> std::sync::Arc<serde_json::Value> { std::sync::Arc::new(serde_json::Value::Null) }
     pub use crate::model_compat::{model_compatible, sanitize_model};
 }
     // the dialog's picture of a settings proposal (settings/proposal.rs) needs the hub: the audit draws the plain card
