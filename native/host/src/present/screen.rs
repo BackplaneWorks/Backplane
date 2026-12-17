@@ -254,6 +254,9 @@ impl SidebarMap {
     fn get(&self, key: &str) -> Option<crate::retained::PackedRef<'_>> {
         self.field(key).map(crate::retained::Packed::get_hot)
     }
+    fn has_pending(&self) -> bool {
+        self.0.iter().any(|(_, v)| v.is_pending())
+    }
     fn bytes(&self) -> usize {
         self.0.iter().map(|(k, v)| k.len() + v.bytes() + 112).sum()
     }
@@ -343,10 +346,22 @@ impl SnapFields {
         self.fields.contains_key(key) || self.core.as_ref().is_some_and(|c| c.fields.contains_key(key))
             || (self.inv.is_some() && INV_SHOWN_KEYS.contains(&key))
     }
+    pub(crate) fn has_pending(&self) -> bool {
+        self.fields.has_pending()
+            || self.core.as_ref().is_some_and(|c| c.fields.has_pending())
+            || self.inv.as_ref().is_some_and(|inv| inv.jump.is_pending())
+    }
     pub(crate) fn bytes(&self) -> usize {
-        *self.charge.get_or_init(|| self.fields.bytes() + self.core.as_ref().map_or(0, |c| c.fields.bytes())
+        if let Some(&b) = self.charge.get() {
+            return b;
+        }
+        let b = self.fields.bytes() + self.core.as_ref().map_or(0, |c| c.fields.bytes())
             + self.inv.as_ref().map_or(0, |inv| inv.jump.bytes()
-                + crate::json_budget::weight(&inv.rooms) + crate::json_budget::weight(&inv.groups_to)))
+                + crate::json_budget::weight(&inv.rooms) + crate::json_budget::weight(&inv.groups_to));
+        if !self.has_pending() {
+            let _ = self.charge.set(b);
+        }
+        b
     }
 }
 

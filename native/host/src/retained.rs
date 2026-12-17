@@ -173,7 +173,7 @@ struct HotPacked {
 static HOT_PACKED: Mutex<Vec<HotPacked>> = Mutex::new(Vec::new());
 const HOT_PACKED_BYTES: usize = 512 << 10;
 const HOT_PACKED_ITEM_MAX: usize = 384 << 10;
-const HOT_PACKED_CAP: usize = 6;
+const HOT_PACKED_CAP: usize = 12;
 
 pub(crate) fn release_hot_packed() {
     let entries = std::mem::take(&mut *HOT_PACKED.lock().unwrap_or_else(|e| e.into_inner()));
@@ -192,8 +192,7 @@ fn hot_packed_get(data: &Arc<[u8]>) -> Option<Arc<Value>> {
     Some(Arc::clone(&g.last().unwrap().value))
 }
 
-fn hot_packed_put(data: &Arc<[u8]>, value: Arc<Value>) -> Arc<Value> {
-    let bytes = crate::json_budget::weight(&value);
+fn hot_packed_put(data: &Arc<[u8]>, value: Arc<Value>, bytes: usize) -> Arc<Value> {
     if bytes > HOT_PACKED_ITEM_MAX {
         return value;
     }
@@ -291,8 +290,67 @@ impl Buffers {
 pub struct DeferredPack {
     live: Mutex<Option<Arc<Value>>>,
     packed: std::sync::OnceLock<Packed>,
+    digest: std::sync::OnceLock<[u8; 32]>,
     bytes: std::sync::atomic::AtomicUsize,
     array_len: Option<u32>,
+}
+
+/// Lossless, zero-allocation SHA-256 of a `serde_json::Value` preserving exact object key order
+/// and numeric representation. Used by `DeferredPack::same_stream` so `view.delta` can skip
+/// unchanged `Packed::Pending` sidebar fields in O(1) without blocking `present.unified` on
+/// deflate or decompressing `old_snap`.
+fn value_sha256(value: &Value) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    fn feed(h: &mut Sha256, v: &Value) {
+        match v {
+            Value::Null => h.update([b'N']),
+            Value::Bool(false) => h.update([b'F']),
+            Value::Bool(true) => h.update([b'T']),
+            Value::Number(n) => {
+                if let Some(u) = n.as_u64() {
+                    h.update([b'u']);
+                    h.update(u.to_le_bytes());
+                } else if let Some(i) = n.as_i64() {
+                    h.update([b'i']);
+                    h.update(i.to_le_bytes());
+                } else if let Some(f) = n.as_f64() {
+                    h.update([b'f']);
+                    h.update(f.to_bits().to_le_bytes());
+                } else {
+                    let s = n.to_string();
+                    h.update([b'n']);
+                    h.update((s.len() as u64).to_le_bytes());
+                    h.update(s.as_bytes());
+                }
+            }
+            Value::String(s) => {
+                h.update([b'S']);
+                h.update((s.len() as u64).to_le_bytes());
+                h.update(s.as_bytes());
+            }
+            Value::Array(a) => {
+                h.update([b'[']);
+                h.update((a.len() as u64).to_le_bytes());
+                for item in a {
+                    feed(h, item);
+                }
+                h.update([b']']);
+            }
+            Value::Object(m) => {
+                h.update([b'{']);
+                h.update((m.len() as u64).to_le_bytes());
+                for (k, val) in m {
+                    h.update((k.len() as u64).to_le_bytes());
+                    h.update(k.as_bytes());
+                    feed(h, val);
+                }
+                h.update([b'}']);
+            }
+        }
+    }
+    let mut h = Sha256::new();
+    feed(&mut h, value);
+    h.finalize().into()
 }
 
 impl DeferredPack {
@@ -301,6 +359,7 @@ impl DeferredPack {
         Arc::new(Self {
             live: Mutex::new(Some(value)),
             packed: std::sync::OnceLock::new(),
+            digest: std::sync::OnceLock::new(),
             bytes: std::sync::atomic::AtomicUsize::new(est_bytes),
             array_len,
         })
@@ -316,10 +375,24 @@ impl DeferredPack {
             g.as_ref().cloned()
         };
         let Some(val) = val else { return };
+        // Compute digest before clearing `live` so future `same_stream` checks against this
+        // settled entry never need to decompress it.
+        let _ = self.digest.get_or_init(|| value_sha256(&val));
         let packed = Packed::pack(&val).unwrap_or_else(|| Packed::Small((*val).clone()));
         self.bytes.store(packed.bytes(), std::sync::atomic::Ordering::Relaxed);
         let _ = self.packed.set(packed);
         *self.live.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn get_digest(&self) -> Option<[u8; 32]> {
+        if let Some(&d) = self.digest.get() {
+            return Some(d);
+        }
+        let val = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned();
+        if let Some(arc) = val {
+            return Some(*self.digest.get_or_init(|| value_sha256(&arc)));
+        }
+        self.digest.get().copied()
     }
 
     fn get(&self) -> std::borrow::Cow<'_, serde_json::Value> {
@@ -369,13 +442,19 @@ impl From<serde_json::Value> for Packed {
 
 fn quick_est_bytes(value: &serde_json::Value) -> usize {
     match value {
-        serde_json::Value::Array(a) => (a.len().saturating_mul(64)).clamp(1024, 256 << 10),
-        serde_json::Value::Object(m) => (m.len().saturating_mul(128)).clamp(1024, 64 << 10),
+        serde_json::Value::Array(a) => (a.len().saturating_mul(16)).clamp(256, 64 << 10),
+        serde_json::Value::Object(m) => (m.len().saturating_mul(32)).clamp(256, 32 << 10),
         _ => 64,
     }
 }
 
 impl Packed {
+    /// Whether this entry is still waiting on background compression.
+    #[inline]
+    pub fn is_pending(&self) -> bool {
+        matches!(self, Self::Pending(d) if d.packed.get().is_none())
+    }
+
     /// Pack a sidebar/snap field off the hot path when a Tokio runtime is active:
     /// while compression runs on `spawn_blocking`, `get_hot()` borrows the live `Arc<Value>`
     /// directly in O(1); once packed, the uncompressed tree is released immediately.
@@ -519,6 +598,9 @@ impl Packed {
         }
         if let (Self::Pending(a), Self::Pending(b)) = (self, other) {
             if Arc::ptr_eq(a, b) { return true; }
+            if let (Some(da), Some(db)) = (a.get_digest(), b.get_digest()) {
+                return da == db;
+            }
         }
         matches!((deflated(self), deflated(other)), (Some(a), Some(b)) if a == b)
     }
@@ -573,8 +655,9 @@ impl Packed {
                 }
                 let val = Originals::take(data)
                     .unwrap_or_else(|| with_buffers(|buf| buf.decode(data, *size)));
-                if crate::json_budget::weight(&val) <= HOT_PACKED_ITEM_MAX {
-                    PackedRef::Shared(hot_packed_put(data, Arc::new(val)))
+                let w = crate::json_budget::weight(&val);
+                if w <= HOT_PACKED_ITEM_MAX {
+                    PackedRef::Shared(hot_packed_put(data, Arc::new(val), w))
                 } else {
                     PackedRef::Owned(val)
                 }
@@ -612,6 +695,16 @@ fn packed_round_trip_preserves_order_and_unicode() {
     let mut nested = value;
     for _ in 0..130 { nested = serde_json::Value::Array(vec![nested]); }
     assert!(matches!(Packed::from(nested), Packed::Small(_)));
+    // value_sha256 must preserve object key order and numeric type distinction.
+    let mut m1 = serde_json::Map::new();
+    m1.insert("a".into(), serde_json::json!(1));
+    m1.insert("b".into(), serde_json::json!(2));
+    let mut m2 = serde_json::Map::new();
+    m2.insert("b".into(), serde_json::json!(2));
+    m2.insert("a".into(), serde_json::json!(1));
+    assert_ne!(value_sha256(&Value::Object(m1)), value_sha256(&Value::Object(m2)));
+    assert_ne!(value_sha256(&serde_json::json!(1)), value_sha256(&serde_json::json!(1.0)));
+    assert_ne!(value_sha256(&serde_json::json!(1)), value_sha256(&serde_json::json!("1")));
 }
 
 #[test]

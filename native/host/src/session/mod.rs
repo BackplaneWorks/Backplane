@@ -2042,4 +2042,126 @@ mod read_tests {
             desk_before_ms / desk_after_ms.max(0.0001),
         );
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pending_snap_promotes_hot_packed_and_settles_bytes_for_view_delta() {
+        use crate::present::screen::{SidebarMap, SnapFields, SNAP_SHOWN_KEYS};
+        use crate::retained::release_hot_packed;
+
+        let make_sidebar_map = |tick: usize| {
+            let mut m = Map::new();
+            m.insert("projects".into(), Value::Array((0..120).map(|i| json!({
+                "key": format!("p{i}"), "title": format!("Project {i}"), "running": i == (tick % 120),
+                "threads": (0..4).map(|j| json!({"key": format!("t{i}-{j}"), "title": format!("Thread {i}-{j}"), "state": "idle"})).collect::<Vec<_>>()
+            })).collect()));
+            m.insert("conversationHistory".into(), Value::Array((0..160).map(|i| json!({
+                "key": format!("ch{i}"), "title": format!("Recent conversation {i}"), "project": format!("p{}", i % 120), "at": 1000 + i
+            })).collect()));
+            m.insert("olderProjects".into(), Value::Array((0..100).map(|i| json!({
+                "key": format!("op{i}"), "title": format!("Older project {i}"), "count": i + 1
+            })).collect()));
+            m.insert("bots".into(), Value::Array((0..30).map(|i| json!({
+                "key": format!("b{i}"), "name": format!("Bot {i}"), "state": "idle", "summary": "Standing by for updates"
+            })).collect()));
+            m.insert("active".into(), Value::Array((0..40).map(|i| json!({
+                "key": format!("a{i}"), "title": format!("Active thread {i} tick {tick}"), "running": true
+            })).collect()));
+            m.insert("activeSettled".into(), Value::Array((0..40).map(|i| json!({
+                "key": format!("as{i}"), "title": format!("Settled thread {i}"), "done": true
+            })).collect()));
+            m.insert("sections".into(), Value::Array((0..20).map(|i| json!({
+                "key": format!("s{i}"), "title": format!("Section {i}"), "count": i
+            })).collect()));
+            m
+        };
+
+        let make_snap = |id: u64, tick: usize| {
+            Arc::new(SnapFields {
+                charge: Default::default(),
+                id,
+                inv_id: 1,
+                fields: SidebarMap::from(make_sidebar_map(tick)),
+                core: None,
+                inv: None,
+                first_bot_name: Some("Bot 0".into()),
+            })
+        };
+
+        let make_result = || {
+            let mut shown = Map::new();
+            for &k in SNAP_SHOWN_KEYS { shown.insert(k.into(), Value::Null); }
+            shown.insert("thread".into(), json!({"id": "t1", "title": "T1", "entries": Value::Null}));
+            json!({"remoteReady": true, "shown": Value::Object(shown), "session": {"sel": "t1"}, "window": {}, "overlay": null})
+        };
+
+        // 1. SnapFields::bytes() must NOT freeze an unsettled Pending estimate in OnceLock.
+        let s0 = make_snap(1, 0);
+        let _pending_bytes = s0.bytes();
+        // Wait for background spawn_blocking compression to finish.
+        for _ in 0..200 {
+            if !s0.has_pending() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert!(!s0.has_pending(), "background pack should settle");
+        let settled_bytes = s0.bytes();
+        assert!(settled_bytes > 0 && settled_bytes < 128 << 10, "settled compressed bytes should be compact, got {settled_bytes}");
+        assert_eq!(s0.bytes(), settled_bytes, "settled bytes cached in OnceLock");
+
+        // 2. Verify `same_stream` skips unchanged fields even when `old_snap` is settled (Deflated,
+        //    HOT_PACKED empty) and `new_snap` is freshly created (`Packed::Pending`).
+        let s1 = make_snap(2, 1);
+        assert!(s0.same_stream("conversationHistory", &s1), "unchanged Pending field must match settled old_snap via digest");
+        assert!(s0.same_stream("olderProjects", &s1));
+        assert!(s0.same_stream("bots", &s1));
+        assert!(s0.same_stream("activeSettled", &s1));
+        assert!(s0.same_stream("sections", &s1));
+        assert!(!s0.same_stream("projects", &s1), "changed field must not match");
+        assert!(!s0.same_stream("active", &s1), "changed field must not match");
+
+        // 3. Measure view.delta with settled old_snap (HOT_PACKED empty) vs fresh Pending new_snap:
+        //    compare against forced full diff of all 7 fields (old b28a1f1ee2 behavior where same_stream returned false).
+        let iters = 30usize;
+        let mut conn_new = crate::hub::Conn { local_view_socket: true, sent: vec![], client: 3, gen: "g".into(), view_id: "v".into(), target: json!({}), cbor: false, lastrev: 0 };
+
+        let mut new_total = std::time::Duration::ZERO;
+        let mut old_total = std::time::Duration::ZERO;
+        let mut prev = make_snap(100, 0);
+        for _ in 0..200 { if !prev.has_pending() { break; } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }
+        let _ = Hub::delta_reply(&mut conn_new, &json!({"requestRevision": 1, "viewDelta": {"version": 1, "token": ""}}), make_result(), Some(prev.clone()), false, 1, None, None, None, None);
+        for k in 0..iters {
+            let next_snap = make_snap(101 + k as u64, k + 1);
+            // Measure old b28a1f1ee2 behavior: decompress all 7 settled old_snap fields + diff against new_snap.
+            release_hot_packed();
+            let t_old = std::time::Instant::now();
+            for key in ["projects", "conversationHistory", "olderProjects", "bots", "active", "activeSettled", "sections"] {
+                let a = prev.get(key).unwrap();
+                let b = next_snap.get(key).unwrap();
+                std::hint::black_box(crate::delta::diff(&a, &b));
+            }
+            old_total += t_old.elapsed();
+
+            // Measure new behavior: view.delta with Pending digest same_stream (HOT_PACKED empty).
+            release_hot_packed();
+            let t_new = std::time::Instant::now();
+            let out = Hub::delta_reply(
+                &mut conn_new,
+                &json!({"requestRevision": k + 2, "viewDelta": {"version": 1, "token": (k + 1).to_string()}}),
+                make_result(),
+                Some(next_snap.clone()),
+                false, 1, None, None, None, None,
+            );
+            new_total += t_new.elapsed();
+            assert!(out["viewDelta"]["ops"].is_array());
+            for _ in 0..200 { if !next_snap.has_pending() { break; } tokio::time::sleep(std::time::Duration::from_millis(1)).await; }
+            prev = next_snap;
+        }
+        let _ = prev;
+
+        let old_ms = old_total.as_secs_f64() * 1e3 / iters as f64;
+        let new_ms = new_total.as_secs_f64() * 1e3 / iters as f64;
+        eprintln!(
+            "PERF_VIEW_DELTA_PENDING (7 sidebar fields, 5 unchanged, settled old vs pending new): old_no_same_stream={old_ms:.3}ms -> digest_same_stream={new_ms:.3}ms ({:.2}x)",
+            old_ms / new_ms.max(1e-6),
+        );
+    }
 }
