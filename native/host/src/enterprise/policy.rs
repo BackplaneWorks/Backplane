@@ -2467,6 +2467,11 @@ impl PolicyState {
             | "kicad.components" | "review.page" | "review.bom" | "review.checks"
             | "review.released" | "review.list" | "kicad.checks.list" | "kicad.checks.watch"
             | "plan.get" | "fab.profile" => self.check_capability(Capability::BoardsRead),
+            "viewer.redline" | "kicad.redline" => {
+                self.check_capability(Capability::BoardsRead)?;
+                self.check_capability(Capability::BoardsComment)?;
+                self.check_capability(Capability::AiLlmUse)
+            }
             "review.comment" | "review.tick" => self.check_capability(Capability::BoardsComment),
             "kicad.checks.run" | "kicad.checks.fix" | "kicad.export10" | "plan.approve"
             | "plan.enable" | "plan.update" | "plan.seed" | "plan.stop" | "plan.resume" | "plan.verify"
@@ -3398,6 +3403,8 @@ mod tests {
             assert!(state.check_capability(Capability::AiLlmUse).is_err());
             assert!(state.check_capability(Capability::ToolsShellExec).is_err());
             assert!(state.check_rpc("turn.start", &json!({})).is_err());
+            assert!(state.check_rpc("viewer.redline", &json!({})).is_err());
+            assert!(state.check_rpc("kicad.redline", &json!({})).is_err());
             assert!(state.check_tool("terminal_open", &json!({})).is_err());
             // Auth/lifecycle RPCs still allowed so user can sign out or re-sign-in.
             assert!(state.check_rpc("enterprise", &json!({"op": "sign_out"})).is_ok());

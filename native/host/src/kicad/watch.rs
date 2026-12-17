@@ -1187,7 +1187,7 @@ pub fn board_under_root(root: &str, board: &str) -> bool {
 }
 
 impl RpcHandler for KicadRpc {
-    fn methods(&self) -> &'static [&'static str] { &["kicad.watch", "kicad.watch.set", "kicad.refine", "kicad.big", "kicad.info", "kicad.warm", "kicad.probe", "kicad.open", "kicad.install", "viewer.state", "history.steps"] }
+    fn methods(&self) -> &'static [&'static str] { &["kicad.redline", "kicad.watch", "kicad.watch.set", "kicad.refine", "kicad.big", "kicad.info", "kicad.warm", "kicad.probe", "kicad.open", "kicad.install", "viewer.state", "history.steps"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -1290,6 +1290,34 @@ impl RpcHandler for KicadRpc {
                 "kicad.probe" => {
                     let m = self.0.probe(who.client, &s("key"), &s("name"), &s("value")).await;
                     vec![json!({"t":"reply","id":id,"ok":true,"result":{"matches": m.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>()}})]
+                }
+                "kicad.redline" => {
+                    let fail = |e: &str| vec![json!({"t":"reply","id":id,"ok":false,"error":e})];
+                    let key = s("key");
+                    if s("thread").is_empty() || !matches!(key.split('|').next(), Some("0" | "1" | "5")) {
+                        return fail("Open a board or schematic in a thread")
+                    }
+                    let Ok(_slot) = self.0.readers.try_acquire() else {return fail("Plot reader busy. Try again")};
+                    let chunks = self.0.st.lock().unwrap().subs.get(&who.client)
+                        .and_then(|subs| subs.iter().find(|sub| sub.key == key && !sub.held.is_empty())).map(|sub|sub.held.clone());
+                    let Some(chunks) = chunks else { return fail("View changed. Reopen the plot") };
+                    let file = self.0.infos(&key);
+                    let dir = hub.cfg.home.join("kicad-comments");
+                    let req = p.clone();
+                    let result = tokio::task::spawn_blocking(move || {
+                        let infos = std::fs::read_to_string(file).map_err(|_|"Missing plot index")?;
+                        super::redline::render(req, chunks, &infos, dir)
+                    }).await;
+                    let comment = match result {Ok(Ok(c)) => c, Ok(Err(e))=>return fail(e), _=>return fail("Render failed")};
+                    let Some(handler) = hub.rpc_for("kicad.comment.post") else {return fail("Comments unavailable")};
+                    drop(_slot);
+                    // Poll the turn on its own task. The nested data/viewer/comment/agent
+                    // futures otherwise exhaust a debug Tokio worker's stack.
+                    let caller = Caller { gen: who.gen.clone(), client: who.client };
+                    let (hub, call_id) = (hub.clone(), id.clone());
+                    tokio::spawn(async move {
+                        handler.call(&hub, &caller, &call_id, "kicad.comment.post", &comment).await
+                    }).await.unwrap_or_else(|_|fail("Could not post markup"))
                 }
                 _ => { // kicad.info
                     let num = |k: &str| p.get(k).map(|v| v.as_u64().or_else(|| v.as_str().and_then(|x| x.parse().ok())).unwrap_or(0)).unwrap_or(0) as usize;

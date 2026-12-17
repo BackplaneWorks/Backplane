@@ -1145,7 +1145,7 @@ pub fn sheet_action_for(st: &State, hub: &str, session: &Value, client_id: Optio
     Some(LayoutOut::Ok(ViewOut { patch: json!({"rid": rid, "drafts": drafts}), before, boards_look: false }))
 }
 
-const BOARD_LAYERS: [(u32, &str); 17] = [(12, "F.Cu"), (11, "In1.Cu"), (10, "In2.Cu"), (9, "In3.Cu"), (8, "In4.Cu"), (7, "In5.Cu"), (6, "In6.Cu"), (5, "B.Cu"), (13, "Pads"), (23, "Vias"), (24, "Holes"),
+pub(crate) const BOARD_LAYERS: [(u32, &str); 17] = [(12, "F.Cu"), (11, "In1.Cu"), (10, "In2.Cu"), (9, "In3.Cu"), (8, "In4.Cu"), (7, "In5.Cu"), (6, "In6.Cu"), (5, "B.Cu"), (13, "Pads"), (23, "Vias"), (24, "Holes"),
     (16, "F.Silkscreen"), (3, "B.Silkscreen"), (19, "User.Drawings"), (20, "User.Comments"), (22, "Edge.Cuts"), (21, "Margin")];
 /// A Gerber set's layers (kicad/gerber, plotgen's look_gerber): the board's, and the fab layers a board view leaves out.
 const GERBER_LAYERS: [(u32, &str); 18] = [(12, "F.Cu"), (11, "In1.Cu"), (10, "In2.Cu"), (9, "In3.Cu"), (8, "In4.Cu"), (7, "In5.Cu"), (6, "In6.Cu"), (5, "B.Cu"), (24, "Drills"),
@@ -1153,7 +1153,7 @@ const GERBER_LAYERS: [(u32, &str); 18] = [(12, "F.Cu"), (11, "In1.Cu"), (10, "In
 const GERBER_MORE: [(u32, &str); 3] = [(18, "F.Fab"), (0, "B.Fab"), (19, "User.Drawings")];
 /// A comparison's marks (Look.names); a plot has them only while it compares.
 const MARK_LAYERS: [(u32, &str); 3] = [(26, "Removed"), (27, "Changed"), (28, "Added")];
-const SCH_LAYERS: [&str; 24] = ["page", "sheet fill", "body fill", "sheet", "graphic", "note", "body", "pin", "pin name", "pin number", "field", "field other", "bus", "bus entry", "wire", "no connect",
+pub(crate) const SCH_LAYERS: [&str; 24] = ["page", "sheet fill", "body fill", "sheet", "graphic", "note", "body", "pin", "pin name", "pin number", "field", "field other", "bus", "bus entry", "wire", "no connect",
     "junction", "label", "global label", "hier label", "sheet name", "sheet file", "sheet pin", "dnp"];
 
 #[derive(Default)]

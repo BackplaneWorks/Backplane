@@ -1584,3 +1584,25 @@ html.light .bp-v-overlay {
   .bp-rail-edge-dot.bp-rail-tone-warn { background: var(--warn); }
   .bp-rail-edge-dot.bp-rail-tone-dim { background: var(--dim); }
 }
+
+.bp-mark-active { display:flex; flex-direction:column; }
+.bp-mark-active > canvas { min-height:0; flex:1 1 0; }
+.bp-mark {
+  display:flex; align-items:center; flex-wrap:wrap; gap:4px; padding:7px;
+  color:var(--text); background:var(--panel,#1c222c); border-bottom:1px solid var(--line);
+  font:12px system-ui; max-height:38%; overflow:auto; flex:none;
+}
+.bp-mark-launch { position:absolute; top:10px; left:10px; z-index:2; padding:0; border:0; }
+.bp-mark :is(button,input,select) {
+  color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:0;
+  font:inherit; min-height:30px; padding:4px 8px;
+}
+.bp-mark button { cursor:pointer; }
+.bp-mark button:disabled { opacity:.48; cursor:default; }
+.bp-mark button:is([aria-pressed=true],:hover:not(:disabled)) { background:#174468; color:#fff; border-color:#69bfff; }
+.bp-mark button[aria-label]::before { content:""; display:block; width:13px; height:13px; background:var(--ink); border-radius:50%; }
+.bp-mark-row { display:flex; width:100%; gap:6px; align-items:center; flex-wrap:wrap; }
+.bp-mark-row span { max-width:100%; overflow-wrap:anywhere; }
+.bp-mark-row input { flex:1; min-width:110px; }
+@media(pointer:coarse){ .bp-mark :is(button,input,select) {min-height:40px} }
+.bp-mark-review { width:100%; overflow-wrap:anywhere; padding:4px 8px; line-height:1.65; font:12px/1.65 monospace; }

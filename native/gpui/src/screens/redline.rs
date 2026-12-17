@@ -1,0 +1,539 @@
+//! Markup lives beside each plot's camera. Only finished marks go to the hub.
+use super::{
+    composer::{Composer, ComposerEvent},
+    plot::View,
+    plotview::PlotView,
+    settings::Secret,
+};
+use crate::{hub::Command, i18n::trs, theme, viewers::layers::Masks, Backplane};
+use gpui::{prelude::*, *};
+use serde_json::{json, Value};
+type Pt = [f32; 2];
+const TOOLS: [&str; 7] = ["Arrow", "Pen", "Ellipse", "Box", "Polygon", "Pin", "Pan"];
+const INTENTS: [&str; 5] = ["Issue", "Keepout", "Placement", "Pour", "Corridor"];
+const COLORS: [u32; 4] = [0xff636b, 0xffce54, 0x48e6c4, 0x78baff];
+#[derive(Clone, serde::Serialize)]
+struct Mark {
+    tool: &'static str,
+    intent: &'static str,
+    color: u32,
+    points: Vec<Pt>,
+}
+#[derive(Default)]
+pub struct State {
+    pub open: bool,
+    key: String,
+    tool: usize,
+    intent: usize,
+    color: usize,
+    marks: Vec<Mark>,
+    undo: Vec<Vec<Mark>>,
+    redo: Vec<Vec<Mark>>,
+    draft: Option<Mark>,
+    input: Option<Entity<Composer>>,
+    sending: bool,
+    preview: bool,
+    camera_style: Option<(Masks, bool)>,
+    down: bool,
+    error: String,
+}
+impl State {
+    pub fn matches(&self, key: &str) -> bool {
+        self.key == key
+    }
+    fn finish(&mut self) {
+        if let Some(m) = self.draft.take() {
+            self.undo.push(self.marks.clone());
+            self.redo.clear();
+            self.marks.push(m)
+        }
+    }
+    pub fn paint(&self, window: &mut Window, v: View, b: Bounds<Pixels>) {
+        if !self.open {
+            return;
+        }
+        let (w, h) = (b.size.width.into(), b.size.height.into());
+        let at = |[x, y]: Pt| b.origin + point(px(x), px(y));
+        let line = |window: &mut Window, p: &[Pt], color: u32, width: f32, closed: bool| {
+            let mut path = if width == 0. {
+                PathBuilder::fill()
+            } else {
+                PathBuilder::stroke(px(width))
+            };
+            path.move_to(at(p[0]));
+            for q in &p[1..] {
+                path.line_to(at(*q))
+            }
+            if closed {
+                path.close()
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgba(color))
+            }
+        };
+        let circle = |x: f32, y: f32, rx: f32, ry: f32| {
+            (0..96)
+                .map(|i| {
+                    let (s, c) = (i as f32 * std::f32::consts::TAU / 96.).sin_cos();
+                    [x + rx * c, y + ry * s]
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut n = 0;
+        for m in self.marks.iter().chain(&self.draft) {
+            let mut p = m
+                .points
+                .iter()
+                .map(|[x, y]| {
+                    let (a, b) = v.to_px(x * 1000., y * 1000., w, h);
+                    [a, b]
+                })
+                .collect::<Vec<_>>();
+            let [x, y] = p[0];
+            let [u, z] = *p.last().unwrap();
+            let ink = (m.color << 8) | 255;
+            let closed = matches!(m.tool, "Box" | "Ellipse" | "Polygon");
+            match m.tool {
+                "Pin" => {
+                    n += 1;
+                    let disk = circle(x, y, 13., 13.);
+                    line(window, &disk, ink, 0., true);
+                    line(window, &disk, 0x101722ff, 2., true);
+                    let digits = n.to_string();
+                    for (i, d) in digits.bytes().enumerate() {
+                        let x = x + (i as f32 - (digits.len() - 1) as f32 / 2.) * 9.;
+                        let bits = [63, 6, 91, 79, 102, 109, 125, 7, 127, 111][(d - b'0') as usize];
+                        let q = [
+                            [-3., -6.],
+                            [3., -6.],
+                            [3., 0.],
+                            [3., 6.],
+                            [-3., 6.],
+                            [-3., 0.],
+                        ];
+                        for (j, (a, b)) in [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0), (5, 2)]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            if bits & (1 << j) != 0 {
+                                line(
+                                    window,
+                                    &[q[a], q[b]].map(|[a, b]| [x + a, y + b]),
+                                    0x101722ff,
+                                    2.,
+                                    false,
+                                )
+                            }
+                        }
+                    }
+                    continue;
+                }
+                "Box" => p = vec![[x, y], [u, y], [u, z], [x, z]],
+                "Ellipse" => p = circle((x + u) / 2., (y + z) / 2., (u - x) / 2., (z - y) / 2.),
+                "Arrow" => {
+                    let a = (y - z).atan2(x - u);
+                    for t in [a - 0.48, a + 0.48] {
+                        p.push([u + 15. * t.cos(), z + 15. * t.sin()]);
+                        p.push([u, z]);
+                    }
+                }
+                _ => {}
+            }
+            if closed && p.len() >= 3 {
+                line(window, &p, (m.color << 8) | 36, 0., true)
+            }
+            if p.len() == 1 {
+                line(window, &circle(x, y, 3., 3.), ink, 0., true)
+            } else {
+                line(window, &p, 0x101722ff, 6., closed);
+                line(window, &p, ink, 3., closed)
+            }
+        }
+    }
+}
+pub fn pointer(pv: &mut PlotView, pos: Point<Pixels>, step: u8) -> bool {
+    let s = &mut pv.markup;
+    let (Some(v), Some(b)) = (pv.view, pv.bounds) else {
+        return false;
+    };
+    if !s.open || TOOLS[s.tool] == "Pan" || s.sending || step != 0 && !s.down {
+        return false;
+    }
+    let local = pos - b.origin;
+    let (x, y) = v.to_plot(
+        local.x.into(),
+        local.y.into(),
+        b.size.width.into(),
+        b.size.height.into(),
+    );
+    let p = [x / 1000., y / 1000.];
+    if step == 0 {
+        s.down = true;
+        let m = s.draft.get_or_insert(Mark {
+            tool: TOOLS[s.tool],
+            intent: INTENTS[s.intent],
+            color: COLORS[s.color],
+            points: vec![],
+        });
+        m.points.push(p);
+    }
+    if let Some(m) = &mut s.draft {
+        match m.tool {
+            "Pen" => {
+                let [a, b] = *m.points.last().unwrap();
+                if (a - p[0]).hypot(b - p[1]) * v.scale * 1000. >= 1.5 {
+                    m.points.push(p)
+                }
+            }
+            "Polygon" | "Pin" => {}
+            _ => {
+                m.points.truncate(1);
+                m.points.push(p)
+            }
+        }
+    }
+    if step == 2 {
+        s.down = false;
+        if TOOLS[s.tool] != "Polygon" {
+            s.finish()
+        }
+    }
+    true
+}
+fn send(app: &mut Backplane, slot: usize, cx: &mut Context<Backplane>) {
+    if app.screens.plots.mounted().any(|p| p.markup.sending) {
+        return;
+    }
+    let thread = app.data["thread"]["id"]
+        .as_str()
+        .unwrap_or("")
+        .rsplit('|')
+        .next()
+        .unwrap_or("");
+    let pv = app.screens.pv(slot);
+    let (Some(v), Some(b)) = (pv.view, pv.bounds) else {
+        return;
+    };
+    let s = &mut pv.markup;
+    if s.marks.is_empty() || s.draft.is_some() || !s.open {
+        return;
+    }
+    let Some(input) = &s.input else { return };
+    let Some((masks, light)) = s.camera_style else {
+        return;
+    };
+    let p = json!({"thread":thread,"key":s.key,"note":input.read(cx).content.to_string(),"marks":s.marks,
+ "center":[v.cx/1000.,v.cy/1000.],"scale":v.scale*1000.,"size":[f32::from(b.size.width),f32::from(b.size.height)],
+ "off":masks.off,"dim":masks.dim,"lift":masks.lift,"light":light});
+    s.sending = app
+        .tx
+        .try_send(Command::Rpc("kicad.redline".into(), Secret(p), "kicad"))
+        .is_ok();
+    if !s.sending {
+        s.error = trs("Could not send markup").to_string()
+    }
+    cx.notify()
+}
+pub fn reply(app: &mut Backplane, r: Value, cx: &mut Context<Backplane>) {
+    if r["ok"] == true {
+        app.kicad_return(cx)
+    }
+    for pv in app.screens.plots.mounted() {
+        if pv.markup.sending {
+            if r["ok"] == true {
+                pv.markup = State::default()
+            } else {
+                pv.markup.sending = false;
+                pv.markup.error = crate::hub::rpc_error(&r)
+            }
+        }
+    }
+    cx.notify()
+}
+pub fn toolbar(
+    cx: &mut Context<Backplane>,
+    slot: usize,
+    pv: &mut PlotView,
+    light: bool,
+    key: &str,
+    masks: Masks,
+) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let s = &mut pv.markup;
+    if s.key != key {
+        *s = State {
+            key: key.into(),
+            ..Default::default()
+        }
+    }
+    s.camera_style = Some((masks, light));
+    let mut row = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap_1()
+        .p_1()
+        .bg(c("panel"))
+        .text_color(c("text"))
+        .text_size(px(12.));
+    let btn = |cx: &mut Context<Backplane>,
+               name: &'static str,
+               id: usize,
+               active: bool,
+               enabled: bool| {
+        let enabled = enabled && !s.sending;
+        div()
+            .id(("markup", slot * 100 + id))
+            .flex_none()
+            .px_2()
+            .py_1()
+            .border_1()
+            .border_color(c(if active { "accent" } else { "line" }))
+            .bg(c(if active { "raise" } else { "bg" }))
+            .text_color(if (20..24).contains(&id) {
+                rgb(COLORS[id - 20])
+            } else {
+                c(if active { "accent" } else { "text" })
+            })
+            .child(trs(name))
+            .when(!enabled, |d| d.opacity(0.45))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(|d| d.border_color(c("accent")))
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        if id == 17 {
+                            return send(app, slot, cx);
+                        }
+                        if id == 10 {
+                            if app.screens.pv(slot).markup.open {
+                                app.kicad_return(cx)
+                            } else {
+                                app.kicad_lend(cx)
+                            }
+                        }
+                        let pv = app.screens.pv(slot);
+                        let s = &mut pv.markup;
+                        match id {
+                            0..=6 => s.tool = id,
+                            10 => {
+                                s.open = !s.open;
+                                pv.card = None;
+                                pv.picked = None;
+                                if s.open && s.input.is_none() {
+                                    let input = cx.new(|cx| {
+                                        let mut c = Composer::with_context(cx, "AskInput");
+                                        c.set_placeholder("Describe the change…");
+                                        c
+                                    });
+                                    cx.subscribe(
+                                        &input,
+                                        move |app, _, event: &ComposerEvent, cx| {
+                                            if matches!(event, ComposerEvent::Submit) {
+                                                send(app, slot, cx)
+                                            }
+                                        },
+                                    )
+                                    .detach();
+                                    window.focus(&input.focus_handle(cx));
+                                    s.input = Some(input);
+                                }
+                            }
+                            11 => s.intent = (s.intent + 1) % INTENTS.len(),
+                            12 => {
+                                if let Some(m) = &mut s.draft {
+                                    m.points.pop();
+                                    if m.points.is_empty() {
+                                        s.draft = None
+                                    }
+                                } else if let Some(prev) = s.undo.pop() {
+                                    s.redo.push(std::mem::replace(&mut s.marks, prev))
+                                }
+                            }
+                            13 => {
+                                if let Some(next) = s.redo.pop() {
+                                    s.undo.push(std::mem::replace(&mut s.marks, next))
+                                }
+                            }
+                            14 => {
+                                s.undo.push(std::mem::take(&mut s.marks));
+                                s.draft = None;
+                                s.redo.clear()
+                            }
+                            15 => s.finish(),
+                            16 => s.preview = !s.preview,
+                            20..=23 => s.color = id - 20,
+                            _ => {}
+                        }
+                        cx.notify()
+                    }))
+            })
+    };
+    row = row.child(btn(
+        cx,
+        if s.open {
+            "Close"
+        } else if s.marks.is_empty() {
+            "✎  Mark up"
+        } else {
+            "Resume markup"
+        },
+        10,
+        false,
+        true,
+    ));
+    if !s.open {
+        return row.into_any_element();
+    }
+    let poly = s.draft.as_ref().filter(|m| m.tool == "Polygon");
+    for (i, name) in TOOLS.iter().enumerate() {
+        row = row.child(btn(cx, name, i, s.tool == i, poly.is_none()))
+    }
+    if let Some(m) = poly {
+        row = row.child(btn(cx, "Finish polygon", 15, true, m.points.len() >= 3))
+    }
+    row = row.child(btn(cx, INTENTS[s.intent], 11, true, poly.is_none()));
+    for i in 0..4 {
+        row = row.child(btn(cx, "●", 20 + i, s.color == i, poly.is_none()))
+    }
+    row = row
+        .child(btn(
+            cx,
+            "Undo",
+            12,
+            false,
+            !s.undo.is_empty() || poly.is_some(),
+        ))
+        .child(btn(
+            cx,
+            "Redo",
+            13,
+            false,
+            !s.redo.is_empty() && poly.is_none(),
+        ))
+        .child(btn(
+            cx,
+            "Clear",
+            14,
+            false,
+            !s.marks.is_empty() || poly.is_some(),
+        ));
+    let preview = if s.preview && !s.marks.is_empty() {
+        let mut rows = div()
+            .id(("markup-review", slot))
+            .max_h(px(136.))
+            .overflow_y_scroll()
+            .px_2()
+            .py_1()
+            .bg(c("bg"));
+        let mut number = 0;
+        for m in &s.marks {
+            let label = if m.tool == "Pin" {
+                number += 1;
+                format!("{} {number}", trs(m.tool))
+            } else {
+                trs(m.tool)
+            };
+            let pts = m
+                .points
+                .iter()
+                .take(3)
+                .map(|[x, y]| format!("{x:.2}, {y:.2}"))
+                .collect::<Vec<_>>()
+                .join(" → ");
+            let more = if m.points.len() > 3 {
+                format!(" … {} points", m.points.len())
+            } else {
+                String::new()
+            };
+            rows = rows.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_color(rgb(m.color))
+                            .child(format!("{label} · {}", trs(m.intent))),
+                    )
+                    .child(format!("{pts}{more} mm")),
+            );
+        }
+        Some(rows)
+    } else {
+        None
+    };
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .bg(c("panel"))
+        .text_color(c("text"))
+        .text_size(px(12.))
+        .child(row)
+        .children(preview)
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .p_1()
+                .flex_wrap()
+                .child(btn(cx, "Review", 16, s.preview, !s.marks.is_empty()))
+                .child(if s.error.is_empty() {
+                    format!("{} marks · mm + PNG", s.marks.len())
+                } else {
+                    s.error.clone()
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(130.))
+                        .min_h(px(28.))
+                        .px_2()
+                        .py_1()
+                        .bg(c("bg"))
+                        .children(s.input.clone()),
+                )
+                .child(btn(
+                    cx,
+                    if s.sending {
+                        "Sending…"
+                    } else {
+                        "Send to thread"
+                    },
+                    17,
+                    true,
+                    !s.marks.is_empty() && s.draft.is_none(),
+                )),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    #[test]
+    fn markup_keeps_mm_after_zoom() {
+        let mut pv = PlotView::default();
+        pv.markup.open = true;
+        pv.view = Some(View {
+            cx: 100000.,
+            cy: 80000.,
+            scale: 0.01,
+        });
+        pv.bounds = Some(Bounds::new(
+            point(px(70.), px(20.)),
+            size(px(400.), px(300.)),
+        ));
+        assert!(pointer(&mut pv, point(px(270.), px(170.)), 0));
+        pv.view.as_mut().unwrap().scale = 0.02;
+        assert!(pointer(&mut pv, point(px(310.), px(150.)), 2));
+        assert_eq!(pv.markup.marks[0].points, vec![[100., 80.], [102., 79.]]);
+        assert_eq!(pv.markup.undo.len(), 1);
+    }
+    #[test]
+    fn markup_closed_does_not_steal_clicks() {
+        assert!(!pointer(&mut PlotView::default(), point(px(0.), px(0.)), 0));
+    }
+}

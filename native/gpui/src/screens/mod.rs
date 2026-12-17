@@ -79,6 +79,7 @@ pub mod projects;
 pub mod queue;
 pub mod unsent;
 pub mod plotview;
+pub mod redline;
 pub mod follow;
 pub mod sheets;
 pub mod select;

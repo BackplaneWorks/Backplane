@@ -1683,6 +1683,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       solid3d.setTheme(light);
     } else if (page === "board" || page === "schematic" || page === "gerbers") {
       plot2d = new Plot2DViewer(stage, {
+        onMarkup: page==="gerbers" ? undefined : payload=>api.hub.rpc("viewer.redline",{thread:threadId,...payload}),
         onPick: (hit) => void onPick2D(hit),
         onUserMove: () => void pauseFollowOnUserMove(),
       });

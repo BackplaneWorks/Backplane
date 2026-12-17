@@ -239,6 +239,7 @@ impl Backplane {
             Event::SolidCraftEditor(digest,text)=>self.solidcraft_info(digest,&text,cx),
             Event::KicadUpdate(k,v)=>screens::kicad_update::seen(self,&k,&v,cx),
             Event::KicadReply(m,reply) if m=="kicad.install"=>screens::kicad_update::replied(self,&reply,cx),
+            Event::KicadReply(m,reply) if m=="kicad.redline"=>screens::redline::reply(self,reply,cx),
             Event::KicadReply(m,reply) if m=="editor.kicad.capture"||m=="kicad.comment.post"=>self.kcomment_reply(&m,reply,cx),
             Event::KicadReply(m,reply)=>self.kicad_reply(m,reply,cx),
             Event::SolidCraftReply(m,reply)=>self.solidcraft_reply(m,reply,cx),

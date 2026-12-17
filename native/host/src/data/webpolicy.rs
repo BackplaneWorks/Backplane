@@ -78,6 +78,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "plan.verify"
         | "turn.interrupt"
         | "viewer.compare"
+        | "viewer.redline"
         | "viewer.follow"
         | "viewer.eda"
         | "viewer.layout.act"

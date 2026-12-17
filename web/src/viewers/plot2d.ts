@@ -1,3 +1,4 @@
+import {Redline, type PostMarkup} from "./redline";
 // Canvas2D renderer for Backplane 2D plots: Board, Schematic, Gerbers, and Gerber Compare.
 // Mirrors native/gpui/src/screens/plotview.rs — hub decides chunk order, colors, and layer masks;
 // this renderer is a pure camera + hit-tester with zero idle repaint loops.
@@ -125,6 +126,7 @@ export interface PickHit {
 }
 
 export interface Plot2DCallbacks {
+  onMarkup?: PostMarkup;
   onPick?: (hit: PickHit | null) => void;
   onUserMove?: () => void;
 }
@@ -137,6 +139,7 @@ function rgbCss(color: number, alpha: number): string {
 }
 
 export class Plot2DViewer {
+  private markup?:Redline;
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private layerCanvas: HTMLCanvasElement;
@@ -184,6 +187,11 @@ export class Plot2DViewer {
     if (!lctx) throw new Error("Offscreen Canvas2D unavailable");
     this.layerCtx = lctx;
 
+    if(cbs.onMarkup)this.markup=new Redline(this.canvas,()=>({
+      key:this.frame?.key??"",size:[this.canvas.clientWidth,this.canvas.clientHeight],
+      scale:this.scale*1000,center:[this.cx/1000,this.cy/1000],light:this.lightTheme,...this.masks,
+      off:this.masks.off>>>0,dim:this.masks.dim>>>0
+    }),()=>this.scheduleDraw(),cbs.onMarkup);
     this.resizeObs = new ResizeObserver(() => this.scheduleDraw());
     this.resizeObs.observe(this.canvas);
 
@@ -205,6 +213,7 @@ export class Plot2DViewer {
   setFrame(frame: Plot2DFrame | null): void {
     this.frame = frame;
     if (frame && frame.key !== this.fittedKey) {
+      this.markup?.reset();
       this.fittedKey = frame.key;
       this.fit();
     } else {
@@ -294,6 +303,7 @@ export class Plot2DViewer {
       this.dirty = false;
       this.rafId = 0;
       this.draw();
+      this.markup?.paint(this.ctx);
     });
   }
 
@@ -689,6 +699,7 @@ export class Plot2DViewer {
   }
 
   private onPointerDown = (ev: PointerEvent): void => {
+    if(this.markup?.event(ev))return;
     this.canvas.setPointerCapture(ev.pointerId);
     this.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
 
@@ -710,6 +721,7 @@ export class Plot2DViewer {
   };
 
   private onPointerMove = (ev: PointerEvent): void => {
+    if(this.markup?.event(ev))return;
     if (!this.pointers.has(ev.pointerId)) return;
     this.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
 
@@ -751,6 +763,7 @@ export class Plot2DViewer {
   };
 
   private onPointerUp = (ev: PointerEvent): void => {
+    if(this.markup?.event(ev))return;
     const wasClick = this.dragStart && !this.dragStart.moved && this.pointers.size === 1;
     this.pointers.delete(ev.pointerId);
     if (this.pointers.size < 2) this.pinchStart = null;
@@ -782,7 +795,7 @@ export class Plot2DViewer {
   };
 
   private onDblClick = (): void => {
-    this.fit();
+    if(!this.markup?.drawing)this.fit();
   };
 
   destroy(): void {
@@ -796,6 +809,7 @@ export class Plot2DViewer {
     this.canvas.removeEventListener("dblclick", this.onDblClick);
     this.layerCanvas.width = 0;
     this.layerCanvas.height = 0;
+    this.markup?.destroy();
     this.canvas.remove();
   }
 }
