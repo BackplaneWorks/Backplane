@@ -60,6 +60,11 @@ impl Shape {
             Shape::Poly(v) => v.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))),
         }
     }
+    /// Placement uses pad centres. The routing anchor can slide along an oval.
+    pub fn pad_center(&self) -> P {
+        let (x0, y0, x1, y1) = self.bbox();
+        P((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    }
     /// The point a track joins it at, nearest to `p`: a pad's or via's centre, the nearest point of a track's centre line.
     pub fn anchor(&self, p: P) -> P {
         match self { Shape::Circle(c, _) | Shape::Rect(c, ..) => *c, Shape::Capsule(a, b, _) => seg_near(p, *a, *b), Shape::Poly(_) => p }
@@ -613,7 +618,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
 /// about its own place and the distance pad to point; `at` is the part's place now and `turns` the rotations to try.
 pub fn place(b: &Board, reference: &str, pad: &str, at: P, to: P, within: f64, turns: &[f64]) -> Result<(P, f64, f64), String> {
     let mine: Vec<&Item> = b.items.iter().filter(|i| i.kind == Kind::Pad && i.of.0 == reference).collect();
-    let anchor = mine.iter().find(|i| i.of.1 == pad).ok_or(format!("{reference} has no pad `{pad}`"))?.shape.anchor(P(0.0, 0.0));
+    let anchor = mine.iter().find(|i| i.of.1 == pad).ok_or(format!("{reference} has no pad `{pad}`"))?.shape.pad_center();
     let yards: Vec<&(String, u64, Vec<P>)> = b.courtyards.iter().filter(|c| c.0 == reference).collect();
     let reach = within + mine.iter().map(|i| { let bb = i.shape.bbox(); (bb.2 - bb.0).max(bb.3 - bb.1) }).fold(0.0, f64::max) + 0.5;
     let near: Vec<&Item> = b.items.iter().filter(|i| !(i.kind == Kind::Pad && i.of.0 == reference) && matches!(i.kind, Kind::Pad | Kind::Track | Kind::Via | Kind::Hole | Kind::Edge) && { let bb = i.shape.bbox(); bb.0 < to.0 + reach + 3.0 && bb.2 > to.0 - reach - 3.0 && bb.1 < to.1 + reach + 3.0 && bb.3 > to.1 - reach - 3.0 }).collect();
@@ -652,6 +657,17 @@ pub fn place(b: &Board, reference: &str, pad: &str, at: P, to: P, within: f64, t
                 by = P(by.0 + dir.0 * (miss + 0.001), by.1 + dir.1 * (miss + 0.001)); if !yard_free(by) { *why.entry(what).or_default() += 1; continue 'c } } } }
         let d = { let (s, co) = t.to_radians().sin_cos(); let rel = anchor.sub(at); P(at.0 + rel.0 * co + rel.1 * s + by.0, at.1 - rel.0 * s + rel.1 * co + by.1).dist(to) };
         if d > within { *why.entry("the free places next to it are farther".to_string()).or_default() += 1; continue }
+        // A courtyard or clearance adjustment can push the selected pad past its
+        // partner. Compare the final pad centres, including for an explicit pad 2.
+        if let [a, b] = mine.as_slice() {
+            if a.of.1 != b.of.1 && !a.of.1.is_empty() && !b.of.1.is_empty() {
+                let other = if a.of.1 == pad { b } else { a };
+                if other.shape.moved(at, t, by).pad_center().dist(to) + 1e-6 < d {
+                    *why.entry(format!("pad {} would face the pin instead of {pad}", other.of.1)).or_default() += 1;
+                    continue;
+                }
+            }
+        }
         return Ok((by, t, d));
     }
     let mut top: Vec<(String, usize)> = why.into_iter().collect(); top.sort_by(|a, z| z.1.cmp(&a.1));
@@ -856,6 +872,28 @@ mod tests {
         items.push(pad("R1", "1", "A", P(dir.0 * 3.0, dir.1 * 3.0), 0.2, 0.25, 45.0));
         let mut b = board(items); let r = route_net(&mut b, "A", &Opts { vias: false, ..opts() }).unwrap();
         assert!(clean(&b, "A", &r, 0.2) && r.length < 3.6, "{r:?}");
+    }
+    #[test] fn placement_measures_oval_pads_at_their_centres() {
+        let oval = Shape::Capsule(P(5.0, 8.0), P(7.0, 8.0), 0.5);
+        assert_eq!(oval.pad_center(), P(6.0, 8.0));
+        assert_eq!(oval.moved(P(6.0, 8.0), 90.0, P(1.0, 0.0)).pad_center(), P(7.0, 8.0));
+    }
+    #[test] fn place_faces_the_selected_pad_after_courtyard_push() {
+        let pin = P(0.0, 0.0);
+        let at = P(20.0, 20.0);
+        let mut b = board(vec![pad("J1", "4", "V", pin, 0.2, 0.2, 0.0),
+            pad("C1", "1", "V", P(19.52, 20.0), 0.28, 0.31, 0.0),
+            pad("C1", "2", "GND", P(20.48, 20.0), 0.28, 0.31, 0.0)]);
+        // Both initial orientations get pushed to the right. The first legal one
+        // puts the requested pad on the far side, still within the distance limit.
+        b.courtyards = vec![("C1".into(), 1, vec![P(19.1, 19.0), P(20.9, 19.0), P(20.9, 21.0), P(19.1, 21.0)]),
+            ("J1".into(), 1, vec![P(-4.0, -3.0), P(0.4, -3.0), P(0.4, 3.0), P(-4.0, 3.0)])];
+        for (selected, turns) in [("1", [180.0, 0.0]), ("2", [0.0, 180.0])] {
+            let (by, turn, d) = place(&b, "C1", selected, at, pin, 2.0, &turns).unwrap();
+            assert_eq!(turn, turns[1]);
+            let other = b.items.iter().find(|p| p.of.0 == "C1" && p.of.1 != selected).unwrap();
+            assert!(d < other.shape.moved(at, turn, by).pad_center().dist(pin));
+        }
     }
     #[test] fn a_place_by_a_pin() {
         // U1's pin at the origin with neighbours 0.5 mm either side; C1 (two pads 1 mm apart) parked far away
