@@ -139,7 +139,7 @@ Mandatory KiCad Workflow:\n\
 4. Visual verification must use `viewer_render` (PNG pixels for inspection) and `viewer_show` (display to the person). Ask before touching items or areas the person selected/edited in the last 2m (`person` field), and check `GetNotices` for `ISC_DEFERRED`/`IDS_DEFERRED` merges.\n\
 5. `kicad_ipc`, `kicad_ipc_status`, and `kicad_select` are available immediately for live edits. Board-only routing/review tools (`plan_*`, `fab_profile`, `design_review`, `order_review`) are included on hardware threads.\n\
 6. To draw a whole schematic from a known circuit, follow the bundled `kicad-schematic-capture` skill{sch_cap_path}: a block-local plan checked offline with `{{plan_check}}` (ERC pin types, PWR_FLAGs, overlaps, expected netlist), drawn with `{{plan_apply}}`, then `{{audit}}`, `{{nets}}` and `{{render}}`; `{{pins}}` gives any library symbol's pins and `{{localsym}}` a project copy with pin types fixed.\n\
-7. Zero-guesswork discovery & setup: call `kicad_edit {{ops: [{{describe: true}}]}}` (or `{{describe: \"<op>\"}}`) for exact op schemas, and `kicad_ipc {{describe: \"<query>\"}}` (or `\"\"`) to inspect protobuf commands, fields, and enums offline — never run `strings` on KiCad binaries or guess undocumented fields. Use `{{stackup: ...}}` for physical layer stackups/fab presets, `{{lib_table: ...}}` to manage `sym-lib-table`/`fp-lib-table` (never hand-write or `sed` lib-tables), and `{{lib_items}}`/`{{lib_item}}`/`{{lib_save}}`/`{{lib_import}}` for live plugin/stock library inspection, save, and vendor/EasyEDA import.\n\n\
+7. Call `kicad_edit {{ops: [{{describe: true}}]}}` for the op index grouped by stage. Use `{{describe: \"<op>\"}}` in `ops` for details (`fields` inside the op object, `beside` next to it). Use `kicad_ipc {{describe: \"<query>\"}}` (or \"\") to inspect protobuf commands, fields, and enums offline — never run `strings` on KiCad binaries or guess undocumented fields. Use `{{stackup: ...}}` for physical layer stackups/fab presets, `{{lib_table: ...}}` to manage `sym-lib-table`/`fp-lib-table` (never hand-write or `sed` lib-tables), and `{{lib_items}}`/`{{lib_item}}`/`{{lib_save}}`/`{{lib_import}}` for live plugin/stock library inspection, save, and vendor/EasyEDA import.\n\n\
 ## Complete `kicad_edit` Op Reference\n{ops_ref}"
             )
         }
@@ -1102,6 +1102,10 @@ mod tests {
         let ke_desc = ke["description"].as_str().expect("kicad_edit description");
         for op in ["describe", "stackup", "lib_table", "lib_items", "lib_item", "lib_save", "lib_import"] {
             assert!(ke_desc.contains(op), "kicad_edit description must document `{op}`");
+        }
+        let reference = kicad_edit_frontier_description();
+        for term in ["`stages`", "`fields`", "`beside`", "lib_save.definition", "Footprint or SchematicSymbol"] {
+            assert!(ke_desc.contains(term) && reference.contains(term), "missing from KiCad discovery docs: {term}");
         }
         let ke_req = ke["inputSchema"]["required"].as_array().expect("kicad_edit required array");
         assert!(ke_req.is_empty(), "kicad_edit must allow omitting path for offline describe: {ke_req:?}");
