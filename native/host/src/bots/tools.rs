@@ -441,11 +441,12 @@ impl Bots {
         const MAX_DEPTH: u64 = 2; const KIDS: usize = 8;
         let name = gs(a, "name").trim().to_string();
         // Spawn.depth: how far below a person-made bot this one sits (walks at most four makers)
+        let parents = self.hub.settings_with_prefix("bot.parent.").await;
         let (mut depth, mut cur) = (0u64, b.id.clone());
-        for _ in 0..4 { let p = self.hub.setting(&format!("bot.parent.{cur}")).await.unwrap_or_default(); if !p.is_empty() { depth += 1 } cur = p }
+        for _ in 0..4 { let p = parents.get(&format!("bot.parent.{cur}")).cloned().unwrap_or_default(); if !p.is_empty() { depth += 1 } cur = p }
         if depth + 1 > MAX_DEPTH { return fail("bots made by bots go at most 2 levels deep; ask the person, or a bot higher up") }
         let live_ids: Vec<String> = { let w = self.world_read().await; w.bots.values().filter(|x| !x.deleted).map(|x| x.id.clone()).collect() };
-        let mut kids = 0; for id in live_ids { if self.hub.setting(&format!("bot.parent.{id}")).await.unwrap_or_default() == b.id { kids += 1 } }
+        let kids = live_ids.iter().filter(|id| parents.get(&format!("bot.parent.{id}")).map(String::as_str) == Some(b.id.as_str())).count();
         if kids >= KIDS { return fail("you keep 8 sub-bots already; ask the person to retire one") }
         if !super::rpc::name_ok(&name) { return fail("a bot's name is 1 to 24 letters, digits, - or _") }
         if self.world_read().await.named(&name).is_some() { return fail(&format!("a bot named {name} already exists")) }
@@ -1053,5 +1054,75 @@ mod perf_tests {
         writer.await.unwrap();
         eprintln!("BOTS_WORLD_TOOL_MUTATE_BENCH: polls={polls} max_world_read_wait={max_wait_ms:.3}ms");
         assert!(max_wait_ms < 25.0, "world_read wait spiked to {max_wait_ms:.2}ms during mutating tool commits");
+    }
+
+    #[tokio::test]
+    async fn turn_of_routine_only_and_empty_user_history_zero_full_scan_bench() {
+        let dir = crate::plat::tmp::dir("bots-turn-of-routine-only");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let _pol = crate::statehost::start_unshared(hub.clone());
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+
+        let mut evs = Vec::with_capacity(6_200);
+        evs.push(json!({"$":"ThreadCreated","id":"t-rout","project":"","title":"RoutineBot","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}));
+        evs.push(json!({"$":"ThreadCreated","id":"t-actonly","project":"","title":"ActOnly","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}));
+        for i in 0..3_000u64 {
+            evs.push(json!({"$":"MessagePosted","thread":"t-rout","msg":format!("m-r-{i}"),"role":"user","text":format!("[routine: r1] tick #{i}"),"at":100 + i * 2}));
+            evs.push(json!({"$":"ActivityLogged","thread":"t-rout","act":format!("a-r-{i}"),"kind":"tool","text":"ok","at":101 + i * 2}));
+        }
+        for i in 0..1_000u64 {
+            evs.push(json!({"$":"ActivityLogged","thread":"t-actonly","act":format!("a-o-{i}"),"kind":"tool","text":"step","at":100 + i}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        // Cold-cache fresh hub
+        let hub2 = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let _pol2 = crate::statehost::start_unshared(hub2.clone());
+        let bots2 = Bots::start_with(hub2.clone(), Arc::new(NoInbox)).await;
+        // Wait for async PolicyState boot_task to finish folding hub2's log
+        for _ in 0..200 {
+            if crate::statehost::with_state_of(&hub2, |st| st.ext.sum.contains_key("t-rout")).unwrap_or(false) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+
+        // 1. Old full-chunk scan baseline on t-rout (simulating person.is_none() falling through)
+        hub2.store.reset_get_many_calls();
+        let t_old = std::time::Instant::now();
+        let ents_snap = { let m = hub2.model().await; m.thread_ents_snap("t-rout", 0) };
+        let all_ents = ents_snap.resolve().latest_context_ents(usize::MAX);
+        for chunk in all_ents.chunks(64) {
+            let _ = crate::model::hydrate_rows(&hub2.store, chunk, true).unwrap();
+        }
+        let old_calls = hub2.store.get_many_calls();
+        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
+        assert!(old_calls >= 90, "expected >=90 get_many calls in full scan, got {old_calls}");
+
+        // 2. New turn_of on routine-only thread (person_id == "")
+        hub2.store.reset_get_many_calls();
+        let t_new = std::time::Instant::now();
+        let (turn, person) = bots2.turn_of("t-rout").await;
+        let new_calls = hub2.store.get_many_calls();
+        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(turn, ("[routine: r1] tick #2999".to_string(), 100 + 2999 * 2));
+        assert_eq!(person, "");
+        assert_eq!(new_calls, 1, "routine-only turn_of must make 1 get_many call, got {new_calls}");
+
+        // 3. Activity-only thread (0 user messages): turn_of returns empty without panicking
+        let (t0, p0) = bots2.turn_of("t-actonly").await;
+        assert_eq!(t0, (String::new(), 0));
+        assert_eq!(p0, "");
+
+        eprintln!(
+            "PERF_TURN_OF_ROUTINE_ONLY (6,000 entries, person_id=\"\"): old_scan={old_ms:.3}ms ({old_calls} get_many) | new_turn_of={new_ms:.3}ms ({new_calls} get_many) ({:.1}x)",
+            old_ms / new_ms.max(0.001)
+        );
     }
 }

@@ -231,12 +231,20 @@ struct ProjectNamesEntry {
     value: Value,
 }
 
+struct FilesOfEntry {
+    files: project::Files,
+    watch_stamps: Vec<(PathBuf, Option<FileStamp>)>,
+}
 const FILE_NAMES_CAP: usize = 512;
 const PROJECT_NAMES_CAP: usize = 64;
+const FILES_OF_CAP: usize = 128;
 static FILE_NAMES: OnceLock<Mutex<HashMap<FileCacheKey, Arc<ParsedFile>>>> = OnceLock::new();
 static NAMES: OnceLock<Mutex<HashMap<String, ProjectNamesEntry>>> = OnceLock::new();
+static FILES_OF: OnceLock<Mutex<HashMap<String, FilesOfEntry>>> = OnceLock::new();
 #[cfg(test)]
 static XPROBE_PARSE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static XPROBE_FILES_WALK_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn file_stamp(p: &Path) -> Option<FileStamp> {
     let m = std::fs::metadata(p).ok()?;
@@ -352,8 +360,54 @@ pub fn start(hub: &Arc<Hub>) {
     hub.register_rpc(Arc::new(XprobeRpc));
 }
 
+fn files_of_watch_stamps(raw: &str, files: &project::Files) -> Vec<(PathBuf, Option<FileStamp>)> {
+    let mut paths: Vec<PathBuf> = Vec::with_capacity(8);
+    let mut push_unique = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && !paths.contains(&p) {
+            paths.push(p);
+        }
+    };
+    let raw_p = PathBuf::from(raw);
+    push_unique(raw_p.clone());
+    if raw_p.is_dir() {
+        push_unique(raw_p.join(".backplane.json"));
+    } else if let Some(parent) = raw_p.parent() {
+        push_unique(parent.to_path_buf());
+    }
+    let pro_p = PathBuf::from(&files.pro);
+    if let Some(pro_dir) = pro_p.parent() {
+        push_unique(pro_dir.to_path_buf());
+        push_unique(pro_dir.join(".backplane.json"));
+        // Also watch intermediate directories between `raw` and `pro_dir` (e.g. `boards/`).
+        let mut cur = pro_dir.parent();
+        for _ in 0..4 {
+            let Some(d) = cur else { break };
+            push_unique(d.to_path_buf());
+            if d == raw_p.as_path() { break }
+            cur = d.parent();
+        }
+    }
+    push_unique(pro_p);
+    if !files.pcb.is_empty() { push_unique(PathBuf::from(&files.pcb)); }
+    if !files.sch.is_empty() { push_unique(PathBuf::from(&files.sch)); }
+    paths.into_iter().map(|p| { let st = file_stamp(&p); (p, st) }).collect()
+}
+
 /// The KiCad project's files, from any path in it (main's canonical copy).
+/// Mtime-validated cache avoids walking the project directory on every periodic `kicad.names` call
+/// while immediately detecting added/removed/edited `.kicad_pro`/`.kicad_pcb`/`.kicad_sch` or `.backplane.json`.
 pub fn files_of(path: &str) -> Option<project::Files> {
+    let cache = FILES_OF.get_or_init(Default::default);
+    if let Some(cached) = {
+        let g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(path).map(|e| (e.watch_stamps.clone(), e.files.clone()))
+    } {
+        if cached.0.iter().all(|(p, st)| file_stamp(p) == *st) {
+            return Some(cached.1);
+        }
+    }
+    #[cfg(test)]
+    XPROBE_FILES_WALK_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let pro = ipc::pro_of(path);
     if pro.is_empty() { return None }
     let norm = |s: &str| {
@@ -367,6 +421,14 @@ pub fn files_of(path: &str) -> Option<project::Files> {
         let p = Path::new(&pro);
         let (pcb, sch) = (p.with_extension("kicad_pcb"), p.with_extension("kicad_sch"));
         f = project::Files { pro: pro.clone(), pcb: if pcb.is_file() { pcb.to_string_lossy().into() } else { String::new() }, sch: if sch.is_file() { pcb_or_sch_str(&sch) } else { String::new() }, all: vec![] };
+    }
+    let watch_stamps = files_of_watch_stamps(path, &f);
+    {
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
+            g.clear();
+        }
+        g.insert(path.to_string(), FilesOfEntry { files: f.clone(), watch_stamps });
     }
     Some(f)
 }
@@ -674,5 +736,71 @@ mod tests {
         assert_eq!(v5["references"], json!(["C1", "C77", "L1", "R1", "R99", "U1", "U55"]));
 
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn kicad_names_warm_rpc_fast_path_invalidation_and_bench() {
+        let dir = crate::plat::tmp::dir("xprobe-rpc-names-bench");
+        let proj_dir = dir.join("hw");
+        let board_dir = proj_dir.join("boards").join("amp");
+        std::fs::create_dir_all(&board_dir).unwrap();
+        let pro = board_dir.join("amp.kicad_pro");
+        let sch = board_dir.join("amp.kicad_sch");
+        std::fs::write(&pro, "{}").unwrap();
+        std::fs::write(&sch, r#"(kicad_sch (symbol (property "Reference" "U1")) (label "VIN"))"#).unwrap();
+
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        let hub = Hub::start(
+            crate::hub::Cfg { home: dir.join("home"), version: "0.17.1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let mut evs = Vec::with_capacity(5_010);
+        evs.push(json!({"$":"ProjectCreated","id":"p-hw","title":"HW","root":proj_dir.to_string_lossy(),"at":1}));
+        for i in 0..5_000u64 {
+            evs.push(json!({"$":"ThreadCreated","id":format!("t-{i:04}"),"project":"p-hw","title":"T","env":"local","branch":"b","worktree":format!("/tmp/wt-{i}"),"provider":"claude","model":"","at":10 + i}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        let rpc = XprobeRpc;
+        let who = Caller { gen: "g".into(), client: 1 };
+        let req = json!({"project": proj_dir.to_string_lossy(), "thread": "t-0000"});
+
+        // 1. Cold call
+        let w0 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let p0 = XPROBE_PARSE_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let t_cold = std::time::Instant::now();
+        let r1 = rpc.call(&hub, &who, &json!(1), "kicad.names", &req).await;
+        let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+        let w1 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let p1 = XPROBE_PARSE_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(r1[0]["ok"], true, "cold reply: {:?}", r1);
+        assert_eq!(r1[0]["references"], json!(["U1"]));
+        assert!(w1 > w0 && p1 > p0);
+
+        // 2. Warm calls (20x): 0 directory walks, 0 parses, < 0.5 ms avg
+        let t_warm = std::time::Instant::now();
+        for i in 0..20u64 {
+            let rw = rpc.call(&hub, &who, &json!(10 + i), "kicad.names", &req).await;
+            assert_eq!(rw[0]["ok"], true);
+            assert_eq!(rw[0]["references"], json!(["U1"]));
+        }
+        let warm_avg_ms = (t_warm.elapsed().as_secs_f64() * 1000.0) / 20.0;
+        let w2 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let p2 = XPROBE_PARSE_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(w2 - w1, 0, "warm kicad.names must not re-walk directory");
+        assert_eq!(p2 - p1, 0, "warm kicad.names must not re-parse files");
+
+        // 3. Adding a new .kicad_pcb invalidates FILES_OF immediately via board_dir mtime
+        let pcb = board_dir.join("amp.kicad_pcb");
+        std::fs::write(&pcb, r#"(kicad_pcb (net 1 "GND") (footprint "R_0603" (property "Reference" "R42")))"#).unwrap();
+        let r3 = rpc.call(&hub, &who, &json!(99), "kicad.names", &req).await;
+        assert_eq!(r3[0]["ok"], true);
+        assert_eq!(r3[0]["references"], json!(["R42", "U1"]));
+        assert_eq!(r3[0]["nets"], json!(["GND", "VIN"]));
+
+        eprintln!(
+            "PERF_RPC_KICAD_NAMES (5,000 threads): cold={cold_ms:.3}ms | warm_avg={warm_avg_ms:.3}ms"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

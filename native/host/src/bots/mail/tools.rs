@@ -269,12 +269,31 @@ impl Bots {
         let shape = a.as_object().map_or(a.is_null(), |o| o.iter().all(|(k, v)| (k == "query" && v.is_string()) || (k == "before" && v.is_number())));
         if owner.is_empty() || !shape { return (true, json!({"error":"mail_context requires a live owner-scoped mailroom run and only query/before arguments"})) }
         let q: String = gs(a, "query").chars().take(200).collect::<String>().to_lowercase(); let before = a.get("before").and_then(Value::as_u64).unwrap_or(0);
-        let (mut rows, mut at, mut more): (Vec<Value>, u64, bool) = (vec![], 0, true);
-        while rows.len() < 21 && more {
-            let page = self.hub.page(&owner, at, 32).await;
-            let Ok(page) = page else { return (true, json!({"error":"Owner history unavailable; do not infer missing context or acknowledge an important ask. Escalate to the coordinator."})) };
-            for r in page.rows.iter().filter(|r| r.kind == "msg" && r.thread == owner && (before == 0 || r.seq < before) && (q.is_empty() || r.text.to_lowercase().contains(&q))) { if rows.len() < 21 && !rows.iter().any(|x| x["seq"] == r.seq) { rows.push(json!({"seq":r.seq,"id":r.id,"role":r.role,"text":r.text,"at":r.at})) } }
-            let low = page.rows.iter().map(|r| r.ord).min().unwrap_or(0); more = low > 1 && low != at && !page.rows.is_empty() && page.below > 0; at = low;
+        // Snapshot the thread's own entries in ONE model.read lock, jump directly past `before` in O(log N),
+        // and hydrate newest-first in progressive batches (64 -> 256 -> 512) off the model lock.
+        let snap = { let m = self.hub.model().await; m.own_ents_snap(&owner) };
+        let mut ents = snap.read();
+        if before > 0 {
+            let cut = ents.partition_point(|e| (e.seq as u64) < before);
+            ents.truncate(cut);
+        }
+        let mut rows: Vec<Value> = vec![];
+        let mut end = ents.len();
+        let mut batch_idx = 0usize;
+        while rows.len() < 21 && end > 0 {
+            let batch_size = match batch_idx { 0 => 64, 1 => 256, _ => 512 };
+            batch_idx += 1;
+            let start = end.saturating_sub(batch_size);
+            let chunk: Vec<crate::model::Ent> = ents[start..end].iter().rev().copied().collect();
+            end = start;
+            let Ok(hydrated) = crate::model::hydrate_rows(&self.hub.store, &chunk, true) else {
+                return (true, json!({"error":"Owner history unavailable; do not infer missing context or acknowledge an important ask. Escalate to the coordinator."}))
+            };
+            for r in hydrated.iter().filter(|r| r.kind == "msg" && r.thread == owner && (before == 0 || r.seq < before) && (q.is_empty() || r.text.to_lowercase().contains(&q))) {
+                if rows.len() < 21 && !rows.iter().any(|x| x["seq"] == r.seq) {
+                    rows.push(json!({"seq":r.seq,"id":r.id,"role":r.role,"text":r.text,"at":r.at}))
+                }
+            }
         }
         let next = if rows.len() > 20 { rows[19]["seq"].as_u64().unwrap_or(0) } else { 0 }; rows.truncate(20);
         (true, json!({"owner":owner,"link":super::route::ref_uri("thread", &owner),"messages":rows,"next":next}))

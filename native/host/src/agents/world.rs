@@ -114,7 +114,7 @@ impl Tk { pub fn terminal(&self) -> bool { matches!(self.state.as_str(), "done" 
 pub struct Ask { pub thread: String, pub kind: String, pub tool: String, pub detail: String, pub options: String }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, seen: usize }
+pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, /** secondary index of threads with non-empty `bg_live(bg.<th >)` so `bg_waiting()` is O(live) instead of scanning every thread's DiskMap entry under `agents.world` */ #[serde(skip)] pub(crate) bg_live_threads: std::collections::HashSet<String>, seen: usize }
 
 const KEYS: &[&str] = &["halt.", "limits.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "plan.once.", "plan.ask.once."];
 fn tracked(k: &str) -> bool { KEYS.iter().any(|p| k == *p || (p.ends_with('.') && k.starts_with(p))) || k.starts_with("usage.") || k.starts_with("tok.key.") || k.starts_with("harness.") }
@@ -142,7 +142,32 @@ pub const CARRY_BG: &str = "[Backplane] Backplane restarted after your turn ende
 
 impl World {
     /// Threads at rest whose agent still has background work running (`bg_live`): what a restart would stop.
-    pub fn bg_waiting(&self) -> Vec<String> { let mut v: Vec<String> = self.threads.iter().filter(|(th, t)| t.turn != "running" && !bg_live(&self.setting(&format!("bg.{th}"))).is_empty()).map(|(th, _)| th.clone()).collect(); v.sort(); v }
+    /// O(live_bg_threads) via `bg_live_threads` index instead of scanning all threads in `DiskMap`.
+    pub fn bg_waiting(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.bg_live_threads.iter()
+            .filter(|th| self.threads.get(th.as_str()).is_some_and(|t| t.turn != "running"))
+            .cloned()
+            .collect();
+        v.sort();
+        v
+    }
+    fn update_bg_live(&mut self, th: &str, val: &str) {
+        if !bg_live(val).is_empty() {
+            self.bg_live_threads.insert(th.to_string());
+        } else {
+            self.bg_live_threads.remove(th);
+        }
+    }
+    fn rebuild_bg_live(&mut self) {
+        self.bg_live_threads.clear();
+        for (k, v) in self.st.entries_with_prefix("bg.") {
+            if let Some(th) = k.strip_prefix("bg.") {
+                if !bg_live(&v).is_empty() {
+                    self.bg_live_threads.insert(th.to_string());
+                }
+            }
+        }
+    }
     pub fn seen(&self) -> usize { self.seen }
     /// The bot a thread belongs to ("" for a thread that is no bot's).
     pub fn bot(&self, th: &str) -> &str { self.bot_of.get(th).map(String::as_str).unwrap_or("") }
@@ -156,6 +181,7 @@ impl World {
         crate::ckpt::saved("agents", w.seen);
         if crate::ckpt::check_on() { let (s, n, a) = (store.clone(), w.seen, serde_json::to_value(&w).unwrap_or_default()); std::thread::spawn(move || { let mut f = World::default(); let _ = f.sync_to(&s, n); crate::ckpt::check("agents world", a, serde_json::to_value(&f).unwrap_or_default()) }); }
         if w.st.len() > 2_000 { let _ = w.st.compact_to(&crate::ckpt::dir(store.path()).join("agents_st.bin")); }
+        w.rebuild_bg_live();
         Some(w)
     }
     /// Save what is folded (the log lines `seen` covers, which the caller's `sync` has just brought up to date).
@@ -251,10 +277,15 @@ impl World {
                 if !g("basis").is_empty() { self.bases.insert(format!("{th}|{}", g("provider")), g("basis")); }
             }
             "LockChanged" => { let n = g("name"); self.st.insert(format!("lock.{n}"), v.get("lock").map(Value::to_string).unwrap_or_default()); let names = self.setting("locks.names").into_owned(); if !names.split('\n').any(|l| l == n) { let all = if names.is_empty() { n } else { format!("{names}\n{n}") }; self.st.insert("locks.names".into(), all); } }
-            "WorkSet" => if g("kind") == "bg" || g("kind") == "watch" { self.st.insert(format!("{}.{}", g("kind"), g("thread")), g("rows")); },
-            "SettingSet" => { let k = g("key"); if tracked(&k) { self.st.insert(k.clone(), g("value")); }
+            "WorkSet" => if g("kind") == "bg" || g("kind") == "watch" {
+                let (kind, th, rows) = (g("kind"), g("thread"), g("rows"));
+                if kind == "bg" { self.update_bg_live(&th, &rows); }
+                self.st.insert(format!("{kind}.{th}"), rows);
+            },
+            "SettingSet" => { let k = g("key"); let val = g("value"); if tracked(&k) { self.st.insert(k.clone(), val.clone()); }
+                if let Some(th) = k.strip_prefix("bg.") { self.update_bg_live(th, &val); }
                 // a new session's basis (lines.rs `init`, codex.rs thread.started) is the agent's that runs the thread now
-                if let Some(th) = k.strip_prefix("tok.basis.") { if let Some(t) = self.threads.get(th) { self.bases.insert(format!("{th}|{}", t.provider), g("value")); } } if k.starts_with("work.deadline.") { if g("value").is_empty() { self.deadlines.remove(&k); } else { self.deadlines.insert(k); } } }
+                if let Some(th) = k.strip_prefix("tok.basis.") { if let Some(t) = self.threads.get(th) { self.bases.insert(format!("{th}|{}", t.provider), val); } } if k.starts_with("work.deadline.") { if g("value").is_empty() { self.deadlines.remove(&k); } else { self.deadlines.insert(k); } } }
             _ => {}
         }
     }
@@ -409,5 +440,53 @@ mod tests {
         assert_eq!(w.threads["c1"].worktree, "");
         assert_eq!(w.threads["c1"].session, "");
         assert_eq!(w.cwd("c1"), "/r");
+    }
+    #[test] fn bg_waiting_10k_threads_diskmap_parity_and_bench() {
+        let dir = crate::plat::tmp::dir("world-bg-waiting-10k");
+        let s = Store::open(&dir.join("events.jsonl")).unwrap();
+        let mut lines = Vec::with_capacity(20_010);
+        for i in 0..10_000u64 {
+            lines.push(serde_json::json!({"$":"ThreadCreated","id":format!("t-{i:05}"),"project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1 + i}).to_string());
+            lines.push(serde_json::json!({"$":"SettingSet","key":format!("usage.t-{i:05}"),"value":"100/200000","at":1 + i}).to_string());
+        }
+        // Only 2 threads have live bg work (1 resting, 1 running); 1 has ended bg work.
+        lines.push(serde_json::json!({"$":"WorkSet","kind":"bg","thread":"t-00042","rows":"b1\tmeasuring\tc1\tBuild\tshell","at":20_001}).to_string());
+        lines.push(serde_json::json!({"$":"WorkSet","kind":"bg","thread":"t-05000","rows":"b2\trunning\tc2\tTest\tshell","at":20_002}).to_string());
+        lines.push(serde_json::json!({"$":"TurnChanged","thread":"t-05000","state":"running","at":20_003}).to_string());
+        lines.push(serde_json::json!({"$":"WorkSet","kind":"bg","thread":"t-09999","rows":super::super::bg::line("b3", &format!("{}completed", super::super::bg::ENDED)),"at":20_004}).to_string());
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        s.append_many(&refs).unwrap();
+
+        let mut w = World::default();
+        w.sync(&s).unwrap();
+        // Compact DiskMap as World::load does in production
+        w.st.compact_to(&dir.join("agents_st.bin")).unwrap();
+        w.rebuild_bg_live();
+
+        // Baseline: old full-threads DiskMap scan
+        let t_old = std::time::Instant::now();
+        let mut old_v: Vec<String> = w.threads.iter()
+            .filter(|(th, t)| t.turn != "running" && !bg_live(&w.setting(&format!("bg.{th}"))).is_empty())
+            .map(|(th, _)| th.clone())
+            .collect();
+        old_v.sort();
+        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
+
+        // New: O(live_bg_threads) indexed bg_waiting()
+        let t_new = std::time::Instant::now();
+        let new_v = w.bg_waiting();
+        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
+
+        assert_eq!(new_v, vec!["t-00042".to_string()]);
+        assert_eq!(new_v, old_v);
+
+        // Clearing bg work removes it from the index
+        w.apply(&serde_json::json!({"$":"WorkSet","kind":"bg","thread":"t-00042","rows":"","at":20_010}).to_string());
+        assert!(w.bg_waiting().is_empty());
+
+        eprintln!(
+            "PERF_BG_WAITING_10K (10,000 threads, compacted DiskMap): old_scan={old_ms:.3}ms | new_indexed={new_ms:.4}ms ({:.1}x)",
+            old_ms / new_ms.max(0.0001)
+        );
     }
 }

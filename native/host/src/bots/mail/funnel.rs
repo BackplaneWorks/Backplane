@@ -46,6 +46,23 @@ impl Mailroom for Room {
         Box::pin(async move { let Some(b) = self.0.upgrade() else { return crate::state::is_mail_run_id(thread) }; let w = b.world_read().await;
             match w.mail.run_of(thread) { None => w.private_is(thread) || crate::state::is_mail_run_id(thread), Some(r) => !(w.run_is(caller) && r.live && w.run_bot(caller).map_or(false, |x| x.id == r.bot)) } })
     }
+    fn filter_visible<'a>(&'a self, caller: &'a str, threads: Vec<String>) -> Fut<'a, Vec<String>> {
+        Box::pin(async move {
+            let Some(b) = self.0.upgrade() else {
+                return threads.into_iter().filter(|t| !crate::state::is_mail_run_id(t)).collect();
+            };
+            let w = b.world_read().await;
+            let caller_run = w.run_is(caller);
+            let caller_bot_id = if caller_run { w.run_bot(caller).map(|x| x.id.as_str()) } else { None };
+            threads.into_iter().filter(|thread| {
+                let is_hidden = match w.mail.run_of(thread) {
+                    None => w.private_is(thread) || crate::state::is_mail_run_id(thread),
+                    Some(r) => !(caller_run && r.live && caller_bot_id == Some(r.bot.as_str())),
+                };
+                !is_hidden
+            }).collect()
+        })
+    }
     fn launcher<'a>(&'a self, thread: &'a str) -> Fut<'a, String> {
         Box::pin(async move { let Some(b) = self.0.upgrade() else { return thread.to_string() }; let w = b.world_read().await; if w.private_is(thread) { w.triage_thread() } else { thread.to_string() } })
     }
