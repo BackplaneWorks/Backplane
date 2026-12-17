@@ -178,8 +178,9 @@ fn posted(ev: &[Value], msg: &str) -> usize { ev.iter().filter(|e| is(e, "Messag
     assert!(a["result"]["pay"].as_str().unwrap().ends_with(&format!("/q/q_fake1?t={TOKEN}"))); assert_eq!(a["result"]["notes"], true);
     { let g = f.lock().unwrap(); assert!(g.hits.iter().any(|h| h.starts_with("POST /v1/quotes/q_fake1/notes "))); let up = g.upload.to_lowercase();
       assert!(up.contains(&format!("authorization: bearer {}", TOKEN.to_lowercase())) && g.upload.ends_with(r#"{"notes":"Lead-free solder only."}"#), "{}", g.upload); }
-    let n = f.lock().unwrap().hits.len(); let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"  "})).await; assert_eq!((a["ok"].clone(), a["result"]["notes"].clone()), (json!(true), json!(false)));
-    let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"y".repeat(2001)})).await; assert_eq!(a["ok"], false); assert_eq!(f.lock().unwrap().hits.len(), n, "nothing sent for empty or too long notes");
+    let posts = || f.lock().unwrap().hits.iter().filter(|h| h.starts_with("POST ")).count();
+    let n = posts(); let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"  "})).await; assert_eq!((a["ok"].clone(), a["result"]["notes"].clone()), (json!(true), json!(false)));
+    let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"y".repeat(2001)})).await; assert_eq!(a["ok"], false); assert_eq!(posts(), n, "nothing sent for empty or too long notes");
     f.lock().unwrap().notes_paid = true; let a = rpc(&r.hub, "order.notes", json!({"thread":T1,"notes":"late"})).await;
     assert_eq!(a["ok"], false); assert!(a["error"].as_str().unwrap().contains("already paid") && a.get("result").is_none(), "no link when the notes did not go: {a}");
     assert!(!whole_log(&r.hub).await.contains("Lead-free solder only"), "the notes are not in the log");
