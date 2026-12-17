@@ -5,7 +5,14 @@ description: "Read only when kicad_edit lacks a required operation and raw KiCad
 
 # kicad-ipc
 
-- Call `kicad_ipc_status` for the installed API, capabilities and command names. Send one command at a time with `kicad_ipc {path, type, message}`. Short types like `GetItems` work. The hub opens the document and manages its named lock.
+- **Prefer `kicad_edit` first:** `kicad_edit` now covers physical stackup (`{stackup}`), library tables (`{lib_table}`), live plugin/stock library listing/inspection/save/import (`{lib_items}`, `{lib_item}`, `{lib_save}`, `{lib_import}`), and offline op discovery (`{describe: true | "<op>"}`). Drop down to `kicad_ipc` only when `kicad_edit` lacks a specific command.
+- **Zero-guesswork discovery (never run `strings` on KiCad binaries or guess protobuf fields):**
+  - `kicad_ipc {describe: ""}` — list all available IPC commands.
+  - `kicad_ipc {describe: "stackup"}` — search commands, messages, and enums by keyword.
+  - `kicad_ipc {describe: "GetItems"}` — inspect exact request/response fields and types.
+  - `kicad_ipc {describe: "DocumentType"}` — list valid enum values.
+  - Omit `path` and `type` for pure offline discovery (or pass `path` to include live editor capabilities). Call `kicad_ipc_status {path}` for the installed runtime version and live server state.
+- Send one command at a time with `kicad_ipc {path, type, message}`. Short types like `GetItems` work. The hub opens the document and manages its named lock.
 - Target explicit item IDs. Headless editors have no selection or view state. Wrap mutations in `BeginCommit` and `EndCommit`, then `SaveDocument` at each milestone. Use `EndCommit` with `CMA_DROP` to discard an unfinished commit. Check `GetNotices` after a deferred change.
 - If the runtime lacks `footprint-partial-update`, send the full FootprintInstance. If it lacks `symbol-from-libid`, use `LoadAllLibraries`, `GetLibraryStatuses`, then `PlaceSymbolFromLibrary`.
 - With `runaction-frame`, set `RunAction.frame` to `FT_SCHEMATIC_EDITOR` or `FT_PCB_EDITOR` for actions shared by both editors, including undo and redo. Older builds can send a shared action to the board editor while it is open.
