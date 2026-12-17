@@ -514,6 +514,9 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     let kept = r.ag.hub.setting(&format!("order.quote.{T1}")).await.unwrap();
     let v: Value = serde_json::from_str(&kept).unwrap();
     assert_eq!(v["fingerprint"], fp_before, "kept quote carries the exported design fingerprint: {v}");
+    // quoted() saves the quote before wake() clears the waiting flag. Until
+    // that second commit the card still shows "Getting your quote".
+    until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.wait.{T1}") && e["value"] == "")).await;
     let mut st = crate::state::State::new();
     for l in whole_log(&r.hub).await.lines() { st.apply_line(l); }
     let fresh = crate::present::thread::order_json(&st, T1, false);
