@@ -6124,15 +6124,15 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .kb input,.kb button,.kb kbd {color:inherit;font:inherit;border:1px solid var(--line);background:var(--panel);padding:6px 9px}
 .kb input {flex:1;min-width:160px;padding:10px}
 .kb button {cursor:pointer;font-size:12px}
-.kb button.active,.kb button:hover:not(:disabled),.kb .recording {color:var(--accent);border-color:currentColor}
+.kb button.active,.kb button:hover:not(:disabled):not(.kb-keys) {color:var(--accent);border-color:currentColor}
 .kb-info {min-height:30px;color:var(--dim);font-size:12px}
-.kb-row {display:grid;grid-template-columns:minmax(0,1fr) auto auto 48px;align-items:center;gap:14px;border-bottom:1px solid var(--line);padding:12px 10px;background:var(--panel);overflow-wrap:anywhere}
+.kb-row {display:grid;grid-template-columns:9px minmax(0,1fr) auto 48px;align-items:center;gap:14px;border-bottom:1px solid var(--line);padding:12px 10px;background:var(--panel);overflow-wrap:anywhere}
 .kb small {display:block;color:var(--dim);font-size:12px}
 .kb strong {display:block;margin-bottom:4px;font-weight:550}
 .kb .kb-keys {background:none;border-color:transparent;padding:4px}
 .kb button:disabled {cursor:default}
 .kb kbd {background:var(--raise);padding:3px 6px;min-width:22px;border-bottom-width:2px;text-align:center}
-@media(max-width:740px){.kb-row{grid-template-columns:1fr auto;gap:6px}.kb-row .kb-keys{justify-self:start}}
+
 
 .kb-head {position:sticky; top:0; background:var(--bg);z-index:1;padding-top:4px}
 .kb:has(.recording) .kb-info {color:var(--accent)}
@@ -6143,9 +6143,16 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 
 .kb-group { color:var(--dim);font-weight:600;letter-spacing:.06em;text-transform:uppercase;font-size:11px;padding:12px 0 7px }
 .kb-count { margin-left:6px;font-variant-numeric:tabular-nums;opacity:.72 }
-.kb-row { grid-template-columns:minmax(0,1fr) 108px 162px 48px;gap:8px }
+.kb-row { gap:8px }
 .kb-row:focus-within,.kb-row:hover {background:var(--raise)}
-.kb-row .kb-badge {background:var(--bg);font-size:11px;color:var(--dim);padding:3px 6px;justify-self:start}
+.kb-dot {color:var(--accent);font-size:11px}
+.kb-match {display:inline-block;margin-top:4px;padding:2px 5px;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,transparent);font-size:11px}
+.kb .kb-keys {justify-self:end;max-width:190px}
+.kb .kb-keys:hover kbd {border-color:var(--accent)}
+.kb .recording {box-shadow:inset 2px 0 var(--accent);background:var(--raise)}
+.kb .recording .kb-keys {width:156px;justify-content:center;background:color-mix(in srgb,var(--accent) 18%,var(--panel));padding:6px}
+.kb .recording kbd {color:var(--accent);border-color:var(--accent)}
+.kb-row>button:last-child {color:var(--accent)}
 .kb-keys {justify-content:flex-end}
 .kb-keys:focus-visible {outline:1px solid var(--accent)}
 .kb-row.kb-modified kbd {color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,transparent)}
@@ -6153,9 +6160,13 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .kb kbd.kb-empty {color:var(--dim);border:1px dashed var(--line);background:transparent}
 .kb mark {color:var(--accent);background:color-mix(in srgb,var(--accent) 15%,transparent)}
 .kb-info,.kb-note {display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px}
-.kb-note {grid-column:1/-1;padding:6px 8px;background:var(--bg)}
+.kb-note {grid-column:1/-1;padding:6px 8px;background:color-mix(in srgb,var(--accent) 8%,transparent)}
+.kb-note.kb-alert,.kb-note.kb-warn {background:color-mix(in srgb,var(--warn) 9%,transparent)}
+.kb-note.kb-alert .kb-help {flex-basis:100%}
 .kb .kb-warn {color:var(--warn)}
 .kb .kb-synced {color:var(--ok,#49b68f);background:color-mix(in srgb,currentColor 10%,transparent);padding:4px 7px}
-.kb-info small {width:100%}
-.kb .kb-tools button {padding-inline:7px}
-@media(max-width:840px){.kb-row{grid-template-columns:1fr auto;gap:6px}.kb-row .kb-keys{justify-self:start}.kb .kb-head{position:static}}
+.kb-info small {white-space:nowrap}
+.kb .kb-tools button {padding-inline:5px}
+.kb .kb-tools:has(.kb-count) {gap:4px;font-size:11px}
+.kb .kb-tools button:has(.kb-count) {font-size:11px}
+@media(max-width:840px){.kb-row{grid-template-columns:9px 1fr auto;gap:6px}.kb-row .kb-keys{justify-self:start;grid-column:2}.kb-row>div:first-of-type{grid-column:2/-1}.kb .kb-head{position:static}}

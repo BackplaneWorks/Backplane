@@ -6,6 +6,7 @@ export interface Binding {
   key: string;
   scope: string;
   category: string;
+  section?: string;
   conflict?: string;
   other?: string;
   editor?: boolean;
@@ -17,7 +18,12 @@ interface Snapshot {
   status: Record<string, string>;
   sync?: Record<
     string,
-    { state: string; live_blocked: boolean; last_synced_ms?: number }
+    {
+      state: string;
+      live_blocked: boolean;
+      last_synced_ms?: number;
+      file_modified_ms?: number;
+    }
   >;
   paths?: Record<string, string>;
   at: number;
@@ -251,8 +257,8 @@ export function keybindPage() {
     item?.scrollIntoView({ block: "center" });
     item?.focus({ preventScroll: true });
   }
-  function mark(text: string) {
-    const title = el("strong", text);
+  function mark(text: string, tag: "strong" | "small" = "strong") {
+    const title = el(tag, text);
     const q = search.value.trim().toLowerCase(),
       start = text.toLowerCase().indexOf(q);
     if (q && start >= 0)
@@ -265,24 +271,37 @@ export function keybindPage() {
   }
   function draw() {
     reset.textContent = scope === "All" ? "Reset all" : "Reset scope";
+    const scoped = state.rows.filter(
+      (r) =>
+        (scope === "All" || r.scope === scope) && matchQuery(r, search.value),
+    );
+    mod.textContent = "Modified " + scoped.filter((r) => r.modified).length;
+    const collisionCount = scoped.filter((r) => r.conflict).length;
+    conflictFilter.textContent = "Conflicts " + collisionCount;
     mod.classList.toggle("active", modified);
     tabs.replaceChildren(
       ...scopes.map((s) => {
         const b = button(
-          s,
+          scopeLabel(s),
           () => {
             scope = s;
             filter();
           },
           scope === s,
         );
-        b.setAttribute("aria-label", s);
+        b.setAttribute("aria-label", scopeLabel(s));
         b.setAttribute("aria-pressed", String(scope === s));
         b.append(
           el(
             "span",
             String(
-              state.rows.filter((r) => s === "All" || r.scope === s).length,
+              state.rows.filter(
+                (r) =>
+                  (s === "All" || r.scope === s) &&
+                  (!modified || r.modified) &&
+                  (!conflicts || r.conflict) &&
+                  matchQuery(r, search.value),
+              ).length,
             ),
             "kb-count",
           ),
@@ -290,7 +309,7 @@ export function keybindPage() {
         return b;
       }),
     );
-    if (conflicts || state.rows.some((r) => r.conflict)) {
+    if (conflicts || collisionCount) {
       tools.insertBefore(conflictFilter, reset);
       conflictFilter.classList.toggle("active", conflicts);
     } else conflictFilter.remove();
@@ -338,25 +357,33 @@ export function keybindPage() {
             draw();
           });
       });
+      const local = (ms: number) =>
+        new Date(ms).toLocaleTimeString(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      const at = receipt?.last_synced_ms ?? state.at;
+      const modifiedAt = receipt?.file_modified_ms;
       info.append(
         el("span", "●  " + status, ok ? "kb-synced" : "kb-warn"),
         el("span", state.paths?.[scope] ?? ""),
-        el(
-          "span",
-          "Checked " +
-            new Date(receipt?.last_synced_ms ?? state.at)
-              .toISOString()
-              .slice(11, 19) +
-            " UTC",
-        ),
-        sync,
+        el("span", "Checked " + local(at)),
       );
-      info.append(el("small", "Reopen the editor to apply changes."));
-    } else
+      if (
+        modifiedAt &&
+        Math.floor(modifiedAt / 60000) !== Math.floor(at / 60000)
+      )
+        info.append(el("span", "File changed " + local(modifiedAt)));
+      info.append(sync);
+      if (ok) info.append(el("small", "Reopen to apply"));
+    } else if (rec)
+      info.textContent = scopeLabel(rec.scope) + "   /   " + rec.title;
+    else
       info.textContent =
         rows.length + " actions   ·   Click a shortcut or use ↑ ↓ and Enter";
     list.replaceChildren();
-    if (!rows.length) list.append(el("p", "No matching shortcuts"));
+    if (!rows.length && state.sync?.[scope]?.state !== "error")
+      list.append(el("p", "No matching shortcuts"));
     let last = "";
     const focusRow = (index: number) => {
       selected = Math.max(0, Math.min(index, rows.length - 1));
@@ -368,9 +395,11 @@ export function keybindPage() {
       }
     };
     for (const [index, r] of rows.entries()) {
-      if (last !== r.scope) {
-        last = r.scope;
-        list.append(el("div", scopeLabel(last), "kb-group"));
+      const heading =
+        scopeLabel(r.scope) + (r.section ? "  /  " + r.section : "");
+      if (last !== heading) {
+        last = heading;
+        list.append(el("div", heading, "kb-group"));
       }
       const active = rec?.id === r.id;
       const row = el(
@@ -381,7 +410,14 @@ export function keybindPage() {
           (r.modified ? " kb-modified" : ""),
       );
       const label = el("div");
-      label.append(mark(r.title), el("small", r.detail));
+      label.append(mark(r.title), mark(r.detail, "small"));
+      const q = search.value.trim().toLowerCase();
+      if (
+        q &&
+        r.keywords?.toLowerCase().includes(q) &&
+        ![r.title, r.detail].some((t) => t.toLowerCase().includes(q))
+      )
+        label.append(el("span", "Matches “" + q + "”", "kb-match"));
       const keys = button("", () => record(r));
       keys.dataset.id = r.id;
       keys.className = "kb-keys";
@@ -394,16 +430,16 @@ export function keybindPage() {
         }
       };
       const caps = active
-        ? [held || "Press keys…"]
+        ? (held || "Press keys…").split("+").map((k) => k.trim())
         : r.key
           ? display(r.key).split("+")
-          : ["Add key"];
+          : ["—  Add key"];
       keys.append(
         ...caps.map((k) => el("kbd", k, r.key || active ? "" : "kb-empty")),
       );
       row.append(
+        el("span", r.modified ? "●" : "", "kb-dot"),
         label,
-        el("span", r.editor ? r.category : r.scope, "kb-badge"),
         keys,
         r.modified && !r.fixed
           ? button("Reset", () => void save({ id: r.id }))
@@ -425,9 +461,10 @@ export function keybindPage() {
           }
           note.append(button("Show action", () => jump(other.id)));
         } else if (error) note.append(el("span", error, "kb-warn"));
-        else
-          note.textContent =
-            "Press keys   ·   Esc to cancel   ·   Backspace to clear";
+        note.append(
+          el("small", "Esc to cancel   ·   Backspace to clear", "kb-help"),
+        );
+        if (taken || error) note.classList.add("kb-alert");
         row.append(note);
       } else if (r.conflict && r.other) {
         const warn = el("div", "", "kb-note kb-warn");
@@ -472,6 +509,8 @@ export function keybindPage() {
         return;
       }
       if (["Meta", "Control", "Alt", "Shift"].includes(e.key)) {
+        taken = undefined;
+        error = "";
         held = display(pressed(e).split("-").slice(0, -1).join("-")) + " + …";
         draw();
         return;
@@ -497,6 +536,23 @@ export function keybindPage() {
         return;
       }
       void save({ id: rec.id, key });
+    },
+    { capture: true, signal: controller.signal },
+  );
+  window.addEventListener(
+    "keyup",
+    (e) => {
+      if (
+        !rec ||
+        taken ||
+        error ||
+        !root.isConnected ||
+        !["Meta", "Control", "Alt", "Shift"].includes(e.key)
+      )
+        return;
+      const mods = pressed(e).split("-").slice(0, -1);
+      held = mods.length ? display(mods.join("-")) + " + …" : "";
+      draw();
     },
     { capture: true, signal: controller.signal },
   );

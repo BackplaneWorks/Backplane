@@ -141,13 +141,8 @@ pub(super) fn setup(this: &mut Backplane, cx: &mut Context<Backplane>) {
                 .binds
                 .selected
                 .map_or(0, |i| (i as i32 + d).clamp(0, n as i32 - 1) as usize);
-            let groups = rows[..=ix]
-                .iter()
-                .map(|r| string(r, "scope"))
-                .collect::<HashSet<_>>()
-                .len();
+            ui.scroll.scroll_to_item(row_index(&rows, ix));
             ui.binds.selected = Some(ix);
-            ui.scroll.scroll_to_item(ix + 2 + groups);
             cx.notify();
         } else if matches!(e, ComposerEvent::Submit) {
             if let Some(row) = ui.binds.selected.and_then(|i| rows.get(i)) {
@@ -221,6 +216,30 @@ const SCOPES: &[&str] = &[
     "KiCad",            // i18n-ok: scope or label rendered through trs
     "SolidCraft",       // i18n-ok: scope or label rendered through trs
 ]; // i18n-ok: registry scope ids
+fn scope_name(s: &str) -> &str {
+    match s {
+        "Chat" => "Chat & Composer",   // i18n-ok: drawn through trs
+        "Viewer" => "Viewer & Review", // i18n-ok: drawn through trs
+        s => s,
+    }
+}
+fn heading(r: &Value) -> String {
+    let scope = trs(scope_name(&string(r, "scope")));
+    if let Some(section) = r["section"].as_str() {
+        format!("{}  /  {}", scope, trs(section))
+    } else {
+        scope
+    }
+}
+fn row_index(rows: &[&Value], ix: usize) -> usize {
+    ix + 2
+        + rows
+            .iter()
+            .take(ix + 1)
+            .map(|r| heading(r))
+            .collect::<HashSet<_>>()
+            .len()
+}
 fn ordered(p: &Panel) -> Vec<&Value> {
     let mut rows = shown(p).collect::<Vec<_>>();
     rows.sort_by_key(|r| {
@@ -262,7 +281,8 @@ fn jump(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
             i.update(cx, |i, cx| i.set(String::new(), cx));
         }
         p.selected = ordered(p).iter().position(|r| r["id"] == id);
-        ui.scroll.scroll_to_item(3 + p.selected.unwrap_or(0));
+        ui.scroll
+            .scroll_to_item(row_index(&ordered(p), p.selected.unwrap_or(0)));
     }
     cx.notify();
 }
@@ -273,7 +293,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
     let chip = |id: &str, title: &str, on: bool| {
         div()
             .id(SharedString::from(format!("kb-{id}")))
-            .px_2()
+            .px(px(6.))
             .py_1()
             .flex()
             .items_center()
@@ -292,12 +312,19 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
     for scope in std::iter::once("").chain(SCOPES.iter().copied()) {
         let count = all
             .clone()
-            .filter(|r| scope.is_empty() || r["scope"] == scope)
+            .filter(|r| {
+                (!p.conflicts || r["conflict"].is_string())
+                    && matches_row(r, scope, p.modified, &p.query)
+            })
             .count();
         tabs = tabs.child(
             chip(
                 scope,
-                if scope.is_empty() { "All" } else { scope }, // i18n-ok: scope or label rendered through trs
+                if scope.is_empty() {
+                    "All" // i18n-ok: drawn via chip
+                } else {
+                    scope_name(scope)
+                }, // i18n-ok: scope or label rendered through trs
                 scope == p.scope,
             )
             .child(
@@ -314,6 +341,18 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             })),
         );
     }
+    let count = |modified: bool| {
+        all.clone()
+            .filter(|r| {
+                matches_row(r, &p.scope, false, &p.query)
+                    && if modified {
+                        r["modified"] == true
+                    } else {
+                        r["conflict"].is_string()
+                    }
+            })
+            .count()
+    };
     let mut tools = div()
         .flex()
         .items_center()
@@ -334,21 +373,25 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                 .children(p.search.clone()),
         )
         .child(
-            chip("mod", "Modified", p.modified).on_click(cx.listener(|this, _, _, cx| { // i18n-ok: scope or label rendered through trs
-                let ui = &mut this.screens.settings_ui;
-                ui.binds.modified = !ui.binds.modified;
-                reset_view(ui);
-                cx.notify()
-            })),
+            chip("mod", "Modified", p.modified) // i18n-ok: drawn via chip
+                .child(count(true).to_string())
+                .on_click(cx.listener(|this, _, _, cx| { // i18n-ok: scope or label rendered through trs
+                    let ui = &mut this.screens.settings_ui;
+                    ui.binds.modified = !ui.binds.modified;
+                    reset_view(ui);
+                    cx.notify()
+                })),
         );
-    if p.conflicts || all.clone().any(|r| r["conflict"].is_string()) {
+    if p.conflicts || count(false) > 0 {
         tools = tools.child(
-            chip("conflicts", "Conflicts", p.conflicts).on_click(cx.listener(|this, _, _, cx| { // i18n-ok: scope or label rendered through trs
-                let ui = &mut this.screens.settings_ui;
-                ui.binds.conflicts = !ui.binds.conflicts;
-                reset_view(ui);
-                cx.notify();
-            })),
+            chip("conflicts", "Conflicts", p.conflicts) // i18n-ok: drawn via chip
+                .child(count(false).to_string())
+                .on_click(cx.listener(|this, _, _, cx| { // i18n-ok: scope or label rendered through trs
+                    let ui = &mut this.screens.settings_ui;
+                    ui.binds.conflicts = !ui.binds.conflicts;
+                    reset_view(ui);
+                    cx.notify();
+                })),
         );
     }
     tools = tools.child(
@@ -363,6 +406,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
         )
         .on_click(cx.listener(|this, _, _, cx| {
             let panel = &mut this.screens.settings_ui.binds;
+            this.screens.settings_ui.rec = None;
             panel.confirm = true;
             panel.note.clear();
             cx.notify()
@@ -406,11 +450,21 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
         info = info.text_color(c("warn")).child(p.note.clone());
     } else if let Some(status) = p.data["status"][&p.scope].as_str() {
         let receipt = &p.data["sync"][&p.scope];
+        let local = |ms: i64| {
+            let (h, m) = crate::plat::local_hm(ms);
+            format!("{h:02}:{m:02}")
+        };
         let at = receipt["last_synced_ms"]
-            .as_u64()
-            .or_else(|| p.data["at"].as_u64())
-            .unwrap_or(0)
-            / 1000;
+            .as_i64()
+            .or_else(|| p.data["at"].as_i64())
+            .unwrap_or(0);
+        let mut times = format!("{} {}", trs("Checked"), local(at));
+        if let Some(t) = receipt["file_modified_ms"]
+            .as_i64()
+            .filter(|t| t / 60000 != at / 60000)
+        {
+            times.push_str(&format!("   {} {}", trs("File changed"), local(t)));
+        }
         let ok = receipt["state"] != "error" && receipt["live_blocked"] != true;
         info = info
             .child(
@@ -422,13 +476,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                     .child(format!("●  {}", trs(status))),
             )
             .child(string(&p.data["paths"], &p.scope))
-            .child(format!(
-                "{} {:02}:{:02}:{:02} UTC", // i18n-ok: UTC timestamp
-                trs("Checked"),
-                at / 3600 % 24,
-                at / 60 % 60,
-                at % 60
-            ))
+            .child(times)
             .child(
                 chip("refresh", "Refresh", false).on_click(cx.listener(|this, _, _, cx| { // i18n-ok: scope or label rendered through trs
                     this.screens.settings_ui.binds.data["status"] = Value::Null;
@@ -436,7 +484,17 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                     cx.notify()
                 })),
             )
-            .child(trs("Reopen the editor to apply changes"));
+            .child(if ok {
+                trs("Reopen to apply")
+            } else {
+                String::new()
+            });
+    } else if let Some(id) = &ui.rec {
+        if let Some(r) = rows.iter().find(|r| r["id"] == id.as_str()) {
+            info = info.text_color(c("accent")).child(format!(
+                "{}   /   {}", heading(r), trs(&string(r, "title"))
+            ));
+        }
     } else {
         info = info.child(format!(
             "{} {}   ·   {}",
@@ -455,14 +513,9 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
     let mut out = vec![head.into_any_element()];
     let mut last = String::new();
     for (index, r) in rows.iter().enumerate() {
-        let scope = string(r, "scope");
-        if last != scope {
-            last = scope.clone();
-            let group = match scope.as_str() {
-                "Chat" => "Chat & Composer", // i18n-ok: scope or label rendered through trs
-                "Viewer" => "Viewer & Review", // i18n-ok: scope or label rendered through trs
-                s => s,
-            };
+        let group = heading(r);
+        if last != group {
+            last = group.clone();
             out.push(
                 div()
                     .pt_3()
@@ -470,7 +523,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c("dim"))
-                    .child(trs(group).to_uppercase())
+                    .child(group.to_uppercase())
                     .into_any_element(),
             );
         }
@@ -511,31 +564,41 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
         } else {
             keys::show(&key, keys::mac())
         };
-        for cap in keys::caps(&shown_key) {
-            let changed = r["modified"] == true;
-            caps = caps.child(
-                div()
-                    .min_w(px(25.))
-                    .text_center()
-                    .px_1()
-                    .py(px(2.))
-                    .bg(c(if key.is_empty() && !active {
-                        "panel"
-                    } else {
-                        "raise"
-                    }))
-                    .border_1()
-                    .border_b_2()
-                    .border_color(c(if active { "accent" } else { "rule" }))
-                    .text_color(c(if active || changed {
-                        "accent"
-                    } else if key.is_empty() {
-                        "dim"
-                    } else {
-                        "text"
-                    }))
-                    .child(cap),
-            )
+        if active {
+            caps = caps
+                .bg(gpui::Hsla::from(c("accent")).opacity(0.14))
+                .px_2()
+                .justify_center();
+        }
+        if !active && key.is_empty() {
+            caps = caps.text_color(c("dim")).child(format!("—  {}", shown_key));
+        } else {
+            for cap in keys::caps(&shown_key) {
+                let changed = r["modified"] == true;
+                caps = caps.child(
+                    div()
+                        .min_w(px(25.))
+                        .text_center()
+                        .px_1()
+                        .py(px(2.))
+                        .bg(c(if key.is_empty() && !active {
+                            "panel"
+                        } else {
+                            "raise"
+                        }))
+                        .border_1()
+                        .border_b_2()
+                        .border_color(c(if active { "accent" } else { "rule" }))
+                        .text_color(c(if active || changed {
+                            "accent"
+                        } else if key.is_empty() {
+                            "dim"
+                        } else {
+                            "text"
+                        }))
+                        .child(cap),
+                )
+            }
         }
         let mut reset = div()
             .id(SharedString::from(format!("reset-{id}")))
@@ -547,6 +610,11 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
         } else if r["modified"] == true {
             let id = id.clone();
             reset = reset
+                .text_center()
+                .border_1()
+                .border_color(c("line"))
+                .py_1()
+                .hover(|s| s.border_color(c("accent")))
                 .cursor_pointer()
                 .child(trs("Reset"))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -554,21 +622,29 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                     cx.notify()
                 }))
         }
+        let query = p.query.trim().to_ascii_lowercase();
+        let highlight = |text: String| {
+            let hit = (!query.is_empty())
+                .then(|| text.to_ascii_lowercase().find(&query))
+                .flatten();
+            let mut styled = StyledText::new(text);
+            if let Some(pos) = hit {
+                styled = styled.with_highlights([(
+                    pos..pos + query.len(),
+                    HighlightStyle {
+                        color: Some(c("accent").into()),
+                        ..Default::default()
+                    },
+                )]);
+            }
+            styled
+        };
         let title = trs(&string(r, "title"));
-        let query = p.query.trim();
-        let hit = (!query.is_empty())
-            .then(|| title.to_ascii_lowercase().find(&query.to_ascii_lowercase()))
-            .flatten();
-        let mut styled = StyledText::new(title);
-        if let Some(pos) = hit {
-            styled = styled.with_highlights([(
-                pos..pos + query.len(),
-                HighlightStyle {
-                    color: Some(c("accent").into()),
-                    ..Default::default()
-                },
-            )])
-        }
+        let detail = trs(&string(r, "detail"));
+        let indirect = !query.is_empty()
+            && !title.to_ascii_lowercase().contains(&query)
+            && !detail.to_ascii_lowercase().contains(&query)
+            && string(r, "keywords").to_ascii_lowercase().contains(&query);
         let label = div()
             .flex_1()
             .min_w_0()
@@ -579,30 +655,28 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                 div()
                     .text_size(px(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(styled),
+                    .child(highlight(title)),
             )
             .child(
                 div()
                     .text_size(px(12.))
                     .text_color(c("dim"))
-                    .child(trs(&string(r, "detail"))),
+                    .child(highlight(detail)),
             );
-        let badge = div().w(px(108.)).flex().child(
+        let dot = div()
+            .w(px(9.))
+            .text_color(c("accent"))
+            .child(if r["modified"] == true { "●" } else { "" });
+        let badge = indirect.then(|| {
             div()
-                .px_1()
-                .py(px(2.))
-                .bg(c("bg"))
                 .text_size(px(11.))
-                .text_color(c("dim"))
-                .child(trs(&string(
-                    r,
-                    if r["editor"] == true {
-                        "category"
-                    } else {
-                        "scope"
-                    },
-                ))),
-        );
+                .text_color(c("accent"))
+                .child(format!(
+                    "{} “{}”",
+                    trs("Matches"),
+                    query.chars().take(18).collect::<String>()
+                ))
+        });
         let mut item = div()
             .flex()
             .flex_col()
@@ -620,8 +694,9 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                     .flex()
                     .items_center()
                     .gap_2()
+                    .child(dot)
                     .child(label)
-                    .child(badge)
+                    .children(badge)
                     .child(caps)
                     .child(reset),
             );
@@ -633,14 +708,17 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             .gap_2()
             .px_2()
             .py_1()
-            .bg(c("bg"))
+            .bg(gpui::Hsla::from(c("warn")).opacity(0.09))
             .text_size(px(12.))
             .text_color(c("warn"));
         if active {
             if p.note.is_empty() {
-                note = note.text_color(c("accent")).child(trs(
-                    "Press keys…   ·   Esc to cancel   ·   Backspace to clear", // i18n-ok: scope or label rendered through trs
-                ))
+                note = note
+                    .bg(gpui::Hsla::from(c("accent")).opacity(0.09))
+                    .text_color(c("accent"))
+                    .child(trs(
+                        "Press keys…   ·   Esc to cancel   ·   Backspace to clear", // i18n-ok: scope or label rendered through trs
+                    ))
             } else {
                 note = note.child(p.note.clone())
             }
@@ -672,7 +750,16 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                         .on_click(cx.listener(move |this, _, _, cx| jump(this, &other, cx))),
                 );
             }
-            item = item.child(note)
+            item = item.child(note);
+            if !p.note.is_empty() {
+                item = item.child(
+                    div()
+                        .mt_1()
+                        .text_size(px(12.))
+                        .text_color(c("dim"))
+                        .child(trs("Esc to cancel   ·   Backspace to clear")),
+                )
+            }
         } else if let Some(other) = r["conflict"].as_str() {
             let target = string(r, "other");
             note = note
@@ -699,7 +786,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                 .into_any_element(),
         );
     }
-    if out.len() == 1 {
+    if out.len() == 1 && p.data["sync"][&p.scope]["state"] != "error" {
         out.push(
             div()
                 .p_4()
@@ -710,6 +797,8 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
     out
 }
 fn reset_view(ui: &mut SettingsUi) {
+    ui.rec = None;
+    ui.binds.held.clear();
     ui.binds.confirm = false;
     ui.binds.note.clear();
     ui.binds.owner.clear();

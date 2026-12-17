@@ -6516,6 +6516,14 @@ gpui.keybinds.chat	Chat & Composer	チャットと入力	Chat y redacción
 gpui.keybinds.viewer	Viewer & Review	ビューアーとレビュー	Visor y revisión
 gpui.keybinds.synced	File synced	同期済み	Archivo sincronizado
 gpui.keybinds.defaults	Defaults	初期設定	Predeterminados
+gpui.keybinds.common	Common	共通	Común
+gpui.keybinds.sketch	Sketch	スケッチ	Boceto
+gpui.keybinds.inspect	Inspect	検査	Inspeccionar
+gpui.keybinds.written	File changed	ファイル更新	Archivo modificado
+gpui.keybinds.apply	Reopen to apply	再度開いて適用	Reabrir para aplicar
+gpui.keybinds.cancel	Esc to cancel   ·   Backspace to clear	Esc で中止   ·   Backspace で解除	Esc para cancelar   ·   Retroceso para borrar
+gpui.keybinds.matches	Matches	一致	Coincide con
+gpui.keybinds.broken	Malformed KiCad hotkey	KiCad のショートカットが不正です	Atajo de KiCad no válido
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

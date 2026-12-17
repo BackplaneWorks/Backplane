@@ -725,6 +725,24 @@ fn catalog(overrides: &Map) -> Vec<Value> {
     }
     rows
 }
+// Display sections do not partition dispatch. All SolidCraft tools still share a key map.
+fn section(scope: &str, id: &str) -> (u8, &'static str) {
+    match scope {
+        "KiCad" => match category(id) {
+            "PCB" => (0, "PCB"),
+            "Schematic" => (1, "Schematic"),
+            _ => (2, "Common"),
+        },
+        "SolidCraft" => match id.split('.').next().unwrap_or("") {
+            "view" | "ui" => (0, "View"),
+            "sketch" => (1, "Sketch"),
+            "solid" | "construct" => (2, "Model"),
+            "inspect" => (3, "Inspect"),
+            _ => (4, "General"),
+        },
+        _ => (0, "General"),
+    }
+}
 fn editor_rows(a: &dyn Adapter, keys: &Map) -> Vec<Value> {
     let mut rows = vec![];
     let mut add = |id: &str, title: &str, detail: &str, default: &str| {
@@ -734,7 +752,7 @@ fn editor_rows(a: &dyn Adapter, keys: &Map) -> Vec<Value> {
         } else {
             a.name()
         };
-        rows.push(json!({"id":id,"title":title,"detail":detail,"scope":a.name(),"category":group,"keywords":synonyms(id),"imported":!a.definitions().iter().any(|d|d.0==id),"key":key,"default":default,"modified":key!=default,"fixed":matches!(id,"edit.undo"|"edit.redo"|"file.save"),"editor":true}));
+        rows.push(json!({"id":id,"title":title,"detail":detail,"scope":a.name(),"category":group,"section":section(a.name(),id).1,"keywords":synonyms(id),"imported":!a.definitions().iter().any(|d|d.0==id),"key":key,"default":default,"modified":key!=default,"fixed":matches!(id,"edit.undo"|"edit.redo"|"file.save"),"editor":true}));
     };
     for &(id, title, note, key) in a.definitions() {
         add(id, title, note, key)
@@ -751,6 +769,12 @@ fn editor_rows(a: &dyn Adapter, keys: &Map) -> Vec<Value> {
         }
         add(id, &title, "Imported from editor settings", "")
     }
+    rows.sort_by_key(|r| {
+        (
+            section(a.name(), r["id"].as_str().unwrap_or("")).0,
+            r["key"] == "",
+        )
+    });
     rows
 }
 fn normalized(k: &str, mac: bool) -> String {
@@ -945,6 +969,11 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
                 receipt["state"] = json!(if s.is_empty() { "defaults" } else { "synced" });
                 receipt["imported_count"] = json!(m.len());
                 receipt["last_synced_ms"] = json!(now_ms());
+                receipt["file_modified_ms"] = json!(fs::metadata(a.path())
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64));
                 sources.insert(a.name().into(), s);
                 rows.extend(editor_rows(a.as_ref(), &m));
             }
@@ -1113,6 +1142,26 @@ pub async fn handle(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sections_are_contiguous_and_preserve_conflict_domains() {
+        let a = Solid(PathBuf::new());
+        let rows = editor_rows(&a, &Map::new());
+        let mut last = (0, false);
+        for r in &rows {
+            let key = (
+                section(a.name(), r["id"].as_str().unwrap()).0,
+                r["key"] == "",
+            );
+            assert!(key >= last);
+            last = key;
+        }
+        assert_eq!(rows[0]["section"], "View");
+        assert!(overlaps(
+            &rows[0],
+            rows.iter().find(|r| r["section"] == "Sketch").unwrap()
+        ));
+        assert_eq!(section("KiCad", "common.Control.zoomFitScreen").1, "Common");
+    }
     #[test]
     fn editor_spellings() {
         for (raw, key) in [
