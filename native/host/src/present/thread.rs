@@ -1709,7 +1709,11 @@ pub(super) fn thread_with_projects(
         let mut has_refs = false;
         for e in entries.iter_mut() {
             if let Some(push) = e.get_mut("push") {
-                projects.enrich(push, |w| watched_projects.push(w));
+                projects.enrich(push, |w| {
+                    if !watched_projects.iter().any(|prev: &super::mailpush::ProjectWatch| prev.same_target(&w)) {
+                        watched_projects.push(w);
+                    }
+                });
             }
             if e["kind"] == "term" { let id = e["id"].as_str().unwrap_or("").to_string(); e["key"] = json!(term_key(thread, &id)); }
             if e["kind"] == "user" {

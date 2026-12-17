@@ -573,6 +573,12 @@ pub struct ProjectWatch {
     shown: Option<ProjectMark>,
 }
 
+impl ProjectWatch {
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.thread == other.thread && self.project == other.project
+    }
+}
+
 #[derive(PartialEq, serde::Serialize)]
 struct ProjectMark {
     id: String,
@@ -586,21 +592,46 @@ impl Projects<'_> {
         std::iter::once(self.local).chain(self.far.iter().map(|(_, st)| *st))
     }
 
-    fn resolve(&self, thread: Option<&str>, project: Option<&str>) -> Option<ProjectMark> {
+    fn resolve_ref<'a>(&'a self, thread: Option<&str>, project: Option<&'a str>) -> Option<(&'a crate::state::State, &'a str, &'a crate::state::Project)> {
         let current = thread.and_then(|id| self.states().find_map(|st| st.threads.get(id)));
-        let (st, id, p) = current.map(|t| t.project.as_str()).into_iter().chain(project).find_map(|id| {
+        current.map(|t| t.project.as_str()).into_iter().chain(project).find_map(|id| {
             let id = self.joined.get(id).map_or(id, String::as_str);
             self.states().find_map(|st| st.projects.get(id).filter(|p| !p.title.trim().is_empty()).map(|p| (st, id, p)))
-        })?;
-        let setting = |k| st.settings.get(&format!("project.{k}.{id}")).map_or("", String::as_str);
-        let pick = setting("pick");
-        let color = super::badge::color_eff(setting("color"), pick, id);
-        let icon = super::badge::icon_eff(setting("icon"), pick, &p.title);
-        Some(ProjectMark { id: id.to_owned(), title: p.title.clone(), icon, css: super::badge::css_of(color) })
+        })
+    }
+
+    fn badge_of<'a>(st: &'a crate::state::State, id: &str, title: &str) -> (&'static str, &'static str) {
+        let mut buf = String::with_capacity(16 + id.len());
+        let mut get = |k: &str| -> &'a str {
+            buf.clear();
+            buf.push_str("project.");
+            buf.push_str(k);
+            buf.push('.');
+            buf.push_str(id);
+            st.settings.get(&buf).map_or("", String::as_str)
+        };
+        let pick = get("pick");
+        let color = super::badge::color_eff(get("color"), pick, id);
+        let icon = super::badge::icon_eff(get("icon"), pick, title);
+        (icon, super::badge::css_of(color))
+    }
+
+    fn resolve(&self, thread: Option<&str>, project: Option<&str>) -> Option<ProjectMark> {
+        let (st, id, p) = self.resolve_ref(thread, project)?;
+        let (icon, css) = Self::badge_of(st, id, &p.title);
+        Some(ProjectMark { id: id.to_owned(), title: p.title.clone(), icon, css })
     }
 
     pub fn unchanged(&self, w: &ProjectWatch) -> bool {
-        self.resolve(w.thread.as_deref(), w.project.as_deref()) == w.shown
+        match (self.resolve_ref(w.thread.as_deref(), w.project.as_deref()), &w.shown) {
+            (None, None) => true,
+            (Some((st, id, p)), Some(shown)) => {
+                if shown.id != id || shown.title != p.title { return false }
+                let (icon, css) = Self::badge_of(st, id, &p.title);
+                shown.icon == icon && shown.css == css
+            }
+            _ => false,
+        }
     }
 
     /// Each item can have a different owner. A legacy tell can have only a deep link.
