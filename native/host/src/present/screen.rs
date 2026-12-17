@@ -243,7 +243,7 @@ pub struct SidebarMap(Vec<(String, crate::retained::Packed)>);
 
 impl From<serde_json::Map<String, Value>> for SidebarMap {
     fn from(fields: serde_json::Map<String, Value>) -> Self {
-        Self(fields.into_iter().map(|(k, v)| (k, crate::retained::Packed::from_hot(v))).collect())
+        Self(crate::retained::Packed::from_hot_batch(fields))
     }
 }
 impl SidebarMap {

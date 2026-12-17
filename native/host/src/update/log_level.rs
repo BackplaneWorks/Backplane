@@ -182,13 +182,61 @@ fn level_cache() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf,
     CACHE.get_or_init(Default::default)
 }
 
-/// Cached `load(home)` for hot request paths (`present::fleet::fleet_now`): serves the in-memory copy for 5 s
-/// and is immediately updated by `save(home, state)`.
+fn level_refreshing() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf>> {
+    static IN_FLIGHT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::OnceLock::new();
+    IN_FLIGHT.get_or_init(Default::default)
+}
+
+/// Cached `load(home)` for hot request paths (`present::fleet::fleet_now`): serves the in-memory copy immediately
+/// and is updated synchronously by `save(home, state)`. When a cached entry ages past 30 s under a Tokio runtime,
+/// it returns the cached copy immediately (zero sync disk I/O on the async worker thread) and refreshes via
+/// `spawn_blocking`, bumping `enrich_state` if the file changed on disk.
 pub fn load_cached(home: &Path) -> Result<LogLevelFile, String> {
-    const TTL: std::time::Duration = std::time::Duration::from_secs(5);
-    if let Some((at, f)) = level_cache().lock().unwrap_or_else(|e| e.into_inner()).get(home) {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(30);
+    let cached = level_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(home)
+        .cloned();
+    if let Some((at, f)) = cached {
         if at.elapsed() < TTL {
-            return Ok(f.clone());
+            return Ok(f);
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            let key = home.to_path_buf();
+            let should_spawn = level_refreshing()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.clone());
+            if should_spawn {
+                let prev = f.clone();
+                rt.spawn_blocking(move || {
+                    let loaded = load(&key);
+                    if let Ok(fresh) = loaded {
+                        let changed = fresh != prev;
+                        let mut g = level_cache().lock().unwrap_or_else(|e| e.into_inner());
+                        if g.len() > 64 {
+                            g.retain(|_, (t, _)| t.elapsed() < TTL);
+                        }
+                        g.insert(key.clone(), (std::time::Instant::now(), fresh));
+                        drop(g);
+                        if changed {
+                            crate::net::bump_enrich_state();
+                        }
+                    } else {
+                        // Touch timestamp so a persistent read error does not spin spawn_blocking on every call.
+                        let mut g = level_cache().lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some((t, _)) = g.get_mut(&key) {
+                            *t = std::time::Instant::now();
+                        }
+                    }
+                    level_refreshing()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&key);
+                });
+            }
+            return Ok(f);
         }
     }
     let f = load(home)?;
@@ -400,5 +448,34 @@ mod tests {
         assert_eq!(load_cached(&home).unwrap(), raised, "save must update load_cached immediately");
         assert!(ALL_UPDATE_REASON_CODES.contains(&"update.refused.log_too_new"));
         assert!(ALL_UPDATE_REASON_CODES.contains(&"update.probation"));
+    }
+
+    #[tokio::test]
+    async fn load_cached_stale_while_revalidate_refreshes_in_background() {
+        let home = crate::plat::tmp::dir("log-level-swr");
+        let v1 = LogLevelFile { write_level: 1, floor_level: 1, good_since_ms: 100, min_version: None };
+        save(&home, &v1).unwrap();
+        assert_eq!(load_cached(&home).unwrap(), v1);
+
+        // Simulate external disk update without calling save(), and age the cache entry past 30s TTL.
+        let v2 = LogLevelFile { write_level: 2, floor_level: 2, good_since_ms: 200, min_version: Some("0.18.0".into()) };
+        std::fs::write(level_path(&home), serde_json::to_string(&v2).unwrap()).unwrap();
+        {
+            let mut g = level_cache().lock().unwrap();
+            let p: &Path = &home;
+            if let Some((at, _)) = g.get_mut(p) {
+                *at = std::time::Instant::now() - std::time::Duration::from_secs(60);
+            }
+        }
+        // Must return cached v1 immediately (no sync disk read) and kick off background refresh.
+        assert_eq!(load_cached(&home).unwrap(), v1);
+        for _ in 0..100 {
+            if load_cached(&home).unwrap() == v2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(load_cached(&home).unwrap(), v2, "background refresh must populate updated log.level");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

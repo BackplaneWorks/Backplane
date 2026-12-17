@@ -116,8 +116,11 @@ pub fn how(info: &Value, provider: &str, model: &str, mode: &str) -> How {
 /// Claude's `--settings` value: fast mode on or off, said every time, so the person's own saved `/fast` never makes a Normal thread fast.
 pub fn claude_settings(mode: &str) -> String { format!("{{\"fastMode\":{}}}", mode == "fast") }
 
+/// The modes `info` says now (the hub's detected models info, or the built-in one), cached as `Arc<Value>`.
+pub fn info_now_arc() -> std::sync::Arc<Value> { crate::settings::models::info_value() }
+
 /// The modes `info` says now (the hub's detected models info, or the built-in one).
-pub fn info_now() -> Value { serde_json::from_str(&crate::settings::models::info()).unwrap_or(Value::Null) }
+pub fn info_now() -> Value { (*info_now_arc()).clone() }
 
 #[cfg(test)]
 mod tests {

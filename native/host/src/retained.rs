@@ -283,6 +283,68 @@ impl Buffers {
     }
 }
 
+/// Deferred background-compressed payload for `Packed::Pending`.
+/// While `live` is `Some`, readers borrow the `Arc<Value>` directly in O(1) with zero
+/// decompression; once the background worker stores the compressed `Packed` into `packed`,
+/// it clears `live` so the uncompressed JSON tree is freed immediately.
+#[derive(Debug)]
+pub struct DeferredPack {
+    live: Mutex<Option<Arc<Value>>>,
+    packed: std::sync::OnceLock<Packed>,
+    bytes: std::sync::atomic::AtomicUsize,
+    array_len: Option<u32>,
+}
+
+impl DeferredPack {
+    fn new(value: Arc<Value>, est_bytes: usize) -> Arc<Self> {
+        let array_len = value.as_array().and_then(|a| u32::try_from(a.len()).ok());
+        Arc::new(Self {
+            live: Mutex::new(Some(value)),
+            packed: std::sync::OnceLock::new(),
+            bytes: std::sync::atomic::AtomicUsize::new(est_bytes),
+            array_len,
+        })
+    }
+
+    fn finish(self: &Arc<Self>) {
+        // If only the background worker holds this entry, it was already evicted.
+        if Arc::strong_count(self) == 1 {
+            return;
+        }
+        let val = {
+            let g = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            g.as_ref().cloned()
+        };
+        let Some(val) = val else { return };
+        let packed = Packed::pack(&val).unwrap_or_else(|| Packed::Small((*val).clone()));
+        self.bytes.store(packed.bytes(), std::sync::atomic::Ordering::Relaxed);
+        let _ = self.packed.set(packed);
+        *self.live.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn get(&self) -> std::borrow::Cow<'_, serde_json::Value> {
+        if let Some(arc) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() {
+            return std::borrow::Cow::Owned((*arc).clone());
+        }
+        self.packed.get().expect("packed set before live cleared").get()
+    }
+
+    fn get_hot(&self) -> PackedRef<'_> {
+        if let Some(arc) = self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() {
+            return PackedRef::Shared(arc);
+        }
+        self.packed.get().expect("packed set before live cleared").get_hot()
+    }
+
+    fn bytes(&self) -> usize {
+        if let Some(p) = self.packed.get() {
+            p.bytes()
+        } else {
+            self.bytes.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+}
+
 // Immutable, process-local JSON. Small fields stay directly borrowable.
 // Large arrays share their encoded bytes across cache slots and revisions.
 // Only materialize them for a whole reply or a diff between different IDs.
@@ -290,6 +352,7 @@ impl Buffers {
 pub enum Packed {
     Small(serde_json::Value),
     Deflated(Arc<[u8]>, Option<Arc<[u64]>>, usize, Option<u32>),
+    Pending(Arc<DeferredPack>),
 }
 
 impl From<serde_json::Value> for Packed {
@@ -304,12 +367,101 @@ impl From<serde_json::Value> for Packed {
     }
 }
 
+fn quick_est_bytes(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Array(a) => (a.len().saturating_mul(64)).clamp(1024, 256 << 10),
+        serde_json::Value::Object(m) => (m.len().saturating_mul(128)).clamp(1024, 64 << 10),
+        _ => 64,
+    }
+}
+
 impl Packed {
-    /// Pack a sidebar/snap field; its original `Value` transfers via `Originals`
-    /// and is promoted into `HOT_PACKED` on first `get_hot()` access so only
-    /// actively diffed fields occupy the hot-decoded tier.
+    /// Pack a sidebar/snap field off the hot path when a Tokio runtime is active:
+    /// while compression runs on `spawn_blocking`, `get_hot()` borrows the live `Arc<Value>`
+    /// directly in O(1); once packed, the uncompressed tree is released immediately.
+    /// Falls back to synchronous `Packed::from` when no Tokio runtime is active.
     pub fn from_hot(value: serde_json::Value) -> Self {
+        if !value.is_object() && !value.is_array() {
+            return Self::Small(value);
+        }
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            let est = quick_est_bytes(&value);
+            let deferred = DeferredPack::new(Arc::new(value), est);
+            let worker = Arc::clone(&deferred);
+            #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+            let pending = crate::memory_bench::Pending::new();
+            h.spawn_blocking(move || {
+                worker.finish();
+                drop(worker);
+                #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+                drop(pending);
+            });
+            return Self::Pending(deferred);
+        }
         Self::from(value)
+    }
+
+    /// Pack a map of sidebar/snap fields in a single background `spawn_blocking` task
+    /// when a Tokio runtime is active, avoiding N separate task spawns and keeping
+    /// JSON serialization + deflate off the `present.unified` hot path.
+    pub fn from_hot_batch(fields: serde_json::Map<String, serde_json::Value>) -> Vec<(String, Self)> {
+        let Ok(h) = tokio::runtime::Handle::try_current() else {
+            return fields.into_iter().map(|(k, v)| (k, Self::from(v))).collect();
+        };
+        let mut out = Vec::with_capacity(fields.len());
+        let mut work: Vec<Arc<DeferredPack>> = Vec::with_capacity(fields.len());
+        for (k, v) in fields {
+            if !v.is_object() && !v.is_array() {
+                out.push((k, Self::Small(v)));
+            } else {
+                let est = quick_est_bytes(&v);
+                let deferred = DeferredPack::new(Arc::new(v), est);
+                work.push(Arc::clone(&deferred));
+                out.push((k, Self::Pending(deferred)));
+            }
+        }
+        if !work.is_empty() {
+            #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+            let pending = crate::memory_bench::Pending::new();
+            h.spawn_blocking(move || {
+                for d in &work {
+                    d.finish();
+                }
+                drop(work);
+                #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+                drop(pending);
+            });
+        }
+        out
+    }
+
+    /// Pack a pair of already-shared `Arc<Value>` payloads (e.g. `window` and `page_json`
+    /// in `WindowPageCache`) in a single detached `spawn_blocking` task so `view.window_for`
+    /// never blocks on JSON serialization or deflate compression.
+    pub fn from_arc_pair_async(
+        a: Arc<serde_json::Value>,
+        a_est: usize,
+        b: Arc<serde_json::Value>,
+        b_est: usize,
+    ) -> (Self, Self) {
+        let Ok(h) = tokio::runtime::Handle::try_current() else {
+            return (Self::from_ref(&a), Self::from_ref(&b));
+        };
+        let da = DeferredPack::new(a, a_est.max(64));
+        let db = DeferredPack::new(b, b_est.max(64));
+        let wa = Arc::clone(&da);
+        let wb = Arc::clone(&db);
+        #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+        let pending = crate::memory_bench::Pending::new();
+        h.spawn_blocking(move || {
+            wa.finish();
+            wb.finish();
+            drop(wa);
+            drop(wb);
+            #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+            drop(pending);
+        });
+        (Self::Pending(da), Self::Pending(db))
     }
 
     pub fn timeline(rows: Vec<serde_json::Value>) -> Self {
@@ -328,6 +480,7 @@ impl Packed {
         match self {
             Self::Small(v) => v.as_array().map(Vec::len),
             Self::Deflated(_, _, _, len) => len.map(|n| n as usize),
+            Self::Pending(d) => d.array_len.map(|n| n as usize),
         }
     }
 
@@ -354,7 +507,20 @@ impl Packed {
     // Equal lossless streams prove equality including object key order.
     // Different streams must still go through the structural diff.
     pub fn same_stream(&self, other: &Self) -> bool {
-        matches!((self, other), (Self::Deflated(a, ..), Self::Deflated(b, ..)) if a == b)
+        fn deflated<'a>(p: &'a Packed) -> Option<&'a Arc<[u8]>> {
+            match p {
+                Packed::Deflated(a, ..) => Some(a),
+                Packed::Pending(d) => match d.packed.get()? {
+                    Packed::Deflated(a, ..) => Some(a),
+                    _ => None,
+                },
+                Packed::Small(_) => None,
+            }
+        }
+        if let (Self::Pending(a), Self::Pending(b)) = (self, other) {
+            if Arc::ptr_eq(a, b) { return true; }
+        }
+        matches!((deflated(self), deflated(other)), (Some(a), Some(b)) if a == b)
     }
 
     pub fn from_ref(value: &serde_json::Value) -> Self {
@@ -392,6 +558,7 @@ impl Packed {
                 Originals::take(data)
                     .or_else(|| hot_packed_get(data).map(Arc::unwrap_or_clone))
                     .unwrap_or_else(|| with_buffers(|buf| buf.decode(data, *size)))),
+            Self::Pending(d) => d.get(),
         }
     }
 
@@ -412,6 +579,7 @@ impl Packed {
                     PackedRef::Owned(val)
                 }
             }
+            Self::Pending(d) => d.get_hot(),
         }
     }
 
@@ -419,6 +587,7 @@ impl Packed {
         match self {
             Self::Small(v) => crate::json_budget::weight(v),
             Self::Deflated(data, ids, _, _) => data.len() + ids.as_ref().map_or(0, |v| v.len() * 8),
+            Self::Pending(d) => d.bytes(),
         }
     }
 }
@@ -465,4 +634,47 @@ fn originals_move_once_and_reloads_remain_exact() {
         });
         assert!(originals.0.is_empty());
     }).join().unwrap();
+}
+
+#[tokio::test]
+async fn packed_async_pending_serves_live_then_deflates_and_frees() {
+    let arr: Vec<Value> = (0..128)
+        .map(|i| serde_json::json!({"id": format!("t{i}"), "title": format!("Thread {i} with realistic text payload")}))
+        .collect();
+    let expected = Value::Array(arr.clone());
+    let p = Packed::from_hot(expected.clone());
+    assert_eq!(p.array_len(), Some(128));
+    // Immediately readable before background compression finishes
+    assert_eq!(*p.get_hot(), expected);
+    assert!(p.same_stream(&p));
+
+    // Batch pack + pair pack
+    let mut map = serde_json::Map::new();
+    map.insert("sections".into(), expected.clone());
+    map.insert("flag".into(), serde_json::json!(true));
+    let batch = Packed::from_hot_batch(map);
+    assert_eq!(batch.len(), 2);
+    assert_eq!(*batch[0].1.get_hot(), expected);
+
+    let a = Arc::new(expected.clone());
+    let b = Arc::new(serde_json::json!({"rows": arr}));
+    let (pa, pb) = Packed::from_arc_pair_async(Arc::clone(&a), 4096, Arc::clone(&b), 4096);
+    assert_eq!(*pa.get_hot(), *a);
+    assert_eq!(*pb.get_hot(), *b);
+
+    // Wait for background pack to complete and verify live Arc was freed while round-trip remains exact
+    if let Packed::Pending(ref d) = p {
+        for _ in 0..200 {
+            if d.packed.get().is_some() && d.live.lock().unwrap().is_none() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(d.packed.get().is_some(), "background compression must complete");
+        assert!(d.live.lock().unwrap().is_none(), "uncompressed Arc must be released after compression");
+    }
+    release_hot_packed();
+    assert_eq!(*p.get_hot(), expected);
+    assert_eq!(*pa.get(), *a);
+    assert_eq!(*pb.get(), *b);
 }
