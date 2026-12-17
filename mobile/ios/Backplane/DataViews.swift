@@ -1599,6 +1599,7 @@ struct DataThreadView: View {
     @State private var expandingInitialWindow = false
     @State private var restoreTask: Task<Void, Never>?
     @State private var order: DOrder?
+    @State private var cancellingOrder = false
     @State private var review: DReviewBar?
     @State private var reviewing = false
     @State private var buy: DBuy?          // Buy it, when the hub offers it for this thread
@@ -1911,7 +1912,12 @@ struct DataThreadView: View {
             conversation
             if !id.contains("~") { DataNoProviderBanner(client: client) }
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
-            if let order { DataOrderCard(order: order).id(id) }
+            if let order {
+                DataOrderCard(order: order, canCancel: client.has("orderCancel"), cancelling: cancellingOrder, onRequote: { prompt in client.send(id, prompt) }, onCancel: {
+                    guard !cancellingOrder else { return }; cancellingOrder = true
+                    Task { defer { cancellingOrder = false }; do { try await client.cancelOrder(id); self.order = nil } catch { notice = error.localizedDescription } }
+                }).id(id)
+            }
             if let m = thread?.mark { Text(dAway(SidebarText.machineLine(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
             if !hintsDismissed { DataMentionBar(client: client, text: text, selection: mentionSelection, thread: id, dismiss: { hintsDismissed = true }) { new, at, m in
                 text = new; client.setDraft(id, new)
@@ -4046,21 +4052,39 @@ struct DataNoProviderBanner: View {
     }
 }
 
-/// A buy thread's Order card: the steps, the hub's line, the total and what it covers about customs, and Buy now (the hub's link, opened in the browser). As the Android app's OrderCard.
+/// A buy thread's Order card: the steps, the hub's line, the total and what it covers about customs, Re-quote when stale/unavailable, Cancel (with confirmation), and Buy now (the hub's link, opened in the browser). As the Android app's OrderCard.
 struct DataOrderCard: View {
     @State private var folded = false
+    @State private var confirmCancel = false
     let order: DOrder
+    let canCancel: Bool
+    let cancelling: Bool
+    let onRequote: (String) -> Void
+    let onCancel: () -> Void
     @Environment(\.openURL) private var openURL
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button { folded.toggle() } label: {
-                HStack {
-                    Text(order.name.isEmpty ? Tr.t("Order").uppercased() : Tr.ios_order_named(name: order.name).uppercased()).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                    Spacer()
-                    if folded && !order.total.isEmpty { Text(order.total).dmono(12, bold: true) }
-                    Text(Tr.t(folded ? "Expand" : "Collapse")).dui(12).foregroundStyle(BackplaneDesign.accentText)
-                }.padding(.vertical, 5).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("thread.order.fold")
+            HStack(spacing: 8) {
+                Button { folded.toggle() } label: {
+                    HStack {
+                        Text(order.name.isEmpty ? Tr.t("Order").uppercased() : Tr.ios_order_named(name: order.name).uppercased()).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                        Spacer()
+                        if folded && !order.total.isEmpty { Text(order.total).dmono(12, bold: true) }
+                        Text(Tr.t(folded ? "Expand" : "Collapse")).dui(12).foregroundStyle(BackplaneDesign.accentText)
+                    }.padding(.vertical, 5).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityIdentifier("thread.order.fold")
+                if !folded && canCancel && order.canCancelOrDismiss {
+                    Button(Tr.t(order.cancellable ? "Cancel" : "Dismiss")) {
+                        if order.cancelNeedsConfirm { confirmCancel = true } else { onCancel() }
+                    }
+                    .buttonStyle(.plain)
+                    .dmono(11)
+                    .foregroundStyle(cancelling ? BackplaneDesign.faint : BackplaneDesign.dim)
+                    .disabled(cancelling)
+                    .padding(.vertical, 5)
+                    .accessibilityIdentifier("thread.order.cancel")
+                }
+            }
             if !folded {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -4076,7 +4100,7 @@ struct DataOrderCard: View {
                                 }
                             }
                         }
-                        Text(Tr.t(order.line)).dmono(12).foregroundStyle(order.waiting ? BackplaneDesign.dim : BackplaneDesign.text)
+                        Text(Tr.t(order.line)).dmono(12).foregroundStyle(order.stale && !order.waiting ? BackplaneDesign.warn : (order.waiting ? BackplaneDesign.dim : BackplaneDesign.text))
                         if !order.total.isEmpty { Text(Tr.t(order.total)).dmono(14, bold: true).foregroundStyle(BackplaneDesign.text) }
                         if !order.customs.isEmpty { Text(Tr.t(order.customs)).dmono(11).foregroundStyle(BackplaneDesign.dim) }
                         if order.leadDays > 0 { Text(Tr.order_lead_days(days: order.leadDays)).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("thread.order.lead") }
@@ -4090,13 +4114,35 @@ struct DataOrderCard: View {
                                 }
                             }.accessibilityIdentifier("thread.order.specs")
                         }
-                        if let u = order.payURL { Button(Tr.t(order.label.isEmpty ? "Buy now" : order.label)) { openURL(u) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("thread.order.pay") }
+                        let acts = order.actions
+                        if !acts.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(Array(acts.enumerated()), id: \.offset) { _, a in
+                                        switch a {
+                                        case .requote(let primary):
+                                            Button(Tr.t("Re-quote")) { onRequote(order.requotePrompt) }.buttonStyle(DButton(primary: primary)).accessibilityIdentifier("thread.order.requote")
+                                        case .pay(let primary):
+                                            if let u = order.payURL {
+                                                Button(Tr.t(order.label.isEmpty ? "Buy now" : order.label)) { openURL(u) }.buttonStyle(DButton(primary: primary)).accessibilityIdentifier("thread.order.pay")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(maxHeight: 220)
             }
         }
         .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))
-        .onChange(of: order) { _, _ in folded = false }
+        .onChange(of: order) { _, next in folded = false; if !next.cancelNeedsConfirm { confirmCancel = false } }
+        .confirmationDialog(Tr.t("Cancel this order?"), isPresented: $confirmCancel, titleVisibility: .visible) {
+            Button(Tr.t("Cancel order"), role: .destructive) { onCancel() }
+            Button(Tr.t("Keep order"), role: .cancel) {}
+        } message: {
+            Text(Tr.t("Clears this quote and stops any running order work."))
+        }
         .padding(.horizontal, 12).padding(.vertical, 6).accessibilityElement(children: .contain).accessibilityIdentifier("thread.order") // a container: Buy now keeps its own identifier
     }
 }

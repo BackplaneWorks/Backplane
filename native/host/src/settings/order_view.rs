@@ -1,7 +1,86 @@
 //! What the hub says about an order and draws of it, with no dependency on the agents: the quote's words, the Order card, the Buy now link.
 //! present/ uses it (and the screen-audit bin, which builds present/ without the agents); settings/order.rs re-exports all of it.
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::{LazyLock, RwLock}, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{collections::{HashMap, HashSet}, io::Read, path::{Path, PathBuf}, sync::{LazyLock, Mutex, RwLock}, time::{Duration, Instant}};
+
+/// Od.print: the design's fingerprint: the names and contents of every board, schematic, model and fab file outside mfg/, extra/, .git/ and .backplane/, in name order.
+/// The same bytes 0.14's `find | sort | sha256sum | cut -c1-32` hashed, so a review 0.14 recorded stays current.
+pub fn fingerprint(root: &Path) -> String {
+    fn walk(dir: &Path, rel: &[u8], out: &mut Vec<Vec<u8>>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let name = crate::plat::fs::name_bytes(&e.file_name()); let n = name.as_slice();
+            let mut p = rel.to_vec(); p.push(b'/'); p.extend_from_slice(n);
+            if [&b"./mfg"[..], b"./extra", b"./.git", b"./.backplane"].contains(&p.as_slice()) || n == b"node_modules" || n.windows(6).any(|w| w == b"backup") { continue }
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() { if !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, out) } }
+            else if ft.is_file() && !n.starts_with(b"_autosave-") && [&b".kicad_pcb"[..], b".kicad_sch", b".step", b".stp", b".dxf", b".fab.json"].iter().any(|s| n.ends_with(s)) { out.push(p) }
+        }
+    }
+    let mut files = vec![]; walk(root, b".", &mut files); files.sort();
+    let mut h = Sha256::new(); let mut buf = vec![0u8; 1 << 16];
+    for p in files {
+        h.update(&p); h.update(b"\n");
+        if let Ok(mut f) = std::fs::File::open(root.join(crate::plat::fs::name_from(&p[2..]))) { while let Ok(n) = f.read(&mut buf) { if n == 0 { break } h.update(&buf[..n]) } }
+    }
+    hex::encode(h.finalize())[..32].to_string()
+}
+static FP_CACHE: LazyLock<Mutex<HashMap<PathBuf, (Instant, String)>>> = LazyLock::new(Default::default);
+static FP_INFLIGHT: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
+const FP_CACHE_CAP: usize = 32;
+const FP_TTL: Duration = Duration::from_secs(2);
+fn fp_cache_put(key: PathBuf, fp: String) {
+    let mut g = FP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() >= FP_CACHE_CAP && !g.contains_key(&key) {
+        if let Some(oldest) = g.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) {
+            g.remove(&oldest);
+        }
+    }
+    g.insert(key, (Instant::now(), fp));
+}
+/// Seed the presenter's design fingerprint cache (e.g. after `order_quote` hashes the folder off-thread).
+pub fn seed_fingerprint(root: &Path, fp: &str) {
+    if !fp.is_empty() { fp_cache_put(root.to_path_buf(), fp.to_string()); }
+}
+/// Non-blocking cached design fingerprint for presenter/card rendering:
+/// when a Tokio runtime is active, refreshes stale or cold entries off-thread via `spawn_blocking`
+/// so `present.unified` and `with_state` never stall on directory walks or file hashing.
+pub fn cached_fingerprint(root: &Path) -> String {
+    if !root.is_dir() { return String::new() }
+    if cfg!(test) { return fingerprint(root) }
+    cached_fingerprint_with(root, FP_TTL)
+}
+pub(crate) fn cached_fingerprint_with(root: &Path, ttl: Duration) -> String {
+    if !root.is_dir() { return String::new() }
+    let key = root.to_path_buf();
+    let cached = {
+        let g = FP_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        g.get(&key).cloned()
+    };
+    if let Some((at, ref fp)) = cached {
+        if at.elapsed() < ttl { return fp.clone() }
+    }
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if FP_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone()) {
+            let r = key.clone();
+            handle.spawn_blocking(move || {
+                let fresh = if r.is_dir() { fingerprint(&r) } else { String::new() };
+                fp_cache_put(r.clone(), fresh);
+                FP_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).remove(&r);
+            });
+        }
+        return cached.map(|(_, fp)| fp).unwrap_or_default();
+    }
+    let fp = fingerprint(root);
+    fp_cache_put(key, fp.clone());
+    fp
+}
+/// Whether a kept quote summary carries a design fingerprint and is in a quotable state worth comparing against disk.
+pub fn quote_needs_fingerprint(sum: &str) -> bool {
+    let Ok(q) = serde_json::from_str::<Value>(sum) else { return false };
+    !sv(&q, "fingerprint").is_empty() && matches!(sv(&q, "state"), "ready" | "quoted")
+}
 
 fn sv<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 pub const STATUS_SENT: &str = "The files are sent; the quote is being made (usually 1-2 minutes). Backplane posts it in this thread and tells you. Nothing is wrong and there is nothing for the person to press: say it is on its way and end your turn.";
@@ -15,6 +94,13 @@ pub fn payable(q: &Value) -> bool { sv(q, "status") == "ready" && q["quote"]["pr
 /// Order.unavailable: parts the order server could not price right now (its distributor lookups were out of reach). Not a fault of the board: ask again later.
 pub fn unavailable(q: &Value) -> bool { q["quote"]["unavailable"].as_array().is_some_and(|a| !a.is_empty()) }
 pub const UNAVAILABLE_LINE: &str = "Can't be priced right now — ask again later";
+/// Shown on the Order card when the project's design files changed after the quote was exported.
+pub const STALE_LINE: &str = "This quote is for files before the latest changes.";
+/// What Re-quote tells the agent when parts could not be priced due to distributor unavailability.
+pub const REQUOTE_UNAVAILABLE_TEXT: &str = "Make a new quote: the parts could not be priced a moment ago (sourcing was unavailable); nothing needs to change on the board.";
+/// What Re-quote tells the agent when the design changed after the quote was made.
+pub const REQUOTE_STALE_TEXT: &str = "Export the latest design files and make a new quote: the design changed after the last quote.";
+pub fn requote_text(stale: bool) -> &'static str { if stale { REQUOTE_STALE_TEXT } else { REQUOTE_UNAVAILABLE_TEXT } }
 /// Order.pending: the order server is still working it out.
 pub fn pending(q: &Value) -> bool { matches!(sv(q, "status"), "received" | "analysing") }
 /// Order.ddp
@@ -114,8 +200,11 @@ fn warnings_text(v: &Value) -> String {
 /// Order.sum: what the hub keeps of a quote for the card (the setting `order.quote.<thread>`), without its link: `pay_link` finds that by the id.
 pub fn sum(q: &Value) -> String {
     let label = sv(&q["quote"], "pay_label");
-    json!({"id":sv(q, "id"),"state":state(q),"total":total_of(label, &q["quote"]["total"]),"ddp":ddp(q),"payable":payable(q),"unavailable":unavailable(q),"label":if label.is_empty() { "Buy now" } else { label },"tracking":sv(&q["order"], "tracking"),
-        "lead_days":q["quote"]["lead_days"].as_u64().unwrap_or(0),"estimate_warnings":warnings_text(&q["quote"]["warnings"])}).to_string()
+    let mut o = json!({"id":sv(q, "id"),"state":state(q),"total":total_of(label, &q["quote"]["total"]),"ddp":ddp(q),"payable":payable(q),"unavailable":unavailable(q),"label":if label.is_empty() { "Buy now" } else { label },"tracking":sv(&q["order"], "tracking"),
+        "lead_days":q["quote"]["lead_days"].as_u64().unwrap_or(0),"estimate_warnings":warnings_text(&q["quote"]["warnings"])});
+    let fp = sv(q, "fingerprint");
+    if !fp.is_empty() { o["fingerprint"] = json!(fp); }
+    o.to_string()
 }
 /// Order.sum.keeps: a newer quote always takes the card; a quote's own progress only while it is the card's.
 pub fn sum_keeps(fresh: bool, cur: &str, id: &str) -> bool { fresh || cur.is_empty() || serde_json::from_str::<Value>(cur).map_or(false, |v| sv(&v, "id") == id) }
@@ -128,7 +217,8 @@ pub fn card_at(st: &str) -> usize { match st { "delivered" => 6, "shipped" => 5,
 pub fn can_cancel_state(st: &str) -> bool { !matches!(st, "paid" | "placed" | "shipped") }
 /// Whether an order in quote state `st` is in a terminal state whose card may be dismissed.
 pub fn is_terminal_state(st: &str) -> bool { matches!(st, "delivered" | "refunded" | "pilot" | "expired" | "failed") }
-pub fn card_said(st: &str, pay: bool, tracking: &str, unavail: bool) -> String {
+pub fn card_said(st: &str, pay: bool, tracking: &str, unavail: bool, stale: bool) -> String {
+    if stale && matches!(st, "ready" | "quoted") { return STALE_LINE.into() }
     if unavail && matches!(st, "ready" | "quoted") { return UNAVAILABLE_LINE.into() }
     match st {
         "expired" => "This quote expired. Ask here for a new one.".into(), "failed" => "The quote could not be worked out. Ask here to try again.".into(),
@@ -137,13 +227,16 @@ pub fn card_said(st: &str, pay: bool, tracking: &str, unavail: bool) -> String {
         _ => if pay { "Quoted. Buy now to place the order.".into() } else { "The quote has something to fix first: see it above.".into() },
     }
 }
-/// Order.card with Mob.order.card: a buy thread's card from its open asks, the quote on its way and the quote the hub keeps. The hub decides it all; every client draws it.
-pub fn card(name: &str, asked: bool, files: bool, waiting: bool, running: bool, sum: &str) -> Value {
+/// Order.card with Mob.order.card: a buy thread's card from its open asks, the quote on its way, the quote the hub keeps, and the current design fingerprint. The hub decides it all; every client draws it.
+pub fn card(name: &str, asked: bool, files: bool, waiting: bool, running: bool, sum: &str, design_fp: &str) -> Value {
     let q: Value = serde_json::from_str(sum).unwrap_or(Value::Null);
     let (st, pay, tracking) = (sv(&q, "state"), q["payable"].as_bool().unwrap_or(false), sv(&q, "tracking"));
     let i = if files { 1 } else if waiting { 2 } else if !sum.is_empty() { card_at(st) } else { 0 };
+    let unavail = q["unavailable"].as_bool().unwrap_or(false);
+    let quoted_fp = sv(&q, "fingerprint");
+    let stale = !asked && i == 3 && matches!(st, "ready" | "quoted") && !quoted_fp.is_empty() && !design_fp.is_empty() && quoted_fp != design_fp;
     let line = if asked { "Backplane needs your answer below.".to_string() } else { match i {
-        0 => if running { "Getting the order ready…".into() } else { "Reply below to go on.".into() }, 1 => "Check the files below and send them for a quote.".into(), 2 => "Getting your quote… usually 1-2 min".into(), _ => card_said(st, pay, tracking, q["unavailable"].as_bool().unwrap_or(false)) } };
+        0 => if running { "Getting the order ready…".into() } else { "Reply below to go on.".into() }, 1 => "Check the files below and send them for a quote.".into(), 2 => "Getting your quote… usually 1-2 min".into(), _ => card_said(st, pay, tracking, unavail, stale) } };
     let buys = i == 3 && pay && matches!(st, "ready" | "quoted"); let (shown, total) = (i >= 3, sv(&q, "total"));
     let lead_days = q["lead_days"].as_u64().unwrap_or(0);
     let warns = { let w = sv(&q, "estimate_warnings"); if w.is_empty() { warnings_text(&q["warnings"]) } else { w.to_string() } };
@@ -152,8 +245,15 @@ pub fn card(name: &str, asked: bool, files: bool, waiting: bool, running: bool, 
         "pay":if buys { pay_link(sv(&q, "id")).unwrap_or_default() } else { String::new() },"label":if buys { let l = sv(&q, "label"); if l.is_empty() { "Buy now" } else { l } } else { "" }});
     if shown && lead_days > 0 { o["lead_days"] = json!(lead_days); }
     if shown && !warns.is_empty() { o["estimate_warnings"] = json!(warns); }
-    if i == 3 && q["unavailable"].as_bool().unwrap_or(false) && matches!(st, "ready" | "quoted") { o["requote"] = json!(true) }
-    if i < 4 { o["cancellable"] = json!(true); }
+    if stale {
+        o["stale"] = json!(true);
+        o["requote"] = json!(true);
+        o["requote_text"] = json!(requote_text(true));
+    } else if i == 3 && unavail && matches!(st, "ready" | "quoted") {
+        o["requote"] = json!(true);
+        o["requote_text"] = json!(requote_text(false));
+    }
+    if i < 4 && !is_terminal_state(st) { o["cancellable"] = json!(true); }
     if i >= 3 && is_terminal_state(st) { o["dismissable"] = json!(true); }
     o
 }

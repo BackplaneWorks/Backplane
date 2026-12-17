@@ -1608,8 +1608,36 @@ object DataClient {
     data class OrderStep(val label: String, val mark: String)
     // a board's specs as the hub says them before Buy now: its name and (label, value) rows, English words drawn through Tr.t
     data class OrderSpec(val name: String, val rows: List<Pair<String, String>>)
-    data class Order(val name: String, val steps: List<OrderStep>, val line: String, val waiting: Boolean, val total: String, val customs: String, val pay: String, val label: String, val leadDays: Int = 0, val estimateWarnings: String = "", val specs: List<OrderSpec> = emptyList()) {
+    data class Order(
+        val name: String,
+        val steps: List<OrderStep>,
+        val line: String,
+        val waiting: Boolean,
+        val total: String,
+        val customs: String,
+        val pay: String,
+        val label: String,
+        val leadDays: Int = 0,
+        val estimateWarnings: String = "",
+        val specs: List<OrderSpec> = emptyList(),
+        val requote: Boolean = false,
+        val stale: Boolean = false,
+        val requoteText: String = "",
+        val cancellable: Boolean = false,
+        val dismissable: Boolean = false
+    ) {
+        val canPay: Boolean get() = pay.startsWith("https://") || pay.startsWith("http://")
+        val canCancelOrDismiss: Boolean get() = cancellable || dismissable
+        val cancelNeedsConfirm: Boolean get() = cancellable
+        fun requotePrompt(): String = requoteText.ifEmpty { if (stale) REQUOTE_STALE_TEXT else REQUOTE_UNAVAILABLE_TEXT }
+        /** Ordered action buttons for the card: Re-quote comes first as primary ahead of Buy when stale. */
+        fun actions(): List<Pair<String, Boolean>> = buildList {
+            if (requote) add("requote" to true)
+            if (canPay) add("pay" to !requote)
+        }
         companion object {
+            const val REQUOTE_UNAVAILABLE_TEXT = "Make a new quote: the parts could not be priced a moment ago (sourcing was unavailable); nothing needs to change on the board."
+            const val REQUOTE_STALE_TEXT = "Export the latest design files and make a new quote: the design changed after the last quote."
             fun of(o: JSONObject): Order {
                 val st = o.optJSONArray("steps")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { OrderStep(it.optString("label"), it.optString("mark")) } } ?: emptyList()
                 val warns = o.optString("estimate_warnings").ifEmpty {
@@ -1620,13 +1648,21 @@ object DataClient {
                 val specs = o.optJSONArray("specs")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { b ->
                     OrderSpec(b.optString("name"), b.optJSONArray("rows")?.let { r -> (0 until r.length()).mapNotNull { r.optJSONObject(it) }.map { x -> x.optString("label") to x.optString("value") } } ?: emptyList())
                 } } ?: emptyList()
-                return Order(o.optString("name"), st, o.optString("line"), o.optBoolean("waiting"), o.optString("total"), o.optString("customs"), o.optString("pay"), o.optString("label"), o.optInt("lead_days", 0).coerceAtLeast(0), warns, specs)
+                return Order(
+                    o.optString("name"), st, o.optString("line"), o.optBoolean("waiting"), o.optString("total"), o.optString("customs"), o.optString("pay"), o.optString("label"),
+                    o.optInt("lead_days", 0).coerceAtLeast(0), warns, specs,
+                    o.optBoolean("requote", false), o.optBoolean("stale", false), o.optString("requote_text"),
+                    o.optBoolean("cancellable", false), o.optBoolean("dismissable", false)
+                )
             }
         }
     }
     suspend fun order(tid: String): Order? {
         val o = call("thread.order", JSONObject().put("thread", tid)).optJSONObject("order") ?: return null
         return Order.of(o)
+    }
+    suspend fun cancelOrder(tid: String) {
+        call("order.cancel", JSONObject().put("thread", tid))
     }
     // the review bar (feature reviewmode, #1305): the hub's, drawn as it says; null while the thread is no review. The button is the same `thread.review` with `on`
     suspend fun review(tid: String): DReviewBar? = DReviewBar.of(call("thread.review", JSONObject().put("thread", tid)).optJSONObject("review"))

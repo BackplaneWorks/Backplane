@@ -628,18 +628,36 @@ struct DOrderSpec: Decodable, Equatable { var name = ""; var rows: [DOrderSpecRo
     init(from d: Decoder) throws { let c = try d.container(keyedBy: K.self); name = (try? c.decode(String.self, forKey: .name)) ?? ""; rows = (try? c.decode([DOrderSpecRow].self, forKey: .rows)) ?? [] }
     enum K: String, CodingKey { case name, rows } }
 struct DOrder: Decodable, Equatable {
-    var name = "", line = "", total = "", customs = "", pay = "", label = "", estimateWarnings = ""; var waiting = false; var leadDays = 0; var steps: [DOrderStep] = []; var specs: [DOrderSpec] = []
+    enum Action: Equatable { case requote(primary: Bool), pay(primary: Bool) }
+    static let requoteUnavailableText = "Make a new quote: the parts could not be priced a moment ago (sourcing was unavailable); nothing needs to change on the board."
+    static let requoteStaleText = "Export the latest design files and make a new quote: the design changed after the last quote."
+    var name = "", line = "", total = "", customs = "", pay = "", label = "", estimateWarnings = "", requoteText = ""
+    var waiting = false, requote = false, stale = false, cancellable = false, dismissable = false
+    var leadDays = 0; var steps: [DOrderStep] = []; var specs: [DOrderSpec] = []
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self); func s(_ k: K) -> String { (try? c.decode(String.self, forKey: k)) ?? "" }
+        func b(_ k: K) -> Bool { (try? c.decode(Bool.self, forKey: k)) ?? false }
         name = s(.name); line = s(.line); total = s(.total); customs = s(.customs); pay = s(.pay); label = s(.label)
-        waiting = (try? c.decode(Bool.self, forKey: .waiting)) ?? false; steps = (try? c.decode([DOrderStep].self, forKey: .steps)) ?? []
+        waiting = b(.waiting); requote = b(.requote); stale = b(.stale); cancellable = b(.cancellable); dismissable = b(.dismissable)
+        requoteText = s(.requote_text)
+        steps = (try? c.decode([DOrderStep].self, forKey: .steps)) ?? []
         leadDays = max(0, (try? c.decode(Int.self, forKey: .lead_days)) ?? 0)
         estimateWarnings = s(.estimate_warnings)
         specs = (try? c.decode([DOrderSpec].self, forKey: .specs)) ?? []
     }
-    enum K: String, CodingKey { case name, line, total, customs, pay, label, waiting, steps, lead_days, estimate_warnings, specs }
+    enum K: String, CodingKey { case name, line, total, customs, pay, label, waiting, steps, lead_days, estimate_warnings, specs, requote, stale, requote_text, cancellable, dismissable }
     /// Only an http(s) link opens.
     var payURL: URL? { (pay.hasPrefix("https://") || pay.hasPrefix("http://")) ? URL(string: pay) : nil }
+    var canCancelOrDismiss: Bool { cancellable || dismissable }
+    var cancelNeedsConfirm: Bool { cancellable }
+    var requotePrompt: String { !requoteText.isEmpty ? requoteText : (stale ? Self.requoteStaleText : Self.requoteUnavailableText) }
+    /// Ordered action buttons for the card: Re-quote comes first as primary ahead of Buy when stale.
+    var actions: [Action] {
+        var out: [Action] = []
+        if requote { out.append(.requote(primary: true)) }
+        if payURL != nil { out.append(.pay(primary: !requote)) }
+        return out
+    }
 }
 struct DOrderReply: Decodable { var order: DOrder? }
 /// The review bar over the message box (feature reviewmode, `thread.review`, #1305): `on` the thread is read-only and `text` says why; the button sends `value`

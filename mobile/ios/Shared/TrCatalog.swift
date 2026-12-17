@@ -3137,6 +3137,11 @@ gpui.buy.now	Buy now	今すぐ購入	Comprar ahora
 gpui.order.buy.now.price	Buy now · {price}	今すぐ購入 · {price}	Comprar ahora · {price}
 gpui.order.requote	Re-quote	再見積もり	Recotizar
 gpui.order.unavailable.line	Can't be priced right now — ask again later	現在は価格を算出できません — 後でもう一度お試しください	No se puede cotizar ahora mismo — pregunta más tarde
+gpui.order.stale.line	This quote is for files before the latest changes.	この見積もりは最新の変更前のファイルに対するものです。	Esta cotización es para archivos anteriores a los últimos cambios.
+order.cancel.ask	Cancel this order?	この注文をキャンセルしますか？	¿Cancelar este pedido?
+order.cancel.note	Clears this quote and stops any running order work.	この見積もりを消去し、実行中の注文処理を停止します。	Borra esta cotización y detiene el trabajo en curso del pedido.
+order.cancel.confirm	Cancel order	注文をキャンセル	Cancelar pedido
+order.cancel.keep	Keep order	注文を残す	Mantener pedido
 gpui.order.notes	Notes for manufacturing (optional)	製造へのメモ（任意）	Notas para fabricación (opcional)
 gpui.order.notes.hint	e.g. lead-free solder only, special packaging	例: 鉛フリーはんだのみ、特別な梱包	p. ej., solo soldadura sin plomo, embalaje especial
 gpui.order.notes.long	Notes can be at most {max} characters.	メモは最大 {max} 文字までです。	Las notas pueden tener como máximo {max} caracteres.

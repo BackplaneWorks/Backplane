@@ -248,8 +248,9 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         // Displays or changes installed custom skill configuration.
         "skill.page"
         | "skill.page.act" => Denied,
-        // Initiates an order or checkout.
+        // Initiates or cancels an order or checkout.
         "order.buy"
+        | "order.cancel"
         | "thread.buy" => Denied,
         // Commits and pushes the thread's work (the Diff header's Commit & push and PR): native apps only.
         "viewer.git" => Denied,

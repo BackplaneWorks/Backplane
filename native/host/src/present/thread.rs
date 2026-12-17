@@ -889,7 +889,15 @@ pub(crate) fn order_json(st: &State, thread: &str, running: bool) -> Value {
     let (asked, files) = (mine().any(|a| a.3.starts_with("order_ask")), mine().any(|a| a.3 == "order_quote"));
     let waiting = st.settings.get(&format!("order.wait.{thread}")).map_or(false, |v| !v.is_empty());
     let name = st.threads.get(thread).and_then(|t| st.projects.get(&t.project)).map_or("", |p| p.title.as_str());
-    let card = crate::settings::order::card(name, asked, files, waiting, running, st.settings.get(&format!("order.quote.{thread}")).map_or("", String::as_str));
+    let quote = st.settings.get(&format!("order.quote.{thread}")).map_or("", String::as_str);
+    let design_fp = if !files && !waiting && crate::settings::order::quote_needs_fingerprint(quote) {
+        let root = super::viewer::root_of(st, thread);
+        if root.is_empty() { String::new() } else {
+            let droot = crate::files::kicad::canonical::design_root(&root);
+            crate::settings::order::cached_fingerprint(std::path::Path::new(&droot))
+        }
+    } else { String::new() };
+    let card = crate::settings::order::card(name, asked, files, waiting, running, quote, &design_fp);
     crate::settings::order::with_specs(card, st.settings.get(&format!("order.specs.{thread}")).map_or("", String::as_str))
 }
 /// Mob.needs.q: a buy thread's question: its choices as buttons (the earlier answer sent without its mark), a box whose text goes as `pre` and the text, and Skip.

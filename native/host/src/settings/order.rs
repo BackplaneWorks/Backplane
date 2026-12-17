@@ -9,7 +9,7 @@
 use crate::agents::{lines::hub_id, now_s, Agents};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, io::{Read, Write}, path::{Path, PathBuf}, sync::{Arc, LazyLock, RwLock}, time::Duration};
+use std::{collections::HashMap, io::Write, path::{Path, PathBuf}, sync::{Arc, LazyLock, RwLock}, time::Duration};
 use crate::plat::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 
 pub use super::order_view::*;
@@ -121,28 +121,6 @@ async fn question(ag: &Arc<Agents>, thread: &str, a: &Value) -> (bool, Value) {
 
 // ---- the review ----
 
-/// Od.print: the design's fingerprint: the names and contents of every board, schematic, model and fab file outside mfg/, extra/, .git/ and .backplane/, in name order.
-/// The same bytes 0.14's `find | sort | sha256sum | cut -c1-32` hashed, so a review 0.14 recorded stays current.
-pub fn fingerprint(root: &Path) -> String {
-    fn walk(dir: &Path, rel: &[u8], out: &mut Vec<Vec<u8>>) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
-        for e in rd.flatten() {
-            let name = crate::plat::fs::name_bytes(&e.file_name()); let n = name.as_slice();
-            let mut p = rel.to_vec(); p.push(b'/'); p.extend_from_slice(n);
-            if [&b"./mfg"[..], b"./extra", b"./.git", b"./.backplane"].contains(&p.as_slice()) || n == b"node_modules" || n.windows(6).any(|w| w == b"backup") { continue }
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() { if !crate::plat::tcc_protected_dir(&e.path()) { walk(&e.path(), &p, out) } }
-            else if ft.is_file() && !n.starts_with(b"_autosave-") && [&b".kicad_pcb"[..], b".kicad_sch", b".step", b".stp", b".dxf", b".fab.json"].iter().any(|s| n.ends_with(s)) { out.push(p) }
-        }
-    }
-    let mut files = vec![]; walk(root, b".", &mut files); files.sort();
-    let mut h = Sha256::new(); let mut buf = vec![0u8; 1 << 16];
-    for p in files {
-        h.update(&p); h.update(b"\n");
-        if let Ok(mut f) = std::fs::File::open(root.join(crate::plat::fs::name_from(&p[2..]))) { while let Ok(n) = f.read(&mut buf) { if n == 0 { break } h.update(&buf[..n]) } }
-    }
-    hex::encode(h.finalize())[..32].to_string()
-}
 /// Order.review.state
 pub fn review_state(fp: &str, rec: &Value) -> &'static str { let r = sv(rec, "fingerprint"); if r.is_empty() { "none" } else if r == fp { "current" } else { "stale" } }
 /// Order.review.lines: an issues list's strings, trimmed, blank ones left out, at most eight.
@@ -242,7 +220,7 @@ pub fn id_ok(id: &str) -> bool { id.starts_with("q_") && id.len() <= 80 && id.by
 /// Od.pay
 fn pay_of(server: &str, qid: &str, token: &str) -> String { format!("{server}/q/{qid}?t={token}") }
 #[derive(Clone)]
-struct Rec { id: String, token: String, thread: String, server: String, boards: bool }
+struct Rec { id: String, token: String, thread: String, server: String, boards: bool, fingerprint: String }
 /// Allowed `options` keys per `fab-spec` kind (matching `deploy/skills/fab-spec/SKILL.md`).
 /// Returns `None` for an unrecognized kind so callers do not false-positive on future kinds.
 pub fn allowed_fab_options(kind: &str) -> Option<&'static [&'static str]> {
@@ -316,10 +294,12 @@ fn keep(home: &Path, r: &Rec, status: &str) -> std::io::Result<()> {
     let d = home.join("orders"); std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&d)?; std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
     let (f, tmp) = (d.join(format!("{}.json", r.id)), d.join(format!(".{}.tmp", r.id)));
     let _ = std::fs::remove_file(&tmp);
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?.write_all(json!({"id":r.id,"token":r.token,"thread":r.thread,"server":r.server,"status":status,"boards":r.boards}).to_string().as_bytes())?;
+    let mut body = json!({"id":r.id,"token":r.token,"thread":r.thread,"server":r.server,"status":status,"boards":r.boards});
+    if !r.fingerprint.is_empty() { body["fingerprint"] = json!(r.fingerprint); }
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?.write_all(body.to_string().as_bytes())?;
     crate::plat::fs::rename(&tmp, &f)?; PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); Ok(())
 }
-fn rec_of(j: &Value) -> Option<(Rec, String)> { let (id, token) = (sv(j, "id"), sv(j, "token")); if !id_ok(id) || token.is_empty() { return None } Some((Rec { id: id.into(), token: token.into(), thread: sv(j, "thread").into(), server: sv(j, "server").into(), boards: j["boards"].as_bool().unwrap_or(false) }, sv(j, "status").to_string())) }
+fn rec_of(j: &Value) -> Option<(Rec, String)> { let (id, token) = (sv(j, "id"), sv(j, "token")); if !id_ok(id) || token.is_empty() { return None } Some((Rec { id: id.into(), token: token.into(), thread: sv(j, "thread").into(), server: sv(j, "server").into(), boards: j["boards"].as_bool().unwrap_or(false), fingerprint: sv(j, "fingerprint").into() }, sv(j, "status").to_string())) }
 /// Every record, newest first (200 at most, as `Od.resume` read).
 fn records(home: &Path) -> Vec<(Rec, String)> {
     let mut fs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(home.join("orders")).map(|r| r.flatten().filter(|e| { let n = e.file_name().to_string_lossy().to_string(); n.starts_with("q_") && n.ends_with(".json") })
@@ -379,21 +359,23 @@ pub fn fill_finish(cwd: &Path, dir: &str) {
 pub fn specs(abs: &Path, m: &Value) -> Value {
     specs_of(m, &|p: &Value| p["files"]["positions"].as_str().filter(|x| safe(x)).and_then(|x| std::fs::read_to_string(abs.join(x)).ok()).map_or(String::new(), |t| sides_in_csv(&t).to_string()))
 }
-/// What the person is deciding on: the folder, the files as listed, the manifest they saw.
-pub struct Asked { thread: String, cwd: PathBuf, dir: String, files: Vec<String>, manifest: String, server: String }
+/// What the person is deciding on: the folder, the files as listed, the manifest they saw, and the design fingerprint when quoted.
+pub struct Asked { thread: String, cwd: PathBuf, dir: String, files: Vec<String>, manifest: String, server: String, fingerprint: String }
 /// Od.asked: the approval is kept on disk too (`<home>/orders/ask-<id>.json`, 0600), so a hub restarted (or updated) while the person looks at the files
 /// keeps the card and its Send still sends exactly what they saw. Nothing secret is in it: the folder, the file names, the manifest's hash, the server.
 fn asked_path(home: &Path, ask: &str) -> Option<PathBuf> { (ask.len() <= 80 && !ask.is_empty() && ask.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| home.join("orders").join(format!("ask-{ask}.json"))) }
 fn asked_keep(home: &Path, ask: &str, q: &Asked) -> std::io::Result<()> {
     let Some(f) = asked_path(home, ask) else { return Ok(()) }; let d = home.join("orders"); std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&d)?;
-    let j = json!({"thread":q.thread,"cwd":q.cwd.to_string_lossy(),"dir":q.dir,"files":q.files,"manifest":q.manifest,"server":q.server}).to_string();
+    let mut body = json!({"thread":q.thread,"cwd":q.cwd.to_string_lossy(),"dir":q.dir,"files":q.files,"manifest":q.manifest,"server":q.server});
+    if !q.fingerprint.is_empty() { body["fingerprint"] = json!(q.fingerprint); }
+    let j = body.to_string();
     let tmp = d.join(format!(".ask-{ask}.tmp")); let _ = std::fs::remove_file(&tmp);
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?.write_all(j.as_bytes())?; crate::plat::fs::rename(&tmp, &f)
 }
 fn asked_take(home: &Path, ask: &str) -> Option<Asked> {
     let f = asked_path(home, ask)?; let j: Value = serde_json::from_str(&std::fs::read_to_string(&f).ok()?).ok()?; let _ = std::fs::remove_file(&f);
     let files: Vec<String> = j["files"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect();
-    Some(Asked { thread: sv(&j, "thread").into(), cwd: PathBuf::from(sv(&j, "cwd")), dir: sv(&j, "dir").into(), files, manifest: sv(&j, "manifest").into(), server: sv(&j, "server").into() })
+    Some(Asked { thread: sv(&j, "thread").into(), cwd: PathBuf::from(sv(&j, "cwd")), dir: sv(&j, "dir").into(), files, manifest: sv(&j, "manifest").into(), server: sv(&j, "server").into(), fingerprint: sv(&j, "fingerprint").into() })
 }
 /// Rec.asks: an order's approval stays open across a restart, as its questions do (its Send is kept on disk).
 pub fn survives_restart(tool: &str) -> bool { tool.starts_with("order_ask") || tool == "order_quote" }
@@ -402,15 +384,21 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     if crate::copy::on() { return fail(COPY_SENDS_NOTHING) }
     let dir = sv(a, "dir").trim().to_string(); let root = PathBuf::from(cwd);
     let (d2, r2) = (dir.clone(), root.clone());
-    let got = tokio::task::spawn_blocking(move || { sendable(&r2, &d2)?; fill_finish(&r2, &d2); sendable(&r2, &d2) }).await.ok().flatten();
-    let Some((m, files, manifest)) = got else { return fail(&format!("no manifest.json with files to send in {dir} (paths must stay inside the folder, plain characters only, and the folder must hold plain files, no links)")) };
+    let design = PathBuf::from(crate::files::kicad::canonical::design_root(cwd));
+    let got = tokio::task::spawn_blocking(move || {
+        sendable(&r2, &d2)?; fill_finish(&r2, &d2);
+        let (m, ps, h) = sendable(&r2, &d2)?;
+        let fp = if design.is_dir() { let fp = fingerprint(&design); seed_fingerprint(&design, &fp); fp } else { String::new() };
+        Some((m, ps, h, fp))
+    }).await.ok().flatten();
+    let Some((m, files, manifest, fp)) = got else { return fail(&format!("no manifest.json with files to send in {dir} (paths must stay inside the folder, plain characters only, and the folder must hold plain files, no links)")) };
     let problems = validate_manifest(&m, &files);
     if !problems.is_empty() { return fail(&problems.join(" | ")) }
     let server = crate::settings::fab::server_of(&ag.hub.setting("order.server").await.unwrap_or_default());
     if server.is_empty() { return fail("the order server setting is not a usable address (https, or http to this machine only): nothing was sent") }
     let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let detail = ask_detail(&dir, &m, &files, &server);
     let open: Vec<String> = ag.world().await.asks.keys().cloned().collect();
-    let asked = Asked { thread: thread.into(), cwd: root, dir, files, manifest, server }; let _ = asked_keep(&ag.hub.cfg.home, &ask, &asked);
+    let asked = Asked { thread: thread.into(), cwd: root, dir, files, manifest, server, fingerprint: fp }; let _ = asked_keep(&ag.hub.cfg.home, &ask, &asked);
     { let mut q = ag.order_asks.lock().unwrap(); q.retain(|k, _| open.contains(k)); q.insert(ask.clone(), asked); }
     let pend = ag.pending_ev(thread, 1, "", now).await;
     ag.commit_events(vec![json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"approval","tool":"order_quote","detail":detail,"options":"","at":now}), pend]).await;
@@ -458,9 +446,30 @@ async fn wake(ag: &Arc<Agents>, thread: &str, text: &str) {
     if ag.deliver_as("system", thread, &hub_id("m", now, ag.seq_n()), &format!("[Backplane] {text}"), None, unwait.clone()).await.is_err() && !unwait.is_empty() { ag.commit_events(unwait).await }
 }
 /// Hub.order.quoted: the quote for the card, by Order.sum.keeps; the same again writes nothing.
+/// Preserves the kept design fingerprint across status-polling refreshes for the same quote id.
+fn sum_for(q: &Value, r: &Rec) -> String {
+    let mut s = q.clone();
+    s["id"] = json!(r.id);
+    if !r.fingerprint.is_empty() { s["fingerprint"] = json!(r.fingerprint); }
+    sum(&s)
+}
+/// Whether `thread` is still an active buy thread (`buy.<thread>` non-empty).
+async fn buy_active(ag: &Arc<Agents>, thread: &str) -> bool {
+    !ag.hub.setting(&format!("buy.{thread}")).await.unwrap_or_default().is_empty()
+}
 async fn card_set(ag: &Arc<Agents>, thread: &str, s: &str, id: &str, fresh: bool) {
+    if !buy_active(ag, thread).await { return }
     let key = format!("order.quote.{thread}"); let cur = ag.hub.setting(&key).await.unwrap_or_default();
-    if sum_keeps(fresh, &cur, id) && cur != s { ag.commit_events(vec![json!({"$":"SettingSet","key":key,"value":s,"at":now_s()})]).await }
+    if !sum_keeps(fresh, &cur, id) { return }
+    let next = if !fresh {
+        if let (Ok(mut nv), Ok(cv)) = (serde_json::from_str::<Value>(s), serde_json::from_str::<Value>(&cur)) {
+            if sv(&nv, "fingerprint").is_empty() && sv(&cv, "id") == id && !sv(&cv, "fingerprint").is_empty() {
+                nv["fingerprint"] = cv["fingerprint"].clone();
+                nv.to_string()
+            } else { s.to_string() }
+        } else { s.to_string() }
+    } else { s.to_string() };
+    if cur != next { ag.commit_events(vec![json!({"$":"SettingSet","key":key,"value":next,"at":now_s()})]).await }
 }
 /// Hub.order.note: an order's progress in its thread, with its note alert.
 async fn progress(ag: &Arc<Agents>, r: &Rec, st: &str, tracking: &str) {
@@ -482,20 +491,23 @@ async fn watch(ag: Arc<Agents>, r: Rec, mut last: String) {
     let home = ag.hub.cfg.home.clone();
     for _ in 0..9000 {
         tokio::time::sleep(pace(every(&last))).await;
+        if !buy_active(&ag, &r.thread).await { return }
         let q = get(&home, &r).await; let st = state(&q);
         if st.is_empty() { continue } // no answer: the server may be away; ask again
+        if !buy_active(&ag, &r.thread).await { return }
         // the card first, then the step's message: whoever reads the message finds the card already at that step
         if st != last && counts_order(&last, &st, r.boards) { crate::settings::telemetry_usage::bump(crate::settings::telemetry_usage::BOARDS_ORDERED, 1) }
-        if st != last { card_set(&ag, &r.thread, &sum(&q), &r.id, false).await; progress(&ag, &r, &st, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &st); last = st.clone(); }
+        if st != last { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await; progress(&ag, &r, &st, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &st); last = st.clone(); }
         if done(&st) { return }
     }
 }
 /// Od.quoted: post it, keep it for the card, tell the agent, and follow it.
 async fn quoted(ag: &Arc<Agents>, r: Rec, q: Value) {
+    if !buy_active(ag, &r.thread).await { return }
     if sv(&q, "status").is_empty() { return wake(ag, &r.thread, &format!("The quote could not be worked out: {}.", q["error"].as_str().unwrap_or("no answer from the order server"))).await }
     let md = quote_md(&q);
     if !md.trim().is_empty() { ag.commit_events(vec![json!({"$":"MessagePosted","thread":r.thread,"msg":format!("q:{}", r.id),"role":"assistant","text":md,"at":now_s()})]).await }
-    let mut s = q.clone(); s["id"] = json!(r.id); card_set(ag, &r.thread, &sum(&s), &r.id, true).await;
+    card_set(ag, &r.thread, &sum_for(&q, &r), &r.id, true).await;
     let _ = keep(&ag.hub.cfg.home, &r, "quoted");
     // a quote the server could not work out has nothing posted: the agent hears why, and the card says it (state "failed")
     wake(ag, &r.thread, &if sv(&q, "status") == "failed" { format!("The quote could not be worked out. {}", said(&q)) } else { format!("The quote is posted in this thread. {}", said(&q)) }).await;
@@ -506,10 +518,12 @@ async fn poll(ag: Arc<Agents>, r: Rec) {
     let home = ag.hub.cfg.home.clone();
     for i in 0..600 {
         tokio::time::sleep(if i < 60 { TICK } else { TICK * 10 }).await;
+        if !buy_active(&ag, &r.thread).await { return }
         let q = get(&home, &r).await;
         if pending(&q) || crate::settings::fab::transient(&q) { continue } // busy (429), restarting (5xx) or away: the quote is not lost
         return quoted(&ag, r, q).await
     }
+    if !buy_active(&ag, &r.thread).await { return }
     wake(&ag, &r.thread, "The quote could not be worked out: the order server did not finish it in time; ask order_status in a few minutes.").await
 }
 /// Od.go: the person said yes. The thread waits on the quote from here until the agent is told what came of it.
@@ -529,7 +543,13 @@ async fn go(ag: &Arc<Agents>, q: Asked) {
     // the boards' specs as sent, for the card's last step: the person checks them before Buy now
     let sp = man.as_ref().map_or(json!([]), |m| specs(&abs, m));
     ag.commit_events(vec![json!({"$":"SettingSet","key":format!("order.specs.{th}"),"value":sp.to_string(),"at":now_s()})]).await;
-    let r = Rec { id: id.into(), token: token.into(), thread: th, server: q.server.clone(), boards };
+    let fp = if !q.fingerprint.is_empty() {
+        q.fingerprint.clone()
+    } else {
+        let design = PathBuf::from(crate::files::kicad::canonical::design_root(&q.cwd.to_string_lossy()));
+        tokio::task::spawn_blocking(move || if design.is_dir() { let fp = fingerprint(&design); seed_fingerprint(&design, &fp); fp } else { String::new() }).await.unwrap_or_default()
+    };
+    let r = Rec { id: id.into(), token: token.into(), thread: th, server: q.server.clone(), boards, fingerprint: fp };
     let _ = keep(&home, &r, "quoting"); poll(ag.clone(), r).await;
 }
 /// Od.status.now: from the thread first: a quote being made is never called unpayable.
@@ -599,7 +619,7 @@ pub fn resume(ag: Arc<Agents>) {
             // its card is filled from a first look whatever its state (one missed stays on Details while its reply has Buy now), and a step it took
             // while the hub was away is said now, not a watch's pause later (paid, placed or shipped could otherwise wait ten minutes for its message)
             let q = get(&home, &r).await; let now = state(&q);
-            if !now.is_empty() { card_set(&ag, &r.thread, &sum(&q), &r.id, false).await }
+            if !now.is_empty() { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await }
             let st = if now.is_empty() || now == st { st } else { progress(&ag, &r, &now, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &now); now };
             if done(&st) { continue }
             tokio::spawn(watch(ag.clone(), r, st));
@@ -685,9 +705,9 @@ mod tests {
         assert!(panel_rows.contains("Delivery format=Panelized"), "{panel_rows}");
         assert_eq!(sides_in_csv("Ref,Side\nR1,top\n"), "Top side"); assert_eq!(sides_in_csv("Ref,X\nR1,1\n"), "");
         // shown on the card once the quote is there, not before
-        let mut q = ready(false); q["id"] = json!("q_spec"); let quoted = card("L", false, false, false, false, &sum(&q));
-        assert_eq!(with_specs(quoted, &sp.to_string())["specs"], sp); assert!(with_specs(card("L", false, true, false, false, ""), &sp.to_string()).get("specs").is_none());
-        assert!(with_specs(card("L", false, false, false, false, &sum(&q)), "").get("specs").is_none());
+        let mut q = ready(false); q["id"] = json!("q_spec"); let quoted = card("L", false, false, false, false, &sum(&q), "");
+        assert_eq!(with_specs(quoted, &sp.to_string())["specs"], sp); assert!(with_specs(card("L", false, true, false, false, "", ""), &sp.to_string()).get("specs").is_none());
+        assert!(with_specs(card("L", false, false, false, false, &sum(&q), ""), "").get("specs").is_none());
     }
     #[test] fn notes_are_the_servers_size_and_a_refusal_says_why() {
         assert_eq!(notes_text(" lead-free only\r\nplain box \n").unwrap(), "lead-free only\nplain box"); assert_eq!(notes_text(&"x".repeat(2000)).unwrap().len(), 2000);
@@ -752,9 +772,10 @@ mod tests {
         assert!(!payable(&unav) && unavailable(&unav), "parts that could not be priced are not payable, and are not problems");
         assert!(!quote_md(&unav).contains("Buy now ·") && !quote_md(&unav).contains("order:q_1"), "no Buy now link");
         let n = said(&unav)["note"].as_str().unwrap().to_string(); assert!(n.contains("do NOT say they cannot be bought") && said(&unav)["problems"] == json!([]) && said(&unav)["unavailable"][0].as_str().unwrap().contains("unavailable"));
-        let c = card("L", false, false, false, false, &sum(&unav)); assert_eq!(c["line"], UNAVAILABLE_LINE); assert_eq!(c["requote"], true); assert_eq!(c["pay"], "");
-        let c = card("L", false, false, false, false, &sum(&ready(false))); assert!(c.get("requote").is_none());
-        let c = card("L", false, false, false, false, &sum(&{ let mut b = ready(false); b["quote"]["problems"] = json!(["x"]); b })); assert!(c.get("requote").is_none(), "a real problem is not a re-quote");
+        let c = card("L", false, false, false, false, &sum(&unav), ""); assert_eq!(c["line"], UNAVAILABLE_LINE); assert_eq!(c["requote"], true); assert_eq!(c["pay"], "");
+        assert_eq!(c["requote_text"], REQUOTE_UNAVAILABLE_TEXT);
+        let c = card("L", false, false, false, false, &sum(&ready(false)), ""); assert!(c.get("requote").is_none());
+        let c = card("L", false, false, false, false, &sum(&{ let mut b = ready(false); b["quote"]["problems"] = json!(["x"]); b }), ""); assert!(c.get("requote").is_none(), "a real problem is not a re-quote");
         let mut bad = ready(false); bad["quote"]["problems"] = json!(["No price for Germany"]); bad["quote"]["shipping"]["ddp"] = json!(false); assert!(!payable(&bad));
         assert_eq!(quote_md(&bad), "| a | b |\n\nExcludes customs: the courier will contact you to pay any duties and taxes before delivery.", "no link for a quote that cannot be paid");
         assert!(said(&bad)["note"].as_str().unwrap().contains("NO Buy now link")); assert!(said(&json!({"status":"analysing"}))["note"].as_str().unwrap().contains("being made"), "a quote still being made is never called unpayable");
@@ -770,24 +791,72 @@ mod tests {
     }
     #[test] fn the_card_follows_the_order() {
         let marks = |c: &Value| c["steps"].as_array().unwrap().iter().map(|s| s["mark"].as_str().unwrap().to_string()).collect::<Vec<_>>().join(",");
-        let c = card("Lamp", false, false, false, true, ""); assert_eq!(c["line"], "Getting the order ready…"); assert_eq!(marks(&c), "on,,,,,"); assert_eq!(c["name"], "Lamp");
-        assert_eq!(card("L", false, false, false, false, "")["line"], "Reply below to go on."); assert_eq!(card("L", true, false, false, false, "")["line"], "Backplane needs your answer below.");
-        let c = card("L", false, true, false, false, ""); assert_eq!(marks(&c), "done,on,,,,"); assert_eq!(c["line"], "Check the files below and send them for a quote.");
-        let c = card("L", false, false, true, false, ""); assert_eq!(c["line"], "Getting your quote… usually 1-2 min"); assert_eq!(c["waiting"], true);
-        let r = Rec { id: "q_card".into(), token: "tok".into(), thread: "t".into(), server: "http://s".into(), boards: false }; PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token));
+        let c = card("Lamp", false, false, false, true, "", ""); assert_eq!(c["line"], "Getting the order ready…"); assert_eq!(marks(&c), "on,,,,,"); assert_eq!(c["name"], "Lamp");
+        assert_eq!(card("L", false, false, false, false, "", "")["line"], "Reply below to go on."); assert_eq!(card("L", true, false, false, false, "", "")["line"], "Backplane needs your answer below.");
+        let c = card("L", false, true, false, false, "", ""); assert_eq!(marks(&c), "done,on,,,,"); assert_eq!(c["line"], "Check the files below and send them for a quote.");
+        let c = card("L", false, false, true, false, "", ""); assert_eq!(c["line"], "Getting your quote… usually 1-2 min"); assert_eq!(c["waiting"], true);
+        let r = Rec { id: "q_card".into(), token: "tok".into(), thread: "t".into(), server: "http://s".into(), boards: false, fingerprint: String::new() }; PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token));
         let mut q = ready(false); q["id"] = json!("q_card"); let s = sum(&q); assert!(!s.contains("tok"), "the setting holds no token");
         let sv: Value = serde_json::from_str(&s).unwrap(); assert_eq!((sv["lead_days"].clone(), sv["estimate_warnings"].clone()), (json!(9), json!("w")));
-        let c = card("L", false, false, false, false, &s); assert_eq!(marks(&c), "done,done,done,on,,"); assert_eq!((c["total"].as_str(), c["pay"].as_str(), c["label"].as_str()), (Some("$112.40"), Some("http://s/q/q_card?t=tok"), Some("Buy now · $112.40")));
+        let c = card("L", false, false, false, false, &s, ""); assert_eq!(marks(&c), "done,done,done,on,,"); assert_eq!((c["total"].as_str(), c["pay"].as_str(), c["label"].as_str()), (Some("$112.40"), Some("http://s/q/q_card?t=tok"), Some("Buy now · $112.40")));
         assert_eq!((c["lead_days"].clone(), c["estimate_warnings"].clone()), (json!(9), json!("w")));
         assert_eq!(c["customs"], "Includes import VAT and duties: nothing to pay on delivery.");
         let mut plain_q = ready(false); plain_q["id"] = json!("q_card"); plain_q["quote"]["lead_days"] = json!(0); plain_q["quote"]["warnings"] = json!([]);
-        let cp = card("L", false, false, false, false, &sum(&plain_q));
+        let cp = card("L", false, false, false, false, &sum(&plain_q), "");
         assert!(cp.get("lead_days").is_none() && cp.get("estimate_warnings").is_none());
-        assert!(card("L", false, false, false, false, "").get("lead_days").is_none());
+        assert!(card("L", false, false, false, false, "", "").get("lead_days").is_none());
         let mut bad = ready(false); bad["id"] = json!("q_card"); bad["quote"]["problems"] = json!(["No price for Mars"]);
-        assert_eq!(card("L", false, false, false, false, &sum(&bad))["line"], "The quote has something to fix first: see it above.", "the posted quote is above the card, on every client");
-        q["order"] = json!({"status":"placed"}); let c = card("L", false, false, false, false, &sum(&q)); assert_eq!(marks(&c), "done,done,done,done,on,"); assert_eq!(c["pay"], "", "paid: no Buy now"); assert_eq!(c["line"], "Ordered: your order is in production.");
-        q["order"] = json!({"status":"delivered"}); assert_eq!(marks(&card("L", false, false, false, false, &sum(&q))), "done,done,done,done,done,done");
+        assert_eq!(card("L", false, false, false, false, &sum(&bad), "")["line"], "The quote has something to fix first: see it above.", "the posted quote is above the card, on every client");
+        q["order"] = json!({"status":"placed"}); let c = card("L", false, false, false, false, &sum(&q), ""); assert_eq!(marks(&c), "done,done,done,done,on,"); assert_eq!(c["pay"], "", "paid: no Buy now"); assert_eq!(c["line"], "Ordered: your order is in production.");
+        q["order"] = json!({"status":"delivered"}); assert_eq!(marks(&card("L", false, false, false, false, &sum(&q), "")), "done,done,done,done,done,done");
+    }
+    #[test] fn a_quote_turns_stale_when_the_design_fingerprint_changes() {
+        let r = Rec { id: "q_stale".into(), token: "tok".into(), thread: "t".into(), server: "http://s".into(), boards: true, fingerprint: "fp_before".into() };
+        PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token));
+        let mut q = ready(false);
+        let s = sum_for(&q, &r);
+        assert!(quote_needs_fingerprint(&s));
+        // Matching fingerprint: fresh quote, no stale flag, no requote.
+        let fresh = card("Lamp", false, false, false, false, &s, "fp_before");
+        assert!(fresh.get("stale").is_none() && fresh.get("requote").is_none());
+        assert_eq!(fresh["line"], "Quoted. Buy now to place the order.");
+        assert_eq!(fresh["pay"], "http://s/q/q_stale?t=tok");
+        // Different fingerprint: marked stale, offers Re-quote while keeping Buy now available.
+        let stale = card("Lamp", false, false, false, false, &s, "fp_after");
+        assert_eq!(stale["stale"], true);
+        assert_eq!(stale["requote"], true);
+        assert_eq!(stale["requote_text"], REQUOTE_STALE_TEXT);
+        assert_eq!(stale["line"], STALE_LINE);
+        assert_eq!(stale["pay"], "http://s/q/q_stale?t=tok", "Buy now stays available after Re-quote");
+        // Empty current fingerprint (e.g. missing folder): never falsely stale.
+        let unknown = card("Lamp", false, false, false, false, &s, "");
+        assert!(unknown.get("stale").is_none() && unknown.get("requote").is_none());
+        // Already paid/placed/expired: never stale and no disk check needed.
+        q["order"] = json!({"status": "paid"});
+        let paid_s = sum_for(&q, &r);
+        assert!(!quote_needs_fingerprint(&paid_s));
+        let paid = card("Lamp", false, false, false, false, &paid_s, "fp_after");
+        assert!(paid.get("stale").is_none() && paid.get("requote").is_none());
+        // Re-exporting / waiting / open order question: not stale while those are active.
+        assert!(card("Lamp", true, false, false, false, &s, "fp_after").get("stale").is_none());
+        assert!(card("Lamp", false, true, false, false, &s, "fp_after").get("stale").is_none());
+        assert!(card("Lamp", false, false, true, false, &s, "fp_after").get("stale").is_none());
+        // Expired and failed quotes are dismissable, not cancellable (no destructive Cancel confirm needed).
+        let mut exp = ready(false); exp["status"] = json!("expired");
+        let exp_c = card("Lamp", false, false, false, false, &sum(&exp), "");
+        assert_eq!(exp_c["dismissable"], true);
+        assert!(exp_c.get("cancellable").is_none(), "expired quote should dismiss without cancel confirm: {exp_c}");
+        // Cached fingerprint updates when TTL expires and returns empty for nonexistent dirs.
+        let d = tmp("stale-cache");
+        put(d.join("board.kicad_pcb"), "(kicad_pcb v1)");
+        let fp1 = cached_fingerprint_with(&d, Duration::ZERO);
+        assert_eq!(fp1, fingerprint(&d));
+        assert_eq!(cached_fingerprint_with(&d, Duration::from_secs(60)), fp1);
+        put(d.join("board.kicad_pcb"), "(kicad_pcb v2)");
+        let fp2 = cached_fingerprint_with(&d, Duration::ZERO);
+        assert_ne!(fp2, fp1);
+        assert_eq!(fp2, fingerprint(&d));
+        assert_eq!(cached_fingerprint(&d.join("does-not-exist")), "");
     }
     #[test] fn a_newer_quote_takes_the_card_and_an_older_ones_watcher_does_not() {
         assert!(sum_keeps(true, r#"{"id":"q_2"}"#, "q_1")); assert!(sum_keeps(false, "", "q_1")); assert!(sum_keeps(false, r#"{"id":"q_1"}"#, "q_1")); assert!(!sum_keeps(false, r#"{"id":"q_2"}"#, "q_1"));
@@ -820,11 +889,15 @@ mod tests {
     }
     #[test] fn a_record_is_private_and_a_server_id_cannot_leave_the_folder() {
         for id in ["../x", "q_../x", "q_a/b", "x", "", "q_a.b"] { assert!(!id_ok(id), "{id}") } assert!(id_ok("q_Ab-1_c"));
-        let h = tmp("rec"); let r = Rec { id: "q_rec".into(), token: "tok".into(), thread: "t1".into(), server: "http://s".into(), boards: false }; keep(&h, &r, "quoting").unwrap();
+        let h = tmp("rec"); let r = Rec { id: "q_rec".into(), token: "tok".into(), thread: "t1".into(), server: "http://s".into(), boards: false, fingerprint: String::new() }; keep(&h, &r, "quoting").unwrap();
         let f = h.join("orders/q_rec.json"); assert_eq!(crate::plat::fs::mode_bits(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600), 0o600); assert_eq!(crate::plat::fs::mode_bits(std::fs::metadata(h.join("orders")).unwrap().permissions().mode() & 0o777, 0o700), 0o700);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), r#"{"id":"q_rec","token":"tok","thread":"t1","server":"http://s","status":"quoting","boards":false}"#, "the shape fab.look's search and 0.14's records have (and whether it holds a board, for the usage count)");
         keep(&h, &r, "quoted").unwrap(); let v = records(&h); assert_eq!((v.len(), v[0].1.as_str()), (1, "quoted")); assert_eq!(pay_link("q_rec").unwrap(), "http://s/q/q_rec?t=tok");
         std::fs::write(h.join("orders/q_bad.json"), r#"{"id":"../../x","token":"t"}"#).unwrap(); assert_eq!(records(&h).len(), 1, "a record with a bad id is not followed");
+        let r_fp = Rec { id: "q_recfp".into(), token: "tok2".into(), thread: "t1".into(), server: "http://s".into(), boards: true, fingerprint: "abc123".into() };
+        keep(&h, &r_fp, "quoted").unwrap();
+        let got_fp = records(&h).into_iter().find(|(x, _)| x.id == "q_recfp").unwrap().0;
+        assert_eq!(got_fp.fingerprint, "abc123", "design fingerprint persists in the quote record");
     }
     #[test] fn order_tools_follow_ordering_and_the_buy_thread() {
         let names = |on, buy| defs(on, buy).iter().map(|t| sv(t, "name").to_string()).collect::<Vec<_>>();

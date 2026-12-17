@@ -1408,7 +1408,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     fun put(t: String) = DataClient.setField(id, TextFieldValue(t, TextRange(t.length)), typed = false)
     var menu by remember { mutableStateOf(false) }; var models by remember { mutableStateOf(false) }; var finding by remember(id) { mutableStateOf(false) }
     val rowsNow by rememberUpdatedState(rows); var found by remember(id) { mutableStateOf("") } // the row find or a search hit went to, marked
-    var order by remember(id) { mutableStateOf<DataClient.Order?>(null) }
+    var order by remember(id) { mutableStateOf<DataClient.Order?>(null) }; var cancellingOrder by remember(id) { mutableStateOf(false) }
     LaunchedEffect(id, list.size, thread?.state, DataClient.conn) { if (DataClient.has("order")) runCatching { DataClient.order(id) }.onSuccess { order = it } }
     // the review bar (#1305): asked again when the thread's entries or turn change (a review starts with a turn; a press anywhere logs a line)
     var review by remember(id) { mutableStateOf<DReviewBar?>(null) }; var reviewing by remember(id) { mutableStateOf(false) }
@@ -1549,7 +1549,12 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         DLine()
         if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
         review?.let { r -> ReviewBar(r, !reviewing) { if (!reviewing) { reviewing = true; scope.launch { try { review = DataClient.reviewSet(id, r.value) } catch (e: Exception) { notice = e.message ?: "" } finally { reviewing = false } } } } }
-        order?.let { OrderCard(id, it) }
+        order?.let { o -> OrderCard(id, o, cancellingOrder, onRequote = { DataClient.send(id, it) }, onCancel = {
+            if (!cancellingOrder) {
+                cancellingOrder = true
+                scope.launch { try { DataClient.cancelOrder(id); order = null } catch (e: Exception) { notice = e.message ?: "" } finally { cancellingOrder = false } }
+            }
+        }) }
         if (!hintsDismissed) MentionPopup(field, id) { DataClient.setField(id, it, typed = false) }
         DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
         if (queue.isNotEmpty()) {
@@ -2705,16 +2710,38 @@ internal fun NoProviderBanner(onOpenAccounts: () -> Unit) {
     }
 }
 
-/** A buy thread's Order card: the steps, the hub's line, the total and what it covers about customs, and Buy now (the hub's link, opened in the browser). */
+/** A buy thread's Order card: the steps, the hub's line, the total and what it covers about customs, Re-quote when stale/unavailable, Cancel (with confirmation), and Buy now (the hub's link, opened in the browser). */
 @Composable
-private fun OrderCard(thread: String, o: DataClient.Order) {
+private fun OrderCard(thread: String, o: DataClient.Order, cancelling: Boolean, onRequote: (String) -> Unit, onCancel: () -> Unit) {
     var folded by remember(thread, o) { mutableStateOf(false) }
+    var confirmCancel by remember(thread) { mutableStateOf(false) }
+    LaunchedEffect(o.cancelNeedsConfirm) { if (!o.cancelNeedsConfirm) confirmCancel = false }
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    if (confirmCancel) {
+        AlertDialog(
+            shape = dShapeDialog,
+            onDismissRequest = { confirmCancel = false },
+            title = { Text(Msg.order_cancel_ask) },
+            text = { Text(Msg.order_cancel_note, fontSize = 13.sp) },
+            confirmButton = { TextButton({ confirmCancel = false; onCancel() }, Modifier.testTag("thread.order.cancel.yes")) { Text(Msg.order_cancel_confirm, color = dcs.error) } },
+            dismissButton = { TextButton({ confirmCancel = false }, Modifier.testTag("thread.order.cancel.no")) { Text(Msg.order_cancel_keep) } }
+        )
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).clip(dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).background(dcs.surfaceVariant).padding(10.dp).testTag("thread.order"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(Modifier.fillMaxWidth().clickable { folded = !folded }.padding(vertical = 6.dp).testTag("thread.order.fold"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (o.name.isEmpty()) Msg.android_order_head else Msg.android_order_named(o.name), Modifier.weight(1f), maxLines = 1, color = dcs.onSurface)
-            if (folded && o.total.isNotEmpty()) DMono(o.total, dcs.onSurface, 12, bold = true)
-            DMono(if (folded) Msg.gpui_c_term_expand else Msg.gpui_c_term_collapse, dcs.primary, 12)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.weight(1f).clickable { folded = !folded }.padding(vertical = 6.dp).testTag("thread.order.fold"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (o.name.isEmpty()) Msg.android_order_head else Msg.android_order_named(o.name), Modifier.weight(1f), maxLines = 1, color = dcs.onSurface)
+                if (folded && o.total.isNotEmpty()) DMono(o.total, dcs.onSurface, 12, bold = true)
+                DMono(if (folded) Msg.gpui_c_term_expand else Msg.gpui_c_term_collapse, dcs.primary, 12)
+            }
+            if (!folded && DataClient.has("orderCancel") && o.canCancelOrDismiss) {
+                DMono(
+                    if (o.cancellable) Msg.common_cancel else Msg.approval_dismiss,
+                    if (cancelling) dfaint else dcs.onSurfaceVariant,
+                    11,
+                    Modifier.clickable(enabled = !cancelling) { if (o.cancelNeedsConfirm) confirmCancel = true else onCancel() }.padding(horizontal = 4.dp, vertical = 6.dp).testTag("thread.order.cancel")
+                )
+            }
         }
         if (!folded) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2723,7 +2750,7 @@ private fun OrderCard(thread: String, o: DataClient.Order) {
                     val sl = Tr.t(s.label); when (s.mark) { "done" -> DMono("✓ $sl", dcs.onSurfaceVariant, 11); "on" -> DMono(sl, dcs.primary, 11, bold = true); else -> DMono(sl, dcs.outlineVariant, 11) }
                 }
             }
-            DMono(Tr.t(o.line), if (o.waiting) dcs.onSurfaceVariant else dcs.onSurface, 12, lines = 4) // the card's words wrap, as on iOS and in the window
+            DMono(Tr.t(o.line), if (o.stale && !o.waiting) dwarn else if (o.waiting) dcs.onSurfaceVariant else dcs.onSurface, 12, lines = 4) // the card's words wrap, as on iOS and in the window
             if (o.total.isNotEmpty()) DMono(o.total, dcs.onSurface, 14, bold = true)
             if (o.customs.isNotEmpty()) DMono(Tr.t(o.customs), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.customs"), lines = 4)
             if (o.leadDays > 0) DMono(Msg.order_lead_days(o.leadDays), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.lead"))
@@ -2735,8 +2762,18 @@ private fun OrderCard(thread: String, o: DataClient.Order) {
                     b.rows.forEach { (l, v) -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { DMono(Tr.t(l), dcs.onSurfaceVariant, 11, Modifier.width(120.dp), lines = 2); DMono(Tr.t(v), dcs.onSurface, 11, lines = 2) } }
                 }
             }
-            if (o.pay.startsWith("https://") || o.pay.startsWith("http://")) DBtn(Tr.t(o.label.ifEmpty { "Buy now" }), true, modifier = Modifier.testTag("thread.order.pay")) {
-                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(o.pay))) }
+            val acts = o.actions()
+            if (acts.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    acts.forEach { (kind, primary) ->
+                        when (kind) {
+                            "requote" -> DBtn(Msg.gpui_order_requote, primary, modifier = Modifier.testTag("thread.order.requote")) { onRequote(o.requotePrompt()) }
+                            "pay" -> DBtn(Tr.t(o.label.ifEmpty { "Buy now" }), primary, modifier = Modifier.testTag("thread.order.pay")) {
+                                runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(o.pay))) }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
