@@ -40,6 +40,7 @@ pub fn tools() -> Vec<Value> {
     };
     let material = json!({"type":"string","enum":materials});
     let stage = json!({"type":"string","enum":lib["stages"]});
+    let focus = json!({"type":"string","description":"Optional mesh glob such as J1 * for an intentional detail crop"});
     let view = json!({"type":"string","enum":lib["views"]});
     add("runtime","Inspect download progress, install pinned LTS with consent, or select system/managed/auto.",json!({"action":{"type":"string","enum":["status","install","select"]},"runtime":{"type":"string","enum":["auto","system","managed"]},"consent":{"type":"boolean"}}),&[]);
     add(
@@ -54,8 +55,9 @@ pub fn tools() -> Vec<Value> {
         json!({}),
         &[],
     );
+    add("swatches","Create a labeled chart of every hardware finish in an empty scene. Render it square with view top.",json!({}), &[]);
     add("inspect","List meshes with world bounds in mm and material slots, camera, lights and render settings.",json!({}),&[]);
-    add("import","Append a project STEP/STP, KiCad WRL, GLB/GLTF, STL or OBJ. Normalize to metres, ground and frame. Auto-finish KiCad layers.",json!({"path":{"type":"string"},"units":{"type":"string","enum":["mm","m","inch"]},"mask":{"type":"string","enum":materials.iter().filter(|m|m.starts_with("mask_")).collect::<Vec<_>>()},"material":material,"stage":stage,"view":view}),&["path"]);
+    add("import","Append a project STEP/STP, KiCad WRL, GLB/GLTF, STL or OBJ. Normalize to metres, ground and frame. Auto-finish KiCad layers.",json!({"path":{"type":"string"},"expect_refs":{"type":"string","description":"Space-separated expected component refs to check for missing models"},"reference":{"type":"string","description":"Mount this missing component on a KiCad board using its footprint origin. Use absolute board GLB coordinates."},"x_mm":{"type":"number"},"y_mm":{"type":"number"},"lift_mm":{"type":"number"},"side":{"type":"string","enum":["top","bottom"]},"rotation_deg":{"type":"number"},"units":{"type":"string","enum":["mm","m","inch"]},"mask":{"type":"string","enum":materials.iter().filter(|m|m.starts_with("mask_")).collect::<Vec<_>>()},"material":material,"stage":stage,"view":view}),&["path"]);
     add(
         "material",
         "Replace all slots on matching mesh names (glob). Inspect first.",
@@ -64,13 +66,13 @@ pub fn tools() -> Vec<Value> {
     );
     add(
         "stage",
-        "Rebuild lighting, set and framing. Turntable angle in radians.",
+        "Rebuild framing. studio for neutral color, dark for contrast, rim for metal edges, grid for 5 mm scale, macro for detail. Turntable angle in radians.",
         json!({"stage":stage,"view":view,"angle":{"type":"number"}}),
         &[],
     );
     add("exec","Trusted local Python only, unsandboxed. bpy supplied. Assign JSON-safe result. Scene rolls back on failure, external effects do not.",json!({"code":{"type":"string"}}),&["code"]);
     let size = json!({"type":"integer","minimum":64,"maximum":8192});
-    add("render","Denoised Cycles PNG/JPEG or orbit MP4 (24 fps, default 96 frames) to a new project file. Returns absolute path, device and seconds. keep_camera preserves custom rigs.",json!({"path":{"type":"string"},"quality":{"type":"string","enum":["preview","final"]},"samples":{"type":"integer","minimum":1,"maximum":2048},"width":size,"height":size,"stage":stage,"view":view,"angle":{"type":"number"},"frames":{"type":"integer","minimum":4,"maximum":360},"keep_camera":{"type":"boolean"}}),&["path"]);
+    add("render","Denoised Cycles PNG/JPEG or orbit MP4 (24 fps, default 96 frames) to a new project file. Returns absolute path, device and seconds. keep_camera preserves custom rigs.",json!({"path":{"type":"string"},"quality":{"type":"string","enum":["preview","final"]},"samples":{"type":"integer","minimum":1,"maximum":2048},"width":size,"height":size,"stage":stage,"view":view,"angle":{"type":"number"},"focus":focus,"context":{"type":"number","description":"Crop width multiplier for focus (1 to 10)"},"frames":{"type":"integer","minimum":4,"maximum":360},"keep_camera":{"type":"boolean"}}),&["path"]);
     add("open","Only on request. Launch Blender UI with an independent editable copy of this checkpoint at a new project .blend path.",json!({"path":{"type":"string"}}),&["path"]);
     result
 }
@@ -249,6 +251,29 @@ fn convert(home: &Path, src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 fn validate(op: &str, a: &Value) -> Result<()> {
+    if a.get("reference").is_some() {
+        ensure!(
+            a["x_mm"].is_number()
+                && a["y_mm"].is_number()
+                && a["reference"]
+                    .as_str()
+                    .is_some_and(|r| !r.trim().is_empty()),
+            "Mounting a component requires a reference, x_mm and y_mm"
+        );
+    } else {
+        ensure!(
+            !["x_mm", "y_mm", "rotation_deg", "lift_mm", "side"]
+                .iter()
+                .any(|k| a.get(*k).is_some()),
+            "Use reference when placing a component"
+        );
+    }
+    if let Some(c) = a["context"].as_f64() {
+        ensure!(
+            a["focus"].is_string() && (1.0..=10.).contains(&c),
+            "Specify focus and a context multiplier from 1 to 10"
+        );
+    }
     let defs = tools();
     let name = format!("blender_{op}");
     let schema = &defs

@@ -53,9 +53,38 @@ def shader(key):
     set_input("Base Color", color)
     set_input("Metallic", metal)
     set_input("Roughness", rough)
-    if key.startswith(("6061_", "mask_")):
-        set_input("Coat Weight", 0.19)
-        set_input("Coat Roughness", rough * 0.78)
+    if key.startswith("6061_") and key != "6061_raw":
+        # Dyed oxide on a blasted metal substrate. The two lobes have distinct roughness.
+        set_input("Coat Weight", 0.4)
+        set_input("Coat IOR", 1.65)
+        set_input("Coat Tint", tuple(0.6 + 0.4 * c for c in color))
+        set_input("Coat Roughness", 0.32)
+    if key == "fr4":
+        set_input("Subsurface Weight", 0.12)
+        set_input("Subsurface Scale", 0.00018)
+    if key.startswith("mask_"):
+        set_input("Coat Weight", 0.08)
+        set_input("Coat Roughness", 0.36)
+        set_input("Specular IOR Level", 0.31)
+        # Measure what is under the mask. KiCad's plated surface sits 15 µm
+        # below the film, unplated FR-4 at 50 µm. Keep the probe between them.
+        under = nodes.new("ShaderNodeAmbientOcclusion")
+        under.inside = True
+        under.samples = 4
+        under.inputs["Distance"].default_value = 0.000041
+        tint = nodes.new("ShaderNodeMixRGB")
+        tint.inputs[1].default_value = tuple(min(c * 2.1 + 0.009, 1) for c in color)
+        tint.inputs[2].default_value = color
+        link(under.outputs["AO"], tint.inputs[0])
+        link(tint.outputs[0], bs.inputs["Base Color"])
+        # Translucent topcoat above actual tracks, never synthesize a routing pattern.
+        film = nodes.new("ShaderNodeBsdfTransparent")
+        film.inputs[0].default_value = tuple(min(1, c * 4 + 0.1) for c in color)
+        mix = nodes.new("ShaderNodeMixShader")
+        mix.inputs[0].default_value = 0.07 if key in ("mask_white", "mask_black") else 0.21
+        link(bs.outputs[0], mix.inputs[1])
+        link(film.outputs[0], mix.inputs[2])
+        link(mix.outputs[0], nodes.get("Material Output").inputs[0])
     if key in ("glass", "acrylic", "led_clear", "led_diffuse"):
         set_input("Transmission Weight", 0.42 if key == "led_diffuse" else 1)
         set_input("IOR", 1.52 if key == "glass" else 1.49)
@@ -90,6 +119,36 @@ def shader(key):
                 link(mapping.outputs[0], threads.inputs["Vector"])
                 link(threads.outputs["Fac"], weave.inputs[index])
             height = weave.outputs[0]
+        if key.startswith("mask_"):
+            relief = nodes.new("ShaderNodeBump")
+            relief.invert = True
+            relief.inputs["Distance"].default_value = 0.000018
+            relief.inputs["Strength"].default_value = 0.35
+            link(under.outputs["AO"], relief.inputs["Height"])
+            link(relief.outputs[0], bump.inputs["Normal"])
+        if key.startswith("6061_"):
+            tex.inputs["Scale"].default_value = 5200
+            tex.inputs["Detail"].default_value = 1.4
+            bump.inputs["Strength"].default_value = 0.57
+            bump.inputs["Distance"].default_value = 0.000105
+            link(bump.outputs[0], bs.inputs["Coat Normal"])
+            # A second, shallow reflectance variation keeps the blasted texture
+            # visible even after the denoiser smooths high-frequency normal detail.
+            scatter = nodes.new("ShaderNodeMixRGB")
+            scatter.inputs[1].default_value = tuple(c * 0.75 for c in color[:3]) + (1,)
+            scatter.inputs[2].default_value = tuple(min(c * 1.25, 1) for c in color[:3]) + (1,)
+            link(tex.outputs["Fac"], scatter.inputs[0])
+            link(scatter.outputs[0], bs.inputs["Base Color"])
+        if key in ("sac305", "hasl"):
+            # Low-amplitude, large meniscus ripples under the fine-grained oxide.
+            flow = nodes.new("ShaderNodeTexNoise")
+            flow.inputs["Scale"].default_value = 2500
+            link(mapping.outputs[0], flow.inputs["Vector"])
+            ripple = nodes.new("ShaderNodeBump")
+            ripple.inputs["Strength"].default_value = 0.3
+            ripple.inputs["Distance"].default_value = 0.000032
+            link(flow.outputs["Fac"], ripple.inputs["Height"])
+            link(ripple.outputs[0], bump.inputs["Normal"])
         link(height, bump.inputs["Height"])
         link(bump.outputs[0], bs.inputs["Normal"])
         ramp = nodes.new("ShaderNodeMapRange")
@@ -143,9 +202,11 @@ def pcb(o, mask):
         if not slot.material:
             continue
         r, g, b, _ = slot.material.diffuse_color
-        if r > g * 1.2 and g > b * 1.3:
+        if r > 0.7 and g > 0.55 and b < 0.12:
+            slot.material = shader("enig")
+        elif r > g * 1.2 and g > b * 1.3:
             slot.material = shader("enig" if r > 0.4 else "mlcc")
-        elif max(r, g, b) < 0.045:
+        elif max(r, g, b) < 0.06:
             slot.material = shader("ic")
         elif min(r, g, b) > 0.28 or (o.name.startswith("J") and min(r, g, b) > 0.08):
             slot.material = shader("shield" if o.name.startswith("J") else "tin")
@@ -189,15 +250,43 @@ def ingest(a):
     offset = -(lo + hi) / 2
     offset.z = -lo.z
     hardware = any("_soldermask" in o.data.name.lower() for o in meshes)
+    if "reference" in a:
+        # KiCad's board frame uses +Y down. The imported body retains the original
+        # absolute XY coordinates, recentered by the same translation as all layers.
+        boards = [obj for obj in models() if obj.get("bp_pcb")]
+        if len(boards) != 1:
+            raise ValueError("Mount requires one KiCad PCB with soldermask and core")
+        if any(o.get("bp_ref") == a["reference"] for o in models()):
+            raise ValueError("Reference already exists")
+        board = boards[0]
+        faces = bounds(corners([board]))
+        bottom = a.get("side") == "bottom"
+        offset = Vector((a["x_mm"] / 1000, -a["y_mm"] / 1000, 0)) + board.location
+        offset.z = faces[0 if bottom else 1].z + (-1 if bottom else 1) * a.get("lift_mm", 0.05) / 1000
+        for o in meshes:
+            o.rotation_mode = "XYZ"
+            o.rotation_euler = (math.pi if bottom else 0, 0, math.radians(a.get("rotation_deg", 0)))
+            o.name = a["reference"] + " " + o.name
+            o["bp_ref"] = a["reference"]
     for o in meshes:
         o.location = offset
+        if hardware:
+            if o.data.name.lower().split(".")[0].endswith("_pcb"):
+                o["bp_pcb"] = True
+            o["bp_ref"] = o.name.split(" ")[0]
         if a.get("material"):
             assign(o, a["material"])
-        elif hardware:
+        elif hardware or "reference" in a:
             pcb(o, a.get("mask", "mask_green"))
     bpy.context.view_layer.update()
     stage(a)
-    return {"imported": len(meshes), "size_mm": list((hi - lo) * 1000), "pcb": hardware}
+    result = {"imported": len(meshes), "size_mm": list((hi - lo) * 1000), "pcb": hardware}
+    if a.get("expect_refs"):
+        refs = {obj.get("bp_ref") for obj in models()}
+        result["missing_refs"] = [r for r in a["expect_refs"].split() if r not in refs]
+        if result["missing_refs"]:
+            result["warning"] = "Missing component geometry. Mount STEP models before rendering."
+    return result
 
 
 def stage(a):
@@ -207,7 +296,8 @@ def stage(a):
     for o in list(scene.objects):
         if o.get("bp_stage"):
             bpy.data.objects.remove(o, do_unlink=True)
-    points = corners(models())
+    objects = models()
+    points = corners(objects)
     if not points:
         raise ValueError("Import hardware first")
     low, high = bounds(points)
@@ -243,11 +333,18 @@ def stage(a):
     cam.data.type = "ORTHO"
     cam.data.clip_start, cam.data.clip_end = span * 0.001, span * 100
     bpy.context.view_layer.update()
+    if "focus" in a:
+        targets = [o for o in objects if fnmatch.fnmatchcase(o.name, a["focus"])]
+        if not targets:
+            raise ValueError("No mesh matches focus")
+        points = corners(targets)
     frame = [cam.matrix_world.inverted() @ p for p in points]
     lo, hi = bounds(frame)
     cam.location += cam.rotation_euler.to_matrix() @ Vector(((hi.x + lo.x) / 2, (hi.y + lo.y) / 2, 0))
     ratio = scene.render.resolution_x / scene.render.resolution_y
     cam.data.ortho_scale = max((hi.x - lo.x) * max(1, 1 / ratio), (hi.y - lo.y) * max(ratio, 1)) * 1.15
+    if "focus" in a:
+        cam.data.ortho_scale *= a.get("context", 1.5)
     if view == "turntable":
         diagonal = (high - low).xy.length
         vertical = (0.61 * diagonal + high.z - low.z) / math.hypot(1, 0.61)
@@ -259,19 +356,26 @@ def stage(a):
     if background:
         background.inputs["Color"].default_value = (*scene.world.color, 1)
     flip = -1 if view == "bottom" else 1
-    power = 0.7 if dark else 1
+    power = 0.64 if dark else 0.88
     for name, pos, w, h, energy, color in [
-        ("Silk key", (-0.72, -0.55, 1.24), 1.1, 0.72, 47, (1, 0.93, 0.83)),
+        (
+            "Silk key",
+            (-0.52, -0.58, 1.06),
+            0.66 if dark else 1.1,
+            0.59 if dark else 0.72,
+            39,
+            (1, 0.93, 0.83),
+        ),
         (
             "Strip",
-            (0.42, 0.96, 0.75),
+            (0.98, 0.78, 0.53),
             1.42,
             0.19,
-            65 if dark else 38,
+            52 if dark else 29,
             (0.52, 0.74, 1) if dark else (0.78, 0.9, 1),
         ),
-        ("Fill", (1, -0.52, 0.49), 0.52, 0.97, 13, (0.78, 0.86, 1)),
-        ("Kicker", (-1, 0.2, 0.23), 0.24, 0.62, 22 if style == "rim" else 8, (1, 0.76, 0.52)),
+        ("Fill", (0.65, -0.94, 0.42), 0.62, 0.85, 21, (0.78, 0.86, 1)),
+        ("Kicker", (-1, 0.2, 0.23), 0.24, 0.62, 22 if style == "rim" else 8, (0.8, 0.92, 1)),
     ]:
         lamp = bpy.data.lights.new(name, "AREA")
         lamp.shape = "RECTANGLE"
@@ -314,9 +418,10 @@ def stage(a):
         m.use_nodes = True
         bs = m.node_tree.nodes.get("Principled BSDF")
         bs.inputs["Base Color"].default_value = (
-            (0.009, 0.014, 0.024, 1) if dark else (0.68, 0.69, 0.71, 1)
+            (0.003, 0.004, 0.007, 1) if dark else (0.68, 0.69, 0.71, 1)
         )
-        bs.inputs["Roughness"].default_value = 0.35 if dark else 0.68
+        bs.inputs["Roughness"].default_value = 0.65 if dark else 0.73
+        bs.inputs["Specular IOR Level"].default_value = 0.055 if dark else 0.19
         if style == "grid":
             brick = m.node_tree.nodes.new("ShaderNodeTexBrick")
             brick.offset = 0
@@ -410,12 +515,12 @@ def render(a):
     s = bpy.context.scene
     final = a.get("quality") == "final"
     s.render.engine = "CYCLES"
-    s.cycles.samples = a.get("samples", 64 if final else 5)
+    s.cycles.samples = a.get("samples", 256 if final else 14)
     s.cycles.use_denoising = True
     s.cycles.device = "GPU" if backend != "CPU" else "CPU"
     s.render.resolution_percentage = 100
-    s.render.resolution_x = a.get("width", 1920 if final else 800)
-    s.render.resolution_y = a.get("height", 1200 if final else 500)
+    s.render.resolution_x = a.get("width", 1920 if final else 1200)
+    s.render.resolution_y = a.get("height", 1200 if final else 750)
     s.render.image_settings.file_format = "PNG" if a["path"].lower().endswith(".png") else "JPEG"
     s.render.filepath = a["path"]
     s.render.use_file_extension = False
@@ -452,8 +557,36 @@ def render(a):
     }
 
 
+def swatches():
+    """Create a real material reference scene, with geometry and editable labels."""
+    if models():
+        raise ValueError("Select an unused scene for the material chart")
+    for index, key in enumerate(library["materials"]):
+        row, column = divmod(index, 6)
+        x, y = (column - 2.5) * 0.032, (2.5 - row) * 0.028
+        bpy.ops.mesh.primitive_uv_sphere_add(
+            segments=64, ring_count=32, radius=0.010, location=(x, y, 0.010)
+        )
+        chip = bpy.context.object
+        chip.name = key
+        chip.data.materials.append(shader(key))
+        for face in chip.data.polygons:
+            face.use_smooth = True
+        bpy.ops.object.text_add(location=(x, y - 0.013, 0.0001))
+        tag = bpy.context.object
+        tag.data.body = key
+        tag.data.align_x = "CENTER"
+        tag.data.align_y = "CENTER"
+        tag.data.size = 0.0034
+        tag.data.materials.append(shader("ic"))
+    bpy.context.view_layer.update()
+    return stage({"stage": "studio", "view": "top"})
+
+
 def respond(a):
     op = a["op"]
+    if op == "swatches":
+        return swatches()
     if op == "inspect":
         return inspect()
     if op == "import":
