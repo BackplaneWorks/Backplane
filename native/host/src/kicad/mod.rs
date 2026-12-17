@@ -53,6 +53,7 @@ pub mod project;
 pub mod tscircuit;
 mod tscircuit_inputs;
 pub mod watch;
+mod redline;
 pub mod xprobe;
 pub mod reload;
 pub mod comment;

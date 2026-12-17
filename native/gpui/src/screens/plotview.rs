@@ -19,6 +19,7 @@ pub struct PendingCtx {
 
 #[derive(Default)]
 pub struct PlotView {
+    pub markup: super::redline::State,
     pub presented: u64,
     pub view: Option<View>, pub fitted: f32, pub key: String, pub drag: Option<(f32, f32)>, /** what the drag now held does (the table's), and the button that holds it */ pub drag_act: Option<Action>, pub drag_btn: Option<MouseButton>,
     /// The canvas size the camera was fitted to, and whether the person has moved it since: an untouched camera is fitted again when the canvas turns out bigger or smaller than first assumed.
@@ -1305,6 +1306,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
             // the routing plan's bands and regions over the board, read-only (the hub's mgmt.plan data; steering is in KiCad), only while the Plan panel is
             // open: drawn always, a proposed plan's grey corridors covered the board with nothing saying what they were or how to hide them (Nov 16)
             if fkey.starts_with("0|") || fkey.starts_with("5|") { let draw = this.update(cx, |app, _| if plan_shown(&app.screens.mgmt.peek()) { app.screens.mgmt.data("plan")["draw"].clone() } else { serde_json::Value::Null }); if !draw.is_null() { paint_plan(window, &draw, &v, b.origin, w, h); } }
+            this.update(cx,|app,_| app.screens.pv(slot).markup.paint(window,v,b));
         });
         if let Some(t0) = t0 {
             let ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -1339,6 +1341,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
         .on_mouse_down(crate::mousecfg::BUTTONS[1], cx.listener(move |this, e: &MouseDownEvent, window, cx| { plot_down(this, slot, e, window, cx) }))
         .on_mouse_down(crate::mousecfg::BUTTONS[2], cx.listener(move |this, e: &MouseDownEvent, window, cx| { plot_down(this, slot, e, window, cx) }))
         .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
+            if super::redline::pointer(this.screens.pv(slot),e.position,1){cx.notify();return}
             if plot_drag(this.screens.pv(slot), e) {
                 person_moved(this, slot);
                 cx.notify();
@@ -1347,7 +1350,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
         .on_mouse_up(MouseButton::Left, cx.listener(move |this, e: &MouseUpEvent, _, cx| { plot_up(this, slot, &key, off, e, cx) }))
         .on_mouse_up(crate::mousecfg::BUTTONS[1], cx.listener({ let key = key2; move |this, e: &MouseUpEvent, _, cx| { plot_up(this, slot, &key, off, e, cx) } }))
         .on_mouse_up(crate::mousecfg::BUTTONS[2], cx.listener({ let key = key3; move |this, e: &MouseUpEvent, _, cx| { plot_up(this, slot, &key, off, e, cx) } }))
-        .on_mouse_up_out(MouseButton::Left, cx.listener(move |this, _, _, cx| { let pv = this.screens.pv(slot); pv.drag = None; pv.drag_act = None; pv.rdown = None; cx.notify(); }))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(move |this, e: &MouseUpEvent, _, cx| { let pv = this.screens.pv(slot); super::redline::pointer(pv,e.position,2); pv.drag = None; pv.drag_act = None; pv.rdown = None; cx.notify(); }))
         .on_mouse_up_out(crate::mousecfg::BUTTONS[1], cx.listener(move |this, _, _, cx| { let pv = this.screens.pv(slot); pv.drag = None; pv.drag_act = None; pv.rdown = None; cx.notify(); }))
         .on_mouse_up_out(crate::mousecfg::BUTTONS[2], cx.listener(move |this, _, _, cx| { let pv = this.screens.pv(slot); pv.drag = None; pv.drag_act = None; pv.rdown = None; cx.notify(); }))
         .on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, _, cx| {
@@ -1409,6 +1412,7 @@ fn plot_drag(pv: &mut PlotView, event: &MouseMoveEvent) -> bool {
 /// A button went down on the plot: the table says whether it drags (and what the drag does) and whether a click of it selects.
 fn plot_down(this: &mut Backplane, slot: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Backplane>) {
     if let Some(f) = this.screens.pv(slot).focus.clone() { window.focus(&f); }
+    if e.button==MouseButton::Left && super::redline::pointer(this.screens.pv(slot),e.position,0){ person_moved(this,slot); cx.notify();return }
     let Some(b) = crate::mousecfg::button(e.button) else { return };
     let (scheme, m) = (crate::mousecfg::plot(), crate::mousecfg::mods(&e.modifiers));
     let at = (f32::from(e.position.x), f32::from(e.position.y));
@@ -1429,6 +1433,7 @@ pub fn should_double_click_fit(selecting: bool, click_count: usize, is_tap: bool
 /// A button came up: a press and release within 4 px of a selecting button is a tap; double-clicking empty off-board background fits the plot again;
 /// a press and release within 4 px of the secondary button opens the PCB/Schematic right-click menu ("Send to chat…").
 fn plot_up(this: &mut Backplane, slot: usize, key: &str, off: u32, e: &MouseUpEvent, cx: &mut Context<Backplane>) {
+    if e.button==MouseButton::Left && super::redline::pointer(this.screens.pv(slot),e.position,2){cx.notify();return}
     if this.screens.pv(slot).drag_btn != Some(e.button) { return }
     let up = (f32::from(e.position.x), f32::from(e.position.y));
     let selecting = crate::mousecfg::plot().selects(crate::mousecfg::button(e.button).unwrap_or(crate::mouse::Button::Left), crate::mouse::Mods::NONE);
