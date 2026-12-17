@@ -4050,7 +4050,28 @@ async fn blender_live_mcp() {
         v
     }
     let status = invoke(&ag, "status", json!({})).await;
-    invoke(&ag, "import", json!({"path":"pcb.glb"})).await;
+    // Optional supplemental model placements for parts missing in a board export.
+    let mounts: Vec<Value> = if out.join("mounts.json").exists() {
+        serde_json::from_slice(&std::fs::read(out.join("mounts.json")).unwrap()).unwrap()
+    } else {
+        vec![]
+    };
+    let refs = mounts
+        .iter()
+        .map(|m| m["reference"].as_str().unwrap())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut result = invoke(&ag, "import", json!({"path":"pcb.glb","expect_refs":refs})).await;
+    for mut mount in mounts {
+        let name = mount["path"].as_str().unwrap();
+        assert_eq!(Path::new(name).file_name().unwrap(), name);
+        std::fs::copy(out.join(name), work.join(name)).unwrap();
+        mount["expect_refs"] = json!(refs);
+        result = invoke(&ag, "import", mount).await;
+    }
+    if !refs.is_empty() {
+        assert_eq!(result["missing_refs"], json!([]))
+    }
     assert_eq!(status["pid"], invoke(&ag, "status", json!({})).await["pid"]);
     for code in [
         "bpy.context.scene['bad']=True\nraise ValueError('rollback')",
@@ -4074,10 +4095,17 @@ async fn blender_live_mcp() {
         json!({"scene":"cnc","path":"cnc.step","material":"6061_clear"}),
     )
     .await;
+    invoke(&ag, "swatches", json!({"scene":"finishes"})).await;
     for (file, scene, stage, view, quality) in [
         ("preview.png", "main", "studio", "hero_iso", "preview"),
         ("light.png", "main", "studio", "hero_iso", "final"),
-        ("dark.png", "main", "dark", "macro", "final"),
+        ("dark.png", "main", "dark", "hero_iso", "final"),
+        ("macro.png", "main", "macro", "macro", "final"),
+        ("top.png", "main", "grid", "top", "final"),
+        ("bottom.png", "main", "studio", "bottom", "final"),
+        ("front.png", "cnc", "studio", "front", "final"),
+        ("turntable.png", "cnc", "rim", "turntable", "final"),
+        ("swatches.png", "finishes", "studio", "top", "final"),
         ("alloy.png", "cnc", "rim", "hero_iso", "final"),
         ("olive.png", "cnc", "studio", "hero_iso", "final"),
     ] {
@@ -4089,12 +4117,22 @@ async fn blender_live_mcp() {
             )
             .await;
         }
-        invoke(
-            &ag,
-            "render",
-            json!({"scene":scene,"path":file,"stage":stage,"view":view,"quality":quality}),
-        )
-        .await;
+        let mut shot =
+            json!({"scene":scene,"path":file,"stage":stage,"view":view,"quality":quality});
+        match file {
+            "macro.png" if !refs.is_empty() => {
+                shot["focus"] = json!("J1 *");
+                shot["context"] = json!(2.3);
+            }
+            "swatches.png" => {
+                shot["width"] = json!(2048);
+                shot["height"] = json!(2048);
+            }
+            "turntable.png" => shot["angle"] = json!(2.23),
+            "top.png" | "bottom.png" => shot["height"] = json!(860),
+            _ => {}
+        }
+        invoke(&ag, "render", shot).await;
         let bytes = std::fs::read(work.join(file)).unwrap();
         assert!(bytes.starts_with(b"\x89PNG") && bytes.len() > 10000);
         publish_proof(&out.join(file), &bytes);
