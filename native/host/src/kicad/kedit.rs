@@ -7,6 +7,8 @@
 //! over any `call(type, message)`, which the MCP layer gives it as the same gated `kicad_ipc` every other call goes through
 //! (the document's one-writer lock, the approval refusals, the co-editing actor name, the save's commit to main).
 mod graphics;
+pub mod libtable;
+mod parts;
 mod reload;
 use serde_json::{json, Map, Value};
 use std::{future::Future, pin::Pin};
@@ -323,6 +325,9 @@ fn zone_conn_name(s: &str) -> &str {
 pub fn writes(ops: &Value) -> bool {
     ops.as_array().into_iter().flatten().any(|o| match verb(o) {
         "describe" | "find" | "corridor" | "check" | "reload_library" | "lib_inspect" | "lib_search" | "" => false,
+        "lib_items" | "lib_item" => false,
+        "lib_table" => libtable::is_mutating(&o["lib_table"]),
+        "lib_import" => o["lib_import"]["dry_run"].as_bool() != Some(true),
         "import_netlist" => o["import_netlist"]["dry_run"].as_bool() != Some(true),
         "ipc" => !super::ipc::is_read(&full_type(o["ipc"]["type"].as_str().unwrap_or(""))),
         _ => true,
@@ -1085,6 +1090,8 @@ pub fn kept_outside(ops: &[Value], path: &str) -> Vec<String> {
     ops.iter().map(verb).filter(|v| batch::is_nontransactional_verb(v)).map(|v| match v {
         "rule" => format!("rule (written to {dru})"),
         "netclass" => "netclass (in the project's net classes)".to_string(),
+        "lib_table" => "lib_table (in the library table)".to_string(),
+        "lib_save" | "lib_import" => format!("{v} (in the project library)"),
         "refill" | "import_netlist" | "page_settings" | "title_block" => format!("{v} (in the open document)"),
         _ => v.to_string(),
     }).collect()
@@ -1730,7 +1737,7 @@ fn kind_of(raw: &Value) -> &'static str {
 
 pub mod describe;
 /// The rows of the ops that live in modules of their own (`describe::all`): what `describe` lists and `verb` knows beyond `describe::OPS`.
-pub const EXTRA: &[&[describe::OpDoc]] = &[];
+pub const EXTRA: &[&[describe::OpDoc]] = &[describe::LIBRARY];
 /// Every verb the dispatcher runs, in the order an op's keys are looked through: `describe`, the registry's (`describe::OPS`), the modules'.
 fn verbs() -> impl Iterator<Item = &'static str> { std::iter::once(describe::DESCRIBE.name).chain(describe::OPS.iter().map(|d| d.name)).chain(EXTRA.iter().flat_map(|s| s.iter().map(|d| d.name))) }
 /// The verbs as an error lists them.
@@ -2217,7 +2224,7 @@ impl Run<'_> {
         if self.closed { return Err("the document was closed by an earlier op".into()) }
         // what the check's `new` is about: the nets a route names, the parts placed, moved or set by reference, a new track's net; anything else
         // (a delete, a rule, a selector) has no such list, and then every new finding is this edit's
-        match verb(op) { "describe" | "find" | "corridor" | "route" | "place" | "check" | "reload_library" | "revert" | "close" | "lib_inspect" | "lib_search" => {}
+        match verb(op) { "describe" | "find" | "corridor" | "route" | "place" | "check" | "reload_library" | "revert" | "close" | "lib_inspect" | "lib_search" | "lib_table" | "lib_items" | "lib_item" | "lib_save" | "lib_import" => {}
             "import_netlist" => if op["import_netlist"]["dry_run"].as_bool() != Some(true) { self.touch_all = true },
             "place_footprint" => for it in match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } {
                 match it["ref"].as_str().or(it["reference"].as_str()) { Some(r) if !r.is_empty() => self.touched.push(r.to_string()), _ => self.touch_all = true }
@@ -2244,6 +2251,9 @@ impl Run<'_> {
             "add" => for it in match &op["add"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } { match it["track"]["net"].as_str().or(it["via"]["net"].as_str()).or(it["symbol"]["ref"].as_str()) { Some(n) if !n.is_empty() => self.touched.push(n.to_string()), _ => self.touch_all = true } },
             _ => self.touch_all = true }
         match verb(op) {
+            // the library tables and the libraries' own entries: never the document's commit, never its save
+            "lib_table" => { let doc_path = self.c.routed(&self.path); libtable::run(self.c, &doc_path, &op["lib_table"], self.board).await }
+            v @ ("lib_items" | "lib_item" | "lib_save" | "lib_import") => parts::run(self.c, &self.doc, self.board, v, &op[v]).await,
             v @ ("lib_inspect" | "lib_search") => {
                 let (rt_root, rt_ver) = self.c.kicad_runtime();
                 let doc_path = self.c.routed(&self.path);
@@ -3097,7 +3107,7 @@ pub async fn run_with_timeouts_err(
         message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, ambiguous_retained: vec![], templates: Default::default(), timeouts: timeouts.clone(), deadline, live: None, staged: false, replaced: Default::default(),
         dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![] };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
-    let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "describe" | "find" | "reload_library" | "lib_inspect" | "lib_search" | "revert" | "close" | ""));
+    let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "describe" | "find" | "reload_library" | "lib_inspect" | "lib_search" | "lib_table" | "lib_items" | "lib_item" | "lib_save" | "lib_import" | "revert" | "close" | ""));
     let checking = will_save && a["save"].as_bool().unwrap_or(true) && a["check"].as_bool().unwrap_or(true);
     let mut check_before_note: Option<String> = None;
     let before = if checking {
@@ -3936,7 +3946,7 @@ mod tests {
         assert!(e.starts_with("op 3 (set): no footprint `R9`. Already applied, not undone: rule (written to b.kicad_dru), reload_library. This call's item changes were dropped and the document was not saved."), "{e}");
         assert!(!e.contains("Nothing was saved"), "{e}");
         assert_eq!(kept_outside(&[json!({"move": "R1"}), json!({"title_block": {}}), json!({"find": {}})], "/p/main.kicad_pcb"), ["title_block (in the open document)"]);
-        assert!(go(&fake(None), json!({"ops": [{"paint": 1}]})).unwrap_err().starts_with("op 1: an op is one of") && go(&fake(None), json!({})).is_err());
+        assert!(go(&fake(None), json!({"ops": [{"paint": 1}]})).unwrap_err().starts_with("op 1: no key of this op names a verb (got `paint`): an op is one of describe, find, ") && go(&fake(None), json!({})).is_err());
         assert!(go(&fake(None), json!({"ops": [{"delete": {"kind": "track"}}]})).unwrap_err().contains("delete needs more than a kind"));
     }
     /// #1169: a refused save after the commit is said with the results (saved: false and why), never as the call's error: the edit is

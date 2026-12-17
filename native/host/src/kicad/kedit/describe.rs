@@ -204,6 +204,40 @@ pub const CAPTURE: &[OpDoc] = &[
         .arg(&[k("blocks", "false: no per-block pictures"), k("boxes", "[[x, y, w, h]] in mm"), k("dpi", "number"), k("inline", "false: paths only")], false).ex(&[r#"{"render": {}}"#]),
 ];
 
+/// The libraries' ops (`kedit/libtable.rs`, `kedit/parts.rs`): none touches the document's commit or its save.
+pub const LIBRARY: &[OpDoc] = &[
+    OpDoc::new("lib_table", "library", On::Both, Mode::Immediate, "The project's or the global sym-lib-table / fp-lib-table: list, add, update, remove an entry, or make a new empty library and enter it. Never write these files by hand.", "\"list\", \"plugin_types\", or {action, ...}")
+        .arg(&[
+            en("action", "(list)", &["list", "plugin_types", "add", "update", "upsert", "remove", "delete", "create_lib"]),
+            en("kind", "list: both when left out; a write: from the uri, else the document's kind", &["symbol", "footprint", "both"]),
+            en("scope", "list: both when left out; a write: project", &["project", "global", "both"]),
+            k("name", "the library's nickname (also: nickname); every action but list and plugin_types needs it"),
+            k("uri", "the library's file or folder (also: path): \"Drive.kicad_sym\", \"MyLib.pretty\", \"vendor/part.json\"; a relative path becomes ${KIPRJMOD}/..."),
+            k("type", "the plugin type (also: plugin_type), from the uri when left out (.kicad_sym / .pretty: KiCad; .json: EasyEDA / JLCEDA Std); {lib_table: \"plugin_types\"} lists what this KiCad reads"),
+            k("descr", "text (also: description)"), k("options", "the plugin's options text"), k("disabled", "bool"), k("hidden", "bool"),
+            k("create", "true: make the empty .kicad_sym or .pretty when it is not there (create_lib does)"), k("reload", "false: do not reload the library in the running KiCad after"),
+            k("optional", "remove: true makes an absent entry {removed: false}, not an error"), k("substituted", "list: true answers the uris with ${KIPRJMOD} filled in"),
+        ], true)
+        .ex(&[r#"{"lib_table": "list"}"#, r#"{"lib_table": {"action": "create_lib", "kind": "symbol", "name": "Drive", "descr": "Project symbols"}}"#, r#"{"lib_table": {"action": "upsert", "kind": "footprint", "name": "JMicron", "uri": "vendor/bridge.json"}}"#, r#"{"lib_table": {"action": "remove", "kind": "footprint", "name": "OldLib", "optional": true}}"#])
+        .notes(&["Goes over KiCad's library-table IPC where the runtime has it, else edits the table file whole and reloads the library; the answer says which."]),
+    OpDoc::new("lib_items", "library", On::Both, Mode::Read, "The entries of one library as the running KiCad has loaded it: also a plugin library (EasyEDA, HTTP, database) the files alone do not show. Symbols on a schematic, footprints on a board.", "{library, query?, limit?, offset?}")
+        .arg(&[req("library", "the library's nickname"), k("query", "a part of the entry's name"), k("limit", "1 to 200"), k("offset", "rows to skip")], true)
+        .ex(&[r#"{"lib_items": {"library": "LOTES", "query": "M2", "limit": 30}}"#]),
+    OpDoc::new("lib_item", "library", On::Both, Mode::Read, "One library entry from the running KiCad: a symbol's pins or a footprint's pads, in mm.", "{id, limit?, offset?}")
+        .arg(&[req("id", "\"Library:Name\""), k("limit", "pins or pads at most, 1 to 200"), k("offset", "rows to skip")], true)
+        .ex(&[r#"{"lib_item": {"id": "LOTES:M2"}}"#])
+        .notes(&["For a stock or project library, lib_inspect answers the same offline, with courtyard and 3D models."]),
+    OpDoc::new("lib_save", "library", On::Both, Mode::Immediate, "Save one symbol or footprint into a project library: a copy of another library's entry, a definition you give, or a footprint as it stands on the board.", "{id, from | definition | footprint_id, overwrite?}")
+        .arg(&[req("id", "\"ProjectLibrary:Name\" to write (the library is in the project's table: lib_table create_lib)"), k("from", "\"Library:Name\" to copy"), k("definition", "KiCad's own Footprint or SchematicSymbol object with an items array (kicad_ipc {describe} shows its fields)"), k("footprint_id", "board: a footprint's id from find"), k("overwrite", "true: replace an entry of that name")], true)
+        .ex(&[r#"{"lib_save": {"id": "Drive:M2", "from": "LOTES:M2"}}"#])
+        .notes(&["Exactly one of from, definition, footprint_id.", "Needs a KiCad runtime whose IPC writes libraries; one that cannot answers so, with nothing written."]),
+    OpDoc::new("lib_import", "library", On::Both, Mode::Immediate, "Import a vendor or other-format library (an EasyEDA .json, another tool's library, KiCad text) into a project library, entry by entry.", "{library, source_path | source_text | source_library, ...}")
+        .arg(&[req("library", "the project library's nickname to write into"), k("source_path", "a file or folder to read"), k("source_text", "KiCad's own library text"), k("source_library", "the nickname of a library in the tables"),
+            k("source_plugin_type", "the source's format when it cannot be told from the path ({lib_table: \"plugin_types\"})"), k("names", "[\"entry\", ...] (all when left out)"), k("rename", "{old: new}"), k("overwrite", "bool"), k("dry_run", "true: say what would be imported, write nothing")], true)
+        .ex(&[r#"{"lib_import": {"library": "Drive", "source_path": "vendor/bridge.json", "dry_run": true}}"#])
+        .notes(&["Exactly one of source_path, source_text, source_library.", "Needs a KiCad runtime whose IPC imports libraries; one that cannot answers so, with nothing written."]),
+];
+
 /// `describe` itself.
 pub const DESCRIBE: OpDoc = OpDoc::new("describe", "discover", On::Both, Mode::Offline, "What kicad_edit can do: every op, or one op's keys, values and examples. No KiCad, no document needed.", "true (every op), \"route\" (one op), \"add.zone\" (one item), or a topic: ops, add, kinds, selector, create, answer, capabilities, workflow")
     .ex(&[r#"{"describe": true}"#, r#"{"describe": "route"}"#, r#"{"describe": ["add.symbol", "kinds"]}"#])

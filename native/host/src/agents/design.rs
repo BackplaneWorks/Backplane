@@ -329,7 +329,13 @@ impl Agents {
             fn raw_commit_open(&self) -> bool { raw_commit_open(&crate::files::kicad::ipc::pro_of(self.path)) }
         }
         let path = a["path"].as_str().unwrap_or("");
-        if !crate::plat::fs::is_abs(path) { return fail("path must be the absolute path of the board (.kicad_pcb) or schematic (.kicad_sch) to edit") }
+        // what kicad_edit can do (kedit/describe.rs), asked on its own: no path, no lock, no KiCad; with a path, the ops of that kind of document
+        if kedit::describe::only_describes(&a["ops"]) && (a["create"].is_null() || a["create"] == json!(false)) {
+            let board = if path.ends_with(".kicad_pcb") { Some(true) } else if path.ends_with(".kicad_sch") { Some(false) } else { None };
+            let caps = crate::files::kicad::ipc::runtime(&self.hub).await.caps;
+            return kedit::describe::run_offline(a["ops"].as_array().map(Vec::as_slice).unwrap_or(&[]), board, Some(&caps), kedit::EXTRA);
+        }
+        if !crate::plat::fs::is_abs(path) { return fail("path must be the absolute path of the board (.kicad_pcb) or schematic (.kicad_sch) to edit. What kicad_edit can do needs no path: {ops: [{describe: true}]}") }
         let creating = !a["create"].is_null() && a["create"] != json!(false);
         // schematic capture (kicad/sch_tool.rs): pins, localsym, plan_check, audit, nets and render are answered without KiCad;
         // plan_apply becomes the ordinary ops that draw the plan, in this call's one commit
