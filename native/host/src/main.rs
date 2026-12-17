@@ -291,6 +291,7 @@ async fn run(a: Args) -> Result<()> {
     let _enterprise = enterprise::start(&hub); // Backplane Cloud / Enterprise sign-in, settings sync, /oauth/enterprise
     let agents = { let h = hub.clone(); guard::step("agents", guard::step_budget(), async move { agents::Agents::start(h).await }).await };
     let agents = match agents { Some(Ok(a)) => Some(a), Some(Err(e)) => { guard::degraded("agents", &format!("{e:#}")); None } None => None };
+    hub.register_rpc(std::sync::Arc::new(agents::blender::runtime::Rpc));
     if agents.is_none() { fab::start(&hub, None) }
     if let Some(ag) = &agents {
         restarting::register_agents(ag);

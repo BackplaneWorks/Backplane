@@ -650,6 +650,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let now = (now_ms() / 1000).to_string();
             rpc(hub, c, "setting.set", json!({"key": k, "value": now})).await.map(|_| json!({}))
         }
+        "blender.runtime" => crate::agents::blender::runtime::request(hub,p).await.map_err(|e|err(e.to_string())),
         "solidcraft.web.status" => {
             let home = hub.cfg.home.clone();
             Ok(tokio::task::spawn_blocking(move || crate::solidcraft::web::status_json(&home)).await.unwrap_or_else(|_| json!({"installed": false})))

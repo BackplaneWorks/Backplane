@@ -540,6 +540,7 @@ impl Mcp {
             if crate::files::kicad::ksim_tool::available(ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
         // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
         if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools).await }
+        tools.extend(super::blender::tools());
         // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on pure software projects, keep full hardware tools on CAD/greenfield/hardware-intent threads
         if tier.is_frontier() { super::harness_guide::compact_tools_for_frontier(&mut tools, kicad_active, has_alt, has_mech || hardware_active, alt_inst); }
         tools
@@ -551,7 +552,7 @@ impl Mcp {
         let id = o.get("id").cloned().unwrap_or(Value::Null); let p = o.get("params").cloned().unwrap_or(Value::Null);
         let Some(ag) = self.ag.upgrade() else { return o.get("id").map(|_| error(&id, -32000, "the hub's agents are not running: nothing was done")) }; // a request is answered, never left empty
         match sv(&o, "method") {
-            "initialize" => { let pv = if sv(&p, "protocolVersion").is_empty() { "2025-06-18" } else { sv(&p, "protocolVersion") }; Some(result(&id, json!({"protocolVersion":pv,"capabilities":{"tools":{}},"serverInfo":{"name":"backplane","version":ag.hub.cfg.version},"instructions":"Backplane hardware & workspace tools. Required for hardware/CAD tasks: KiCad PCB/schematic editing (kicad_edit, kicad_ipc, kicad_ipc_status, kicad_select), SolidCraft 3D parametric CAD (solidcraft_*), visual rendering & viewer (viewer_render, viewer_show), domain guides (harness_guide), plus threads, terminals, secrets, and browser preview."}))) }
+            "initialize" => { let pv = if sv(&p, "protocolVersion").is_empty() { "2025-06-18" } else { sv(&p, "protocolVersion") }; Some(result(&id, json!({"protocolVersion":pv,"capabilities":{"tools":{}},"serverInfo":{"name":"backplane","version":ag.hub.cfg.version},"instructions":"Backplane hardware & workspace tools. Required for hardware/CAD tasks: KiCad PCB/schematic editing (kicad_edit, kicad_ipc, kicad_ipc_status, kicad_select), SolidCraft 3D parametric CAD (solidcraft_*), Blender product shots (blender_*, read blender-render), visual rendering & viewer (viewer_render, viewer_show), domain guides (harness_guide), plus threads, terminals, secrets, and browser preview."}))) }
             "tools/list" => { let tools = self.list_tools(&ag, thread).await; Some(result(&id, json!({"tools":tools}))) }
             "tools/call" => self.call(&ag, thread, gen, &id, &p, sock).await,
             "ping" => Some(result(&id, json!({}))),
@@ -608,6 +609,7 @@ impl Mcp {
         if let Some(why) = ag.not_here(thread, name, &a).await { return Some(result(id, shaped(false, &json!({"error": why})))) }
         let (ok, body) = match name {
             super::harness_guide::TOOL_NAME => super::harness_guide::call(ag, thread, &a).await,
+            n if n.starts_with("blender_") => { let cwd = ag.world().await.cwd(thread); super::blender::call(&ag.hub.cfg.home, &cwd, name, &a).await },
             "machine_list" => ag.tool_machines(thread).await,
             "orchestrator_capabilities" => ag.tool_caps(thread).await,
             // the exact model ids and efforts per agent, so a loose name ("sol6.2medium") is never passed on as a model (settings/model_find.rs)
