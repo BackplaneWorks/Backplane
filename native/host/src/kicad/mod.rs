@@ -153,38 +153,59 @@ pub fn is_far_kicad_root(home: &std::path::Path, root: &str) -> bool {
 /// thread's worktree, or a synced remote KiCad mirror under `<home>/far-kicad/<link>/<project>`).
 /// The JS hub trusts the client's `root`; this does not (a token holder could otherwise have the
 /// hub read any file as a board). Versions (`git\t<gitdir>...`, `diff\n...`) must name only known folders too.
+fn is_under(p: &str, r: &str) -> bool {
+    let is_sep = |b: u8| b == b'/' || b == b'\\';
+    let r = r.trim_end_matches(['/', '\\']);
+    let p_trim = p.trim_end_matches(['/', '\\']);
+    if r.is_empty() || p_trim.len() < r.len() || p.split(['/', '\\']).any(|x| x == "..") || p.contains('\0') { return false }
+    let ci = cfg!(windows) || is_win_path(r);
+    let prefix_ok = r.bytes().enumerate().all(|(i, a)| {
+        let b = p_trim.as_bytes()[i];
+        a == b || (is_sep(a) && is_sep(b)) || (ci && a.eq_ignore_ascii_case(&b))
+    });
+    prefix_ok && (p_trim.len() == r.len() || is_sep(p_trim.as_bytes()[r.len()]))
+}
+fn is_any_abs(p: &str) -> bool {
+    let is_sep = |b: u8| b == b'/' || b == b'\\';
+    let b = p.as_bytes();
+    p.starts_with(['/', '\\']) || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && is_sep(b[2]))
+}
 pub async fn known_root(hub: &Arc<Hub>, root: &str, path: &str) -> bool {
-    let mut roots: Vec<String> = { let m = hub.model().await; m.projects.values().filter(|p| !p.removed).map(|p| p.root.clone()).chain(m.threads.values().filter(|t| !t.worktree.is_empty()).map(|t| t.worktree.clone())).collect() };
-    if let Some(mirror) = far_kicad_mirror_root(&hub.cfg.home, root) {
-        roots.push(mirror);
-    }
+    if root.is_empty() { return false }
+    let mirror = far_kicad_mirror_root(&hub.cfg.home, root);
+    let (root_ok, path_ok) = {
+        let m = hub.model().await;
+        let known = |p: &str| {
+            mirror.as_deref().is_some_and(|r| is_under(p, r))
+                || m.projects.values().any(|proj| !proj.removed && is_under(p, &proj.root))
+                || m.threads.values().any(|t| !t.worktree.is_empty() && is_under(p, &t.worktree))
+        };
+        if !known(root) {
+            (false, false)
+        } else if path.is_empty() {
+            (true, true)
+        } else {
+            let parts: Vec<&str> = path.split(|c| c == '\t' || c == '\n').collect();
+            let ok = if parts.len() == 1 {
+                known(path)
+            } else {
+                parts.iter().filter(|p| is_any_abs(p)).all(|p| known(p)) && parts.iter().any(|p| is_any_abs(p))
+            };
+            (true, ok)
+        }
+    };
+    if !root_ok { return false }
     // (a design file in no project the person opened by a link is drawn from the thread on show: present/filelink.rs `allow`)
-    allowed(&roots, root, path) || (allowed(&roots, root, "") && crate::present::filelink::allowed(path))
+    path_ok || crate::present::filelink::allowed(path)
 }
 pub fn allowed(roots: &[String], root: &str, path: &str) -> bool {
-    let is_sep = |b: u8| b == b'/' || b == b'\\';
-    let any_abs = |p: &str| {
-        let b = p.as_bytes();
-        p.starts_with(['/', '\\']) || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && is_sep(b[2]))
-    };
-    let under = |p: &str, r: &str| {
-        let r = r.trim_end_matches(['/', '\\']);
-        let p_trim = p.trim_end_matches(['/', '\\']);
-        if r.is_empty() || p_trim.len() < r.len() || p.split(['/', '\\']).any(|x| x == "..") || p.contains('\0') { return false }
-        let ci = cfg!(windows) || is_win_path(r);
-        let prefix_ok = r.bytes().enumerate().all(|(i, a)| {
-            let b = p_trim.as_bytes()[i];
-            a == b || (is_sep(a) && is_sep(b)) || (ci && a.eq_ignore_ascii_case(&b))
-        });
-        prefix_ok && (p_trim.len() == r.len() || is_sep(p_trim.as_bytes()[r.len()]))
-    };
-    let known = |p: &str| roots.iter().any(|r| under(p, r));
+    let known = |p: &str| roots.iter().any(|r| is_under(p, r));
     if !known(root) || root.is_empty() { return false }
     if path.is_empty() { return true }
     // every absolute path a version names (git dir, files) must be known; the commit is an opaque word
     let parts: Vec<&str> = path.split(|c| c == '\t' || c == '\n').collect();
     if parts.len() == 1 { return known(path) }
-    parts.iter().filter(|p| any_abs(p)).all(|p| known(p)) && parts.iter().any(|p| any_abs(p))
+    parts.iter().filter(|p| is_any_abs(p)).all(|p| known(p)) && parts.iter().any(|p| is_any_abs(p))
 }
 
 #[cfg(test)]

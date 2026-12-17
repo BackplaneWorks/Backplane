@@ -23,6 +23,18 @@ pub trait Mailroom: Send + Sync {
     fn reach<'a>(&'a self, from: &'a str, to: &'a str) -> Fut<'a, Option<bool>>;
     /// Mcp.run.visible: a mail run is listed only to its own bot's live runs
     fn hidden<'a>(&'a self, caller: &'a str, thread: &'a str) -> Fut<'a, bool>;
+    /// Batched `hidden` check: filters `threads` in place (retaining visible ones) under a single lock acquisition.
+    fn filter_visible<'a>(&'a self, caller: &'a str, threads: Vec<String>) -> Fut<'a, Vec<String>> {
+        Box::pin(async move {
+            let mut out = Vec::with_capacity(threads.len());
+            for id in threads {
+                if !self.hidden(caller, &id).await {
+                    out.push(id);
+                }
+            }
+            out
+        })
+    }
     /// the thread a launch from `thread` is made as (a back office launches as its owner)
     fn launcher<'a>(&'a self, thread: &'a str) -> Fut<'a, String>;
     /// Run.queue.hold: the person or an agent stopped `thread`

@@ -227,8 +227,7 @@ pub fn live_info(snapshot: &Value) -> String {
 pub async fn found(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: &Value) { found_seen(hub, agents, snapshot, &mut Seen::new()).await }
 pub async fn found_seen(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: &Value, seen: &mut Seen) {
     let at = now_ms() / 1000;
-    let mut settings = std::collections::HashMap::new();
-    for k in ["accounts.inventory", "account.default.claude", "account.default.codex", "allowance.claude", "allowance.codex"] { settings.insert(k.to_string(), hub.setting(k).await.unwrap_or_default()); }
+    let settings = hub.settings_batch(&[], &["accounts.inventory", "account.default.claude", "account.default.codex", "allowance.claude", "allowance.codex"]).await;
     let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
     let mut evs = changes(&get, snapshot, at);
     evs.extend(allowances(&get, snapshot, at, at));
@@ -244,10 +243,21 @@ pub async fn found_seen(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: 
     static CUTTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one_cut = CUTTING.lock().await;
     let running: Vec<(String, String)> = { let m = hub.model().await; m.threads.iter().filter(|(_, t)| !t.deleted && t.turn == "running").map(|(id, t)| (id.clone(), t.provider.clone())).collect() };
+    let run_settings = if running.is_empty() {
+        std::collections::BTreeMap::new()
+    } else {
+        let mut keys: Vec<String> = Vec::with_capacity(running.len() * 2);
+        for (id, provider) in &running {
+            keys.push(accounts::binding_key(id, provider));
+            keys.push(fallback_key(id));
+        }
+        let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        hub.settings_batch(&[], &key_refs).await
+    };
     for (id, provider) in running {
-        let raw = hub.setting(&accounts::binding_key(&id, &provider)).await.unwrap_or_default();
+        let raw = run_settings.get(&accounts::binding_key(&id, &provider)).cloned().unwrap_or_default();
         if !retired(&raw, &inventory) { continue }
-        if !hub.setting(&fallback_key(&id)).await.unwrap_or_default().is_empty() { continue } // it runs on another login already: its own account's change is not its business now
+        if !run_settings.get(&fallback_key(&id)).map_or("", String::as_str).is_empty() { continue } // it runs on another login already: its own account's change is not its business now
         // only a turn whose process runs on the retired account is cut. A turn that is still choosing its login (it shows running from the moment the message is taken, before
         // its spawn has tried the account) goes through account_route, which takes another account or says why it cannot start: cutting it here interrupted a turn that
         // was about to start on Personal right after Work was signed out (restart_e2e, under load).

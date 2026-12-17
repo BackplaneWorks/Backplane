@@ -174,16 +174,26 @@ impl Bots {
                     }
                 }
             } else {
+                let mut exact_keys: Vec<String> = Vec::with_capacity(need_local_state.len() * 5);
+                for t in &need_local_state {
+                    exact_keys.push(format!("auth.wait.{t}"));
+                    exact_keys.push(format!("provider.resume.{t}"));
+                    exact_keys.push(format!("bg.{t}"));
+                    exact_keys.push(format!("watch.{t}"));
+                    exact_keys.push(format!("order.wait.{t}"));
+                }
+                let exact_refs: Vec<&str> = exact_keys.iter().map(String::as_str).collect();
+                let batch = self.hub.settings_batch(&[], &exact_refs).await;
                 for t in need_local_state {
-                    let has_val = |v: Option<String>| v.is_some_and(|s| !s.is_empty());
-                    let bg_active = |v: Option<String>| v.map_or(false, |s| crate::agents::bg::lines(&s).iter().any(|l| !crate::agents::bg::ended(l)));
-                    let st = if input.open_ask_threads.contains(&t) || has_val(self.hub.setting(&format!("auth.wait.{t}")).await) {
+                    let has_val = |k: &str| batch.get(k).is_some_and(|s| !s.is_empty());
+                    let bg_active = |k: &str| batch.get(k).is_some_and(|s| crate::agents::bg::lines(s).iter().any(|l| !crate::agents::bg::ended(l)));
+                    let st = if input.open_ask_threads.contains(&t) || has_val(&format!("auth.wait.{t}")) {
                         "needs"
-                    } else if has_val(self.hub.setting(&format!("provider.resume.{t}")).await) {
+                    } else if has_val(&format!("provider.resume.{t}")) {
                         "limit"
-                    } else if bg_active(self.hub.setting(&format!("bg.{t}")).await)
-                        || bg_active(self.hub.setting(&format!("watch.{t}")).await)
-                        || has_val(self.hub.setting(&format!("order.wait.{t}")).await)
+                    } else if bg_active(&format!("bg.{t}"))
+                        || bg_active(&format!("watch.{t}"))
+                        || has_val(&format!("order.wait.{t}"))
                     {
                         "monitoring"
                     } else {

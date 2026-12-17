@@ -266,13 +266,26 @@ impl Agents {
     }
     pub async fn local_projects(&self) -> Value {
         let here = self.hub.mirrors().here(); // (`key`: the project's one name across machines, present/merged.rs; thread_launch takes it)
-        let w = self.world().await;
+        let projs: Vec<(String, String, String, String)> = {
+            let w = self.world().await;
+            w.projects.iter()
+                .filter(|(_, p)| !p.1)
+                .map(|(id, p)| (
+                    id.clone(),
+                    p.0.clone(),
+                    w.roots.get(id).cloned().unwrap_or_default(),
+                    w.st.get(&format!("project.link.{id}")).map(|s| s.into_owned()).unwrap_or_default(),
+                ))
+                .collect()
+        };
         // (the keys the sidebar and the registry rows give them: origin and folder in the repository, a machine's clones apart; a linked
         // machine reads the folder back from the key, `Mirrors::set_origins_keyed`)
         let keys = crate::statehost::policies().and_then(|p| p.with_state(|st| crate::present::merged::local_keys_here(st, &here))).unwrap_or_default();
-        let mut v: Vec<_> = w.projects.iter().filter(|(_, p)| !p.1).map(|(id, p)| { let folder = w.roots.get(id).cloned().unwrap_or_default(); let origin = crate::mirror::origin_of_root(&folder);
-            let key = keys.get(id).cloned().unwrap_or_else(|| crate::present::merged::key_of(&crate::present::merged::ident(&origin, &crate::mirror::repo_rel_of_root(&folder)), w.st.get(&format!("project.link.{id}")).as_deref().unwrap_or(""), "", &here, id));
-            json!({"id":id,"name":p.0,"folder":folder,"origin":origin,"key":key}) }).collect();
+        let mut v: Vec<_> = projs.into_iter().map(|(id, name, folder, link)| {
+            let origin = crate::mirror::origin_of_root(&folder);
+            let key = keys.get(&id).cloned().unwrap_or_else(|| crate::present::merged::key_of(&crate::present::merged::ident(&origin, &crate::mirror::repo_rel_of_root(&folder)), &link, "", &here, &id));
+            json!({"id":id,"name":name,"folder":folder,"origin":origin,"key":key})
+        }).collect();
         v.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         Value::Array(v)
     }
@@ -280,13 +293,23 @@ impl Agents {
     async fn list_for_far(&self, a: &Value) -> (bool, Value) {
         let want = { let p = sv(a, "project").trim(); if p.is_empty() { None } else { let w = self.world().await; match w.project_find(p) { Some(id) => Some(id), None => return fail(&format!("no project {p} on this machine (machine_list shows them)")) } } };
         let room = self.mailroom();
-        let mut ids: Vec<String> = { let m = self.hub.model().await; m.threads.iter().filter(|(k, t)| !t.deleted && !crate::state::is_mail_run_id(k) && !t.project.is_empty() && want.as_ref().map_or(true, |p| &t.project == p)).map(|(k, _)| k.clone()).collect() };
-        ids.sort();
-        let mut out = vec![];
-        for id in ids {
-            if let Some(m) = &room { if m.hidden("", &id).await { continue } }
-            if let Some(j) = self.thread_json(&id).await { out.push(j) }
+        let mut rows: Vec<super::tools::ListRow> = {
+            let m = self.hub.model().await;
+            m.threads.iter()
+                .filter(|(k, t)| !t.deleted && !crate::state::is_mail_run_id(k) && !t.project.is_empty() && want.as_ref().map_or(true, |p| &t.project == p))
+                .map(|(k, t)| super::tools::ListRow::from_meta(k, t))
+                .collect()
+        };
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        if let Some(m) = &room {
+            let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+            let visible = m.filter_visible("", ids).await;
+            let mut vi = 0usize;
+            rows.retain(|r| {
+                if vi < visible.len() && visible[vi] == r.id { vi += 1; true } else { false }
+            });
         }
+        let out = self.threads_json(rows).await;
         (true, json!({"threads":out}))
     }
 

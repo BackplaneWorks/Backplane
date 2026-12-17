@@ -9,6 +9,31 @@ fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 pub fn wait_clamp(ms: u64) -> u64 { if ms < 1000 { 1 } else if ms > 600000 { 600 } else { ms / 1000 } }
 const NOT_HERE: &str = "that thread is not in this project";
 
+pub(super) struct ListRow {
+    pub id: String,
+    pub project: String,
+    pub title: String,
+    pub provider: String,
+    pub model: String,
+    pub turn: String,
+    pub activity: u64,
+    pub pending: u64,
+}
+impl ListRow {
+    pub(super) fn from_meta(id: &str, t: &crate::model::ThreadMeta) -> Self {
+        Self {
+            id: id.to_string(),
+            project: t.project.clone(),
+            title: t.title.clone(),
+            provider: t.provider.clone(),
+            model: t.model.clone(),
+            turn: t.turn.clone(),
+            activity: t.activity,
+            pending: t.pending,
+        }
+    }
+}
+
 impl Agents {
     pub fn seq_n(&self) -> u64 { self.seq() }
     pub fn gen_of(&self, thread: &str) -> Option<String> { self.gens.lock().unwrap().get(thread).cloned() }
@@ -33,6 +58,90 @@ impl Agents {
         Some(json!({"id":id,"project":t.project,"title":t.title,"provider":t.provider,"model":model,"turn":t.turn,"activity":t.activity,"parent":parent,"phase":phase,"waiting":busy,"work":titles}))
     }
 
+    /// Batched `thread_json` for `tool_list` and `list_for_far`: takes ONE `agents.world` lock,
+    /// precomputes per-thread ask flags in a single pass, reads only `bg.`/`watch.`/`thread.parent.`
+    /// prefix entries (no full `DiskMap` or `ThreadMeta` clones), drops `agents.world`, and builds JSON off-lock.
+    pub(super) async fn threads_json(&self, mut rows: Vec<ListRow>) -> Vec<Value> {
+        if rows.is_empty() { return vec![] }
+        let mut extras: Vec<(String, &'static str, usize, Vec<String>)> = Vec::with_capacity(rows.len());
+        {
+            let w = self.world().await;
+            let mut asks_flags: std::collections::HashMap<&str, (bool, bool)> = std::collections::HashMap::new();
+            for a in w.asks.values() {
+                let e = asks_flags.entry(a.thread.as_str()).or_insert((false, false));
+                if a.kind == "approval" { e.0 = true; }
+                else if matches!(a.kind.as_str(), "input" | "plan" | "browser") { e.1 = true; }
+            }
+            let bg_map: std::collections::HashMap<String, String> = w.st.entries_with_prefix("bg.")
+                .into_iter().filter_map(|(k, v)| k.strip_prefix("bg.").map(|t| (t.to_string(), v))).collect();
+            let watch_map: std::collections::HashMap<String, String> = w.st.entries_with_prefix("watch.")
+                .into_iter().filter_map(|(k, v)| k.strip_prefix("watch.").map(|t| (t.to_string(), v))).collect();
+            let parent_ov: std::collections::HashMap<String, String> = w.st.entries_with_prefix("thread.parent.")
+                .into_iter().filter_map(|(k, v)| k.strip_prefix("thread.parent.").map(|t| (t.to_string(), v))).collect();
+
+            for r in &mut rows {
+                let wt = w.threads.get(&r.id);
+                if let Some(x) = wt {
+                    if x.model != r.model {
+                        r.model = x.model.clone();
+                    }
+                }
+                let self_live = wt.is_some_and(|x| !x.deleted);
+                let p_ref = if parent_ov.is_empty() {
+                    w.parents.get(&r.id).map(String::as_str).unwrap_or("")
+                } else {
+                    parent_ov.get(&r.id).or_else(|| w.parents.get(&r.id)).map(String::as_str).unwrap_or("")
+                };
+                let parent = if !p_ref.is_empty() && p_ref != r.id && self_live
+                    && w.threads.get(p_ref).is_some_and(|x| !x.deleted && x.project == r.project)
+                {
+                    p_ref.to_string()
+                } else {
+                    String::new()
+                };
+                let (busy, titles) = if bg_map.is_empty() && watch_map.is_empty() {
+                    (0, Vec::new())
+                } else {
+                    match (bg_map.get(&r.id), watch_map.get(&r.id)) {
+                        (None, None) => (0, Vec::new()),
+                        (bg, watch) => {
+                            let work_rows: Vec<String> = super::bg::lines(bg.map(String::as_str).unwrap_or(""))
+                                .into_iter()
+                                .chain(super::bg::lines(watch.map(String::as_str).unwrap_or("")))
+                                .collect();
+                            let b = work_rows.len();
+                            let ti = work_rows.iter().map(|l| super::bg::work_title(l)).collect();
+                            (b, ti)
+                        }
+                    }
+                };
+                let (has_approval, has_input) = if asks_flags.is_empty() {
+                    (false, false)
+                } else {
+                    asks_flags.get(r.id.as_str()).copied().unwrap_or((false, false))
+                };
+                let phase = if r.pending > 0 || has_approval { "approval" }
+                    else if has_input { "input" }
+                    else {
+                        match r.turn.as_str() {
+                            "running" => "working",
+                            "failed" => "failed",
+                            _ if busy > 0 => "monitoring",
+                            "completed" => "complete",
+                            "interrupted" => "stopped",
+                            _ => "idle",
+                        }
+                    };
+                extras.push((parent, phase, busy, titles));
+            }
+        }
+        let mut out = Vec::with_capacity(rows.len());
+        for (r, (parent, phase, busy, titles)) in rows.into_iter().zip(extras) {
+            out.push(json!({"id":r.id,"project":r.project,"title":r.title,"provider":r.provider,"model":r.model,"turn":r.turn,"activity":r.activity,"parent":parent,"phase":phase,"waiting":busy,"work":titles}));
+        }
+        out
+    }
+
     pub async fn tool_caps(&self, thread: &str) -> (bool, Value) {
         let me = self.thread_json(thread).await.map(|mut v| { v.as_object_mut().map(|o| { o.remove("parent"); o.remove("phase"); o.remove("waiting"); o.remove("work"); }); v }).unwrap_or(Value::Null);
         (true, json!({"providers":self.host.models,"maxDepth":3,"thread":me,"depth":0}))
@@ -40,12 +149,25 @@ impl Agents {
     pub async fn tool_list(&self, thread: &str) -> (bool, Value) {
         let project = { let w = self.world().await; match w.threads.get(thread) { Some(t) => t.project.clone(), None => return fail(NOT_HERE) } };
         let room = self.mailroom(); let bot = match &room { Some(m) => m.reach(thread, thread).await == Some(true), None => false }; // Mcp.scope "*": a bot sees every project's threads
-        let mut ids: Vec<String> = { let m = self.hub.model().await; m.threads.iter().filter(|(_, t)| (if bot { !t.project.is_empty() } else { t.project == project }) && !t.deleted).map(|(k, _)| k.clone()).collect() };
-        ids.sort(); let mut out = vec![];
-        for id in ids {
-            if let Some(m) = &room { if m.hidden(thread, &id).await { continue } } else if crate::state::is_mail_run_id(&id) { continue } // Mcp.run.threads
-            if let Some(j) = self.thread_json(&id).await { out.push(j) }
+        let mut rows: Vec<ListRow> = {
+            let m = self.hub.model().await;
+            m.threads.iter()
+                .filter(|(_, t)| (if bot { !t.project.is_empty() } else { t.project == project }) && !t.deleted)
+                .map(|(k, t)| ListRow::from_meta(k, t))
+                .collect()
+        };
+        rows.sort_by(|a, b| a.id.cmp(&b.id));
+        if let Some(m) = &room {
+            let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+            let visible = m.filter_visible(thread, ids).await;
+            let mut vi = 0usize;
+            rows.retain(|r| {
+                if vi < visible.len() && visible[vi] == r.id { vi += 1; true } else { false }
+            });
+        } else {
+            rows.retain(|r| !crate::state::is_mail_run_id(&r.id));
         }
+        let out = self.threads_json(rows).await;
         (true, json!({"threads":out}))
     }
     pub async fn tool_read(&self, thread: &str, a: &Value) -> (bool, Value) {
@@ -364,4 +486,81 @@ impl Agents {
 /// (pinned, has a place a drag gave it on the Pinned shelf), from the policies' fold; (false, false) before it is up
 fn pin_state(id: &str) -> (bool, bool) {
     crate::statehost::policies().and_then(|p| p.with_state(|st| (st.threads.get(id).map_or(false, |t| t.pinned), st.order_keys.get(id).map_or(false, |k| !k.0.is_empty())))).unwrap_or((false, false))
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use crate::hub::{Cfg, Hub};
+    use crate::presenter::Canned;
+
+    #[tokio::test]
+    async fn tool_list_3000_threads_parity_and_bench() {
+        let dir = crate::plat::tmp::dir("agents-tool-list-3k");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.17.1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let ag = Agents::start(hub.clone()).await.unwrap();
+
+        let mut evs = Vec::with_capacity(3_050);
+        evs.push(json!({"$":"ProjectCreated","id":"p1","title":"P1","root":dir.to_string_lossy(),"at":1}));
+        for i in 0..3_000u64 {
+            let id = format!("t-{i:04}");
+            evs.push(json!({"$":"ThreadCreated","id":id,"project":"p1","title":format!("Thread {i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"claude-sonnet","at":10 + i}));
+            if i == 10 {
+                evs.push(json!({"$":"TurnChanged","thread":id,"state":"running","at":4000}));
+            } else if i == 20 {
+                evs.push(json!({"$":"ThreadParentSet","id":id,"parent":"t-0010","at":4001}));
+                evs.push(json!({"$":"WorkSet","kind":"bg","thread":id,"rows":"b1\trunning\tc1\tCompile\tshell","at":4002}));
+            } else if i == 30 {
+                evs.push(json!({"$":"AskOpened","id":"ask-1","thread":id,"kind":"approval","tool":"bash","detail":"ls","options":"","at":4003}));
+            } else if i == 40 {
+                evs.push(json!({"$":"ModesSet","id":id,"runtime":"full-access","interaction":"default","model":"claude-opus","at":4004}));
+            }
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        // Warm agents.world sync before measuring both paths
+        let _ = ag.world().await;
+
+        // 1. Baseline: old per-thread `thread_json` loop
+        let t_old = std::time::Instant::now();
+        let mut ids: Vec<String> = {
+            let m = hub.model().await;
+            m.threads.iter().filter(|(_, t)| t.project == "p1" && !t.deleted).map(|(k, _)| k.clone()).collect()
+        };
+        ids.sort();
+        let mut old_out = Vec::with_capacity(ids.len());
+        for id in &ids {
+            if let Some(j) = ag.thread_json(id).await {
+                old_out.push(j);
+            }
+        }
+        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
+
+        // 2. New: batched `tool_list`
+        let t_new = std::time::Instant::now();
+        let (ok, new_val) = ag.tool_list("t-0000").await;
+        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
+        assert!(ok);
+        let new_out = new_val["threads"].as_array().unwrap();
+        assert_eq!(new_out.len(), 3_000);
+        assert_eq!(new_out.as_slice(), old_out.as_slice(), "batched tool_list must match thread_json exactly");
+
+        // Spot-check special rows
+        let row20 = new_out.iter().find(|r| r["id"] == "t-0020").unwrap();
+        assert_eq!(row20["parent"], "t-0010");
+        assert_eq!(row20["phase"], "monitoring");
+        assert_eq!(row20["waiting"], 1);
+        let row30 = new_out.iter().find(|r| r["id"] == "t-0030").unwrap();
+        assert_eq!(row30["phase"], "approval");
+        let row40 = new_out.iter().find(|r| r["id"] == "t-0040").unwrap();
+        assert_eq!(row40["model"], "claude-opus");
+
+        eprintln!(
+            "PERF_TOOL_LIST_3K (3,000 threads): old_loop={old_ms:.2}ms | new_batched={new_ms:.2}ms ({:.1}x)",
+            old_ms / new_ms.max(0.001)
+        );
+    }
 }
