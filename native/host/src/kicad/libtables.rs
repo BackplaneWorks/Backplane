@@ -24,6 +24,503 @@ use std::path::{Path, PathBuf};
 /// The tables merged, with the s-expression head each must have.
 pub const TABLES: &[(&str, &str)] = &[("fp-lib-table", "fp_lib_table"), ("sym-lib-table", "sym_lib_table")];
 
+/// Which library table kind (`sym-lib-table` vs `fp-lib-table`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TableKind {
+    Symbol,
+    Footprint,
+}
+
+impl TableKind {
+    pub fn filename(self) -> &'static str {
+        match self {
+            TableKind::Symbol => "sym-lib-table",
+            TableKind::Footprint => "fp-lib-table",
+        }
+    }
+    pub fn head(self) -> &'static str {
+        match self {
+            TableKind::Symbol => "sym_lib_table",
+            TableKind::Footprint => "fp_lib_table",
+        }
+    }
+    pub fn proto_type(self) -> &'static str {
+        match self {
+            TableKind::Symbol => "LT_SYMBOL",
+            TableKind::Footprint => "LT_FOOTPRINT",
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TableKind::Symbol => "symbol",
+            TableKind::Footprint => "footprint",
+        }
+    }
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "symbol" | "sym" | "symbols" | "lt_symbol" | "sym-lib-table" => Ok(TableKind::Symbol),
+            "footprint" | "fp" | "footprints" | "lt_footprint" | "fp-lib-table" => Ok(TableKind::Footprint),
+            other => Err(format!(
+                "invalid lib_table kind `{other}`; expected \"symbol\" or \"footprint\""
+            )),
+        }
+    }
+    /// Infer table kind from a library URI/path extension when omitted.
+    pub fn infer_from_uri(uri: &str) -> Option<Self> {
+        let lower = uri.trim().to_ascii_lowercase();
+        if lower.ends_with(".kicad_sym")
+            || lower.ends_with(".kicad_symdir")
+            || lower.ends_with(".lib")
+            || lower.ends_with(".esym")
+            || lower.ends_with(".schlib")
+            || lower.ends_with("sym-lib-table")
+        {
+            Some(TableKind::Symbol)
+        } else if lower.ends_with(".pretty")
+            || lower.ends_with(".pretty/")
+            || lower.ends_with(".mod")
+            || lower.ends_with(".efoo")
+            || lower.ends_with(".pcblib")
+            || lower.ends_with("fp-lib-table")
+        {
+            Some(TableKind::Footprint)
+        } else {
+            None
+        }
+    }
+}
+
+/// Which library table scope (`project` vs `global`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TableScope {
+    Project,
+    Global,
+}
+
+impl TableScope {
+    pub fn proto_scope(self) -> &'static str {
+        match self {
+            TableScope::Project => "LTS_PROJECT",
+            TableScope::Global => "LTS_GLOBAL",
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TableScope::Project => "project",
+            TableScope::Global => "global",
+        }
+    }
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "project" | "lts_project" => Ok(TableScope::Project),
+            "global" | "lts_global" => Ok(TableScope::Global),
+            "both" | "lts_both" => Err(
+                "lib_table mutation scope cannot be \"both\" (KiCad rejects LTS_BOTH on writes); choose \"project\" or \"global\"".into()
+            ),
+            other => Err(format!(
+                "invalid lib_table scope `{other}`; expected \"project\" or \"global\""
+            )),
+        }
+    }
+}
+
+/// Canonical KiCad plugin types for symbol library tables.
+pub const SYM_PLUGIN_TYPES: &[&str] = &[
+    "KiCad",
+    "Legacy",
+    "EasyEDA / JLCEDA Std",
+    "EasyEDA / JLCEDA Pro",
+    "Altium Designer",
+    "Eagle",
+    "CadStar",
+    "Table",
+    "Database",
+    "HTTP",
+];
+
+/// Canonical KiCad plugin types for footprint library tables.
+pub const FP_PLUGIN_TYPES: &[&str] = &[
+    "KiCad",
+    "Legacy",
+    "EasyEDA / JLCEDA Std",
+    "EasyEDA / JLCEDA Pro",
+    "Altium Designer",
+    "Eagle",
+    "GEDA/PCB",
+    "Pcbnew",
+    "Table",
+    "GitLab",
+    "HTTP",
+];
+
+/// Normalize a user-supplied plugin type string (accepting common aliases like `easyeda`,
+/// `easyeda_std`, `jlceda`, `kicad`, `altium`, etc.) to KiCad's exact canonical plugin name.
+pub fn normalize_plugin_type(kind: TableKind, raw: &str) -> Result<&'static str, String> {
+    let valid = match kind {
+        TableKind::Symbol => SYM_PLUGIN_TYPES,
+        TableKind::Footprint => FP_PLUGIN_TYPES,
+    };
+    let trimmed = raw.trim();
+    if let Some(&exact) = valid.iter().find(|v| v.eq_ignore_ascii_case(trimmed)) {
+        return Ok(exact);
+    }
+    let canon = match trimmed.to_ascii_lowercase().as_str() {
+        "kicad" | "kicad_sym" | "pretty" => "KiCad",
+        "legacy" => "Legacy",
+        "easyeda" | "easyeda_std" | "easyeda-std" | "easyeda std" | "jlceda" | "jlceda_std"
+        | "jlceda-std" | "jlceda std" | "easyeda/jlceda std" | "easyeda (jlceda) std" => "EasyEDA / JLCEDA Std",
+        "easyeda_pro" | "easyeda-pro" | "easyeda pro" | "jlceda_pro" | "jlceda-pro"
+        | "jlceda pro" | "easyeda/jlceda pro" | "easyeda (jlceda) pro" => "EasyEDA / JLCEDA Pro",
+        "altium" | "altium_designer" | "altium-designer" => "Altium Designer",
+        "eagle" => "Eagle",
+        "cadstar" => "CadStar",
+        "geda" | "geda/pcb" => "GEDA/PCB",
+        "pcbnew" => "Pcbnew",
+        "table" | "nested" => "Table",
+        "database" | "db" => "Database",
+        "gitlab" => "GitLab",
+        "http" | "httplib" => "HTTP",
+        _ => {
+            return Err(format!(
+                "invalid {} library plugin type `{trimmed}`; valid types: {}",
+                kind.as_str(),
+                valid.join(", ")
+            ));
+        }
+    };
+    if valid.contains(&canon) {
+        Ok(canon)
+    } else {
+        Err(format!(
+            "plugin type `{canon}` is not valid for {} libraries; valid types: {}",
+            kind.as_str(),
+            valid.join(", ")
+        ))
+    }
+}
+
+/// Infer KiCad's canonical library plugin type from the library URI extension.
+pub fn infer_plugin_type(kind: TableKind, uri: &str) -> &'static str {
+    let lower = uri.trim().trim_end_matches(['/', '\\']).to_ascii_lowercase();
+    if lower.ends_with(".json") {
+        "EasyEDA / JLCEDA Std"
+    } else if lower.ends_with(".esym") || lower.ends_with(".efoo") || lower.ends_with(".epro") {
+        "EasyEDA / JLCEDA Pro"
+    } else if lower.ends_with(".lib") || lower.ends_with(".mod") {
+        "Legacy"
+    } else if lower.ends_with(".lbr") {
+        "Eagle"
+    } else if lower.ends_with(".schlib") || lower.ends_with(".pcblib") || lower.ends_with(".intlib") {
+        "Altium Designer"
+    } else if lower.ends_with("sym-lib-table") || lower.ends_with("fp-lib-table") {
+        "Table"
+    } else if lower.ends_with(".kicad_dbl") && kind == TableKind::Symbol {
+        "Database"
+    } else if lower.ends_with(".kicad_httplib") {
+        "HTTP"
+    } else {
+        "KiCad"
+    }
+}
+
+/// One structured row of a `sym-lib-table` or `fp-lib-table`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableRow {
+    pub name: String,
+    pub plugin_type: String,
+    pub uri: String,
+    pub options: String,
+    pub descr: String,
+    pub disabled: bool,
+    pub hidden: bool,
+}
+
+impl TableRow {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "type": self.plugin_type,
+            "uri": self.uri,
+            "options": self.options,
+            "descr": self.descr,
+            "disabled": self.disabled,
+            "hidden": self.hidden,
+        })
+    }
+}
+
+fn sexpr_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Format one `(lib ...)` row in KiCad's canonical S-expression syntax.
+pub fn format_row(row: &TableRow) -> String {
+    let mut s = format!(
+        "(lib (name \"{}\")(type \"{}\")(uri \"{}\")(options \"{}\")(descr \"{}\")",
+        sexpr_escape(&row.name),
+        sexpr_escape(&row.plugin_type),
+        sexpr_escape(&row.uri),
+        sexpr_escape(&row.options),
+        sexpr_escape(&row.descr),
+    );
+    if row.disabled {
+        s.push_str("(disabled)");
+    }
+    if row.hidden {
+        s.push_str("(hidden)");
+    }
+    s.push(')');
+    s
+}
+
+/// Minimal valid empty KiCad library table file for `head` (`"sym_lib_table"` or `"fp_lib_table"`).
+pub fn empty_table(head: &str) -> String {
+    format!("({head}\n  (version 7)\n)\n")
+}
+
+/// Parse all `(lib ...)` rows of a table file into structured `TableRow`s.
+pub fn parse_rows(text: &str, head: &str) -> Option<Vec<TableRow>> {
+    let b = text.as_bytes();
+    let first = b.iter().position(|c| *c == b'(')?;
+    if !text[first + 1..].trim_start().starts_with(head) {
+        return None;
+    }
+    let forms = sexpr::forms(b)?;
+    Some(
+        forms
+            .into_iter()
+            .filter_map(|f| {
+                let x = sexpr::parse(f);
+                if x.name() != "lib" {
+                    return None;
+                }
+                let name = x.attr("name").to_string();
+                if name.is_empty() {
+                    return None;
+                }
+                let disabled = !matches!(x.get("disabled"), sexpr::Sx::End);
+                let hidden = !matches!(x.get("hidden"), sexpr::Sx::End);
+                Some(TableRow {
+                    name,
+                    plugin_type: x.attr("type").to_string(),
+                    uri: x.attr("uri").to_string(),
+                    options: x.attr("options").to_string(),
+                    descr: x.attr("descr").to_string(),
+                    disabled,
+                    hidden,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Mutation mode for `upsert_row`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpsertMode {
+    AddOnly,
+    UpdateOnly,
+    Upsert,
+}
+
+fn find_lib_span(text: &str, head: &str, nickname: &str) -> Result<Option<(usize, usize)>, String> {
+    let b = text.as_bytes();
+    let Some(first) = b.iter().position(|c| *c == b'(') else {
+        return Err(format!("malformed {head}: missing opening parenthesis"));
+    };
+    if !text[first + 1..].trim_start().starts_with(head) {
+        return Err(format!("malformed table: expected `({head} ...)`"));
+    }
+    let Some(forms) = sexpr::forms(b) else {
+        return Err(format!("malformed {head}: unbalanced S-expression"));
+    };
+    for f in forms {
+        let x = sexpr::parse(f);
+        if x.name() == "lib" && x.attr("name") == nickname {
+            let start = f.as_ptr() as usize - b.as_ptr() as usize;
+            return Ok(Some((start, start + f.len())));
+        }
+    }
+    Ok(None)
+}
+
+/// Insert or update a single `(lib ...)` row in `text` (creating an empty table if `text` is `None`),
+/// preserving all other rows and formatting byte-for-byte. Returns `(updated_text, existed_before)`.
+pub fn upsert_row(
+    text: Option<&str>,
+    head: &str,
+    row: &TableRow,
+    mode: UpsertMode,
+) -> Result<(String, bool), String> {
+    if row.name.trim().is_empty() {
+        return Err("lib_table row `name` cannot be empty".into());
+    }
+    if row.uri.trim().is_empty() {
+        return Err("lib_table row `uri` cannot be empty".into());
+    }
+    let base = match text {
+        Some(t) if !t.trim().is_empty() => t.to_string(),
+        _ => empty_table(head),
+    };
+    let span = find_lib_span(&base, head, &row.name)?;
+    match (span, mode) {
+        (Some(_), UpsertMode::AddOnly) => Err(format!(
+            "library `{}` already exists in {head}; use action \"upsert\" or \"update\" to modify it",
+            row.name
+        )),
+        (None, UpsertMode::UpdateOnly) => {
+            let existing: Vec<String> = parse_rows(&base, head)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| r.name)
+                .collect();
+            let hint = if existing.is_empty() {
+                "table is currently empty".to_string()
+            } else {
+                format!("existing entries: {}", existing.join(", "))
+            };
+            Err(format!(
+                "library `{}` not found in {head} ({hint}); use action \"add\" or \"upsert\" to create it",
+                row.name
+            ))
+        }
+        (Some((start, end)), UpsertMode::UpdateOnly | UpsertMode::Upsert) => {
+            let mut out = String::with_capacity(base.len() + 64);
+            out.push_str(&base[..start]);
+            out.push_str(&format_row(row));
+            out.push_str(&base[end..]);
+            Ok((out, true))
+        }
+        (None, UpsertMode::AddOnly | UpsertMode::Upsert) => {
+            let entry = Entry { name: row.name.clone(), text: format_row(row) };
+            Ok((appended(&base, &[entry]), false))
+        }
+    }
+}
+
+/// Remove a `(lib (name "<nickname>") ...)` row from `text`, preserving all other lines.
+/// Returns `(updated_text, removed)`.
+pub fn remove_row(
+    text: &str,
+    head: &str,
+    nickname: &str,
+    optional: bool,
+) -> Result<(String, bool), String> {
+    let span = find_lib_span(text, head, nickname)?;
+    let Some((start, end)) = span else {
+        if optional {
+            return Ok((text.to_string(), false));
+        }
+        let existing: Vec<String> = parse_rows(text, head)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        let hint = if existing.is_empty() {
+            "table is currently empty".to_string()
+        } else {
+            format!("existing entries: {}", existing.join(", "))
+        };
+        return Err(format!("library `{nickname}` not found in {head} ({hint})"));
+    };
+    // Expand removal to swallow leading horizontal whitespace on the same line and the trailing newline.
+    let bytes = text.as_bytes();
+    let mut line_start = start;
+    while line_start > 0 && matches!(bytes[line_start - 1], b' ' | b'\t') {
+        line_start -= 1;
+    }
+    let mut line_end = end;
+    while line_end < bytes.len() && matches!(bytes[line_end], b' ' | b'\t') {
+        line_end += 1;
+    }
+    if line_end < bytes.len() && bytes[line_end] == b'\r' {
+        line_end += 1;
+    }
+    if line_end < bytes.len() && bytes[line_end] == b'\n' {
+        line_end += 1;
+    }
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..line_start]);
+    out.push_str(&text[line_end..]);
+    Ok((out, true))
+}
+
+/// Normalize a URI for a project-scoped library table entry:
+/// - Already `${...}` variable-prefixed URIs are kept as-is.
+/// - Relative paths (`vendor/Catalog.kicad_sym`, `./Drive.kicad_sym`) become `${KIPRJMOD}/...`.
+/// - Absolute paths inside `project_dir` become `${KIPRJMOD}/<rel>`.
+pub fn normalize_project_uri(uri: &str, project_dir: &Path) -> String {
+    let trimmed = uri.trim();
+    if trimmed.starts_with("${") || trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return trimmed.to_string();
+    }
+    let p = Path::new(trimmed);
+    if p.is_relative() {
+        let cleaned = trimmed.trim_start_matches("./").trim_start_matches(".\\");
+        let slash = cleaned.replace('\\', "/");
+        return format!("${{KIPRJMOD}}/{slash}");
+    }
+    if let Ok(rel) = p.strip_prefix(project_dir) {
+        let slash = rel.to_string_lossy().replace('\\', "/");
+        return format!("${{KIPRJMOD}}/{slash}");
+    }
+    trimmed.to_string()
+}
+
+/// Resolve `${KIPRJMOD}` (if present) or a relative URI against `project_dir` to a filesystem path.
+pub fn resolve_project_uri(uri: &str, project_dir: &Path) -> PathBuf {
+    let trimmed = uri.trim();
+    if let Some(rest) = trimmed.strip_prefix("${KIPRJMOD}/") {
+        return project_dir.join(rest);
+    }
+    if let Some(rest) = trimmed.strip_prefix("${KIPRJMOD}\\") {
+        return project_dir.join(rest);
+    }
+    let p = PathBuf::from(trimmed);
+    if p.is_relative() {
+        project_dir.join(p)
+    } else {
+        p
+    }
+}
+
+/// Scaffold an empty KiCad symbol library (`.kicad_sym`) or footprint library directory (`.pretty`)
+/// at `target` if it does not already exist. Returns `Ok(true)` if created, `Ok(false)` if it already existed.
+pub fn ensure_library_exists(kind: TableKind, target: &Path) -> Result<bool, String> {
+    match kind {
+        TableKind::Symbol => {
+            if target.exists() {
+                return Ok(false);
+            }
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("could not create directory {}: {e}", parent.display()))?;
+            }
+            let empty_sym = "(kicad_symbol_lib\n\t(version 20241209)\n\t(generator \"backplane\")\n\t(generator_version \"10.0\")\n)\n";
+            crate::ckpt::write_atomic(target, &[empty_sym.as_bytes()])
+                .map_err(|e| format!("could not create symbol library {}: {e}", target.display()))?;
+            Ok(true)
+        }
+        TableKind::Footprint => {
+            if target.exists() {
+                return Ok(false);
+            }
+            std::fs::create_dir_all(target)
+                .map_err(|e| format!("could not create footprint library {}: {e}", target.display()))?;
+            Ok(true)
+        }
+    }
+}
+
 /// One `(lib ...)` entry: its name and its text as the default table writes it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry { pub name: String, pub text: String }
@@ -230,5 +727,105 @@ mod tests {
         // no table of their own yet: the launcher makes it at first launch, not the hub
         std::fs::remove_file(cfg.join("10.99/fp-lib-table")).unwrap();
         assert!(sync(&root, "10.99.0-bp.13", &cfg, &home).is_empty()); assert!(!cfg.join("10.99/fp-lib-table").exists());
+    }
+
+    #[test]
+    fn plugin_type_normalization_and_inference() {
+        assert_eq!(normalize_plugin_type(TableKind::Footprint, "easyeda").unwrap(), "EasyEDA / JLCEDA Std");
+        assert_eq!(normalize_plugin_type(TableKind::Footprint, "JLCEDA_STD").unwrap(), "EasyEDA / JLCEDA Std");
+        assert_eq!(normalize_plugin_type(TableKind::Footprint, "easyeda_pro").unwrap(), "EasyEDA / JLCEDA Pro");
+        assert_eq!(normalize_plugin_type(TableKind::Symbol, "kicad").unwrap(), "KiCad");
+        assert_eq!(normalize_plugin_type(TableKind::Symbol, "altium").unwrap(), "Altium Designer");
+        let err = normalize_plugin_type(TableKind::Footprint, "BogusPlugin").unwrap_err();
+        assert!(err.contains("EasyEDA / JLCEDA Std") && err.contains("KiCad"), "{err}");
+        // Database is symbol-only
+        assert!(normalize_plugin_type(TableKind::Symbol, "db").is_ok());
+        assert!(normalize_plugin_type(TableKind::Footprint, "db").is_err());
+
+        assert_eq!(infer_plugin_type(TableKind::Footprint, "${KIPRJMOD}/vendor/bridge.json"), "EasyEDA / JLCEDA Std");
+        assert_eq!(infer_plugin_type(TableKind::Footprint, "${KIPRJMOD}/MyLib.pretty"), "KiCad");
+        assert_eq!(infer_plugin_type(TableKind::Symbol, "${KIPRJMOD}/Drive.kicad_sym"), "KiCad");
+        assert_eq!(infer_plugin_type(TableKind::Symbol, "vendor/part.esym"), "EasyEDA / JLCEDA Pro");
+        assert_eq!(infer_plugin_type(TableKind::Footprint, "vendor/part.PcbLib"), "Altium Designer");
+    }
+
+    #[test]
+    fn upsert_and_remove_rows_preserve_existing_entries() {
+        let r1 = TableRow {
+            name: "JMicron".into(),
+            plugin_type: "EasyEDA / JLCEDA Std".into(),
+            uri: "${KIPRJMOD}/vendor/bridge.json".into(),
+            options: String::new(),
+            descr: "C9900110183".into(),
+            disabled: false,
+            hidden: false,
+        };
+        let (t1, existed) = upsert_row(None, "fp_lib_table", &r1, UpsertMode::AddOnly).unwrap();
+        assert!(!existed);
+        let rows = parse_rows(&t1, "fp_lib_table").unwrap();
+        assert_eq!(rows, vec![r1.clone()]);
+
+        // Duplicate AddOnly fails with helpful message
+        let err = upsert_row(Some(&t1), "fp_lib_table", &r1, UpsertMode::AddOnly).unwrap_err();
+        assert!(err.contains("already exists") && err.contains("upsert"), "{err}");
+
+        // Add second row
+        let r2 = TableRow {
+            name: "LOTES".into(),
+            plugin_type: "KiCad".into(),
+            uri: "${KIPRJMOD}/vendor/socket.json".into(),
+            options: String::new(),
+            descr: "C841669".into(),
+            disabled: false,
+            hidden: false,
+        };
+        let (t2, _) = upsert_row(Some(&t1), "fp_lib_table", &r2, UpsertMode::AddOnly).unwrap();
+        assert_eq!(parse_rows(&t2, "fp_lib_table").unwrap().len(), 2);
+
+        // Update LOTES plugin type in place without touching JMicron
+        let mut r2_fixed = r2.clone();
+        r2_fixed.plugin_type = "EasyEDA / JLCEDA Std".into();
+        r2_fixed.hidden = true;
+        let (t3, existed) = upsert_row(Some(&t2), "fp_lib_table", &r2_fixed, UpsertMode::UpdateOnly).unwrap();
+        assert!(existed);
+        let rows3 = parse_rows(&t3, "fp_lib_table").unwrap();
+        assert_eq!(rows3, vec![r1.clone(), r2_fixed.clone()]);
+
+        // Remove JMicron
+        let (t4, removed) = remove_row(&t3, "fp_lib_table", "JMicron", false).unwrap();
+        assert!(removed);
+        assert_eq!(parse_rows(&t4, "fp_lib_table").unwrap(), vec![r2_fixed]);
+
+        // Removing missing fails unless optional
+        let err = remove_row(&t4, "fp_lib_table", "Missing", false).unwrap_err();
+        assert!(err.contains("LOTES"), "{err}");
+        let (t5, removed) = remove_row(&t4, "fp_lib_table", "Missing", true).unwrap();
+        assert!(!removed);
+        assert_eq!(t5, t4);
+    }
+
+    #[test]
+    fn project_uri_normalization_and_library_scaffolding() {
+        let tmp = crate::plat::tmp::dir("libtables-scaffold");
+        let proj = tmp.path();
+        assert_eq!(normalize_project_uri("vendor/Catalog.kicad_sym", proj), "${KIPRJMOD}/vendor/Catalog.kicad_sym");
+        assert_eq!(normalize_project_uri("./Drive.kicad_sym", proj), "${KIPRJMOD}/Drive.kicad_sym");
+        assert_eq!(normalize_project_uri(&proj.join("My.pretty").to_string_lossy(), proj), "${KIPRJMOD}/My.pretty");
+        assert_eq!(normalize_project_uri("${KICAD10_SYMBOL_DIR}/Device.kicad_sym", proj), "${KICAD10_SYMBOL_DIR}/Device.kicad_sym");
+
+        let sym_path = resolve_project_uri("${KIPRJMOD}/vendor/Drive.kicad_sym", proj);
+        assert!(ensure_library_exists(TableKind::Symbol, &sym_path).unwrap());
+        assert!(sym_path.is_file());
+        let body = std::fs::read_to_string(&sym_path).unwrap();
+        assert!(body.contains("(kicad_symbol_lib"), "{body}");
+        // Second call does not overwrite
+        std::fs::write(&sym_path, "custom-sentinel").unwrap();
+        assert!(!ensure_library_exists(TableKind::Symbol, &sym_path).unwrap());
+        assert_eq!(std::fs::read_to_string(&sym_path).unwrap(), "custom-sentinel");
+
+        let fp_path = resolve_project_uri("${KIPRJMOD}/Custom.pretty", proj);
+        assert!(ensure_library_exists(TableKind::Footprint, &fp_path).unwrap());
+        assert!(fp_path.is_dir());
+        assert!(!ensure_library_exists(TableKind::Footprint, &fp_path).unwrap());
     }
 }
