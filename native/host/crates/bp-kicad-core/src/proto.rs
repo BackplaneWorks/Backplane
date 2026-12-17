@@ -14,6 +14,7 @@
 //! Known differences, all on garbage input: a 64-bit integer given a string that is not a decimal integer is refused here (Long
 //! reads it as a wrong number and sends it); a type is found by its full name only (protobufjs also finds a short one, which
 //! KiCad would then refuse); map fields come out sorted by key, not in wire order.
+mod discovery;
 use prost::Message;
 use prost_reflect::{prost_types as pt, DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, MessageDescriptor, ReflectMessage, Value as Pv};
 use serde_json::{json, Map, Number, Value};
