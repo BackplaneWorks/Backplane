@@ -152,6 +152,19 @@ mod tests {
         assert_eq!(call(&hub,"keybinds.set",json!({"id":"new"})).await["ok"],true);
         assert_eq!(call(&hub,"keybinds.list",read).await["result"]["overrides"],json!({}));
     }
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn keybinds_swap_is_atomic_and_rechecks_the_owner(){
+        let home=crate::plat::tmp::dir("keybinds-swap");
+        let hub=start(&home).await;
+        let swap=json!({"id":"new","key":"ctrl-k","replace":"palette","swap":true});
+        assert_eq!(call(&hub,"keybinds.set",swap.clone()).await["ok"],true);
+        assert_eq!(call(&hub,"keybinds.set",swap).await["ok"],false);
+        let current=call(&hub,"keybinds.list",json!({"compact":true})).await;
+        assert_eq!(current["result"]["overrides"],json!({"palette":"secondary-n","new":"ctrl-k"}));
+        let replace=json!({"id":"palette","key":"ctrl-k","replace":"new"});
+        assert_eq!(call(&hub,"keybinds.set",replace).await["ok"],true);
+        assert_eq!(call(&hub,"keybinds.list",json!({"compact":true})).await["result"]["overrides"]["new"],"");
+    }
     // the tour's Skip: the app sends setting.set onboard.done=1 (and onboard.uber=1); it must be answered, logged and still there after a restart
     #[tokio::test(flavor = "multi_thread")] async fn the_tours_skip_is_answered_logged_and_survives_a_restart() {
         let home = crate::plat::tmp::dir("set-skip");

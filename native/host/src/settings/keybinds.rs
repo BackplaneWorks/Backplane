@@ -77,6 +77,192 @@ const KICAD: &[Definition] = &[
         "Frame the whole design",
         "home",
     ),
+    (
+        "pcbnew.InteractiveRouter.PlaceVia",
+        "Place a via",
+        "Switch copper layers while routing a track",
+        "v",
+    ),
+    (
+        "pcbnew.InteractiveRouter.PlaceBlindVia",
+        "Place blind via",
+        "Route between selected layers",
+        "alt-shift-v",
+    ),
+    (
+        "pcbnew.InteractiveRouter.PlaceMicroVia",
+        "Place microvia",
+        "Connect adjacent copper layers",
+        "",
+    ),
+    (
+        "pcbnew.EditorControl.placeFootprint",
+        "Add footprint",
+        "Place a component on the PCB",
+        "a",
+    ),
+    (
+        "pcbnew.InteractiveMove.move",
+        "Move footprint",
+        "Reposition selected board items",
+        "m",
+    ),
+    (
+        "pcbnew.InteractiveEdit.properties",
+        "Footprint properties",
+        "Edit the selected board item",
+        "e",
+    ),
+    (
+        "pcbnew.InteractiveDrawing.via",
+        "Add standalone via",
+        "Stitch copper without starting a route",
+        "",
+    ),
+    (
+        "pcbnew.EditorControl.highlightNet",
+        "Highlight net",
+        "Follow a signal across the PCB",
+        "",
+    ),
+    (
+        "eeschema.InteractiveMove.move",
+        "Move symbol",
+        "Reposition without stretching wires",
+        "m",
+    ),
+    (
+        "eeschema.InteractiveMove.drag",
+        "Drag symbol",
+        "Move a symbol and keep wires connected",
+        "g",
+    ),
+    (
+        "eeschema.InteractiveEdit.rotateCW",
+        "Rotate symbol clockwise",
+        "Turn the selection to the right",
+        "shift-r",
+    ),
+    (
+        "eeschema.InteractiveEdit.properties",
+        "Symbol properties",
+        "Change value, reference or footprint",
+        "e",
+    ),
+    (
+        "eeschema.InteractiveDrawing.placeLabel",
+        "Add net label",
+        "Name a signal on the current sheet",
+        "l",
+    ),
+    (
+        "eeschema.InteractiveDrawing.placePowerSymbol",
+        "Add power symbol",
+        "Place ground or a supply rail",
+        "p",
+    ),
+    (
+        "eeschema.InteractiveDrawing.placeJunction",
+        "Add junction",
+        "Connect crossing wires",
+        "j",
+    ),
+    (
+        "eeschema.InteractiveDrawing.placeNoConnect",
+        "Mark no connection",
+        "Leave a pin intentionally open",
+        "q",
+    ),
+    (
+        "eeschema.InteractiveDrawingLineWireBus.drawBuses",
+        "Draw bus",
+        "Group several signals into one bus",
+        "b",
+    ),
+    (
+        "eeschema.EditorControl.highlightNet",
+        "Highlight signal",
+        "Follow a net through the schematic",
+        "",
+    ),
+    (
+        "common.Interactive.undo",
+        "Undo edit",
+        "Reverse your last design change",
+        "ctrl-z",
+    ),
+    (
+        "common.Interactive.redo",
+        "Redo edit",
+        "Restore a change you undid",
+        "ctrl-y",
+    ),
+    (
+        "common.Interactive.delete",
+        "Delete selection",
+        "Remove items from the design",
+        "delete",
+    ),
+    (
+        "common.Interactive.duplicate",
+        "Duplicate selection",
+        "Place a second copy of the selected items",
+        "ctrl-d",
+    ),
+    (
+        "common.Interactive.copy",
+        "Copy selection",
+        "Send selected items to the clipboard",
+        "ctrl-c",
+    ),
+    (
+        "common.Interactive.cut",
+        "Cut selection",
+        "Remove selected items and keep a copy",
+        "ctrl-x",
+    ),
+    (
+        "common.Interactive.paste",
+        "Paste selection",
+        "Place items from the clipboard",
+        "ctrl-v",
+    ),
+    (
+        "common.Interactive.find",
+        "Find in design",
+        "Search references, values and text",
+        "ctrl-f",
+    ),
+    (
+        "common.Control.save",
+        "Save design",
+        "Write changes to the current document",
+        "ctrl-s",
+    ),
+    (
+        "common.Control.zoomIn",
+        "Zoom in",
+        "See finer detail around the pointer",
+        "f1",
+    ),
+    (
+        "common.Control.zoomOut",
+        "Zoom out",
+        "See more of the design",
+        "f2",
+    ),
+    (
+        "common.Control.zoomFitSelection",
+        "Zoom to selection",
+        "Frame only the selected objects",
+        "",
+    ),
+    (
+        "common.Control.show3DViewer",
+        "Open 3D viewer",
+        "Inspect the assembled circuit board",
+        "alt-3",
+    ),
 ];
 const SOLID: &[Definition] = &[
     (
@@ -127,6 +313,127 @@ const SOLID: &[Definition] = &[
         "Revolve",
         "Spin a profile around an axis",
         "",
+    ),
+    (
+        "sketch.line",
+        "Sketch line",
+        "Draw a straight segment between two points",
+        "l",
+    ),
+    (
+        "sketch.dimension",
+        "Sketch dimension",
+        "Set a length, radius or angle",
+        "d",
+    ),
+    (
+        "sketch.rectangle.center",
+        "Center rectangle",
+        "Draw a rectangle from its midpoint",
+        "",
+    ),
+    (
+        "sketch.arc.three_point",
+        "Three-point arc",
+        "Curve a sketch through three points",
+        "",
+    ),
+    (
+        "sketch.finish",
+        "Finish sketch",
+        "Return to the solid model",
+        "",
+    ),
+    ("solid.fillet", "Fillet", "Round sharp edges on a body", "f"),
+    (
+        "solid.chamfer",
+        "Chamfer",
+        "Bevel edges with a flat angled face",
+        "",
+    ),
+    (
+        "solid.hole",
+        "Hole",
+        "Cut a circular opening in a body",
+        "h",
+    ),
+    (
+        "solid.shell",
+        "Shell",
+        "Hollow a body to a wall thickness",
+        "",
+    ),
+    (
+        "solid.mirror",
+        "Mirror",
+        "Reflect features across a plane",
+        "",
+    ),
+    (
+        "construct.plane",
+        "Construction plane",
+        "Create a reference for a new sketch",
+        "",
+    ),
+    (
+        "view.home",
+        "Home view",
+        "Restore the default camera direction",
+        "",
+    ),
+    (
+        "view.isometric",
+        "Isometric view",
+        "See three faces of the model at once",
+        "",
+    ),
+    (
+        "view.front",
+        "Front view",
+        "Look straight at the front plane",
+        "",
+    ),
+    (
+        "view.right",
+        "Right view",
+        "Look along the side of the model",
+        "",
+    ),
+    (
+        "view.normal_to",
+        "Normal to face",
+        "Look straight at a selected surface",
+        "",
+    ),
+    (
+        "view.grid",
+        "Toggle grid",
+        "Show or hide the modeling grid",
+        "",
+    ),
+    (
+        "ui.toggle_visibility",
+        "Toggle visibility",
+        "Show or hide selected bodies",
+        "",
+    ),
+    (
+        "edit.undo",
+        "Undo edit",
+        "Reverse the last modeling operation",
+        "ctrl-z",
+    ),
+    (
+        "edit.redo",
+        "Redo edit",
+        "Restore an undone operation",
+        "ctrl-y",
+    ),
+    (
+        "file.save",
+        "Save model",
+        "Write changes to the design file",
+        "ctrl-s",
     ),
 ];
 trait Adapter {
@@ -321,6 +628,60 @@ fn catalog(overrides: &Map) -> Vec<Value> {
             ),
             "layers" => ("Layer focus", "Dim or hide other layers in the viewer"),
             "search" => ("Search threads", "Find messages across conversations"),
+            "close" => ("Dismiss popup", "Close the current dialog, menu or picker"),
+            "sidebar" => ("Toggle sidebar", "Make more room for the current thread"),
+            "back" => ("Go back", "Return to the previous page or thread"),
+            "forward" => ("Go forward", "Revisit the page you just left"),
+            "prev" => (
+                "Previous thread",
+                "Move up through conversations in this project",
+            ),
+            "next" => (
+                "Next thread",
+                "Move down through conversations in this project",
+            ),
+            "uber" => ("Uberbot chat", "Open the workspace assistant"),
+            "new-chat" => ("New chat", "Start a conversation outside a project"),
+            "always" => (
+                "Always-on dictation",
+                "Listen for speech or mute the microphone",
+            ),
+            "streamer" => (
+                "Streamer mode",
+                "Hide private details when sharing your screen",
+            ),
+            "zoom-in" => ("Zoom in", "Make interface text larger"),
+            "zoom-out" => ("Zoom out", "Make interface text smaller"),
+            "viewer-window" => (
+                "Detach viewer",
+                "Move the design into a separate window or dock it",
+            ),
+            "perf" => (
+                "Performance overlay",
+                "Inspect render times and recent activity",
+            ),
+            "send" => ("Send message", "Submit your draft to the active thread"),
+            "newline" => ("Insert line break", "Continue typing without sending"),
+            "focus" => ("Focus composer", "Start typing outside an input field"),
+            "models" => ("Choose model", "Switch agents or change reasoning effort"),
+            "account" => (
+                "Switch account",
+                "Review usage and choose a provider account",
+            ),
+            "find" => ("Find in thread", "Search text in the current conversation"),
+            "settle" => (
+                "Toggle settled",
+                "Move this thread in or out of settled work",
+            ),
+            "stop" => ("Stop response", "Interrupt the running turn"),
+            "mgmt-bom" => (
+                "Bill of materials",
+                "Review parts and stock beside the design",
+            ),
+            "mgmt-checks" => ("Design checks", "Inspect electrical and layout violations"),
+            "mgmt-life" => ("Lifecycle", "Review availability and replacement parts"),
+            "mgmt-fab" => ("Fabrication", "Inspect manufacturing options and outputs"),
+            "mgmt-plan" => ("Plan", "Review the project plan beside the design"),
             _ => (e.label, e.scope),
         };
         let key = overrides.get(e.id).map(String::as_str).unwrap_or(e.key);
@@ -337,7 +698,7 @@ fn editor_rows(a: &dyn Adapter, keys: &Map) -> Vec<Value> {
         } else {
             a.name()
         };
-        rows.push(json!({"id":id,"title":title,"detail":detail,"scope":a.name(),"category":group,"key":key,"default":default,"modified":key!=default,"editor":true}));
+        rows.push(json!({"id":id,"title":title,"detail":detail,"scope":a.name(),"category":group,"key":key,"default":default,"modified":key!=default,"fixed":matches!(id,"edit.undo"|"edit.redo"|"file.save"),"editor":true}));
     };
     for &(id, title, note, key) in a.definitions() {
         add(id, title, note, key)
@@ -415,6 +776,20 @@ fn check(rows: &[Value], row: &Value, key: &str, mac: bool) -> Result<()> {
     {
         return Err("Choose a letter, number or function key".into());
     }
+    if row["scope"] == "SolidCraft"
+        && matches!(
+            normalized(key, mac).as_str(),
+            "f6" | "ctrl-z"
+                | "ctrl-y"
+                | "ctrl-shift-z"
+                | "ctrl-s"
+                | "ctrl-shift-s"
+                | "ctrl-n"
+                | "ctrl-w"
+        )
+    {
+        return Err("SolidCraft reserves this shortcut".into());
+    }
     if row["editor"] != true
         && !mods.iter().any(|&m| m != "shift")
         && !(last.starts_with('f') && last.len() > 1)
@@ -486,8 +861,21 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
         }
     }
     let mut status = json!({});
+    let mut paths = json!({});
     let mut sources = Map::new();
     for a in &adapters {
+        // Show a relative location without exposing the hub account name to a remote browser.
+        paths[a.name()] = json!(a
+            .path()
+            .components()
+            .rev()
+            .take(2)
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join("/"));
         match a.load().and_then(|s| a.read(&s).map(|m| (s, m))) {
             Ok((s, m)) => {
                 status[a.name()] = json!(if s.is_empty() {
@@ -502,6 +890,48 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
         }
     }
     if write {
+        // Validate both sides against one fresh snapshot before changing either.
+        // Replacing a binding is confined to one backing store.
+        let mut updates = Map::new();
+        if let Some(other) = p["replace"].as_str() {
+            let row = rows
+                .iter()
+                .find(|r| r["id"] == p["id"])
+                .ok_or("Unknown shortcut")?;
+            let key = p["key"]
+                .as_str()
+                .filter(|k| !k.is_empty())
+                .ok_or("Missing shortcut")?;
+            let mac = p["mac"] == true;
+            let taken = rows
+                .iter()
+                .find(|r| r["id"] == other)
+                .ok_or("Original action changed")?;
+            if taken["fixed"] == true
+                || row["id"] == other
+                || !overlaps(row, taken)
+                || normalized(taken["key"].as_str().unwrap_or(""), mac) != normalized(key, mac)
+            {
+                return Err("Shortcut changed. Record again.".into());
+            }
+            let previous = if p["swap"] == true {
+                row["key"].as_str().unwrap_or("")
+            } else {
+                ""
+            };
+            let mut proposed = rows.clone();
+            for r in &mut proposed {
+                if r["id"] == other {
+                    r["key"] = json!(previous)
+                } else if r["id"] == row["id"] {
+                    r["key"] = json!(key)
+                }
+            }
+            check(&proposed, taken, previous, mac)?;
+            check(&proposed, row, key, mac)?;
+            updates.insert(other.into(), previous.into());
+            updates.insert(row["id"].as_str().unwrap().into(), key.into());
+        }
         let reset = p["reset"].as_str();
         let mut changed = false;
         let mut edits = Map::new();
@@ -515,18 +945,21 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
                 {
                     continue;
                 }
-            } else if p["id"] != id {
+            } else if p["id"] != id && !updates.contains_key(id) {
                 continue;
             }
             let key = if reset.is_some() {
                 None
             } else {
-                p["key"].as_str()
+                updates
+                    .get(id)
+                    .map(String::as_str)
+                    .or_else(|| p["key"].as_str())
             };
             if reset.is_none() && p.get("key").is_some() && key.is_none() {
                 return Err("Invalid shortcut".into());
             }
-            if reset.is_none() {
+            if reset.is_none() && updates.is_empty() {
                 check(&rows, row, key.unwrap_or(""), p["mac"] == true)?
             }
             if row["editor"] == true {
@@ -581,11 +1014,13 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
                             && (rows[i]["scope"] == "Global" || rows[j]["scope"] == "Global")))
             }) {
                 rows[i]["conflict"] = rows[j]["title"].clone();
+                rows[i]["other"] = rows[j]["id"].clone();
+                rows[i]["shadow"] = json!(!overlaps(&rows[i], &rows[j]));
             }
         }
     }
     Ok(
-        json!({"rows":rows,"status":status,"overrides":app,"initial":stored.is_none(),"at":now_ms()}),
+        json!({"rows":rows,"paths":paths,"status":status,"overrides":app,"initial":stored.is_none(),"at":now_ms()}),
     )
 }
 pub async fn handle(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value {

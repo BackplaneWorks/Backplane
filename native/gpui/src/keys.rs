@@ -92,7 +92,7 @@ pub fn show(key: &str, mac: bool) -> String {
         out.push(match (*p, mac) {
             /* i18n-ok: key names stay as on the keyboard */ ("secondary", true) => "⌘".into(), ("secondary" | "ctrl", false) => "Ctrl".into(), ("ctrl", true) => "⌃".into(),
             /* i18n-ok: key names stay as on the keyboard */ ("super" | "cmd", true) => "⌘".into(), ("super" | "win", false) => "Super".into(), ("alt", true) => "⌥".into(), ("alt", false) => "Alt".into(), ("shift", true) => "⇧".into(), ("shift", false) => "Shift".into(), ("fn", _) if !last => "Fn".into(),
-            /* i18n-ok: key names stay as on the keyboard */ ("escape", _) => "Esc".into(), ("enter", _) => "Enter".into(), ("delete", _) => "Delete".into(), ("backspace", _) => "Backspace".into(), ("tab", _) => "Tab".into(),
+            /* i18n-ok: key names stay as on the keyboard */ ("home",_)=>"Home".into(),("end",_)=>"End".into(),("escape", _) => "Esc".into(), ("enter", _) => "Enter".into(), ("delete", _) => "Delete".into(), ("backspace", _) => "Backspace".into(), ("tab", _) => "Tab".into(),
             /* i18n-ok: key names stay as on the keyboard */ ("up", _) => "Up".into(), ("down", _) => "Down".into(), ("left", _) => "Left".into(), ("right", _) => "Right".into(),
             (k, _) if last && (k.chars().count() == 1 || k.strip_prefix('f').map_or(false, |n| n.parse::<u8>().is_ok())) => k.to_uppercase(), (k, _) => k.to_string(),
         });

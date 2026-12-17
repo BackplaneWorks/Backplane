@@ -6508,6 +6508,14 @@ gpui.keybinds.global	Global	全体	Global
 gpui.keybinds.files	Files & Terminal	ファイルとターミナル	Archivos y terminal
 gpui.keybinds.shadow	Also used in	ほかの使用先	También se usa en
 gpui.keybinds.conflicts	Conflicts	競合	Conflictos
+gpui.keybinds.restore	Restore defaults	初期設定に戻す	Restaurar valores
+gpui.keybinds.confirm	Restore default shortcuts?	ショートカットを初期設定に戻しますか？	¿Restaurar los atajos predeterminados?
+gpui.keybinds.navigate	Click a shortcut or use ↑ ↓ and Enter	クリックまたは ↑ ↓ と Enter で変更	Haz clic en un atajo o usa ↑ ↓ e Intro
+gpui.keybinds.swap	Swap	入れ替える	Intercambiar
+gpui.keybinds.chat	Chat & Composer	チャットと入力	Chat y redacción
+gpui.keybinds.viewer	Viewer & Review	ビューアーとレビュー	Visor y revisión
+gpui.keybinds.synced	File synced	同期済み	Archivo sincronizado
+gpui.keybinds.defaults	Defaults	初期設定	Predeterminados
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
