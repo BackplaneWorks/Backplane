@@ -425,7 +425,7 @@ async fn open_escalation_lane(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str, name:
     hub.commit_many(&[
         json!({"$":"ProjectCreated","id":"p1","title":"Board","root":"/w","at":1}),
         json!({"$":"ThreadCreated","id":"t-peer","project":"p1","title":"Peer","provider":"claude","model":"","at":1}),
-        json!({"$":"RoomSet","id":"r1","kind":"swarm","name":"Placement","project":"p1","members":"thread:t-peer\nthread:t-other","by":chat,"state":"active","at":2}),
+        json!({"$":"RoomSet","id":"r1","kind":"swarm","name":"Placement","project":"p1","members":"thread:t-peer\nthread:t-other","by":chat,"state":"","at":2}),
         json!({"$":"ThreadLaunched","id":"t-peer","by":"t-lead","report":false,"at":2}),
     ]).await.unwrap();
     for (state, reply) in [("completed", "Waiting for the candidate routing results"), ("completed", "Exported the final board."), ("failed", "Tool failed")] {
@@ -437,7 +437,7 @@ async fn open_escalation_lane(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str, name:
     assert!(shown_lines(&hub, &chat).is_empty() && runs(&hub).is_empty());
     assert!(bots.owner_records().await.is_empty());
     let (ok, v) = bots.tool_call("t-peer", "room_post", &json!({"room":"r1","tags":["synthesis"],"text":"Chosen routing passes DRC."})).await;
-    assert!(ok, "{v}");
+    assert!(ok && v["held"] != true, "{v}");
     until(&hub, |l| l.iter().any(|e| e["push"]["items"][0]["ref"] == "room:r1")).await;
     turn_said(&hub, "t-peer", "completed", "Synthesis posted.").await;
     settle(&bots).await;

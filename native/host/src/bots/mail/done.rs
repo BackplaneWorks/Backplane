@@ -479,6 +479,9 @@ impl<'a> Ctx<'a> {
             ""
         };
         let thread_status = self.f.status.get(&thread).map(String::as_str).unwrap_or("");
+        // Replayed triage mail can be the only record of a completed turn
+        // when the local thread has no turn history yet.
+        let thread_status = if source == "triage-end" && thread_status == "idle" && last_reply.is_empty() { "" } else { thread_status };
         let turn_tok = self.thread_turn_token(&thread);
         let mut cs = self.owner_claim(&m.id);
 
