@@ -31,4 +31,8 @@ enum VoiceEdit {
     static func utf16(_ s: String, caret: Int) -> Int { string(scalars(s).prefix(caret)).utf16.count }
     /// Characters before a UTF-16 offset.
     static func chars(_ s: String, utf16 at: Int) -> Int { let u = Array(s.utf16.prefix(at)); return count(String(decoding: u, as: UTF16.self)) }
+    /// Only attach voice metadata when there are spoken words, and either there are no attachments or the hub supports voice+attachments together.
+    static func shouldMarkVoice(_ text: String, hasAttachments: Bool, hubSupportsVoiceAttachments: Bool) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!hasAttachments || hubSupportsVoiceAttachments)
+    }
 }

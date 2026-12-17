@@ -620,7 +620,7 @@ impl Backplane {
             self.error.clear(); self.arm_new();let _=self.tx.try_send(cmd);cx.notify();return;
         }
         // Do not send a text-only draft ahead of a pending upload or accepted attachment.
-        if self.screens.attacher.batches.iter().any(|b| b.thread == self.selected && b.active()) { return; }
+        if self.screens.attacher.batches.iter().any(|b| b.thread == screens::attach::raw_id(&self.selected) && b.active()) { return; }
         // a picture or file alone is a message too: the hub sends the attachments with whatever text there is (none: just them)
         let has_att=self.data["thread"]["attaching"].as_array().map_or(false,|a|!a.is_empty());
         let replying=self.data["thread"]["replying"].is_object();

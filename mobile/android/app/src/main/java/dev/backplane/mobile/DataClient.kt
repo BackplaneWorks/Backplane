@@ -1315,6 +1315,15 @@ object DataClient {
     var replyFocus by mutableStateOf(0); private set
     fun startReply(tid: String, r: DReplyRef) { replying = replying + (tid to r); replyFocus++ }
     fun dropReply(tid: String) { replying = replying - tid }
+    private val pendingStore = PendingAttachmentStore()
+    fun pendingImages(tid: String) = pendingStore.pendingImages(tid)
+    fun pendingFiles(tid: String) = pendingStore.pendingFiles(tid)
+    fun hasActiveUploads(tid: String) = pendingStore.hasActiveUploads(tid)
+    fun hasPendingAttachments(tid: String) = pendingStore.hasPendingAttachments(tid)
+    fun trackUpload(tid: String, job: Job) = pendingStore.trackUpload(tid, job)
+    suspend fun awaitUploads(tid: String) = pendingStore.awaitUploads(tid)
+    fun takePendingAttachments(tid: String) = pendingStore.takePendingAttachments(tid)
+    fun restorePendingAttachments(tid: String, images: List<ByteArray>, files: List<DAttachedFile>) = pendingStore.restorePendingAttachments(tid, images, files)
     fun retry(tid: String, e: DEntry) {
         val cid = e.clientId ?: return
         entries = entries + (tid to (entries[tid] ?: emptyList()).map { if (it.id == e.id) it.copy(sending = true, failed = false) else it })
@@ -2433,4 +2442,52 @@ internal fun coalesceTextDeltas(list: List<DEntry>, deltas: Map<String, String>)
         }
     }
     return if (changed) out else list
+}
+
+/** Per-thread pending image/file attachments and active upload jobs (shared between composer UI and dictated sends). */
+internal class PendingAttachmentStore {
+    private val pendingImagesMap = HashMap<String, androidx.compose.runtime.snapshots.SnapshotStateList<ByteArray>>()
+    private val pendingFilesMap = HashMap<String, androidx.compose.runtime.snapshots.SnapshotStateList<DAttachedFile>>()
+    private val uploadJobs = HashMap<String, MutableList<Job>>()
+    fun pendingImages(tid: String): androidx.compose.runtime.snapshots.SnapshotStateList<ByteArray> =
+        pendingImagesMap.getOrPut(tid) { androidx.compose.runtime.mutableStateListOf() }
+    fun pendingFiles(tid: String): androidx.compose.runtime.snapshots.SnapshotStateList<DAttachedFile> =
+        pendingFilesMap.getOrPut(tid) { androidx.compose.runtime.mutableStateListOf() }
+    fun hasActiveUploads(tid: String): Boolean = synchronized(uploadJobs) {
+        val list = uploadJobs[tid] ?: return false
+        list.removeAll { !it.isActive }
+        list.isNotEmpty()
+    }
+    fun hasPendingAttachments(tid: String): Boolean =
+        pendingImagesMap[tid]?.isNotEmpty() == true || pendingFilesMap[tid]?.isNotEmpty() == true || hasActiveUploads(tid)
+    fun trackUpload(tid: String, job: Job) {
+        synchronized(uploadJobs) { uploadJobs.getOrPut(tid) { mutableListOf() }.add(job) }
+        job.invokeOnCompletion { synchronized(uploadJobs) { uploadJobs[tid]?.remove(job) } }
+    }
+    suspend fun awaitUploads(tid: String) {
+        while (true) {
+            val active = synchronized(uploadJobs) {
+                val list = uploadJobs[tid] ?: return@synchronized emptyList()
+                list.removeAll { !it.isActive }
+                list.toList()
+            }
+            if (active.isEmpty()) break
+            active.joinAll()
+        }
+    }
+    fun takePendingAttachments(tid: String): Pair<List<ByteArray>, List<DAttachedFile>> {
+        val imgs = pendingImagesMap[tid]?.let { l -> l.toList().also { l.clear() } } ?: emptyList()
+        val files = pendingFilesMap[tid]?.let { l -> l.toList().also { l.clear() } } ?: emptyList()
+        return imgs to files
+    }
+    fun restorePendingAttachments(tid: String, images: List<ByteArray>, files: List<DAttachedFile>) {
+        if (images.isNotEmpty()) {
+            val list = pendingImages(tid)
+            images.forEach { if (list.size < 4) list.add(it) }
+        }
+        if (files.isNotEmpty()) {
+            val list = pendingFiles(tid)
+            files.forEach { f -> if (list.none { it.path == f.path }) list.add(f) }
+        }
+    }
 }

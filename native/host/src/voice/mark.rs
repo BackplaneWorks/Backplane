@@ -32,14 +32,40 @@ impl Meta {
     }
     pub fn json(&self) -> Value { json!({"via": self.via, "stt": self.stt, "conf": self.conf, "doubt": self.doubt, "edited": self.edited}) }
 }
+/// Split trailing `[attachment: <path>]` lines (same rule as `agents/inputs.rs::split_attachments`)
+/// so attachments stay at the end of the message where every provider's attachment parser reads them.
+fn split_att_trailer(text: &str) -> (&str, String) {
+    if !text.contains("[attachment: ") { return (text, String::new()) }
+    let mut lines = Vec::new();
+    let mut end = text.len();
+    for line in text.rsplit('\n') {
+        let t = line.trim();
+        if t.starts_with("[attachment: ") && t.ends_with(']') {
+            lines.push(t);
+        } else if !t.is_empty() {
+            break;
+        }
+        end = end.saturating_sub(line.len() + 1);
+    }
+    if lines.is_empty() { return (text, String::new()) }
+    lines.reverse();
+    (text[..end].trim_end(), lines.join("\n"))
+}
+
 /// The message as the agent gets it.
 pub fn wrap(text: &str, m: &Meta) -> String {
+    let (body, trailer) = split_att_trailer(text);
+    let body = body.trim();
+    if body.is_empty() && !trailer.is_empty() {
+        return trailer;
+    }
     let mut a = format!(" via=\"{}\"", attr(&m.via));
     if !m.stt.is_empty() { a.push_str(&format!(" stt=\"{}\"", attr(&m.stt))) }
     if let Some(c) = m.conf { a.push_str(&format!(" confidence=\"{c:.2}\"")) }
     if !m.doubt.is_empty() { a.push_str(&format!(" doubt=\"{}\"", m.doubt.iter().map(|w| attr(w)).collect::<Vec<_>>().join("; "))) }
     a.push_str(&format!(" edited=\"{}\"", if m.edited { "yes" } else { "no" }));
-    format!("{OPEN}{a}>\n{}\n{CLOSE}\n{NOTE}", text.trim())
+    let wrapped = format!("{OPEN}{a}>\n{body}\n{CLOSE}\n{NOTE}");
+    if trailer.is_empty() { wrapped } else { format!("{wrapped}\n\n{trailer}") }
 }
 /// A message's words and, when it was spoken, what its wrapper said.
 pub fn split(text: &str) -> (String, Option<Meta>) {
@@ -49,7 +75,16 @@ pub fn split(text: &str) -> (String, Option<Meta>) {
     let head = &rest[..gt]; let body = rest[gt + 1..close].trim().to_string();
     let get = |k: &str| head.split(&format!("{k}=\"")).nth(1).and_then(|x| x.split('"').next()).unwrap_or("").to_string();
     let doubt = get("doubt"); let after = rest[close + CLOSE.len()..].trim();
-    let body = if after.is_empty() || after == NOTE { body } else { format!("{body}\n{after}") };
+    let tail = if after == NOTE { "" } else if let Some(t) = after.strip_prefix(NOTE) { t.trim() } else { after };
+    let body = if tail.is_empty() {
+        body
+    } else if body.is_empty() {
+        tail.to_string()
+    } else if tail.starts_with("[attachment: ") {
+        format!("{body}\n\n{tail}")
+    } else {
+        format!("{body}\n{tail}")
+    };
     (body, Some(Meta { via: get("via"), stt: get("stt"), conf: get("confidence").parse().ok(), doubt: if doubt.is_empty() { vec![] } else { doubt.split("; ").map(String::from).collect() }, edited: get("edited") == "yes" }))
 }
 
@@ -66,5 +101,19 @@ mod tests {
         assert_eq!(split("plain").1, None);
         let q = Meta { via: "hold".into(), doubt: vec!["a\"b".into()], edited: true, ..Meta::default() }; let (t, b) = split(&wrap("x", &q)); assert_eq!(t, "x"); let b = b.unwrap(); assert!(b.edited && b.doubt == ["a b"] && b.conf.is_none());
         assert_eq!(Meta::of(&json!({"stt":"parakeet-v2","conf":0.9,"doubt":["R12"]})).unwrap().via, "voice"); assert_eq!(Meta::of(&json!("x")), None);
+    }
+
+    #[test] fn trailing_attachments_stay_outside_voice_wrapper_and_round_trip() {
+        let m = Meta { via: "eot".into(), stt: "parakeet-v2".into(), conf: Some(0.92), doubt: vec![], edited: false };
+        let raw = "Look at this schematic\n\n[attachment: /tmp/a.png]\n[attachment: /tmp/spec.pdf]";
+        let w = wrap(raw, &m);
+        assert!(w.ends_with("\n\n[attachment: /tmp/a.png]\n[attachment: /tmp/spec.pdf]"), "attachments must stay at end: {w}");
+        assert!(w.contains(&format!("Look at this schematic\n</voice_message>\n{NOTE}\n\n[attachment: /tmp/a.png]")), "{w}");
+        let (t, back) = split(&w);
+        assert_eq!(t, raw);
+        assert_eq!(back.unwrap().via, "eot");
+        // Attachment-only message is not wrapped in an empty <voice_message>
+        let att_only = "[attachment: /tmp/a.png]";
+        assert_eq!(wrap(att_only, &m), att_only);
     }
 }

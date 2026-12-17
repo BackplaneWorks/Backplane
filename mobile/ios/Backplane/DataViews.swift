@@ -1570,9 +1570,15 @@ struct DataThreadView: View {
     @Bindable var client: DataClient
     let id: String
     @State private var text = ""
-    @State private var pending: [Data] = []
+    private var pending: [Data] { client.pendingImages[id] ?? [] }
     // Choose a file (a datasheet, a CSV): sent to the hub at once, as the desktop's paperclip does; a chip with its name until the message goes
-    @State private var pendingFiles: [DAttachedFile] = []
+    private var pendingFiles: [DAttachedFile] { client.pendingFiles[id] ?? [] }
+    private var pendingBinding: Binding<[Data]> {
+        Binding(
+            get: { client.pendingImages[id] ?? [] },
+            set: { client.pendingImages[id] = $0.isEmpty ? nil : $0 }
+        )
+    }
     @State private var choosingFile = false
     @State private var uploading = ""
     @State private var picked: [PhotosPickerItem] = []
@@ -1979,8 +1985,6 @@ struct DataThreadView: View {
             if oldId != newId {
                 client.closeThread(oldId)
                 text = client.drafts[newId] ?? ""
-                pending = []
-                pendingFiles = []
                 notice = ""
                 caret = nil
                 initialFillPages = 0
@@ -2277,15 +2281,19 @@ struct DataThreadView: View {
                     Button(Tr.t("Add existing")) { Task { do { _ = try await client.addProject(path: dir); existing = nil; notice = ""; text = ""; client.setDraft(id, "") } catch { notice = (error as? DError)?.message ?? "That could not be done." } } }
                         .buttonStyle(DButton()).accessibilityIdentifier("data.project.existing")
                 }
-                DataPendingPics(pending: $pending)
+                DataPendingPics(pending: pendingBinding)
                 if !pendingFiles.isEmpty || !uploading.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(pendingFiles, id: \.self) { f in
                                 if VideoMedia.isVideo(name: f.name) {
-                                    DataVideoChip(client: client, file: f) { pendingFiles.removeAll { $0 == f } }
+                                    DataVideoChip(client: client, file: f) {
+                                        var next = pendingFiles; next.removeAll { $0 == f }; client.pendingFiles[id] = next.isEmpty ? nil : next
+                                    }
                                 } else {
-                                    DataFileChip(name: f.name) { pendingFiles.removeAll { $0 == f } }
+                                    DataFileChip(name: f.name) {
+                                        var next = pendingFiles; next.removeAll { $0 == f }; client.pendingFiles[id] = next.isEmpty ? nil : next
+                                    }
                                 }
                             }
                             if !uploading.isEmpty { Text(Tr.gpui_attach_uploading(name: uploading)).dmono(12).foregroundStyle(BackplaneDesign.faint) }
@@ -2453,28 +2461,33 @@ struct DataThreadView: View {
         let t = text
         guard !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty || !pendingFiles.isEmpty, uploading.isEmpty else { return }
         if client.commandOf(t) != nil { run(t); return }
-        let images = pending; let files = pendingFiles
-        text = ""; pending = []; pendingFiles = []; userScrolling = false; userHasScrolled = false; atEnd = true
+        let (images, files) = client.takePendingAttachments(id)
+        text = ""; userScrolling = false; userHasScrolled = false; atEnd = true
         // a dictated draft goes marked as spoken (the agent is told; edited when typed in)
         var refs: [DWordRef] = []
         if client.has("skillrefs") { for w in SkillPills.pillTokens(t) { if let r = refKnown[w.word], !refs.contains(where: { $0.word == r.word }) { refs.append(r) } } }
-        client.send(id, t, images: images, voice: images.isEmpty ? client.voice.dictated(id) : nil, reply: client.replying[id], files: files, refs: refs)
+        let hasAtt = !images.isEmpty || !files.isEmpty
+        let dictated = client.voice.dictated(id)
+        let voiceMark = VoiceEdit.shouldMarkVoice(t, hasAttachments: hasAtt, hubSupportsVoiceAttachments: client.has("voiceAttachments")) ? dictated : nil
+        client.send(id, t, images: images, voice: voiceMark, reply: client.replying[id], files: files, refs: refs)
         client.voice.sent(id, draft: "")
     }
     private func importFile(_ result: Result<URL, Error>) {
         guard case .success(let url) = result else { return }
+        let tid = id
         uploading = url.lastPathComponent; notice = ""
-        Task {
-            await appendFile(url)
+        client.trackUpload(tid) {
+            await appendFile(url, to: tid)
             uploading = ""
         }
     }
 
     private func addIncomingFiles(_ urls: [URL]) {
-        Task {
+        let tid = id
+        client.trackUpload(tid) {
             for url in urls {
                 uploading = url.lastPathComponent; notice = ""
-                await appendFile(url)
+                await appendFile(url, to: tid)
                 try? FileManager.default.removeItem(at: url)
                 uploading = ""
             }
@@ -2483,14 +2496,15 @@ struct DataThreadView: View {
 
     private func addPickedMedia(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
-        Task {
+        let tid = id
+        client.trackUpload(tid) {
             var raw: [Data] = []
             for it in items {
                 if VideoMedia.isVideoItem(it) {
                     uploading = "…"; notice = ""
                     if let movie = try? await it.loadTransferable(type: PickedMovie.self) {
                         uploading = movie.url.lastPathComponent
-                        await appendFile(movie.url)
+                        await appendFile(movie.url, to: tid)
                         try? FileManager.default.removeItem(at: movie.url)
                     } else {
                         notice = Tr.k("upload.failed")
@@ -2501,26 +2515,27 @@ struct DataThreadView: View {
                 }
             }
             picked = []
-            if !raw.isEmpty { add(raw) }
+            if !raw.isEmpty { addImages(raw, to: tid) }
         }
     }
 
-    private func appendFile(_ url: URL) async {
+    private func appendFile(_ url: URL, to tid: String) async {
         do {
-            let file: DAttachedFile = try await client.attachFile(id, url: url)
-            pendingFiles.append(file)
+            let file: DAttachedFile = try await client.attachFile(tid, url: url)
+            client.pendingFiles[tid, default: []].append(file)
         } catch {
             notice = (error as? DError)?.message ?? Tr.k("upload.failed")
         }
     }
 
     // pictures chosen or pasted: shrunk off the main thread, at most four to a message
-    private func add(_ raw: [Data]) {
+    private func add(_ raw: [Data]) { addImages(raw, to: id) }
+    private func addImages(_ raw: [Data], to target: String) {
         guard client.canSendImages else { notice = "This hub does not take pictures yet: update it, then attach again."; return }
         notice = ""
-        Task {
+        client.trackUpload(target) {
             let small = await Task.detached { raw.compactMap { DataClient.prepared($0) } }.value
-            pending = Array((pending + small).prefix(4))
+            client.pendingImages[target] = Array(((client.pendingImages[target] ?? []) + small).prefix(4))
         }
     }
 }

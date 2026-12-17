@@ -114,8 +114,8 @@ final class VoiceModel {
     /// What the hub knows of each thread's dictated draft (its `meta` frame), and whether the person typed in it since.
     @ObservationIgnored private var meta: [String: [String: Any]] = [:]
     @ObservationIgnored private var typedIn: Set<String> = []
-    /// The message just sent by voice (its thread, client id, words, when): its bubble offers Undo for a moment.
-    private(set) var recent: (thread: String, cid: String, text: String, at: Date)?
+    /// The message just sent by voice (its thread, client id, words, when, attachments, reply): its bubble offers Undo for a moment.
+    private(set) var recent: (thread: String, cid: String, text: String, at: Date, images: [Data], files: [DAttachedFile], reply: DReplyRef?)?
     /// Always on (the hub's always.rs), while the app is open: this phone runs it; Settings has it on; why it is paused; the thread open now.
     private(set) var always = false
     private(set) var alwaysWanted = false
@@ -287,26 +287,54 @@ final class VoiceModel {
         recent = nil
         Task { _ = try? await client.call("voice.act", ["thread": r.thread, "action": "voice-undo", "value": r.cid, "draft": ""], as: DEmpty.self) }
         Task { _ = try? await client.call("voice.act", ["thread": r.thread, "action": "voice-undid", "value": "send", "draft": ""], as: DEmpty.self) }
-        let now = client.drafts[r.thread] ?? ""
-        let u = VoiceEdit.undo(r.text, now, mark: marks[r.thread] ?? 0)
-        client.putDraft(r.thread, u.text); if marks[r.thread] != nil { marks[r.thread] = u.mark }
-        caret = (r.thread, VoiceEdit.count(u.text), caret.rev + 1)
+        if !r.text.isEmpty {
+            let now = client.drafts[r.thread] ?? ""
+            let u = VoiceEdit.undo(r.text, now, mark: marks[r.thread] ?? 0)
+            client.putDraft(r.thread, u.text); if marks[r.thread] != nil { marks[r.thread] = u.mark }
+            caret = (r.thread, VoiceEdit.count(u.text), caret.rev + 1)
+        }
+        client.restorePendingAttachments(r.thread, images: r.images, files: r.files)
+        if let reply = r.reply, client.replying[r.thread] == nil { client.startReply(r.thread, reply) }
     }
     private func command(_ thread: String, cmd: String, cut: Int, o: [String: Any] = [:]) {
         guard let client, cmd == "send" || cmd == "cancel" else { return }
         cuts[thread] = max(cuts[thread] ?? 0, cut); marks[thread] = 0
         if let p = pending { deliver(p.id) }
         let text = client.drafts[thread] ?? ""
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        client.putDraft(thread, ""); caret = (thread, 0, caret.rev + 1)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if cmd == "send" {
+            guard !trimmed.isEmpty || client.hasPendingAttachments(thread) else { return }
+            client.putDraft(thread, ""); caret = (thread, 0, caret.rev + 1)
             // it goes now, shown at once like a typed message; Undo is on its bubble for a moment
             var v = voiceOf(thread, base: o["voice"] as? [String: Any])
             if v["via"] == nil { v["via"] = "command" }
-            let cid = client.send(thread, text, voice: v); recent = (thread, cid, text, Date())
-            Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: 4_000_000_000); if self?.recent?.cid == cid { self?.recent = nil } }
+            let voiceInfo = v
+            let reply = client.replying[thread]
+            if reply != nil { client.dropReply(thread) }
+            let sendNow: @MainActor () -> Void = { [weak self] in
+                guard let self, let client = self.client else { return }
+                let (images, files) = client.takePendingAttachments(thread)
+                guard !trimmed.isEmpty || !images.isEmpty || !files.isEmpty else { return }
+                let hasAtt = !images.isEmpty || !files.isEmpty
+                let voiceMark: [String: Any]? = VoiceEdit.shouldMarkVoice(text, hasAttachments: hasAtt, hubSupportsVoiceAttachments: client.has("voiceAttachments")) ? voiceInfo : nil
+                let cid = client.send(thread, text, images: images, voice: voiceMark, reply: reply, files: files)
+                guard !cid.isEmpty else { return }
+                self.recent = (thread, cid, text, Date(), images, files, reply)
+                Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: 4_000_000_000); if self?.recent?.cid == cid { self?.recent = nil } }
+            }
+            if client.hasActiveUploads(thread) {
+                Task { @MainActor [weak self] in
+                    guard let client = self?.client else { return }
+                    await client.awaitUploads(thread)
+                    sendNow()
+                }
+            } else {
+                sendNow()
+            }
             return
         }
+        guard !trimmed.isEmpty else { return }
+        client.putDraft(thread, ""); caret = (thread, 0, caret.rev + 1)
         nextPending += 1; let id = nextPending
         pending = Pending(id: id, thread: thread, text: text, cmd: cmd)
         Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: 3_000_000_000); self?.deliver(id) }
@@ -314,7 +342,10 @@ final class VoiceModel {
     func deliver(_ id: Int) {
         guard let client, let p = pending, p.id == id else { return }
         pending = nil
-        if p.cmd == "send" { client.send(p.thread, p.text) }
+        if p.cmd == "send" {
+            let (images, files) = client.takePendingAttachments(p.thread)
+            client.send(p.thread, p.text, images: images, reply: client.replying[p.thread], files: files)
+        }
         said = (p.thread, p.cmd == "send" ? "Sent by voice" : "Draft cleared by voice", Date().addingTimeInterval(2))
     }
     /// Keep talking: no end-of-turn send for this pause.

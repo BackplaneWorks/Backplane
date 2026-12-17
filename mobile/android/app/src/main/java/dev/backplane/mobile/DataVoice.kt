@@ -37,6 +37,9 @@ object VoiceText {
         if (p >= mark) return mark
         return maxOf(mark + b.size - a.size, p)
     }
+    /** Only attach voice metadata when there are spoken words, and either there are no attachments or the hub supports voice+attachments together. */
+    fun shouldMarkVoice(text: String, hasAttachments: Boolean, hubSupportsVoiceAttachments: Boolean): Boolean =
+        text.isNotBlank() && (!hasAttachments || hubSupportsVoiceAttachments)
 }
 
 /** Dictation on the phone (docs/PHONE-DATA.md): the hub decides everything; this keeps the mark per thread, the recorder and what the hub last drew. */
@@ -124,8 +127,8 @@ object DataVoice {
     private var openThread = ""; private var resumeAlways = false
     /** What the hub knows of each thread's dictated draft (its `meta` frame), and whether the person typed in it since. */
     private val meta = HashMap<String, JSONObject>(); private val typedIn = HashSet<String>()
-    /** The message just sent by voice (thread, client id, words): its bubble offers Undo for a moment. */
-    data class Recent(val tid: String, val cid: String, val text: String)
+    /** The message just sent by voice (thread, client id, words, attachments, reply): its bubble offers Undo for a moment. */
+    data class Recent(val tid: String, val cid: String, val text: String, val images: List<ByteArray> = emptyList(), val files: List<DAttachedFile> = emptyList(), val reply: DReplyRef? = null)
     var recent by mutableStateOf<Recent?>(null); private set
     /** The mark a dictated message goes with: the hub's (`base`, or its last `meta`), "edited" when the person typed in it. */
     private fun voiceOf(tid: String, base: JSONObject?): JSONObject { val v = JSONObject((base ?: meta[tid] ?: JSONObject()).toString()); if (typedIn.remove(tid)) v.put("edited", true); meta.remove(tid); return v }
@@ -136,9 +139,13 @@ object DataVoice {
         val r = recent ?: return; recent = null
         scope.launch { runCatching { DataClient.call("voice.act", JSONObject().put("thread", r.tid).put("action", "voice-undo").put("value", r.cid).put("draft", "")) } }
         scope.launch { runCatching { DataClient.call("voice.act", JSONObject().put("thread", r.tid).put("action", "voice-undid").put("value", "send").put("draft", "")) } }
-        val (t, m) = VoiceText.undo(r.text, DataClient.field(r.tid).text, marks[r.tid] ?: 0)
-        if (marks.containsKey(r.tid)) marks[r.tid] = m
-        DataClient.setField(r.tid, TextFieldValue(t, TextRange(t.length)), typed = false)
+        if (r.text.isNotEmpty()) {
+            val (t, m) = VoiceText.undo(r.text, DataClient.field(r.tid).text, marks[r.tid] ?: 0)
+            if (marks.containsKey(r.tid)) marks[r.tid] = m
+            DataClient.setField(r.tid, TextFieldValue(t, TextRange(t.length)), typed = false)
+        }
+        DataClient.restorePendingAttachments(r.tid, r.images, r.files)
+        if (r.reply != null && r.tid !in DataClient.replying) DataClient.startReply(r.tid, r.reply)
     }
     /** The app connected: the hub says whether always-on is wanted (its `always` frame starts it). */
     fun connected() { if (available) scope.launch { runCatching { DataClient.call("voice.always") } } }
@@ -214,22 +221,42 @@ object DataVoice {
         if (cmd != "send" && cmd != "cancel") return
         cuts[tid] = maxOf(cuts[tid] ?: 0, cut); marks[tid] = 0
         pending?.let { deliver(it.id) }
-        val text = DataClient.field(tid).text; if (text.isBlank()) return
-        DataClient.setField(tid, TextFieldValue(""), typed = false)
+        val text = DataClient.field(tid).text
         if (cmd == "send") {
+            if (text.isBlank() && !DataClient.hasPendingAttachments(tid)) return
+            DataClient.setField(tid, TextFieldValue(""), typed = false)
             // it goes now, shown at once like a typed message; Undo is on its bubble for a moment
             val v = voiceOf(tid, voice); if (!v.has("via")) v.put("via", "command")
-            val cid = DataClient.send(tid, text, voice = v); val r = Recent(tid, cid, text); recent = r
-            scope.launch { delay(4000); if (recent == r) recent = null }
+            val reply = DataClient.replying[tid]?.also { DataClient.dropReply(tid) }
+            fun sendNow() {
+                val (imgs, files) = DataClient.takePendingAttachments(tid)
+                if (text.isBlank() && imgs.isEmpty() && files.isEmpty()) return
+                val hasAtt = imgs.isNotEmpty() || files.isNotEmpty()
+                val mark = if (VoiceText.shouldMarkVoice(text, hasAtt, DataClient.has("voiceAttachments"))) v else null
+                val cid = DataClient.send(tid, text, images = imgs, voice = mark, reply = reply, files = files)
+                if (cid.isEmpty()) return
+                val r = Recent(tid, cid, text, imgs, files, reply); recent = r
+                scope.launch { delay(4000); if (recent === r) recent = null }
+            }
+            if (DataClient.hasActiveUploads(tid)) {
+                scope.launch { DataClient.awaitUploads(tid); sendNow() }
+            } else {
+                sendNow()
+            }
             return
         }
+        if (text.isBlank()) return
+        DataClient.setField(tid, TextFieldValue(""), typed = false)
         val id = ++nextPending; pending = Pending(id, tid, text, cmd)
         scope.launch { delay(3000); deliver(id) }
     }
     fun deliver(id: Int) {
         val p = pending?.takeIf { it.id == id } ?: return
         pending = null
-        if (p.cmd == "send") DataClient.send(p.tid, p.text)
+        if (p.cmd == "send") {
+            val (imgs, files) = DataClient.takePendingAttachments(p.tid)
+            DataClient.send(p.tid, p.text, images = imgs, reply = DataClient.replying[p.tid], files = files)
+        }
         val line = if (p.cmd == "send") Msg.voice_cmd_sent else Msg.voice_cmd_cleared; said = p.tid to line
         scope.launch { delay(2000); if (said?.second == line) said = null }
     }

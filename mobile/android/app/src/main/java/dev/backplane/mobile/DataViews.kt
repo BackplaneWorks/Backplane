@@ -493,27 +493,35 @@ internal fun PhotoTools(
     say: (String) -> Unit,
     tag: String,
     onVideos: ((List<android.net.Uri>) -> Unit)? = null,
+    trackJob: ((kotlinx.coroutines.Job) -> Unit)? = null,
     more: @Composable (close: () -> Unit) -> Unit = {},
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current; val scope = rememberCoroutineScope()
     val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
-        if (uris.isNotEmpty()) scope.launch {
-            val vids = mutableListOf<android.net.Uri>()
-            for (uri in uris) {
-                if (VideoMedia.isVideoUri(ctx, uri)) {
-                    vids.add(uri)
-                } else {
-                    val b = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DataClient.prepared(ctx, uri) }
-                    if (b != null) pending.add(b) else say(Msg.android_picture_bad)
+        if (uris.isNotEmpty()) {
+            val job = scope.launch {
+                val vids = mutableListOf<android.net.Uri>()
+                for (uri in uris) {
+                    if (VideoMedia.isVideoUri(ctx, uri)) {
+                        vids.add(uri)
+                    } else {
+                        val b = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DataClient.prepared(ctx, uri) }
+                        if (b != null) pending.add(b) else say(Msg.android_picture_bad)
+                    }
                 }
+                if (vids.isNotEmpty()) onVideos?.invoke(vids)
             }
-            if (vids.isNotEmpty()) onVideos?.invoke(vids)
+            trackJob?.invoke(job)
         }
     }
     // the camera's photo (Take a photo, by Attach): into the app's cache through its FileProvider, then made ready like a chosen one
     var shotUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val shoot = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.TakePicture()) { ok ->
-        val u = shotUri; if (ok && u != null) scope.launch { val b = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DataClient.prepared(ctx, u) }; if (b != null) pending.add(b) else say(Msg.android_photo_bad) }
+        val u = shotUri
+        if (ok && u != null) {
+            val job = scope.launch { val b = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DataClient.prepared(ctx, u) }; if (b != null) pending.add(b) else say(Msg.android_photo_bad) }
+            trackJob?.invoke(job)
+        }
     }
     fun takePhoto() = runCatching {
         val dir = java.io.File(ctx.cacheDir, "camera").apply { mkdirs() }
@@ -1389,7 +1397,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     }
     val field = DataClient.field(id); val draft = field.text
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val pending = remember(id) { mutableStateListOf<ByteArray>() }
+    val pending = remember(id) { DataClient.pendingImages(id) }
     var notice by remember(id) { mutableStateOf("") }
     val micAsk = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) { notice = ""; DataVoice.press(id) } else notice = Msg.android_mic_off
@@ -1421,20 +1429,24 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     val startBuy: () -> Unit = { if (!buying) { buying = true; scope.launch { try { val t = DataClient.buy(id); if (t.isNotEmpty()) go(t) } catch (e: Exception) { notice = e.message ?: Msg.android_buy_failed } finally { buying = false } } } }
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     // Choose a file (a datasheet, a CSV): sent to the hub at once, as the desktop's paperclip does; a chip with its name until the message goes
-    val pendingFiles = remember(id) { mutableStateListOf<DAttachedFile>() }
+    val pendingFiles = remember(id) { DataClient.pendingFiles(id) }
     var uploading by remember(id) { mutableStateOf("") }
     val pickFile = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch { uploading = uri.lastPathSegment?.substringAfterLast('/').orEmpty().ifEmpty { "…" }; notice = ""
-            try { pendingFiles.add(DataClient.attachFile(ctx, id, uri)) } catch (e: Exception) { notice = e.message ?: Msg.upload_failed } finally { uploading = "" } }
+        if (uri != null) {
+            val job = scope.launch { uploading = uri.lastPathSegment?.substringAfterLast('/').orEmpty().ifEmpty { "…" }; notice = ""
+                try { pendingFiles.add(DataClient.attachFile(ctx, id, uri)) } catch (e: Exception) { notice = e.message ?: Msg.upload_failed } finally { uploading = "" } }
+            DataClient.trackUpload(id, job)
+        }
     }
     fun uploadVideos(uris: List<android.net.Uri>, cleanupFiles: Boolean = false) {
-        scope.launch {
+        val job = scope.launch {
             for (u in uris) {
                 uploading = u.lastPathSegment?.substringAfterLast('/').orEmpty().ifEmpty { "video" }; notice = ""
                 try { pendingFiles.add(DataClient.attachFile(ctx, id, u)) } catch (e: Exception) { notice = e.message ?: Msg.upload_failed } finally { uploading = "" }
                 if (cleanupFiles && u.scheme == "file") runCatching { java.io.File(u.path.orEmpty()).delete() }
             }
         }
+        DataClient.trackUpload(id, job)
     }
     LaunchedEffect(id, DataClient.incomingImages.size) {
         if (DataClient.incomingImages.isNotEmpty()) {
@@ -1666,7 +1678,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         }
                     }
                 }
-                PhotoTools(pending, { notice = it }, "thread", onVideos = { uploadVideos(it) }) { close -> DropdownMenuItem({ Text(Msg.android_attach_file, fontFamily = BpUi) }, { close(); pickFile.launch(arrayOf("*/*")) }, Modifier.testTag("thread.attach.file"), leadingIcon = { Icon(Icons.Default.Description, null) }) }
+                PhotoTools(pending, { notice = it }, "thread", onVideos = { uploadVideos(it) }, trackJob = { DataClient.trackUpload(id, it) }) { close -> DropdownMenuItem({ Text(Msg.android_attach_file, fontFamily = BpUi) }, { close(); pickFile.launch(arrayOf("*/*")) }, Modifier.testTag("thread.attach.file"), leadingIcon = { Icon(Icons.Default.Description, null) }) }
                 if (dictate && (DataVoice.always || DataVoice.alwaysWanted)) AlwaysPill()
                 if (dictate) MicChip(DataVoice.on(id), held = { begins -> DataVoice.held(id, begins) { if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id) else micAsk.launch(android.Manifest.permission.RECORD_AUDIO) } }) {
                     if (DataVoice.on(id) || androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id)
@@ -1678,7 +1690,15 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     notice = ""; existing = null
                     // sent: the keyboard goes away, so the reply has the screen (a tap on the box brings it back)
                     // (focus first: the keyboard's word in progress is committed before the box empties, never after it)
-                    if (word == null) { val text = draft; focus.clearFocus(); val spoken = if (dictate && pending.isEmpty()) DataVoice.dictated(id) else null; if (dictate) DataVoice.sent(id); DataClient.send(id, text, pending.toList(), voice = spoken, reply = DataClient.replying[id], files = pendingFiles.toList()); pending.clear(); pendingFiles.clear(); stick = true }
+                    if (word == null) {
+                        val text = draft; focus.clearFocus()
+                        val (imgs, files) = DataClient.takePendingAttachments(id)
+                        val hasAtt = imgs.isNotEmpty() || files.isNotEmpty()
+                        val spoken = if (dictate) DataVoice.dictated(id)?.takeIf { VoiceText.shouldMarkVoice(text, hasAtt, DataClient.has("voiceAttachments")) } else null
+                        if (dictate) DataVoice.sent(id)
+                        DataClient.send(id, text, imgs, voice = spoken, reply = DataClient.replying[id], files = files)
+                        stick = true
+                    }
                     // a command of the composer: the hub runs it; a refusal leaves the draft and says why
                     else { val text = draft.trim(); scope.launch { try {
                         val r = DataClient.runCommand(id, text)

@@ -1,5 +1,6 @@
 package dev.backplane.mobile
 
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -62,6 +63,46 @@ class VoiceTextTest {
         for (i in 0 until shift.length()) {
             val c = shift.getJSONObject(i)
             assertEquals(c.getString("name"), c.getInt("want"), VoiceText.shift(c.getString("old"), c.getString("new"), c.getInt("mark")))
+        }
+    }
+    @Test fun voiceMarkWithAttachmentsRequiresHubSupport() {
+        assertEquals(true, VoiceText.shouldMarkVoice("look at this", hasAttachments = false, hubSupportsVoiceAttachments = false))
+        assertEquals(false, VoiceText.shouldMarkVoice("look at this", hasAttachments = true, hubSupportsVoiceAttachments = false))
+        assertEquals(true, VoiceText.shouldMarkVoice("look at this", hasAttachments = true, hubSupportsVoiceAttachments = true))
+        assertEquals(false, VoiceText.shouldMarkVoice("   ", hasAttachments = true, hubSupportsVoiceAttachments = true))
+    }
+    @Test fun pendingAttachmentsTakeRestoreAndAwaitUploadsPerThread() {
+        val store = PendingAttachmentStore()
+        val tid = "voice-att-test"
+        assertEquals(false, store.hasPendingAttachments(tid))
+        val img = byteArrayOf(1, 2, 3)
+        val file = DAttachedFile("spec.pdf", "/tmp/spec.pdf")
+        store.pendingImages(tid).add(img)
+        store.pendingFiles(tid).add(file)
+        assertEquals(true, store.hasPendingAttachments(tid))
+        assertEquals(false, store.hasPendingAttachments("other-thread"))
+        val (imgs, files) = store.takePendingAttachments(tid)
+        assertEquals(1, imgs.size)
+        assertEquals(listOf(file), files)
+        assertEquals(false, store.hasPendingAttachments(tid))
+        store.restorePendingAttachments(tid, imgs, files)
+        assertEquals(true, store.hasPendingAttachments(tid))
+        assertEquals(1, store.pendingImages(tid).size)
+        assertEquals(listOf(file), store.pendingFiles(tid).toList())
+        store.takePendingAttachments(tid)
+        kotlinx.coroutines.runBlocking {
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val job = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+                gate.await()
+                store.pendingFiles(tid).add(file)
+            }
+            store.trackUpload(tid, job)
+            assertEquals(true, store.hasActiveUploads(tid))
+            assertEquals(true, store.hasPendingAttachments(tid))
+            gate.complete(Unit)
+            store.awaitUploads(tid)
+            assertEquals(false, store.hasActiveUploads(tid))
+            assertEquals(listOf(file), store.takePendingAttachments(tid).second)
         }
     }
 }

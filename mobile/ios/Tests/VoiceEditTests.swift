@@ -30,5 +30,9 @@ for c in f["shift"] as! [[String: Any]] {
 }
 // the text field counts UTF-16; the hub counts characters
 check(VoiceEdit.utf16("é😀x", caret: 2) == 3 && VoiceEdit.chars("é😀x", utf16: 3) == 2, "utf16 <-> characters", "")
+check(VoiceEdit.shouldMarkVoice("look at this", hasAttachments: false, hubSupportsVoiceAttachments: false), "voice mark without attachments", "")
+check(!VoiceEdit.shouldMarkVoice("look at this", hasAttachments: true, hubSupportsVoiceAttachments: false), "voice mark suppressed on legacy hub with attachments", "")
+check(VoiceEdit.shouldMarkVoice("look at this", hasAttachments: true, hubSupportsVoiceAttachments: true), "voice mark allowed on new hub with attachments", "")
+check(!VoiceEdit.shouldMarkVoice("   ", hasAttachments: true, hubSupportsVoiceAttachments: true), "voice mark omitted for attachment-only message", "")
 print("voice edits: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

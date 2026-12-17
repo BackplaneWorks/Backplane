@@ -203,6 +203,9 @@ final class DataClient {
     private(set) var replying: [String: DReplyRef] = [:]
     struct ReplyFocus: Equatable { var thread = ""; var rev = 0 }
     private(set) var replyFocus = ReplyFocus()
+    var pendingImages: [String: [Data]] = [:]
+    var pendingFiles: [String: [DAttachedFile]] = [:]
+    @ObservationIgnored private var uploadTasks: [String: [(UUID, Task<Void, Never>)]] = [:]
     // Project management panels (BOM, Checks, Lifecycle, Plan, Fab) watched via mgmt.watch & info pushes
     private(set) var mgmt: [String: Data] = [:]
     private(set) var mgmtRev: Int = 0
@@ -1742,6 +1745,41 @@ final class DataClient {
     /// Reply on a message (feature `reply`): the composer's strip shows it until the send or its ×.
     func startReply(_ tid: String, _ r: DReplyRef) { replying[tid] = r; replyFocus = ReplyFocus(thread: tid, rev: replyFocus.rev + 1) }
     func dropReply(_ tid: String) { replying[tid] = nil }
+    func hasActiveUploads(_ tid: String) -> Bool { !(uploadTasks[tid] ?? []).isEmpty }
+    func hasPendingAttachments(_ tid: String) -> Bool {
+        !(pendingImages[tid] ?? []).isEmpty || !(pendingFiles[tid] ?? []).isEmpty || hasActiveUploads(tid)
+    }
+    func trackUpload(_ tid: String, _ operation: @escaping @MainActor () async -> Void) {
+        let token = UUID()
+        let task = Task { @MainActor [weak self] in
+            defer {
+                self?.uploadTasks[tid]?.removeAll { $0.0 == token }
+                if self?.uploadTasks[tid]?.isEmpty == true { self?.uploadTasks.removeValue(forKey: tid) }
+            }
+            await operation()
+        }
+        uploadTasks[tid, default: []].append((token, task))
+    }
+    func awaitUploads(_ tid: String) async {
+        while let tasks = uploadTasks[tid], !tasks.isEmpty {
+            for (_, task) in tasks { await task.value }
+        }
+    }
+    func takePendingAttachments(_ tid: String) -> ([Data], [DAttachedFile]) {
+        let imgs = pendingImages.removeValue(forKey: tid) ?? []
+        let files = pendingFiles.removeValue(forKey: tid) ?? []
+        return (imgs, files)
+    }
+    func restorePendingAttachments(_ tid: String, images: [Data], files: [DAttachedFile]) {
+        if !images.isEmpty {
+            pendingImages[tid] = Array(((pendingImages[tid] ?? []) + images).prefix(4))
+        }
+        if !files.isEmpty {
+            var cur = pendingFiles[tid] ?? []
+            for f in files where !cur.contains(where: { $0.path == f.path }) { cur.append(f) }
+            pendingFiles[tid] = cur
+        }
+    }
     func retry(_ tid: String, _ entry: DEntry) {
         guard let cid = entry.clientId, var l = entries[tid], let i = l.firstIndex(where: { $0.id == entry.id }) else { return }
         l[i].failed = false; l[i].sending = true; entries[tid] = l
