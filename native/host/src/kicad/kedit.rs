@@ -9,6 +9,7 @@
 mod graphics;
 pub mod libtable;
 mod parts;
+pub mod stackup;
 mod reload;
 use serde_json::{json, Map, Value};
 use std::{future::Future, pin::Pin};
@@ -166,6 +167,10 @@ pub trait Call: Sync {
     /// An agent's own commit (`kicad_ipc` BeginCommit) is open on this document's project: KiCad keys commits by client name, which it
     /// may share with this edit, so a commit KiCad says is in progress may be that one and is never dropped blind.
     fn raw_commit_open(&self) -> bool { false }
+    /// The stackup ops of a call of nothing else, done in the saved board file (`stackup::run_file`) for a KiCad that cannot write a
+    /// stackup: Ok({results, changed}). The caller of `run` guards the write as any write of the board's file (the turn's snapshot, the
+    /// document's lock, the person's unsaved edits); where there is no such caller the answer is the refusal.
+    fn stackup_file<'a>(&'a self, _args: Vec<Value>) -> Fut<'a> { Box::pin(async { Err(format!("{} (and the board's file cannot be written from here)", stackup::NEEDS_FILE)) }) }
 }
 /// A BeginCommit whose outcome is unknown: it timed out or its connection went after it was sent, so KiCad may still open the commit,
 /// later, under the hub's client name (Kestrel report 03: the first library placement on a cold KiCad blocks it for ~40 s). Not a
@@ -283,6 +288,7 @@ impl Call for Patient<'_> {
     fn make_dir(&self, dir: &str) { self.c.make_dir(dir) }
     fn kicad_runtime(&self) -> (String, String) { self.c.kicad_runtime() }
     fn raw_commit_open(&self) -> bool { self.c.raw_commit_open() }
+    fn stackup_file<'a>(&'a self, args: Vec<Value>) -> Fut<'a> { self.c.stackup_file(args) }
 }
 /// A route's net name against a board net: as written, or a root-sheet net without its sheet's "/" ("N1" for "/N1", the name the
 /// person and the schematic's label give it).
@@ -326,6 +332,7 @@ pub fn writes(ops: &Value) -> bool {
     ops.as_array().into_iter().flatten().any(|o| match verb(o) {
         "describe" | "find" | "corridor" | "check" | "reload_library" | "lib_inspect" | "lib_search" | "" => false,
         "lib_items" | "lib_item" => false,
+        "stackup" => stackup::writes(&o["stackup"]),
         "lib_table" => libtable::is_mutating(&o["lib_table"]),
         "lib_import" => o["lib_import"]["dry_run"].as_bool() != Some(true),
         "import_netlist" => o["import_netlist"]["dry_run"].as_bool() != Some(true),
@@ -1091,6 +1098,7 @@ pub fn kept_outside(ops: &[Value], path: &str) -> Vec<String> {
         "rule" => format!("rule (written to {dru})"),
         "netclass" => "netclass (in the project's net classes)".to_string(),
         "lib_table" => "lib_table (in the library table)".to_string(),
+        "stackup" => "stackup (in the open board)".to_string(),
         "lib_save" | "lib_import" => format!("{v} (in the project library)"),
         "refill" | "import_netlist" | "page_settings" | "title_block" => format!("{v} (in the open document)"),
         _ => v.to_string(),
@@ -1627,6 +1635,9 @@ struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed:
     message: String, split_state: batch::SplitState, ambiguous_retained: Vec<String>, templates: std::collections::HashMap<String, Value>,
     /// The root schematic's folder and the files of the sheets this call made (absolute).
     dir: String, new_sheets: Vec<String>,
+    /// Every op of the call is a stackup op: nothing of the call is in KiCad's memory, so a KiCad that cannot write a stackup may be
+    /// answered through the saved file
+    only_stackup: bool,
     /// The new symbols of this call by reference (their templates: where their pins are), the parts it added or exchanged (the answer names
     /// their nets), whether LoadAllLibraries was sent (once; headless it starts a load, the live editor refuses it), and how long apart a
     /// library's status is asked while it loads.
@@ -1737,7 +1748,7 @@ fn kind_of(raw: &Value) -> &'static str {
 
 pub mod describe;
 /// The rows of the ops that live in modules of their own (`describe::all`): what `describe` lists and `verb` knows beyond `describe::OPS`.
-pub const EXTRA: &[&[describe::OpDoc]] = &[describe::LIBRARY];
+pub const EXTRA: &[&[describe::OpDoc]] = &[describe::STACKUP, describe::LIBRARY];
 /// Every verb the dispatcher runs, in the order an op's keys are looked through: `describe`, the registry's (`describe::OPS`), the modules'.
 fn verbs() -> impl Iterator<Item = &'static str> { std::iter::once(describe::DESCRIBE.name).chain(describe::OPS.iter().map(|d| d.name)).chain(EXTRA.iter().flat_map(|s| s.iter().map(|d| d.name))) }
 /// The verbs as an error lists them.
@@ -2220,11 +2231,37 @@ impl Run<'_> {
         let changed = if ids.len() <= SHOWN { json!(rows) } else { json!(ids.len()) };
         Ok(if target.is_some() { json!({"updated": changed}) } else { json!({"flipped": changed}) })
     }
+    /// The document read again from its file, what KiCad holds of it dropped (`revert`; a stackup written to the file).
+    async fn reload_from_file(&mut self) -> Result<(), String> {
+        self.end("CMA_DROP", "").await?;
+        let ty = if self.board { "DOCTYPE_PCB" } else { "DOCTYPE_SCHEMATIC" };
+        if self.c.served() == Some(super::ipc::HEADLESS) {
+            self.c.call(&format!("{C}CloseDocument"), json!({"document": self.doc})).await?;
+            self.doc = self.c.call(&format!("{C}OpenDocument"), json!({"type": ty, "path": self.path})).await?["document"].clone();
+        } else {
+            match self.c.call(&format!("{C}RevertDocument"), json!({"document": self.doc})).await {
+                Ok(_) => {}
+                Err(e) if self.c.served() != Some(super::ipc::EMBEDDED) && (e.contains("not available in headless KiCad") || e.contains("AS_UNIMPLEMENTED")) => {
+                    self.c.call(&format!("{C}CloseDocument"), json!({"document": self.doc})).await?;
+                    self.doc = self.c.call(&format!("{C}OpenDocument"), json!({"type": ty, "path": self.path})).await?["document"].clone();
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        self.cache.clear();
+        self.sheets = None;
+        self.refill.clear();
+        self.refill_all = false;
+        self.expect.clear();
+        self.wrote = false;
+        Ok(())
+    }
     async fn op(&mut self, i: usize, op: &Value) -> Result<Value, String> {
         if self.closed { return Err("the document was closed by an earlier op".into()) }
         // what the check's `new` is about: the nets a route names, the parts placed, moved or set by reference, a new track's net; anything else
         // (a delete, a rule, a selector) has no such list, and then every new finding is this edit's
         match verb(op) { "describe" | "find" | "corridor" | "route" | "place" | "check" | "reload_library" | "revert" | "close" | "lib_inspect" | "lib_search" | "lib_table" | "lib_items" | "lib_item" | "lib_save" | "lib_import" => {}
+            "stackup" if !stackup::writes(&op["stackup"]) => {}
             "import_netlist" => if op["import_netlist"]["dry_run"].as_bool() != Some(true) { self.touch_all = true },
             "place_footprint" => for it in match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } {
                 match it["ref"].as_str().or(it["reference"].as_str()) { Some(r) if !r.is_empty() => self.touched.push(r.to_string()), _ => self.touch_all = true }
@@ -2251,6 +2288,23 @@ impl Run<'_> {
             "add" => for it in match &op["add"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } { match it["track"]["net"].as_str().or(it["via"]["net"].as_str()).or(it["symbol"]["ref"].as_str()) { Some(n) if !n.is_empty() => self.touched.push(n.to_string()), _ => self.touch_all = true } },
             _ => self.touch_all = true }
         match verb(op) {
+            // the board's physical stackup: KiCad's own write where the runtime has it; a call of stackup ops alone also through the saved
+            // file, which KiCad then reads again (nothing of this call is in its memory)
+            "stackup" => {
+                let arg = &op["stackup"];
+                if !stackup::writes(arg) { return stackup::run(self.c, &self.doc, arg).await }
+                self.settle(i).await?;
+                match stackup::run(self.c, &self.doc, arg).await {
+                    Ok(v) => { self.wrote = true; Ok(v) }
+                    Err(e) if e == stackup::NEEDS_FILE && self.only_stackup => {
+                        let done = self.c.stackup_file(vec![arg.clone()]).await?;
+                        let mut v = done["results"][0].clone();
+                        if done["changed"] == json!(true) { self.reload_from_file().await?; v["written"] = json!("to the saved board file (this KiCad has no stackup write), which KiCad read again") }
+                        Ok(v)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
             // the library tables and the libraries' own entries: never the document's commit, never its save
             "lib_table" => { let doc_path = self.c.routed(&self.path); libtable::run(self.c, &doc_path, &op["lib_table"], self.board).await }
             v @ ("lib_items" | "lib_item" | "lib_save" | "lib_import") => parts::run(self.c, &self.doc, self.board, v, &op[v]).await,
@@ -2986,27 +3040,7 @@ impl Run<'_> {
             }
             "revert" => {
                 if op["revert"].as_bool() == Some(false) { return Err("revert takes true".into()) }
-                self.end("CMA_DROP", "").await?;
-                let ty = if self.board { "DOCTYPE_PCB" } else { "DOCTYPE_SCHEMATIC" };
-                if self.c.served() == Some(super::ipc::HEADLESS) {
-                    self.c.call(&format!("{C}CloseDocument"), json!({"document": self.doc})).await?;
-                    self.doc = self.c.call(&format!("{C}OpenDocument"), json!({"type": ty, "path": self.path})).await?["document"].clone();
-                } else {
-                    match self.c.call(&format!("{C}RevertDocument"), json!({"document": self.doc})).await {
-                        Ok(_) => {}
-                        Err(e) if self.c.served() != Some(super::ipc::EMBEDDED) && (e.contains("not available in headless KiCad") || e.contains("AS_UNIMPLEMENTED")) => {
-                            self.c.call(&format!("{C}CloseDocument"), json!({"document": self.doc})).await?;
-                            self.doc = self.c.call(&format!("{C}OpenDocument"), json!({"type": ty, "path": self.path})).await?["document"].clone();
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                self.cache.clear();
-                self.sheets = None;
-                self.refill.clear();
-                self.refill_all = false;
-                self.expect.clear();
-                self.wrote = false;
+                self.reload_from_file().await?;
                 Ok(json!({"reverted": self.path}))
             }
             "close" => {
@@ -3105,7 +3139,7 @@ pub async fn run_with_timeouts_err(
     };
     let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board, closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
         message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, ambiguous_retained: vec![], templates: Default::default(), timeouts: timeouts.clone(), deadline, live: None, staged: false, replaced: Default::default(),
-        dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![] };
+        dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![], only_stackup: ops.iter().all(|o| verb(o) == "stackup") };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
     let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "describe" | "find" | "reload_library" | "lib_inspect" | "lib_search" | "lib_table" | "lib_items" | "lib_item" | "lib_save" | "lib_import" | "revert" | "close" | ""));
     let checking = will_save && a["save"].as_bool().unwrap_or(true) && a["check"].as_bool().unwrap_or(true);
@@ -3977,6 +4011,13 @@ mod tests {
             let f = fake(None); let e = go(&f, json!({"ops": ops})).unwrap_err();
             assert!(e.starts_with(want), "{e}\n  wanted: {want}"); assert!(names(&f).is_empty(), "{e}: {:?}", names(&f));
         }
+        // the stackup's row says the module's own presets and finishes
+        assert!(stackup::PRESETS.iter().map(|p| p.name).eq(describe::STACKUP_PRESETS.iter().copied()) && stackup::FINISHES == describe::STACKUP_FINISHES);
+        for key in stackup::SET_KEYS { assert!(describe::STACKUP[0].arg.iter().any(|x| x.name == *key), "stackup.{key} has no row") }
+        assert!(!writes(&json!([{"stackup": "get"}, {"stackup": "presets"}])) && writes(&json!([{"stackup": {"finish": "ENIG"}}])));
+        let f = fake(None); let e = go(&f, json!({"ops": [{"stackup": {"preset": "JLC04161H-76288"}}]})).unwrap_err(); assert!(e.starts_with("op 1 (stackup): ") && e.contains("JLC04161H-7628") && names(&f).is_empty(), "{e}");
+        let f = fake(None); let e = go(&f, json!({"ops": [{"stackup": {"finsh": "ENIG"}}]})).unwrap_err(); assert!(e.starts_with("op 1 (stackup): stackup's object has no key `finsh`: did you mean `finish`?") && names(&f).is_empty(), "{e}");
+        let f = fake(None); let e = go_on(&f, "/p/b.kicad_sch", json!({"ops": [{"stackup": "get"}]})).unwrap_err(); assert!(e.contains("stackup is a board op"), "{e}");
         assert_eq!(kept_outside(&[json!({"lib_table": {"action": "add"}}), json!({"lib_save": {}}), json!({"describe": true})], "/p/main.kicad_pcb"), ["lib_table (in the library table)", "lib_save (in the project library)"]);
     }
     /// #1169: a refused save after the commit is said with the results (saved: false and why), never as the call's error: the edit is
