@@ -330,9 +330,11 @@ impl Agents {
             // a stackup for a KiCad that cannot write one: the saved board's own text (kedit/stackup.rs), held to what any write of the
             // board's file is (the review's refusal and the turn's snapshot, the document's lock, the person's unsaved edits)
             fn stackup_file<'b>(&'b self, args: Vec<Value>) -> kedit::Fut<'b> { Box::pin(async move {
-                self.ag.write_guard(self.thread, self.path).await?;
-                self.ag.doc_gate(self.thread, self.path).await?;
                 let routed = kc::route(self.path);
+                self.ag.write_guard(self.thread, self.path).await?;
+                // the gate of the file as asked and of the file written (a worktree's alias is main's board: the same project, the same lock)
+                self.ag.doc_gate(self.thread, self.path).await?;
+                if routed != self.path { self.ag.doc_gate(self.thread, &routed).await? }
                 let (results, changed) = tokio::task::spawn_blocking(move || kedit::stackup::run_file(&routed, &args.iter().collect::<Vec<_>>())).await.map_err(|e| e.to_string())??;
                 Ok(json!({"results": results, "changed": changed}))
             }) }

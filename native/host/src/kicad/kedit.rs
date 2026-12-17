@@ -1635,9 +1635,9 @@ struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed:
     message: String, split_state: batch::SplitState, ambiguous_retained: Vec<String>, templates: std::collections::HashMap<String, Value>,
     /// The root schematic's folder and the files of the sheets this call made (absolute).
     dir: String, new_sheets: Vec<String>,
-    /// Every op of the call is a stackup op: nothing of the call is in KiCad's memory, so a KiCad that cannot write a stackup may be
-    /// answered through the saved file
-    only_stackup: bool,
+    /// The call is one stackup op and nothing else, and it saves: nothing of the call is in KiCad's memory, so a KiCad that cannot write
+    /// a stackup may be answered through the saved file (`stackup_by_file`). Else why not.
+    stackup_file: Result<(), &'static str>,
     /// The new symbols of this call by reference (their templates: where their pins are), the parts it added or exchanged (the answer names
     /// their nets), whether LoadAllLibraries was sent (once; headless it starts a load, the live editor refuses it), and how long apart a
     /// library's status is asked while it loads.
@@ -1753,6 +1753,8 @@ pub const EXTRA: &[&[describe::OpDoc]] = &[describe::STACKUP, describe::LIBRARY]
 fn verbs() -> impl Iterator<Item = &'static str> { std::iter::once(describe::DESCRIBE.name).chain(describe::OPS.iter().map(|d| d.name)).chain(EXTRA.iter().flat_map(|s| s.iter().map(|d| d.name))) }
 /// The verbs as an error lists them.
 fn all_ops() -> String { verbs().collect::<Vec<_>>().join(", ") }
+/// How the error of a stackup that reached the file but not KiCad begins (the call's error wrapper must not add "nothing was saved").
+const STACKUP_FILE_WRITTEN: &str = "the stackup was written to the saved board file";
 /// The registry row of a verb.
 fn op_doc(v: &str) -> Option<&'static describe::OpDoc> { describe::all(EXTRA).find(|d| d.name == v) }
 /// What an op object that names no verb is told: the nearest verb, the valid ones, and the describe call.
@@ -2231,6 +2233,27 @@ impl Run<'_> {
         let changed = if ids.len() <= SHOWN { json!(rows) } else { json!(ids.len()) };
         Ok(if target.is_some() { json!({"updated": changed}) } else { json!({"flipped": changed}) })
     }
+    /// A stackup for a KiCad that cannot write one: into the saved board's file, which KiCad then reads again. Reading it again drops what
+    /// KiCad holds unsaved of the board, so this goes on only when there is provably nothing: the call is this one op and saves
+    /// (`stackup_file`), and KiCad itself says the document is unmodified (an earlier call's `save: false`, a raw commit). What cannot be
+    /// ruled out is refused with nothing changed, never saved on the agent's behalf.
+    async fn stackup_by_file(&mut self, arg: &Value) -> Result<Value, String> {
+        const NO: &str = "this KiCad has no stackup write (UpdateBoardStackup), and the stackup was not written to the saved board instead";
+        if let Err(why) = self.stackup_file { return Err(format!("{NO}: {why}. The stackup was not changed")) }
+        match self.c.call(&format!("{C}GetDocumentModifiedState"), json!({"document": self.doc})).await {
+            Ok(r) if r["state"] == "DMS_UNMODIFIED" => {}
+            Ok(r) if r["state"] == "DMS_MODIFIED" => return Err(format!("{NO}: the board has unsaved changes in KiCad, which reading the file again would lose. Save them first (any kicad_edit call without save: false), then send the stackup op again. The stackup was not changed")),
+            Ok(r) => return Err(format!("{NO}: KiCad did not say whether the board has unsaved changes ({}). The stackup was not changed", r["state"])),
+            Err(e) => return Err(format!("{NO}: whether the board has unsaved changes in KiCad could not be asked ({e}). The stackup was not changed")),
+        }
+        let done = self.c.stackup_file(vec![arg.clone()]).await?;
+        let mut v = done["results"][0].clone();
+        if done["changed"] == json!(true) {
+            if let Err(e) = self.reload_from_file().await { return Err(format!("{} ({}), but KiCad did not read the board again: {e}. The file has the new stackup; do not send the op again: {{revert: true}} makes KiCad read it", STACKUP_FILE_WRITTEN, self.path)) }
+            v["written"] = json!("to the saved board file (this KiCad has no stackup write), which KiCad read again");
+        }
+        Ok(v)
+    }
     /// The document read again from its file, what KiCad holds of it dropped (`revert`; a stackup written to the file).
     async fn reload_from_file(&mut self) -> Result<(), String> {
         self.end("CMA_DROP", "").await?;
@@ -2296,12 +2319,7 @@ impl Run<'_> {
                 self.settle(i).await?;
                 match stackup::run(self.c, &self.doc, arg).await {
                     Ok(v) => { self.wrote = true; Ok(v) }
-                    Err(e) if e == stackup::NEEDS_FILE && self.only_stackup => {
-                        let done = self.c.stackup_file(vec![arg.clone()]).await?;
-                        let mut v = done["results"][0].clone();
-                        if done["changed"] == json!(true) { self.reload_from_file().await?; v["written"] = json!("to the saved board file (this KiCad has no stackup write), which KiCad read again") }
-                        Ok(v)
-                    }
+                    Err(e) if e == stackup::NEEDS_FILE => self.stackup_by_file(arg).await,
                     Err(e) => Err(e),
                 }
             }
@@ -3139,7 +3157,7 @@ pub async fn run_with_timeouts_err(
     };
     let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board, closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
         message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, ambiguous_retained: vec![], templates: Default::default(), timeouts: timeouts.clone(), deadline, live: None, staged: false, replaced: Default::default(),
-        dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![], only_stackup: ops.iter().all(|o| verb(o) == "stackup") };
+        dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![], stackup_file: if ops.len() != 1 { Err("send the one stackup op in a kicad_edit call of its own (no other ops)") } else if a["save"].as_bool() == Some(false) { Err("that way always saves: send the call without save: false") } else { Ok(()) } };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
     let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "describe" | "find" | "reload_library" | "lib_inspect" | "lib_search" | "lib_table" | "lib_items" | "lib_item" | "lib_save" | "lib_import" | "revert" | "close" | ""));
     let checking = will_save && a["save"].as_bool().unwrap_or(true) && a["check"].as_bool().unwrap_or(true);
@@ -3275,6 +3293,8 @@ pub async fn run_with_timeouts_err(
                 if !kept.is_empty() {
                     return Err(batch::RunError::plain(format!("op {} ({}): {e}. Already applied, not undone: {}. This call's item changes were dropped and the document was not saved.", i + 1, verb(op), kept.join(", "))));
                 }
+                // an error that says itself what was or was not changed (a refusal before anything ran; a stackup in the file KiCad did not read again)
+                if e.ends_with("The stackup was not changed") || e.contains(STACKUP_FILE_WRITTEN) { return Err(batch::RunError::plain(format!("op {} ({}): {e}.", i + 1, verb(op)))) }
                 return Err(batch::RunError::plain(format!("op {} ({}): {e}. Nothing was saved; this call's item changes were dropped.", i + 1, verb(op))));
             }
         }
@@ -4019,6 +4039,45 @@ mod tests {
         let f = fake(None); let e = go(&f, json!({"ops": [{"stackup": {"finsh": "ENIG"}}]})).unwrap_err(); assert!(e.starts_with("op 1 (stackup): stackup's object has no key `finsh`: did you mean `finish`?") && names(&f).is_empty(), "{e}");
         let f = fake(None); let e = go_on(&f, "/p/b.kicad_sch", json!({"ops": [{"stackup": "get"}]})).unwrap_err(); assert!(e.contains("stackup is a board op"), "{e}");
         assert_eq!(kept_outside(&[json!({"lib_table": {"action": "add"}}), json!({"lib_save": {}}), json!({"describe": true})], "/p/main.kicad_pcb"), ["lib_table (in the library table)", "lib_save (in the project library)"]);
+    }
+    /// A stackup on a KiCad without UpdateBoardStackup goes to the saved file only when nothing unsaved can be lost by reading it again.
+    #[test] fn a_stackup_goes_to_the_file_only_for_a_clean_board_one_op_and_a_saving_call() {
+        struct Stk { f: Fake, state: Result<&'static str, &'static str>, filed: Mutex<Vec<Value>>, reload_fails: bool }
+        impl Call for Stk {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> { Box::pin(async move {
+                match ty.rsplit('.').next().unwrap_or("") {
+                    "GetBoardStackup" => { self.f.log.lock().unwrap().push(("GetBoardStackup".into(), msg)); Ok(stackup::Stackup::default_for(4, 1.6).to_ipc()) }
+                    "UpdateBoardStackup" => { self.f.log.lock().unwrap().push(("UpdateBoardStackup".into(), msg)); Err("KiCad answered AS_UNHANDLED: no handler".into()) }
+                    "GetDocumentModifiedState" => { self.f.log.lock().unwrap().push(("GetDocumentModifiedState".into(), msg)); self.state.map(|s| json!({"state": s})).map_err(str::to_string) }
+                    "RevertDocument" if self.reload_fails => Err("KiCad answered AS_BAD_REQUEST: no".into()),
+                    _ => self.f.call(ty, msg).await,
+                }
+            }) }
+            fn stackup_file<'a>(&'a self, args: Vec<Value>) -> Fut<'a> { Box::pin(async move { self.filed.lock().unwrap().extend(args); Ok(json!({"results": [{"stackup": {"finish": "ENIG"}, "changed": ["finish: None -> ENIG"]}], "changed": true})) }) }
+        }
+        let stk = |state, reload_fails| Stk { f: fake(None), state, filed: Mutex::new(vec![]), reload_fails };
+        let go = |s: &Stk, a: Value| tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(run(s, "/p/b.kicad_pcb", &a));
+        let reloaded = |s: &Stk| names(&s.f).iter().any(|n| matches!(n.as_str(), "RevertDocument" | "CloseDocument"));
+        let set = json!({"stackup": {"finish": "ENIG"}});
+        // clean, alone, saving: the file once, the board read again once, no SaveDocument of KiCad's
+        let s = stk(Ok("DMS_UNMODIFIED"), false); let out = go(&s, json!({"ops": [set]})).unwrap();
+        assert!(out["results"][0]["written"].as_str().unwrap().starts_with("to the saved board file"), "{out}");
+        assert_eq!(s.filed.lock().unwrap().len(), 1); assert_eq!(names(&s.f).iter().filter(|n| matches!(n.as_str(), "RevertDocument" | "CloseDocument")).count(), 1); assert!(!names(&s.f).contains(&"SaveDocument".to_string()), "{:?}", names(&s.f));
+        // unsaved changes in KiCad, a state it does not say, a probe that fails: refused, no file write, no reload
+        for (state, want) in [(Ok("DMS_MODIFIED"), "the board has unsaved changes in KiCad"), (Ok("DMS_UNKNOWN"), "did not say whether"), (Err("KiCad answered AS_UNHANDLED: no handler"), "could not be asked")] {
+            let s = stk(state, false); let e = go(&s, json!({"ops": [set]})).unwrap_err();
+            assert!(e.contains(want) && e.contains("The stackup was not changed"), "{e}"); assert!(s.filed.lock().unwrap().is_empty() && !reloaded(&s), "{e}: {:?}", names(&s.f));
+        }
+        // with another op, a second stackup op, or save: false: refused before the board is even asked whether it is modified
+        for a in [json!({"ops": [set, {"find": {"kind": "footprint"}}]}), json!({"ops": [set, {"stackup": {"edge_plating": true}}]}), json!({"ops": [set], "save": false})] {
+            let s = stk(Ok("DMS_UNMODIFIED"), false); let e = go(&s, a).unwrap_err();
+            assert!(e.contains("was not written to the saved board instead") && e.contains("The stackup was not changed"), "{e}"); assert!(s.filed.lock().unwrap().is_empty() && !reloaded(&s) && !names(&s.f).contains(&"GetDocumentModifiedState".to_string()), "{e}: {:?}", names(&s.f));
+        }
+        // the file written but KiCad would not read it again: said, with what to do, never "nothing changed"
+        let s = stk(Ok("DMS_UNMODIFIED"), true); let e = go(&s, json!({"ops": [set]})).unwrap_err();
+        assert!(e.contains("the stackup was written to the saved board file") && e.contains("do not send the op again") && !e.contains("Nothing was saved"), "{e}");
+        // a read never goes near the file
+        let s = stk(Ok("DMS_MODIFIED"), false); let out = go(&s, json!({"ops": [{"stackup": "get"}]})).unwrap(); assert_eq!(out["results"][0]["stackup"]["copper_layers"], 4); assert!(s.filed.lock().unwrap().is_empty() && !reloaded(&s));
     }
     /// #1169: a refused save after the commit is said with the results (saved: false and why), never as the call's error: the edit is
     /// made, and an agent told "failed" sends it again (every track twice).
