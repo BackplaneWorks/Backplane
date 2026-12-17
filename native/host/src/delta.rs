@@ -462,7 +462,7 @@ fn diff_node<'a>(
                                 continue;
                             }
                             if !(kstr == "bots" && (sc.old_bots_in_body || sc.new_bots_in_body))
-                                && matches!((sc.old_snap, sc.new_snap), (Some(a), Some(b)) if a.same_stream(kstr, b))
+                                && matches!((sc.old_snap, sc.new_snap), (Some(a), Some(b)) if a.same_stream_fast(kstr, b))
                             {
                                 continue;
                             }

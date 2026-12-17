@@ -16,6 +16,17 @@ pub fn found(root: &Path) -> Vec<String> { found_with_tcc(root, crate::plat::tcc
 pub(crate) fn found_in(root: &Path, home: &str) -> Vec<String> {
     found_with_tcc(root, |p| crate::plat::tcc_protected_in(p, home))
 }
+/// Heavy build/VCS/cache/venv directories skipped during recursive CAD project scans.
+#[inline]
+fn skip_walk_dir(name: &str) -> bool {
+    name.starts_with('.')
+        || name.ends_with("-backups")
+        || matches!(
+            name,
+            "node_modules" | "target" | "dist" | "build" | "out" | "__pycache__" | "venv" | "Pods" | "DerivedData"
+        )
+}
+
 fn found_with_tcc(root: &Path, is_tcc: impl Fn(&Path) -> bool + Copy) -> Vec<String> {
     fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<String>, is_tcc: &impl Fn(&Path) -> bool) {
         let Ok(rd) = std::fs::read_dir(dir) else { return };
@@ -23,7 +34,7 @@ fn found_with_tcc(root: &Path, is_tcc: impl Fn(&Path) -> bool + Copy) -> Vec<Str
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && name != "target" && !name.ends_with("-backups") && !is_tcc(&e.path()) { walk(&e.path(), &p, depth + 1, out, is_tcc) } }
+            if ft.is_dir() { if depth < 4 && !skip_walk_dir(&name) && !is_tcc(&e.path()) { walk(&e.path(), &p, depth + 1, out, is_tcc) } }
             else if name.ends_with(".kicad_pro") { out.push(p) } // find -type f/other: a link to a file is not -type d, so it prints too
         }
     }
@@ -56,7 +67,7 @@ fn altium_found_with_tcc(root: &Path, is_tcc: impl Fn(&Path) -> bool + Copy) -> 
             let Some(name) = e.file_name().to_str().map(str::to_string) else { continue };
             let Ok(ft) = e.file_type() else { continue };
             let p = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            if ft.is_dir() { if depth < 4 && !name.starts_with('.') && name != "node_modules" && name != "target" && !name.starts_with("__") && !copies(&name.to_lowercase()) && !is_tcc(&e.path()) { walk(&e.path(), &p, depth + 1, out, is_tcc) } }
+            if ft.is_dir() { if depth < 4 && !skip_walk_dir(&name) && !name.starts_with("__") && !copies(&name.to_lowercase()) && !is_tcc(&e.path()) { walk(&e.path(), &p, depth + 1, out, is_tcc) } }
             else if name.to_lowercase().ends_with(".prjpcb") { out.push(p) }
         }
     }
