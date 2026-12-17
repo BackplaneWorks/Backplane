@@ -4672,6 +4672,17 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-push-kind.tone-bad, .bp-push-dot.tone-bad { color: var(--bad); }
 .bp-push-kind.is-read { color: var(--faint); }
 .bp-push-kind.is-read .bp-push-dot { background: transparent; box-shadow: inset 0 0 0 1px var(--faint); }
+.bp-push-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 19px;
+  max-width: 36%;
+  color: var(--text);
+  font: 600 11px var(--mono);
+}
+.bp-push-project .bp-focus-proj-badge { width: 14px; height: 14px; }
+.bp-push-project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp-push-src { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-family: var(--mono); font-size: 11px; }
 .bp-push-needs { flex-shrink: 0; color: var(--warn); font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; white-space: nowrap; }
 .bp-push-time { flex-shrink: 0; color: var(--faint); font-family: var(--mono); font-size: 11px; white-space: nowrap; }
@@ -4768,7 +4779,7 @@ a.bp-push-pill, a.bp-push-textlink { text-decoration: none; }
 .bp-push-row.expandable { cursor: pointer; }
 .bp-push-row.expandable:hover { background: var(--raise); }
 .bp-push-row-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.bp-push-row-top > .bp-push-kind { width: 74px; }
+.bp-push-row-top > .bp-push-kind { min-width: 74px; }
 .bp-push-row-title { flex: 1 1 0; min-width: 0; font-size: 12.5px; line-height: 1.45; color: var(--text); }
 .bp-push-row-title.is-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp-push-row.is-open .bp-push-row-title { font-weight: 600; }
@@ -4803,10 +4814,19 @@ a.bp-push-pill, a.bp-push-textlink { text-decoration: none; }
 @container report (max-width: 560px) {
   /* a narrow conversation: Copy and Reply take a line of their own under the head, so the head's words never push its check out of the card */
   .bp-push-head { flex-wrap: wrap; row-gap: 2px; }
+  .bp-push-project + .bp-push-src:not(:empty) { order: 1; flex-basis: 100%; }
+  .bp-push-head .bp-push-project { flex: 1 1 52px; max-width: 100%; }
+  .bp-push-row-top, .bp-push-receipt { flex-wrap: wrap; }
+  .bp-push-project + :is(.bp-push-row-title, .bp-push-receipt-title) { flex-basis: 60px; }
   .bp-push-tools { order: 10; flex-basis: 100%; justify-content: flex-end; }
-  .bp-push-row-top > .bp-push-kind { width: 68px; }
+  .bp-push-row-top > .bp-push-kind { min-width: 68px; }
   .bp-push-row-detail { padding-left: 0; }
   .bp-push-textlink { display: none; }
+}
+
+@container report (max-width: 280px) {
+  .bp-push-head .bp-push-project { order: 1; flex-basis: 100%; }
+  .bp-push-head .bp-push-time { margin-left: auto; }
 }
 
 /* ---- Onboarding overlay (1:1 parity with native/gpui/src/screens/onboard.rs) ---- */

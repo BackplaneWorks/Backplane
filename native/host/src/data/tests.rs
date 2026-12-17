@@ -69,6 +69,32 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     loop { let v = next(ws).await; if v["t"] == "reply" && v["id"] == id { return v } }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mailpush_page_and_live_entry_identify_the_source_project() {
+    let post = json!({"$":"MessagePosted","thread":"t2","msg":"tell:12","role":"assistant","text":"Done","at":1700000090,
+        "push":{"items":[{"kind":"completed","ref":"thread:t3"},{"kind":"release","thread":"L~work"}]}});
+    let (h, _) = up_with("push-owner", &format!("{post}\n")).await;
+    let _policies = crate::statehost::start_unshared(h.hub.clone());
+    for _ in 0..60 {
+        if crate::statehost::with_state_of(&h.hub, |s| s.threads.contains_key("t3")).unwrap_or(false) { break }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    h.mirrors().set_names(Arc::new(|| vec![("L".into(), "other".into())]));
+    h.mirrors().fold("L", &[
+        json!({"$":"ProjectCreated","id":"L~p","title":"Remote","root":"/workspace/remote","at":1}),
+        json!({"$":"ThreadCreated","id":"L~work","project":"L~p","title":"Release","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+    ]);
+    let page = entries(&h, &json!({"thread":"t2"})).await.unwrap();
+    let items = &page["entries"][0]["push"]["items"];
+    assert_eq!(items[0]["project"]["title"], "beta", "{page}");
+    assert_eq!(items[0]["project"]["icon"], "folder");
+    assert_eq!(items[1]["project"]["title"], "Remote");
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Thread("t2".into())));
+    let live = deltas(&h, 0, &[post.to_string()], &mut subs).await;
+    assert_eq!(&live[0]["entry"]["push"]["items"], items);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_hello_capabilities_and_both_encodings() {
     assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal"]));
     let (_h, port) = up("hello").await;

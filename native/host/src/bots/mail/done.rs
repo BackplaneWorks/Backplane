@@ -503,6 +503,7 @@ impl<'a> Ctx<'a> {
             "key": key,
             "ref": card.ref_key,
             "thread": thread,
+            "projectId": self.th(&thread).project,
             "text": card.text,
             "lane": "",
             "kind": card.kind,

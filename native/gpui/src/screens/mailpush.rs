@@ -169,6 +169,24 @@ fn badge(light: bool, tone: &str, label: String, lit: bool) -> Div {
         .child(crate::ui::icon_label().font(art::mono_font()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c(if lit { tone } else { "faint" })).child(label))
 }
 
+fn project_frame() -> Div {
+    div().flex().items_center().gap(px(5.)).min_w_0().max_w(relative(0.4))
+}
+
+fn project_label(light: bool, item: &Value) -> Option<Div> {
+    let project = &item["project"];
+    let title = project["title"].as_str()?.trim();
+    if title.is_empty() { return None }
+    Some(project_frame()
+        .child(div().flex_none().size(px(14.)).child(super::badge::mark(light, project)))
+        .child(crate::ui::icon_label().font(art::mono_font()).text_size(crate::scale::tpx(11.))
+            .font_weight(FontWeight::SEMIBOLD).text_color(theme::color(light, "text")).child(title.to_owned())))
+}
+
+fn source_frame() -> Div {
+    div().flex_1().min_w_0().truncate()
+}
+
 /// The unread push notifications of the thread, over its timeline in the conversation's column: how many, how many need the person, and the two
 /// things to do about them (only shown when `pushSummary.unread > 0`).
 pub fn summary_bar(cx: &mut Context<Backplane>, light: bool, thread: &Value, thread_id: &str) -> Option<AnyElement> {
@@ -252,7 +270,7 @@ fn collapsed_receipt(cx: &mut Context<Backplane>, light: bool, id: &str, clock: 
         .py_1()
         .border_1()
         .border_color(c("line"))
-        .flex()
+        .flex().flex_wrap()
         .items_center()
         .gap(px(8.))
         .cursor_pointer()
@@ -263,7 +281,8 @@ fn collapsed_receipt(cx: &mut Context<Backplane>, light: bool, id: &str, clock: 
         }))
         .child(div().flex_shrink_0().flex().items_center().child(ic(light, "check", 12., "faint")))
         .child(div().flex_shrink_0().font(art::mono_font()).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).text_color(c("faint")).child(what))
-        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(string(first, "title")));
+        .children(project_label(light, first))
+        .child(source_frame().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(string(first, "title")));
     if let Some((label, url)) = links_of(first).into_iter().next() {
         row = row.child(text_link(cx, light, format!("push-rcpt-ref-{id}"), label, url));
     }
@@ -439,7 +458,7 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, i
         let links = links_of(item);
 
         let mut top = crate::ui::action_row().w_full().items_start().gap(px(8.)).child(div().w(kind_w).flex_shrink_0().pt(px(2.)).child(badge(light, it_tone, string(item, "badge"), !acked)));
-        top = top.child(if row_open {
+        top = top.children(project_label(light, item)).child(if row_open {
             div().flex_1().min_w(kind_w).text_size(crate::scale::tpx(12.5)).font_weight(FontWeight::SEMIBOLD).child(rich(cx, light, r, &format!("{key}t"), item, "title", &title))
         } else {
             div().flex_1().min_w(kind_w).truncate().text_size(crate::scale::tpx(12.5)).text_color(c("text")).child(title)
@@ -507,7 +526,8 @@ fn single_card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, id: &str,
     let key = format!("{id}\u{1}0");
 
     let mut top = crate::ui::action_row().w_full().gap(px(8.)).child(badge(light, tone, string(item, "badge"), !acked));
-    top = top.child(div().flex_1().when(!source.is_empty(), |d| d.min_w(crate::scale::tpx(48.))).truncate().font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(source));
+    top = top.children(project_label(light, item))
+        .child(source_frame().when(!source.is_empty(), |d| d.min_w(crate::scale::tpx(48.))).font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(source));
     top = top.child(hover_tools(id, tools));
     if !clock.is_empty() {
         top = top.child(div().flex_shrink_0().font(art::mono_font()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(clock.to_string()));
@@ -569,6 +589,37 @@ mod tests {
             }),
         };
         TestLayoutNode::Container { tag: None, style, children: vec![text] }
+    }
+
+    #[core::prelude::v1::test]
+    fn project_and_source_share_the_header_without_shrinking_the_badge() {
+        assert!(project_label(true, &json!({})).is_none());
+        assert!(project_label(true, &json!({"project":{"title":"  "}})).is_none());
+        assert!(project_label(true, &json!({"project":{"title":"Board"}})).is_some());
+        let name = "Board_".repeat(80);
+        let source = "Layout ".repeat(80);
+        for width in [180., 240., 380., 918.] {
+            let owner = node("owner", project_frame(), vec![
+                node("mark", div().flex_none().size(px(14.)), vec![]), label(&name),
+            ]);
+            let row = node("header", crate::ui::action_row().w_full().gap(px(8.)), vec![
+                node("badge", div().flex_none().w(px(74.)).h(px(20.)), vec![]),
+                owner, node("source", source_frame().min_w(px(48.)), vec![label(&source)]),
+                node("tools", div().flex_none().w(px(110.)).h(px(20.)), vec![]),
+                node("clock", div().flex_none().w(px(36.)).h(px(20.)), vec![]),
+            ]);
+            let (_, m) = compute_test_layout(row, size(px(width).into(), AvailableSpace::MinContent), px(16.));
+            let b = |s: &str| m[s].bounds;
+            assert_eq!(b("badge").size.width, px(74.));
+            assert_eq!(b("mark").size.width, px(14.));
+            assert!(b(&name).left() > b("mark").right());
+            assert!(b(&name).right() <= b("owner").right());
+            for part in ["badge", "owner", "source", "tools", "clock"] {
+                assert!(b(part).right() <= px(width), "{part} at {width}");
+            }
+            assert!(b("source").size.width >= px(48.));
+            assert_eq!(b("source").size.height, px(20.));
+        }
     }
 
     #[core::prelude::v1::test]

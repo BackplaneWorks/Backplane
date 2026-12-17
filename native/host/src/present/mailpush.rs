@@ -318,6 +318,12 @@ fn shown_item(meta: &Value, raw: &str, at: u64) -> Value {
         "body": plain_body(&w.body), "bodyMd": w.body,
     });
     for k in ["source", "ref", "refLabel", "refUrl"] { if let Some(v) = meta[k].as_str().filter(|v| !v.is_empty()) { item[k] = json!(v); } }
+    // Preserve routing separately from the human-readable source (often just a repo name).
+    for (key, aliases) in [("threadId", ["threadId", "thread_id", "thread"]), ("projectId", ["projectId", "project_id", "project"])] {
+        if let Some(id) = aliases.iter().find_map(|k| meta[*k].as_str().filter(|id| !id.is_empty())) {
+            item[key] = json!(id);
+        }
+    }
     if !w.body.is_empty() { let (pv, more) = preview(&w.body); if more { item["previewMd"] = json!(pv); } }
     let checks = extract_checks(raw);
     if !checks.is_empty() { item["checks"] = json!(checks); }
@@ -460,6 +466,10 @@ pub fn from_batch(
         if !ref_label.is_empty() { item["refLabel"] = json!(ref_label); }
         if !ref_url.is_empty() { item["refUrl"] = json!(ref_url); }
         if !th_id.is_empty() && !rkey.starts_with("thread:") { item["thread"] = json!(th_id); }
+        // A verified tell can name the owner without adding another action to the card.
+        for key in ["projectId", "threadId"] {
+            if let Some(id) = raw[key].as_str().filter(|id| !id.is_empty()) { item[key] = json!(id); }
+        }
         items.push(item);
     }
     let summary = items.first().and_then(|i| i["text"].as_str()).map(|t| pt::plain(&words(t).title)).unwrap_or_default();
@@ -546,6 +556,80 @@ pub fn card(id: &str, akind: &str, text: &str, at: u64) -> Option<Value> {
     let urgent = items.iter().any(|i| i["kind"] == "needs_you");
     let summary = items[0]["title"].clone();
     Some(json!({"v": 2, "urgent": urgent, "summary": summary, "items": items}))
+}
+
+/// The same local and mirrored projects and copy-to-owner map as the sidebar.
+pub struct Projects<'a> {
+    pub local: &'a crate::state::State,
+    pub far: &'a [(String, &'a crate::state::State)],
+    pub joined: &'a std::collections::HashMap<String, String>,
+}
+
+/// Keep the lookup alongside the result so the timeline cache can also notice
+/// renames, moves, a changed badge or a previously missing mirror coming online.
+pub struct ProjectWatch {
+    thread: Option<String>,
+    project: Option<String>,
+    shown: Option<ProjectMark>,
+}
+
+#[derive(PartialEq, serde::Serialize)]
+struct ProjectMark {
+    id: String,
+    title: String,
+    icon: &'static str,
+    css: &'static str,
+}
+
+impl Projects<'_> {
+    fn states(&self) -> impl Iterator<Item = &crate::state::State> {
+        std::iter::once(self.local).chain(self.far.iter().map(|(_, st)| *st))
+    }
+
+    fn resolve(&self, thread: Option<&str>, project: Option<&str>) -> Option<ProjectMark> {
+        let current = thread.and_then(|id| self.states().find_map(|st| st.threads.get(id)));
+        let (st, id, p) = current.map(|t| t.project.as_str()).into_iter().chain(project).find_map(|id| {
+            let id = self.joined.get(id).map_or(id, String::as_str);
+            self.states().find_map(|st| st.projects.get(id).filter(|p| !p.title.trim().is_empty()).map(|p| (st, id, p)))
+        })?;
+        let setting = |k| st.settings.get(&format!("project.{k}.{id}")).map_or("", String::as_str);
+        let pick = setting("pick");
+        let color = super::badge::color_eff(setting("color"), pick, id);
+        let icon = super::badge::icon_eff(setting("icon"), pick, &p.title);
+        Some(ProjectMark { id: id.to_owned(), title: p.title.clone(), icon, css: super::badge::css_of(color) })
+    }
+
+    pub fn unchanged(&self, w: &ProjectWatch) -> bool {
+        self.resolve(w.thread.as_deref(), w.project.as_deref()) == w.shown
+    }
+
+    /// Each item can have a different owner. A legacy tell can have only a deep link.
+    pub fn enrich(&self, push: &mut Value, mut watch: impl FnMut(ProjectWatch)) {
+        let Some(items) = push["items"].as_array_mut() else { return };
+        for item in items {
+            let key = item["ref"].as_str().unwrap_or("");
+            let project = item["projectId"].as_str();
+            let thread = key.strip_prefix("thread:")
+                .or_else(|| item["threadId"].as_str())
+                .or_else(|| {
+                    let ask = key.strip_prefix("ask:")?;
+                    self.states().find_map(|st| st.asks.get(ask)).map(|a| a.0.as_str())
+                })
+                .or_else(|| {
+                    if project.is_some() { return None }
+                    let mut ids = item["refUrl"].as_str().into_iter()
+                        .chain(item["links"].as_array().into_iter().flatten().filter_map(|l| l["url"].as_str()))
+                        .filter_map(|url| url.strip_prefix("backplane://thread/")?.split(['?', '#', '/']).next());
+                    let first = ids.next()?;
+                    ids.all(|id| id == first).then_some(first)
+                });
+            if thread.is_none() && project.is_none() { continue }
+            let shown = self.resolve(thread, project);
+            let lookup = ProjectWatch { thread: thread.map(str::to_owned), project: project.map(str::to_owned), shown };
+            if let Some(p) = &lookup.shown { item["project"] = json!(p); }
+            watch(lookup);
+        }
+    }
 }
 
 /// The desktop draws a card's Markdown from the hub's own blocks (`blocks`: present/thread.rs `md_blocks`), as it draws a reply: each `…Md` of an

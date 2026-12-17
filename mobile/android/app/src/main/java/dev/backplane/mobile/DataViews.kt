@@ -1969,6 +1969,14 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
     val ok = dok; val warn = dwarn; val faint = dfaint; val scheme = dcs
     fun toneColor(t: String) = when (t) { "warn" -> warn; "ok" -> ok; "accent" -> scheme.primary; "bad" -> scheme.error; else -> scheme.onSurfaceVariant }
 
+    @Composable fun Project(p: DProject) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (p.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (scheme.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), null, Modifier.size(14.dp))
+            else Icon(badgeGlyph(p.icon), null, tint = runCatching { Color(android.graphics.Color.parseColor(p.css)) }.getOrDefault(ok), modifier = Modifier.size(14.dp))
+            DMono(p.title, scheme.onSurface, 11, Modifier.weight(1f), bold = true)
+        }
+    }
+
     // a card that was read: one line, opened again by a tap
     if (acked && !openAcked) {
         val first = push.items.first()
@@ -1979,7 +1987,10 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
         ) {
             Icon(Icons.Default.Check, null, tint = faint, modifier = Modifier.size(12.dp))
             DMono(if (push.items.size == 1) first.badge else Msg.push_card_updates(push.items.size), faint, 10, bold = true)
-            Text(first.title, color = scheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                first.project?.let { Project(it) }
+                Text(first.title, color = scheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
             DMono(dStamp(e.at), faint, 10)
         }
         return
@@ -2048,7 +2059,10 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
             Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth().offset(x = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     Kind(item.tone, item.badge)
-                    DMono(item.source, scheme.onSurfaceVariant, 11, Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        item.project?.let { Project(it) }
+                        if (item.source.isNotEmpty()) DMono(item.source, scheme.onSurfaceVariant, 11)
+                    }
                     DMono(dStamp(e.at), faint, 11)
                     Ack()
                 }
@@ -2076,6 +2090,7 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
                         .padding(horizontal = 12.dp, vertical = 10.dp).testTag("push.row"),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    item.project?.let { Project(it) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(Modifier.alignByBaseline()) { Kind(item.tone, item.badge) }
                         if (open) PushInline(item.titleText, tid, 14, Modifier.weight(1f).alignByBaseline(), bold = true)

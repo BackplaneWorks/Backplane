@@ -823,11 +823,26 @@ pub(crate) fn reply_body(user: bool, text: &str) -> Option<&str> {
     crate::bots::reply::parts(text).map(|(_, _, body)| body)
 }
 
+/// Pages and live updates share the same per-item lookup as desktop.
+fn push_projects(hub: &Hub, entries: &mut [Value]) {
+    if !entries.iter().any(|e| e.get("push").is_some()) { return }
+    hub.mirrors().shown(|far| {
+        crate::statehost::with_state_of(hub, |local| {
+            let joined = if far.is_empty() { HashMap::new() } else { crate::present::screen::join_full(local, far, hub.mirrors()).far };
+            let projects = crate::present::mailpush::Projects { local, far, joined: &joined };
+            for push in entries.iter_mut().filter_map(|e| e.get_mut("push")) {
+                projects.enrich(push, |_| {});
+            }
+        });
+    });
+}
+
 async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let th = s(p, "thread");
     // a thread of a linked machine, as this hub mirrors it: its page from the mirror (no asks or live text here)
     if th.contains('~') && !hub.model().await.threads.contains_key(th) { if let Some(f) = hub.far().filter(|f| f.has(th)) {
         let mut r = far_entries(&f, th, p, far_bot(hub, th))?; let join = with_far(hub, "", |_, un, _| un.far.clone());
+        if let Some(es) = r["entries"].as_array_mut() { push_projects(hub, es); }
         if let Some(t) = thread_row_from_snap(hub, None, th, &HashMap::new(), &join) { r["thread"] = t } // (the mirror knows its title, project and machine)
         return Ok(r) } }
     let before: u64 = s(p, "before").parse().unwrap_or(0);
@@ -872,6 +887,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     if before == 0 {
         out.extend(open_asks_for(hub, th).await);
     }
+    push_projects(hub, &mut out);
     let mut resp = json!({"thread":thread,"entries":out,"next":next});
     if before == 0 {
         let now_s = now_ms() / 1000;
@@ -1518,7 +1534,10 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             _ => {}
         }
         if !th.is_empty() && !matches!(s(&e, "$"), "ThreadDeleted") && !th.starts_with("remind") { if !upsert.contains(&th) { upsert.push(th.clone()) } }
-        if let Some(en) = entry { for sub in subs.threads(&th) { out.push(d(sub, "entry", json!({"thread":th,"entry":en}))) } }
+        if let Some(mut en) = entry {
+            push_projects(hub, std::slice::from_mut(&mut en));
+            for sub in subs.threads(&th) { out.push(d(sub, "entry", json!({"thread":th,"entry":en}))) }
+        }
     }
     // a lock moving changes the rows of every thread with a place on it, so each open thread is sent its own again
     if locks_moved { for (_, t) in &subs.subs { if let Topic::Thread(th) = t { if !worked.contains(th) { worked.push(th.clone()) } } } }
@@ -1621,7 +1640,14 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
         let known = subs.far_rows.entry(th.clone()).or_insert_with(|| (rows.iter().map(|r| r.id.clone()).collect(), turn.clone()));
         let backend = if bot { let o = oldest_ord(&page.rows); backend_of(&th, &page.rows, if o > 1 { f.page(&th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] }) } else { HashSet::new() };
         let mut noise = crate::present::thread::Noise::default();
-        for r in rows { let shows = noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text); if known.0.insert(r.id.clone()) && shows { if let Some(en) = row_entry_hid(r, bot, &backend) { for sub in &targets { out.push(d(*sub, "entry", json!({"thread":th,"entry":en}))) } } } }
+        for r in rows {
+            let shows = noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text);
+            if !known.0.insert(r.id.clone()) || !shows { continue }
+            if let Some(mut en) = row_entry_hid(r, bot, &backend) {
+                push_projects(hub, std::slice::from_mut(&mut en));
+                for sub in &targets { out.push(d(*sub, "entry", json!({"thread":th,"entry":en}))) }
+            }
+        }
         if known.1 != turn && !turn.is_empty() { known.1 = turn.clone(); for sub in &targets { out.push(d(*sub, "turn", json!({"thread":th,"state":turn}))) } }
     } }
     out

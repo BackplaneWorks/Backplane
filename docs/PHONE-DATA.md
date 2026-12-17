@@ -33,8 +33,9 @@ Entry   = {id, kind, text, at, clientId?, agentOnly?, tool?, ask?, replyTo?, ref
           prompts, other threads' messages, `[Backplane]` notes and system notes (`present::thread::bot_private`). A launched thread that
           waits on the person stays.
           push: on an assistant entry that is a mailroom push card (`present/mailpush.rs`): `{v, urgent, acked, summary, items:[{kind ∈ needs_you|landed|release|
-          completed|delivery|notice, badge, tone ∈ warn|ok|accent|bad|dim, at, source?, ref?, refLabel?, refUrl?, checks? ∈ passed|failed,
+          completed|failed|delivery|notice, badge, tone ∈ warn|ok|accent|bad|dim, at, source?, project?:{id,title,icon,css}, ref?, refLabel?, refUrl?, checks? ∈ passed|failed,
           title, body, next?, titleMd, bodyMd, previewMd?, nextMd?, links?:[{label, url}]}]}`. One item is a card, several a burst in one card.
+          Each item shows its own project name and sidebar badge when the hub can resolve the owner.
           The hub says every word: `title`, `body` and `next` are plain text (a folded row, a read card's one line; never a raw `**`,
           backtick or `[label](address)`); `titleMd`, `bodyMd`, `previewMd` and `nextMd` are the same words as Markdown with every mark
           closed, a link to a file labelled with the file's name, drawn with the client's own Markdown. `previewMd` (one paragraph, cut

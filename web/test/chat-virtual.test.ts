@@ -412,6 +412,24 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     expect(byClass("bp-push-summary-lbl")[0].textContent).toBe("1 unread");
   });
 
+  test("push headers use each project's sidebar mark, with a folder for a missing icon", () => {
+    const { chat, container } = mountChat();
+    const thread = { id: "t1", project: "p1", title: "Bub", state: "idle", updatedAt: 1 };
+    const project = { id: "board", title: "sensor_".repeat(60), icon: "cpu", css: "#5b9cf5" };
+    const item = { kind: "completed", badge: "DONE", tone: "accent", title: "Ready", source: "Layout ".repeat(80), project };
+    const entry = { id: "tell:1", kind: "assistant", text: "Ready", at: 1700000000000, push: { urgent: false, items: [item] } };
+    const fallback = { ...item, project: { id: "other", title: "Other" } };
+    chat.setThread(thread as any, [entry,
+      { ...entry, id: "tell:2", push: { urgent: false, items: [fallback, item] } },
+      { ...entry, id: "tell:3", push: { ...entry.push, acked: true } },
+    ], false, null, null);
+    const all = (n: any, out: any[] = []): any[] => { out.push(n); for (const c of n.childNodes ?? []) all(c, out); return out; };
+    const byClass = (cls: string) => all(container).filter(n => n.className === cls);
+    expect(byClass("bp-push-project-name").map(n => n.textContent)).toEqual([project.title, "Other", project.title, project.title]);
+    expect(byClass("bp-focus-proj-badge").map(n => n.getAttribute("data-project-icon"))).toEqual(["cpu", "folder", "cpu", "cpu"]);
+    expect(byClass("bp-push-src")[0].textContent).toBe(item.source);
+  });
+
   test("a card's button to a web address is a real link; a backplane:// or file one goes to the hub", () => {
     expect(pushLinkTarget("https://github.com/BackplaneWorks/Backplane/pull/2019")).toBe("web");
     expect(pushLinkTarget(" http://example.com/a ")).toBe("web");

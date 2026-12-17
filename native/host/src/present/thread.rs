@@ -1311,6 +1311,7 @@ struct CachedTimeline {
     newest_id: Option<String>,
     watched_settings: Vec<(String, String)>,
     watched_titles: Vec<(String, String)>,
+    watched_projects: Vec<super::mailpush::ProjectWatch>,
     has_refs: bool,
     ref_rev: u64,
     has_timed_io: bool,
@@ -1323,12 +1324,13 @@ const TIMELINE_IO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 presenter_cache!(timeline_cache: Vec<std::sync::Arc<CachedTimeline>> = Vec::with_capacity(TIMELINE_CACHE_CAP));
 
-fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State) -> Option<std::sync::Arc<CachedTimeline>> {
+fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &super::mailpush::Projects) -> Option<std::sync::Arc<CachedTimeline>> {
     let mut guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
     let idx = guard.iter().position(|e| {
         if !lookup.matches(&e.key) { return false; }
         if e.has_timed_io && e.built_at.elapsed() >= TIMELINE_IO_TTL { return false; }
         if e.has_refs && e.ref_rev != st.ref_rev { return false; }
+        if !e.watched_projects.iter().all(|w| projects.unchanged(w)) { return false; }
         for (sk, sv) in &e.watched_settings {
             if st.settings.get(sk).map(String::as_str).unwrap_or("") != sv.as_str() {
                 return false;
@@ -1503,6 +1505,23 @@ pub fn thread_object_checked_with_models_defer(
     defer_picker_agents: bool,
     defer_entries: bool,
 ) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<DeferredEntries>, Option<super::viewer::DeferredViewerMech>), &'static str> {
+    let projects = super::mailpush::Projects { local: st, far: &[], joined: &HashMap::new() };
+    thread_with_projects(st, hub, thread, params, session, hub_info, models_text, draft, defer_picker_agents, defer_entries, &projects)
+}
+
+pub(super) fn thread_with_projects(
+    st: &State,
+    hub: &str,
+    thread: &str,
+    params: &Value,
+    session: &Value,
+    hub_info: &Value,
+    models_text: Option<&str>,
+    draft: &str,
+    defer_picker_agents: bool,
+    defer_entries: bool,
+    projects: &super::mailpush::Projects,
+) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>, Option<DeferredEntries>, Option<super::viewer::DeferredViewerMech>), &'static str> {
     prof!("present.timeline");
     if let Some(reason)=metadata_refusal(st,thread) { return Err(reason) }
     let page = params.get("page").ok_or("page.missing")?;
@@ -1609,7 +1628,7 @@ pub fn thread_object_checked_with_models_defer(
         if defer_entries { (Value::Null, Some(entries)) } else { (entries.materialize(), None) }
     };
     let (entries_val, deferred_entries, push_summary, why, newest_id) = if let Some(cached) =
-        cache_lookup.as_ref().and_then(|k| timeline_cache_get(k, st)) {
+        cache_lookup.as_ref().and_then(|k| timeline_cache_get(k, st, projects)) {
         let (ev, de) = timeline(&cached);
         (ev, de, cached.push_summary.clone(), cached.why.clone(), cached.newest_id.clone())
     } else {
@@ -1686,8 +1705,12 @@ pub fn thread_object_checked_with_models_defer(
             if let Some(c) = (!raw.is_empty()).then(|| serde_json::from_str::<Value>(&raw).ok()).flatten() { *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c) } } }
         crate::agents::halt::drop_echoes(&mut entries);
         // the thread's skills and ref index, looked up once and only when a message names one
+        let mut watched_projects = Vec::new();
         let mut has_refs = false;
         for e in entries.iter_mut() {
+            if let Some(push) = e.get_mut("push") {
+                projects.enrich(push, |w| watched_projects.push(w));
+            }
             if e["kind"] == "term" { let id = e["id"].as_str().unwrap_or("").to_string(); e["key"] = json!(term_key(thread, &id)); }
             if e["kind"] == "user" {
                 let text = e["text"].as_str().unwrap_or("").to_string();
@@ -1723,6 +1746,7 @@ pub fn thread_object_checked_with_models_defer(
                 newest_id: newest_id.clone(),
                 watched_settings: ws,
                 watched_titles,
+                watched_projects,
                 has_refs,
                 ref_rev: st.ref_rev,
                 has_timed_io,
@@ -2475,6 +2499,43 @@ mod tests {
         // Failed delegated task gets error tone
         let fail = incoming_info("t:t2:td-k2", "system", "[Backplane] Delegated task k2 (codex) failed:\n\nboom").unwrap();
         assert_eq!((fail.category, fail.label.as_str(), fail.tone, fail.body.as_str()), ("task", "Delegated task failed", "error", "boom"));
+    }
+
+    #[test]
+    fn mailpush_projects_follow_each_source_and_refresh_cached_badges() {
+        let mut st = State::default();
+        for (id, title) in [("one", "First project"), ("two", "Second project")] {
+            assert!(st.apply(&json!({"$":"ProjectCreated","id":id,"title":title,"root":"/project","at":1})));
+        }
+        for (id, project) in [("chat", "two"), ("work", "one")] {
+            assert!(st.apply(&json!({"$":"ThreadCreated","id":id,"project":project,"title":"Title","env":"local","branch":"","worktree":"","provider":"codex","model":"","at":1})));
+        }
+        assert!(st.apply(&json!({"$":"SettingSet","key":"project.pick.one","value":"usb teal","at":2})));
+        st.asks.insert("question".into(), ("work".into(), false));
+        let stored = json!({"items":[
+            {"kind":"completed","ref":"thread:work","source":"Layout"},
+            {"kind":"landed","ref":"pr:o/r#2","thread":"work"},
+            {"kind":"release","project_id":"two"},
+            {"kind":"failed","thread_id":"work"},
+            {"kind":"needs_you","ref":"ask:question"},
+            {"kind":"notice","refUrl":"backplane://thread/work"},
+            {"kind":"notice","ref":"thread:missing"}
+        ]});
+        let page = json!({"page":{"thread":"chat","rows":[["1","1","tell:1","chat","","msg","assistant",format!("push{stored}"),"Update","100"]]},
+            "session":{"sel":"chat"},"now":1000000});
+        let items = |s: &State| thread_object(s, "h", "chat", &page, "").unwrap()["entries"][0]["push"]["items"].clone();
+        let shown = items(&st);
+        for i in [0, 1, 3, 4, 5] {
+            assert_eq!(shown[i]["project"], json!({"id":"one","title":"First project","icon":"usb","css":"#3fbfb0"}), "{shown}");
+        }
+        assert_eq!(shown[0]["source"], "Layout");
+        assert_eq!(shown[2]["project"]["icon"], "folder");
+        assert_eq!(shown[2]["project"]["title"], "Second project");
+        assert!(shown[6].get("project").is_none());
+        assert!(st.apply(&json!({"$":"SettingSet","key":"project.icon.one","value":"cpu","at":3})));
+        assert_eq!(items(&st)[0]["project"]["icon"], "cpu");
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"one","title":"Renamed","root":"/project","at":4})));
+        assert_eq!(items(&st)[0]["project"]["title"], "Renamed");
     }
 
     #[test] fn bot_reply_before_push_card_survives_when_user_message_falls_in_page_lookahead() {

@@ -56,9 +56,9 @@ try {
       { id: "q", kind: "ask", ask },
     ], false, null, null);
     new ChatView(document.querySelector("#reports"), {}).setThread({ id: "r" }, [
-      { id: "report", kind: "assistant", text: "Landed", push: { items: [{
+      { id: "report", at: 1700000000000, kind: "assistant", text: "Landed", push: { items: [{
         kind: "landed", badge: "LANDED", title: "Fixed and landed", body: token,
-        source: token, checks: "passed", links: ["PR #2567", "Open thread", token].map(label => ({ label, url: "https://example.org" })),
+        project: { id: "p", title: token, icon: "cpu", css: "#5b9cf5" }, source: token, checks: "passed", links: ["PR #2567", "Open thread", token].map(label => ({ label, url: "https://example.org" })),
       }] } },
     ], false, null, null);
     chat.setNoProvider({ head: "No provider", text: token, button: "Accounts" });
@@ -72,13 +72,19 @@ try {
       const buttons = [...card.querySelectorAll(".bp-push-pill .bp-push-link-word")];
       const leaks = [...card.querySelectorAll(".bp-push-head > *, .bp-push-actions > *, .bp-push-body")]
         .filter(n => n.getBoundingClientRect().left < box.left - 1 || n.getBoundingClientRect().right > box.right + 1);
-      return { leaks: leaks.length, single: buttons.filter(n => {
+      const owner = card.querySelector(".bp-push-project-name");
+      const source = card.querySelector(".bp-push-src");
+      const icon = card.querySelector('[data-project-icon="cpu"] svg');
+      const kind = card.querySelector(".bp-push-kind");
+      const fits = icon.getBoundingClientRect().width === 14 && kind.scrollWidth <= kind.clientWidth &&
+        [owner, source].every(n => n.clientWidth > 0 && n.scrollWidth > n.clientWidth && getComputedStyle(n).textOverflow === "ellipsis");
+      return { fits, leaks: leaks.length, single: buttons.filter(n => {
         const range = document.createRange();
         range.selectNodeContents(n);
         return n.clientWidth > 0 && new Set([...range.getClientRects()].map(r => r.top)).size === 1;
       }).length, wrapped: getComputedStyle(card.querySelector(".bp-push-head")).flexWrap };
     });
-    assert.deepEqual(report, { leaks: 0, single: 3, wrapped: width < 560 ? "wrap" : "nowrap" }, `report at ${width}`);
+    assert.deepEqual(report, { fits: true, leaks: 0, single: 3, wrapped: width < 560 ? "wrap" : "nowrap" }, `report at ${width}`);
   }
   for (const width of [930, 280, 420]) {
     await page.setViewportSize({ width, height: 900 });

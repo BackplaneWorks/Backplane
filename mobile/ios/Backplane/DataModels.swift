@@ -232,10 +232,12 @@ struct DPushItem: Codable, Equatable {
     var kind = "notice"; var badge = "UPDATE"; var tone = "dim"; var title = ""; var body = ""
     var source = ""; var ref = ""; var refLabel = ""; var refUrl = ""; var checks = ""; var next = ""; var at = 0
     var titleMd = ""; var bodyMd = ""; var previewMd = ""; var nextMd = ""; var links: [DPushLink] = []
-    enum CodingKeys: String, CodingKey { case kind, badge, tone, title, body, source, ref, refLabel, refUrl, checks, next, at, titleMd, bodyMd, previewMd, nextMd, links }
+    var project: DProject?
+    enum CodingKeys: String, CodingKey { case kind, badge, tone, title, body, source, project, ref, refLabel, refUrl, checks, next, at, titleMd, bodyMd, previewMd, nextMd, links }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         kind = c.str(.kind); badge = c.str(.badge); tone = c.str(.tone); title = c.str(.title); body = c.str(.body)
+        project = try? c.decode(DProject.self, forKey: .project)
         source = c.str(.source); ref = c.str(.ref); refLabel = c.str(.refLabel); refUrl = c.str(.refUrl)
         checks = c.str(.checks); next = c.str(.next); at = c.int(.at)
         titleMd = c.str(.titleMd); bodyMd = c.str(.bodyMd); previewMd = c.str(.previewMd); nextMd = c.str(.nextMd)
