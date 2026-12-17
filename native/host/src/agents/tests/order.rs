@@ -501,3 +501,50 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")), "no approval card opened for invalid manifest");
     r.ag.shutdown();
 }
+#[tokio::test(flavor = "multi_thread")] async fn quote_keeps_design_fingerprint_and_marks_card_stale_after_design_edit() {
+    let (r, _f, d) = buy_rig("or-stale", 0).await;
+    std::fs::write(d.join("board.kicad_pcb"), "(kicad_pcb (version 1))").unwrap();
+    let fp_before = crate::settings::order::fingerprint(&d);
+    let from = len(&r.hub).await;
+    let (ok, t) = call(&r.ag, "order_quote", json!({"dir": "mfg/1"})).await; assert!(ok, "{t}");
+    let ask = ask_of(&r, from).await;
+    let from = len(&r.hub).await;
+    assert_eq!(rpc(&r.hub, "ask.answer", json!({"id": ask["id"], "answer": "accept"})).await["ok"], true);
+    until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.quote.{T1}") && e["value"] != "")).await;
+    let kept = r.ag.hub.setting(&format!("order.quote.{T1}")).await.unwrap();
+    let v: Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(v["fingerprint"], fp_before, "kept quote carries the exported design fingerprint: {v}");
+    let mut st = crate::state::State::new();
+    for l in whole_log(&r.hub).await.lines() { st.apply_line(l); }
+    let fresh = crate::present::thread::order_json(&st, T1, false);
+    assert!(fresh.get("stale").is_none() && fresh.get("requote").is_none(), "fresh card: {fresh}");
+    assert!(!fresh["pay"].as_str().unwrap_or("").is_empty());
+    // Editing the design board invalidates the quote on the card while keeping Buy available behind Re-quote.
+    std::fs::write(d.join("board.kicad_pcb"), "(kicad_pcb (version 2))").unwrap();
+    let stale = crate::present::thread::order_json(&st, T1, false);
+    assert_eq!(stale["stale"], true, "stale card: {stale}");
+    assert_eq!(stale["requote"], true);
+    assert_eq!(stale["line"], crate::settings::order::STALE_LINE);
+    assert_eq!(stale["requote_text"], crate::settings::order::REQUOTE_STALE_TEXT);
+    assert!(!stale["pay"].as_str().unwrap_or("").is_empty(), "Buy now stays available alongside Re-quote");
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn cancelling_while_quoting_stops_background_poll_from_reposting() {
+    let (r, _f, _d) = buy_rig("or-cancel-poll", 6).await;
+    let from = len(&r.hub).await;
+    let (ok, t) = call(&r.ag, "order_quote", json!({"dir": "mfg/1"})).await; assert!(ok, "{t}");
+    let ask = ask_of(&r, from).await;
+    let from = len(&r.hub).await;
+    assert_eq!(rpc(&r.hub, "ask.answer", json!({"id": ask["id"], "answer": "accept"})).await["ok"], true);
+    until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.wait.{T1}") && e["value"] != "")).await;
+    // Cancel the order while the quote is still being polled.
+    let cancel_from = len(&r.hub).await;
+    let (ok, res) = call(&r.ag, "order_cancel", json!({"reason": "changed mind"})).await;
+    assert!(ok, "{res}");
+    // Give the fake server plenty of ticks to become ready; cancelled poll must exit without posting or rewriting order.quote.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let after = log_from(&r.hub, cancel_from).await;
+    assert_eq!(posted(&after, "q:q_fake1"), 0, "cancelled order must not post quote: {after:?}");
+    assert!(r.ag.hub.setting(&format!("order.quote.{T1}")).await.unwrap_or_default().is_empty(), "order.quote stays cleared");
+    r.ag.shutdown();
+}

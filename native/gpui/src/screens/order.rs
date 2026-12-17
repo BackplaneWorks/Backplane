@@ -11,7 +11,7 @@ use serde_json::Value;
 /// A board's specs as the hub says them: its name and (label, value) rows, both English words drawn through trs.
 pub type Spec = (String, Vec<(String, String)>);
 #[derive(Debug, Clone, PartialEq)]
-pub struct Card { pub name: String, pub steps: Vec<(String, String)>, pub line: String, pub waiting: bool, pub total: String, pub customs: String, pub pay: String, pub label: String, pub requote: bool, pub lead_days: u64, pub estimate_warnings: String, pub cancellable: bool, pub dismissable: bool, pub specs: Vec<Spec> }
+pub struct Card { pub name: String, pub steps: Vec<(String, String)>, pub line: String, pub waiting: bool, pub total: String, pub customs: String, pub pay: String, pub label: String, pub requote: bool, pub stale: bool, pub requote_text: String, pub lead_days: u64, pub estimate_warnings: String, pub cancellable: bool, pub dismissable: bool, pub specs: Vec<Spec> }
 
 /// Local to this window and thread. Remember only a digest, never a checkout URL.
 /// A new question, quote or payment state opens the card again.
@@ -51,6 +51,7 @@ pub fn parse(order: &Value) -> Option<Card> {
         line: string(order, "line"), waiting: order["waiting"].as_bool().unwrap_or(false),
         total: string(order, "total"), customs: string(order, "customs"),
         pay: string(order, "pay"), label: string(order, "label"), requote: order["requote"].as_bool().unwrap_or(false),
+        stale: order["stale"].as_bool().unwrap_or(false), requote_text: string(order, "requote_text"),
         lead_days: order["lead_days"].as_u64().unwrap_or(0),
         estimate_warnings: string(order, "estimate_warnings"),
         cancellable: order["cancellable"].as_bool().unwrap_or(false),
@@ -114,8 +115,25 @@ pub fn payable(card: &Card) -> bool { card.pay.starts_with("https://") || card.p
 
 /// What Re-quote tells the agent: the parts could not be priced for lack of a distributor answer; make a new quote.
 /* i18n-ok: a message to the agent, never drawn */ pub const REQUOTE_TEXT: &str = "Make a new quote: the parts could not be priced a moment ago (sourcing was unavailable); nothing needs to change on the board.";
+/// What Re-quote tells the agent when the design changed after the quote was made.
+/* i18n-ok: a message to the agent, never drawn */ pub const REQUOTE_STALE_TEXT: &str = "Export the latest design files and make a new quote: the design changed after the last quote.";
+/// Action buttons shown on the card, in display order: Re-quote always comes ahead of Buy when both apply (stale quote).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action { Requote { primary: bool }, Buy { primary: bool } }
+pub fn actions(card: &Card) -> Vec<Action> {
+    let mut out = Vec::new();
+    let can_pay = payable(card);
+    if card.requote { out.push(Action::Requote { primary: true }); }
+    if can_pay { out.push(Action::Buy { primary: !card.requote }); }
+    out
+}
 /// The request a Re-quote press sends (as the composer's Send does); `thread` is the window's key, `<hub>|<id>`.
 pub fn requote_request(thread: &str) -> Value { serde_json::json!({"thread": thread.rsplit('|').next().unwrap_or(""), "text": REQUOTE_TEXT, "mode": "steer"}) }
+/// The request a Re-quote press sends for a specific card (uses the hub's `requote_text`, else stale vs unavailable text).
+pub fn requote_request_for(thread: &str, card: &Card) -> Value {
+    let text = if !card.requote_text.is_empty() { card.requote_text.as_str() } else if card.stale { REQUOTE_STALE_TEXT } else { REQUOTE_TEXT };
+    serde_json::json!({"thread": thread.rsplit('|').next().unwrap_or(""), "text": text, "mode": "steer"})
+}
 pub const REQUOTE_TAG: u64 = 0xF1_0000_0000;
 /// The request a Cancel / Dismiss press sends to `order.cancel`; `thread` is the window's key, `<hub>|<id>`.
 pub fn cancel_request(thread: &str) -> Value { serde_json::json!({"thread": thread.rsplit('|').next().unwrap_or("")}) }
@@ -190,9 +208,14 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value
                 cx.notify();
             })));
     }
+    let line_el = if card.stale && !card.waiting {
+        div().px_2().py_1().border_l_2().border_color(c("warn")).bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("warn")).child(trs(&card.line))
+    } else {
+        div().text_size(crate::scale::tpx(12.)).text_color(if card.waiting { c("dim") } else { c("text") }).child(trs(&card.line))
+    };
     let mut col = div().id("order-body").max_h(px(260.)).overflow_y_scroll().flex().flex_col().gap_2()
         .child(steps)
-        .child(div().text_size(crate::scale::tpx(12.)).text_color(if card.waiting { c("dim") } else { c("text") }).child(trs(&card.line)));
+        .child(line_el);
     if let Some((tone, text)) = bom_readiness_banner(bom) {
         let show_btn = matches!(tone, "bad" | "warn");
         col = col.child(div().flex().items_center().gap_2().px_2().py_1().border_l_2().border_color(c(tone)).bg(c("raise")).text_size(crate::scale::tpx(11.))
@@ -213,23 +236,43 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, order: &Value, bom: &Value
     }
     if let Some(s) = specs_view(light, &card.specs) { col = col.child(s); }
     if payable(&card) {
-        let link = card.pay.clone();
-        let label = if card.label.is_empty() { trs("Buy now") } else { trs(&card.label) };
         if let Some(input) = notes.input.clone() {
             col = col.child(div().flex().flex_col().gap_1().child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.order.notes", &[])))
                 .child(div().id("order-notes").w_full().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(input)));
         }
         if !notes.error.is_empty() { col = col.child(div().text_size(crate::scale::tpx(11.)).text_color(c("bad")).child(trs(&notes.error))); }
-        let busy = notes.busy;
-        /* i18n-ok: a ui: id is what drivers press */ col = col.child(div().flex().items_center().gap_2().child(crate::ui::with_rect(div().id("order-pay"), || "ui:Buy now".to_string()).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer()
-            .bg(c("accent")).text_color(c("on-accent")).border_1().border_color(c("accent")).when(busy, |d| d.opacity(0.6)).child(label)
-            .on_click(cx.listener(move |this, _, _, cx| pay(this, &link, cx))))
-            .when(busy, |d| d.child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.order.notes.sending", &[])))));
     }
-    if card.requote {
-        /* i18n-ok: a ui: id is what drivers press */ col = col.child(div().flex().child(crate::ui::with_rect(div().id("order-requote"), || "ui:Re-quote".to_string()).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer()
-            .bg(c("accent")).text_color(c("on-accent")).border_1().border_color(c("accent")).child(tf("gpui.order.requote", &[]))
-            .on_click(cx.listener(move |this, _, _, cx| { let r = requote_request(&this.selected); let _ = this.tx.try_send(crate::hub::Command::Ask("turn.start".into(), r, REQUOTE_TAG)); cx.notify(); }))));
+    let btns = actions(&card);
+    if !btns.is_empty() {
+        let mut row = div().flex().flex_wrap().items_center().gap_2();
+        for a in btns {
+            match a {
+                Action::Requote { primary } => {
+                    let req_card = card.clone();
+                    /* i18n-ok: a ui: id is what drivers press */ let btn = crate::ui::with_rect(div().id("order-requote"), || "ui:Re-quote".to_string()).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer()
+                        .when(primary, |d| d.bg(c("accent")).text_color(c("on-accent")).border_1().border_color(c("accent")))
+                        .when(!primary, |d| d.bg(c("raise")).text_color(c("text")).border_1().border_color(c("line")).hover(|s| s.bg(c("panel"))))
+                        .child(tf("gpui.order.requote", &[]))
+                        .on_click(cx.listener(move |this, _, _, cx| { let r = requote_request_for(&this.selected, &req_card); let _ = this.tx.try_send(crate::hub::Command::Ask("turn.start".into(), r, REQUOTE_TAG)); cx.notify(); }));
+                    row = row.child(btn);
+                }
+                Action::Buy { primary } => {
+                    let link = card.pay.clone();
+                    let label = if card.label.is_empty() { trs("Buy now") } else { trs(&card.label) };
+                    let busy = notes.busy;
+                    /* i18n-ok: a ui: id is what drivers press */ let btn = crate::ui::with_rect(div().id("order-pay"), || "ui:Buy now".to_string()).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer()
+                        .when(primary, |d| d.bg(c("accent")).text_color(c("on-accent")).border_1().border_color(c("accent")))
+                        .when(!primary, |d| d.bg(c("raise")).text_color(c("text")).border_1().border_color(c("line")).hover(|s| s.bg(c("panel")).border_color(c("accent"))))
+                        .when(busy, |d| d.opacity(0.6)).child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| pay(this, &link, cx)));
+                    row = row.child(btn);
+                }
+            }
+        }
+        if payable(&card) && notes.busy {
+            row = row.child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.order.notes.sending", &[])));
+        }
+        col = col.child(row);
     }
     Some(div().id("order-card").flex().flex_col().gap_2().p_3().bg(c("panel")).border_1().border_color(c("line"))
         .child(head).child(col).into_any_element())
@@ -244,6 +287,29 @@ mod tests {
         let c = parse(&v).unwrap(); assert!(c.requote && !payable(&c), "no Buy now beside Re-quote");
         let r = requote_request("hub|t_9"); assert_eq!(r["thread"], "t_9"); assert_eq!(r["mode"], "steer"); assert!(r["text"].as_str().unwrap().contains("new quote"));
         assert!(!parse(&serde_json::json!({"name":"b"})).unwrap().requote);
+    }
+    #[test] fn stale_quote_offers_requote_ahead_of_buy_with_stale_prompt() {
+        let v = serde_json::json!({
+            "name": "Main",
+            "line": "This quote is for files before the latest changes.",
+            "total": "$27.20",
+            "pay": "https://example.com/q/q_1?t=x",
+            "label": "Buy now · $27.20",
+            "stale": true,
+            "requote": true
+        });
+        let c = parse(&v).unwrap();
+        assert!(c.stale && c.requote && payable(&c));
+        assert_eq!(actions(&c), vec![Action::Requote { primary: true }, Action::Buy { primary: false }]);
+        let req = requote_request_for("hub|t_9", &c);
+        assert_eq!(req["thread"], "t_9");
+        assert_eq!(req["mode"], "steer");
+        assert_eq!(req["text"], REQUOTE_STALE_TEXT);
+        let mut with_hub_text = v.clone();
+        with_hub_text["requote_text"] = serde_json::json!("Custom hub prompt");
+        assert_eq!(requote_request_for("hub|t_9", &parse(&with_hub_text).unwrap())["text"], "Custom hub prompt");
+        let fresh = parse(&serde_json::json!({"name":"Main","pay":"https://example.com/q/q_1?t=x"})).unwrap();
+        assert_eq!(actions(&fresh), vec![Action::Buy { primary: true }]);
     }
     #[test] fn folding_is_local_and_a_changed_card_reopens() {
         let quote = serde_json::json!({"pay":"https://example.com/quote/1","total":"$5"});

@@ -547,6 +547,11 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             })})) }
         "order.buy" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) }
             rpc(hub, c, "order.buy", json!({"thread":th})).await.map(|r| json!({"thread":r["thread"]})) }
+        "order.cancel" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) }
+            let mut q = json!({"thread":th});
+            let reason = s(p, "reason");
+            if !reason.is_empty() { q["reason"] = json!(reason); }
+            rpc(hub, c, "order.cancel", q).await.map(|r| json!({"thread":r["thread"],"cancelled":r["cancelled"],"closed_asks":r["closed_asks"]})) }
         // feature "fabprofile": the project's fab profile (fab/mod.rs Fab.view), the same the desktop and the agents' fab_profile read; `action` get, pick or seen
         // feature "plan": the routing plan's person-side calls (plan/mod.rs): approve, steer/update, stop routing, verify, focus an item, read board geometry, or toggle plan-before-routing
         "plan.approve" | "plan.update" | "plan.stop" | "plan.resume" | "plan.verify" | "plan.focus" | "plan.get" | "plan.enable" | "plan.seed" => {

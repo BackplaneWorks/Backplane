@@ -2472,7 +2472,7 @@ impl PolicyState {
             | "plan.enable" | "plan.update" | "plan.seed" | "plan.stop" | "plan.resume" | "plan.verify"
             | "fab.intent" => self.check_capability(Capability::BoardsWrite),
             "thread.order" => self.check_capability(Capability::OrdersRead),
-            "order.buy" | "thread.buy" => self.check_capability(Capability::OrdersApprove),
+            "order.buy" | "order.cancel" | "thread.buy" => self.check_capability(Capability::OrdersApprove),
 
             // Admin / updates
             "app.update" | "update.now" | "update.channel" | "fleet.update.start" | "fleet.update.cancel" | "fleet.update.settings" => {
