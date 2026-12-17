@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -151,13 +153,14 @@ fun mdBlocks(src: String, soft: Boolean = false): List<MdBlock> {
 /** The link a tap follows (DataLinks.kt): web addresses, emails and phone numbers go to the system; a backplane:// link or a path is asked of the hub and opens its screen here, or says why not. */
 object MdLinks {
     var ctx: android.content.Context? = null
-    /** the thread whose messages are on show: a path in them is looked for in its project */
+    /** fallback thread when an un-scoped caller invokes open(url) directly */
     var thread: String = ""
-    fun open(url: String) {
+    fun open(url: String, thread: String = this.thread, project: String = "", basePath: String = "") {
         val c = ctx
         val scheme = url.substringBefore(':', "").lowercase()
         when {
-            url.startsWith(PATH_SCHEME) || scheme == "backplane" || scheme == BuildConfig.URL_SCHEME.lowercase() || scheme == "file" -> DataClient.openLink(url, thread)
+            url.startsWith(PATH_SCHEME) || scheme == "backplane" || scheme == BuildConfig.URL_SCHEME.lowercase() || scheme == "file" || scheme == "sandbox" ->
+                DataClient.openLink(url, thread, project, basePath)
             scheme == "http" || scheme == "https" || scheme == "mailto" -> c?.let { runCatching { it.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
             scheme == "tel" -> c?.let { runCatching { it.startActivity(android.content.Intent(android.content.Intent.ACTION_DIAL, android.net.Uri.parse(url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } }
         }
@@ -199,7 +202,7 @@ fun mdInlineContent(r: MdRun, chat: ChatTerm?): Map<String, androidx.compose.fou
     }
 
 private fun AnnotatedString.Builder.link(url: String, p: MdPalette, body: AnnotatedString.Builder.() -> Unit) {
-    withLink(LinkAnnotation.Clickable(url, TextLinkStyles(SpanStyle(color = p.link, textDecoration = TextDecoration.Underline))) { MdLinks.open(url) }) { body() }
+    withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = p.link, textDecoration = TextDecoration.Underline)))) { body() }
 }
 
 private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx: InlCopy? = null, inLink: Boolean = false, allowRelativePaths: Boolean = true) {
@@ -221,7 +224,7 @@ private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx:
                     val codeTarget = webLink(inner, 0)?.takeIf {
                         it.end == inner.length && it.url != "http://" && it.url != "https://" && !it.url.startsWith("http:///") && !it.url.startsWith("https:///")
                     }?.url
-                        ?: fileUrlPath(inner)?.let { pathLink(it) }
+                        ?: (fileUrlPath(inner) ?: sandboxUrlPath(inner))?.let { pathLink(it) }
                         ?: if (isPathText(inner) && (allowRelativePaths || isAbsoluteOrSelfRootedPath(inner))) pathLink(inner) else null
                     if (codeTarget != null) {
                         link(codeTarget, p) { code() }
@@ -332,15 +335,29 @@ private fun heading(level: Int) = when (level) { 1 -> 18; 2 -> 16; 3 -> 14 else 
 /** A message's Markdown. `thread` lets a picture at a path on the hub's machine load. Everything in it can be selected. */
 @Composable
 /** [mono]: the whole message in the mono face at [fontSize] (a tool's or the hub's note); else prose is the system face a size up, code staying mono. */
-fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, copy: CopyLookup = CopyLookup(null), color: Color = MaterialTheme.colorScheme.onSurface, fontSize: Int = 13, mono: Boolean = false, soft: Boolean = false, allowRelativePaths: Boolean = true, fillWidth: Boolean = true) {
+fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, copy: CopyLookup = CopyLookup(null), color: Color = MaterialTheme.colorScheme.onSurface, fontSize: Int = 13, mono: Boolean = false, soft: Boolean = false, allowRelativePaths: Boolean = true, fillWidth: Boolean = true, project: String = "", basePath: String = "") {
     val dcs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
-    SideEffect { MdLinks.ctx = ctx.applicationContext; MdLinks.thread = thread ?: "" }
+    val resolvedThread = thread?.takeIf { it.isNotEmpty() } ?: if (project.isNotEmpty()) "project-home-$project" else ""
+    SideEffect {
+        MdLinks.ctx = ctx.applicationContext
+        if (resolvedThread.isNotEmpty()) MdLinks.thread = resolvedThread
+    }
+    val uriHandler = remember(ctx, resolvedThread, project, basePath) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                MdLinks.ctx = ctx.applicationContext
+                MdLinks.open(uri, thread = resolvedThread, project = project, basePath = basePath)
+            }
+        }
+    }
     val dark = dcs.background.red < .5f
     val pal = remember(dcs, dark, color) { MdPalette(color, color, dcs.surfaceContainerHigh, dcs.primary, dark) }
     val blocks = remember(src, soft) { mdBlocks(src, soft) }
     val chat = LocalChatTerm.current?.takeIf { DataClient.has("termChat") }
-    SelectionContainer { MdBlocks(blocks, pal, thread, modifier, copy, chat, fontSize, mono, allowRelativePaths, fillWidth) }
+    CompositionLocalProvider(LocalUriHandler provides uriHandler) {
+        SelectionContainer { MdBlocks(blocks, pal, resolvedThread.ifEmpty { null }, modifier, copy, chat, fontSize, mono, allowRelativePaths, fillWidth) }
+    }
 }
 
 @Composable

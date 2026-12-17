@@ -38,6 +38,8 @@ check(FileFetch.find("file://localhost/home/user/p/docs/My%20Doc.pdf#page=2", in
 check(FileFetch.find("~/p/board.kicad_pcb:12", in: files)?.name == "board.kicad_pcb", "find with line")
 check(FileFetch.find("~/p/board.kicad_pcb:3:4", in: files)?.name == "board.kicad_pcb", "find with line and column")
 check(FileFetch.find("/home/user/p/mfg/gerbers.zip#L4-L9", in: files)?.name == "gerbers.zip", "find with anchor")
+check(FileFetch.find("sandbox:/home/user/p/mfg/gerbers.zip", in: files)?.name == "gerbers.zip", "find sandbox:")
+check(FileFetch.find("sandbox:///home/user/p/docs/My%20Doc.pdf", in: files)?.name == "My Doc.pdf", "find sandbox:/// encoded")
 check(FileFetch.find("/home/user/p/mfg/other.zip", in: files) == nil && FileFetch.find("mfg/gerbers.zip", in: files) == nil, "no file")
 
 // the address

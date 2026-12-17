@@ -189,7 +189,13 @@ func dLinkURL(_ raw: String, allowRelativePaths: Bool = true) -> URL? {
         if !allowRelativePaths && !dIsAbsoluteOrSelfRootedPath(url) { return nil }
         return dPathURL(url)
     }
-    if (url.hasPrefix("/") && !url.hasPrefix("//")) || url.hasPrefix("~/") || url.hasPrefix("./") || url.hasPrefix("../") {
+    let isWinDrivePath = url.range(of: "^[A-Za-z]:[/\\\\]", options: .regularExpression) != nil || url.hasPrefix("\\\\")
+    let lower = url.lowercased()
+    if url.hasPrefix("#") || lower.hasPrefix("javascript:") || lower.hasPrefix("data:") || lower.hasPrefix("vbscript:") { return nil }
+    let hasSchemePrefix = url.range(of: "^[A-Za-z][A-Za-z0-9+.-]*:", options: .regularExpression) != nil
+    let looksLikeLineColon = url.range(of: "^[^:/\\\\]+(?::\\d{1,6}){1,2}(?:#.*)?$", options: .regularExpression) != nil
+    let hasNonPathScheme = !isWinDrivePath && hasSchemePrefix && (lower.hasPrefix("tel:") || !looksLikeLineColon)
+    if !url.isEmpty && !url.hasPrefix("//") && !hasNonPathScheme {
         if !allowRelativePaths && !dIsAbsoluteOrSelfRootedPath(url) { return nil }
         var rest = url
         var anchor = ""
@@ -211,7 +217,7 @@ private func rx(_ p: String) -> NSRegularExpression { try! NSRegularExpression(p
 private let reEmail = rx("^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)*\\.[A-Za-z]{2,}$")
 // a path has a slash and a last part with an extension, or is a file with a known extension; an optional :line or :line:col
 private let rePath = rx("^(?:~/|/|\\./|\\.\\./)?(?:[A-Za-z0-9_.@+-]+/)+[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*\\.[A-Za-z0-9]{1,10}(?::\\d{1,6}){0,2}(?:#L\\d{1,6}(?:-L?\\d{1,6})?)?$")
-private let reFile = rx("^[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*\\.(?:rs|swift|kt|kts|java|js|jsx|ts|tsx|py|go|c|h|cc|cpp|hpp|m|mm|md|txt|toml|json|yaml|yml|lock|sh|css|html|sql|kicad_pcb|kicad_sch|kicad_pro|kicad_sym|kicad_mod|PcbDoc|SchDoc|PrjPcb|pcbdoc|schdoc|prjpcb|PCBDOC|SCHDOC|PRJPCB|step|stp|pdf|csv|log|ini|cfg|gradle|xml|svg|png|jpg)(?::\\d{1,6}){0,2}(?:#L\\d{1,6}(?:-L?\\d{1,6})?)?$")
+private let reFile = rx("^[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*\\.(?:rs|swift|kt|kts|java|js|jsx|ts|tsx|py|go|c|h|cc|cpp|hpp|m|mm|md|markdown|txt|toml|json|yaml|yml|lock|sh|css|html|htm|sql|kicad_pcb|kicad_sch|kicad_pro|kicad_sym|kicad_mod|kicad_dru|PcbDoc|SchDoc|PrjPcb|pcbdoc|schdoc|prjpcb|PCBDOC|SCHDOC|PRJPCB|step|stp|sc|solidcraft|iges|igs|stl|3mf|obj|glb|gbr|gbrjob|gtl|gbl|gts|gbs|gto|gbo|gtp|gbp|gko|gm1|gml|drl|xln|dxf|zip|pdf|csv|log|ini|cfg|gradle|xml|svg|png|jpg|jpeg|webp|gif)(?::\\d{1,6}){0,2}(?:#L\\d{1,6}(?:-L?\\d{1,6})?)?$")
 private let rePhone = rx("^(?:\\+\\d{1,3}[ .-]?)?(?:\\(\\d{3}\\)[ .-]?|\\d{3}[ .-])\\d{3}[ .-]\\d{4}(?!\\d)|^\\+\\d{1,3}(?:[ .-]?\\d{2,4}){2,4}(?!\\d)")
 
 private func full(_ s: String, _ r: NSRegularExpression) -> Bool { r.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) != nil }

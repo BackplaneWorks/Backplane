@@ -1651,7 +1651,7 @@ private fun FilePreview(thread: DThread, path: String, line: Int = 0, close: () 
                 val text = remember(b) { String(b, Charsets.UTF_8).take(200_000) }
                 if (line > 0) { LinedText(text, line); return@Column }
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp).testTag("preview.text")) {
-                    if (ext(path) == "md" || ext(path) == "markdown") MdText(text, thread = thread.id, soft = true) else Text(text, color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp)
+                    if (ext(path) == "md" || ext(path) == "markdown") MdText(text, thread = thread.id, soft = true, basePath = path) else Text(text, color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp)
                 }
             }
             else -> DMono(Msg.android_file_nopreview(size(b.size.toLong())), dcs.onSurfaceVariant, 12, Modifier.padding(16.dp))
@@ -1709,7 +1709,7 @@ private fun QuickEdit(thread: DThread, path: String, b: ByteArray, saved: (ByteA
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(dcs.primary))
         } else {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp).testTag("preview.text")) {
-                if (ext(path) == "md" || ext(path) == "markdown") MdText(text.text, thread = thread.id, soft = true) else Text(text.text, color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp)
+                if (ext(path) == "md" || ext(path) == "markdown") MdText(text.text, thread = thread.id, soft = true, basePath = path) else Text(text.text, color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp)
             }
         }
     }
@@ -2035,7 +2035,7 @@ private fun ReportPage(thread: DThread, kind: String, ticks: Boolean) {
             if (it.line.isNotEmpty()) DText(Tr.t(it.line), dcs.primary, 13, bold = true)
             if (it.gate.isNotEmpty()) DMono(Tr.t(it.gate), dcs.onSurfaceVariant, 11)
             if (it.err.isNotEmpty()) DMono(Tr.t(it.err), dcs.error, 12)
-            if (it.md.isNotEmpty()) MdText(it.md)
+            if (it.md.isNotEmpty()) MdText(it.md, thread = thread.id)
             if (ticks) tasks.forEachIndexed { i, t ->
                 Row(Modifier.fillMaxWidth().clickable { scope.launch { runCatching { DataClient.tick(thread.id, i) }.onSuccess { n -> if (n.isNotEmpty()) tasks = n } } }.padding(vertical = 6.dp).testTag("review.task.$i"), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(16.dp).border(BorderStroke(1.dp, dcs.outlineVariant)).background(if (t.done) dcs.primary else dcs.surfaceVariant)); Spacer(Modifier.width(10.dp))

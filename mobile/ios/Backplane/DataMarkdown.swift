@@ -177,7 +177,7 @@ private func inl(_ s: [Character], _ f: Fmt, _ size: CGFloat, _ out: inout Attri
                     if let (we, wu) = dWebLink(innerChars, 0), we == innerChars.count,
                        !(wu.scheme == "http" || wu.scheme == "https") || !(wu.host ?? "").isEmpty {
                         g.link = wu; g.showLink = true
-                    } else if let p = dFileURLPath(inner), let u = dPathURL(p) {
+                    } else if let p = dFileURLPath(inner) ?? dSandboxURLPath(inner), let u = dPathURL(p) {
                         g.link = u; g.showLink = true
                     } else if dIsPathText(inner), (f.allowRelativePaths || dIsAbsoluteOrSelfRootedPath(inner)), let u = dPathURL(inner) {
                         g.link = u; g.showLink = true
@@ -296,6 +296,10 @@ struct DataMarkdown: View {
     var allowRelativePaths = true
     /// whether blocks expand to fill the available width; false for snug right-aligned user bubbles
     var fillWidth = true
+    /// optional project id when rendering outside a thread (e.g. project README, Goal & notes, or a swarm post without a thread)
+    var project = ""
+    /// optional project-relative path of the Markdown file being viewed, so document-relative links resolve against its directory
+    var basePath = ""
     @State private var viewer: DReplyOpen?
     @Environment(\.runInTerminal) private var runInTerminal
     var body: some View {
@@ -304,6 +308,7 @@ struct DataMarkdown: View {
         let (entry, all) = (entry, images)
         let show: (String) -> Void = { viewer = DReplyOpen(entry: entry, all: all, start: ReplyImages.start($0, in: all)) }
         let pics = images.isEmpty ? nil : DMdPicPlan(blocks: blocks, entry: entry, layout: layout, open: show)
+        let resolvedThread = thread.isEmpty && !project.isEmpty ? "project-home-\(project)" : thread
         DMdBlocks(blocks: blocks, pics: pics, copy: copy, textColor: textColor, toneKey: toneKey, baseSize: baseSize, mono: mono, allowRelativePaths: allowRelativePaths, fillWidth: fillWidth)
             .environment(\.openURL, OpenURLAction { url in
                 if let copyText = Copyable.copyFrom(url) {
@@ -318,7 +323,7 @@ struct DataMarkdown: View {
                     return .handled
                 }
                 if let p = dPathFrom(url), images.contains(p) { show(p); return .handled }
-                return dMdOpen(url, thread: thread)
+                return dMdOpen(url, thread: resolvedThread, project: project, basePath: basePath)
             })
             .fullScreenCover(item: $viewer) { DReplyViewer(open: $0) { viewer = nil } }
     }
@@ -359,13 +364,13 @@ func dMdLayout(_ text: String, images: [String]) -> ReplyImages.Layout {
 
 /// What a tap on a link does (DataLinks.swift): web addresses, emails and phone numbers go to the system (Safari, Mail, Phone); a backplane:// link or a path is
 /// asked of the hub and opens its screen here, or says why it cannot.
-@MainActor func dMdOpen(_ url: URL, thread: String = "") -> OpenURLAction.Result {
+@MainActor func dMdOpen(_ url: URL, thread: String = "", project: String = "", basePath: String = "") -> OpenURLAction.Result {
     #if DEBUG
     DataClient.shared.lastLink = url.absoluteString
     #endif
     switch url.scheme?.lowercased() {
     case "http", "https", "mailto", "tel": return .systemAction
-    case "backplane", AppIdentity.scheme.lowercased(), dPathScheme, "file", "sandbox": DataClient.shared.openLink(url, thread: thread); return .handled
+    case "backplane", AppIdentity.scheme.lowercased(), dPathScheme, "file", "sandbox": DataClient.shared.openLink(url, thread: thread, project: project, basePath: basePath); return .handled
     default: return .discarded
     }
 }

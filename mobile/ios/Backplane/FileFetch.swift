@@ -43,12 +43,20 @@ enum FileFetch {
         if isShare(route) { guard shareRoute(route) != nil else { return nil }; c.percentEncodedPath = mount + route } else { c.path = route; c.percentEncodedPath = mount + c.percentEncodedPath }
         return c.url
     }
-    /// A path as a link carries it, without `file://`, fragment, query, or the line it points at (`a.rs:12`, `a.rs:3:4`, `a.rs#L4-L9`).
+    /// A path as a link carries it, without `file://`, `sandbox:`, fragment, query, or the line it points at (`a.rs:12`, `a.rs:3:4`, `a.rs#L4-L9`).
     static func bare(_ p: String) -> String {
         var s = p.trimmingCharacters(in: .whitespaces)
         if s.count >= 7, s.prefix(7).lowercased() == "file://" {
             var rest = String(s.dropFirst(7))
             if rest.hasPrefix("localhost/") { rest = String(rest.dropFirst("localhost".count)) }
+            if let hash = rest.firstIndex(of: "#") { rest = String(rest[..<hash]) }
+            if let q = rest.firstIndex(of: "?") { rest = String(rest[..<q]) }
+            s = rest.removingPercentEncoding ?? rest
+            if s.range(of: "^/[A-Za-z]:/", options: .regularExpression) != nil { s = String(s.dropFirst()) }
+        } else if s.count >= 9, s.prefix(8).lowercased() == "sandbox:" {
+            var rest = String(s.dropFirst(8))
+            if rest.hasPrefix("//localhost/") { rest = String(rest.dropFirst("//localhost".count)) }
+            else if rest.hasPrefix("///") { rest = String(rest.dropFirst(2)) }
             if let hash = rest.firstIndex(of: "#") { rest = String(rest[..<hash]) }
             if let q = rest.firstIndex(of: "?") { rest = String(rest[..<q]) }
             s = rest.removingPercentEncoding ?? rest

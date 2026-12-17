@@ -274,7 +274,7 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("swarm.board"), state = list, contentPadding = PaddingValues(vertical = 6.dp)) {
             if (b.posts.isEmpty()) item("none") { DMono(Msg.android_swarm_none, dfaint, 12, Modifier.padding(14.dp)) }
-            items(b.posts, key = { it.id }) { p -> SwarmPost(p, b.claims, allowRelativePaths = b.room.project.isNotEmpty()) }
+            items(b.posts, key = { it.id }) { p -> SwarmPost(p, b.claims, allowRelativePaths = b.room.project.isNotEmpty(), project = b.room.project) }
         }
         if (!SwarmUi.ended(b.room.state)) {
             DLine()
@@ -295,7 +295,7 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
 
 /** One post: its member's colour, its tags, a claim's files (a waiting one marked), a guard's post grey, a held one dimmed, a synthesis in a box of its own. */
 @Composable
-private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, allowRelativePaths: Boolean = false) {
+private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, allowRelativePaths: Boolean = false, project: String = "") {
     val syn = SwarmUi.synthesis(p)
     if (SwarmUi.isUserBubble(p)) {
         Column(
@@ -309,7 +309,7 @@ private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, allowRelativePat
                     .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
                     .padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
-                MdText(p.text, thread = null, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = allowRelativePaths, fillWidth = false)
+                MdText(p.text, thread = null, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = allowRelativePaths, fillWidth = false, project = project)
                 p.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(p.id, it, 240) }
                 if (p.files.isNotEmpty()) {
                     val mark = SwarmUi.claim(p, claims)
@@ -346,7 +346,7 @@ private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, allowRelativePat
                 }
                 if (p.guard) SelectionContainer { Text(p.text, color = dfaint, fontFamily = BpMono, fontSize = 12.sp) }
                 else {
-                    MdText(p.text, thread = p.thread.ifEmpty { null }, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = allowRelativePaths)
+                    MdText(p.text, thread = p.thread.ifEmpty { null }, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = allowRelativePaths, project = project)
                     p.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(p.id, it, 240) }
                 }
                 if (p.files.isNotEmpty()) {

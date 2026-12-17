@@ -749,8 +749,8 @@ struct DataProjectPageView: View {
                 if page.sections.allSatisfy({ $0.rows.isEmpty && $0.count == 0 }) { Text(Tr.t("No threads")).dui(14).foregroundStyle(BackplaneDesign.faint).padding(14).dataRow(BackplaneDesign.background) }
                 // under the threads, as the desktop's project page: its README (when it has one) and its goal and notes, folded, read-only
                 if let p = project {
-                    if let r = readme { DataProjectNote(title: Tr.k("gpui.readme").uppercased(), tag: "readme", empty: "") { r }.dataRow(BackplaneDesign.background) }
-                    if client.has("projecthome") { DataProjectNote(title: Tr.k("gpui.goal.notes"), tag: "goal", empty: Tr.k("gpui.no.goal.yet.ask.an")) { await client.projectIntent(p.id) }.dataRow(BackplaneDesign.background) }
+                    if let r = readme { DataProjectNote(title: Tr.k("gpui.readme").uppercased(), tag: "readme", empty: "", project: p.id) { r }.dataRow(BackplaneDesign.background) }
+                    if client.has("projecthome") { DataProjectNote(title: Tr.k("gpui.goal.notes"), tag: "goal", empty: Tr.k("gpui.no.goal.yet.ask.an"), project: p.id) { await client.projectIntent(p.id) }.dataRow(BackplaneDesign.background) }
                 }
             } else { DLoading(text: Tr.t("Loading…")).dataRow(BackplaneDesign.background) }
         }
@@ -801,6 +801,7 @@ struct DataProjectNote: View {
     let title: String
     let tag: String
     let empty: String
+    var project = ""
     let load: () async -> String
     @State private var open = false
     @State private var text: String?
@@ -816,7 +817,7 @@ struct DataProjectNote: View {
             if open {
                 if let t = text {
                     if t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text(verbatim: empty).dui(13).foregroundStyle(BackplaneDesign.faint) }
-                    else { DataMarkdown(text: t).accessibilityIdentifier("data.project.page.\(tag).text") }
+                    else { DataMarkdown(text: t, thread: project.isEmpty ? "" : "project-home-\(project)", project: project).accessibilityIdentifier("data.project.page.\(tag).text") }
                 } else { Text(Tr.t("Loading…")).dui(13).foregroundStyle(BackplaneDesign.faint) }
             }
         }.padding(.leading, 14).padding(.trailing, 12).padding(.vertical, 2)

@@ -82,4 +82,26 @@ class LinkGrammarTest {
         assertEquals(null, linkTargetUrl("./foo.md", allowRelativePaths = false))
         assertEquals("bppath:/home/user/a.rs", linkTargetUrl("/home/user/a.rs", allowRelativePaths = false))
     }
+    @Test fun markdown_relative_and_sandbox_links() {
+        assertEquals("bppath:docs/My Spec.md", linkTargetUrl("docs/My%20Spec.md"))
+        assertEquals("bppath:docs/guide.md", linkTargetUrl("docs/guide.md#overview"))
+        assertEquals("bppath:src/main.rs#L42", linkTargetUrl("src/main.rs#L42"))
+        assertEquals("bppath:../README.md", linkTargetUrl("../README.md"))
+        assertEquals("bppath:Makefile", linkTargetUrl("Makefile"))
+        assertEquals("bppath:scripts/build", linkTargetUrl("scripts/build"))
+        assertEquals("bppath:part.stl", linkTargetUrl("part.stl"))
+        assertEquals("bppath:fab/board.gbr", linkTargetUrl("fab/board.gbr"))
+        assertEquals(null, linkTargetUrl("#section-heading"))
+        assertEquals(null, linkTargetUrl("javascript:alert(1)"))
+        assertEquals(null, linkTargetUrl("mailto:user@example.com").takeIf { it?.startsWith("bppath:") == true })
+        assertEquals("mailto:user@example.com", linkTargetUrl("mailto:user@example.com"))
+        assertEquals("https://example.com/a", linkTargetUrl("https://example.com/a"))
+        assertEquals("/tmp/parts/bracket.step", sandboxUrlPath("sandbox:/tmp/parts/bracket.step"))
+        assertEquals("/tmp/parts/My Doc.pdf", sandboxUrlPath("sandbox:///tmp/parts/My%20Doc.pdf"))
+        assertEquals("bppath:/tmp/parts/bracket.step", linkTargetUrl("sandbox:/tmp/parts/bracket.step"))
+        assertEquals("bppath:/tmp/parts/bracket.step", linkTargetUrl("sandbox:/tmp/parts/bracket.step", allowRelativePaths = false))
+        assertEquals(listOf("bppath:part.stl|part.stl"), kinds("print part.stl next"))
+        assertEquals(listOf("bppath:fab/top.gbr|fab/top.gbr"), kinds("check fab/top.gbr now"))
+        assertEquals(listOf("bppath:output/report.xlsx|output/report.xlsx"), kinds("see output/report.xlsx"))
+    }
 }

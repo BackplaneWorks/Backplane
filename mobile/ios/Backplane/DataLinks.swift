@@ -53,7 +53,7 @@ extension DataClient {
         DDownloads.shared.file(f, thread: thread); return true
     }
 
-    func openLink(_ url: URL, thread: String) {
+    func openLink(_ url: URL, thread: String, project: String = "", basePath: String = "") {
         guard let text = linkText(url) else {
             let label = url.lastPathComponent.isEmpty ? url.absoluteString : url.lastPathComponent
             say(dLinkFailureNote(target: label, reason: Tr.t("That link does not open here.")))
@@ -86,7 +86,9 @@ extension DataClient {
                     targetURL = text
                 }
                 var params: [String: Any] = ["url": targetURL, "thread": thread]
-                if let proj = listed?.project, !proj.isEmpty { params["project"] = proj }
+                let proj = (listed?.project.isEmpty == false) ? listed!.project : project
+                if !proj.isEmpty { params["project"] = proj }
+                if !basePath.isEmpty { params["basePath"] = basePath }
                 let r: DLinkReply = try await call("link.resolve", params)
                 switch r.kind {
                 case "thread": linkTarget = DLinkTarget(kind: .thread, id: r.thread)

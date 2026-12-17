@@ -24,9 +24,9 @@ object FileFetch {
     /** A name safe to be a file's: no folder in it, never `.` or `..`. */
     fun safeName(n: String): String { val t = n.replace('/', '_').replace('\\', '_').trim(); return if (t.isEmpty() || t == "." || t == "..") "download" else t }
 
-    /** A path as a link carries it, without `file://`, fragment, query, or the line it points at (`a.rs:12`, `a.rs:3:4`, `a.rs#L4-L9`). */
+    /** A path as a link carries it, without `file://`, `sandbox:/`, fragment, query, or the line it points at (`a.rs:12`, `a.rs:3:4`, `a.rs#L4-L9`). */
     fun bare(p: String): String {
-        val s = fileUrlPath(p)?.substringBefore('#') ?: p.trim()
+        val s = (fileUrlPath(p) ?: sandboxUrlPath(p))?.substringBefore('#') ?: p.trim()
         return lineTail.replace(s, "")
     }
 

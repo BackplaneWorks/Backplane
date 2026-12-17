@@ -2282,6 +2282,130 @@ fn probed_models(installed: &[&str]) -> Value {
     assert_eq!(linked[0]["absPath"], abs.to_string_lossy().as_ref());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn non_full_path_file_links_resolve_via_subpath_basepath_worktree_and_project_home() {
+    let base = crate::plat::tmp::canonical("rel-link-resolve");
+    let proj = base.join("my-hardware");
+    let wt = proj.join(".backplane/worktrees/rev2");
+    let outside = base.join("outside");
+    for d in [
+        proj.join("boards/rev2"),
+        proj.join("docs/review"),
+        proj.join("native/host/src/data"),
+        proj.join("mobile/android/app/src/main/java/dev/backplane/mobile"),
+        proj.join("target/debug"),
+        proj.join(".git"),
+        wt.join("boards/rev2"),
+        outside.clone(),
+    ] {
+        std::fs::create_dir_all(&d).unwrap();
+    }
+    std::fs::write(proj.join("boards/rev2/main.kicad_sch"), b"(kicad_sch main)").unwrap();
+    std::fs::write(proj.join("boards/rev2/main.kicad_pcb"), b"(kicad_pcb main)").unwrap();
+    std::fs::write(proj.join("docs/review/guide.md"), b"# Guide\n").unwrap();
+    std::fs::write(proj.join("docs/review/wiring.md"), b"# Wiring\n").unwrap();
+    std::fs::write(proj.join("docs/My Spec.md"), b"# My Spec\n").unwrap();
+    std::fs::write(proj.join("native/host/src/data/link.rs"), b"// link\n").unwrap();
+    std::fs::write(proj.join("mobile/android/app/src/main/java/dev/backplane/mobile/DataLinks.kt"), b"// kt\n").unwrap();
+    // Build output / hidden files that must never shadow or bypass security
+    std::fs::write(proj.join("target/debug/main.kicad_sch"), b"(kicad_sch target)").unwrap();
+    std::fs::write(proj.join(".env"), b"SECRET=1").unwrap();
+    std::fs::write(proj.join("docs/.env"), b"SECRET=2").unwrap();
+    std::fs::write(proj.join(".git/config"), b"[core]").unwrap();
+    std::fs::write(outside.join("secret.md"), b"# Secret").unwrap();
+    crate::plat::fs::symlink(outside.join("secret.md"), proj.join("docs/escape.md")).unwrap();
+    // Worktree override for main.kicad_sch, while main.kicad_pcb exists only in the main project root
+    std::fs::write(wt.join("boards/rev2/main.kicad_sch"), b"(kicad_sch wt)").unwrap();
+
+    let more = format!(
+        "{{\"$\":\"ProjectCreated\",\"id\":\"phw\",\"title\":\"Hardware\",\"root\":{},\"at\":1700000100}}\n\
+         {{\"$\":\"ThreadCreated\",\"id\":\"th_main\",\"project\":\"phw\",\"title\":\"Main\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000110}}\n\
+         {{\"$\":\"ThreadCreated\",\"id\":\"th_wt\",\"project\":\"phw\",\"title\":\"Rev2\",\"env\":\"worktree\",\"branch\":\"rev2\",\"worktree\":{},\"provider\":\"claude\",\"model\":\"\",\"at\":1700000111}}\n\
+         {{\"$\":\"ThreadCreated\",\"id\":\"bot_th\",\"project\":\"\",\"title\":\"Bot\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000112}}\n",
+        json!(proj.to_string_lossy()),
+        json!(wt.to_string_lossy()),
+    );
+    let (_h, port) = up_with("rel-link-resolve", &more).await;
+    let mut ws = open(port, "&enc=json").await;
+    next(&mut ws).await;
+
+    // 1. Bare filename in subdirectory (KiCad schematic + deeply nested Kotlin file)
+    let r1 = ask(&mut ws, 1, "link.resolve", json!({"url": "main.kicad_sch", "thread": "th_main"})).await;
+    assert_eq!(r1["result"]["kind"], "file", "{r1}");
+    assert_eq!(r1["result"]["thread"], "th_main", "{r1}");
+    assert_eq!(r1["result"]["path"], "boards/rev2/main.kicad_sch", "{r1}");
+
+    let r2 = ask(&mut ws, 2, "link.resolve", json!({"url": "DataLinks.kt:42", "thread": "th_main"})).await;
+    assert_eq!(r2["result"]["kind"], "file", "{r2}");
+    assert_eq!(r2["result"]["path"], "mobile/android/app/src/main/java/dev/backplane/mobile/DataLinks.kt", "{r2}");
+    assert_eq!(r2["result"]["line"], 42, "{r2}");
+
+    // 2. Partial relative subpath (missing leading directories)
+    let r3 = ask(&mut ws, 3, "link.resolve", json!({"url": "src/data/link.rs#L15", "thread": "th_main"})).await;
+    assert_eq!(r3["result"]["kind"], "file", "{r3}");
+    assert_eq!(r3["result"]["path"], "native/host/src/data/link.rs", "{r3}");
+    assert_eq!(r3["result"]["line"], 15, "{r3}");
+
+    // 3. Relative path prefixed with the project folder's own name (`my-hardware/...`)
+    let r4 = ask(&mut ws, 4, "link.resolve", json!({"url": "my-hardware/docs/review/guide.md#intro", "thread": "th_main"})).await;
+    assert_eq!(r4["result"]["kind"], "file", "{r4}");
+    assert_eq!(r4["result"]["path"], "docs/review/guide.md", "{r4}");
+
+    // 4. Percent-encoded relative path with spaces and query/fragment
+    let r5 = ask(&mut ws, 5, "link.resolve", json!({"url": "docs/My%20Spec.md?raw=1#overview", "thread": "th_main"})).await;
+    assert_eq!(r5["result"]["kind"], "file", "{r5}");
+    assert_eq!(r5["result"]["path"], "docs/My Spec.md", "{r5}");
+
+    // 5. Document-relative resolution via basePath (sibling + safe `../` within project)
+    let r6 = ask(&mut ws, 6, "link.resolve", json!({"url": "wiring.md", "thread": "th_main", "basePath": "docs/review/guide.md"})).await;
+    assert_eq!(r6["result"]["kind"], "file", "{r6}");
+    assert_eq!(r6["result"]["path"], "docs/review/wiring.md", "{r6}");
+
+    let r7 = ask(&mut ws, 7, "link.resolve", json!({"url": "../../boards/rev2/main.kicad_pcb", "thread": "th_main", "basePath": "docs/review/guide.md"})).await;
+    assert_eq!(r7["result"]["kind"], "file", "{r7}");
+    assert_eq!(r7["result"]["path"], "boards/rev2/main.kicad_pcb", "{r7}");
+
+    // 6. Worktree priority & fallback to main project root
+    let r8 = ask(&mut ws, 8, "link.resolve", json!({"url": "main.kicad_sch", "thread": "th_wt"})).await;
+    assert_eq!(r8["result"]["kind"], "file", "{r8}");
+    assert_eq!(r8["result"]["thread"], "th_wt", "{r8}");
+    assert_eq!(r8["result"]["path"], "boards/rev2/main.kicad_sch", "{r8}");
+
+    let r9 = ask(&mut ws, 9, "link.resolve", json!({"url": "main.kicad_pcb", "thread": "th_wt"})).await;
+    assert_eq!(r9["result"]["kind"], "file", "{r9}");
+    assert_eq!(r9["result"]["thread"], "th_main", "{r9}");
+    assert_eq!(r9["result"]["path"], "boards/rev2/main.kicad_pcb", "{r9}");
+
+    // 7. project-home-<pid> thread (e.g. Project Page README / Goal & notes)
+    let r10 = ask(&mut ws, 10, "link.resolve", json!({"url": "main.kicad_sch", "thread": "project-home-phw"})).await;
+    assert_eq!(r10["result"]["kind"], "file", "{r10}");
+    assert_eq!(r10["result"]["project"], "phw", "{r10}");
+    assert_eq!(r10["result"]["path"], "boards/rev2/main.kicad_sch", "{r10}");
+
+    // 8. sandbox:/ URL support
+    let sandbox_url = format!("sandbox:{}", proj.join("docs/My%20Spec.md").to_string_lossy());
+    let r11 = ask(&mut ws, 11, "link.resolve", json!({"url": sandbox_url, "thread": "bot_th"})).await;
+    assert_eq!(r11["result"]["kind"], "file", "{r11}");
+    assert_eq!(r11["result"]["path"], "docs/My Spec.md", "{r11}");
+
+    // 9. Security invariants: traversal (including with basePath and %2e%2e), secrets, symlink escape, and bot relative paths rejected
+    for (url, th, bp) in [
+        ("../../../outside/secret.md", "th_main", "docs/review/guide.md"),
+        ("%2e%2e/.env", "th_main", ""),
+        (".env", "th_main", ""),
+        ("docs/.env", "th_main", ""),
+        ("config", "th_main", ""), // only inside .git/config -> must NOT be found
+        ("escape.md", "th_main", ""), // symlink escaping project -> must NOT be found
+        ("main.kicad_sch", "bot_th", ""), // bot thread with no project hint -> rejected
+        ("sandbox:relative/main.kicad_sch", "th_main", ""),
+    ] {
+        let mut p = json!({"url": url, "thread": th});
+        if !bp.is_empty() { p["basePath"] = json!(bp); }
+        let r = ask(&mut ws, 12, "link.resolve", p).await;
+        assert_eq!(r["result"]["kind"], "none", "must reject url={url} th={th} bp={bp}: {r}");
+    }
+}
+
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn quick_chats_over_data_create_list_rail_and_move_to_project() {
     let (_h, port) = up("chats-data").await;
     let mut ws = open(port, "&enc=json").await;

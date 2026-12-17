@@ -1236,7 +1236,7 @@ fun SectionProjectMenu(p: DSecRow, newSwarm: (String) -> Unit = {}, close: () ->
 }
 /** A folded note of a project's page (README, Goal & notes): the head as a section's, the text in the app's Markdown when opened; `load` runs then. */
 @Composable
-private fun ProjectNote(title: String, tag: String, empty: String, load: suspend () -> String?) {
+private fun ProjectNote(title: String, tag: String, empty: String, project: String = "", load: suspend () -> String?) {
     var open by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(open) { if (open && text == null) text = runCatching { load() }.getOrNull().orEmpty() }
@@ -1248,7 +1248,7 @@ private fun ProjectNote(title: String, tag: String, empty: String, load: suspend
         if (open) when (val t = text) {
             null -> DMono(Msg.viewer_loading, dfaint, 12, Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
             else -> if (t.isBlank()) DMono(empty, dfaint, 12, Modifier.padding(horizontal = 14.dp, vertical = 6.dp), lines = 4)
-                else MdText(t, Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("project.page.$tag.text"))
+                else MdText(t, Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("project.page.$tag.text"), thread = if (project.isNotEmpty()) "project-home-$project" else null, project = project)
         }
     }
 }
@@ -1445,8 +1445,8 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
             if (ls.all { it.rows.isEmpty() && it.count == 0 }) item("pg:none") { DMono(Msg.android_threads_none, dfaint, 12, Modifier.padding(16.dp)) }
             // under the threads, as the desktop's project page: its README (when it has one) and its goal and notes, folded, read-only
             notesOf?.let { pr ->
-                if (readme != null) item("pg:readme") { ProjectNote(Msg.gpui_readme.uppercase(), "readme", "") { readme } }
-                if (DataClient.has("projecthome")) item("pg:goal") { ProjectNote(Msg.gpui_goal_notes, "goal", Msg.gpui_no_goal_yet_ask_an) { DataClient.projectIntent(pr.id) } }
+                if (readme != null) item("pg:readme") { ProjectNote(Msg.gpui_readme.uppercase(), "readme", "", project = pr.id) { readme } }
+                if (DataClient.has("projecthome")) item("pg:goal") { ProjectNote(Msg.gpui_goal_notes, "goal", Msg.gpui_no_goal_yet_ask_an, project = pr.id) { DataClient.projectIntent(pr.id) } }
             }
         }
     }

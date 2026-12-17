@@ -60,7 +60,7 @@ fun DataClient.download(path: String, thread: String): Boolean {
     Downloads.file(c, f, thread); return true
 }
 
-fun DataClient.openLink(url: String, thread: String) {
+fun DataClient.openLink(url: String, thread: String, project: String = "", basePath: String = "") {
     val text = linkText(url) ?: return
     val tappedPath = pathOf(url)
     if (tappedPath != null) {
@@ -93,7 +93,9 @@ fun DataClient.openLink(url: String, thread: String) {
                 text
             }
             val q = JSONObject().put("url", targetUrl).put("thread", thread)
-            if (listed != null && listed.project.isNotEmpty()) q.put("project", listed.project)
+            val resolvedProj = listed?.project?.ifEmpty { project } ?: project
+            if (resolvedProj.isNotEmpty()) q.put("project", resolvedProj)
+            if (basePath.isNotEmpty()) q.put("basePath", basePath)
             val r = call("link.resolve", q)
             linkTarget = when (r.optString("kind")) {
                 "thread" -> LinkTarget(LinkTarget.Kind.THREAD, r.optString("thread"))
@@ -142,12 +144,12 @@ fun LinkText(text: String, thread: String, modifier: Modifier = Modifier, color:
     SideEffect { MdLinks.ctx = ctx.applicationContext; if (thread.isNotEmpty()) MdLinks.thread = thread }
     val link = dcs.primary
     val pills = rememberMessagePills(text, refs)
-    val styled = remember(text, link, pills) {
+    val styled = remember(text, thread, link, pills) {
         buildAnnotatedString {
             linkRuns(text).forEach { (t, u) ->
                 // (a pill's word is the pill's: what looks like a path inside it is no link)
                 if (u == null || pills?.covers(length, length + t.length) == true) append(t)
-                else withLink(LinkAnnotation.Clickable(u, TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline))) { MdLinks.open(u) }) { append(t) }
+                else withLink(LinkAnnotation.Clickable(u, TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline))) { MdLinks.open(u, thread) }) { append(t) }
             }
             pills?.style(this)
         }

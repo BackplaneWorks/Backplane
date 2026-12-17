@@ -42,6 +42,8 @@ class FileFetchTest {
         assertEquals("board.kicad_pcb", FileFetch.find("~/p/board.kicad_pcb:12", files)?.name)
         assertEquals("board.kicad_pcb", FileFetch.find("~/p/board.kicad_pcb:3:4", files)?.name)
         assertEquals("gerbers.zip", FileFetch.find("/home/user/p/mfg/gerbers.zip#L4-L9", files)?.name)
+        assertEquals("gerbers.zip", FileFetch.find("sandbox:/home/user/p/mfg/gerbers.zip", files)?.name)
+        assertEquals("My Doc.pdf", FileFetch.find("sandbox:///home/user/p/docs/My%20Doc.pdf", files)?.name)
         assertNull(FileFetch.find("/home/user/p/mfg/other.zip", files))
         assertNull(FileFetch.find("mfg/gerbers.zip", files))
     }

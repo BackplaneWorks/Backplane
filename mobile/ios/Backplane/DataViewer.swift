@@ -2075,7 +2075,7 @@ struct DataQuickEdit: View {
                 TextEditor(text: $text).font(.system(.footnote, design: .monospaced)).autocorrectionDisabled().textInputAutocapitalization(.never).padding(8).accessibilityIdentifier("data.edit.field")
             } else {
                 ScrollView {
-                    if ["md", "markdown"].contains((path as NSString).pathExtension.lowercased()) { DataMarkdown(text: text, thread: thread.id).padding(12) }
+                    if ["md", "markdown"].contains((path as NSString).pathExtension.lowercased()) { DataMarkdown(text: text, thread: thread.id, basePath: path).padding(12) }
                     else { Text(text).font(.system(.footnote, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading).padding(12) }
                 }.accessibilityIdentifier("data.preview.text")
             }
