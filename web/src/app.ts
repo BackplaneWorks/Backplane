@@ -20,6 +20,7 @@ import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./secon
 import { onLocaleChange, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { isTransientSendError, WebOutbox } from "./outbox";
+import { sendMessage as dispatchSendMessage, type SendImageAttachment, type SendVideoAttachment } from "./send-message";
 import { parseWork, WorkStrip, type Work } from "./work-strip";
 import { SubViewPane } from "./sub-view";
 import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueStrip } from "./queue-strip";
@@ -3165,88 +3166,35 @@ function mountApp(): void {
 
   async function sendMessage(
     text: string,
-    attachments: Array<{ name: string; mime: string; data: string }> = [],
-    videos: Array<{ name: string; mime: string; file: File; previewUrl: string }> = [],
+    attachments: SendImageAttachment[] = [],
+    videos: SendVideoAttachment[] = [],
   ): Promise<void> {
-    if (!selectedThreadId) return;
-    const gen = threadGen;
-    const threadId = selectedThreadId;
-    const clientId = makeClientId();
-    const localId = `local-${clientId}`;
-    const reply = replying && text.trim() && hub.hasFeature("reply") ? replying : null;
-    if (reply) startReply(null);
-
-    // Plain text messages (with or without reply-to) go through the durable localStorage outbox
-    // so a hub restart, disconnect, or thread switch never silently drops them.
-    if (attachments.length === 0 && videos.length === 0) {
-      outbox.push({
-        thread: threadId,
-        text,
-        clientId,
-        at: Date.now(),
-        replyTo: reply ? { id: reply.id, text: reply.text } : null,
-      });
-      syncOutboxBubbles(threadId, true);
-      void flushOutbox();
-      return;
-    }
-
-    chat.upsertEntry({
-      id: localId,
-      kind: "user",
+    await dispatchSendMessage(
+      {
+        getSelectedThreadId: () => selectedThreadId,
+        getThreadGen: () => threadGen,
+        getReplying: () => replying,
+        setReplying: (r) => startReply(r),
+        hasReplyFeature: () => hub.hasFeature("reply"),
+        makeClientId,
+        replyLine,
+        queuePlainText: (item) => {
+          outbox.push(item);
+          syncOutboxBubbles(item.thread, true);
+          void flushOutbox();
+        },
+        upsertEntry: (entry) => chat.upsertEntry(entry),
+        removeEntry: (id) => chat.removeEntry(id),
+        uploadAttachedFile,
+        rpc: (method, params) => hub.rpc(method, params),
+        refreshQueue: (threadId) => { void refreshQueue(threadId); },
+        composer,
+        showSendError,
+      },
       text,
-      at: Date.now(),
-      clientId,
-      localState: "sending",
-      ...(reply ? { replyTo: { id: reply.id, quote: replyLine(reply.text) } } : {}),
-      attachments: [
-        ...attachments.map((a) => ({
-          name: a.name,
-          mime: a.mime,
-          previewUrl: `data:${a.mime};base64,${a.data}`,
-        })),
-        ...videos.map((v) => ({
-          name: v.name,
-          mime: v.mime,
-          previewUrl: v.previewUrl,
-        })),
-      ],
-    });
-    try {
-      const uploaded: Array<{ name: string; path: string }> = [];
-      for (const v of videos) {
-        uploaded.push(await uploadAttachedFile(threadId, v.file));
-      }
-      const trimmed = text.trimEnd();
-      const fullText = uploaded.length > 0
-        ? `${trimmed}${trimmed ? "\n\n" : ""}${uploaded.map((u) => `[attachment: ${u.path}]`).join("\n")}`
-        : text;
-      const params: Record<string, unknown> = {
-        thread: threadId,
-        text: fullText,
-        clientId,
-      };
-      if (attachments.length > 0) params.attachments = attachments;
-      if (reply) params.replyTo = { id: reply.id, text: reply.text };
-      const res = await hub.rpc<{ entry?: EntryItem }>("message.send", params);
-      for (const v of videos) {
-        if (v.previewUrl.startsWith("blob:")) URL.revokeObjectURL(v.previewUrl);
-      }
-      void refreshQueue(threadId);
-      if (gen !== threadGen || selectedThreadId !== threadId) return;
-      if (res.entry) chat.upsertEntry(res.entry);
-    } catch (e) {
-      if (gen === threadGen && selectedThreadId === threadId) {
-        chat.removeEntry(localId);
-        composer.setAttachments([
-          ...attachments.map((a) => ({ ...a, previewUrl: `data:${a.mime};base64,${a.data}` })),
-          ...videos.map((v) => ({ ...v, data: "" })),
-        ]);
-        composer.setDraft(text);
-        if (reply && !replying) startReply(reply);
-        showSendError(e, "Failed to send message");
-      }
-    }
+      attachments,
+      videos,
+    );
   }
 
   async function runSlashCommand(text: string): Promise<void> {
@@ -3260,7 +3208,7 @@ function mountApp(): void {
       });
       if (gen !== threadGen || selectedThreadId !== threadId) return;
       if (res.error) {
-        composer.setDraft(text);
+        composer.restoreDraftIfEmpty(text);
         showSendError(new HubRpcError(res.error, { code: res.errorCode, machine: res.machine }), res.error);
       } else if (res.kind === "btw" && typeof res.a === "string") {
         chat.showBtw(res.q ?? "", res.a);
@@ -3273,7 +3221,7 @@ function mountApp(): void {
       }
     } catch (e) {
       if (gen === threadGen && selectedThreadId === threadId) {
-        composer.setDraft(text);
+        composer.restoreDraftIfEmpty(text);
         showSendError(e, "Command refused");
       }
     }
