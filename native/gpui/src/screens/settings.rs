@@ -1,6 +1,7 @@
 //! Settings and the other row lists the hub describes (`settings.rows`: label, note, buttons, fields, QR code).
 //! Pure parsing and a generic renderer: every button is the view action the row names, every typed field goes out as
 //! `bfield` ("<name>\u{1f}<text>") exactly as on the phones. Nothing here knows what a setting means.
+pub mod keybinds;
 use super::composer::{Composer, ComposerEvent};
 use crate::{hub::Command, i18n::{tf, trs}, string, theme, Backplane};
 use gpui::{prelude::*, *};
@@ -228,7 +229,7 @@ impl ActionPending {
 
 /// The settings dialog's own state (the hub keeps the page; this keeps the list the left nav shows and what is typed in its search).
 #[derive(Default)]
-pub struct SettingsUi { pub accounts: bool, pub nav: Vec<(String, String)>, /** page -> its group's name (the hub's `group`) */ pub groups: HashMap<String, String>, /** page -> each of its rows' label, note and search words (the hub's `words`, `notes` and `also`): what the search finds besides titles */ pub finds: HashMap<String, Vec<Find>>,
+pub struct SettingsUi { pub binds:keybinds::Panel, pub accounts: bool, pub nav: Vec<(String, String)>, /** page -> its group's name (the hub's `group`) */ pub groups: HashMap<String, String>, /** page -> each of its rows' label, note and search words (the hub's `words`, `notes` and `also`): what the search finds besides titles */ pub finds: HashMap<String, Vec<Find>>,
     /** page -> its other names (the hub's `aka`, one a line): found by the search as its title is */ pub akas: HashMap<String, Vec<String>>, pub page: String, pub q: String, pub search: Option<Entity<Composer>>, pub auto: bool, pub open_local: bool,
     /** the Keyboard page of this device */ pub keys: bool, /** the Hubs page of this device */ pub hubs: bool, /** the Permissions grants page */ pub permissions: bool, /** the pages whose Advanced fold is open (while the app runs) */ pub adv: HashSet<String>,
     /** the rows' scroll: a page opens at its top */ pub scroll: ScrollHandle, /** the hub page last shown (its title), to tell when it changes */ pub shown: String,
@@ -419,6 +420,7 @@ pub fn show_recording(rows: &mut [Row], rec: Option<&str>, note: Option<&(String
 pub fn recorded(this: &mut Backplane, k: &Keystroke, cx: &mut Context<Backplane>) -> bool {
     let Some(id) = this.screens.settings_ui.rec.clone() else { return false };
     if !is_open(this) { this.screens.settings_ui.rec = None; return false }
+    if this.screens.settings_ui.keys {keybinds::record(this,id,k,cx);return true}
     let took = crate::keys::take(&this.local, &id, k);
     let ui = &mut this.screens.settings_ui;
     match took {
@@ -638,6 +640,7 @@ pub fn nav_lines(nav: &[(String, String)], groups: &HashMap<String, String>, fin
             /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "mouse" { put(head, "@keys", "Keyboard", &pairs("@keys")); }
         }
         put(head, page, title, &pairs(page));
+        if unified && page=="general" {put(head,"@keys","Keybinds",&pairs("@keys"));} // i18n-ok: title drawn through trs
         if !unified {
             /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "machines" && !has("enterprise") && !has("hubs") { put(head, "@hubs", "Hubs", &[]); }
         }
@@ -776,6 +779,7 @@ fn sync_nav(this: &mut Backplane, rows: &[Row], cx: &mut Context<Backplane>) {
     // (while this device's pages are open with no hub page, the page chosen stays: Notifications pressed before the hub answered, or no hub)
     if !this.data["settings"].is_object() { let ui = &mut this.screens.settings_ui; if !ui.open_local { ui.page.clear(); } ui.auto = false; ui.shown.clear(); return; }
     if this.screens.settings_ui.search.is_none() {
+        keybinds::setup(this,cx);
         let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
         // (popup_open: Up and Down move the results' highlight instead of the caret)
         input.update(cx, |i, _| { i.set_placeholder(&trs("Search")); i.popup_open = true; });
@@ -859,7 +863,7 @@ pub fn open_nav(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
         "@accounts" if unified => "accounts",
         "@hubs" if unified => "enterprise",
         "@permissions" if unified => "agents",
-        "@keys" if unified => "general",
+
         o => o,
     };
     if !id.starts_with('@') {
@@ -871,6 +875,7 @@ pub fn open_nav(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     }
     flush_fields(this); this.screens.focus_settings = true;
     let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = id == "@keys"; ui.hubs = id == "@hubs"; ui.accounts = id == "@accounts"; ui.permissions = id == "@permissions"; ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui);
+    if id == "@keys" {keybinds::fetch(this);}
     if id == "@accounts" { super::accounts::open_page(this, cx); }
     if id == "@permissions" { let _ = this.tx.try_send(crate::approval_cards_view::fetch_grants_cmd()); }
     cx.notify();
@@ -1808,7 +1813,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     if !hub_on && ui.q.trim().is_empty() { nav = nav.child(div().px_2().pt_3().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("The hub's other settings open here when it serves them."))); }
     let active_key = if on_hubs { "@hubs" } else if on_acct { "@accounts" } else if on_perms { "@permissions" } else if on_keys { "@keys" } else { page.as_str() };
     let (hdr_title, hdr_sub) = page_header(active_key).map(|(h, s)| (h.to_string(), Some(s))).unwrap_or_else(|| {
-        let t = /* i18n-ok: drawn through trs */ if on_keys { "Keyboard".to_string() } else if on_page { title_now.clone() }
+        let t = /* i18n-ok: drawn through trs */ if on_keys { "Keybinds".to_string() } else if on_page { title_now.clone() }
             else { ui.nav.iter().find(|(p, _)| *p == page).map(|(_, t)| t.clone()).or_else(|| LOCAL_PAGES.iter().find(|(_, p, _)| *p == page).map(|(_, _, t)| t.to_string())).unwrap_or_default() };
         (t, None)
     });
@@ -1826,6 +1831,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             els = vec![div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(hit_rows).into_any_element()];
         }
     }
+    if on_keys && !shows {els=keybinds::view(cx,light,ui);}
     let sub = if shows { None } else { hdr_sub };
     let dialog = div().id("settings-dialog").occlude().flex().flex_col().w(px(1040.)).max_w_full().h(px(840.)).max_h_full().border_1().border_color(c("rule")).bg(c("bg")).overflow_hidden().on_mouse_down_out(cx.listener(|this, _, _, cx| close(this, cx)))
         .capture_any_mouse_down(cx.listener(|this, _, _, cx| if end_recording(&mut this.screens.settings_ui) { cx.notify() }))
@@ -2290,7 +2296,7 @@ mod tests {
         let groups: HashMap<String, String> = pages.iter().map(|(id, _, g)| ((*id).into(), (*g).into())).collect();
         let lines = nav_lines(&nav, &groups, &HashMap::new(), &HashMap::new(), &device_finds(&device_rows(&crate::local::Local::default())), "");
         assert_eq!(heads(&lines), ["App", "Workspace", "System"]);
-        assert_eq!(ids(&lines), ["general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "editors", "about"]);
+        assert_eq!(ids(&lines), ["general", "@keys", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "editors", "about"]);
         let mut seen_ids = HashSet::new();
         let mut seen_titles = HashSet::new();
         let mut cur_head = String::new();

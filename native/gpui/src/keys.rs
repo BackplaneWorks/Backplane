@@ -57,80 +57,7 @@ macro_rules! file_shortcut_scope {
 /* i18n-ok: key contexts */ const MENU_SCOPES: [&str; 15] = ["CtxMenu > CodeInput", "CtxMenu", "CtxMenu > Composer", "CtxMenu > PickInput", "CtxMenu > TextInput", "CtxMenu > AskInput", "CtxMenu > ImpInput",
     /* i18n-ok: key contexts */ "CtxMenu > FindInput", "CtxMenu > PadLength", "CtxMenu > Terminal", "CtxMenu > Copyable", "CtxMenu > CopyRun", "CtxMenu > Viewer", "CtxMenu > FilesPage", "CtxMenu > Sidebar"];
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Legacy, Rebind, Fixed }
-/// id, label, scope, default keystroke (GPUI syntax; display-only text for a group), kind.
-pub struct Entry { pub id: &'static str, pub label: &'static str, pub scope: &'static str, pub key: &'static str, pub kind: Kind }
-const fn e(id: &'static str, label: &'static str, scope: &'static str, key: &'static str, kind: Kind) -> Entry { Entry { id, label, scope, key, kind } }
-use Kind::*;
-pub const TABLE: &[Entry] = &[
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("send", "Send the message", "Composer", "enter", Legacy),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("newline", "New line in the message", "Composer", "shift-enter", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("send-alt", "Send (also)", "Composer", "ctrl-enter", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("focus", "Put the keyboard in the message box", "Composer", "/", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("focus-key", "Put the keyboard in the message box from anywhere", "Composer", "secondary-l", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("models", "Agent, model and effort", "Composer", "ctrl-m", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("plan-mode", "Toggle Plan mode (off · 1 turn · always)", "Composer", "shift-tab", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("account", "Account of this thread, with what each has left", "Composer", "secondary-shift-a", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("account-pick", "Pick account 1…9 in the account menu", "Composer", "1…9", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("menu-up", "Previous row: wraps round, and scrolls into view", "Model menu and popups", "up", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("menu-down", "Next row: wraps round, and scrolls into view", "Model menu and popups", "down", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("menu-left", "Less effort, or the caret while the search holds text", "Model menu", "left", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("menu-right", "More effort, or the caret while the search holds text", "Model menu", "right", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("menu-tab", "Next column: provider, model, effort. In a popup, take the row", "Model menu and popups", "tab", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("menu-back", "Previous column", "Model menu", "shift-tab", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("menu-enter", "Take the highlighted row", "Model menu and popups", "enter", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("close", "Close a popup, dialog or menu", "Dialogs", "escape", Legacy),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("palette", "Commands: jump to a thread or run a command", "Palette", "secondary-k", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("palette-alt", "Commands (also)", "Palette", "secondary-shift-p", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("sidebar", "Fold or unfold the sidebar", "Sidebar", "secondary-b", Legacy),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("search", "Find what was said in any thread", "Sidebar", "secondary-shift-f", Legacy),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("find", "Find in this thread: Enter next, Shift+Enter previous, Esc closes", "Timeline", "secondary-f", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("projects", "Go to project 1…9", "Sidebar", "alt-1…9", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("threads", "Go to thread 1…9 of the project", "Sidebar", "secondary-1…9", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("prev", "Previous thread", "Sidebar", "secondary-shift-[", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("next", "Next thread", "Sidebar", "secondary-shift-]", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("back", "Go back", "Sidebar", "alt-left", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("forward", "Go forward", "Sidebar", "alt-right", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("fold", "Fold the project's threads (the row under the pointer, else the open one), after a press on a project row", "Sidebar", "left", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("unfold", "Unfold the project's threads", "Sidebar", "right", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("uber", "Uberbot chat", "Sidebar", "secondary-shift-u", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("always", "Always-on dictation: listen or mute", "Window", "secondary-shift-m", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("new", "New thread", "Timeline", "secondary-n", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("new-chat", "New chat (no project)", "Sidebar", "secondary-shift-n", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("streamer", "Streamer mode", "Privacy", "secondary-alt-shift-s", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("settle", "Settle or unsettle the thread", "Timeline", "secondary-shift-s", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("rename", "Rename the open thread", "Sidebar", "f2", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("stop", "Stop the running turn", "Timeline", "ctrl-.", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("diff", "Diff", "Viewer", "secondary-d", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("files", "Files", "Viewer", "secondary-p", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("layers", "Layer focus: the other layers as they are, dimmed, hidden", "Viewer", "ctrl-h", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("pad-undo", "Undo the last stroke or change", "Drawing pad", "secondary-z", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("pad-delete", "Delete the selection, or clear the pad", "Drawing pad", "delete", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("pad-delete-alt", "Delete (also)", "Drawing pad", "backspace", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("term", "Show or hide the floating terminal", "Terminal", "secondary-j", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("term-alt", "Show the floating terminal (also)", "Terminal", "`", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("term-super", "Show or hide the floating terminal (also, not on a Mac)", "Terminal", "super-`", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("term-leave", "Leave the terminal: put it away, or take the keyboard back to it", "Terminal", "shift-escape", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("term-copy", "Copy the terminal's selection", "Terminal", "secondary-shift-c", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("term-paste", "Paste into the terminal", "Terminal", "secondary-shift-v", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("kcomment", "Comment on what is selected in KiCad, from Backplane or from inside the editor: Enter posts, Esc cancels", "Viewer", "ctrl-;", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("rail", "Rail views: B board, S schematic, 3 3D, V split, M mech, F files, D diff, R review, W browser", "Viewer", "b s 3 v m f d r w", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("mgmt-bom", "BOM panel beside the design: open or close", "Viewer", "alt-shift-b", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("mgmt-checks", "Checks panel beside the design: open or close", "Viewer", "alt-shift-c", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("mgmt-life", "Lifecycle panel beside the design: open or close", "Viewer", "alt-shift-l", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("mgmt-fab", "Fab panel beside the design: open or close", "Viewer", "alt-shift-f", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("mgmt-plan", "Plan panel beside the design: open or close", "Viewer", "alt-shift-p", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("help", "Keyboard shortcuts: this list. ? outside a text box, F1 anywhere", "Window", "? or F1", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("quit", "Quit Backplane, on a Mac: the hub keeps running", "Window", "secondary-q", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("close-window", "Close the window, on a Mac: the hub keeps running", "Window", "secondary-w", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("hide", "Hide Backplane, on a Mac: KiCad's editor hides with it and comes back with it", "Window", "secondary-h", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("zoom-in", "Larger text", "Window", "secondary-=", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("zoom-out", "Smaller text", "Window", "secondary--", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("zoom-reset", "Text size back to normal (100%)", "Window", "secondary-0", Fixed),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("viewer-window", "Pop the viewer out into its own window, or dock it back", "Window", "secondary-shift-o", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("perf", "Performance overlay: the last few seconds of the window's work", "Window", "ctrl-shift-h", Rebind),
-];
+include!("../../host/src/settings/shortcut_table.rs");
 /// Keys the old client had that this one cannot do yet (no equivalent): listed, not faked.
 pub const MISSING: &[(&str, &str)] = &[
 ];
@@ -240,7 +167,7 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
         KeyBinding::new("secondary--", crate::screens::images::ZoomOut, FILE_IMG),
         KeyBinding::new("secondary-0", crate::screens::images::ZoomFit, FILE_IMG),
     ]);
-    let k = |id: &str| l.key(id);
+    let k = |id: &str| {let key=l.key(id); if key.is_empty(){"unbound".into()}else{key}};
     v.extend([KeyBinding::new(&k("send"), crate::Send, Some("Composer")), KeyBinding::new("ctrl-enter", crate::Send, Some("Composer")),
         KeyBinding::new(&k("close"), crate::ClosePopup, Some("(!FilesDoc && !CodeInput) || CtxMenu || Picker || AccountMenu")), KeyBinding::new("secondary-c", crate::CopySelection, Some(NOT_MAC_COMPOSER)),
         // outside a field, a terminal or a web page, Ctrl+A (Cmd+A) selects the thread (or the open document) as a browser selects its page
@@ -300,6 +227,7 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
         v.extend([KeyBinding::new(key("menu-up"), MenuUp, c), KeyBinding::new(key("menu-down"), MenuDown, c), KeyBinding::new("home", MenuHome, c), KeyBinding::new("end", MenuEnd, c),
             KeyBinding::new(key("menu-enter"), MenuEnter, c), KeyBinding::new("space", MenuEnter, c)]);
     }
+    v.retain(|b|b.keystrokes().first().is_none_or(|k|k.unparse()!="unbound"));
     v
 }
 /// Cmd+Q quits the desktop client on a Mac (the hub runs on by itself), Cmd+W closes the window (the red button's path, `Backplane::close_window`)
@@ -614,7 +542,19 @@ impl Backplane {
 
 /// Registers every action on the root element.
 pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) -> Div {
-    /* i18n-ok: key contexts */ let el = el.key_context(match (picker, menu) { (_, true) => "Backplane CtxMenu", (true, _) => "Backplane Picker", _ => "Backplane" }).on_modifiers_changed(cx.listener(|this, _: &ModifiersChangedEvent, window, cx| this.hints_maybe(window, cx)));
+    /* i18n-ok: key contexts */ let el = el.key_context(match (picker, menu) { (_, true) => "Backplane CtxMenu", (true, _) => "Backplane Picker", _ => "Backplane" }).on_modifiers_changed(cx.listener(|this, _: &ModifiersChangedEvent, window, cx| {
+        let ui=&mut this.screens.settings_ui;
+        if ui.keys && ui.rec.is_some(){
+            let m=window.modifiers();
+            let mut parts=vec![];
+            if m.platform{parts.push("super")}
+            if m.control{parts.push("ctrl")}
+            if m.alt{parts.push("alt")}
+            if m.shift{parts.push("shift")}
+            ui.binds.held=if parts.is_empty(){String::new()}else{show(&format!("{}-…",parts.join("-")),mac())};cx.notify();
+        }
+        this.hints_maybe(window,cx)
+    }));
     macro_rules! on { ($el:expr, $a:ty, $f:expr) => { $el.on_action(cx.listener(|this, _: &$a, window, cx| { let _ = &window; ($f)(this, window, cx) })) } }
     let el = on!(el, NewThread, |this: &mut Backplane, _, cx: &mut Context<Backplane>| {
         let pid = new_target(&this.data, &this.selected, this.project_page.as_deref());
@@ -896,6 +836,15 @@ mod tests {
             if mac() && k == "ctrl-c" { continue } // Cmd+C copies in the terminal on a Mac (the secondary chord is its own)
             assert_eq!(d(k, &["Terminal"]), "", "{k} must reach the shell");
         }
+    }
+    #[test] fn registry_clears_and_rebinds_without_intercepting_typing() {
+        let mut local=Local::default();
+        local.shortcuts.insert("new".into(),String::new());
+        assert_eq!(does(&local,"secondary-n",&[]),"");
+        assert_eq!(hint(&local,"new"),"");
+        local.shortcuts.insert("new".into(),"ctrl-alt-g".into());
+        assert_eq!(does(&local,"ctrl-alt-g",&[]),"keys::NewThread");
+        assert_eq!(does(&local,"ctrl-alt-g",&["FilesDoc"]),"");
     }
     #[test] fn streamer_shortcut_survives_focused_surfaces_and_rebinding() {
         let mut l = Local::default();

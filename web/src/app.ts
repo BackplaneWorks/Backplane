@@ -1,3 +1,4 @@
+import {connectKeys,matchesKey} from "./keybinds";
 // Backplane Web UI main shell matching GPUI native-chat.png:
 // Unified top bar (breadcrumb, STATE dot+word, Pin/Settle with icons, command box, gear),
 // sidebar (This computer, ACTIVE/BOTS/ROOMS, bottom-left Connected status),
@@ -1534,6 +1535,7 @@ function mountApp(): void {
     sidebar.setExecutiveFocus(Boolean(snap.enabled), n, () => { void focusView.open(); });
   });
 
+  connectKeys((method,params)=>hub.rpc(method,{...params}));
   const settings = new SettingsModal(root, {
     onGetApprovalGrants: async () => {
       const res = await hub.rpc<{ grants?: import("./permissions-grants").PersonalApprovalGrantView[] }>("approval.grants.get", {});
@@ -3532,14 +3534,35 @@ function mountApp(): void {
 
   window.addEventListener("keydown", (e) => {
     const key = e.key.toLowerCase();
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.altKey && e.code === "KeyS") {
+    if(e.defaultPrevented||e.isComposing)return;
+    if(!settings.isOpen()&&!palette.isOpen()&&!(e.target instanceof Element&&e.target.closest(".cm-editor,.xterm"))){
+      const act:Record<string,PaletteAction>={
+        term:{type:"rail",id:"terminal"},files:{type:"rail",id:"files"},diff:{type:"rail",id:"diff"},
+        sidebar:{type:"sidebar"},prev:{type:"prev-thread"},next:{type:"next-thread"},
+        new:{type:"new-thread",projectId:threads.find(t=>t.id===selectedThreadId)?.project||homeProjectId||CHATS}
+      };
+      for(const [id,a] of Object.entries(act))if(matchesKey(e,id,"")){e.preventDefault();executePaletteAction(a);return}
+      if(matchesKey(e,"models","")){e.preventDefault();composer.openModelPicker();return}
+      if(matchesKey(e,"search","")){e.preventDefault();palette.open();return}
+      if(matchesKey(e,"stop","")&&selectedThreadId){
+        e.preventDefault();void hub.rpc("turn.interrupt",{thread:selectedThreadId}).catch(()=>{});return
+      }
+      if(matchesKey(e,"settle","")&&selectedThreadId){
+        e.preventDefault();void runThreadAct(selectedThreadId,threads.find(t=>t.id===selectedThreadId)?.settled?"unsettle":"settle");return
+      }
+      for(const tab of mgmt.getTabs())if(matchesKey(e,"mgmt-"+tab.id,"")){
+        e.preventDefault();mgmt.openTab(tab.id);return
+      }
+      if(matchesKey(e,"focus-key","")){e.preventDefault();composer.focus();return}
+    }
+    if (matchesKey(e,"streamer","secondary-shift-alt-s")) {
       e.preventDefault();
       if (!e.repeat) setStreamer(!isStreamerOn());
-    } else if ((e.ctrlKey || e.metaKey) && (key === "k" || (e.shiftKey && key === "p"))) {
+    } else if (matchesKey(e,"palette","secondary-k") || ((e.ctrlKey || e.metaKey)&&e.shiftKey&&key==="p")) {
       e.preventDefault();
       if (palette.isOpen()) palette.close();
       else palette.open();
-    } else if (e.shiftKey && e.code === "KeyN" && (e.altKey || e.ctrlKey || e.metaKey)) {
+    } else if (matchesKey(e,"new-chat","secondary-shift-n") || (e.shiftKey && e.altKey && e.code==="KeyN")) {
       // New chat. A browser keeps Ctrl/Cmd+Shift+N for itself (it never arrives here); Alt+Shift+N always does
       e.preventDefault();
       void createThread(CHATS);

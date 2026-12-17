@@ -6490,6 +6490,24 @@ gpui.redline.saved	Marking the saved design · Save in KiCad to include edits	�
 gpui.redline.drag	Drag to move {tool} · Esc cancels	ドラッグで移動（{tool}）· Esc で取消	Arrastra para mover {tool} · Esc para cancelar
 gpui.redline.count	{n} marks · mm + PNG	注釈 {n} 件 · mm + PNG	{n} anotaciones · mm + PNG
 gpui.redline.points	… {n} points	… {n} 点	… {n} puntos
+gpui.keybinds.title	Keybinds	キー割り当て	Atajos
+gpui.keybinds.busy	Connection busy. Try again.	接続が混み合っています。もう一度お試しください。	Conexión ocupada. Vuelve a intentarlo.
+gpui.keybinds.conflict	Already used by	すでに使用中	Ya se usa en
+gpui.keybinds.count	actions	件の操作	acciones
+gpui.keybinds.fixed	Fixed	固定	Fijo
+gpui.keybinds.none	No matching shortcuts	一致するショートカットはありません	No hay atajos coincidentes
+gpui.keybinds.input	Search actions or keys   ·   rotate, new thread, Ctrl+K	操作やキーを検索   ·   回転、新規スレッド、Ctrl+K	Buscar acciones o teclas   ·   girar, nuevo hilo, Ctrl+K
+gpui.keybinds.record	Press keys…   ·   Esc to cancel   ·   Backspace to clear	キーを押す…   ·   Esc で中止   ·   Backspace で解除	Pulsa las teclas…   ·   Esc para cancelar   ·   Retroceso para borrar
+gpui.keybinds.reopen	Reopen the editor to apply changes	変更を適用するにはエディターを開き直してください	Vuelve a abrir el editor para aplicar los cambios
+gpui.keybinds.click	Click a shortcut to change it	クリックしてショートカットを変更	Haz clic en un atajo para cambiarlo
+gpui.keybinds.press	Press keys…	キーを押す…	Pulsa las teclas…
+gpui.keybinds.add	Add key	キーを追加	Añadir tecla
+gpui.keybinds.scope	Reset scope	範囲をリセット	Restablecer grupo
+gpui.keybinds.show	Show action	操作を表示	Mostrar acción
+gpui.keybinds.global	Global	全体	Global
+gpui.keybinds.files	Files & Terminal	ファイルとターミナル	Archivos y terminal
+gpui.keybinds.shadow	Also used in	ほかの使用先	También se usa en
+gpui.keybinds.conflicts	Conflicts	競合	Conflictos
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

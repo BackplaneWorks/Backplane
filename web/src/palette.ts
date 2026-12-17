@@ -1,3 +1,4 @@
+import {shortcut} from "./keybinds";
 // Command Palette DOM modal ("Jump or run a command"):
 // Opens from `Commands` rail entry, `> Jump or run a command`, Search icon, Ctrl+K, Ctrl+Shift+P.
 import { t, trs } from "./i18n";
@@ -264,10 +265,13 @@ export class CommandPalette {
         row.appendChild(want);
       }
 
-      if (it.shortcut) {
+      const action=it.action;
+      const id=action.type==="rail"?(action.id==="terminal"?"term":action.id):action.type==="new-thread"?"new":action.type.replace(/-thread$/,"");
+      const hint=shortcut(id,it.shortcut);
+      if (hint) {
         const key = document.createElement("span");
         key.className = "bp-palette-key";
-        key.textContent = it.shortcut;
+        key.textContent = hint;
         row.appendChild(key);
       }
 

@@ -378,6 +378,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             match r { Ok(_) => thread_now(hub, th).await.map(|t| json!({"thread":t})), Err(e) => Err(e) }
         }
         "thread.picker" => picker(hub, p).await,
+        "keybinds.list" | "keybinds.set" => rpc(hub, c, m, p.clone()).await.map(result),
         "models.favorite" => rpc(hub, c, "models.favorite", p.clone()).await.map(result),
         "thread.planonce" => {
             let th = s(p, "thread"); if !known_any(hub, &*hub.model().await, th) { return Some(Err(err("unknown thread"))) }

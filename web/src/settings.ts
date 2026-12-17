@@ -1,3 +1,4 @@
+import {keybindPage} from "./keybinds";
 // Grouped, searchable Web Settings modal:
 // General (Appearance: Theme & Language), Agents and tools (AI providers),
 // Connect (Devices & browser, Machines).
@@ -348,6 +349,7 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
       return t("gpui.settings.group.agents", fallback);
     case "voice":
       return t("settings.voice", fallback);
+    case "keybinds": return fallback;
     case "editors":
       return t("eda.editors", fallback);
     case "machines":
@@ -1210,6 +1212,7 @@ export class SettingsModal {
       case "voice":
         this.renderRingPage(frag);
         break;
+      case "keybinds": frag.append(keybindPage()); break;
       case "editors": {
         frag.appendChild(this.makeSegmentedRow(t("eda.backend", "EDA backend"),
           t("eda.backend.detail", "Use either automatically, or prefer one when a project has both."),
