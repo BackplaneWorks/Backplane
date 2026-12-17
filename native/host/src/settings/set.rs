@@ -15,7 +15,7 @@ fn favorites_lock() -> &'static tokio::sync::Mutex<()> {
 
 pub struct SettingSet { pub agents: Option<Arc<crate::agents::Agents>> }
 impl RpcHandler for SettingSet {
-    fn methods(&self) -> &'static [&'static str] { &["setting.set", "keybinds.list", "keybinds.set"] }
+    fn methods(&self) -> &'static [&'static str] { &["setting.set", "keybinds.list", "keybinds.sync", "keybinds.set"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, _method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             if _method.starts_with("keybinds.") {
@@ -153,6 +153,19 @@ mod tests {
         assert_eq!(call(&hub,"keybinds.list",read).await["result"]["overrides"],json!({}));
     }
     #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn keybinds_import_once_and_refresh(){
+        let home=crate::plat::tmp::dir("keybinds-import");
+        let hub=start(&home).await;
+        for k in ["ctrl-alt--","ctrl-alt-g"] {
+            assert_eq!(call(&hub,"keybinds.set",json!({"import":{"new":k}})).await["ok"],true);
+        }
+        let data=call(&hub,"keybinds.sync",json!({})).await;
+        assert_eq!(data["result"]["overrides"]["new"],"ctrl-alt--");
+        assert_eq!(data["result"]["sync"]["SolidCraft"]["state"],"defaults");
+        assert_eq!(call(&hub,"keybinds.set",json!({"reset":"All"})).await["ok"],true);
+        assert_eq!(call(&hub,"keybinds.list",json!({"compact":true})).await["result"]["overrides"],json!({}));
+    }
+    #[tokio::test]
     async fn keybinds_swap_is_atomic_and_rechecks_the_owner(){
         let home=crate::plat::tmp::dir("keybinds-swap");
         let hub=start(&home).await;

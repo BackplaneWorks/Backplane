@@ -15,6 +15,10 @@ export interface Binding {
 interface Snapshot {
   rows: Binding[];
   status: Record<string, string>;
+  sync?: Record<
+    string,
+    { state: string; live_blocked: boolean; last_synced_ms?: number }
+  >;
   paths?: Record<string, string>;
   at: number;
 }
@@ -22,23 +26,33 @@ type Rpc = (method: string, params: object) => Promise<unknown>;
 let rpc: Rpc;
 let state: Snapshot = { rows: [], status: {}, at: 0 };
 const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
+function parts(s: string) {
+  if (s === "-") return ["-"];
+  return s.endsWith("--") ? [...s.slice(0, -2).split("-"), "-"] : s.split("-");
+}
+export function editorChord(s: string, onMac = mac) {
+  const names: Record<string, string> = {
+    secondary: onMac ? "Cmd" : "Ctrl",
+    super: "Cmd",
+    ctrl: "Ctrl",
+    shift: "Shift",
+    alt: "Alt",
+  };
+  return parts(s)
+    .map((k) => names[k] ?? k.toUpperCase())
+    .join("+");
+}
 const display = (s: string) =>
-  s
-    .replace("escape", "Esc")
-    .replace(/--$/, "-−")
-    .replace("secondary", mac ? "⌘" : "Ctrl")
-    .replace("super", "⌘")
-    .split("-")
-    .map((k) =>
-      k.length === 1
-        ? k.toUpperCase()
-        : k.slice(0, 1).toUpperCase() + k.slice(1),
-    )
+  parts(s)
+    .map((k) => {
+      if (k === "secondary") return mac ? "⌘" : "Ctrl";
+      if (k === "super") return "⌘";
+      if (k === "escape") return "Esc";
+      return k.slice(0, 1).toUpperCase() + k.slice(1);
+    })
     .join("+");
 function chord(s: string) {
-  return s
-    .replace("secondary", mac ? "super" : "ctrl")
-    .split("-")
+  return parts(s.replace("secondary", mac ? "super" : "ctrl"))
     .sort()
     .join("-");
 }
@@ -72,7 +86,8 @@ export function matchQuery(row: Binding, q: string) {
     row.scope,
     row.id,
     row.key,
-    row.key.replace("secondary", "cmd").replaceAll("-", "+"),
+    editorChord(row.key, true),
+    editorChord(row.key, false),
     display(row.key),
     row.keywords,
   ]
@@ -86,10 +101,15 @@ export function matchQuery(row: Binding, q: string) {
 }
 let refreshView = () => {};
 let version = 0;
-async function refresh() {
+async function refresh(manual = false) {
   const n = ++version;
-  const data = (await rpc("keybinds.list", { mac })) as Snapshot;
-  if (n === version) state.at = data.at;
+  const data = (await rpc(manual ? "keybinds.sync" : "keybinds.list", {
+    mac,
+  })) as Snapshot;
+  if (n === version) {
+    state.at = data.at;
+    state.sync = data.sync;
+  }
   if (
     n === version &&
     JSON.stringify([data.rows, data.status]) !==
@@ -109,13 +129,16 @@ async function refresh() {
     refreshView();
   }
 }
+export function refreshKeys() {
+  void refresh().catch(() => {});
+}
 export function connectKeys(call: Rpc) {
   rpc = call;
   const update = () => {
     if (!document.hidden) void refresh().catch(() => {});
   };
   window.addEventListener("focus", update);
-  window.setInterval(update, 3000);
+  document.addEventListener("visibilitychange", update);
   update();
 }
 function el<K extends keyof HTMLElementTagNameMap>(
@@ -302,10 +325,13 @@ export function keybindPage() {
     } else if (error && !rec) info.append(el("span", error, "kb-warn"));
     else if (scope in state.status) {
       const status = state.status[scope],
-        ok = status === "File synced" || status === "Defaults";
+        receipt = state.sync?.[scope],
+        ok =
+          !receipt?.live_blocked &&
+          (status === "File synced" || status === "Defaults");
       const sync = button("Refresh", () => {
         sync.disabled = true;
-        void refresh()
+        void refresh(true)
           .then(draw)
           .catch((err) => {
             error = String(err);
@@ -317,7 +343,11 @@ export function keybindPage() {
         el("span", state.paths?.[scope] ?? ""),
         el(
           "span",
-          "Checked " + new Date(state.at).toISOString().slice(11, 19) + " UTC",
+          "Checked " +
+            new Date(receipt?.last_synced_ms ?? state.at)
+              .toISOString()
+              .slice(11, 19) +
+            " UTC",
         ),
         sync,
       );
@@ -502,7 +532,7 @@ export function syncSolidCraft(
   const next = Object.fromEntries(
     rows
       .filter((r) => r.scope === "SolidCraft" && r.modified)
-      .map((r) => [r.id, display(r.key)]),
+      .map((r) => [r.id, editorChord(r.key)]),
   );
   if (!Object.keys(was).length && !Object.keys(next).length) return;
   const prefs = JSON.parse(storage.getItem(key) ?? "{}");

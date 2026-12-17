@@ -20,8 +20,11 @@ pub struct Panel {
     pub(crate) held: String,
 }
 pub fn fetch(this: &Backplane) {
+    load(this, "keybinds.list")
+}
+fn load(this: &Backplane, method: &'static str) {
     let _ = this.tx.try_send(Command::Rpc(
-        "keybinds.list".into(),
+        method.into(),
         Secret(json!({"mac":keys::mac(),"compact":!this.screens.settings_ui.keys})),
         "keybinds",
     ));
@@ -69,6 +72,7 @@ pub fn receive(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
             this.local.shortcuts = map;
             let local = this.local.clone();
             cx.defer(move |cx| keys::bind_all(cx, &local));
+            cx.notify();
         }
     }
     if data["rows"].is_null()
@@ -93,7 +97,7 @@ fn matches_row(row: &Value, scope: &str, modified: bool, q: &str) -> bool {
         string(row, "category"),
         string(row, "scope"),
         keys::show(&key, false),
-        key.replace("secondary", "cmd").replace('-', "+")
+        keys::show(&key.replace("secondary", "super"), false).replace("Super", "Cmd") // i18n-ok: modifier search aliases
     )
     .to_lowercase();
     q.split_whitespace()
@@ -210,12 +214,12 @@ pub(super) fn record(this: &mut Backplane, id: String, k: &Keystroke, cx: &mut C
     cx.notify();
 }
 const SCOPES: &[&str] = &[
-    "Global", // i18n-ok: scope or label rendered through trs
-    "Chat", // i18n-ok: scope or label rendered through trs
-    "Viewer", // i18n-ok: scope or label rendered through trs
+    "Global",           // i18n-ok: scope or label rendered through trs
+    "Chat",             // i18n-ok: scope or label rendered through trs
+    "Viewer",           // i18n-ok: scope or label rendered through trs
     "Files & Terminal", // i18n-ok: scope or label rendered through trs
-    "KiCad", // i18n-ok: scope or label rendered through trs
-    "SolidCraft", // i18n-ok: scope or label rendered through trs
+    "KiCad",            // i18n-ok: scope or label rendered through trs
+    "SolidCraft",       // i18n-ok: scope or label rendered through trs
 ]; // i18n-ok: registry scope ids
 fn ordered(p: &Panel) -> Vec<&Value> {
     let mut rows = shown(p).collect::<Vec<_>>();
@@ -401,8 +405,13 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
     } else if !p.note.is_empty() && ui.rec.is_none() && p.owner.is_empty() {
         info = info.text_color(c("warn")).child(p.note.clone());
     } else if let Some(status) = p.data["status"][&p.scope].as_str() {
-        let at = p.data["at"].as_u64().unwrap_or(0) / 1000;
-        let ok = status == "Defaults" || status == "File synced";
+        let receipt = &p.data["sync"][&p.scope];
+        let at = receipt["last_synced_ms"]
+            .as_u64()
+            .or_else(|| p.data["at"].as_u64())
+            .unwrap_or(0)
+            / 1000;
+        let ok = receipt["state"] != "error" && receipt["live_blocked"] != true;
         info = info
             .child(
                 div()
@@ -423,7 +432,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             .child(
                 chip("refresh", "Refresh", false).on_click(cx.listener(|this, _, _, cx| { // i18n-ok: scope or label rendered through trs
                     this.screens.settings_ui.binds.data["status"] = Value::Null;
-                    fetch(this);
+                    load(this, "keybinds.sync");
                     cx.notify()
                 })),
             )

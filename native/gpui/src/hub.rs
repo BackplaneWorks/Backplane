@@ -1104,6 +1104,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 "browser.download"=>{let _=events.send(Event::BrowserDownload(x)).await;},
                 "shot"=>{let bot=x["bot"].as_str().unwrap_or("").to_string();if !bot.is_empty(){let _=events.send(Event::BrowserShot(bot,x["n"].as_u64().unwrap_or(0))).await;}},
                 "info"=>{
+                    if x["info"].get("keybinds.changed").is_some(){let _=events.send(Event::Data("keybinds-changed",Value::Null)).await;}
                     if x["info"].get("home.move").is_some() || x["info"].as_object().is_some_and(|m| m.keys().any(|k| rail_info(k) || settings_info(k))) { v.dirty = true; }
                     // the merged project rows moved with no log line (a machine's origins learned, it away or back): the view is asked for again
                     if x["info"].get("mirrors.gen").is_some()&&!v.view_id.is_empty()&&v.pending.is_empty(){let request=v.request("view.update",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;}
