@@ -98,10 +98,11 @@ pub const OPS: &[OpDoc] = &[
             k("<row key>", "any key of the kind's row matches it: text takes * and ?, a list is any-of"),
         ], false)
         .ex(&[r#"{"find": {"kind": "footprint", "ref": "C*", "fields": true}}"#, r#"{"find": {"kind": "track", "net": "/USB_D+", "layer": "F.Cu"}}"#])
-        .notes(&["A find after a change ends the commit so far: its rows are the document as changed."]),
+        .notes(&["A find after a change ends the commit so far: its rows are the document as changed. Board pad at is the absolute centre in mm (X right, Y down)."]),
     OpDoc::new("move", "layout", On::Both, Mode::Commit, "Move parts (or one of a part's field texts) by an offset or to a place.", "refs: \"R3\", [\"R3\", \"C5\"], {kind, ...match}, or {ref, field}")
-        .top(&[k("by", "[dx, dy] in mm"), k("to", PT), k("rot", "degrees"), k("layer", "board: \"F.Cu\" or \"B.Cu\" (the side)"), k("side", "board: \"front\" or \"back\""), k("field", "a field's name: move that text, not the part"), SHEET], false)
-        .ex(&[r#"{"move": ["R3", "R4"], "by": [2.54, 0]}"#, r#"{"move": "U1", "to": [120, 80], "rot": 90}"#, r#"{"move": {"ref": "C5", "field": "Value"}, "by": [0, 1.5]}"#]),
+        .top(&[k("by", "[dx, dy] in mm"), k("to", PT), k("rot", "footprint: absolute degrees, positive counterclockwise in top view"), k("layer", "board: \"F.Cu\" or \"B.Cu\" (the side)"), k("side", "board: \"front\" or \"back\""), k("field", "a field's name: move that text, not the part"), SHEET], false)
+        .ex(&[r#"{"move": ["R3", "R4"], "by": [2.54, 0]}"#, r#"{"move": "U1", "to": [120, 80], "rot": 90}"#, r#"{"move": {"ref": "C5", "field": "Value"}, "by": [0, 1.5]}"#])
+        .notes(&["On F.Cu, standard Capacitor_SMD C_0402/C_0603 pad 1 faces left at 0°, down at +90°, right at 180°, up at -90°. Check both pad nets with find after moving. Face the matching pad toward the IC or connector pin."]),
     OpDoc::new("set", "layout", On::Both, Mode::Commit, "Change what a row shows, with the row's own keys; exchange a footprint; change pads or field texts.", "refs, \"U1.4\" (a pad), {kind, ...match}, or {ref, field}")
         .top(&[
             k("footprint", "\"Lib:Name\": board: the footprint exchanged in place, nets kept; schematic: the symbols' Footprint field"),
@@ -145,7 +146,7 @@ pub const OPS: &[OpDoc] = &[
         .arg(&[req("from", PT), req("to", PT), req("layer", "\"In2.Cu\""), k("net", "one net"), k("nets", "[\"D+\", \"D-\"] a pair"), k("width", "mm"), k("gap", "mm")], false)
         .ex(&[r#"{"corridor": {"from": [139.6, 20], "to": [139.6, 21], "layer": "In2.Cu", "nets": ["D+", "D-"]}}"#]),
     OpDoc::new("place", "layout", On::Board, Mode::Commit, "Put each part next to a pin (a decoupling capacitor at its supply pin), clear of courtyards and copper.", "{\"C5\": \"U1.26\", ...} part: the pin it goes next to")
-        .top(&[k("within", "mm from the pin (2)"), k("pad", "which of the part's pads faces the pin: \"1\""), k("near", "the pin, when place is one part's reference: {place: \"C5\", near: \"U1.26\"}")], true)
+        .top(&[k("within", "mm from the pin (2)"), k("pad", "pad to face the pin (default: first on its net): \"1\""), k("near", "the pin, when place is one part's reference: {place: \"C5\", near: \"U1.26\"}")], true)
         .ex(&[r#"{"place": {"C5": "U1.26", "C6": "U1.31"}, "within": 2}"#]),
     OpDoc::new("place_footprint", "layout", On::Board, Mode::Commit, "Place a footprint from a library on the board.", "{lib, at, ...} or a list of them")
         .arg(&[req("lib", "\"Lib:Footprint\""), req("at", PT), k("rot", "degrees"), en("layer", "the side", &["F.Cu", "B.Cu"]), k("ref", "reference"), k("value", "text"), k("fields", "{name: text}")], false)
