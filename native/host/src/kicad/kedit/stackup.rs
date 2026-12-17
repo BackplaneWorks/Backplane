@@ -790,7 +790,7 @@ mod tests {
         assert!(!writes(&json!("get"))); assert!(!writes(&json!("presets"))); assert!(writes(&json!({"finish": "ENIG"}))); assert!(!writes(&json!(7)));
     }
     #[test] fn the_file_is_rewritten_whole_or_not_at_all() {
-        let dir = std::env::temp_dir().join(format!("bp-stackup-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::plat::tmp::dir("kedit-stackup");
         let p = dir.join("b.kicad_pcb"); std::fs::write(&p, board(4)).unwrap(); let path = p.to_string_lossy().to_string();
         let (out, wrote) = run_file(&path, &[&json!("get")]).unwrap();
         assert!(!wrote); assert_eq!(out[0]["stackup"]["copper_layers"], 4);
@@ -803,7 +803,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), before);
         assert!(!dir.join("b.kicad_pcb.stackup.tmp").exists());
         assert!(run_file(&dir.join("b.kicad_sch").to_string_lossy(), &[&json!("get")]).unwrap_err().contains(".kicad_pcb"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test] fn the_ops_own_documentation_names_every_key_it_takes() {
         let d = doc(); let k = d["keys"].as_object().unwrap();
