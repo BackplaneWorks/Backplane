@@ -1219,6 +1219,27 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     v.push(row_f("FreeCAD", &free, vec![field("fpath", "Path to freecadcmd", fpath)], vec![btn("Set", "freecad-path", "", false)]));
     v.extend(freecad_install_row(session, info, fc_here));
     v.extend(solidcraft_rows(st, session, info));
+    let blender: Value = serde_json::from_str(i("blender.runtime")).unwrap_or_default();
+    let runtime = blender["selection"].as_str().unwrap_or("auto");
+    let mut buttons = vec![btn("Check", "blender-check", "", false)];
+    let note = if blender["running"] == true {
+        buttons.clear();
+        if blender["extracting"] == true { "Unpacking Blender…".into() }
+        else { format!("Downloading and verifying · {} MB", blender["download_bytes"].as_u64().unwrap_or(0) / 1_000_000) }
+    } else if draft(session, "@blender") == "ask" {
+        buttons = vec![btn("Install", "blender-install", "", true), btn("Cancel", "blender-cancel", "", false)];
+        "Download Blender 4.5.10 LTS from Blender or a release mirror, verify SHA-256 and install in Backplane’s home?".into()
+    } else {
+        if blender["managed"] == true {
+            for (label, mode) in [("Auto","auto"), ("System","system"), ("Managed","managed")] {
+                buttons.push(btn(label,"blender-select",mode,runtime==mode));
+            }
+        } else { buttons.push(btn("Install LTS", "blender-ask", "", false)) }
+        if let Some(version) = blender["version"].as_str() {
+            format!("{version} · {}", blender["path"].as_str().unwrap_or(""))
+        } else { blender["error"].as_str().or(blender["unavailable"].as_str()).unwrap_or("Optional Cycles product renders").to_owned() }
+    };
+    v.push(row("Blender", &note, buttons));
     let path = session["drafts"]["@f.tsci"].as_str().unwrap_or_else(|| set(st, "tscircuit.path", ""));
     let project = session["sel"].as_str().and_then(|id| st.threads.get(id)).map_or("", |thread| thread.project.as_str());
     let statuses: Value = serde_json::from_str(info["tscircuit.runtime"].as_str().unwrap_or("")).unwrap_or(Value::Null);
@@ -1964,6 +1985,18 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             send(session, hub, "kicad.install", json!({"consent": true}), &mut cmds, &mut rid); json!({"drafts": {"@kinstall": ""}})
         }
         // Install SolidCraft: asks first, as KiCad's does; the folder of one the person has, and the programs looked for again
+        "blender-ask" => json!({"drafts":{"@blender":"ask"}}),
+        "blender-cancel" => json!({"drafts":{"@blender":""}}),
+        "blender-check" | "blender-select" | "blender-install" => {
+            let p = match action {
+                "blender-install" if draft(session,"@blender") != "ask" => return Some(Out { patch:json!({"drafts":{"@blender":"ask"}}),cmds }),
+                "blender-install" => json!({"action":"install","consent":true}),
+                "blender-select" => json!({"action":"select","runtime":value}),
+                _ => json!({"action":"status"}),
+            };
+            send(session,hub,"blender.runtime",p,&mut cmds,&mut rid);
+            json!({"drafts":{"@blender":""}})
+        }
         "solidcraft-install-ask" => json!({"drafts": {"@scinstall": "ask"}}),
         "solidcraft-install-cancel" => json!({"drafts": {"@scinstall": ""}}),
         "solidcraft-install" => {
@@ -2720,6 +2753,19 @@ mod tests {
     }
     fn cad_rows(info: Value, drafts: Value, pkg: Option<&crate::files::kicad::install::Package>) -> Vec<Value> {
         let r = cad_with(&st(&[]), &json!({"drafts": drafts}), &info, pkg, None); r
+    }
+    #[test] fn blender_settings_require_consent_and_report_progress() {
+        let session = json!({"rid":3,"drafts":{}});
+        assert!(act("hub",&session,"blender-install","").unwrap().cmds.is_empty());
+        let ask = act("hub",&session,"blender-ask","").unwrap();
+        let sent = act("hub",&ask.patch,"blender-install","").unwrap();
+        let rpc: Value = serde_json::from_str(sent.cmds[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(rpc["m"],"blender.runtime");
+        assert_eq!(rpc["p"],json!({"action":"install","consent":true}));
+        let info = json!({"blender.runtime":json!({"running":true,"download_bytes":36000000}).to_string()});
+        let row = cad_rows(info,json!({}),None).into_iter().find(|r|r["label"]=="Blender").unwrap();
+        assert!(row["note"].as_str().unwrap().contains("36 MB"));
+        assert!(row["buttons"].as_array().unwrap().is_empty());
     }
     #[test] fn install_freecad_shows_only_while_freecad_is_not_found_and_asks_first() {
         use crate::settings::tools_install::{plan, FREECAD_WIN};

@@ -3999,3 +3999,112 @@ done\n";
     assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2, "retry must spawn a fresh Claude process");
     ag.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blender_catalog_over_mcp() {
+    let sd = dir("catalog-bin");
+    perf_standin(&sd, 1);
+    let (_hub, ag, _home, _work) =
+        start("catalog", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let (_, list) = rpc_mcp(&ag, T1, "", "tools/list", json!({})).await;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    for t in super::blender::tools() {
+        assert!(tools.iter().any(|d| d["name"] == t["name"]));
+    }
+    let (_, r) = rpc_mcp(
+        &ag,
+        T1,
+        "",
+        "tools/call",
+        json!({"name":"blender_library","arguments":{}}),
+    )
+    .await;
+    assert!(tool_text(&r)["materials"].as_object().unwrap().len() >= 30);
+    ag.shutdown();
+}
+
+/// BP_BLENDER_PROOF names a directory with pcb.glb and cnc.step and space for new PNGs.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires Blender and STEP mesher"]
+async fn blender_live_mcp() {
+    let out = PathBuf::from(std::env::var_os("BP_BLENDER_PROOF").unwrap());
+    let sd = dir("render-bin");
+    perf_standin(&sd, 1);
+    let (_hub, ag, _home, work) =
+        start("render", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    for name in ["pcb.glb", "cnc.step"] {
+        std::fs::copy(out.join(name), work.join(name)).unwrap();
+    }
+    async fn invoke(ag: &Arc<Agents>, name: &str, args: Value) -> Value {
+        let (_, r) = rpc_mcp(
+            ag,
+            T1,
+            "",
+            "tools/call",
+            json!({"name":format!("blender_{name}"),"arguments":args}),
+        )
+        .await;
+        assert_eq!(r["result"]["isError"], false, "{r}");
+        let v = tool_text(&r);
+        eprintln!("{name} {v}");
+        v
+    }
+    let status = invoke(&ag, "status", json!({})).await;
+    invoke(&ag, "import", json!({"path":"pcb.glb"})).await;
+    assert_eq!(status["pid"], invoke(&ag, "status", json!({})).await["pid"]);
+    for code in [
+        "bpy.context.scene['bad']=True\nraise ValueError('rollback')",
+        "import os\nos._exit(19)",
+    ] {
+        let (_, r) = rpc_mcp(
+            &ag,
+            T1,
+            "",
+            "tools/call",
+            json!({"name":"blender_exec","arguments":{"code":code}}),
+        )
+        .await;
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        let v=invoke(&ag,"exec",json!({"code":"result = 'bad' not in bpy.context.scene and len(bpy.context.scene.objects)>0"})).await;
+        assert_eq!(v["result"], true);
+    }
+    invoke(
+        &ag,
+        "import",
+        json!({"scene":"cnc","path":"cnc.step","material":"6061_clear"}),
+    )
+    .await;
+    for (file, scene, stage, view, quality) in [
+        ("preview.png", "main", "studio", "hero_iso", "preview"),
+        ("light.png", "main", "studio", "hero_iso", "final"),
+        ("dark.png", "main", "dark", "macro", "final"),
+        ("alloy.png", "cnc", "rim", "hero_iso", "final"),
+        ("olive.png", "cnc", "studio", "hero_iso", "final"),
+    ] {
+        if file == "olive.png" {
+            invoke(
+                &ag,
+                "material",
+                json!({"scene":scene,"target":"*","material":"6061_olive"}),
+            )
+            .await;
+        }
+        invoke(
+            &ag,
+            "render",
+            json!({"scene":scene,"path":file,"stage":stage,"view":view,"quality":quality}),
+        )
+        .await;
+        let bytes = std::fs::read(work.join(file)).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG") && bytes.len() > 10000);
+        publish_proof(&out.join(file), &bytes);
+    }
+    fn publish_proof(path: &Path, bytes: &[u8]) {
+        use std::io::Write;
+        std::fs::File::create_new(path)
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    }
+    ag.shutdown();
+}

@@ -2042,6 +2042,9 @@ impl PolicyState {
                 self.check_capability(Capability::BoardsWrite)?;
                 self.check_capability(Capability::ToolsShellExec)
             }
+            "blender_library" | "blender_status" | "blender_inspect" => self.check_capability(Capability::BoardsRead),
+            "blender_exec" | "blender_runtime" | "blender_open" => self.check_capability(Capability::ToolsShellExec),
+            n if n.starts_with("blender_") => self.check_capability(Capability::BoardsWrite),
             n if n.starts_with("solidcraft_") => {
                 if matches!(
                     n,
@@ -2259,6 +2262,7 @@ impl PolicyState {
         }
 
         match method {
+            "blender.runtime" => self.check_capability(Capability::ToolsShellExec),
             // AI turns, prompts, provider/model/effort selection
             "turn.start" | "thread.btw" | "message.send" | "text.write" => {
                 self.check_capability(Capability::AiLlmUse)
