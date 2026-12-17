@@ -1,3 +1,4 @@
+import {matchesKey} from "./keybinds";
 import { discardImages, insertImage } from "./image-tokens";
 // Composer matching GPUI native-chat.png:
 // Tall bordered input box ("Ask anything: @bot, >thread, %project, #room, $skill, /btw"),
@@ -549,7 +550,7 @@ export class ComposerView {
         this.cb.onCyclePlanMode?.();
         return;
       }
-      if (e.key === "Enter" && !e.shiftKey) {
+      if (matchesKey(e,"send","enter") || (e.ctrlKey && e.key==="Enter")) {
         e.preventDefault();
         this.submit();
       }

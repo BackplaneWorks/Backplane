@@ -15,9 +15,13 @@ fn favorites_lock() -> &'static tokio::sync::Mutex<()> {
 
 pub struct SettingSet { pub agents: Option<Arc<crate::agents::Agents>> }
 impl RpcHandler for SettingSet {
-    fn methods(&self) -> &'static [&'static str] { &["setting.set"] }
+    fn methods(&self) -> &'static [&'static str] { &["setting.set", "keybinds.list", "keybinds.set"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, _method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
+            if _method.starts_with("keybinds.") {
+                return vec![super::keybinds::handle(hub, id, _method, p).await];
+            }
+            if p["key"] == "keybinds" { return vec![json!({"t":"reply","id":id,"ok":false,"error":"Use keybinds.set"})] }
             let (key, value) = (p.get("key").and_then(Value::as_str).unwrap_or(""), p.get("value").and_then(Value::as_str).unwrap_or(""));
             if (key == "eda.backend" || key.starts_with(crate::files::kicad::project::PROJECT_SETTING_PREFIX)) && !matches!(value, "" | "auto" | "kicad" | "tscircuit") {
                 return vec![json!({"t":"reply","id":id,"ok":false,"error":"Choose auto, kicad or tscircuit"})]
@@ -133,6 +137,20 @@ mod tests {
     async fn call(hub: &Arc<Hub>, m: &'static str, p: Value) -> Value {
         hub.register_rpc(Arc::new(SettingSet { agents: None })); hub.register_rpc(Arc::new(ModelsFavoriteRpc)); hub.register_rpc(Arc::new(telemetry::TelemetryRpc));
         let h = hub.rpc_for(m).unwrap(); h.call(hub, &Caller { gen: "1".into(), client: 1 }, &json!(5), m, &p).await.remove(0)
+    }
+    #[tokio::test(flavor="multi_thread",worker_threads=2)]
+    async fn keybinds_persist_and_refuse_conflicting_edits(){
+        let home=crate::plat::tmp::dir("keybinds-set");
+        let hub=start(&home).await;
+        let set=|key:&str|json!({"id":"new","key":key});
+        assert_eq!(call(&hub,"keybinds.set",set("ctrl-alt-g")).await["ok"],true);
+        assert_eq!(call(&hub,"keybinds.set",set("ctrl-k")).await["ok"],false);
+        drop(hub);
+        let hub=start(&home).await;
+        let read=json!({"compact":true});
+        assert_eq!(call(&hub,"keybinds.list",read.clone()).await["result"]["overrides"]["new"],"ctrl-alt-g");
+        assert_eq!(call(&hub,"keybinds.set",json!({"id":"new"})).await["ok"],true);
+        assert_eq!(call(&hub,"keybinds.list",read).await["result"]["overrides"],json!({}));
     }
     // the tour's Skip: the app sends setting.set onboard.done=1 (and onboard.uber=1); it must be answered, logged and still there after a restart
     #[tokio::test(flavor = "multi_thread")] async fn the_tours_skip_is_answered_logged_and_survives_a_restart() {

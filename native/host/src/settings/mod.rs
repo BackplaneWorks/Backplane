@@ -208,3 +208,5 @@ pub mod keys_rpc {
         }
     }
 }
+
+mod keybinds;

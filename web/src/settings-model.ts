@@ -3,7 +3,7 @@
 
 export type WebThemePref = "auto" | "dark" | "light";
 export type WebLocalePref = "auto" | "en" | "es" | "ja";
-export type SettingsPageId = "general" | "accounts" | "enterprise" | "notifications" | "agents" | "voice" | "machines" | "editors" | "about";
+export type SettingsPageId = "general" | "accounts" | "enterprise" | "notifications" | "agents" | "voice" | "machines" | "editors" | "keybinds" | "about";
 export type SettingsGroupId = "general" | "workspace" | "system";
 
 export interface SettingsGroupMeta {
@@ -56,6 +56,7 @@ export function canonSettingsPage(raw: string | null | undefined): SettingsPageI
     case "voice":
     case "ring":
       return "voice";
+    case "keybinds": return "keybinds";
     case "editors":
       return "editors";
     case "machines":
@@ -194,6 +195,10 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
       "palette", "font size", "scale", "language", "locale", "english", "espanol", "japanese",
       "streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs",
     ],
+  },
+  {
+    id: "keybinds", group: "general", title: "Keybinds", headerTitle: "Keybinds",
+    subtitle: "Keyboard shortcuts for Backplane and your editors.", icon: "sliders", keywords: ["keyboard","shortcuts","hotkeys","rotate","route","wire","extrude","measure","command palette"],
   },
   {
     id: "accounts",
