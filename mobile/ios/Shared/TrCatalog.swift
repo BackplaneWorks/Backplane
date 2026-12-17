@@ -6466,6 +6466,30 @@ gpui.startup.workspace	Loading projects and conversations…	プロジェクト�
 gpui.startup.bots	Loading bots and rooms…	ボットとルームを読み込んでいます…	Cargando bots y salas…
 gpui.startup.hub	Starting hub…	ハブを起動しています…	Iniciando el hub…
 gpui.acct.changed	Sign-in changed	ログイン情報が変更されました	Cambió el inicio de sesión
+gpui.redline.arrow	Arrow	矢印	Flecha
+gpui.redline.ellipse	Ellipse	楕円	Elipse
+gpui.redline.polygon	Polygon	多角形	Polígono
+gpui.redline.pan	Pan	移動	Desplazar
+gpui.redline.issue	Issue	問題	Problema
+gpui.redline.keepout	Keepout	禁止領域	Exclusión
+gpui.redline.placement	Placement	配置	Colocación
+gpui.redline.pour	Pour	ベタ塗り	Relleno
+gpui.redline.corridor	Corridor	配線経路	Corredor
+gpui.redline.label	Label	ラベル	Etiqueta
+gpui.redline.open	✎  Mark up	✎  注釈を追加	✎  Anotar
+gpui.redline.resume	Resume markup	注釈を再開	Reanudar anotación
+gpui.redline.finish	Finish polygon	多角形を閉じる	Cerrar polígono
+gpui.redline.medium	Medium	標準	Medio
+gpui.redline.bold	Bold	太線	Grueso
+gpui.redline.fine	Fine	細線	Fino
+gpui.redline.redo	Redo	やり直す	Rehacer
+gpui.redline.move	Move	移動	Mover
+gpui.redline.send	Send to thread	スレッドに送信	Enviar al hilo
+gpui.redline.error	Could not send markup	注釈を送信できませんでした	No se pudo enviar la anotación
+gpui.redline.saved	Marking the saved design · Save in KiCad to include edits	保存済みの設計に注釈を追加中 · 編集内容を含めるには KiCad で保存してください	Anotando el diseño guardado · Guarda en KiCad para incluir los cambios
+gpui.redline.drag	Drag to move {tool} · Esc cancels	ドラッグで移動（{tool}）· Esc で取消	Arrastra para mover {tool} · Esc para cancelar
+gpui.redline.count	{n} marks · mm + PNG	注釈 {n} 件 · mm + PNG	{n} anotaciones · mm + PNG
+gpui.redline.points	… {n} points	… {n} 点	… {n} puntos
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -10364,4 +10388,13 @@ gpui.acct.changed	Sign-in changed	ログイン情報が変更されました	Cam
 
     /// gpui.plot.ctx.reroute.net = Ask AI to reroute {net}…
     static func gpui_plot_ctx_reroute_net(net: String) -> String { f("gpui.plot.ctx.reroute.net", ["net": net]) }
+
+    /// gpui.redline.drag = Drag to move {tool} · Esc cancels
+    static func gpui_redline_drag(tool: String) -> String { f("gpui.redline.drag", ["tool": tool]) }
+
+    /// gpui.redline.count = {n} marks · mm + PNG
+    static func gpui_redline_count(n: String) -> String { f("gpui.redline.count", ["n": n]) }
+
+    /// gpui.redline.points = … {n} points
+    static func gpui_redline_points(n: String) -> String { f("gpui.redline.points", ["n": n]) }
 }
