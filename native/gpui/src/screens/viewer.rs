@@ -1650,13 +1650,15 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
         let screen = KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed);
         let strip = crate::viewers::kicad_pane::strip(cx, light, &e, checks, false, full, screen, |this: &mut Backplane, a, _, cx| this.kicad_strip_act(a, cx));
         let e_frame = e.read(cx).tab();
-        // Use the same freshly watched plot as the handoff, with the editor still mounted
-        // behind the occluding pane. Its unsaved graphics have no plot coordinates yet.
+        // Keep KiCad alive while the saved plot takes over the pane. Unsaved
+        // graphics have no watched plot geometry yet.
         let frame_key=viewer["key"].as_str().unwrap_or("");
         let markup_frame=plot.frame_for(frame_key).or_else(||plot.frame.as_ref().filter(|f|f.key==frame_key))
             .filter(|f| !popped && matches!(open,"board"|"schematic") && f.none.is_empty());
         let launch=markup_frame.filter(|_| !pv.markup.open || !pv.markup.matches(frame_key))
             .map(|f|super::redline::toolbar(cx,0,pv,light,&f.key,crate::viewers::layers::masks(viewer)));
+        let markup_open=markup_frame.is_some() && pv.markup.open;
+        e.update(cx,|pane,_|pane.markup_overlay(markup_open));
         let body = if popped {
             // the editor is in its own window: the pane says so and offers it back
             div().flex_1().min_h_0().flex().flex_col().items_center().justify_center().gap_2().text_color(theme::color(light, "faint")).child(trs("KiCad is open in its own window."))
@@ -1664,7 +1666,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
                     .on_click(cx.listener(|this, _, _, cx| { let h = this.screens.kicad_window; this.kicad_popin(cx); if let Some(h) = h { let _ = h.update(cx, |_, w, _| w.remove_window()); } })))
                 .into_any_element()
         } else if let Some(f)=markup_frame.filter(|_|pv.markup.open) {
-            let overlay=plot_pane(cx,light,0,open,viewer,Some(f),pv,true,&plot.sheets,&plot.sheet_refs,None);
+            let overlay=plot_pane_inner(cx,light,0,open,viewer,Some(f),pv,true,&plot.sheets,&plot.sheet_refs,None,false,None,None,None);
             div().flex_1().min_h_0().relative().child(div().absolute().inset_0().child(e))
                 .child(div().id("markup-editor").absolute().inset_0().occlude().flex().flex_col().bg(theme::color(light,"bg"))
                     .child(div().px_2().text_size(px(11.)).text_color(theme::color(light,"faint")).child(trs("Marking the saved design · Save in KiCad to include edits")))

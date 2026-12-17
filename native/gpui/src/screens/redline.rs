@@ -235,9 +235,6 @@ fn send(app: &mut Backplane, slot: usize, cx: &mut Context<Backplane>) {
     cx.notify()
 }
 pub fn reply(app: &mut Backplane, r: Value, cx: &mut Context<Backplane>) {
-    if r["ok"] == true {
-        app.kicad_return(cx)
-    }
     for pv in app.screens.plots.mounted() {
         if pv.markup.sending {
             if r["ok"] == true {
@@ -303,13 +300,6 @@ pub fn toolbar(
                     .on_click(cx.listener(move |app, _, window, cx| {
                         if id == 17 {
                             return send(app, slot, cx);
-                        }
-                        if id == 10 {
-                            if app.screens.pv(slot).markup.open {
-                                app.kicad_return(cx)
-                            } else {
-                                app.kicad_lend(cx)
-                            }
                         }
                         let pv = app.screens.pv(slot);
                         let s = &mut pv.markup;

@@ -862,6 +862,7 @@ pub struct KicadPane {
     shown_once: bool,
     /// where the pane was last drawn (window coordinates): the comment window opens over it (screens/kcomment.rs)
     pub at_px: Option<Bounds<Pixels>>,
+    markup_open: bool,
     /// KiCad's dialogs on screen now (their titles), as the client's X connection sees them
     dialogs_open: Vec<String>,
     /// the frame KiCad gave the keyboard to on a click, and when (a click-to-focus window manager may take it back at once)
@@ -1239,7 +1240,7 @@ impl KicadPane {
             let _ = drained_tx.try_send(());
         } }).detach();
         KicadPane { born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
-            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
+            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
     pub fn edit_again(&mut self, cx: &mut Context<Self>) {
@@ -1675,6 +1676,20 @@ impl KicadPane {
     pub fn comment_target(&self) -> Option<(String, &'static str)> {
         self.want()?; let p = if self.bound.is_empty() { self.project.clone() } else { self.bound.clone() };
         Some((p, if self.wanted_kind() == "SCH" { "SCH" } else { "PCB" })) // i18n-ok: wire frame kinds
+    }
+    // The interactive markup plot owns the whole pane. A full-size overlay
+    // is otherwise treated as a modal backdrop and cut out around its buttons.
+    pub fn markup_overlay(&mut self, open: bool) {
+        if self.markup_open == open { return }
+        self.markup_open = open;
+        if open {
+            self.turned_to_backplane(TurnedTo::Overlay);
+            self.hold_keys(true);
+        } else {
+            self.release_hold();
+            // Placement gives focus back once the native frame is mapped.
+            if self.in_page { self.ask_keys(false); }
+        }
     }
     /// Backplane's window over the editor has the keyboard (`on`): the editor takes no pointer input meanwhile, so the keys typed with the pointer
     /// resting over it come to Backplane (native_child `input_off`).
@@ -2143,7 +2158,7 @@ impl KicadPane {
         self.at_px = seen.as_ref().map(|(b, _)| *b);
         let scale = window.scale_factor();
         let r = |b: &Bounds<Pixels>| nc::pane_rect_from_f32(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height), scale);
-        let at = seen.as_ref().and_then(|(b, _)| r(b));
+        let at = seen.as_ref().filter(|_| !self.markup_open).and_then(|(b, _)| r(b));
         let after = self.end_marker.lock().unwrap().and_then(|id| window.hitbox_drawn_after(id));
         let mut over: Vec<nc::R> = after.as_ref().map(|(_, o)| o.iter().filter(|b| f32::from(b.size.width) >= 12. && f32::from(b.size.height) >= 12.).filter_map(|b| r(b)).collect()).unwrap_or_default();
         // Centered modals (keysheet, improvements) draw a full-window dim backdrop plus a smaller card: cut out the card so the uncovered pane stays visible.
@@ -2152,7 +2167,7 @@ impl KicadPane {
         }
         // the pane asks about another KiCad's lock: no editor over the question (KiCad's frame, mapped in its container, covered the
         // pane's own buttons: a click on Open anyway went to KiCad, P3)
-        let show = if lock_asked(&self.info) { None } else { self.want() };
+        let show = if self.markup_open || lock_asked(&self.info) { None } else { self.want() };
         // (the pane's full-screen line comes and goes with our window's full screen: drawn again when it changes)
         #[cfg(target_os = "macos")]
         {
@@ -2401,7 +2416,7 @@ impl KicadPane {
         self.mac_looked = Some(std::time::Instant::now());
         // only a pane with its editor placed over it (not back in View, not before the first push)
         if let (Some(_), Some((.., sent_visible))) = (self.container, self.host_sent) {
-            let show = if lock_asked(&self.info) { None } else { self.want() };
+            let show = if self.markup_open || lock_asked(&self.info) { None } else { self.want() };
             let dialog = self.seen_info()["dialogs"].as_array().is_some_and(|d| !d.is_empty());
             let visible = mac_shown(show.is_some(), nc::host_visible(self.toplevel), self.at_px.is_some(), self.in_page, self.mac_covered, dialog, sent_visible);
             // our window hidden or back (minimised, another Space, Cmd+H) or the page letting the editor go, with no frame of ours drawn
@@ -2441,6 +2456,7 @@ impl KicadPane {
     /// that waits on KiCad.
     pub fn set_in_page(&mut self, in_page: bool, why: &'static str, cx: &mut Context<Self>) {
         self.in_page = in_page;
+        if !in_page { self.markup_overlay(false); }
         if !in_page {
             self.want_keys = false;
             self.edit_key = None;
