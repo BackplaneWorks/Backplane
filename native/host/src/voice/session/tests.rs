@@ -312,7 +312,7 @@ async fn jev_mock(p: f64) -> (String, Arc<Mutex<Vec<String>>>) {
     commit(&r.hub, &[("voice.eot.jev".to_string(), "on".to_string())]).await.unwrap();
     r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await;
     let fs = r.until(|v| v["ev"] == "command").await;
-    let cd = fs.iter().find(|f| f["ev"] == "countdown").expect("a countdown"); assert_eq!(cd["ms"].as_u64(), Some(1000)); assert!(matches!(cd["by"].as_str(), Some("audio" | "jev")), "{cd}");
+    let cd = fs.iter().find(|f| f["ev"] == "countdown").expect("a countdown"); assert_eq!(cd["ms"].as_u64(), Some(super::super::eot::COUNTDOWN_BASE_MS)); assert!(matches!(cd["by"].as_str(), Some("audio" | "jev")), "{cd}");
     assert_eq!(fs.last().unwrap()["cmd"], "send");
     let req = got.lock().unwrap().join("\n"); assert!(req.contains("Bearer ts-test-key") && req.contains(r#"Transcript so far: \"Ship it today.\""#) && req.contains("gives 0.93"), "{req}");
     assert!(r.hub.info_now()["voice.eot.last"].as_str().unwrap().contains("\"by\":\"jev\""));
@@ -325,7 +325,7 @@ async fn jev_mock(p: f64) -> (String, Arc<Mutex<Vec<String>>>) {
 #[tokio::test(flavor = "multi_thread")] async fn always_on_writes_only_real_words_sends_by_end_of_turn_and_stays_off_once_muted() {
     let _g = ONE.lock().await; let mut r = rig("always").await;
     std::fs::create_dir_all(local_dir(&r.home)).unwrap(); std::fs::write(local_dir(&r.home).join("ready-parakeet-v2"), "ok").unwrap();
-    commit(&r.hub, &[("voice.always".to_string(), "on".to_string())]).await.unwrap();
+    commit(&r.hub, &[("voice.always".to_string(), "on".to_string()), ("voice.always.pause.call".to_string(), "off".to_string()), ("voice.always.pause.lock".to_string(), "off".to_string())]).await.unwrap();
     assert_eq!(r.rpc(json!({"op":"always"})).await["want"], true);
     r.rpc(json!({"op":"start","thread":"t1","always":true,"src":"hub"})).await;
     let fs = r.until(|v| v["ev"] == "command").await;

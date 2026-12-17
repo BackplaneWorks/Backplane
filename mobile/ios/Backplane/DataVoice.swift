@@ -175,6 +175,7 @@ final class VoiceModel {
     /// The message went: what was left to clarify in it goes too. While dictating, the words written so far went with it and what is said next
     /// starts the empty draft: the hub is told up to which edit (`seq`), and edits it made before it heard (`cut` behind ours) are dropped.
     func sent(_ thread: String, draft: String) {
+        if countdown?.thread == thread { countdown = nil }
         if let v = views[thread], v.on, let client {
             let n = (cuts[thread] ?? 0) + 1; cuts[thread] = n; marks[thread] = 0
             let p: [String: Any] = ["thread": thread, "action": "voice-clear", "value": "", "draft": draft, "cut": n, "seq": seqs[thread] ?? 0]
@@ -207,7 +208,7 @@ final class VoiceModel {
             let view = DVoiceView(v)
             if let a = v["always"] as? [String: Any], a["on"] as? Bool == true { alwaysPaused = a["paused"] as? String ?? "" }
             views[thread] = view
-            if !view.on { marks[thread] = nil; cuts[thread] = nil; seqs[thread] = nil; level = 0; if active == thread { recorder.gone(); active = nil } }
+            if !view.on { marks[thread] = nil; cuts[thread] = nil; seqs[thread] = nil; if countdown?.thread == thread { countdown = nil }; level = 0; if active == thread { recorder.gone(); active = nil } }
             // hold-to-talk let go: the session ended with its last words written; the draft goes, with the undo window
             if !view.on && sendsOnEnd.remove(thread) != nil { var v = meta[thread] ?? [:]; v["via"] = "hold"; command(thread, cmd: "send", cut: 0, o: ["voice": v]) }
         case "level": level = max(0, min(100, n("v")))

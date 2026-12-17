@@ -58,7 +58,7 @@ object DataVoice {
 
     private fun show(tid: String, v: JSONObject) { views = views + (tid to v) }
     private fun local(tid: String, note: String) = show(tid, JSONObject().put("on", false).put("note", note).put("bad", true))
-    private fun ended(tid: String) { marks.remove(tid); cuts.remove(tid); seqs.remove(tid); level = 0 }
+    private fun ended(tid: String) { marks.remove(tid); cuts.remove(tid); seqs.remove(tid); if (countdown == tid) countdown = null; level = 0 }
 
     /** The mic chip: start listening into the thread (the caller holds the RECORD_AUDIO permission), or stop. */
     fun press(tid: String) {
@@ -91,6 +91,7 @@ object DataVoice {
     /** The message went: what was left to clarify in it goes too. While dictating, the words written so far went with it and what is said next starts the
      *  empty draft: the hub is told up to which edit (`seq`), and edits it made before it heard (`cut` behind ours) are dropped. */
     fun sent(tid: String) {
+        if (countdown == tid) countdown = null
         if (views[tid]?.optBoolean("on") == true) {
             val n = (cuts[tid] ?: 0) + 1; cuts[tid] = n; marks[tid] = 0
             val p = JSONObject().put("thread", tid).put("action", "voice-clear").put("value", "").put("draft", "").put("cut", n).put("seq", seqs[tid] ?: 0)
