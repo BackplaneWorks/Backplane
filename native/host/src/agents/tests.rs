@@ -4050,6 +4050,16 @@ async fn blender_live_mcp() {
         v
     }
     let status = invoke(&ag, "status", json!({})).await;
+    let (_, rejected) = rpc_mcp(
+        &ag,
+        T1,
+        "",
+        "tools/call",
+        json!({"name":"blender_material","arguments":{"target":"unknown","material":"tin"}}),
+    )
+    .await;
+    assert_eq!(rejected["result"]["isError"], true);
+    assert_eq!(status["pid"], invoke(&ag, "status", json!({})).await["pid"]);
     // Optional supplemental model placements for parts missing in a board export.
     let mounts: Vec<Value> = if out.join("mounts.json").exists() {
         serde_json::from_slice(&std::fs::read(out.join("mounts.json")).unwrap()).unwrap()
@@ -4095,6 +4105,13 @@ async fn blender_live_mcp() {
         json!({"scene":"cnc","path":"cnc.step","material":"6061_clear"}),
     )
     .await;
+    let slot = invoke(
+        &ag,
+        "material",
+        json!({"scene":"cnc","target":"*","material_match":"BP 6061_clear","material":"6061_clear"}),
+    )
+    .await;
+    assert!(slot["changed_slots"].as_u64().unwrap() > 0);
     invoke(&ag, "swatches", json!({"scene":"finishes"})).await;
     for (file, scene, stage, view, quality) in [
         ("preview.png", "main", "studio", "hero_iso", "preview"),
@@ -4132,9 +4149,14 @@ async fn blender_live_mcp() {
             "top.png" | "bottom.png" => shot["height"] = json!(860),
             _ => {}
         }
-        invoke(&ag, "render", shot).await;
+        let rendered = invoke(&ag, "render", shot).await;
+        assert!(
+            rendered["width"].as_u64().unwrap() >= 1200
+                && rendered["height"].as_u64().unwrap() >= 750
+        );
         let bytes = std::fs::read(work.join(file)).unwrap();
         assert!(bytes.starts_with(b"\x89PNG") && bytes.len() > 10000);
+        assert_eq!(rendered["bytes"], bytes.len());
         publish_proof(&out.join(file), &bytes);
     }
     fn publish_proof(path: &Path, bytes: &[u8]) {

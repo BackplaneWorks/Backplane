@@ -609,7 +609,7 @@ impl Mcp {
         if let Some(why) = ag.not_here(thread, name, &a).await { return Some(result(id, shaped(false, &json!({"error": why})))) }
         let (ok, body) = match name {
             super::harness_guide::TOOL_NAME => super::harness_guide::call(ag, thread, &a).await,
-            n if n.starts_with("blender_") => { let cwd = ag.world().await.cwd(thread); super::blender::call(&ag.hub.cfg.home, &cwd, name, &a).await },
+            n if n.starts_with("blender_") => { let cwd = ag.world().await.cwd(thread); super::blender::call(&ag.hub, &cwd, name, &a).await },
             "machine_list" => ag.tool_machines(thread).await,
             "orchestrator_capabilities" => ag.tool_caps(thread).await,
             // the exact model ids and efforts per agent, so a loose name ("sol6.2medium") is never passed on as a model (settings/model_find.rs)

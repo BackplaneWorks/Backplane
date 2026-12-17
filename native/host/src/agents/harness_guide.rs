@@ -85,6 +85,7 @@ fn format_cad_guide(sc: &str, fc: &str, sc_skill: Option<&str>, fc_skill: Option
     format!(
         "{sc_line}\n{fc_line}\n\
 Altium: use `altium_write` (and `altium_status`/`altium_script` on Windows) for `.PrjPcb`/`.SchDoc`/`.PcbDoc`; read bundled `altium` skill{alt_s} first; never write binary Altium files directly.\n\
+For product shots read the bundled `blender-render` skill. Use `blender_runtime` and `blender_library`, then `blender_import`, `blender_material`, `blender_stage` and `blender_render` on exported geometry.\n\
 Visual verification: must inspect 3D/STEP/GLB/STL models with `viewer_render` (PNG inspection) and `viewer_show` (kind `mech`)."
     )
 }
@@ -238,6 +239,9 @@ pub fn compact_tools_for_frontier(
         ];
         tools.retain(|t| {
             let n = t.get("name").and_then(Value::as_str).unwrap_or("");
+            if n.starts_with("blender_") {
+                return matches!(n, "blender_library" | "blender_runtime");
+            }
             !CAD_FAB_ONLY.contains(&n)
         });
     }
@@ -935,6 +939,26 @@ mod tests {
         assert!(fr_tb < std_tb * 70 / 100, "live tools/list: std={std_tb}b, fr={fr_tb}b");
         assert!(cap.fr_tools.iter().any(|t| t["name"] == TOOL_NAME));
         assert!(cap.guide_kicad_bytes > 9000, "live harness_guide(kicad) must serve full kicad_edit ops reference (got {}B)", cap.guide_kicad_bytes);
+    }
+
+    #[test]
+    fn blender_frontier_keeps_discovery_and_expands_for_hardware() {
+        let mut tools = crate::agents::blender::tools();
+        let count = tools.len();
+        compact_tools_for_frontier(&mut tools, false, false, true, false);
+        assert_eq!(
+            tools.iter().filter(|t| t["name"] != TOOL_NAME).count(),
+            count
+        );
+        compact_tools_for_frontier(&mut tools, false, false, false, false);
+        tools.retain(|t| t["name"] != TOOL_NAME);
+        assert_eq!(tools.len(), 2);
+        assert!(tools.iter().all(|t| matches!(
+            t["name"].as_str(),
+            Some("blender_runtime" | "blender_library")
+        )));
+        let guide = format_cad_guide("", "", None, None, None);
+        assert!(guide.contains("blender_render") && guide.contains("blender-render"));
     }
 
     #[test]

@@ -73,7 +73,7 @@ def shader(key):
         under.samples = 4
         under.inputs["Distance"].default_value = 0.000041
         tint = nodes.new("ShaderNodeMixRGB")
-        tint.inputs[1].default_value = tuple(min(c * 2.1 + 0.009, 1) for c in color)
+        tint.inputs[1].default_value = tuple(min(c * 2.75 + 0.012, 1) for c in color)
         tint.inputs[2].default_value = color
         link(under.outputs["AO"], tint.inputs[0])
         link(tint.outputs[0], bs.inputs["Base Color"])
@@ -89,7 +89,7 @@ def shader(key):
         set_input("Transmission Weight", 0.42 if key == "led_diffuse" else 1)
         set_input("IOR", 1.52 if key == "glass" else 1.49)
     if key in ("steel", "shield", "brass"):
-        set_input("Anisotropic IOR Level", 0.55)
+        set_input("Anisotropic IOR Level", 0.84 if key == "shield" else 0.55)
     if key in ("silicone", "tpu", "pa12_black", "pa12_grey"):
         set_input("Sheen Weight", 0.12)
     if grain:
@@ -127,10 +127,10 @@ def shader(key):
             link(under.outputs["AO"], relief.inputs["Height"])
             link(relief.outputs[0], bump.inputs["Normal"])
         if key.startswith("6061_"):
-            tex.inputs["Scale"].default_value = 5200
+            tex.inputs["Scale"].default_value = 14300
             tex.inputs["Detail"].default_value = 1.4
-            bump.inputs["Strength"].default_value = 0.57
-            bump.inputs["Distance"].default_value = 0.000105
+            bump.inputs["Strength"].default_value = 0.43
+            bump.inputs["Distance"].default_value = 0.000042
             link(bump.outputs[0], bs.inputs["Coat Normal"])
             # A second, shallow reflectance variation keeps the blasted texture
             # visible even after the denoiser smooths high-frequency normal detail.
@@ -146,7 +146,7 @@ def shader(key):
             link(mapping.outputs[0], flow.inputs["Vector"])
             ripple = nodes.new("ShaderNodeBump")
             ripple.inputs["Strength"].default_value = 0.3
-            ripple.inputs["Distance"].default_value = 0.000032
+            ripple.inputs["Distance"].default_value = 0.000068 if key == "hasl" else 0.000032
             link(flow.outputs["Fac"], ripple.inputs["Height"])
             link(ripple.outputs[0], bump.inputs["Normal"])
         link(height, bump.inputs["Height"])
@@ -306,6 +306,7 @@ def stage(a):
         raise ValueError("Empty bounds")
     center = (low + high) * 0.5
     dark = style in ("dark", "rim")
+    chart = any(o.get("bp_swatch") for o in objects)
     scene["angle"] = a.get("angle", scene.get("angle", 0.0))
     direction = {
         "top": (0, 0, 1),
@@ -329,7 +330,7 @@ def stage(a):
         "Product", bpy.data.cameras.new("Product"), Vector(direction).normalized() * 3
     )
     if view in ("top", "bottom"):
-        cam.rotation_euler = (math.pi if view == "bottom" else 0, 0, 0)
+        cam.rotation_euler = (0, math.pi if view == "bottom" else 0, 0)
     cam.data.type = "ORTHO"
     cam.data.clip_start, cam.data.clip_end = span * 0.001, span * 100
     bpy.context.view_layer.update()
@@ -387,58 +388,74 @@ def stage(a):
             lamp.size_y *= 1.6
         if name == "Strip" and view == "turntable":
             lamp.energy *= 0.35
+        if style == "grid":
+            lamp.size *= 0.52
+            lamp.size_y *= 0.52
+            color = (1, 1, 1)
+        if view == "front":
+            lamp.energy *= 0.25 if name == "Fill" else 0.76
+            if name == "Silk key":
+                pos = (-0.64, -0.85, 0.38)
+                lamp.size_y *= 0.5
+        if style == "rim" and name == "Strip":
+            lamp.energy *= 0.65
+        if style == "dark" and name == "Strip":
+            pos = (0.23, 0.97, 0.29)
+        if chart:
+            if name == "Silk key":
+                pos = (-0.84, -0.58, 0.53)
+                lamp.size_y *= 0.5
+            else:
+                lamp.energy *= 0.38
         lamp.color = color
         rig(name, lamp, (*pos[:2], pos[2] * flip))
+    profile = (
+        [(-10, 0)]
+        + [(1 + math.sin(i * math.pi / 48), 1 - math.cos(i * math.pi / 48)) for i in range(25)]
+        + [(2, 10)]
+    )
     if view == "front":
-        if background:
-            background.inputs["Color"].default_value = (
-                (0.015, 0.024, 0.04, 1) if dark else (0.81, 0.84, 0.9, 1)
-            )
-    else:
-        profile = (
-            [(-10, 0)]
-            + [(1 + math.sin(i * math.pi / 48), 1 - math.cos(i * math.pi / 48)) for i in range(25)]
-            + [(2, 10)]
-        )
-        mesh = bpy.data.meshes.new("Cove")
-        mesh.from_pydata(
-            [(x * span, y * span, z * span) for y, z in profile for x in [-10, 10]],
-            [],
-            [(i, i + 1, i + 3, i + 2) for i in range(0, len(profile) * 2 - 2, 2)],
-        )
-        floor = rig("Sweep", mesh, (0, 0, -1))
-        floor.location.z = low.z - span * 0.0001 if flip > 0 else high.z + span * 0.0001
-        floor.rotation_euler = (
-            math.pi if flip < 0 else 0,
-            0,
-            math.atan2(direction[0], -direction[1]) if view not in ("top", "bottom") else 0,
-        )
-        m = bpy.data.materials.new("Sweep")
-        m["bp_stage"] = True
-        m.use_nodes = True
-        bs = m.node_tree.nodes.get("Principled BSDF")
-        bs.inputs["Base Color"].default_value = (
-            (0.003, 0.004, 0.007, 1) if dark else (0.68, 0.69, 0.71, 1)
-        )
-        bs.inputs["Roughness"].default_value = 0.65 if dark else 0.73
-        bs.inputs["Specular IOR Level"].default_value = 0.055 if dark else 0.19
-        if style == "grid":
-            brick = m.node_tree.nodes.new("ShaderNodeTexBrick")
-            brick.offset = 0
-            for k, v in {
-                "Color1": (0.12, 0.19, 0.24, 1),
-                "Color2": (0.12, 0.19, 0.24, 1),
-                "Mortar": (0.38, 0.5, 0.55, 1),
-                "Scale": 100,
-                "Brick Width": 0.5,
-                "Row Height": 0.5,
-                "Mortar Size": 0.006,
-            }.items():
-                brick.inputs[k].default_value = v
-            coord = m.node_tree.nodes.new("ShaderNodeTexCoord")
-            m.node_tree.links.new(coord.outputs["Object"], brick.inputs[0])
-            m.node_tree.links.new(brick.outputs[0], bs.inputs[0])
-        mesh.materials.append(m)
+        # A straight-on orthographic view needs a vertical sweep behind the product.
+        profile = [(1.6, -10), (1.6, 10)]
+    mesh = bpy.data.meshes.new("Cove")
+    mesh.from_pydata(
+        [(x * span, y * span, z * span) for y, z in profile for x in [-10, 10]],
+        [],
+        [(i, i + 1, i + 3, i + 2) for i in range(0, len(profile) * 2 - 2, 2)],
+    )
+    floor = rig("Sweep", mesh, (0, 0, -1))
+    floor.location.z = low.z - span * 0.0001 if flip > 0 else high.z + span * 0.0001
+    floor.rotation_euler = (
+        math.pi if flip < 0 else 0,
+        0,
+        math.atan2(direction[0], -direction[1]) if view not in ("top", "bottom") else 0,
+    )
+    m = bpy.data.materials.new("Sweep")
+    m["bp_stage"] = True
+    m.use_nodes = True
+    bs = m.node_tree.nodes.get("Principled BSDF")
+    bs.inputs["Base Color"].default_value = (0.009, 0.012, 0.018, 1) if dark else (0.68, 0.69, 0.71, 1)
+    bs.inputs["Roughness"].default_value = 0.28 if dark else 0.73
+    bs.inputs["Specular IOR Level"].default_value = 0.26 if dark else 0.19
+    if view == "front" and not dark:
+        bs.inputs["Base Color"].default_value = (0.11, 0.13, 0.16, 1)
+    if style == "grid":
+        brick = m.node_tree.nodes.new("ShaderNodeTexBrick")
+        brick.offset = 0
+        for k, v in {
+            "Color1": (0.14, 0.145, 0.15, 1),
+            "Color2": (0.14, 0.145, 0.15, 1),
+            "Mortar": (0.51, 0.515, 0.52, 1),
+            "Scale": 100,
+            "Brick Width": 0.5,
+            "Row Height": 0.5,
+            "Mortar Size": 0.007,
+        }.items():
+            brick.inputs[k].default_value = v
+        coord = m.node_tree.nodes.new("ShaderNodeTexCoord")
+        m.node_tree.links.new(coord.outputs["Object"], brick.inputs[0])
+        m.node_tree.links.new(brick.outputs[0], bs.inputs[0])
+    mesh.materials.append(m)
     # Clean only discarded stage data, never assets the user parked for later use.
     for store in (bpy.data.lights, bpy.data.cameras, bpy.data.meshes, bpy.data.materials):
         for item in list(store):
@@ -550,6 +567,8 @@ def render(a):
         raise RuntimeError("Blender did not finish writing the image or movie")
     s.render.filepath = "//product"
     return {
+        "width": s.render.resolution_x,
+        "height": s.render.resolution_y,
         "seconds": time.monotonic() - start,
         "samples": s.cycles.samples,
         "device": backend if s.cycles.device == "GPU" else "CPU",
@@ -560,7 +579,7 @@ def render(a):
 def swatches():
     """Create a real material reference scene, with geometry and editable labels."""
     if models():
-        raise ValueError("Select an unused scene for the material chart")
+        raise Rejected("Select an unused scene for the material chart")
     for index, key in enumerate(library["materials"]):
         row, column = divmod(index, 6)
         x, y = (column - 2.5) * 0.032, (2.5 - row) * 0.028
@@ -568,6 +587,7 @@ def swatches():
             segments=64, ring_count=32, radius=0.010, location=(x, y, 0.010)
         )
         chip = bpy.context.object
+        chip["bp_swatch"] = True
         chip.name = key
         chip.data.materials.append(shader(key))
         for face in chip.data.polygons:
@@ -583,6 +603,10 @@ def swatches():
     return stage({"stage": "studio", "view": "top"})
 
 
+class Rejected(ValueError):
+    """Raised only before a mutation. No checkpoint restore needed."""
+
+
 def respond(a):
     op = a["op"]
     if op == "swatches":
@@ -596,7 +620,20 @@ def respond(a):
     if op == "material":
         targets = [o for o in models() if fnmatch.fnmatchcase(o.name, a["target"])]
         if not targets:
-            raise ValueError("No matching meshes. Inspect object names.")
+            raise Rejected("No matching meshes. Inspect object names.")
+        if "material_match" in a:
+            slots = [
+                slot
+                for o in targets
+                for slot in o.material_slots
+                if fnmatch.fnmatchcase(slot.name, a["material_match"])
+            ]
+            if not slots:
+                raise Rejected("No matching slots. Inspect material names.")
+            finish = shader(a["material"])
+            for slot in slots:
+                slot.material = finish
+            return {"changed_slots": len(slots)}
         for o in targets:
             assign(o, a["material"])
         return {"changed": len(targets)}
@@ -630,6 +667,8 @@ for line in sys.stdin:
         response = json.dumps({"ok": respond(args)}, allow_nan=False)
         if args["op"] != "inspect":
             save()
+    except Rejected as exc:
+        response = json.dumps({"error": str(exc), "recoverable": True})
     except (Exception, SystemExit, KeyboardInterrupt):  # noqa: BLE001 - final protocol boundary
         response = json.dumps({"error": traceback.format_exc()})
         # Exit even on a Python error. Never retain a failed script's handlers.
