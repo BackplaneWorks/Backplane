@@ -504,6 +504,9 @@ fn collect_sch_files(root: &Path, depth: u32, seen: &mut BTreeSet<PathBuf>) {
 }
 
 fn sibling_pro(path: &Path) -> Option<PathBuf> {
+    if path.extension().is_some_and(|e| e == "kicad_sch") {
+        return super::plotread::schematic_project(path, None);
+    }
     let pro = super::ipc::pro_of(&path.to_string_lossy());
     if pro.is_empty() {
         None
@@ -586,6 +589,7 @@ fn content_hash_for(path: &Path, kind: Kind) -> Result<String, String> {
     let mut h = Sha256::new();
     match kind {
         Kind::Schematic => {
+            h.update(b"schematic-hops-v1\0");
             let mut files = BTreeSet::new();
             collect_sch_files(path, 0, &mut files);
             if files.is_empty() {
@@ -1029,17 +1033,21 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-async fn run_local_with_dll_dir(
+async fn run_local_with_dirs(
     program: &Path,
     args: &[String],
     headless_display: bool,
     dll_dir: Option<&Path>,
+    kicad_config: Option<&Path>,
 ) -> Result<std::process::Output, String> {
     let mut cmd = crate::proc::tokio_cmd(crate::proc::Kind::Local, program);
     cmd.args(args);
     cmd.kill_on_drop(true);
     if headless_display {
         cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+    }
+    if let Some(dir) = kicad_config {
+        cmd.env("KICAD_CONFIG_HOME", dir);
     }
     if let Some(dir) = dll_dir.filter(|d| d.is_dir()) {
         cmd.env("BACKPLANE_CAIRO_DLL_DIR", dir);
@@ -1060,7 +1068,7 @@ async fn run_local_with_dll_dir(
 }
 
 async fn run_local(program: &Path, args: &[String], headless_display: bool) -> Result<std::process::Output, String> {
-    run_local_with_dll_dir(program, args, headless_display, None).await
+    run_local_with_dirs(program, args, headless_display, None, None).await
 }
 
 /// Inline Python driver for `cairosvg`. On Windows (Python 3.8+), `ctypes.CDLL` ignores `PATH`
@@ -1139,7 +1147,7 @@ async fn rasterize_svg_to_png(
         if let Some(bin) = find_on_path(py_name) {
             let code = cairosvg_python_code();
             let args = vec!["-c".into(), code.into(), svg_str.clone(), part_str.clone(), w_str.clone()];
-            if let Some(dims) = attempt(&format!("{py_name}(cairosvg)"), run_local_with_dll_dir(&bin, &args, false, dll_dir).await) {
+            if let Some(dims) = attempt(&format!("{py_name}(cairosvg)"), run_local_with_dirs(&bin, &args, false, dll_dir, None).await) {
                 return Ok(dims);
             }
         }
@@ -1314,8 +1322,8 @@ fn select_exported_svgs(
     ))
 }
 
-async fn run_kicad_cli(cli: &str, args: &[String]) -> Result<(), String> {
-    let out = run_local(Path::new(cli), args, false).await?;
+async fn run_kicad_cli(cli: &str, args: &[String], config: Option<&Path>) -> Result<(), String> {
+    let out = run_local_with_dirs(Path::new(cli), args, false, None, config).await?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let msg = if msg.is_empty() {
@@ -1330,6 +1338,23 @@ async fn run_kicad_cli(cli: &str, args: &[String]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// KiCad names plots by the sheet instance chain, not the source filename.
+/// Match the entire chain so reused sheets and numeric --pages exports work.
+fn plotted_sheet(path: &Path, stem: &str, target: &str) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    if stem == target { return Some(bytes) }
+    let dir = path.parent()?;
+    for (name, file) in sch_subsheets(&bytes) {
+        let child = format!("{stem}-{}", name.replace(['/', '\\'], "_"));
+        if target.starts_with(&child) {
+            if let Some(sheet) = plotted_sheet(&dir.join(file), &child, target) {
+                return Some(sheet);
+            }
+        }
+    }
+    None
 }
 
 async fn render_schematic(
@@ -1394,7 +1419,9 @@ async fn render_schematic(
         }
     }
     args.push(root_sch.to_string_lossy().into_owned());
-    run_kicad_cli(cli, &args).await?;
+    // Newer CLIs plot hops by default. Use a fresh profile so local editor
+    // preferences cannot override Small when the project has no preference.
+    run_kicad_cli(cli, &args, Some(&stage.join("config"))).await?;
 
     let mut svgs: Vec<PathBuf> = std::fs::read_dir(&svg_dir)
         .map_err(|e| format!("could not read {}: {e}", svg_dir.display()))?
@@ -1416,12 +1443,22 @@ async fn render_schematic(
         pages_filtered,
     )?;
 
+    // Older CLIs export straight segments. Only replace whole M...L paths,
+    // leaving the split lines and arcs of a native hop untouched.
+    let settings = sibling_pro(&root_sch).and_then(|p| std::fs::read(p).ok())
+        .map(|pro| schematic::hops::Settings::from_project(&pro)).unwrap_or_default();
     let mut paths = Vec::with_capacity(selected.len());
     let mut first_dims = (0u32, 0u32);
     let mut final_vb = None;
     for (idx, svg_path) in selected.iter().enumerate() {
         let svg_text = std::fs::read_to_string(svg_path)
             .map_err(|e| format!("could not read {}: {e}", svg_path.display()))?;
+        let svg_text = if settings.enabled() {
+            let stem = svg_path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            plotted_sheet(&root_sch, root_stem, stem)
+                .and_then(|bytes| Some(schematic::hops::svg(&svg_text, &sexpr::forms(&bytes)?, settings)))
+                .unwrap_or(svg_text)
+        } else { svg_text };
         let (rewritten, vb) = rewrite_svg_viewport(&svg_text, focus_bbox, false)?;
         let cropped_svg = stage.join(format!("crop_{idx}.svg"));
         std::fs::write(&cropped_svg, rewritten.as_bytes())
@@ -1498,7 +1535,7 @@ async fn render_pcb_2d(
         svg_path.to_string_lossy().into_owned(),
         path.to_string_lossy().into_owned(),
     ];
-    run_kicad_cli(cli, &args).await?;
+    run_kicad_cli(cli, &args, None).await?;
 
     let svg_text = std::fs::read_to_string(&svg_path)
         .map_err(|e| format!("could not read {}: {e}", svg_path.display()))?;
@@ -1582,7 +1619,7 @@ async fn render_pcb_3d(
             part_path.to_string_lossy().into_owned(),
             path.to_string_lossy().into_owned(),
         ]);
-        if let Err(e) = run_kicad_cli(cli, &args).await {
+        if let Err(e) = run_kicad_cli(cli, &args, None).await {
             let _ = std::fs::remove_file(&part_path);
             return Err(e);
         }
@@ -2030,6 +2067,27 @@ mod tests {
         let (resolved, auto_s) = resolve_root_schematic(&d.join("alt.kicad_sch"));
         assert_eq!(resolved, d.join("alt.kicad_sch"));
         assert!(auto_s.is_none());
+    }
+
+    #[test]
+    fn hop_over_source_uses_sheet_instance_names() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test/files/fixtures/plot/complex_hierarchy.kicad_sch");
+        let child = plotted_sheet(&root, "complex_hierarchy", "complex_hierarchy-ampli_ht_vertical").unwrap();
+        assert_eq!(child, include_bytes!("../../../../test/files/fixtures/plot/ampli_ht.kicad_sch"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires BACKPLANE_KICAD_CLI and an SVG rasterizer"]
+    async fn hop_over_in_real_cli_render() {
+        let cli = std::env::var("BACKPLANE_KICAD_CLI").unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/files/fixtures/plot/ecc83-pp.kicad_sch");
+        let params = Params::parse(root.to_str().unwrap(), &json!({})).unwrap();
+        let d = crate::plat::tmp::dir("vr-hop");
+        let meta = render_schematic(&cli, &root, &params, &d, &d).await.unwrap();
+        let svg = std::fs::read_to_string(d.join("crop_0.svg")).unwrap();
+        assert_eq!(svg.matches(" A0.6096").count(), 1);
+        assert_eq!(meta["width"], DEFAULT_2D_WIDTH);
     }
 
     #[test]

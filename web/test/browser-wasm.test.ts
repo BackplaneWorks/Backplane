@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { buildZipArchive, classifyFileKind, crc32, normalizeRelPath, OpfsWorkspace } from "../src/browser-mode/opfs";
-import { BpWasmCore } from "../src/browser-mode/wasm-core";
+import { BpWasmCore, schematicProject } from "../src/browser-mode/wasm-core";
 import { parseStlMesh } from "../src/browser-mode/solidcraft-wasm";
 import { deriveControlUrl, validateSeparateOrigin } from "../src/browser-mode/pcbjam-bridge";
 import { BrowserAiBridge, executeBrowserTool, resolveHubWsUrl, type ToolRuntimeContext } from "../src/browser-mode/ai-bridge";
@@ -89,6 +89,26 @@ describe("CAD parsers & PCBJam separate-origin security boundary", () => {
 });
 
 describe("bp-wasm-core.wasm + malformed file handling", () => {
+  test("browser-only schematic plots honor the project and default to Small", async () => {
+    const pro = "boards/root.kicad_pro";
+    expect(schematicProject("boards/sub/child.kicad_sch", [pro])).toBe(pro);
+    expect(schematicProject("boards/root.kicad_sch", [pro, "boards/b.kicad_pro"])).toBe(pro);
+    expect(schematicProject("boards/child.kicad_sch", [pro, "boards/b.kicad_pro"])).toBeUndefined();
+    const core = new BpWasmCore();
+    await core.loadFromBytes(readFileSync(WASM_BIN));
+    const encode = (s: string) => new TextEncoder().encode(s);
+    const sheet = encode("(kicad_sch (bus (pts (xy 0 5)(xy 10 5))) (wire (pts (xy 5 0)(xy 5 10))))");
+    const points = (n?: number) => {
+      const project = n === undefined ? undefined : encode(JSON.stringify({schematic:{drawing:{hop_over_size_choice:n}}}));
+      return core.parseSch(sheet, "root.kicad_sch", false, project).frame.chunks.find(c => c.layer === 12)!.pts;
+    };
+    expect(points(0).length).toBe(4);
+    expect(points()).toEqual(points(2));
+    expect(points()[27]).toBe(4162); // 5 mm minus 33 mil
+    expect(points(3)[27]).toBeLessThan(points()[27]);
+    expect(points(4)[27]).toBeLessThan(points(3)[27]);
+  });
+
   test("loads real bp-wasm-core.wasm, parses KiCad/SolidCraft, and rejects malformed files cleanly", async () => {
     if (!existsSync(WASM_BIN)) {
       throw new Error(`Missing compiled ${WASM_BIN} — run scripts/build-wasm-core.sh`);

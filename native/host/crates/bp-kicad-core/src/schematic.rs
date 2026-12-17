@@ -1,6 +1,8 @@
 //! core/schematic in Rust: a .kicad_sch's forms as the same items a board draws; keys are KiCad uuids (a symbol's children add
 //! "/pin/<n>", "/f/<field>", "/g<i>"), layers index Sch.layer_names. Library symbols come from the file's own lib_symbols; Conn tags
 //! each connected group on the sheet. Sheet coordinates are mm with Y down; library coordinates have Y up.
+#[path = "schematic/hops.rs"]
+pub mod hops;
 use super::board::{self, arc_points, kv, prop, rad, rot, tint_of, Info, Item, Prim, Pt};
 use super::fl;
 use super::sexpr::{parse, Sx};
@@ -174,7 +176,7 @@ fn tag(nets: &HashMap<String, String>, id: &str) -> String { kv("g", nets.get(id
 // Pins
 const DECO: f32 = 0.635; const GAP: f32 = 0.254;
 fn item(key: String, sig: u32, layer: u32, prim: Prim, info: &Info) -> Item { Item { key, sig, layer, prim, info: info.clone() } }
-struct Ctx<'c, 's> { lib: &'c HashMap<&'s str, Lib<'s>>, nets: &'c HashMap<String, String> }
+struct Ctx<'c, 's> { settings: hops::Settings, lib: &'c HashMap<&'s str, Lib<'s>>, nets: &'c HashMap<String, String> }
 #[allow(clippy::too_many_arguments)]
 fn pin(out: &mut Vec<Item>, x: &Sx, t: &Xf, lib: &Lib, key: &str, sig: u32, rf: &str, nets: &HashMap<String, String>) {
     if flag(x, "hide") { return }
@@ -460,8 +462,8 @@ pub fn head(bs: &[u8]) -> &[u8] {
 }
 fn form(out: &mut Vec<Item>, i: u32, x: &Sx, key: &str, sig: u32, c: &Ctx) {
     match i {
-        0 => wire(out, x, key, sig, WIRE, 0.1524, &format!("wire{}", tag(c.nets, key))),
-        1 => wire(out, x, key, sig, BUS, 0.3048, "bus"),
+        0 => wire(out, x, key, sig, WIRE, c.settings.wire, &format!("wire{}", tag(c.nets, key))),
+        1 => wire(out, x, key, sig, BUS, c.settings.bus, "bus"),
         2 => { let a = board::at(x, "at"); out.push(Item { key: key.to_string(), sig, layer: BUS_ENTRY, prim: Prim::Seg { a, b: add(a, board::at(x, "size")), w: width(x, 0.1524) }, info: Arc::from("bus entry") }) }
         3 => out.push(Item { key: key.to_string(), sig, layer: JUNCTION, prim: Prim::Circ { c: board::at(x, "at"), r: or_f(x.get("diameter").f(0), 1.016) / 2.0, w: 0.0, fill: true }, info: Arc::from(format!("junction{}", tag(c.nets, key))) }),
         4 => { let q = board::at(x, "at"); let d = 0.635f32; let info: Info = Arc::from("no connect");
@@ -594,6 +596,10 @@ fn page(paper: &[u8], tb: &[u8]) -> Vec<Item> {
 fn first<'b>(fs: &[&'b [u8]], n: &[u8]) -> &'b [u8] { fs.iter().find(|f| head(f) == n).copied().unwrap_or(&[]) }
 /// Sch.items: every item of a schematic's forms. `par` runs one form to its items on any thread, in form order; `order` is the order Sch.par's hands leave the forms in.
 pub fn items(fs: &[&[u8]], par: &dyn Fn(usize, &(dyn Fn(usize) -> Vec<Item> + Sync)) -> Vec<Vec<Item>>, order: &[u32]) -> Vec<Item> {
+    items_with_settings(fs, par, order, hops::Settings::default())
+}
+
+pub fn items_with_settings(fs: &[&[u8]], par: &dyn Fn(usize, &(dyn Fn(usize) -> Vec<Item> + Sync)) -> Vec<Vec<Item>>, order: &[u32], settings: hops::Settings) -> Vec<Item> {
     let lb = first(fs, b"lib_symbols");
     let lx = parse(lb);
     let lib = lib_table(&lx);
@@ -605,7 +611,7 @@ pub fn items(fs: &[&[u8]], par: &dyn Fn(usize, &(dyn Fn(usize) -> Vec<Item> + Sy
     }
     let (lsig, nets) = (board::hash(lb, board::FNV), conn_of(&cs));
     drop(cs);
-    let ctx = Ctx { lib: &lib, nets: &nets };
+    let ctx = Ctx { settings, lib: &lib, nets: &nets };
     let one = |n: usize| -> Vec<Item> {
         let f = fs[n];
         let i = form_index(head(f));
@@ -619,6 +625,7 @@ pub fn items(fs: &[&[u8]], par: &dyn Fn(usize, &(dyn Fn(usize) -> Vec<Item> + Sy
     let mut per = par(fs.len(), &one);
     let mut all = page(first(fs, b"paper"), first(fs, b"title_block"));
     for &i in order { all.append(&mut per[i as usize]) }
+    hops::apply(&mut all, settings);
     all
 }
 

@@ -34,7 +34,6 @@ const WAIT_EVERY: Duration = Duration::from_secs(1);
 pub struct Stamp { pub(crate) rev: String, ok: bool }
 pub fn stamp(path: &str) -> Stamp { stamp_in(path, None) }
 pub fn stamp_in(path: &str, root: Option<&std::path::Path>) -> Stamp {
-    use crate::plat::fs::MetadataExt;
     // a Gerber set's folder: its files' stamps (an export rewrites them in place), bounded by project root when provided
     if std::path::Path::new(path).is_dir() { return Stamp { rev: super::gerber::set_stamp_in(std::path::Path::new(path), root), ok: true } }
     // a set compared with its board: both, bounded by project root when provided
@@ -46,6 +45,18 @@ pub fn stamp_in(path: &str, root: Option<&std::path::Path>) -> Stamp {
         };
         return Stamp { rev: format!("{}{}", super::gerber::set_stamp_in(std::path::Path::new(a), root), b_rev), ok: true }
     }
+    // A formatting-only project save changes a schematic plot too.
+    if path.ends_with(".kicad_sch") {
+        if let Some(pro) = plotread::schematic_project(std::path::Path::new(path), root) {
+            let mut sheet = file_stamp(path);
+            if sheet.ok { sheet.rev.push_str(&format!("|{}", file_stamp(&pro.to_string_lossy()).rev)); }
+            return sheet
+        }
+    }
+    file_stamp(path)
+}
+fn file_stamp(path: &str) -> Stamp {
+    use crate::plat::fs::MetadataExt;
     // FS.revision: "dev:ino:size:mtime s:ns:ctime s:ns" (a same-size save within a second still changes it)
     match std::fs::metadata(path) { Ok(m) => Stamp { rev: format!("{}:{}:{}:{}:{}:{}:{}", m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()), ok: true }, Err(_) => Stamp::default() }
 }

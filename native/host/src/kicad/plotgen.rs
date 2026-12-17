@@ -494,7 +494,10 @@ pub fn board_items(fs: &[&[u8]]) -> Vec<Item> {
 }
 /// Sch.items over a file's forms
 pub fn sch_items(fs: &[&[u8]]) -> Vec<Item> {
-    schematic::items(fs, &|n, f| par_map(n, f), &form_order(fs.len()))
+    sch_items_with(fs, schematic::hops::Settings::default())
+}
+pub(super) fn sch_items_with(fs: &[&[u8]], settings: schematic::hops::Settings) -> Vec<Item> {
+    schematic::items_with_settings(fs, &|n, f| par_map(n, f), &form_order(fs.len()), settings)
 }
 /// Plot.of over items
 pub fn items_plot(its: Vec<Item>, kind: u32) -> (Plot, String) { items_plot_at(its, kind, "") }
@@ -524,6 +527,9 @@ pub fn empty(path: &str) -> Read {
 pub fn of_bytes(kind: u32, b: &[u8], fixed: bool) -> Read { of_bytes_at(kind, b, fixed, "") }
 /// of_bytes for the file at `path` ("" unknown): an Altium sheet's special strings get its project's parameters and its name
 pub fn of_bytes_at(kind: u32, b: &[u8], fixed: bool, path: &str) -> Read {
+    of_bytes_with(kind, b, fixed, path, super::plotread::drawing(path, None))
+}
+pub(super) fn of_bytes_with(kind: u32, b: &[u8], fixed: bool, path: &str, settings: schematic::hops::Settings) -> Read {
     // an Altium document (an OLE compound file): its own reader, the same items (altium/)
     if super::altium_hook::is_cfb(b) {
         let Some((its, thick)) = super::altium_hook::items(kind, b, path) else { return if fixed { Read::Fail(UNREAD.into()) } else { Read::Half } };
@@ -533,7 +539,7 @@ pub fn of_bytes_at(kind: u32, b: &[u8], fixed: bool, path: &str) -> Read {
     }
     let Some(fs) = sexpr::forms(b) else { return if fixed { Read::Fail(UNREAD.into()) } else { Read::Half } };
     let is_board = (kind & 7) == 0 || (kind & 7) == NETCOLOR;
-    let (mut p, t) = if is_board { board_plot_kind(&fs, kind, path) } else { items_plot(sch_items(&fs), kind) };
+    let (mut p, t) = if is_board { board_plot_kind(&fs, kind, path) } else { items_plot(sch_items_with(&fs, settings), kind) };
     p.thick = if is_board { thick(b) } else { 0 };
     Read::Plot(Box::new(p), t)
 }

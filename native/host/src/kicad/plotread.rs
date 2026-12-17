@@ -3,7 +3,8 @@
 use super::board::{Item, Prim};
 use super::fl;
 use super::plotgen::{self, Read};
-use super::schematic::{head, sheet_prop};
+use super::schematic::{head, hops::Settings, sheet_prop};
+use std::path::{Path, PathBuf};
 use super::sexpr::{forms, parse, decode, Sx};
 
 /// Hist.kind: 0 a live file, 1 a file in a commit, 2 a comparison
@@ -87,12 +88,40 @@ fn mark_on(bits: u32, os: Vec<Item>, ns: Vec<Item>) -> Vec<Item> {
     m.extend(rest.into_iter().map(dim));
     m
 }
+/// A root sheet's own project wins. Sub-sheets can be in a subdirectory
+/// of the watched design. Never guess between multiple projects there.
+pub fn schematic_project(sheet: &Path, root: Option<&Path>) -> Option<PathBuf> {
+    let own = sheet.with_extension("kicad_pro");
+    if own.is_file() && !own.is_symlink() { return Some(own) }
+    for dir in sheet.ancestors().skip(1) {
+        if dir != sheet.parent()? && !root.is_some_and(|r| dir.starts_with(r)) { break }
+        let mut projects = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "kicad_pro") && !p.is_symlink() && p.is_file());
+        if let Some(p) = projects.next() { return projects.next().is_none().then_some(p) }
+    }
+    None
+}
+
+pub(super) fn drawing(path: &str, root: Option<&Path>) -> Settings {
+    if !path.ends_with(".kicad_sch") { return Settings::default() }
+    let sheet = family(path);
+    let project = schematic_project(Path::new(&sheet), root);
+    let raw = if kind_of(path) == 1 {
+        // Look up the companion at the same revision, even if it was removed.
+        let p = project.unwrap_or_else(|| Path::new(&sheet).with_extension("kicad_pro"));
+        version(&format!("{}{}", &path[..path.len()-sheet.len()], p.display()))
+    } else {
+        project.and_then(|p| std::fs::read(p).ok()).unwrap_or_default()
+    };
+    Settings::from_project(&raw)
+}
+
 /// Pv.side: one side of a comparison: a file that is not there has no items; None for one still being written
-fn side(kind: u32, path: &str) -> Option<Vec<Item>> {
+fn side(kind: u32, path: &str, root: Option<&Path>) -> Option<Vec<Item>> {
     let b = version(path);
     if b.is_empty() { return Some(vec![]) }
     let fs = forms(&b)?;
-    Some(if kind == 0 || kind == plotgen::NETCOLOR { plotgen::board_items(&fs) } else { plotgen::sch_items(&fs) })
+    Some(if kind == 0 || kind == plotgen::NETCOLOR { plotgen::board_items(&fs) } else { plotgen::sch_items_with(&fs, drawing(path, root)) })
 }
 fn u32_read(s: &str) -> u32 { if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) { 0 } else { s.parse().unwrap_or(0) } }
 /// Pv.child.plot: a source path as a plot (kind 0 board, 1 schematic)
@@ -101,7 +130,7 @@ pub fn read(kind: u32, path: &str) -> Read { read_in(kind, path, None) }
 /// The same, confining Gerber reads and companion-board lookups to `root` when known.
 pub fn read_in(kind: u32, path: &str, root: Option<&std::path::Path>) -> Read {
     if kind_of(path) == 2 {
-        let (a, b) = (side(kind, at(path, '\n', 1)), side(kind, at(path, '\n', 2)));
+        let (a, b) = (side(kind, at(path, '\n', 1), root), side(kind, at(path, '\n', 2), root));
         let (Some(a), Some(b)) = (a, b) else { return Read::Half };
         let (mut p, t) = plotgen::items_plot_at(mark_on(u32_read(at(path, '\n', 3)), a, b), kind | plotgen::DIFF, &family(at(path, '\n', 2)));
         p.thick = 0;
@@ -113,7 +142,7 @@ pub fn read_in(kind: u32, path: &str, root: Option<&std::path::Path>) -> Read {
     let b = version(path);
     if b.is_empty() { return if fixed { Read::Fail(plotgen::UNREAD.into()) } else { plotgen::empty(path) } }
     // an Altium sheet's special strings resolve against its project and name (a version's: the live file's)
-    plotgen::of_bytes_at(kind, &b, fixed, &family(path))
+    plotgen::of_bytes_with(kind, &b, fixed, &family(path), drawing(path, root))
 }
 
 // A schematic's sheets: core/hier
@@ -270,6 +299,21 @@ mod tests {
     use super::super::board::Pt;
     use std::sync::Arc;
     fn it(key: &str, sig: u32, layer: u32, info: &str, x: f32) -> Item { Item { key: key.into(), sig, layer, prim: Prim::Poly { ps: vec![Pt { x, y: 0.0 }, Pt { x: 10.0, y: 5.0 }], w: 0.0, fill: true }, info: Arc::from(info) } }
+    #[test] fn hop_over_changes_the_wire_chunk_and_preserves_the_bus() {
+        let src = b"(kicad_sch (wire (pts (xy 0 5)(xy 10 5))) (bus (pts (xy 5 0)(xy 5 10))))";
+        let render = |settings| {
+            let Read::Plot(p, _) = plotgen::of_bytes_with(1, src, false, "", settings) else { panic!() };
+            let chunk = |l| p.cs.iter().find(|c| c.layer == l).unwrap().clone();
+            (chunk(14), chunk(12))
+        };
+        let (wire, bus) = render(Settings::default());
+        let (straight, other) = render(Settings::from_project(br#"{"schematic":{"drawing":{"hop_over_size_choice":0}}}"#));
+        assert_eq!(bus, other);
+        assert_eq!(wire.mode, 1);
+        assert_eq!(wire.width, straight.width);
+        assert!(wire.d.len() > straight.d.len());
+        assert_ne!(wire.sig, straight.sig);
+    }
     #[test] fn kinds_and_family() {
         assert_eq!(kind_of("/a/b"), 0); assert_eq!(kind_of("git\tg\tc\t2\t/t/x"), 1); assert_eq!(kind_of("diff\na\nb"), 2);
         assert_eq!(family("/a/b"), "/a/b"); assert_eq!(family("git\tg\tc\t2\t/t/x"), "/t/x"); assert_eq!(family("diff\ngit\tg\tc\t2\t/t/x\ngit\tg\td\t2\t/t/y\n5"), "/t/y");
