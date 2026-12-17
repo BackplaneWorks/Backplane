@@ -138,7 +138,8 @@ Mandatory KiCad Workflow:\n\
 3. Part selection, footprints, stock, and MPNs must use the `pcbparts` MCP tools (`jlc_search`, `jlc_stock_check`, `jlc_get_part`, `jlc_get_parts`, `cse_search`, `cse_get_kicad`, etc.).\n\
 4. Visual verification must use `viewer_render` (PNG pixels for inspection) and `viewer_show` (display to the person). Ask before touching items or areas the person selected/edited in the last 2m (`person` field), and check `GetNotices` for `ISC_DEFERRED`/`IDS_DEFERRED` merges.\n\
 5. `kicad_ipc`, `kicad_ipc_status`, and `kicad_select` are available immediately for live edits. Board-only routing/review tools (`plan_*`, `fab_profile`, `design_review`, `order_review`) are included on hardware threads.\n\
-6. To draw a whole schematic from a known circuit, follow the bundled `kicad-schematic-capture` skill{sch_cap_path}: a block-local plan checked offline with `{{plan_check}}` (ERC pin types, PWR_FLAGs, overlaps, expected netlist), drawn with `{{plan_apply}}`, then `{{audit}}`, `{{nets}}` and `{{render}}`; `{{pins}}` gives any library symbol's pins and `{{localsym}}` a project copy with pin types fixed.\n\n\
+6. To draw a whole schematic from a known circuit, follow the bundled `kicad-schematic-capture` skill{sch_cap_path}: a block-local plan checked offline with `{{plan_check}}` (ERC pin types, PWR_FLAGs, overlaps, expected netlist), drawn with `{{plan_apply}}`, then `{{audit}}`, `{{nets}}` and `{{render}}`; `{{pins}}` gives any library symbol's pins and `{{localsym}}` a project copy with pin types fixed.\n\
+7. Zero-guesswork discovery & setup: call `kicad_edit {{ops: [{{describe: true}}]}}` (or `{{describe: \"<op>\"}}`) for exact op schemas, and `kicad_ipc {{describe: \"<query>\"}}` (or `\"\"`) to inspect protobuf commands, fields, and enums offline — never run `strings` on KiCad binaries or guess undocumented fields. Use `{{stackup: ...}}` for physical layer stackups/fab presets, `{{lib_table: ...}}` to manage `sym-lib-table`/`fp-lib-table` (never hand-write or `sed` lib-tables), and `{{lib_items}}`/`{{lib_item}}`/`{{lib_save}}`/`{{lib_import}}` for live plugin/stock library inspection, save, and vendor/EasyEDA import.\n\n\
 ## Complete `kicad_edit` Op Reference\n{ops_ref}"
             )
         }
@@ -265,8 +266,8 @@ pub fn compact_tools_for_frontier(
 fn concise_description(name: &str, has_kicad_files: bool) -> Option<&'static str> {
     match name {
         // On non-KiCad projects, stub kicad_edit to save 10KB and point to harness_guide("kicad") which serves the full ops reference.
-        "kicad_edit" if !has_kicad_files => Some("Create or edit a KiCad schematic/board via IPC (pass `create: true` for a new project). Call `harness_guide(topic: \"kicad\")` first for the complete ops grammar and KiStack skills."),
-        "kicad_ipc" => Some("Send one raw protobuf command to KiCad IPC when `kicad_edit` lacks it (read `kicad-ipc` skill first). Pass explicit KIIDs from `GetItems`, wrap edits in `BeginCommit`/`EndCommit` + `SaveDocument` (`save: false` to batch). Backplane opens unopened docs automatically; never ask the person to open one."),
+        "kicad_edit" if !has_kicad_files => Some("Create or edit a KiCad schematic/board via IPC (pass `create: true` for a new project, or `ops: [{describe: true}]` offline). Call `harness_guide(topic: \"kicad\")` first for the complete ops grammar and KiStack skills."),
+        "kicad_ipc" => Some("Discover (`{describe: \"\" | \"<query>\"}`, offline, no `path`/`type` needed) or send one raw protobuf command to KiCad IPC when `kicad_edit` lacks it (read `kicad-ipc` skill first). Pass explicit KIIDs from `GetItems`, wrap edits in `BeginCommit`/`EndCommit` + `SaveDocument` (`save: false` to batch). Backplane opens unopened docs automatically; never ask the person to open one."),
         "kicad_ipc_status" => Some("Check KiCad IPC status, runtime version, and available capabilities for a project's board or schematic."),
         "kicad_select" => Some("Highlight/select parts, nets, or pins in the person's KiCad editor and Backplane viewers; reports `found` and `not_found`."),
         "altium_write" => Some("Create or update Altium `.PrjPcb`, `.PcbLib`, `.SchLib`, or `.SchDoc` files from a JSON spec (read `altium` skill first)."),
@@ -1082,5 +1083,31 @@ mod tests {
 
         ag.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn kicad_discovery_and_wing2_ops_documented_in_schemas_and_guide() {
+        let all: Value = serde_json::from_str(mcp::TOOLS_JSON).expect("valid mcp-tools.json");
+        let tools = all["result"]["tools"].as_array().expect("tools array");
+
+        let ki = tools.iter().find(|t| t["name"] == "kicad_ipc").expect("kicad_ipc tool");
+        let ki_props = ki["inputSchema"]["properties"].as_object().expect("kicad_ipc properties");
+        assert!(ki_props.contains_key("describe"), "kicad_ipc schema must expose `describe` for offline discovery");
+        assert_eq!(ki_props["describe"]["type"], "string");
+        let ki_req = ki["inputSchema"]["required"].as_array().expect("kicad_ipc required array");
+        assert!(ki_req.is_empty(), "kicad_ipc must allow omitting path/type for offline discovery: {ki_req:?}");
+        assert!(ki["description"].as_str().unwrap_or("").contains("describe"));
+
+        let ke = tools.iter().find(|t| t["name"] == "kicad_edit").expect("kicad_edit tool");
+        let ke_desc = ke["description"].as_str().expect("kicad_edit description");
+        for op in ["describe", "stackup", "lib_table", "lib_items", "lib_item", "lib_save", "lib_import"] {
+            assert!(ke_desc.contains(op), "kicad_edit description must document `{op}`");
+        }
+        let ke_req = ke["inputSchema"]["required"].as_array().expect("kicad_edit required array");
+        assert!(ke_req.is_empty(), "kicad_edit must allow omitting path for offline describe: {ke_req:?}");
+
+        let fr_kicad = render_tools(ModelTier::Frontier, true);
+        let fr_ki_desc = fr_kicad.iter().find(|t| t["name"] == "kicad_ipc").unwrap()["description"].as_str().unwrap();
+        assert!(fr_ki_desc.contains("describe"), "frontier kicad_ipc description must advertise describe: {fr_ki_desc}");
     }
 }
