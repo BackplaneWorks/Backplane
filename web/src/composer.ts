@@ -1158,6 +1158,14 @@ export class ComposerView {
     if (focus) this.textarea.focus();
   }
 
+  /** Restore a failed send's draft and attachments only while the composer is still empty. */
+  public restoreDraftIfEmpty(text: string, attachments?: PendingAttachment[]): boolean {
+    if (this.textarea.value.trim().length > 0 || this.attachments.length > 0) return false;
+    if (attachments) this.setAttachments(attachments);
+    this.setDraft(text);
+    return true;
+  }
+
   public getAttachments(): PendingAttachment[] {
     return [...this.attachments];
   }
