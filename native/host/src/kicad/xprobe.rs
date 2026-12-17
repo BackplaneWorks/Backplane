@@ -232,12 +232,14 @@ struct ProjectNamesEntry {
 }
 
 struct FilesOfEntry {
-    files: project::Files,
+    files: Option<project::Files>,
     watch_stamps: Vec<(PathBuf, Option<FileStamp>)>,
+    expires_at: Option<std::time::Instant>,
 }
 const FILE_NAMES_CAP: usize = 512;
 const PROJECT_NAMES_CAP: usize = 64;
 const FILES_OF_CAP: usize = 128;
+const FILES_OF_NEG_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 static FILE_NAMES: OnceLock<Mutex<HashMap<FileCacheKey, Arc<ParsedFile>>>> = OnceLock::new();
 static NAMES: OnceLock<Mutex<HashMap<String, ProjectNamesEntry>>> = OnceLock::new();
 static FILES_OF: OnceLock<Mutex<HashMap<String, FilesOfEntry>>> = OnceLock::new();
@@ -393,23 +395,58 @@ fn files_of_watch_stamps(raw: &str, files: &project::Files) -> Vec<(PathBuf, Opt
     paths.into_iter().map(|p| { let st = file_stamp(&p); (p, st) }).collect()
 }
 
+fn files_of_neg_watch_stamps(raw: &str) -> Vec<(PathBuf, Option<FileStamp>)> {
+    let mut paths: Vec<PathBuf> = Vec::with_capacity(8);
+    let mut push_unique = |p: PathBuf| {
+        if !p.as_os_str().is_empty() && !paths.contains(&p) {
+            paths.push(p);
+        }
+    };
+    let raw_p = PathBuf::from(raw);
+    push_unique(raw_p.clone());
+    if raw_p.is_dir() {
+        push_unique(raw_p.join(".backplane.json"));
+        for sub in ["boards", "hw", "pcb", "kicad"] {
+            push_unique(raw_p.join(sub));
+        }
+    } else if let Some(parent) = raw_p.parent() {
+        push_unique(parent.to_path_buf());
+        push_unique(parent.join(".backplane.json"));
+    }
+    paths.into_iter().map(|p| { let st = file_stamp(&p); (p, st) }).collect()
+}
+
 /// The KiCad project's files, from any path in it (main's canonical copy).
 /// Mtime-validated cache avoids walking the project directory on every periodic `kicad.names` call
+/// (including negative results for non-KiCad repos, validated by root/boards dir mtimes + short TTL)
 /// while immediately detecting added/removed/edited `.kicad_pro`/`.kicad_pcb`/`.kicad_sch` or `.backplane.json`.
 pub fn files_of(path: &str) -> Option<project::Files> {
     let cache = FILES_OF.get_or_init(Default::default);
-    if let Some(cached) = {
+    if let Some((watch_stamps, files, expires_at)) = {
         let g = cache.lock().unwrap_or_else(|e| e.into_inner());
-        g.get(path).map(|e| (e.watch_stamps.clone(), e.files.clone()))
+        g.get(path).map(|e| (e.watch_stamps.clone(), e.files.clone(), e.expires_at))
     } {
-        if cached.0.iter().all(|(p, st)| file_stamp(p) == *st) {
-            return Some(cached.1);
+        let fresh = expires_at.map_or(true, |exp| std::time::Instant::now() < exp);
+        if fresh && watch_stamps.iter().all(|(p, st)| file_stamp(p) == *st) {
+            return files;
         }
     }
     #[cfg(test)]
     XPROBE_FILES_WALK_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let pro = ipc::pro_of(path);
-    if pro.is_empty() { return None }
+    if pro.is_empty() {
+        let watch_stamps = files_of_neg_watch_stamps(path);
+        let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
+            g.clear();
+        }
+        g.insert(path.to_string(), FilesOfEntry {
+            files: None,
+            watch_stamps,
+            expires_at: Some(std::time::Instant::now() + FILES_OF_NEG_TTL),
+        });
+        return None;
+    }
     let norm = |s: &str| {
         let mut n = s.replace('\\', "/");
         if n.len() >= 2 && n.as_bytes()[0].is_ascii_alphabetic() && n.as_bytes()[1] == b':' { n.make_ascii_lowercase(); }
@@ -428,7 +465,7 @@ pub fn files_of(path: &str) -> Option<project::Files> {
         if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
             g.clear();
         }
-        g.insert(path.to_string(), FilesOfEntry { files: f.clone(), watch_stamps });
+        g.insert(path.to_string(), FilesOfEntry { files: Some(f.clone()), watch_stamps, expires_at: None });
     }
     Some(f)
 }
@@ -800,6 +837,53 @@ mod tests {
 
         eprintln!(
             "PERF_RPC_KICAD_NAMES (5,000 threads): cold={cold_ms:.3}ms | warm_avg={warm_avg_ms:.3}ms"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_of_caches_negative_and_invalidates_on_kicad_pro_add() {
+        let dir = crate::plat::tmp::dir("xprobe-neg-cache");
+        // Populate a non-KiCad software repo with heavy skipped dirs and normal source dirs.
+        for sub in ["src/a/b", "target/debug/deps", "node_modules/pkg/lib", "dist/assets", "build/out", "__pycache__/cache", "venv/lib"] {
+            let p = dir.join(sub);
+            std::fs::create_dir_all(&p).unwrap();
+            for i in 0..20 {
+                std::fs::write(p.join(format!("f{i}.txt")), "x").unwrap();
+            }
+        }
+        // Place a bogus .kicad_pro inside skipped heavy build dirs — must be ignored.
+        std::fs::write(dir.join("dist/ignored.kicad_pro"), "{}").unwrap();
+        std::fs::write(dir.join("build/ignored.kicad_pro"), "{}").unwrap();
+        std::fs::write(dir.join("venv/ignored.kicad_pro"), "{}").unwrap();
+
+        let root = dir.to_string_lossy().to_string();
+        let w0 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let t_cold = std::time::Instant::now();
+        assert!(files_of(&root).is_none(), "non-KiCad repo must return None");
+        let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+        let w1 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(w1 - w0, 1, "cold call must perform exactly 1 walk");
+
+        // 20 repeated calls must hit the negative cache with 0 additional walks.
+        let t_warm = std::time::Instant::now();
+        for _ in 0..20 {
+            assert!(files_of(&root).is_none());
+        }
+        let warm_avg_ms = t_warm.elapsed().as_secs_f64() * 1000.0 / 20.0;
+        let w2 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(w2 - w1, 0, "repeated files_of on non-KiCad dir must hit negative cache");
+
+        // Adding a `.kicad_pro` in root (or `boards/`) must invalidate immediately via dir mtime.
+        let pro = dir.join("demo.kicad_pro");
+        std::fs::write(&pro, "{}").unwrap();
+        let found = files_of(&root).expect("adding .kicad_pro must invalidate negative cache immediately");
+        assert!(found.pro.ends_with("demo.kicad_pro"), "unexpected pro: {}", found.pro);
+        let w3 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(w3 - w2, 1, "invalidation must trigger 1 re-walk");
+
+        eprintln!(
+            "PERF_XPROBE_NEG_CACHE: cold={cold_ms:.3}ms | warm_avg={warm_avg_ms:.4}ms (walks: cold=1, warm_20x=0)"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

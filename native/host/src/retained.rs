@@ -171,13 +171,19 @@ struct HotPacked {
     bytes: usize,
 }
 static HOT_PACKED: Mutex<Vec<HotPacked>> = Mutex::new(Vec::new());
-const HOT_PACKED_BYTES: usize = 512 << 10;
-const HOT_PACKED_ITEM_MAX: usize = 384 << 10;
-const HOT_PACKED_CAP: usize = 12;
+const HOT_PACKED_BYTES: usize = 16 << 20;
+const HOT_PACKED_ITEM_MAX: usize = 8 << 20;
+const HOT_PACKED_CAP: usize = 24;
 
 pub(crate) fn release_hot_packed() {
     let entries = std::mem::take(&mut *HOT_PACKED.lock().unwrap_or_else(|e| e.into_inner()));
     drop(entries);
+}
+
+fn hot_packed_contains(data: &Arc<[u8]>) -> bool {
+    let g = HOT_PACKED.lock().unwrap_or_else(|e| e.into_inner());
+    let key = Arc::downgrade(data);
+    g.iter().any(|e| e.key.ptr_eq(&key))
 }
 
 fn hot_packed_get(data: &Arc<[u8]>) -> Option<Arc<Value>> {
@@ -198,9 +204,16 @@ fn hot_packed_put(data: &Arc<[u8]>, value: Arc<Value>, bytes: usize) -> Arc<Valu
     }
     let key = Arc::downgrade(data);
     let mut g = HOT_PACKED.lock().unwrap_or_else(|e| e.into_inner());
-    g.retain(|e| e.key.strong_count() > 0 && !e.key.ptr_eq(&key));
-    let mut total = bytes + g.iter().map(|e| e.bytes).sum::<usize>();
     let mut evicted = Vec::new();
+    let mut i = 0;
+    while i < g.len() {
+        if g[i].key.strong_count() == 0 || g[i].key.ptr_eq(&key) {
+            evicted.push(g.remove(i));
+        } else {
+            i += 1;
+        }
+    }
+    let mut total = bytes + g.iter().map(|e| e.bytes).sum::<usize>();
     while g.len() >= HOT_PACKED_CAP || total > HOT_PACKED_BYTES {
         let old = g.remove(0);
         total = total.saturating_sub(old.bytes);
@@ -208,7 +221,13 @@ fn hot_packed_put(data: &Arc<[u8]>, value: Arc<Value>, bytes: usize) -> Arc<Valu
     }
     g.push(HotPacked { key, value: Arc::clone(&value), bytes });
     drop(g);
-    drop(evicted);
+    if !evicted.is_empty() {
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            h.spawn_blocking(move || drop(evicted));
+        } else {
+            drop(evicted);
+        }
+    }
     value
 }
 
@@ -295,62 +314,97 @@ pub struct DeferredPack {
     array_len: Option<u32>,
 }
 
-/// Lossless, zero-allocation SHA-256 of a `serde_json::Value` preserving exact object key order
+/// Lossless, buffered SHA-256 of a `serde_json::Value` preserving exact object key order
 /// and numeric representation. Used by `DeferredPack::same_stream` so `view.delta` can skip
-/// unchanged `Packed::Pending` sidebar fields in O(1) without blocking `present.unified` on
-/// deflate or decompressing `old_snap`.
+/// unchanged `Packed::Pending` sidebar fields without decompressing cold `old_snap` entries.
 fn value_sha256(value: &Value) -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    fn feed(h: &mut Sha256, v: &Value) {
+    struct BufHash {
+        h: Sha256,
+        buf: [u8; 4096],
+        len: usize,
+    }
+    impl BufHash {
+        #[inline]
+        fn new() -> Self {
+            Self { h: Sha256::new(), buf: [0u8; 4096], len: 0 }
+        }
+        #[inline]
+        fn write(&mut self, bytes: &[u8]) {
+            if bytes.len() <= self.buf.len() - self.len {
+                self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+                self.len += bytes.len();
+                return;
+            }
+            if self.len > 0 {
+                self.h.update(&self.buf[..self.len]);
+                self.len = 0;
+            }
+            if bytes.len() >= self.buf.len() {
+                self.h.update(bytes);
+            } else {
+                self.buf[..bytes.len()].copy_from_slice(bytes);
+                self.len = bytes.len();
+            }
+        }
+        #[inline]
+        fn finish(mut self) -> [u8; 32] {
+            if self.len > 0 {
+                self.h.update(&self.buf[..self.len]);
+            }
+            self.h.finalize().into()
+        }
+    }
+    fn feed(h: &mut BufHash, v: &Value) {
         match v {
-            Value::Null => h.update([b'N']),
-            Value::Bool(false) => h.update([b'F']),
-            Value::Bool(true) => h.update([b'T']),
+            Value::Null => h.write(&[b'N']),
+            Value::Bool(false) => h.write(&[b'F']),
+            Value::Bool(true) => h.write(&[b'T']),
             Value::Number(n) => {
                 if let Some(u) = n.as_u64() {
-                    h.update([b'u']);
-                    h.update(u.to_le_bytes());
+                    h.write(&[b'u']);
+                    h.write(&u.to_le_bytes());
                 } else if let Some(i) = n.as_i64() {
-                    h.update([b'i']);
-                    h.update(i.to_le_bytes());
+                    h.write(&[b'i']);
+                    h.write(&i.to_le_bytes());
                 } else if let Some(f) = n.as_f64() {
-                    h.update([b'f']);
-                    h.update(f.to_bits().to_le_bytes());
+                    h.write(&[b'f']);
+                    h.write(&f.to_bits().to_le_bytes());
                 } else {
                     let s = n.to_string();
-                    h.update([b'n']);
-                    h.update((s.len() as u64).to_le_bytes());
-                    h.update(s.as_bytes());
+                    h.write(&[b'n']);
+                    h.write(&(s.len() as u64).to_le_bytes());
+                    h.write(s.as_bytes());
                 }
             }
             Value::String(s) => {
-                h.update([b'S']);
-                h.update((s.len() as u64).to_le_bytes());
-                h.update(s.as_bytes());
+                h.write(&[b'S']);
+                h.write(&(s.len() as u64).to_le_bytes());
+                h.write(s.as_bytes());
             }
             Value::Array(a) => {
-                h.update([b'[']);
-                h.update((a.len() as u64).to_le_bytes());
+                h.write(&[b'[']);
+                h.write(&(a.len() as u64).to_le_bytes());
                 for item in a {
                     feed(h, item);
                 }
-                h.update([b']']);
+                h.write(&[b']']);
             }
             Value::Object(m) => {
-                h.update([b'{']);
-                h.update((m.len() as u64).to_le_bytes());
+                h.write(&[b'{']);
+                h.write(&(m.len() as u64).to_le_bytes());
                 for (k, val) in m {
-                    h.update((k.len() as u64).to_le_bytes());
-                    h.update(k.as_bytes());
+                    h.write(&(k.len() as u64).to_le_bytes());
+                    h.write(k.as_bytes());
                     feed(h, val);
                 }
-                h.update([b'}']);
+                h.write(&[b'}']);
             }
         }
     }
-    let mut h = Sha256::new();
+    let mut h = BufHash::new();
     feed(&mut h, value);
-    h.finalize().into()
+    h.finish()
 }
 
 impl DeferredPack {
@@ -380,8 +434,28 @@ impl DeferredPack {
         let _ = self.digest.get_or_init(|| value_sha256(&val));
         let packed = Packed::pack(&val).unwrap_or_else(|| Packed::Small((*val).clone()));
         self.bytes.store(packed.bytes(), std::sync::atomic::Ordering::Relaxed);
+        // Keep the already-decoded Arc<Value> warm in HOT_PACKED (cleared by trim_when_idle)
+        // so active view.delta ticks diff directly in memory without decompressing + JSON-parsing.
+        if let Packed::Deflated(ref data, _, _, _) = packed {
+            let w = crate::json_budget::weight(&val);
+            if w <= HOT_PACKED_ITEM_MAX {
+                let _ = hot_packed_put(data, Arc::clone(&val), w);
+            }
+        }
         let _ = self.packed.set(packed);
         *self.live.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    #[inline]
+    fn is_hot(&self) -> bool {
+        if self.live.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            return true;
+        }
+        match self.packed.get() {
+            Some(Packed::Small(_)) => true,
+            Some(Packed::Deflated(data, ..)) => hot_packed_contains(data),
+            _ => false,
+        }
     }
 
     fn get_digest(&self) -> Option<[u8; 32]> {
@@ -598,11 +672,29 @@ impl Packed {
         }
         if let (Self::Pending(a), Self::Pending(b)) = (self, other) {
             if Arc::ptr_eq(a, b) { return true; }
+            if a.array_len != b.array_len { return false; }
             if let (Some(da), Some(db)) = (a.get_digest(), b.get_digest()) {
                 return da == db;
             }
         }
         matches!((deflated(self), deflated(other)), (Some(a), Some(b)) if a == b)
+    }
+
+    /// Hot-path variant of `same_stream` for `view.delta`: when both `Pending` sides are already
+    /// hot in memory (`live` or `HOT_PACKED`) and the new side has no precomputed digest yet,
+    /// skip synchronous SHA-256 and let `diff_plain` compare the two in-memory trees directly.
+    pub fn same_stream_fast(&self, other: &Self) -> bool {
+        if let (Self::Pending(a), Self::Pending(b)) = (self, other) {
+            if Arc::ptr_eq(a, b) { return true; }
+            if a.array_len != b.array_len { return false; }
+            if let (Some(da), Some(db)) = (a.digest.get(), b.digest.get()) {
+                return da == db;
+            }
+            if a.is_hot() && b.is_hot() {
+                return false;
+            }
+        }
+        self.same_stream(other)
     }
 
     pub fn from_ref(value: &serde_json::Value) -> Self {

@@ -1053,6 +1053,7 @@ fn swarm_menu(hub: &str, room: &str, state: &str, word: &str, settled: bool, ask
 /// Precomputed live and ended swarm index across all unique `State`s referenced by `rows`,
 /// avoiding repeated `sidebar::live_swarms` + `rooms_nav` scans per project.
 struct SwarmCache<'a> {
+    states: Vec<&'a State>,
     live_by_state_proj: HashMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav, crate::sidebar::SwarmRow)>>,
     ended_by_state_proj: HashMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav)>>,
 }
@@ -1074,7 +1075,8 @@ impl<'a> SwarmCache<'a> {
         }
         let mut live_by_state_proj: HashMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav, crate::sidebar::SwarmRow)>> = HashMap::new();
         let mut ended_by_state_proj: HashMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav)>> = HashMap::new();
-        for s in unique {
+        for s in &unique {
+            let s = *s;
             let ptr = s as *const State as usize;
             let has_live_swarm = s.rooms_nav.values().any(|r| r.swarm_live());
             let mut live_map: HashMap<String, crate::sidebar::SwarmRow> = if has_live_swarm {
@@ -1098,17 +1100,14 @@ impl<'a> SwarmCache<'a> {
         for v in ended_by_state_proj.values_mut() {
             v.sort_by(|a, b| b.1.last.cmp(&a.1.last).then(b.0.cmp(a.0)));
         }
-        Self { live_by_state_proj, ended_by_state_proj }
+        Self { states: unique, live_by_state_proj, ended_by_state_proj }
     }
 
     fn swarms_of(&self, p: &MergedProject<'a>, c: &Ctx) -> Vec<SwarmEntry> {
         if self.live_by_state_proj.is_empty() { return vec![] }
-        let mut seen: Vec<usize> = vec![];
         let mut out = vec![];
-        let mut visit = |s: &'a State| {
+        for &s in &self.states {
             let ptr = s as *const State as usize;
-            if seen.contains(&ptr) { return }
-            seen.push(ptr);
             for (machine, pid) in p.ids.iter().filter(|(_, pid)| s.projects.contains_key(pid.as_str())) {
                 let Some(rooms) = self.live_by_state_proj.get(&(ptr, pid.as_str())) else { continue };
                 for (room, nav, l) in rooms {
@@ -1133,35 +1132,20 @@ impl<'a> SwarmCache<'a> {
                     out.push(SwarmEntry { row: r, word, settled: l.settled, activity: l.activity });
                 }
             }
-        };
-        if p.ids.len() <= 1 {
-            if let Some((s, _)) = &p.settings_of { visit(*s); }
-        } else {
-            for t in &p.threads { if let Some(s) = t.src { visit(s); } }
-            if let Some((s, _)) = &p.settings_of { visit(*s); }
         }
         out
     }
 
     fn for_each_ended_swarm(&self, p: &'a MergedProject<'a>, mut f: impl FnMut(&'a State, &'a str, &'a String, &'a crate::state::RoomNav)) {
         if self.ended_by_state_proj.is_empty() { return }
-        let mut seen: Vec<usize> = vec![];
-        let mut visit = |s: &'a State| {
+        for &s in &self.states {
             let ptr = s as *const State as usize;
-            if seen.contains(&ptr) { return }
-            seen.push(ptr);
             for (machine, pid) in p.ids.iter().filter(|(_, pid)| s.projects.contains_key(pid.as_str())) {
                 let Some(rooms) = self.ended_by_state_proj.get(&(ptr, pid.as_str())) else { continue };
                 for (room, nav) in rooms {
                     f(s, machine, room, nav);
                 }
             }
-        };
-        if p.ids.len() <= 1 {
-            if let Some((s, _)) = &p.settings_of { visit(*s); }
-        } else {
-            for t in &p.threads { if let Some(s) = t.src { visit(s); } }
-            if let Some((s, _)) = &p.settings_of { visit(*s); }
         }
     }
 }
@@ -2590,10 +2574,11 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             }
         }};
     }
+    let pre_local = StateFactsPre::of(st);
     for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
         let Some(t) = st.threads.get(id) else { continue };
-        if t.deleted || t.archived || st.run_hidden(id) || crate::state::visible::swarm_member(st, id) { continue }
-        let w = status_of_thread(st, id, t);
+        if t.deleted || t.archived || st.run_hidden_fast(id, pre_local.has_runs) || crate::state::visible::swarm_member(st, id) { continue }
+        let w = status_of_thread_pre(st, id, t, &pre_local);
         let se = settled_of_thread(t);
         let vis = if !se { true } else {
             t.pinned || live(w) || owns_work(st, id) || (abnormal(w) && !looked_of_thread(st, id, t) && own(st, id))
@@ -2617,9 +2602,11 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
                 push_cand!(JumpCand { rank, activity: x.activity, label: "", label_owned: Some(title), kind: JumpKind::LiveSwarmOwned { p, entry: x } });
             }
         }
-        swarm_cache.for_each_ended_swarm(p, |_, _, room, nav| {
-            push_cand!(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::EndedSwarm { p, room: room.as_str(), nav } });
-        });
+        if top_cands.len() < JUMP {
+            swarm_cache.for_each_ended_swarm(p, |_, _, room, nav| {
+                push_cand!(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::EndedSwarm { p, room: room.as_str(), nav } });
+            });
+        }
         if let Some((pf, ov, flags_opt)) = pre_facts {
             let has_ov = ov.contains_key(&pi);
             let list = ov.get(&pi).map(Vec::as_slice).unwrap_or_else(|| pf[pi].as_slice());
@@ -2682,10 +2669,32 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
         m.insert("want".into(), x.row["want"].clone());
         Value::Object(m)
     };
+    let local_approvals: crate::state::FastSet<&str> = if st.ask_data.is_empty() {
+        crate::state::FastSet::default()
+    } else {
+        st.ask_data.iter().filter(|a| a.2 == "approval").map(|a| a.1.as_str()).collect()
+    };
+    let want_fast = |t: &MergedThread, word: &str| -> &'static str {
+        if word != "needs" {
+            return match word { "failed" => "failed", "cut" | "interrupted" => "stopped", _ => "" };
+        }
+        match t.src {
+            Some(ts) if std::ptr::eq(ts, st) => {
+                if local_approvals.contains(t.id.as_ref()) || t.thread.or_else(|| ts.threads.get(t.id.as_ref())).map_or(false, |x| x.pending > 0) {
+                    "approval"
+                } else if ts.pebble.has_open_ask(&t.id) {
+                    "question"
+                } else {
+                    "sign-in"
+                }
+            }
+            _ => want(t, word),
+        }
+    };
     let out: Vec<Value> = cands.into_iter().map(|item| match item.kind {
         JumpKind::Chat { id, word, t } => {
             let mt = MergedThread { machine: Cow::Borrowed(""), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(st), thread: Some(t), status: Cow::Borrowed("") };
-            let wn = want(&mt, word);
+            let wn = want_fast(&mt, word);
             let mut m = serde_json::Map::with_capacity(11);
             m.insert("kind".into(), Value::String("thread".into()));
             m.insert("label".into(), Value::String(item.label.into()));
@@ -2732,34 +2741,18 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             Value::Object(m)
         }
         JumpKind::Thread { p, t, word } => {
-            static JUMP_THREAD_TMPL: std::sync::OnceLock<serde_json::Map<String, Value>> = std::sync::OnceLock::new();
             let place = match &t.src { Some(_) if t.machine.is_empty() => p.name.clone(), _ => format!("{} · {}", p.name, crate::mirror::short_name(&t.machine)) };
-            let mut m = JUMP_THREAD_TMPL.get_or_init(|| {
-                let mut m = serde_json::Map::with_capacity(10);
-                m.insert("kind".into(), Value::String("thread".into()));
-                m.insert("label".into(), Value::String(String::new()));
-                m.insert("place".into(), Value::String(String::new()));
-                m.insert("word".into(), Value::String(String::new()));
-                m.insert("status".into(), Value::String(String::new()));
-                m.insert("state".into(), Value::String(String::new()));
-                m.insert("want".into(), Value::String(String::new()));
-                m.insert("action".into(), Value::String("select".into()));
-                m.insert("value".into(), Value::String(String::new()));
-                m.insert("off".into(), Value::Bool(false));
-                m
-            }).clone();
-            let mut it = m.values_mut();
-            let _ = it.next(); // kind
-            *it.next().unwrap() = Value::String(item.label.into());
-            *it.next().unwrap() = Value::String(place);
-            *it.next().unwrap() = Value::String(word.into());
-            *it.next().unwrap() = Value::String(dot_word(word).into());
-            *it.next().unwrap() = Value::String(turn_word(word).into());
-            *it.next().unwrap() = Value::String(want(t, word).into());
-            let act_slot = it.next().unwrap();
-            if t.src.is_none() { *act_slot = Value::String(String::new()); }
-            *it.next().unwrap() = Value::String(qid(c.hub, &t.id));
-            *it.next().unwrap() = Value::Bool(t.src.is_none());
+            let mut m = serde_json::Map::with_capacity(10);
+            m.insert("kind".into(), Value::String("thread".into()));
+            m.insert("label".into(), Value::String(item.label.into()));
+            m.insert("place".into(), Value::String(place));
+            m.insert("word".into(), Value::String(word.into()));
+            m.insert("status".into(), Value::String(dot_word(word).into()));
+            m.insert("state".into(), Value::String(turn_word(word).into()));
+            m.insert("want".into(), Value::String(want_fast(t, word).into()));
+            m.insert("action".into(), Value::String(if t.src.is_none() { String::new() } else { "select".into() }));
+            m.insert("value".into(), Value::String(qid(c.hub, &t.id)));
+            m.insert("off".into(), Value::Bool(t.src.is_none()));
             Value::Object(m)
         }
     }).collect();

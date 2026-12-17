@@ -239,6 +239,10 @@ pub struct State {
     /// used by their "Move to project..." menus may have changed.
     #[serde(skip)]
     pub chats_rev: u64,
+    /// Fine-grained monotonic counter bumped only when inputs to `present::sections::jump`
+    /// (projects, threads, swarm rooms, asks, or `uber.bot`) may have changed.
+    #[serde(skip)]
+    pub jump_rev: u64,
     /// Unique monotonic identity for this `State` instance (for process-global caches).
     #[serde(skip)]
     pub state_id: StateId,
@@ -380,6 +384,25 @@ fn setting_affects_join(k: &str) -> bool {
         || k.starts_with("project.color.")
         || k.starts_with("project.icon.")
         || k.starts_with("mail.private.owner.")
+}
+
+#[inline]
+pub(crate) fn setting_affects_jump(k: &str) -> bool {
+    if !setting_affects_sidebar(k) {
+        return false;
+    }
+    !(k.starts_with("sidebar.visit.")
+        || k.starts_with("sidebar.fold.")
+        || k.starts_with("sidebar.pin.")
+        || k.starts_with("sidebar.hide.")
+        || k.starts_with("sidebar.group.")
+        || k.starts_with("sidebar.snooze.")
+        || k.starts_with("sidebar.order.")
+        || k.starts_with("sidebar.section.")
+        || k.starts_with("project.color.")
+        || k.starts_with("project.icon.")
+        || k.starts_with("bot.")
+        || k.starts_with("mail."))
 }
 
 /// Conservative skip-list of high-frequency setting prefixes proven never to be read by
@@ -721,6 +744,7 @@ impl State {
         self.rev = self.rev.wrapping_add(1);
         self.join_rev = self.join_rev.wrapping_add(1);
         self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+        self.jump_rev = self.jump_rev.wrapping_add(1);
         self.ref_rev = self.ref_rev.wrapping_add(1);
         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
         self.usage_kids_global_rev = self.usage_kids_global_rev.wrapping_add(1);
@@ -1020,6 +1044,9 @@ impl State {
         };
         if bump_sidebar {
             self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+            if setting_affects_jump(k) {
+                self.jump_rev = self.jump_rev.wrapping_add(1);
+            }
             // Bump `chats_rev` conservatively whenever a sidebar-affecting setting might touch Quick Chats
             // (a global setting or a setting whose thread belongs to `chats`).
             let touches_non_chat_thread = k.rsplit_once('.').and_then(|(_, tid)| self.threads.get(tid))
@@ -1097,6 +1124,18 @@ impl State {
                 }
                 if !sidebar_skip && event_affects_sidebar(kind) {
                     self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+                    let touches_jump = match kind {
+                        "BotSet" | "BotDeleted" => false,
+                        "RoomSet" => {
+                            let rid = s(e, "id").unwrap_or("");
+                            s(e, "kind") == Some("swarm")
+                                || self.rooms_nav.get(rid).is_some_and(|r| r.kind == "swarm")
+                        }
+                        _ => true,
+                    };
+                    if touches_jump {
+                        self.jump_rev = self.jump_rev.wrapping_add(1);
+                    }
                     let touches_chat = match kind {
                         "ProjectCreated" | "ProjectRemoved" | "RoomSet" | "RoomDeleted"
                         | "UberSet" | "BotSet" | "BotDeleted" | "AskOpened" | "AskClosed"
