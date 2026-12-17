@@ -593,7 +593,7 @@ impl Accounts {
     }
     /// `environment` without the token (the sign-in that makes one).
     fn store_environment(&self, p: &Profile) -> Result<Vec<(String, String)>, ()> {
-        let mut env: Vec<(String, String)> = vec![("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), "1".into()), ("DISABLE_AUTOUPDATER".into(), "1".into()), ("MCP_TOOL_TIMEOUT".into(), "86400000".into()), ("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into())];
+        let mut env: Vec<(String, String)> = vec![("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), "1".into()), ("DISABLE_AUTOUPDATER".into(), "1".into()), (crate::agents::rules::MCP_TOOL_TIMEOUT_VAR.into(), crate::agents::rules::MCP_TOOL_TIMEOUT_MS.into()), ("CLAUDE_CODE_ENABLE_TODO_TOOLS".into(), "1".into())];
         // a store that cannot be made or verified is a failure of the op: an empty value would let the CLI fall back to the person's own login
         let dir = self.directory(p).map_err(|_| ())?.to_string_lossy().to_string();
         if dir.is_empty() { return Err(()) }

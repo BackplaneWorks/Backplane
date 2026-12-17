@@ -38,6 +38,46 @@ pub fn permission(runtime: &str, interaction: &str) -> &'static str {
     match runtime { "approval-required" => "default", "auto-accept-edits" => "acceptEdits", "auto" => "auto", _ => "bypassPermissions" }
 }
 
+/// Environment variable Claude Code reads for its per-MCP-tool-call timeout (ms).
+pub const MCP_TOOL_TIMEOUT_VAR: &str = "MCP_TOOL_TIMEOUT";
+/// Default Claude MCP tool timeout (24 h in ms), matching Codex's `TOOL_TIMEOUT_SEC = 86_400`.
+/// Claude Code's 60 s default otherwise cuts long `kicad_edit` and other hub MCP calls; the
+/// hub's own per-call budgets still bound execution.
+pub const MCP_TOOL_TIMEOUT_MS: &str = "86400000";
+
+/// Environment passed to a Claude Code turn process (`agents/mod.rs`).
+///
+/// - Default CLI login (`!person`, empty `acct_env`) and person turns (`person`) receive
+///   `MCP_TOOL_TIMEOUT=86400000` whenever the host environment did not set a non-empty
+///   `MCP_TOOL_TIMEOUT` explicitly (mirroring Codex's `tool_timeout_sec = 86400`).
+/// - Named-account turns keep `acct_env` (which already carries `MCP_TOOL_TIMEOUT`) plus
+///   `kicad_env`, falling back to `MCP_TOOL_TIMEOUT=86400000` if neither `acct_env` nor
+///   the host environment set a non-empty value.
+/// - Person turns omit `acct_env` and `kicad_env` (matching `SIDE-BY-SIDE.md` isolation).
+pub fn claude_env(
+    person: bool,
+    acct_env: &[(String, String)],
+    kicad_env: &[(String, String)],
+    host_mcp_timeout: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut env = if person {
+        Vec::new()
+    } else {
+        let mut v = Vec::with_capacity(acct_env.len() + kicad_env.len() + 1);
+        v.extend_from_slice(acct_env);
+        v.extend_from_slice(kicad_env);
+        v
+    };
+    let has_env = env.iter().any(|(k, v)| k == MCP_TOOL_TIMEOUT_VAR && !v.trim().is_empty());
+    if !has_env {
+        env.retain(|(k, _)| k != MCP_TOOL_TIMEOUT_VAR);
+        if host_mcp_timeout.is_none_or(|v| v.trim().is_empty()) {
+            env.push((MCP_TOOL_TIMEOUT_VAR.into(), MCP_TOOL_TIMEOUT_MS.into()));
+        }
+    }
+    env
+}
+
 /// Claude.args then Hub.agent_args: effort, thinking, plugins and the MCP config follow.
 pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, pub runtime: &'a str, pub interaction: &'a str, pub prompt: &'a str, pub dirs: &'a [String], pub effort: &'a str, pub think: bool, pub plugins: &'a [String], pub mcp_url: &'a str, /** the --mcp-config JSON (mcpx gen::claude); empty: Backplane's own and pcbparts */ pub mcp_json: &'a str, /** tools Claude is told not to use */ pub disallowed: &'a [String], /** the speed dial's mode (agents/speed.rs): "fast" turns Claude Code's fast mode on */ pub speed: &'a str }
 pub fn claude_args(a: &ArgsIn) -> Vec<String> {
@@ -298,6 +338,78 @@ mod tests {
         assert!(user_line("a", "").starts_with("{\"type\""));
     }
     #[test] fn titles_cut_at_sixty_characters() { assert_eq!(title_of("  hello\nworld"), "hello"); let t = title_of(&"é".repeat(80)); assert_eq!(t.chars().count(), 60); assert!(t.ends_with("...")); assert_eq!(title_of(&"a".repeat(60)).len(), 60); }
+    #[test] fn claude_env_sets_mcp_tool_timeout_for_default_login_and_person_turns() {
+        let kicad = vec![("KICAD_VAR".to_string(), "1".to_string())];
+        let acct = vec![
+            ("CLAUDE_CONFIG_DIR".to_string(), "/store/a".to_string()),
+            (MCP_TOOL_TIMEOUT_VAR.to_string(), MCP_TOOL_TIMEOUT_MS.to_string()),
+        ];
+
+        // Default CLI login: Claude's 60 s default would cut a long kicad_edit.
+        let def = claude_env(false, &[], &kicad, None);
+        assert!(
+            def.contains(&(MCP_TOOL_TIMEOUT_VAR.into(), MCP_TOOL_TIMEOUT_MS.into())),
+            "Claude's 60 s default would cut a long kicad_edit on Default login: {def:?}"
+        );
+        assert!(def.contains(&("KICAD_VAR".into(), "1".into())));
+
+        // Person turn: receives MCP_TOOL_TIMEOUT=86400000 without leaking acct_env or kicad_env.
+        let person = claude_env(true, &acct, &kicad, None);
+        assert_eq!(
+            person,
+            vec![(MCP_TOOL_TIMEOUT_VAR.into(), MCP_TOOL_TIMEOUT_MS.into())],
+            "Claude's 60 s default would cut a long kicad_edit on a person turn: {person:?}"
+        );
+
+        // Blank host values are treated as unset so Claude never falls back to 60 s.
+        for blank in ["", "   "] {
+            assert!(
+                claude_env(false, &[], &[], Some(blank))
+                    .contains(&(MCP_TOOL_TIMEOUT_VAR.into(), MCP_TOOL_TIMEOUT_MS.into())),
+                "blank host MCP_TOOL_TIMEOUT={blank:?} on Default login"
+            );
+            assert_eq!(
+                claude_env(true, &[], &[], Some(blank)),
+                vec![(MCP_TOOL_TIMEOUT_VAR.into(), MCP_TOOL_TIMEOUT_MS.into())],
+                "blank host MCP_TOOL_TIMEOUT={blank:?} on person turn"
+            );
+        }
+
+        // Explicit custom host value is preserved on Default login and person turns.
+        let custom_def = claude_env(false, &[], &kicad, Some("120000"));
+        assert!(!custom_def.iter().any(|(k, _)| k == MCP_TOOL_TIMEOUT_VAR), "{custom_def:?}");
+        assert!(custom_def.contains(&("KICAD_VAR".into(), "1".into())));
+        assert!(claude_env(true, &[], &[], Some("120000")).is_empty());
+
+        // Named account profile: keeps its timeout once without duplicating it.
+        let named = claude_env(false, &acct, &kicad, None);
+        assert_eq!(
+            named.iter().filter(|(k, _)| k == MCP_TOOL_TIMEOUT_VAR).count(),
+            1,
+            "{named:?}"
+        );
+        assert!(named.contains(&(MCP_TOOL_TIMEOUT_VAR.into(), MCP_TOOL_TIMEOUT_MS.into())));
+        assert!(named.contains(&("CLAUDE_CONFIG_DIR".into(), "/store/a".into())));
+        assert!(named.contains(&("KICAD_VAR".into(), "1".into())));
+
+        // Profile env missing or blank MCP_TOOL_TIMEOUT falls back safely without clobbering host custom value.
+        let no_tmo = vec![("CLAUDE_CONFIG_DIR".to_string(), "/store/b".to_string())];
+        assert!(
+            claude_env(false, &no_tmo, &[], None)
+                .contains(&(MCP_TOOL_TIMEOUT_VAR.into(), MCP_TOOL_TIMEOUT_MS.into()))
+        );
+        assert!(
+            !claude_env(false, &no_tmo, &[], Some("120000"))
+                .iter()
+                .any(|(k, _)| k == MCP_TOOL_TIMEOUT_VAR)
+        );
+        let blank_acct = vec![(MCP_TOOL_TIMEOUT_VAR.to_string(), String::new())];
+        assert!(claude_env(false, &blank_acct, &[], Some("120000")).is_empty());
+        assert_eq!(
+            claude_env(false, &blank_acct, &[], None),
+            vec![(MCP_TOOL_TIMEOUT_VAR.into(), MCP_TOOL_TIMEOUT_MS.into())]
+        );
+    }
     #[test] fn modes_map_to_claudes_permission_flags() {
         assert_eq!(permission("full-access", "default"), "bypassPermissions"); assert_eq!(permission("approval-required", "default"), "default"); assert_eq!(permission("full-access", "plan"), "plan");
         let mk = |m: &'static str, s: &'static str, r: &'static str| ArgsIn { model: m, session: s, runtime: r, interaction: "default", prompt: "P", dirs: &[], effort: "", think: false, plugins: &[], mcp_url: "http://u", mcp_json: "", disallowed: &[], speed: "" };

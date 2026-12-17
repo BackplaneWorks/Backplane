@@ -2672,6 +2672,7 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
         assert!(env.lines().any(|l| l == format!("HOME={}", person.display())), "the person's HOME");
     }
     assert!(!env.lines().any(|l| l.starts_with("BACKPLANE_")), "no BACKPLANE_* reaches the agent:\n{env}");
+    assert!(env.lines().any(|l| l == "MCP_TOOL_TIMEOUT=86400000"), "Claude's 60 s default would cut a long kicad_edit on a person turn:\n{env}");
     let cwd_raw = read("cwd");
     assert_eq!(crate::plat::fs::canonicalize(cwd_raw.trim()).unwrap_or_else(|e| panic!("canonicalize cwd {cwd_raw:?} failed: {e}")), crate::plat::fs::canonicalize(&work).unwrap());
     assert_eq!(std::fs::read_to_string(rec.join("starts")).unwrap().matches("START").count(), 1, "exactly the person's stand-in ran");
@@ -2682,9 +2683,34 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
     // the child's PATH is the person's stand-in folder, then a clean system one: `person_dirs` searches the hub's own PATH first, then the person's login
     // shell's, so without it a real `claude` on the machine (~/.local/bin, or /usr/local/bin from the login shell) would run instead of the stand-in
     let me = std::env::current_exe().unwrap(); let person = dir("sbs-person"); let live_d = dir("sbs-live"); let live = live_d.join("events.jsonl"); std::fs::write(&live, "{\"$\":\"ProjectCreated\",\"id\":\"z\",\"title\":\"z\",\"root\":\"/nonexistent-live\",\"at\":1}\n").unwrap();
-    let o = std::process::Command::new(me).args(["agents::tests::sbs_child_probe", "--exact", "--nocapture", "--test-threads=1"]).env("PATH", std::env::join_paths([person.join(".local/bin"), "/usr/bin".into(), "/bin".into()]).unwrap()).env("BACKPLANE_COPY", "1").env("BACKPLANE_SIDE_BY_SIDE", "1").env("BACKPLANE_PERSON_HOME", &person).env("BACKPLANE_LIVE_LOG", &live).env("BP_SBS_PROBE", "1").env("BP_SBS_PERSON", &person).env("BP_SBS_LIVE", &live).env_remove("BACKPLANE_AGENTS").output().unwrap();
+    let o = std::process::Command::new(me).args(["agents::tests::sbs_child_probe", "--exact", "--nocapture", "--test-threads=1"]).env("PATH", std::env::join_paths([person.join(".local/bin"), "/usr/bin".into(), "/bin".into()]).unwrap()).env("BACKPLANE_COPY", "1").env("BACKPLANE_SIDE_BY_SIDE", "1").env("BACKPLANE_PERSON_HOME", &person).env("BACKPLANE_LIVE_LOG", &live).env("BP_SBS_PROBE", "1").env("BP_SBS_PERSON", &person).env("BP_SBS_LIVE", &live).env_remove("BACKPLANE_AGENTS").env_remove("MCP_TOOL_TIMEOUT").output().unwrap();
     assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(String::from_utf8_lossy(&o.stdout).contains("sbs_child_probe ... ok"), "the probe ran: {}", String::from_utf8_lossy(&o.stdout));
+}
+#[tokio::test(flavor = "multi_thread")] async fn claude_default_timeout_probe() {
+    let Ok(want) = std::env::var("BP_CLAUDE_TMO_EXPECT") else { return };
+    let sd = dir("ctmo-bin"); let rec = sd.join("tmo.txt"); let inner = sd.join("standin.sh");
+    std::fs::write(&inner, fast_standin_body(1)).unwrap();
+    script(&sd, "claude", &format!("#!/bin/sh\nprintf '%s' \"${{MCP_TOOL_TIMEOUT:-}}\" > \"{}\"\nexec sh \"{}\"\n", crate::plat::fs::script_path(&rec), crate::plat::fs::script_path(&inner)));
+    let (hub, ag, _h, _w) = start("ctmo", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let from = len(&hub).await;
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"zqshort hi"})).await;
+    let ev = until(&hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    assert!(ev.iter().any(|e| turn_is(e, "completed")), "{ev:?}");
+    assert_eq!(std::fs::read_to_string(&rec).unwrap_or_default().trim(), want, "Default CLI login Claude spawn MCP_TOOL_TIMEOUT");
+    ag.shutdown();
+}
+#[test] fn default_login_claude_gets_mcp_tool_timeout_unless_explicitly_set() {
+    let me = std::env::current_exe().unwrap();
+    for (host, expect) in [(None, "86400000"), (Some("120000"), "120000")] {
+        let mut cmd = std::process::Command::new(&me);
+        cmd.args(["agents::tests::claude_default_timeout_probe", "--exact", "--nocapture", "--test-threads=1"])
+            .env("BP_CLAUDE_TMO_EXPECT", expect);
+        match host { Some(v) => { cmd.env("MCP_TOOL_TIMEOUT", v); } None => { cmd.env_remove("MCP_TOOL_TIMEOUT"); } }
+        let o = cmd.output().unwrap();
+        assert!(o.status.success(), "host={host:?}:\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(String::from_utf8_lossy(&o.stdout).contains("claude_default_timeout_probe ... ok"), "host={host:?}: {}", String::from_utf8_lossy(&o.stdout));
+    }
 }
 #[test] fn kind_person_turn_is_named_only_where_the_person_spawn_lives() {
     fn walk(root: &Path, d: &Path, hits: &mut Vec<String>) { for e in std::fs::read_dir(d).unwrap().flatten() { let p = e.path(); if p.is_dir() { walk(root, &p, hits) } else if p.extension().map_or(false, |x| x == "rs") && !p.ends_with("tests.rs") { if std::fs::read_to_string(&p).unwrap().lines().any(|l| !l.trim_start().starts_with("//") && l.contains("Kind::PersonTurn")) { hits.push(p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")) } } } }
