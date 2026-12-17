@@ -453,4 +453,44 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual((status, errors), (1, ['cleanup']))
         self.assertFalse(any('KEYCODE_DEL' in a for a in actions))
 
+    def test_dismiss_anr_and_reuse_invite(self):
+        anr = ('<displays><display id="0">'
+               '<window id="1" bounds="[0,0][1080,2400]" layer="0"><hierarchy rotation="1">'
+               + node('Pair', 500, attrs='clickable="true"')
+               + '</hierarchy></window>'
+               '<window id="2" bounds="[200,400][880,900]" layer="1"><hierarchy rotation="1">'
+               + '<node index="0" text="Pixel Launcher isn\'t responding" resource-id="" class="android.widget.TextView" package="android" content-desc="" clickable="false" scrollable="false" enabled="true" bounds="[240,440][840,520]"/>'
+               + '<node index="1" text="Close app" resource-id="" class="android.widget.Button" package="android" content-desc="" clickable="true" scrollable="false" enabled="true" bounds="[240,560][840,660]"/>'
+               + '</hierarchy></window></display></displays>')
+        home = home_page(scroller(node('PROJECTS', 140), folder()))
+        # Scenario 1 (home): Pair missing -> fails without consuming invite.
+        # Scenario 2 (bench): reuses same invite, dismisses ANR overlay, taps Pair, succeeds.
+        seq = [home, page(node('Waiting')), anr, page(node('Pair'))]
+        def next_dump(): return seq.pop(0) if seq else home
+        actions, invites = [], []
+        def adb(args, **opts):
+            cmd = args[4]
+            if cmd == 'uiautomator': return subprocess.CompletedProcess(args, 0, stdout=next_dump())
+            if cmd == 'screencap': actions.append('shot'); return subprocess.CompletedProcess(args, 0, stdout=b'\x89PNG')
+            actions.append(cmd)
+            return subprocess.CompletedProcess(args, 0, stdout=PKG if 'topResumedActivity' in cmd else '')
+        def fake_open(req, timeout=10):
+            invites.append(req.full_url)
+            return io.StringIO('{"link":"http://127.0.0.1:3883/pair#invite=abc"}')
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / 'fx').write_text('{"url":"http://127.0.0.1:3883","token":"test"}')
+            args = ['android.py', '--out', tmp, '--fixture', str(out / 'fx'), '--sizes', 'small', '--font', '1.3',
+                    '--orient', 'landscape', '--only', 'home,bench', '--pages', '1', '--adb', 'fake']
+            with patch.object(sys, 'argv', args), patch.object(sys, 'path', sys.path[:]), patch('time.sleep'), \
+                 patch('subprocess.run', adb), patch('urllib.request.urlopen', fake_open), \
+                 patch.dict(sys.modules, PIL=None), contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+                warnings.simplefilter('ignore', ResourceWarning)
+                try: runpy.run_path(str(HERE / 'android.py'), run_name='__main__')
+                except SystemExit as e: status = e.code
+            result, = json.loads((out / 'report.json').read_text())
+        self.assertEqual([f['scenario'] for f in result['new'] if f['rule'] == 'no-frame'], ['home'])
+        self.assertEqual(len(invites), 1)
+        self.assertIn('input tap 540 610', actions)  # tapped Close app on ANR dialog
+
 if __name__ == '__main__': unittest.main()

@@ -215,19 +215,30 @@ def check(tree, scen, walks=()):
         boundary = pair_boundary(nodes) if scen.get('modal') and scen.get('name') == 'pair-confirm' else None
         # overlap: leaves with text (a node with text and children is a merged parent: its children are inside it by design)
         big = lambda n: (n['b'][2] - n['b'][0]) * (n['b'][3] - n['b'][1]) > 0.3 * W * H   # a canvas with a description is a surface, not a label
-        leaves = [n for n in nodes if n['i'] not in gone and n['text'] and not big(n) and n['b'][2] > n['b'][0] and n['b'][3] > n['b'][1]]
-        alltext += [n['text'] for n in leaves]
-        for k, a in enumerate(leaves):
-            for b in leaves[k + 1:]:
+        raw_leaves = [n for n in nodes if n['i'] not in gone and n['text'] and not big(n) and n['b'][2] > n['b'][0] and n['b'][3] > n['b'][1]]
+        alltext += [n['text'] for n in raw_leaves]
+        # Clip each node to its scrolling ancestors' viewports: Compose can report unclipped bounds
+        # above/below a ScrollView for content that is visually clipped behind a fixed top/bottom bar.
+        def clipped(n):
+            l, t, r, b = n['b']
+            for ai in _anc(w, n['i']):
+                anc = nodes[ai]
+                if anc['scroll']:
+                    al, at, ar, ab = anc['b']
+                    l, t, r, b = max(l, al), max(t, at), min(r, ar), min(b, ab)
+            return [l, t, r, b]
+        leaves = [(n, cb) for n in raw_leaves for cb in (clipped(n),) if cb[2] > cb[0] and cb[3] > cb[1]]
+        for k, (a, ab) in enumerate(leaves):
+            for b, bb in leaves[k + 1:]:
                 if boundary is not None and a['i'] < boundary <= b['i']: continue
                 if a['i'] in _anc(w, b['i']) or b['i'] in _anc(w, a['i']): continue
-                vw, vh = _vis(a['b'], b['b'])
+                vw, vh = _vis(ab, bb)
                 if vw <= TOL or vh <= TOL: continue
-                small = min((a['b'][2] - a['b'][0]) * (a['b'][3] - a['b'][1]), (b['b'][2] - b['b'][0]) * (b['b'][3] - b['b'][1]))
+                small = min((ab[2] - ab[0]) * (ab[3] - ab[1]), (bb[2] - bb[0]) * (bb[3] - bb[1]))
                 if vw * vh / max(1, small) > 0.15:
                     key = tuple(sorted((a['text'], b['text'])))
                     if key not in seen:
-                        seen.add(key); add('overlap', '%s | %s' % key, 'x%.0f..%.0f y%.0f..%.0f dp over x%.0f..%.0f y%.0f..%.0f dp' % tuple(dp(v) for v in (a['b'][0], a['b'][2], a['b'][1], a['b'][3], b['b'][0], b['b'][2], b['b'][1], b['b'][3])))
+                        seen.add(key); add('overlap', '%s | %s' % key, 'x%.0f..%.0f y%.0f..%.0f dp over x%.0f..%.0f y%.0f..%.0f dp' % tuple(dp(v) for v in (ab[0], ab[2], ab[1], ab[3], bb[0], bb[2], bb[1], bb[3])))
         for n in nodes:
             b = n['b']; own = n['pkg'] == pkg if pkg else True
             if not own or n['i'] in gone: continue
@@ -306,6 +317,12 @@ if __name__ == '__main__':
     assert R(D(root(*welcome, *prompt, N('url', [42, 710, 340, 752]))), pair) == ['overlap']
     assert R(D(root(*welcome, N('subtitle', [42, 702, 300, 744]), *prompt)), pair) == ['overlap']
     assert R(D(root(*welcome, *prompt, N('bad', [0, 0, 20, 20], click=True))), pair) == ['touch']
+    # a scrolled node whose unclipped accessibility bounds extend above its ScrollView does not overlap a fixed header above that ScrollView
+    scrolled = root(N('Enterprise &amp; Cloud', [100, 33, 600, 63]), N('', [0, 72, 1080, 2400], 'android.widget.ScrollView', scroll=True, kids=N('https://enterprise.backplaneworks.com', [85, 52, 1010, 100])))
+    assert R(D(scrolled)) == [], R(D(scrolled))
+    # two nodes inside the same ScrollView whose visible portions overlap still fail
+    scrolled_bad = root(N('', [0, 72, 1080, 2400], 'android.widget.ScrollView', scroll=True, kids=N('A', [100, 100, 400, 160]) + N('B', [200, 110, 500, 170])))
+    assert R(D(scrolled_bad)) == ['overlap'], R(D(scrolled_bad))
     # the real shape: <displays><display><window><hierarchy><node>
     real = '<displays><display id="0"><window id="1" bounds="[0,0][1080,2400]" layer="0"><hierarchy rotation="0">%s</hierarchy></window></display></displays>' % root(N('MODEL', [300, 100, 500, 160]), N('EFFORT', [400, 110, 600, 170]))
     assert R(real) == ['overlap'], R(real)

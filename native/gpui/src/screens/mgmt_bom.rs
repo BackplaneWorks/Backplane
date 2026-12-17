@@ -164,9 +164,13 @@ pub fn package(fp: &str) -> Option<String> {
     None
 }
 /// The columns a panel `width` px wide shows, each with its width (None: the rest, the MPN). The MPN is the one that matters: it takes
-/// what is left; narrower, Class, then Price, then Footprint go, in that order.
+/// what is left; narrower, Class, then Price, then Footprint, then Value go, in that order.
 pub fn layout(width: f32) -> Vec<(Col, Option<f32>)> {
-    let mut v = vec![(Col::Qty, Some(26.)), (Col::Refs, Some(if width >= 700. { 150. } else { 104. })), (Col::Value, Some(if width >= 700. { 84. } else { 66. }))];
+    let mut v = vec![
+        (Col::Qty, Some(26.)),
+        (Col::Refs, Some(if width >= 700. { 150. } else if width >= 340. { 104. } else { 76. })),
+    ];
+    if width >= 340. { v.push((Col::Value, Some(if width >= 700. { 84. } else { 66. }))) }
     if width >= 700. { v.push((Col::Footprint, Some(132.))) }
     v.push((Col::Mpn, None));
     v.push((Col::Stock, Some(62.)));
@@ -894,9 +898,18 @@ mod tests {
     }
     #[test] fn columns_fit_the_width_and_the_mpn_shows_whole_or_shortened_in_its_middle() {
         let ids = |w: f32| layout(w).iter().map(|c| c.0).collect::<Vec<_>>();
+        assert_eq!(ids(260.), [Col::Qty, Col::Refs, Col::Mpn, Col::Stock]);
         assert_eq!(ids(400.), [Col::Qty, Col::Refs, Col::Value, Col::Mpn, Col::Stock]);
         assert_eq!(ids(560.), [Col::Qty, Col::Refs, Col::Value, Col::Mpn, Col::Stock, Col::Price]);
         assert_eq!(ids(800.), [Col::Qty, Col::Refs, Col::Value, Col::Footprint, Col::Mpn, Col::Stock, Col::Price, Col::Class]);
+        // Narrow panels (e.g. 800x600 at 125% text scale, ~332 px wide) must never overflow fixed columns past the panel edge.
+        for sc in [0.8_f32, 1.0, 1.25] {
+            for width in [280.0_f32, 332.0, 420.0, 600.0] {
+                let cols: Vec<(Col, Option<f32>)> = layout(width / sc).into_iter().map(|(k, w)| (k, w.map(|w| w * sc))).collect();
+                let fixed: f32 = cols.iter().filter_map(|c| c.1).sum::<f32>() + 8.0 * (cols.len() as f32 - 1.0) + 16.0;
+                assert!(fixed < width, "fixed columns ({fixed:.1}) overflow panel width ({width}) at scale {sc}");
+            }
+        }
         assert_eq!(mid_ellipsis("GRM033R60J225ME47D", 12), "GRM033…ME47D"); assert_eq!(mid_ellipsis("CL05A475MP5NRNC", 15), "CL05A475MP5NRNC"); assert_eq!(mid_ellipsis("GRM033R60J225ME47D", 12).chars().count(), 12);
         let r = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(refs_fit(&r(&["C2", "C4", "C37", "C40"]), 14), "C2, C4, C37 +1"); assert_eq!(refs_fit(&r(&["C1", "C36"]), 14), "C1, C36");

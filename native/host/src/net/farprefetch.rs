@@ -816,7 +816,9 @@ mod tests {
                 });
             }
         });
-        let (proxy_port, proxy) = start_wan_proxy(real_port, 15).await; // 30ms RTT
+        // 120ms WAN RTT (60ms one-way) gives 5 serial legacy `/far/log` RTTs (~600ms network) vs 1 pipelined
+        // v2 `TAG_FAR_DELTA` RTT (~120ms network), cleanly separating protocol cost from debug-build CPU/disk noise on CI VMs.
+        let (proxy_port, proxy) = start_wan_proxy(real_port, 60).await;
         let url_proxy = format!("http://127.0.0.1:{proxy_port}");
         let (hb, sb2, l2) = (b.hub.clone(), sb.clone(), link.clone());
         let conn = tokio::spawn(async move {
@@ -879,18 +881,18 @@ mod tests {
         }
         let side_cold_ms = t_side_cold.elapsed().as_secs_f64() * 1000.0;
 
-        // Measure BEFORE (legacy serial `/far/log` JSON-in-JSON pull over the same 30ms WAN proxy)
+        // Measure BEFORE (legacy serial `/far/log` JSON-in-JSON pull over the same WAN proxy)
         // by dropping the local mirror and stripping `farDelta` capability on the same WS link.
         let _ = sb.store.drop_link(&link);
         crate::net::peerver::record(&b.home, &link, "0.16.0", "legacy", vec!["peerws".into()]);
         assert!(!supports_delta(&b.home, &link));
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
         let t_legacy_sync = Instant::now();
         assert!(sb.pull(&b.hub, &link).await, "legacy /far/log pull completes");
         let before_sync_ms = t_legacy_sync.elapsed().as_secs_f64() * 1000.0;
         assert!(sb.store.has(&format!("{link}~t11")));
 
-        // Measure AFTER (explicit 1-RTT pipelined binary `TAG_FAR_DELTA` pull from scratch over same 30ms WAN proxy).
+        // Measure AFTER (explicit 1-RTT pipelined binary `TAG_FAR_DELTA` pull from scratch over same WAN proxy).
         // Pause briefly so background `on_peer_push` prefetch tasks from the legacy pull finish first.
         let _ = sb.store.drop_link(&link);
         crate::net::peerver::record(
@@ -901,22 +903,22 @@ mod tests {
             crate::net::peerver::PEER_FEATURES.iter().map(|s| (*s).to_string()).collect(),
         );
         assert!(supports_delta(&b.home, &link));
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
         let t_v2_sync = Instant::now();
         assert!(sb.pull(&b.hub, &link).await, "v2 TAG_FAR_DELTA pull completes");
         let v2_sync_ms = t_v2_sync.elapsed().as_secs_f64() * 1000.0;
         assert!(sb.store.has(&format!("{link}~t11")));
 
         eprintln!(
-            "BENCH farprefetch (30ms WAN RTT, ~1.8MB / 12 threads):\n  sync catchup: legacy /far/log={before_sync_ms:.2}ms vs v2 TAG_FAR_DELTA={v2_sync_ms:.2}ms ({:.1}x faster) [auto_connect={after_sync_ms:.2}ms]\n  thread switch: cold_disk p50={cold_p50:.3}ms p95={cold_p95:.3}ms vs warm_cache p50={warm_p50:.3}ms p95={warm_p95:.3}ms ({:.1}x faster)\n  12-thread sidebar hydrate: cold={side_cold_ms:.3}ms vs warm={side_warm_ms:.3}ms ({:.1}x faster)\n  stats={:?}",
+            "BENCH farprefetch (120ms WAN RTT, ~1.8MB / 12 threads):\n  sync catchup: legacy /far/log={before_sync_ms:.2}ms vs v2 TAG_FAR_DELTA={v2_sync_ms:.2}ms ({:.1}x faster) [auto_connect={after_sync_ms:.2}ms]\n  thread switch: cold_disk p50={cold_p50:.3}ms p95={cold_p95:.3}ms vs warm_cache p50={warm_p50:.3}ms p95={warm_p95:.3}ms ({:.1}x faster)\n  12-thread sidebar hydrate: cold={side_cold_ms:.3}ms vs warm={side_warm_ms:.3}ms ({:.1}x faster)\n  stats={:?}",
             before_sync_ms / v2_sync_ms.max(0.001),
             cold_p50 / warm_p50.max(0.001),
             side_cold_ms / side_warm_ms.max(0.001),
             sb.store.cache_stats()
         );
-        assert!(warm_p95 < 5.0, "warm remote thread switch p95 must be well under 50ms (got {warm_p95:.3}ms)");
+        assert!(warm_p95 < 5.0, "warm remote thread switch p95 must be under 5ms (got {warm_p95:.3}ms)");
         assert!(cold_p50 > warm_p50, "warm cache must beat cold disk read");
-        assert!(v2_sync_ms < before_sync_ms, "pipelined binary TAG_FAR_DELTA must beat legacy /far/log");
+        assert!(v2_sync_ms < before_sync_ms, "pipelined binary TAG_FAR_DELTA must beat legacy /far/log (v2={v2_sync_ms:.1}ms vs legacy={before_sync_ms:.1}ms)");
 
         conn.abort();
         proxy.abort();
