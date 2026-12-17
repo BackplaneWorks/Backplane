@@ -274,6 +274,7 @@ impl Backplane {
             // holds something: the Add project dialog opens on it, where Add takes it as it is
             Event::Data(tag,v) if tag=="project-made" => { let now=self.input.read(cx).content.to_string(); if screens::sidebox::makes_project(&now) { self.input.update(cx,|i,cx|i.set(String::new(),cx)); self.drafts.remove(&self.selected); self.screens.drafts.set(&self.selected,""); let _=self.tx.try_send(Command::Draft(String::new())); } if let Some(n)=v.as_str().filter(|n|!n.is_empty()) { self.note=crate::i18n::trs(n); } cx.notify(); }
             Event::Data(tag,v) if tag=="project-exists" => { self.arm_new=None; if let Some(d)=v.as_str() { let _=self.tx.try_send(Command::Action("proj-exists".into(),d.to_string())); } cx.notify(); }
+            Event::Data("keybinds-changed",_)=>screens::settings::keybinds::fetch(self),
             Event::Data("keybinds", v)=>screens::settings::keybinds::receive(self,v,cx),
             Event::Data("pdf-session", v) => screens::filesui::pdf_session(self, &v),
             Event::Data("files-pdf", v) => screens::filesui::pdf_done(self, &v, cx),
@@ -505,7 +506,6 @@ impl Backplane {
         let _=self.tx.try_send(hub::Command::Rpc("update.status".into(),screens::settings::Secret(serde_json::json!({})),"hubupd"));
         screens::settings::keybinds::fetch(self);
         if !self.hub_update_timer{
-            cx.spawn(async move|this,cx|{loop{cx.background_executor().timer(Duration::from_secs(3)).await;if this.update(cx,|this,_|screens::settings::keybinds::fetch(this)).is_err(){break}}}).detach();
             self.hub_update_timer=true;
             cx.spawn(async move|this,cx|{loop{cx.background_executor().timer(Duration::from_secs(3600)).await;if this.update(cx,|this,_|{let _=this.tx.try_send(hub::Command::Rpc("update.status".into(),screens::settings::Secret(serde_json::json!({})),"hubupd"));}).is_err(){break}}}).detach();
         }

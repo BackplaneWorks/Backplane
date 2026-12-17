@@ -55,3 +55,17 @@ test("SolidCraft Web merges and resets shortcuts without touching other preferen
     shortcuts: { "user.action": "Y" },
   });
 });
+import { editorChord } from "../src/keybinds";
+test("literal minus and Mac editor shortcuts stay in editor syntax", () => {
+  expect(editorChord("secondary--", true)).toBe("Cmd+-");
+  expect(editorChord("secondary--", false)).toBe("Ctrl+-");
+  expect(editorChord("super-alt-f2")).toBe("Cmd+Alt+F2");
+  expect(editorChord("-")).toBe("-");
+  expect(
+    matchesKey(
+      { ctrlKey: true, key: "-" } as KeyboardEvent,
+      "zoom-out",
+      "secondary--",
+    ),
+  ).toBe(true);
+});

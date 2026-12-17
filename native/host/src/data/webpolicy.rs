@@ -8,7 +8,7 @@ pub enum Policy { Passive, Activity, Devices, MachineSetup, Denied }
 fn classify(method: &str, params: &Value) -> Option<Policy> {
     use Policy::*;
     Some(match method {
-        "keybinds.list" => Passive,
+        "keybinds.list" | "keybinds.sync" => Passive,
         "devices.page" => Devices,
         "blender.runtime" => Denied,
         "machines.setup.page" | "machines.setup.act" => MachineSetup,

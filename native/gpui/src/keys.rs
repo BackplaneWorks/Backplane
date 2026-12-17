@@ -85,7 +85,7 @@ pub fn shifted(key: &str) -> Option<String> {
 }
 /// "secondary-shift-n" as the person reads it: "Ctrl+Shift+N", or "⌘⇧N" on a Mac.
 pub fn show(key: &str, mac: bool) -> String {
-    let parts: Vec<&str> = if key.ends_with("--") { key[..key.len() - 2].split('-').chain(["-"]).collect() } else { key.split('-').collect() };
+    let parts: Vec<&str> = if key=="-" { vec!["-"] } else if key.ends_with("--") { key[..key.len() - 2].split('-').chain(["-"]).collect() } else { key.split('-').collect() };
     let mut out: Vec<String> = vec![];
     for (i, p) in parts.iter().enumerate() {
         let last = i + 1 == parts.len();

@@ -459,10 +459,22 @@ trait Adapter {
 struct KiCad(PathBuf);
 struct Solid(PathBuf);
 fn from_editor(k: &str) -> String {
-    k.to_ascii_lowercase().replace('+', "-")
+    k.to_ascii_lowercase()
+        .replace('+', "-")
+        .replace("cmd-", "super-")
+}
+fn parts(k: &str) -> Vec<&str> {
+    if k == "-" {
+        vec!["-"]
+    } else if let Some(m) = k.strip_suffix("--") {
+        m.split('-').chain(["-"]).collect()
+    } else {
+        k.split('-').collect()
+    }
 }
 fn to_editor(k: &str) -> String {
-    k.split('-')
+    parts(k)
+        .into_iter()
         .map(|s| match s {
             "ctrl" | "secondary" => "Ctrl".into(),
             "shift" => "Shift".into(),
@@ -484,20 +496,22 @@ impl Adapter for KiCad {
         KICAD
     }
     fn read(&self, src: &str) -> Result<Map> {
-        Ok(src
-            .lines()
-            .filter_map(|l| {
-                let mut it = l.split('\t');
-                let id = it.next()?;
-                if !["pcbnew.", "eeschema.", "common."]
-                    .iter()
-                    .any(|p| id.starts_with(p))
-                {
-                    return None;
-                }
-                Some((id.into(), from_editor(it.next()?)))
-            })
-            .collect())
+        let mut map = Map::new();
+        for line in src.lines() {
+            let mut fields = line.split('\t');
+            let id = fields.next().unwrap_or("");
+            if !["pcbnew.", "eeschema.", "common."]
+                .iter()
+                .any(|p| id.starts_with(p))
+            {
+                continue;
+            }
+            let key = fields.next().ok_or("Malformed KiCad hotkey")?;
+            if map.insert(id.into(), from_editor(key)).is_some() {
+                return Err("Duplicate KiCad action".into());
+            }
+        }
+        Ok(map)
     }
     fn patch(&self, src: &str, action: &str, key: Option<&str>) -> Result<String> {
         let mut out = String::new();
@@ -594,6 +608,28 @@ fn category(id: &str) -> &str {
         "KiCad"
     }
 }
+fn synonyms(id: &str) -> &'static str {
+    match id {
+        "new" | "new-chat" => "create start message conversation chat",
+        "palette" => "launcher run commands actions shortcuts",
+        "term" => "terminal shell console command line tty",
+        "focus-key" => "type cursor input chat reply",
+        "files" => "source code editor file tree explorer",
+        "diff" => "review changes compare versions",
+        "view.orbit_mode" => "rotate spin camera tumble",
+        "view.pan_mode" => "drag slide camera move",
+        "sketch.create" => "draw 2d profile plane outline",
+        "solid.extrude" => "push pull pad boss raise thickness depth",
+        "inspect.measure" => "ruler length distance angle dimension",
+        "edit.undo" => "revert restore previous",
+        "edit.redo" => "repeat reapply",
+        _ if id.contains("Router") => "route routing tracks trace wire copper",
+        _ if id.contains("drawWires") => "wire wiring route net connection",
+        _ if id.contains("rotate") => "spin rotate orientation turn",
+        _ if id.contains("zoom") || id == "view.fit" => "zoom magnify scale viewport",
+        _ => "",
+    }
+}
 fn catalog(overrides: &Map) -> Vec<Value> {
     let mut rows = Vec::new();
     for e in TABLE {
@@ -685,7 +721,7 @@ fn catalog(overrides: &Map) -> Vec<Value> {
             _ => (e.label, e.scope),
         };
         let key = overrides.get(e.id).map(String::as_str).unwrap_or(e.key);
-        rows.push(json!({"id":e.id,"title":title,"detail":detail,"scope":scope,"category":e.scope,"key":key,"default":e.key,"modified":key!=e.key,"fixed":e.kind==Fixed,"keywords":e.label}));
+        rows.push(json!({"id":e.id,"title":title,"detail":detail,"scope":scope,"category":e.scope,"key":key,"default":e.key,"modified":key!=e.key,"fixed":e.kind==Fixed,"keywords":format!("{} {}",e.label,synonyms(e.id))}));
     }
     rows
 }
@@ -698,7 +734,7 @@ fn editor_rows(a: &dyn Adapter, keys: &Map) -> Vec<Value> {
         } else {
             a.name()
         };
-        rows.push(json!({"id":id,"title":title,"detail":detail,"scope":a.name(),"category":group,"key":key,"default":default,"modified":key!=default,"fixed":matches!(id,"edit.undo"|"edit.redo"|"file.save"),"editor":true}));
+        rows.push(json!({"id":id,"title":title,"detail":detail,"scope":a.name(),"category":group,"keywords":synonyms(id),"imported":!a.definitions().iter().any(|d|d.0==id),"key":key,"default":default,"modified":key!=default,"fixed":matches!(id,"edit.undo"|"edit.redo"|"file.save"),"editor":true}));
     };
     for &(id, title, note, key) in a.definitions() {
         add(id, title, note, key)
@@ -721,7 +757,7 @@ fn normalized(k: &str, mac: bool) -> String {
     let k = k
         .replace("secondary", if mac { "cmd" } else { "ctrl" })
         .replace("super", "cmd");
-    let mut parts = k.split('-').collect::<Vec<_>>();
+    let mut parts = parts(&k);
     parts.sort();
     parts.join("-")
 }
@@ -742,7 +778,7 @@ fn check(rows: &[Value], row: &Value, key: &str, mac: bool) -> Result<()> {
     if key.is_empty() {
         return Ok(());
     }
-    let parts: Vec<_> = key.split('-').collect();
+    let parts = parts(key);
     let last = *parts.last().unwrap();
     let mods = &parts[..parts.len() - 1];
     if key.len() > 42
@@ -823,6 +859,34 @@ fn check(rows: &[Value], row: &Value, key: &str, mac: bool) -> Result<()> {
     }
     Ok(())
 }
+#[derive(Default)]
+struct AdapterRegistry {
+    adapters: Vec<Box<dyn Adapter + Send + Sync>>,
+}
+impl AdapterRegistry {
+    fn register(&mut self, a: impl Adapter + Send + Sync + 'static) {
+        self.adapters.push(Box::new(a))
+    }
+    fn for_home(home: &Path) -> Self {
+        let mut registry = Self::default();
+        registry.register(Solid(embed::settings_dir(home).join("app.ron")));
+        if !crate::copy::on() {
+            let config = if cfg!(test) {
+                Some(home.join("kicad-settings"))
+            } else {
+                libtables::config_root()
+            };
+            if let Some(root) = config {
+                let version = crate::files::kicad::install::package()
+                    .and_then(|pkg| libtables::settings_version(pkg.version))
+                    .unwrap_or_else(|| "10.99".into());
+                registry.register(KiCad(root.join(version).join("user.hotkeys")));
+            }
+        }
+        registry
+    }
+}
+
 async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _lock = LOCK.lock().await;
@@ -850,16 +914,8 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
     }
     let mut rows = catalog(&app);
     let home = &hub.cfg.home;
-    let mut adapters: Vec<Box<dyn Adapter + Send + Sync>> =
-        vec![Box::new(Solid(embed::settings_dir(home).join("app.ron")))];
-    if !crate::copy::on() {
-        if let Some(root) = libtables::config_root() {
-            let version = crate::files::kicad::install::package()
-                .and_then(|pkg| libtables::settings_version(pkg.version))
-                .unwrap_or_else(|| "10.99".into());
-            adapters.push(Box::new(KiCad(root.join(version).join("user.hotkeys"))));
-        }
-    }
+    let adapters = AdapterRegistry::for_home(home).adapters;
+    let mut sync = json!({});
     let mut status = json!({});
     let mut paths = json!({});
     let mut sources = Map::new();
@@ -876,6 +932,8 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
             .rev()
             .collect::<Vec<_>>()
             .join("/"));
+        let blocked = a.name() == "SolidCraft" && embed::any_session_live();
+        sync[a.name()] = json!({"path":paths[a.name()],"live_blocked":blocked,"state":"error","imported_count":0});
         match a.load().and_then(|s| a.read(&s).map(|m| (s, m))) {
             Ok((s, m)) => {
                 status[a.name()] = json!(if s.is_empty() {
@@ -883,15 +941,29 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
                 } else {
                     "File synced"
                 });
+                let receipt = &mut sync[a.name()];
+                receipt["state"] = json!(if s.is_empty() { "defaults" } else { "synced" });
+                receipt["imported_count"] = json!(m.len());
+                receipt["last_synced_ms"] = json!(now_ms());
                 sources.insert(a.name().into(), s);
                 rows.extend(editor_rows(a.as_ref(), &m));
             }
-            Err(e) => status[a.name()] = json!(e),
+            Err(e) => {
+                sync[a.name()]["error"] = json!(e);
+                status[a.name()] = json!(e)
+            }
         }
     }
     if write {
         // Validate both sides against one fresh snapshot before changing either.
         // Replacing a binding is confined to one backing store.
+        if p.get("reset").is_some()
+            && ["key", "id", "replace", "swap"]
+                .iter()
+                .any(|k| p.get(*k).is_some())
+        {
+            return Err("Ambiguous reset".into());
+        }
         let mut updates = Map::new();
         if let Some(other) = p["replace"].as_str() {
             let row = rows
@@ -938,7 +1010,10 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
         for row in &rows {
             let id = row["id"].as_str().unwrap();
             if let Some(scope) = reset {
+                // Keep unrecognised editor actions and their secondary bindings on bulk reset.
                 if row["modified"] != true
+                    || row["fixed"] == true
+                    || row["imported"] == true
                     || !(scope == "All"
                         || scope == "Backplane" && row["editor"] != true
                         || row["scope"] == scope)
@@ -1013,6 +1088,7 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
                         || (rows[i]["editor"] != rows[j]["editor"]
                             && (rows[i]["scope"] == "Global" || rows[j]["scope"] == "Global")))
             }) {
+                rows[i]["collision"] = json!({"id":rows[j]["id"],"scope":rows[j]["scope"],"title":rows[j]["title"],"kind":if overlaps(&rows[i],&rows[j]){"exact"}else{"shadow"}});
                 rows[i]["conflict"] = rows[j]["title"].clone();
                 rows[i]["other"] = rows[j]["id"].clone();
                 rows[i]["shadow"] = json!(!overlaps(&rows[i], &rows[j]));
@@ -1020,18 +1096,38 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
         }
     }
     Ok(
-        json!({"rows":rows,"paths":paths,"status":status,"overrides":app,"initial":stored.is_none(),"at":now_ms()}),
+        json!({"rows":rows,"sync":sync,"paths":paths,"status":status,"overrides":app,"initial":stored.is_none(),"at":now_ms()}),
     )
 }
 pub async fn handle(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value {
     match request(hub, method == "keybinds.set", p).await {
-        Ok(result) => json!({"t":"reply","id":id,"ok":true,"result":result}),
+        Ok(result) => {
+            if method == "keybinds.set" {
+                hub.push_all(&json!({"t":"info","info":{"keybinds.changed":"1"}}));
+            }
+            json!({"t":"reply","id":id,"ok":true,"result":result})
+        }
         Err(error) => json!({"t":"reply","id":id,"ok":false,"error":error}),
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn editor_spellings() {
+        for (raw, key) in [
+            ("Ctrl+-", "ctrl--"),
+            ("-", "-"),
+            ("Cmd+Alt+F2", "super-alt-f2"),
+        ] {
+            assert_eq!(from_editor(raw), key);
+            assert_eq!(to_editor(key), raw);
+        }
+        assert_eq!(normalized("secondary--", true), normalized("super--", true));
+        let adapter = KiCad(Path::new("unused").into());
+        assert!(adapter.read("pcbnew.broken").is_err());
+        assert!(adapter.read("common.a\tX\ncommon.a\tY").is_err());
+    }
     #[test]
     fn round_trip() {
         let dir = crate::plat::tmp::dir("shortcut-editor");

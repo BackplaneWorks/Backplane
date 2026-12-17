@@ -1,4 +1,4 @@
-import {connectKeys,matchesKey} from "./keybinds";
+import {connectKeys,matchesKey,refreshKeys} from "./keybinds";
 // Backplane Web UI main shell matching GPUI native-chat.png:
 // Unified top bar (breadcrumb, STATE dot+word, Pin/Settle with icons, command box, gear),
 // sidebar (This computer, ACTIVE/BOTS/ROOMS, bottom-left Connected status),
@@ -3297,6 +3297,7 @@ function mountApp(): void {
     const epoch = ++connection;
     settings.resetMachineSetup();
     if (state === "connected" && hello) {
+      refreshKeys();
       if (hello.locale) {
         hubLocale = hello.locale;
         applyEffectiveLocale();
@@ -3376,6 +3377,7 @@ function mountApp(): void {
       if (Object.prototype.hasOwnProperty.call(info, "provider.notice")) {
         applyNoProvider(parseNoProvider(info["provider.notice"]));
       }
+      if(info["keybinds.changed"]) refreshKeys();
       mgmt.handleInfo(info);
       if ((homeProjectId || selectedThreadId || selectedSwarmId) && frameAffectsRail(frame as Record<string, unknown>)) {
         scheduleRailRefresh();
@@ -3542,6 +3544,14 @@ function mountApp(): void {
         new:{type:"new-thread",projectId:threads.find(t=>t.id===selectedThreadId)?.project||homeProjectId||CHATS}
       };
       for(const [id,a] of Object.entries(act))if(matchesKey(e,id,"")){e.preventDefault();executePaletteAction(a);return}
+      if (matchesKey(e, "viewer-window", "") && (popout.state() || (activeRailKind && canPopOut(activeRailKind)))) {
+        e.preventDefault();
+        if (!e.repeat) {
+          if (popout.state()) popout.dockBack();
+          else popOutViewer(activeRailKind, undefined, false);
+        }
+        return;
+      }
       if(matchesKey(e,"models","")){e.preventDefault();composer.openModelPicker();return}
       if(matchesKey(e,"search","")){e.preventDefault();palette.open();return}
       if(matchesKey(e,"stop","")&&selectedThreadId){
@@ -3566,7 +3576,7 @@ function mountApp(): void {
       // New chat. A browser keeps Ctrl/Cmd+Shift+N for itself (it never arrives here); Alt+Shift+N always does
       e.preventDefault();
       void createThread(CHATS);
-    } else if (e.key === "Escape") {
+    } else if (e.key === "Escape" || matchesKey(e, "close", "escape")) {
       const moving = document.querySelector('[data-testid="move-project-modal"]');
       if (moving) { moving.remove(); return; }
       if (palette.isOpen()) palette.close();
