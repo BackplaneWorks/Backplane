@@ -22,33 +22,6 @@ pub(super) fn valid_kind_for(kind: &str, board: bool) -> Result<(), String> {
 }
 
 /// All verbs recognized by `kicad_edit` (including peer-wired ops when present in `kedit.rs`).
-const KNOWN_VERBS: &[&str] = &[
-    "find",
-    "move",
-    "set",
-    "flip",
-    "add",
-    "delete",
-    "ipc",
-    "netclass",
-    "rule",
-    "refill",
-    "route",
-    "place",
-    "place_footprint",
-    "check",
-    "reload_library",
-    "import_netlist",
-    "page_settings",
-    "title_block",
-    "revert",
-    "close",
-    "corridor",
-    "lib_inspect",
-    "lib_search",
-    "library",
-    "replicate",
-];
 
 /// Non-filter metadata keys that `matches()` ignores; they never satisfy `delete`'s filter guard.
 fn is_non_filter_selector_key(k: &str) -> bool {
@@ -742,7 +715,7 @@ fn validate_set_move_flip(op: &Value, v: &str, board: bool) -> Result<(), String
 /// command or mutation is sent.
 pub fn validate_ops(ops: &[Value], board: bool, path: &str) -> Result<(), String> {
     if ops.is_empty() {
-        return Err(format!("ops is a list of edits: {ALL_OPS}"));
+        return Err(format!("ops is a list of edits: {}. {{\"describe\": true}} lists what each does", all_ops()));
     }
     let dir = std::path::Path::new(path)
         .parent()
@@ -752,22 +725,13 @@ pub fn validate_ops(ops: &[Value], board: bool, path: &str) -> Result<(), String
 
     for (i, op) in ops.iter().enumerate() {
         let Some(obj) = op.as_object() else {
-            return Err(format!("op {}: an op must be an object ({ALL_OPS})", i + 1));
+            return Err(format!("op {}: {}", i + 1, describe::unknown_op(&[], &verbs().collect::<Vec<_>>())));
         };
         let v = verb(op);
         if v.is_empty() {
-            let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
-            return Err(format!(
-                "op {}: an op is one of {ALL_OPS} (got keys: {})",
-                i + 1,
-                keys.join(", ")
-            ));
+            return Err(format!("op {}: {}", i + 1, unknown_op(op)));
         }
-        let verbs_in_op: Vec<&str> = KNOWN_VERBS
-            .iter()
-            .copied()
-            .filter(|k| obj.contains_key(*k))
-            .collect();
+        let verbs_in_op: Vec<&str> = verbs().filter(|k| obj.contains_key(*k)).collect();
         if verbs_in_op.len() > 1 {
             return Err(format!(
                 "op {} ({v}): multiple op verbs ({}) in one object; split into separate ops",
@@ -776,7 +740,12 @@ pub fn validate_ops(ops: &[Value], board: bool, path: &str) -> Result<(), String
             ));
         }
 
+        // a key one edit from one the op has (`ripip`): named with the right one, before anything runs
+        if let Some(e) = op_doc(v).and_then(|d| describe::stray_key(d, op)) {
+            return Err(format!("op {} ({v}): {e}", i + 1));
+        }
         let res: Result<(), String> = match v {
+            "describe" => describe::describe(&op["describe"], Some(board), None, EXTRA).map(|_| ()),
             "find" => {
                 let sel = match attrs::pad_selector(&op["find"], board) {
                     Ok(Some(psel)) => psel,

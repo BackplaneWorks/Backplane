@@ -322,7 +322,7 @@ fn zone_conn_name(s: &str) -> &str {
 /// Whether the ops change anything (a call of finds, library reloads, dry-run netlist imports and raw reads alone does not).
 pub fn writes(ops: &Value) -> bool {
     ops.as_array().into_iter().flatten().any(|o| match verb(o) {
-        "find" | "corridor" | "check" | "reload_library" | "lib_inspect" | "lib_search" | "" => false,
+        "describe" | "find" | "corridor" | "check" | "reload_library" | "lib_inspect" | "lib_search" | "" => false,
         "import_netlist" => o["import_netlist"]["dry_run"].as_bool() != Some(true),
         "ipc" => !super::ipc::is_read(&full_type(o["ipc"]["type"].as_str().unwrap_or(""))),
         _ => true,
@@ -1728,9 +1728,19 @@ fn kind_of(raw: &Value) -> &'static str {
     }
 }
 
-const ALL_OPS: &str = "find, move, set, flip, add, delete, route, corridor, place, place_footprint, check, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc, lib_inspect, lib_search";
+pub mod describe;
+/// The rows of the ops that live in modules of their own (`describe::all`): what `describe` lists and `verb` knows beyond `describe::OPS`.
+pub const EXTRA: &[&[describe::OpDoc]] = &[];
+/// Every verb the dispatcher runs, in the order an op's keys are looked through: `describe`, the registry's (`describe::OPS`), the modules'.
+fn verbs() -> impl Iterator<Item = &'static str> { std::iter::once(describe::DESCRIBE.name).chain(describe::OPS.iter().map(|d| d.name)).chain(EXTRA.iter().flat_map(|s| s.iter().map(|d| d.name))) }
+/// The verbs as an error lists them.
+fn all_ops() -> String { verbs().collect::<Vec<_>>().join(", ") }
+/// The registry row of a verb.
+fn op_doc(v: &str) -> Option<&'static describe::OpDoc> { describe::all(EXTRA).find(|d| d.name == v) }
+/// What an op object that names no verb is told: the nearest verb, the valid ones, and the describe call.
+fn unknown_op(op: &Value) -> String { let keys: Vec<&str> = op.as_object().into_iter().flat_map(|o| o.keys().map(String::as_str)).collect(); describe::unknown_op(&keys, &verbs().collect::<Vec<_>>()) }
 mod route;
-fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "flip", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "corridor", "place", "place_footprint", "check", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close", "lib_inspect", "lib_search"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
+fn verb(op: &Value) -> &'static str { op.as_object().and_then(|o| verbs().find(|v| o.contains_key(*v))).unwrap_or("") }
 /// A selector from an op's target: an object as it is; text or a list of texts are references of the document's parts.
 fn selector(target: &Value, board: bool) -> Value {
     if target.is_object() { let mut t = target.clone(); if t["kind"].is_null() { t["kind"] = json!(if board { "footprint" } else { "symbol" }) } t }
@@ -2207,7 +2217,7 @@ impl Run<'_> {
         if self.closed { return Err("the document was closed by an earlier op".into()) }
         // what the check's `new` is about: the nets a route names, the parts placed, moved or set by reference, a new track's net; anything else
         // (a delete, a rule, a selector) has no such list, and then every new finding is this edit's
-        match verb(op) { "find" | "corridor" | "route" | "place" | "check" | "reload_library" | "revert" | "close" | "lib_inspect" | "lib_search" => {}
+        match verb(op) { "describe" | "find" | "corridor" | "route" | "place" | "check" | "reload_library" | "revert" | "close" | "lib_inspect" | "lib_search" => {}
             "import_netlist" => if op["import_netlist"]["dry_run"].as_bool() != Some(true) { self.touch_all = true },
             "place_footprint" => for it in match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } {
                 match it["ref"].as_str().or(it["reference"].as_str()) { Some(r) if !r.is_empty() => self.touched.push(r.to_string()), _ => self.touch_all = true }
@@ -3006,7 +3016,8 @@ impl Run<'_> {
             "ipc" => { let ty = full_type(op["ipc"]["type"].as_str().ok_or("ipc is {type, message}")?); let mut msg = op["ipc"]["message"].clone(); if msg.is_null() { msg = json!({}) } fill(&mut msg, &self.doc);
                 if !super::ipc::is_read(&ty) { self.wrote = true; if matches!(ty.rsplit('.').next(), Some("CreateItems" | "UpdateItems" | "DeleteItems")) { self.begin().await? } }
                 Ok(brief(self.c.call(&ty, msg).await?)) }
-            _ => Err(format!("an op is one of {ALL_OPS}")),
+            "describe" => describe::describe(&op["describe"], Some(self.board), Some(&self.c.caps()), EXTRA),
+            _ => Err(unknown_op(op)),
         }
     }
 }
@@ -3041,7 +3052,7 @@ pub async fn run_with_timeouts_err(
 ) -> Result<Value, batch::RunError> {
     let ops = match &a["ops"] {
         Value::Array(o) if !o.is_empty() => o.clone(),
-        _ => return Err(batch::RunError::plain(format!("ops is a list of edits: {ALL_OPS}"))),
+        _ => return Err(batch::RunError::plain(format!("ops is a list of edits: {}. {{\"describe\": true}} lists what each does", all_ops()))),
     };
     let board = if path.ends_with(".kicad_pcb") {
         true
@@ -3086,7 +3097,7 @@ pub async fn run_with_timeouts_err(
         message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, ambiguous_retained: vec![], templates: Default::default(), timeouts: timeouts.clone(), deadline, live: None, staged: false, replaced: Default::default(),
         dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![] };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
-    let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "find" | "reload_library" | "lib_inspect" | "lib_search" | "revert" | "close" | ""));
+    let will_save = writes(&a["ops"]) && ops.iter().any(|o| !matches!(verb(o), "describe" | "find" | "reload_library" | "lib_inspect" | "lib_search" | "revert" | "close" | ""));
     let checking = will_save && a["save"].as_bool().unwrap_or(true) && a["check"].as_bool().unwrap_or(true);
     let mut check_before_note: Option<String> = None;
     let before = if checking {
