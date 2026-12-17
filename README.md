@@ -7,13 +7,26 @@
   <img src="docs/media/readme/backplane-banner.png" alt="Backplane, the default for agentic CAD">
 </p>
 
-Backplane is an open-source workspace for agentic hardware development. Your agent edits KiCad, SolidCraft, and FreeCAD files; you follow the work in board, schematic, 3D and mechanical viewers, click a part, and talk about it.
+<p align="center">
+  <strong>Open-source workspace for agentic hardware development.</strong><br>
+  Your agent edits KiCad, SolidCraft, and FreeCAD files while you inspect boards, schematics, 3D renders, and mechanical assemblies live.
+</p>
 
-- **Your agent, your choice.** Claude, Codex, Grok, OpenCode, Muse Code, Antigravity, Pi and Oh My Pi, in one workspace.
-- **A KiCad fork built for agents.** [Backplane KiCad](https://github.com/BackplaneWorks/Backplane_KiCad) adds board and schematic IPC APIs so agents can edit through KiCad.
-- **Design history.** Changes to boards and schematics are checkpointed. Revisit earlier steps, compare versions, and leave review comments.
-- **Desktop, web and phones.** The desktop app, browser, iOS and Android clients connect to the hub.
-- **MIT licensed.** Made and maintained by electrical engineers.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#cad">CAD</a> ·
+  <a href="#orchestration">Orchestration</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#docs">Docs</a> ·
+  <a href="https://github.com/BackplaneWorks/Backplane/releases/latest">Releases</a>
+</p>
+
+- **Your agent, your choice.** Claude Code, Codex, Grok, OpenCode, Muse Code, Antigravity, Pi, and Oh My Pi in one workspace.
+- **Built for real CAD.** [Backplane KiCad](https://github.com/BackplaneWorks/Backplane_KiCad) exposes board and schematic IPC APIs for agents; embedded **SolidCraft** (and optional FreeCAD) handles parametric mechanical CAD.
+- **Design history & review.** Board and schematic edits are checkpointed in git. Compare revisions, trace nets across history, and pin review comments directly to parts.
+- **Desktop, web, and mobile.** Native GPUI desktop app, browser UI, and iOS/Android clients connect to one hub per machine, with multi-machine pairing over Tailscale.
+- **MIT licensed.** Built and maintained by electrical engineers.
 
 <p align="center">
   <img src="docs/media/readme/royalblue-viewers-200.png" alt="RoyalBlue54L in Backplane’s 3D, PCB, and schematic viewers">
@@ -21,45 +34,61 @@ Backplane is an open-source workspace for agentic hardware development. Your age
 
 ## Install
 
-**Linux**
+### macOS (Apple silicon) & Linux
 
 ```sh
 { curl -fsSL https://github.com/BackplaneWorks/Backplane/releases/latest/download/install.sh 2>/dev/null || wget -qO- https://github.com/BackplaneWorks/Backplane/releases/latest/download/install.sh; } | sh
-backplane
 ```
 
-Linux (x64, arm64): the same one-liner, or `backplane-v<version>-linux-<arch>-native.tar.gz` from the [latest release](https://github.com/BackplaneWorks/Backplane/releases/latest), unpacked as is (the client finds the embedded browser's files beside it).
+Then launch Backplane:
+- **Linux:** run `backplane` (or open **Backplane** from your applications menu).
+- **macOS:** open **Backplane** from `~/Applications`, Spotlight, or Launchpad.
 
-**macOS (Apple silicon only: M1 or later, macOS 13 or later; Backplane KiCad needs macOS 15 or later).** Intel Macs aren't supported. Use the same one-liner, or download `backplane-v<version>-darwin-arm64.tar.gz`. The installer puts **Backplane.app in `~/Applications`**: open it from there, Launchpad or Spotlight. The first time it opens Documents, Desktop or Downloads, macOS asks whether Backplane may; if you said no, Backplane tells you where to allow it (System Settings → Privacy & Security → Files and Folders). Builds are **not notarized yet** (signed ad hoc): the one-liner's download opens as it is; for an archive you downloaded with a browser and unpacked by hand, if macOS refuses to open it, right-click (or Control-click) → Open → Open, or on macOS 15+ use System Settings → Privacy & Security → "Open Anyway". See [docs/install.md](docs/install.md#macos-apple-silicon).
+### All platforms
 
-**Windows (x64, experimental).** Download `backplane-v<version>-windows-x64-native.zip`, extract the whole archive into a writable folder, and run `backplane-gpui.exe` (`backplane.exe` is the hub guard). Its first run offers to install to `%LOCALAPPDATA%\Backplane` and add **Backplane** to the Start menu; after that, start Backplane from the Start menu.
+| Platform | Requirements | Install |
+| --- | --- | --- |
+| **Linux** (`x64`, `arm64`) | glibc Linux | One-liner above, or unpack [`backplane-v*-linux-<arch>-native.tar.gz`](https://github.com/BackplaneWorks/Backplane/releases/latest) as-is |
+| **macOS** (`arm64`) | Apple silicon (M1+), macOS 13+ (KiCad: 15+) | One-liner above, or [`backplane-v*-darwin-arm64-native.tar.gz`](https://github.com/BackplaneWorks/Backplane/releases/latest) |
+| **Windows** (`x64`, experimental) | Windows 10/11 + Git for Windows | Extract [`backplane-v*-windows-x64-native.zip`](https://github.com/BackplaneWorks/Backplane/releases/latest) and run `backplane-gpui.exe` |
+| **Android** | Android device | Install [`backplane-v*-android.apk`](https://github.com/BackplaneWorks/Backplane/releases/latest) and pair from **Settings → Devices** |
+| **iOS** | Xcode (source build) | Build from source ([iOS guide](docs/ios-build.md)); public TestFlight pending App Store review |
 
-**Phones.** iOS public TestFlight invites are not open yet (builds are currently internal-only while App Store review is pending; in the meantime you can build and install from source with Xcode — see [docs/ios-build.md](docs/ios-build.md)); Android uses the APK on the release. Pair one in Settings → Devices → Add a device with a pairing link, QR code or short code.
+**First run:** Onboarding detects installed agent CLIs (or lets you install/connect one), auto-downloads **Backplane KiCad**, and offers 1-click installs for **SolidCraft** (`v0.64.0`) and **FreeCAD** (also available anytime in **Settings → CAD**). First launch asks about anonymous usage counts in a clear prompt; they are on by default and can be turned off in **Settings** ([telemetry](docs/telemetry.md)).
 
-The first run asks about anonymous usage counts in a popup; they are on by default and Settings turns them off.
+<details>
+<summary>Platform notes: macOS Gatekeeper & permissions, Windows install, headless server, uninstall</summary>
 
-See [installation](docs/install.md) for details, Windows setup, phone pairing and uninstalling. You need an agent CLI, KiCad for board and schematic work, and SolidCraft (one-click install in onboarding or Settings → CAD; Linux/Windows embedded desktop CAD, macOS CLI-only) or FreeCAD for mechanical work. Antigravity can be installed from Settings.
+- **macOS (Apple silicon only — Intel Macs are not supported):**
+  - Builds are ad-hoc signed (not notarized yet). Installing via the one-liner opens directly without quarantine. If you downloaded an archive in a browser and macOS blocks it, right-click → **Open** → **Open** (or on macOS 15+, **System Settings → Privacy & Security → Open Anyway**).
+  - On first access to Documents, Desktop, or Downloads, macOS prompts for permission for **Backplane**. If denied, re-enable it under **System Settings → Privacy & Security → Files and Folders**.
+- **Windows:** Running `backplane-gpui.exe` (`backplane.exe` is the hub guard) offers on first launch to install into `%LOCALAPPDATA%\Backplane` with a Start menu shortcut and automatic updates. Windows SmartScreen may warn once since builds are not Authenticode-signed yet.
+- **Headless / server install (Linux & macOS):** Run the installer with `BACKPLANE_NO_DESKTOP_APP=1` to install and start the hub alone under the guard.
+- **Pairing phones or remote browsers:** Open **Settings → Devices → Add a device** for a pairing link, QR code, or short code.
+- **Full guide & uninstall:** See [docs/install.md](docs/install.md) (including [macOS](docs/install.md#macos-apple-silicon), [Windows](docs/install.md#windows-x64-experimental), and nightly builds).
+
+</details>
 
 ## Quick start
 
-1. Start Backplane and add a project folder: an existing KiCad project or an empty folder.
-2. Pick an agent, model and reasoning effort under the composer.
-3. Ask for something: "add a 3.3 V LDO and decoupling to the schematic", "check the DRC and fix it", or "design a case for this board".
-4. Follow the work in the Board, Schematic, 3D and Mech tabs. Click components or nets to highlight them across the schematic and board, or reference a part in your next message.
+1. Open Backplane and add a project folder — an existing KiCad project, a mechanical project, or an empty folder.
+2. Pick an agent, model, and reasoning effort below the composer.
+3. Ask for a task: *"add a 3.3 V LDO and decoupling to the schematic"*, *"check the DRC and fix it"*, or *"design a two-part case for this board"*.
+4. Follow changes live in the **Board**, **Schematic**, **3D**, and **Mech** tabs. Click components or nets to cross-probe between schematic and board, or right-click to send a location straight to chat.
 
 <p align="center">
-  <img src="docs/media/readme/agent-setup-200.png" alt="Backplane’s provider, model, and reasoning effort picker">
+  <img src="docs/media/readme/agent-setup-200.png" alt="Backplane’s provider, model, and reasoning effort picker" width="760">
 </p>
 
 ## CAD
 
-The viewers show the design as the agent works.
+Viewers update live as your agent edits the design.
 
-- **Board, Schematic, 3D.** Hierarchical schematics, layer controls in KiCad’s order and names, and cross-probing between views.
-- **Mech.** Embedded **SolidCraft** parametric CAD on desktop (1-click install of pinned `v0.64.0` in onboarding or Settings → CAD) plus STEP/GLB viewing on web and phones. Agents create and edit `.sc`/`.solidcraft` parts via `solidcraft_*` MCP tools (or optional FreeCAD scripts for `.FCStd`) and show the result live here. Mechanical-only folders need no KiCad project; see the [mechanical quickstart](docs/mechanical.md).
-- **History and review.** Compare versions, inspect changes by sheet and layer, pin comments to a board or schematic, and run BOM, ERC and DRC checks from the Review tab.
-- **Skills.** KiCad skills from [KiStack](https://github.com/BackplaneWorks/kistack) ship with the app: schematic, layout, footprints, BOM and fabrication exports.
-- **Ordering.** When a design has a fab file, Buy it opens a thread that checks the design and gets a quote. See [ordering](docs/order.md).
+- **Board, Schematic & 3D.** Hierarchical schematics, KiCad layer order and names, Split-view cross-probing, and net-color tracing across design history.
+- **Mech (SolidCraft & FreeCAD).** Embedded **SolidCraft** parametric CAD on desktop (1-click install of pinned `v0.64.0` in onboarding or **Settings → CAD**) plus STEP/GLB viewing on desktop, web, and phones via `backplane-step2glb`. Agents create and edit `.sc`/`.solidcraft` parts via `solidcraft_*` MCP tools (or FreeCAD scripts for `.FCStd`). Mechanical-only folders need no KiCad project — see the [mechanical quickstart](docs/mechanical.md).
+- **History & review.** Compare revisions by sheet and layer, pin comments to a board or schematic, run BOM/ERC/DRC checks, and verify Gerbers against the netlist from the **Review** tab.
+- **Skills.** Ships with [KiStack](https://github.com/BackplaneWorks/kistack) KiCad skills for schematics, layout, footprints, BOMs, and fabrication exports.
+- **Ordering.** When a design has a fab spec, **Buy it** opens a thread that checks stock and readiness and pulls a quote. See [ordering](docs/order.md).
 
 <p align="center">
   <img src="docs/media/readme/cad/pad-workbar-detail-200.png" alt="RoyalBlue54L J2 pad 1 and the +BATT net cross-probed in the schematic and board">
@@ -69,86 +98,90 @@ The viewers show the design as the agent works.
   <img src="docs/media/readme/cad/cm5-mech-200.png" alt="A case assembly in Backplane’s mechanical viewer alongside the agent’s work">
 </p>
 
-<p align="center">
-  <img src="docs/media/readme/cad/kicad-freecad-setup-200.png" alt="KiCad IPC and FreeCAD integration settings">
-</p>
-
 ## Orchestration
 
-Projects contain threads. Agents can start subagents using other providers, and threads can message each other. An "uberbot" can coordinate bots, projects and threads as your main interface.
+Projects contain threads. Agents can delegate to subagents on other providers, coordinate in peer [swarms](docs/SWARM.md) on a shared board, and message other threads. An **uberbot** gives you one top-level interface across projects, threads, and persistent bots.
 
-<p align="center">
-  <img src="docs/media/readme/orchestration/overview.png" alt="Uberbot overview with projects, threads, and persistent bots">
-</p>
-
-<p align="center">
-  <img src="docs/media/readme/orchestration/delegation.png" alt="A thread coordinating Claude and Grok subagents">
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/media/readme/orchestration/overview.png" alt="Uberbot overview with projects, threads, and persistent bots"><br>
+      <sub>Uberbot overview across projects, threads, and bots</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/media/readme/orchestration/delegation.png" alt="A thread coordinating Claude and Grok subagents"><br>
+      <sub>Cross-provider delegation between Claude and Grok</sub>
+    </td>
+  </tr>
+</table>
 
 ### Catbots
 
-Catbots are persistent agents for specific jobs. They have webhooks and routines, a mailbox for communication, and a "space" where the bot serves a persistent web app.
-
-<p align="center">
-  <img src="docs/media/readme/orchestration/webhooks.png" alt="A catbot’s Webhooks tab">
-</p>
+Catbots are persistent agents for ongoing jobs. Each has webhooks and scheduled routines, a **Mailroom** for asynchronous handoffs, and a **Space** where the bot serves a persistent web app.
 
 <p align="center">
   <img src="docs/media/readme/mailroom-200.png" alt="A catbot’s Mailroom with conversations and an open message">
 </p>
 
-<p align="center">
-  <img src="docs/media/readme/orchestration/space.png" alt="A persistent control desk in a catbot’s Space">
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/media/readme/orchestration/webhooks.png" alt="A catbot’s Webhooks tab"><br>
+      <sub>Webhooks and triggers</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/media/readme/orchestration/space.png" alt="A persistent control desk in a catbot’s Space"><br>
+      <sub>Persistent Space dashboard</sub>
+    </td>
+  </tr>
+</table>
+
+## More features
+
+- **Cross-references & links.** Reference threads (`>`), rooms (`#`), projects (`%`), and bots (`@`) right in the composer, with clickable links across the workspace.
+- **Inline terminals.** Open interactive TUIs and shells directly inside a thread or docked beside it.
+- **`/btw` side questions.** Ask quick questions without polluting the main thread context.
+- **Secret vault.** Agents use API keys and tokens by name via `secret_run` without ever seeing their values.
+- **Workflow built in.** Voice dictation, mobile push notifications, and git, worktree, and PR actions inside every thread.
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/media/readme/features/inline-terminal-2x.png" alt="A read-only file open in Neovim in an inline terminal"><br>
+      <sub>Inline terminal running Neovim</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/media/readme/features/btw-autocomplete-2x.png" alt="The btw side-question command in the composer"><br>
+      <sub><code>/btw</code> side question in the composer</sub>
+    </td>
+  </tr>
+</table>
 
 <p align="center">
-  <img src="docs/media/readme/orchestration/space-webapp.png" alt="A webapp served from a catbot’s persistent Space" width="480">
+  <img src="docs/media/readme/reference-menus-200.png" alt="Thread, room, project, and bot reference menus" width="640">
 </p>
-
-## Other features
-
-- Clickable links between threads, bots and projects.
-
-  <p align="center">
-    <img src="docs/media/readme/features/link-cards-2x.png" alt="Thread, bot, and project links in a message">
-  </p>
-
-- References to other Backplane items with `>`, `#`, `%`, `@`.
-
-  <p align="center">
-    <img src="docs/media/readme/reference-menus-200.png" alt="Thread, room, project, and bot reference menus">
-  </p>
-
-- Inline terminals for TUIs.
-
-  <p align="center">
-    <img src="docs/media/readme/features/inline-terminal-2x.png" alt="A read-only file open in Neovim in an inline terminal">
-  </p>
-
-- `/btw` for side questions.
-
-  <p align="center">
-    <img src="docs/media/readme/features/btw-autocomplete-2x.png" alt="The btw side-question command in the composer">
-  </p>
-
-- A secret vault: agents use API keys and tokens by name without seeing their values.
-- Voice dictation, push alerts to your phone, and git, worktree and PR actions in the thread.
 
 ## How it works
 
-One hub per machine owns the event log, agent processes, git and file watchers. The desktop app, browser, iOS and Android clients connect to that hub, and your machines can pair over Tailscale. Agents edit KiCad through the fork’s IPC server. The hub is written in  and runs on Bun. Important rules are stated as laws in [`LAWS`], with proofs in [`PROOF`] checked by the compiler.
+One **Rust** hub (`backplane-hub`) runs per machine, supervised by the `backplane` guard (`native/guard`). It owns the append-only event log, agent processes, git and worktree state, file watchers, and local helper binaries (`backplane-step2glb`, `backplane-browser`, `backplane-voice`).
+
+The native desktop app (**GPUI**, `native/gpui`), browser UI (`web/`), and native **iOS** (SwiftUI) and **Android** (Jetpack Compose) clients all connect to that hub, and your machines can pair directly over Tailscale. Agents edit boards and schematics through [Backplane KiCad](https://github.com/BackplaneWorks/Backplane_KiCad)'s IPC server and mechanical models through SolidCraft's MCP server.
 
 ## Docs
 
-- [Install](docs/install.md), [settings](docs/settings.md), [secrets](docs/secrets.md)
-- [KiCad IPC](docs/kicad-ipc.md), [design review](docs/design-review.md), [git](docs/git.md)
-- [Bots, rooms and routines](docs/bots.md), [the uberbot](docs/uber.md), [terminals](docs/terminal.md)
-- [Ordering](docs/order.md), [voice](docs/voice.md), [telemetry](docs/telemetry.md)
-- [`AGENTS.md`](AGENTS.md): the code map
+| Topic | Guides |
+| --- | --- |
+| **Getting started** | [Install](docs/install.md) · [Onboarding](docs/onboarding.md) · [Settings](docs/settings.md) · [Secrets](docs/secrets.md) · [Telemetry](docs/telemetry.md) |
+| **CAD & fabrication** | [KiCad IPC](docs/kicad-ipc.md) · [Mechanical CAD](docs/mechanical.md) · [Design review](docs/design-review.md) · [Ordering](docs/order.md) |
+| **Orchestration** | [Bots, rooms & routines](docs/bots.md) · [Swarms](docs/SWARM.md) · [Uberbot](docs/uber.md) · [Git & worktrees](docs/git.md) · [Terminals](docs/terminal.md) · [Voice](docs/voice.md) |
+| **Development** | [`AGENTS.md`](AGENTS.md) · [Hub API](docs/HUB-API.md) · [Phone protocol](docs/PHONE-DATA.md) · [Mobile apps](mobile/README.md) · [iOS build](docs/ios-build.md) |
 
 ## Contributing
 
-Issues and pull requests are welcome. Building needs , Bun and Python 3.12+. Start with [`AGENTS.md`](AGENTS.md) for the code map and [local testing](docs/local-testing.md) for isolated builds and previews. The [desktop guide](desktop/README.md) covers the Electron shell, and the [mobile guide](mobile/README.md) covers the phone apps.
+Issues and pull requests are welcome.
+
+- **Prerequisites:** **Rust** (`native/host`, `native/gpui`, `native/guard`, `native/voice`), **Bun** (web client `web/` and `tools/browser`), and optionally **C++ / OpenCascade** (`native/step2glb`) or **Xcode / Android SDK** (`mobile/`).
+- **Where to start:** Read [`AGENTS.md`](AGENTS.md) for the repository layout, build/test commands, and conventions. See [side-by-side dev](docs/SIDE-BY-SIDE.md), [dev reload](docs/DEV-RELOAD.md), and the [mobile guide](mobile/README.md) for local workflows.
 
 ## License
 
