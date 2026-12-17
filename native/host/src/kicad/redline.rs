@@ -14,9 +14,14 @@ type Pt = [f32; 2];
 #[derive(Deserialize, Serialize)]
 struct Mark {
     tool: String,
+    #[serde(default = "normal_width")]
+    stroke_px: f32,
     intent: String,
     color: u32,
     points: Vec<Pt>,
+}
+fn normal_width() -> f32 {
+    2.6
 }
 #[derive(Deserialize)]
 struct Request {
@@ -504,14 +509,15 @@ pub(super) fn render(
         || r.labels.len() > 99
         || r.labels.iter().any(|v| v.len() > 200)
         || r.marks.iter().any(|m| {
-            !matches!(
-                m.intent.as_str(),
-                "Issue" | "Keepout" | "Placement" | "Pour" | "Corridor"
-            ) || m
-                .points
-                .iter()
-                .flatten()
-                .any(|x| !x.is_finite() || x.abs() > 3e6)
+            !(1.0..=8.0).contains(&m.stroke_px)
+                || !matches!(
+                    m.intent.as_str(),
+                    "Issue" | "Keepout" | "Placement" | "Pour" | "Corridor"
+                )
+                || m.points
+                    .iter()
+                    .flatten()
+                    .any(|x| !x.is_finite() || x.abs() > 3e6)
         })
         || r.note.len() > 16384
     {
@@ -619,6 +625,7 @@ pub(super) fn render(
     let mut n = 0;
     let mut summaries = vec![];
     let mut badges = Vec::new();
+    let mut pins = Vec::new();
     for (m, reg) in r.marks.iter().zip(regions) {
         let mut mark = json!(m);
         mark["hits"] = json!(reg
@@ -645,7 +652,7 @@ pub(super) fn render(
             .get(marks.len())
             .filter(|l| !l.trim().is_empty())
             .cloned()
-            .unwrap_or_else(|| desc.split(" · ").next().unwrap_or("").to_string());
+            .unwrap_or_default();
         mark["label"] = json!(label);
         summaries.push(desc);
         if r.preview {
@@ -677,7 +684,7 @@ pub(super) fn render(
         if m.tool == "Pin" {
             n += 1;
             mark["number"] = json!(n);
-            pin(&mut img, p[0], n, s, m.color)
+            pins.push((p[0], n, m.color))
         } else {
             if reg.closed {
                 draw(
@@ -709,7 +716,7 @@ pub(super) fn render(
             if m.intent == "Corridor" {
                 draw(&mut img, &lines[0], false, 18. * s, m.color, 72)
             }
-            for (width, color) in [(5., 0x101722), (2.6, m.color)] {
+            for (width, color) in [(m.stroke_px + 2.4, 0x101722), (m.stroke_px, m.color)] {
                 for (i, line) in lines.iter().enumerate() {
                     if i == 0 && reg.closed && matches!(m.intent.as_str(), "Placement" | "Keepout")
                     {
@@ -725,7 +732,17 @@ pub(super) fn render(
                                 &paint(color, 255),
                                 &Stroke {
                                     width: width * s,
-                                    dash: StrokeDash::new(vec![10. * s, 5. * s], 0.),
+                                    dash: StrokeDash::new(
+                                        vec![
+                                            if m.intent == "Keepout" {
+                                                3. * s
+                                            } else {
+                                                10. * s
+                                            },
+                                            5. * s,
+                                        ],
+                                        0.,
+                                    ),
                                     ..Default::default()
                                 },
                                 Transform::identity(),
@@ -744,6 +761,12 @@ pub(super) fn render(
         return Ok(json!({"summaries":summaries}));
     }
     let mut occupied = Vec::new();
+    // Reserve every callout before placing labels, regardless of drawing order.
+    for ([x, y], n, ink) in pins {
+        pin(&mut img, [x, y], n, s, ink);
+        let r = 15. * s;
+        occupied.push([x - r, y - r, x + r, y + r]);
+    }
     for ([x, y], label, ink, pin) in badges {
         let text = label.chars().take(18).collect::<String>();
         let width = bp_kicad_core::strokefont::width(&text, 9.1 * s) + 14. * s;
@@ -770,7 +793,7 @@ pub(super) fn render(
                 true,
                 0.,
                 0x101722,
-                237,
+                255,
             );
             caption(
                 &mut img,
@@ -840,6 +863,7 @@ mod tests {
             tool: "Polygon".into(),
             intent: "Keepout".into(),
             color: 0,
+            stroke_px: 2.6,
             points: vec![[0., 0.], [10., 0.], [0., 10.]],
         };
         let reg = Region::new(&m).unwrap();
@@ -854,6 +878,7 @@ mod tests {
             tool: "Pin".into(),
             intent: "Issue".into(),
             color: 0,
+            stroke_px: 2.6,
             points: vec![[2., 2.]],
         })
         .unwrap();

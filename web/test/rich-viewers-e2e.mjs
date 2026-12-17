@@ -331,7 +331,9 @@ try {
               await page.mouse.up();
             };
             if (kind === 'board') {
+              await click('Medium');
               await draw('Arrow', [0.83, 0.81], [0.69, 0.45]);
+              await click('Bold');
               await draw('Pin', [0.36, 0.32]);
               await page.getByLabel('Intent', { exact: true }).selectOption('Placement');
               await click('Polygon');
@@ -363,7 +365,7 @@ try {
                 Array.from(document.querySelectorAll('.bp-hit')).every((e) => !e.textContent.includes('Finding')),
             );
             await page.getByLabel('Label 1', { exact: true }).fill(kind === 'board' ? 'U1 clearance' : 'Bias');
-            await page.getByLabel('Label 2', { exact: true }).fill(kind === 'board' ? 'Ground' : 'U1A');
+            if (kind === 'board') await page.getByLabel('Label 2', { exact: true }).fill('Ground');
             await page.getByLabel('Label 3', { exact: true }).fill(kind === 'board' ? 'Place C2' : 'Keep clear');
             await shot(page, 'app-' + kind + '-review');
             await click('3 marks · mm + PNG');
@@ -393,6 +395,8 @@ try {
                 'utf8',
               ),
             );
+            assert.equal(payload.marks[1].label, kind === 'board' ? 'Ground' : '');
+            assert.equal(payload.marks[0].stroke_px, kind === 'board' ? 4.5 : 2.6);
             assert.equal(payload.units, 'mm');
             assert.equal(payload.marks.length, 3);
             assert.ok(payload.marks.every((m) => m.hits.length > 0));

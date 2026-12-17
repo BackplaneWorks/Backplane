@@ -1614,3 +1614,9 @@ html.light .bp-v-overlay {
 .bp-mark-line input { width:112px; }
 .bp-hit {flex:1;min-width:80px;overflow-wrap:anywhere;color:var(--text)}
 @media(max-width:540px){.bp-mark-row input{order:-1;flex-basis:100%}}
+@media (pointer:fine) {
+  .bp-mark,.bp-mark-group {gap:3px}
+  .bp-mark :is(button,select) {padding-inline:5px}
+  .bp-mark .bp-mark-tool {min-width:28px}
+  .bp-mark .bp-ink {padding-inline:5px}
+}

@@ -1,6 +1,7 @@
 type Point = [number, number];
 type Mark = {
   label?: string;
+  stroke_px: number;
   tool: string;
   color: number;
   intent: string;
@@ -52,14 +53,16 @@ const icons: Record<string, string> = {
   Ellipse: "◯",
   Box: "□",
   Polygon: "⬠",
-  Pin: "①",
-  Pan: "✥",
+
   Undo: "↶",
   Redo: "↷",
 };
 export class Redline {
   private bar = document.createElement("div");
   private note = document.createElement("input");
+  private moving?: number;
+  private drag?: { start: Point; next: Mark[] };
+  private width = 0;
   private tool = "Arrow";
   private intent = "Issue";
   private color = 0xff636b;
@@ -98,9 +101,10 @@ export class Redline {
     this.refresh();
   }
   private keys = (e: KeyboardEvent) => {
-    if (!this.open || this.busy) return;
+    if (!this.open || this.busy || this.pointer !== undefined) return;
     const i = Number(e.key) - 1;
     if (tools[i] && !this.pending) {
+      this.moving = undefined;
       this.tool = tools[i];
       this.refresh();
     } else if (
@@ -110,7 +114,8 @@ export class Redline {
     )
       this.commit();
     else if (e.key === "Escape") {
-      if (this.pending) this.pending = undefined;
+      if (this.moving !== undefined) this.moving = undefined;
+      else if (this.pending) this.pending = undefined;
       else this.open = false;
       this.refresh();
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z")
@@ -127,6 +132,8 @@ export class Redline {
     return this.open;
   }
   reset() {
+    this.moving = undefined;
+    this.drag = undefined;
     this.revision++;
     this.hits = [];
     this.marks = [];
@@ -231,7 +238,11 @@ export class Redline {
             ? "  [" + (tools.indexOf(label) + 1) + "]"
             : "");
       }
-      el.onclick = act;
+      el.onclick = () => {
+        if (this.pointer !== undefined) return;
+        this.moving = undefined;
+        act();
+      };
       el.disabled = disabled || this.busy;
       if (selected) el.setAttribute("aria-pressed", "true");
       b.append(el);
@@ -279,6 +290,25 @@ export class Redline {
     };
     select.style.borderColor = "#" + this.color.toString(16);
     styles.append(select);
+    const size = button(
+      ["Medium", "Bold", "Fine"][this.width],
+      () => {
+        this.width = (this.width + 1) % 3;
+        this.refresh();
+      },
+      false,
+      poly,
+    );
+    size.title = "Stroke width · " + size.textContent;
+    size.setAttribute("aria-label", size.textContent!);
+    size.textContent = "";
+    const sample = document.createElement("span");
+    sample.style.cssText =
+      "display:block;width:17px;background:currentColor;height:" +
+      [2.6, 4.5, 1.5][this.width] +
+      "px";
+    size.append(sample);
+    styles.append(size);
     for (const [label, color] of Object.entries({
       Coral: 0xff636b,
       Gold: 0xffce54,
@@ -350,6 +380,9 @@ export class Redline {
     row.className = "bp-mark-row";
     const message = document.createElement("span");
     message.textContent =
+      (this.moving !== undefined
+        ? "Drag to move " + this.marks[this.moving].tool + " · Esc cancels"
+        : "") ||
       this.error ||
       (poly
         ? "Click vertices · Finish to close"
@@ -433,6 +466,17 @@ export class Redline {
           name,
           hit,
           edit,
+          button(
+            "Move",
+            () => {
+              this.moving = i;
+              this.preview = false;
+              this.refresh();
+              this.canvas.focus();
+            },
+            false,
+            !!this.pending,
+          ),
           button("Delete", () =>
             this.change(this.marks.filter((_, j) => j !== i)),
           ),
@@ -443,7 +487,8 @@ export class Redline {
     }
   }
   event(e: PointerEvent) {
-    if (!this.open || this.tool === "Pan") return false;
+    if (!this.open || (this.tool === "Pan" && this.moving === undefined))
+      return false;
     const rect = this.canvas.getBoundingClientRect();
     const c = this.camera();
     const p = world(c, [e.clientX - rect.left, e.clientY - rect.top]);
@@ -453,7 +498,12 @@ export class Redline {
       this.canvas.focus();
       this.canvas.setPointerCapture(e.pointerId);
       this.pointer = e.pointerId;
+      if (this.moving !== undefined) {
+        this.drag = { start: p, next: this.marks };
+        return true;
+      }
       this.pending ??= {
+        stroke_px: [2.6, 4.5, 1.5][this.width],
         tool: this.tool,
         intent: this.intent,
         color: this.color,
@@ -461,7 +511,31 @@ export class Redline {
       };
       this.pending.points.push(p);
     }
-    if (this.pointer !== e.pointerId || !this.pending) return false;
+    if (this.pointer !== e.pointerId) return false;
+    if (this.drag && this.moving !== undefined) {
+      const [a, b] = this.drag.start;
+      const next = this.marks.map(
+        (m, i): Mark =>
+          i === this.moving
+            ? {
+                ...m,
+                points: m.points.map(
+                  ([x, y]): Point => [x + (p[0] - a), y + (p[1] - b)],
+                ),
+              }
+            : m,
+      );
+      this.drag.next = next;
+      if (e.type === "pointerup" || e.type === "pointercancel") {
+        this.drag = undefined;
+        this.pointer = undefined;
+        this.moving = undefined;
+        if (e.type === "pointerup") this.change(next);
+        else this.refresh();
+      } else this.repaint();
+      return true;
+    }
+    if (!this.pending) return false;
     const q = this.pending.points;
     if (e.type === "pointercancel") {
       this.pending = undefined;
@@ -488,8 +562,10 @@ export class Redline {
     ctx.save();
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
+    const labels: { x: number; y: number; text: string; ink: string }[] = [];
+    const occupied: [number, number, number][] = [];
     for (const mark of [
-      ...this.marks,
+      ...(this.drag?.next ?? this.marks),
       ...(this.pending ? [this.pending] : []),
     ]) {
       const points = mark.points.map((p) => project(c, p));
@@ -497,20 +573,10 @@ export class Redline {
         [u, v] = points.at(-1)!;
       const ink = "#" + mark.color.toString(16);
       ctx.setLineDash([]);
-      if (mark.label) {
-        ctx.font = "bold 12px system-ui";
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        const t = mark.label.slice(0, 18);
-        const width = ctx.measureText(t).width + 12;
-        const left = x + 18 + width < c.size[0] ? x + 18 : x - width - 18;
-        ctx.fillStyle = "#101722";
-        ctx.fillRect(left, y - 10, width, 20);
-        ctx.fillStyle = ink;
-        ctx.fillText(t, left + 6, y);
-      }
+      if (mark.label) labels.push({ x, y, text: mark.label, ink });
       ctx.beginPath();
       if (mark.tool === "Pin") {
+        occupied.push([x - 15, y - 15, 30]);
         ctx.arc(x, y, 13, 0, 2 * Math.PI);
         ctx.fillStyle = ink;
         ctx.fill();
@@ -550,7 +616,7 @@ export class Redline {
       if (["Polygon", "Box", "Ellipse"].includes(mark.tool)) {
         ctx.fillStyle = ink + (mark.intent === "Issue" ? "0c" : "1f");
         if (["Placement", "Keepout"].includes(mark.intent))
-          ctx.setLineDash([10, 5]);
+          ctx.setLineDash([mark.intent === "Keepout" ? 3 : 10, 5]);
         ctx.fill("evenodd");
       }
       ctx.strokeStyle = "#101722";
@@ -560,10 +626,10 @@ export class Redline {
         ctx.stroke();
         ctx.strokeStyle = "#101722";
       }
-      ctx.lineWidth = 5;
+      ctx.lineWidth = mark.stroke_px + 2.4;
       ctx.stroke();
       ctx.strokeStyle = ink;
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = mark.stroke_px;
       ctx.stroke();
       if (mark === this.pending && mark.tool === "Polygon")
         for (const p of points) {
@@ -572,6 +638,37 @@ export class Redline {
           ctx.fillStyle = ink;
           ctx.fill();
         }
+    }
+    ctx.font = "bold 12px system-ui";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    for (const { x, y, text, ink } of labels) {
+      const t = text.slice(0, 18);
+      const w = ctx.measureText(t).width + 12;
+      for (const [l, v] of [
+        [x + 18, y],
+        [x - w - 18, y],
+        [x - w / 2, y - 28],
+        [x - w / 2, y + 28],
+      ]) {
+        if (
+          l < 0 ||
+          v < 10 ||
+          l + w > c.size[0] ||
+          v + 10 > c.size[1] ||
+          occupied.some(
+            ([a, b, d]) =>
+              l < a + d + 2 && l + w + 2 > a && v + 12 > b && v - 12 < b + 30,
+          )
+        )
+          continue;
+        occupied.push([l, v - 10, w]);
+        ctx.fillStyle = "#101722";
+        ctx.fillRect(l, v - 10, w, 20);
+        ctx.fillStyle = ink;
+        ctx.fillText(t, l + 6, v);
+        break;
+      }
     }
     ctx.restore();
   }

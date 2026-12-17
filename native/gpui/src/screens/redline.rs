@@ -17,6 +17,7 @@ struct Mark {
     tool: &'static str,
     intent: &'static str,
     color: u32,
+    stroke_px: f32,
     points: Vec<Pt>,
     #[serde(skip)]
     label: Option<Entity<Composer>>,
@@ -28,6 +29,9 @@ pub struct State {
     tool: usize,
     intent: usize,
     color: usize,
+    width: usize,
+    moving: Option<usize>,
+    drag_from: Option<Pt>,
     marks: Vec<Mark>,
     undo: Vec<Vec<Mark>>,
     redo: Vec<Vec<Mark>>,
@@ -56,6 +60,9 @@ impl State {
         }
         match e.keystroke.key.as_str() {
             "escape" => {
+                if self.moving.take().is_some() {
+                    return true;
+                }
                 if self.draft.take().is_none() {
                     self.open = false
                 }
@@ -70,6 +77,7 @@ impl State {
             }
             k if self.draft.is_none() => {
                 if let Ok(i @ 1..=7) = k.parse::<usize>() {
+                    self.moving = None;
                     self.tool = i - 1
                 } else {
                     return false;
@@ -94,9 +102,14 @@ impl State {
         }
         let (w, h) = (b.size.width.into(), b.size.height.into());
         let at = |[x, y]: Pt| b.origin + point(px(x), px(y));
-        let line = |window: &mut Window, p: &[Pt], color: u32, width: f32, closed: bool| {
-            let mut path = if width < 0. {
-                PathBuilder::stroke(px(-width)).dash_array(&[px(10.), px(5.)])
+        let path_line = |window: &mut Window,
+                         p: &[Pt],
+                         color: u32,
+                         width: f32,
+                         closed: bool,
+                         dash: Option<f32>| {
+            let mut path = if let Some(length) = dash {
+                PathBuilder::stroke(px(width)).dash_array(&[px(length), px(5.)])
             } else if width == 0. {
                 PathBuilder::fill()
             } else {
@@ -113,6 +126,9 @@ impl State {
                 window.paint_path(path, rgba(color))
             }
         };
+        let line = |window: &mut Window, p: &[Pt], color, width, closed| {
+            path_line(window, p, color, width, closed, None)
+        };
         let circle = |x: f32, y: f32, rx: f32, ry: f32| {
             (0..96)
                 .map(|i| {
@@ -122,6 +138,8 @@ impl State {
                 .collect::<Vec<_>>()
         };
         let mut n = 0;
+        let mut labels = Vec::new();
+        let mut occupied = Vec::new();
         for m in self.marks.iter().chain(&self.draft) {
             let mut p = m
                 .points
@@ -138,40 +156,13 @@ impl State {
             if let Some(field) = &m.label {
                 let text = field.read(cx).content.chars().take(18).collect::<String>();
                 if !text.is_empty() {
-                    let width = text.chars().count() as f32 * 8. + 12.;
-                    let left = if x + width + 20. < w {
-                        x + 18.
-                    } else {
-                        x - width - 18.
-                    };
-                    line(
-                        window,
-                        &[
-                            [left, y - 10.],
-                            [left + width, y - 10.],
-                            [left + width, y + 10.],
-                            [left, y + 10.],
-                        ],
-                        0x101722f0,
-                        0.,
-                        true,
-                    );
-                    let center = at([left + width / 2., y]);
-                    super::mgmt_plan_canvas::paint_shaped_text(
-                        window,
-                        cx,
-                        &text,
-                        12.,
-                        rgb(m.color).into(),
-                        center.x.into(),
-                        center.y.into(),
-                        true,
-                    );
+                    labels.push((x, y, text, m.color));
                 }
             }
             match m.tool {
                 "Pin" => {
                     n += 1;
+                    occupied.push((x - 15., y - 15., 30.));
                     let disk = circle(x, y, 13., 13.);
                     line(window, &disk, ink, 0., true);
                     line(window, &disk, 0x101722ff, 2., true);
@@ -214,14 +205,59 @@ impl State {
                 if m.intent == "Corridor" {
                     line(window, &p, (m.color << 8) | 72, 18., closed)
                 }
-                let sign = if closed && matches!(m.intent, "Placement" | "Keepout") {
-                    -1.
-                } else {
-                    1.
+                let dash = match (closed, m.intent) {
+                    (true, "Keepout") => Some(3.),
+                    (true, "Placement") => Some(10.),
+                    _ => None,
                 };
-                line(window, &p, 0x101722ff, 5. * sign, closed);
-                line(window, &p, ink, 2.6 * sign, closed)
+                path_line(window, &p, 0x101722ff, m.stroke_px + 2.4, closed, dash);
+                path_line(window, &p, ink, m.stroke_px, closed, dash)
             }
+        }
+        for (x, y, text, color) in labels {
+            let width = text.chars().count() as f32 * 8. + 12.;
+            let Some((left, y)) = [
+                (x + 18., y),
+                (x - width - 18., y),
+                (x - width / 2., y - 28.),
+                (x - width / 2., y + 28.),
+            ]
+            .into_iter()
+            .find(|&(l, t)| {
+                l >= 0.
+                    && l + width <= w
+                    && t >= 10.
+                    && t + 10. <= h
+                    && !occupied.iter().any(|&(a, b, d)| {
+                        l < a + d + 2. && l + width + 2. > a && t + 12. > b && t - 12. < b + 30.
+                    })
+            }) else {
+                continue;
+            };
+            occupied.push((left, y - 10., width));
+            line(
+                window,
+                &[
+                    [left, y - 10.],
+                    [left + width, y - 10.],
+                    [left + width, y + 10.],
+                    [left, y + 10.],
+                ],
+                0x101722ff,
+                0.,
+                true,
+            );
+            let center = at([left + width / 2., y]);
+            super::mgmt_plan_canvas::paint_shaped_text(
+                window,
+                cx,
+                &text,
+                12.,
+                rgb(color).into(),
+                center.x.into(),
+                center.y.into(),
+                true,
+            );
         }
     }
 }
@@ -230,7 +266,11 @@ pub fn pointer(pv: &mut PlotView, pos: Point<Pixels>, step: u8) -> bool {
     let (Some(v), Some(b)) = (pv.view, pv.bounds) else {
         return false;
     };
-    if !s.open || TOOLS[s.tool] == "Pan" || s.sending || step != 0 && !s.down {
+    if !s.open
+        || (s.moving.is_none() && TOOLS[s.tool] == "Pan")
+        || s.sending
+        || step != 0 && !s.down
+    {
         return false;
     }
     let local = pos - b.origin;
@@ -241,12 +281,34 @@ pub fn pointer(pv: &mut PlotView, pos: Point<Pixels>, step: u8) -> bool {
         b.size.height.into(),
     );
     let p = [x / 1000., y / 1000.];
+    if let Some(i) = s.moving {
+        if step == 0 {
+            s.down = true;
+            s.drag_from = Some(p);
+            s.undo.push(s.marks.clone());
+            s.redo.clear();
+        }
+        if let (Some([a, b]), Some(prev)) = (s.drag_from, s.undo.last()) {
+            s.marks[i].points = prev[i]
+                .points
+                .iter()
+                .map(|[x, y]| [x + (p[0] - a), y + (p[1] - b)])
+                .collect();
+        }
+        if step == 2 {
+            s.down = false;
+            s.moving = None;
+            s.drag_from = None;
+        }
+        return true;
+    }
     if step == 0 {
         s.down = true;
         let m = s.draft.get_or_insert(Mark {
             tool: TOOLS[s.tool],
             intent: INTENTS[s.intent],
             color: COLORS[s.color],
+            stroke_px: [2.6, 4.5, 1.5][s.width],
             points: vec![],
             label: None,
         });
@@ -411,15 +473,15 @@ pub fn toolbar(
                id: usize,
                active: bool,
                enabled: bool| {
-        let enabled = enabled && !s.sending;
+        let enabled = enabled && !s.sending && !s.down;
         let icon = match id {
             0 => "↗",
             1 => "✎",
             2 => "○",
             3 => "□",
             4 => "⬠",
-            5 => "①",
-            6 => "✥",
+            5 => "Pin",
+            6 => "Pan",
             12 => "↶",
             13 => "↷",
             _ => name,
@@ -459,6 +521,7 @@ pub fn toolbar(
                         }
                         let pv = app.screens.pv(slot);
                         let s = &mut pv.markup;
+                        s.moving = None;
                         if matches!(id, 12..=14) {
                             s.preview = false;
                             s.hits.clear();
@@ -507,6 +570,12 @@ pub fn toolbar(
                                     return;
                                 }
                             }
+                            18 => s.width = (s.width + 1) % 3,
+                            200..=298 if id - 200 < s.marks.len() => {
+                                s.moving = Some(id - 200);
+                                s.preview = false;
+                                s.hits.clear();
+                            }
                             100..=198 if id - 100 < s.marks.len() => {
                                 s.undo.push(s.marks.clone());
                                 s.marks.remove(id - 100);
@@ -546,6 +615,13 @@ pub fn toolbar(
         row = row.child(btn(cx, "Finish polygon", 15, true, m.points.len() >= 3))
     }
     row = row.child(btn(cx, INTENTS[s.intent], 11, true, poly.is_none()));
+    row = row.child(btn(
+        cx,
+        ["Medium", "Bold", "Fine"][s.width],
+        18,
+        false,
+        poly.is_none(),
+    ));
     for i in 0..4 {
         row = row.child(btn(cx, "●", 20 + i, s.color == i, poly.is_none()))
     }
@@ -633,6 +709,7 @@ pub fn toolbar(
                             .bg(c("panel"))
                             .children(m.label.clone()),
                     )
+                    .child(btn(cx, "Move", 200 + index, false, s.draft.is_none()))
                     .child(btn(cx, "Delete", 100 + index, false, true)),
             );
         }
@@ -657,7 +734,9 @@ pub fn toolbar(
                 .p_1()
                 .flex_wrap()
                 .child(btn(cx, "Review", 16, s.preview, !s.marks.is_empty()))
-                .child(if s.error.is_empty() {
+                .child(if let Some(i) = s.moving {
+                    format!("Drag to move {} · Esc cancels", s.marks[i].tool)
+                } else if s.error.is_empty() {
                     format!("{} marks · mm + PNG", s.marks.len())
                 } else {
                     s.error.clone()
@@ -711,6 +790,11 @@ mod tests {
         assert!(pointer(&mut pv, point(px(310.), px(150.)), 2));
         assert_eq!(pv.markup.marks[0].points, vec![[100., 80.], [102., 79.]]);
         assert_eq!(pv.markup.undo.len(), 1);
+        pv.markup.moving = Some(0);
+        assert!(pointer(&mut pv, point(px(270.), px(170.)), 0));
+        assert!(pointer(&mut pv, point(px(290.), px(210.)), 2));
+        assert_eq!(pv.markup.marks[0].points, vec![[101., 82.], [103., 81.]]);
+        assert_eq!(pv.markup.undo.last().unwrap()[0].points[0], [100., 80.]);
     }
     #[test]
     fn markup_closed_does_not_steal_clicks() {
