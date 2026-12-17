@@ -322,6 +322,42 @@ other ops, or with `create`, the call is refused) and are answered with `saved: 
 `plan_apply` checks the plan again before drawing, so a plan cannot reach the sheet with a finding unless `force` says so. The
 plan, not the sheet, is the source: a redraw after a fix starts from an empty sheet, and a hand edit made since is gone.
 
+## It describes itself
+
+An agent that could not find what `kicad_edit` takes read `strings _pcbnew.kiface` and protobuf descriptors for the
+names (thread t1797468445-40). Now the tool answers (`native/host/src/kicad/kedit/describe.rs`):
+
+- `{ops: [{describe: true}]}`, with no `path`: every op by stage (discover, project, library, schematic, board_setup,
+  layout, routing, document), each with where it runs, how it takes effect (`read`, `commit`, `immediate`, `offline`)
+  and what follows its verb. With a `path`, only the ops of that kind of document.
+- `{describe: "route"}`: one op's keys (`fields` inside the verb's object, `beside` next to the verb), each key's type,
+  its `values` where the set is closed, `required`, examples that are valid calls, notes. `{describe: "add.zone"}` one
+  item of `add`; topics `add`, `kinds` (each kind's row), `selector`, `create`, `answer`, `capabilities`, `workflow`
+  (the op or tool for each stage from an empty folder to fabrication files). A word that is no op finds one
+  (`autoroute` is `route`; `decoupling` finds `place`).
+- The registry is what the dispatcher goes by: `verb`, the list in every error and the preflight read
+  `describe::OPS` and the modules' rows (`kedit::EXTRA`: `STACKUP`, `LIBRARY`), so an op cannot run undocumented
+  (`describe_runs_in_a_call_and_a_wrong_name_is_told_the_right_one`).
+- An op object no verb names is told the nearest one (`rout`: did you mean `route`?), the op a common word stands for
+  (`update`: use `set`; `save`: kicad_edit saves itself), or that the word is an item of `add` (`zone`), with the
+  `describe` call that shows the keys. A key one or two edits from one the op has (`ripip`, `trackwidth`) is refused
+  before anything runs, with the right key; a key far from every name is left to the op.
+
+Raw IPC commands, messages and enum values are `kicad_ipc {describe: "GetBoardStackup"}` (the runtime's own
+descriptors); the running KiCad's version and capability list are `kicad_ipc_status`.
+
+## Stackup and libraries
+
+| Op | What it does |
+|---|---|
+| `{stackup: "get" \| "presets" \| {preset?, copper_layers?, thickness?, outer_copper?, inner_copper?, copper?, dielectrics?, layers?, mask?, silk?, finish?, impedance_controlled?, edge_connector?, edge_plating?}}` | Board: the physical stackup read as rows, or changed (`kedit/stackup.rs`). Through `UpdateBoardStackup` where the runtime handles it. On one that does not, a call of stackup ops alone is written to the saved board's text under the guards of any write of that file (the turn's snapshot, the document's lock, the person's unsaved edits) and KiCad reads the board again; mixed with other ops it is refused with nothing changed. |
+| `{lib_table: "list" \| "plugin_types" \| {action, kind?, scope?, name, uri?, type?, ...}}` | The project's or global `sym-lib-table` / `fp-lib-table`: list, add, update, upsert, remove, `create_lib` (`kedit/libtable.rs`). |
+| `{lib_items: {library, query?, limit?, offset?}}`, `{lib_item: {id}}` | The running KiCad's own view of a library and of one entry, plugin libraries included (`kedit/parts.rs`). |
+| `{lib_save: {id, from \| definition \| footprint_id, overwrite?}}`, `{lib_import: {library, source_path \| source_text \| source_library, names?, rename?, overwrite?, dry_run?}}` | One entry saved into a project library, or a vendor library imported into one. |
+
+None of the library ops opens a commit or saves the document; with `stackup` they are named in a later op's error as
+already applied.
+
 ## kicad_ipc, made forgiving
 
 `kicad_ipc` stays the raw way in, for what `kicad_edit` lacks. Three things no longer cost a request each

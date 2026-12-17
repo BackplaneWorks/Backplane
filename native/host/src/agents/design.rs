@@ -327,6 +327,15 @@ impl Agents {
             fn make_dir(&self, dir: &str) { let _ = std::fs::create_dir_all(kc::route(dir)); }
             fn kicad_runtime(&self) -> (String, String) { (self.rt_root.clone(), self.rt_version.clone()) }
             fn raw_commit_open(&self) -> bool { raw_commit_open(&crate::files::kicad::ipc::pro_of(self.path)) }
+            // a stackup for a KiCad that cannot write one: the saved board's own text (kedit/stackup.rs), held to what any write of the
+            // board's file is (the review's refusal and the turn's snapshot, the document's lock, the person's unsaved edits)
+            fn stackup_file<'b>(&'b self, args: Vec<Value>) -> kedit::Fut<'b> { Box::pin(async move {
+                self.ag.write_guard(self.thread, self.path).await?;
+                self.ag.doc_gate(self.thread, self.path).await?;
+                let routed = kc::route(self.path);
+                let (results, changed) = tokio::task::spawn_blocking(move || kedit::stackup::run_file(&routed, &args.iter().collect::<Vec<_>>())).await.map_err(|e| e.to_string())??;
+                Ok(json!({"results": results, "changed": changed}))
+            }) }
         }
         let path = a["path"].as_str().unwrap_or("");
         // what kicad_edit can do (kedit/describe.rs), asked on its own: no path, no lock, no KiCad; with a path, the ops of that kind of document

@@ -204,6 +204,29 @@ pub const CAPTURE: &[OpDoc] = &[
         .arg(&[k("blocks", "false: no per-block pictures"), k("boxes", "[[x, y, w, h]] in mm"), k("dpi", "number"), k("inline", "false: paths only")], false).ex(&[r#"{"render": {}}"#]),
 ];
 
+/// The board's physical stackup (`kedit/stackup.rs`).
+pub const STACKUP: &[OpDoc] = &[
+    OpDoc::new("stackup", "board_setup", On::Board, Mode::Immediate, "Read or set the board's physical stackup (Board Setup > Physical Stackup): copper count and thicknesses, each dielectric's type, thickness, material, epsilon_r and loss tangent, solder mask, finish, impedance control; or a fab's whole published build by name.", "\"get\", \"presets\", or {...} a change")
+        .arg(&[
+            en("preset", "a fab's whole build (sets the copper count too); the board's colours, finish and edge settings stay", STACKUP_PRESETS),
+            k("copper_layers", "2, 4, 6 ... 32: refused while a layer that would go still has items"),
+            k("thickness", "mm: the finished board, reached by resizing the cores"),
+            k("outer_copper", "mm or \"1oz\": F.Cu and B.Cu"), k("inner_copper", "mm or \"0.5oz\": every inner copper layer"), k("copper", "[mm or oz, ...] every copper layer, top to bottom"),
+            k("dielectrics", "[{type: core | prepreg, thickness, material, epsilon_r, loss_tangent, locked?, color?, sublayers?}, ...] every dielectric, top to bottom (one fewer than copper layers)"),
+            k("layers", "{name: {...}} single layers by name: \"dielectric 1\", \"F.Cu\", \"In1.Cu\", \"F.Mask\", \"F.SilkS\", with the keys of their kind"),
+            k("mask", "{thickness, material, epsilon_r, loss_tangent, color}: both solder masks"), k("silk", "{material, color}: both silkscreens"),
+            en("finish", "", STACKUP_FINISHES), k("impedance_controlled", "bool"), en("edge_connector", "", &["none", "yes", "bevelled"]), k("edge_plating", "bool"),
+        ], true)
+        .ex(&[r#"{"stackup": "get"}"#, r#"{"stackup": "presets"}"#, r#"{"stackup": {"preset": "JLC04161H-7628", "finish": "ENIG", "impedance_controlled": true}}"#, r#"{"stackup": {"layers": {"dielectric 1": {"type": "prepreg", "thickness": 0.0994, "material": "3313", "epsilon_r": 4.1}}}}"#])
+        .notes(&[
+            "Answers {stackup: {copper_layers, thickness, finish, ..., layers: [rows top to bottom]}, changed: [\"dielectric 1.thickness: 0.48 -> 0.2104\", ...]}.",
+            "Written through KiCad (UpdateBoardStackup) where the runtime handles it. On one that does not, send the stackup ops in a call of their own: Backplane then writes the saved board and KiCad reads it again; mixed with other ops the call is refused, nothing changed.",
+            "A preset is the fab's published nominal build: before ordering controlled impedance compare it with the fab's current table. Track widths for an impedance follow from it: set the net classes after.",
+        ]),
+];
+pub const STACKUP_PRESETS: &[&str] = &["JLC04161H-7628", "JLC04161H-3313", "JLC04161H-2116", "JLC06161H-3313", "JLC02161H", "generic-4-1.6"];
+pub const STACKUP_FINISHES: &[&str] = &["None", "ENIG", "ENEPIG", "HAL SnPb", "HAL lead-free", "Hard gold", "Immersion tin", "Immersion nickel", "Immersion silver", "Immersion gold", "HT_OSP", "OSP", "User defined"];
+
 /// The libraries' ops (`kedit/libtable.rs`, `kedit/parts.rs`): none touches the document's commit or its save.
 pub const LIBRARY: &[OpDoc] = &[
     OpDoc::new("lib_table", "library", On::Both, Mode::Immediate, "The project's or the global sym-lib-table / fp-lib-table: list, add, update, remove an entry, or make a new empty library and enter it. Never write these files by hand.", "\"list\", \"plugin_types\", or {action, ...}")

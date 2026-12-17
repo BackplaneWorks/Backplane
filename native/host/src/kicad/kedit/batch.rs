@@ -747,6 +747,7 @@ pub fn validate_ops(ops: &[Value], board: bool, path: &str) -> Result<(), String
         let res: Result<(), String> = match v {
             "describe" => describe::describe(&op["describe"], Some(board), None, EXTRA).map(|_| ()),
             "lib_table" => libtable::validate(&op["lib_table"], board),
+            "stackup" => stackup::validate(&op["stackup"], board),
             "lib_items" | "lib_item" | "lib_save" | "lib_import" => parts::validate(v, &op[v], board),
             "find" => {
                 let sel = match attrs::pad_selector(&op["find"], board) {
@@ -1172,6 +1173,7 @@ pub fn is_nontransactional_verb(v: &str) -> bool {
             | "refill"
             | "reload_library"
             | "lib_table"
+            | "stackup"
             | "lib_save"
             | "lib_import"
             | "import_netlist"
