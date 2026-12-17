@@ -28,7 +28,7 @@ try {
       ).bytes(),
     );
     await page.evaluate(
-      async ({ bytes, scripts }) => {
+      async ({ bytes, scripts, kind }) => {
         const [plot, cbor] = await Promise.all(
           scripts.map(
             (src) =>
@@ -49,8 +49,9 @@ try {
           },
         });
         v.setFrame(frame);
+        v.setTheme(kind === "sch");
       },
-      { bytes, scripts },
+      { bytes, scripts, kind },
     );
     const click = (name) =>
       page.getByRole("button", { name, exact: true }).click({ timeout: 2500 });

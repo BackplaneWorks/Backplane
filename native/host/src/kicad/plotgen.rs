@@ -593,11 +593,11 @@ fn info_all(t: &str) -> Vec<(u32, usize, &str)> {
     }
     by_sig.into_iter().flat_map(|(sig, text)| text.split('\0').enumerate().map(move |(i, p)| (sig, i, p))).collect()
 }
-fn field<'a>(info: &'a str, k: &str) -> Option<&'a str> { info.split(';').skip(1).find_map(|f| f.strip_prefix(k).and_then(|r| r.strip_prefix('='))) }
+pub(super) fn field<'a>(info: &'a str, k: &str) -> Option<&'a str> { info.split(';').skip(1).find_map(|f| f.strip_prefix(k).and_then(|r| r.strip_prefix('='))) }
 /// A reference without a schematic unit's letters ("U1A" is unit A of U1, as the board names it); "R12" and "TP" stay.
 pub fn ref_base(r: &str) -> &str { let t = r.trim_end_matches(|c: char| c.is_ascii_uppercase()); if t.len() < r.len() && t.ends_with(|c: char| c.is_ascii_digit()) { t } else { r } }
 /// A pin or pad's (part, number): a schematic pin ("pin 3;...;symbol=U1A") by its part's board reference, a board pad ("pad 3;...;ref=U1").
-fn pin_of(info: &str) -> Option<(String, String)> {
+pub(super) fn pin_of(info: &str) -> Option<(String, String)> {
     let head = info.split(';').next().unwrap_or("");
     if let Some(n) = head.strip_prefix("pin ") { return field(info, "symbol").map(|r| (ref_base(r).to_string(), n.to_string())) }
     head.strip_prefix("pad ").and_then(|n| field(info, "ref").map(|r| (r.to_string(), n.to_string())))

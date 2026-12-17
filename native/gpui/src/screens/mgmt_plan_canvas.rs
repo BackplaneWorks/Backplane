@@ -1274,7 +1274,7 @@ fn region_alphas(state: &str, selected: bool, hovered: bool) -> (u32, u32, bool)
     (fill_a, edge_a, bad)
 }
 
-fn paint_shaped_text(
+pub(super) fn paint_shaped_text(
     window: &mut Window,
     cx: &mut App,
     text: &str,

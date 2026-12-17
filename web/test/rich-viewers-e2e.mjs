@@ -309,6 +309,99 @@ try {
           await shot(page, '13-board-still-right');
           step('board viewer unchanged on the right');
 
+          // Exercise pairing, hit preview and both attachments on the same live hub.
+          await page.setViewportSize({ width: 1500, height: 940 });
+          for (const kind of ['board', 'schematic']) {
+            if (kind === 'schematic') await tid('rail-schematic').click();
+            const canvas = tid('viewer-pane').locator('canvas:visible').first();
+            await canvas.waitFor({ timeout: 15000 });
+            await page.waitForTimeout(1200);
+            const click = (name) => tid('viewer-pane').getByRole('button', { name, exact: true }).click();
+            await click('✎ Mark up');
+            const at = async (x, y) => {
+              const b = await canvas.boundingBox();
+              await page.mouse.move(b.x + x * b.width, b.y + y * b.height, { steps: 10 });
+            };
+            const draw = async (tool, ...points) => {
+              await click(tool);
+              for (const [i, p] of points.entries()) {
+                await at(...p);
+                if (!i) await page.mouse.down();
+              }
+              await page.mouse.up();
+            };
+            if (kind === 'board') {
+              await draw('Arrow', [0.83, 0.81], [0.69, 0.45]);
+              await draw('Pin', [0.36, 0.32]);
+              await page.getByLabel('Intent', { exact: true }).selectOption('Placement');
+              await click('Polygon');
+              for (const p of [
+                [0.23, 0.56],
+                [0.39, 0.51],
+                [0.48, 0.66],
+                [0.36, 0.79],
+                [0.22, 0.76],
+              ]) {
+                await at(...p);
+                await page.mouse.down();
+                await page.mouse.up();
+              }
+              await click('Finish polygon');
+              await page.getByLabel('Markup note').fill('Check U1 clearance. Place C2 in the mint region.');
+            } else {
+              await draw('Arrow', [0.38, 0.26], [0.57, 0.37]);
+              await draw('Pin', [0.53, 0.41]);
+              await page.getByLabel('Intent', { exact: true }).selectOption('Keepout');
+              await draw('Ellipse', [0.47, 0.48], [0.62, 0.66]);
+              await page.getByLabel('Markup note').fill('Verify the bias network on U1.');
+            }
+            await shot(page, 'app-' + kind);
+            await click('3 marks · mm + PNG');
+            await page.waitForFunction(
+              () =>
+                document.querySelectorAll('.bp-hit').length === 3 &&
+                Array.from(document.querySelectorAll('.bp-hit')).every((e) => !e.textContent.includes('Finding')),
+            );
+            await page.getByLabel('Label 1', { exact: true }).fill(kind === 'board' ? 'U1 clearance' : 'Bias');
+            await page.getByLabel('Label 2', { exact: true }).fill(kind === 'board' ? 'Ground' : 'U1A');
+            await page.getByLabel('Label 3', { exact: true }).fill(kind === 'board' ? 'Place C2' : 'Keep clear');
+            await shot(page, 'app-' + kind + '-review');
+            await click('3 marks · mm + PNG');
+            await page.waitForTimeout(250);
+            await shot(page, 'app-' + kind + '-labels');
+            await click('Send to thread');
+            await page.getByRole('button', { name: '✎ Mark up' }).waitFor({ timeout: 9000 });
+            await page.waitForTimeout(900);
+            const messages = (await fs.readFile(path.join(home, 'events.jsonl'), 'utf8'))
+              .split('\n')
+              .filter((x) => x.includes('MessagePosted') && x.includes('KiCad markup'));
+            assert.equal(messages.length, kind === 'board' ? 1 : 2);
+            const msg = JSON.parse(messages.at(-1));
+            const files = Array.from(msg.text.matchAll(/\[attachment: (.+?)\]/g), (m) => m[1]);
+            assert.equal(files.length, 2);
+            await fs.copyFile(
+              files.find((x) => x.endsWith('.png')),
+              output + '/app-' + kind + '-export.png',
+            );
+            await fs.copyFile(
+              files.find((x) => x.endsWith('.json')),
+              output + '/app-' + kind + '-payload.json',
+            );
+            const payload = JSON.parse(
+              await fs.readFile(
+                files.find((x) => x.endsWith('.json')),
+                'utf8',
+              ),
+            );
+            assert.equal(payload.units, 'mm');
+            assert.equal(payload.marks.length, 3);
+            assert.ok(payload.marks.every((m) => m.hits.length > 0));
+            assert.equal(payload.marks[1].number, 1);
+            assert.equal(payload.marks[0].label, kind === 'board' ? 'U1 clearance' : 'Bias');
+            await shot(page, 'app-' + kind + '-sent');
+            await fs.writeFile(output + '/app-' + kind + '-payload.txt', msg.text);
+            step(kind + ' delivered');
+          }
           assert.deepEqual(errors, [], 'page errors: ' + errors.join(' | '));
           } catch (e) { await shot(page, '99-failure').catch(() => {}); console.log(JSON.stringify({ errors })); throw e; }
         });

@@ -1247,7 +1247,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
         let Some(v) = view else { return };
         let measure = this.update(cx, |app, _| { let pv = app.screens.pv(slot); if crate::art::rects_on() { pv.presented += 1; } pv.measure });
         let t0 = measure.then(std::time::Instant::now); let mut sp = [0f32; 3];
-        let (lit, probe) = this.update(cx, |app, _| { let pv = app.screens.pv(slot); (pv.picked.clone(), pv.lit.clone()) });
+        let (lit, probe) = this.update(cx, |app, _| { let pv = app.screens.pv(slot); if pv.markup.open {(None,vec![])}else{(pv.picked.clone(), pv.lit.clone())} });
         // the paths kept from an earlier paint are drawn again, moved by what the camera moved since (a drag tessellates nothing here);
         // none that fit (the first paint, a zoom, another plot or size): the canvas alone is tessellated now, as little as shows it, and
         // the plot around it off this thread, for the paints that follow
@@ -1306,7 +1306,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
             // the routing plan's bands and regions over the board, read-only (the hub's mgmt.plan data; steering is in KiCad), only while the Plan panel is
             // open: drawn always, a proposed plan's grey corridors covered the board with nothing saying what they were or how to hide them (Nov 16)
             if fkey.starts_with("0|") || fkey.starts_with("5|") { let draw = this.update(cx, |app, _| if plan_shown(&app.screens.mgmt.peek()) { app.screens.mgmt.data("plan")["draw"].clone() } else { serde_json::Value::Null }); if !draw.is_null() { paint_plan(window, &draw, &v, b.origin, w, h); } }
-            this.update(cx,|app,_| app.screens.pv(slot).markup.paint(window,v,b));
+            this.update(cx,|app,cx| app.screens.pv(slot).markup.paint(window,v,b,cx));
         });
         if let Some(t0) = t0 {
             let ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -1319,6 +1319,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
     div().id(SharedString::from(format!("plot-{slot}"))).flex_1().min_h_0().bg(if net_color { rgb(0x000000) } else { bg }).child(el)
         .when_some(focus, |d, f| d.track_focus(&f).key_context("Viewer Plot").on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
             // keys on the plot: arrows move the view, + and - zoom at the centre, 0 or Home fits again, N toggles Net-Color / PDN on Boards, Escape puts the tapped piece away
+            if this.screens.pv(slot).markup.shortcut(e) {cx.stop_propagation();cx.notify();return}
             let km = crate::mousecfg::mods(&e.keystroke.modifiers);
             if e.keystroke.key.as_str() == "n" && !km.ctrl && !km.alt && !e.keystroke.modifiers.platform && crate::viewers::layers::supports_net_color(&key_kbd, gerbers) {
                 let _ = this.tx.try_send(Command::Action("view-net-color".into(), String::new()));
