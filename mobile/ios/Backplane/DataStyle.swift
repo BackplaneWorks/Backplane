@@ -65,7 +65,11 @@ private struct DBar: ViewModifier {
             .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 if DataClient.shared.streamer {
-                    ToolbarItem(placement: .topBarTrailing) { StreamerBadge() }.dflat()
+                    ToolbarItem(placement: .topBarTrailing) {
+                        let font = UIFontMetrics.default.scaledFont(for: .systemFont(ofSize: 16, weight: .semibold))
+                        let width = (streamed(title) as NSString).size(withAttributes: [.font: font]).width
+                        StreamerBadge(compact: width > 100)
+                    }.dflat()
                 }
                 if back {
                     ToolbarItem(placement: .topBarLeading) {

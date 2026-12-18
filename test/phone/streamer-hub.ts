@@ -60,7 +60,7 @@ Bun.serve({
   websocket:{
     open(ws) {
       clients.add(ws);
-      ws.send(JSON.stringify({t:'hello',proto:'data/1',features:['streamer','accounts','machines'],hub:'lab',name:'lab',version:'fixture',epoch:'fixture',now,streamer}));
+      ws.send(JSON.stringify({t:'hello',proto:'data/1',features:['streamer','accounts','machines','search'],home:{kind:'local',id:'lab',name:'lab',online:true},hub:'lab',name:'lab',version:'fixture',epoch:'fixture',now,streamer}));
     },
     close(ws) { clients.delete(ws) },
     message(ws, data) {

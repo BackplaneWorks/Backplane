@@ -443,28 +443,30 @@ struct DataThreadsView: View {
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Menu {
-                    ForEach(client.links.dropFirst().compactMap { Pairing.key($0) }, id: \.self) { k in
-                        Button(streamed(k)) { client.useHub(k) }.accessibilityIdentifier("data.hub.use.\(k)")
-                    }
-                    if client.has("terms") { Button(Tr.t("Terminals")) { path.append(DTermsRoute(project: "")) }.accessibilityIdentifier("data.hub.terms") }
-                    if sectioned {
-                        Menu(Tr.t("Tabs")) {
-                            Button(streamed(crewTabTitle)) { Task { await client.sidebarAct("tabs-order", "crew,focus,projects") } }
-                            Button(streamed(focusTabTitle)) { Task { await client.sidebarAct("tabs-order", "focus,projects,crew") } }
-                            Button(streamed(projectsTabTitle)) { Task { await client.sidebarAct("tabs-order", "projects,focus,crew") } }
+                HStack(spacing: 4) {
+                    Menu {
+                        ForEach(client.links.dropFirst().compactMap { Pairing.key($0) }, id: \.self) { k in
+                            Button(streamed(k)) { client.useHub(k) }.accessibilityIdentifier("data.hub.use.\(k)")
                         }
-                    }
-                    Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }.accessibilityIdentifier("data.hub.add")
-                } label: {
-                    HStack(spacing: 6) {
-                        BrandMark(size: 20, conn: client.conn == .online)
-                        Text(client.hubDisplayName).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
-                        Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(BackplaneDesign.dim)
-                    }.frame(maxWidth: 120, alignment: .leading) // keep compact so trailing buttons (and the crew pill) never overflow into iOS 26's "…" menu
-                }.accessibilityIdentifier("data.hub")
+                        if client.has("terms") { Button(Tr.t("Terminals")) { path.append(DTermsRoute(project: "")) }.accessibilityIdentifier("data.hub.terms") }
+                        if sectioned {
+                            Menu(Tr.t("Tabs")) {
+                                Button(streamed(crewTabTitle)) { Task { await client.sidebarAct("tabs-order", "crew,focus,projects") } }
+                                Button(streamed(focusTabTitle)) { Task { await client.sidebarAct("tabs-order", "focus,projects,crew") } }
+                                Button(streamed(projectsTabTitle)) { Task { await client.sidebarAct("tabs-order", "projects,focus,crew") } }
+                            }
+                        }
+                        Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }.accessibilityIdentifier("data.hub.add")
+                    } label: {
+                        HStack(spacing: 6) {
+                            BrandMark(size: 20, conn: client.conn == .online)
+                            Text(client.hubDisplayName).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+                            Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(BackplaneDesign.dim)
+                        }.frame(maxWidth: client.streamer ? 96 : 120, alignment: .leading)
+                    }.accessibilityIdentifier("data.hub")
+                    if client.streamer { StreamerBadge(compact: true) }
+                }
             }.dflat()
-            if client.streamer { ToolbarItem(placement: .principal) { StreamerBadge(compact: true) }.dflat() }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 sidebarConnStatus
                 // the crew in the bar, from every tab: Bub one press away, and the switcher beside it (one view, so it never pushes the others into "…")

@@ -14,6 +14,8 @@ if [[ $platform == ios ]]; then
     xcrun simctl boot "$sim"
     xcrun simctl bootstatus "$sim" -b >/dev/null
     xcrun simctl install "$sim" "$app"
+    # Let first-boot banners clear before taking navigation bar evidence.
+    sleep 25
     export SIMCTL_CHILD_BACKPLANE_LINK=$fixture
     open_view() {
         case "$1" in
