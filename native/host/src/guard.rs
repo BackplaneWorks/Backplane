@@ -491,6 +491,10 @@ mod tests {
         assert!(request_stop_at(&home, Duration::from_secs(2)).await);
         assert!(responder.join().unwrap(), "responder should have received local stop request");
         drop(lock);
+        // The lock belongs to the open file, and a child another test forked holds a copy of it
+        // until it execs (close-on-exec closes it only then): give that a moment.
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while guard_lock_held(&g) && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
         assert!(!guard_lock_held(&g));
     }
 }
