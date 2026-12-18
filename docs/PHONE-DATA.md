@@ -593,7 +593,9 @@ Play builds supply the Android Firebase app values as Gradle properties
 `bp.google_app_id`, `bp.google_api_key`, `bp.gcm_defaultSenderId` and
 `bp.project_id`. The package must match that Firebase Android app. The hub uses
 FCM HTTP v1. Enable that API and grant the service account permission to send.
-Keep the account's RSA signing key in the hub home's private `secrets/fcm.pem`
+Store the service account JSON including its PKCS#8 `private_key` in the hub
+home's private `secrets/fcm.json`. The hub caches OAuth credentials for up to
+45 minutes and invalidates the cache on 401. Alternatively, keep the RSA key in the hub home's private `secrets/fcm.pem`
 and its `client_email` and `project_id` in `secrets/fcm.json` (owner-only).
 A credential manager can instead supply a rotating `access_token` and
 `project_id` in that file. Neither file belongs in the project.
@@ -606,6 +608,14 @@ each paired hub for `push.state {pending:true}` and reconciles the active keys
 and up to 40 pending notifications. WorkManager owns the wake lock. The nominal
 interval is 15 minutes and Android can delay it in Doze. Force-stopping the app
 in Settings suspends delivery until the next launch.
+
+On a Firebase-free installation with exactly one UnifiedPush distributor,
+the app registers for a wake signal. Set `BACKPLANE_UNIFIEDPUSH_HOSTS` on the
+hub to the comma-separated trusted HTTPS authorities (including any non-default
+port) for that distributor. Use a server that accepts POST without VAPID.
+Only the literal wake signal goes through the distributor. The expedited
+worker retrieves pending alerts from the paired hub. With no distributor or
+a failed registration, periodic recovery remains enabled.
 
 ### iOS
 

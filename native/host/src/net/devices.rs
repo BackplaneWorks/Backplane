@@ -12,11 +12,30 @@ use std::sync::Arc;
 fn ch(c: char) -> bool { c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-') }
 /// Device.safe: not empty, at most 512 characters, only those.
 pub fn safe(s: &str) -> bool { !s.is_empty() && s.chars().count() <= 512 && s.chars().all(ch) }
+// Endpoint URLs are bearer capabilities. Permit only an operator-configured
+// authority and an opaque HTTPS path. No credentials, fragments or curl options.
+pub fn safe_endpoint(token: &str) -> bool {
+    endpoint_allowed(token, &std::env::var("BACKPLANE_UNIFIEDPUSH_HOSTS").unwrap_or_default())
+}
+fn endpoint_allowed(token: &str, hosts: &str) -> bool {
+    let Some((authority,path)) = token.strip_prefix("https://").and_then(|s| s.split_once('/')) else { return false };
+    token.len() <= 2048 && !authority.is_empty() && authority.chars().all(|c| ch(c) && c != '_')
+        && hosts.split(',').any(|h| h.trim().eq_ignore_ascii_case(authority))
+        && !path.is_empty() && !path.starts_with('?')
+        && path.chars().all(|c| ch(c) || "/%?&=+~".contains(c))
+}
+#[test]
+fn distributor_allowlist() {
+    assert!(endpoint_allowed("https://push.example.com/topic/1?k=2", "push.example.com"));
+    for value in ["http://push.example.com/topic","https://push.example.com@localhost/x","https://push.example.com/x\ny","https://localhost/t"] {
+        assert!(!endpoint_allowed(value, "push.example.com"));
+    }
+}
 fn one_of(names: &[&str], s: &str) -> bool { names.contains(&s) }
 fn get<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or(d) }
 /// Device.ok: a safe token and bundle, a known platform and kind, and a known APNs environment (production by default).
 pub fn ok(p: &Value) -> bool {
-    safe(get(p, "token", "")) && safe(get(p, "bundle", "")) && one_of(&["ios", "android"], get(p, "platform", ""))
+    (safe(get(p, "token", "")) || (p["platform"] == "android" && p["kind"] == "alert" && safe_endpoint(get(p,"token","")))) && safe(get(p, "bundle", "")) && one_of(&["ios", "android"], get(p, "platform", ""))
         && one_of(&["alert", "activity", "start"], get(p, "kind", "")) && one_of(&["sandbox", "production"], get(p, "env", "production"))
 }
 /// Device.register's event: None for "bad device". Preserves optional display `name` (or `deviceName`) when non-empty.
@@ -39,7 +58,7 @@ pub fn registered(p: &Value, now: u64) -> Option<Value> {
 pub fn dropped(p: &Value, now: u64) -> Value { json!({"$":"DeviceDropped","token":get(p,"token",""),"at":now}) }
 
 /// device.prefs' event: this phone's mute, by its token.
-pub fn prefs(p: &Value, now: u64) -> Option<Value> { safe(get(p, "token", "")).then(|| json!({"$":"DevicePrefs","token":get(p,"token",""),"mute":p["mute"] == true,"at":now})) }
+pub fn prefs(p: &Value, now: u64) -> Option<Value> { (safe(get(p, "token", "")) || safe_endpoint(get(p,"token",""))).then(|| json!({"$":"DevicePrefs","token":get(p,"token",""),"mute":p["mute"] == true,"at":now})) }
 
 pub struct Devices;
 impl RpcHandler for Devices {
