@@ -571,7 +571,10 @@ fn ask_entry(e: &Value, answered: Option<&str>) -> Value {
     let q = if pick { format!("{detail}\n{}\n{}", s(e, "options").lines().filter(|l| !l.trim().is_empty()).map(|l| format!("\u{2022} {}", l.trim())).collect::<Vec<_>>().join("\n"), crate::settings::order::PICK_PHONE_HINT) }
         else if kind == "approval" && tool == "order_quote" { format!("Send these files for a quote?\n{detail}") }
         else if kind == "approval" { if detail.is_empty() { tool.to_string() } else { format!("{tool}: {detail}") } } else { detail.to_string() };
-    let head = if kind == "plan" {
+    let oauth_server = tool.strip_prefix("mcp_oauth:");
+    let head = if oauth_server.is_some() {
+        json!("Sign in required")
+    } else if kind == "plan" {
         json!("Proposed plan")
     } else if let Some(ref sp) = spec {
         if sp.header.is_empty() { json!("The agent asks") } else { json!(format!("The agent asks · {}", sp.header)) }
@@ -580,9 +583,23 @@ fn ask_entry(e: &Value, answered: Option<&str>) -> Value {
     } else {
         Value::Null
     };
-    let mut ask = json!({"id":s(e,"id"),"kind":kind,"head":head,"state":if answered.is_some() {"answered"} else {"open"},"question":q,"options":if pick { json!([]) } else { ask_options(kind, tool, s(e, "options")) }});
-    if kind == "plan" { ask["revise"] = json!(true); }
-    if let Some(sp) = spec {
+    let mut opts = if pick { json!([]) } else { ask_options(kind, tool, s(e, "options")) };
+    if oauth_server.is_some() {
+        if let Some(arr) = opts.as_array_mut() {
+            if let Some(first) = arr.first_mut().and_then(Value::as_object_mut) {
+                first.insert("primary".into(), json!(true));
+                first.insert("authAction".into(), json!("mcp-oauth-start"));
+            }
+        }
+    }
+    let mut ask = json!({"id":s(e,"id"),"kind":kind,"head":head,"state":if answered.is_some() {"answered"} else {"open"},"question":q,"options":opts});
+    if let Some(sid) = oauth_server {
+        ask["authAction"] = json!("mcp-oauth-start");
+        ask["authServer"] = json!(sid);
+        ask["allowOther"] = json!(false);
+    } else if kind == "plan" {
+        ask["revise"] = json!(true);
+    } else if let Some(sp) = spec {
         if sp.multi { ask["multi"] = json!(true); }
         ask["allowOther"] = json!(sp.other);
     } else if kind == "input" && !pick {

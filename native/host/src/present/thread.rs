@@ -967,14 +967,21 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
                 continue;
             }
         }
-        let head = match kind.as_str() {
-            "plan" => "Proposed plan".to_string(), "input" => "The agent asks".to_string(),
-            _ => match tool.as_str() {
-                "gmail_send" => if detail.starts_with("Draft:") { "Send this draft?".into() } else { "Send this email?".into() },
-                "calendar_create" => "Create this event?".into(), "calendar_update" => "Change this event?".into(), "calendar_delete" => "Delete this event?".into(),
-                "order_quote" => "Send these files for a quote?".into(), t => format!("Allow {t}?") } };
+        let is_mcp_oauth = tool.starts_with("mcp_oauth:");
+        let head = if is_mcp_oauth {
+            "Sign in required".to_string()
+        } else {
+            match kind.as_str() {
+                "plan" => "Proposed plan".to_string(), "input" => "The agent asks".to_string(),
+                _ => match tool.as_str() {
+                    "gmail_send" => if detail.starts_with("Draft:") { "Send this draft?".into() } else { "Send this email?".into() },
+                    "calendar_create" => "Create this event?".into(), "calendar_update" => "Change this event?".into(), "calendar_delete" => "Delete this event?".into(),
+                    "order_quote" => "Send these files for a quote?".into(), t => format!("Allow {t}?") } }
+        };
         let bkind = if kind == "approval" && matches!(tool.as_str(), "order_quote" | "gmail_send") { "send" } else { kind.as_str() };
-        let buttons: Vec<Value> = if tool == "settings_proposal" { vec![btn("Approve", format!("{id}|accept"), true), btn("Reject", format!("{id}|decline"), false)] } else {
+        let buttons: Vec<Value> = if tool == "settings_proposal" { vec![btn("Approve", format!("{id}|accept"), true), btn("Reject", format!("{id}|decline"), false)] } else if is_mcp_oauth {
+            options.split('\n').map(str::trim).filter(|l| !l.is_empty()).enumerate().map(|(idx, l)| btn(l, format!("{id}|{l}"), idx == 0)).collect()
+        } else {
             match bkind {
                 "plan" => vec![btn("Implement", format!("{id}|implement"), true), btn("Dismiss", format!("{id}|dismiss"), false)],
                 "input" => { let mut v: Vec<Value> = options.split('\n').map(str::trim).filter(|l| !l.is_empty()).map(|l| btn(l, format!("{id}|{l}"), false)).collect();

@@ -323,7 +323,22 @@ struct SseState {
     pending: HashMap<String, (String, String, Value)>,
 }
 
-/// Bridge stdio JSON-RPC lines to a legacy HTTP+SSE MCP endpoint.
+fn recover_oauth_auth(hub_url: &str, id: &str, www: &str) -> Option<String> {
+    if hub_url.is_empty() {
+        return None;
+    }
+    match ask(hub_url, "backplane/mcp_auth_refresh", json!({"id": id})) {
+        Ok(r) if r["refreshed"] == true => r["authorization"].as_str().map(str::to_string),
+        Ok(r) if r["auth_required"] == true => {
+            ask(hub_url, "backplane/mcp_auth_prompt", json!({"id": id, "www_authenticate": www}))
+                .ok()
+                .and_then(|r2| r2["authorization"].as_str().map(str::to_string))
+        }
+        _ => None,
+    }
+}
+
+/// Bridge stdio JSON-RPC lines to a legacy HTTP+SSE MCP endpoint (with OAuth 401 refresh/prompt/retry).
 pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
     reader: R,
     out: W,
@@ -333,27 +348,73 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
     headers: &[(String, String)],
     off: &[String],
 ) -> i32 {
+    let shared_headers = Arc::new(Mutex::new(headers.to_vec()));
     let extra: Vec<(&str, &str)> = if has_header(headers, "Accept") { vec![] } else { vec![("Accept", "text/event-stream")] };
-    let cfg_body = curl_cfg_text(remote_url, headers, &extra);
-    let mut child = match crate::proc::std_cmd(crate::proc::Kind::Net, "curl")
-        .args(["-sSN", "--proto", "=https,http", "-K", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
+    // Preflight SSE open: if the server returns 401 Unauthorized immediately on GET, recover OAuth token before holding stream open
+    let open_sse = |hdrs: &[(String, String)]| -> Result<std::process::Child, String> {
+        let cfg_body = curl_cfg_text(remote_url, hdrs, &extra);
+        let mut child = crate::proc::std_cmd(crate::proc::Kind::Net, "curl")
+            .args(["-sSN", "-i", "--proto", "=https,http", "-K", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("could not run curl: {e}"))?;
+        if let Some(mut cin) = child.stdin.take() {
+            let _ = cin.write_all(cfg_body.as_bytes());
+        }
+        Ok(child)
+    };
+    let mut child = match open_sse(&shared_headers.lock().unwrap()) {
         Ok(c) => c,
-        Err(e) => {
-            let msg = format!("could not run curl: {e}");
+        Err(msg) => {
             eprintln!("{msg}");
             tell(hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""}));
             return 127;
         }
     };
-    if let Some(mut cin) = child.stdin.take() {
-        let _ = cin.write_all(cfg_body.as_bytes());
+    let mut cout_reader = BufReader::new(child.stdout.take().unwrap());
+    let mut status_code: u16 = 0;
+    let mut www_auth = String::new();
+    let mut header_line = String::new();
+    while cout_reader.read_line(&mut header_line).ok().filter(|&n| n > 0).is_some() {
+        let trimmed = header_line.trim_end_matches(&['\r', '\n'][..]);
+        if trimmed.is_empty() {
+            if status_code >= 200 || status_code == 0 { break; }
+            status_code = 0;
+            header_line.clear();
+            continue;
+        }
+        if status_code == 0 && trimmed.starts_with("HTTP/") {
+            status_code = trimmed.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+        } else if let Some((k, v)) = trimmed.split_once(':') {
+            if k.eq_ignore_ascii_case("www-authenticate") {
+                www_auth = v.trim().to_string();
+            }
+        }
+        header_line.clear();
     }
-    let cout = child.stdout.take().unwrap();
+    if status_code == 401 {
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(auth_val) = recover_oauth_auth(hub_url, id, &www_auth) {
+            let updated = {
+                let mut h = shared_headers.lock().unwrap();
+                set_auth_header(&mut h, &auth_val);
+                h.clone()
+            };
+            if let Ok(mut retry_child) = open_sse(&updated) {
+                let mut r2 = BufReader::new(retry_child.stdout.take().unwrap());
+                let mut hl = String::new();
+                while r2.read_line(&mut hl).ok().filter(|&n| n > 0).is_some() {
+                    if hl.trim_end_matches(&['\r', '\n'][..]).is_empty() { break; }
+                    hl.clear();
+                }
+                child = retry_child;
+                cout_reader = r2;
+            }
+        }
+    }
     let cerr = child.stderr.take().unwrap();
     let tail: Arc<Mutex<VecDeque<String>>> = Default::default();
     {
@@ -385,7 +446,7 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
         std::thread::spawn(move || {
             let mut ev = String::new();
             let mut data = String::new();
-            let mut lines = BufReader::new(cout).lines();
+            let mut lines = cout_reader.lines();
             let mut handle_event = |e: &str, d: &str| {
                 if e == "endpoint" {
                     let ep = resolve_sse_endpoint(&remote_url, d.trim());
@@ -499,7 +560,7 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
         let state = state.clone();
         let hub_url = hub_url.to_string();
         let id = id.to_string();
-        let headers = headers.to_vec();
+        let shared_headers = shared_headers.clone();
         let off = off.to_vec();
         hs.push(std::thread::spawn(move || {
             let take_pending = || -> bool {
@@ -513,8 +574,20 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
                     None => true,
                 }
             };
-            match http_post(&ep, &headers, "", "", &line) {
-                Ok((code, _, msgs)) if (200..300).contains(&code) => {
+            let cur_headers = shared_headers.lock().unwrap().clone();
+            let mut post_res = http_post_with_www(&ep, &cur_headers, "", "", &line);
+            if let Ok((401, _, ref www, _)) = post_res {
+                if let Some(auth_val) = recover_oauth_auth(&hub_url, &id, www.as_deref().unwrap_or("")) {
+                    let updated = {
+                        let mut h = shared_headers.lock().unwrap();
+                        set_auth_header(&mut h, &auth_val);
+                        h.clone()
+                    };
+                    post_res = http_post_with_www(&ep, &updated, "", "", &line);
+                }
+            }
+            match post_res {
+                Ok((code, _, _, msgs)) if (200..300).contains(&code) => {
                     if !msgs.is_empty() && take_pending() {
                         for m in msgs {
                             let text = if method == "tools/list" && m.get("result").is_some() {
@@ -529,7 +602,7 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
                         }
                     }
                 }
-                Ok((code, _, msgs)) => {
+                Ok((code, _, _, msgs)) => {
                     if take_pending() {
                         if !msgs.is_empty() {
                             for m in msgs { write_out(&out, &m.to_string()); }

@@ -199,8 +199,9 @@ impl Mcpx {
         }
         let asks = self.auth_asks.lock().unwrap().remove(server_id).unwrap_or_default();
         let now = now_s();
-        for (ask_id, _thread, title) in asks {
+        for (ask_id, thread, title) in asks {
             let _ = self.hub.commit(&json!({"$":"AskClosed","id":ask_id,"answer":format!("Signed in to {title}"),"at":now})).await;
+            let _ = self.hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("mcp-auth-ok:{ask_id}"),"tone":"info","kind":"mcp-oauth","summary":format!("Signed in to {title}"),"at":now})).await;
         }
     }
 

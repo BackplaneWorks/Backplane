@@ -916,26 +916,26 @@ function mountApp(): void {
     onAckAllPush: (threadId) => { void hub.rpc("push.ack_all", { thread: threadId }).catch(() => {}); },
     onOpenAccounts: () => { openAccounts(); },
     onAnswerAsk: (askId, answer) => {
-      if (askId.startsWith("mcp-auth-") && answer.trim().toLowerCase() !== "cancel") {
-        const rest = askId.slice("mcp-auth-".length);
-        const lastDash = rest.lastIndexOf("-");
-        const serverId = lastDash > 0 ? rest.slice(0, lastDash) : rest;
-        void hub.rpc<{ open_url?: string }>("mcp.page.act", {
-          action: "mcp-oauth-start",
-          value: serverId,
-          callback_mode: "hub",
-          origin: window.location.origin,
-          ui: {},
-          fields: {},
-        }).then((reply) => {
-          if (reply?.open_url && /^https?:\/\//i.test(reply.open_url)) {
-            window.open(reply.open_url, "_blank", "noopener,noreferrer");
-          }
-        }).catch((e) => {
-          const msg = e instanceof Error ? e.message : "Could not start sign-in";
-          composer.showError(msg);
-        });
-        return;
+      if (answer.startsWith("__oauth__:")) {
+        const [, authAction, serverId] = answer.split(":");
+        if (authAction && serverId) {
+          void hub.rpc<{ open_url?: string }>("mcp.page.act", {
+            action: authAction,
+            value: serverId,
+            callback_mode: "hub",
+            origin: window.location.origin,
+            ui: {},
+            fields: {},
+          }).then((reply) => {
+            if (reply?.open_url && /^https?:\/\//i.test(reply.open_url)) {
+              window.open(reply.open_url, "_blank", "noopener,noreferrer");
+            }
+          }).catch((e) => {
+            const msg = e instanceof Error ? e.message : "Could not start sign-in";
+            composer.showError(msg);
+          });
+          return;
+        }
       }
       void hub.rpc("ask.answer", { ask: askId, answer }).catch((e) => {
         const msg = e instanceof Error ? e.message : "Could not send answer";
