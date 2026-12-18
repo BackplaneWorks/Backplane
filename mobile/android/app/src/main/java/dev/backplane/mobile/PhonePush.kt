@@ -43,7 +43,7 @@ object PhonePush {
         nm.createNotificationChannel(silent)
         if (nm.getNotificationChannel("data-alerts-silent") != null) nm.deleteNotificationChannel("data-alerts-silent")
     }
-    @Synchronized fun show(app: Context, hub: String, o: JSONObject) {
+    @Synchronized fun show(app: Context, hub: String, o: JSONObject, remoteStreamer: Boolean = false) {
         val key = o.optString("key")
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         cleared(o)?.let { keys ->
@@ -76,7 +76,7 @@ object PhonePush {
         val channelId = channel(o, soundOn)
         // FCM and catch-up may start before DataClient, or deliver an older frame after a toggle.
         val saved = app.getSharedPreferences("data", Context.MODE_PRIVATE).getString("privacy.streamer", null)
-        val hidden = saved != null && runCatching {
+        val hidden = remoteStreamer || saved != null && runCatching {
             val choices = JSONObject(saved)
             choices.keys().asSequence().any { choices.optJSONObject(it)?.optBoolean("on") == true }
         }.getOrDefault(true)
@@ -198,12 +198,15 @@ class PendingPush(private val app: Context, params: WorkerParameters) : Worker(a
         val request = Request.Builder().url(base + (if ('?' in base) "&" else "?") + "data=1&enc=json")
         Pairing.token(link)?.let { request.header("Authorization", "Bearer $it") }
         val latch = CountDownLatch(1)
+        var remoteStreamer = false
         var ok = false
         val socket = http.newWebSocket(request.build(), object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val o = runCatching { JSONObject(text) }.getOrNull() ?: return
                 when (o.optString("t")) {
+                    "streamer" -> remoteStreamer = o.optBoolean("on")
                     "hello" -> {
+                        remoteStreamer = o.optBoolean("streamer")
                         app.getSharedPreferences("phone-push", Context.MODE_PRIVATE).getString("retire", null)?.let {
                             webSocket.send(JSONObject().put("id", 3).put("m", "device.drop").put("p", JSONObject().put("token", it)).toString())
                         }
@@ -221,7 +224,7 @@ class PendingPush(private val app: Context, params: WorkerParameters) : Worker(a
                             nm.activeNotifications.filter { it.tag == PhonePush.tag(hub) && it.id !in active }.forEach { nm.cancel(it.tag, it.id) }
                         }
                         result?.optJSONArray("pending")?.let { rows ->
-                            for (i in 0 until rows.length()) rows.optJSONObject(i)?.let { PhonePush.show(app, hub, it) }
+                            for (i in 0 until rows.length()) rows.optJSONObject(i)?.let { PhonePush.show(app, hub, it, remoteStreamer) }
                         }
                         latch.countDown()
                     }
