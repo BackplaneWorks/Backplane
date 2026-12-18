@@ -22,6 +22,15 @@ pub fn linux_clipboard_bytes_for<'a>(offers: &'a [(&'static str, Vec<u8>)], mime
     linux::clipboard_offer::bytes_for(offers, mime)
 }
 
+/// Pure X11 RandR monitor-matching and scale-factor resolution helpers (Backplane patch, PATCH.md).
+/// Re-exported so the client can unit-test them deterministically without an X server.
+#[cfg(all(any(target_os = "linux", target_os = "freebsd"), feature = "x11"))]
+pub use linux::scale::{
+    X11EnvScale, X11Monitor, X11Rect, X11ScalePolicy, fallback_x11_randr_scale, match_x11_monitor,
+    parse_x11_env_scale, resolve_x11_initial_scale, resolve_x11_scale_policy,
+    resolve_x11_window_scale, x11_dpi_factor,
+};
+
 #[cfg(any(
     all(
         any(target_os = "linux", target_os = "freebsd"),
