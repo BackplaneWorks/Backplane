@@ -218,6 +218,10 @@ pub struct LifecycleTransition {
     pub current: PaneLifecycle,
     pub changed: bool,
     pub release_keyboard: bool,
+    /// Whether to explicitly call `nc::focus(toplevel)` when releasing keyboard.
+    /// False when the host window itself is not visible (minimized, Cmd+H, another Space) so we
+    /// never yank macOS app activation back to Backplane behind the user's back.
+    pub focus_host: bool,
     pub hide_native: bool,
     pub cancel_pending_handin: bool,
     pub diagnostic: Option<Diagnostic>,
@@ -305,6 +309,12 @@ impl PaneLifecycleMachine {
                             | RecoverReason::WindowsUnattached
                     )
             );
+        let focus_host = release_keyboard
+            && input.host_visible
+            && !matches!(
+                next,
+                PaneLifecycle::Hidden(HiddenReason::HostNotVisible | HiddenReason::MacFullScreen)
+            );
         let cancel_pending_handin = matches!(
             next,
             PaneLifecycle::Hidden(
@@ -322,6 +332,7 @@ impl PaneLifecycleMachine {
             current: next,
             changed,
             release_keyboard,
+            focus_host,
             hide_native,
             cancel_pending_handin,
             diagnostic,
@@ -553,6 +564,15 @@ pub fn mac_overlay_intersects(pane: (f32, f32), over: &[(f32, f32)]) -> bool {
             .any(|(w, h)| w.is_finite() && h.is_finite() && *w >= 12.0 && *h >= 12.0)
 }
 
+/// macOS: live pane rect to use during `mac_watch` window-move tracking.
+/// Never returns a stale `last_pane_px` when the pane currently has no drawn hitbox (`!has_hitbox`).
+pub fn mac_watch_live_rect(has_hitbox: bool, last_pane_px: Option<R>) -> Option<R> {
+    if !has_hitbox {
+        return None;
+    }
+    last_pane_px.and_then(sane_rect)
+}
+
 /// Windows Per-Monitor V2 DPI helper: convert logical GPUI bounds and a Win32 window DPI
 /// (`GetDpiForWindow`, e.g. 96 = 100%, 120 = 125%, 144 = 150%, 192 = 200%) into a validated
 /// physical pixel `R` for `SetWindowPos` / `BackplaneKiCadEmbedHolder`.
@@ -781,5 +801,37 @@ mod tests {
         // Reject bogus DPI
         assert_eq!(win_dpi_rect(0.0, 0.0, 100.0, 100.0, 0), None);
         assert_eq!(win_dpi_rect(0.0, 0.0, 100.0, 100.0, 2000), None);
+    }
+
+    #[test]
+    fn lifecycle_host_not_visible_releases_keys_without_yanking_host_focus() {
+        let mut m = PaneLifecycleMachine::new();
+        m.reconcile(&base_ready(Platform::MacOs));
+
+        // Minimize / Space switch: release internal keyboard ownership, but NEVER focus_host
+        let mut minimized = base_ready(Platform::MacOs);
+        minimized.host_visible = false;
+        let t = m.reconcile(&minimized);
+        assert_eq!(t.current, PaneLifecycle::Hidden(HiddenReason::HostNotVisible));
+        assert!(t.release_keyboard);
+        assert!(!t.focus_host, "must not yank macOS activation when host is hidden/minimized");
+
+        // Restore -> Embedded, then cover with Backplane overlay -> release_keyboard AND focus_host
+        m.reconcile(&base_ready(Platform::MacOs));
+        let mut covered = base_ready(Platform::MacOs);
+        covered.covered_by_overlay = true;
+        let t2 = m.reconcile(&covered);
+        assert_eq!(t2.current, PaneLifecycle::Hidden(HiddenReason::CoveredByOverlay));
+        assert!(t2.release_keyboard);
+        assert!(t2.focus_host, "overlay on visible host should return focus to Backplane");
+    }
+
+    #[test]
+    fn mac_watch_live_rect_never_returns_stale_rect_without_hitbox() {
+        let valid = Some(R { x: 100, y: 80, w: 600, h: 500 });
+        assert_eq!(mac_watch_live_rect(true, valid), valid);
+        assert_eq!(mac_watch_live_rect(false, valid), None);
+        assert_eq!(mac_watch_live_rect(true, None), None);
+        assert_eq!(mac_watch_live_rect(true, Some(R { x: 0, y: 0, w: 0, h: 500 })), None);
     }
 }

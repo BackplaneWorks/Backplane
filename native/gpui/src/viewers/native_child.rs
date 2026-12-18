@@ -1076,11 +1076,19 @@ mod imp {
     /// Pointer input over the container off (`off`) or back: while Backplane's own window over the editor has the keyboard, X would hand every key
     /// to KiCad when the pointer rests over it (keys go to the window under the pointer when it is inside the focus window), so its input region
     /// is emptied for that while; the editor stays drawn.
-    static INPUT_OFF: AtomicBool = AtomicBool::new(false);
-    pub fn is_input_off() -> bool { INPUT_OFF.load(Ordering::SeqCst) }
+    fn input_off_set() -> &'static Mutex<std::collections::HashSet<u64>> {
+        static S: OnceLock<Mutex<std::collections::HashSet<u64>>> = OnceLock::new();
+        S.get_or_init(Default::default)
+    }
+    pub fn is_input_off(container: u64) -> bool {
+        input_off_set().lock().map_or(false, |s| s.contains(&container))
+    }
     pub fn dpi_generation() -> u64 { 0 }
+    pub fn window_dpi(_hwnd: u64) -> Option<u32> { None }
     pub fn input_off(container: u64, off: bool) {
-        INPUT_OFF.store(off, Ordering::SeqCst);
+        if let Ok(mut s) = input_off_set().lock() {
+            if off { s.insert(container); } else { s.remove(&container); }
+        }
         let container = container as u32;
         let Some(g) = conn() else { return }; let c = g.as_ref().unwrap();
         let _ = if off { c.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, container, 0, 0, &[]) } else { c.shape_mask(shape::SO::SET, shape::SK::INPUT, container, 0, 0, x11rb::NONE) };
@@ -1809,10 +1817,26 @@ mod imp {
     static CLICK_GRACE_UNTIL: AtomicU64 = AtomicU64::new(0);
     static FOCUS_ESCAPED: AtomicBool = AtomicBool::new(false);
     static CHILD_FOCUSED: AtomicBool = AtomicBool::new(false);
-    static INPUT_OFF: AtomicBool = AtomicBool::new(false);
     static DPI_GEN: AtomicU64 = AtomicU64::new(0);
-    pub fn is_input_off() -> bool { INPUT_OFF.load(Ordering::SeqCst) }
+    fn input_off_set() -> &'static Mutex<HashSet<u64>> {
+        static S: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
+        S.get_or_init(Default::default)
+    }
+    pub fn is_input_off(container: u64) -> bool {
+        input_off_set().lock().map_or(false, |s| s.contains(&container))
+    }
     pub fn dpi_generation() -> u64 { DPI_GEN.load(Ordering::SeqCst) }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetDpiForWindow(hwnd: HWND) -> u32;
+    }
+    /// Per-Monitor V2 DPI of `w` (`96` = 100%, `120` = 125%, `144` = 150%, `192` = 200%).
+    pub fn window_dpi(w: u64) -> Option<u32> {
+        let h = hwnd(w);
+        if h.is_null() || unsafe { IsWindow(h) } == 0 { return None }
+        let dpi = unsafe { GetDpiForWindow(h) };
+        (48..=960).contains(&dpi).then_some(dpi)
+    }
     /// When an explicit hand-back last made gpui's window the keyboard's (`hand_back`): a KiCad focus notice still in flight then
     /// (sent for a focus request KiCad accepted just before) is stale and must not attach the queues and take the keyboard back
     /// (opening-focus run Bp-7f4: Ctrl+K opened the palette, a late notice gave KiCad the keys, the typing reached the board).
@@ -1858,7 +1882,7 @@ mod imp {
     }
 
     unsafe fn handle_child_mouse_down(container: HWND, button_msg: u32) {
-        if INPUT_OFF.load(Ordering::SeqCst) { return }
+        if is_input_off(id_of(container)) { return }
         PANE_PRESS_AT.store(mono_ms(), Ordering::SeqCst);
         let already = unsafe { in_child_focus(container) };
         // a press in KiCad's frame is a hand-in too: noted in the hand-back queue (nothing to post again: target 0)
@@ -1884,7 +1908,7 @@ mod imp {
                 unsafe { DefWindowProcW(h, msg, wparam, lparam) }
             }
             WM_BP_FOCUS => {
-                if INPUT_OFF.load(Ordering::SeqCst) {
+                if is_input_off(id_of(h)) {
                     return 0;
                 }
                 // `bp.8` casts the 32-bit kernel HWND handle through `long` (`i32`) on Win64; zero-extend via `u32`.
@@ -2120,7 +2144,7 @@ mod imp {
         placer::cancel_parent(container);
         unregister_escape();
         CHILD_FOCUSED.store(false, Ordering::SeqCst);
-        INPUT_OFF.store(false, Ordering::SeqCst);
+        if let Ok(mut s) = input_off_set().lock() { s.remove(&container); }
         SHIELD_STABLE.store(0, Ordering::SeqCst);
         if SHIELD_ON.swap(false, Ordering::SeqCst) {
             let s = hwnd(SHIELD.load(Ordering::SeqCst));
@@ -2424,8 +2448,8 @@ mod imp {
                     ShowWindowAsync(kh, SW_HIDE);
                 }
             }
-            ShowWindowAsync(c, if show.is_some() && !INPUT_OFF.load(Ordering::SeqCst) { SW_SHOWNA } else { SW_HIDE });
-            if show.is_some() && !INPUT_OFF.load(Ordering::SeqCst) { shield_follow(c); } else if SHIELD_ON.load(Ordering::SeqCst) { ShowWindowAsync(hwnd(SHIELD.load(Ordering::SeqCst)), SW_HIDE); }
+            ShowWindowAsync(c, if show.is_some() { SW_SHOWNA } else { SW_HIDE });
+            if show.is_some() && !is_input_off(container) { shield_follow(c); } else if SHIELD_ON.load(Ordering::SeqCst) { ShowWindowAsync(hwnd(SHIELD.load(Ordering::SeqCst)), SW_HIDE); }
             let mut rc = RECT::default();
             if GetWindowRect(c, &mut rc) != 0 { *last_root = (rc.left, rc.top); }
         }
@@ -2648,9 +2672,12 @@ mod imp {
     }
 
     pub fn conn_fd() -> Option<i32> { None }
-    /// Suppress KiCad container input while Backplane holds exclusive input (PR #2600 markup / comment-bar / palette lend).
+    /// Suppress KiCad container input while Backplane holds exclusive input (PR #2600 comment-bar / palette lend).
+    /// Keeps the container visible (matching X11 `input_off`) while suppressing focus notices, clicks, and shield hand-ins.
     pub fn input_off(container: u64, off: bool) {
-        INPUT_OFF.store(off, Ordering::SeqCst);
+        if let Ok(mut s) = input_off_set().lock() {
+            if off { s.insert(container); } else { s.remove(&container); }
+        }
         if off {
             SHIELD_STABLE.store(0, Ordering::SeqCst);
             if SHIELD_ON.swap(false, Ordering::SeqCst) {
@@ -2658,10 +2685,6 @@ mod imp {
                 if !s.is_null() && unsafe { IsWindow(s) } != 0 {
                     unsafe { ShowWindowAsync(s, SW_HIDE); }
                 }
-            }
-            let c = hwnd(container);
-            if !c.is_null() && unsafe { IsWindow(c) } != 0 {
-                unsafe { ShowWindowAsync(c, SW_HIDE); }
             }
         }
     }
@@ -3252,8 +3275,9 @@ mod imp {
     pub fn conn_fd() -> Option<i32> { None }
     pub fn pump() -> bool { false }
     pub fn input_off(_container: u64, _off: bool) {}
-    pub fn is_input_off() -> bool { false }
+    pub fn is_input_off(_container: u64) -> bool { false }
     pub fn dpi_generation() -> u64 { 0 }
+    pub fn window_dpi(_hwnd: u64) -> Option<u32> { None }
     /// Unknown here: the window's own key-up decides.
     pub fn semicolon_held() -> Option<bool> { None }
     pub fn has_focus(_container: u64) -> bool { false }
