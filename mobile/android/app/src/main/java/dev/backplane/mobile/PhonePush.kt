@@ -89,7 +89,7 @@ object PhonePush {
             .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
             .setContentTitle(if (review) body.ifEmpty { title } else title)
             .setContentText(if (review) title else body)
-            .setStyle(android.app.Notification.BigTextStyle().bigText(if (review) "$body\n$title" else body))
+            .setStyle(android.app.Notification.BigTextStyle().setBigContentTitle(title).bigText(body))
             .setNumber(o.optInt("badge")).setContentIntent(open).setAutoCancel(true)
             .apply {
                 if (tid.isNotEmpty()) setGroup("$hub:$tid")
