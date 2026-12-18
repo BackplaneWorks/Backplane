@@ -59,7 +59,11 @@ well() {
   die "$1: no answer in $BOOT s ($(hz))"
 }
 well "first start"
-curl -sf -m5 -o /dev/null "http://$A/hello" || die "/hello does not answer"
+curl -sf -m5 -o "$W/hello" "http://$A/hello" || die "/hello does not answer"
+if [ -n "${BACKPLANE_DEV_VERSION:-}" ]; then
+  reported=$(python3 -I "$HERE/../test/update/cbor_hello.py" < "$W/hello")
+  [ "$reported" = "$BACKPLANE_DEV_VERSION $BACKPLANE_COMMIT" ] || die "expected $BACKPLANE_DEV_VERSION $BACKPLANE_COMMIT, /hello reports $reported"
+fi
 [ "$(hz | field safe)" = False ] || die "the hub came up in safe mode"
 printf 'Authorization: Bearer %s\n' "$T" | curl -sf -m5 -H @- -o /dev/null "http://$A/hub/status" || die "/hub/status does not answer"
 wait_ckpt "$GP" "${CKPT_BEFORE:-0}" 12   # wait for the first checkpoint round (1s with BACKPLANE_CKPT_INITIAL_SECS=1, 12s fallback)

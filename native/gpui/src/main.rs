@@ -3,6 +3,7 @@
 // What it prints still reaches a file or pipe it is given (the tests, `--exit-after` runs).
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #[macro_use] mod devprof_macros; #[cfg(feature = "dev-profile")] mod devprof;
+#[path = "../../build_version.rs"] mod build_version;
 mod art;
 mod delta;
 #[path = "../../json_budget.rs"]

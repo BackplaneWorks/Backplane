@@ -1,4 +1,5 @@
 //! `backplane hub ...`: one command to look after a hub, the same on Windows, Linux and macOS.
+#[path = "../../build_version.rs"] mod build_version;
 #[allow(dead_code)] mod appkeep; // shared with the desktop app (native/gpui), which uses all of it
 mod cloud; mod http; mod keep; mod pair; mod plan; mod run; mod store; mod sys;
 #[path = "../../host/src/scopeprobe.rs"] mod scopeprobe; // what systemd-run --user --scope takes here, shared with the hub
@@ -305,7 +306,7 @@ fn main() {
         Some("pair") => pair::run(&a[1..]),
         Some("cloud") => cloud::run(&a[1..]),
         Some("builds") => keep::keep(&a[1..]),
-        Some("--version") => { println!("backplane {}", env!("CARGO_PKG_VERSION")); 0 }
+        Some("--version") => { println!("backplane {}", crate::build_version::VERSION); 0 }
         None => open_app(None),
         _ => { eprint!("{USAGE}"); 2 }
     };

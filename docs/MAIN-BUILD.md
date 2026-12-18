@@ -20,6 +20,12 @@ From your own worktree: `scripts/land.sh`. It fetches, rebases onto `origin/main
 - When the builder runs on a two-slot desktop, it gets first use of the last slot. Other lanes share the first slot and eligible overflow can go straight to Boat. An explicit `BUILD_SLOTS` keeps the original shared pool. `BQ_OFFLOAD_AFTER` sets the wait before offload and `BP_NO_BOAT=1` keeps work local. Existing builds retain their slots until they finish.
 - Runs without `BACKPLANE_AGENT_OWNER` (the hub reaps marked processes).
 
+## Version and commit
+
+For a dev cut, `scripts/dev-version.py` picks the highest stable, beta or nightly version tagged in the commit’s history, with the hub’s Cargo package version as the minimum. A release branch can carry a newer version that main never inherited. With no reachable release tags, the package version applies.
+
+`dev-build.sh` passes this baseline as `BACKPLANE_DEV_VERSION` to the hub, desktop app and guard, including on a Boat worker without Git history. GPUI compares it with the hub’s `update.status.current`. To identify the exact local build, compare the commit in `/hello` with the staged `COMMIT` file. Several cuts can share a version. Plain Cargo builds and signed releases retain their manifest versions.
+
 ## Where the time goes, and what is skipped
 
 The builder logs phase times in `~/.backplane-gpui-dev/main-build.log`. Cargo builds the window alongside the hub and helpers when memory permits. Their Cargo times overlap. A warm Boat worker with both fast binaries can overlap these builds with 14 GiB available. Cold workers and desktops keep the 24 GiB threshold. Set `BQ_SEQ_BUILD_GB` to override it. The bar estimates remaining time from the last successful run with the same set of test suites outstanding, including staging and smoke time.

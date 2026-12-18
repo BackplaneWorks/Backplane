@@ -68,12 +68,18 @@ skips=(); while IFS= read -r l; do case "$l" in ''|'#'*) ;; *) skips+=(--skip "$
 # cargo runs the tests and the builds one after another; here the tests of both crates are compiled at once (--no-run), then every test program runs at the same time, then the two fast builds
 # (a running test program holds no cargo lock). Every test still runs and a red one still stops the build before anything is published.
 # the hub says which commit it was compiled from (main.rs commit_of): the guard checks an update against it, so it is set here, not when the build is started
-if git -C "$ROOT" rev-parse --short HEAD > /dev/null 2>&1; then export BACKPLANE_COMMIT=$(git -C "$ROOT" rev-parse --short HEAD); fi   # (a Boat box's copy has no .git: the caller's value is passed in)
+# Resolve once here. A Boat worker has no .git, so it gets both values from the caller.
+if [ -z "${BP_REMOTE_CORE:-}" ]; then
+  BACKPLANE_COMMIT=$(git -C "$ROOT" rev-parse --short HEAD) || exit 1
+  BACKPLANE_DEV_VERSION=$(python3 "$HERE/dev-version.py" "$ROOT" "$BACKPLANE_COMMIT") || exit 1
+  export BACKPLANE_COMMIT BACKPLANE_DEV_VERSION
+  echo "build: dev $BACKPLANE_COMMIT based on $BACKPLANE_DEV_VERSION"
+fi
 ncpu=$(nproc); [ "$ncpu" -gt 28 ] && ncpu=28
 CG() { (
   # Match land-gate's tests. A new commit alone must not dirty the test
   # harness or the debug hub Cargo builds for integration tests.
-  if [ "$3" = test ]; then unset BACKPLANE_COMMIT; fi
+  if [ "$3" = test ]; then unset BACKPLANE_COMMIT BACKPLANE_DEV_VERSION; fi
   cd "$1" && CARGO_TARGET_DIR="$2" taskset -c 0-$((ncpu - 1)) nice -n 10 cargo "${@:3}" ) 9>&-; }  # fd 9 is the build slot (lib-buildslot.sh): this shell keeps it, no child may
 # The window is built WITH the embedded Chromium (feature cef; docs/browser-gpui-cef.md) unless GPUI_FEATURES is set to something else (empty: none). CEF's distribution is cached once in
 # CEF_PATH (the cef crate downloads it on the first build); if that build fails the window is built without it and says so in the Browser tab ("embedded browser unavailable").
@@ -130,7 +136,7 @@ boat_core() {
   bo_sync "$BOXID" "$ROOT" "$BJOB" || { bo_down "could not copy the worktree to $BOXID"; exit 98; }
   if [ -n "$FEATURES" ]; then ver=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";.*/\1/p' "$ROOT/native/gpui/src/viewers/cef.rs" | head -1); RT=${XDG_CACHE_HOME:-$HOME/.cache}/backplane/cef-runtime/$ver
     { [ -f "$RT/libcef.so" ] && [ -f "$RT/icudtl.dat" ]; } || pullcef=1; fi   # the Chromium runtime is already cached here, or it comes back with the window
-  body="export BP_REMOTE_CORE=1 BQ_HELD=1 BACKPLANE_DEV_PROFILE=${BACKPLANE_DEV_PROFILE:-} BP_PULL_CEF=$pullcef PROFILE=$PROFILE BACKPLANE_COMMIT=${BACKPLANE_COMMIT:-} BUILD_ROOT=\$HOME/ws/src GPUI_DEV_DIR=\$BP_JOB/dev CEF_PATH=\$HOME/.cache/backplane/cef-rs"
+  body="export BP_REMOTE_CORE=1 BQ_HELD=1 BACKPLANE_DEV_PROFILE=${BACKPLANE_DEV_PROFILE:-} BP_PULL_CEF=$pullcef PROFILE=$PROFILE BACKPLANE_COMMIT=${BACKPLANE_COMMIT:-} BACKPLANE_DEV_VERSION=$BACKPLANE_DEV_VERSION BUILD_ROOT=\$HOME/ws/src GPUI_DEV_DIR=\$BP_JOB/dev CEF_PATH=\$HOME/.cache/backplane/cef-rs"
   sk=; for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] && sk+="$k "; done; body+=" GATE_SKIP_SUITES='${sk% }'"
   [ "$GATE" = 0 ] || body+=" BP_GATE_TEST_SECS=$test_secs BP_TEST_REPORT_COMPILER=1"
   body+=" HOST_TARGET=\$HOME/target/native-host GPUI_TARGET=\$HOME/target/native-gpui VOICE_TARGET=\$HOME/target/native-voice GUARD_TARGET=\$HOME/target/native-guard"$'\n'"exec bash ~/ws/src/scripts/dev-build.sh$([ "$GATE" = 1 ] && echo ' --gate') --no-cut"
@@ -300,7 +306,7 @@ mkdir -p "$D/assets"; cp "$ROOT/assets/icons.json" "$D/assets/icons.json" || { e
 [ -d "$ROOT/assets/cat-rigs" ] && { rm -rf "$D/assets/cat-rigs"; cp -r "$ROOT/assets/cat-rigs" "$D/assets/cat-rigs"; }
 mark "kistack"
 sh "$ROOT/scripts/build-kistack.sh" "$D/kistack" >/dev/null || { echo "dev-build: KiStack missing or not the pinned commit (deploy/kistack.lock)" >&2; exit 1; }
-git -C "$ROOT" rev-parse --short HEAD > "$D/COMMIT"
+printf '%s\n' "$BACKPLANE_COMMIT" > "$D/COMMIT"
 # a build without the Browser is not published: the person's Browser tab and the agents' preview_* tools would stop working with no error until the next build
 # (the window built without cef, the runtime missing or a link to it broken, or no browser helper). GPUI_FEATURES set to something without cef opts out.
 case " ${GPUI_FEATURES-cef} " in *cef*) miss=
@@ -312,7 +318,7 @@ esac
 # the last gate: this hub, under this guard, starts and restarts on a real-shaped home, and the build now current can still read what it wrote. Nothing is published otherwise.
 if [ -z "${SKIP_SMOKE:-}" ] || [ -n "$BX" ]; then   # (a build made on a Boat box is always smoke-started here, whatever SKIP_SMOKE says)
   # The smoke start can be skipped when the hub's inputs and the guard's are those of the last smoke start that passed (the binaries differ only in the commit they name); logged
-  SK=; [ -n "${KEY[hub]:-}" ] && SK="${KEY[guard_build]}-${KEY[hub]}-${DEVF:-default}"
+  SK=; [ -n "${KEY[hub]:-}" ] && SK="${KEY[guard_build]}-${KEY[hub]}-${DEVF:-default}-$BACKPLANE_DEV_VERSION"
   if [ -n "$SK" ] && [ -z "${GATE_FULL:-}" ] && [ -z "$BX" ] && r=$(gok_get smoke "$SK"); then echo "skip: smoke start: hub and guard inputs identical ($SK) to the smoke start that passed at $(printf '%s\n' "$r" | sed -n 2p)"
   else
   mark "smoke start"

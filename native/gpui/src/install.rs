@@ -18,8 +18,8 @@ pub fn install_arg(args: &[String]) -> Option<Option<PathBuf>> {
     match args.get(1).map(String::as_str) { Some("--install") => Some(args.get(2).filter(|d| !d.starts_with("--")).map(PathBuf::from)), _ => None }
 }
 
-/// The tag of this build's folder: `v` and the version release.yml stamped into Cargo.toml (the updater names its builds the same way).
-/* i18n-ok: file and env names */ pub fn tag() -> String { format!("v{}", env!("CARGO_PKG_VERSION")) }
+/// The tag of this build's folder: `v` and the release version (the updater names its builds the same way).
+/* i18n-ok: file and env names */ pub fn tag() -> String { format!("v{}", crate::build_version::VERSION) }
 
 /// Lays the release in `src` out under `prefix` and answers the installed client. The build is copied beside `builds/<tag>` and renamed into
 /// place (whole or not at all); an existing `builds/<tag>` is kept. The guard is replaced by rename (Windows lets a running program be renamed,

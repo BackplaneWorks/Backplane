@@ -200,7 +200,7 @@ pub(crate) fn server_label(server: &str) -> String {
         Some(h) => format!("{h}, NOT Backplane's built-in server: send only if you set this address yourself"),
     }
 }
-pub(crate) fn version_header() -> String { format!("X-Backplane-Version: {}", env!("CARGO_PKG_VERSION")) }
+pub(crate) fn version_header() -> String { format!("X-Backplane-Version: {}", crate::build_version::VERSION) }
 pub(crate) fn install_id(home: &Path) -> String {
     let dir = home.join("secrets"); let f = dir.join("install-id");
     if let Ok(t) = std::fs::read_to_string(&f) { if t.trim().len() >= 16 { return t.trim().to_string() } }

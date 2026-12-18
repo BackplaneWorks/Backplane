@@ -57,7 +57,7 @@ pub fn cfg() -> Option<&'static Cfg> {
         if !gate(&env, std::env::args().any(|a| a == "--sandbox")) { return None }
         let test = env("BACKPLANE_TELEMETRY_TEST") == "1";
         let baked = |b: Option<&'static str>| b.unwrap_or("").to_string();
-        let version = env!("CARGO_PKG_VERSION");
+        let version = crate::build_version::VERSION;
         let c = if test { Cfg { url: env("BACKPLANE_TELEMETRY_URL"), kid: env("BACKPLANE_TELEMETRY_KID"), key: env("BACKPLANE_TELEMETRY_KEY"), channel: { let c = env("BACKPLANE_TELEMETRY_CHANNEL"); if c.is_empty() { "dev".into() } else { c } } } }
             else { Cfg { url: baked(option_env!("BACKPLANE_TELEMETRY_URL")), kid: baked(option_env!("BACKPLANE_TELEMETRY_KID")), key: baked(option_env!("BACKPLANE_TELEMETRY_KEY")), channel: channel_of(version).into() } };
         config_ok(test, &c).then_some(c)
