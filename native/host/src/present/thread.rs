@@ -152,11 +152,23 @@ fn parse_launched_thread(id: &str, text: &str) -> Option<Incoming> {
     Some(Incoming { category: "launch", label, meta: status, from, tone, body })
 }
 
+/// The person's code review as the Diff page sent it (files/rv.rs `review.code` send, review::packet): a card that says what it is, its
+/// Markdown (each comment's `file:lines`, its diff lines, its text) rendered, with any note the person wrote before it.
+fn parse_review_packet(text: &str) -> Option<Incoming> {
+    let head = crate::files::kicad::review::PACKET_HEAD;
+    let at = if text.starts_with(head) { 0 } else { text.find(&format!("\n\n{head}"))? + 2 };
+    let (note, rest) = (text[..at].trim(), &text[at + head.len()..]);
+    let (meta, body) = rest.split_once('\n').unwrap_or((rest, ""));
+    let body = if note.is_empty() { body.trim().to_string() } else { format!("{note}\n\n{}", body.trim()) };
+    Some(Incoming { category: "review", label: "Code review".to_string(), meta: meta.trim().to_string(), from: String::new(), tone: "info", body })
+}
+
 /// Classify a message as an incoming inter-thread / delegated-task / system card, or `None` for normal person & assistant messages.
 pub fn incoming_info(id: &str, role: &str, text: &str) -> Option<Incoming> {
     if role == "assistant" { return None }
     if role == "user" && text.starts_with(CARRY) { return None }
     let from = crate::model::link_from(id);
+    if role == "user" { if let Some(inc) = parse_review_packet(text) { return Some(inc) } }
     if role == "user" && crate::state::fam::ext::direct(id, text) { return None }
     if let Some(inc) = parse_delegated_task(id, text) { return Some(inc) }
     if let Some(inc) = parse_launched_thread(id, text) { return Some(inc) }
@@ -612,6 +624,8 @@ fn entries_w_with_blocks(es: &[Ent], boundary: Option<&str>, running: bool, wait
         }
         // a zone that cannot be known degrades the time stamps (empty), not the screen
         let c = zone.map(|z| clock(e.at, now, z));
+        // said by the review's card (the person's "Code review" message): not a second time as a line of its own
+        if !e.msg && crate::files::kicad::review::in_card(&e.role, &e.akind, &e.text) { i += 1; continue }
         if !e.msg { let mut a = plain_act_with_blocks(e, render_blocks); if restart_note(e) { a["text"] = json!(carry_row(c.as_deref().unwrap_or(""))) } out.push(fold_thought_with_blocks(a, open, render_blocks)); i += 1; continue }
         if e.role == "user" && e.text.starts_with(CARRY) {
             out.push(json!({"id": e.id, "kind": "act", "tone": "info restart", "label": "restart", "text": carry_row(c.as_deref().unwrap_or(""))}));
@@ -727,7 +741,10 @@ fn plain_act_with_blocks(e: &Ent, render_blocks: &dyn Fn(&str, bool) -> Vec<Valu
         return out } }
     let text = if e.akind == "result" && e.text.trim().is_empty() { "The turn ended with an error; the agent gave no reason.".to_string() } else if e.text == e.akind { String::new() } else { e.text.clone() };
     let tone = if e.akind == "restart" { "info restart".to_string() } else { e.role.clone() };
-    let mut a = json!({"id": e.id, "kind": "act", "tone": tone, "label": shown_name(&e.akind), "text": text});
+    // a review act's summary is JSON for the fold (files/rv.rs): the row says it in words ("Comment", "src/a.rs:12-14: why?")
+    let rv = e.role == crate::files::kicad::review::TONE;
+    let (label, text) = if rv { (crate::files::kicad::review::label(&e.role, &e.akind, &e.text), crate::files::kicad::review::say(&e.role, &e.akind, &e.text)) } else { (shown_name(&e.akind), text) };
+    let mut a = json!({"id": e.id, "kind": "act", "tone": tone, "label": label, "text": text});
     // a notice's code (an error naming a command to run, a path): the clients draw copy buttons for it (md/copy.rs)
     let copy = crate::md::copy::spans(&text); if !copy.is_empty() { a["copy"] = json!(copy) }
     if e.role != THINK && !text.is_empty() && (!copy.is_empty() || text.contains('`')) { a["blocks"] = json!(render_blocks(&text, text.contains('#'))) }
@@ -2518,7 +2535,10 @@ mod tests {
         assert_eq!(es[3]["text"], "Summary **body** here.");
         assert!(!es[3]["text"].as_str().unwrap().contains("[Backplane] Delegated task"));
         // Failed delegated task gets error tone
-        let fail = incoming_info("t:t2:td-k2", "system", "[Backplane] Delegated task k2 (codex) failed:\n\nboom").unwrap();
+let rv = incoming_info("m9", "user", "please look\n\n**Code review** · 2 comments on 1 file\n\n1. `src/a.rs:12-14`\nwhy?\n").unwrap();
+        assert_eq!((rv.category, rv.label.as_str(), rv.meta.as_str(), rv.body.as_str()), ("review", "Code review", "2 comments on 1 file", "please look\n\n1. `src/a.rs:12-14`\nwhy?"));
+        assert!(incoming_info("m9", "assistant", "**Code review** · 1 comment on 1 file\n").is_none());
+                let fail = incoming_info("t:t2:td-k2", "system", "[Backplane] Delegated task k2 (codex) failed:\n\nboom").unwrap();
         assert_eq!((fail.category, fail.label.as_str(), fail.tone, fail.body.as_str()), ("task", "Delegated task failed", "error", "boom"));
     }
 

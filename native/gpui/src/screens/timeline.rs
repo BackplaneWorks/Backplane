@@ -337,6 +337,9 @@ pub enum Kind { Body, Quote, Code, Head,
 
 /// A block of text that paints its own selection and reports its layout to the registry.
 pub struct SelText { spans: Vec<Span>, plain: SharedString, kind: Kind, light: bool, reg: Reg, id: String, idx: usize, styled: Option<StyledText>, tokens: Vec<(Range<usize>, Tok)>,
+    /// A line drawn in colours its caller chose (the Diff page's code: the hub's word classes and the words that changed): each run's
+    /// length in bytes, colour and shade, in the mono font. Empty for every other text.
+    paint: Vec<(usize, Hsla, Option<Hsla>)>,
     /// The code spans with a copy button (md::CopyAs): where they are in the text, what they copy, and their buttons while shown.
     chips: Vec<Chip>,
     /// The text ranges drawn on a shade (a code span, a key, a Settings link's button): painted under the selection, which is under the glyphs.
@@ -413,12 +416,15 @@ impl SelText {
         r.push_block(Info { text: plain_str, entry, id: id.clone(), idx, links, copy_spans, layout: None, more });
         drop(r);
         let shaded = if kind == Kind::Code { Vec::new() } else { shaded(&spans) };
-        Self { spans, plain, kind, light, reg: reg.clone(), id, idx, styled: None, tokens: Vec::new(), chips, shaded }
+        Self { spans, plain, kind, light, reg: reg.clone(), id, idx, styled: None, tokens: Vec::new(), paint: Vec::new(), chips, shaded }
     }
     fn runs(&self, base: &TextStyle) -> Vec<TextRun> {
         let c = |n: &str| theme::color(self.light, n);
         let mono = art::mono_font();
         let mut runs = Vec::new();
+        if !self.paint.is_empty() {
+            return self.paint.iter().filter(|p| p.0 > 0).map(|(len, color, shade)| TextRun { len: *len, font: mono.clone(), color: *color, background_color: *shade, underline: None, strikethrough: None }).collect();
+        }
         if self.kind == Kind::Code {
             // light highlighting over the whole block (the chat carries no language), tokens computed when it was parsed
             for (r, tok) in &self.tokens {
@@ -1272,6 +1278,16 @@ pub(crate) fn line_text(reg: &Reg, light: bool, shown: String, whole: &str) -> A
     let more = More { whole: (!whole.is_empty() && whole != shown).then(|| whole.to_string()), tight: true, cell: None };
     let el = SelText::new(reg, plain_spans(&shown), Kind::Plain, light).into_any_element();
     reg.borrow_mut().mark_last(more); el
+}
+
+/// A line of code that selects and copies as `line_text` does, drawn in the colours given: `paint` is each run's length in bytes, colour
+/// and shade, and covers the whole text (a paint that does not is dropped, and the line is drawn plain).
+pub(crate) fn code_line(reg: &Reg, light: bool, text: String, paint: Vec<(usize, Hsla, Option<Hsla>)>) -> AnyElement {
+    let whole = paint.iter().map(|p| p.0).sum::<usize>() == text.len();
+    let mut s = SelText::new(reg, plain_spans(&text), Kind::Plain, light);
+    if whole { s.paint = paint; }
+    let el = s.into_any_element();
+    reg.borrow_mut().mark_last(More { whole: None, tight: true, cell: None }); el
 }
 
 /// A person's message whose text may wrap gets the bubble's full width (640 px at most) instead of shrinking to its text: a shrink-to-fit

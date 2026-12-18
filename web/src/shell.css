@@ -1189,6 +1189,9 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-entry-time { color: var(--faint); overflow-wrap: anywhere; }
 .bp-reply-quote { overflow-wrap: anywhere; font-size: 11px; color: var(--dim); border-left: 2px solid var(--line); padding-left: 8px; cursor: pointer; }
 .bp-reply-quote:hover { color: var(--text); }
+.bp-entry-review { border-left: 2px solid var(--accent); padding-left: 10px; }
+.bp-entry-card-head { font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+.bp-entry-card-head b { color: var(--text); font-weight: 600; }
 .bp-entry-flash { outline: 1px solid var(--accent); outline-offset: 2px; }
 .bp-reply-strip { display: flex; align-items: stretch; border: 1px solid var(--line); border-left: 2px solid var(--accent); background: var(--panel); margin-bottom: 6px; }
 .bp-reply-strip-body { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 4px 8px; background: none; border: 0; cursor: pointer; text-align: left; }

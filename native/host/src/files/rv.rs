@@ -458,14 +458,76 @@ pub async fn pr_note(cwd: &str, url: &str) -> String {
     if git::plain(cwd, "gh", &["pr", "comment", url, "--body", &body]).await.code == 0 { "parts change posted on the pull request".into() } else { String::new() }
 }
 
+/// `review.code`: a comment on lines of the thread's diff, and the review they are sent in (the Diff page of every client).
+async fn code_comment(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Vec<Value> {
+    let j = J::of(p);
+    let thread = j.get_str("thread", "");
+    let op = j.get_str("op", "");
+    if thread.is_empty() || !matches!(op, "add" | "edit" | "resolve" | "reopen" | "drop" | "send") || (op != "send" && !review::op_ok(op, &j)) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"a comment needs its text (or the comment it is about)"})] }
+    let Some(cwd_p) = super::root_of(hub, thread).await else { return vec![threadpath::refusal(id)] };
+    let cwd = cwd_p.to_string_lossy().into_owned();
+    let fail = |e: String| vec![json!({"t":"reply","id":id,"ok":false,"error":e})];
+    let (now, seq) = (now_s(), hub.store.len());
+    let aid = format!("r{now}-{seq}");
+    let log = |kind: &str, summary: String, n: u64| json!({"$":"ActivityLogged","thread":thread,"act":format!("r{now}-{}", seq as u64 + n),"tone":review::TONE,"kind":kind,"summary":summary,"at":now});
+    let mut send: Vec<String> = vec![];
+    match op {
+        "add" if j.get_str("parent", "").is_empty() => {
+            let (file, side) = (j.get_str("file", ""), if j.get_str("side", "") == "old" { "old" } else { "new" });
+            if file.is_empty() { return fail("a line comment needs its file".into()) }
+            let n = |k: &str| bj::nat(j.raw(k, "0")).unwrap_or(0);
+            let (l0, l1) = (n("l0").min(n("l1")), n("l0").max(n("l1")));
+            let now_send = j.get_bool("send", false);
+            let (hunk, snip) = if l1 == 0 || !super::git::is_repo(&cwd).await { (String::new(), String::new()) } else {
+                let text = super::hunks::scope_text(&cwd, thread, super::hunks::Scope::of(j.get_str("scope", "")), bj::nat(j.raw("context", "3")).unwrap_or(3)).await;
+                super::codeview::snippet(&super::hunks::parse(text.as_bytes()), file, side, if l0 == 0 { l1 } else { l0 }, l1)
+            };
+            let a = json!({"kind":review::CODE,"file":file,"side":side,"l0":l0,"l1":l1,"hunk":hunk,"snip":snip,"text":j.get_str("text", ""),"held":!now_send});
+            if let Err(e) = hub.commit(&log("add", review::op_summary("add", &aid, &J::of(&a), "person"), 0)).await { return fail(e.to_string()) }
+            if now_send { send.push(aid.clone()) }
+        }
+        "send" => {
+            let cs = super::thread_comments(hub, thread);
+            let want: Vec<String> = j.get_obj("ids").elems().iter().filter_map(|x| match x { J::Str(s) => Some(s.clone()), _ => None }).collect();
+            send = review::held(&cs).into_iter().filter(|c| review::is_code(c) && (want.is_empty() || want.contains(&c.id))).map(|c| c.id.clone()).collect();
+            if send.is_empty() { return fail("There are no comments waiting to be sent.".into()) }
+            if let Err(e) = hub.commit(&log("send", review::op_send(&send, "person"), 0)).await { return fail(e.to_string()) }
+        }
+        _ => { if let Err(e) = hub.commit(&log(op, review::op_summary(op, &aid, &j, "person"), 0)).await { return fail(e.to_string()) } }
+    }
+    if send.is_empty() { return vec![json!({"t":"reply","id":id,"ok":true,"result":{"id":aid,"thread":thread}})] }
+    // the review goes to the agent as the person's message (a running turn is steered with it), the comments' ids after it (Review.prompt)
+    let mut body = review::packet(&super::thread_comments(hub, thread), &send);
+    let note = bj::trim(j.get_str("note", ""));
+    if !note.is_empty() { body = format!("{note}\n\n{body}") }
+    let Some(h) = hub.rpc_for("turn.start") else { return fail("The comments are kept, but the review was not delivered: no agent can be started here. They go with your next message.".into()) };
+    let r = h.call(hub, who, id, "turn.start", &json!({"thread": thread, "text": body, "mode": "steer"})).await;
+    let ok = r.iter().any(|v| v["t"] == "reply" && v["ok"] == true);
+    if !ok { let why = r.iter().find(|v| v["t"] == "reply").and_then(|v| v["error"].as_str()).unwrap_or("the agent could not be started").to_string();
+        return fail(format!("The comments are kept, but the review was not delivered: {why}. They go with your next message.")) }
+    return vec![json!({"t":"reply","id":id,"ok":true,"result":{"id":aid,"sent":send,"thread":thread}})];
+}
+
 pub struct Rv;
 impl RpcHandler for Rv {
-    fn methods(&self) -> &'static [&'static str] { &["review.bom", "review.checks", "review.tick", "review.comment", "review.release", "review.released"] }
+    fn methods(&self) -> &'static [&'static str] { &["review.bom", "review.checks", "review.tick", "review.comment", "review.code", "review.release", "review.released"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let j = J::of(p);
             let thread = j.get_str("thread", "");
             let reply = |ok: bool, r: Value| vec![json!({"t":"reply","id":id,"ok":ok,"result":r})];
+            // A comment on lines of the thread's diff, and the review they are sent in (the Diff page of every client):
+            // `add {file, side: new|old, l0, l1, text, send?, scope?, context?}` writes it on those lines, kept for the review being written, or with
+            // `send` handed to the agent at once as the person's message; `send {ids?}` hands over what was kept (all, or those); `edit`, `resolve`,
+            // `reopen`, `drop {id}` and a reply (`add {parent, text}`) are the review acts every comment has. The lines' diff text is read here,
+            // from the scope the person was looking at: a client says where, never what.
+            if method == "review.code" {
+                // on a task of its own (as files/mod.rs `code_page_apart` is, and for its reason: this is reached many futures deep from a browser or
+                // a phone, and reading the lines' diff and starting the agent's turn go deeper than an unoptimised hub's worker stack)
+                let (hub, who, of, p) = (hub.clone(), Caller { gen: _who.gen.clone(), client: _who.client }, id.clone(), p.clone());
+                return tokio::spawn(async move { code_comment(&hub, &who, &of, &p).await }).await
+                    .unwrap_or_else(|e| vec![json!({"t":"reply","id":id,"ok":false,"error":e.to_string()})]);
+            }
             if method == "review.comment" { // Rv.comment.k: the request is judged before anything is looked up
                 let op = j.get_str("op", "");
                 if !review::op_ok(op, &j) || thread.is_empty() { return vec![json!({"t":"reply","id":id,"ok":false,"error":"a comment needs its text (or the comment it is about)"})] }

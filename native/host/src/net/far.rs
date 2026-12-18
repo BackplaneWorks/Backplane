@@ -65,6 +65,8 @@ pub const METHODS: &[&str] = &["turn.start", "turn.interrupt", "ask.answer", "qu
     "files.op", "files.git",
     // its Diff's Commit, PR and Revert act on that machine's repository
     "git.act", "git.revert",
+    // its Diff page as the clients draw it, a hunk staged or discarded there, and the line comments of a review (kept and sent on that machine)
+    "git.review", "git.hunk", "review.code",
     // a person's post in a room there, and driving a remote thread's browser
     "bots.post", "bots.browser"];
 pub fn may(m: &str) -> bool { METHODS.contains(&m) }

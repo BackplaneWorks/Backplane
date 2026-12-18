@@ -3093,6 +3093,9 @@ struct DataEntryRow: View {
             DataTermCard(client: client, info: entry.term!)
         case "handoff" where entry.handoff != nil:
             DataHandoffCard(client: client, thread: thread, handoff: entry.handoff!)
+        case "note" where entry.card == "review":
+            // a code review sent from the Diff page: its heading and the whole of it, never cut
+            DataReviewNote(entry: entry, thread: thread, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), allowRelativePaths: dThreadAllowsRelativePaths(client, thread))
         default:
             if entry.label == "exit" || (entry.tone == "error" && entry.text.localizedCaseInsensitiveContains("exited with code")) {
                 let code = entry.text.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }) ?? ""

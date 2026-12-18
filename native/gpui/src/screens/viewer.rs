@@ -961,13 +961,25 @@ fn doc_text<E: InteractiveElement>(cx: &mut Context<Backplane>, el: E) -> E {
         .on_mouse_move(cx.listener(|this, e, _, cx| this.doc_move(e, cx)))
 }
 
+/// Whether the Diff page keeps its header, bar and keys in place and scrolls its lines itself (the hub's page with something to show);
+/// otherwise the pane scrolls it whole.
+pub(super) fn diff_pinned(diff: &Value) -> bool {
+    super::diffview::modelled(diff) && (diff_changed(diff) || diff["reverting"] == true || super::diffview::has_rows(diff))
+}
 pub(super) fn diff_body(cx: &mut Context<Backplane>, reg: &Reg, light: bool, diff: &Value, header: Option<AnyElement>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    if !diff_changed(diff) && diff["reverting"] != true {
+    // the hub's page model (files/codeview.rs): scopes, one column or two, hunks to stage, comments on their lines (diffview.rs)
+    let modelled = super::diffview::modelled(diff);
+    let bar = modelled.then(|| super::diffview::bar(cx, light, diff));
+    if !diff_changed(diff) && diff["reverting"] != true && !(modelled && super::diffview::has_rows(diff)) {
         let sum = trs(&string(diff, "summary"));
+        // the bar stays over "Nothing is staged": the way back to the other scopes
+        let header = match (header, bar) { (Some(h), Some(b)) => Some(div().flex().flex_col().child(h).child(b).into_any_element()), (h, b) => h.or(b) };
         return pane_body_state(light, &super::panestate::PaneState::empty(sum, String::new()), header, None);
     }
     let mut col = div().flex().flex_col().text_size(crate::scale::tpx(12.));
+    // the hub's page: its bar and keys stay put over the lines, which scroll under them (`diff_pinned`); the older page scrolls whole
+    let pinned = modelled.then(|| div().flex_none().flex().flex_col().text_size(crate::scale::tpx(12.)).children(bar).child(super::diffview::keys_hint(light)));
     col = col.child(doc_text(cx, div().px_3().text_color(c("dim")).child(timeline::line_text(reg, light, trs(&string(diff, "summary")), ""))));
     // Revert asks first (Ui.revert): the diff stays on show while the person decides what to discard
     if diff["reverting"] == true {
@@ -977,6 +989,14 @@ pub(super) fn diff_body(cx: &mut Context<Backplane>, reg: &Reg, light: bool, dif
                 .child(btn(cx, light, "revert-cancel".into(), trs("Cancel"), false, Command::Action("revert-no".into(), String::new())))));
     }
     let mut budget = MAX_ROWS;
+    if modelled {
+        let lines = doc_text(cx, div().flex().flex_col()).child(super::diffview::lines(cx, reg, light, diff, &mut budget));
+            // every line wraps to the page (one column) or to its column (two): a long line's changed end is never past the edge
+        col = col.child(lines.w_full().min_w_0());
+        if budget == 0 { col = col.child(div().px_3().py_1().text_color(c("dim")).child(trs("… the rest of the diff is not shown"))); }
+        let scroll = main_body(div().id("diff-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&super::diffview::scroll_handle())).child(col); // (the page's keys scroll it: diffview.rs `key`)
+        return div().size_full().flex().flex_col().children(header).children(pinned).child(scroll).into_any_element();
+    }
     // the file headers and lines select and copy as the file view does, one line a row: the hub's `t` is the line without its +/- (pages.rs `parse`),
     // and the numbers and the sign are drawn beside it, no text of the file, so a copy pasted into an editor is the lines as they are
     let mut files = doc_text(cx, div().flex().flex_col());
@@ -1610,13 +1630,14 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
     let shared_scroll = review_panel.is_some();
     // KiCad itself in the pane (its Board, Schematic or 3D): its frames switch at once, and it stays until the hub moves the pane (kicad_pane.rs)
     let local = editor.is_some() && editor_local(thread);
-    let Some((open, early)) = pane_page(thread, local) else { pv.loading.clear(); DRAWN.with(|d| *d.borrow_mut() = Default::default()); return Empty.into_any_element() };
+    let Some((open, early)) = pane_page(thread, local) else { pv.loading.clear(); super::diffview::shown(false); DRAWN.with(|d| *d.borrow_mut() = Default::default()); return Empty.into_any_element() };
     /* i18n-ok: an e2e script's read, never drawn */ DRAWN.with(|d| *d.borrow_mut() = (format!("{open}{}", if early { " pressed" } else { "" }), String::new()));
     let open = open.as_str();
     // a drawing page shown without the project's boards (the window reconnected, or the page was restored as it was left): read them once
     if matches!(open, "board" | "schematic" | "3d" | "split") && !early && !thread["viewer"]["boards"].is_array() { ask_boards_once(cx, &string(thread, "id")); }
     let viewer = &thread["viewer"];
     let diff_on = thread["diff"].is_object();
+    super::diffview::shown(diff_on && !early);
     // no tab bar: the rail picks the page. The pane's own controls (where it comes from, Open in KiCad, Close) end the page's toolbar row,
     // or float in the top right corner of a page drawn to its edges (3D, Split, Browser)
     // the Gerbers page is the Board page drawing a Gerber set (viewer.gerbers): Backplane's own, never KiCad's, Edit on or not (lane K's
@@ -1840,7 +1861,8 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
     } else { container };
     // The shared Review panel scrolls its own body. Canvas and Browser pages fill the available height.
     if shared_scroll && open == "review" && !diff_on && !editing { return container.relative().child(div().absolute().inset_0().flex().flex_col().child(body)).into_any_element(); }
-    if matches!(open, "files" | "image" | "pdf" | "text" | "3d" | "mech" | "browser") && !diff_on && !editing { container.child(body).into_any_element() } else { container.overflow_y_scroll().child(body).into_any_element() }
+    if matches!(open, "files" | "image" | "pdf" | "text" | "3d" | "mech" | "browser") && !diff_on && !editing { container.child(body).into_any_element() } else if diff_on && diff_pinned(&thread["diff"]) { container.child(body).into_any_element() } // (its lines scroll under its bar: `diff_body`)
+    else { container.overflow_y_scroll().child(body).into_any_element() }
 }
 /// The pane around the page on show: its width, the left edge's drag and border; `page` (the page itself, `page()`, drawn as a part of the
 /// window by ui.rs) fills the rest, so the pane's frame is known without building the page.

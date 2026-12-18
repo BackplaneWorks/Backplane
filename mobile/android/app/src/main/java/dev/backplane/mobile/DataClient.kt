@@ -2200,6 +2200,20 @@ object DataClient {
     /** The Diff header's Commit & push (`commit_push`) and PR (`commit_push_pr`): the hub's git in the thread's folder; git's answer lines. */
     suspend fun gitAct(tid: String, action: String): String = call("viewer.git", JSONObject().put("thread", tid).put("action", action)).optString("text")
     suspend fun diff(tid: String): Pair<String, String> { val r = call("viewer.diff", JSONObject().put("thread", tid)); return r.optString("diff") to r.optString("nogit") }
+    /** The Diff page as the hub lays it out (feature codereview; ReviewModel): null when the hub answers without one. */
+    suspend fun review(tid: String, scope: String, context: Int): ReviewModel.Page? =
+        call("viewer.review", JSONObject().put("thread", tid).put("scope", scope).put("context", context)).optJSONObject("review")?.let(ReviewModel::page)
+    /** What a hunk action answers: the hub's line and the page after it. */
+    data class HunkDone(val text: String, val review: ReviewModel.Page?)
+    /** Stage, unstage, discard or undo: one hunk (`hunk`: its id), some of its changed lines (`lines`: their `i`) or the whole file (`hunk` ""). A refusal throws with the hub's reason. */
+    suspend fun hunk(tid: String, scope: String, context: Int, action: String, file: String, hunk: String, lines: List<Int> = emptyList()): HunkDone {
+        val p = JSONObject().put("thread", tid).put("scope", scope).put("context", context).put("action", action).put("file", file).put("hunk", hunk)
+        if (lines.isNotEmpty()) p.put("lines", org.json.JSONArray(lines))
+        val r = call("viewer.hunk", p)
+        return HunkDone(r.optString("text"), r.optJSONObject("review")?.let(ReviewModel::page))
+    }
+    /** Comments on the diff's lines (`review.code`): op add, edit, resolve, reopen, drop or send, with what `extra` puts. */
+    suspend fun reviewCode(tid: String, op: String, extra: JSONObject.() -> Unit = {}): JSONObject = call("review.code", JSONObject().put("thread", tid).put("op", op).apply(extra))
     data class Task(val text: String, val done: Boolean, val group: String)
     data class Report(val md: String, val err: String, val gate: String, val line: String, val tasks: List<Task>)
     suspend fun reviewPage(tid: String, page: String): Report {

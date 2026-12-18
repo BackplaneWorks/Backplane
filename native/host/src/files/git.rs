@@ -300,7 +300,7 @@ pub fn needs_safe_env(args: &[&str]) -> bool {
     true
 }
 /// `f` with `cwd`'s safe environment read once if not already held for `cwd`.
-async fn with_safe_if_needed<F: std::future::Future>(cwd: &str, f: F) -> F::Output {
+pub(crate) async fn with_safe_if_needed<F: std::future::Future>(cwd: &str, f: F) -> F::Output {
     let already = SAFE_HELD.try_with(|(c, _)| c == cwd).unwrap_or(false);
     if already { f.await } else { with_safe(cwd, f).await }
 }
@@ -406,7 +406,7 @@ pub async fn snapshot(cwd: &str, thread: &str) -> Result<String, String> {
 /// The thread's private index from the real one, skip-worktree bits included: a code worktree's design files are skip-worktree
 /// (kicad::canonical::strip_design), not on disk there and not deleted either. Without the bit `add -A` took them for deleted, and a
 /// hardware thread's Diff listed every design file as removed.
-async fn seed_in(cwd: &str, gd: &str, idx: &str) -> Result<(), String> {
+pub(crate) async fn seed_in(cwd: &str, gd: &str, idx: &str) -> Result<(), String> {
     if let Some(why) = write_refused(crate::copy::on(), true, "git") { return Err(why) }
     let src = format!("{gd}/index");
     if !Path::new(&src).is_file() { let _ = std::fs::remove_file(idx); return Ok(()) }
@@ -449,6 +449,23 @@ pub async fn checkpoint_count(cwd: &str, thread: &str) -> u64 {
 fn diff_args<'a>(a: &'a str, b: &'a str) -> Vec<&'a str> { vec!["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-M", a, b, "--"] }
 /// Git.run.capped: git through the cap (a file past 64 KB of changes, a diff past 128 KB, more than 150 files, are summarised).
 async fn run_capped(cwd: &str, args: &[&str]) -> Ran { sh_ro(&format!("{SAFE}{DIFF_CAP}"), args, cwd, &[]).await }
+/// `run_capped` with more environment (a private index: files/hunks.rs, the Diff page's unstaged changes).
+pub(crate) async fn run_capped_env(cwd: &str, args: &[&str], env: &[(&str, &str)]) -> Ran { sh_ro(&format!("{SAFE}{DIFF_CAP}"), args, cwd, env).await }
+/// A read's stdout to the byte (no stderr merged, no lossy UTF-8), with the safe environment and `env`: the diff a hunk's patch is built from.
+pub(crate) async fn run_ro_bytes(cwd: &str, args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+    if cwd.is_empty() { return Err("No working folder: refusing to use the hub working directory".into()) }
+    if crate::copy::refused("git", args) { return Err(crate::copy::refusal("git")) }
+    let held = SAFE_HELD.try_with(|(c, e)| (c == cwd).then(|| e.clone())).ok().flatten();
+    let safe = match held { Some(e) => e, None => safe_env(cwd).await };
+    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git");
+    c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(safe.iter().map(|(k, v)| (k.as_str(), v.as_str()))).envs(env.iter().copied()).kill_on_drop(true);
+    if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
+    match crate::proc::output(&mut c).await {
+        Ok(o) if o.status.success() => Ok(o.stdout),
+        Ok(o) => Err(format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string()),
+        Err(e) => Err(e.to_string()),
+    }
+}
 /// Git.checkpoint.diff: unified diff from checkpoint a to b ("" when equal).
 pub async fn checkpoint_diff(cwd: &str, thread: &str, a: u64, b: u64) -> String {
     let (ra, rb) = (checkpoint_ref(thread, a), checkpoint_ref(thread, b));

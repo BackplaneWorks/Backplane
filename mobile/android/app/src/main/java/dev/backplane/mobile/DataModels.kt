@@ -64,6 +64,7 @@ data class DEntry(
     val agentOnly: Boolean = false, // a message only the agent reads (data/1 `agentOnly`): never shown
     val tone: String = "",  // a note: error, info…
     val folds: Boolean = false, // a note that is a thought (data/1 `folds`): drawn folded to its first line, a tap opens the whole of it
+    val card: String = "", // a note drawn as a card (data/1 `card`): "review", the person's code review from the Diff page; "" (an older hub, any other note): a line
     val term: DTermRef? = null, // a chat terminal (feature `terms`, kind "term"): its card
     val handoff: DHandoff? = null, // a `/give` received (kind "handoff"): its card
     val push: DPush? = null, // mailroom push notification card (data/1 `push`)
@@ -246,7 +247,7 @@ fun parseEntry(o: JSONObject) = DEntry(
     o.optJSONObject("tool")?.let { DTool(it.str("name"), it.str("summary"), it.str("state"), it.str("sub"), it.str("result")) },
     o.optJSONObject("ask")?.let(::parseAsk),
     o.optJSONArray("attachments").list { DAttachment(it.str("id"), it.str("name"), it.str("mime"), it.lng("bytes")) },
-    label = o.str("label"), tone = o.str("tone"), folds = o.optBoolean("folds", false), agentOnly = o.optBoolean("agentOnly", false),
+    label = o.str("label"), tone = o.str("tone"), folds = o.optBoolean("folds", false), card = o.str("card"), agentOnly = o.optBoolean("agentOnly", false),
     term = o.optJSONObject("term")?.let { DTermRef(it.str("key"), it.str("id"), it.str("title"), it.optInt("cols", 80), it.optInt("rows", 24), it.str("cmd")) },
     handoff = o.optJSONObject("handoff")?.let(::parseHandoff),
     push = o.optJSONObject("push")?.let(::parsePush),
@@ -261,6 +262,8 @@ fun parseEntry(o: JSONObject) = DEntry(
     files = parseFileLinks(o.optJSONArray("files")),
     images = o.optJSONArray("images")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) } } ?: emptyList(),
 )
+/** A review card's heading from the hub's label ("Code review · 2 comments on 1 file"): what it is, and the count said dim after it ("" when the label has none). */
+fun reviewCardHead(label: String): Pair<String, String> = label.indexOf(" · ").let { if (it < 0) label.trim() to "" else label.substring(0, it).trim() to label.substring(it + 3).trim() }
 fun parseFileLinks(a: JSONArray?) = a.list { DFileLink(it.str("path"), it.str("name"), it.lng("size"), it.str("open").ifEmpty { "download" }, it.str("project"), it.str("absPath")) }.filter { it.path.isNotEmpty() }
 fun parseProject(o: JSONObject) = DProject(o.str("id"), o.str("title"), o.str("root"), o.optInt("threadCount", 0), o.lng("updatedAt"), o.optInt("waiting", 0), o.optString("icon", "folder"), o.optString("css"), if (o.has("settledCount") && !o.isNull("settledCount")) o.optInt("settledCount") else null,
     parseMark(o.optJSONObject("mark")), o.str("also"), o.optJSONArray("newOn").list { DNewOn(it.str("value"), it.str("label"), it.optBoolean("away")) }, o.str("runsOn"), o.str("key"), o.optBoolean("gone"))

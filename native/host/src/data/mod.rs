@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox"];
 /// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
 /// none: no bot, or no machine waiting for the person's yes or not-now.
 async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
@@ -707,6 +707,8 @@ fn row_entry_hid_with(r: &crate::model::Row, bot: bool, backend: &HashSet<String
     if r.kind == "msg" {
         if let Some(inc) = crate::present::thread::incoming_info(&r.id, &r.role, &r.text) {
             let mut en = json!({"id":r.id,"kind":"note","label":inc.mobile_label(),"tone":inc.tone,"text":crate::settings::order::pay_shown(&inc.body),"at":at});
+            // the person's code review is a card with its heading ("Code review · 2 comments on 1 file"): a client that draws notes bare shows the label over it
+            if inc.category == "review" { en["card"] = json!("review") }
             if crate::present::thread::hidden(bot, &r.id, &r.role, &r.text) || (bot && backend.contains(&r.id)) { en["agentOnly"] = json!(true) }
             return Some(en);
         }
@@ -740,6 +742,7 @@ fn row_entry_hid_with(r: &crate::model::Row, bot: bool, backend: &HashSet<String
 /// with its name and tone. A phone folds a run of `tool` and `step` entries (docs/PHONE-DATA.md); the design as it was before an edit is no entry at all.
 fn act_entry(thread: &str, id: &str, role: &str, akind: &str, text: &str, at: u64) -> Option<Value> {
     use crate::present::thread as pt;
+    if crate::files::kicad::review::in_card(role, akind, text) { return None } // the review's card says it (present/thread.rs)
     let e = pt::Ent { id: id.into(), msg: false, role: role.into(), akind: akind.into(), text: text.into(), at };
     Some(match role {
         // a `/give` handoff received: its card (docs/PHONE-DATA.md, "Handoffs")
@@ -1518,7 +1521,9 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 let kind = if incoming.is_some() { "note" } else { match role { "user" => "user", "assistant" => "assistant", _ => "note" } };
                 let at = ms(e["at"].as_u64().unwrap_or(0));
                 let mut en = if let Some(inc) = incoming {
-                    json!({"id":id,"kind":"note","label":inc.mobile_label(),"tone":inc.tone,"text":crate::settings::order::pay_shown(&inc.body),"at":at})
+                    let mut en = json!({"id":id,"kind":"note","label":inc.mobile_label(),"tone":inc.tone,"text":crate::settings::order::pay_shown(&inc.body),"at":at});
+                    if inc.category == "review" { en["card"] = json!("review") }
+                    en
                 } else if kind == "user" { user_entry(id, &said, at) }
                 else { json!({"id":id,"kind":kind,"text":crate::settings::order::pay_shown(&said),"at":at}) };
                 if let Some(v) = voice { en["voice"] = v.json() }
