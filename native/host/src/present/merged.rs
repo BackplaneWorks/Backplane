@@ -153,6 +153,21 @@ pub fn merged_projects<'a>(st: &'a State, far: &[(String, &'a State)], away: &dy
 #[allow(clippy::too_many_arguments)]
 pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: &dyn Fn(&str) -> bool, origin: &dyn Fn(&str) -> String, rel: &dyn Fn(&str) -> String, here: &str, reg: &[RegProject],
     local_origin: &dyn Fn(&str) -> String, local_rel: &dyn Fn(&str) -> String) -> Vec<MergedProject<'a>> {
+    merged_projects_core(st, far, away, origin, rel, here, reg, local_origin, local_rel, true)
+}
+
+/// Project-metadata-only variant of `merged_projects_in`: skips collecting, sorting, and materializing
+/// `MergedThread` vectors, machine chips, and badge styling. Preserves exact `key`, `was`, `name`, `origin`,
+/// `folder`, `here`, `ids`, `last_activity`, `settings_of`, and project sort order.
+#[allow(clippy::too_many_arguments)]
+pub fn merged_projects_meta_in<'a>(st: &'a State, far: &[(String, &'a State)], away: &dyn Fn(&str) -> bool, origin: &dyn Fn(&str) -> String, rel: &dyn Fn(&str) -> String, here: &str, reg: &[RegProject],
+    local_origin: &dyn Fn(&str) -> String, local_rel: &dyn Fn(&str) -> String) -> Vec<MergedProject<'a>> {
+    merged_projects_core(st, far, away, origin, rel, here, reg, local_origin, local_rel, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merged_projects_core<'a>(st: &'a State, far: &[(String, &'a State)], away: &dyn Fn(&str) -> bool, origin: &dyn Fn(&str) -> String, rel: &dyn Fn(&str) -> String, here: &str, reg: &[RegProject],
+    local_origin: &dyn Fn(&str) -> String, local_rel: &dyn Fn(&str) -> String, include_threads: bool) -> Vec<MergedProject<'a>> {
     struct Copy<'a> { machine: String, id: String, st: Option<&'a State>, name: String, folder: String, origin: String, activity: u64, was: String }
     let est_projs = st.projects.len() + far.iter().map(|(_, f)| f.projects.len()).sum::<usize>() + reg.len();
     let mut by: Vec<(String, Vec<Copy<'a>>)> = Vec::with_capacity(est_projs);
@@ -160,6 +175,7 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
     let mut put = |key: String, c: Copy<'a>| { let i = *slot.entry(key.clone()).or_insert_with(|| { by.push((key, vec![])); by.len() - 1 }); by[i].1.push(c) };
     // Group live threads into compact 24-byte `(&str, &Thread, u64)` tuples per project using FastMap
     // and `PB_RUN` bit (avoiding 10k SipHash lookups, 10k `runs.contains_key` lookups, and sorting 120-byte `MergedThread`s).
+    // When `include_threads` is false, compute only max `activity` per project with zero thread Vec allocations.
     let index_threads = |s: &'a State| -> crate::state::FastMap<&'a str, (u64, Vec<(&'a str, &'a crate::state::Thread, u64)>)> {
         let mut by_p: crate::state::FastMap<&'a str, (u64, Vec<(&'a str, &'a crate::state::Thread, u64)>)> = crate::state::FastMap::with_capacity_and_hasher(s.projects.len(), Default::default());
         for (pid, p) in &s.projects {
@@ -168,7 +184,7 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
             {
                 continue;
             }
-            let cap = s.pebble.project_threads(pid).map_or(0, |hs| hs.len());
+            let cap = if include_threads { s.pebble.project_threads(pid).map_or(0, |hs| hs.len()) } else { 0 };
             by_p.insert(pid.as_str(), (0, Vec::with_capacity(cap)));
         }
         for (tid, t) in &s.threads {
@@ -177,7 +193,9 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
                 if (t.pebble_bits & crate::state::PB_RUN) != 0 || crate::state::is_mail_run_id(tid) { continue }
                 let act = t.activity.max(t.created);
                 if act > e.0 { e.0 = act; }
-                e.1.push((tid.as_str(), t, act));
+                if include_threads {
+                    e.1.push((tid.as_str(), t, act));
+                }
             }
         }
         by_p
@@ -194,9 +212,9 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
             .collect()
     };
     let local_links = scan_proj_prefix(st, "project.link.");
-    let local_picks = scan_proj_prefix(st, "project.pick.");
-    let local_colors = scan_proj_prefix(st, "project.color.");
-    let local_icons = scan_proj_prefix(st, "project.icon.");
+    let local_picks = if include_threads { scan_proj_prefix(st, "project.pick.") } else { Default::default() };
+    let local_colors = if include_threads { scan_proj_prefix(st, "project.color.") } else { Default::default() };
+    let local_icons = if include_threads { scan_proj_prefix(st, "project.icon.") } else { Default::default() };
     let mut kbuf = String::with_capacity(64);
     let mut set_prefixed = |s: &'a State, pre: &str, id: &str| -> &'a str {
         if std::ptr::eq(s, st) {
@@ -260,7 +278,9 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
             if c.machine == here || live_names.contains(&c.machine.as_str()) { continue }
             let act = r.threads.iter().filter(|t| t.machine == c.machine && !crate::state::is_mail_run_id(&t.id)).map(|t| t.activity).max().unwrap_or(c.seen);
             put(r.key.clone(), Copy { machine: c.machine.clone(), id: c.id.clone(), st: None, name: r.name.clone(), folder: c.folder.clone(), origin: r.origin.clone(), activity: act, was: if r.origin.is_empty() { r.key.clone() } else { r.origin.clone() } });
-            reg_threads.entry(r.key.clone()).or_default().extend(r.threads.iter().filter(|t| t.machine == c.machine && !crate::state::is_mail_run_id(&t.id)));
+            if include_threads {
+                reg_threads.entry(r.key.clone()).or_default().extend(r.threads.iter().filter(|t| t.machine == c.machine && !crate::state::is_mail_run_id(&t.id)));
+            }
         }
     }
     let mut out: Vec<MergedProject<'a>> = by.into_iter().map(|(key, mut cs)| {
@@ -271,50 +291,57 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
         let (name, folder) = if lead.machine.is_empty() { (lead.name.clone(), lead.folder.clone()) } else { (newest.name.clone(), newest.folder.clone()) };
         let origin = cs.iter().map(|c| c.origin.clone()).find(|o| !o.is_empty()).unwrap_or_default();
         let settings_of = cs.iter().find(|c| c.st.is_some()).map(|c| (c.st.unwrap(), c.id.clone()));
-        let (icon, color, css) = match &settings_of {
-            Some((s, id)) => { let pick = set_prefixed(s, "project.pick.", id); let c = crate::present::badge::color_eff(set_prefixed(s, "project.color.", id), pick, id).to_string();
-                (crate::present::badge::icon_eff(set_prefixed(s, "project.icon.", id), pick, &name), c.clone(), crate::present::badge::css_of(&c)) }
-            None => { let c = crate::present::badge::color_eff("", "", &key).to_string(); (crate::present::badge::icon_eff("", "", &name), c.clone(), crate::present::badge::css_of(&c)) }
-        };
-        let mut machines = Vec::with_capacity(cs.len()); let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(cs.len());
-        let reg_list = reg_threads.remove(&key).unwrap_or_default();
-        let single_live_copy = cs.len() == 1 && reg_list.is_empty();
-        let mut threads: Vec<MergedThread<'a>> = Vec::new();
-        for c in &cs {
-            if seen.insert(c.machine.as_str()) {
-                let state = if c.machine.is_empty() { "here" } else if c.st.is_none() { "off" } else if away(&c.machine) { "away" } else { "on" };
-                machines.push(chip(&c.machine, here, state));
+        let (icon, color, css) = if !include_threads {
+            ("", String::new(), "")
+        } else {
+            match &settings_of {
+                Some((s, id)) => { let pick = set_prefixed(s, "project.pick.", id); let c = crate::present::badge::color_eff(set_prefixed(s, "project.color.", id), pick, id).to_string();
+                    (crate::present::badge::icon_eff(set_prefixed(s, "project.icon.", id), pick, &name), c.clone(), crate::present::badge::css_of(&c)) }
+                None => { let c = crate::present::badge::color_eff("", "", &key).to_string(); (crate::present::badge::icon_eff("", "", &name), c.clone(), crate::present::badge::css_of(&c)) }
             }
-            if let Some(s) = c.st {
-                if let Some((_, list)) = state_threads.get_mut(&(s as *const State as usize)).and_then(|m| m.get_mut(c.id.as_str())) {
-                    if single_live_copy {
-                        // Sort compact 24-byte tuples before materializing 120-byte `MergedThread`s in sorted order.
-                        list.sort_unstable_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(b.0)));
-                    }
-                    let is_local = c.machine.is_empty();
-                    threads.reserve(list.len());
-                    for (tid, t, act) in list.drain(..) {
-                        let m = if is_local { Cow::Borrowed("") } else { Cow::Owned(c.machine.clone()) };
-                        threads.push(MergedThread {
-                            machine: m,
-                            id: Cow::Borrowed(tid),
-                            title: Cow::Borrowed(t.title.as_str()),
-                            activity: act,
-                            pinned: t.pinned,
-                            archived: t.archived,
-                            src: Some(s),
-                            thread: Some(t),
-                            status: Cow::Borrowed(""),
-                        });
+        };
+        let mut machines = if include_threads { Vec::with_capacity(cs.len()) } else { Vec::new() };
+        let mut threads: Vec<MergedThread<'a>> = Vec::new();
+        if include_threads {
+            let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(cs.len());
+            let reg_list = reg_threads.remove(&key).unwrap_or_default();
+            let single_live_copy = cs.len() == 1 && reg_list.is_empty();
+            for c in &cs {
+                if seen.insert(c.machine.as_str()) {
+                    let state = if c.machine.is_empty() { "here" } else if c.st.is_none() { "off" } else if away(&c.machine) { "away" } else { "on" };
+                    machines.push(chip(&c.machine, here, state));
+                }
+                if let Some(s) = c.st {
+                    if let Some((_, list)) = state_threads.get_mut(&(s as *const State as usize)).and_then(|m| m.get_mut(c.id.as_str())) {
+                        if single_live_copy {
+                            // Sort compact 24-byte tuples before materializing 120-byte `MergedThread`s in sorted order.
+                            list.sort_unstable_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(b.0)));
+                        }
+                        let is_local = c.machine.is_empty();
+                        threads.reserve(list.len());
+                        for (tid, t, act) in list.drain(..) {
+                            let m = if is_local { Cow::Borrowed("") } else { Cow::Owned(c.machine.clone()) };
+                            threads.push(MergedThread {
+                                machine: m,
+                                id: Cow::Borrowed(tid),
+                                title: Cow::Borrowed(t.title.as_str()),
+                                activity: act,
+                                pinned: t.pinned,
+                                archived: t.archived,
+                                src: Some(s),
+                                thread: Some(t),
+                                status: Cow::Borrowed(""),
+                            });
+                        }
                     }
                 }
             }
-        }
-        for t in reg_list {
-            threads.push(MergedThread { machine: Cow::Owned(t.machine.clone()), id: Cow::Owned(t.id.clone()), title: Cow::Owned(t.title.clone()), activity: t.activity, pinned: t.pinned, archived: false, src: None, thread: None, status: Cow::Owned(t.status.clone()) });
-        }
-        if !single_live_copy {
-            threads.sort_unstable_by(|a, b| b.activity.cmp(&a.activity).then(a.id.as_ref().cmp(b.id.as_ref())));
+            for t in reg_list {
+                threads.push(MergedThread { machine: Cow::Owned(t.machine.clone()), id: Cow::Owned(t.id.clone()), title: Cow::Owned(t.title.clone()), activity: t.activity, pinned: t.pinned, archived: false, src: None, thread: None, status: Cow::Owned(t.status.clone()) });
+            }
+            if !single_live_copy {
+                threads.sort_unstable_by(|a, b| b.activity.cmp(&a.activity).then(a.id.as_ref().cmp(b.id.as_ref())));
+            }
         }
         let last_activity = cs.iter().map(|c| c.activity).max().unwrap_or(0);
         let here_id = cs.iter().find(|c| c.machine.is_empty()).map(|c| c.id.clone());
@@ -332,6 +359,26 @@ pub fn merged_of<R>(st: &State, m: &crate::mirror::Mirrors, f: impl FnOnce(Vec<M
     let reg = crate::net::registry::cached();
     let here = m.here();
     m.shown(|far| { let mut list = merged_projects_in(st, far, &|n| m.mark(n)["away"] == true, &|id| m.origin(id), &|id| m.rel(id), &here, &reg, &|r| crate::mirror::origin_of_root(r), &|r| crate::mirror::repo_rel_of_root(r)); crate::mirror::live_chips_all(m, &mut list); f(list) })
+}
+
+/// Project-metadata-only `merged_of`: skips building/sorting `Vec<MergedThread>`, machine chips, and badges,
+/// and takes a pre-fetched `&[RegProject]` slice so callers don't clone the cached registry.
+pub fn merged_meta_of<R>(st: &State, m: &crate::mirror::Mirrors, reg: &[RegProject], f: impl FnOnce(Vec<MergedProject>) -> R) -> R {
+    let here = m.here();
+    m.shown(|far| {
+        let list = merged_projects_meta_in(
+            st,
+            far,
+            &|n| m.mark(n)["away"] == true,
+            &|id| m.origin(id),
+            &|id| m.rel(id),
+            &here,
+            reg,
+            &|r| crate::mirror::origin_of_root(r),
+            &|r| crate::mirror::repo_rel_of_root(r),
+        );
+        f(list)
+    })
 }
 
 /// Owned, compact cache of `Vec<MergedProject>` keyed by `JoinKey` so `JoinKey` hits can hydrate

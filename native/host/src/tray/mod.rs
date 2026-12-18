@@ -139,7 +139,8 @@ pub fn start(hub: Arc<Hub>) {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        let initial = build_snapshot(&hub).await;
+        let mut cache: Option<TrayCache> = None;
+        let initial = build_snapshot(&hub, &mut cache).await;
         let (action_tx, mut action_rx) = mpsc::unbounded_channel();
         let Some(backend) = Backend::start(initial.clone(), action_tx) else {
             return;
@@ -158,7 +159,7 @@ pub fn start(hub: Arc<Hub>) {
                 act = action_rx.recv() => {
                     let Some(act) = act else { break };
                     handle_action(&hub, act).await;
-                    let next = build_snapshot(&hub).await;
+                    let next = build_snapshot(&hub, &mut cache).await;
                     if next != last {
                         backend.update(next.clone());
                         last = next;
@@ -170,7 +171,7 @@ pub fn start(hub: Arc<Hub>) {
                             // Coalesce bursts of streaming events into one smooth tray refresh.
                             tokio::time::sleep(Duration::from_millis(150)).await;
                             while sub.try_recv().is_ok() {}
-                            let next = build_snapshot(&hub).await;
+                            let next = build_snapshot(&hub, &mut cache).await;
                             if next != last {
                                 backend.update(next.clone());
                                 last = next;
@@ -180,7 +181,7 @@ pub fn start(hub: Arc<Hub>) {
                     }
                 }
                 _ = tick.tick() => {
-                    let next = build_snapshot(&hub).await;
+                    let next = build_snapshot(&hub, &mut cache).await;
                     if next != last {
                         backend.update(next.clone());
                         last = next;
@@ -191,7 +192,32 @@ pub fn start(hub: Arc<Hub>) {
     });
 }
 
-async fn build_snapshot(hub: &Arc<Hub>) -> TraySnapshot {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TrayCacheKey {
+    state_id: crate::state::StateId,
+    sidebar_rev: u64,
+}
+
+#[derive(Clone, Debug)]
+struct TrayCache {
+    key: TrayCacheKey,
+    summary: state::TrayStateSummary,
+}
+
+impl TrayCache {
+    /// Refreshes `cache` only when `(st.state_id, st.sidebar_rev)` changed.
+    /// Returns `true` on a cache hit (zero thread scan performed).
+    fn refresh(cache: &mut Option<Self>, st: &crate::state::State) -> bool {
+        let key = TrayCacheKey { state_id: st.state_id, sidebar_rev: st.sidebar_rev };
+        if cache.as_ref().is_some_and(|c| c.key == key) {
+            return true;
+        }
+        *cache = Some(Self { key, summary: state::state_summary(st) });
+        false
+    }
+}
+
+async fn build_snapshot(hub: &Arc<Hub>, cache: &mut Option<TrayCache>) -> TraySnapshot {
     let degraded_items = crate::guard::degraded_list();
     let degraded = !degraded_items.is_empty();
     let degraded_reason = state::format_degraded_reason(&degraded_items);
@@ -205,18 +231,17 @@ async fn build_snapshot(hub: &Arc<Hub>) -> TraySnapshot {
         .or_else(|| info.get("httpsUrl").and_then(|u| u.as_str()))
         .map(String::from);
 
-    if let Some(snap) = crate::statehost::with_state_of(hub, |st| {
-        state::snapshot(
-            st,
-            degraded,
-            degraded_reason.clone(),
-            safe_mode,
-            &hub.cfg.listen,
-            tailnet_url.as_deref(),
-            supervised,
-        )
-    }) {
-        return snap;
+    if crate::statehost::with_state_of(hub, |st| TrayCache::refresh(cache, st)).is_some() {
+        if let Some(c) = cache.as_ref() {
+            return c.summary.clone().into_snapshot(
+                degraded,
+                degraded_reason,
+                safe_mode,
+                &hub.cfg.listen,
+                tailnet_url.as_deref(),
+                supervised,
+            );
+        }
     }
 
     // Fallback before policy state finishes initial fold.
@@ -474,5 +499,47 @@ mod tests {
         }
         assert!(phone_outbox.try_recv().is_err(), "phone must NOT receive desktop tray.action");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn tray_cache_hits_on_idle_and_non_sidebar_commits_and_invalidates_on_relevant_changes() {
+        let mut st = crate::state::State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/work/p1","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2}));
+
+        let mut cache: Option<TrayCache> = None;
+        assert!(!TrayCache::refresh(&mut cache, &st), "cold cache must miss");
+        assert!(TrayCache::refresh(&mut cache, &st), "idle 5s tick must hit cache");
+
+        // Non-sidebar events must NOT invalidate tray cache
+        st.apply(&json!({"$":"SettingSet","key":"turn.live.t1","value":"thinking","at":3}));
+        st.apply(&json!({"$":"SettingSet","key":"ui.theme","value":"dark","at":4}));
+        assert!(TrayCache::refresh(&mut cache, &st), "non-sidebar settings must still hit tray cache");
+
+        // Working state change MUST invalidate
+        st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":5}));
+        assert!(!TrayCache::refresh(&mut cache, &st), "TurnChanged must invalidate tray cache");
+        assert_eq!(cache.as_ref().unwrap().summary.working_count, 1);
+        assert!(TrayCache::refresh(&mut cache, &st), "subsequent idle tick must hit again");
+
+        // tray.enabled setting MUST invalidate
+        st.apply(&json!({"$":"SettingSet","key":SETTING_ENABLED,"value":"off","at":6}));
+        assert!(!TrayCache::refresh(&mut cache, &st), "tray.enabled change must invalidate tray cache");
+        assert!(!cache.as_ref().unwrap().summary.enabled);
+
+        // Fresh State instance with different state_id MUST invalidate
+        let st2 = crate::state::State::new();
+        assert!(!TrayCache::refresh(&mut cache, &st2), "different state_id must invalidate tray cache");
+        assert_eq!(cache.as_ref().unwrap().summary.working_count, 0);
+        assert!(cache.as_ref().unwrap().summary.enabled);
+
+        // Micro-bench cache hit cost
+        let hit_iters = 10_000usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..hit_iters {
+            assert!(TrayCache::refresh(&mut cache, &st2));
+        }
+        let hit_ms = t0.elapsed().as_secs_f64() * 1000.0 / hit_iters as f64;
+        eprintln!("BENCH_TRAY_CACHE_HIT: {hit_ms:.6}ms ({:.1}ns/call)", hit_ms * 1_000_000.0);
     }
 }

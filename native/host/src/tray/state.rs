@@ -268,39 +268,92 @@ pub fn format_degraded_reason(items: &[(String, String)]) -> String {
     }
 }
 
-/// Derive a complete `TraySnapshot` purely from hub `State` and runtime health flags.
-pub fn snapshot(
-    st: &State,
-    degraded: bool,
-    degraded_reason: String,
-    safe_mode: bool,
-    listen: &str,
-    tailnet_url: Option<&str>,
-    supervised: bool,
-) -> TraySnapshot {
+/// Pure state-derived portion of `TraySnapshot`, independent of runtime health/network flags.
+/// Cacheable by `(st.state_id, st.sidebar_rev)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrayStateSummary {
+    pub working_count: usize,
+    pub needs_you: Vec<NeedsYouItem>,
+    pub total_needs_you: usize,
+    pub enabled: bool,
+}
+
+impl TrayStateSummary {
+    pub fn into_snapshot(
+        self,
+        degraded: bool,
+        degraded_reason: String,
+        safe_mode: bool,
+        listen: &str,
+        tailnet_url: Option<&str>,
+        supervised: bool,
+    ) -> TraySnapshot {
+        let status = if safe_mode || degraded {
+            TrayStatus::Error
+        } else if self.total_needs_you > 0 {
+            TrayStatus::NeedsYou
+        } else if self.working_count > 0 {
+            TrayStatus::Working
+        } else {
+            TrayStatus::Idle
+        };
+
+        // Show remote/tailnet URL only (loopback 127.0.0.1 is noise for a local user).
+        let _ = listen;
+        let url_label = tailnet_url
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .unwrap_or_default();
+
+        TraySnapshot {
+            status,
+            working_count: self.working_count,
+            needs_you: self.needs_you,
+            total_needs_you: self.total_needs_you,
+            degraded,
+            degraded_reason,
+            safe_mode,
+            url_label,
+            enabled: self.enabled,
+            supervised,
+        }
+    }
+}
+
+/// Derive the state-dependent portion of `TraySnapshot` in a single fast pass over `st.threads`
+/// using pre-synced `Thread::pebble_bits` and short-circuiting `own`/`looked`/`settled` unless `abnormal(w)`.
+pub fn state_summary(st: &State) -> TrayStateSummary {
     let mut working_count = 0usize;
     let mut needs: Vec<NeedsYouItem> = Vec::new();
+    let skip_bits = crate::state::PB_RUN | crate::state::PB_LIVE_SWARM_MEMBER;
+    let mut uber_resolved: Option<Option<&str>> = None;
+    let mut kbuf = String::new();
 
     for (id, t) in &st.threads {
-        if t.deleted || st.run_hidden(id) {
+        if t.deleted || (t.pebble_bits & skip_bits) != 0 || crate::state::is_mail_run_id(id) {
             continue;
         }
-        // Swarm member threads are represented by their swarm row below.
-        if visible::swarm_member(st, id) {
-            continue;
-        }
-        let w = visible::status(st, id);
+        let w = visible::status_of_thread_bits(t);
         if matches!(w, "running" | "monitoring") {
             working_count += 1;
         }
-        let is_needs = visible::needs_you(
-            w,
-            visible::own(st, id),
-            visible::looked(st, id),
-            visible::settled(st, id),
-        );
+        let is_needs = if w == "needs" {
+            true
+        } else if visible::abnormal(w)
+            && !visible::settled_of_thread(t)
+            && !visible::looked_of_thread(st, id, t)
+        {
+            let uber = *uber_resolved.get_or_insert_with(|| {
+                let ub = st.settings.get("uber.bot").map(String::as_str).unwrap_or("");
+                st.bots_nav.get(ub).map(|b| b.thread.as_str()).filter(|s| !s.is_empty())
+            });
+            visible::own_fast(st, id, uber, &mut kbuf)
+        } else {
+            false
+        };
         if is_needs {
-            let kind = if visible::wants_person(st, id) {
+            let kind = if visible::wants_person_of_thread(st, id, t) {
                 if t.pending > 0 { NeedsKind::Approval } else { NeedsKind::Question }
             } else {
                 NeedsKind::Stopped
@@ -344,38 +397,27 @@ pub fn snapshot(
     let total_needs_you = needs.len();
     needs.truncate(MAX_NEEDS_YOU_MENU);
 
-    let status = if safe_mode || degraded {
-        TrayStatus::Error
-    } else if total_needs_you > 0 {
-        TrayStatus::NeedsYou
-    } else if working_count > 0 {
-        TrayStatus::Working
-    } else {
-        TrayStatus::Idle
-    };
-
-    // Show remote/tailnet URL only (loopback 127.0.0.1 is noise for a local user).
-    let _ = listen;
-    let url_label = tailnet_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .unwrap_or_default();
-
     let enabled = enabled_from_setting(st.settings.get(SETTING_ENABLED).map(String::as_str));
 
-    TraySnapshot {
-        status,
+    TrayStateSummary {
         working_count,
         needs_you: needs,
         total_needs_you,
-        degraded,
-        degraded_reason,
-        safe_mode,
-        url_label,
         enabled,
-        supervised,
     }
+}
+
+/// Derive a complete `TraySnapshot` purely from hub `State` and runtime health flags.
+pub fn snapshot(
+    st: &State,
+    degraded: bool,
+    degraded_reason: String,
+    safe_mode: bool,
+    listen: &str,
+    tailnet_url: Option<&str>,
+    supervised: bool,
+) -> TraySnapshot {
+    state_summary(st).into_snapshot(degraded, degraded_reason, safe_mode, listen, tailnet_url, supervised)
 }
 
 /// Strip Markdown syntax, raw URLs, and control characters from a thread title and truncate cleanly with `…`.
@@ -612,5 +654,189 @@ mod tests {
         st.apply(&json!({"$":"SettingSet","key":"tray.enabled","value":"off","at":13}));
         let off = snapshot(&st, false, String::new(), false, "127.0.0.1:3799", None, false);
         assert!(!off.enabled);
+    }
+
+    /// Slow reference oracle matching the pre-optimization `tray::state::snapshot` logic.
+    fn snapshot_reference(
+        st: &State,
+        degraded: bool,
+        degraded_reason: String,
+        safe_mode: bool,
+        listen: &str,
+        tailnet_url: Option<&str>,
+        supervised: bool,
+    ) -> TraySnapshot {
+        let mut working_count = 0usize;
+        let mut needs: Vec<NeedsYouItem> = Vec::new();
+        for (id, t) in &st.threads {
+            if t.deleted || st.run_hidden(id) {
+                continue;
+            }
+            if visible::swarm_member(st, id) {
+                continue;
+            }
+            let w = visible::status(st, id);
+            if matches!(w, "running" | "monitoring") {
+                working_count += 1;
+            }
+            let is_needs = visible::needs_you(
+                w,
+                visible::own(st, id),
+                visible::looked(st, id),
+                visible::settled(st, id),
+            );
+            if is_needs {
+                let kind = if visible::wants_person(st, id) {
+                    if t.pending > 0 { NeedsKind::Approval } else { NeedsKind::Question }
+                } else {
+                    NeedsKind::Stopped
+                };
+                let title = if t.title.trim().is_empty() { id.clone() } else { t.title.clone() };
+                needs.push(NeedsYouItem { id: id.clone(), title, kind, activity: t.activity });
+            }
+        }
+        for sw in crate::sidebar::live_swarms(st) {
+            if sw.working > 0 {
+                working_count += sw.working;
+            } else if sw.monitoring {
+                working_count += 1;
+            }
+            if sw.asking || sw.need.is_some() {
+                let title = if sw.title.trim().is_empty() { sw.id.clone() } else { sw.title.clone() };
+                needs.push(NeedsYouItem {
+                    id: sw.nav,
+                    title,
+                    kind: NeedsKind::Question,
+                    activity: sw.activity,
+                });
+            }
+        }
+        needs.sort_by(|a, b| {
+            let rank = |k: NeedsKind| match k {
+                NeedsKind::Approval => 0u8,
+                NeedsKind::Question => 1u8,
+                NeedsKind::Stopped => 2u8,
+            };
+            rank(a.kind)
+                .cmp(&rank(b.kind))
+                .then_with(|| b.activity.cmp(&a.activity))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let total_needs_you = needs.len();
+        needs.truncate(MAX_NEEDS_YOU_MENU);
+        let status = if safe_mode || degraded {
+            TrayStatus::Error
+        } else if total_needs_you > 0 {
+            TrayStatus::NeedsYou
+        } else if working_count > 0 {
+            TrayStatus::Working
+        } else {
+            TrayStatus::Idle
+        };
+        let _ = listen;
+        let url_label = tailnet_url.map(str::trim).filter(|s| !s.is_empty()).map(String::from).unwrap_or_default();
+        let enabled = enabled_from_setting(st.settings.get(SETTING_ENABLED).map(String::as_str));
+        TraySnapshot {
+            status,
+            working_count,
+            needs_you: needs,
+            total_needs_you,
+            degraded,
+            degraded_reason,
+            safe_mode,
+            url_label,
+            enabled,
+            supervised,
+        }
+    }
+
+    #[test]
+    fn snapshot_fast_matches_reference_oracle_across_all_edge_cases() {
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/work/p1","at":1}));
+        st.apply(&json!({"$":"BotSet","id":"b-uber","name":"Uber","thread":"t-uber","at":2}));
+        st.apply(&json!({"$":"BotSet","id":"b-other","name":"Other","thread":"t-bot","at":2}));
+        st.apply(&json!({"$":"SettingSet","key":"uber.bot","value":"b-uber","at":2}));
+        for id in [
+            "t-run", "t-mon", "t-ask", "t-perm", "t-fail-own", "t-fail-looked",
+            "t-fail-settled", "t-fail-bot", "t-fail-uber-kid", "t-cut", "t-del",
+            "t-runset", "mailcoord-1", "t-sw-live", "t-sw-done",
+        ] {
+            st.apply(&json!({"$":"ThreadCreated","id":id,"project":"p1","title":format!("Title {id}"),"at":10}));
+        }
+        st.apply(&json!({"$":"TurnChanged","thread":"t-run","state":"running","at":20}));
+        st.apply(&json!({"$":"SettingSet","key":"bg.t-mon","value":"b1\trunning","at":21}));
+        st.apply(&json!({"$":"AskOpened","id":"a1","thread":"t-ask","kind":"question","at":22}));
+        st.apply(&json!({"$":"PermissionOpened","id":"pm1","thread":"t-perm","at":23}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-fail-own","state":"failed","at":24}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-fail-looked","state":"failed","at":25}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.looked.t-fail-looked","value":"26","at":26}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-fail-settled","state":"failed","at":27}));
+        st.apply(&json!({"$":"ThreadSettled","id":"t-fail-settled","at":28}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-fail-bot","state":"failed","at":29}));
+        st.apply(&json!({"$":"SettingSet","key":"launch.t-fail-bot","value":"sub\tt-bot","at":29}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-fail-uber-kid","state":"failed","at":30}));
+        st.apply(&json!({"$":"SettingSet","key":"launch.t-fail-uber-kid","value":"sub\tt-uber","at":30}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-cut","state":"interrupted","at":31}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.cut.t-cut","value":"1","at":31}));
+        st.apply(&json!({"$":"ThreadDeleted","id":"t-del","at":32}));
+        st.apply(&json!({"$":"RunSet","thread":"t-runset","bot":"b-other","conv":"c1","mail":"m1","at":33}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-runset","state":"running","at":33}));
+        st.apply(&json!({"$":"TurnChanged","thread":"mailcoord-1","state":"running","at":33}));
+        st.apply(&json!({"$":"RoomSet","id":"sw-live","name":"Live Swarm","kind":"swarm","project":"p1","state":"active","members":"thread:t-sw-live","at":34}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-sw-live","state":"running","at":35}));
+        st.apply(&json!({"$":"RoomSet","id":"sw-done","name":"Done Swarm","kind":"swarm","project":"p1","state":"done","members":"thread:t-sw-done","at":36}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-sw-done","state":"failed","at":37}));
+
+        let got = snapshot(&st, false, String::new(), false, "127.0.0.1:3799", Some("https://box.ts.net"), true);
+        let want = snapshot_reference(&st, false, String::new(), false, "127.0.0.1:3799", Some("https://box.ts.net"), true);
+        assert_eq!(got, want, "fast tray snapshot must match reference oracle byte-for-byte");
+        assert_eq!(got.working_count, 3, "t-run + t-mon + sw-live");
+        assert!(got.total_needs_you >= 5);
+    }
+
+    #[test]
+    fn bench_tray_snapshot_11k_threads_97_projects() {
+        let base_s: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        let n_proj = 97usize;
+        let per_proj = 115usize; // 11,155 threads
+        for p in 0..n_proj {
+            let pid = format!("p{p}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p}"),"root":format!("/work/p{p}"),"at":base_s - 86400 * 30}));
+            for j in 0..per_proj {
+                let idx = p * per_proj + j;
+                let tid = format!("t{idx}");
+                st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {idx}"),"at":base_s - 1000 - idx as u64}));
+                let state_word = if idx % 1000 == 0 { "running" } else if idx % 500 == 1 { "failed" } else { "completed" };
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":state_word,"at":base_s - 900 - idx as u64}));
+            }
+        }
+        st.apply(&json!({"$":"AskOpened","id":"a1","thread":"t2","kind":"question","at":base_s}));
+
+        let want = snapshot_reference(&st, false, String::new(), false, "127.0.0.1:3799", None, false);
+        let got = snapshot(&st, false, String::new(), false, "127.0.0.1:3799", None, false);
+        assert_eq!(got, want);
+
+        let iters = 20usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let s = snapshot_reference(&st, false, String::new(), false, "127.0.0.1:3799", None, false);
+            std::hint::black_box(s);
+        }
+        let old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let s = state_summary(&st);
+            std::hint::black_box(s);
+        }
+        let miss_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "BENCH_TRAY_11K ({} threads, {} projects): before={old_ms:.3}ms after_miss={miss_ms:.3}ms ({:.1}x faster on miss)",
+            st.threads.len(), n_proj, old_ms / miss_ms.max(0.0001)
+        );
     }
 }
