@@ -52,6 +52,9 @@ final class StreamerUITests: XCTestCase {
         app.launchEnvironment["BACKPLANE_SELECT"] = ""
         app.launch()
         XCTAssertTrue(app.buttons["data.settings"].waitForExistence(timeout: 10))
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertFalse(badge.exists)
+        capture("compact-home-off")
         _ = try await hub("on")
         XCTAssertTrue(badge.waitForExistence(timeout: 10))
         try await Task.sleep(for: .seconds(2))
