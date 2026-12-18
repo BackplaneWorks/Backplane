@@ -405,7 +405,7 @@ struct DataThreadsView: View {
         UserDefaults.standard.set(Array(shut), forKey: "data.projects.shut")
     }
 
-    var body: some View {
+    private var homeContent: some View {
         VStack(spacing: 0) {
             DataHubBanner(client: client)
             DataMigrationBanner(client: client)
@@ -441,6 +441,10 @@ struct DataThreadsView: View {
         .onAppear { client.markFirstPaint("sidebar") }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+    }
+
+    private var homeNavigation: some View {
+        homeContent
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 HStack(spacing: 4) {
@@ -485,6 +489,10 @@ struct DataThreadsView: View {
                 }.buttonStyle(.plain)
             }.dflat()
         }
+    }
+
+    private var homeDestinations: some View {
+        homeNavigation
         .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).id($0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
         .navigationDestination(for: DSubRoute.self) { DataSubView(client: client, route: $0) }
         .navigationDestination(for: DThreadAt.self) { DataThreadView(client: client, id: $0.id, at: $0.msg, onOpenProject: { path.append($0) }).id($0.id).environment(\.dataSubThread, client.has("subview") ? $0.id : "") }
@@ -504,6 +512,10 @@ struct DataThreadsView: View {
         .navigationDestination(for: DTermsRoute.self) { DataTermsView(client: client, project: $0.project) }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting))
         .navigationDestination(for: DProjectRoute.self) { DataProjectPageView(client: client, route: $0, path: $path, onNew: { id in newThread = id }) }
+    }
+
+    var body: some View {
+        homeDestinations
         .alert(Tr.t("Rename group"), isPresented: Binding(get: { renamingGroup != nil }, set: { if !$0 { renamingGroup = nil } })) {
             TextField(Tr.t("Title"), text: $groupTitle)
             Button(Tr.t("Rename")) { if let g = renamingGroup { Task { await client.sidebarAct("group-rename", g + "\u{1f}" + groupTitle) } } }
@@ -519,16 +531,16 @@ struct DataThreadsView: View {
             Button(Tr.t("Rename")) { if let p = renamingProject { Task { await client.projectAct(p.id, "rename", title: projectTitle) } } }
             Button(Tr.t("Cancel"), role: .cancel) {}
         }
-        .confirmationDialog(Tr.native_bot_delete_ask(name: roomDelete?.name ?? ""), isPresented: Binding(get: { roomDelete != nil }, set: { if !$0 { roomDelete = nil } }), titleVisibility: .visible) {
+        .confirmationDialog(Tr.native_bot_delete_ask(name: streamed(roomDelete?.name ?? "")), isPresented: Binding(get: { roomDelete != nil }, set: { if !$0 { roomDelete = nil } }), titleVisibility: .visible) {
             Button(Tr.t("Delete room"), role: .destructive) { if let r = roomDelete { Task { await client.roomDelete(r.id) } } }
             Button(Tr.t("Cancel"), role: .cancel) {}
         }
         .botDeleteDialog(client: client, bot: $botDelete)
-        .confirmationDialog(Tr.sidebar_sections_remove_ask(project: projectMenu?.title ?? ""), isPresented: Binding(get: { projectMenu != nil }, set: { if !$0 { projectMenu = nil } }), titleVisibility: .visible) {
+        .confirmationDialog(Tr.sidebar_sections_remove_ask(project: streamed(projectMenu?.title ?? "")), isPresented: Binding(get: { projectMenu != nil }, set: { if !$0 { projectMenu = nil } }), titleVisibility: .visible) {
             Button(Tr.t("Remove project"), role: .destructive) { if let p = projectMenu { Task { await client.projectAct(p.id, "remove") } } }
             Button(Tr.t("Keep it"), role: .cancel) {}
         }
-        .confirmationDialog(pickNew?.title ?? "", isPresented: Binding(get: { pickNew != nil }, set: { if !$0 { pickNew = nil } }), titleVisibility: .visible) {
+        .confirmationDialog(streamed(pickNew?.title ?? ""), isPresented: Binding(get: { pickNew != nil }, set: { if !$0 { pickNew = nil } }), titleVisibility: .visible) {
             ForEach(pickNew?.newOn ?? [], id: \.value) { n in Button(streamed(n.displayLabel)) { newThread = n.value; pickNew = nil }.accessibilityIdentifier("data.thread.new.on." + n.value) }
         }
         .sheet(isPresented: $addingProject) { DataNewProjectSheet(client: client) }
