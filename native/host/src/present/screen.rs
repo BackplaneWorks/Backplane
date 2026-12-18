@@ -1035,6 +1035,7 @@ struct ViewEnv<'a> {
     cached_merged: Option<&'a super::merged::CachedMerged>,
     emit_cache_tags: bool,
     defer_snap: bool,
+    defer_post_state: bool,
 }
 impl<'a> ViewEnv<'a> {
     #[inline]
@@ -1176,10 +1177,18 @@ impl Recent {
                 cached_merged: cached_merged_arc.as_deref(),
                 emit_cache_tags: true,
                 defer_snap,
+                defer_post_state: true,
                 ..env
             };
             recent_unified_with_merged_env_presented(st,far,&Unified{ far:&j_arc.far, marks:&marks, here:&here, rows:&j_arc.rows },pre_merged_opt.as_deref(),params,env)
-        })) { Some(out)=>out,None=>refused("state.booting") }
+        })) {
+            Some(Some(mut pr)) => {
+                finish_post_state(&mut pr.value, params);
+                Some(pr)
+            }
+            Some(None) => None,
+            None => refused("state.booting"),
+        }
     }
 }
 
@@ -3085,17 +3094,27 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         let mi = json!({"import.v014": v.to_string()});
         if let Some(m)=super::onboard::import_overlay(st,&session,&mi) { shown["migrate"]=m; }
     }
-    let window=if thread.is_empty() { json!({"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}) } else { p["window"].clone() };
+    let window = if thread.is_empty() {
+        json!({"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0})
+    } else if env.defer_post_state {
+        Value::Null
+    } else {
+        p["window"].clone()
+    };
     let mut out = serde_json::Map::with_capacity(9);
     out.insert("remoteReady".into(), Value::Bool(true));
     if p["noOverlay"] != json!(true) {
-        let mut overlay = shown.clone();
-        for project in overlay["projects"].as_array_mut().unwrap() { project.as_object_mut().unwrap().remove("machine"); }
-        let mut ov = serde_json::Map::with_capacity(3);
-        ov.insert("j".into(), overlay);
-        ov.insert("key".into(), Value::String(hub.into()));
-        ov.insert("name".into(), Value::String(hub.split(':').next().unwrap_or("").into()));
-        out.insert("overlay".into(), Value::Object(ov));
+        if env.defer_post_state {
+            out.insert("overlay".into(), Value::Null);
+        } else {
+            let mut overlay = shown.clone();
+            for project in overlay["projects"].as_array_mut().unwrap() { project.as_object_mut().unwrap().remove("machine"); }
+            let mut ov = serde_json::Map::with_capacity(3);
+            ov.insert("j".into(), overlay);
+            ov.insert("key".into(), Value::String(hub.into()));
+            ov.insert("name".into(), Value::String(hub.split(':').next().unwrap_or("").into()));
+            out.insert("overlay".into(), Value::Object(ov));
+        }
     }
     out.insert("shown".into(), shown);
     out.insert("session".into(), session);
@@ -3115,6 +3134,31 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         viewer_mech: out_viewer_mech,
         project_page: out_project_page,
     })
+}
+
+/// Complete JSON cloning (`overlay` and `window`) that does not require `&State` after `state.read` has been released.
+fn finish_post_state(val: &mut Value, params: &Value) {
+    let Some(out) = val.as_object_mut() else { return };
+    if out.get("remoteReady") != Some(&Value::Bool(true)) { return }
+    if out.get("window").is_some_and(Value::is_null) {
+        out.insert("window".into(), params["window"].clone());
+    }
+    if out.get("overlay").is_some_and(Value::is_null) {
+        if let Some(shown) = out.get("shown") {
+            let hub = text(params, "hub");
+            let mut overlay = shown.clone();
+            if let Some(projs) = overlay["projects"].as_array_mut() {
+                for project in projs {
+                    if let Some(o) = project.as_object_mut() { o.remove("machine"); }
+                }
+            }
+            let mut ov = serde_json::Map::with_capacity(3);
+            ov.insert("j".into(), overlay);
+            ov.insert("key".into(), Value::String(hub.into()));
+            ov.insert("name".into(), Value::String(hub.split(':').next().unwrap_or("").into()));
+            out.insert("overlay".into(), Value::Object(ov));
+        }
+    }
 }
 
 /// The page of what the person just made with New bot or New room (`@go.bot` / `@go.room`: its name, set when the hub accepted it, session/pages.rs):
@@ -5321,6 +5365,7 @@ mod selected_thread_tests {
                 cached_merged: None,
                 emit_cache_tags: false,
                 defer_snap: false,
+                defer_post_state: false,
             };
             recent_unified_with_merged_env(&st, &far_vec, &un, pre, req, env).unwrap()
         };
@@ -5337,6 +5382,7 @@ mod selected_thread_tests {
                 cached_merged: None,
                 emit_cache_tags: false,
                 defer_snap: true,
+                defer_post_state: false,
             };
             recent_unified_with_merged_env_presented(&st, &far_vec, &un, pre, req, env).unwrap()
         };

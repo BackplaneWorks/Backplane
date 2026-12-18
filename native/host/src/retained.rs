@@ -312,6 +312,7 @@ pub struct DeferredPack {
     digest: std::sync::OnceLock<[u8; 32]>,
     bytes: std::sync::atomic::AtomicUsize,
     array_len: Option<u32>,
+    is_timeline: bool,
 }
 
 /// Lossless, buffered SHA-256 of a `serde_json::Value` preserving exact object key order
@@ -409,6 +410,14 @@ fn value_sha256(value: &Value) -> [u8; 32] {
 
 impl DeferredPack {
     fn new(value: Arc<Value>, est_bytes: usize) -> Arc<Self> {
+        Self::new_inner(value, est_bytes, false)
+    }
+
+    fn new_timeline(value: Arc<Value>, est_bytes: usize) -> Arc<Self> {
+        Self::new_inner(value, est_bytes, true)
+    }
+
+    fn new_inner(value: Arc<Value>, est_bytes: usize, is_timeline: bool) -> Arc<Self> {
         let array_len = value.as_array().and_then(|a| u32::try_from(a.len()).ok());
         Arc::new(Self {
             live: Mutex::new(Some(value)),
@@ -416,6 +425,7 @@ impl DeferredPack {
             digest: std::sync::OnceLock::new(),
             bytes: std::sync::atomic::AtomicUsize::new(est_bytes),
             array_len,
+            is_timeline,
         })
     }
 
@@ -432,7 +442,18 @@ impl DeferredPack {
         // Compute digest before clearing `live` so future `same_stream` checks against this
         // settled entry never need to decompress it.
         let _ = self.digest.get_or_init(|| value_sha256(&val));
-        let packed = Packed::pack(&val).unwrap_or_else(|| Packed::Small((*val).clone()));
+        let packed = match Packed::pack(&val) {
+            Some(Packed::Deflated(data, _, size, array_len)) => {
+                let keys = if self.is_timeline {
+                    val.as_array().and_then(|a| crate::delta::row_keys(a)).map(Into::into)
+                } else {
+                    None
+                };
+                Packed::Deflated(data, keys, size, array_len)
+            }
+            Some(other) => other,
+            None => Packed::Small((*val).clone()),
+        };
         self.bytes.store(packed.bytes(), std::sync::atomic::Ordering::Relaxed);
         // Keep the already-decoded Arc<Value> warm in HOT_PACKED (cleared by trim_when_idle)
         // so active view.delta ticks diff directly in memory without decompressing + JSON-parsing.
@@ -619,6 +640,20 @@ impl Packed {
 
     pub fn timeline(rows: Vec<serde_json::Value>) -> Self {
         let array = serde_json::Value::Array(rows);
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            let est = quick_est_bytes(&array);
+            let deferred = DeferredPack::new_timeline(Arc::new(array), est);
+            let worker = Arc::clone(&deferred);
+            #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+            let pending = crate::memory_bench::Pending::new();
+            h.spawn_blocking(move || {
+                worker.finish();
+                drop(worker);
+                #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+                drop(pending);
+            });
+            return Self::Pending(deferred);
+        }
         if let Some(Self::Deflated(data, _, size, array_len)) = Self::pack(&array) {
             let keys = crate::delta::row_keys(array.as_array().unwrap());
             Originals::save(&data, array);
@@ -644,6 +679,7 @@ impl Packed {
     pub fn contains_key_hash(&self, hash: u64) -> Option<bool> {
         match self {
             Self::Deflated(_, Some(keys), _, _) => Some(keys.binary_search(&hash).is_ok()),
+            Self::Pending(d) => d.packed.get().and_then(|p| p.contains_key_hash(hash)),
             _ => None,
         }
     }
@@ -651,7 +687,9 @@ impl Packed {
     // Unequal hashes prove inequality. A collision or a duplicate key
     // always falls back to the normal structural diff.
     pub fn disjoint(&self, other: &Self) -> bool {
-        match (self, other) {
+        let a = match self { Self::Pending(d) => d.packed.get().unwrap_or(self), _ => self };
+        let b = match other { Self::Pending(d) => d.packed.get().unwrap_or(other), _ => other };
+        match (a, b) {
             (Self::Deflated(_, Some(a), _, _), Self::Deflated(_, Some(b), _, _)) =>
                 a.iter().all(|key| b.binary_search(key).is_err()),
             _ => false,
@@ -862,4 +900,74 @@ async fn packed_async_pending_serves_live_then_deflates_and_frees() {
     assert_eq!(*p.get_hot(), expected);
     assert_eq!(*pa.get(), *a);
     assert_eq!(*pb.get(), *b);
+}
+
+#[tokio::test]
+async fn packed_timeline_async_serves_live_then_deflates_with_row_keys() {
+    let rows_a: Vec<Value> = (0..64)
+        .map(|i| serde_json::json!({"id": format!("m{i}"), "kind": "assistant", "text": format!("Paragraph {i}: {}", "hello world ".repeat(40))}))
+        .collect();
+    let rows_b: Vec<Value> = (100..164)
+        .map(|i| serde_json::json!({"id": format!("m{i}"), "kind": "assistant", "text": format!("Paragraph {i}: {}", "other text ".repeat(40))}))
+        .collect();
+    let expected_a = Value::Array(rows_a.clone());
+    let pa = Packed::timeline(rows_a);
+    let pb = Packed::timeline(rows_b);
+    assert_eq!(pa.array_len(), Some(64));
+    assert_eq!(*pa.get_hot(), expected_a);
+
+    for p in [&pa, &pb] {
+        if let Packed::Pending(ref d) = p {
+            for _ in 0..200 {
+                if d.packed.get().is_some() && d.live.lock().unwrap().is_none() { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            assert!(d.packed.get().is_some(), "timeline background compression must complete");
+        }
+    }
+    let h_present = crate::delta::row_keys(&[serde_json::json!({"id": "m10"})]).unwrap()[0];
+    let h_absent = crate::delta::row_keys(&[serde_json::json!({"id": "m999"})]).unwrap()[0];
+    assert_eq!(pa.contains_key_hash(h_present), Some(true));
+    assert_eq!(pa.contains_key_hash(h_absent), Some(false));
+    assert!(pa.disjoint(&pb), "settled async Packed::timeline must preserve disjoint() fast path");
+    assert!(!pa.disjoint(&pa));
+    assert_eq!(*pa.get_hot(), expected_a);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn bench_packed_timeline_async_vs_sync() {
+    let rows: Vec<Value> = (0..32)
+        .map(|i| serde_json::json!({
+            "id": format!("m{i}"),
+            "kind": "assistant",
+            "text": format!("Message {i}: {}", "The quick brown fox jumps over the lazy dog. ".repeat(80)),
+            "blocks": (0..12).map(|b| serde_json::json!({"tag":"p","kids":[{"tag":"text","text":format!("Block {b}: {}", "markdown ast node ".repeat(15))}]})).collect::<Vec<_>>()
+        }))
+        .collect();
+    // Warm up the Tokio blocking pool
+    tokio::task::spawn_blocking(|| {}).await.unwrap();
+    let iters = 20usize;
+    let inputs_sync: Vec<Value> = (0..iters).map(|_| Value::Array(rows.clone())).collect();
+    let inputs_async: Vec<Vec<Value>> = (0..iters).map(|_| rows.clone()).collect();
+
+    let mut out_sync = Vec::with_capacity(iters);
+    let t0 = std::time::Instant::now();
+    for arr in inputs_sync {
+        out_sync.push(Packed::pack(&arr));
+    }
+    let sync_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    drop(out_sync);
+
+    let mut out_async = Vec::with_capacity(iters);
+    let t1 = std::time::Instant::now();
+    for r in inputs_async {
+        out_async.push(Packed::timeline(r));
+    }
+    let async_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    drop(out_async);
+    eprintln!(
+        "BENCH_PACKED_TIMELINE (32 rich rows, ~280KB JSON): sync_pack={sync_ms:.3}ms -> async_timeline={async_ms:.3}ms ({:.1}x)",
+        sync_ms / async_ms.max(0.001)
+    );
 }

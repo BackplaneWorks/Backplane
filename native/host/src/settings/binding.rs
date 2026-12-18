@@ -43,6 +43,14 @@ impl Bindings {
 }
 impl Transform for Bindings {
     fn before_commit(&self, _first_seq: u64, events: Vec<Value>) -> Vec<Value> { self.bind(events) }
+    fn before_commit_batch(&self, _first_seq: u64, commits: &mut [Vec<Value>]) {
+        for evs in commits.iter_mut() {
+            if !evs.iter().any(|e| matches!(e["$"].as_str(), Some("ThreadCreated" | "ThreadForked"))) { continue }
+            let input = std::mem::take(evs);
+            let kept = input.clone();
+            *evs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.bind(input))).unwrap_or(kept);
+        }
+    }
     fn commit_failed(&self, _first_seq: u64) {}
 }
 impl Observer for Bindings {

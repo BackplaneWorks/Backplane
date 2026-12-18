@@ -121,12 +121,15 @@ pub fn ended_state(batch: &[Value], thread: &str, was_running: bool) -> &'static
     ""
 }
 
+pub fn has_failed_end(events: &[Value]) -> bool {
+    events.iter().any(|c| is_end(c) && gstr(c, "state", "") == "failed")
+}
+
 /// A failed end's mark (`failed.<msg>`): writes it (Stamp.fail.mark) AFTER the alert record, outside the state the policy decided on; the
 /// agents put it in the batch next to the TurnChanged. Split the batch into what the end decides on and those marks, so the stamp, the order
 /// and the told numbering are . Empty marks when no marked end failed.
 pub fn split_fail_marks(events: &[Value]) -> (Vec<Value>, Vec<Value>) {
-    let failed = events.iter().any(|c| is_end(c) && gstr(c, "state", "") == "failed");
-    if !failed { return (events.to_vec(), vec![]) }
+    if !has_failed_end(events) { return (events.to_vec(), vec![]) }
     let is_mark = |c: &Value| gstr(c, "$", "") == "SettingSet" && gstr(c, "key", "").starts_with("failed.");
     (events.iter().filter(|c| !is_mark(c)).cloned().collect(), events.iter().filter(|c| is_mark(c)).cloned().collect())
 }
@@ -218,6 +221,9 @@ pub fn ask_say(tool: &str, detail: &str) -> String {
 /// Alerts.asks: the alert record of every ask the step opens (kind "ask", or the quiet record when the person turned the needs alerts off).
 /// `post` is the state after the step's changes so far, `seq` the changes applied after them (Alert.seq(post)). Triage.managed reads false until mail lands.
 pub fn alert_asks(post: &State, seq: u64, list: &[Value]) -> Vec<Value> {
+    alert_asks_iter(post, seq, list.iter())
+}
+pub fn alert_asks_iter<'a>(post: &State, seq: u64, list: impl IntoIterator<Item = &'a Value>) -> Vec<Value> {
     let mut out = vec![];
     for c in list {
         if gstr(c, "$", "") != "AskOpened" { continue }
@@ -251,8 +257,11 @@ pub fn told_ctx(pre: &State, batch: &[Value], extra_threads: &[String]) -> ToldC
 }
 /// Told.alerts: a mark for every record in the list that alerts (a kind), numbered by its place in the list
 pub fn told_marks(ctx: &ToldCtx, list: &[Value]) -> Vec<Value> {
+    told_marks_iter(ctx, list.iter())
+}
+pub fn told_marks_iter<'a>(ctx: &ToldCtx, list: impl IntoIterator<Item = &'a Value>) -> Vec<Value> {
     let mut out = vec![];
-    for (i, c) in list.iter().enumerate() {
+    for (i, c) in list.into_iter().enumerate() {
         if gstr(c, "$", "") != "SettingSet" { continue }
         let (k, v, at) = (gstr(c, "key", ""), gstr(c, "value", ""), gnat(c, "at", 0));
         let Some(th) = k.strip_prefix("alert.") else { continue };

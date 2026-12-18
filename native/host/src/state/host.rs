@@ -13,19 +13,28 @@ struct Host { policy: Arc<Policy>, hub: OnceLock<Arc<Hub>> }
 impl Transform for Host {
     fn before_commit(&self, first_seq: u64, events: Vec<Value>) -> Vec<Value> {
         let (out, asks) = self.policy.before_commit_asks(first_seq, events);
+        self.spawn_summaries(asks);
+        out
+    }
+    fn before_commit_batch(&self, first_seq: u64, commits: &mut [Vec<Value>]) {
+        let asks = self.policy.before_commit_batch(first_seq, commits);
+        self.spawn_summaries(asks);
+    }
+    fn commit_failed(&self, first_seq: u64) {
+        if self.policy.commit_failed(first_seq) {
+            eprintln!("state policies: a commit failed (log line {first_seq}); folding the log again");
+            if let Some(h) = self.hub.get() { tokio::spawn(boot_task(self.policy.clone(), h.clone(), crate::guard::Folding::begin())); }
+        }
+    }
+}
+impl Host {
+    fn spawn_summaries(&self, asks: Vec<(String, String)>) {
         let asks = self.policy.summaries_to_ask(asks);
         if !asks.is_empty() {
             // Sum.out: the writer is asked for once the batch is written (a failed write only costs a summary the next due end asks for again)
             if let (Some(hub), Ok(rt)) = (self.hub.get(), tokio::runtime::Handle::try_current()) {
                 for (id, input) in asks { rt.spawn(summarize(self.policy.clone(), hub.clone(), "thread", id, input)); }
             }
-        }
-        out
-    }
-    fn commit_failed(&self, first_seq: u64) {
-        if self.policy.commit_failed(first_seq) {
-            eprintln!("state policies: a commit failed (log line {first_seq}); folding the log again");
-            if let Some(h) = self.hub.get() { tokio::spawn(boot_task(self.policy.clone(), h.clone(), crate::guard::Folding::begin())); }
         }
     }
 }

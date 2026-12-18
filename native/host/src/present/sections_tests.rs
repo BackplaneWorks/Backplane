@@ -1716,3 +1716,59 @@ fn bench_10k_sections_hydrate_usage() {
         st.threads.len(), st.settings.len(), st.projects.len(), st.rooms_nav.len()
     );
 }
+
+#[test]
+fn hydrate_incremental_reorder_parity_and_bench_11k() {
+    use crate::present::merged::{merged_projects_in, CachedMerged};
+
+    let mut st = State::new();
+    let n_projs = 98usize;
+    let n_threads_per = 117usize; // 11,466 threads
+    let now = 1_750_000_000u64;
+    for pi in 0..n_projs {
+        let pid = format!("p{pi:02}");
+        st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi:02}"),"root":format!("/home/user/work/p{pi:02}"),"at":now - 10_000_000}));
+        for ti in 0..n_threads_per {
+            let tid = format!("t{pi:02}_{ti:03}");
+            let act = now - 86400 * 30 + (pi as u64) * 100 + (ti as u64) * 10;
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {pi:02}-{ti:03}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-4-6","at":act}));
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":act}));
+        }
+    }
+    for si in 0..226usize {
+        let pi = si % n_projs;
+        let pid = format!("p{pi:02}");
+        st.apply(&json!({"$":"RoomSet","id":format!("sw-{si}"),"name":format!("Swarm {si}"),"members":"","kind":"swarm","project":pid,"state":if si < 5 { "active" } else { "done" },"at":now - 300 - si as u64}));
+    }
+    let cur_settings = st.settings.len();
+    for i in cur_settings..153_085 {
+        st.settings.insert(format!("tok.t.filler{i:06}"), "1/100/200/0/50/0/1000/1/1".to_string());
+    }
+
+    let merged0 = merged_projects_in(&st, &[], &|_| false, &|_| String::new(), &|_| String::new(), "here", &[], &|_| String::new(), &|_| String::new());
+    let cm = CachedMerged::from_merged(&merged0, &st, &[]);
+
+    // Simulate 3 active threads in p00 jumping to the top after CachedMerged was built (typical live turn updates)
+    for (k, ti) in [5usize, 40, 95].into_iter().enumerate() {
+        let tid = format!("t00_{ti:03}");
+        st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now + 100 + k as u64}));
+    }
+
+    let hydrated = cm.hydrate(&st, &[]);
+    let fresh = merged_projects_in(&st, &[], &|_| false, &|_| String::new(), &|_| String::new(), "here", &[], &|_| String::new(), &|_| String::new());
+    assert_eq!(hydrated.len(), fresh.len());
+    for (a, b) in hydrated.iter().zip(&fresh) {
+        assert_eq!(a.key, b.key);
+        let aids: Vec<&str> = a.threads.iter().map(|t| t.id.as_ref()).collect();
+        let bids: Vec<&str> = b.threads.iter().map(|t| t.id.as_ref()).collect();
+        assert_eq!(aids, bids, "hydrated thread order must match fresh merged_projects_in for {}", a.key);
+    }
+
+    let open = HashSet::new();
+    let c = Ctx { hub: "h", now: now + 200, query: "", open: &open, selected: "t00_095" };
+    let (s_comb, j_comb, _, _) = build_and_jump_cached_with_chats(&st, &hydrated, &Value::Null, &c, None, None, None);
+    let s_solo = build(&st, &fresh, &Value::Null, &c);
+    let j_solo = jump(&st, &fresh, &c);
+    assert_eq!(s_comb, s_solo, "11.4k sections parity");
+    assert_eq!(j_comb, j_solo, "11.4k jump parity");
+}
