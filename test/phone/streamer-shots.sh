@@ -117,7 +117,7 @@ else
         # WorkManager's periodic job ID is allocated by the disposable device.
         sleep 2
         adb shell dumpsys jobscheduler > "$out/jobs.txt"
-        ids=$(sed -n "s|.*JOB #[^/]*/\([0-9][0-9]*\): .* $pkg/androidx.work.impl.background.systemjob.SystemJobService.*|\1|p" "$out/jobs.txt" | sort -u)
+        ids=$(sed -n "s|.*JOB #[^/]*/\([0-9][0-9]*\): .*$pkg/androidx.work.impl.background.systemjob.SystemJobService.*|\1|p" "$out/jobs.txt" | sort -u)
         for id in $ids; do adb shell cmd jobscheduler run -f "$pkg" "$id"; done
         sleep 5
         adb shell cmd statusbar expand-notifications
