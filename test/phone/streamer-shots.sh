@@ -94,6 +94,14 @@ for view in home settings accounts machines thread; do
         sleep 0.5
         shot clipboard
         sleep 4
+        if [[ -n ${COMPOSER_TAP:-} ]]; then
+            read -r x y <<< "$COMPOSER_TAP"
+            adb shell settings put secure show_ime_with_hard_keyboard 1
+            adb shell input tap "$x" "$y"
+            sleep 3
+            shot clipboard-keyboard
+            adb shell input keyevent KEYCODE_BACK
+        fi
     fi
     change off
     sleep 1

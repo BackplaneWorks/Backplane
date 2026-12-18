@@ -6688,3 +6688,4 @@ gpui.keybinds.apply = Reabrir para aplicar
 gpui.keybinds.cancel = Esc para cancelar   ·   Retroceso para borrar
 gpui.keybinds.matches = Coincide con
 gpui.keybinds.broken = Atajo de KiCad no válido
+android.streamer.clipboard = Se copia el texto ocultando los datos sensibles. Desactiva el modo streamer para copiar el original.

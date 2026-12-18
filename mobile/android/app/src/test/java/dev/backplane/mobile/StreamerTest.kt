@@ -6,6 +6,13 @@ import org.json.JSONArray
 import java.io.File
 
 class StreamerTest {
+    @Test fun keyboardHistoryNeverReceivesOriginalWhileStreaming() {
+        val mask = StreamerMask(listOf("Aurora" to "Project 1"))
+        val message = "Check Aurora on lab.tail7.ts.net with alex@example.org"
+        assertEquals("Check Project 1 on •••.ts.net with •••@•••", clipboardText(message, true, mask::shown))
+        assertEquals(message, clipboardText(message, false, mask::shown))
+    }
+
     @Test fun selectionReadsModeAtCopyTime() {
         val writes = mutableListOf<String>()
         val type = androidx.compose.ui.platform.ClipboardManager::class.java

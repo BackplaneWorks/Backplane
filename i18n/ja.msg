@@ -6711,3 +6711,4 @@ gpui.keybinds.apply = 再度開いて適用
 gpui.keybinds.cancel = Esc で中止   ·   Backspace で解除
 gpui.keybinds.matches = 一致
 gpui.keybinds.broken = KiCad のショートカットが不正です
+android.streamer.clipboard = コピーしたテキストも非表示になります。元の内容をコピーするには配信モードをオフにしてください。

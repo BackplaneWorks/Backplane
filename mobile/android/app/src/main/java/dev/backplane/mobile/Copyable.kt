@@ -35,7 +35,7 @@ import kotlinx.coroutines.launch
 
 // Copyable: one copy button wherever text is there to be copied (a code block, an inline command, a path, an id, a pairing code), as GitHub draws on a
 // README's code, and Run in terminal beside a shell command (the desktop's screens/copyable.rs). On a touch screen the icon is always there; a tap (or
-// Enter / D-pad centre when it has the focus) puts the exact text on the clipboard (CopyCore.kt `Copy.exact`) and the icon turns into a check, "Copied",
+// Enter / D-pad centre when it has the focus) puts the displayed text on the clipboard (CopyCore.kt `Copy.exact`) and the icon turns into a check, "Copied",
 // for 1.5 s. What is copyable and what is a command comes from the hub (CopyCore.kt).
 
 /** SelectionContainer and editable fields use the Compose clipboard directly.
@@ -60,11 +60,15 @@ internal fun StreamerClipboardProvider(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalClipboardManager provides clipboard, content = content)
 }
 
+// Some keyboards extract addresses from clipboard history even with EXTRA_IS_SENSITIVE.
+internal fun clipboardText(text: String, streaming: Boolean, mask: (String) -> String): String =
+    Copy.exact(if (streaming) mask(text) else text)
+
 /** The system clipboard, written from the tap that asked for it. */
 fun copyToClipboard(ctx: android.content.Context, text: String) {
-    val clip = android.content.ClipData.newPlainText("Backplane", Copy.exact(text))
-    if (DataClient.streamer) {
-        // Preserve the exact paste payload while hiding the Android 13+ system preview.
+    val streaming = DataClient.streamer
+    val clip = android.content.ClipData.newPlainText("Backplane", clipboardText(text, streaming, DataClient::display))
+    if (streaming) {
         clip.description.extras = android.os.PersistableBundle().apply {
             putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
         }
