@@ -54,31 +54,43 @@ private struct Detail: View {
     let status: Status
     let hub: String
     let stale: Bool
+    private func decisions(_ first: IslandAttributes.Line, _ destination: URL, inline: Bool) -> some View {
+        HStack(spacing: 6) {
+            if inline, !stale, let quick = status.quick, !quick.isEmpty, let id = status.approvalId {
+                Button(intent: IslandDecision(hub, first.thread, id, quick, allow: true)) {
+                    Text(Tr.t("Allow")).frame(maxWidth: .infinity, minHeight: 44)
+                        .background(.orange, in: Capsule()).foregroundStyle(.black)
+                }.buttonStyle(.plain)
+                Button(intent: IslandDecision(hub, first.thread, id, quick, allow: false)) {
+                    Text(Tr.t("Deny")).frame(maxWidth: .infinity, minHeight: 44)
+                        .background(.white.opacity(0.16), in: Capsule())
+                }.buttonStyle(.plain)
+            }
+            Link(destination: destination) {
+                Label(Tr.t("Review"), systemImage: "arrow.up.right")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(.white.opacity(0.16), in: Capsule())
+            }
+        }.font(.subheadline.bold()).foregroundStyle(.white).lineLimit(1)
+    }
+
     var body: some View {
         if let first = status.lines.first {
             VStack(alignment: .leading, spacing: 5) {
                 Text(first.title).font(.headline).lineLimit(1).truncationMode(.middle)
                 if status.needsReview, let destination = status.destination(hub) {
-                    if let text = status.approvalText, !text.isEmpty {
-                        Text(text).font(.subheadline).foregroundStyle(.white.opacity(0.9)).lineLimit(2)
+                    ViewThatFits(in: .vertical) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(status.quick ?? status.approvalText ?? "")
+                                .font(.footnote).foregroundStyle(.white.opacity(0.9))
+                                .fixedSize(horizontal: false, vertical: true)
+                            decisions(first, destination, inline: true)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(status.approvalText ?? "").font(.footnote).lineLimit(1)
+                            decisions(first, destination, inline: false)
+                        }
                     }
-                    HStack(spacing: 6) {
-                        if !stale, let quick = status.quick, !quick.isEmpty, let id = status.approvalId {
-                            Button(intent: IslandDecision(hub, first.thread, id, quick, allow: true)) {
-                                Text(Tr.t("Allow")).frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(.orange, in: Capsule()).foregroundStyle(.black)
-                            }.buttonStyle(.plain)
-                            Button(intent: IslandDecision(hub, first.thread, id, quick, allow: false)) {
-                                Text(Tr.t("Deny")).frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(.white.opacity(0.16), in: Capsule())
-                            }.buttonStyle(.plain)
-                        }
-                        Link(destination: destination) {
-                            Label(Tr.t("Review"), systemImage: "arrow.up.right")
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(.white.opacity(0.16), in: Capsule())
-                        }
-                    }.font(.subheadline.bold()).foregroundStyle(.white).lineLimit(1)
                 } else {
                     Text(Tr.t(first.doing)).font(.subheadline.monospaced()).foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1).truncationMode(.middle)
