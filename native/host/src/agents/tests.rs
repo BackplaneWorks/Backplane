@@ -2134,6 +2134,7 @@ fn copy_turns_child(copy: bool) -> String {
 #[test] fn the_same_home_without_the_copy_switch_resumes() { assert!(copy_turns_child(false).contains("copy_turns_ok live")) }
 
 #[path = "core_e2e.rs"] mod core_e2e;
+#[cfg(unix)] #[path = "sandbox/e2e_tests.rs"] mod sandbox_e2e;
 #[tokio::test(flavor = "multi_thread")] async fn a_turn_starts_in_a_thread_from_a_hand_written_log_with_spaced_json() { // build/gpui/results/desktop/sendchk.events.jsonl: Python's json.dumps puts a space after every colon
     let sd = dir("sp-bin"); fast_standin(&sd, 1); let work = dir("sp-work");
     let log = format!("{{\"$\": \"ProjectCreated\", \"id\": \"p1\", \"title\": \"fixture\", \"root\": {}, \"at\": 1700000000}}\n{{\"$\": \"ThreadCreated\", \"id\": \"{T1}\", \"project\": \"p1\", \"title\": \"T\", \"env\": \"local\", \"branch\": \"\", \"worktree\": \"\", \"provider\": \"claude\", \"model\": \"\", \"at\": 1700000001}}\n", serde_json::to_string(&work.to_string_lossy()).unwrap());

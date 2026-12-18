@@ -211,12 +211,23 @@ pub fn tokio_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> tokio::process::Com
 /// `tokio_cmd`, in a memory scope of its own when `wrap` is given (memscope.rs: systemd-run's arguments, the program after them). A refused
 /// program is never wrapped. The caller raises its oom_score_adj (memscope::raise_oom).
 #[allow(dead_code)] // bp-plot includes this file and starts no agent
-pub fn tokio_cmd_in<S: AsRef<OsStr>>(kind: Kind, program: S, wrap: Option<Vec<String>>) -> tokio::process::Command {
-    let Some(w) = wrap.filter(|_| refusal(kind, &program.as_ref().to_string_lossy()).is_none()) else { return tokio_cmd(kind, program) };
+pub fn tokio_cmd_in<S: AsRef<OsStr>>(kind: Kind, program: S, wrap: Option<Vec<String>>) -> tokio::process::Command { tokio_cmd_boxed(kind, program, wrap, &[]) }
+/// `tokio_cmd_in` with an OS sandbox's launcher (`sandbox`: its program and arguments, agents/sandbox) between the scope and the
+/// program: `systemd-run … bwrap … -- program`. The copy guard and safe mode judge `program` itself, as without a sandbox: a refused
+/// program is started by nothing, and a stand-in is known by its own path, not the launcher's.
+#[allow(dead_code)] // bp-plot includes this file and starts no agent
+pub fn tokio_cmd_boxed<S: AsRef<OsStr>>(kind: Kind, program: S, wrap: Option<Vec<String>>, sandbox: &[String]) -> tokio::process::Command {
+    if refusal(kind, &program.as_ref().to_string_lossy()).is_some() { return tokio_cmd(kind, program) }
+    if wrap.is_none() && sandbox.is_empty() { return tokio_cmd(kind, program) }
     let (prog, pre) = crate::plat::hub::launch(program.as_ref());
     // BACKPLANE_SYSTEMD_RUN: a stand-in (a test hub's; scopeprobe.rs reads the same)
     let sr = std::env::var("BACKPLANE_SYSTEMD_RUN").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "systemd-run".into());
-    let mut c = tokio::process::Command::new(sr); c.args(w).arg(prog).args(pre);
+    let mut c = match (&wrap, sandbox.split_first()) {
+        (Some(w), _) => { let mut c = tokio::process::Command::new(sr); c.args(w).args(sandbox); c }
+        (None, Some((launcher, rest))) => { let mut c = tokio::process::Command::new(launcher); c.args(rest); c }
+        (None, None) => unreachable!("handled above"),
+    };
+    c.arg(prog).args(pre);
     crate::plat::proc::default_signals_tokio(&mut c);
     if background_qos(kind) { crate::plat::proc::lower_priority_tokio(&mut c); }
     #[cfg(windows)] c.creation_flags(crate::plat::proc::NO_WINDOW | if background_qos(kind) { crate::plat::proc::BELOW_NORMAL_PRIORITY_CLASS } else { 0 });

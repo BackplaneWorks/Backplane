@@ -187,6 +187,9 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "threads.list"
         | "unsubscribe"
         | "thread.context"
+        // the OS sandbox a thread's agent runs in and what this machine can enforce: shown, never a secret
+        | "sandbox.page"
+        | "sandbox.thread"
         | "viewer.diff"
         | "viewer.files"
         | "viewer.info"
@@ -229,6 +232,9 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "browser.page.act" => Denied,
         // The web client masks locally. A browser session must not turn off phone privacy.
         "streamer.set" => Denied,
+        // Settings › Sandbox from a browser: a session that may open a terminal on this machine (`term.new`) gains nothing by changing what
+        // confines an agent, and the hub checks every value (agents/sandbox/policy.rs) whoever sends it.
+        "sandbox.page.act" => Activity,
         // Requires a native push registration or changes its delivery settings.
         "device.drop"
         | "device.prefs"

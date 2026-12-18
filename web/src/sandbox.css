@@ -1,0 +1,56 @@
+/* OS sandbox: Settings → Agents → Sandbox rows, and the thread header's shield with its popover (web/src/sandbox.ts). */
+.bp-sbx-icon { flex-shrink: 0; }
+.bp-sbx-ok { --sbx: var(--ok); }
+.bp-sbx-warn { --sbx: var(--warn); }
+.bp-sbx-bad { --sbx: var(--bad); }
+.bp-sbx-mono { font-family: var(--mono); font-size: 12px; }
+.bp-sbx-clip, .bp-sbx-path .bp-settings-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 100%; }
+
+/* settings */
+.bp-sbx-heading { padding: 16px 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--dim); }
+.bp-sbx-row.bp-sbx-ok, .bp-sbx-row.bp-sbx-warn, .bp-sbx-row.bp-sbx-bad { border-left: 2px solid var(--sbx); }
+.bp-sbx-row .bp-sbx-icon, .bp-sbx-row .bp-sbx-mark { color: var(--sbx, var(--dim)); }
+.bp-sbx-row.bp-sbx-bad .bp-settings-row-detail { color: var(--bad); }
+.bp-sbx-row .bp-settings-row-title-wrap { flex-wrap: nowrap; min-width: 0; }
+.bp-sbx-mark { width: 14px; text-align: center; font-size: 12px; flex-shrink: 0; }
+.bp-sbx-value { font-family: var(--mono); font-size: 11px; color: var(--sbx, var(--dim)); border: 1px solid var(--line); padding: 1px 6px; white-space: nowrap; }
+.bp-sbx-own, .bp-sbx-finding { font-size: 11px; color: var(--dim); border: 1px solid var(--line); padding: 0 6px; white-space: nowrap; flex-shrink: 0; }
+.bp-sbx-finding { color: var(--sbx, var(--dim)); }
+.bp-sbx-input { margin-top: 6px; max-width: 440px; font-family: var(--mono); font-size: 12px; }
+.bp-sbx-btn { flex-shrink: 0; font-size: 12px; cursor: pointer; }
+.bp-sbx-settings .bp-chip-group { flex-wrap: nowrap; }
+.bp-sbx-settings button:disabled { opacity: 0.55; cursor: progress; }
+
+/* the thread's shield */
+.bp-sbx-wrap { flex-shrink: 1; min-width: 0; }
+.bp-sbx-badge { max-width: 240px; cursor: pointer; font-family: var(--mono); font-size: 11px; white-space: nowrap; }
+.bp-sbx-badge .bp-sbx-icon { color: var(--sbx, currentColor); }
+.bp-sbx-badge-label { overflow: hidden; text-overflow: ellipsis; }
+.bp-sbx-badge.bp-sbx-warn, .bp-sbx-badge.bp-sbx-bad { color: var(--sbx); }
+.bp-sbx-count { color: var(--warn); border-left: 1px solid var(--line); padding-left: 6px; margin-left: 1px; flex-shrink: 0; }
+.bp-sbx-badge[aria-expanded="true"] { background: var(--raise); border-color: var(--line); color: var(--text); }
+
+.bp-sbx-pop { width: 380px; max-width: calc(100vw - 24px); max-height: min(70vh, 560px); overflow-y: auto; padding: 12px; gap: 8px; font-size: 12px; color: var(--text); cursor: default; }
+.bp-sbx-pop-head { display: flex; align-items: center; gap: 8px; color: var(--sbx, var(--dim)); }
+.bp-sbx-pop-title { font-size: 13px; font-weight: 600; color: var(--text); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-sbx-pop-machine { font-family: var(--mono); font-size: 11px; color: var(--dim); border: 1px solid var(--line); padding: 0 6px; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-sbx-pop-headline { line-height: 1.45; }
+.bp-sbx-pop-gap { line-height: 1.45; color: var(--warn); border-left: 2px solid var(--warn); padding-left: 8px; }
+.bp-sbx-pop-gap.bp-sbx-bad { color: var(--bad); border-left-color: var(--bad); }
+.bp-sbx-lines { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px; margin: 2px 0; padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.bp-sbx-lines dt { color: var(--dim); }
+.bp-sbx-lines dd { margin: 0; min-width: 0; line-height: 1.4; }
+.bp-sbx-more { color: var(--dim); }
+.bp-sbx-pop-sub { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--dim); }
+.bp-sbx-denial { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.bp-sbx-denial-text { flex: 1; min-width: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.bp-sbx-denial-why { color: var(--dim); max-width: 45%; text-align: right; }
+.bp-sbx-denial .bp-sbx-btn { max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-sbx-pop-pending { color: var(--warn); line-height: 1.4; }
+.bp-sbx-pop-applies { color: var(--dim); line-height: 1.4; }
+.bp-sbx-pop-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 720px) {
+  .bp-sbx-badge-label { display: none; }
+  .bp-sbx-pop { position: fixed; top: 48px; left: 12px; right: 12px; width: auto; }
+  .bp-sbx-settings .bp-chip-group { flex-wrap: wrap; }
+}

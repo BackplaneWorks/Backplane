@@ -1837,6 +1837,8 @@ pub(super) fn thread_with_projects(
     // the agent's to-do list and its background work (null while there is none; the client opens and shuts them)
     o.insert("todos".into(), super::panels::todos(st, thread));
     o.insert("subs".into(), subs);
+    // the OS sandbox its agent runs in (agents/sandbox/view.rs): the header's shield and the sheet behind it; absent until this machine was probed
+    if let Some(v) = sandbox_of(st, &t.project, thread, hub_info) { o.insert("sandbox".into(), v); }
     // the subagent the window has open over this thread (session `sub`), its own timeline: the client draws it in place of the entries, with a way back
     o.insert("subView".into(), if params["subView"]["thread"].as_str() == Some(thread) { params["subView"].clone() } else { Value::Null });
     // Render.native_screen: thread.earlier = window.remaining when the host sent a window, else the page's own hidden count (0 on the newest page)
@@ -3044,4 +3046,16 @@ mod tests {
             .iter().rev().find(|e| e.key.thread == "t-iso").map(|e| e.has_timed_io);
         assert_eq!(ext_io, Some(true), "~machine/$skill refs must retain TIMELINE_IO_TTL");
     }
+}
+
+/// A thread's sandbox for its header: what its running agent was started in, else what its next start gets (None before the probe has answered).
+pub fn sandbox_of(st: &State, project: &str, thread: &str, hub_info: &Value) -> Option<Value> {
+    use crate::agents::sandbox::view;
+    let caps = hub_info[view::INFO].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).and_then(|v| view::caps_from(&v))?;
+    let home = std::path::PathBuf::from(crate::plat::dirs::home_or_empty());
+    let get = |k: &str| st.settings.get(k).cloned().unwrap_or_default();
+    let (p, status) = view::next_status(&get, project, &home, &caps);
+    let running = view::active_of(thread);
+    let title = st.projects.get(project).map(|p| p.title.as_str()).unwrap_or("");
+    Some(view::thread_view(&status, running.as_ref(), &caps, &home, "", (project, title), p.profile_from_project))
 }

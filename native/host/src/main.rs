@@ -172,6 +172,8 @@ async fn hub_main(inherited: Option<String>) {
     }
     if std::env::args().nth(1).as_deref() == Some("--agent-reaper") { std::process::exit(agents::proc::reaper_main()) }
     if std::env::args().nth(1).as_deref() == Some("--mcp-stdio") { std::process::exit(agents::mcp_stdio::main()) }
+    // the OS sandbox's inner step (agents/sandbox/exec.rs): this program restricts itself and becomes the agent; before anything else of the hub runs
+    if std::env::args().nth(1).as_deref() == Some(agents::sandbox::exec::FLAG) { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(agents::sandbox::exec::main(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--mcp-run") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(mcpx::run::main(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--mcp-headers") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(mcpx::run::headers_main(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--render") { std::process::exit(render_cli()) }

@@ -499,6 +499,9 @@ A key the client has no words for, or a line left with an unfilled `{name}`, dra
 - **The Cloud VM's price before it is made**: `costCard` on the Machines page's "New always-on Cloud VM" and "Make it" rows (`machines.page`)
   and on the setup step's rows: `{label_key: "onboard.cloud.cost.summary", args (hourly and monthly as `money`), allowed_actions, revision}`.
   The line breaks (`\n`) where its second line starts.
+- **The agent sandbox** (feature `sandbox`, docs/SANDBOX.md): `sandbox.page` → `{rows, status, machine, applies, findings}` (Settings → Agents →
+  Sandbox, drawn as sent), `sandbox.page.act {action, value, fields?, project?}` → the page again, `sandbox.thread {thread}` → the thread's shield
+  and its sheet. A browser reads both and may press the page's buttons.
 - **Remote jobs** `bot.tasks.get {bot_id}` → `{tasks}`, `bot.tasks.act {bot_id, action_id, action}`; **approval cards** `approval.cards.get` →
   `{cards}`, `approval.cards.act {id, scope?, until_ms?, deny?}`; **grants** `approval.grants.get` → `{grants}`, `approval.grants.revoke {id}`;
   **a memory edited on two machines** `bot.memory.conflicts {uid}` → `{conflicts}`, `bot.memory.resolve {uid, key, keep}`; **the second-machine

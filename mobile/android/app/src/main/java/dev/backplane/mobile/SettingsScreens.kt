@@ -223,6 +223,7 @@ private fun currentCapabilities(): SettingsCapabilities = SettingsCapabilities(
     notifysettings = DataNotify.available,
     push = DataClient.has("push"),
     editors = DataClient.conn == DataClient.Conn.ONLINE,
+    sandbox = DataClient.has("sandbox"),
 )
 
 // MARK: - Settings Index Screen
@@ -703,6 +704,13 @@ internal fun SettingsSubScreen(
                                 }
                                 Text(Msg.android_mcp, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    if (DataClient.has("sandbox")) {
+                        SettingsCard(Tr.t("Sandbox"), modifier = anchorMod("sandbox")) {
+                            SettingsBlockRow(highlighted = isLit("sandbox")) {
+                                key(DataClient.usingKey, DataClient.conn) { SandboxSettingsContent() }
                             }
                         }
                     }

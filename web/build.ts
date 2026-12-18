@@ -364,6 +364,10 @@ function buildCss(): string {
   if (existsSync(filesCss)) {
     parts.push(readFileSync(filesCss, "utf8"));
   }
+  const sandboxCss = join(SRC_DIR, "sandbox.css");
+  if (existsSync(sandboxCss)) {
+    parts.push(readFileSync(sandboxCss, "utf8"));
+  }
   const botTasksCss = join(SRC_DIR, "bot-tasks.css");
   if (existsSync(botTasksCss)) {
     parts.push(readFileSync(botTasksCss, "utf8"));

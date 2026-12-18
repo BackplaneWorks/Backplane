@@ -424,6 +424,19 @@ fn licenses_dir() -> Option<std::path::PathBuf> {
     let d = me.parent()?.join("licenses"); d.join("README.md").is_file().then_some(d)
 }
 
+/// Settings > Agents > Sandbox: the OS sandbox agent CLIs start in (agents/sandbox/view.rs decides every row; `sandbox.page` gives the phones and the web client the same).
+/// What this machine can enforce is the probe's answer in the hub's info (`sandbox.caps`); until it is there the page says it is checking.
+fn sandbox(st: &State, session: &Value, info: &Value) -> Vec<Value> {
+    use crate::agents::sandbox::view;
+    let caps = info[view::INFO].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).and_then(|v| view::caps_from(&v));
+    let home = std::path::PathBuf::from(crate::plat::dirs::home_or_empty());
+    let mut projects: Vec<(String, String)> = st.projects.iter().filter(|(_, p)| !p.removed).map(|(id, p)| (id.clone(), p.title.clone())).collect();
+    projects.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(&b.0)));
+    let get = |k: &str| set(st, k, "").to_string();
+    let typed = |k: &str| if k.ends_with(".err") { String::new() } else { draft(session, &format!("@f.{k}")).to_string() };
+    view::rows(&get, &view::Page { caps: caps.as_ref(), projects: &projects, home: &home, draft: &typed })
+}
+
 const PROVIDERS: &[&str] = &["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp"];
 /// Settings > Agents, as far as the hub knows it: the default provider and model for new threads and thinking. The page adds the failover order (`fallback`) and the writing model (`writing`) under it, both under Advanced.
 fn agents(st: &State, info: &Value) -> Vec<Value> {
@@ -1761,6 +1774,7 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
         }
         "agents" => {
             let mut a = agents(st, info);
+            a.extend(sandbox(st, session, info));
             a.push(head("Executive Focus"));
             a.extend(focus_rows(st));
             a.push(head("Extensions & skills"));
@@ -2127,8 +2141,17 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "key-err" => json!({"drafts": {"@key.err": value}}),
         "bfield" => {
             let (name, text) = value.split_once('\u{1f}')?;
-            if !matches!(name, "whurl" | "whsec" | "tzname" | "kpath" | "fpath" | "kname" | "vterm" | "rtext" | "btitle" | "maddr" | "mcode" | "fcode" | "rfrom" | "rname" | "qfrom" | "qto" | "aonaddr" | "aoncode" | "mpaste" | "mname" | "mcmd" | "menv" | "mcwd" | "murl" | "mhdr" | "mgarg" | "skname" | "skdesc" | "skbody" | "skpath" | "skgit" | "skref" | "sksub" | "bstart" | "tbudget" | "q5h" | "qwk") { return None }
+            if !matches!(name, "whurl" | "whsec" | "tzname" | "kpath" | "fpath" | "kname" | "vterm" | "rtext" | "btitle" | "maddr" | "mcode" | "fcode" | "rfrom" | "rname" | "qfrom" | "qto" | "sbxrw" | "sbxro" | "aonaddr" | "aoncode" | "mpaste" | "mname" | "mcmd" | "menv" | "mcwd" | "murl" | "mhdr" | "mgarg" | "skname" | "skdesc" | "skbody" | "skpath" | "skgit" | "skref" | "sksub" | "bstart" | "tbudget" | "q5h" | "qwk") { return None }
             json!({"drafts": {format!("@f.{name}"): text}})
+        }
+        // Sandbox: a folder added or removed, the machine checked again; the hub checks the folder and says why it refuses one (agents/sandbox/rpc.rs)
+        a if a.starts_with("sandbox-") => {
+            let field = match a { "sandbox-add-rw" => "sbxrw", "sandbox-add-ro" => "sbxro", _ => "" };
+            let fields = if field.is_empty() { json!({}) } else { json!({field: draft(session, &format!("@f.{field}"))}) };
+            // a thread's sheet allowing a folder says whose project it is for: `<project>\u{1f}<folder>`
+            let (project, value) = if a == "sandbox-allow" { value.split_once('\u{1f}').unwrap_or(("", value)) } else { ("", value) };
+            send(session, hub, "sandbox.page.act", json!({"action": a, "value": value, "project": project, "fields": fields}), &mut cmds, &mut rid);
+            if field.is_empty() { json!({}) } else { json!({"drafts": {format!("@f.{field}"): ""}}) }
         }
         "telemetry-on" => { send(session, hub, "telemetry.choice", json!({"value": "on", "expected": value, "decision": "", "popup": false}), &mut cmds, &mut rid); json!({}) }
         "setting" => {

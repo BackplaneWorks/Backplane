@@ -1,4 +1,5 @@
 import { editorTarget } from "./editor";
+import { SandboxSettings, type SandboxAct, type SandboxPage } from "./sandbox";
 import {keybindPage} from "./keybinds";
 // Grouped, searchable Web Settings modal:
 // General (Appearance: Theme & Language), Agents and tools (AI providers),
@@ -207,6 +208,12 @@ export interface SettingsCallbacks {
   /** Settings › Skills: whether this hub exposes custom skills management (feature `skillsettings`). */
   hasSkills?: () => boolean;
   onSkillsPage?: (ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
+  /** The hub wraps agent CLIs in an OS sandbox (data/1 feature "sandbox"). */
+  hasSandbox?: () => boolean;
+  onSandboxPage?: () => Promise<SandboxPage>;
+  onSandboxAct?: SandboxAct;
+  /** A sandbox setting changed here: what else shows it (a thread's shield) asks again. */
+  onSandboxChanged?: () => void;
   onSkillsAct?: (action: string, value: string, ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
   /** Settings › MCP servers: hub-driven MCP server & OAuth 2.0 management (`mcp.page` / `mcp.page.act`). */
   hasMcp?: () => boolean;
@@ -449,6 +456,7 @@ export class SettingsModal {
 
   private skillsLoaded = false;
   private skillsLoading = false;
+  private sandbox: SandboxSettings | null = null;
   private skillsRows: SkillPageRow[] = [];
   private skillsUi: Record<string, string> = {};
   private skillsFields: Record<string, string> = {};
@@ -641,7 +649,7 @@ export class SettingsModal {
     this.render();
     void this.loadDevices();
     if (this.activePage === "voice") void this.loadRing();
-    if (this.activePage === "agents") { void this.loadMcp(); void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
+    if (this.activePage === "agents") { void this.loadMcp(); void this.loadSkills(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
     if (this.activePage === "editors") void this.loadLimits();
     if (this.activePage === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (this.activePage === "enterprise") { void this.loadEnterprise(); }
@@ -972,6 +980,15 @@ export class SettingsModal {
         pageId: "agents",
         pageTitle: agentsTitle,
         groupLabel: workspaceLbl,
+        rowTitle: trs("Sandbox"),
+        rowDetail: trs("What agent CLIs may write, read and reach on this machine."),
+        rowId: "agents-sandbox",
+        keywords: ["sandbox", "shield", "bwrap", "bubblewrap", "landlock", "seatbelt", "strict", "workspace", "writable", "isolation", "network"],
+      },
+      {
+        pageId: "agents",
+        pageTitle: agentsTitle,
+        groupLabel: workspaceLbl,
         rowTitle: t("settings.skills.custom", "Custom skills"),
         rowDetail: "Custom SKILL.md workflows and built-in skills.",
         rowId: "agents-skills",
@@ -1123,7 +1140,7 @@ export class SettingsModal {
         this.litRowId = null;
         this.render();
         if (p.id === "voice") void this.loadRing();
-        if (p.id === "agents") { void this.loadMcp(); void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
+        if (p.id === "agents") { void this.loadMcp(); void this.loadSkills(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
         if (p.id === "editors") void this.loadLimits();
     if (p.id === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
         if (p.id === "enterprise") void this.loadEnterprise();
@@ -1153,7 +1170,7 @@ export class SettingsModal {
     }
     this.render();
     if (item.pageId === "voice") void this.loadRing();
-    if (item.pageId === "agents") { void this.loadMcp(); void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
+    if (item.pageId === "agents") { void this.loadMcp(); void this.loadSkills(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
     if (item.pageId === "editors") void this.loadLimits();
     if (item.pageId === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (item.pageId === "enterprise") void this.loadEnterprise();
@@ -1169,6 +1186,12 @@ export class SettingsModal {
         }
       }, 1500);
     }
+  }
+
+  private sandboxUi(): SandboxSettings | null {
+    if (!this.cb.onSandboxPage || !this.cb.onSandboxAct || !(this.cb.hasSandbox?.() ?? false)) return null;
+    this.sandbox ??= new SandboxSettings(this.cb.onSandboxPage, this.cb.onSandboxAct, () => this.cb.onSandboxChanged?.());
+    return this.sandbox;
   }
 
   private applyRowHighlight(rowEl: HTMLElement, rowId: string): void {
@@ -1220,6 +1243,12 @@ export class SettingsModal {
       case "agents":
         this.appendGroupHeading(frag, trs("Executive Focus"));
         this.renderFocusSettingsPage(frag);
+        if (this.sandboxUi()) {
+          this.appendGroupHeading(frag, trs("Sandbox"));
+          const sec = this.sandboxUi()!.render();
+          this.applyRowHighlight(sec, "agents-sandbox");
+          frag.appendChild(sec);
+        }
         this.appendGroupHeading(frag, "Permissions");
         this.renderPermissionsPage(frag);
         this.appendGroupHeading(frag, "MCP servers");
