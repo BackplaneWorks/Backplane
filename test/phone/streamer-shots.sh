@@ -79,6 +79,18 @@ else
     echo "Select ios or android with ANDROID_SERIAL set to a disposable emulator" >&2
     exit 1
 fi
+# WorkManager fetches immediately on a fresh installation, then every 15 minutes.
+if [[ $platform == android && ${CATCH_UP:-0} == 1 ]]; then
+    change on
+    open_view home
+    sleep 12
+    shot worker-home
+    adb shell cmd statusbar expand-notifications
+    sleep 2
+    adb exec-out screencap -p > "$out/catch-up.png"
+    adb shell cmd statusbar collapse
+    sleep 2
+fi
 for view in home settings accounts machines thread; do
     change off
     open_view "$view"
@@ -113,28 +125,6 @@ if [[ $platform == ios ]]; then
     shot thread-dark
 else
     change on
-    if [[ ${CATCH_UP:-0} == 1 ]]; then
-        # WorkManager's periodic job ID is allocated by the disposable device.
-        sleep 2
-        adb shell dumpsys jobscheduler > "$out/jobs.txt"
-        jobs=$(awk -v pkg="$pkg/androidx.work.impl.background.systemjob.SystemJobService" '
-            $1 == "JOB" && index($0, pkg) {print $2}' "$out/jobs.txt" | sort -u)
-        [[ -n "$jobs" ]] || { echo "No scheduled catch-up worker" >&2; exit 1; }
-        for job in $jobs; do
-            id=${job##*/}
-            if [[ $job == androidx.work.systemjobscheduler:* ]]; then
-                adb shell cmd jobscheduler run -f -n androidx.work.systemjobscheduler "$pkg" "${id%:}"
-            else
-                adb shell cmd jobscheduler run -f "$pkg" "${id%:}"
-            fi
-        done
-        sleep 5
-        adb shell cmd statusbar expand-notifications
-        sleep 2
-        adb exec-out screencap -p > "$out/catch-up.png"
-        adb shell cmd statusbar collapse
-        sleep 2
-    fi
     adb shell wm density 360
     adb shell cmd uimode night yes
     sleep 5

@@ -72,7 +72,7 @@ Bun.serve({
         key:'delayed-'+Date.now(),title:threads[0].title,thread:'t1',body:entries[0].text,
         quick:'Allow /home/alex/Aurora on lab.tail7.ts.net?',kind:'needs_you',ask:'fixture',sound:false
       }] : [];
-      if (pending.length) console.log('pending notification delivered to catch-up worker');
+
       const result = ({
         'push.state':{pending,keys:pending.map(row=>row.key)}, 'streamer.set':{on:streamer}, 'privacy.ids':inventory, 'projects.list':{projects:[project]},
         'threads.list':{threads}, 'thread.entries':{thread:threads.find(t=>t.id===p?.thread),entries},
@@ -80,7 +80,13 @@ Bun.serve({
         'machines.page':{rows,busy:false},
         subscribe:{sub:++sub}, unsubscribe:{}
       } as Record<string,unknown>)[m] ?? {};
-      ws.send(JSON.stringify({t:'reply',id,ok:true,result}));
+      const reply = JSON.stringify({t:'reply',id,ok:true,result});
+      if (pending.length) {
+        setTimeout(() => {
+          ws.send(reply);
+          console.log('pending notification delivered to catch-up worker');
+        }, 4500);
+      } else ws.send(reply);
     }
   }
 });
