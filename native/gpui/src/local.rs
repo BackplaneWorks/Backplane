@@ -31,7 +31,7 @@ pub struct Local {
     /// Per-machine, per-project overrides. Hiding a model never touches the design.
     pub mech_shelf: BTreeMap<String, BTreeMap<String,bool>>,
     pub theme: String, pub viewer_bg: String, pub viewer_bg_rgb: u32, pub solid_renderer: String, pub text_pct: u32, pub font: String, pub sidebar_px: u32, pub viewer_px: u32, pub sidebar_open: bool,
-    pub notifications: bool, pub default_view: String, pub shortcuts: BTreeMap<String, String>,
+    pub editor: String, pub notifications: bool, pub default_view: String, pub shortcuts: BTreeMap<String, String>,
     /// Starred models ("provider/model"), listed first in the model menu; kept on this device.
     pub favs: Vec<String>,
     /// Split's panes put away on this device ("sch", "pcb", "3d" words, as 0.14's split.hide) and where its two dividers sit
@@ -52,7 +52,7 @@ pub struct Local {
     pub viewer_detached: bool, pub viewer_window: Vec<f32>,
 }
 impl Default for Local {
-    fn default() -> Self { Local { mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new() } }
+    fn default() -> Self { Local { mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, editor: String::new(), notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new() } }
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -120,6 +120,7 @@ impl Local {
             "streamer" => self.streamer = if value == "toggle" { !self.streamer } else { value == "on" },
             "streamer-share" => self.streamer_share = value == "on",
             "streamer-apps" => self.streamer_apps = value == "on",
+            "editor" => self.editor = value.into(),
             "default-view" if VIEWS.iter().any(|(k, _)| *k == value) => self.default_view = value.into(),
             "app-channel" if value.is_empty() || APP_CHANNELS.contains(&value) => self.app_channel = value.into(),
             "shortcut" => { // "<action>\u{1f}<key>" (a key typed in Settings, or one of its old choices: `keys::storable`), or just "<action>" to take the next key in the list

@@ -509,7 +509,7 @@ pub struct Shown { pub img: Arc<Image>, pub name: String, pub file: String, pub 
 pub enum Full { None, Loading, Ready(Arc<Image>, Option<Arc<RenderImage>>), Failed }
 /// The lightbox: the picture, its zoom, the area it was last drawn in, a drag in progress, its keyboard focus (and the one to give back),
 /// and a word after a save.
-pub struct Lightbox { pub id: u64, pub shown: Shown, pub paint: Option<Arc<RenderImage>>, pub full: Full, pub zoom: Zoom,
+pub struct Lightbox { pub gallery: Vec<Shown>, pub id: u64, pub shown: Shown, pub paint: Option<Arc<RenderImage>>, pub full: Full, pub zoom: Zoom,
     pub area: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>, pub drag: Option<Point<Pixels>>, pub focus: FocusHandle, pub back: Option<FocusHandle>, pub note: String }
 impl Lightbox {
     /// The picture's own size in pixels.
@@ -547,7 +547,7 @@ impl crate::Backplane {
         let again = shown.shrunk.and(shown.src.clone());
         let focus = cx.focus_handle(); let back = window.focused(cx);
         window.focus(&focus);
-        self.screens.lightbox = Some(Lightbox { id, shown, paint, full: if again.is_some() { Full::Loading } else { Full::None }, zoom: Zoom::default(),
+        self.screens.lightbox = Some(Lightbox { gallery: Vec::new(), id, shown, paint, full: if again.is_some() { Full::Loading } else { Full::None }, zoom: Zoom::default(),
             area: Default::default(), drag: None, focus, back, note: String::new() });
         if let Some((t, url)) = again {
             let task = cx.background_executor().spawn(async move { let orig = fetch(&t, &url)?; let paint = decode_capped(&orig, PAINT_SIDE); Some((orig, paint)) });
@@ -611,7 +611,9 @@ pub fn lightbox(cx: &mut Context<crate::Backplane>, lb: Option<&Lightbox>, scale
     if let Some(g) = g {
         let (x, y, w, h) = lb.zoom.rect(&g);
         let src = match &lb.full { Full::Ready(_, Some(r)) => ImageSource::Render(r.clone()), Full::Ready(i, None) => ImageSource::Image(i.clone()), _ => lb.paint.clone().map_or(ImageSource::Image(lb.shown.img.clone()), ImageSource::Render) };
-        area = area.child(crate::ui::with_rect(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)), || "lightbox:pic".to_string()).child(gpui::img(src).id(SharedString::from(format!("lightbox-img-{}", lb.id))).size_full().object_fit(ObjectFit::Fill)));
+        area = area.child(crate::ui::with_rect(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)), || "lightbox:pic".to_string()).child(gpui::img(src).id(SharedString::from(format!("lightbox-img-{}", lb.id))).size_full().object_fit(ObjectFit::Fill)
+            .with_loading(|| div().size_full().flex().items_center().justify_center().text_color(gpui::white()).child(crate::i18n::t("gpui.c.image.loading.full")).into_any_element())
+            .with_fallback(|| div().size_full().flex().items_center().justify_center().text_color(gpui::white()).child(crate::i18n::t("gpui.c.image.full.failed")).into_any_element())));
         if lb.zoom.pannable(&g) { area = area.cursor(if lb.drag.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }); }
     }
     let area = area
@@ -657,9 +659,24 @@ pub fn lightbox(cx: &mut Context<crate::Backplane>, lb: Option<&Lightbox>, scale
     let pct = g.map(|g| format!("{}%", lb.zoom.percent(&g)));
     let state = match lb.full { Full::Loading => Some(crate::i18n::t("gpui.c.image.loading.full")), Full::Failed => Some(crate::i18n::t("gpui.c.image.full.failed")), _ => None };
     /* i18n-ok: a number with its unit */ let actual_label = "100%".to_string();
-    let bar = div().id("lightbox-bar").flex().flex_wrap().items_center().justify_center().gap_2().px_4().py_2().text_size(crate::scale::tpx(12.)).text_color(fg)
+    let count = lb.gallery.len();
+    let index = lb.gallery.iter().position(|s| s.file == lb.shown.file);
+    let mut bar = div().id("lightbox-bar").bg(gpui::rgb(0x16191e)).flex_none().flex().flex_wrap().items_center().justify_center().gap_2().px_4().py_2().text_size(crate::scale::tpx(12.)).text_color(fg)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(div().child(lb.shown.name.clone()))
+        ;
+    if let Some(i) = index.filter(|_| count > 1) {
+        for (id, label, next) in [("lightbox-prev","‹",(i+count-1)%count),("lightbox-next","›",(i+1)%count)] {
+            bar = bar.child(btn(id, label.into()).on_click(cx.listener(move |this, _, window, cx| {
+                let Some(gallery) = this.screens.lightbox.as_ref().map(|lb| lb.gallery.clone()) else { return };
+                if let Some(shown) = gallery.get(next) {
+                    this.lightbox_open(shown.clone(), window, cx);
+                    if let Some(lb) = this.screens.lightbox.as_mut() { lb.gallery = gallery; }
+                }
+            })));
+        }
+        bar = bar.child(format!("{} / {count}", i+1)); // i18n-ok: numeric gallery position
+    }
+    let bar = bar.child(div().max_w(px(280.)).truncate().child(lb.shown.name.clone()))
         .children(size.map(|s| div().text_color(gpui::rgb(0x9aa0aa)).child(s)))
         .children(pct.map(|p| div().min_w(px(40.)).child(p)))
         .child(btn("lightbox-fit", crate::i18n::t("gpui.c.image.fit")).on_click(cx.listener(|this, _, window, cx| this.lightbox_zoom(window, cx, |_, _, _| Zoom::default()))))
@@ -669,14 +686,18 @@ pub fn lightbox(cx: &mut Context<crate::Backplane>, lb: Option<&Lightbox>, scale
         .child(btn("lightbox-save", crate::i18n::trs("Save image as…")).on_click(cx.listener(|this, _, _, cx| { if let Some(s) = this.screens.lightbox.as_ref().map(|lb| lb.save()) { this.save_image(s, cx); } })))
         .children(state.map(|s| div().text_color(gpui::rgb(0x9aa0aa)).child(s)))
         .children((!lb.note.is_empty()).then(|| div().text_color(gpui::rgb(0x9aa0aa)).child(lb.note.clone())))
-        .child(div().text_color(gpui::rgb(0x9aa0aa)).child(crate::i18n::t("gpui.c.image.close")));
+        .child(div().text_color(gpui::rgb(0x9aa0aa)).child(crate::i18n::trs("Esc to close")));
+    let close = btn("lightbox-close", "×".into()).absolute().top(px(12.)).right(px(12.))
+        .bg(gpui::rgb(0x16191e)).text_size(px(20.))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(|this, _, window, cx| { this.lightbox_close(window, cx); }));
     Some(div().id("lightbox").absolute().inset_0().occlude().track_focus(&lb.focus).key_context("Lightbox").flex().flex_col().bg(gpui::hsla(0., 0., 0., 0.88))
         .on_action(cx.listener(|this, _: &ZoomIn, window, cx| this.lightbox_zoom(window, cx, |z, _, g| z.step(true, (0., 0.), g))))
         .on_action(cx.listener(|this, _: &ZoomOut, window, cx| this.lightbox_zoom(window, cx, |z, _, g| z.step(false, (0., 0.), g))))
         .on_action(cx.listener(|this, _: &ZoomFit, window, cx| this.lightbox_zoom(window, cx, |_, _, _| Zoom::default())))
         // a press on the dimmed page (not the picture, not the bar) puts it away
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.lightbox_close(window, cx); }))
-        .child(area).child(bar).into_any_element())
+        .child(area).child(bar).child(close).into_any_element())
 }
 
 #[cfg(test)]

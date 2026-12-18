@@ -580,8 +580,9 @@ pub fn thread_starters(is_bot: bool) -> &'static [&'static str] {
 }
 
 /// Actionable empty timeline view (replaces dead-end passive text when no thread or no messages exist yet).
-pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool, loading: bool, is_bot: bool, has_projects: bool) -> AnyElement {
+pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool, loading: bool, is_bot: bool, has_projects: bool, attaching: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
+    if has_thread && attaching { return div().flex_1().into_any_element(); }
     if has_thread && loading {
         return div().flex_1().flex().justify_center().items_end()
             .child(div().w_full().max_w(px(930.)).px_4().py_6().text_color(c("dim")).child(trs("Loading…")))

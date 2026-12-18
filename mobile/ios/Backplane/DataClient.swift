@@ -5,6 +5,7 @@ import Network
 import zlib
 import CryptoKit
 import UIKit
+import ImageIO
 import UserNotifications
 
 /// Per-socket RFC 1951 raw DEFLATE stream decoder (`zlib` with windowBits = -15 and `Z_SYNC_FLUSH`).
@@ -1853,8 +1854,10 @@ final class DataClient {
     /// Pictures as `message.send` and `thread.create` take them: name, mime and the bytes in base64.
     static func attachmentsParam(_ images: [Data]) -> [[String: String]] {
         images.enumerated().map {
-            let gif = AnimatedImage.isGIF($0.element)
-            return ["name": gif ? "image-\($0.offset + 1).gif" : "photo-\($0.offset + 1).jpg", "mime": gif ? "image/gif" : "image/jpeg", "data": $0.element.base64EncodedString()]
+            let data = $0.element
+            let ext = Self.imageExtension(data)
+            let name = ext == "gif" ? "image-\($0.offset + 1).gif" : "photo-\($0.offset + 1).\(ext)"
+            return ["name": name, "mime": ext == "jpg" ? "image/jpeg" : "image/\(ext)", "data": data.base64EncodedString()]
         }
     }
     private func deliver(_ tid: String, _ text: String, _ cid: String, _ images: [Data], voice: [String: Any]? = nil, reply: [String: String]? = nil) async {
@@ -2005,9 +2008,20 @@ final class DataClient {
         Self.attachmentCache.setObject(d as NSData, forKey: id as NSString)
         return d
     }
-    // a picture chosen or pasted: GIFs under 8 MB stay raw to preserve animation; others are capped at 2048 px JPEG at 0.8
+    nonisolated static func imageExtension(_ data: Data) -> String {
+        if AnimatedImage.isGIF(data) { return "gif" }
+        if data.starts(with: [0x89, 0x50, 0x4e, 0x47]) { return "png" }
+        if data.starts(with: "RIFF".utf8) && data.dropFirst(8).starts(with: "WEBP".utf8) { return "webp" }
+        return "jpg"
+    }
     nonisolated static func prepared(_ data: Data) -> Data? {
-        if AnimatedImage.isGIF(data) && data.count <= AnimatedImage.maxUploadBytes { return data }
+        guard data.count <= 32 * 1024 * 1024,
+              let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let info = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int,
+              w > 0, h > 0, w <= 48_000_000 / h else { return nil }
+        if data.count <= AnimatedImage.maxUploadBytes && w * h <= 16_000_000 &&
+           (data.starts(with: [0xff, 0xd8]) || imageExtension(data) != "jpg") { return data }
         guard let image = UIImage(data: data) else { return nil }
         let longest = max(image.size.width, image.size.height) * image.scale
         let factor = longest > 2048 ? 2048 / longest : 1

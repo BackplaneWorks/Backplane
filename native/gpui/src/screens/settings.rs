@@ -733,7 +733,7 @@ impl FieldSlot { fn remember(&mut self, t: &str) { self.echo.remember(t); } }
 /// The settings fields that hold a path or a short value: one line tall, beside their row's button (the rest, words to write, wrap).
 /// An always-on machine's address and code too, and setup's boxes of that kind (`ob*`: the first project's folder, where KiCad and FreeCAD
 /// are, the always-on address and code), so a box keeps its height while a path is typed and the button beside it stays where it was.
-pub const ONE_LINE: &[&str] = &["kpath", "fpath", "scpath", "tzname", "whurl", "whsec", "bstart", "qfrom", "qto", "maddr", "mcode", "kname", "aonaddr", "aoncode",
+pub const ONE_LINE: &[&str] = &["local-editor", "kpath", "fpath", "scpath", "tzname", "whurl", "whsec", "bstart", "qfrom", "qto", "maddr", "mcode", "kname", "aonaddr", "aoncode",
     "obproject", "obkicad", "obfreecad", "obaonaddr", "obaoncode", "skname", "skdesc", "skpath", "skgit", "skref", "sksub", "sikeys", "sicode"];
 /// One composer per field name. A form field's typing goes out as `bfield`, coalesced (the first change at once, the rest the newest after
 /// 30 ms); the hub's value is taken only when it is a real change. A vault field holds its text here and sends nothing until Save.
@@ -741,6 +741,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let rows = parse(&this.data["settings"]);
     sync_nav(this, &rows, cx);
     let mut want: Vec<Field> = rows.into_iter().flat_map(|r| r.fields).collect();
+    if is_open(this) { want.push(editor_field(&this.local)); }
     want.extend(super::bots::form_fields(&this.data)); want.extend(super::swarm::form_fields(&this.data)); want.extend(super::panels::form_fields(&this.data)); want.extend(super::tools::form_fields(&this.data)); want.extend(super::onboard::form_fields(&this.data)); want.extend(super::sidebox::form_fields(&this.data));
     this.screens.fields.retain(|n, _| want.iter().any(|f| f.name == *n));
     for f in want {
@@ -763,6 +764,13 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
                 let text = input.read(cx).content.to_string();
                 let Some(slot) = this.screens.fields.get_mut(&field.name) else { return };
                 if slot.echo.sent() == text { return; }
+                if field.name == "local-editor" {
+                    slot.remember(&text);
+                    this.local.editor = text;
+                    this.local.save();
+                    cx.notify();
+                    return;
+                }
                 slot.pending = Some(text);
                 cx.notify(); // the cat beside a name box follows each letter (screens/catpick.rs)
                 send_field(this, &field, cx);
@@ -1230,7 +1238,7 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     let short = if r.fields[tail_at..].iter().all(|f| fields.contains_key(&f.name)) { short } else { vec![] };
     let line_w = if short.is_empty() { 0. } else { short_line_w(&short, &btn_ws) };
     // the last box and the buttons on one line, the box less the buttons' width (KiCad's path and Set); too narrow, the buttons go under it
-    let beside = if slider.is_none() && short.is_empty() && show_buttons && r.fields.last().map_or(false, |f| fields.contains_key(&f.name)) { field_beside(field_w, &btn_ws) } else { None };
+    let beside = if !r.fields.iter().any(|f| f.name == "local-editor") && slider.is_none() && short.is_empty() && show_buttons && r.fields.last().map_or(false, |f| fields.contains_key(&f.name)) { field_beside(field_w, &btn_ws) } else { None };
     let toggle = if slider.is_none() && beside.is_none() && short.is_empty() && show_buttons { on_off_switch(&r.buttons) } else { None };
     // a slider and its buttons are one line: the slider then the chips; a toggle switch is compact (36px) + any trailing button
     let widths: Vec<f32> = if slider.is_some() || beside.is_some() || !short.is_empty() || !show_buttons { vec![] }
@@ -1541,6 +1549,20 @@ pub fn on_press(this: &mut Backplane, b2: &Btn, cx: &mut Context<Backplane>) {
     }
     this.screens.settings_ui.refused = None; // what the hub refused answered the press before: this one may be answered anew
     // a shortcut's button waits for the keys typed for it (`recorded`); any other press ends that wait
+    if b2.action == "editor-test" {
+        let id = this.data["thread"]["id"].as_str().unwrap_or_default();
+        let thread = super::attach::raw_id(id);
+        if thread.is_empty() {
+            this.screens.settings_ui.refused = Some(trs("Open a thread to test the editor."));
+        } else {
+            let params = serde_json::json!({"thread":thread,"path":"","how":"editor"});
+            if this.tx.try_send(Command::Rpc("files.reveal".into(), Secret(params), "files-editor")).is_err() {
+                this.screens.settings_ui.refused = Some(trs("The hub is not reachable. Try again."));
+            }
+        }
+        cx.notify();
+        return;
+    }
     if b2.action == "local:shortcut" { let ui = &mut this.screens.settings_ui; ui.rec_note = None; ui.rec = Some(b2.value.clone()); cx.notify(); return }
     end_recording(&mut this.screens.settings_ui);
     if matches!(b2.action.as_str(), "machine-terminal-open" | "machine-signin-shell") {
@@ -1955,14 +1977,33 @@ pub fn fresh_device_rows() -> std::rc::Rc<Vec<Row>> {
 }
 /// This device's rows, under the headings `device_section` sorts them by onto the pages of their topic: what only this computer decides.
 /// Every button is `local:<name>` with a value; none reaches the hub.
+#[path="../../../host/src/files/editor_choices.rs"]
+mod editor_choices;
+fn editor_field(l:&crate::local::Local) -> Field {
+    Field {name:"local-editor".into(), hint:"zed {path}:{line}:{col}".into(), value:l.editor.clone(), secret:false, vault:false} // i18n-ok: literal argv template
+}
+
 pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
     use crate::local as lo;
     let b = |label: &str, name: &str, value: &str, on: bool| Btn { label: label.into(), action: format!("local:{name}"), value: value.into(), on };
     let r = |label: &str, note: &str, buttons: Vec<Btn>| Row { label: label.into(), note: note.into(), buttons, fields: vec![], qr: vec![], qrnote: String::new(), local: true, tone: String::new(), ..Default::default() };
+    static INSTALLED: std::sync::OnceLock<Vec<(&str,&str)>> = std::sync::OnceLock::new();
+    let installed = INSTALLED.get_or_init(||editor_choices::EDITORS.iter().copied().filter(|(id,_)|editor_choices::find(id).is_some()).collect());
+    let auto = installed.first().map_or_else(|| crate::i18n::t("gpui.viewerbg.auto"), |(_,name)| tf("gpui.editor.auto", &[("name", (*name).into())]));
+    let mut editors = vec![b(&auto,"editor","",l.editor.is_empty())];
+    editors.extend(installed.iter().map(|(id,lab)|b(lab,"editor",id,l.editor==*id)));
+    editors.push(b(&crate::i18n::t("gpui.editor.default"),"editor","system",l.editor=="system"));
+    editors.push(Btn {label: crate::i18n::t("gpui.editor.test"), action:"editor-test".into(), value:String::new(), on:false});
+    let editor_note = if installed.is_empty() {crate::i18n::t("gpui.editor.empty")} else {crate::i18n::t("gpui.editor.hint")};
+    let missing = editor_choices::EDITORS.iter().filter(|e| !installed.contains(e)).map(|(_,name)| *name).collect::<Vec<_>>().join(", ");
+    let note = if missing.is_empty() { editor_note } else {
+        [editor_note, tf("gpui.editor.unavailable", &[("missing", missing.into())])].join("\n")
+    };
     let mut rows = vec![
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Appearance", "", vec![]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Language", "This device. Automatic follows the system language.", crate::i18n::CHOICES.iter().map(|(k, key)| b(&crate::i18n::t(key), "lang", k, l.lang == *k)).collect()),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Theme", &crate::i18n::t("gpui.theme.choices"), lo::THEMES.iter().map(|(k, lab)| b(lab, "theme", k, l.theme == *k)).collect()),
+        Row {fields:vec![editor_field(l)], ..r("Open in Editor", &note, editors)}, // i18n-ok: stable row name translated by row_el
         // the text size: a slider (its stops are the setting's steps) and Reset beside it
         Row { raw: serde_json::json!({"slider": {"name": "text", "min": lo::TEXT_PCT.0, "max": lo::TEXT_PCT.1, "step": lo::TEXT_PCT.2, "value": l.text_pct}}),
             /* i18n-ok: drawn through trs by row_el, nav_title or the title */ ..r("Text size", &tf("gpui.settings.textpct", &[("pct", l.text_pct.into())]), vec![b("Reset", "text-reset", "", l.text_pct != 100)]) }, // lit when there is something to reset
@@ -2358,7 +2399,7 @@ mod tests {
         let pages = ["appearance", "notifications", "privacy", "@keys"];
         let on: Vec<Row> = pages.iter().flat_map(|p| device_section(p, &rows)).collect();
         let names: Vec<String> = on.iter().flat_map(|r| r.buttons.iter().filter_map(|b| b.action.strip_prefix("local:").map(str::to_string)).chain(slider_of(&r.raw).map(|s| s.name))).collect();
-        let mut expected_names = vec!["lang", "theme", "viewer-bg", "viewer-bg-color", "viewer-bg-shade", "text-reset", "font", "sidebar-width", "sidebar-open", "default-view", "notifications", "streamer", "streamer-share", "streamer-apps", "shortcut", "shortcuts-reset", "text"];
+        let mut expected_names = vec!["lang", "theme", "editor", "viewer-bg", "viewer-bg-color", "viewer-bg-shade", "text-reset", "font", "sidebar-width", "sidebar-open", "default-view", "notifications", "streamer", "streamer-share", "streamer-apps", "shortcut", "shortcuts-reset", "text"];
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         expected_names.push("solid-renderer");
         for n in expected_names {
@@ -2366,7 +2407,7 @@ mod tests {
         }
         let controls = |r: &&Row| !r.buttons.is_empty() || slider_of(&r.raw).is_some();
         assert_eq!(on.iter().filter(controls).count(), rows.iter().filter(controls).count(), "every row with a control is on a page, once");
-        let mut expected_appearance = vec!["Language", "Theme", "Text size", "Font", "3D viewer background", "Custom background colour"];
+        let mut expected_appearance = vec!["Language", "Theme", "Open in Editor", "Text size", "Font", "3D viewer background", "Custom background colour"];
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         expected_appearance.push("3D renderer");
         expected_appearance.extend(["Sidebar width", "Sidebar", "Opens on"]);

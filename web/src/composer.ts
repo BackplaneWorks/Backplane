@@ -60,6 +60,8 @@ export interface PendingAttachment {
   mime: string;
   data: string; // raw base64 (empty for streamed video files)
   previewUrl: string;
+  bytes?: number;
+  failed?: boolean;
   file?: File;
 }
 
@@ -91,8 +93,8 @@ export interface ComposerCallbacks {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 import { isAllowedVideoFile } from "./video-attach";
-const MAX_ATTACHMENTS = 4;
-const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+const MAX_ATTACHMENTS = 8;
+const ALLOWED_IMAGE_MIMES = new Set(["image/bmp", "image/x-ms-bmp", "image/tiff", "image/png", "image/jpeg", "image/webp", "image/gif"]);
 function isAllowedVideo(file: File): boolean {
   return isAllowedVideoFile(file);
 }
@@ -175,6 +177,7 @@ function makeProviderMarkSvg(mark: string): SVGSVGElement | null {
 export class ComposerView {
   private popupEl: HTMLElement;
   private attachStripEl: HTMLElement;
+  private trayObserver?: ResizeObserver;
   private planBarEl: HTMLElement;
   private fileInput: HTMLInputElement;
   private textarea: HTMLTextAreaElement;
@@ -260,7 +263,7 @@ export class ComposerView {
 
     this.fileInput = document.createElement("input");
     this.fileInput.type = "file";
-    this.fileInput.accept = "image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,video/x-m4v,video/3gpp";
+    this.fileInput.accept = "image/bmp,image/tiff,image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,video/x-m4v,video/3gpp";
     this.fileInput.multiple = true;
     this.fileInput.className = "bp-hidden";
     this.fileInput.setAttribute("data-testid", "composer-file-input");
@@ -852,6 +855,7 @@ export class ComposerView {
   }
 
   public destroy(): void {
+    this.trayObserver?.disconnect();
     window.clearTimeout(this.resetTimer);
     document.removeEventListener("mousedown", this.onDocMouseDown);
   }
@@ -1207,6 +1211,7 @@ export class ComposerView {
 
   public setAttachments(list: PendingAttachment[]): void {
     this.attachments = [...list];
+    if (list.some(a => a.failed)) this.showError("Remove the unreadable image before sending.");
     this.renderAttachments();
   }
 
@@ -1455,7 +1460,13 @@ export class ComposerView {
         continue;
       }
       if (this.attachments.length >= MAX_ATTACHMENTS) {
-        this.showError(t("web.composer.maximages", "At most {max} attachments per message.", { max: MAX_ATTACHMENTS }));
+        const limit = document.createElement("div");
+        limit.className = "bp-editor-notice bp-limit-notice";
+        limit.setAttribute("role", "status");
+        limit.textContent = t("web.composer.maximages", "At most {max} attachments per message.", { max: MAX_ATTACHMENTS });
+        document.querySelector(".bp-limit-notice")?.remove();
+        document.body.append(limit);
+        setTimeout(() => limit.remove(), 3500);
         break;
       }
       if (isVid) {
@@ -1468,29 +1479,66 @@ export class ComposerView {
         });
         continue;
       }
+      if (file.size > 64 * 1024 * 1024) {
+        this.showError("This image is too large to preview.");
+        continue;
+      }
       // Reserve both the number and the caret synchronously. FileReader may
       // finish after another paste, a removal or even a thread switch.
       const n = this.attachments.filter((a) => !a.file).length + 1;
       const image: PendingAttachment = {
-        name: file.name || `image-${n}.png`, mime: file.type, data: "", previewUrl: URL.createObjectURL(file),
+        name: file.name || `image-${n}.png`, mime: file.type, bytes: file.size, data: "", previewUrl: URL.createObjectURL(file),
       };
       this.attachments.push(image);
       this.writeImageEdit(insertImage(this.getDraft(), this.getCaret(), n));
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const url = String(reader.result || "");
-        image.data = url.split(",")[1] || "";
-        if (!image.data && this.attachments.includes(image)) {
-          this.removeImages(new Set([this.attachments.filter((a) => !a.file).indexOf(image) + 1]));
-          this.showError(t("web.composer.unsupported", "Unsupported media type: {type}", { type: file.name }));
-        }
-      };
-      reader.readAsDataURL(file);
+      void this.prepareImage(image, file);
     }
     this.renderAttachments();
   }
 
+  private async prepareImage(image: PendingAttachment, file: File): Promise<void> {
+    try {
+      let blob: Blob = file;
+      if (file.size > 8 << 20 || /bmp|tiff/.test(file.type)) {
+        const bitmap = await createImageBitmap(file);
+        try {
+          const canvas = document.createElement("canvas");
+          const scale = Math.min(1, 4096 / Math.max(bitmap.width, bitmap.height));
+          canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+          canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error();
+          ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          const encode = (type: string, quality?: number) => new Promise<Blob>((ok, fail) =>
+            canvas.toBlob(b => b ? ok(b) : fail(new Error()), type, quality));
+          blob = await encode("image/png");
+          if (blob.size > 8 << 20) blob = await encode("image/webp", .92);
+          if (blob.size > 8 << 20) blob = await encode("image/webp", .78);
+          if (blob.size > 8 << 20) throw new Error();
+          image.mime = blob.type;
+          image.name = image.name.replace(/\.[^.]*$/, "") + "." + blob.type.slice(6);
+        } finally { bitmap.close(); }
+      }
+      const data = await new Promise<string>((ok, fail) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const encoded = String(reader.result || "").split(",")[1];
+          if (encoded) ok(encoded); else fail(new Error());
+        };
+        reader.readAsDataURL(blob);
+      });
+      image.data = data;
+    } catch {
+      image.failed = true;
+      if (this.attachments.includes(image)) {
+        this.removeImages(new Set([this.attachments.filter(a => !a.file).indexOf(image) + 1]));
+        this.showError("Could not read this picture. Try pasting a PNG.");
+      }
+    }
+  }
+
   private renderAttachments(): void {
+    this.trayObserver?.disconnect();
     this.pills.setImages(this.attachments.filter((a) => !a.file).length);
     let number = 0;
     if (this.attachments.length === 0) {
@@ -1498,7 +1546,42 @@ export class ComposerView {
       this.attachStripEl.replaceChildren();
       return;
     }
-    const frag = document.createDocumentFragment();
+    const old = this.attachStripEl.querySelector<HTMLElement>(".bp-attach-track");
+    const previous = old?.children.length ?? 0;
+    const track = document.createElement("div");
+    track.className = "bp-attach-track";
+    const controls = (direction: number) => {
+      const button = document.createElement("button");
+      button.className = "bp-attach-step";
+      button.type = "button";
+      button.textContent = direction < 0 ? "‹" : "›";
+      button.setAttribute("aria-label", direction < 0 ? "Earlier attachments" : "Later attachments");
+      button.onclick = () => track.scrollBy({left: direction * track.clientWidth * .8, behavior:"smooth"});
+      return button;
+    };
+    const back = controls(-1), next = controls(1);
+    const update = () => {
+      const end = track.scrollWidth - track.clientWidth;
+      back.disabled = track.scrollLeft < 1;
+      next.disabled = track.scrollLeft >= end - 1;
+      track.classList.toggle("more-left", !back.disabled);
+      track.classList.toggle("more-right", !next.disabled);
+    };
+    const appended = this.attachments.length > previous;
+    const measure = () => {
+      // Measure the chips without the arrow gutters so shrinking the row is reversible.
+      const width = Array.from(track.children).reduce((sum, child) => sum + child.getBoundingClientRect().width, 0);
+      const gaps = (track.childElementCount - 1) * parseFloat(getComputedStyle(track).columnGap);
+      const fits = width + gaps + count.offsetWidth + parseFloat(getComputedStyle(this.attachStripEl).columnGap) <= this.attachStripEl.clientWidth;
+      back.hidden = next.hidden = fits;
+      update();
+    };
+    const position = () => {
+      measure();
+      if (appended) track.scrollLeft = track.scrollWidth;
+      update();
+    };
+    track.onscroll = update;
     this.attachments.forEach((att, idx) => {
       const n = att.file ? 0 : ++number;
       const chip = document.createElement("div");
@@ -1522,7 +1605,98 @@ export class ComposerView {
         const badge = document.createElement("span");
         badge.className = "bp-image-number";
         badge.textContent = String(n);
-        chip.append(img, badge);
+        const preview = document.createElement("button");
+        preview.type = "button";
+        preview.className = "bp-image-preview";
+        preview.setAttribute("aria-label", `Preview ${att.name}`);
+        const info = document.createElement("span");
+        info.className = "bp-image-info";
+        const describe = () => {
+          const width = Math.round(82 * img.naturalWidth / img.naturalHeight);
+          chip.style.width = Math.min(220, Math.max(96, width)) + "px";
+          if (img.naturalHeight > img.naturalWidth) img.style.objectPosition = "center top";
+          if (track.isConnected) position();
+          if (width < 100) info.style.whiteSpace = "normal";
+          const kb = (att.bytes ?? att.data.length * .75) / 1024;
+          info.textContent = `${img.naturalWidth}×${img.naturalHeight} · ${kb >= 1024 ? (kb / 1024).toFixed(1) + " MB" : Math.ceil(kb) + " KB"}`;
+        };
+        img.addEventListener("load", describe);
+        if (img.naturalWidth) describe();
+        preview.append(img, badge, info);
+        preview.onclick = () => {
+          const dialog = document.createElement("dialog");
+          dialog.className = "bp-image-dialog";
+          dialog.setAttribute("aria-label", att.name);
+          const pictures = this.attachments.filter(a => !a.file);
+          let index = pictures.indexOf(att);
+          const stage = document.createElement("div");
+          stage.className = "bp-image-stage";
+          const full = new Image();
+          stage.append(full);
+          const toolbar = document.createElement("div");
+          toolbar.className = "bp-image-toolbar";
+          const counter = document.createElement("strong");
+          const title = document.createElement("span");
+          const control = (text: string, label: string, run: () => void) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = text;
+            button.setAttribute("aria-label", label);
+            button.title = label;
+            button.onclick = run;
+            toolbar.append(button);
+          };
+          let scale = 0;
+          const zoom = (value: number) => {
+            scale = Math.max(0, Math.min(6, value));
+            full.style.width = scale ? full.naturalWidth * scale + "px" : "";
+            full.classList.toggle("actual", !!scale);
+          };
+          const show = (delta: number) => {
+            index = (index + delta + pictures.length) % pictures.length;
+            const picture = pictures[index]!;
+            zoom(0);
+            full.alt = picture.name;
+            dialog.setAttribute("aria-label", picture.name);
+            full.onload = () => {
+              const kb = Math.ceil((picture.bytes ?? picture.data.length * .75) / 1024);
+              counter.textContent = `${index+1} / ${pictures.length}`;
+              title.textContent = `${picture.name} · ${full.naturalWidth}×${full.naturalHeight} · ${kb} KB`;
+              title.title = title.textContent;
+            };
+            full.src = picture.previewUrl;
+          };
+          if (pictures.length > 1) {
+            control("‹", "Previous image", () => show(-1));
+            control("›", "Next image", () => show(1));
+          }
+          toolbar.append(counter, title);
+          control("Fit", "Fit image", () => zoom(0));
+          control("100%", "Actual size", () => zoom(1));
+          control("−", "Zoom out", () => zoom((scale || full.width / full.naturalWidth) / 1.25));
+          control("+", "Zoom in", () => zoom((scale || full.width / full.naturalWidth) * 1.25));
+          control("Save", "Save image as…", () => {
+            const link = document.createElement("a");
+            link.href = full.src;
+            link.download = full.alt;
+            link.click();
+          });
+          control("Esc ×", "Close preview", () => dialog.close());
+          full.onclick = () => zoom(scale ? 0 : 1);
+          dialog.onkeydown = e => {
+            if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+              e.preventDefault();
+              show(e.key === "ArrowLeft" ? -1 : 1);
+            }
+          };
+          dialog.onclick = e => { if (e.target === dialog || e.target === stage) dialog.close(); };
+          dialog.onclose = () => dialog.remove();
+          dialog.append(stage, toolbar);
+          show(0);
+          document.body.append(dialog);
+          dialog.showModal();
+        };
+        chip.append(preview);
       }
       const rm = document.createElement("button");
       rm.type = "button";
@@ -1536,10 +1710,20 @@ export class ComposerView {
         this.renderAttachments();
       });
       chip.append(rm);
-      frag.appendChild(chip);
+      track.appendChild(chip);
     });
-    this.attachStripEl.replaceChildren(frag);
+    const count = document.createElement("span");
+    count.className = "bp-attach-count";
+    const n = this.attachments.length;
+    count.textContent = n === number ? (n === 1 ? "1 image" : n + " images") : n + " files";
+    this.attachStripEl.replaceChildren(back, track, next, count);
     this.attachStripEl.classList.remove("bp-hidden");
+    if (typeof ResizeObserver !== "undefined") {
+      this.trayObserver = new ResizeObserver(measure);
+      this.trayObserver.observe(this.attachStripEl);
+    }
+    track.scrollLeft = old?.scrollLeft ?? 0;
+    position();
   }
 
   private submit(): void {
@@ -1559,7 +1743,14 @@ export class ComposerView {
       }
     }
 
-    if (this.attachments.some((a) => !a.file && !a.data)) return;
+    if (this.attachments.some((a) => !a.file && !a.data)) {
+      this.showError("Wait for pictures to load or remove unreadable images.");
+      return;
+    }
+    if (this.attachments.reduce((sum, a) => sum + a.data.length, 0) > 36 << 20) {
+      this.showError("Send these images in smaller groups.");
+      return;
+    }
     for (const a of this.attachments) {
       if (!a.file && a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
     }

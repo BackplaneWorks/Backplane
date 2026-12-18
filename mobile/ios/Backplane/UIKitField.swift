@@ -99,7 +99,7 @@ final class ComposerUITextView: UITextView {
     // paste: pictures are attachments; anything else is the system's text paste
     override func paste(_ sender: Any?) {
         let pb = UIPasteboard.general
-        if pb.hasImages, !pb.hasStrings, let imgs = pb.images, !imgs.isEmpty { onPasteImages?(imgs); return }
+        if let onPasteImages, pb.hasImages, let imgs = pb.images, !imgs.isEmpty { onPasteImages(imgs); return }
         super.paste(sender)
     }
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {

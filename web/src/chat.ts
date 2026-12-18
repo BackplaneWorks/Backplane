@@ -1,3 +1,4 @@
+import { editorButton } from "./editor";
 // Thread timeline matching GPUI native-chat.png:
 // Bottom-anchored conversation, right-aligned user bubble with Copy · Reply · time,
 // left-aligned plain assistant reply with Finished time · Copy · Reply,
@@ -181,6 +182,7 @@ export interface UnansweredNotice {
   buttons?: Array<{ label: string; action: string; value: string; primary?: boolean }>;
 }
 export interface ChatCallbacks {
+  onEditor?: (path: string) => void;
   onLoadOlder: () => void;
   onAnswerAsk: (askId: string, answer: string) => void;
   onToggleReview: (nextOn: boolean) => void;
@@ -2414,7 +2416,7 @@ export class ChatView {
           onOpenRef: this.cb.onOpenRef,
         }));
       } else {
-        body.appendChild(renderMarkdown(entry.text || "", { onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
+        body.appendChild(renderMarkdown(entry.text || "", { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: this.allowsRelativePaths() }));
       }
       row.appendChild(body);
     }
@@ -2603,6 +2605,9 @@ export class ChatView {
         if (detail.textContent !== text) detail.textContent = text;
 
         if (!old) { row.append(tag, detail); list.appendChild(row); }
+        row.querySelector(".bp-open-editor")?.remove();
+        const path = item.files?.[0]?.absPath || (/^(read|write|edit|update|patch)/i.test(name) && /^[^\n]+\.[a-z0-9]+(?::\d+){0,2}$/i.test(rawDetail) ? rawDetail : "");
+        if (path && this.cb.onEditor) row.append(editorButton(() => this.cb.onEditor?.(path)));
       }
       while (list.childNodes.length > run.length) list.removeChild(list.childNodes[run.length]);
       if (!previous) box.appendChild(list);
@@ -2910,7 +2915,7 @@ export class ChatView {
       this.renderEntries(false);
     };
     const md = (text: string): DocumentFragment =>
-      renderMarkdown(text, { onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: false });
+      renderMarkdown(text, { onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, files: entry.files, allowRelativePaths: false });
     /** A field's Markdown, or its plain words from a hub that sends none. */
     const rich = (cls: string, mdText: string | undefined, plain: string | undefined): HTMLElement => {
       const box = el("div", cls);

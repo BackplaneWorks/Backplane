@@ -1,3 +1,4 @@
+import { editorTarget } from "./editor";
 import {keybindPage} from "./keybinds";
 // Grouped, searchable Web Settings modal:
 // General (Appearance: Theme & Language), Agents and tools (AI providers),
@@ -172,6 +173,7 @@ export interface SettingsCallbacks {
   /** The name of the machine this browser talks to (the hub's own). */
   onGetHubName?: () => string;
   onGetNoProvider?: () => NoProviderNotice | null;
+  onGetHostEditor?: () => Promise<string | null>;
   onGetThemePref?: () => WebThemePref;
   onSetThemePref?: (pref: WebThemePref) => void;
   onGetNotifySound?: () => boolean;
@@ -1406,6 +1408,39 @@ export class SettingsModal {
           this.render();
         },
       ));
+    }
+
+    if (!onlyRows || onlyRows.has("Open in Editor")) {
+      const target = editorTarget();
+      const pick = (next: string) => {
+        try { localStorage.setItem("bp.editor", next); } catch { return; }
+        this.render();
+      };
+      const row = this.makeSegmentedRow(
+        "Open in Editor", "Set the host editor or custom command in desktop Settings → General. Local handlers need the same path on this computer.",
+        [{ value: "host", label: "Host desktop" }, { value: "local", label: "Local URI handler" }],
+        target === "host" ? "host" : "local", "settings-editor", "general-editor",
+        next => pick(next === "host" ? "host" : "vscode"),
+      );
+      card.appendChild(row);
+      if (target === "host") {
+        const label = row.querySelector('[data-testid="settings-editor-host"]');
+        if (label) this.cb.onGetHostEditor?.().then(name => {
+          label.textContent = name ? "Host · " + name : "Host · unavailable";
+        }).catch(() => {});
+      } else {
+        card.appendChild(this.makeSegmentedRow(
+          "Local editor", "Uses the selected application’s registered URI handler.",
+          [
+            { value: "vscode", label: "VS Code" },
+            { value: "vscode-insiders", label: "Insiders" },
+            { value: "cursor", label: "Cursor" },
+            { value: "windsurf", label: "Windsurf" },
+            { value: "zed", label: "Zed" },
+          ],
+          target, "settings-local-editor", "general-local-editor", pick,
+        ));
+      }
     }
 
     if (!onlyRows || onlyRows.has(langTitle)) {

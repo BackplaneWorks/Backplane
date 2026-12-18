@@ -1063,7 +1063,7 @@ fn recalled(hub: &Hub, thread: &str, id: &str) -> Option<Value> {
     SENT.lock().unwrap().as_ref().and_then(|(m, _)| m.get(&sent_key(hub, thread, id)).cloned())
 }
 
-const MAX_ATTACH: usize = 4;
+const MAX_ATTACH: usize = 8;
 const MAX_ATTACH_BYTES: usize = 8 << 20;
 fn mime_ok(m: &str) -> bool { matches!(m, "image/jpeg" | "image/png" | "image/webp" | "image/gif" | "image/heic" | "image/heif" | "video/mp4" | "video/quicktime" | "video/webm" | "video/x-m4v" | "video/3gpp") }
 fn mime_of(name: &str) -> &'static str { match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() { "jpg" | "jpeg" => "image/jpeg", "png" => "image/png", "webp" => "image/webp", "gif" => "image/gif", "heic" => "image/heic", "heif" => "image/heif", "mp4" => "video/mp4", "mov" => "video/quicktime", "webm" => "video/webm", "m4v" => "video/x-m4v", "3gp" => "video/3gpp", _ => "application/octet-stream" } }
@@ -1072,6 +1072,7 @@ fn store_attachments(hub: &Hub, thread: &str, list: &Value) -> Result<(Vec<Value
     use base64::Engine; use crate::plat::fs::{DirBuilderExt, OpenOptionsExt}; use std::io::Write;
     let Some(xs) = list.as_array() else { return Ok((vec![], vec![])) };
     if xs.len() > MAX_ATTACH { return Err(err(format!("at most {MAX_ATTACH} images in a message"))) }
+    if xs.iter().map(|x| s(x, "data").len()).sum::<usize>() > 36 << 20 { return Err(err("attachments too large for one message")) }
     let dir = crate::files::attach::dir(&hub.cfg.home, thread);
     let (mut meta, mut paths) = (vec![], vec![]);
     for x in xs {

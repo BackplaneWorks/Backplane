@@ -360,7 +360,7 @@ pub fn line_rects(a: Point<Pixels>, b: Point<Pixels>, lh: Pixels, left: Pixels, 
     out.push(Bounds::from_corners(point(left, b.y), point(b.x, b.y + lh)));
     out
 }
-struct Chip { range: Range<usize>, text: SharedString, cmd: bool, is_link: bool, id: SharedString, el: Option<AnyElement>, hot: Vec<Bounds<Pixels>>, shown: bool }
+struct Chip { range: Range<usize>, text: SharedString, cmd: bool, is_link: bool, editor_path: Option<String>, id: SharedString, el: Option<AnyElement>, hot: Vec<Bounds<Pixels>>, shown: bool }
 
 /// The only safe place for a bar is empty space on its own row. Stay inside the
 /// block (including its reserved padding), even in a table cell or a narrow pane.
@@ -377,7 +377,7 @@ impl SelText {
     /// A click on a link opens it, and a command also offers Run. Reserve space
     /// for these controls at layout time, so hovering never rewraps the text.
     fn button_room(&self) -> Pixels {
-        if self.chips.iter().any(|ch| ch.cmd) { px(52.) }
+        if self.chips.iter().any(|ch| ch.cmd || ch.editor_path.is_some()) { px(52.) }
         else if self.chips.iter().any(|ch| ch.is_link) { px(28.) }
         else { px(0.) }
     }
@@ -397,7 +397,13 @@ impl SelText {
                 if s.style.link.is_none() && (s.style.copy.is_some() || s.style.code) {
                     copy_spans.push((at..at + s.text.len(), s.text.clone(), cid.clone()));
                 }
-                chips.push(Chip { range: at..at + s.text.len(), text: s.text.clone().into(), cmd: k == Some(md::CopyAs::Cmd), is_link: s.style.link.is_some(), id: cid, el: None, hot: vec![], shown: false });
+                let editor_path = s.style.link.as_ref().filter(|link| link.file).and_then(|link| {
+                    match super::linkroute::route(&link.href, true) {
+                        super::linkroute::Route::File(path) => Some(path),
+                        _ => None,
+                    }
+                });
+                chips.push(Chip { editor_path, range: at..at + s.text.len(), text: s.text.clone().into(), cmd: k == Some(md::CopyAs::Cmd), is_link: s.style.link.is_some(), id: cid, el: None, hot: vec![], shown: false });
             }
             at += s.text.len();
         }
@@ -531,6 +537,22 @@ impl Element for SelText {
             if window.text_style().text_align != TextAlign::Left { row.size.width = bounds.size.width; }
             let mut bar = div().flex().items_center().gap_px();
             if let (true, Some(app)) = (ch.cmd, app.clone()) { bar = bar.child(super::copyable::run_button(light, ch.id.clone(), ch.text.clone(), false, app, cx)); }
+            if let (Some(path), Some(app)) = (ch.editor_path.clone(), app.clone()) {
+                let action = div().id(SharedString::from(format!("editor-{}", ch.id)))
+                    .flex_none().w(px(21.)).h(crate::scale::tpx(18.)).flex().items_center().justify_center()
+                    .cursor_pointer().hover(|s| s.bg(theme::color(light, "raise")))
+                    .tooltip(crate::keys::tip("Open in Editor", "", light))
+                    .child(art::icon("external-link", 13., theme::color(light, "accent")))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = app.update(cx, |this, _| {
+                            let params = serde_json::json!({"thread": this.thread_raw_id(), "path": path, "how":"editor-link"});
+                            let _ = this.tx.try_send(crate::hub::Command::Rpc("files.reveal".into(), super::settings::Secret(params), "files-editor"));
+                        });
+                    });
+                bar = bar.child(action);
+            }
             bar = bar.child(super::copyable::inline_button(light, ch.id.clone(), ch.text.clone(), cx));
             let mut el = bar.into_any_element();
             let bar_size = el.layout_as_root(size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
@@ -2711,6 +2733,9 @@ mod tests {
             Span { text: "https://example.com".into(), style: md::Style { link: Some(md::Link { href: "https://example.com".into(), file: false }), ..Default::default() } },
         ];
         let st = SelText::new(&reg, spans, Kind::Body, false);
+        assert_eq!(st.chips[0].editor_path, None);
+        assert_eq!(st.chips[1].editor_path.as_deref(), Some("docs/architecture.md"));
+        assert_eq!(st.button_room(), px(52.));
         assert_eq!(st.chips.iter().map(|c| c.text.as_ref()).collect::<Vec<_>>(), ["EPC2306", "docs/architecture.md", "/etc/hosts"]);
         let r = reg.borrow();
         let code_at = r.blocks[0].text.find("EPC2306").unwrap() + 1;

@@ -101,6 +101,9 @@ pub fn link_items(href: &str, file: bool, download: Option<(String, String)>) ->
         /* i18n-ok: menu labels, drawn through trs in render */ Route::File(p) => {
             /* i18n-ok: menu labels, drawn through trs in render */ let mut v = if super::linkroute::cad_file(&p) { vec![item("Open in SolidCraft", LOCAL_SOLIDCRAFT_OPEN, &p, false)] } else { vec![item("Open", LOCAL_LINK_FILE, &p, false)] };
             if let Some((u, n)) = &download { v.push(download_item(u, n)); }
+            if !super::linkroute::design_file(&p) && !p.ends_with(".zip") {
+                v.push(item("Open in Editor","local:editor-link",&p,false)); // i18n-ok: menu label drawn through trs in render
+            }
             /* i18n-ok: a menu label, drawn through trs in render */ if super::linkroute::kicad_file(&p) { v.push(item("Open in KiCad (embedded)", LOCAL_KICAD_EMBED, &p, false)); }
             /* i18n-ok: menu labels, drawn through trs in render */ v.extend([item("Show in folder", LOCAL_FILE_REVEAL, &p, false), item("Copy path", LOCAL_COPY, &p, false)]); v }
         /* i18n-ok: menu labels, drawn through trs in render */ Route::Web(u) => vec![item("Open link", LOCAL_URL_OPEN, &u, false), item("Copy link", LOCAL_COPY, &u, false)],
@@ -351,6 +354,12 @@ impl Backplane {
             Some((a, v)) if a == LOCAL_QUOTE => { self.ctx_close(cx); self.quote_into_composer(&v, window, cx); return }
             Some((a, v)) if a == LOCAL_ASK_AI => { self.ctx_close(cx); self.insert_context_into_composer(&v, window, cx); return }
             Some((a, v)) if a == LOCAL_URL_OPEN => { self.ctx_close(cx); cx.open_url(&v); return }
+            Some((a,v)) if a == "local:editor-link" => {
+                self.ctx_close(cx);
+                let params=serde_json::json!({"thread":self.thread_raw_id(),"path":v,"how":"editor-link"});
+                let _ = self.tx.try_send(Command::Rpc("files.reveal".into(),super::settings::Secret(params),"files-editor"));
+                return
+            }
             Some((a, v)) if a == LOCAL_LINK_FILE || a == LOCAL_KICAD_EMBED || a == LOCAL_SOLIDCRAFT_OPEN => { self.ctx_close(cx); self.link_file(&v, a == LOCAL_KICAD_EMBED, cx); return }
             Some((a, v)) if a == LOCAL_DOWNLOAD => { self.ctx_close(cx); if let Some((u, n)) = v.split_once('\n') { self.download(u.to_string(), n.to_string(), super::dlbar::From::Other, cx); } return }
             Some((a, _)) if a == LOCAL_SAVE_IMAGE => { self.ctx_close(cx); if let Some(s) = self.screens.ctx_save.take() { self.save_image(s, cx); } return }

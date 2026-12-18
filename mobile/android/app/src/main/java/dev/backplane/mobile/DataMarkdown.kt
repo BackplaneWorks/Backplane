@@ -177,8 +177,8 @@ fun mdInline(s: String, p: MdPalette, allowRelativePaths: Boolean = true): Annot
 }
 
 /** What an inline run's code spans carry: the copy buttons placed after them (Copyable.kt), each an inline content `cp<i>` of [pieces]. */
-private class InlCopy(val look: CopyLookup, val run: Boolean) { val pieces = ArrayList<CopyPiece>() }
-class MdRun(val text: AnnotatedString, val pieces: List<CopyPiece>, val run: Boolean)
+private class InlCopy(val look: CopyLookup, val run: Boolean) { val pieces = ArrayList<CopyPiece>(); val locations = ArrayList<String>() }
+class MdRun(val text: AnnotatedString, val pieces: List<CopyPiece>, val run: Boolean, val locations: List<String> = emptyList())
 private val runCache = LruCache<String, MdRun>(1024)
 /** An inline run with a copy button after each code span [look] names (and Run in terminal after a command, with [run]). */
 fun mdInlineCopy(s: String, p: MdPalette, look: CopyLookup, run: Boolean, allowRelativePaths: Boolean = true): MdRun {
@@ -186,7 +186,7 @@ fun mdInlineCopy(s: String, p: MdPalette, look: CopyLookup, run: Boolean, allowR
     runCache.get(key)?.let { return it }
     val cx = InlCopy(look, run)
     val t = buildAnnotatedString { inl(s, p, 0, cx, allowRelativePaths = allowRelativePaths) }
-    return MdRun(t, cx.pieces, run).also { runCache.put(key, it) }
+    return MdRun(t, cx.pieces, run, cx.locations).also { runCache.put(key, it) }
 }
 /** The inline buttons of a run: a copy button after each code span to copy, Run in terminal beside it for a command. */
 @Composable
@@ -198,6 +198,11 @@ fun mdInlineContent(r: MdRun, chat: ChatTerm?): Map<String, androidx.compose.fou
                 CopyButton(piece.text, tag = "md.inline.copy", size = 13)
                 if (both && chat != null) RunButton(piece.text, chat::run, tag = "md.inline.run", size = 13)
             }
+        }
+    } + r.locations.withIndex().associate { (i, path) ->
+        "editor$i" to androidx.compose.foundation.text.InlineTextContent(androidx.compose.ui.text.Placeholder(23.sp, 18.sp, androidx.compose.ui.text.PlaceholderVerticalAlign.TextCenter)) {
+            val thread = LocalEditorThread.current
+            if (thread.isNotEmpty()) EditorMenu(thread, path, link = true, compact = true)
         }
     }
 
@@ -256,6 +261,12 @@ private fun AnnotatedString.Builder.inl(s: String, p: MdPalette, depth: Int, cx:
                     val label = s.substring(st + 1, close)
                     if (url != null) {
                         link(url, p) { if (c == '!') append(label.ifEmpty { url }) else inl(label, p, depth + 1, cx, true, allowRelativePaths) }
+                        if (c != '!' && cx != null && rawDest.trim().removePrefix("<").startsWith("file://", true)) {
+                            pathOf(url)?.let { path ->
+                                appendInlineContent("editor${cx.locations.size}", " ")
+                                cx.locations.add(path)
+                            }
+                        }
                     } else {
                         if (c == '!') append(label.ifEmpty { rawDest.trim() }) else inl(label, p, depth + 1, cx, inLink, allowRelativePaths)
                     }

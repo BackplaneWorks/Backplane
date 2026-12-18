@@ -98,6 +98,14 @@ pub fn discard(ed: &mut Editor, count: usize, removed: &[usize]) {
 mod tests {
     use super::*;
     #[test]
+    fn remove_middle_chip_after_pasting_at_an_earlier_caret() {
+        let mut ed = Editor::new("[Image 3] compare [Image 1] [Image 2] against [Image 3]");
+        ed.place(ed.text().len(), false);
+        discard(&mut ed, 3, &[2]);
+        assert_eq!(ed.text(), "[Image 2] compare [Image 1] against [Image 2]");
+        assert_eq!(ed.head(), ed.text().len());
+    }
+    #[test]
     fn cursor_survives_a_batch_and_typing_during_upload() {
         let mut e = Editor::new("日 end");
         let mut batches = vec![Batch { thread: "t".into(), at: 4, draft: e.text().to_owned(), paths: Arc::new(Mutex::new(vec!["a".into(), "b".into()])) }];

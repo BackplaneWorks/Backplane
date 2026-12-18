@@ -73,6 +73,7 @@ impl Backplane {
         for &n in numbers {
             let Some(path) = paths.get(n - 1) else { continue };
             if self.tx.try_send(Command::Action("detach".into(), path.clone())).is_ok() {
+                self.screens.attacher.previews.detach(path);
                 self.screens.attacher.removing.push(path.clone());
                 removed.push(n);
             }
@@ -207,6 +208,9 @@ impl Backplane {
         self.sync_removed();
         if self.project_page.is_none() {
             let paths = attach::pictures(&self.data["thread"]);
+            if self.data["thread"]["loading"] != true && self.data["thread"]["attaching"].is_array() {
+                self.screens.attacher.previews.reconcile(selected, &paths);
+            }
             self.input.update(cx, |i, cx| i.uploaded_images(&mut self.screens.attacher.batches, selected, &paths, cx));
         }
         self.place_restore(selected);

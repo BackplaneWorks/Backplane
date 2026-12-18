@@ -982,7 +982,7 @@ pub(super) fn diff_body(cx: &mut Context<Backplane>, reg: &Reg, light: bool, dif
     let mut files = doc_text(cx, div().flex().flex_col());
     for f in diff_files(diff) {
         if budget == 0 { break; }
-        files = files.child(div().flex().gap_2().px_3().py_1().mt_1().bg(c("raise")).border_y_1().border_color(c("line")).child(div().flex_1().truncate().child(timeline::line_text(reg, light, f.name.clone(), ""))).child(div().text_color(c("dim")).child(f.status.clone())));
+        files = files.child(div().flex().gap_2().px_3().py_1().mt_1().bg(c("raise")).border_y_1().border_color(c("line")).child(div().flex_1().truncate().child(timeline::line_text(reg, light, f.name.clone(), ""))).child(div().text_color(c("dim")).child(f.status.clone())).child(super::filesui::editor_button(cx,light,f.name.clone(),f.lines.iter().filter(|l| l.k==1).find_map(|l|l.new.parse().ok()).unwrap_or(1),1,false)));
         for l in &f.lines {
             if budget == 0 { break; } budget -= 1;
             let bg = match l.k { 1 => Some(theme::color(light, "ok")), 2 => Some(theme::color(light, "bad")), _ => None };

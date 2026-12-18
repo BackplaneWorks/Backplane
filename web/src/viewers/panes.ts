@@ -1,3 +1,4 @@
+import { editorButton, openEditor } from "../editor";
 // Browser rail panes: Files, Diff, and Review (Checks / BOM / Comments).
 // Zero-dependency DOM renderers driven strictly by hub data/1 RPCs and /files/get.
 // All dynamic text uses textContent (never innerHTML).
@@ -76,26 +77,51 @@ export function mountDiffPane(
       const frag = document.createDocumentFragment();
       let currentBlock = el("div", "bp-diff-file");
 
+      let nextLine = 1;
+      let firstChange: { line?: number; button?: HTMLButtonElement } = {};
+      const recordChange = () => {
+        if (firstChange.line !== undefined) return;
+        firstChange.line = nextLine;
+        if (firstChange.button) {
+          firstChange.button.textContent = `Open in Editor :${nextLine}:1 ↗`;
+          firstChange.button.title += ` :${nextLine}:1`;
+          firstChange.button.setAttribute("aria-label", firstChange.button.title);
+        }
+      };
       for (const line of lines) {
         if (line.startsWith("diff --git ")) {
           if (currentBlock.childNodes.length > 0) frag.append(currentBlock);
           currentBlock = el("div", "bp-diff-file");
           files++;
           const m = line.match(/ b\/(.+)$/);
-          currentBlock.append(el("div", "bp-diff-file-head", m ? m[1] : line));
+          const header = el("div", "bp-diff-file-head", m ? m[1] : line);
+          const where: { line?: number } = {};
+          firstChange = where;
+          nextLine = 1;
+          if (m) {
+            const b = editorButton(() => void openEditor(api.hub, threadId, m[1], where.line ?? 1));
+            firstChange.button = b;
+            header.append(b);
+          }
+          currentBlock.append(header);
           continue;
         }
         if (line.startsWith("index ") || line.startsWith("--- ") || line.startsWith("+++ ")) {
           currentBlock.append(el("div", "bp-diff-line is-meta", line));
         } else if (line.startsWith("@@")) {
+          nextLine = Math.max(1, Number(line.match(/\+(\d+)/)?.[1] || 1));
           currentBlock.append(el("div", "bp-diff-line is-hunk", line));
         } else if (line.startsWith("+")) {
+          recordChange();
+          nextLine++;
           added++;
           currentBlock.append(el("div", "bp-diff-line is-add", line));
         } else if (line.startsWith("-")) {
+          recordChange();
           removed++;
           currentBlock.append(el("div", "bp-diff-line is-del", line));
         } else {
+          if (line.startsWith(" ")) nextLine++;
           currentBlock.append(el("div", "bp-diff-line", line));
         }
       }

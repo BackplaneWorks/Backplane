@@ -1,6 +1,7 @@
 package dev.backplane.mobile
 
 import androidx.compose.ui.draw.clip
+import kotlinx.coroutines.flow.first
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -1508,6 +1509,64 @@ private val cadExt = setOf("step", "stp", "glb", "sc", "solidcraft", "iges", "ig
 private fun ext(name: String) = name.substringAfterLast('.', "").lowercase()
 
 @Composable
+internal fun EditorMenu(tid: String, path: String, line: Int = 1, col: Int = 1, link: Boolean = false, compact: Boolean = false) {
+    var expanded by remember(tid, path) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val shares = LocalShares.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val window = androidx.compose.ui.platform.LocalWindowInfo.current
+    val notices = LocalEditorNotices.current
+    fun shareFile() {
+        expanded = false
+        scope.launch {
+            val relative = if (!link) path else runCatching {
+                DataClient.call("files.reveal", org.json.JSONObject().put("thread", tid)
+                    .put("path", path).put("how", "editor-uri-link")).getString("relative")
+            }.getOrNull()
+            val bytes = relative?.let { DataClient.fileBytes(tid, it) }
+            // The popup retains focus through its exit animation. Wait for dismissal
+            // so a quick download still reaches the foreground-only share guard.
+            val focused = kotlinx.coroutines.withTimeoutOrNull(1000) {
+                snapshotFlow { window.isWindowFocused }.first { it }
+            }
+            if (bytes != null && relative != null && focused == true) {
+                shares.send(relative.substringAfterLast('/'), { !expanded }) { bytes.inputStream() }
+            }
+            else android.widget.Toast.makeText(context, Msg.android_file_bad, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    fun launchEditor() {
+        expanded = false
+        scope.launch {
+            val result = runCatching { DataClient.openEditor(tid, path, line, col, link) }
+            notices.currentSnackbarData?.dismiss()
+            val response = notices.showSnackbar(
+                message = result.getOrElse { it.message ?: Msg.editor_failed },
+                actionLabel = if (result.isFailure && path.isNotEmpty()) Msg.android_download_share else null,
+                duration = SnackbarDuration.Short)
+            if (response == SnackbarResult.ActionPerformed) shareFile()
+        }
+    }
+    Box {
+        val labelled = !compact && (link || path.isEmpty())
+        val button = Modifier.clickable(onClickLabel = Msg.editor_open) {
+            if (path.isEmpty()) launchEditor() else expanded = true
+        }
+        Text(if (labelled) Msg.editor_open + " ↗" else "↗",
+            if (compact) button.padding(horizontal = 2.dp)
+            else Modifier.padding(horizontal = 4.dp).clip(dShape).background(dcs.surfaceVariant)
+                .then(button).padding(horizontal = 10.dp, vertical = 8.dp),
+            color = dcs.primary, fontSize = if (labelled) 12.sp else if (compact) 14.sp else 18.sp, maxLines = 1)
+        androidx.compose.material3.DropdownMenu(expanded, { expanded = false }) {
+            androidx.compose.material3.DropdownMenuItem(text = { Text(Msg.editor_desktop) }, onClick = { launchEditor() })
+            if (!DataClient.streamer && path.isNotEmpty()) androidx.compose.material3.DropdownMenuItem(text = { Text(Msg.android_download_share + " · " + path.substringAfterLast('/').substringBeforeLast("#L").replace(Regex(""":\d+(?::\d+)?$"""), ""), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, onClick = {
+                shareFile()
+            })
+        }
+    }
+}
+
+@Composable
 private fun FilesTab(
     thread: DThread,
     start: String,
@@ -1558,7 +1617,7 @@ private fun FilesTab(
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             androidx.compose.material3.Icon(if (e.dir) Icons.Default.Folder else Icons.Default.Description, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(10.dp))
                             Text(streamed(e.name), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1)
-                            if (!e.dir) DMono(size(e.size))
+                            if (!e.dir) { DMono(size(e.size)); EditorMenu(thread.id, full) }
                         }
                         DLine()
                     }
@@ -1635,7 +1694,14 @@ private fun FilePreview(thread: DThread, path: String, line: Int = 0, close: () 
         val name = path.substringAfterLast('/')
         val ctx = androidx.compose.ui.platform.LocalContext.current
         val actions = previewActions(name, LocalShares.current, { bytes }) { Downloads.project(ctx, thread.id, path) }
-        PreviewHeader(name, close, actions)
+        val scope = rememberCoroutineScope()
+        PreviewHeader(name, close, actions + PreviewAction("preview.editor", Msg.editor_desktop) {
+            scope.launch {
+                runCatching { DataClient.openEditor(thread.id, path, line, 1) }.onSuccess { DataClient.say(it) }.onFailure {
+                    android.widget.Toast.makeText(ctx, it.message ?: Msg.editor_failed, android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        })
         DLine()
         val b = bytes
         val editable = b != null && (ext(path) in textExt || b.size < 200_000 && b.none { it.toInt() == 0 }) && line == 0
@@ -1947,7 +2013,7 @@ private fun DiffFiles(thread: DThread, d: String) {
     LazyColumn(Modifier.fillMaxSize().testTag("diff.list")) {
         p.files.forEachIndexed { i, f ->
             val shown = isOpen(f)
-            item(key = "f:$i") { DiffFileHead(f, i, shown) { open[f.path] = !shown } }
+            item(key = "f:$i") { DiffFileHead(thread.id, f, i, shown) { open[f.path] = !shown } }
             if (shown) {
                 val w = with(density) { (digits[i] * 6 + 4).sp.toDp() }
                 items(f.lines.size, key = { j -> "l:$i:$j" }) { j -> DiffLineRow(f.lines[j], w) }
@@ -1958,7 +2024,7 @@ private fun DiffFiles(thread: DThread, d: String) {
 }
 
 @Composable
-private fun DiffFileHead(f: DiffModel.File, i: Int, shown: Boolean, toggle: () -> Unit) {
+private fun DiffFileHead(tid: String, f: DiffModel.File, i: Int, shown: Boolean, toggle: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).background(dcs.surfaceVariant).clickable(onClick = toggle).padding(horizontal = 8.dp, vertical = 6.dp).testTag("diff.file.$i"), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (shown) Icons.Filled.ExpandMore else Icons.Filled.ChevronRight, null, Modifier.size(16.dp), tint = dcs.onSurfaceVariant)
@@ -1972,6 +2038,7 @@ private fun DiffFileHead(f: DiffModel.File, i: Int, shown: Boolean, toggle: () -
                 Text(streamed(f.path.substring(cut + 1)), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
             Spacer(Modifier.width(8.dp))
+            EditorMenu(tid, f.path, f.lines.firstOrNull { it.new > 0 }?.new ?: 1)
             val word = when (f.state) { "new" -> Msg.mobile_diff_new; "deleted" -> Msg.mobile_diff_deleted; "renamed" -> Msg.mobile_diff_renamed; "binary" -> Msg.mobile_diff_binary; else -> "" }
             if (word.isNotEmpty()) DMono(word, dcs.onSurfaceVariant, 11)
             else {

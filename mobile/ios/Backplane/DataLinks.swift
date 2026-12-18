@@ -126,7 +126,7 @@ struct DLinkNote: View {
         if !client.linkNote.isEmpty {
             Text(Tr.t(client.linkNote)).dui(13).foregroundStyle(BackplaneDesign.text).multilineTextAlignment(.leading).padding(.horizontal, 12).padding(.vertical, 9)
                 .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                .padding(.bottom, 120).padding(.horizontal, 16).allowsHitTesting(false).transition(.opacity).accessibilityIdentifier("link.note")
+                .padding(.vertical, 4).padding(.horizontal, 16).allowsHitTesting(false).transition(.opacity).accessibilityIdentifier("link.note")
         }
     }
 }

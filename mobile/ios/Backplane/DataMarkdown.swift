@@ -376,6 +376,7 @@ func dMdLayout(_ text: String, images: [String]) -> ReplyImages.Layout {
 }
 
 private struct DMdBlocks: View {
+    @Environment(\.dataSubThread) private var editorThread
     let blocks: [DMdBlock]
     var pics: DMdPicPlan? = nil
     var copy: [DCopyPiece]? = nil
@@ -403,7 +404,15 @@ private struct DMdBlocks: View {
     @ViewBuilder private func block(_ b: DMdBlock) -> some View {
         switch b {
         case .p(let s):
-            Text(dMdInline(s, size: fontSize + up, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)).foregroundStyle(textColor).lineSpacing(3).textSelection(.enabled).frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
+            let bodyText = dMdInline(s, size: fontSize + up, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)
+            Text(bodyText).foregroundStyle(textColor).lineSpacing(3).textSelection(.enabled).frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
+            if !editorThread.isEmpty && s.localizedCaseInsensitiveContains("file://") {
+                let paths = bodyText.runs.compactMap { $0.link.flatMap(dPathFrom) }
+                ForEach(Array(paths.enumerated()), id: \.offset) { _, path in
+                    EditorMenu(client: DataClient.shared, thread: editorThread, path: path, link: true,
+                               caption: String(path.split(separator: "/").last ?? ""))
+                }
+            }
         case .h(let n, let s): Text(dMdInline(s, size: head(n) * fontSize / 13 + up, bold: true, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)).foregroundStyle(textColor).padding(.top, 4).textSelection(.enabled).frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
         case .li(let depth, let marker, let task, let s):
             HStack(alignment: .firstTextBaseline, spacing: 6) {
