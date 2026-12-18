@@ -117,11 +117,12 @@ struct StreamerCover<Content: View>: View {
     var body: some View {
         if !DataClient.shared.streamer { content() }
         else {
-            VStack(spacing: 8) {
+            VStack(alignment: code ? .leading : .center, spacing: 4) {
                 if revealed { content() }
                 else if code { Text(verbatim: Tr.k("gpui.streamer.qr")).font(.footnote) }
                 else { Image(systemName: "lock.fill").foregroundStyle(BackplaneDesign.warn) }
                 Button(Tr.k(revealed ? "gpui.streamer.conceal" : "gpui.streamer.reveal")) { revealed.toggle() }
+                    .font(.subheadline.weight(.medium)).frame(minHeight: 44)
             }
             .onDisappear { revealed = false }
         }
