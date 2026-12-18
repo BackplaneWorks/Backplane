@@ -639,7 +639,7 @@ struct DataSettingsPageView: View {
         DSettingsCard(Tr.k("settings.privacy")) {
             DSettingsRow(title: Tr.k("gpui.streamer.mode"), subtitle: Tr.k("gpui.streamer.note")) {
                 Toggle(Tr.k("gpui.streamer.mode"), isOn: Binding(get: { client.streamer }, set: { client.setStreamer($0) }))
-                    .labelsHidden().accessibilityIdentifier("settings.streamer")
+                    .labelsHidden().tint(BackplaneDesign.warn).accessibilityIdentifier("settings.streamer")
             }
         }
         DSettingsCard(Tr.t("Appearance")) {

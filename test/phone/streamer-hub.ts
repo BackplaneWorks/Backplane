@@ -12,7 +12,36 @@ const entries = [
   'The test credential is Bearer sk-test-placeholder-123456789.',
   'I found a 10 µF capacitor. Verify the voltage rating before ordering.'
 ].map((text,i) => ({id:'m'+i,kind:i%2?'assistant':'user',text,at:now+i}));
-const inventory = {names:['lab'], users:['alex'], emails:['alex@example.org'], homes:['/home/alex'], labels:[], projects:[{title:'Aurora',folder:'Aurora'}], groups:[]};
+const inventory = {names:['lab'], users:['alex'], emails:['alex@example.org'], homes:['/home/alex'], labels:['Studio'], projects:[{title:'Aurora',folder:'Aurora'}], groups:[]};
+// Version 1 QR encoding only the synthetic pairing code ABC123.
+const qr = [
+  '111111100101101111111',
+  '100000100111001000001',
+  '101110101101101011101',
+  '101110100101001011101',
+  '101110100010101011101',
+  '100000100000101000001',
+  '111111101010101111111',
+  '000000001101100000000',
+  '111011111111011000100',
+  '111000000110001000000',
+  '010101100100100010110',
+  '101001011110001001010',
+  '010110110010101011010',
+  '000000001101010101100',
+  '111111101001011100001',
+  '100000101001110111001',
+  '101110101011011101101',
+  '101110100100001100010',
+  '101110101010100011001',
+  '100000101010001100011',
+  '111111101100101010101'
+];
+const accounts = [{id:'account1',provider:'claude',label:'Studio',email:'alex@example.org',state:'Connected',line:'Signed in',tone:'ok',limits:'',hold:''}];
+const rows = [
+  {label:'This computer',note:'lab.tail7.ts.net (100.66.2.3)'},
+  {label:'Pair a device',note:'Pairing code: ABC123',qr,qrnote:'ABC123'}
+];
 let streamer = false;
 let sub = 0;
 const clients = new Set<any>();
@@ -31,7 +60,7 @@ Bun.serve({
   websocket:{
     open(ws) {
       clients.add(ws);
-      ws.send(JSON.stringify({t:'hello',proto:'data/1',features:['streamer'],hub:'lab',name:'lab',version:'fixture',epoch:'fixture',now,streamer}));
+      ws.send(JSON.stringify({t:'hello',proto:'data/1',features:['streamer','accounts','machines'],hub:'lab',name:'lab',version:'fixture',epoch:'fixture',now,streamer}));
     },
     close(ws) { clients.delete(ws) },
     message(ws, data) {
@@ -41,6 +70,8 @@ Bun.serve({
       const result = ({
         'streamer.set':{on:streamer}, 'privacy.ids':inventory, 'projects.list':{projects:[project]},
         'threads.list':{threads}, 'thread.entries':{thread:threads.find(t=>t.id===p?.thread),entries},
+        'accounts.page':{providers:[{provider:'claude',title:'Claude',add:'Add account',accounts}],error:'',note:''},
+        'machines.page':{rows,busy:false},
         subscribe:{sub:++sub}, unsubscribe:{}
       } as Record<string,unknown>)[m] ?? {};
       ws.send(JSON.stringify({t:'reply',id,ok:true,result}));

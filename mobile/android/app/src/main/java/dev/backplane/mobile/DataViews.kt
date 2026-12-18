@@ -317,7 +317,7 @@ internal fun DBar(
                     DropdownMenu(open, { open = false }) { titleMenu { open = false } }
                 }
             }
-            if (DataClient.streamer) StreamerBadge(titleMenu != null || !subtitle.isNullOrBlank())
+            if (DataClient.streamer) StreamerBadge(streamed(title.ifEmpty { Msg.thread_new }), titleMenu != null || !subtitle.isNullOrBlank())
             trailing()
         }
         DLine()
@@ -886,7 +886,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                             tint = dcs.onSurfaceVariant,
                                             modifier = Modifier.size(16.dp),
                                         )
-                                        DMono(title.uppercase(), dcs.onSurface, 12, bold = true)
+                                        DMono(streamed(title).uppercase(), dcs.onSurface, 12, bold = true)
                                         if (count > 0) {
                                             val badgeColor = when (tone) {
                                                 "bad" -> dcs.error
@@ -1015,7 +1015,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                         item("history") {
                                             Row(Modifier.fillMaxWidth().height(44.dp).clickable { DataClient.showHistory(!DataClient.historyOpen) }.padding(start = 12.dp).testTag("home.history"), verticalAlignment = Alignment.CenterVertically) {
                                                 Icon(if (DataClient.historyOpen) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                                                DMono(hist.title.uppercase(), dcs.onSurfaceVariant, 11, Modifier.weight(1f))
+                                                DMono(streamed(hist.title).uppercase(), dcs.onSurfaceVariant, 11, Modifier.weight(1f))
                                             }
                                         }
                                         items(hist.shown(DataClient.historyOpen), key = { "h:${it.id}" }) { t -> ThreadRow(t, { open(t.id) }) }
@@ -1078,7 +1078,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                         // the project's icon in its colour (the hub's; an unknown name is the folder)
                         else Icon(badgeGlyph(p.icon), null, tint = runCatching { androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(p.css)) }.getOrDefault(dok), modifier = Modifier.size(15.dp).testTag("proj.badge.${p.id}"))
                         Spacer(Modifier.width(8.dp))
-                        DMono(p.title.uppercase(), dcs.onSurfaceVariant, 12)
+                        DMono(streamed(p.title).uppercase(), dcs.onSurfaceVariant, 12)
                         // another machine's project says where it is ("on desktop"); one that is also on a linked machine says so ("also on desktop")
                         val where = p.mark?.let { Msg.android_machine_on(it.short) + if (it.away) " · " + Msg.android_away else "" } ?: SidebarText.machineLine(p.also)
                         if (where.isNotEmpty()) { Spacer(Modifier.width(8.dp)); DMono(where, dfaint, 11, Modifier.testTag("proj.where.${p.id}")) }
@@ -1117,7 +1117,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                 item("history") {
                     Row(Modifier.fillMaxWidth().height(40.dp).clickable { DataClient.showHistory(!DataClient.historyOpen) }.padding(start = 10.dp).testTag("home.history"), verticalAlignment = Alignment.CenterVertically) {
                         Icon(if (DataClient.historyOpen) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                        DMono(hist.title.uppercase(), dcs.onSurfaceVariant, 12, Modifier.weight(1f))
+                        DMono(streamed(hist.title).uppercase(), dcs.onSurfaceVariant, 12, Modifier.weight(1f))
                     }
                 }
                 items(hist.shown(DataClient.historyOpen), key = { "h:${it.id}" }) { t -> ThreadRow(t, { open(t.id) }) }
@@ -2857,9 +2857,18 @@ fun onMachine(kind: String, mark: String): String = if (mark.isEmpty()) kind els
 }
 
 @Composable
-private fun StreamerBadge(busy: Boolean) {
-    val compact = busy || androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360 ||
-        androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f
+private fun StreamerBadge(title: String, busy: Boolean) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val titlePx = measurer.measure(title, style = TextStyle(fontFamily = BpUi, fontSize = 16.sp,
+        fontWeight = FontWeight.SemiBold), maxLines = 1).size.width
+    val labelPx = measurer.measure(Msg.gpui_streamer_mode, style = TextStyle(fontFamily = BpUi,
+        fontSize = 11.sp), maxLines = 1).size.width
+    // Reserve space for navigation, trailing actions and the badge icon and padding.
+    val chrome = if (busy) 252.dp else 164.dp
+    val compact = density.fontScale > 1.2f || width < 360.dp ||
+        with(density) { (titlePx + labelPx).toDp() + chrome > width }
     TextButton(onClick = { DataClient.setStreamer(false) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("streamer.off")) {
         Row(Modifier.border(1.dp, dwarn, CircleShape).background(dwarn.copy(alpha = 0.1f), CircleShape)
             .padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
