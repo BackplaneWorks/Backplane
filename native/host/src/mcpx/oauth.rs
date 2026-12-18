@@ -683,7 +683,7 @@ impl OAuthManager {
         self.cancel_generation(server_id)
     }
 
-    fn needs_sign_in(&self, server_id: &str) -> bool {
+    pub(super) fn needs_sign_in(&self, server_id: &str) -> bool {
         self.challenges.lock().unwrap().contains_key(server_id)
     }
 
@@ -1378,6 +1378,7 @@ impl OAuthManager {
                 }
                 updated.updated_at = now;
                 let _ = save_stored(server_id, &updated);
+                self.challenges.lock().unwrap().remove(server_id);
                 self.errors.lock().unwrap().remove(server_id);
                 self.notify_change(server_id);
                 Ok(Some(access_token))
@@ -1428,6 +1429,7 @@ impl OAuthManager {
             }
         }
         delete_stored(server_id);
+        self.challenges.lock().unwrap().remove(server_id);
         self.notify_change(server_id);
     }
 

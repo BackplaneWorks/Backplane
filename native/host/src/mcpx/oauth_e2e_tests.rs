@@ -35,6 +35,7 @@ struct MockState {
     dcr_calls: AtomicUsize,
     token_seq: AtomicUsize,
     deny_refresh_invalid_grant: bool,
+    refresh_unavailable: bool,
 }
 
 struct MockOAuthMcpServer {
@@ -194,6 +195,9 @@ fn handle_mock_req(
                 ("200 OK", String::new(), "application/json", j.to_string())
             } else if grant == "refresh_token" {
                 g.refresh_calls.fetch_add(1, Ordering::SeqCst);
+                if g.refresh_unavailable {
+                    return ("503 Service Unavailable", String::new(), "application/json", "{}".into());
+                }
                 if g.deny_refresh_invalid_grant {
                     return ("400 Bad Request", String::new(), "application/json", json!({"error": "invalid_grant", "error_description": "refresh token revoked"}).to_string());
                 }
@@ -611,6 +615,9 @@ async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() 
         Ok(())
     }).await.unwrap();
     let endpoint = wrapper_hub(m.clone()).await;
+    // Basic auth failures aren't invitations to start OAuth.
+    let basic = json!({"id":"docs","method":"tools/call","www_authenticate":"Basic realm=docs"});
+    assert!(tokio::time::timeout(Duration::from_secs(1), m.auth_for_agent("worker", &basic)).await.unwrap().is_err());
     assert!(m.info().await["servers"][0]["oauth"].is_null());
     for method in ["initialize", "tools/list", "resources/list", "prompts/list", "ping"] {
         let probe = wrapper(srv.mcp_url(), endpoint.clone(), method);
@@ -651,6 +658,22 @@ async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() 
     assert_eq!(opened[0]["tool"], "mcp_oauth:docs");
     assert_eq!(opened[0]["id"], closed[0]["id"]);
     assert_eq!(m.info().await["servers"][0]["oauth"]["state"], "connected");
+
+    // A temporary refresh failure during a health check must not disable silent recovery.
+    let old = oauth::load_stored("docs").unwrap().access_token;
+    {
+        let mut state = srv.state.lock().unwrap();
+        state.valid_access_tokens.clear();
+        state.refresh_unavailable = true;
+    }
+    assert!(m.test("docs").await.unwrap().error.contains("503"));
+    srv.state.lock().unwrap().refresh_unavailable = false;
+    let p = json!({"id":"docs","method":"tools/list","bearer_hash":goauth::challenge(&old)});
+    let refreshed = m.auth_for_agent("worker", &p).await.unwrap();
+    assert_eq!(refreshed["refreshed"], true);
+    assert!(refreshed["authorization"].as_str().unwrap().starts_with("Bearer at_rotated_tok_"));
+    assert_eq!(m.auth_for_agent("stale-wrapper", &p).await.unwrap(), refreshed);
+    assert_eq!(asks(&hub, "AskOpened").len(), 1);
 
     // A cancelled attempt wakes every caller and leaves the next invocation free to ask.
     for method in ["resources/read", "prompts/get"] {
