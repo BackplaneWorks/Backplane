@@ -14,6 +14,8 @@ pub mod ops;
 pub mod watch_dir;
 pub mod tools;
 pub mod git;
+pub mod hunks;
+pub mod codeview;
 pub mod snapshot;
 pub mod syncsafe;
 pub mod reviewask;
@@ -201,9 +203,11 @@ async fn files_dir(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
 }
 
 /// git.status, git.diff, git.revert, history.refs.
+/// The Diff page's own handlers on a test hub that registered none (data/tests.rs asks them as a phone does).
+#[cfg(test)] pub fn register_diff_rpcs(hub: &Arc<Hub>) { hub.register_rpc(Arc::new(GitRpc)); hub.register_rpc(Arc::new(rv::Rv)); }
 struct GitRpc;
 impl RpcHandler for GitRpc {
-    fn methods(&self) -> &'static [&'static str] { &["git.status", "git.diff", "git.revert", "history.refs", "git.act"] }
+    fn methods(&self) -> &'static [&'static str] { &["git.status", "git.diff", "git.revert", "history.refs", "git.act", "git.review", "git.hunk"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -222,11 +226,21 @@ impl RpcHandler for GitRpc {
             }
             let init = method == "git.act" && s("action") == "init";
             if !init && !git::is_repo(&cwd).await {
-                return vec![if method == "git.diff" { reply(true, json!({"diff":"","thread":thread,"nogit":cwd})) } else { reply(false, json!({"text":format!("not a git repository: {cwd}")})) }];
+                return vec![if method == "git.diff" { reply(true, json!({"diff":"","thread":thread,"nogit":cwd})) }
+                    else if method == "git.review" { reply(true, json!({"review":no_repo_page(&cwd),"thread":thread,"nogit":cwd})) } else { reply(false, json!({"text":format!("not a git repository: {cwd}")})) }];
             }
+            let scope = hunks::Scope::of(&s("scope")); let ctx: u64 = raw("context", "3").parse().unwrap_or(3);
             match method {
+                // the Diff page as every client draws it, and what is done to its hunks: each in a function of its own, and boxed. This handler's
+                // frame is on the stack of every git request (a phone's `viewer.diff` is served many futures deep, on a worker's 2 MiB): what
+                // the page needs must not be in it.
+                "git.review" => Box::pin(review_reply(hub, id, &thread, &cwd, scope, ctx)).await,
+                "git.hunk" => Box::pin(hunk_reply(hub, id, p, &thread, &cwd, scope, ctx)).await,
                 "git.status" => vec![reply(true, json!({"status":git::status(&cwd).await,"thread":thread}))],
-                "git.diff" => { let r = git::diff(&cwd, &thread, &raw("from", "0"), &raw("to", "-1")).await;
+                "git.diff" => {
+                    // on a task of its own, as the page is (code_page_apart): a phone's `viewer.diff` reaches here as deep as its `viewer.review` does
+                    let (c2, t2, a2, b2) = (cwd.clone(), thread.clone(), raw("from", "0"), raw("to", "-1"));
+                    let r = tokio::spawn(async move { git::diff(&c2, &t2, &a2, &b2).await }).await.unwrap_or_else(|e| format!("error: {e}"));
                     if !git::failed(&r) && raw("from", "0") == "0" && raw("to", "-1") == "-1" { rail_diff_set(hub, &thread, diff_files(&r)).await; }
                     vec![reply(!git::failed(&r), json!({"diff":r,"thread":thread}))] }
                 "git.act" => { // GitJob 5n / AgentJob: no message means the thread's title (the model-written message is the agents stream's)
@@ -252,6 +266,63 @@ impl RpcHandler for GitRpc {
             }
         })
     }
+}
+/// A thread's review comments, folded from its review acts in the log's tail (as data/ext.rs `review.list` reads them).
+pub fn thread_comments(hub: &Arc<Hub>, th: &str) -> Vec<kicad::review::Comment> {
+    use kicad::review as rv;
+    let n = hub.store.len(); let from = n.saturating_sub(300_000);
+    let Ok(lines) = hub.store.range(from, n) else { return vec![] };
+    let mark = format!("\"thread\":{}", Value::String(th.to_string()));
+    let ops: Vec<rv::Op> = lines.iter().filter(|l| l.contains("\"tone\":\"review\"") && l.contains(&mark)).filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|e| e["$"] == "ActivityLogged" && e["thread"] == th).filter_map(|e| rv::of(e["tone"].as_str().unwrap_or(""), e["kind"].as_str().unwrap_or(""), e["summary"].as_str().unwrap_or(""), e["at"].as_u64().unwrap_or(0))).collect();
+    rv::fold(&ops)
+}
+/// The Diff page for a thread's folder in a scope (files/codeview.rs `page`), or git's own words when the diff could not be read.
+/// The Diff page of a folder that is no repository: nothing to show, said in the page's own shape.
+fn no_repo_page(cwd: &str) -> Value { codeview::page(&hunks::Parsed::default(), None, &[], &codeview::Opts { scope: hunks::Scope::Thread, context: 3, none: cwd, counts: (0, 0), undo: "" }) }
+/// `git.review`: the Diff page as every client draws it (files/codeview.rs): the scope's diff with its hunks, what is staged, and the line comments.
+async fn review_reply(hub: &Arc<Hub>, id: &Value, thread: &str, cwd: &str, scope: hunks::Scope, ctx: u64) -> Vec<Value> {
+    match code_page_apart(hub, thread, cwd, scope, ctx).await {
+        Ok(page) => { if scope == hunks::Scope::Thread { rail_diff_set(hub, thread, page["files"].as_array().map_or(0, Vec::len) + page["more"].as_u64().unwrap_or(0) as usize).await; }
+            vec![json!({"t":"reply","id":id,"ok":true,"result":{"review":page,"thread":thread}})] }
+        Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"result":{"text":e,"thread":thread}})],
+    }
+}
+/// `git.hunk`: Stage, Unstage, Discard (and Undo of the last Discard) of a hunk, some of its lines, or a file (files/hunks.rs); the page as it is after.
+async fn hunk_reply(hub: &Arc<Hub>, id: &Value, p: &Value, thread: &str, cwd: &str, scope: hunks::Scope, ctx: u64) -> Vec<Value> {
+    let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let lines: Option<Vec<usize>> = p.get("lines").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as usize)).collect());
+    let action = s("action");
+    // on a task of its own, as the page is (code_page_apart)
+    let (c2, t2, a2, f2, h2) = (cwd.to_string(), thread.to_string(), action.clone(), s("file"), s("hunk"));
+    let done = tokio::spawn(async move { hunks::act(&c2, &t2, scope, &a2, ctx, &hunks::Target { path: &f2, hunk: &h2, lines }).await }).await.unwrap_or_else(|e| Err(e.to_string()));
+    // a Discard is said in the thread (it changed the files the agent works on); staging is the person's own bookkeeping
+    if let Ok(what) = &done { if matches!(action.as_str(), "discard" | "undo") { note(hub, thread, "info", what).await } }
+    let page = code_page_apart(hub, thread, cwd, scope, ctx).await.unwrap_or(Value::Null);
+    match done { Ok(what) => vec![json!({"t":"reply","id":id,"ok":true,"result":{"text":what,"review":page,"thread":thread}})], Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"review":page,"thread":thread}})] }
+}
+/// `code_page` on a task of its own. A request from a phone or a browser reaches here many futures deep (the data socket, its request, the
+/// RPC it becomes), and reading and colouring a diff goes deeper still: polled in place, an unoptimised hub ran out of its worker's stack
+/// (the abort the browser's Diff page showed as "Connection closed"). A task starts from the top of a stack.
+pub async fn code_page_apart(hub: &Arc<Hub>, thread: &str, cwd: &str, scope: hunks::Scope, ctx: u64) -> Result<Value, String> {
+    let (hub, thread, cwd) = (hub.clone(), thread.to_string(), cwd.to_string());
+    tokio::spawn(async move { code_page(&hub, &thread, &cwd, scope, ctx).await }).await.unwrap_or_else(|e| Err(e.to_string()))
+}
+pub async fn code_page(hub: &Arc<Hub>, thread: &str, cwd: &str, scope: hunks::Scope, ctx: u64) -> Result<Value, String> {
+    let text = hunks::scope_text(cwd, thread, scope, ctx).await;
+    if git::failed(&text) { return Err(text) }
+    // since the thread began: which of its changes the index holds already (not worth a second diff past a few megabytes of it)
+    let index = if scope == hunks::Scope::Thread && text.contains("diff --git ") { hunks::base_to_index(cwd, thread, ctx, None).await.ok().filter(|b| b.len() < 4 << 20) } else { None };
+    let comments = thread_comments(hub, thread);
+    let undo = hunks::undo_label(thread);
+    let counts = hunks::scope_counts(cwd).await;
+    // Reading and colouring a large diff is work for a thread of its own: off the workers that serve every connection, and on a stack that is its own
+    // (the request can come in many futures deep: a browser's `viewer.review` is asked from inside the data connection's own handler).
+    tokio::task::spawn_blocking(move || {
+        let shown = hunks::parse(text.as_bytes());
+        let staged = index.map(|b| hunks::staged_lines(&shown, &hunks::parse(&b)));
+        codeview::page(&shown, staged.as_ref(), &comments, &codeview::Opts { scope, context: ctx, none: "", counts, undo: &undo })
+    }).await.map_err(|_| "the diff could not be read".to_string())
 }
 /// GitJob.note: a line in the thread.
 pub async fn note(hub: &Arc<Hub>, thread: &str, tone: &str, summary: &str) {
@@ -290,8 +361,8 @@ mod boundary_tests {
             json!({"$":"ThreadDeleted","id":"gone","at":3}), json!({"$":"ProjectRemoved","id":"p2","at":3})]).await.unwrap();
         (crate::hub::TestHub { hub, _tmp: home }, proj)
     }
-    const ROUTES: &[&str] = &["files.dir", "files.op", "files.read", "files.list", "git.status", "git.diff", "git.act", "git.revert", "history.refs", "history.resolve", "kicad.components", "boards.list", "mech.list", "mech.render",
-        "review.bom", "review.checks", "review.tick", "review.comment", "review.release", "review.released", "kicad.export10", "pdf.page", "file.open"];
+    const ROUTES: &[&str] = &["files.dir", "files.op", "files.read", "files.list", "git.status", "git.diff", "git.act", "git.revert", "git.review", "git.hunk", "history.refs", "history.resolve", "kicad.components", "boards.list", "mech.list", "mech.render",
+        "review.bom", "review.checks", "review.tick", "review.comment", "review.code", "review.release", "review.released", "kicad.export10", "pdf.page", "file.open"];
     #[tokio::test] async fn every_folder_route_refuses_what_does_not_resolve() {
         let (hub, _proj) = world().await;
         let who = Caller { gen: "g".into(), client: 1 };
@@ -300,7 +371,7 @@ mod boundary_tests {
         for thread in ["", "nope", "gone", "rm", "badwt", "badroot", "priv", "project-home-", "project-home-nope", "project-home-p2", "project-home-p3"] {
             for m in ROUTES {
                 if matches!(*m, "pdf.page" | "file.open") { continue } // explicit-path viewer APIs, not thread lookups (the doc's /img note)
-                if *m == "review.comment" && thread.is_empty() { continue } // judged first: an empty thread is a malformed comment, not a folder (Rv.comment.k)
+                if matches!(*m, "review.comment" | "review.code") && thread.is_empty() { continue } // judged first: an empty thread is a malformed comment, not a folder (Rv.comment.k)
                 let Some(h) = hub.rpc_for(m) else { panic!("{m} is not registered") };
                 let r = h.call(&hub, &who, &json!(9), m, &json!({"thread":thread,"path":"a.txt","action":"commit","message":"x","from":"0","to":"-1","a":"x","b":"y","ref":"HEAD","n":1,"op":"add","text":"x"})).await;
                 assert_eq!(r, vec![refusal.clone()], "{m} for {thread:?}");

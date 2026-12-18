@@ -149,6 +149,8 @@ export interface EntryItem {
   text: string;
   handoff?: EntryHandoff;
   label?: string;
+  /** "review": the person's code review from the Diff page; its label is its heading ("Code review · 2 comments on 1 file") */
+  card?: string;
   tone?: string;
   at: number;
   clientId?: string;
@@ -2404,6 +2406,18 @@ export class ChatView {
       rq.addEventListener("click", go);
       rq.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
       row.appendChild(rq);
+    }
+
+    if (entry.card === "review" && entry.label) {
+      row.classList.add("bp-entry-review");
+      const head = document.createElement("div");
+      head.className = "bp-entry-card-head";
+      head.setAttribute("data-testid", "entry-review-head");
+      const [what, ...rest] = entry.label.split(" · ");
+      const name = document.createElement("b");
+      name.textContent = what;
+      head.append(name, rest.length ? " · " + rest.join(" · ") : "");
+      row.appendChild(head);
     }
 
     if (hasBody) {

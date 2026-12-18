@@ -134,6 +134,7 @@ struct DEntry: Codable, Equatable, Identifiable {
     var at: Int
     var label: String = ""   // a design step: what changed; a note: its name
     var tone: String = ""    // a note: error, info…
+    var card: String = ""    // a note drawn as a card (data/1 `card`): "review" is a code review sent from the Diff page (DataReviewNote)
     var folds = false        // a note that is a thought (data/1 `folds`): drawn folded to its first line, a tap opens the whole of it
     var clientId: String?
     var replaces: String?   // the final entry that ends a stream names the live entry it replaces
@@ -160,13 +161,13 @@ struct DEntry: Codable, Equatable, Identifiable {
     var localImages: [Data] = []   // the pictures of a message this phone is sending (JPEG), shown before the hub has them
     var attached: [DAttachedFile] = []   // the files (not pictures) a person's message carries (data/1 `attached`): chips in the bubble
     var replyParam: [String: String]?   // the `replyTo {id, text}` a message this phone is sending carries (feature `reply`), for Retry
-    enum CodingKeys: String, CodingKey { case id, kind, text, at, label, tone, folds, clientId, replaces, live, agentOnly, tool, ask, term, handoff, push, attachments, images, replyTo, voice, copy, restore, h, queued, files, attached, refs }
+    enum CodingKeys: String, CodingKey { case id, kind, text, at, label, tone, card, folds, clientId, replaces, live, agentOnly, tool, ask, term, handoff, push, attachments, images, replyTo, voice, copy, restore, h, queued, files, attached, refs }
     init(id: String, kind: String, text: String, at: Int, clientId: String? = nil, live: Bool = false) {
         self.id = id; self.kind = kind; self.text = text; self.at = at; self.clientId = clientId; self.live = live
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        id = c.str(.id); kind = c.str(.kind); text = c.str(.text); at = c.int(.at); label = c.str(.label); tone = c.str(.tone); folds = c.bool(.folds)
+        id = c.str(.id); kind = c.str(.kind); text = c.str(.text); at = c.int(.at); label = c.str(.label); tone = c.str(.tone); card = c.str(.card); folds = c.bool(.folds)
         clientId = try? c.decode(String.self, forKey: .clientId)
         replaces = try? c.decode(String.self, forKey: .replaces)
         live = c.bool(.live)

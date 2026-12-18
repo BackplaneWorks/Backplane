@@ -13,7 +13,11 @@
 //! type, press, scroll, navigate, toolbar) · the page's newest frame: GET /bots/<thread>/screen.jpg, a new one announced by `{"t":"shot","bot":<thread>,"n":N}` (JSON, to every client that connected for viewers).
 //! Diff and Review (features "diff", "review"): `viewer.diff {thread, from?, to?}` → `{diff, nogit?}` (the hub's git.diff: unified text) · `review.page {thread, page: bom|checks|release, a?, b?, commit?}` → `{report:{md, err, gate, line, tasks:[…]}}`
 //! (review.bom / review.checks: Markdown the hub writes) · `review.tick {thread, index}` → `{ticked:{tasks}}` · `review.comment {thread, op: add|edit|resolve|reopen|drop, text?, id?, parent?, file?, layer?, x?, y?, item?}` → `{}` ·
-//! `review.list {thread}` → `{comments:[{id, text, by, at, parent, resolved, file, layer, x, y, item}]}` (the thread's review acts folded, oldest first).
+//! `review.list {thread}` → `{comments:[{id, text, by, at, parent, resolved, file, layer, x, y, item, kind, side, l0, l1, held}]}` (the thread's review acts folded, oldest first).
+//! The Diff page (feature "codereview"): `viewer.review {thread, scope?: thread|unstaged|staged, context?}` → `{review}`: the diff as rows the hub read, coloured and paired
+//! (files/codeview.rs), each hunk's id and what may be done to it, what is staged, and the line comments on their rows · `viewer.hunk {thread, scope, context, action:
+//! stage|unstage|discard|undo, file, hunk, lines?}` → `{text, review}` · `review.code {thread, op: add|edit|resolve|reopen|drop|send, file?, side?, l0?, l1?, text?, send?, id?,
+//! ids?, parent?, note?, scope?, context?}` → `{id, sent?}`: a line comment kept for the review being written, or sent to the thread's agent at once (`send`), and the review sent (`op: send`).
 //! Picker (feature "picker"): `thread.picker {thread?, provider?, model?, effort?, runtime?}` → `{picker:{chip, sections:[{title, action, choices:[{label, value, on, ok, why}]}]}}` (a thread's own, or a new thread's from what is given) ·
 //! `thread.pick {thread, action: model|effort|provider|runtime|account, value}` → `{thread}`: the desktop's picker, the same requests it sends (a thread's picker also lists
 //! its Account, `value` "<profile>\u{1f}<epoch>" or "" for the CLI's own login, and its Usage, rows to read).
@@ -21,7 +25,7 @@
 //! through (never for a turn's end or an ask by themselves: native/host/src/push), and `{"k":"clear","keys","badge"}` when one is dealt with.
 use super::*;
 
-pub const FEATURES: &[&str] = &["actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "layers", "onboard", "push", "commands", "work", "star", "accounts", "machines", "history", "devices", "find", "notifysettings", "ring", "threadContext", "chats"];
+pub const FEATURES: &[&str] = &["actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "layers", "onboard", "push", "commands", "work", "star", "accounts", "machines", "history", "devices", "find", "notifysettings", "ring", "threadContext", "chats", "codereview"];
 
 const THREAD_ACTS: &[&str] = &["pin", "unpin", "settle", "unsettle", "archive", "unarchive", "delete", "detach", "back"];
 
@@ -483,7 +487,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "machines.page" | "machines.page.act" | "devices.page" | "devices.page.act" | "notify.page" | "notify.page.act" | "ring.list" | "ring.get" | "ring.search" | "ring.hear" | "ring.send" | "ring.setup" | "ring.page" | "ring.page.act" | "mcp.page" | "mcp.page.act" | "skill.page" | "skill.page.act" | "browser.page" | "browser.page.act" | "sandbox.page" | "sandbox.page.act" | "sandbox.thread" => {
             rpc(hub, c, m, p.clone()).await.map(|mut r| { if let Some(o) = r.as_object_mut() { for k in ["t", "id", "ok"] { o.remove(k); } } r })
         }
-        "viewer.diff" | "viewer.git" | "review.page" | "review.tick" | "review.comment" | "review.list" => review(hub, c, m, p).await?,
+        "viewer.diff" | "viewer.review" | "viewer.hunk" | "viewer.git" | "review.page" | "review.tick" | "review.comment" | "review.code" | "review.list" => Box::pin(review(hub, c, m, p)).await?, // boxed: held many futures deep (see `review`)
         "thread.work" => Ok(json!({"thread":s(p, "thread"),"subs":work_now(hub, s(p, "thread")).await})),
         // feature "subview": one subagent's own timeline (present/panels.rs `sub_view`), opened from its fold row's `tool.sub` or its Subagents row's `key`
         "thread.sub" => { let (th, k) = (s(p, "thread"), s(p, "key")); if th.is_empty() || k.is_empty() { return Some(Err(err("thread and key"))) }
@@ -1338,6 +1342,32 @@ async fn voice(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Result<Value
 }
 
 // ---- diff and review (the hub's git.diff and review.* requests, and the thread's review acts) ----
+/// The Diff page's three requests (`review` has checked the thread): each the hub's own request of the same work, on a task of its own there
+/// (files/mod.rs `code_page_apart`, `hunk_reply`; files/rv.rs `review.code`).
+async fn code_review(hub: &Arc<Hub>, c: &mut Conn, m: &str, th: &str, p: &Value) -> Result<Value, Value> {
+    match m {
+        // The Diff page drawn from the hub's own reading of the diff (files/codeview.rs): `{thread, scope?: thread|unstaged|staged, context?}` →
+        // `{review: {summary, scope, scopes, context, files:[{name, from, status, add, del, binary, acts, st?, lines:[{k, t, o, n, i?, g?, s?, c?, h?, a?, st?}]}], comments, held, open, undo}}`
+        "viewer.review" => {
+            let mut q = json!({"thread":th}); for k in ["scope", "context"] { if p.get(k).is_some() { q[k] = p[k].clone() } }
+            Box::pin(rpc(hub, c, "git.review", q)).await.map(result) // boxed: the request's future is large, and this one is held many futures deep
+        }
+        // Stage, Unstage or Discard a hunk, some of its lines (`lines`: their `i`) or a file (`hunk` ""), or Undo the last Discard:
+        // `{thread, scope, context, action: stage|unstage|discard|undo, file, hunk, lines?}` → `{text, review}` (the page as it is after). A refusal
+        // (the file moved on, nothing staged) is the error's text; the page is asked again by the client.
+        "viewer.hunk" => {
+            let mut q = json!({"thread":th}); for k in ["scope", "context", "action", "file", "hunk", "lines"] { if p.get(k).is_some() { q[k] = p[k].clone() } }
+            if !matches!(s(p, "action"), "stage" | "unstage" | "discard" | "undo") { return Err(err("action: stage, unstage, discard or undo")) }
+            Box::pin(rpc(hub, c, "git.hunk", q)).await.map(result) // boxed: the request's future is large, and this one is held many futures deep
+        }
+        // A comment on lines of the diff and the review it is sent in (files/rv.rs `review.code`): `{thread, op: add|edit|resolve|reopen|drop|send, ...}` → `{id, sent?}`
+        "review.code" => {
+            let mut q = p.clone(); if let Some(o) = q.as_object_mut() { o.insert("thread".into(), json!(th)); }
+            Box::pin(rpc(hub, c, "review.code", q)).await.map(result) // boxed: the request's future is large, and this one is held many futures deep
+        }
+        _ => Err(err("unknown method")),
+    }
+}
 async fn review(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Option<Result<Value, Value>> {
     let th = s(p, "thread");
     Some(async {
@@ -1345,8 +1375,10 @@ async fn review(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Option<Resu
         match m {
             "viewer.diff" => {
                 let mut q = json!({"thread":th}); for k in ["from", "to"] { if p.get(k).is_some() { q[k] = p[k].clone() } }
-                rpc(hub, c, "git.diff", q).await.map(result)
+                Box::pin(rpc(hub, c, "git.diff", q)).await.map(result) // boxed, as the Diff page's requests below are
             }
+            // the Diff page (feature "codereview"): in a function of its own, and boxed, so the older requests here carry none of its frame
+            "viewer.review" | "viewer.hunk" | "review.code" => Box::pin(code_review(hub, c, m, th, p)).await,
             // the Diff header's Commit & push and PR (the desktop's `git` actions): the hub's git.act in the thread's folder, the message its title;
             // the answer's `text` is git's lines ("commit: …", "push: …", "pr: <url>" or "error: …"). No Revert from a phone; a linked machine's thread: not from here.
             "viewer.git" => {
@@ -1354,24 +1386,24 @@ async fn review(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Option<Resu
                 if !matches!(action, "commit_push" | "commit_push_pr") { return Err(err("action: commit_push or commit_push_pr")) }
                 if machines::is_far(th) { return Err(err("Commit & push runs on the machine the thread is on.")) }
                 // git's own words either way: a failure's are in its `result.text` too (files/mod.rs `git.act`), not in `error`
-                let r = hub.request_here(c, &json!({"id":0,"m":"git.act","p":{"thread":th,"action":action}})).await.into_iter().find(|v| v["t"] == "reply").ok_or_else(|| err("no answer"))?;
+                let r = Box::pin(hub.request_here(c, &json!({"id":0,"m":"git.act","p":{"thread":th,"action":action}}))).await.into_iter().find(|v| v["t"] == "reply").ok_or_else(|| err("no answer"))?;
                 let text = r["result"]["text"].as_str().or(r["error"].as_str()).unwrap_or("").trim().to_string();
                 if r["ok"] == true { Ok(json!({"text":text})) } else { Err(err(if text.is_empty() { "error: git" } else { &text })) }
             }
             "review.page" => {
                 let (page, mut q) = (s(p, "page"), json!({"thread":th}));
                 match page {
-                    "bom" => { for k in ["a", "b"] { if !s(p, k).is_empty() { q[k] = p[k].clone() } } rpc(hub, c, "review.bom", q).await.map(result) }
-                    "checks" => { if !s(p, "commit").is_empty() { q["commit"] = p["commit"].clone() } q["trigger"] = json!("manual"); rpc(hub, c, "review.checks", q).await.map(result) }
+                    "bom" => { for k in ["a", "b"] { if !s(p, k).is_empty() { q[k] = p[k].clone() } } Box::pin(rpc(hub, c, "review.bom", q)).await.map(result) }
+                    "checks" => { if !s(p, "commit").is_empty() { q["commit"] = p["commit"].clone() } q["trigger"] = json!("manual"); Box::pin(rpc(hub, c, "review.checks", q)).await.map(result) }
                     // the newest release already made: its drawing package and files (a read; nothing is released from here)
-                    "release" => rpc(hub, c, "review.released", q).await.map(result),
+                    "release" => Box::pin(rpc(hub, c, "review.released", q)).await.map(result),
                     _ => Err(err("page: bom or checks")),
                 }
             }
-            "review.tick" => rpc(hub, c, "review.tick", json!({"thread":th,"index":p["index"]})).await.map(result),
+            "review.tick" => Box::pin(rpc(hub, c, "review.tick", json!({"thread":th,"index":p["index"]}))).await.map(result),
             "review.comment" => {
                 let mut q = p.clone(); if let Some(o) = q.as_object_mut() { o.insert("thread".into(), json!(th)); }
-                rpc(hub, c, "review.comment", q).await.map(|_| json!({}))
+                Box::pin(rpc(hub, c, "review.comment", q)).await.map(|_| json!({}))
             }
             _ => { // review.list: this thread's review acts, in the log's tail, folded
                 use crate::files::kicad::review as rv;
@@ -1381,7 +1413,8 @@ async fn review(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Option<Resu
                 let ops: Vec<rv::Op> = lines.iter().filter(|l| l.contains("\"tone\":\"review\"") && l.contains(&mark)).filter_map(|l| serde_json::from_str::<Value>(l).ok())
                     .filter(|e| s(e, "$") == "ActivityLogged" && s(e, "thread") == th).filter_map(|e| rv::of(s(&e, "tone"), s(&e, "kind"), s(&e, "summary"), ms(e["at"].as_u64().unwrap_or(0)) / 1000)).collect();
                 let cs = rv::fold(&ops);
-                Ok(json!({"comments":cs.iter().map(|c| json!({"id":c.id,"text":c.text,"by":c.by,"at":ms(c.at),"parent":c.parent,"resolved":c.resolved,"file":c.anchor.file,"layer":c.anchor.layer,"x":c.anchor.x,"y":c.anchor.y,"item":c.anchor.item})).collect::<Vec<_>>()}))
+                Ok(json!({"comments":cs.iter().map(|c| json!({"id":c.id,"text":c.text,"by":c.by,"at":ms(c.at),"parent":c.parent,"resolved":c.resolved,"file":c.anchor.file,"layer":c.anchor.layer,"x":c.anchor.x,"y":c.anchor.y,"item":c.anchor.item,
+                    "kind":c.anchor.kind,"side":c.anchor.code.side,"l0":c.anchor.code.l0,"l1":c.anchor.code.l1,"held":c.held})).collect::<Vec<_>>()}))
             }
         }
     }.await)

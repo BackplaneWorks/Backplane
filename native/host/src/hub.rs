@@ -1003,7 +1003,7 @@ impl Hub {
         crate::settings::accounts_hub::note_request(&c.gen, c.client, !c.view_id.is_empty() || method.starts_with("view."), msg);
         let out = prof_trace!({ let n = bp_prof::intern("rpc", method); bp_prof::note_site(n, file!(), line!(), module_path!()); n }, self.request_one(c, msg)).await;
         // a read sent to a linked machine is answered later (net/rpc.rs pushes it): kept, so it is recorded for the view when it comes (`far_replied`)
-        if out.is_empty() && !c.view_id.is_empty() && matches!(method, "git.diff" | "git.status" | "git.act" | "git.revert" | "files.dir" | "boards.list" | "history.refs")
+        if out.is_empty() && !c.view_id.is_empty() && matches!(method, "git.diff" | "git.status" | "git.act" | "git.revert" | "git.review" | "git.hunk" | "review.code" | "files.dir" | "boards.list" | "history.refs")
             && !crate::net::far::params_link(msg.get("p").unwrap_or(&Value::Null)).is_empty() {
             let key = (c.client, msg.get("id").map(Value::to_string).unwrap_or_default());
             let mut g = lock_or_recover(&FAR_READS); if g.len() > 256 { g.clear(); }
@@ -1019,7 +1019,7 @@ impl Hub {
         // helper's list of read kinds predates them: it drops any other kind, so the reply is handed over under one it takes.
         // Without this the Diff panel never opened and Review sat on "Working…".
         // (git.act and git.revert too: a Diff on show is asked again after a commit or a revert; `method` names what the reply answers, for the Rust presenter)
-        if matches!(method, "git.diff" | "git.status" | "git.act" | "git.revert" | "review.bom" | "review.checks" | "review.tick" | "review.release" | "review.released" | "bots.routine" | "bots.create" | "bots.room" | "swarm.create") && !c.view_id.is_empty() {
+        if matches!(method, "git.diff" | "git.status" | "git.act" | "git.revert" | "git.review" | "git.hunk" | "review.code" | "review.bom" | "review.checks" | "review.tick" | "review.release" | "review.released" | "bots.routine" | "bots.create" | "bots.room" | "swarm.create") && !c.view_id.is_empty() {
             if let Some(r) = out.first().filter(|r| r["t"] == "reply") { crate::session::record_reply_bound_m(c.client, "history.refs", method, r, &c.view_id, &c.target); }
         }
         // the Settings pages' status reads (secret box, API keys/voice): the policy applies the hub's own answer to the view's Ui (settings::read_of)

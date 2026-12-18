@@ -96,10 +96,10 @@ async fn mailpush_page_and_live_entry_identify_the_source_project() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_hello_capabilities_and_both_encodings() {
-    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox"]));
+    assert_eq!(crate::hub::capabilities()["data"]["proto"], "data/1"); assert_eq!(crate::hub::capabilities()["data"]["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox"]));
     let (_h, port) = up("hello").await;
     let mut ws = open(port, "&enc=json").await; let v = next(&mut ws).await;
-    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
+    assert_eq!((v["t"].as_str(), v["proto"].as_str()), (Some("hello"), Some("data/1"))); assert_eq!(v["hub"], format!("127.0.0.1:{port}"), "the hub as asked (the Host header)"); assert!(v["name"].is_string(), "the machine's name: {v}"); assert_eq!(v["features"], json!(["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox"]), "a hub from before images does not list it"); assert!(v["now"].as_u64().unwrap() > 1_600_000_000_000);
     // the default is binary CBOR with plain string keys
     let mut c = open(port, "").await; let m = tokio::time::timeout(Duration::from_secs(5), c.next()).await.unwrap().unwrap().unwrap();
     let Message::Binary(b) = m else { panic!("binary") }; assert!(b.windows(5).any(|w| w == b"proto"), "plain keys, not the hub's dictionary");
@@ -2922,4 +2922,84 @@ async fn streamer_precedes_subscriptions_and_survives_reconnect() {
     assert_eq!(update["on"], true);
     let mut reconnect = open(port, "&enc=json").await;
     assert_eq!(next(&mut reconnect).await["streamer"], true);
+}
+
+/// The Diff page from a phone or a browser, on the real handlers and a real repository: `viewer.review` reads it, `viewer.hunk` stages one hunk
+/// (and refuses one that is not there any more), `review.code` keeps two comments and hands over one of them alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_the_diff_page_reads_stages_and_sends_one_comment_alone() { diff_page_journey("data-codereview").await }
+/// The same requests where every worker has seven eighths of the stack a hub's worker has (tokio's 2 MiB). A request is served many futures
+/// deep (the socket, its request, the method's dispatch, the handler, the diff), each with a debug build's wide frames (data/ext.rs `call`
+/// alone is about 0.8 MiB there), and one that overflows aborts the whole hub. So what the Diff page needs is in functions of its own, boxed,
+/// and its heavy work on tasks of its own (data/ext.rs `code_review`; files/mod.rs `review_reply`, `hunk_reply`, `code_page_apart`, `git.diff`;
+/// files/rv.rs `review.code`), and the older requests beside it (`viewer.diff`, `review.list`) carry none of its frame: with its arms written
+/// into the shared handlers, `viewer.diff` from a phone overflowed a real worker. Measured on a debug build: fits in 1792 KiB, not in 1664.
+/// BP_DIFF_TEST_STACK_KB: another size, to measure it again.
+#[test] fn data_the_diff_requests_fit_in_seven_eighths_of_a_workers_stack() {
+    let kb = std::env::var("BP_DIFF_TEST_STACK_KB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1792);
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_stack_size(kb << 10).enable_all().build().unwrap();
+    // the hub's side (the socket and every handler) runs on the workers; the asking side on a thread of the same size
+    std::thread::Builder::new().stack_size(kb << 10).spawn(move || rt.block_on(diff_page_journey("data-codereview-small"))).unwrap().join().unwrap();
+}
+async fn diff_page_journey(name: &str) {
+    use crate::files::git;
+    let d = crate::plat::tmp::dir_str(name);
+    let put = |name: &str, text: &str| std::fs::write(std::path::Path::new(&*d).join(name), text).unwrap();
+    let lines = |n: usize| (1..=n).map(|i| format!("let v{i} = {i};\n")).collect::<String>();
+    git::run(&d, &["init", "-q", "-b", "main"]).await; put("f.rs", &lines(40)); put("long.json", &format!("{{\"k\": [{}]}}\n", "1, ".repeat(1500)));
+    git::run(&d, &["add", "-A"]).await;
+    assert_eq!(git::run(&d, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "start"]).await.code, 0);
+    git::checkpoint_capture(&d, "t9", 0).await.unwrap();
+    put("f.rs", &lines(40).replace("let v3 = 3;\n", "let v3 = 33; // raised\n").replace("let v36 = 36;\n", "let v36 = 36;\nlet extra = 1;\n"));
+    put("long.json", &format!("{{\"k\": [{}]}}\n", "1, ".repeat(1499) + "2, "));
+    let more = format!("{}\n{}\n", json!({"$":"ProjectCreated","id":"p9","title":"gamma","root":&*d,"at":1700000040}),
+        json!({"$":"ThreadCreated","id":"t9","project":"p9","title":"Ninth","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000041}));
+    let (hub, port) = up_with("codereview", &more).await; crate::files::register_diff_rpcs(&hub.hub); let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    // the older text of the diff (`viewer.diff`: a phone's Diff tab asks it as it opens, and again when it comes back), then the lists beside it
+    for id in [90, 91] { let r = ask(&mut ws, id, "viewer.diff", json!({"thread":"t9"})).await; assert_eq!(r["ok"], true, "{r}");
+        assert!(r["result"]["diff"].as_str().unwrap().contains("let v3 = 33; // raised"), "{r}"); }
+    let r = ask(&mut ws, 92, "review.list", json!({"thread":"t9"})).await; assert_eq!(r["result"]["comments"], json!([]), "{r}");
+    assert!(super::FEATURES.contains(&"codereview"), "the hello says the page is here: a phone asks for it only then");
+    // the page: both files, two hunks in f.rs, each with its id and what may be done to it
+    let r = ask(&mut ws, 1, "viewer.review", json!({"thread":"t9","scope":"unstaged"})).await; assert_eq!(r["ok"], true, "{r}");
+    let page = &r["result"]["review"]; let files = page["files"].as_array().unwrap(); assert_eq!(files.len(), 2, "{page}");
+    let f = files.iter().find(|f| f["name"] == "f.rs").unwrap();
+    let heads: Vec<&Value> = f["lines"].as_array().unwrap().iter().filter(|l| l["k"] == 4).collect(); assert_eq!(heads.len(), 2, "{f}");
+    let hunk = heads[0]["h"].as_str().unwrap().to_string(); assert!(!hunk.is_empty(), "{f}");
+    assert!(heads[0]["a"].as_array().unwrap().iter().any(|a| a == "stage"), "{f}");
+    // one hunk staged: the index has it, the file on disk and the other hunk are as they were
+    let disk = std::fs::read_to_string(std::path::Path::new(&*d).join("f.rs")).unwrap();
+    let r = ask(&mut ws, 2, "viewer.hunk", json!({"thread":"t9","scope":"unstaged","action":"stage","file":"f.rs","hunk":hunk})).await; assert_eq!(r["ok"], true, "{r}");
+    let index = git::run_ro(&d, &["show", ":f.rs"]).await.out; assert!(index.contains("let v3 = 33; // raised") && !index.contains("let extra"), "{index}");
+    assert_eq!(std::fs::read_to_string(std::path::Path::new(&*d).join("f.rs")).unwrap(), disk);
+    assert_eq!(r["result"]["review"]["files"].as_array().unwrap().iter().find(|f| f["name"] == "f.rs").unwrap()["lines"].as_array().unwrap().iter().filter(|l| l["k"] == 4).count(), 1, "{r}");
+    // the same hunk again is not there to stage: refused in words, nothing changed
+    let r = ask(&mut ws, 3, "viewer.hunk", json!({"thread":"t9","scope":"unstaged","action":"stage","file":"f.rs","hunk":hunk})).await; assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(git::run_ro(&d, &["show", ":f.rs"]).await.out, index);
+    let r = ask(&mut ws, 4, "viewer.hunk", json!({"thread":"t9","scope":"unstaged","action":"explode","file":"f.rs","hunk":hunk})).await; assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(ask(&mut ws, 5, "viewer.review", json!({"thread":"nope"})).await["ok"], false);
+    // two comments kept for the review; one is sent alone and the other stays kept
+    let add = |l: u64, text: &str| json!({"thread":"t9","op":"add","file":"f.rs","side":"new","l0":l,"l1":l + 1,"text":text,"scope":"unstaged"});
+    let a = ask(&mut ws, 6, "review.code", add(36, "Why **extra**?")).await; assert_eq!(a["ok"], true, "{a}");
+    let b = ask(&mut ws, 7, "review.code", add(37, "Name this.")).await; assert_eq!(b["ok"], true, "{b}");
+    let (a, b) = (a["result"]["id"].as_str().unwrap().to_string(), b["result"]["id"].as_str().unwrap().to_string()); assert_ne!(a, b);
+    let page = ask(&mut ws, 8, "viewer.review", json!({"thread":"t9","scope":"unstaged"})).await["result"]["review"].clone();
+    assert_eq!(page["held"], 2, "{page}");
+    let c = page["comments"].as_array().unwrap().iter().find(|c| c["id"] == a.as_str()).unwrap().clone();
+    assert_eq!((c["state"].as_str(), c["file"].as_str(), c["l0"].as_u64(), c["l1"].as_u64()), (Some("held"), Some("f.rs"), Some(36), Some(37)), "{c}");
+    assert!(c["snip"].as_str().unwrap().contains("+let extra = 1;"), "the lines are read by the hub: {c}");
+    let sent = ask(&mut ws, 9, "review.code", json!({"thread":"t9","op":"send","ids":[a]})).await;
+    let page = ask(&mut ws, 10, "viewer.review", json!({"thread":"t9","scope":"unstaged"})).await["result"]["review"].clone();
+    let state = |id: &str| page["comments"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["state"].as_str().unwrap().to_string();
+    assert_eq!((state(&a).as_str(), state(&b).as_str(), page["held"].as_u64()), ("open", "held", Some(1)), "{page}");
+    if sent["ok"] == true {
+        assert_eq!(sent["result"]["sent"], json!([a]), "{sent}");
+        let n = hub.hub.store.len(); let log = hub.hub.store.range(0, n).unwrap().join("\n");
+        let said = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|e| e["$"] == "MessagePosted" && e["thread"] == "t9").expect("the review is the person's message");
+        let text = said["text"].as_str().unwrap();
+        assert!(text.starts_with(crate::files::kicad::review::PACKET_HEAD) && text.contains("f.rs:36-37") && text.contains("Why **extra**?") && !text.contains("Name this."), "{text}");
+    } else { assert!(sent["error"].to_string().contains("kept"), "{sent}"); }
+    // back on the page: the text again, and what the hub keeps of the comments
+    let r = ask(&mut ws, 93, "viewer.diff", json!({"thread":"t9"})).await; assert_eq!(r["ok"], true, "{r}");
+    let r = ask(&mut ws, 94, "review.list", json!({"thread":"t9"})).await; assert!(r["result"]["comments"].as_array().map_or(0, Vec::len) >= 1, "{r}");
+    assert_eq!(ask(&mut ws, 11, "review.code", json!({"thread":"t9","op":"send","ids":[a]})).await["ok"], false, "a sent comment is not sent twice");
 }

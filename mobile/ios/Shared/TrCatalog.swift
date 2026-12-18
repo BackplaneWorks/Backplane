@@ -2746,6 +2746,47 @@ gpui.go.back	Go back	戻る	Ir atrás
 gpui.go.forward	Go forward	進む	Ir adelante
 gpui.c.commit	Commit	コミット	Commit
 gpui.c.diff.cut	… the rest of the diff is not shown	… 差分の残りは表示されていません	… el resto del diff no se muestra
+gpui.c.dv.unified	Unified	統合	Unificado
+gpui.c.dv.whole	Whole file	ファイル全体	Archivo completo
+gpui.c.dv.send.review	Send review	レビューを送信	Enviar revisión
+gpui.c.dv.stage	Stage	ステージ	Preparar
+gpui.c.dv.stage.lines	Stage lines	行をステージ	Preparar líneas
+gpui.c.dv.stage.file	Stage file	ファイルをステージ	Preparar archivo
+gpui.c.dv.unstage	Unstage	ステージ解除	Quitar del área
+gpui.c.dv.unstage.lines	Unstage lines	行のステージ解除	Quitar líneas del área
+gpui.c.dv.unstage.file	Unstage file	ファイルのステージ解除	Quitar archivo del área
+gpui.c.dv.revert.lines	Revert lines	行を元に戻す	Revertir líneas
+gpui.c.dv.revert.file	Revert file	ファイルを元に戻す	Revertir archivo
+gpui.c.dv.discard.lines	Discard lines	行を破棄	Descartar líneas
+gpui.c.dv.discard.file	Discard file	ファイルを破棄	Descartar archivo
+gpui.c.dv.staged	Staged	ステージ済み	Preparado
+gpui.c.dv.partly	Partly staged	一部ステージ済み	Preparado en parte
+gpui.c.dv.unstaged	Unstaged	未ステージ	Sin preparar
+gpui.c.dv.add	Add to review	レビューに追加	Añadir a la revisión
+gpui.c.dv.send.now	Send now	今すぐ送信	Enviar ahora
+gpui.c.dv.edit.comment	Edit comment	コメントを編集	Editar comentario
+gpui.c.dv.pending	Pending	保留中	Pendiente
+gpui.c.dv.sent	Sent	送信済み	Enviado
+gpui.c.dv.outdated	Outdated	古い行	Desactualizado
+gpui.c.dv.unchanged	unchanged lines	行は変更なし	líneas sin cambios
+gpui.c.dv.hint.add	Enter adds it to the review · Shift+Enter a new line · Esc cancels	Enter でレビューに追加 · Shift+Enter で改行 · Esc でキャンセル	Intro lo añade a la revisión · Mayús+Intro nueva línea · Esc cancela
+gpui.c.dv.hint.reply	Enter posts the reply · Esc cancels	Enter で返信を投稿 · Esc でキャンセル	Intro publica la respuesta · Esc cancela
+gpui.c.dv.hint.edit	Enter saves · Esc cancels	Enter で保存 · Esc でキャンセル	Intro guarda · Esc cancela
+gpui.c.dv.stray	Comments on lines that are no longer in this diff	この差分にもう存在しない行へのコメント	Comentarios sobre líneas que ya no están en este diff
+gpui.c.dv.placeholder	Comment for the agent (Markdown)	エージェントへのコメント（Markdown）	Comentario para el agente (Markdown)
+gpui.c.dv.discard.title	Discard these changes?	この変更を破棄しますか？	¿Descartar estos cambios?
+gpui.c.dv.hint.pick	Tap a line number to pick it, another to pick the lines between	行番号をタップして選択、もう一度タップで範囲を選択	Toca un número de línea para elegirla y otro para elegir las líneas entre ambos
+gpui.c.dv.sending	Sending…	送信中…	Enviando…
+gpui.c.dv.review.sent	Review sent to the agent	レビューをエージェントに送信しました	Revisión enviada al agente
+gpui.c.dv.comment.sent	Comment sent to the agent	コメントをエージェントに送信しました	Comentario enviado al agente
+gpui.c.dv.comment.held	Added to the review	レビューに追加しました	Añadido a la revisión
+gpui.c.dv.lines.picked	Lines picked	選択した行	Líneas elegidas
+gpui.c.dv.collapse	Collapse all	すべて折りたたむ	Contraer todo
+gpui.c.dv.expand	Expand all	すべて展開	Expandir todo
+gpui.c.dv.narrow	Two columns need a wider screen: turn the device, or use Unified	左右分割には広い画面が必要です。端末を横向きにするか、統合表示を使ってください	Dos columnas necesitan una pantalla más ancha: gira el dispositivo o usa Unificado
+gpui.c.dv.write.hint	Markdown. It waits in the review until you send it.	Markdown。送信するまでレビューに保留されます。	Markdown. Espera en la revisión hasta que la envíes.
+gpui.c.dv.narrow.pane	Two columns need a wider pane	2 列表示にはもっと広いペインが必要です	Dos columnas necesitan un panel más ancho
+gpui.c.dv.keys	j / k line · n / p change · Shift picks more · c comment · s stage · u one or two columns · Esc clear	j / k 行 · n / p 変更 · Shift で範囲 · c コメント · s ステージ · u 1 列 / 2 列 · Esc 解除	j / k línea · n / p cambio · Mayús elige más · c comentar · s preparar · u una o dos columnas · Esc soltar
 gpui.c.loading.board	Loading the board…	基板を読み込み中…	Cargando la placa…
 gpui.c.loading.stalled	Nothing has arrived for this page after {secs} s. Retry asks for it again.	{secs}秒たってもこのページの内容が届きません。再試行でもう一度要求します。	No ha llegado nada para esta página tras {secs} s. Reintentar la vuelve a pedir.
 gpui.c.loading.schematic	Loading the schematic…	回路図を読み込み中…	Cargando el esquemático…
@@ -4861,6 +4902,11 @@ android.hub.tools.cannot.run.builds.and.tools	{bot} cannot run builds and tools 
 android.hub.tools.allowed.you.can.stop.this	Allowed. You can stop this at any time.	許可されています。いつでもやめられます。	Permitido. Puedes dejar de permitirlo cuando quieras.
 android.hub.tools.not.allowed.what.tries.to	Not allowed: what {bot} tries to run on {name} is refused.	許可されていません：{bot} が {name} で実行しようとするものは拒否されます。	No permitido: lo que {bot} intente ejecutar en {name} se rechaza.
 android.hub.tools.stop.allowing	Stop allowing	許可をやめる	Dejar de permitir
+android.diff.discard.what.file	Every change in this file is discarded.	このファイルの変更をすべて破棄します。	Se descartan todos los cambios de este archivo.
+android.diff.discard.what.hunk	This hunk is discarded:	このハンクを破棄します:	Se descarta este bloque:
+android.diff.discard.what.lines	The picked lines are discarded:	選んだ行を破棄します:	Se descartan las líneas elegidas:
+android.diff.discard.undo	The lines go back to how they were. You can undo this from the Diff page.	行は元の状態に戻ります。差分ページから元に戻せます。	Las líneas vuelven a como estaban. Puedes deshacerlo desde la página Diff.
+android.diff.narrow	Split needs a wider screen: showing Unified	分割表示にはもっと広い画面が必要です: 統合表示にしています	La vista dividida necesita una pantalla más ancha: se muestra la unificada
 sidebar.sections.needs	Needs you	要対応	Te necesita
 sidebar.sections.pinned	Pinned	ピン留め	Fijados
 sidebar.sections.active	Active	進行中	Activos

@@ -112,6 +112,8 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "limits.set"
         | "solidcraft.web.install"
         | "files.act"
+        | "viewer.hunk"
+        | "review.code"
         | "files.reveal" => Activity,
         "attachment.get"
         | "badge.list"
@@ -191,6 +193,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "sandbox.page"
         | "sandbox.thread"
         | "viewer.diff"
+        | "viewer.review"
         | "viewer.files"
         | "viewer.info"
         | "viewer.layers"

@@ -2479,6 +2479,9 @@ struct DataDiffTab: View {
     @State private var acting = false
     @State private var said = ""
     @State private var saidBad = false
+    // the Diff page the hub models (feature codereview; DataReviewDiff.swift): drawn in place of the body below while `viewer.review` answers
+    @State private var noReview = false
+    private var modelled: Bool { client.has("codereview") && !noReview }
     private var canAct: Bool { !(diff?.diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) && (diff?.nogit.isEmpty ?? false) && !acting && !thread.id.contains("~") }
     var body: some View {
         VStack(spacing: 0) {
@@ -2492,7 +2495,14 @@ struct DataDiffTab: View {
             if !said.isEmpty { Text(verbatim: streamed(said)).dmono(11).foregroundStyle(saidBad || said.split(separator: "\n").contains { $0.hasPrefix("error") } ? BackplaneDesign.bad : BackplaneDesign.dim).textSelection(.enabled).lineLimit(6)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 4).background(BackplaneDesign.panel).accessibilityIdentifier("data.diff.said") }
             Divider()
-            if !err.isEmpty { Text(Tr.t(err)).foregroundStyle(BackplaneDesign.bad).font(.footnote).padding(16) }
+            if modelled {
+                DataReviewDiff(client: client, thread: thread, refresh: n) {
+                    // an older hub: today's view, from the diff already read
+                    noReview = true
+                    if parsed == nil, let d = diff { parsed = DiffModel.parse(d.diff) }
+                }
+            }
+            else if !err.isEmpty { Text(Tr.t(err)).foregroundStyle(BackplaneDesign.bad).font(.footnote).padding(16) }
             else if let d = diff {
                 if !d.nogit.isEmpty { Text(Tr.t("This project is not a git repository, so there is nothing to compare.")).foregroundStyle(.secondary).padding(16).accessibilityIdentifier("data.diff.nogit") }
                 else if d.diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text(Tr.t("No changes.")).foregroundStyle(.secondary).padding(16) }
@@ -2521,7 +2531,8 @@ struct DataDiffTab: View {
         } message: { Text(Tr.k(asking == "commit_push" ? "android.diff.commit.ask" : "android.diff.pr.ask")) }
         .task(id: n) {
             diff = nil; parsed = nil; err = ""
-            do { let d = try await client.diff(thread.id); parsed = DiffModel.parse(d.diff); diff = d } catch { self.err = error.localizedDescription }
+            // the modelled page draws itself; the diff's text still says whether there is anything to commit (and is the older hub's view)
+            do { let d = try await client.diff(thread.id); parsed = modelled ? nil : DiffModel.parse(d.diff); diff = d } catch { self.err = error.localizedDescription }
         }
     }
 

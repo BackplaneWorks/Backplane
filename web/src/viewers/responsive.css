@@ -500,59 +500,6 @@ html.light .bp-v-overlay {
   object-fit: contain;
 }
 
-.bp-diff-summary {
-  font-size: 11px;
-  font-family: var(--mono);
-  color: var(--dim);
-}
-
-.bp-diff-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  font-family: var(--mono);
-  font-size: 11px;
-  line-height: 1.45;
-}
-
-.bp-diff-file {
-  border-bottom: 1px solid var(--rule);
-}
-
-.bp-diff-file-head {
-  position: sticky;
-  top: 0;
-  padding: 4px 10px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
-  font-weight: 700;
-  color: var(--text);
-}
-
-.bp-diff-line {
-  padding: 0 10px;
-  white-space: pre;
-}
-
-.bp-diff-line.is-add {
-  background: var(--add-bg);
-  color: var(--ok);
-}
-
-.bp-diff-line.is-del {
-  background: var(--del-bg);
-  color: var(--bad);
-}
-
-.bp-diff-line.is-hunk {
-  color: var(--accent);
-  background: var(--panel);
-}
-
-.bp-diff-line.is-meta {
-  color: var(--faint);
-}
-
 .bp-review-tabs {
   display: flex;
   gap: 4px;

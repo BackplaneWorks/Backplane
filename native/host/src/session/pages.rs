@@ -192,6 +192,78 @@ fn ask_diff(b: &mut B, sel: &str, auto: bool) {
     b.rpc("git.diff", json!({"thread": sel, "from": 0, "to": -1}));
 }
 
+// ---- the Diff page's scopes, hunks and line comments (files/codeview.rs draws the page; files/hunks.rs applies) ----
+
+/// The scope the thread's Diff is on ("thread", "unstaged", "staged") and its lines of context.
+fn scope_of<'a>(session: &'a Value, sel: &str) -> &'a str { match info(session, &format!("diff.scope:{sel}")) { k @ ("unstaged" | "staged") => k, _ => "thread" } }
+fn context_of(session: &Value, sel: &str) -> u64 { info(session, &format!("diff.ctx:{sel}")).parse().unwrap_or(3) }
+/// One column or two: the person's choice, kept in the session for every thread ("unified" until they choose).
+pub fn mode_of(session: &Value) -> &str { if info(session, "diff.mode") == "split" { "split" } else { "unified" } }
+/// The page asked for (again): the scope's diff with its hunks, what is staged, the comments on their lines.
+fn ask_review(b: &mut B, session: &Value, sel: &str) {
+    let (scope, ctx) = (b.patch_i.get(&format!("diff.scope:{sel}")).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| scope_of(session, sel).to_string()),
+        b.patch_i.get(&format!("diff.ctx:{sel}")).and_then(Value::as_str).and_then(|c| c.parse().ok()).unwrap_or_else(|| context_of(session, sel)));
+    b.rpc("git.review", json!({"thread": sel, "scope": scope, "context": ctx}));
+}
+/// What a Discard waiting for its Yes would take away, in the person's words ("this change in src/a.rs", "lines of src/a.rs", "every change in src/a.rs").
+fn discard_say(v: &Value, scope: &str) -> String {
+    let f = s(v, "file");
+    let what = if s(v, "hunk").is_empty() { format!("every change in {f}") } else if v["lines"].as_array().map_or(false, |a| !a.is_empty()) { format!("the selected lines of {f}") } else { format!("this change in {f}") };
+    format!("Discard {what}? {}", if scope == "thread" { "The file goes back to how it was when this thread began, there." } else { "The file on disk loses it; what is staged stays." })
+}
+/// The Diff page's own actions. `diff-mode` (split | unified), `diff-scope`, `diff-context`; `hunk` with a JSON value
+/// `{action: stage|unstage|discard|undo, file, hunk, lines?}` (a Discard asks first: `hunk-yes` sends the one that waits, `hunk-no` forgets it);
+/// `dc` with a JSON value for a line comment (`{op: add, file, side, l0, l1, text, send?}`, `{op: resolve|reopen|drop|edit, id, text?}`,
+/// `{op: add, parent, text}`, `{op: send, ids}` for some of the comments that wait), `dc-send` for the review that waits (its value an optional note to go before it).
+fn code_act(hub: &str, session: &Value, sel: &str, action: &str, value: &str) -> Option<Out> {
+    if sel.is_empty() || !matches!(action, "diff-mode" | "diff-scope" | "diff-context" | "hunk" | "hunk-yes" | "hunk-no" | "dc" | "dc-send") { return None }
+    let mut b = B::new(hub, session);
+    let hunk_rpc = |b: &mut B, v: &Value| {
+        let mut p = json!({"thread": sel, "scope": scope_of(session, sel), "context": context_of(session, sel), "action": s(v, "action"), "file": s(v, "file"), "hunk": s(v, "hunk")});
+        if v["lines"].as_array().map_or(false, |a| !a.is_empty()) { p["lines"] = v["lines"].clone() }
+        b.rpc("git.hunk", p);
+    };
+    match action {
+        "diff-mode" => { b.patch_i.insert("diff.mode".into(), json!(if value == "split" { "split" } else { "unified" })); }
+        "diff-scope" => {
+            if !matches!(value, "thread" | "unstaged" | "staged") { return None }
+            b.patch_i.insert(format!("diff.scope:{sel}"), json!(value)); b.patch_d.insert("@hunk".into(), json!(""));
+            ask_review(&mut b, session, sel);
+        }
+        "diff-context" => {
+            let n: u64 = value.parse().ok().filter(|n| *n > 0)?;
+            b.patch_i.insert(format!("diff.ctx:{sel}"), json!(n.to_string())); ask_review(&mut b, session, sel);
+        }
+        "hunk" => {
+            let v: Value = serde_json::from_str(value).ok()?;
+            match s(&v, "action") {
+                // losing work asks first; the diff stays on show while the person decides
+                "discard" => { let mut w = v.clone(); w["thread"] = json!(sel); b.patch_d.insert("@hunk".into(), json!(w.to_string())); }
+                "stage" | "unstage" | "undo" => { b.patch_d.insert("@hunk".into(), json!("")); hunk_rpc(&mut b, &v) }
+                _ => return None,
+            }
+        }
+        "hunk-yes" => {
+            let v: Value = serde_json::from_str(draft(session, "@hunk")).ok()?;
+            if s(&v, "thread") != sel || s(&v, "action") != "discard" { return None }
+            b.patch_d.insert("@hunk".into(), json!("")); hunk_rpc(&mut b, &v);
+        }
+        "hunk-no" => { b.patch_d.insert("@hunk".into(), json!("")); }
+        "dc" => {
+            let mut v: Value = serde_json::from_str(value).ok()?;
+            if !v.is_object() || !matches!(s(&v, "op"), "add" | "edit" | "resolve" | "reopen" | "drop" | "send") { return None }
+            v["thread"] = json!(sel); v["scope"] = json!(scope_of(session, sel)); v["context"] = json!(context_of(session, sel));
+            b.rpc("review.code", v);
+        }
+        _ => { // dc-send
+            let mut p = json!({"thread": sel, "op": "send"}); if !value.trim().is_empty() { p["note"] = json!(value.trim()) }
+            b.rpc("review.code", p);
+        }
+    }
+    let p = b.patch(session);
+    Some(Out { session_patch: p, cmds: b.cmds, look: true })
+}
+
 /// Rp.title for a page ("BOM · Working copy", "Checks · Working copy"); the Comments and Release pages are the thread's own
 fn page_title(page: &str) -> String {
     match page { "bom" => "BOM · Working copy".into(), "checks" => "Checks · Working copy".into(), _ => String::new() }
@@ -253,6 +325,7 @@ fn act(hub: &str, session: &Value, sel: &str, action: &str, value: &str) -> Opti
     act_for(hub, session, sel, action, value, || false)
 }
 pub fn act_for(hub: &str, session: &Value, sel: &str, action: &str, value: &str, managed: impl FnOnce() -> bool) -> Option<Out> {
+    if let Some(o) = code_act(hub, session, sel, action, value) { return Some(o) }
     if sel.is_empty() || sel.contains('~') { return None }
     let mut b = B::new(hub, session);
     match action {
@@ -302,7 +375,7 @@ pub fn apply_reads(f: &dyn select::Facts, hub: &str, session: &mut Value, reads:
     for r in reads {
         let sel = s(session, "sel").to_string();
         let (res, ok, id) = (&r["result"], r["ok"].as_bool().unwrap_or(true), r["id"].as_u64().unwrap_or(0));
-        let method = match r["method"].as_str() { Some(m) => m, None if res.get("report").is_some() => "review.bom", None if res.get("ticked").is_some() => "review.tick", None if res.get("diff").is_some() => "git.diff", None => "" };
+        let method = match r["method"].as_str() { Some(m) => m, None if res.get("report").is_some() => "review.bom", None if res.get("ticked").is_some() => "review.tick", None if res.get("diff").is_some() => "git.diff", None if res.get("review").is_some() => "git.review", None => "" };
         let mut p = json!({});
         if ok && res.get("board_list").is_some() { if let Some(k) = crate::present::ready::keep_boards(res) { patch::merge(session, &k); } continue }
         // a side question's answer (Btw.got): for the question still on show, in whatever thread; a failure says why in its place
@@ -326,8 +399,27 @@ pub fn apply_reads(f: &dyn select::Facts, hub: &str, session: &mut Value, reads:
         }
         if r["kind"] == "fab.look" && ok { if let Some(k) = crate::present::ready::keep(res) { patch::merge(session, &k); } continue }
         match method {
+            // the page as the hub read it; a hunk staged or discarded answers with the page as it is after, and what was done (or why not)
+            "git.review" | "git.hunk" => {
+                let th = match s(res, "thread") { "" => sel.as_str(), t => t }.to_string();
+                if res["review"].is_object() { p = json!({"info": {format!("review:{th}"): res["review"].to_string()}}); }
+                // (a page that could not be read says nothing: the diff's own text stays on show)
+                if method == "git.hunk" {
+                    let text = if ok { s(res, "text").to_string() } else { why_of(r) };
+                    if !text.is_empty() { cmds.push(json!({"type": "say", "tone": if ok { "note" } else { "error" }, "text": text})); }
+                }
+            }
+            // a comment written, resolved or sent: the page is read again with it; a review that could not be delivered says why
+            "review.code" => {
+                if !ok { cmds.push(json!({"type": "say", "tone": "error", "text": why_of(r)})); }
+                else if res["sent"].as_array().map_or(false, |a| !a.is_empty()) { let n = res["sent"].as_array().map_or(0, Vec::len); cmds.push(json!({"type": "say", "tone": "note", "text": if n == 1 { "Comment sent to the agent".to_string() } else { format!("Review sent to the agent: {n} comments") }})); }
+                let th = match s(res, "thread") { "" => sel.as_str(), t => t }.to_string();
+                if diff_on(session, &th) { let mut b = B::new(hub, session); ask_review(&mut b, session, &th); p = b.patch(session); cmds.extend(b.cmds); }
+            }
             "git.diff" if res.get("diff").is_some() => {
                 let th = match s(res, "thread") { "" => sel.as_str(), t => t }.to_string();
+                // the page's own reading follows every reading of the diff's text (the first, a turn's end, a commit, a revert)
+                { let mut b = B::new(hub, session); ask_review(&mut b, session, &th); let bp = b.patch(session); patch::merge(session, &bp); cmds.extend(b.cmds); }
                 let mut i = Map::new(); let mut d = Map::new();
                 i.insert(format!("diff:{th}"), json!(s(res, "diff"))); i.insert(format!("diff.none:{th}"), json!(s(res, "nogit")));
                 if info(session, &format!("diff.auto:{th}")) == "1" { i.insert(format!("diff.auto:{th}"), json!("")); }
@@ -424,8 +516,22 @@ pub fn tile_diff(session: &Value, sel: &str) -> Value {
 }
 
 fn diff_picture(session: &Value, sel: &str) -> Value {
-    let mut o = diff_object(info(session, &format!("diff:{sel}")), info(session, &format!("diff.none:{sel}")));
+    // the page as the hub read it (git.review), when it has come; until then, and from a machine that does not answer it, the diff's own text
+    let read: Option<Value> = match info(session, &format!("review:{sel}")) { "" => None, t => serde_json::from_str(t).ok() };
+    let mut o = match read { Some(r) if r["files"].is_array() && info(session, &format!("diff.none:{sel}")).is_empty() => r, _ => diff_object(info(session, &format!("diff:{sel}")), info(session, &format!("diff.none:{sel}"))) };
     o["reverting"] = json!(reverting(session, sel));
+    o["mode"] = json!(mode_of(session));
+    // a comment's Markdown as the timeline's nodes (the desktop draws it as it draws a message)
+    if let Some(cs) = o.get_mut("comments").and_then(Value::as_array_mut) {
+        for c in cs {
+            c["blocks"] = json!(md::nodes_json(&md::render(s(c, "text"))));
+            if let Some(rs) = c.get_mut("replies").and_then(Value::as_array_mut) { for r in rs { r["blocks"] = json!(md::nodes_json(&md::render(s(r, "text")))); } }
+        }
+    }
+    // a Discard waiting for its Yes
+    if let Ok(w) = serde_json::from_str::<Value>(draft(session, "@hunk")) {
+        if s(&w, "thread") == sel { o["confirm"] = json!({"text": discard_say(&w, scope_of(session, sel)), "file": s(&w, "file"), "hunk": s(&w, "hunk"), "lines": w["lines"].clone()}); }
+    }
     o
 }
 
@@ -549,6 +655,51 @@ mod tests {
         let mut again = vec![]; dv_sync(&M, "h", &mut s1, &mut again); assert!(again.is_empty(), "asked once for where the turn stands");
         let c = apply_reads(&M, "h", &mut s1, &[json!({"method": "git.act", "id": 6, "ok": true, "result": {"text": "ok", "thread": T}})]);
         assert_eq!(c.len(), 1, "the commit changed what Diff shows");
+    }
+    #[test] fn the_diff_page_reads_its_scope_and_a_discard_asks_first() {
+        let mut ses = sess(); patch::merge(&mut ses, &json!({"panel": true, "info": {format!("view.kind:{T}"): "diff", format!("diff:{T}"): "x"}}));
+        // every reading of the diff's text is followed by the page's own
+        let cmds = apply_reads(&M, "h", &mut ses, &[json!({"kind": "history.refs", "method": "git.diff", "id": 5, "ok": true, "result": {"diff": "", "thread": T}})]);
+        assert!(cmds.iter().any(|c| c["text"].as_str().unwrap().contains("\"m\":\"git.review\"") && c["text"].as_str().unwrap().contains("\"scope\":\"thread\"")), "{cmds:?}");
+        let page = json!({"summary": "1 file, +1 −0", "scope": "thread", "files": [{"name": "a.rs", "lines": []}], "comments": []});
+        apply_reads(&M, "h", &mut ses, &[json!({"kind": "history.refs", "method": "git.review", "id": 6, "ok": true, "result": {"review": page, "thread": T}})]);
+        let d = diff_json(&ses, T); assert_eq!(d["summary"], "1 file, +1 −0"); assert_eq!(d["mode"], "unified"); assert!(d["confirm"].is_null());
+        // two columns is the person's choice for every thread; the scope and the context are the thread's, and ask the page again
+        let o = act("h", &ses, T, "diff-mode", "split").unwrap(); patch::merge(&mut ses, &o.session_patch); assert!(o.cmds.is_empty()); assert_eq!(diff_json(&ses, T)["mode"], "split");
+        let o = act("h", &ses, T, "diff-scope", "unstaged").unwrap(); patch::merge(&mut ses, &o.session_patch);
+        assert!(o.cmds[0]["text"].as_str().unwrap().contains("\"scope\":\"unstaged\""), "{:?}", o.cmds); assert!(act("h", &ses, T, "diff-scope", "nope").is_none());
+        let o = act("h", &ses, T, "diff-context", "10").unwrap(); patch::merge(&mut ses, &o.session_patch); assert!(o.cmds[0]["text"].as_str().unwrap().contains("\"context\":10"));
+        // Stage goes at once, with the scope the person is looking at
+        let o = act("h", &ses, T, "hunk", r#"{"action":"stage","file":"a.rs","hunk":"abc.1","lines":[2,3]}"#).unwrap();
+        let sent: Value = serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(sent["m"], "git.hunk"); assert_eq!(sent["p"], json!({"thread": T, "scope": "unstaged", "context": 10, "action": "stage", "file": "a.rs", "hunk": "abc.1", "lines": [2, 3]}));
+        // Discard waits: nothing is sent until Yes, and No forgets it
+        let o = act("h", &ses, T, "hunk", r#"{"action":"discard","file":"a.rs","hunk":"abc.1"}"#).unwrap(); assert!(o.cmds.is_empty()); patch::merge(&mut ses, &o.session_patch);
+        let d = diff_json(&ses, T); assert_eq!(d["confirm"]["text"], "Discard this change in a.rs? The file on disk loses it; what is staged stays."); assert_eq!(d["confirm"]["hunk"], "abc.1");
+        let no = act("h", &ses, T, "hunk-no", "").unwrap(); let mut gone = ses.clone(); patch::merge(&mut gone, &no.session_patch); assert!(diff_json(&gone, T)["confirm"].is_null()); assert!(act("h", &gone, T, "hunk-yes", "").is_none());
+        let o = act("h", &ses, T, "hunk-yes", "").unwrap(); patch::merge(&mut ses, &o.session_patch);
+        assert!(o.cmds[0]["text"].as_str().unwrap().contains("\"action\":\"discard\"")); assert!(diff_json(&ses, T)["confirm"].is_null());
+        // the answer brings the page as it is after and says what was done; a refusal says why
+        let cmds = apply_reads(&M, "h", &mut ses, &[json!({"kind": "history.refs", "method": "git.hunk", "id": 7, "ok": true, "result": {"text": "Discarded 1 change in a.rs", "review": {"summary": "No changes since this thread began.", "files": []}, "thread": T}})]);
+        assert_eq!(cmds, vec![json!({"type": "say", "tone": "note", "text": "Discarded 1 change in a.rs"})]); assert_eq!(diff_json(&ses, T)["summary"], "No changes since this thread began.");
+        let cmds = apply_reads(&M, "h", &mut ses, &[json!({"kind": "history.refs", "method": "git.hunk", "id": 8, "ok": false, "error": "That is staged already.", "result": {"thread": T}})]);
+        assert_eq!(cmds[0]["tone"], "error"); assert_eq!(cmds[0]["text"], "That is staged already.");
+    }
+    #[test] fn a_line_comment_and_the_review_go_to_the_hub_and_the_page_is_read_again() {
+        let mut ses = sess(); patch::merge(&mut ses, &json!({"panel": true, "info": {format!("view.kind:{T}"): "diff", format!("diff.scope:{T}"): "staged"}}));
+        let o = act("h", &ses, T, "dc", r#"{"op":"add","file":"a.rs","side":"new","l0":3,"l1":5,"text":"why?","send":true}"#).unwrap();
+        let sent: Value = serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(sent["m"], "review.code"); assert_eq!(sent["p"], json!({"op": "add", "file": "a.rs", "side": "new", "l0": 3, "l1": 5, "text": "why?", "send": true, "thread": T, "scope": "staged", "context": 3}));
+        // one comment of those that wait, sent alone
+        let o = act("h", &ses, T, "dc", r#"{"op":"send","ids":["r7"]}"#).unwrap(); let sent: Value = serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!((sent["p"]["op"].as_str(), &sent["p"]["ids"]), (Some("send"), &json!(["r7"])));
+        assert!(act("h", &ses, T, "dc", r#"{"op":"explode"}"#).is_none()); assert!(act("h", &ses, T, "dc", "not json").is_none());
+        let o = act("h", &ses, T, "dc-send", " please look ").unwrap(); let sent: Value = serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(sent["p"], json!({"thread": T, "op": "send", "note": "please look"}));
+        let cmds = apply_reads(&M, "h", &mut ses, &[json!({"kind": "history.refs", "method": "review.code", "id": 9, "ok": true, "result": {"id": "r1", "sent": ["r1", "r2"], "thread": T}})]);
+        assert_eq!(cmds[0], json!({"type": "say", "tone": "note", "text": "Review sent to the agent: 2 comments"})); assert!(cmds[1]["text"].as_str().unwrap().contains("git.review"));
+        // these work for a thread of another machine too (the requests go there)
+        assert!(act("h", &ses, "L~t9", "diff-mode", "split").is_some());
     }
     #[test] fn revert_asks_first_then_sends_the_thread_back_to_its_start() {
         let mut s1 = sess(); apply_reads(&M, "h", &mut s1, &[json!({"method": "git.diff", "id": 5, "ok": true, "result": {"diff": DIFF, "thread": T}})]);

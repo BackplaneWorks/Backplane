@@ -41,6 +41,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -2039,7 +2040,7 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
         "ask" -> AskCard(tid, e)
         "handoff" -> HandoffCard(tid, e)
         "term" -> if (e.term != null && termsOn()) TermCard(e)
-        else -> {
+        else -> if (e.card == "review") ReviewSentCard(tid, e) else {
             // a hub note longer than two lines (the worktree, uncommitted design files) shows two lines and "…"; a tap opens it whole, a tap again
             // folds it. `long` is null until the folded text was measured; a short note is then drawn as before (links, selection).
             var long by remember(e.id, e.text) { mutableStateOf<Boolean?>(null) }
@@ -2056,6 +2057,25 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
                 }
             }
         }
+    }
+}
+
+/**
+ * The person's code review as the Diff page sent it (data/1 `card: "review"`): what it is and how much of it, then the whole of it as the hub
+ * wrote it: each comment's place, the lines it is on (a block that scrolls sideways, never cut to a line) and what was said.
+ */
+@Composable
+private fun ReviewSentCard(tid: String, e: DEntry) {
+    val (what, count) = reviewCardHead(Tr.t(e.label))
+    val accent = dcs.primary
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(dShapeCard).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
+        .drawBehind { drawRect(accent, size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height)) }.padding(start = 13.dp, end = 10.dp, top = 10.dp, bottom = 10.dp).testTag("thread.review.card"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().testTag("thread.review.card.head"), verticalAlignment = Alignment.CenterVertically) {
+            Text(what, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            if (count.isNotEmpty()) Text(" · $count", Modifier.weight(1f), color = dfaint, fontFamily = BpUi, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) else Spacer(Modifier.weight(1f))
+            DMono(dStamp(e.at), dfaint)
+        }
+        if (e.text.isNotBlank()) MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy")), allowRelativePaths = threadAllowsRelativePaths(tid))
     }
 }
 

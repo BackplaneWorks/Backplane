@@ -109,6 +109,7 @@ class SnapshotCache(private val rootDir: File) {
                 if (o.label.isNotEmpty()) put("label", o.label)
                 if (o.tone.isNotEmpty()) put("tone", o.tone)
                 if (o.folds) put("folds", true)
+                if (o.card.isNotEmpty()) put("card", o.card)
                 if (o.attachments.isNotEmpty()) {
                     put("attachments", JSONArray(o.attachments.map { a ->
                         JSONObject().put("id", a.id).put("name", a.name).put("mime", a.mime).put("bytes", a.bytes)

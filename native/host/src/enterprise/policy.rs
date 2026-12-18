@@ -2382,11 +2382,12 @@ impl PolicyState {
             }
 
             // Git & Code Governance
-            "git.status" | "git.diff" | "history.refs" | "viewer.diff" | "viewer.refs"
+            "git.status" | "git.diff" | "git.review" | "viewer.review" | "history.refs" | "viewer.diff" | "viewer.refs"
             | "viewer.compare" | "clone.start" | "clone.repos" | "clone.retry" => {
                 self.check_capability(Capability::GitRepoRead)
             }
-            "git.revert" => self.check_capability(Capability::ToolsFilesWrite),
+            "git.revert" | "git.hunk" | "viewer.hunk" => self.check_capability(Capability::ToolsFilesWrite),
+            "review.code" => { self.check_capability(Capability::GitRepoRead)?; if matches!(params["op"].as_str(), Some("send")) || params["send"] == true { self.check_capability(Capability::AiLlmUse) } else { Ok(()) } }
             "git.act" | "viewer.git" => match params["action"].as_str().unwrap_or("commit") {
                 "commit_push" | "push" => self.check_capability(Capability::GitPush),
                 "commit_push_pr" | "pr" => {
