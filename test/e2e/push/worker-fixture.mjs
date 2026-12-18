@@ -27,11 +27,11 @@ Bun.serve({
     open(ws) { ws.send(JSON.stringify({t:"hello",proto:"data/1",features:["push","notify"],name:"Bench",seq:1})); },
     message(ws,raw) {
       const {id,m,p} = JSON.parse(raw);
-      console.log(m,p?.pending,p?.thread);
+      console.log(m,p?.pending,p?.thread,p?.ask,p?.answer);
       const pending = [
         {key:"run-1",thread:"firmware",title:"Bootloader recovery",body:"All 38 recovery tests passed.",kind:"done"},
         ...(second ? [{key:"run-2",thread:"sensor",title:"Sensor board",body:"Manufacturing files are ready for review.",kind:"done"}] : []),
-        notice(charger),
+        ...(charger.state === "open" ? [notice(charger)] : []),
         ...(second ? [notice(connector)] : []),
       ];
       const entries = [

@@ -1,4 +1,5 @@
 import ActivityKit
+import AppIntents
 import SwiftUI
 import WidgetKit
 
@@ -40,7 +41,7 @@ private struct Elapsed: View {
             } else {
                 Text(timerInterval: Date(timeIntervalSince1970: Double(start)) ... Date.distantFuture, countsDown: false)
                     .font(.system(size: compact ? 12 : 14, weight: .semibold).monospacedDigit())
-                    .lineLimit(1).multilineTextAlignment(.trailing).frame(width: compact ? 52 : 68)
+                    .lineLimit(1).multilineTextAlignment(.trailing).frame(width: compact ? 44 : 68)
             }
         }
     }
@@ -49,6 +50,7 @@ private struct Elapsed: View {
 private struct Detail: View {
     let status: Status
     let hub: String
+    let stale: Bool
     var body: some View {
         if let first = status.lines.first {
             VStack(alignment: .leading, spacing: 5) {
@@ -58,7 +60,7 @@ private struct Detail: View {
                         Text(text).font(.subheadline).foregroundStyle(.white.opacity(0.9)).lineLimit(2)
                     }
                     HStack(spacing: 6) {
-                        if let quick = status.quick, !quick.isEmpty, let id = status.approvalId {
+                        if !stale, let quick = status.quick, !quick.isEmpty, let id = status.approvalId {
                             Button(intent: IslandDecision(hub, first.thread, id, quick, allow: true)) {
                                 Text(Tr.t("Allow")).frame(maxWidth: .infinity, minHeight: 44)
                                     .background(.orange, in: Capsule()).foregroundStyle(.black)
@@ -77,7 +79,16 @@ private struct Detail: View {
                 } else {
                     Text(Tr.t(first.doing)).font(.subheadline.monospaced()).foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1).truncationMode(.middle)
-
+                    if status.running > 1, status.lines.count > 1,
+                       let link = status.destination(hub, status.lines[1].thread) {
+                        Link(destination: link) {
+                            HStack {
+                                Text(status.lines[1].title).lineLimit(1).truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                if status.running > 2 { Text("+\(status.running - 2) more") }
+                            }.font(.caption.bold()).foregroundStyle(status.tint)
+                        }
+                    }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -91,7 +102,7 @@ struct IslandWidget: Widget {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 7) {
                     Image(systemName: s.symbol).foregroundStyle(s.tint)
-                    Text(Tr.t(ctx.isStale ? "Not updated lately: open Backplane" : s.headline))
+                    Text(Tr.t(ctx.isStale ? "Update overdue" : s.headline))
                         .font(.subheadline.bold()).lineLimit(1)
                     if s.running > 0 {
                         Text(s.countLabel).font(.caption.bold().monospacedDigit())
@@ -100,7 +111,7 @@ struct IslandWidget: Widget {
                     Spacer(minLength: 0)
                     Elapsed(status: s)
                 }
-                Detail(status: s, hub: ctx.attributes.hub)
+                Detail(status: s, hub: ctx.attributes.hub, stale: ctx.isStale)
             }
             .padding(.horizontal, 16).padding(.vertical, 10).foregroundStyle(.white).activityBackgroundTint(Color(white: 0.08))
             .widgetURL(s.destination(ctx.attributes.hub))
@@ -108,12 +119,12 @@ struct IslandWidget: Widget {
             let s = ctx.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(s.countLabel, systemImage: s.symbol)
+                    Label(ctx.isStale ? "Stale" : s.countLabel, systemImage: s.symbol)
                         .foregroundStyle(s.tint).font(.caption.bold()).padding(.leading, 10)
                 }
                 DynamicIslandExpandedRegion(.trailing) { Elapsed(status: s).padding(.trailing, 14) }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Detail(status: s, hub: ctx.attributes.hub).padding(.horizontal, 6)
+                    Detail(status: s, hub: ctx.attributes.hub, stale: ctx.isStale).padding(.horizontal, 6)
                 }
             } compactLeading: {
                 Image(systemName: s.symbol).foregroundStyle(s.tint)
