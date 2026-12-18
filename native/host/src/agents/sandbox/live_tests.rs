@@ -112,11 +112,13 @@ fn try_write(name: &str, path: &str) -> String { format!("if echo data > \"{path
 #[cfg(unix)] #[test] fn an_agent_cannot_change_another_programs_temporary_files() {
     for (name, caps) in machines() { for profile in [Profile::Workspace, Profile::Strict] {
         let w = world("tmp"); let theirs = PathBuf::from(format!("/tmp/sbx-live-theirs-{}-{name}-{}", std::process::id(), profile.id())); std::fs::write(&theirs, "theirs\n").unwrap();
-        let script = format!("echo mine > \"{0}\" 2>/dev/null; rm -f \"{0}\" 2>/dev/null; echo own > \"$TMPDIR/own.txt\" && echo own=ok; echo tmpdir=$TMPDIR\n", theirs.display());
+        let script = format!("echo mine > \"{0}\" 2>/dev/null; rm -f \"{0}\" 2>/dev/null; echo own > \"$TMPDIR/own.txt\" && echo own=ok; t=$(mktemp 2>/dev/null) && echo x > \"$t\" && echo mktemp=ok; echo tmpdir=$TMPDIR\n", theirs.display());
         let (out, err, _) = w.sh(&caps, &pol(profile), &script);
         let kept = std::fs::read_to_string(&theirs); let _ = std::fs::remove_file(&theirs);
         assert_eq!(kept.ok().as_deref(), Some("theirs\n"), "[{name} {profile:?}] another program's temporary file was changed or removed\n{out}\n{err}");
         assert!(out.contains("own=ok"), "[{name} {profile:?}] the agent has temporary space of its own\n{out}\n{err}");
+        // a bare mktemp too: on a Mac it ignores TMPDIR and goes to the user's own temporary folder, which is why that one stays open there
+        assert!(out.contains("mktemp=ok"), "[{name} {profile:?}] mktemp works inside\n{out}\n{err}");
         let dir = out.lines().find_map(|l| l.strip_prefix("tmpdir=")).unwrap_or(""); assert!(!dir.is_empty() && (dir == "/tmp" || dir.contains("backplane-agent-") || dir.starts_with(&*w.hub.to_string_lossy())), "[{name}] {dir}");
         if dir == "/tmp" { assert!(!Path::new("/tmp/own.txt").exists(), "[{name} {profile:?}] the agent's /tmp is not the machine's") }
     } }

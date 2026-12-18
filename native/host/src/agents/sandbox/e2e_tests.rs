@@ -17,7 +17,9 @@ sbx_report() {
   echo "sandbox=${BACKPLANE_SANDBOX:-none}"
   if echo x > "$PWD/made-by-agent" 2>/dev/null; then echo workspace=ok; else echo workspace=refused; fi
   if echo x > "$D/escape" 2>/dev/null; then echo outside=ok; else echo outside=refused; fi
-  if t=$(mktemp 2>/dev/null) && echo x > "$t"; then echo temp=ok; else echo temp=refused; fi
+  # its own temporary folder (TMPDIR). A Mac's mktemp with no name goes to the user's folder whatever TMPDIR says: this fixture's home is in that
+  # folder, so it is not opened here (live_tests checks the bare mktemp, with a home outside it)
+  if t=$(mktemp "${TMPDIR:-/tmp}/sbx.XXXXXX" 2>/dev/null) && echo x > "$t"; then echo temp=ok; else echo temp=refused; fi
   if git init -q "$PWD/repo" 2>/dev/null && git -C "$PWD/repo" -c user.name=Alex -c user.email=person@example.com commit -q --allow-empty -m one 2>/dev/null; then echo git=ok; else echo git=failed; fi
   url=; for a in "$@"; do case "$a" in mcp_servers.backplane.url=*) url=$(echo "$a" | sed 's/^[^"]*"//; s/"$//');; esac; done
   if [ -z "$url" ]; then echo mcp=nourl; elif ! command -v bash > /dev/null 2>&1; then echo mcp=nobash; else

@@ -479,9 +479,12 @@ mod tests {
         let s = spec(&Policy { profile: Profile::Workspace, ..Policy::off() }, &Ctx { cwd: &d, project_root: None, home: &d.join("home"), hub_home: &hub, env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, tmp: Some(&t), program: Path::new("/bin/sh") });
         { let p = Policy { profile: Profile::Workspace, ..Policy::off() }; let cx = Ctx { cwd: &d, project_root: None, home: &d.join("home"), hub_home: &hub, env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, tmp: Some(&t), program: Path::new("/bin/sh") };
           let (rw, kinds) = shown_writable(&s, &p, &cx, false); let at = rw.iter().position(|x| x == &t).expect("the thread's temporary folder is listed"); assert_eq!(kinds[at], "Temporary files");
-          if let Some(u) = user_tmp() { assert_eq!(kinds[rw.iter().position(|x| x == &u).expect("a Mac lists the user's temporary folder")], "Your temporary folder") }
+          // (this test's home is itself in the temporary folder, and a temporary folder that holds the home is never opened: `mac` is empty then)
+          let mac = safe_tmp(user_tmp().into_iter().collect(), &d.join("home"), Some(&hub));
+          for u in &mac { assert_eq!(kinds[rw.iter().position(|x| x == u).expect("a Mac lists the user's temporary folder")], "Your temporary folder") }
+          assert_eq!(s.tmp[1..].to_vec(), mac, "then only this user's own on a Mac");
           assert!(!shown_writable(&s, &p, &cx, true).0.contains(&t), "bwrap's own /tmp is no folder to list"); }
-        assert_eq!(s.tmp[0], t, "its own first"); assert_eq!(s.tmp[1..].to_vec(), user_tmp().into_iter().collect::<Vec<_>>(), "then only this user's own on a Mac"); assert!(!s.tmp.iter().any(|p| SHARED_TMP.iter().any(|x| real(Path::new(x)).is_some_and(|r| &r == p))), "and not the machine's shared one: {:?}", s.tmp);
+        assert_eq!(s.tmp[0], t, "its own first"); assert!(!s.tmp.iter().any(|p| SHARED_TMP.iter().any(|x| real(Path::new(x)).is_some_and(|r| &r == p))), "and not the machine's shared one: {:?}", s.tmp);
         for p in [t, std::env::temp_dir().join(format!("backplane-agent-t-{}-c", std::process::id()))] { let _ = std::fs::remove_dir(p); }
     }
 }
