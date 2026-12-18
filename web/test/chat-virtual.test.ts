@@ -1,5 +1,5 @@
-import { describe, expect, mock, test } from "bun:test";
-import "./md-swarm.test";
+import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { installFakeDom } from "./md-swarm.test";
 import type { EntryItem } from "../src/chat";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
@@ -71,6 +71,7 @@ describe("computeVirtualWindow", () => {
 });
 
 describe("ChatView virtualization, keyed reuse, and lazy images", () => {
+  beforeEach(installFakeDom);
   function mountChat(onLoadImage?: (entryId: string, path: string) => Promise<null>) {
     // Ensure global CSS.escape & window exist in Bun fake DOM
     if (typeof (globalThis as any).CSS === "undefined") {

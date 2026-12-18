@@ -83,6 +83,13 @@ with open(os.path.join(HOME, 'events.jsonl'), 'w') as f:
     BACKPLANE_NO_UPDATE: '1',
     BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9',
   };
+  if (process.env.EDITOR_SHOTS === '1') {
+    hubEnv.BACKPLANE_GPUI_LOCAL = path.join(temp, '.config', 'backplane-gpui', 'local-settings.json');
+    const stub = path.join(temp, 'editors');
+    await fs.mkdir(stub);
+    await fs.writeFile(path.join(stub, 'zed'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$HOME/arguments"\n', {mode:0o700});
+    hubEnv.PATH = stub + ':' + hubEnv.PATH;
+  }
   delete hubEnv.DISPLAY;
   delete hubEnv.WAYLAND_DISPLAY;
 
@@ -187,7 +194,7 @@ with open(os.path.join(HOME, 'events.jsonl'), 'w') as f:
     const bEnv = { ...process.env };
     delete bEnv.DISPLAY;
     delete bEnv.WAYLAND_DISPLAY;
-    browser = await chromium.launch({ channel: 'chrome', headless: true, env: bEnv });
+    browser = await chromium.launch({ ...(process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: 'chrome' }), headless: true, env: bEnv });
     const context = await browser.newContext();
     const page = await context.newPage();
     const pageErrors = [];
@@ -199,6 +206,20 @@ with open(os.path.join(HOME, 'events.jsonl'), 'w') as f:
     await page.waitForSelector('.bp-side-section', { timeout: 15000 });
     await Bun.sleep(600);
 
+    if (process.env.EDITOR_SHOTS === '1') {
+      try {
+        const { captureEditor } = await import('./editor-shots.mjs');
+        await captureEditor(page, outDir, async () => {
+          await fs.writeFile(hubEnv.BACKPLANE_GPUI_LOCAL, JSON.stringify({editor:"zed"}));
+        });
+        assert.match(await fs.readFile(path.join(temp, 'arguments'), 'utf8'), /capture\.rs:2:1\n$/);
+        assert.deepEqual(pageErrors, []);
+      } finally {
+        ctrl.close();
+        await page.screenshot({ path: path.join(outDir, 'last.png') });
+      }
+      return;
+    }
     const setTheme = async (t) => {
       await page.evaluate(th => {
         document.documentElement.classList.toggle('light', th === 'light');

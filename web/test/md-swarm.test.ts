@@ -170,7 +170,7 @@ class FakeEl extends FakeNode {
   }
 }
 
-function installFakeDom() {
+export function installFakeDom() {
   (globalThis as Record<string, unknown>).window = { location: { origin: "https://hub.example.test" }, setTimeout, clearTimeout, setInterval, clearInterval, getSelection: () => null };
   (globalThis as Record<string, unknown>).NodeFilter = { SHOW_TEXT: 4 };
   (globalThis as Record<string, unknown>).document = {

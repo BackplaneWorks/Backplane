@@ -44,6 +44,7 @@ struct DImageFull: View {
     let image: UIImage
     var data: Data? = nil
     var animated: AnimatedImage? = nil
+    var reserveControls = false
     let close: () -> Void
     @State private var note = ""
     @State private var zoom: CGFloat = 1
@@ -58,6 +59,9 @@ struct DImageFull: View {
                 .onTapGesture(count: 2) { zoom = zoom > 1 ? 1 : 2.5 }
                 .dImageMenu(image, data: data)
                 .accessibilityIdentifier("image.full")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+                .padding(.vertical, reserveControls ? 60 : 0)
         }
         .task(id: data) {
             if animated == nil, let d = data, AnimatedImage.isGIF(d) {

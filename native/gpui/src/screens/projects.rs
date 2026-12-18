@@ -992,8 +992,14 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
           /* i18n-ok: ctl labels and ui: ids are what drivers press */ ctl.push(CtlEntry { id: "page-new-thread".into(), label: "New thread".into(), ctl: Ctl::Node("new-thread".into(), pid.to_string()) });
           bar = bar.child(crate::ui::with_rect(action_button(cx, light, "page-new-thread", "plus", crate::i18n::trs("New thread"), true), || "page-new-thread".to_string())
             .on_click(cx.listener(move |this, _, _, cx| { this.arm_new(); let _ = this.tx.try_send(Command::Action("new-thread".into(), pid2.clone())); cx.notify(); }))); }
+        { let project = format!("project-home-{}",pid.rsplit('|').next().unwrap_or(pid));
+          bar = bar.child(action_button(cx, light, "page-editor", "external-link", crate::i18n::trs("Open in Editor"), false)
+            .on_click(cx.listener(move |this, _, _, _| {
+                let params = serde_json::json!({"thread":project,"path":"","how":"editor"});
+                let _ = this.tx.try_send(Command::Rpc("files.reveal".into(), super::settings::Secret(params), "files-editor"));
+            }))); }
         { let r = root.clone();
-          bar = bar.child(action_button(cx, light, "page-open-folder", "external-link", crate::i18n::trs("Open folder"), false).on_click(cx.listener(move |this, _, _, _| this.file_open(&r, false)))); }
+          bar = bar.child(action_button(cx, light, "page-open-folder", "folder", crate::i18n::trs("Open folder"), false).on_click(cx.listener(move |this, _, _, _| this.file_open(&r, false)))); }
         // (the viewers are the rail's, beside the page: Board, Schematic, 3D, Mech and Files open there, on this project; only what makes something new is here)
         if loaded { if let Some(top) = top.clone() {
             // (a new part is offered where there is a design to make it for: a code repository's page has no such button)

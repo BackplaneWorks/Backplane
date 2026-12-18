@@ -1,3 +1,4 @@
+import { editorButton } from "./editor";
 // Safe, zero-dependency Markdown -> DOM renderer (never assigns untrusted innerHTML).
 // Supports fenced code blocks (with copy button), headings (h1-h6), hr, tables,
 // nested & task lists, blockquotes, inline code, bold, italic, strikethrough,
@@ -18,6 +19,7 @@ export interface MarkdownFileLink {
 export interface RenderMarkdownOptions {
   /** Files preview only. Chat may draw only hub shares and blobs. */
   document?: { thread: string; path: string };
+  onEditor?: (path: string) => void;
   onOpenLink?: (href: string, project?: string) => void;
   files?: MarkdownFileLink[];
   /** Whether bare relative paths (e.g. `mech/case_top.stl`) are auto-linkified. False in bot / unbound conversations. */
@@ -331,6 +333,7 @@ function appendPlainWithPaths(parent: HTMLElement, text: string, opts?: RenderMa
     }
     const btn = makeInlineCopyButton(wrap, path);
     wrap.append(span, btn);
+    if (opts?.onEditor) wrap.append(editorButton(() => opts.onEditor?.(resolvedInput), true));
     parent.appendChild(wrap);
     if (path.length < raw.length) {
       parent.appendChild(document.createTextNode(raw.slice(path.length)));
@@ -700,6 +703,7 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
               });
               appendInline(a, m.label || target, opts, true);
               parent.appendChild(a);
+              if (opts?.onEditor) parent.appendChild(editorButton(() => opts.onEditor?.(target), true));
             }
           } else if (html) {
             appendInline(parent, m.label, opts, true);

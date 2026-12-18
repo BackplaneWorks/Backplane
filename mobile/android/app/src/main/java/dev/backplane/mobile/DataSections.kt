@@ -728,7 +728,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                         }
                         if (r.kind != "wait" && sectionId != "running" && r.wake.isEmpty() && r.detail.isNotEmpty()) {
                             Text(
-                                streamed(r.detail),
+                                streamed(remember(r.detail) { r.detail.replace(Regex("""\[([^\]\n]+)]\(file://[^)\n]*\)?"""), "$1") }),
                                 color = if (r.word == "needs" || r.word == "failed") dcs.onSurface else dcs.onSurfaceVariant,
                                 fontFamily = BpUi,
                                 fontSize = 13.sp,
@@ -1358,6 +1358,7 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (!pr.gone) EditorMenu("project-home-" + pr.id, "")
                 railStrip.forEachIndexed { idx, item ->
                     if (idx > 0 && item.group.isNotEmpty() && railStrip[idx - 1].group.isNotEmpty() && item.group != railStrip[idx - 1].group) {
                         Box(Modifier.width(1.dp).height(18.dp).background(dcs.outlineVariant))

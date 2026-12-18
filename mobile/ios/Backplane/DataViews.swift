@@ -137,7 +137,7 @@ struct DataRoot: View {
         .onChange(of: client.pendingThread, initial: true) { _, id in if let id { path.append(id); client.pendingThread = nil } }
         .onChange(of: client.linkTarget) { _, t in if let t { follow(t); client.linkTarget = nil } }
         .overlay(alignment: .bottom) { if !client.streamer { DDownloadStrip() } }
-        .overlay(alignment: .bottom) { if !client.streamer { DLinkNote(client: client) } }
+        .safeAreaInset(edge: .top, spacing: 0) { if !client.streamer { DLinkNote(client: client) } }
         .onOpenURL { route($0) }
         // the telemetry notice's Settings link: Settings over what is open
         .onChange(of: client.openSettings) { _, v in if v { path.append(DPage(name: "settings")); client.openSettings = false } }
@@ -2390,7 +2390,7 @@ struct DataThreadView: View {
                 if let r = client.replying[id] { replyStrip(r) }
                 UIKitField(text: text, placeholder: Tr.t("Message"), editable: true,
                            onChange: { text = $0; client.setDraft(id, $0) },
-                           onSend: { send() }, onPasteImages: { imgs in add(imgs.compactMap { $0.jpegData(compressionQuality: 0.95) }) },
+                           onSend: { send() }, onPasteImages: { imgs in add(imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) }) },
                            font: UIFont.preferredFont(forTextStyle: .body), caret: caret, refs: client.has("skillrefs") ? refKnown : [:], dismissHints: {
                                guard !hintsDismissed, let selection = mentionSelection, MentionToken.at(text, selection) != nil else { return false }
                                hintsDismissed = true
@@ -2964,6 +2964,9 @@ struct DataToolRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             if !name.isEmpty { Text(name).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text) }
             Text(what).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(whole ? nil : 3).textSelection(.enabled)
+            if !subThread.isEmpty, ["read","edit","write","read_file","write_file"].contains(name.lowercased()), !what.isEmpty, !what.contains("\n") {
+                EditorMenu(client: DataClient.shared, thread: subThread, path: what, link: true)
+            }
             Spacer(minLength: 0)
         }.padding(.vertical, 3).contentShape(Rectangle()).onTapGesture { whole.toggle() }
         }
@@ -4462,36 +4465,73 @@ struct DataFileChip: View {
 
 /// The pictures waiting to go with a message (a thread's composer, New thread): a thumbnail each with its × to drop it.
 struct DataPendingPics: View {
+    @State private var preview: Int?
     @Binding var pending: [Data]
     var body: some View {
         if !pending.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(Array(pending.enumerated()), id: \.offset) { i, d in
-                        ZStack(alignment: .topTrailing) {
-                            if let u = UIImage(data: d) {
-                                Image(uiImage: u).resizable().scaledToFill()
-                                    .frame(width: 64, height: 64)
-                                    .clipShape(RoundedRectangle(cornerRadius: DRadius.control))
-                                    .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+            GeometryReader { bounds in
+                let cap: CGFloat = pending.count == 3 ? max(96, min(158, (bounds.size.width - 39) / 3)) : 158
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(pending.enumerated()), id: \.offset) { i, d in
+                            ZStack(alignment: .topTrailing) {
+                                if let u = UIImage(data: d) {
+                                    Image(uiImage: u).resizable().scaledToFill()
+                                        .frame(width: min(cap, max(96, 76 * u.size.width / max(1, u.size.height))), height: 76)
+                                        .clipShape(RoundedRectangle(cornerRadius: DRadius.control))
+                                        .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { preview = i }
+                                        .accessibilityLabel(Tr.k("editor.preview"))
+                                        .accessibilityIdentifier("data.pending.image.\(i)")
+                                        .overlay(alignment: .topLeading) {
+                                            Text(verbatim: String(i + 1)).dmono(11).foregroundStyle(.black)
+                                                .frame(width: 19, height: 19).background(BackplaneDesign.accent, in: Circle())
+                                                .padding(5).allowsHitTesting(false)
+                                        }
+                                }
+                                Button { pending.remove(at: i) } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 22, height: 22)
+                                        .background(Color.black.opacity(0.68), in: Circle())
+                                        .frame(width: 44, height: 44, alignment: .topTrailing)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .offset(x: 6, y: -6)
+                                .accessibilityLabel(Tr.t("Remove picture"))
                             }
-                            Button { pending.remove(at: i) } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .frame(width: 22, height: 22)
-                                    .background(Color.black.opacity(0.68), in: Circle())
-                                    .frame(width: 44, height: 44, alignment: .topTrailing)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .offset(x: 6, y: -6)
-                            .accessibilityLabel(Tr.t("Remove picture"))
+                            .padding(.top, 6).padding(.trailing, 6)
                         }
-                        .padding(.top, 6).padding(.trailing, 6)
                     }
+                }.accessibilityIdentifier("data.pending.images")
+            }.frame(height: 84)
+            .fullScreenCover(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
+                if let i = preview, pending.indices.contains(i), let u = UIImage(data: pending[i]) {
+                    DImageFull(image: u, data: pending[i], reserveControls: true) { preview = nil }
+                        .id(i)
+                        .overlay(alignment: .topLeading) { galleryControls(i, u) }
                 }
-            }.accessibilityIdentifier("data.pending.images")
+            }
         }
+    }
+
+    private func galleryControls(_ index: Int, _ image: UIImage) -> some View {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(pending[index].count), countStyle: .file)
+        let dims = "\(Int(image.size.width * image.scale))×\(Int(image.size.height * image.scale))"
+        return HStack(spacing: 0) {
+            if pending.count > 1 {
+                Button { preview = (index + pending.count - 1) % pending.count } label: {
+                    Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                }.accessibilityIdentifier("data.pending.previous")
+                Text(verbatim: "\(index + 1) / \(pending.count)").dmono(12)
+                Button { preview = (index + 1) % pending.count } label: {
+                    Image(systemName: "chevron.right").frame(width: 44, height: 44)
+                }.accessibilityIdentifier("data.pending.next")
+            }
+            Text(verbatim: dims + " · " + size).dmono(12).lineLimit(1).minimumScaleFactor(0.75)
+        }.foregroundStyle(.white).frame(height: 60).padding(.leading, 8).padding(.trailing, 60)
     }
 }

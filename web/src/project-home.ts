@@ -1,3 +1,4 @@
+import { editorButton } from "./editor";
 // Project Home: the page a project's name opens (the desktop's project page, native/gpui/src/screens/projects.rs): the project and
 // its folder, New thread, its threads, the goal and notes, the mechanical parts, what there is to order (with the last estimate's
 // lead time and warnings) and its boards. Everything shown is the hub's (`project.home`, `threads.list`); nothing is priced or bought here.
@@ -16,6 +17,7 @@ export interface HomeThreadRow {
 }
 
 export interface ProjectHomeCallbacks {
+  onEditor?: (project: string) => void;
   onNewThread: (projectId: string) => void;
   onOpenThread: (threadId: string) => void;
   /** A board or model row: opens its viewer pane right alongside Project Home. */
@@ -103,7 +105,9 @@ export class ProjectHomeView {
     this.newBtn.addEventListener("click", () => {
       if (this.projectId) this.cb.onNewThread(this.projectId);
     });
-    titleRow.append(this.titleEl, this.newBtn);
+    titleRow.append(this.titleEl);
+    if (this.cb.onEditor) titleRow.append(editorButton(() => this.cb.onEditor?.(this.projectId)));
+    titleRow.append(this.newBtn);
     head.append(titleRow);
 
     this.threadsEl = el("div", "bp-home-threads");

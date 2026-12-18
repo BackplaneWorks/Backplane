@@ -1411,9 +1411,14 @@ object DataClient {
     }
     /** Pictures as `message.send` and `thread.create` take them: name, mime and the bytes in base64. */
     private fun attachmentsJson(images: List<ByteArray>) = JSONArray(images.mapIndexed { i, b ->
-        val ext = GifFormat.extOf(b)
-        val name = if (ext == "gif") "image-${i + 1}.gif" else "photo-${i + 1}.jpg"
-        JSONObject().put("name", name).put("mime", GifFormat.mimeOf(b)).put("data", android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)) })
+        val ext = when {
+            b.size >= 8 && b[0] == 0x89.toByte() && String(b, 1, 3, Charsets.US_ASCII) == "PNG" -> "png"
+            b.size >= 12 && String(b, 8, 4, Charsets.US_ASCII) == "WEBP" -> "webp"
+            else -> GifFormat.extOf(b)
+        }
+        val name = if (ext == "gif") "image-${i + 1}.gif" else "photo-${i + 1}.$ext"
+        val mime = if (ext == "jpg") "image/jpeg" else "image/$ext"
+        JSONObject().put("name", name).put("mime", mime).put("data", android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)) })
     private suspend fun deliver(tid: String, text: String, cid: String, images: List<ByteArray>, voice: JSONObject? = null, reply: Map<String, String>? = null) {
         try {
             val p = JSONObject().put("thread", tid).put("text", text).put("clientId", cid)
@@ -2172,6 +2177,12 @@ object DataClient {
     }
     /** The Files editor (the hub's files/explore.rs over data/1): a text file with its SHA-256, and the save guarded by it. */
     data class Loaded(val text: String, val sha: String, val binary: Boolean, val truncated: Boolean)
+    suspend fun openEditor(tid: String, path: String, line: Int, col: Int, link: Boolean = false): String {
+        val reply = call("files.reveal", JSONObject().put("thread", tid).put("path", path).put("how", if (link) "editor-link" else "editor").put("line", line.coerceAtLeast(1)).put("col", col.coerceAtLeast(1)))
+        val location = reply.optString("location").ifEmpty { path.substringAfterLast('/') }
+        val editor = reply.optString("editor").takeUnless { it.isBlank() || it == "null" }
+        return "✓ " + listOfNotNull(location.takeIf { it.isNotBlank() }, editor ?: Msg.editor_desktop).joinToString(" · ")
+    }
     suspend fun fileLoad(tid: String, path: String): Loaded? = runCatching {
         val r = call("files.load", JSONObject().put("thread", tid).put("path", path))
         Loaded(r.optString("text"), r.optString("sha"), r.optBoolean("binary"), r.optBoolean("truncated"))
@@ -2258,16 +2269,29 @@ object DataClient {
         pictures.put(key, b)
         return ReplyPicture(b)
     }
-    // a picture chosen: GIFs under 8 MB stay raw to preserve animation; others are capped at 2048 px JPEG at 80
+    // Keep originals for zoom and upload when both the encoded and decoded sizes fit.
     fun prepared(ctx: Context, uri: android.net.Uri): ByteArray? = runCatching {
-        val bytes = ctx.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-        if (GifFormat.isGif(bytes) && bytes.size <= GifFormat.MAX_UPLOAD_BYTES) return@runCatching bytes
+        val bytes = ctx.contentResolver.openInputStream(uri)!!.use { input ->
+            val output = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(65536)
+            while (true) {
+                val length = input.read(buffer)
+                if (length < 0) break
+                if (output.size() + length > 32 * 1024 * 1024) return@runCatching null
+                output.write(buffer, 0, length)
+            }
+            output.toByteArray()
+        }
         val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        val pixels = o.outWidth.toLong() * o.outHeight
+        if (o.outWidth <= 0 || o.outHeight <= 0 || pixels > 48_000_000) return@runCatching null
+        if (bytes.size <= GifFormat.MAX_UPLOAD_BYTES && pixels <= 16_000_000 &&
+            o.outMimeType in listOf("image/png", "image/jpeg", "image/webp", "image/gif")) return@runCatching bytes
         var sample = 1; while (maxOf(o.outWidth, o.outHeight) / sample > 4096) sample *= 2
         var bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })!!
         val longest = maxOf(bmp.width, bmp.height)
-        if (longest > 2048) { val f = 2048f / longest; bmp = android.graphics.Bitmap.createScaledBitmap(bmp, (bmp.width * f).toInt(), (bmp.height * f).toInt(), true) }
+        if (longest > 2048) { val f = 2048f / longest; bmp = android.graphics.Bitmap.createScaledBitmap(bmp, (bmp.width * f).toInt().coerceAtLeast(1), (bmp.height * f).toInt().coerceAtLeast(1), true) }
         java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }.toByteArray()
     }.getOrNull()
 

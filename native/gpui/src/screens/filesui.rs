@@ -113,6 +113,8 @@ pub struct FilesUi {
     pub menu: Option<(usize, Point<Pixels>)>,
     pub mode: Mode,
     pub status: String,
+    pub editor_notice: Option<(bool, String)>,
+    editor_notice_id: u64,
     pub scroll: ScrollHandle,
     /// The folder last drawn: a new one clears the selection and the filter.
     pub dir: String,
@@ -284,6 +286,7 @@ pub fn menu_items_on(r: &FileRow, far: bool) -> Vec<(&'static str, &'static str,
     /* i18n-ok: drawn through trs */ else if dir { v.push(("open", "Open", "Enter", true)) }
     /* i18n-ok: drawn through trs */ else if !r.action.is_empty() { v.push(("open", "Open", "Enter", true)) }
     if !v.is_empty() { v.push(("sep", "", "", false)) }
+    /* i18n-ok: drawn through trs */ if !dir { v.push(("editor", "Open in Editor", "", !far)); }
     /* i18n-ok: drawn through trs */ v.push(("reveal", reveal_label(), "", !far));
     /* i18n-ok: drawn through trs */ if !dir { v.push(("open-default", "Open with Default App", "", !far)); }
     /* i18n-ok: drawn through trs */ if !r.down().is_empty() { v.push(("download", if dir { "Download as Zip" } else { "Download" }, "", true)) }
@@ -339,6 +342,25 @@ fn ask_found(this: &mut Backplane) {
 /// The folder a project path is in ("" at the top).
 fn fm_parent(rel: &str) -> &str { rel.rsplit_once('/').map_or("", |(p, _)| p) }
 fn thread_id_of(data: &Value) -> String { let t = data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
+pub fn editor_button(cx: &mut Context<Backplane>, light: bool, path: String, line: u32, col: u32, compact: bool) -> AnyElement {
+    editor_action(cx,light,path,line,col,compact,"editor")
+}
+pub fn editor_link_button(cx: &mut Context<Backplane>, light: bool, path: String) -> AnyElement {
+    editor_action(cx,light,path,1,1,false,"editor-link")
+}
+fn editor_action(cx: &mut Context<Backplane>, light: bool, path: String, line: u32, col: u32, compact: bool, how: &'static str) -> AnyElement {
+    let mut label = trs("Open in Editor");
+    if how == "editor" && !compact { label.push_str(&format!("  :{line}:{col}")); }
+    div().id(SharedString::from(format!("editor:{path}:{line}:{col}"))).flex_none().px_2().cursor_pointer()
+        .when(!compact, |s| s.border_1().border_color(theme::color(light,"line")).bg(theme::color(light,"raise")))
+        .text_color(theme::color(light,"accent")).hover(|s|s.text_color(theme::color(light,"text")))
+        .tooltip(crate::keys::tip_raw(&label,"",light)).child(if compact {"↗".to_string()} else {format!("{label} ↗")}) // i18n-ok: localized label with launch icon
+        .on_click(cx.listener(move |app,_,_,cx| {
+            cx.stop_propagation();
+            let p=json!({"thread":thread_id(app),"path":path,"how":how,"line":line.max(1),"col":col.max(1)});
+            let _=app.tx.try_send(Command::Rpc("files.reveal".into(), Secret(p), "files-editor"));
+        })).into_any_element()
+}
 fn thread_id(this: &Backplane) -> String { let t = this.data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
 fn rows_now(this: &Backplane, cx: &App) -> (Vec<FileRow>, Vec<u16>, String) {
     let f = super::tile_pages::focused_files(&this.data["thread"]); let u = &this.screens.files;
@@ -590,6 +612,31 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
             this.screens.files.git = if ok { v["badges"].as_object().map(|m| m.iter().filter_map(|(k, b)| Some((k.clone(), b.as_str()?.to_string()))).collect()).unwrap_or_default() } else { HashMap::new() };
             cx.notify();
         }
+        "files-editor" => {
+            let files = &mut this.screens.files;
+            let message = if ok {
+                let result: Value = serde_json::from_str(why).unwrap_or_default();
+                let mut parts = vec![trs("Opened on host desktop")];
+                for key in ["location", "editor"] {
+                    if let Some(v) = result[key].as_str().filter(|v| !v.is_empty()) { parts.push(v.to_owned()); }
+                }
+                parts.join(" · ")
+            }
+                else if why.is_empty() { trs("Could not start editor") } else { trs(why) };
+            files.editor_notice = Some((ok, message));
+            files.editor_notice_id += 1;
+            let id = files.editor_notice_id;
+            cx.spawn(async move |this, cx| {
+                gpui::Timer::after(std::time::Duration::from_secs(if ok { 3 } else { 6 })).await;
+                let _ = this.update(cx, |app, cx| {
+                    if app.screens.files.editor_notice_id == id {
+                        app.screens.files.editor_notice = None;
+                        cx.notify();
+                    }
+                });
+            }).detach();
+            cx.notify();
+        }
         "files-open" => { if !ok { say(this, trs(why), cx) } }
         "files-reveal" => { if ok { say(this, trs("Shown in the file manager"), cx) } else { say(this, trs(why), cx) } }
         "files-op" => {
@@ -640,7 +687,7 @@ pub fn escape(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backpl
 
 /// A press the page can make; every one is also a script step (script.rs).
 #[derive(Clone, Debug)]
-pub enum Do { Open(usize), Up, Back, Download(usize), DownloadDir, Rename(usize), NewFolder, Delete(usize), ConfirmDelete, Copy(usize), Reveal(usize, bool), Duplicate(usize), Upload(Vec<PathBuf>), PickUpload, Cancel, Select(usize), Key(String), Toggle(usize), CopyAbs(usize), NewFile }
+pub enum Do { Open(usize), Up, Back, Download(usize), DownloadDir, Rename(usize), NewFolder, Delete(usize), ConfirmDelete, Copy(usize), Editor(usize), Reveal(usize, bool), Duplicate(usize), Upload(Vec<PathBuf>), PickUpload, Cancel, Select(usize), Key(String), Toggle(usize), CopyAbs(usize), NewFile }
 
 pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Context<Backplane>) {
     let (rows, depth, dir) = rows_now(this, cx);
@@ -682,6 +729,10 @@ pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Co
         Do::Delete(i) => if let Some(r) = row(i) { this.screens.files.mode = Mode::Delete(r.value.clone()) },
         // to the platform's Trash (the hub's `trash` op, files/explore.rs): recoverable, never a delete
         Do::ConfirmDelete => { if let Mode::Delete(p) = this.screens.files.mode.clone() { op(this, json!({"op":"trash","path":p})); } this.screens.files.mode = Mode::Browse; }
+        Do::Editor(i) => if let Some(r) = row(i) {
+            let params = json!({"path": r.value, "how":"editor", "thread":thread_id(this), "line":1, "col":1});
+            let _ = this.tx.try_send(Command::Rpc("files.reveal".into(), Secret(params), "files-editor"));
+        },
         Do::Reveal(i, open) => if let Some(r) = row(i) { let mut p = json!({"path": r.value, "how": if open { "open" } else { "reveal" }}); p["thread"] = json!(thread_id(this)); let _ = this.tx.try_send(Command::Rpc("files.reveal".into(), Secret(p), if open { "files-open" } else { "files-reveal" })); },
         Do::Duplicate(i) => if let Some(r) = row(i) { op(this, json!({"op":"duplicate","path":r.value})) },
         Do::CopyAbs(i) => if let Some(r) = row(i) {
@@ -873,7 +924,7 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
             .when(on && !ui.remote, |d| {
                 let rel = r.value.clone();
                 let root = ui.drag_root.clone();
-                d.child(div().id(("fm-quick-reveal",n)).px_2().flex().items_center().cursor_pointer()
+                d.child(editor_button(cx,light,rel.clone(),1,1,true)).child(div().id(("fm-quick-reveal",n)).px_2().flex().items_center().cursor_pointer()
                     .tooltip(crate::keys::tip(&trs(reveal_label()),"",light)).hover(|s|s.text_color(c("accent")))
                     .child(crate::art::icon("folder",15.,c("accent")))
                     .on_click(cx.listener(move |app,_,_,cx| {
@@ -926,7 +977,7 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
                         .child(div().flex_1().child(trs(label))).child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(hint));
                     if !on { return item.into_any_element() }
                     item.cursor_pointer().hover(|s| s.bg(c("raise")))
-                        .on_click(cx.listener(move |this, _, w, cx| { let d = match id { "open" => Do::Open(i), "download" => Do::Download(i), "rename" => Do::Rename(i), "copy" => Do::Copy(i), "copy-abs" => Do::CopyAbs(i), "reveal" => Do::Reveal(i, false), "open-default" => Do::Reveal(i, true), "duplicate" => Do::Duplicate(i), "new-file" => Do::NewFile, "new-folder" => Do::NewFolder, _ => Do::Delete(i) }; act(this, d, Some(w), cx) })).into_any_element()
+                        .on_click(cx.listener(move |this, _, w, cx| { let d = match id { "open" => Do::Open(i), "download" => Do::Download(i), "rename" => Do::Rename(i), "copy" => Do::Copy(i), "copy-abs" => Do::CopyAbs(i), "editor" => Do::Editor(i), "reveal" => Do::Reveal(i, false), "open-default" => Do::Reveal(i, true), "duplicate" => Do::Duplicate(i), "new-file" => Do::NewFile, "new-folder" => Do::NewFolder, _ => Do::Delete(i) }; act(this, d, Some(w), cx) })).into_any_element()
                 }));
             col = col.child(deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2));
         }
@@ -1240,7 +1291,7 @@ mod tests {
         assert!(far.iter().any(|x| x.0 == "reveal" && !x.3) && far.iter().any(|x| x.0 == "open-default" && !x.3) && !far.iter().any(|x| x.0 == "copy-abs"));
         assert_eq!(far.iter().filter(|x| x.0 == "sep").count(), 4, "four groups separated");
         let mut r = row("f", "text"); r.action.clear(); r.down.clear(); let m: Vec<_> = menu_items(&r).into_iter().map(|x| x.0).collect();
-        assert_eq!(m, ["reveal", "open-default", "copy-abs", "copy", "new-file", "new-folder", "rename", "duplicate", "delete"]);
+        assert_eq!(m, ["editor", "reveal", "open-default", "copy-abs", "copy", "new-file", "new-folder", "rename", "duplicate", "delete"]);
         assert_eq!(menu_items(&r).last().unwrap().1, "Move to Trash");
         assert_eq!(menu_items(&row("d", "folder"))[2].1, "Download as Zip");
         assert_eq!(menu_items(&row("case.step", "mech"))[0], ("open", "Open in SolidCraft"));

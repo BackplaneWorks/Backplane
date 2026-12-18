@@ -18,13 +18,13 @@ pub(crate) struct RailRow<'a> {
     pub under: &'a str,
 }
 
-/// The address of the link under the pointer, at the bottom left of a list of messages (the thread, a room, a swarm): on one line, as wide as it
+/// The address of the link under the pointer, at the top left of a list of messages (the thread, a room, a swarm): on one line, as wide as it
 /// needs up to the list's width `w` (as last laid out; 0 when unknown), then shortened in its middle so both its site and its end show. It spans
 /// the list's width itself (left and right set): an absolute box with only a left edge took the width of the list's left gutter and cut the address there.
 pub fn link_address(light: bool, text: &str, w: Pixels) -> Div {
     let c = |n: &str| theme::color(light, n);
     let shown = if w > px(0.) { crate::screens::mgmt_bom::mid_ellipsis(text, link_chars(f32::from(w))) } else { text.to_string() };
-    div().absolute().left_0().right_0().bottom_0().flex().child(div().max_w_full().px_2().py_px().bg(c("raise")).border_t_1().border_r_1().border_color(c("line"))
+    div().absolute().left_0().right_0().top_0().flex().child(div().max_w_full().px_2().py_1().bg(c("raise")).border_b_1().border_r_1().border_color(c("line"))
         .text_size(crate::scale::tpx(11.)).text_color(c("dim")).overflow_hidden().whitespace_nowrap().text_ellipsis().child(shown))
 }
 /// How many characters of an address fit in a list `w` px wide: its padding off, at about 0.62 em a character of the 11 px text at the size in force.
@@ -926,9 +926,13 @@ impl Backplane {
                         div().flex_1().min_w_0().when(!whole, |d| d.overflow_hidden().whitespace_nowrap().text_ellipsis()).when(tone.contains("error") && !tone.contains("restart"), |d| d.text_color(c("bad"))).child(line)
                     }
                 };
+                let file_call = matches!(string(e,"label").to_ascii_lowercase().as_str(), "read"|"edit"|"write"|"read_file"|"write_file"|"update_file");
+                let file = text.trim();
+                let show_editor = file_call && !file.is_empty() && !file.contains(['\n','\r']) && (file.contains('/') || file.contains('.'));
                 // a long or many-line row drawn on one line: all of it under the pointer
                 let tip = (!whole && e["blocks"].as_array().map_or(!e["blocks"].is_string(), Vec::is_empty) && act_cut(text)).then(|| text.chars().take(2000).collect::<String>());
                 div().id(SharedString::from(format!("e-{id}"))).w_full().flex().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(activity_label().text_color(c("faint")).child(crate::i18n::trs(&string(e, "label")))).child(body)
+                    .when(show_editor, |d|d.child(crate::screens::filesui::editor_link_button(cx,light,file.into())))
                     .when_some(tip, |d, t| d.tooltip(crate::keys::tip_raw(&t, "", light))).into_any_element()
             }
             // a call whose summary is only its name (WebSearch, TaskUpdate...): its name alone, so an open fold shows as many rows as it counts
@@ -1361,19 +1365,19 @@ impl Backplane {
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| { this.scroll_note(e); if this.screens.reg.borrow().tip.is_some() { this.screens.reg.borrow_mut().tip = None; cx.notify(); } }))
             .on_mouse_move(cx.listener(|this, e, _, cx| this.timeline_move(e, cx))).on_mouse_up(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_up(e, w, cx))).on_mouse_up_out(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_up(e, w, cx)))
             .children(if has_thread && self.selected.rsplit('|').next() == Some(self.screens.find.thread.as_str()) { crate::screens::find::bar(cx, light, &self.screens.find) } else { None })
-            .when(!self.screens.reg.borrow().hover.is_empty(), |d| { let t = self.screens.reg.borrow().hover.clone(); d.child(link_address(light, &t, self.timeline.viewport_bounds().size.width)) })
             .children(self.screens.reg.borrow().tip.clone().map(|(at, t)| skill_tip(light, at, &t)))
             .on_hover(cx.listener(|this, on: &bool, _, cx| { if !*on && this.screens.reg.borrow().tip.is_some() { this.screens.reg.borrow_mut().tip = None; cx.notify(); } }))
             .when(no_rows, |d| {
                 let loading = has_thread && thread["loading"] == true;
                 let is_bot = has_thread && (thread["isBot"] == true || !string(thread, "bot").is_empty());
                 let has_projects = has_workspace_projects(&self.data);
-                d.child(crate::screens::onboard::empty_timeline(cx, light, has_thread, loading, is_bot, has_projects))
+                d.child(crate::screens::onboard::empty_timeline(cx, light, has_thread, loading, is_bot, has_projects, thread["attaching"].as_array().is_some_and(|items| !items.is_empty())))
             })
             .when(!no_rows, |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col()
                 .child(list(self.timeline.clone(), cx.processor(|this, ix, _, cx| this.timeline_row(ix, cx))).flex_1().min_h_0())
                 .child(crate::screens::scrollbar::bar("timeline", crate::screens::scrollbar::Src::List(self.timeline.clone()), light))))
             .children(thread["live"].as_array().into_iter().flatten().map(|live| div().w_full().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().child(trs(&string(live, "text"))))))
+            .when(!self.screens.reg.borrow().hover.is_empty(), |d| { let t = self.screens.reg.borrow().hover.clone(); d.child(link_address(light, &t, self.timeline.viewport_bounds().size.width)) })
             // after the list has drawn its rows: put them in reading order, and see whether history is wanted
             .child(canvas({ let (me, reg) = (cx.entity().downgrade(), self.screens.reg.clone()); move |_, window, cx| {
                 let Some(this) = me.upgrade() else { return };
@@ -1993,6 +1997,26 @@ impl Render for Backplane {
             let weak = cx.entity().downgrade();
             cx.intercept_keystrokes(move |ev, _, cx| { if weak.update(cx, |this, cx| crate::screens::settings::recorded(this, &ev.keystroke, cx)).unwrap_or(false) { cx.stop_propagation(); } }).detach();
         }
+        let mut editor_notice = self.screens.files.editor_notice.as_ref().map(|(ok, message)| {
+            div().min_w_0().max_w(px(440.))
+                .border_1().border_color(c("line")).bg(c("raise")).px_3().py_2()
+                .text_size(crate::scale::tpx(13.)).text_color(c(if *ok { "text" } else { "bad" }))
+                .child(message.clone())
+                .when(!*ok, |el| el.child(div().id("editor-choose").cursor_pointer()
+                    .text_color(c("accent")).child(trs("Choose editor"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.screens.files.editor_notice = None;
+                        if !this.screens.settings_ui.open_local && !this.data["settings"].is_object() {
+                            this.open_settings(cx);
+                        }
+                        crate::screens::settings::open_nav(this, "general", cx);
+                    }))))
+        });
+        // Settings and a full-screen viewer cover the thread column. In normal
+        // layouts the result has its own row above the entire composer dock.
+        let floating_editor_notice = if pane_full || crate::screens::settings::is_open(self) {
+            editor_notice.take().map(|notice| notice.absolute().bottom(px(96.)).right(px(80.)))
+        } else { None };
         let el = crate::keys::attach(div().size_full().flex().flex_col().bg(c("bg")).capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| { crate::keys::tip_pressed(e.position); crate::screens::kicad_update::person_acted(this); crate::screens::desk::note_interaction(&this.tx); this.solidcraft_reclaim_to(window, cx); })).capture_key_down(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); })).on_scroll_wheel(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); }))
             // a mouse's Back and Forward buttons, wherever no web page took them (viewers/browser.rs): screens/navhist.rs
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, e: &MouseDownEvent, _, cx| if let MouseButton::Navigate(d) = e.button { this.nav_button(d, cx) }))
@@ -2139,6 +2163,7 @@ impl Render for Backplane {
                     // (in the composer's column: their left edge is the box's)
                     .when(!self.error.is_empty() && (!loading || self.error != crate::hub::disconnected_text()), |d| d.child(error_notice(cx, light, &self.error)))
                     .when(!self.note.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::trs(&self.note)))))
+                    .children(editor_notice.map(|notice| div().flex_none().flex().justify_center().px_3().py_1().child(notice)))
                     .child(composer_dock(chrome && thread["asks"].as_array().is_some_and(|a| !a.is_empty())).child(art::probe("composer")).children(crate::perf::mark("composer")).border_color(c("rule")).child(composer_column()
                         .when(show_popup, |d| d.child(div().relative().border_1().border_color(c("line")).bg(c("panel")).child(popup).children(popup_bar)))
                         .children(crate::screens::provider_notice::view(cx, light, &self.data["noProvider"], self.data["tour"].is_object() || (self.project_page.is_none() && thread["mark"].is_object())))
@@ -2155,7 +2180,7 @@ impl Render for Backplane {
                         .children(crate::screens::sidebox::btw(cx, light, &thread["btw"]))
                         .children(crate::screens::sidebox::secret(cx, light, &self.screens.fields, &thread["secretBox"]))
                         .children(reply_chip(cx, light, &thread["replying"])))
-                        .children(crate::screens::attach::chips(cx, light, &self.screens.attacher.previews, thread))
+                        .when(chrome, |d| d.children(crate::screens::attach::chips(cx, light, &self.screens.attacher, &self.screens.images, thread)))
                         // the messages waiting for the agent (screens/queue.rs)
                         .when(chrome, |d| d.children(crate::screens::queue::strip(cx, light, thread, &self.screens.unsent.rows(thread["id"].as_str().unwrap_or("")))))
                         .child(div().id("composer-box").relative().child(canvas({ let at = self.screens.box_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).border_1().border_color(c(crate::screens::planmode::composer_border(box_thread, composer_focused))).bg(c("view")).px_3().py_2().min_h(px(60.)).cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.solidcraft_reclaim_to(window, cx); this.input.focus_handle(cx).focus(window); })).child(self.input.clone()))
@@ -2258,6 +2283,7 @@ impl Render for Backplane {
             .children(crate::screens::migrate::view(cx, light, &self.data["migrate"]))
             // the GitHub star suggestion, while the hub says it is out: a small card over the sidebar's foot, at a pause (screens/star.rs `due`, `place`)
             .children(self.star_up(cx).then(|| crate::screens::star::card(cx, self.screens.star.clone().as_ref(), light, crate::screens::star::place(side_shown, self.local.sidebar_px as f32))).flatten())
+            .children(floating_editor_notice)
             // the right-click menu of a sidebar row, over everything
             .children(self.screens.ctx.clone().filter(|m|m.probe != "preview" || !self.screens.detach.out()).map(|m| { for it in &m.items { ctl.push(CtlEntry { id: format!("ctx:{}", it.label), label: it.label.clone(), ctl: Ctl::Node(it.action.clone(), it.value.clone()) }); } crate::screens::ctxmenu::render(cx, light, &m) }))
             .children(crate::perf::on().then(|| crate::perf::overlay(light, &crate::keys::hint(&self.local, "perf")))).children(crate::perf::dev_elements(light))

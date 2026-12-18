@@ -1,3 +1,4 @@
+import { openEditor } from "./editor";
 import {connectKeys,matchesKey,refreshKeys} from "./keybinds";
 // Backplane Web UI main shell matching GPUI native-chat.png:
 // Unified top bar (breadcrumb, STATE dot+word, Pin/Settle with icons, command box, gear),
@@ -569,6 +570,7 @@ function mountApp(): void {
   let homeProjectId = "";
   let homeGen = 0;
   const projectHome = new ProjectHomeView(centerEl, {
+    onEditor: id => void openEditor(hub, `project-home-${id}`, "", 1),
     onNewThread: (projectId) => { void createThread(projectId); },
     onOpenThread: (id) => { void openThread(id); },
     onOpenViewer: (kind) => { void openRailAction(kind, false); },
@@ -889,6 +891,7 @@ function mountApp(): void {
   }, crewHost);
 
   const chat = new ChatView(centerEl, {
+    onEditor: path => { if (selectedThreadId) void openEditor(hub, selectedThreadId, path); },
     hub,
     onOpenSideTerminal: () => {
       if (activeRailKind !== "terminal") openViewer("terminal");
@@ -1632,6 +1635,12 @@ function mountApp(): void {
     onGetHome: () => homeInfo,
     onGetHubName: () => hostDisplayName,
     onGetNoProvider: () => noProvider,
+    onGetHostEditor: async () => {
+      const thread = selectedThreadId || (homeProjectId && `project-home-${homeProjectId}`);
+      if (!thread) return null;
+      const info = await hub.rpc<{editor?:string}>("files.reveal", {thread, path:"", how:"editor-info"});
+      return info.editor ?? null;
+    },
     onGetThemePref: () => themePref,
     onSetThemePref: (next) => {
       themePref = next;

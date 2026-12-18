@@ -13,3 +13,4 @@ voice	# the Voice page rows' test tag prefix (PageRows tag)
 notify	# the Notifications page rows' test tag prefix (PageRows tag)
 browser	# the Browser settings page rows' test tag prefix (PageRows tag)
 ring	# the Ring page rows' test tag prefix (PageRows tag)
+\[([^\]\n]+)]\(file://[^)\n]*\)?	# Markdown file link pattern for thread summaries, never displayed

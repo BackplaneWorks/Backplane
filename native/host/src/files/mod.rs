@@ -7,6 +7,7 @@ pub mod attach;
 pub mod attach_http;
 pub mod blob;
 pub mod fm;
+mod editor;
 pub mod imgroutes;
 pub mod mimg;
 pub mod ops;
@@ -416,6 +417,20 @@ mod boundary_tests {
         for a in [&["init", "-q"][..], &["add", "tls.key", "plain.rs"], &["-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "x"]] { let r = git::run(&cwd, a).await; assert_eq!(r.code, 0, "{a:?} {}", r.out); }
         let h = call("files.git", json!({"thread":"ok","path":"tls.key"})).await; assert!(h["result"]["head"].is_null(), "{h}");
         assert_eq!(call("files.git", json!({"thread":"ok","path":"plain.rs"})).await["result"]["head"], "fn a() {}\n");
+        let uri = call("files.reveal",json!({"thread":"ok","path":"plain.rs:42:9","how":"editor-uri-link"})).await;
+        assert_eq!(uri["result"]["line"],42,"{uri}");
+        assert_eq!(uri["result"]["col"],9);
+        assert_eq!(uri["result"]["relative"],"plain.rs");
+        assert_eq!(call("files.reveal",json!({"thread":"ok","path":"tls.key","how":"editor-uri"})).await["ok"],false);
+        for (name,line) in [("plain.rs",json!(0)),("plain.rs",json!("1;echo")),("../x",json!(2)),("tls.key",json!(2))] {
+            let r = call("files.reveal",json!({"thread":"ok","path":name,"how":"editor","line":line})).await;
+            assert_eq!(r["ok"],false,"{r}");
+        }
+        #[cfg(unix)] {
+            std::os::unix::fs::symlink(std::env::current_exe().unwrap(),proj.join("outside")).unwrap();
+            let r=call("files.reveal",json!({"thread":"ok","path":"outside","how":"editor"})).await;
+            assert_eq!(r["ok"],false,"{r}");
+        }
         assert_eq!(call("files.reveal", json!({"thread":"ok","path":"../x"})).await["ok"], false);
         assert_eq!(call("files.reveal", json!({"thread":"l1~t","path":"a.txt"})).await["ok"], false, "a linked machine's file is never revealed here");
         assert_eq!(call("files.op", json!({"thread":"ok","op":"delete","path":"sub"})).await["ok"], true); assert!(!proj.join("sub").exists());
@@ -606,10 +621,43 @@ async fn files_video(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
 async fn files_reveal(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     let (thread, rel) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("path").and_then(Value::as_str).unwrap_or(""));
     if crate::net::far::is(thread) { return json!({"t":"reply","id":id,"ok":false,"error":"that file is on another machine: download it to open it here"}) }
-    if !fm::files_safe(rel) { return json!({"t":"reply","id":id,"ok":false,"error":"that path is not in this project"}) }
     let Some(root) = pane_root(hub, thread).await else { return threadpath::refusal(id) };
+    if p["how"] == "editor-info" {
+        let name = tokio::task::spawn_blocking(editor::selected_name).await.ok().flatten();
+        return json!({"t":"reply","id":id,"ok":true,"result":{"editor":name}});
+    }
+    let resolve_only = p["how"] == "editor-uri" || p["how"] == "editor-uri-link";
+    let editor = resolve_only || p["how"] == "editor" || p["how"] == "editor-link";
+    let refuse = |msg: &str| json!({"t":"reply","id":id,"ok":false,"error":msg});
+    let linked;
+    let (rel, line, col) = if p["how"] == "editor-link" || p["how"] == "editor-uri-link" {
+        let (file,line,col) = editor::location(rel);
+        let Some(found) = crate::data::link::inside(&root.to_string_lossy(),&file) else {return refuse(dir::UNAVAILABLE)};
+        linked = found;
+        (linked.as_str(),line,col)
+    } else {
+        let coord = |key: &str| if p[key].is_null() { 1 } else { p[key].as_u64().unwrap_or(0) };
+        (rel,coord("line"),coord("col"))
+    };
+    if !fm::files_safe(rel) { return refuse("that path is not in this project") }
+    if editor {
+        let Some(path) = fm::contained(&root, rel) else {return refuse(dir::UNAVAILABLE)};
+        if !(path.is_file() || path.is_dir()) || rel.chars().any(char::is_control) || path.file_name().and_then(|n|n.to_str()).is_some_and(share::secret_name) {return refuse(dir::UNAVAILABLE)}
+        if ![line,col].iter().all(|v|(1..=i32::MAX as u64).contains(v)) {return refuse("Invalid editor location")}
+        if resolve_only {
+            return json!({"t":"reply","id":id,"ok":true,"result":{"path":path,"relative":rel,"line":line,"col":col,"folder":path.is_dir()}});
+        }
+        let file = path.file_name().and_then(|n|n.to_str()).unwrap_or_default();
+        let location = if path.is_dir() { file.to_owned() } else { format!("{file}:{line}:{col}") };
+        match tokio::task::spawn_blocking(move||editor::launch(path,line,col).map(|opened|(opened,editor::selected_name()))).await {
+            Ok(Ok((true,name)))=>return json!({"t":"reply","id":id,"ok":true,"result":{"opened":true,"editor":name,"location":location}}),
+            Ok(Ok((false,_)))=>{},
+            Ok(Err(e))=>return refuse(&format!("{location} · {e}")),
+            Err(_)=>return refuse("Could not start editor"),
+        }
+    }
     let Some(abs) = fm::contained(&root, &fm::parent(rel)).map(|d| if rel.is_empty() { d } else { d.join(fm::last(rel)) }) else { return json!({"t":"reply","id":id,"ok":false,"error":dir::UNAVAILABLE}) };
-    let how = if p.get("how").and_then(Value::as_str) == Some("open") { "open" } else { "reveal" };
+    let how = if editor || p.get("how").and_then(Value::as_str) == Some("open") { "open" } else { "reveal" };
     let m = "file.open"; let who = Caller { gen: "files".into(), client: 0 };
     let Some(h) = hub.rpc_for(m) else { return json!({"t":"reply","id":id,"ok":false,"error":"no opener"}) };
     let mut r = h.call(hub, &who, id, m, &json!({"path": abs.to_string_lossy(), "how": how})).await.remove(0);

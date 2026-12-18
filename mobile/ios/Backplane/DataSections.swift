@@ -666,7 +666,11 @@ struct DataProjectPageView: View {
             if let p = project {
                 let railStrip = projectRail.strip(hasRail: hasProjectRail, gerbersSupported: hasGerbers, hasBoards: !(card?.boards.isEmpty ?? true))
                 VStack(alignment: .leading, spacing: 8) {
+                    HStack {
                     if !p.root.isEmpty { Text(verbatim: streamed(p.root)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2).textSelection(.enabled).dChromeCap().accessibilityIdentifier("data.project.page.path") }
+                    Spacer()
+                    if !p.gone { EditorMenu(client: client, thread: "project-home-" + p.id, path: "") }
+                    }
                     // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
                     if p.gone { Text(Tr.k("android.project.gone")).dui(13).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("data.project.page.gone") }
                     ScrollView(.horizontal, showsIndicators: false) {

@@ -6531,6 +6531,22 @@ gpui.keybinds.broken	Malformed KiCad hotkey	KiCad のショートカットが不
 android.streamer.clipboard	Quick approvals pause. Copy uses masked text. Turn off Streamer mode to copy originals.	クイック承認を一時停止し、機密情報を隠したままコピーします。元の内容をコピーするには配信モードをオフにしてください。	Se pausan las aprobaciones rápidas. Se copia el texto con los datos ocultos. Desactiva el modo streamer para copiar el original.
 mobile.streamer.note	Masks names, emails, paths, addresses and keys. Thread images stay visible.	名前、メール、パス、アドレス、キーを隠します。スレッド内の画像は表示されます。	Oculta nombres, correos, rutas, direcciones y claves. Las imágenes del hilo siguen visibles.
 ios.streamer.activity	Live Activities and quick approvals pause. Copy keeps the original text.	ライブアクティビティとクイック承認を一時停止します。コピーすると元のテキストが入ります。	Se pausan las actividades en directo y las aprobaciones rápidas. Se copia el texto original.
+editor.open	Open in Editor	エディターで開く	Abrir en el editor
+editor.desktop	Open on Paired Desktop	ペアリングしたデスクトップで開く	Abrir en el ordenador vinculado
+editor.share	Open / Share locally	この端末で開く・共有	Abrir o compartir aquí
+editor.failed	Could not open editor	エディターを開けませんでした	No se pudo abrir el editor
+editor.preview	Preview image	画像をプレビュー	Vista previa de la imagen
+gpui.editor.images	{count} images	画像 {count} 枚	{count} imágenes
+gpui.editor.auto	Auto ({name})	自動（{name}）	Automático ({name})
+gpui.editor.default	System default	システムの既定	Predeterminado del sistema
+gpui.editor.test	Test on project	プロジェクトで試す	Probar en el proyecto
+gpui.editor.empty	No supported editor found on this device.	この端末に対応するエディターが見つかりません。	No se encontró ningún editor compatible en este dispositivo.
+gpui.editor.hint	Choose an editor or enter a command template.	エディターを選択するか、コマンドテンプレートを入力してください。	Elige un editor o escribe una plantilla de comando.
+gpui.editor.unavailable	Unavailable: {missing}.	利用不可：{missing}。	No disponibles: {missing}.
+gpui.editor.opened	Opened on host desktop	ホストのデスクトップで開きました	Se abrió en el escritorio del host
+gpui.editor.failed	Could not start editor	エディターを起動できませんでした	No se pudo iniciar el editor
+gpui.editor.close	Esc to close	Esc で閉じる	Esc para cerrar
+gpui.editor.choose	Choose editor	エディターを選択	Elegir editor
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -10438,4 +10454,13 @@ ios.streamer.activity	Live Activities and quick approvals pause. Copy keeps the 
 
     /// gpui.redline.points = … {n} points
     static func gpui_redline_points(n: String) -> String { f("gpui.redline.points", ["n": n]) }
+
+    /// gpui.editor.images = {count} images
+    static func gpui_editor_images(count: String) -> String { f("gpui.editor.images", ["count": count]) }
+
+    /// gpui.editor.auto = Auto ({name})
+    static func gpui_editor_auto(name: String) -> String { f("gpui.editor.auto", ["name": name]) }
+
+    /// gpui.editor.unavailable = Unavailable: {missing}.
+    static func gpui_editor_unavailable(missing: String) -> String { f("gpui.editor.unavailable", ["missing": missing]) }
 }

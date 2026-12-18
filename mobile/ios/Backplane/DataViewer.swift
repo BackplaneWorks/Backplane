@@ -1952,6 +1952,69 @@ private let cadExt: Set<String> = ["step", "stp", "glb", "sc", "solidcraft", "ig
 private func ext(_ n: String) -> String { (n.split(separator: ".").last.map(String.init) ?? "").lowercased() }
 private func sizeText(_ n: Int) -> String { n < 1024 ? "\(n) B" : n < 1 << 20 ? "\(n / 1024) KB" : "\(n >> 20) MB" }
 
+private struct EditorReply: Decodable { let opened: Bool?; let relative: String?; let location: String?; let editor: String? }
+struct EditorMenu: View {
+    let client: DataClient
+    let thread: String
+    let path: String
+    var line = 1
+    var col = 1
+    var link = false
+    var caption: String? = nil
+    @State private var failure = ""
+    @State private var share: Data?
+    @State private var sharePath = ""
+    @State private var preparing = false
+    private func openDesktop() {
+        Task {
+            do {
+                let reply = try await client.call("files.reveal", ["thread": thread, "path": path, "how": link ? "editor-link" : "editor", "line": max(1,line), "col": max(1,col)], as: EditorReply.self)
+                let target = reply.location ?? String(path.split(separator: "/").last ?? "")
+                client.say("✓ " + target + " · " + (reply.editor ?? Tr.k("editor.desktop")))
+            } catch { failure = error.localizedDescription }
+        }
+    }
+    var body: some View {
+        Menu {
+            Button(Tr.k("editor.desktop")) { openDesktop() }
+            if !path.isEmpty {
+                Button(Tr.k("android.download.share")) {
+                    preparing = true
+                    Task {
+                        defer { preparing = false }
+                        if link {
+                            let reply = try? await client.call("files.reveal", ["thread": thread, "path": path, "how": "editor-uri-link"], as: EditorReply.self)
+                            guard let relative = reply?.relative else { failure = "Could not resolve the file."; return }
+                            sharePath = relative
+                        } else { sharePath = path }
+                        share = await client.fileBytes(thread, sharePath)
+                        if share == nil { failure = "Could not read the file." }
+                    }
+                }
+            }
+        } label: {
+            if link || path.isEmpty {
+                Label(caption ?? Tr.k("editor.open"), systemImage: "arrow.up.right.square")
+                    .font(.footnote).lineLimit(1).padding(.horizontal, 8).frame(minHeight: 36)
+                    .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+            } else {
+                Image(systemName: "arrow.up.right.square").frame(width: 44, height: 44)
+            }
+        }.accessibilityLabel(Tr.k("editor.open")).disabled(preparing)
+        .alert(Tr.k("editor.open"), isPresented: Binding(get: { !failure.isEmpty }, set: { if !$0 { failure = "" } })) {
+            Button("OK") { failure = "" }
+        } message: { Text(verbatim: failure) }
+        .sheet(isPresented: Binding(get: { share != nil }, set: { if !$0 { share = nil } })) {
+            if let share {
+                let name = String(sharePath.split(separator: "/").last ?? "file")
+                ShareLink(item: DSharedFile(name: name, data: share), preview: SharePreview(name)) {
+                    Label("Share " + name, systemImage: "square.and.arrow.up")
+                }.presentationDetents([.medium])
+            }
+        }
+    }
+}
+
 struct DataFilesTab: View {
     let client: DataClient
     let thread: DThread
@@ -1988,6 +2051,7 @@ struct DataFilesTab: View {
                 if let l = list {
                     List(l.sorted { ($0.dir ? 0 : 1, $0.name.lowercased()) < ($1.dir ? 0 : 1, $1.name.lowercased()) }) { e in
                         let full = dir.isEmpty ? e.name : dir + "/" + e.name
+                        HStack {
                         Button {
                             if e.dir { dir = full } else {
                                 switch ext(e.name) {
@@ -2007,6 +2071,8 @@ struct DataFilesTab: View {
                             .padding(.horizontal, 14).frame(minHeight: 48).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        if !e.dir { EditorMenu(client: client, thread: thread.id, path: full) }
+                        }
                         .dataRow(BackplaneDesign.background)
                         .accessibilityIdentifier("data.file." + e.name)
                     }
@@ -2114,6 +2180,7 @@ struct DataFilePreview: View {
                     .frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("data.preview.back")
                 Spacer()
+                EditorMenu(client: client, thread: thread.id, path: path, line: line)
                 if let d = data, line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
                     Button(streamed(previewHTML ? Tr.t("Source") : Tr.t("Preview"))) { previewHTML.toggle() }
                         .buttonStyle(DButton(primary: !previewHTML, compact: true))
@@ -2474,7 +2541,10 @@ struct DataDiffTab: View {
     }
 
     @ViewBuilder private func fileRows(_ i: Int, _ f: DiffModel.File, _ shown: Bool) -> some View {
+        HStack {
         Button { open[f.path] = !shown } label: { fileHead(f, shown) }.buttonStyle(.plain).accessibilityIdentifier("data.diff.file.\(i)")
+        EditorMenu(client: client, thread: thread.id, path: f.path, line: f.lines.first(where: { $0.new > 0 })?.new ?? 1)
+        }
         Divider()
         if shown {
             let w = gutter(f)

@@ -204,7 +204,8 @@ fun DataRoot() {
     val scaledDensity = remember(baseDensity, AppSettings.textSize) {
         androidx.compose.ui.unit.Density(baseDensity.density, AppSettings.textScaleFactor(AppSettings.textSize, baseDensity.fontScale))
     }
-    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides scaledDensity, LocalShares provides rememberShares()) {
+    val editorNotices = remember(page, DataClient.usingKey) { SnackbarHostState() }
+    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides scaledDensity, LocalShares provides rememberShares(), LocalEditorNotices provides editorNotices) {
     LaunchedEffect(DataClient.usingKey, DataClient.streamer, DataClient.conn) {
         DataClient.loadStreamerNames()
     }
@@ -242,7 +243,7 @@ fun DataRoot() {
                 viewerThread?.let { ViewerScreen(it, p.file, p.line) { page = backPage } }
                 ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() } } // never a blank page while the thread list comes
             is Page.Room -> { BackHandler { page = Page.Home }; RoomScreen(p.room) { page = Page.Home } }
-            is Page.Thread -> { BackHandler { page = p.from ?: Page.Home }; CompositionLocalProvider(LocalOpenSub provides { k -> page = Page.Sub(p.id, k) }) { ThreadScreen(p.id, { page = Page.Viewer(p.id) }, { page = Page.Hub(p) }, { page = Page.Thread(it) }, { page = Page.Settings }, openProject = { row -> homeSecPage = DataClient.usingKey to row; page = Page.Home }) { page = p.from ?: Page.Home } } }
+            is Page.Thread -> { BackHandler { page = p.from ?: Page.Home }; CompositionLocalProvider(LocalEditorThread provides p.id, LocalOpenSub provides { k -> page = Page.Sub(p.id, k) }) { ThreadScreen(p.id, { page = Page.Viewer(p.id) }, { page = Page.Hub(p) }, { page = Page.Thread(it) }, { page = Page.Settings }, openProject = { row -> homeSecPage = DataClient.usingKey to row; page = Page.Home }) { page = p.from ?: Page.Home } } }
             is Page.Swarm -> { BackHandler { page = Page.Home }; SwarmScreen(p.room, { page = Page.Home }, openProject = { row -> homeSecPage = DataClient.usingKey to row; page = Page.Home }) { page = Page.Thread(it, p) } }
             is Page.Sub -> { BackHandler { page = Page.Thread(p.id) }; SubScreen(p.id, p.key) { page = Page.Thread(p.id) } }
             Page.Settings -> { BackHandler { page = Page.Home }; SettingsIndexScreen(back = { page = Page.Home }, openSection = { sec, hl -> page = Page.SettingsSub(sec, hl) }, openAccounts = { page = Page.Accounts }) }
@@ -258,6 +259,7 @@ fun DataRoot() {
         DataClient.askLink?.let { AskPair(it) }
         DownloadStrip()
         LinkNote()
+        if (!DataClient.streamer && page !is Page.Thread) SnackbarHost(editorNotices, Modifier.align(Alignment.BottomCenter).padding(12.dp))
     }
     }
 }
@@ -571,6 +573,20 @@ internal fun PhotoTools(
     Box(Modifier.size(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { if (DataClient.canSendImages) attachMenu = true else say(Msg.android_pictures_old) }.testTag("$tag.attach"), contentAlignment = Alignment.Center) {
         Icon(Icons.Default.AttachFile, Msg.composer_attach, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
         DropdownMenu(attachMenu, { attachMenu = false }) {
+            DropdownMenuItem({ Text(Msg.native_attach_paste) }, {
+                attachMenu = false
+                val clipboard = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                val clip = clipboard?.primaryClip
+                val uris = (0 until (clip?.itemCount ?: 0)).mapNotNull { clip?.getItemAt(it)?.uri }.filter { it.scheme == "content" }
+                if (uris.isEmpty()) say(Msg.android_picture_bad)
+                val job = scope.launch {
+                    for (uri in uris.take((4 - pending.size).coerceAtLeast(0))) {
+                        val b = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { DataClient.prepared(ctx, uri) }.getOrNull() }
+                        if (b != null && pending.size < 4) pending.add(b) else say(Msg.android_picture_bad)
+                    }
+                }
+                trackJob?.invoke(job)
+            }, Modifier.testTag("$tag.attach.paste"))
             DropdownMenuItem({ Text(Msg.android_photo_choose, fontFamily = BpUi) }, { attachMenu = false; pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }, Modifier.testTag("$tag.attach.pick"), leadingIcon = { Icon(Icons.Default.Image, null) })
             DropdownMenuItem({ Text(Msg.android_photo_take, fontFamily = BpUi) }, { attachMenu = false
                 if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) takePhoto() else camAsk.launch(android.Manifest.permission.CAMERA)
@@ -581,16 +597,58 @@ internal fun PhotoTools(
     Box(Modifier.size(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { if (DataClient.canSendImages) drawing = true else say(Msg.android_pictures_old) }.testTag("$tag.draw"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Draw, Msg.draw_title, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
 }
 
-/** The pictures waiting to go with a message: a tap on one drops it; the × in its corner says so (square, as iOS's xmark on the same thumbnails). */
+/** The pictures waiting to go with a message: tap for a full preview, × to remove. */
 @Composable
 internal fun PendingPics(pending: androidx.compose.runtime.snapshots.SnapshotStateList<ByteArray>, tag: String) {
-    if (pending.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        pending.toList().forEach { b -> Box(Modifier.testTag("$tag.pending").clickable { pending.remove(b) }) {
-            Pic(b, 64)
-            Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(18.dp).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant)).clickable { pending.remove(b) }.testTag("$tag.pending.remove"), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Close, Msg.ios_picture_remove, tint = dcs.onSurface, modifier = Modifier.size(12.dp))
+    if (pending.isEmpty()) return
+    var selected by remember(pending) { mutableStateOf<Int?>(null) }
+    val white = androidx.compose.ui.graphics.Color.White
+    val shade = androidx.compose.ui.graphics.Color.Black.copy(alpha = .72f)
+    selected?.let { i ->
+        val image = pending.getOrNull(i) ?: return@let
+        ZoomPicDialog({ selected = null }) { m, close ->
+            Column(m) {
+                val dims = remember(image) {
+                    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeByteArray(image, 0, image.size, o)
+                    "${o.outWidth}×${o.outHeight} · ${(image.size + 1023) / 1024} KB"
+                }
+                Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (pending.size > 1) {
+                        Text("‹", Modifier.clickable { selected = (i + pending.size - 1) % pending.size }.padding(14.dp), color = white, fontSize = 22.sp)
+                        Text("${i+1} / ${pending.size}", color = white, fontSize = 12.sp)
+                        Text("›", Modifier.clickable { selected = (i + 1) % pending.size }.padding(14.dp), color = white, fontSize = 22.sp)
+                    }
+                    Text(dims, Modifier.weight(1f).padding(horizontal = 8.dp), color = white, fontSize = 13.sp)
+                    IconButton(onClick = close) { Icon(Icons.Default.Close, Msg.common_close, tint = white) }
+                }
+                ZoomPic(image, Modifier.fillMaxWidth().weight(1f), close)
             }
-        } }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val cap = if (pending.size == 3) ((maxWidth - 17.dp) / 3).coerceIn(96.dp, 158.dp) else 158.dp
+        val scroll = rememberScrollState()
+        Row(Modifier.fillMaxWidth().horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            pending.toList().forEachIndexed { index, b ->
+                Box(Modifier.testTag("$tag.pending").clickable { selected = index }) {
+                    val width = remember(b) {
+                        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, o)
+                        (76f * o.outWidth / o.outHeight.coerceAtLeast(1)).coerceIn(96f, 158f).dp
+                    }
+                    AnimatedPic(b, Modifier.size(width.coerceAtMost(cap), 76.dp).clip(dShape), contentScale = androidx.compose.ui.layout.ContentScale.Crop, maxSidePx = PictureDecode.PREVIEW)
+                    Box(Modifier.padding(5.dp).size(19.dp).background(dcs.primary, androidx.compose.foundation.shape.CircleShape), contentAlignment = Alignment.Center) {
+                        Text((index + 1).toString(), color = dcs.onPrimary, fontSize = 11.sp)
+                    }
+                    Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(28.dp).background(shade, androidx.compose.foundation.shape.CircleShape).clickable { pending.remove(b) }.testTag("$tag.pending.remove"), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Close, Msg.ios_picture_remove, tint = white, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        }
+        if (scroll.canScrollForward) Box(Modifier.align(Alignment.CenterEnd).size(18.dp, 76.dp)
+            .background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(dcs.surface.copy(alpha = 0f), dcs.surface))))
     }
 }
 
@@ -1628,6 +1686,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 DMono(Tr.t(it), dcs.error, 12, Modifier.testTag("thread.refused"))
                 if (DNoProvider.isSendError(it)) DBtn(Msg.provider_notice_button, false, true, Modifier.testTag("thread.refused.accounts")) { DataClient.openAccounts = true }
             }
+            val messages = LocalEditorNotices.current
+            if (!DataClient.streamer && messages.currentSnackbarData != null) SnackbarHost(messages)
             PendingPics(pending, "thread")
             if (pendingFiles.isNotEmpty() || uploading.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 pendingFiles.toList().forEach { f ->
@@ -1799,6 +1859,9 @@ private fun ThoughtRow(tid: String, e: DEntry, open: Boolean, toggle: () -> Unit
     }
 }
 
+internal val LocalEditorNotices = staticCompositionLocalOf { SnackbarHostState() }
+internal val LocalEditorThread = androidx.compose.runtime.staticCompositionLocalOf { "" }
+
 @Composable
 private fun ToolRow(e: DEntry) {
     var whole by remember(e.id) { mutableStateOf(false) }
@@ -1810,6 +1873,9 @@ private fun ToolRow(e: DEntry) {
     Row(Modifier.fillMaxWidth().clickable { if (sub != null) openSub(sub) else whole = !whole }.padding(start = 8.dp, top = 3.dp, bottom = 3.dp).testTag(if (sub != null) "tool.sub.$sub" else "tool.${e.id}"), verticalAlignment = Alignment.CenterVertically) {
         if (name.isNotEmpty()) { Text(streamed(Tr.t(name)), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp)) }
         Text(streamed(what), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = if (whole) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (LocalEditorThread.current.isNotEmpty() && name.lowercase() in setOf("edit","read","write","read_file","write_file") && what.isNotBlank() && !what.contains('\n')) {
+            EditorMenu(LocalEditorThread.current, what, link = true)
+        }
         if (sub != null) { Spacer(Modifier.width(8.dp)); DMono(Msg.android_open, dcs.primary, 12); Icon(Icons.Default.ChevronRight, null, tint = dcs.primary, modifier = Modifier.size(14.dp)) }
     }
 }

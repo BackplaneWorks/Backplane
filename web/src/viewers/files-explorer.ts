@@ -1,3 +1,4 @@
+import { editorButton, openEditor } from "../editor";
 // The Files page: a side explorer (tree, git badges, fuzzy filter, keys, context menu, drag-out) beside the file it opened, in the
 // viewer that suits it: code and text in CodeMirror (lazy /assets/editor.js) with Save, Find/Replace and a git Diff; Markdown rendered;
 // CSV/TSV as a sortable virtualized table; pictures with zoom and pan; PDFs and videos in place; boards, schematics and CAD handed to
@@ -269,6 +270,7 @@ export function mountFilesExplorer(
     } else label.textContent = name;
     r.title = row.path + (row.size > 0 ? ` · ${formatSize(row.size)}` : "");
     r.append(icon, label);
+    if (!far) r.append(editorButton(() => void openEditor(api.hub, threadId, row.path, 1), true));
     const doc = docs.find((d) => d.path === row.path);
     if (doc?.dirty) r.append(el("span", "bp-fx-dot", "●"));
     const b = badgeOf(badges, row.path);
