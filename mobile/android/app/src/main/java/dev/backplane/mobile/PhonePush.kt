@@ -29,15 +29,19 @@ object PhonePush {
     fun channels(app: Context) {
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         val alerts = android.app.NotificationChannel(NotifySound.CHANNEL_ID, "Completions", android.app.NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "Finished turns, bot messages and reminders"
             setSound(NotifySound.soundUri(app), NotifySound.audioAttributes())
         }
-        val silent = android.app.NotificationChannel(NotifySound.SILENT_CHANNEL_ID, "Silent", android.app.NotificationManager.IMPORTANCE_LOW).apply {
+        val silent = android.app.NotificationChannel(NotifySound.SILENT_CHANNEL_ID, "Silent and ongoing", android.app.NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Agent progress and updates without sound"
             setSound(null, null)
         }
-        nm.createNotificationChannel(android.app.NotificationChannel("approval", "Approvals", android.app.NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(android.app.NotificationChannel("approval", "Approvals", android.app.NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "Questions and decisions waiting for your review"
+        })
         nm.createNotificationChannel(alerts)
         nm.createNotificationChannel(silent)
-        nm.createNotificationChannel(android.app.NotificationChannel(LiveService.CHANNEL, Msg.native_notify_channel_live, android.app.NotificationManager.IMPORTANCE_LOW))
+        if (nm.getNotificationChannel("data-alerts-silent") != null) nm.deleteNotificationChannel("data-alerts-silent")
     }
     @Synchronized fun show(app: Context, hub: String, o: JSONObject) {
         val key = o.optString("key")
@@ -70,8 +74,8 @@ object PhonePush {
         }.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = android.app.PendingIntent.getActivity(app, key.hashCode(), intent, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
         val channelId = channel(o, soundOn)
-        val n = android.app.Notification.Builder(app, channelId).setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(o.optString("title").ifEmpty { "Backplane" })
-            .setVisibility(android.app.Notification.VISIBILITY_PRIVATE).setContentText(Tr.t(o.optString("body"))).setStyle(android.app.Notification.BigTextStyle().bigText(Tr.t(o.optString("body")))).apply { if (tid.isNotEmpty()) setGroup(tid) }.setNumber(o.optInt("badge")).setContentIntent(open).setAutoCancel(true).apply {
+        val n = android.app.Notification.Builder(app, channelId).setSmallIcon(R.drawable.ic_stat).setColor(0xff2475c8.toInt()).setContentTitle(o.optString("title").ifEmpty { "Backplane" })
+            .setVisibility(android.app.Notification.VISIBILITY_PRIVATE).setContentText(Tr.t(o.optString("body"))).setStyle(android.app.Notification.BigTextStyle().bigText(Tr.t(o.optString("body")))).apply { if (tid.isNotEmpty()) setGroup("$hub:$tid") }.setNumber(o.optInt("badge")).setContentIntent(open).setAutoCancel(true).apply {
                 if (ask.isNotEmpty()) addAction(android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?, Msg.viewer_review, open).build())
             }.build()
         nm.notify(tag(hub), key.hashCode(), n)

@@ -33,6 +33,9 @@ struct IslandAttributes: ActivityAttributes {
         let running: Int
         var startedAt: Int? = nil
         var approvalId: String? = nil
+        var approvalText: String? = nil
+        var pending: Int? = nil
+        var finishedAt: Int? = nil
         let headline: String
         let lines: [Line]
     }

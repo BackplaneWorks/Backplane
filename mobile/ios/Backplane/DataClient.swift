@@ -2706,6 +2706,7 @@ extension DataClient {
         let state = IslandAttributes.ContentState(
             running: 4, startedAt: Int(Date.now.timeIntervalSince1970) - 274,
             approvalId: review ? "approval-2" : "",
+            approvalText: review ? "Allow the charger footprint change on Rev F?" : nil, pending: review ? 2 : 0,
             headline: review ? "Needs approval" : "Working",
             lines: [
                 .init(thread: "t1", title: "USB-C power delivery · Rev F / controller validation", doing: review ? "Review approval" : "Checking differential pair lengths"),
@@ -2718,7 +2719,7 @@ extension DataClient {
                                                   content: ActivityContent(state: state, staleDate: nil))
                 if scenario == "end" {
                     try? await Task.sleep(for: .seconds(3))
-                    let done = IslandAttributes.ContentState(running: 0, headline: "Finished", lines: [])
+                    let done = IslandAttributes.ContentState(running: 0, startedAt: state.startedAt, finishedAt: Int(Date.now.timeIntervalSince1970), headline: "Finished", lines: [.init(thread: "t1", title: state.lines[0].title, doing: "Checks completed")])
                     await activity.end(ActivityContent(state: done, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(45)))
                 }
             }

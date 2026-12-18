@@ -63,11 +63,10 @@ class LiveService : Service() {
     private fun finish() { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE); stopSelf() }
 
     private fun notification(): Notification {
-        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, Msg.native_notify_channel_live, NotificationManager.IMPORTANCE_LOW))
+        PhonePush.channels(this)
         val open = PendingIntent.getActivity(this, ID, Intent(this, DataActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val (title, body) = text(working)
-        return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle(title).setContentText(body)
+        return Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_stat).setColor(0xff2475c8.toInt()).setContentTitle(title).setContentText(body)
             .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open).build()
     }
 }

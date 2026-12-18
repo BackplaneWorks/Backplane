@@ -41,7 +41,7 @@ class NeedsSoundTracker(private val cooldownMs: Long = 3000L) {
 /** Custom ElevenLabs notification chime (`res/raw/backplane_notify.ogg`) for Android channels and in-app alerts. */
 object NotifySound {
     const val CHANNEL_ID = "data-alerts-v2"
-    const val SILENT_CHANNEL_ID = "data-alerts-silent"
+    const val SILENT_CHANNEL_ID = LiveService.CHANNEL
     private const val COOLDOWN_MS = 3000L
     private var lastPlayedMs = Long.MIN_VALUE / 2
 
