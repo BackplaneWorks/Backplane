@@ -6528,7 +6528,9 @@ gpui.keybinds.apply	Reopen to apply	再度開いて適用	Reabrir para aplicar
 gpui.keybinds.cancel	Esc to cancel   ·   Backspace to clear	Esc で中止   ·   Backspace で解除	Esc para cancelar   ·   Retroceso para borrar
 gpui.keybinds.matches	Matches	一致	Coincide con
 gpui.keybinds.broken	Malformed KiCad hotkey	KiCad のショートカットが不正です	Atajo de KiCad no válido
-android.streamer.clipboard	Copy uses masked text. Turn off Streamer mode to copy originals.	コピーしたテキストも非表示になります。元の内容をコピーするには配信モードをオフにしてください。	Se copia el texto ocultando los datos sensibles. Desactiva el modo streamer para copiar el original.
+android.streamer.clipboard	Quick approvals pause. Copy uses masked text. Turn off Streamer mode to copy originals.	クイック承認を一時停止し、機密情報を隠したままコピーします。元の内容をコピーするには配信モードをオフにしてください。	Se pausan las aprobaciones rápidas. Se copia el texto con los datos ocultos. Desactiva el modo streamer para copiar el original.
+mobile.streamer.note	Masks names, emails, paths, addresses and keys. Thread images stay visible.	名前、メール、パス、アドレス、キーを隠します。スレッド内の画像は表示されます。	Oculta nombres, correos, rutas, direcciones y claves. Las imágenes del hilo siguen visibles.
+ios.streamer.activity	Live Activities and quick approvals pause. Copy keeps the original text.	ライブアクティビティとクイック承認を一時停止します。コピーすると元のテキストが入ります。	Se pausan las actividades en directo y las aprobaciones rápidas. Se copia el texto original.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

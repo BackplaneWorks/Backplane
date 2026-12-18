@@ -460,7 +460,7 @@ internal fun SettingsSubScreen(
             when (section) {
                 SettingsSectionId.GENERAL -> {
                     SettingsCard(Msg.settings_privacy) {
-                        SettingsRow(Msg.gpui_streamer_mode, subtitle = Msg.gpui_streamer_note + " " + Msg.android_streamer_clipboard) {
+                        SettingsRow(Msg.gpui_streamer_mode, subtitle = Msg.mobile_streamer_note + "\n" + Msg.android_streamer_clipboard) {
                             Switch(checked = DataClient.streamer, onCheckedChange = DataClient::setStreamer,
                                 colors = androidx.compose.material3.SwitchDefaults.colors(checkedTrackColor = dwarn, checkedThumbColor = dcs.surface),
                                 modifier = Modifier.testTag("settings.streamer"))

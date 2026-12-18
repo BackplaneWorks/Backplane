@@ -6688,4 +6688,6 @@ gpui.keybinds.apply = Reabrir para aplicar
 gpui.keybinds.cancel = Esc para cancelar   ·   Retroceso para borrar
 gpui.keybinds.matches = Coincide con
 gpui.keybinds.broken = Atajo de KiCad no válido
-android.streamer.clipboard = Se copia el texto ocultando los datos sensibles. Desactiva el modo streamer para copiar el original.
+android.streamer.clipboard = Se pausan las aprobaciones rápidas. Se copia el texto con los datos ocultos. Desactiva el modo streamer para copiar el original.
+mobile.streamer.note = Oculta nombres, correos, rutas, direcciones y claves. Las imágenes del hilo siguen visibles.
+ios.streamer.activity = Se pausan las actividades en directo y las aprobaciones rápidas. Se copia el texto original.

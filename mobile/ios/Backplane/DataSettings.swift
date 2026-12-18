@@ -637,7 +637,7 @@ struct DataSettingsPageView: View {
 
     @ViewBuilder private var generalPage: some View {
         DSettingsCard(Tr.k("settings.privacy")) {
-            DSettingsRow(title: Tr.k("gpui.streamer.mode"), subtitle: Tr.k("gpui.streamer.note")) {
+            DSettingsRow(title: Tr.k("gpui.streamer.mode"), subtitle: Tr.k("mobile.streamer.note") + "\n" + Tr.k("ios.streamer.activity")) {
                 Toggle(Tr.k("gpui.streamer.mode"), isOn: Binding(get: { client.streamer }, set: { client.setStreamer($0) }))
                     .labelsHidden().tint(BackplaneDesign.warn).accessibilityIdentifier("settings.streamer")
             }
