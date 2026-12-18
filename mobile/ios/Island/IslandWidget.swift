@@ -14,7 +14,10 @@ struct IslandBundle: WidgetBundle {
 
 private typealias Status = IslandAttributes.ContentState
 private extension IslandAttributes.ContentState {
-    var countLabel: String { needsReview ? "\(pending ?? 1) pending" : "\(running) active" }
+    var countLabel: String {
+        guard needsReview else { return "\(running) active" }
+        return (pending ?? 1) > 1 ? "\(pending ?? 1) need you" : "1 needs you"
+    }
     var needsReview: Bool { !(approvalId ?? "").isEmpty }
     var tint: Color { needsReview ? .orange : running > 0 ? .mint : .green }
     var symbol: String { needsReview ? "hand.raised.fill" : running > 0 ? "cpu" : "checkmark.circle.fill" }
@@ -101,7 +104,7 @@ struct IslandWidget: Widget {
             let s = ctx.state
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 7) {
-                    Image(systemName: s.symbol).foregroundStyle(s.tint)
+                    Image(systemName: ctx.isStale ? "clock.badge.exclamationmark" : s.symbol).foregroundStyle(ctx.isStale ? .gray : s.tint)
                     Text(Tr.t(ctx.isStale ? "Update overdue" : s.headline))
                         .font(.subheadline.bold()).lineLimit(1)
                     if s.running > 0 {
@@ -112,6 +115,7 @@ struct IslandWidget: Widget {
                     Elapsed(status: s)
                 }
                 Detail(status: s, hub: ctx.attributes.hub, stale: ctx.isStale)
+                    .opacity(ctx.isStale ? 0.61 : 1)
             }
             .padding(.horizontal, 16).padding(.vertical, 10).foregroundStyle(.white).activityBackgroundTint(Color(white: 0.08))
             .widgetURL(s.destination(ctx.attributes.hub))
@@ -119,21 +123,22 @@ struct IslandWidget: Widget {
             let s = ctx.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(ctx.isStale ? "Stale" : s.countLabel, systemImage: s.symbol)
-                        .foregroundStyle(s.tint).font(.caption.bold()).padding(.leading, 10)
+                    Label(ctx.isStale ? "Stale" : s.countLabel, systemImage: ctx.isStale ? "clock.badge.exclamationmark" : s.symbol)
+                        .foregroundStyle(ctx.isStale ? .gray : s.tint).font(.caption.bold()).padding(.leading, 10)
                 }
                 DynamicIslandExpandedRegion(.trailing) { Elapsed(status: s).padding(.trailing, 14) }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Detail(status: s, hub: ctx.attributes.hub, stale: ctx.isStale).padding(.horizontal, 6)
+                    Detail(status: s, hub: ctx.attributes.hub, stale: ctx.isStale)
+                        .opacity(ctx.isStale ? 0.61 : 1).padding(.horizontal, 6)
                 }
             } compactLeading: {
-                Image(systemName: s.symbol).foregroundStyle(s.tint)
+                Image(systemName: ctx.isStale ? "clock.badge.exclamationmark" : s.symbol).foregroundStyle(ctx.isStale ? .gray : s.tint)
             } compactTrailing: {
                 if ctx.isStale { Text("?") }
                 else if s.needsReview { Text("\(s.pending ?? 1)").monospacedDigit().foregroundStyle(s.tint) }
                 else { Elapsed(status: s, compact: true).foregroundStyle(s.tint) }
             } minimal: {
-                Image(systemName: s.symbol).foregroundStyle(s.tint)
+                Image(systemName: ctx.isStale ? "clock.badge.exclamationmark" : s.symbol).foregroundStyle(ctx.isStale ? .gray : s.tint)
             }
             .keylineTint(s.tint)
             .widgetURL(s.destination(ctx.attributes.hub))

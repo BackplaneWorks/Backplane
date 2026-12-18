@@ -2716,12 +2716,12 @@ extension DataClient {
     fileprivate func exerciseIsland(_ scenario: String) async {
         for a in Activity<IslandAttributes>.activities { await a.end(nil, dismissalPolicy: .immediate) }
         try? await Task.sleep(for: .seconds(1))
-        let review = scenario == "approval"
+        let review = scenario == "approval" || scenario == "single"
         let secondary = scenario == "minimal"
         let state = IslandAttributes.ContentState(
             running: 4, startedAt: Int(Date.now.timeIntervalSince1970) - 274,
             approvalId: review ? "approval-2" : "",
-            approvalText: review ? "Edit: Allow the charger footprint change on Rev F?" : nil, quick: review ? "Edit: Allow the charger footprint change on Rev F?" : nil, pending: review ? 1 : 0,
+            approvalText: review ? "Edit: Allow the charger footprint change on Rev F?" : nil, quick: review ? "Edit: Allow the charger footprint change on Rev F?" : nil, pending: review ? (scenario == "single" ? 1 : 2) : 0,
             headline: review ? "Needs approval" : "Working",
             lines: [
                 .init(thread: "t1", title: secondary ? "Sensor board · Rev C" : "USB-C power delivery · Rev F / controller validation", doing: review ? "Review approval" : "Checking differential pair lengths across the USB-C connector and controller"),
@@ -2729,7 +2729,7 @@ extension DataClient {
                 .init(thread: "t3", title: "Battery charger", doing: "Routing")
             ])
         do {
-            if review {
+            if scenario == "single" {
                 // Test stand-in for an acknowledged ask.answer. The intent still runs in the app.
                 IslandDecision.answer = { key, params in
                     guard key == "sim-0", params["thread"] == "t1", params["ask"] == "approval-2",

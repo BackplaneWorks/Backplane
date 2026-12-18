@@ -202,7 +202,7 @@ final class IslandScreens: XCTestCase {
             image.lifetime = .keepAlways
             add(image)
         }
-        for mode in ["running", "approval", "stale", "end", "minimal"] {
+        for mode in ["running", "approval", "single", "stale", "end", "minimal"] {
             app.launchEnvironment = ["BP_ISLAND_SCENARIO": mode]
             app.launch()
             sleep(5)
@@ -236,8 +236,14 @@ final class IslandScreens: XCTestCase {
                 sleep(2)
             }
             shot(mode + "-cover")
-            if mode == "approval", sb.buttons["Allow"].exists {
-                sb.buttons["Allow"].firstMatch.tap()
+            if mode == "single" {
+                let allow = sb.buttons["Allow"].firstMatch
+                if allow.exists {
+                    allow.tap()
+                } else {
+                    // Some Simulator versions expose the entire activity as a single element.
+                    sb.coordinate(withNormalizedOffset: CGVector(dx: 0.21, dy: 0.71)).tap()
+                }
                 sleep(3)
                 shot("action-cover")
             }
