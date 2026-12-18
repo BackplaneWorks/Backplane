@@ -137,7 +137,7 @@ export class SandboxSettings {
     const info = el("div", "bp-settings-row-info");
     const titleWrap = el("div", "bp-settings-row-title-wrap");
     if (r.icon) { const i = shieldIcon(r.icon, 15); titleWrap.appendChild(i); }
-    if (r.mark) { const m = el("span", "bp-sbx-mark", r.mark); m.setAttribute("aria-hidden", "true"); titleWrap.appendChild(m); }
+    if (r.mark) { const m = el("span", "bp-sbx-mark", r.mark === "done" ? "✓" : r.mark === "partial" ? "◐" : "✕"); m.setAttribute("aria-hidden", "true"); titleWrap.appendChild(m); }
     const title = el("div", "bp-settings-row-title" + (r.path ? " bp-sbx-mono" : ""), r.path || r.project ? r.label : trs(r.label));
     if (r.path) title.title = r.label;
     titleWrap.appendChild(title);
