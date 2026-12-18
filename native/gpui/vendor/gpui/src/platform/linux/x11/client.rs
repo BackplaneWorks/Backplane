@@ -41,11 +41,13 @@ use xkbc::x11::ffi::{XKB_X11_MIN_MAJOR_XKB_VERSION, XKB_X11_MIN_MINOR_XKB_VERSIO
 use xkbcommon::xkb::{self as xkbc, STATE_LAYOUT_EFFECTIVE};
 
 use super::{
-    ButtonOrScroll, ScrollDirection, X11Display, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
-    XimHandler, button_or_scroll_from_event_detail, check_reply,
+    ButtonOrScroll, GPUI_X11_SCALE_FACTOR_ENV, ScrollDirection, X11Display, X11EnvScale,
+    X11Monitor, X11Rect, X11ScalePolicy, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
+    XimHandler, any_x11_monitor_overlaps, button_or_scroll_from_event_detail, check_reply,
     clipboard::{self, Clipboard},
     get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state,
-    pressed_button_from_mask,
+    parse_x11_env_scale, pressed_button_from_mask, resolve_x11_initial_scale,
+    resolve_x11_scale_policy, resolve_x11_window_scale,
 };
 
 use crate::platform::{
@@ -75,8 +77,6 @@ pub(crate) const XINPUT_ALL_DEVICES: xinput::DeviceId = 0;
 /// In XInput 2's interface, these are referred to as "master devices", but that
 /// terminology is both archaic and unclear.
 pub(crate) const XINPUT_ALL_DEVICE_GROUPS: xinput::DeviceId = 1;
-
-const GPUI_X11_SCALE_FACTOR_ENV: &str = "GPUI_X11_SCALE_FACTOR";
 
 pub(crate) struct WindowRef {
     window: X11WindowStatePtr,
@@ -184,6 +184,9 @@ pub struct X11ClientState {
     gpu_context: BladeContext,
 
     pub(crate) scale_factor: f32,
+    pub(crate) scale_policy: X11ScalePolicy,
+    pub(crate) randr_available: bool,
+    pub(crate) monitors: Vec<X11Monitor>,
 
     xkb_context: xkbc::Context,
     pub(crate) xcb_connection: Rc<XCBConnection>,
@@ -277,7 +280,8 @@ impl X11ClientStatePtr {
             state.ximc = Some(ximc);
             return;
         };
-        let scaled_bounds = bounds.scale(state.scale_factor);
+        let scale_factor = state.window_scale_factor(xim_handler.window);
+        let scaled_bounds = bounds.scale(scale_factor);
         let ic_attributes = ximc
             .build_ic_attributes()
             .push(
@@ -430,7 +434,34 @@ impl X11Client {
 
         let resource_database = x11rb::resource_manager::new_from_default(&xcb_connection)
             .context("Failed to create resource database")?;
-        let scale_factor = get_scale_factor(&xcb_connection, &resource_database, x_root_index);
+        let scale_policy = init_scale_policy(&resource_database);
+        let screen_root = xcb_connection.setup().roots[x_root_index].root;
+        let randr_available = xcb_connection
+            .randr_query_version(1, 6)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some();
+        if randr_available {
+            let _ = xcb_connection.randr_select_input(
+                screen_root,
+                randr::NotifyMask::SCREEN_CHANGE
+                    | randr::NotifyMask::CRTC_CHANGE
+                    | randr::NotifyMask::OUTPUT_CHANGE,
+            );
+        }
+        let monitors = if randr_available {
+            query_randr_monitors(&xcb_connection, x_root_index)
+        } else {
+            Vec::new()
+        };
+        let scale_factor = resolve_x11_window_scale(scale_policy, &monitors, None);
+        if matches!(scale_policy, X11ScalePolicy::Randr) {
+            log::info!(
+                "Using per-window RandR scale factor (fallback: {}, monitors: {})",
+                scale_factor,
+                monitors.len()
+            );
+        }
         let cursor_handle = cursor::Handle::new(&xcb_connection, x_root_index, &resource_database)
             .context("Failed to initialize cursor theme handler")?
             .reply()
@@ -502,6 +533,9 @@ impl X11Client {
             current_count: 0,
             gpu_context,
             scale_factor,
+            scale_policy,
+            randr_available,
+            monitors,
 
             xkb_context,
             xcb_connection,
@@ -615,6 +649,19 @@ impl X11Client {
                                     events.push(release_event);
                                 }
                                 last_keymap_change_event = Some(event);
+                            }
+                            Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => {
+                                if let Some(release_event) = last_key_release.take() {
+                                    events.push(release_event);
+                                }
+                                // Collapse burst RandR notifications while preserving ordering
+                                // relative to ConfigureNotify and other window events.
+                                if !matches!(
+                                    events.last(),
+                                    Some(Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_))
+                                ) {
+                                    events.push(event);
+                                }
                             }
                             _ => {
                                 if let Some(release_event) = last_key_release.take() {
@@ -779,6 +826,118 @@ impl X11Client {
             .map(|window_reference| window_reference.window.clone())
     }
 
+    fn resolve_window_scale_for_rect(
+        &self,
+        x_window: xproto::Window,
+        width: u32,
+        height: u32,
+    ) -> Option<(X11Rect, f32)> {
+        let (scale_policy, xcb_connection, x_root_index, window_root, window_screen_index) = {
+            let state = self.0.borrow();
+            if !state.randr_available || !matches!(state.scale_policy, X11ScalePolicy::Randr) {
+                return None;
+            }
+            let win_ref = state.windows.get(&x_window)?;
+            let win_state = win_ref.window.state.borrow();
+            if win_state.destroyed {
+                return None;
+            }
+            (
+                state.scale_policy,
+                state.xcb_connection.clone(),
+                state.x_root_index,
+                win_state.x_root_window,
+                win_state.x_screen_index,
+            )
+        };
+
+        let translated = xcb_connection
+            .translate_coordinates(x_window, window_root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        let root_rect = X11Rect {
+            x: i32::from(translated.dst_x),
+            y: i32::from(translated.dst_y),
+            width,
+            height,
+        };
+
+        let scale = if window_screen_index == x_root_index {
+            let mut state = self.0.borrow_mut();
+            if state.monitors.is_empty() || !any_x11_monitor_overlaps(&state.monitors, root_rect) {
+                let refreshed = query_randr_monitors(&xcb_connection, x_root_index);
+                if !refreshed.is_empty() {
+                    state.monitors = refreshed;
+                    state.scale_factor =
+                        resolve_x11_window_scale(state.scale_policy, &state.monitors, None);
+                }
+            }
+            resolve_x11_window_scale(scale_policy, &state.monitors, Some(root_rect))
+        } else {
+            let monitors = query_randr_monitors(&xcb_connection, window_screen_index);
+            resolve_x11_window_scale(scale_policy, &monitors, Some(root_rect))
+        };
+
+        Some((root_rect, scale))
+    }
+
+    fn sync_window_scale(&self, x_window: xproto::Window) {
+        let (xcb_connection, is_randr) = {
+            let state = self.0.borrow();
+            (
+                state.xcb_connection.clone(),
+                state.randr_available && matches!(state.scale_policy, X11ScalePolicy::Randr),
+            )
+        };
+        if !is_randr {
+            return;
+        }
+        let Some(window) = self.get_window(x_window) else {
+            return;
+        };
+        let Ok(geom_cookie) = xcb_connection.get_geometry(x_window) else {
+            return;
+        };
+        let Ok(geom) = geom_cookie.reply() else {
+            return;
+        };
+        if let Some((_, scale)) = self.resolve_window_scale_for_rect(
+            x_window,
+            u32::from(geom.width),
+            u32::from(geom.height),
+        ) {
+            window
+                .set_scale_factor(scale)
+                .context("X11: Failed to update window scale factor")
+                .log_err();
+        }
+    }
+
+    fn refresh_monitors_and_window_scales(&self) {
+        let (window_ids, is_randr) = {
+            let mut state = self.0.borrow_mut();
+            if !state.randr_available {
+                return;
+            }
+            state.monitors = query_randr_monitors(&state.xcb_connection, state.x_root_index);
+            state.scale_factor =
+                resolve_x11_window_scale(state.scale_policy, &state.monitors, None);
+            let is_randr = matches!(state.scale_policy, X11ScalePolicy::Randr);
+            let window_ids: Vec<xproto::Window> = if is_randr {
+                state.windows.keys().copied().collect()
+            } else {
+                Vec::new()
+            };
+            (window_ids, is_randr)
+        };
+        if is_randr {
+            for x_window in window_ids {
+                self.sync_window_scale(x_window);
+            }
+        }
+    }
+
     fn handle_event(&self, event: Event) -> Option<()> {
         match event {
             Event::UnmapNotify(event) => {
@@ -794,6 +953,14 @@ impl X11Client {
                     window_ref.is_mapped = true;
                 }
                 state.update_refresh_loop(event.window);
+                drop(state);
+                self.sync_window_scale(event.window);
+            }
+            Event::ReparentNotify(event) => {
+                self.sync_window_scale(event.window);
+            }
+            Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => {
+                self.refresh_monitors_and_window_scales();
             }
             Event::VisibilityNotify(event) => {
                 let mut state = self.0.borrow_mut();
@@ -854,9 +1021,10 @@ impl X11Client {
                         || "Failed to translate the drag position",
                         state.xcb_connection.translate_coordinates(root, event.window, rx, ry),
                     ) {
+                        let scale_factor = window.scale_factor();
                         state.xdnd_state.position = Point::new(
-                            Pixels(t.dst_x as f32 / state.scale_factor),
-                            Pixels(t.dst_y as f32 / state.scale_factor),
+                            Pixels(t.dst_x as f32 / scale_factor),
+                            Pixels(t.dst_y as f32 / scale_factor),
                         );
                     }
                     if !state.xdnd_state.retrieved && !state.xdnd_state.requested {
@@ -976,19 +1144,28 @@ impl X11Client {
                 }
             }
             Event::ConfigureNotify(event) => {
+                let window = self.get_window(event.window)?;
+                let resolved = self.resolve_window_scale_for_rect(
+                    event.window,
+                    u32::from(event.width),
+                    u32::from(event.height),
+                );
+                let (origin_x, origin_y, scale_factor) = match resolved {
+                    Some((root_rect, scale)) => (root_rect.x, root_rect.y, Some(scale)),
+                    None => (event.x.into(), event.y.into(), None),
+                };
                 let bounds = Bounds {
                     origin: Point {
-                        x: event.x.into(),
-                        y: event.y.into(),
+                        x: origin_x,
+                        y: origin_y,
                     },
                     size: Size {
                         width: event.width.into(),
                         height: event.height.into(),
                     },
                 };
-                let window = self.get_window(event.window)?;
                 window
-                    .set_bounds(bounds)
+                    .set_bounds(bounds, scale_factor)
                     .context("X11: Failed to set window bounds")
                     .log_err();
             }
@@ -1189,9 +1366,10 @@ impl X11Client {
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
 
+                let scale_factor = window.scale_factor();
                 let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_x as f32 / u16::MAX as f32 / scale_factor),
+                    px(event.event_y as f32 / u16::MAX as f32 / scale_factor),
                 );
 
                 if state.composing && state.ximc.is_some() {
@@ -1265,9 +1443,10 @@ impl X11Client {
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
 
+                let scale_factor = window.scale_factor();
                 let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_x as f32 / u16::MAX as f32 / scale_factor),
+                    px(event.event_y as f32 / u16::MAX as f32 / scale_factor),
                 );
                 match button_or_scroll_from_event_detail(event.detail) {
                     Some(ButtonOrScroll::Button(button)) => {
@@ -1288,9 +1467,10 @@ impl X11Client {
                 let window = self.get_window(event.event)?;
                 let mut state = self.0.borrow_mut();
                 let pressed_button = pressed_button_from_mask(event.button_mask[0]);
+                let scale_factor = window.scale_factor();
                 let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_x as f32 / u16::MAX as f32 / scale_factor),
+                    px(event.event_y as f32 / u16::MAX as f32 / scale_factor),
                 );
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
@@ -1330,9 +1510,10 @@ impl X11Client {
                 reset_all_pointer_device_scroll_positions(&mut state.pointer_device_states);
                 state.mouse_focused_window = None;
                 let pressed_button = pressed_button_from_mask(event.buttons[0]);
+                let scale_factor = state.window_scale_factor(event.event);
                 let position = point(
-                    px(event.event_x as f32 / u16::MAX as f32 / state.scale_factor),
-                    px(event.event_y as f32 / u16::MAX as f32 / state.scale_factor),
+                    px(event.event_x as f32 / u16::MAX as f32 / scale_factor),
+                    px(event.event_y as f32 / u16::MAX as f32 / scale_factor),
                 );
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
@@ -1561,6 +1742,47 @@ impl LinuxClient for X11Client {
             .keyboard_focused_window
             .and_then(|focused_window| state.windows.get(&focused_window))
             .map(|window| window.window.x_window);
+        let parent_scale = parent_window
+            .and_then(|focused_window| state.windows.get(&focused_window))
+            .map(|window| window.window.scale_factor());
+        let window_screen_index = params
+            .display_id
+            .map_or(state.x_root_index, |did| did.0 as usize);
+        let initial_scale = match state.scale_policy {
+            X11ScalePolicy::Fixed(scale) => scale,
+            X11ScalePolicy::Randr if !state.randr_available => state.scale_factor,
+            X11ScalePolicy::Randr => {
+                if window_screen_index == state.x_root_index && state.monitors.is_empty() {
+                    state.monitors = query_randr_monitors(&state.xcb_connection, state.x_root_index);
+                }
+                let pointer_pos = if parent_scale.is_none() {
+                    state
+                        .xcb_connection
+                        .setup()
+                        .roots
+                        .get(window_screen_index)
+                        .and_then(|screen| query_pointer_root_pos(&state.xcb_connection, screen.root))
+                } else {
+                    None
+                };
+                if window_screen_index == state.x_root_index {
+                    resolve_x11_initial_scale(
+                        state.scale_policy,
+                        &state.monitors,
+                        parent_scale,
+                        pointer_pos,
+                    )
+                } else {
+                    let monitors = query_randr_monitors(&state.xcb_connection, window_screen_index);
+                    resolve_x11_initial_scale(
+                        state.scale_policy,
+                        &monitors,
+                        parent_scale,
+                        pointer_pos,
+                    )
+                }
+            }
+        };
         let x_window = state
             .xcb_connection
             .generate_id()
@@ -1577,7 +1799,7 @@ impl LinuxClient for X11Client {
             state.x_root_index,
             x_window,
             &state.atoms,
-            state.scale_factor,
+            initial_scale,
             state.common.appearance,
             parent_window,
         )?;
@@ -1780,6 +2002,13 @@ impl LinuxClient for X11Client {
 }
 
 impl X11ClientState {
+    fn window_scale_factor(&self, x_window: xproto::Window) -> f32 {
+        self.windows
+            .get(&x_window)
+            .map(|w| w.window.scale_factor())
+            .unwrap_or(self.scale_factor)
+    }
+
     fn has_xim(&self) -> bool {
         self.ximc.is_some() && self.xim_handler.is_some()
     }
@@ -2351,186 +2580,133 @@ fn create_invisible_cursor(
     Ok(cursor)
 }
 
-enum DpiMode {
-    Randr,
-    Scale(f32),
-    NotSet,
-}
-
-fn get_scale_factor(
-    connection: &XCBConnection,
-    resource_database: &Database,
-    screen_index: usize,
-) -> f32 {
-    let env_dpi = std::env::var(GPUI_X11_SCALE_FACTOR_ENV)
+fn init_scale_policy(resource_database: &Database) -> X11ScalePolicy {
+    let env_raw = std::env::var(GPUI_X11_SCALE_FACTOR_ENV).ok();
+    let env_scale = match parse_x11_env_scale(env_raw.as_deref()) {
+        Ok(scale) => scale,
+        Err(message) => panic!("{}", message),
+    };
+    let xft_dpi = resource_database
+        .get_value::<f32>("Xft.dpi", "Xft.dpi")
         .ok()
-        .map(|var| {
-            if var.to_lowercase() == "randr" {
-                DpiMode::Randr
-            } else if let Ok(scale) = var.parse::<f32>() {
-                if valid_scale_factor(scale) {
-                    DpiMode::Scale(scale)
-                } else {
-                    panic!(
-                        "`{}` must be a positive normal number or `randr`. Got `{}`",
-                        GPUI_X11_SCALE_FACTOR_ENV, var
-                    );
-                }
-            } else if var.is_empty() {
-                DpiMode::NotSet
-            } else {
-                panic!(
-                    "`{}` must be a positive number or `randr`. Got `{}`",
-                    GPUI_X11_SCALE_FACTOR_ENV, var
-                );
-            }
-        })
-        .unwrap_or(DpiMode::NotSet);
+        .flatten();
+    let policy = resolve_x11_scale_policy(env_scale, xft_dpi);
 
-    match env_dpi {
-        DpiMode::Scale(scale) => {
+    match (env_scale, policy) {
+        (X11EnvScale::Fixed(scale), _) => {
             log::info!(
                 "Using scale factor from {}: {}",
                 GPUI_X11_SCALE_FACTOR_ENV,
                 scale
             );
-            return scale;
         }
-        DpiMode::Randr => {
-            if let Some(scale) = get_randr_scale_factor(connection, screen_index) {
-                log::info!(
-                    "Using RandR scale factor from {}=randr: {}",
-                    GPUI_X11_SCALE_FACTOR_ENV,
-                    scale
-                );
-                return scale;
-            }
-            log::warn!("Failed to calculate RandR scale factor, falling back to default");
-            return 1.0;
+        (X11EnvScale::Randr, _) => {
+            log::info!(
+                "Using per-window RandR scale factor from {}=randr",
+                GPUI_X11_SCALE_FACTOR_ENV
+            );
         }
-        DpiMode::NotSet => {}
+        (X11EnvScale::Unset, X11ScalePolicy::Fixed(scale)) => {
+            log::info!("Using scale factor from Xft.dpi: {}", scale);
+        }
+        (X11EnvScale::Unset, X11ScalePolicy::Randr) => {}
     }
 
-    // TODO: Use scale factor from XSettings here
-
-    if let Some(dpi) = resource_database
-        .get_value::<f32>("Xft.dpi", "Xft.dpi")
-        .ok()
-        .flatten()
-    {
-        let scale = dpi / 96.0; // base dpi
-        log::info!("Using scale factor from Xft.dpi: {}", scale);
-        return scale;
-    }
-
-    if let Some(scale) = get_randr_scale_factor(connection, screen_index) {
-        log::info!("Using RandR scale factor: {}", scale);
-        return scale;
-    }
-
-    log::info!("Using default scale factor: 1.0");
-    1.0
+    policy
 }
 
-fn get_randr_scale_factor(connection: &XCBConnection, screen_index: usize) -> Option<f32> {
-    let root = connection.setup().roots.get(screen_index)?.root;
+fn query_pointer_root_pos(connection: &XCBConnection, root: xproto::Window) -> Option<(i32, i32)> {
+    let reply = connection.query_pointer(root).ok()?.reply().ok()?;
+    if reply.same_screen {
+        Some((i32::from(reply.root_x), i32::from(reply.root_y)))
+    } else {
+        None
+    }
+}
 
-    let version_cookie = connection.randr_query_version(1, 6).ok()?;
-    let version_reply = version_cookie.reply().ok()?;
+fn query_randr_monitors(connection: &XCBConnection, screen_index: usize) -> Vec<X11Monitor> {
+    let Some(root) = connection.setup().roots.get(screen_index).map(|s| s.root) else {
+        return Vec::new();
+    };
+
+    let Ok(version_cookie) = connection.randr_query_version(1, 6) else {
+        return Vec::new();
+    };
+    let Ok(version_reply) = version_cookie.reply() else {
+        return Vec::new();
+    };
     if version_reply.major_version < 1
         || (version_reply.major_version == 1 && version_reply.minor_version < 5)
     {
-        return legacy_get_randr_scale_factor(connection, root); // for randr <1.5
+        return legacy_query_randr_monitors(connection, root); // for randr <1.5
     }
 
-    let monitors_cookie = connection.randr_get_monitors(root, true).ok()?; // true for active only
-    let monitors_reply = monitors_cookie.reply().ok()?;
+    let Ok(monitors_cookie) = connection.randr_get_monitors(root, true) else {
+        return Vec::new();
+    };
+    let Ok(monitors_reply) = monitors_cookie.reply() else {
+        return Vec::new();
+    };
 
-    let mut fallback_scale: Option<f32> = None;
-    for monitor in monitors_reply.monitors {
-        if monitor.width_in_millimeters == 0 || monitor.height_in_millimeters == 0 {
-            continue;
-        }
-        let scale_factor = get_dpi_factor(
-            (monitor.width as u32, monitor.height as u32),
-            (
-                monitor.width_in_millimeters as u64,
-                monitor.height_in_millimeters as u64,
-            ),
-        );
-        if monitor.primary {
-            return Some(scale_factor);
-        } else if fallback_scale.is_none() {
-            fallback_scale = Some(scale_factor);
-        }
-    }
-
-    fallback_scale
+    monitors_reply
+        .monitors
+        .into_iter()
+        .filter(|monitor| monitor.width > 0 && monitor.height > 0)
+        .map(|monitor| X11Monitor {
+            rect: X11Rect {
+                x: i32::from(monitor.x),
+                y: i32::from(monitor.y),
+                width: u32::from(monitor.width),
+                height: u32::from(monitor.height),
+            },
+            width_mm: u64::from(monitor.width_in_millimeters),
+            height_mm: u64::from(monitor.height_in_millimeters),
+            primary: monitor.primary,
+        })
+        .collect()
 }
 
-fn legacy_get_randr_scale_factor(connection: &XCBConnection, root: u32) -> Option<f32> {
-    let primary_cookie = connection.randr_get_output_primary(root).ok()?;
-    let primary_reply = primary_cookie.reply().ok()?;
-    let primary_output = primary_reply.output;
+fn legacy_query_randr_monitors(connection: &XCBConnection, root: u32) -> Vec<X11Monitor> {
+    let primary_output = connection
+        .randr_get_output_primary(root)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|r| r.output)
+        .unwrap_or(0);
 
-    let primary_output_cookie = connection
-        .randr_get_output_info(primary_output, x11rb::CURRENT_TIME)
-        .ok()?;
-    let primary_output_info = primary_output_cookie.reply().ok()?;
-
-    // try primary
-    if primary_output_info.connection == randr::Connection::CONNECTED
-        && primary_output_info.mm_width > 0
-        && primary_output_info.mm_height > 0
-        && primary_output_info.crtc != 0
-    {
-        let crtc_cookie = connection
-            .randr_get_crtc_info(primary_output_info.crtc, x11rb::CURRENT_TIME)
-            .ok()?;
-        let crtc_info = crtc_cookie.reply().ok()?;
-
-        if crtc_info.width > 0 && crtc_info.height > 0 {
-            let scale_factor = get_dpi_factor(
-                (crtc_info.width as u32, crtc_info.height as u32),
-                (
-                    primary_output_info.mm_width as u64,
-                    primary_output_info.mm_height as u64,
-                ),
-            );
-            return Some(scale_factor);
-        }
-    }
-
-    // fallback: full scan
-    let resources_cookie = connection.randr_get_screen_resources_current(root).ok()?;
-    let screen_resources = resources_cookie.reply().ok()?;
+    let Ok(resources_cookie) = connection.randr_get_screen_resources_current(root) else {
+        return Vec::new();
+    };
+    let Ok(screen_resources) = resources_cookie.reply() else {
+        return Vec::new();
+    };
 
     let mut crtc_cookies = Vec::with_capacity(screen_resources.crtcs.len());
     for &crtc in &screen_resources.crtcs {
         if let Ok(cookie) = connection.randr_get_crtc_info(crtc, x11rb::CURRENT_TIME) {
-            crtc_cookies.push((crtc, cookie));
+            crtc_cookies.push(cookie);
         }
     }
 
-    let mut crtc_infos: HashMap<randr::Crtc, randr::GetCrtcInfoReply> = HashMap::default();
-    let mut valid_outputs: HashSet<randr::Output> = HashSet::new();
-    for (crtc, cookie) in crtc_cookies {
+    let mut active_crtcs = Vec::new();
+    let mut seen_outputs: HashSet<randr::Output> = HashSet::new();
+    for cookie in crtc_cookies {
         if let Ok(reply) = cookie.reply()
             && reply.width > 0
             && reply.height > 0
             && !reply.outputs.is_empty()
         {
-            crtc_infos.insert(crtc, reply.clone());
-            valid_outputs.extend(&reply.outputs);
+            seen_outputs.extend(&reply.outputs);
+            active_crtcs.push(reply);
         }
     }
 
-    if valid_outputs.is_empty() {
-        return None;
+    if seen_outputs.is_empty() {
+        return Vec::new();
     }
 
-    let mut output_cookies = Vec::with_capacity(valid_outputs.len());
-    for &output in &valid_outputs {
+    let mut output_cookies = Vec::with_capacity(seen_outputs.len());
+    for output in seen_outputs {
         if let Ok(cookie) = connection.randr_get_output_info(output, x11rb::CURRENT_TIME) {
             output_cookies.push((output, cookie));
         }
@@ -2542,65 +2718,30 @@ fn legacy_get_randr_scale_factor(connection: &XCBConnection, root: u32) -> Optio
         }
     }
 
-    let mut fallback_scale: Option<f32> = None;
-    for crtc_info in crtc_infos.values() {
+    let mut monitors = Vec::new();
+    for crtc_info in active_crtcs {
         for &output in &crtc_info.outputs {
-            if let Some(output_info) = output_infos.get(&output) {
-                if output_info.connection != randr::Connection::CONNECTED {
-                    continue;
-                }
-
-                if output_info.mm_width == 0 || output_info.mm_height == 0 {
-                    continue;
-                }
-
-                let scale_factor = get_dpi_factor(
-                    (crtc_info.width as u32, crtc_info.height as u32),
-                    (output_info.mm_width as u64, output_info.mm_height as u64),
-                );
-
-                if output != primary_output && fallback_scale.is_none() {
-                    fallback_scale = Some(scale_factor);
-                }
+            let Some(output_info) = output_infos.get(&output) else {
+                continue;
+            };
+            if output_info.connection != randr::Connection::CONNECTED {
+                continue;
             }
+            monitors.push(X11Monitor {
+                rect: X11Rect {
+                    x: i32::from(crtc_info.x),
+                    y: i32::from(crtc_info.y),
+                    width: u32::from(crtc_info.width),
+                    height: u32::from(crtc_info.height),
+                },
+                width_mm: u64::from(output_info.mm_width),
+                height_mm: u64::from(output_info.mm_height),
+                primary: primary_output != 0 && output == primary_output,
+            });
         }
     }
 
-    fallback_scale
-}
-
-fn get_dpi_factor((width_px, height_px): (u32, u32), (width_mm, height_mm): (u64, u64)) -> f32 {
-    let ppmm = ((width_px as f64 * height_px as f64) / (width_mm as f64 * height_mm as f64)).sqrt(); // pixels per mm
-
-    const MM_PER_INCH: f64 = 25.4;
-    const BASE_DPI: f64 = 96.0;
-    const QUANTIZE_STEP: f64 = 12.0; // e.g. 1.25 = 15/12, 1.5 = 18/12, 1.75 = 21/12, 2.0 = 24/12
-    const MIN_SCALE: f64 = 1.0;
-    const MAX_SCALE: f64 = 20.0;
-
-    let dpi_factor =
-        ((ppmm * (QUANTIZE_STEP * MM_PER_INCH / BASE_DPI)).round() / QUANTIZE_STEP).max(MIN_SCALE);
-
-    let validated_factor = if dpi_factor <= MAX_SCALE {
-        dpi_factor
-    } else {
-        MIN_SCALE
-    };
-
-    if valid_scale_factor(validated_factor as f32) {
-        validated_factor as f32
-    } else {
-        log::warn!(
-            "Calculated DPI factor {} is invalid, using 1.0",
-            validated_factor
-        );
-        1.0
-    }
-}
-
-#[inline]
-fn valid_scale_factor(scale_factor: f32) -> bool {
-    scale_factor.is_sign_positive() && scale_factor.is_normal()
+    monitors
 }
 
 /// Backplane patch (PATCH.md): a window's key proxy, an InputOnly 1x1 child outside the window that reads its keys, named in the window's

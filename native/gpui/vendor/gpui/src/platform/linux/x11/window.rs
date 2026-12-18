@@ -252,7 +252,8 @@ pub struct X11WindowState {
     client: X11ClientStatePtr,
     executor: ForegroundExecutor,
     atoms: XcbAtoms,
-    x_root_window: xproto::Window,
+    pub(crate) x_root_window: xproto::Window,
+    pub(crate) x_screen_index: usize,
     pub(crate) counter_id: sync::Counter,
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
@@ -686,6 +687,7 @@ impl X11WindowState {
                 executor,
                 display,
                 x_root_window: visual_set.root,
+                x_screen_index,
                 bounds: bounds.to_pixels(scale_factor),
                 scale_factor,
                 renderer,
@@ -1087,19 +1089,79 @@ impl X11WindowStatePtr {
         bounds.map(|b| b.scale(scale_factor))
     }
 
-    pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
+    pub fn scale_factor(&self) -> f32 {
+        self.state.borrow().scale_factor
+    }
+
+    pub fn set_scale_factor(&self, scale_factor: f32) -> anyhow::Result<()> {
+        let resize_args = {
+            let mut state = self.state.borrow_mut();
+            if (scale_factor - state.scale_factor).abs() <= f32::EPSILON {
+                return Ok(());
+            }
+            let old_scale = state.scale_factor;
+            log::info!(
+                "X11 window {:#x} scale factor changed: {} -> {}",
+                self.x_window,
+                old_scale,
+                scale_factor
+            );
+            state.scale_factor = scale_factor;
+            let ratio = old_scale / scale_factor;
+            state.bounds = state.bounds.map(|p| px(p.0 * ratio));
+            if let Ok(display) = X11Display::new(&self.xcb, scale_factor, state.x_screen_index) {
+                state.display = Rc::new(display);
+            }
+            if let Some(gpu_size) = query_render_extent(&self.xcb, self.x_window).log_err() {
+                state.renderer.update_drawable_size(size(
+                    DevicePixels(gpu_size.width as i32),
+                    DevicePixels(gpu_size.height as i32),
+                ));
+            }
+            (state.content_size(), state.scale_factor)
+        };
+
+        let mut callbacks = self.callbacks.borrow_mut();
+        if let Some(ref mut fun) = callbacks.resize {
+            fun(resize_args.0, resize_args.1);
+        }
+        Ok(())
+    }
+
+    pub fn set_bounds(
+        &self,
+        bounds: Bounds<i32>,
+        scale_factor: Option<f32>,
+    ) -> anyhow::Result<()> {
         let mut resize_args = None;
         let is_resize;
         {
             let mut state = self.state.borrow_mut();
+            if let Some(scale) = scale_factor
+                && (scale - state.scale_factor).abs() > f32::EPSILON
+            {
+                log::info!(
+                    "X11 window {:#x} scale factor changed: {} -> {}",
+                    self.x_window,
+                    state.scale_factor,
+                    scale
+                );
+                state.scale_factor = scale;
+                if let Ok(display) = X11Display::new(&self.xcb, scale, state.x_screen_index) {
+                    state.display = Rc::new(display);
+                }
+            }
+
             let bounds = bounds.map(|f| px(f as f32 / state.scale_factor));
 
             is_resize = bounds.size.width != state.bounds.size.width
                 || bounds.size.height != state.bounds.size.height;
 
-            // If it's a resize event (only width/height changed), we ignore `bounds.origin`
-            // because it contains wrong values.
-            if is_resize {
+            // On reparenting WMs, real X server resize ConfigureNotify events carry parent-relative
+            // `event.x/y`, so keep the existing origin when `scale_factor` is `None`. When
+            // `scale_factor` is `Some`, the caller translated `bounds.origin` to root coordinates,
+            // so both origin and size are authoritative.
+            if is_resize && scale_factor.is_none() {
                 state.bounds.size = bounds.size;
             } else {
                 state.bounds = bounds;
