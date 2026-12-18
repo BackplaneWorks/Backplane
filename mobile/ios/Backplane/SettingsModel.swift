@@ -418,3 +418,46 @@ struct DPageActionPending: Equatable {
         entries.removeValue(forKey: Key(action: action, value: value))
     }
 }
+
+// Pending survives disconnects. Only an acknowledgement for the current
+// intent may clear it, including after a rapid on/off/on sequence.
+struct StreamerChoice: Codable, Equatable {
+    var on = false
+    var pending = false
+    mutating func choose(_ value: Bool) { on = value; pending = true }
+    mutating func receive(_ value: Bool) { if !pending { on = value } }
+    mutating func acknowledged(_ value: Bool) { if value == on { pending = false } }
+}
+
+struct StreamerMask {
+    private static let patterns: [(NSRegularExpression, String)] = [
+        (#"(?i)\b(?:https?://(?=[^\s/]*(?:\.ts\.net|@|\.local|:\d+))|wss?://|backplane://)[^\s]+"#, "•••"),
+        (#"(?i)(?!git@)(?<![a-z0-9])[\p{L}\p{N}_.+%'-]+@[\p{L}\p{N}_.-]+"#, "•••@•••"),
+        (#"(?i)\b(?:[a-z0-9_-]+\.)+ts\.net\b(?::\d+)?"#, "•••.ts.net"),
+        (#"(?i)(?:[a-z]:[\\/]users[\\/]|/(?:home|users)/)[^\s/\\]+"#, "~"),
+        (#"(?i)(?<![\w~:/])(?:[a-z]:[\\/]|/(?!/)|\\\\)[^\s]+"#, "•••"),
+        (#"(?i)(?<![\w.])(?!(?:127\.|0\.|255\.255\.))(?<!ver )(?<!build )(?<!release )(?<!KiCad .)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?![\d-])"#, "•.•.•.•"),
+        (#"(?i)(?<![\w:])(?!::1\b)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])"#, "•.•.•.•"),
+        (#"(?i)(\b(?:bearer|authorization:\s*basic|pairing code:?)\s+)[^\s]+"#, "$1•••"),
+        (#"(?i)(\b(?:api[_-]?key|token|invite|code|password|secret|signature|auth)\s*[:=]\s*["']?)(?!String\b|None\b|bool\b|fn\(|cfg\.pw\b|next_token\(|true$)[^"'\s,;&]+"#, "$1•••"),
+        (#"(?i)\b((?:api[_-]?key|code|token)=)true\b"#, "$1•••"),
+        (#"(?i)(?:bp1:|sk-(?!learn\b)|gh[pousr]_|github_pat_|tskey-|AKIA|xox[baprs]-)[^\s]+"#, "•••"),
+        (#"(?i)\b(?![a-f0-9]{40}\b)[a-z0-9_=+-]{32,}\b"#, "•••"),
+        (#"(?i)\b[a-f0-9]{4,8}(?= · enter it)"#, "•••"),
+        (#"(?:\+?\d[\s()-]*){9,}\d"#, "•••"),
+        (#"(?i)\b[\w-]+\.(?:local|lan|internal)\b"#, "machine")
+    ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
+    private let names: [(NSRegularExpression, String)]
+    init(_ words: [(String, String)] = []) {
+        names = words.filter { !$0.0.isEmpty }.sorted { $0.0.count > $1.0.count }.compactMap { name, label in
+            let literal = NSRegularExpression.escapedPattern(for: name)
+            guard let pattern = try? NSRegularExpression(pattern: #"(?i)(?<![\p{L}\p{N}_])"# + literal + #"(?![\p{L}\p{N}_])"#) else { return nil }
+            return (pattern, label)
+        }
+    }
+    func shown(_ raw: String) -> String {
+        (Self.patterns + names).reduce(raw) { text, rule in
+            rule.0.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: rule.1)
+        }
+    }
+}

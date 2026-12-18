@@ -80,7 +80,15 @@ class DataActivity : ComponentActivity() {
             return
         }
         if (!initialPush.isEmpty) DataClient.applyPushTarget(initialPush)
-        setContent { Theme(AppSettings.appearance) { DataRoot() } }
+        setContent {
+            val protectedMode = DataClient.streamer
+            androidx.compose.runtime.SideEffect {
+                if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!protectedMode)
+                else if (protectedMode) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            Theme(AppSettings.appearance) { DataRoot() }
+        }
     }
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)

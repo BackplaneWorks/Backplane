@@ -448,7 +448,7 @@ internal fun SettingsSubScreen(
     fun isLit(rowId: String) = activeHighlight == rowId
 
     Column(Modifier.fillMaxSize().background(dcs.background)) {
-        DBar(Tr.t(section.pageHeader), back)
+        if (!DataClient.streamer) DBar(Tr.t(section.pageHeader), back)
         Column(
             Modifier
                 .fillMaxSize()
@@ -459,6 +459,12 @@ internal fun SettingsSubScreen(
         ) {
             when (section) {
                 SettingsSectionId.GENERAL -> {
+                    SettingsCard(Msg.gpui_streamer_section) {
+                        SettingsRow(Msg.gpui_streamer_mode) {
+                            Switch(checked = DataClient.streamer, onCheckedChange = DataClient::setStreamer,
+                                modifier = Modifier.testTag("settings.streamer"))
+                        }
+                    }
                     SettingsCard(Msg.settings_appearance) {
                         SettingsBlockRow(Msg.settings_theme, highlighted = isLit("theme"), modifier = anchorMod("theme")) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -491,7 +497,7 @@ internal fun SettingsSubScreen(
                         }
                     }
 
-                    if (DataBrowserStart.available) {
+                    if (!DataClient.streamer && DataBrowserStart.available) {
                         Box(anchorMod("browser")) {
                             BrowserStartSettings(highlighted = isLit("browser"))
                         }

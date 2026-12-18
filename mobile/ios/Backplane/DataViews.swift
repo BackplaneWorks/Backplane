@@ -64,7 +64,16 @@ struct DataRoot: View {
 
     var body: some View {
         Group {
-            if demoMode && (client.links.isEmpty || client.needsRepair) {
+            if client.streamer {
+                StreamerWorkspace(client: client)
+                    .id(client.usingKey)
+                    .overlay {
+                        if phase != .active {
+                            Color(uiColor: .systemBackground).ignoresSafeArea()
+                                .overlay { Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(BackplaneDesign.warn) }
+                        }
+                    }
+            } else if demoMode && (client.links.isEmpty || client.needsRepair) {
                 DemoWorkspaceView { demoMode = false }
             } else if client.links.isEmpty || client.needsRepair {
                 NavigationStack {
@@ -95,7 +104,7 @@ struct DataRoot: View {
                     .sheet(isPresented: Binding(get: { client.migrationOpen && client.migration.card != nil }, set: { client.migrationOpen = $0 })) { DataMigrationCard(client: client) }
             }
         }
-        .overlay { if let l = client.askLink { AskPairView(client: client, link: l) } }
+        .overlay { if !client.streamer, let l = client.askLink { AskPairView(client: client, link: l) } }
         .tint(BackplaneDesign.accent)
         .preferredColorScheme(settings.colorScheme)
         .modifier(TextSizeModifier(size: settings.dynamicType))
@@ -119,11 +128,11 @@ struct DataRoot: View {
             if p == .inactive { client.setForeground(false); client.backgroundFlush() }
             if p == .active { client.setForeground(true); client.terms.resume(); client.foreground(); client.voice.background(false) }
         }
-        .fullScreenCover(item: Binding(get: { client.terms.fullscreen }, set: { client.terms.fullscreen = $0 })) { route in TermFullView(client: client, route: route).id(route.key) }
+        .fullScreenCover(item: Binding(get: { client.streamer ? nil : client.terms.fullscreen }, set: { client.terms.fullscreen = $0 })) { route in TermFullView(client: client, route: route).id(route.key) }
         .onChange(of: client.pendingThread, initial: true) { _, id in if let id { path.append(id); client.pendingThread = nil } }
         .onChange(of: client.linkTarget) { _, t in if let t { follow(t); client.linkTarget = nil } }
-        .overlay(alignment: .bottom) { DDownloadStrip() }
-        .overlay(alignment: .bottom) { DLinkNote(client: client) }
+        .overlay(alignment: .bottom) { if !client.streamer { DDownloadStrip() } }
+        .overlay(alignment: .bottom) { if !client.streamer { DLinkNote(client: client) } }
         .onOpenURL { route($0) }
         // the telemetry notice's Settings link: Settings over what is open
         .onChange(of: client.openSettings) { _, v in if v { path.append(DPage(name: "settings")); client.openSettings = false } }

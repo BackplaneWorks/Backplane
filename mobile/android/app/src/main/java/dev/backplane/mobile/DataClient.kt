@@ -206,7 +206,7 @@ object DataClient {
             }
         }
         // while threads work the process stays (LiveService): their alerts reach this phone with the app off screen
-        scope.launch { androidx.compose.runtime.snapshotFlow { threads.filter { it.state == "working" && !it.archived && !it.history }.map { it.title } to foreground }.collect { (w, front) -> LiveService.sync(app, w, front) } }
+        scope.launch { androidx.compose.runtime.snapshotFlow { threads.filter { it.state == "working" && !it.archived && !it.history }.map { if (streamer) "•••" else it.title } to foreground }.collect { (w, front) -> LiveService.sync(app, w, front) } }
     }
 
     fun init(ctx: Context) {
@@ -215,6 +215,11 @@ object DataClient {
         coldStartMs = android.os.SystemClock.elapsedRealtime()
         wakeStartMs = coldStartMs
         app = ctx.applicationContext
+        val saved = JSONObject(prefs().getString("privacy.streamer", "{}") ?: "{}")
+        choices = saved.keys().asSequence().associateWith { key ->
+            val value = saved.getJSONObject(key)
+            StreamerChoice(value.optBoolean("on"), value.optBoolean("pending"))
+        }
         snapCache = SnapshotCache(app.filesDir)
         MeshDisk.dir = java.io.File(app.cacheDir, "models")
         links = HubList.decode(prefs().getString("links", null), prefs().getString("link", null))
@@ -354,6 +359,7 @@ object DataClient {
         watchdog = scope.launch { while (isActive) { delay(10_000); if (g != gen) return@launch; if (System.currentTimeMillis() - heard > 40_000) { lost(g, "silent"); return@launch } } }
     }
     private fun close() {
+        streamerSending = false
         gen++
         watchdog?.cancel(); reconnect?.cancel()
         ws?.cancel(); ws = null
@@ -503,6 +509,7 @@ object DataClient {
                 scope.launch { Clones.reconcile() }   // a clone followed across the reconnect: its pushes meanwhile were missed
                 heardOffer(o.optString("hubOffer"))
                 noProvider = DNoProvider.of(o.opt("noProvider"))
+                heardStreamer(o.opt("streamer") as? Boolean)
                 if (o.has("notifySound")) notifySoundEnabled = o.optBoolean("notifySound", true)
                 needsSoundTracker.reset()
             }
@@ -511,6 +518,7 @@ object DataClient {
                 if (o.optBoolean("ok")) d.complete(o.optJSONObject("result") ?: JSONObject())
                 else { val e = o.opt("error"); d.completeExceptionally(Refused(if (e is JSONObject) e.optString("message", e.optString("code")) else e?.toString() ?: Msg.android_hub_refused)) }
             }
+            "streamer" -> heardStreamer(o.opt("on") as? Boolean)
             "d" -> push(o)
             "voice" -> DataVoice.frame(o)
             "plot" -> scope.launch(Dispatchers.Main) { plots.receiveJSON(o) } // why a view has nothing to show (plots themselves are binary)
@@ -788,6 +796,51 @@ object DataClient {
     suspend fun refresh() { if (conn == Conn.ONLINE) { val g = gen; runCatching { loadProjects(g); loadThreads(g); loadLocks(); loadHistory(); Swarms.load(); loadSections() } } }
     // ---- the sidebar's sections (feature sections, docs/ALWAYS-ON.md section 8): Needs you, Pinned, Active, the groups, Quiet, as the hub presents them
     var sections by mutableStateOf<List<DSection>>(emptyList()); private set
+    private var choices by mutableStateOf<Map<String, StreamerChoice>>(emptyMap())
+    private val choice get() = choices[usingKey] ?: StreamerChoice()
+    val streamer get() = choice.on
+    private var streamerSending = false
+
+    private fun saveStreamer(next: StreamerChoice) {
+        if (next.on && !streamer) {
+            (app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancelAll()
+        }
+        choices = choices + (usingKey to next)
+        prefs().edit().putString("privacy.streamer", JSONObject().apply {
+            choices.forEach { (key, value) ->
+                put(key, JSONObject().put("on", value.on).put("pending", value.pending))
+            }
+        }.toString()).apply()
+    }
+
+    fun setStreamer(on: Boolean) {
+        saveStreamer(choice.choose(on))
+        flushStreamer()
+    }
+
+    private fun heardStreamer(value: Boolean?) {
+        if (value == null) return
+        saveStreamer(choice.receive(value))
+        flushStreamer()
+    }
+
+    private fun flushStreamer() {
+        if (streamerSending || !choice.pending || conn != Conn.ONLINE || !has("streamer")) return
+        val g = gen
+        val key = usingKey
+        val value = streamer
+        streamerSending = true
+        scope.launch {
+            val ok = runCatching { call("streamer.set", JSONObject().put("on", value)) }.isSuccess
+            if (g != gen || key != usingKey) return@launch
+            streamerSending = false
+            if (ok) {
+                saveStreamer(choice.acknowledged(value))
+                flushStreamer()
+            }
+        }
+    }
+
     var notifySoundEnabled = true
     fun playTestSound() { NotifySound.play(app, force = true) }
     private val needsSoundTracker = NeedsSoundTracker()
@@ -1824,6 +1877,7 @@ object DataClient {
     /** The notification channels, named in the app's language (again when it changes: a channel keeps its id, its name follows). */
     fun channels() = PhonePush.channels(app)
     private fun notify(o: JSONObject) {
+        if (streamer) return
         val soundOn = notifySoundEnabled && o.optBoolean("sound", true)
         if (foreground) {
             if (needsSoundTracker.takeSlot(soundOn)) NotifySound.play(app)

@@ -560,6 +560,8 @@ struct DataSettingsPageView: View {
             }
             .background(BackplaneDesign.background)
             .dataBar(Tr.t(section.pageHeader))
+            .onAppear { if !client.streamer { client.streamerSettings = true } }
+            .onDisappear { if !client.streamer { client.streamerSettings = false } }
             .refreshable { if section == .voice && client.has("ring") { await client.ring.load() } }
             .onAppear {
                 let target: String? = {
@@ -636,6 +638,12 @@ struct DataSettingsPageView: View {
     // MARK: 1. General
 
     @ViewBuilder private var generalPage: some View {
+        DSettingsCard(Tr.k("gpui.streamer.section")) {
+            DSettingsRow(title: Tr.k("gpui.streamer.mode")) {
+                Toggle(Tr.k("gpui.streamer.mode"), isOn: Binding(get: { client.streamer }, set: { client.setStreamer($0, settings: true) }))
+                    .labelsHidden().accessibilityIdentifier("settings.streamer")
+            }
+        }
         DSettingsCard(Tr.t("Appearance")) {
             DSettingsBlockRow(title: Tr.t("Theme"), highlighted: isLit("theme")) {
                 FlowRow(spacing: 8) {
@@ -677,7 +685,7 @@ struct DataSettingsPageView: View {
             .id("viewerbg")
         }
 
-        if client.has("browserstart") {
+        if !client.streamer && client.has("browserstart") {
             DataBrowserStartSection(client: client, highlighted: isLit("browser"))
                 .id("browser")
         }
