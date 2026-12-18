@@ -227,6 +227,8 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         // Settings › Browser: the hub's start page, a setting of the hub machine's browser.
         "browser.page"
         | "browser.page.act" => Denied,
+        // The web client masks locally. A browser session must not turn off phone privacy.
+        "streamer.set" => Denied,
         // Requires a native push registration or changes its delivery settings.
         "device.drop"
         | "device.prefs"
@@ -421,6 +423,7 @@ mod tests {
             check_dispatch(body);
         }
         assert!(!allowed("unregistered", &Value::Null));
+        assert!(!allowed("streamer.set", &serde_json::json!({"on":false})));
     }
 
     fn check_dispatch(body: &str) {
