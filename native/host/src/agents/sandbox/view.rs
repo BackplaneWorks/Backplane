@@ -179,10 +179,10 @@ pub fn act(get: &dyn Fn(&str) -> String, home: &Path, action: &str, value: &str,
 pub struct Denial { pub path: String, /* "write" or "network" */ pub what: &'static str, pub at: u64 }
 /// What a thread's agent was started in (the sandbox it has now, whatever Settings say since), and what it has been refused.
 #[derive(Clone, Debug)]
-pub struct Active { pub status: Status, pub rw: Vec<PathBuf>, pub denials: Vec<Denial> }
+pub struct Active { pub status: Status, pub rw: Vec<PathBuf>, /* what each of `rw` is, in its order ("Project", "Agent state"…); a missing one is unnamed */ pub kinds: Vec<&'static str>, pub denials: Vec<Denial> }
 static ACTIVE: Mutex<Option<HashMap<String, Active>>> = Mutex::new(None);
 fn active<R>(f: impl FnOnce(&mut HashMap<String, Active>) -> R) -> R { let mut g = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(HashMap::new)) }
-pub fn started(thread: &str, status: Status, rw: Vec<PathBuf>) { active(|m| { m.insert(thread.to_string(), Active { status, rw, denials: vec![] }); }) }
+pub fn started(thread: &str, status: Status, rw: Vec<PathBuf>, kinds: Vec<&'static str>) { active(|m| { m.insert(thread.to_string(), Active { status, rw, kinds, denials: vec![] }); }) }
 pub fn ended(thread: &str) { active(|m| { m.remove(thread); }) }
 pub fn active_of(thread: &str) -> Option<Active> { active(|m| m.get(thread).cloned()) }
 
@@ -218,20 +218,26 @@ pub fn note_output(thread: &str, text: &str, now: u64) -> bool {
 pub fn folder_of(path: &str) -> String { let p = Path::new(path); if p.is_dir() { path.to_string() } else { p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string()) } }
 
 /// A thread's badge and inspection sheet. `next`: what its next start gets; `running`: what its agent was started in, when one runs.
-pub fn thread_view(next: &Status, running: Option<&Active>, caps: &Caps, home: &Path, machine: &str, project: (&str, &str), from_project: bool) -> Value {
+/// `next_rw`: the folders the next start may write by the settings (the ones a person added): a refusal inside one is settled, and is not shown again.
+pub fn thread_view(next: &Status, next_rw: &[PathBuf], running: Option<&Active>, caps: &Caps, home: &Path, machine: &str, project: (&str, &str), from_project: bool) -> Value {
     let shown = running.map(|a| &a.status).unwrap_or(next);
     let mut v = status_view(shown, caps);
     v["machine"] = json!(machine); v["project"] = json!(project.0); v["project_title"] = json!(project.1);
     v["source"] = json!(if from_project { "project" } else { "hub" });
     v["source_text"] = json!(if from_project { format!("{} has a profile of its own.", if project.1.is_empty() { "This project" } else { project.1 }) } else { "This project follows the hub's profile.".to_string() });
-    v["writable"] = json!(running.map(|a| a.rw.iter().map(|p| policy::short(p, home)).collect::<Vec<_>>()).unwrap_or_default());
+    // each folder by what it is, then where: a long path of the agent's own state says nothing alone
+    v["writable"] = json!(running.map(|a| a.rw.iter().enumerate().map(|(i, p)| match a.kinds.get(i) { Some(k) if !k.is_empty() => format!("{k}: {}", policy::short(p, home)), _ => policy::short(p, home) }).collect::<Vec<_>>()).unwrap_or_default());
     let pending = running.is_some_and(|a| &a.status != next);
-    v["pending"] = json!(if pending { format!("Settings changed since this agent started. Its next start gets: {}", headline(next)) } else { String::new() });
+    // a folder allowed since the agent started: it has it from its next start, and the sheet says so at once
+    let granted: Vec<String> = running.map(|a| next_rw.iter().filter(|p| !a.rw.iter().any(|w| p.starts_with(w))).map(|p| policy::short(p, home)).collect()).unwrap_or_default();
+    let mut note = if pending { format!("Settings changed since this agent started. Its next start gets: {}", headline(next)) } else { String::new() };
+    if !granted.is_empty() { if !note.is_empty() { note.push(' ') } note.push_str(&format!("Allowed: {}. The agent can write there from its next start: send a message to retry.", granted.join(", "))) }
+    v["pending"] = json!(note);
     v["applies"] = json!(APPLIES);
-    let denials: Vec<Value> = running.map(|a| a.denials.iter().rev().map(|d| { let folder = folder_of(&d.path);
+    let denials: Vec<Value> = running.map(|a| a.denials.iter().rev().filter(|d| !next_rw.iter().any(|w| Path::new(&d.path).starts_with(w))).map(|d| { let folder = folder_of(&d.path);
         let allow = policy::check_path(&folder, home).ok().filter(|p| p.is_dir());
         json!({"path": d.path, "what": d.what, "at": d.at, "text": format!("Blocked: the agent tried to {} {}.", if d.what == "network" { "reach" } else { "write" }, policy::short(Path::new(&d.path), home)),
-            "allow": allow.as_ref().map(|p| json!({"label": format!("Allow {}", policy::short(p, home)), "action": "sandbox-allow", "value": p.to_string_lossy()})),
+            "allow": allow.as_ref().map(|p| json!({"label": if project.0.is_empty() { format!("Allow {}", policy::short(p, home)) } else { format!("Allow {} for this project", policy::short(p, home)) }, "action": "sandbox-allow", "value": p.to_string_lossy()})),
             "why_not": if allow.is_none() { policy::check_path(&folder, home).err().unwrap_or_default() } else { String::new() }}) }).collect()).unwrap_or_default();
     v["denials"] = json!(denials);
     let mut actions = vec![json!({"label": "Sandbox settings", "action": "settings-page", "value": "agents"})];
@@ -302,24 +308,27 @@ mod tests {
         let c = full(); let st = super::super::status(&Policy { profile: Profile::Workspace, ..Policy::off() }, &c);
         let th = format!("t-deny-{}", std::process::id());
         assert!(!note_output(&th, "x: Read-only file system /a/b", 1), "a thread with no sandboxed agent notes nothing");
-        started(&th, st.clone(), rw.clone());
+        started(&th, st.clone(), rw.clone(), vec!["Project"]);
         assert!(note_output(&th, &format!("sh: {}: Read-only file system\ntouch: '{}': Read-only file system", home.join("out/a.txt").display(), home.join(".ssh/k").display()), 7));
         assert!(!note_output(&th, &format!("sh: {}: Read-only file system", home.join("out/a.txt").display()), 8), "said once");
         let a = active_of(&th).unwrap();
-        let v = thread_view(&st, Some(&a), &c, &home, "bench", ("p1", "Amp"), false);
+        let v = thread_view(&st, &[], Some(&a), &c, &home, "bench", ("p1", "Amp"), false);
         assert_eq!((v["badge"].as_str(), v["state"].as_str(), v["denials"].as_array().unwrap().len()), (Some("bwrap+landlock"), Some("enforced"), 2));
         assert_eq!((v["label"].as_str(), v["icon"].as_str()), (Some("Workspace · bwrap+landlock"), Some("shield-check")));
         let (ssh, out) = (&v["denials"][0], &v["denials"][1]);
-        assert_eq!(out["text"], "Blocked: the agent tried to write ~/out/a.txt."); assert_eq!(out["allow"]["label"], "Allow ~/out"); assert_eq!(out["allow"]["action"], "sandbox-allow");
+        assert_eq!(out["text"], "Blocked: the agent tried to write ~/out/a.txt."); assert_eq!(out["allow"]["label"], "Allow ~/out for this project"); assert_eq!(out["allow"]["action"], "sandbox-allow");
         assert!(ssh["allow"].is_null() && ssh["why_not"].as_str().unwrap().contains("logins and keys"), "{ssh}");
-        assert_eq!(v["writable"], json!(["/w/proj"])); assert_eq!(v["pending"], ""); assert_eq!(badge_of(&v)["denied"], 2);
+        assert_eq!(v["writable"], json!(["Project: /w/proj"])); assert_eq!(v["pending"], ""); assert_eq!(badge_of(&v)["denied"], 2);
+        // the folder allowed: its refusal is settled at once (the count drops), and the sheet says when the agent gets it
+        let v = thread_view(&st, &[home.join("out")], Some(&a), &c, &home, "bench", ("p1", "Amp"), false);
+        assert_eq!(badge_of(&v)["denied"], 1); assert!(v["denials"][0]["path"].as_str().unwrap().contains(".ssh")); assert!(v["pending"].as_str().unwrap().starts_with("Allowed: ~/out. The agent can write there from its next start"), "{}", v["pending"]);
         // the settings changed under a running agent: the badge keeps what runs, and says what comes next
         let next = super::super::status(&Policy::off(), &c);
-        let v = thread_view(&next, Some(&a), &c, &home, "bench", ("p1", "Amp"), true);
+        let v = thread_view(&next, &[], Some(&a), &c, &home, "bench", ("p1", "Amp"), true);
         assert_eq!(v["badge"], "bwrap+landlock"); assert!(v["pending"].as_str().unwrap().contains("Not sandboxed"), "{}", v["pending"]);
         assert!(v["actions"].as_array().unwrap().iter().any(|a| a["label"] == "Follow the hub's profile"));
         ended(&th); assert!(active_of(&th).is_none());
-        let v = thread_view(&next, None, &c, &home, "bench", ("", ""), false); assert_eq!((v["badge"].as_str(), v["tone"].as_str(), v["label"].as_str(), v["icon"].as_str()), (Some("off"), Some(""), Some("Sandbox off"), Some("shield-off")));
+        let v = thread_view(&next, &[], None, &c, &home, "bench", ("", ""), false); assert_eq!((v["badge"].as_str(), v["tone"].as_str(), v["label"].as_str(), v["icon"].as_str()), (Some("off"), Some(""), Some("Sandbox off"), Some("shield-off")));
     }
     #[test] fn a_blocked_start_names_the_missing_piece_and_the_next_step() {
         let bare = Caps { os: "linux".into(), bwrap_error: "bwrap is not installed".into(), landlock_error: "this kernel was built without Landlock".into(), ..Caps::default() };

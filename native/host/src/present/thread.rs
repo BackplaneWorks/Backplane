@@ -3057,5 +3057,5 @@ pub fn sandbox_of(st: &State, project: &str, thread: &str, hub_info: &Value) -> 
     let (p, status) = view::next_status(&get, project, &home, &caps);
     let running = view::active_of(thread);
     let title = st.projects.get(project).map(|p| p.title.as_str()).unwrap_or("");
-    Some(view::thread_view(&status, running.as_ref(), &caps, &home, "", (project, title), p.profile_from_project))
+    Some(view::thread_view(&status, &p.rw, running.as_ref(), &caps, &home, "", (project, title), p.profile_from_project))
 }

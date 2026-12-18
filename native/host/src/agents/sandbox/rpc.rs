@@ -40,7 +40,7 @@ impl SandboxRpc {
         let get = |k: &str| w.setting(k).to_string();
         let (p, st) = view::next_status(&get, &project, &home, &caps);
         let running = view::active_of(th);
-        view::thread_view(&st, running.as_ref(), &caps, &home, &machine(), (&project, &title), p.profile_from_project)
+        view::thread_view(&st, &p.rw, running.as_ref(), &caps, &home, &machine(), (&project, &title), p.profile_from_project)
     }
     /// The settings a press writes, checked as `setting.set` checks them, in one batch.
     async fn write(&self, hub: &Arc<Hub>, sets: Vec<(String, String)>) -> Result<(), String> {

@@ -228,6 +228,14 @@ fn make_private(d: &Path) -> std::io::Result<()> {
 }
 fn hub_home_of(cx: &Ctx) -> Option<PathBuf> { real(cx.hub_home) }
 
+/// What a writable folder of a launch is, for the thread's sheet: a path alone (an account's store, a cache) does not say why the agent has it.
+pub fn kind_of(p: &Path, policy: &Policy, cx: &Ctx) -> &'static str {
+    let is = |q: &Path| real(q).is_some_and(|r| r == p);
+    if is(cx.cwd) || cx.project_root.is_some_and(is) { "Project" }
+    else if policy.rw.iter().any(|q| is(q)) { "Added folder" }
+    else if cx.project_root.into_iter().chain([cx.cwd]).flat_map(git_dirs).any(|g| is(&g)) { "Repository" }
+    else { "Agent state" }
+}
 /// The spec of a launch: `policy` laid over this thread's folders.
 pub fn spec(policy: &Policy, cx: &Ctx) -> Spec {
     let mut s = Spec { strict: policy.profile == Profile::Strict, net: policy.net, home: real(cx.home).unwrap_or_else(|| cx.home.to_path_buf()), cwd: real(cx.cwd).unwrap_or_else(|| cx.cwd.to_path_buf()), hub_port: cx.hub_port, bridge: cx.bridge.map(Path::to_path_buf), ..Spec::default() };
@@ -236,7 +244,9 @@ pub fn spec(policy: &Policy, cx: &Ctx) -> Spec {
     for g in git_dirs(cx.cwd) { push_real(&mut s.rw, &g) }
     for d in STATE_DIRS { push_real(&mut s.rw, &cx.home.join(d)) }
     for (k, v) in cx.env { if STATE_ENV.contains(&k.as_str()) && Path::new(v).is_absolute() { push_real(&mut s.rw, Path::new(v)) } }
-    for k in STATE_ENV { if let Some(v) = std::env::var_os(k) { if !cx.env.iter().any(|(e, _)| e == k) && Path::new(&v).is_absolute() { push_real(&mut s.rw, Path::new(&v)) } } }
+    // the hub's own environment, as the agent inherits it: never a provider's store (accounts_io STORE_ENV), which the launch takes out of the
+    // agent's environment or names itself in `cx.env`. The hub's own CLAUDE_CONFIG_DIR is whoever started the hub's, not this agent's.
+    for k in STATE_ENV { if crate::settings::accounts_io::STORE_ENV.contains(k) { continue } if let Some(v) = std::env::var_os(k) { if !cx.env.iter().any(|(e, _)| e == k) && Path::new(&v).is_absolute() { push_real(&mut s.rw, Path::new(&v)) } } }
     for p in &policy.rw { push_real(&mut s.rw, p) }
     // temporary files: this thread's own folder; the machine's shared ones only where no such folder was made (and bwrap mounts its own /tmp over them)
     s.tmp = match cx.tmp.and_then(real) { Some(t) => vec![t], None => safe_tmp(env_tmp(), &s.home, hub_home_of(cx).as_deref()) };
@@ -335,8 +345,8 @@ pub async fn for_thread(ag: &super::Agents, th: &str, cwd: &str, program: &Path,
     let tmp = if matches!(caps.mechanism(), Mechanism::BwrapLandlock | Mechanism::Bwrap) { None } else { let (h, t) = (ag.hub.cfg.home.clone(), th.to_string()); tokio::task::spawn_blocking(move || private_tmp(&h, &t)).await.ok().flatten() };
     let cx = Ctx { cwd: Path::new(cwd), project_root: (!root.is_empty()).then(|| Path::new(&root)), home: &home, hub_home: &ag.hub.cfg.home, env, path_dirs: super::proc::search_dirs(), hub_reads: &reads, hub_port: port, bridge: bridge.as_deref(), tmp: tmp.as_deref(), program };
     match launch(&policy, &caps, &cx) {
-        Ok(Some(l)) => { view::started(th, l.status.clone(), spec(&policy, &cx).rw); ag.hub.bump_views(); Ok(Some(l)) }
-        Ok(None) => { view::started(th, status(&policy, &caps), vec![]); ag.hub.bump_views(); Ok(None) }
+        Ok(Some(l)) => { let rw = spec(&policy, &cx).rw; let kinds = rw.iter().map(|p| kind_of(p, &policy, &cx)).collect(); view::started(th, l.status.clone(), rw, kinds); ag.hub.bump_views(); Ok(Some(l)) }
+        Ok(None) => { view::started(th, status(&policy, &caps), vec![], vec![]); ag.hub.bump_views(); Ok(None) }
         Err(e) => { view::ended(th); Err(e) }
     }
 }
@@ -403,6 +413,11 @@ mod tests {
         let s = spec(&p, &Ctx { cwd: &wt, project_root: Some(&main), home: &home, hub_home: &hub, env: &env, path_dirs: &path, hub_reads: &[], hub_port: Some(4000), bridge: None, tmp: None, program: Path::new("/bin/sh") });
         for want in [wt.clone(), main.clone(), main.join(".git"), home.join(".claude"), home.join(".claude.json"), home.join(".cargo/registry"), d.join("extra"), d.join("acct")] { assert!(s.rw.contains(&want), "{want:?} in {:?}", s.rw) }
         assert!(!s.rw.iter().any(|p| p == &hub || p == &home || p.ends_with("missing") || p.ends_with(".ssh")), "{:?}", s.rw);
+        // a provider's store comes from the launch's own variables (CODEX_HOME above), never from whoever started the hub: a hub run from inside
+        // an agent's shell has that agent's CLAUDE_CONFIG_DIR, which is no folder of this thread's
+        if let Some(v) = std::env::var_os("CLAUDE_CONFIG_DIR").and_then(|v| real(Path::new(&v))) { assert!(!s.rw.contains(&v), "the hub's own CLAUDE_CONFIG_DIR {v:?} in {:?}", s.rw) }
+        assert!(STATE_ENV.iter().filter(|k| crate::settings::accounts_io::STORE_ENV.contains(k)).count() == crate::settings::accounts_io::STORE_ENV.len(), "every store variable is one the launch names itself");
+        assert_eq!((kind_of(&wt, &p, &Ctx { cwd: &wt, project_root: Some(&main), home: &home, hub_home: &hub, env: &env, path_dirs: &path, hub_reads: &[], hub_port: None, bridge: None, tmp: None, program: Path::new("/bin/sh") }), kind_of(&d.join("acct"), &p, &Ctx { cwd: &wt, project_root: Some(&main), home: &home, hub_home: &hub, env: &env, path_dirs: &path, hub_reads: &[], hub_port: None, bridge: None, tmp: None, program: Path::new("/bin/sh") })), ("Project", "Agent state"));
         assert!(s.deny.contains(&home.join(".ssh")) && s.hide.contains(&hub.join("secrets/vault")) && !s.hide.contains(&hub.join("secrets/run")), "{:?} {:?}", s.deny, s.hide);
         assert!(s.ro.contains(&home.join(".cargo")) && s.ro.contains(&hub) && !s.ro.contains(&home.join(".ssh")), "{:?}", s.ro);
         assert!(s.strict && s.net && s.hub_port == Some(4000));
