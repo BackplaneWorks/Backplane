@@ -2743,7 +2743,7 @@ extension DataClient {
                 }
             }
             let activity = try Island.request(attributes: IslandAttributes(hub: "sim-0"),
-                                              content: ActivityContent(state: state, staleDate: scenario == "stale" ? .now.addingTimeInterval(2) : nil))
+                                              content: ActivityContent(state: state, staleDate: scenario == "stale" ? .now.addingTimeInterval(-600) : nil))
             if scenario == "end" {
                 try? await Task.sleep(for: .seconds(3))
                 let done = IslandAttributes.ContentState(running: 0, startedAt: state.startedAt, finishedAt: Int(Date.now.timeIntervalSince1970), headline: "Finished", lines: [.init(thread: "t1", title: state.lines[0].title, doing: "Checks completed")])
