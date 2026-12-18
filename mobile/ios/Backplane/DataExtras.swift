@@ -40,8 +40,9 @@ struct DataThreadDialogs: ViewModifier {
                 Button(Tr.t("Rename")) { if let t = renaming, !title.trimmingCharacters(in: .whitespaces).isEmpty { Task { await client.threadAct(t.id, "rename", title: title.trimmingCharacters(in: .whitespaces)) } } }
                 Button(Tr.t("Cancel"), role: .cancel) {}
             }
-            .onChange(of: renaming?.id) { _, _ in title = renaming?.title ?? "" }
-            .confirmationDialog(Tr.ios_thread_delete_ask(title: deleting?.title ?? ""), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            .onChange(of: renaming?.id) { _, _ in title = client.streamer ? "" : (renaming?.title ?? "") }
+            .onChange(of: client.streamer) { _, on in if on { title = ""; renaming = nil; deleting = nil } }
+            .confirmationDialog(Tr.ios_thread_delete_ask(title: streamed(deleting?.title ?? "")), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
                 Button(Tr.t("Delete thread"), role: .destructive) { if let t = deleting { Task { await client.threadAct(t.id, "delete"); deleted() } } }
                 Button(Tr.t("Keep it"), role: .cancel) {}
             }
@@ -52,9 +53,9 @@ struct DataThreadDialogs: ViewModifier {
 struct DThreadAt: Hashable { var id: String; var msg: String }
 
 /// A snippet of what was said with the query's words in bold (ThreadFind.spans).
-func dSnippet(_ text: String, _ q: String) -> Text {
-    var out = Text("")
-    for (run, word) in ThreadFind.spans(text, q) { out = out + (word ? Text(run).bold().foregroundColor(BackplaneDesign.accentText) : Text(run)) }
+@MainActor func dSnippet(_ text: String, _ q: String) -> Text {
+    var out = Text(verbatim: "")
+    for (run, word) in ThreadFind.spans(streamed(text), q) { out = out + (word ? Text(verbatim: run).bold().foregroundColor(BackplaneDesign.accentText) : Text(verbatim: run)) }
     return out
 }
 
