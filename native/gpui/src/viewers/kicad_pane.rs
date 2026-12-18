@@ -4,6 +4,7 @@
 //! Schematic: SCH, 3D: PCB_3D) mapped in it and the others unmapped, cutting holes where gpui drew something over the pane (the palette, a menu).
 //! Stock KiCad on Linux makes its frames as top-levels: a tick adopts them into the container (the fork's `--embedded` makes them there).
 //! On Windows, only the fork is embedded (`WS_CHILD` under the container HWND); stock mode explains that Backplane KiCad is needed.
+use super::kicad_lifecycle::{self as lc, LifecycleInput, PaneLifecycleMachine};
 use super::native_child as nc;
 use crate::{hub::Command, screens::settings::Secret};
 use gpui::{prelude::*, *};
@@ -908,6 +909,16 @@ pub struct KicadPane {
     focus_seen: (u64, u64),
     /// X11 dialog holding the keyboard last tick, if any.
     focused_dialog: Option<u64>,
+    /// Unified cross-platform host-pane lifecycle state machine (`Embedded` / `Detached` / `Hidden` / `Recovering`).
+    lifecycle: PaneLifecycleMachine,
+    /// True while this pane is explicitly detached into its own `KicadWindow`.
+    popped_out: bool,
+    /// Windows Per-Monitor V2 DPI change generation last applied.
+    last_dpi_gen: u64,
+    /// Last validated physical pane rect (used by macOS `mac_watch` to track live window drags with zero drift).
+    last_pane_px: Option<nc::R>,
+    /// macOS: last observed `(x, y, w, h, scale_x100)` of our `NSWindow` frame for live drag/resize tracking.
+    mac_win_frame: Option<(i32, i32, i32, i32, i32)>,
 }
 
 /// The key an ask for the keyboard remembers: the trigger key only for an ask a key may have pressed (`by_key`). Pure.
@@ -1243,7 +1254,7 @@ impl KicadPane {
             let _ = drained_tx.try_send(());
         } }).detach();
         KicadPane { born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
-            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
+            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
     pub fn edit_again(&mut self, cx: &mut Context<Self>) {
@@ -1499,6 +1510,48 @@ impl KicadPane {
     }
     /// KiCad's frames moved into a new container in the window `t` (and the hub told), before the window they were in goes away: a window's
     /// destruction takes its children with it, and KiCad's would be among them. Also how a pane goes back in from its own window.
+    /// Reconcile the unified cross-platform lifecycle state machine and apply any transition side effects.
+    fn sync_lifecycle(&mut self, host_visible: bool) -> lc::LifecycleTransition {
+        let info = self.seen_info();
+        let have_frame = self.want().is_some();
+        let input = LifecycleInput {
+            platform: Some(lc::Platform::current()),
+            attached: self.attached,
+            has_container: self.container.is_some(),
+            popped_out: self.popped_out,
+            in_page: self.in_page,
+            host_visible,
+            markup_open: self.markup_open,
+            covered_by_overlay: self.mac_covered,
+            mac_full: self.mac_full,
+            mac_buried: self.mac_buried,
+            lock_asked: lock_asked(&self.info),
+            have_frame,
+            adrift: self.is_adrift(),
+            windows_unattached: embed_unattached(&info, have_frame, self.frames.is_empty(), self.unshown_asks, cfg!(windows)),
+            stock_windows: cfg!(windows) && info["mode"] == "stock",
+            closing_pid: self.closing_pid.is_some(),
+            hub_state: info["state"].as_str().unwrap_or("").to_string(),
+        };
+        let t = self.lifecycle.reconcile(&input);
+        if t.changed && std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some() {
+            eprintln!("GPUI_LOG {}", json!({"kicad_lifecycle": self.lifecycle.as_json(), "prev": t.prev.name(), "project": self.project}));
+        }
+        if t.cancel_pending_handin {
+            self.want_keys = false;
+        }
+        if t.release_keyboard && self.keys {
+            nc::focus(self.toplevel);
+            self.keys = false;
+            nc::grab_escape(self.toplevel, false);
+            nc::note_pane_keys(false);
+            if let Some(c) = self.container {
+                self.grab_click(c, true);
+            }
+        }
+        t
+    }
+
     pub fn rehome(&mut self, t: u64) {
         let Some(old) = self.container else { return };
         if t == self.toplevel { return }
@@ -1508,11 +1561,14 @@ impl KicadPane {
         if let Some((tk, k)) = self.screen_key.take() { nc::note_pane_on_screen(tk, k, false); }
         if new != old { nc::move_frames(old, new); nc::destroy(old); }
         self.toplevel = t; self.container = Some(new); self.placed = None; self.unmapped_since = None; self.last_root = (i32::MIN, 0);
+        self.popped_out = self.home != 0 && t != self.home;
+        self.host_sent = None; self.host_unsent = true; self.mac_raise = RaiseState::default(); self.mac_buried = false; self.mac_show_held = None; self.mac_win_frame = None;
         // the editor in another window now (popped out, or back in): its keys are handed in when it is placed there
         // (bp9 Nov 15: set at open_window, the old window's next frame used the request before the move, and the editor
         // in the new window never got the keys)
         self.chose("rehome"); self.ask_keys(false); // i18n-ok: a debug log cause (kicad_auto_to_deliberate)
         self.grab_click(new, !self.keys);
+        self.sync_lifecycle(true);
         self.reattach();
     }
     /// The hub's `kicad.reload.<digest>`: this project's waiting files, if it is this pane's.
@@ -1749,8 +1805,22 @@ impl KicadPane {
     }
     fn want(&self) -> Option<u64> { if self.info.is_null() || (cfg!(windows) && self.info["mode"] == "stock") { return None } pick_local(self.wanted_kind(), &self.info, &self.frames, &self.ever_shown) }
     fn tick(&mut self, cx: &mut Context<Self>) {
+        // Windows: Per-Monitor V2 DPI change triggers immediate async container + holder re-placement.
+        if cfg!(windows) {
+            let dg = nc::dpi_generation();
+            if dg != self.last_dpi_gen {
+                self.last_dpi_gen = dg;
+                self.placed = None;
+                cx.notify();
+            }
+        }
         // Windows: Backplane in front with nothing holding the keyboard (a jump away from the editor it was lent from) gets it
         if cfg!(windows) && !self.keys && self.toplevel != 0 { nc::keep_focus(self.toplevel); }
+        #[cfg(target_os = "macos")]
+        let host_vis = self.toplevel == 0 || nc::host_visible(self.toplevel);
+        #[cfg(not(target_os = "macos"))]
+        let host_vis = true;
+        self.sync_lifecycle(host_vis);
         if !self.handoff_over && !self.handoff() { self.end_handoff(cx); }
         // past STARTING_SAY the pane's words change each second (what KiCad is doing, for how long)
         if let Some(t) = self.starting_since {
@@ -2079,6 +2149,9 @@ impl KicadPane {
         if let (Some(_), Some(t)) = (self.container, top) {
             if t == self.toplevel { return }
             self.rehome(t);
+            // macOS: observe bounds and activation on the new window too (pop-out / pop-in) so live moves/resizes track immediately.
+            #[cfg(target_os = "macos")]
+            { cx.observe_window_bounds(window, |_, _, cx| cx.notify()).detach(); cx.observe_window_activation(window, |_, _, cx| cx.notify()).detach(); }
             let weak = cx.entity().downgrade();
             window.on_frame_drawn(move |window, cx| weak.update(cx, |this, cx| this.after_frame(window, cx)).is_ok());
             return
@@ -2162,6 +2235,7 @@ impl KicadPane {
         let scale = window.scale_factor();
         let r = |b: &Bounds<Pixels>| nc::pane_rect_from_f32(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height), scale);
         let at = seen.as_ref().filter(|_| !self.markup_open).and_then(|(b, _)| r(b));
+        if at.is_some() { self.last_pane_px = at; }
         let after = self.end_marker.lock().unwrap().and_then(|id| window.hitbox_drawn_after(id));
         let mut over: Vec<nc::R> = after.as_ref().map(|(_, o)| o.iter().filter(|b| f32::from(b.size.width) >= 12. && f32::from(b.size.height) >= 12.).filter_map(|b| r(b)).collect()).unwrap_or_default();
         // Centered modals (keysheet, improvements) draw a full-window dim backdrop plus a smaller card: cut out the card so the uncovered pane stays visible.
@@ -2175,9 +2249,14 @@ impl KicadPane {
         #[cfg(target_os = "macos")]
         {
             let px = |b: &Bounds<Pixels>| (f32::from(b.size.width), f32::from(b.size.height));
-            self.mac_covered = after.as_ref().is_some_and(|(e, o)| covers_pane(px(e), &o.iter().map(px).collect::<Vec<_>>()));
+            self.mac_covered = after.as_ref().is_some_and(|(e, o)| lc::mac_overlay_intersects(px(e), &o.iter().map(px).collect::<Vec<_>>()));
             if self.mac_host(at, at.is_some(), show) { cx.notify(); }
         }
+        #[cfg(target_os = "macos")]
+        let host_vis = nc::host_visible(self.toplevel);
+        #[cfg(not(target_os = "macos"))]
+        let host_vis = true;
+        self.sync_lifecycle(host_vis);
         // bp.9 local map: the frames shown once are the client's to map and unmap, the switch with no round trip (KiCad follows the map state)
         let local = self.info["mode"] == "fork" && self.info["local_map"] == true;
         let managed: Option<Vec<u64>> = if local { None } else { (self.info["mode"] == "fork").then(|| {
@@ -2275,7 +2354,7 @@ impl KicadPane {
         if self.want_keys && kicad_dialog_has_keys && show.is_some() && (show == prev_show || show == self.last_show) {
             self.want_keys = false;
         }
-        if decision.hand_in {
+        if decision.hand_in && lc::should_accept_kicad_focus(self.lifecycle.state(), self.markup_open, nc::is_input_off(), self.in_page) {
             if let Some(w) = show {
                 if self.want_keys && nc::button_over(self.toplevel, c, w) == Some(false) { self.press_gave_keys = true; }
                 #[cfg(not(target_os = "macos"))]
@@ -2412,6 +2491,19 @@ impl KicadPane {
         if pressed && !self.mac_pressed { self.mac_press = self.mac_press_target(true); }
         if !pressed && self.mac_pressed { self.mac_press_up(); }
         if pressed != self.mac_pressed { self.mac_pressed = pressed; self.mac_heat(); }
+        // Live window move/resize/Retina-scale tracking: NSWindow frame changes during live drag or resize
+        // push the updated pane screen rect immediately without waiting for GPUI's next paint frame (zero drift).
+        let wf = nc::window_frame_sig(self.toplevel);
+        if wf != self.mac_win_frame {
+            self.mac_win_frame = wf;
+            self.mac_heat();
+            if self.container.is_some() {
+                let show = if self.markup_open || lock_asked(&self.info) { None } else { self.want() };
+                if let Some(at) = self.last_pane_px {
+                    if self.mac_host(Some(at), true, show) { cx.notify(); }
+                }
+            }
+        }
         let hot = self.mac_hot.is_some_and(|t| t > std::time::Instant::now());
         // the list itself is read at raise_watch_ms' pace; between its looks only the button is
         let due = raise_watch_ms(self.mac_raise.tries, self.mac_buried, hot);
@@ -2438,6 +2530,7 @@ impl KicadPane {
     /// click's menu stays open, a drag is not cut). No advance yield: an automatic attach, a re-show or typing in Backplane hand nothing in.
     #[cfg(target_os = "macos")]
     fn mac_press_target(&self, at_down: bool) -> Option<u64> {
+        if self.markup_open || nc::is_input_off() { return None }
         let (Some(c), Some((.., sent_visible))) = (self.container, self.host_sent) else { return None };
         let f = self.want()?;
         let dialog = self.seen_info()["dialogs"].as_array().is_some_and(|d| !d.is_empty());
@@ -2567,7 +2660,9 @@ impl KicadPane {
             "frames": frames_src.iter().map(|f| { let mut v = g(f.window); v["xid"] = f.window.into(); v["kind"] = f.kind.into(); v["title"] = f.title.clone().into(); v }).collect::<Vec<_>>(),
             "shown": shown,
             "shown_root": shown_meta.map_or(Value::Null, |(_, (rx, ry), _, _)| json!({"x": rx, "y": ry})),
-            "in_gpui_tree": shown_meta.map_or(false, |(_, _, _, ok)| ok)})
+            "in_gpui_tree": shown_meta.map_or(false, |(_, _, _, ok)| ok),
+            "platform": lc::Platform::current().as_str(),
+            "lifecycle": self.lifecycle.as_json()})
     }
 }
 impl Drop for KicadPane { fn drop(&mut self) { if let Some((t, c)) = self.screen_key.take() { nc::note_pane_on_screen(t, c, false); } self.detach(); } }
@@ -4676,7 +4771,10 @@ impl crate::Backplane {
         }) {
             // the popped-out window is the person's now: the editor in it gets the keys as on Edit (the window itself is shown
             // active by open_window)
-            Ok(h) => { self.screens.kicad_window = Some(h.into()); self.screens.kicad_full = false; self.screens.kicad_screen = false; }
+            Ok(h) => {
+                if let Some(p) = self.screens.kicad.clone() { p.update(cx, |p, _| { p.popped_out = true; p.sync_lifecycle(true); }); }
+                self.screens.kicad_window = Some(h.into()); self.screens.kicad_full = false; self.screens.kicad_screen = false;
+            }
             Err(e) => { self.note = format!("{} {e}", crate::i18n::trs("The editor's window could not open:")); }
         }
         cx.notify();
@@ -4685,7 +4783,7 @@ impl crate::Backplane {
     pub(crate) fn kicad_popin(&mut self, cx: &mut Context<Self>) {
         // KiCad back into the main window first (the editor's window is about to go, and its children with it); the
         // move asks for the keys to be handed to the editor once it is placed there (rehome)
-        if let Some(p) = self.screens.kicad.clone() { p.update(cx, |p, _| { let h = p.home(); if h != 0 { p.rehome(h); } }); }
+        if let Some(p) = self.screens.kicad.clone() { p.update(cx, |p, _| { p.popped_out = false; let h = p.home(); if h != 0 { p.rehome(h); } p.sync_lifecycle(true); }); }
         self.screens.kicad_window = None; cx.notify();
     }
     /// The popped window closed by its own X: KiCad is moved back now, before the window and its children go, but the
@@ -4695,7 +4793,7 @@ impl crate::Backplane {
         let Some(p) = self.screens.kicad.clone() else { self.screens.kicad_window = None; cx.notify(); return };
         // KiCad back now (its frames are children of the window about to go); the keys once that window is gone and
         // Backplane's is the foreground (the pane's tick), not before: the activation would take them back
-        p.update(cx, |p, _| { let h = p.home(); if h != 0 { p.rehome(h); } p.want_keys = false; p.await_close = Some((popped, std::time::Instant::now())); });
+        p.update(cx, |p, _| { p.popped_out = false; let h = p.home(); if h != 0 { p.rehome(h); } p.want_keys = false; p.await_close = Some((popped, std::time::Instant::now())); p.sync_lifecycle(true); });
         self.screens.kicad_window = None; cx.notify();
     }
     /// The strip's buttons in the main window.
