@@ -460,25 +460,29 @@ struct DataThreadsView: View {
                     } label: {
                         HStack(spacing: 6) {
                             BrandMark(size: 20, conn: client.conn == .online)
-                            Text(client.hubDisplayName).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+                            if !client.streamer {
+                                Text(client.hubDisplayName).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+                            }
                             Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(BackplaneDesign.dim)
-                        }.frame(maxWidth: client.streamer ? 96 : 120, alignment: .leading)
-                    }.accessibilityIdentifier("data.hub")
+                        }.frame(width: client.streamer ? 44 : 120, height: 44, alignment: .leading)
+                    }.accessibilityLabel(streamed(client.hubDisplayName)).accessibilityIdentifier("data.hub")
                     if client.streamer { StreamerBadge(compact: true) }
                 }
             }.dflat()
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                sidebarConnStatus
-                // the crew in the bar, from every tab: Bub one press away, and the switcher beside it (one view, so it never pushes the others into "…")
-                if sectioned { crewPill }
-                Button { searching = true; searchFocus = true } label: { Image(systemName: "magnifyingglass").foregroundStyle(client.has("search") ? BackplaneDesign.dim : BackplaneDesign.faint) }
-                    .disabled(!client.has("search"))
-                    .accessibilityLabel(Tr.t("Search")).accessibilityIdentifier("data.home.search")
-                // New chat: a thread in no project, from every tab (the hub keeps it under Chats until it is settled or moved to a project)
-                Button { newThread = Home.chats } label: { Image(systemName: "square.and.pencil").foregroundStyle(BackplaneDesign.dim) }
-                    .accessibilityLabel(Tr.t("New chat")).accessibilityIdentifier("data.home.chat.new")
-                Button { path.append(DPage(name: "settings")) } label: { Image(systemName: "gearshape").foregroundStyle(BackplaneDesign.dim) }
-                    .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 0) {
+                    sidebarConnStatus
+                    // the crew in the bar, from every tab: Bub one press away, and the switcher beside it (one view, so it never pushes the others into "…")
+                    if sectioned { crewPill }
+                    Button { searching = true; searchFocus = true } label: { Image(systemName: "magnifyingglass").foregroundStyle(client.has("search") ? BackplaneDesign.dim : BackplaneDesign.faint).frame(width: 44, height: 44) }
+                        .disabled(!client.has("search"))
+                        .accessibilityLabel(Tr.t("Search")).accessibilityIdentifier("data.home.search")
+                    // New chat: a thread in no project, from every tab (the hub keeps it under Chats until it is settled or moved to a project)
+                    Button { newThread = Home.chats } label: { Image(systemName: "square.and.pencil").foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44) }
+                        .accessibilityLabel(Tr.t("New chat")).accessibilityIdentifier("data.home.chat.new")
+                    Button { path.append(DPage(name: "settings")) } label: { Image(systemName: "gearshape").foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44) }
+                        .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
+                }.buttonStyle(.plain)
             }.dflat()
         }
         .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).id($0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }

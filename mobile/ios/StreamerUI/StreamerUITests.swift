@@ -56,8 +56,8 @@ final class StreamerUITests: XCTestCase {
         XCTAssertTrue(badge.waitForExistence(timeout: 10))
         try await Task.sleep(for: .seconds(2))
         capture("compact-home")
-        for id in ["data.home.chat.new", "data.settings", "data.hub"] {
-            XCTAssertTrue(app.buttons[id].firstMatch.isHittable, id)
+        for id in ["data.home.search", "data.home.chat.new", "data.settings", "data.hub"] {
+            XCTAssertTrue(app.descendants(matching: .any)[id].firstMatch.isHittable, id)
         }
         app.launchEnvironment["BACKPLANE_SELECT"] = "t1"
         app.launch()
