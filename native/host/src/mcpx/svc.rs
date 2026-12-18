@@ -203,6 +203,15 @@ impl Mcpx {
         }
     }
 
+    // A rejected static key or Basic credential alone isn't an OAuth challenge.
+    fn oauth_challenge(&self, s: &Server, www: Option<&str>) -> bool {
+        s.oauth.as_ref().is_some_and(|o| o.enabled)
+            || self.oauth.is_discovered(&s.id)
+            || self.oauth.needs_sign_in(&s.id)
+            || www.and_then(oauth::parse_www_authenticate).is_some()
+            || oauth::load_stored(&s.id).is_some()
+    }
+
     /// Only an explicit invocation can wait for the person. A missing method (including
     /// older wrappers), SSE connection setup, notifications and discovery are silent.
     pub async fn auth_for_agent(self: &Arc<Self>, thread: &str, p: &Value) -> Result<Value, String> {
@@ -222,7 +231,11 @@ impl Mcpx {
                 Ok(None) | Err(TokenError::AuthRequired(_)) => {}
             }
         }
-        self.oauth.require_sign_in(id, p["www_authenticate"].as_str().unwrap_or(""));
+        let www = p["www_authenticate"].as_str();
+        if !self.oauth_challenge(&s, www) {
+            return Err("MCP server rejected its credentials".into());
+        }
+        self.oauth.require_sign_in(id, www.unwrap_or(""));
         if !matches!(p["method"].as_str(), Some("tools/call" | "resources/read" | "prompts/get")) {
             return Ok(json!({"auth_required":true}));
         }
@@ -329,20 +342,25 @@ impl Mcpx {
         };
         if s.remote() && r.http_status == Some(401) {
             // If we had an OAuth token, try a single force-refresh and retry the check
-            if let Ok(Some(tok)) = self.oauth.ensure_fresh_token(&s.id, true).await {
+            let refresh = self.oauth.ensure_fresh_token(&s.id, true).await;
+            let transient = matches!(refresh, Err(TokenError::Transient(_)));
+            if let Err(TokenError::Transient(msg)) = refresh {
+                // The token endpoint may recover. Keep the grant eligible for retry.
+                r.error = msg;
+            } else if let Ok(Some(tok)) = refresh {
                 if let Ok(mut res2) = self.resolve(&s) {
                     res2.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
                     res2.headers.push(("Authorization".into(), format!("Bearer {tok}")));
                     r = health::check(&res2, now_s()).await;
                 }
             }
-            if r.http_status == Some(401) {
+            if !transient && r.http_status == Some(401) {
                 let www = r.www_authenticate.as_deref();
-                if s.oauth.as_ref().is_some_and(|o| o.enabled) || self.oauth.is_discovered(id) || www.and_then(oauth::parse_www_authenticate).is_some() {
+                if self.oauth_challenge(&s, www) {
                     self.oauth.require_sign_in(id, www.unwrap_or(""));
                 }
             }
-            if r.http_status == Some(401) && !s.oauth.as_ref().is_some_and(|o| o.enabled)
+            if !transient && r.http_status == Some(401) && !s.oauth.as_ref().is_some_and(|o| o.enabled)
                 && self.oauth.discover(&s.id, &s.url, r.www_authenticate.as_deref(), s.oauth.as_ref()).await.is_ok() {
                 // Auto-mark server as OAuth-enabled so Settings shows "Sign in required" + 1-click Sign in
                 let _ = self.change(|l| {

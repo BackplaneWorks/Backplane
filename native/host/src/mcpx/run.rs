@@ -330,6 +330,7 @@ fn post_with_auth(
         let mut reply = post(&headers)?;
         if reply.0 != 401 { return Ok(reply) }
         reply.3.clear();
+        if attempt == 2 { interactive = None }
         let auth = recover_auth(hub_url, id, &headers, reply.2.as_deref().unwrap_or(""), interactive, attempt > 0);
         let Some((value, refreshed)) = auth else { return Ok(reply) };
         if attempt == 2 || interactive.is_none() && attempt > 0 { return Ok(reply) }
