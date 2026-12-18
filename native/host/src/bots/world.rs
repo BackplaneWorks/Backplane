@@ -439,7 +439,16 @@ impl World {
             "DecisionLogged" => { self.mail.decision(super::mail::mailbox::Decision { id, bot: s(e, "bot").into(), conv: s(e, "conv").into(), run: s(e, "run").into(), text: s(e, "text").into(), reason: s(e, "reason").into(), at }); }
             "ModesSet" => { self.modes.insert(id, (s(e, "runtime").into(), s(e, "interaction").into(), s(e, "model").into())); }
             "QueueTaken" => { let th = s(e, "thread"); if let Some(b) = self.bots.values().find(|b| !b.deleted && b.thread == th).map(|b| b.id.clone()) { let c = self.hops.entry(b).or_default(); *c = if c.held { Hops { now: c.wait, wait: 0, held: false } } else { Hops { now: c.now, wait: 0, held: false } } } }
-            "AskOpened" => { self.ask_text.insert(id.clone(), (s(e, "tool").into(), s(e, "detail").into())); self.steps.push(StepEnd::Ask { id: id.clone(), thread: s(e, "thread").into(), tool: s(e, "tool").into(), detail: s(e, "detail").into() }); self.asks.insert(id.clone(), (s(e, "thread").into(), s(e, "kind").into(), true)); }
+            "AskOpened" => {
+                let tool = s(e, "tool");
+                // Personal sign-in can only be handled at the source or in Settings.
+                // Keep the thread waiting, but omit it from triage and bot live-state prompts.
+                if !tool.starts_with("mcp_oauth:") {
+                    self.ask_text.insert(id.clone(), (tool.into(), s(e, "detail").into()));
+                    self.steps.push(StepEnd::Ask { id: id.clone(), thread: s(e, "thread").into(), tool: tool.into(), detail: s(e, "detail").into() });
+                }
+                self.asks.insert(id.clone(), (s(e, "thread").into(), s(e, "kind").into(), true));
+            }
             "AskClosed" => { if let Some(a) = self.asks.get_mut(&id) { a.2 = false } }
             "BotWoke" => { let bot = s(e, "bot").to_string(); let busy = self.bots.get(&bot).map_or(false, |b| self.turns.get(&b.thread).map_or(false, |t| t == "running")); let h = n(e, "hop");
                 let c = self.hops.entry(bot).or_default(); *c = if busy { Hops { now: c.now, wait: if c.held { c.wait.min(h) } else { h }, held: true } } else { Hops { now: h, wait: 0, held: false } }; }

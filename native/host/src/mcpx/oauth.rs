@@ -584,6 +584,8 @@ pub struct OAuthManager {
     attempts: Mutex<HashMap<String, Attempt>>,
     /// Cached discovered metadata keyed by `server_id`.
     discovered: Mutex<HashMap<String, DiscoveredMeta>>,
+    /// Outstanding 401s. Keep the challenge for discovery when the person clicks Sign in.
+    challenges: Mutex<HashMap<String, String>>,
     /// Last error per server (cleared on success or disconnect).
     errors: Mutex<HashMap<String, (String, String)>>, // (code, friendly_msg)
     /// Single-flight per-server refresh locks to prevent concurrent refresh-token rotation races.
@@ -605,6 +607,7 @@ impl OAuthManager {
             hub,
             attempts: Mutex::new(HashMap::new()),
             discovered: Mutex::new(HashMap::new()),
+            challenges: Mutex::new(HashMap::new()),
             errors: Mutex::new(HashMap::new()),
             refresh_locks: Mutex::new(HashMap::new()),
             waiters: Mutex::new(HashMap::new()),
@@ -658,9 +661,36 @@ impl OAuthManager {
         self.discovered.lock().unwrap().get(server_id).cloned()
     }
 
+    /// A probe must not wait for metadata fetches or start an authorization attempt.
+    pub fn require_sign_in(&self, server_id: &str, www: &str) {
+        let first = {
+            let mut challenges = self.challenges.lock().unwrap();
+            let first = !challenges.contains_key(server_id);
+            if first || !www.is_empty() {
+                challenges.insert(server_id.into(), www.into());
+            }
+            first
+        };
+        if first {
+            self.errors.lock().unwrap().remove(server_id);
+            self.notify_change(server_id);
+        }
+    }
+
+    /// A previous denied attempt shouldn't instantly fail a new, explicit call.
+    pub(super) fn begin_wait(&self, server_id: &str) -> u64 {
+        self.errors.lock().unwrap().remove(server_id);
+        self.cancel_generation(server_id)
+    }
+
+    fn needs_sign_in(&self, server_id: &str) -> bool {
+        self.challenges.lock().unwrap().contains_key(server_id)
+    }
+
     /// Return the current UI-safe OAuth status for `server_id` (NEVER includes tokens or client secrets).
     pub fn status(&self, server_id: &str, oauth_cfg: Option<&OAuthConfig>, now: u64) -> Option<RuntimeStatus> {
-        let enabled_cfg = oauth_cfg.map_or(false, |c| c.enabled);
+        let required = self.needs_sign_in(server_id);
+        let enabled_cfg = required || oauth_cfg.map_or(false, |c| c.enabled);
         let disc = self.discovered.lock().unwrap().get(server_id).cloned();
         let stored = load_stored(server_id);
         let attempt = self.attempts.lock().unwrap().get(server_id).cloned().filter(|a| !a.cancelled && now.saturating_sub(a.started_at) < ATTEMPT_TTL_S);
@@ -698,7 +728,7 @@ impl OAuthManager {
             });
         }
 
-        if let Some(s) = stored {
+        if let Some(s) = stored.filter(|_| !required) {
             if !s.access_token.is_empty() && (s.expires_at == 0 || s.expires_at > now || !s.refresh_token.is_empty()) {
                 return Some(RuntimeStatus {
                     state: "connected".into(),
@@ -948,9 +978,10 @@ impl OAuthManager {
         self.errors.lock().unwrap().remove(server_id);
 
         // 1. Metadata discovery
+        let challenge = self.challenges.lock().unwrap().get(server_id).cloned();
         let meta = match self.cached_meta(server_id) {
             Some(m) => m,
-            None => self.discover(server_id, mcp_url, None, oauth_cfg).await.map_err(|e| {
+            None => self.discover(server_id, mcp_url, challenge.as_deref(), oauth_cfg).await.map_err(|e| {
                 self.record_error(server_id, "discovery_failed", &e);
                 e
             })?,
@@ -1237,6 +1268,7 @@ impl OAuthManager {
             return Err((attempt.server_id, attempt.mobile_scheme, msg));
         }
 
+        self.challenges.lock().unwrap().remove(&attempt.server_id);
         self.errors.lock().unwrap().remove(&attempt.server_id);
         self.notify_change(&attempt.server_id);
         Ok((attempt.server_id, attempt.server_title, attempt.mobile_scheme))
@@ -1275,6 +1307,9 @@ impl OAuthManager {
     /// Return a fresh Bearer access token for `server_id`, refreshing proactively (with single-flight lock + rotation) when expiring.
     /// Returns `Ok(None)` if this server has no stored OAuth credentials.
     pub async fn ensure_fresh_token(&self, server_id: &str, force_refresh: bool) -> Result<Option<String>, TokenError> {
+        if self.needs_sign_in(server_id) {
+            return Ok(None);
+        }
         let now = Self::now_s();
         let Some(stored) = load_stored(server_id) else {
             return Ok(None);
@@ -1398,16 +1433,26 @@ impl OAuthManager {
 
     /// Wait until `server_id` becomes connected (returns its fresh access token), or is cancelled/fails/times out.
     pub async fn wait_for_auth(&self, server_id: &str, timeout: Duration) -> Result<String, String> {
+        self.wait_since(server_id, timeout, self.cancel_generation(server_id)).await
+    }
+
+    fn cancel_generation(&self, server_id: &str) -> u64 {
+        self.cancel_epoch.lock().unwrap().get(server_id).copied().unwrap_or(0)
+    }
+
+    pub(super) async fn wait_since(&self, server_id: &str, timeout: Duration, start_cancel: u64) -> Result<String, String> {
         let notify = self.waiter(server_id);
-        let start_cancel = self.cancel_epoch.lock().unwrap().get(server_id).copied().unwrap_or(0);
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            if let Ok(Some(tok)) = self.ensure_fresh_token(server_id, false).await {
-                return Ok(tok);
-            }
-            let cur_cancel = self.cancel_epoch.lock().unwrap().get(server_id).copied().unwrap_or(0);
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let cur_cancel = self.cancel_generation(server_id);
             if cur_cancel != start_cancel {
                 return Err("Sign-in cancelled.".into());
+            }
+            if let Ok(Some(tok)) = self.ensure_fresh_token(server_id, false).await {
+                return Ok(tok);
             }
             if let Some((_, msg)) = self.errors.lock().unwrap().get(server_id).cloned() {
                 if self.attempts.lock().unwrap().get(server_id).is_none() {
@@ -1418,7 +1463,7 @@ impl OAuthManager {
             if rem.is_zero() {
                 return Err("Timed out waiting for sign-in.".into());
             }
-            let _ = tokio::time::timeout(rem.min(Duration::from_secs(2)), notify.notified()).await;
+            let _ = tokio::time::timeout(rem.min(Duration::from_secs(2)), notified).await;
         }
     }
 }

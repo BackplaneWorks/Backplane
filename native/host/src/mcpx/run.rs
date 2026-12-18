@@ -211,30 +211,9 @@ pub fn run_http_io<R: BufRead, W: Write + Send + 'static>(
             move || {
                 let cur_sid = session_id.lock().unwrap().clone();
                 let cur_proto = proto.lock().unwrap().clone();
-                let cur_headers = shared_headers.lock().unwrap().clone();
-                let mut res = http_post_with_www(&remote_url, &cur_headers, &cur_sid, &cur_proto, &line);
-                // On 401 Unauthorized, try refreshing the OAuth token or prompting in-thread and retrying transparently
-                if let Ok((401, _, ref www, _)) = res {
-                    if !hub_url.is_empty() {
-                        let new_auth = match ask(&hub_url, "backplane/mcp_auth_refresh", json!({"id": id})) {
-                            Ok(r) if r["refreshed"] == true => r["authorization"].as_str().map(str::to_string),
-                            Ok(r) if r["auth_required"] == true => {
-                                ask(&hub_url, "backplane/mcp_auth_prompt", json!({"id": id, "www_authenticate": www}))
-                                    .ok()
-                                    .and_then(|r2| r2["authorization"].as_str().map(str::to_string))
-                            }
-                            _ => None,
-                        };
-                        if let Some(auth_val) = new_auth {
-                            let updated = {
-                                let mut h = shared_headers.lock().unwrap();
-                                set_auth_header(&mut h, &auth_val);
-                                h.clone()
-                            };
-                            res = http_post_with_www(&remote_url, &updated, &cur_sid, &cur_proto, &line);
-                        }
-                    }
-                }
+                let res = post_with_auth(&shared_headers, &hub_url, &id, v.as_ref(), |headers| {
+                    http_post_with_www(&remote_url, headers, &cur_sid, &cur_proto, &line)
+                });
                 match res {
                     Ok((code, new_sid, _, msgs)) => {
                         if !new_sid.is_empty() { *session_id.lock().unwrap() = new_sid; }
@@ -250,7 +229,7 @@ pub fn run_http_io<R: BufRead, W: Write + Send + 'static>(
                                 }
                             } else {
                                 let msg = format!("MCP server answered HTTP {code}");
-                                if is_init { tell(&hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""})); }
+                                if is_init && code != 401 { tell(&hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""})); }
                                 else if method == "tools/call" { tell(&hub_url, "backplane/mcp_used", json!({"id": id, "tool": tool_name, "ok": false, "error": msg})); }
                                 if let Some(ref v) = v {
                                     if let Some(err) = rpc_err_val(v, -32000, &msg) { write_out(&out, &err); }
@@ -323,19 +302,42 @@ struct SseState {
     pending: HashMap<String, (String, String, Value)>,
 }
 
-fn recover_oauth_auth(hub_url: &str, id: &str, www: &str) -> Option<String> {
-    if hub_url.is_empty() {
-        return None;
+/// One private RPC for a 401. Never forward the request arguments or the rejected token.
+/// No JSON-RPC id means no caller waiting for an answer (including SSE GET).
+fn recover_auth(hub_url: &str, id: &str, headers: &[(String, String)], www: &str, request: Option<&Value>, retry: bool) -> Option<(String, bool)> {
+    if hub_url.is_empty() { return None }
+    let method = request.filter(|r| !r["id"].is_null()).and_then(|r| r["method"].as_str());
+    let bearer_hash = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        .and_then(|(_, v)| v.strip_prefix("Bearer ")).map(crate::google::oauth::challenge);
+    let r = ask(hub_url, "backplane/mcp_auth_refresh", json!({
+        "id":id, "method":method, "www_authenticate":www, "bearer_hash":bearer_hash, "retry":retry,
+    })).ok()?;
+    Some((r["authorization"].as_str()?.to_owned(), r["refreshed"] == true))
+}
+
+type PostReply = (u16, String, Option<String>, Vec<Value>);
+
+/// Both transports can retry once after silent refresh and once after interactive sign-in.
+/// A final 401 only updates Settings. A non-RPC OAuth error body must never replace the
+/// reply to a waiting request (the caller synthesizes an error with the original id).
+fn post_with_auth(
+    shared: &Mutex<Vec<(String, String)>>, hub_url: &str, id: &str, request: Option<&Value>,
+    post: impl Fn(&[(String, String)]) -> Result<PostReply, String>,
+) -> Result<PostReply, String> {
+    let mut headers = shared.lock().unwrap().clone();
+    let mut interactive = request;
+    for attempt in 0..=2 {
+        let mut reply = post(&headers)?;
+        if reply.0 != 401 { return Ok(reply) }
+        reply.3.clear();
+        let auth = recover_auth(hub_url, id, &headers, reply.2.as_deref().unwrap_or(""), interactive, attempt > 0);
+        let Some((value, refreshed)) = auth else { return Ok(reply) };
+        if attempt == 2 || interactive.is_none() && attempt > 0 { return Ok(reply) }
+        if !refreshed { interactive = None }
+        set_auth_header(&mut headers, &value);
+        *shared.lock().unwrap() = headers.clone();
     }
-    match ask(hub_url, "backplane/mcp_auth_refresh", json!({"id": id})) {
-        Ok(r) if r["refreshed"] == true => r["authorization"].as_str().map(str::to_string),
-        Ok(r) if r["auth_required"] == true => {
-            ask(hub_url, "backplane/mcp_auth_prompt", json!({"id": id, "www_authenticate": www}))
-                .ok()
-                .and_then(|r2| r2["authorization"].as_str().map(str::to_string))
-        }
-        _ => None,
-    }
+    unreachable!()
 }
 
 /// Bridge stdio JSON-RPC lines to a legacy HTTP+SSE MCP endpoint (with OAuth 401 refresh/prompt/retry).
@@ -365,56 +367,51 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
         }
         Ok(child)
     };
-    let mut child = match open_sse(&shared_headers.lock().unwrap()) {
-        Ok(c) => c,
-        Err(msg) => {
-            eprintln!("{msg}");
-            tell(hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""}));
-            return 127;
-        }
-    };
-    let mut cout_reader = BufReader::new(child.stdout.take().unwrap());
-    let mut status_code: u16 = 0;
-    let mut www_auth = String::new();
-    let mut header_line = String::new();
-    while cout_reader.read_line(&mut header_line).ok().filter(|&n| n > 0).is_some() {
-        let trimmed = header_line.trim_end_matches(&['\r', '\n'][..]);
-        if trimmed.is_empty() {
-            if status_code >= 200 || status_code == 0 { break; }
-            status_code = 0;
-            header_line.clear();
-            continue;
-        }
-        if status_code == 0 && trimmed.starts_with("HTTP/") {
-            status_code = trimmed.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-        } else if let Some((k, v)) = trimmed.split_once(':') {
-            if k.eq_ignore_ascii_case("www-authenticate") {
-                www_auth = v.trim().to_string();
+    let mut retried = false;
+    let (mut child, cout_reader) = loop {
+        let current = shared_headers.lock().unwrap().clone();
+        let mut child = match open_sse(&current) {
+            Ok(c) => c,
+            Err(msg) => {
+                eprintln!("{msg}");
+                tell(hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""}));
+                return 127;
             }
+        };
+        let mut cout_reader = BufReader::new(child.stdout.take().unwrap());
+        let mut status_code: u16 = 0;
+        let mut www_auth = String::new();
+        let mut header_line = String::new();
+        while cout_reader.read_line(&mut header_line).ok().filter(|&n| n > 0).is_some() {
+            let trimmed = header_line.trim_end_matches(&['\r', '\n'][..]);
+            if trimmed.is_empty() {
+                if status_code >= 200 || status_code == 0 { break; }
+                status_code = 0;
+                header_line.clear();
+                continue;
+            }
+            if status_code == 0 && trimmed.starts_with("HTTP/") {
+                status_code = trimmed.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+            } else if let Some((k, v)) = trimmed.split_once(':') {
+                if k.eq_ignore_ascii_case("www-authenticate") {
+                    www_auth = v.trim().to_string();
+                }
+            }
+            header_line.clear();
         }
-        header_line.clear();
-    }
-    if status_code == 401 {
+        if status_code != 401 { break (child, cout_reader) }
         let _ = child.kill();
         let _ = child.wait();
-        if let Some(auth_val) = recover_oauth_auth(hub_url, id, &www_auth) {
-            let updated = {
-                let mut h = shared_headers.lock().unwrap();
-                set_auth_header(&mut h, &auth_val);
-                h.clone()
-            };
-            if let Ok(mut retry_child) = open_sse(&updated) {
-                let mut r2 = BufReader::new(retry_child.stdout.take().unwrap());
-                let mut hl = String::new();
-                while r2.read_line(&mut hl).ok().filter(|&n| n > 0).is_some() {
-                    if hl.trim_end_matches(&['\r', '\n'][..]).is_empty() { break; }
-                    hl.clear();
-                }
-                child = retry_child;
-                cout_reader = r2;
-            }
+        let auth = recover_auth(hub_url, id, &current, &www_auth, None, retried);
+        if let Some((value, _)) = auth.filter(|_| !retried) {
+            set_auth_header(&mut shared_headers.lock().unwrap(), &value);
+            retried = true;
+            continue;
         }
-    }
+        // No SSE endpoint exists, so don't enter the endpoint wait or report a
+        // misleading stream failure. End the bridge and let the client reconnect.
+        return 0;
+    };
     let cerr = child.stderr.take().unwrap();
     let tail: Arc<Mutex<VecDeque<String>>> = Default::default();
     {
@@ -574,18 +571,9 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
                     None => true,
                 }
             };
-            let cur_headers = shared_headers.lock().unwrap().clone();
-            let mut post_res = http_post_with_www(&ep, &cur_headers, "", "", &line);
-            if let Ok((401, _, ref www, _)) = post_res {
-                if let Some(auth_val) = recover_oauth_auth(&hub_url, &id, www.as_deref().unwrap_or("")) {
-                    let updated = {
-                        let mut h = shared_headers.lock().unwrap();
-                        set_auth_header(&mut h, &auth_val);
-                        h.clone()
-                    };
-                    post_res = http_post_with_www(&ep, &updated, "", "", &line);
-                }
-            }
+            let post_res = post_with_auth(&shared_headers, &hub_url, &id, v.as_ref(), |headers| {
+                http_post_with_www(&ep, headers, "", "", &line)
+            });
             match post_res {
                 Ok((code, _, _, msgs)) if (200..300).contains(&code) => {
                     if !msgs.is_empty() && take_pending() {
@@ -608,7 +596,7 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
                             for m in msgs { write_out(&out, &m.to_string()); }
                         } else {
                             let msg = format!("SSE POST answered HTTP {code}");
-                            if method == "initialize" { tell(&hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""})); }
+                            if method == "initialize" && code != 401 { tell(&hub_url, "backplane/mcp_failed", json!({"id": id, "error": msg, "stderr": ""})); }
                             else if method == "tools/call" { tell(&hub_url, "backplane/mcp_used", json!({"id": id, "tool": tool_name, "ok": false, "error": msg})); }
                             if let Some(ref v) = v {
                                 if let Some(err) = rpc_err_val(v, -32000, &msg) { write_out(&out, &err); }
