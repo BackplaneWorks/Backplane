@@ -95,6 +95,7 @@ describe("Web Settings MCP OAuth UI", () => {
           sub: "https://mcp.espressif.com/docs",
           meta: "HTTP",
           pill: { text: "Sign in required", tone: "warn" },
+          toggle: { on: true, action: "mcp-toggle", value: "espressif-docs" },
           buttons: [{ label: "Sign in", action: "mcp-oauth-start", value: "espressif-docs", on: true }],
         },
         {
@@ -141,9 +142,16 @@ describe("Web Settings MCP OAuth UI", () => {
     modal.open("agents");
     await new Promise((r) => setTimeout(r, 20));
 
-    expect(root.findByTestId("mcp-pill-espressif-docs")?.textContent).toBe("Sign in required");
+    const pill = root.findByTestId("mcp-pill-espressif-docs");
+    expect(pill?.textContent).toBe("Sign in required");
+    expect(pill?.attrs["role"]).toBe("status");
+    expect(pill?.attrs["aria-live"]).toBe("polite");
+    const toggle = root.findByTestId("mcp-toggle-espressif-docs");
+    expect(toggle?.attrs["role"]).toBe("switch");
+    expect(toggle?.attrs["aria-label"]).toBe("Enable Espressif Documentation");
     const signInBtn = root.findByTestId("mcp-btn-mcp-oauth-start-espressif-docs");
     expect(signInBtn?.textContent).toBe("Sign in");
+    expect(signInBtn?.attrs["aria-label"]).toBe("Sign in");
 
     signInBtn!.click();
     await new Promise((r) => setTimeout(r, 20));

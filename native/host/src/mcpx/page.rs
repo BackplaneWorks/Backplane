@@ -166,7 +166,7 @@ fn card_rows(v: &mut Vec<Value>, x: &Value, info: &Value, ui: &Ui, now: u64, mac
     if oa_on { card["oauth"] = oa.clone(); }
     v.push(card);
     if oa_on && oa_state == "error" && !s(oa, "error").is_empty() && !open {
-        v.push(json!({"kind": "notice", "label": s(oa, "error"), "note": "", "tone": "bad", "buttons": [btn("Retry sign-in", "mcp-oauth-start", id, true)]}));
+        v.push(json!({"kind": "notice", "label": s(oa, "error"), "note": "", "tone": "bad", "buttons": []}));
     }
     if !open { return }
     // opened: OAuth status, secrets, the check, scope, tools, the actions, drawn inside the card ("in")

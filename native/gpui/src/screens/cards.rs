@@ -122,24 +122,26 @@ pub fn el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fie
             let open = raw["open"] == true;
             let narrow = avail < 560.;
             let title = string(raw, "title");
-            let mut head = div().flex().items_center().gap_2().min_w_0().child(div().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::BOLD).whitespace_nowrap().overflow_hidden().text_ellipsis().child(trs(if title.is_empty() { &r.label } else { &title })));
+            let mut head = div().flex().flex_wrap().items_center().gap_2().min_w_0().w_full().child(div().min_w_0().max_w_full().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::BOLD).child(trs(if title.is_empty() { &r.label } else { &title })));
             let badge = string(raw, "badge");
             if !badge.is_empty() { head = head.child(crate::ui::flex_label().px(px(5.)).text_size(crate::scale::tpx(10.)).text_color(c("dim")).border_1().border_color(c("line")).child(trs(&badge))) }
             if let Some(p) = pill(light, &raw["pill"]) { head = head.child(p) }
             let (sub, meta) = (string(raw, "sub"), string(raw, "meta"));
-            let body = div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(head)
+            let body = div().flex_1().min_w_0().overflow_hidden().flex().flex_col().gap(px(3.)).child(head)
                 .when(!sub.is_empty(), |d| d.child(div().min_w_0().text_size(crate::scale::tpx(11.5)).text_color(c("dim")).child(sub.clone())))
                 .when(!meta.is_empty(), |d| d.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&meta))));
             let extra = card_buttons(r);
+            let stack_actions = narrow || extra.len() >= 2 || title.len() > 36;
+            let sw = switch(cx, light, &raw["toggle"], format!("set-{i}-t"));
             let mut right = div().min_w_0().max_w_full().flex().items_center().gap_2();
-            if !extra.is_empty() { right = right.child(chips(cx, light, &extra, i, true)) }
-            if let Some(s) = switch(cx, light, &raw["toggle"], format!("set-{i}-t")) { right = right.child(s) }
+            if !stack_actions && !extra.is_empty() { right = right.child(chips(cx, light, &extra, i, true)) }
+            if let Some(s) = sw { right = right.child(s) }
             let field = r.fields.iter().find_map(|f| field_box(fields, light, raw, &f.name));
             let press = btn_of(&raw["press"]);
             let compact = raw["compact"] == true; let ts = if compact { 28. } else { 36. };
             let mut card = div().id(SharedString::from(format!("card-{i}"))).mt(px(if open { 10. } else { 6. })).px_3().py(px(if compact { 7. } else { 10. })).flex().flex_col().gap_2().bg(c("panel")).border_1().border_color(if open { c("accent") } else { c("line") })
-                .child(if narrow { div().flex().flex_col().gap_2().child(div().flex().gap_3().items_start().child(tile(light, &raw["icon"], ts)).child(body)).child(right).into_any_element() }
-                    else { div().flex().gap_3().items_center().child(tile(light, &raw["icon"], ts)).child(body).child(right).into_any_element() })
+                .child(div().flex().gap_3().items_start().child(tile(light, &raw["icon"], ts)).child(body).child(right))
+                .when(stack_actions && !extra.is_empty(), |d| d.child(div().pl(px(ts + 12.)).flex().items_center().gap_2().child(chips(cx, light, &extra, i, true))))
                 .children(field);
             if let Some(p) = press { card = card.cursor_pointer().hover(|s| s.border_color(c("dim"))).on_click(cx.listener(move |this, _, _, cx| on_press(this, &p, cx))) }
             if crate::art::rects_on() { let n = format!("card:{}", string(raw, "id")); card = card.relative().child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) }

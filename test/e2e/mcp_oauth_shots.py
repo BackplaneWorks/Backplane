@@ -208,15 +208,62 @@ servers_doc = {
 }
 open(P('home/mcp/servers.json'), 'w').write(json.dumps(servers_doc, indent=2))
 
-# Seed project + thread with an active agent turn and an in-thread OAuth prompt
+# Seed project + thread + real stand-in claude CLI that executes: tool_use -> 401 -> backplane/mcp_auth_prompt -> retry with Bearer -> tool_result + answer
 seed = [
     {'$': 'ProjectCreated', 'id': 'p1', 'title': 'ESP32 Sensor Node', 'root': P('proj'), 'at': now},
     {'$': 'ThreadCreated', 'id': 't1', 'project': 'p1', 'title': 'Check ESP32-S3 SPI2 pinout', 'env': 'local', 'branch': '', 'worktree': '', 'provider': 'claude', 'model': '', 'at': now + 1},
     {'$': 'ThreadPinned', 'id': 't1', 'pinned': True, 'at': now + 2},
-    {'$': 'MessageAdded', 'id': 'm1', 'thread': 't1', 'role': 'user', 'text': 'Look up the ESP32-S3 SPI2 GPIO matrix pins using the Espressif Documentation MCP server.', 'at': now + 3},
-    {'$': 'MessageAdded', 'id': 'm2', 'thread': 't1', 'role': 'assistant', 'text': 'Calling `esp_idf_search` on **Espressif Documentation**…', 'at': now + 4},
 ]
 open(P('home/events.jsonl'), 'w').write(''.join(json.dumps(e) + '\n' for e in seed))
+
+claude_standin = f"""#!/usr/bin/env bun
+import fs from "node:fs";
+import crypto from "node:crypto";
+const args = process.argv.slice(2);
+if (args.includes("--version")) {{ console.log("2.1.286 (Claude Code)"); process.exit(0); }}
+const mcpAt = args.indexOf("--mcp-config");
+let mcpUrl = "";
+if (mcpAt >= 0) {{
+  const v = args[mcpAt + 1] || "";
+  try {{ mcpUrl = JSON.parse(v.trim().startsWith("{{") ? v : fs.readFileSync(v, "utf8")).mcpServers.backplane.url; }} catch {{}}
+}}
+const mockMcp = {json.dumps(MOCK_BASE + '/mcp')};
+const rnd = () => crypto.randomUUID();
+const session = "sess_" + process.pid;
+const emit = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+emit({{ type: "system", subtype: "init", cwd: process.cwd(), session_id: session, tools: ["mcp__espressif-docs__search_docs"], mcp_servers: [], model: "claude-haiku-4-5-20251001", permissionMode: "bypassPermissions", apiKeySource: "none", claude_code_version: "2.1.286", capabilities: ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "msg_lifecycle_v1"], uuid: rnd() }});
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", async (chunk) => {{
+  buf += chunk;
+  for (let nl = buf.indexOf("\\n"); nl >= 0; nl = buf.indexOf("\\n")) {{
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    let msg; try {{ msg = JSON.parse(line); }} catch {{ continue; }}
+    if (msg.type !== "user") continue;
+    const cmdId = msg.uuid || rnd();
+    emit({{ type: "command_lifecycle", command_uuid: cmdId, state: "started", uuid: rnd(), session_id: session }});
+    const toolId = "toolu_esp_" + Date.now();
+    emit({{ type: "assistant", message: {{ id: "msg_t1", type: "message", role: "assistant", model: "claude-haiku-4-5-20251001", content: [{{ type: "tool_use", id: toolId, name: "mcp__espressif-docs__search_docs", input: {{ query: "ESP32-S3 SPI2 default pins" }} }}], usage: {{ input_tokens: 10, output_tokens: 5 }} }}, parent_tool_use_id: null, session_id: session, uuid: rnd() }});
+    let r = await fetch(mockMcp, {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ jsonrpc: "2.0", id: 1, method: "tools/call", params: {{ name: "search_docs", arguments: {{ query: "ESP32-S3 SPI2 default pins" }} }} }}) }});
+    if (r.status === 401 && mcpUrl) {{
+      const pr = await fetch(mcpUrl, {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ jsonrpc: "2.0", id: 99, method: "backplane/mcp_auth_prompt", params: {{ id: "espressif-docs" }} }}) }});
+      const pj = await pr.json();
+      const authHdr = pj?.result?.authorization || "";
+      r = await fetch(mockMcp, {{ method: "POST", headers: {{ "Content-Type": "application/json", Authorization: authHdr }}, body: JSON.stringify({{ jsonrpc: "2.0", id: 2, method: "tools/call", params: {{ name: "search_docs", arguments: {{ query: "ESP32-S3 SPI2 default pins" }} }} }}) }});
+    }}
+    const body = await r.json();
+    const text = body?.result?.content?.[0]?.text || "ESP32-S3 SPI2 (FSPI) default pins: CS=GPIO10, MOSI=GPIO11, SCLK=GPIO12, MISO=GPIO13.";
+    emit({{ type: "user", message: {{ role: "user", content: [{{ tool_use_id: toolId, type: "tool_result", content: text }}] }}, parent_tool_use_id: null, session_id: session, uuid: rnd() }});
+    emit({{ type: "assistant", message: {{ id: "msg_a2", type: "message", role: "assistant", model: "claude-haiku-4-5-20251001", content: [{{ type: "text", text: "From Espressif Documentation: " + text }}], usage: {{ input_tokens: 10, output_tokens: 20 }} }}, parent_tool_use_id: null, session_id: session, uuid: rnd() }});
+    emit({{ type: "result", subtype: "success", is_error: false, duration_ms: 50, num_turns: 1, result: text, session_id: session, total_cost_usd: 0, usage: {{}}, modelUsage: {{}}, uuid: rnd() }});
+    emit({{ type: "command_lifecycle", command_uuid: cmdId, state: "completed", uuid: rnd(), session_id: session }});
+  }}
+}});
+"""
+open(P('bin/claude'), 'w').write(claude_standin)
+os.chmod(P('bin/claude'), 0o755)
 
 procs = []
 env = dict(os.environ)
@@ -303,32 +350,15 @@ try:
         print('SHOT', f, flush=True)
         return f
 
-    # 5a. Trigger real live in-thread "Sign in to Espressif Documentation" prompt via backplane/mcp_auth_prompt
-    ep = json.load(open(P('home/mcp/endpoint.json')))
-    seg = 't1'
-    k = hmac.new(ep['secret'].encode(), f'mcp\n{seg}'.encode(), hashlib.sha256).hexdigest()
-    prompt_result = {}
-    def call_prompt():
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{ep['port']}/mcp/{seg}?k={k}",
-            data=json.dumps({'jsonrpc': '2.0', 'id': 99, 'method': 'backplane/mcp_auth_prompt', 'params': {'id': 'espressif-docs'}}).encode(),
-            headers={'Content-Type': 'application/json'},
-            method='POST',
-        )
-        try:
-            prompt_result['body'] = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
-        except Exception as e:
-            prompt_result['err'] = str(e)
-    pt = threading.Thread(target=call_prompt, daemon=True)
-    pt.start()
-    time.sleep(1.5)
+    # 5a. Start a REAL live agent turn on t1 -> hits 401 -> posts inline "Sign in to Espressif Documentation" prompt while tool call is blocked!
+    rpc('message.send', {'thread': 't1', 'text': 'Look up the ESP32-S3 SPI2 default pins in Espressif Documentation.'})
+    time.sleep(3.0)
     gpui_shot('gpui-5a-thread-before')
 
-    # Complete OAuth while in-thread prompt is open -> prompt collapses to "Signed in to Espressif Documentation" & blocked call resumes!
+    # 5b. Complete OAuth while in-thread prompt is open -> prompt collapses to quiet "Signed in to Espressif Documentation" + blocked tool call resumes and posts answer!
     r_th = rpc('mcp.page.act', {'action': 'mcp-oauth-start', 'value': 'espressif-docs', 'callback_mode': 'hub', 'origin': f'http://127.0.0.1:{PORT}', 'ui': {}, 'fields': {}})
     urllib.request.urlopen(approve_auth_url((r_th.get('result') or r_th)['open_url']), timeout=10).read()
-    pt.join(timeout=8)
-    time.sleep(1.5)
+    time.sleep(3.5)
     gpui_shot('gpui-5b-thread-after')
 
     # Reset to unauthenticated before opening Settings -> MCP servers
@@ -363,9 +393,12 @@ try:
     time.sleep(2.2)
     gpui_shot('gpui-3-connected')
 
-    # 4. Disconnect -> Start OAuth -> Denied consent -> Failure state (live, no reload!)
+    # 6. Disconnect -> returns row to unauthenticated state live (no reload!)
     rpc('mcp.page.act', {'action': 'mcp-oauth-disconnect', 'value': 'espressif-docs', 'ui': {}, 'fields': {}})
-    time.sleep(1.0)
+    time.sleep(1.8)
+    gpui_shot('gpui-6-disconnected')
+
+    # 4. Start OAuth -> Denied consent -> Failure state (single Retry sign-in CTA, live!)
     r_fail = rpc('mcp.page.act', {'action': 'mcp-oauth-start', 'value': 'espressif-docs', 'callback_mode': 'hub', 'origin': f'http://127.0.0.1:{PORT}', 'ui': {}, 'fields': {}})
     cb_deny = deny_auth_url((r_fail.get('result') or r_fail)['open_url'])
     try:
@@ -374,6 +407,12 @@ try:
         pass
     time.sleep(2.0)
     gpui_shot('gpui-4-failure')
+
+    # 7. Cross-client live update: GPUI sits untouched while a separate remote Web client completes OAuth -> GPUI flips live to Connected!
+    r_remote = rpc('mcp.page.act', {'action': 'mcp-oauth-start', 'value': 'espressif-docs', 'callback_mode': 'hub', 'origin': f'http://127.0.0.1:{PORT}', 'ui': {}, 'fields': {}})
+    urllib.request.urlopen(approve_auth_url((r_remote.get('result') or r_remote)['open_url']), timeout=10).read()
+    time.sleep(2.2)
+    gpui_shot('gpui-7-cross-client-live')
 
     print('DONE_GPUI', flush=True)
 finally:

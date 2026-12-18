@@ -1961,23 +1961,22 @@ final class DataClient {
     }
     func answer(_ tid: String, ask: String, option: String) async {
         do {
-            if ask.hasPrefix("mcp-auth-"), option.hasPrefix("Sign in to ") {
-                let tail = String(ask.dropFirst("mcp-auth-".count))
-                let serverId = tail.lastIndex(of: "-").map { String(tail[..<$0]) } ?? tail
-                if !serverId.isEmpty {
-                    let r: McpReply = try await call("mcp.page.act", [
-                        "action": "mcp-oauth-start",
-                        "value": serverId,
-                        "ui": [:],
-                        "fields": [:],
-                        "callback_mode": "mobile",
-                        "mobile_scheme": AppIdentity.scheme,
-                    ])
-                    if let authUrl = r.openUrl, !authUrl.isEmpty {
-                        McpOAuthBrowser.shared.start(urlString: authUrl, scheme: AppIdentity.scheme) {}
-                    }
-                    return
+            if let item = entries[tid]?.first(where: { $0.ask?.id == ask })?.ask,
+               !item.authServer.isEmpty,
+               let chosen = item.options.first(where: { $0.id == option }),
+               !chosen.authAction.isEmpty {
+                let r: McpReply = try await call("mcp.page.act", [
+                    "action": chosen.authAction,
+                    "value": item.authServer,
+                    "ui": [:],
+                    "fields": [:],
+                    "callback_mode": "mobile",
+                    "mobile_scheme": AppIdentity.scheme,
+                ])
+                if let authUrl = r.openUrl, !authUrl.isEmpty {
+                    McpOAuthBrowser.shared.start(urlString: authUrl, scheme: AppIdentity.scheme) {}
                 }
+                return
             }
             _ = try await call("ask.answer", ["thread": tid, "ask": ask, "answer": option], as: DEmpty.self)
             // the card shows the answer at once; the hub's own push (same entry id, state answered) confirms it

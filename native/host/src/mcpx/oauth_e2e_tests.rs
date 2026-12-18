@@ -408,13 +408,11 @@ async fn e2e_negative_paths_static_client_fallback_discovery_and_wait_retry() {
     assert_eq!(srv.state.lock().unwrap().dcr_calls.load(Ordering::SeqCst), 0, "static client_id must skip DCR");
     assert!(auth_url.contains("client_id=static_nordic_cid"));
 
-    // 3. CSRF state mismatch is rejected cleanly
+    // 3. CSRF state mismatch is rejected with 400 without destroying the legitimate pending attempt (DoS protection)
     let bad_reply = mgr.handle_callback_query("code=fake&state=wrong_state").await;
     assert_eq!(bad_reply.status, "400 Bad Request");
-    let st_err = mgr.status("nordic", Some(&static_cfg), OAuthManager::now_s()).unwrap();
-    assert_eq!(st_err.state, "error");
-    assert_eq!(st_err.error_code, "state_mismatch");
-    assert!(!st_err.error.contains('{'));
+    let st_still_pending = mgr.status("nordic", Some(&static_cfg), OAuthManager::now_s()).unwrap();
+    assert_eq!(st_still_pending.state, "pending");
 
     // 4. Denied consent (access_denied) produces human-readable error
     let (_aid2, auth_url2) = mgr.start_auth("nordic", "Nordic", &srv.mcp_url(), Some(&static_cfg), CallbackMode::Hub { origin: "http://127.0.0.1:3790".into() }).await.unwrap();
@@ -443,4 +441,99 @@ async fn e2e_negative_paths_static_client_fallback_discovery_and_wait_retry() {
     let st_dead = mgr.status("nordic", Some(&static_cfg), OAuthManager::now_s()).unwrap();
     assert_eq!(st_dead.state, "error");
     assert_eq!(st_dead.error_code, "invalid_grant");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_security_hardening_cancel_dcr_reuse_and_wrapper_401_retry() {
+    // 1. Mobile scheme validation, SSRF blocklist, RFC 9728 resource & RFC 8414 issuer validation
+    assert!(oauth::valid_mobile_scheme("backplane"));
+    assert!(oauth::valid_mobile_scheme("bpgpui-dev+1.0"));
+    assert!(!oauth::valid_mobile_scheme("javascript"));
+    assert!(!oauth::valid_mobile_scheme("http"));
+    assert!(!oauth::valid_mobile_scheme("https"));
+    assert!(!oauth::valid_mobile_scheme("backplane\r\nX-Evil: 1"));
+    assert!(!oauth::safe_oauth_url("https://0.0.0.0/oauth"));
+    assert!(!oauth::safe_oauth_url("https://[::]/oauth"));
+    assert!(!oauth::safe_oauth_url("https://169.254.169.254/latest/meta-data"));
+    assert!(!oauth::safe_oauth_url("https://[fe80::1]/oauth"));
+    assert!(!oauth::safe_oauth_url("https://10.0.0.1/oauth"));
+    assert!(oauth::resource_matches("https://mcp.example.com", "https://mcp.example.com/v1/mcp"));
+    assert!(!oauth::resource_matches("https://mcp.example.com", "https://mcp.example.com.evil/v1/mcp"));
+    assert!(oauth::issuer_matches("https://auth.example.com/", "https://auth.example.com"));
+    assert!(!oauth::issuer_matches("https://evil.example.com", "https://auth.example.com"));
+
+    let _lock = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let srv = MockOAuthMcpServer::start(false).await;
+    let (_home, _hub, mgr) = test_hub_and_oauth("mcp-oauth-e2e-hardening").await;
+    let cfg = OAuthConfig { enabled: true, ..Default::default() };
+
+    // 2. Reject invalid mobile_scheme at start_auth
+    let bad_scheme = mgr.start_auth("esp3", "Espressif", &srv.mcp_url(), Some(&cfg), CallbackMode::Mobile { origin: "http://127.0.0.1:3790".into(), scheme: "javascript".into() }).await;
+    assert!(bad_scheme.is_err(), "javascript mobile_scheme must be rejected");
+
+    // 3. Unauthenticated state_mismatch DoS must NOT destroy legitimate in-flight attempt
+    let (_aid, auth_url) = mgr.start_auth("esp3", "Espressif", &srv.mcp_url(), Some(&cfg), CallbackMode::Hub { origin: "http://127.0.0.1:3790".into() }).await.unwrap();
+    let bogus = mgr.handle_callback_query("code=evil&state=forged_state").await;
+    assert_eq!(bogus.status, "400 Bad Request");
+    // Legitimate callback still succeeds immediately after the bogus attempt!
+    let (_redir, valid_q) = srv.approve_auth_url(&auth_url);
+    let ok = mgr.handle_callback_query(&valid_q).await;
+    assert_eq!(ok.status, "200 OK", "legitimate pending attempt must survive forged state_mismatch");
+
+    // 4. DCR client reuse for stable Hub redirect_uri
+    let dcr_before = srv.state.lock().unwrap().dcr_calls.load(Ordering::SeqCst);
+    let (_aid2, auth_url2) = mgr.start_auth("esp3", "Espressif", &srv.mcp_url(), Some(&cfg), CallbackMode::Hub { origin: "http://127.0.0.1:3790".into() }).await.unwrap();
+    assert_eq!(srv.state.lock().unwrap().dcr_calls.load(Ordering::SeqCst), dcr_before, "stable Hub redirect_uri should reuse cached DCR client_id");
+    assert!(!auth_url2.is_empty());
+
+    // 5. Immediate wait_for_auth exit on cancel() (must NOT hang for timeout!)
+    mgr.disconnect("esp3").await;
+    let mgr_cancel = mgr.clone();
+    let t0 = std::time::Instant::now();
+    let waiter = tokio::spawn(async move { mgr_cancel.wait_for_auth("esp3", Duration::from_secs(60)).await });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    mgr.cancel("esp3");
+    let res = waiter.await.unwrap();
+    assert!(res.is_err(), "wait_for_auth must return Err on cancel");
+    assert!(t0.elapsed() < Duration::from_secs(2), "wait_for_auth must exit immediately on cancel, took {:?}", t0.elapsed());
+
+    // 6. Direct --mcp-run `run_http_io` 401 -> backplane/mcp_auth_refresh -> transparent retry E2E
+    let fresh_tok = "at_secret_tok_wrapper_refreshed";
+    srv.state.lock().unwrap().valid_access_tokens.push(fresh_tok.to_string());
+    // Spin up a tiny mock hub endpoint answering `backplane/mcp_auth_refresh`
+    let hub_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub_addr = hub_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((mut s, _)) = hub_listener.accept().await {
+            let mut buf = vec![0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            let body = serde_json::json!({"jsonrpc":"2.0","id":1,"result":{"refreshed":true,"authorization":format!("Bearer {fresh_tok}")}}).to_string();
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            let _ = s.write_all(resp.as_bytes()).await;
+            let _ = s.shutdown().await;
+        }
+    });
+    let mcp_url = srv.mcp_url();
+    let hub_ep = format!("http://{hub_addr}/mcp/t1");
+    let out_buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>> = Default::default();
+    struct BufWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for BufWriter {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(b); Ok(b.len()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let out_clone = out_buf.clone();
+    tokio::task::spawn_blocking(move || {
+        let input = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{}}\n";
+        crate::mcpx::run::run_http_io(
+            std::io::Cursor::new(input.as_bytes()),
+            BufWriter(out_clone),
+            &hub_ep,
+            "esp3",
+            &mcp_url,
+            &[("Authorization".into(), "Bearer expired_stale_tok".into())],
+            &[],
+        )
+    }).await.unwrap();
+    let reply_text = String::from_utf8(out_buf.lock().unwrap().clone()).unwrap();
+    assert!(reply_text.contains("search_docs") || reply_text.contains("tools"), "run_http_io must transparently retry after 401 refresh and return tools/list, got: {reply_text}");
 }

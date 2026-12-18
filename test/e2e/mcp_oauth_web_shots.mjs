@@ -103,7 +103,7 @@ const mockServer = http.createServer(async (req, res) => {
     const rpc = JSON.parse(body || "{}");
     if (rpc.method === "initialize") return send(200, { jsonrpc: "2.0", id: rpc.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "espressif-docs", version: "2.1" } } });
     if (rpc.method === "tools/list") return send(200, { jsonrpc: "2.0", id: rpc.id, result: { tools: [{ name: "esp_idf_search", description: "Search ESP-IDF technical reference manuals" }] } });
-    return send(200, { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "ESP32-S3 SPI2 GPIO matrix pinout" }] } });
+    return send(200, { jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: "ESP32-S3 SPI2 (FSPI) default pins: CS=GPIO10, MOSI=GPIO11, SCLK=GPIO12, MISO=GPIO13." }] } });
   }
   return send(404, { error: "not_found" });
 });
@@ -192,10 +192,57 @@ const seed = [
   { $: "ProjectCreated", id: "p1", title: "ESP32 Sensor Node", root: path.join(OUT_DIR, "proj"), at: now },
   { $: "ThreadCreated", id: "t1", project: "p1", title: "Check ESP32-S3 SPI2 pinout", env: "local", branch: "", worktree: "", provider: "claude", model: "", at: now + 1 },
   { $: "ThreadPinned", id: "t1", pinned: true, at: now + 2 },
-  { $: "MessageAdded", id: "m1", thread: "t1", role: "user", text: "Look up the ESP32-S3 SPI2 GPIO matrix pins using the Espressif Documentation MCP server.", at: now + 3 },
-  { $: "MessageAdded", id: "m2", thread: "t1", role: "assistant", text: "Calling `esp_idf_search` on **Espressif Documentation**…", at: now + 4 },
 ];
 await fs.writeFile(path.join(OUT_DIR, "home/events.jsonl"), seed.map((e) => JSON.stringify(e)).join("\n") + "\n");
+
+// Real stand-in claude CLI: tool_use -> 401 -> backplane/mcp_auth_prompt -> retry with Bearer -> tool_result + assistant answer
+const claudeStandin = `#!/usr/bin/env bun
+import fs from "node:fs";
+import crypto from "node:crypto";
+const args = process.argv.slice(2);
+if (args.includes("--version")) { console.log("2.1.286 (Claude Code)"); process.exit(0); }
+const mcpAt = args.indexOf("--mcp-config");
+let mcpUrl = "";
+if (mcpAt >= 0) {
+  const v = args[mcpAt + 1] || "";
+  try { mcpUrl = JSON.parse(v.trim().startsWith("{") ? v : fs.readFileSync(v, "utf8")).mcpServers.backplane.url; } catch {}
+}
+const mockMcp = ${JSON.stringify(MOCK_BASE + "/mcp")};
+const rnd = () => crypto.randomUUID();
+const session = "sess_" + process.pid;
+const emit = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+emit({ type: "system", subtype: "init", cwd: process.cwd(), session_id: session, tools: ["mcp__espressif-docs__search_docs"], mcp_servers: [], model: "claude-haiku-4-5-20251001", permissionMode: "bypassPermissions", apiKeySource: "none", claude_code_version: "2.1.286", capabilities: ["interrupt_receipt_v1", "interrupt_cancel_queued_v1", "msg_lifecycle_v1"], uuid: rnd() });
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", async (chunk) => {
+  buf += chunk;
+  for (let nl = buf.indexOf("\\n"); nl >= 0; nl = buf.indexOf("\\n")) {
+    const line = buf.slice(0, nl).trim();
+    buf = buf.slice(nl + 1);
+    if (!line) continue;
+    let msg; try { msg = JSON.parse(line); } catch { continue; }
+    if (msg.type !== "user") continue;
+    const cmdId = msg.uuid || rnd();
+    emit({ type: "command_lifecycle", command_uuid: cmdId, state: "started", uuid: rnd(), session_id: session });
+    const toolId = "toolu_esp_" + Date.now();
+    emit({ type: "assistant", message: { id: "msg_t1", type: "message", role: "assistant", model: "claude-haiku-4-5-20251001", content: [{ type: "tool_use", id: toolId, name: "mcp__espressif-docs__search_docs", input: { query: "ESP32-S3 SPI2 default pins" } }], usage: { input_tokens: 10, output_tokens: 5 } }, parent_tool_use_id: null, session_id: session, uuid: rnd() });
+    let r = await fetch(mockMcp, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search_docs", arguments: { query: "ESP32-S3 SPI2 default pins" } } }) });
+    if (r.status === 401 && mcpUrl) {
+      const pr = await fetch(mcpUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "backplane/mcp_auth_prompt", params: { id: "espressif-docs" } }) });
+      const pj = await pr.json();
+      const authHdr = pj?.result?.authorization || "";
+      r = await fetch(mockMcp, { method: "POST", headers: { "Content-Type": "application/json", Authorization: authHdr }, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "search_docs", arguments: { query: "ESP32-S3 SPI2 default pins" } } }) });
+    }
+    const body = await r.json();
+    const text = body?.result?.content?.[0]?.text || "No result";
+    emit({ type: "user", message: { role: "user", content: [{ tool_use_id: toolId, type: "tool_result", content: text }] }, parent_tool_use_id: null, session_id: session, uuid: rnd() });
+    emit({ type: "assistant", message: { id: "msg_a2", type: "message", role: "assistant", model: "claude-haiku-4-5-20251001", content: [{ type: "text", text: "From Espressif Documentation: " + text }], usage: { input_tokens: 10, output_tokens: 20 } }, parent_tool_use_id: null, session_id: session, uuid: rnd() });
+    emit({ type: "result", subtype: "success", is_error: false, duration_ms: 50, num_turns: 1, result: text, session_id: session, total_cost_usd: 0, usage: {}, modelUsage: {}, uuid: rnd() });
+    emit({ type: "command_lifecycle", command_uuid: cmdId, state: "completed", uuid: rnd(), session_id: session });
+  }
+});
+`;
+await fs.writeFile(path.join(OUT_DIR, "bin/claude"), claudeStandin, { mode: 0o755 });
 
 const hubPort = await freePort();
 const hub = spawn(HUB_BIN, ["--home", path.join(OUT_DIR, "home"), "--port", String(hubPort), "--host", "127.0.0.1", "--no-tailscale", "--foreground"], {
@@ -328,9 +375,12 @@ try {
   await scrollMcpTop();
   await shot("web-3-connected");
 
-  // 4. Disconnect -> Sign in -> Denied consent -> Failure state (Sign-in failed + human-readable reason + Retry sign-in)
+  // 4. Disconnect -> capture web-6-disconnected -> Sign in -> Denied consent -> Failure state
   await page.getByTestId("mcp-btn-mcp-oauth-disconnect-espressif-docs").click();
   await page.getByTestId("mcp-btn-mcp-oauth-start-espressif-docs").waitFor({ timeout: 10000 });
+  await scrollMcpTop();
+  await shot("web-6-disconnected");
+
   await page.getByTestId("mcp-btn-mcp-oauth-start-espressif-docs").click();
   await Bun.sleep(700);
   const authUrl2 = await page.evaluate(() => window.__openedAuthUrls.at(-1));
@@ -340,25 +390,16 @@ try {
   await scrollMcpTop();
   await shot("web-4-failure");
 
-  // 5a/5b. In-thread "Sign in to Espressif Documentation" prompt before & after auth (using real MCP endpoint backplane/mcp_auth_prompt)
-  await page.getByTestId("mcp-btn-mcp-oauth-start-espressif-docs").first().waitFor({ timeout: 5000 });
+  // 5a/5b. Real live agent turn: user asks -> blocked mcp__espressif-docs__search_docs tool call -> inline "Sign in to Espressif Documentation" -> user signs in -> ask resolves quietly + tool result + answer in SAME thread!
   await page.keyboard.press("Escape");
   await Bun.sleep(600);
-  // Reset error state via disconnect so thread prompt starts clean
   await callHub("mcp.page.act", { action: "mcp-oauth-disconnect", value: "espressif-docs", ui: {}, fields: {} });
-  const ep = JSON.parse(await fs.readFile(path.join(OUT_DIR, "home/mcp/endpoint.json"), "utf8"));
-  const seg = "t1";
-  const k = crypto.createHmac("sha256", ep.secret).update(`mcp\n${seg}`).digest("hex");
-  const promptReq = fetch(`http://127.0.0.1:${ep.port}/mcp/${seg}?k=${k}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "backplane/mcp_auth_prompt", params: { id: "espressif-docs" } }),
-  });
-  await page.locator("text=Sign in to Espressif Documentation").first().waitFor({ timeout: 10000 });
-  await Bun.sleep(500);
+  await callHub("message.send", { thread: "t1", text: "Look up the ESP32-S3 SPI2 default pins in Espressif Documentation." });
+  await page.locator("text=Sign in to Espressif Documentation").first().waitFor({ timeout: 15000 });
+  await Bun.sleep(600);
   await shot("web-5a-thread-before");
 
-  // Click inline "Sign in to Espressif Documentation" button in thread -> opens auth_url -> complete callback -> collapses to resolved!
+  // Click inline "Sign in to Espressif Documentation" button in thread -> opens auth_url -> complete callback -> ask collapses + blocked MCP tool call resumes and posts answer!
   await page.locator('button:has-text("Sign in to Espressif Documentation")').first().click();
   await Bun.sleep(900);
   const authUrl3 = await page.evaluate(() => window.__openedAuthUrls.at(-1));
@@ -366,9 +407,8 @@ try {
   const cbOk3 = approveAuthUrl(authUrl3);
   const cbResp3 = await fetch(cbOk3);
   assert.equal(cbResp3.status, 200);
-  const promptRes = await (await promptReq).json();
-  assert.ok(promptRes?.result?.authorization?.startsWith("Bearer at_web_"), `blocked tool call must resume with fresh Bearer token, got ${JSON.stringify(promptRes)}`);
-  await Bun.sleep(1000);
+  await page.locator("text=CS=GPIO10").first().waitFor({ timeout: 15000 });
+  await Bun.sleep(700);
   await shot("web-5b-thread-after");
 
   console.log("DONE_WEB");

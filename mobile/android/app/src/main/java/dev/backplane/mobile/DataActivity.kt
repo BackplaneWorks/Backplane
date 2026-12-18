@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import kotlinx.coroutines.launch
 
 // The launcher: the data/1 app (docs/PHONE-DATA.md). No engine; the hub sends plain data and these screens draw it.
 class DataActivity : ComponentActivity() {
@@ -131,6 +132,7 @@ class DataActivity : ComponentActivity() {
     private fun route(u: android.net.Uri) {
         if (EnterpriseLogic.isCallbackUri(u.toString())) { EnterpriseAuth.handleCallback(u.toString()); return }
         if (u.scheme != BuildConfig.URL_SCHEME || u.host == "google") return
+        if (u.host == "mcp-oauth") { kotlinx.coroutines.MainScope().launch { DataMcp.load() }; return }
         // debug builds only: bpgpui://unpair forgets the hub in this process (a test's fresh start without pm clear or force-stop: on the emulator,
         // every app process that draws and then dies leaves its rendering memory behind on the host; scripts/android-emu.sh fresh)
         if (BuildConfig.DEBUG && u.host == "unpair") { DataClient.unpair(); return }

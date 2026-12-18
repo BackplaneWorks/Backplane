@@ -41,7 +41,7 @@ object DataMcp {
             val params = JSONObject().put("action", action).put("value", value).put("ui", uiJson()).put("fields", form.sent())
             if (action == "mcp-oauth-start" || action == "mcp-oauth-reauth") {
                 params.put("callback_mode", "mobile")
-                params.put("mobile_scheme", "backplane")
+                params.put("mobile_scheme", BuildConfig.URL_SCHEME)
             }
             val r = DataClient.call("mcp.page.act", params)
             ui = McpPage.merge(r.optJSONObject("ui"))

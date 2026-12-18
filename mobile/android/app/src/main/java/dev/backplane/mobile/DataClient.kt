@@ -1411,31 +1411,28 @@ object DataClient {
     }
     fun answer(tid: String, ask: String, option: String) = scope.launch {
         try {
-            if (ask.startsWith("mcp-auth-") && option.startsWith("Sign in to ")) {
-                val tail = ask.removePrefix("mcp-auth-")
-                val dash = tail.lastIndexOf('-')
-                val serverId = if (dash > 0) tail.substring(0, dash) else tail
-                if (serverId.isNotEmpty()) {
-                    val r = call("mcp.page.act", JSONObject()
-                        .put("action", "mcp-oauth-start")
-                        .put("value", serverId)
-                        .put("ui", JSONObject())
-                        .put("fields", JSONObject())
-                        .put("callback_mode", "mobile")
-                        .put("mobile_scheme", "backplane"))
-                    val authUrl = r.optString("open_url")
-                    if (authUrl.isNotEmpty() && PageRow.webUrl(authUrl) && ::app.isInitialized) {
-                        val uri = android.net.Uri.parse(authUrl)
-                        val customTab = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                            putExtras(android.os.Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
-                        }
-                        runCatching { app.startActivity(customTab) }.onFailure {
-                            runCatching { app.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                        }
+            val item = (entries[tid] ?: emptyList()).firstOrNull { it.ask?.id == ask }?.ask
+            val chosen = item?.options?.firstOrNull { it.id == option }
+            if (item != null && item.authServer.isNotEmpty() && chosen != null && chosen.authAction.isNotEmpty()) {
+                val r = call("mcp.page.act", JSONObject()
+                    .put("action", chosen.authAction)
+                    .put("value", item.authServer)
+                    .put("ui", JSONObject())
+                    .put("fields", JSONObject())
+                    .put("callback_mode", "mobile")
+                    .put("mobile_scheme", BuildConfig.URL_SCHEME))
+                val authUrl = r.optString("open_url")
+                if (authUrl.isNotEmpty() && PageRow.webUrl(authUrl) && ::app.isInitialized) {
+                    val uri = android.net.Uri.parse(authUrl)
+                    val customTab = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        putExtras(android.os.Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
                     }
-                    return@launch
+                    runCatching { app.startActivity(customTab) }.onFailure {
+                        runCatching { app.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    }
                 }
+                return@launch
             }
             call("ask.answer", JSONObject().put("thread", tid).put("ask", ask).put("answer", option))
             entries = entries + (tid to (entries[tid] ?: emptyList()).map { if (it.ask?.id == ask) it.copy(ask = it.ask.copy(state = "answered", answered = option)) else it })

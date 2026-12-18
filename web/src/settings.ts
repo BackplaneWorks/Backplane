@@ -3420,6 +3420,8 @@ export class SettingsModal {
           const pill = document.createElement("span");
           const tone = r.pill.tone === "dim" ? "neutral" : r.pill.tone;
           pill.className = `bp-status-pill ${tone}`;
+          pill.setAttribute("role", "status");
+          pill.setAttribute("aria-live", "polite");
           pill.setAttribute("data-testid", `mcp-pill-${r.id || r.label}`);
           pill.textContent = trs(r.pill.text);
           titleWrap.appendChild(pill);
@@ -3440,7 +3442,32 @@ export class SettingsModal {
           info.appendChild(meta);
         }
         card.appendChild(info);
-        if (r.buttons?.length) card.appendChild(this.mcpButtons(r.buttons, r.toggle, r.press));
+        const controls = document.createElement("div");
+        controls.style.display = "flex";
+        controls.style.alignItems = "center";
+        controls.style.gap = "8px";
+        controls.style.flexWrap = "wrap";
+        if (r.buttons?.length) controls.appendChild(this.mcpButtons(r.buttons, r.toggle, r.press));
+        if (r.toggle) {
+          const tgl = document.createElement("input");
+          tgl.type = "checkbox";
+          tgl.checked = Boolean(r.toggle.on);
+          tgl.setAttribute("role", "switch");
+          tgl.setAttribute("aria-checked", String(Boolean(r.toggle.on)));
+          tgl.setAttribute("aria-label", `Enable ${r.title || r.label}`);
+          tgl.setAttribute("data-testid", `mcp-toggle-${r.id || r.label}`);
+          tgl.style.width = "16px";
+          tgl.style.height = "16px";
+          tgl.style.cursor = "pointer";
+          tgl.style.accentColor = "var(--bp-accent, #3b82f6)";
+          tgl.addEventListener("click", (e) => { e.stopPropagation(); });
+          tgl.addEventListener("change", (e) => {
+            e.stopPropagation();
+            void this.actMcp(r.toggle!.action, r.toggle!.value);
+          });
+          controls.appendChild(tgl);
+        }
+        if (controls.childNodes.length > 0) card.appendChild(controls);
         if (r.press) {
           card.style.cursor = "pointer";
           card.addEventListener("click", () => { void this.actMcp(r.press!.action, r.press!.value); });

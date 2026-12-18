@@ -17,9 +17,10 @@ struct DOption: Codable, Equatable, Identifiable {
     var id: String
     var label: String
     var description: String = ""
-    enum CodingKeys: String, CodingKey { case id, label, description }
-    init(id: String, label: String, description: String = "") { self.id = id; self.label = label; self.description = description }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); label = c.str(.label).isEmpty ? c.str(.id) : c.str(.label); description = c.str(.description) }
+    var authAction: String = ""
+    enum CodingKeys: String, CodingKey { case id, label, description, authAction }
+    init(id: String, label: String, description: String = "", authAction: String = "") { self.id = id; self.label = label; self.description = description; self.authAction = authAction }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); label = c.str(.label).isEmpty ? c.str(.id) : c.str(.label); description = c.str(.description); authAction = c.str(.authAction) }
 }
 
 struct DTool: Codable, Equatable {
@@ -44,8 +45,10 @@ struct DAsk: Codable, Equatable {
     var revise: Bool = false
     var multi: Bool = false
     var allowOther: Bool = false
+    var authAction: String = ""
+    var authServer: String = ""
     var isOpen: Bool { state == "open" }
-    enum CodingKeys: String, CodingKey { case id, state, kind, head, question, options, answered, revise, multi, allowOther }
+    enum CodingKeys: String, CodingKey { case id, state, kind, head, question, options, answered, revise, multi, allowOther, authAction, authServer }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.str(.id); state = c.str(.state); kind = c.str(.kind); head = c.str(.head); question = c.str(.question)
@@ -53,6 +56,8 @@ struct DAsk: Codable, Equatable {
         answered = try? c.decode(String.self, forKey: .answered)
         revise = c.bool(.revise)
         multi = c.bool(.multi)
+        authAction = c.str(.authAction)
+        authServer = c.str(.authServer)
         allowOther = c.bool(.allowOther)
     }
 }

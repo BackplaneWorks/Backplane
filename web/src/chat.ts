@@ -56,8 +56,10 @@ export interface EntryAsk {
   revise?: boolean;
   multi?: boolean;
   allowOther?: boolean;
+  authAction?: string;
+  authServer?: string;
   proposal?: unknown;
-  options?: Array<{ id: string; label: string; description?: string }>;
+  options?: Array<{ id: string; label: string; description?: string; primary?: boolean; authAction?: string }>;
   answered?: string;
 }
 export interface EntryAttachment {
@@ -2277,6 +2279,13 @@ export class ChatView {
             lbl.className = "bp-ask-opt-label";
             lbl.textContent = isMulti ? `○ ${opt.label}` : opt.label;
             btn.appendChild(lbl);
+            if (opt.primary) {
+              btn.classList.add("primary");
+              btn.style.background = "var(--bp-accent, #3b82f6)";
+              btn.style.color = "#ffffff";
+              btn.style.borderColor = "var(--bp-accent, #3b82f6)";
+              btn.style.fontWeight = "600";
+            }
             if (opt.description) {
               const desc = document.createElement("span");
               desc.className = "bp-ask-opt-desc";
@@ -2299,7 +2308,13 @@ export class ChatView {
                 }
               });
             } else {
-              btn.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, opt.id));
+              btn.addEventListener("click", () => {
+                if (opt.authAction && ask.authServer) {
+                  this.cb.onAnswerAsk(ask.id, `__oauth__:${opt.authAction}:${ask.authServer}`);
+                } else {
+                  this.cb.onAnswerAsk(ask.id, opt.id);
+                }
+              });
             }
             opts.appendChild(btn);
           }

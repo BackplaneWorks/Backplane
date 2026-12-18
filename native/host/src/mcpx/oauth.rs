@@ -82,6 +82,8 @@ pub struct StoredOAuth {
     #[serde(default)]
     pub dcr: bool,
     #[serde(default)]
+    pub registered_redirect_uri: String,
+    #[serde(default)]
     pub updated_at: u64,
 }
 
@@ -268,16 +270,89 @@ pub fn split_url(url: &str) -> Option<(String, String, String)> {
     if host.is_empty() {
         return None;
     }
-    // Block cloud metadata IP (SSRF protection)
-    if host == "169.254.169.254" || host == "metadata.google.internal" {
+    // Block loopback-wildcard, cloud metadata, link-local, and private IPs (SSRF protection)
+    let bare_host = host.trim_start_matches('[').trim_end_matches(']');
+    let is_loopback = host == "127.0.0.1" || host == "localhost" || host == "[::1]";
+    if bare_host == "0.0.0.0" || bare_host == "::" || bare_host == "metadata.google.internal" {
         return None;
     }
+    if let Ok(ip) = bare_host.parse::<std::net::IpAddr>() {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                let o = v4.octets();
+                if v4.is_unspecified()
+                    || v4.is_link_local()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+                    || (o[0] == 169 && o[1] == 254)
+                    || (o[0] == 100 && (64..=127).contains(&o[1]))
+                    || (!is_loopback && v4.is_private())
+                {
+                    return None;
+                }
+            }
+            std::net::IpAddr::V6(v6) => {
+                let segs = v6.segments();
+                let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+                let is_ula = (segs[0] & 0xfe00) == 0xfc00;
+                if v6.is_unspecified() || v6.is_multicast() || is_link_local || (!is_loopback && is_ula) {
+                    return None;
+                }
+            }
+        }
+    }
     // Plain http:// is only allowed for loopback (RFC 8252 / local test harnesses)
-    let is_loopback = host == "127.0.0.1" || host == "localhost" || host == "[::1]";
     if scheme == "http" && !is_loopback {
         return None;
     }
     Some((scheme.to_string(), auth.to_string(), path.to_string()))
+}
+
+/// Strictly validate a mobile custom URL scheme per RFC 3986, rejecting web/script/control schemes.
+pub fn valid_mobile_scheme(scheme: &str) -> bool {
+    let s = scheme.trim();
+    if s.is_empty() || s.len() > 64 {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    if matches!(lower.as_str(), "http" | "https" | "javascript" | "data" | "file" | "vbscript" | "blob" | "about") {
+        return false;
+    }
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else { return false };
+    first.is_ascii_alphabetic() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// RFC 9728 §3.3: Protected Resource Metadata `resource` must match `mcp_url` or be a path-boundary prefix of it.
+pub fn resource_matches(prm_resource: &str, mcp_url: &str) -> bool {
+    let r = canonical_resource(prm_resource).trim_end_matches('/').to_string();
+    let m = canonical_resource(mcp_url).trim_end_matches('/').to_string();
+    if r.is_empty() || m.is_empty() {
+        return false;
+    }
+    if r == m {
+        return true;
+    }
+    m.starts_with(&r) && m.as_bytes().get(r.len()) == Some(&b'/')
+}
+
+/// RFC 8414 §3.3 / RFC 9207: Authorization Server `issuer` must match the requested issuer (normalized without trailing slash).
+pub fn issuer_matches(returned: &str, expected: &str) -> bool {
+    let a = returned.trim().trim_end_matches('/');
+    let b = expected.trim().trim_end_matches('/');
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    // When falling back to an MCP server URL with a path, allow the server's origin as the issuer
+    if let Some((s, auth, _)) = split_url(b) {
+        if a == format!("{s}://{auth}") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Validate that a URL is safe to contact or open for OAuth endpoints.
@@ -515,6 +590,8 @@ pub struct OAuthManager {
     refresh_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Per-server waiter notifications so blocked MCP tool calls wake up as soon as OAuth finishes or fails.
     waiters: Mutex<HashMap<String, Arc<Notify>>>,
+    /// Monotonic cancellation counter per server so `wait_for_auth` exits immediately when cancelled or disconnected.
+    cancel_epoch: Mutex<HashMap<String, u64>>,
     /// Optional hook called whenever OAuth status changes so `Mcpx` can publish live updates to all clients.
     on_change: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
     /// Optional tailnet origin override for tests.
@@ -531,6 +608,7 @@ impl OAuthManager {
             errors: Mutex::new(HashMap::new()),
             refresh_locks: Mutex::new(HashMap::new()),
             waiters: Mutex::new(HashMap::new()),
+            cancel_epoch: Mutex::new(HashMap::new()),
             on_change: Mutex::new(None),
             here_override: Mutex::new(None),
         })
@@ -713,6 +791,9 @@ impl OAuthManager {
             for cand in prm_candidates(mcp_url, www.as_ref().map(|w| w.resource_metadata.as_str())) {
                 if let Ok(prm) = self.http_get_json(&cand).await {
                     if let Some(r) = prm.get("resource").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        if !resource_matches(r, mcp_url) {
+                            continue;
+                        }
                         resource = r.to_string();
                     }
                     if let Some(arr) = prm.get("authorization_servers").and_then(Value::as_array) {
@@ -749,6 +830,11 @@ impl OAuthManager {
                 let reg_ep = asm.get("registration_endpoint").and_then(Value::as_str).unwrap_or("").trim().to_string();
                 let rev_ep = asm.get("revocation_endpoint").and_then(Value::as_str).unwrap_or("").trim().to_string();
                 let issuer = asm.get("issuer").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(issuer_url).to_string();
+                if let Some(returned_iss) = asm.get("issuer").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if !issuer_matches(returned_iss, issuer_url) {
+                        continue;
+                    }
+                }
                 let methods: Vec<String> = asm
                     .get("code_challenge_methods_supported")
                     .and_then(Value::as_array)
@@ -826,10 +912,17 @@ impl OAuthManager {
         Ok((cid, csec))
     }
 
-    /// Hub's own HTTP origin for hub-proxied callbacks.
-    pub fn own_hub_origin(&self) -> String {
+    /// Hub's own HTTP/HTTPS origin for hub-proxied callbacks (prefers tailnet HTTPS when available).
+    pub async fn own_hub_origin(&self) -> String {
         if let Some(h) = self.here_override.lock().unwrap().clone() {
             return h.trim_end_matches('/').to_string();
+        }
+        if self.hub.tailnet() {
+            let st = crate::net::tailnet::status_json().await;
+            let dns = crate::net::tailnet::dns_name(&st);
+            if !dns.is_empty() {
+                return format!("https://{dns}");
+            }
         }
         let port = self.hub.cfg.listen.rsplit(':').next().unwrap_or("3790");
         format!("http://127.0.0.1:{port}")
@@ -871,16 +964,20 @@ impl OAuthManager {
                 (format!("http://127.0.0.1:{port}/callback"), Some(l), String::new())
             }
             CallbackMode::Hub { origin } => {
-                let base = if origin.trim().is_empty() { self.own_hub_origin() } else { origin.trim_end_matches('/').to_string() };
+                let base = if origin.trim().is_empty() { self.own_hub_origin().await } else { origin.trim_end_matches('/').to_string() };
                 (format!("{base}{CALLBACK_PATH}"), None, String::new())
             }
             CallbackMode::Mobile { origin, scheme } => {
-                let base = if origin.trim().is_empty() { self.own_hub_origin() } else { origin.trim_end_matches('/').to_string() };
-                (format!("{base}{CALLBACK_PATH}"), None, scheme)
+                let clean_scheme = scheme.trim().to_string();
+                if !valid_mobile_scheme(&clean_scheme) {
+                    return Err("Invalid mobile callback URL scheme.".into());
+                }
+                let base = if origin.trim().is_empty() { self.own_hub_origin().await } else { origin.trim_end_matches('/').to_string() };
+                (format!("{base}{CALLBACK_PATH}"), None, clean_scheme)
             }
         };
 
-        // 3. Client registration (static override vs DCR)
+        // 3. Client registration (static override -> reusable DCR for same redirect_uri/issuer -> fresh RFC 7591 DCR)
         let (client_id, client_secret, dcr) = if let Some(cfg) = oauth_cfg.filter(|c| !c.client_id.trim().is_empty()) {
             let sec = if cfg.client_secret.trim().is_empty() {
                 String::new()
@@ -888,6 +985,14 @@ impl OAuthManager {
                 vault::person_get(cfg.client_secret.trim()).unwrap_or_default()
             };
             (cfg.client_id.trim().to_string(), sec, false)
+        } else if let Some(prev) = load_stored(server_id).filter(|s| {
+            s.dcr
+                && !s.client_id.is_empty()
+                && !s.registered_redirect_uri.is_empty()
+                && s.registered_redirect_uri == redirect_uri
+                && issuer_matches(&s.issuer, &meta.issuer)
+        }) {
+            (prev.client_id, prev.client_secret, true)
         } else if !meta.registration_endpoint.is_empty() {
             let (cid, csec) = self.register_client(&meta.registration_endpoint, &redirect_uri).await.map_err(|e| {
                 self.record_error(server_id, "dcr_failed", &e);
@@ -1005,12 +1110,16 @@ impl OAuthManager {
         }
     }
 
-    /// Cancel an in-flight OAuth attempt.
+    /// Cancel an in-flight OAuth attempt and immediately wake any `wait_for_auth` callers.
     pub fn cancel(&self, server_id: &str) {
+        {
+            let mut ep = self.cancel_epoch.lock().unwrap();
+            *ep.entry(server_id.to_string()).or_insert(0) += 1;
+        }
         if let Some(mut a) = self.attempts.lock().unwrap().remove(server_id) {
             a.cancelled = true;
-            self.notify_change(server_id);
         }
+        self.notify_change(server_id);
     }
 
     pub fn record_error(&self, server_id: &str, code: &str, msg: &str) {
@@ -1044,23 +1153,17 @@ impl OAuthManager {
         };
 
         let Some(attempt) = attempt else {
-            // If there is a single active attempt and state didn't match, record state_mismatch on it so UI shows clear error
-            let lone_sid = {
-                let mut map = self.attempts.lock().unwrap();
-                if map.len() == 1 {
-                    let k = map.keys().next().cloned().unwrap();
-                    map.remove(&k)
-                } else {
-                    None
-                }
-            };
-            let msg = friendly_error("state_mismatch", "");
-            if let Some(a) = lone_sid {
-                self.record_error(&a.server_id, "state_mismatch", &msg);
-                return Err((a.server_id, a.mobile_scheme, msg));
-            }
-            return Err((String::new(), String::new(), msg));
+            // Reject bogus/stale state with 400 without destroying any legitimate in-flight attempt (CSRF/DoS protection).
+            return Err((String::new(), String::new(), friendly_error("state_mismatch", "")));
         };
+
+        // RFC 9207: if callback includes `iss`, validate it matches the discovered authorization server issuer
+        let cb_iss = goauth::param(query, "iss");
+        if !cb_iss.is_empty() && !issuer_matches(&cb_iss, &attempt.meta.issuer) {
+            let msg = friendly_error("state_mismatch", "Authorization server issuer mismatch.");
+            self.record_error(&attempt.server_id, "issuer_mismatch", &msg);
+            return Err((attempt.server_id, attempt.mobile_scheme, msg));
+        }
 
         if now.saturating_sub(attempt.started_at) >= ATTEMPT_TTL_S {
             let msg = friendly_error("expired_attempt", "");
@@ -1125,6 +1228,7 @@ impl OAuthManager {
             client_id: attempt.client_id.clone(),
             client_secret: attempt.client_secret.clone(),
             dcr: attempt.dcr,
+            registered_redirect_uri: attempt.redirect_uri.clone(),
             updated_at: now,
         };
         if let Err(e) = save_stored(&attempt.server_id, &stored) {
@@ -1142,7 +1246,7 @@ impl OAuthManager {
     pub async fn handle_callback_query(&self, query: &str) -> HttpReply {
         match self.complete_callback(query).await {
             Ok((sid, title, scheme)) => {
-                if !scheme.is_empty() {
+                if !scheme.is_empty() && valid_mobile_scheme(&scheme) {
                     let loc = format!("{scheme}://mcp-oauth/callback?server={}&status=ok", goauth::enc(&sid));
                     return HttpReply {
                         status: "302 Found",
@@ -1154,7 +1258,7 @@ impl OAuthManager {
                 callback_html("200 OK", true, &format!("Connected to {title}"), "You can close this tab and return to Backplane.")
             }
             Err((sid, scheme, msg)) => {
-                if !scheme.is_empty() {
+                if !scheme.is_empty() && valid_mobile_scheme(&scheme) {
                     let loc = format!("{scheme}://mcp-oauth/callback?server={}&status=error&error={}", goauth::enc(&sid), goauth::enc(&msg));
                     return HttpReply {
                         status: "302 Found",
@@ -1200,7 +1304,7 @@ impl OAuthManager {
         if !force_refresh && !current.access_token.is_empty() && (current.expires_at == 0 || now.saturating_add(ON_DEMAND_REFRESH_S) < current.expires_at) {
             return Ok(Some(current.access_token));
         }
-        if force_refresh && current.updated_at > stored.updated_at && !current.access_token.is_empty() {
+        if force_refresh && !current.access_token.is_empty() && current.access_token != stored.access_token {
             return Ok(Some(current.access_token));
         }
 
@@ -1292,13 +1396,18 @@ impl OAuthManager {
         self.notify_change(server_id);
     }
 
-    /// Wait until `server_id` becomes connected (returns its fresh access token) or fails/times out.
+    /// Wait until `server_id` becomes connected (returns its fresh access token), or is cancelled/fails/times out.
     pub async fn wait_for_auth(&self, server_id: &str, timeout: Duration) -> Result<String, String> {
         let notify = self.waiter(server_id);
+        let start_cancel = self.cancel_epoch.lock().unwrap().get(server_id).copied().unwrap_or(0);
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             if let Ok(Some(tok)) = self.ensure_fresh_token(server_id, false).await {
                 return Ok(tok);
+            }
+            let cur_cancel = self.cancel_epoch.lock().unwrap().get(server_id).copied().unwrap_or(0);
+            if cur_cancel != start_cancel {
+                return Err("Sign-in cancelled.".into());
             }
             if let Some((_, msg)) = self.errors.lock().unwrap().get(server_id).cloned() {
                 if self.attempts.lock().unwrap().get(server_id).is_none() {
