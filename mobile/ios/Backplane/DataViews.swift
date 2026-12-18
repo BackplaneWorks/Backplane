@@ -134,6 +134,9 @@ struct DataRoot: View {
         // a newly paired (or forgotten) hub starts again on the list
         .onChange(of: client.links.isEmpty) { _, _ in path = NavigationPath() }
         .onChange(of: client.link) { _, _ in path = NavigationPath() }
+        // Follow a notification after the hub switch has reset the old navigation stack.
+        .onChange(of: client.pushTarget, initial: true) { _, _ in followPush() }
+        .onChange(of: client.features) { _, _ in followPush() }
         .onChange(of: client.deletedOpenThread, initial: true) { _, tid in
             if !tid.isEmpty {
                 path = NavigationPath()
@@ -145,6 +148,37 @@ struct DataRoot: View {
                 path.append(restored)
             }
         }
+    }
+
+    private func followPush() {
+        guard let target = client.pushTarget else { return }
+        var p = NavigationPath()
+        client.pendingAsk = ""
+        if !target.account.isEmpty || !target.settings.isEmpty {
+            p.append(DPage(name: "settings"))
+            if !target.account.isEmpty || target.settings == "accounts" {
+                p.append(DPage(name: "accounts"))
+                if !target.account.isEmpty { p.append(DAccountRoute(id: target.account, start: true)) }
+            } else if let page = DSettingsPage(rawValue: "settings." + target.settings) {
+                p.append(DPage(name: page.rawValue))
+            }
+        } else if !target.room.isEmpty {
+            if Swarm.opensBoard(swarm: false, room: target.room, known: client.swarms) {
+                let name = client.swarms.first(where: { $0.id == target.room })?.name ?? ""
+                p.append(DSwarmRoute(id: target.room, name: name))
+            } else if let u = URL(string: "backplane://room/" + target.room) {
+                client.openLink(u, thread: "")
+            }
+        } else if !target.thread.isEmpty {
+            p.append(target.thread)
+            if !target.sub.isEmpty {
+                if client.features.isEmpty { path = p; return }
+                if client.has("subview") { p.append(DSubRoute(thread: target.thread, key: target.sub)) }
+            }
+            client.pendingAsk = target.ask
+        }
+        client.pushTarget = nil
+        path = p
     }
 
     /// A link the hub resolved: its screen, inside the app. A thread or file is pushed over what is open; a project is the list at its group; a room is its page.
@@ -204,13 +238,21 @@ struct DataRoot: View {
         if url.isFileURL { take(url); return }
         guard url.scheme == "backplane" || url.scheme == AppIdentity.scheme else { return }
         // (a thread link from outside: the hub says which thread it is, so `desktop~t9` and a link id both open the one on that machine)
-        if url.host == "thread" { client.openLink(url, thread: "") }
+        if url.host == "thread" {
+            let parsed = PushTarget.parse(url: url.absoluteString)
+            if !parsed.thread.isEmpty && !parsed.thread.contains("~") && (!parsed.ask.isEmpty || !parsed.sub.isEmpty) {
+                client.openPush(parsed)
+            } else {
+                client.openLink(url, thread: "")
+            }
+        }
+        else if url.host == "room" { client.openLink(url, thread: "") }
         else if url.host == "google" { return }   // the end of a Google sign-in (GoogleLoop): not a pairing link
         else if url.host == "account" { if let id = url.pathComponents.dropFirst().first { client.pushAccount = id } }
         else if url.host == "settings" {
             let sub = url.pathComponents.dropFirst().first
             if sub == "accounts" { client.openAccounts = true }
-            else if sub == "ring" { client.linkTarget = DLinkTarget(kind: .settings, id: "ring") }
+            else if let sub { client.openPush(PushTarget(settings: sub)) }
             else { client.openSettings = true }
         }
         else { client.opened(url) }
@@ -1819,6 +1861,7 @@ struct DataThreadView: View {
                         withTransaction(tx) { proxy.scrollTo("end", anchor: .bottom) }
                     }
                 }
+                .onChange(of: client.pendingAsk) { _, _ in toAsk(proxy) }
                 .onChange(of: list.count) { _, _ in
                     let hasTarget = anchorEntryId.map { target in list.contains(where: { $0.id == target }) } ?? false
                     if ThreadScrollLogic.shouldPinRestoredAnchor(
@@ -2433,6 +2476,8 @@ struct DataThreadView: View {
     private func toAsk(_ proxy: ScrollViewProxy) {
         let e = "ask:" + client.pendingAsk
         guard !client.pendingAsk.isEmpty, list.contains(where: { $0.id == e }) else { return }
+        restoreTask?.cancel()
+        restoringAnchor = false
         client.pendingAsk = ""
         DispatchQueue.main.async { proxy.scrollTo(e, anchor: .center) }
     }

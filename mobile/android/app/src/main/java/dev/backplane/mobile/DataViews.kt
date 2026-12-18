@@ -147,7 +147,36 @@ fun DataRoot() {
     LaunchedEffect(DataClient.openAccount) { DataClient.openAccount?.let { page = Page.Account(it, true); DataClient.openAccount = null } }
     LaunchedEffect(DataClient.openAccounts) { if (DataClient.openAccounts) { DataClient.openAccounts = false; page = Page.Accounts } }
     LaunchedEffect(DataClient.openSettings) { if (DataClient.openSettings) { DataClient.openSettings = false; page = Page.Settings } }
-    LaunchedEffect(DataClient.openFromIntent) { DataClient.openFromIntent?.let { page = if (DataClient.openViewerTab != null) Page.Viewer(it) else Page.Thread(it); DataClient.openFromIntent = null } }
+    LaunchedEffect(DataClient.openSettingsSection, DataClient.pushNavSeq) {
+        DataClient.openSettingsSection?.let { sec ->
+            DataClient.openSettingsSection = null
+            page = SettingsSectionId.canonical(sec)?.let { Page.SettingsSub(it) } ?: Page.Settings
+        }
+    }
+    LaunchedEffect(DataClient.openRoomFromIntent, DataClient.pushNavSeq) {
+        DataClient.openRoomFromIntent?.let { rid ->
+            DataClient.openRoomFromIntent = null
+            if (SwarmParse.linkOpensBoard(false, rid, Swarms.all.map { it.id })) {
+                page = Page.Swarm(rid)
+            } else {
+                DataClient.openLink("backplane://room/$rid", "")
+            }
+        }
+    }
+    LaunchedEffect(DataClient.openSubFromIntent, DataClient.pushNavSeq, DataClient.features) {
+        DataClient.openSubFromIntent?.let { (tid, key) ->
+            // The capabilities may still be on their way after a cold launch.
+            if (DataClient.features.isEmpty()) { page = Page.Thread(tid); return@LaunchedEffect }
+            DataClient.openSubFromIntent = null
+            page = if (DataClient.has("subview")) Page.Sub(tid, key) else Page.Thread(tid)
+        }
+    }
+    LaunchedEffect(DataClient.openFromIntent, DataClient.pushNavSeq) {
+        DataClient.openFromIntent?.let {
+            page = if (DataClient.openViewerTab != null) Page.Viewer(it) else Page.Thread(it)
+            DataClient.openFromIntent = null
+        }
+    }
     // a link the hub resolved (DataLinks.kt): its screen
     LaunchedEffect(DataClient.openAddProject) { if (DataClient.openAddProject) { DataClient.openAddProject = false; page = Page.Folders() } }
     // /project <address>: Add project on Clone from git with it

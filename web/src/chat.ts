@@ -1281,6 +1281,25 @@ export class ChatView {
     return true;
   }
 
+  /** Scroll to a pending approval/ask card (or bottom of thread when askId is empty or not found). */
+  public scrollToAsk(askId?: string): boolean {
+    if (askId) {
+      if (this.goTo(`ask:${askId}`)) return true;
+      const card = this.scrollEl.querySelector<HTMLElement>(`[data-testid="ask-${CSS.escape(askId)}"]`);
+      if (card) {
+        card.scrollIntoView({ block: "center", behavior: "smooth" });
+        return true;
+      }
+    }
+    const cards = this.scrollEl.querySelectorAll<HTMLElement>(".bp-ask-card");
+    if (cards.length > 0) {
+      cards[cards.length - 1].scrollIntoView({ block: "center", behavior: "smooth" });
+      return true;
+    }
+    this.scrollToBottom();
+    return false;
+  }
+
   public removeEntry(entryId: string): void {
     if (this.deleteAsk.asking === entryId) this.deleteAsk.clear();
     const next = this.entries.filter((e) => e.id !== entryId);

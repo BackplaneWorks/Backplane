@@ -277,10 +277,13 @@ fn quiet_window_around(m: u64) -> String {
     assert_eq!(push::route(1000, 0, 120, Some(5000), false), Some(5000)); assert_eq!(push::route(1000, 0, 120, Some(5000), true), None, "through passes quiet");
     assert_eq!(push::route(1000, 950, 120, Some(5000), true), Some(1070), "but not the burst"); assert_eq!(push::route(1000, 950, 120, Some(1010), false), Some(1070));
 }
-fn item(id: &str, th: &str, ask: &str, reason: &str) -> Item { Item { id: id.into(), reason: reason.into(), thread: th.into(), ask: ask.into(), text: format!("text {id}"), at: 1, due: 0, key: format!("k-{id}"), link: String::new(), deferred: false, once_deferred: false } }
+fn item(id: &str, th: &str, ask: &str, reason: &str) -> Item { Item { id: id.into(), reason: reason.into(), thread: th.into(), ask: ask.into(), text: format!("text {id}"), at: 1, due: 0, key: format!("k-{id}"), link: String::new(), sub: String::new(), room: String::new(), deferred: false, once_deferred: false } }
 #[test] fn a_collapsed_push_links_its_shared_thread_else_home() {
     let one = push::collapse(&[item("a", "t1", "x", "done")], "Bub", "home", "s"); assert_eq!((one.key.as_str(), one.title.as_str(), one.body.as_str(), one.thread.as_str(), one.ask.as_str()), ("push-a", "Bub", "text a", "t1", "x"));
     assert_eq!(push::collapse(&[item("a", "t1", "", "done")], "", "home", "s").title, "Backplane");
+    let newer = Item { at: 3, ..item("a", "t1", "q2", "needs_you") };
+    let burst = push::collapse(&[newer, item("b", "t1", "q1", "needs_you")], "", "home", "s");
+    assert_eq!(burst.ask, "q2");
     let same = push::collapse(&[item("a", "t1", "", "done"), item("b", "t1", "", "digest")], "Bub", "home", "s"); assert_eq!((same.thread.as_str(), same.body.as_str(), same.reason.as_str(), same.ask.as_str()), ("t1", "2 updates", "digest", ""));
     let mix = push::collapse(&[item("a", "t1", "", "needs_you"), item("b", "t2", "", "done")], "Bub", "home", "s"); assert_eq!((mix.thread.as_str(), mix.body.as_str(), mix.reason.as_str()), ("home", "1 of 2 need you", "needs_you"));
 }

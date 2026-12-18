@@ -21,7 +21,10 @@ class DataActivity : ComponentActivity() {
         Tr.system = resources.configuration.locales[0].language
         // a check without hands (debug builds): --es thread <id> --es vtab 3D opens that thread's viewer on that tab
         if (BuildConfig.DEBUG) DataClient.openViewerTab = intent?.getStringExtra("vtab")
-        DataClient.openFromIntent = intent?.getStringExtra("thread")?.ifEmpty { null }
+        val initialPush = pushTargetOf(intent)
+        if (!initialPush.isEmpty && initialPush.thread.isNotEmpty() && initialPush.account.isEmpty() && initialPush.room.isEmpty() && initialPush.settings.isEmpty()) {
+            DataClient.openFromIntent = initialPush.thread
+        }
         DataClient.init(this)
         intent?.data?.let { route(it) }
         handleShare(intent)
@@ -40,7 +43,6 @@ class DataActivity : ComponentActivity() {
         }
         // alerts are not asked for at start: AlertsBanner says why first, and its Allow alerts shows the system's question (Android 13+); after its Not now, a week later
         DataClient.alertsAsk = android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED && alertsDue(System.currentTimeMillis(), AppSettings.alertsLaterAt())
-        linked(intent)
         // a check without a hub (debug builds): --es mdpreview /data/local/tmp/x.md [--ez stream true] draws that file as a message
         val preview = if (BuildConfig.DEBUG) intent?.getStringExtra("mdpreview") else null
         val stream = intent?.getBooleanExtra("stream", false) == true
@@ -76,14 +78,14 @@ class DataActivity : ComponentActivity() {
             }
             return
         }
-        DataClient.pendingAsk = intent?.getStringExtra("ask") ?: ""
+        if (!initialPush.isEmpty) DataClient.applyPushTarget(initialPush)
         setContent { Theme(AppSettings.appearance) { DataRoot() } }
     }
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         if (BuildConfig.DEBUG) DataClient.openViewerTab = intent.getStringExtra("vtab")
-        intent.getStringExtra("thread")?.takeIf(String::isNotEmpty)?.let { DataClient.openFromIntent = it; DataClient.pendingAsk = intent.getStringExtra("ask") ?: "" }
-        linked(intent)
+        val push = pushTargetOf(intent)
+        if (!push.isEmpty) DataClient.applyPushTarget(push)
         intent.data?.let { route(it) }
         handleShare(intent)
     }
@@ -116,9 +118,16 @@ class DataActivity : ComponentActivity() {
             }
         }.start()
     }
-    // an alert's link: "account:<id>" opens that account's sign-in (an expired sign-in's alert) instead of the thread
-    private fun linked(i: android.content.Intent?) { i?.getStringExtra("hub")?.takeIf(String::isNotEmpty)?.let { DataClient.openHub(it) }; i?.getStringExtra("link")?.takeIf { it.startsWith("account:") }?.let { DataClient.openAccount = it.removePrefix("account:"); DataClient.openFromIntent = null } }
-    // backplane://enterprise/callback finishes Enterprise sign-in; backplane://thread/<id> opens that thread, backplane://account/<id> that account's sign-in; any other link of this app's scheme asks before it pairs
+    private fun pushTargetOf(i: android.content.Intent?): PushTarget = PushTarget.fromFields(
+        thread = i?.getStringExtra("thread"),
+        ask = i?.getStringExtra("ask"),
+        sub = i?.getStringExtra("sub"),
+        room = i?.getStringExtra("room"),
+        link = i?.getStringExtra("link"),
+        url = i?.getStringExtra("url"),
+        hub = i?.getStringExtra("hub"),
+    )
+    // backplane://enterprise/callback finishes Enterprise sign-in; backplane://thread/<id>[?ask=&sub=] opens that thread/sub/approval, backplane://room/<id> opens that room/swarm, backplane://account/<id> that account's sign-in; any other link of this app's scheme asks before it pairs
     private fun route(u: android.net.Uri) {
         if (EnterpriseLogic.isCallbackUri(u.toString())) { EnterpriseAuth.handleCallback(u.toString()); return }
         if (u.scheme != BuildConfig.URL_SCHEME || u.host == "google") return
@@ -126,9 +135,18 @@ class DataActivity : ComponentActivity() {
         // every app process that draws and then dies leaves its rendering memory behind on the host; scripts/android-emu.sh fresh)
         if (BuildConfig.DEBUG && u.host == "unpair") { DataClient.unpair(); return }
         // (a thread of another machine, `desktop~t9` or a link id: the hub says which thread it is; this machine's own opens as it did)
-        if (u.host == "thread") u.pathSegments.firstOrNull()?.let { if (it.contains('~')) DataClient.openLink(u.toString(), "") else DataClient.openFromIntent = it }
+        if (u.host == "thread") u.pathSegments.firstOrNull()?.let { tid ->
+            if (tid.contains('~')) DataClient.openLink(u.toString(), "")
+            else DataClient.applyPushTarget(PushTarget.parseUrl("backplane://" + u.toString().substringAfter("://")))
+        }
+        else if (u.host == "room") u.pathSegments.firstOrNull()?.let { DataClient.applyPushTarget(PushTarget.parseUrl("backplane://" + u.toString().substringAfter("://"))) }
         else if (u.host == "account") u.pathSegments.firstOrNull()?.let { DataClient.openAccount = it }
-        else if (u.host == "settings") { if (u.pathSegments.firstOrNull() == "accounts") DataClient.openAccounts = true else DataClient.openSettings = true }
+        else if (u.host == "settings") {
+            val seg = u.pathSegments.firstOrNull()
+            if (seg == "accounts") DataClient.openAccounts = true
+            else if (!seg.isNullOrEmpty()) DataClient.openSettingsSection = seg
+            else DataClient.openSettings = true
+        }
         else DataClient.askLink = u.toString()
     }
     override fun onResume() { super.onResume(); DataClient.foreground = true; DataClient.foreground(); DataVoice.background(false) }

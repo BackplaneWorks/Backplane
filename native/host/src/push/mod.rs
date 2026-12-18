@@ -314,6 +314,10 @@ pub struct DedupEntry { pub id: String, pub at: u64 }
 pub struct Item { pub id: String, pub reason: String, pub thread: String, pub ask: String, pub text: String, pub at: u64, #[serde(default)] pub due: u64, #[serde(default)] pub key: String,
     /// What a tap opens instead of the thread ("account:<id>": that account's sign-in); empty for most.
     #[serde(default)] pub link: String,
+    /// Optional subagent / sub-chat key on `thread` (feature `subview`).
+    #[serde(default)] pub sub: String,
+    /// Optional swarm / room ID when the notification targets a room directly.
+    #[serde(default)] pub room: String,
     /// True while held specifically for active desktop/web grace timeout (not counted in phone badge until fired).
     #[serde(default)] pub deferred: bool,
     /// True once deferred, guaranteeing an item is never infinitely re-deferred after its grace timer expires.
@@ -382,7 +386,7 @@ impl Book {
 }
 /// What one push says. Several items collapse into one, whose link is their thread when they share one, else the uberbot's.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Say { pub key: String, pub title: String, pub body: String, pub thread: String, pub ask: String, pub reason: String, pub link: String }
+pub struct Say { pub key: String, pub title: String, pub body: String, pub thread: String, pub ask: String, pub reason: String, pub link: String, pub sub: String, pub room: String }
 pub fn collapse(items: &[Item], title: &str, home: &str, _stamp: &str) -> Say {
     if let [i] = items {
         return Say {
@@ -393,9 +397,13 @@ pub fn collapse(items: &[Item], title: &str, home: &str, _stamp: &str) -> Say {
             ask: i.ask.clone(),
             reason: i.reason.clone(),
             link: i.link.clone(),
+            sub: i.sub.clone(),
+            room: i.room.clone(),
         };
     }
-    let same = items.iter().all(|i| i.thread == items[0].thread);
+    let same = !items.is_empty() && items.iter().all(|i| i.thread == items[0].thread);
+    let same_sub = same && items.iter().all(|i| i.sub == items[0].sub);
+    let same_room = !items.is_empty() && items.iter().all(|i| i.room == items[0].room);
     let need = items.iter().filter(|i| i.reason == "needs_you").count();
     let body = if need > 0 { format!("{need} of {} need you", items.len()) } else { format!("{} updates", items.len()) };
     let mut ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
@@ -406,9 +414,11 @@ pub fn collapse(items: &[Item], title: &str, home: &str, _stamp: &str) -> Say {
         title: "Backplane".into(),
         body,
         thread: if same { items[0].thread.clone() } else { home.into() },
-        ask: String::new(),
+        ask: if same { items.iter().filter(|i| !i.ask.is_empty()).max_by_key(|i| i.at).map(|i| i.ask.clone()).unwrap_or_default() } else { String::new() },
         reason: if need > 0 { "needs_you".into() } else { "digest".into() },
-        link: if items.iter().all(|i| i.link == items[0].link) { items[0].link.clone() } else { String::new() },
+        link: if !items.is_empty() && items.iter().all(|i| i.link == items[0].link) { items[0].link.clone() } else { String::new() },
+        sub: if same_sub { items[0].sub.clone() } else { String::new() },
+        room: if same_room { items[0].room.clone() } else { String::new() },
     }
 }
 /// Who hears it: a device that is not muted, and a muted one only for what the person let through.
@@ -633,6 +643,8 @@ impl Push {
             ask: String::new(),
             reason: "test".into(),
             link: String::new(),
+            sub: String::new(),
+            room: String::new(),
         };
         let book: Book = hub.setting(BOOK).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         let badge = book.badge(crate::data::open_ask_total(hub));
@@ -929,7 +941,7 @@ impl Worker {
         let s = |k: &str| e[k].as_str().unwrap_or("").to_string();
         let now = now_s();
         let (how, kind) = (s("how"), s("kind"));
-        let mut item = Item { id: s("id"), reason: s("reason"), thread: s("thread"), ask: s("ask"), text: s("text"), at: e["at"].as_u64().unwrap_or(now), due: 0, key: String::new(), link: s("link"), deferred: false, once_deferred: false };
+        let mut item = Item { id: s("id"), reason: s("reason"), thread: s("thread"), ask: s("ask"), text: s("text"), at: e["at"].as_u64().unwrap_or(now), due: 0, key: String::new(), link: s("link"), sub: s("sub"), room: s("room"), deferred: false, once_deferred: false };
         // Category enforcement: respect granular per-category hub settings on every push trigger.
         let cat = category_of(&how, &item.reason, &item.id, &kind, is_swarm);
         let cat_allowed = if cat == CAT_TURNS {
@@ -1041,7 +1053,8 @@ impl Worker {
             let status = if sent > 0 && failed == 0 { "ok" } else if failed > 0 || why.is_some() { "error" } else { "no_devices" };
             self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: status.into(), sent, failed, reason: summary, hint, raw_code: apns::canonical_code(&raw).into(), ..Default::default() });
         }
-        let ev = json!({"$":"PushSent","key":say.key,"thread":say.thread,"ask":say.ask,"kind":say.reason,"title":say.title,"body":say.body,"badge":badge,"through":through,"sound":sound,"sent":sent,"why":if sent > 0 { "" } else { why.as_deref().unwrap_or("") },"link":say.link,"at":now});
+        let url = crate::settings::alerts::deep_link(&say.thread, &say.ask, &say.sub, &say.room, &say.link);
+        let ev = json!({"$":"PushSent","key":say.key,"thread":say.thread,"ask":say.ask,"sub":say.sub,"room":say.room,"url":url,"kind":say.reason,"title":say.title,"body":say.body,"badge":badge,"through":through,"sound":sound,"sent":sent,"why":if sent > 0 { "" } else { why.as_deref().unwrap_or("") },"link":say.link,"at":now});
         let _ = self.hub.commit(&ev).await;
         if !hearing.is_empty() || sent > 0 || (gate.is_some() && why.is_some()) { self.undelivered(if sent > 0 { None } else { why }, &home, now).await }
         self.save().await;

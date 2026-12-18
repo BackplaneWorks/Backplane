@@ -1,13 +1,19 @@
 //! The desk's side of alerts: the window tells the hub which thread it shows and whether
 //! it has the focus (`desk.look`) when either changes and at most once a minute while focused; a `{"t":"notify"}` frame the hub sends to the desk used
-//! last becomes a native desktop notification (Windows 10/11 WinRT toast, macOS Notification Center via `osascript`, Linux `notify-send`, or the program
+//! last becomes a native desktop notification (Windows 10/11 WinRT toast, macOS Notification Center (with `osascript` fallback), Linux `notify-send`, or the program
 //! `BACKPLANE_GPUI_NOTIFY_CMD` names for tests and custom setups).
 use crate::{hub::Command, Backplane};
 use gpui::{Context, Window};
 use serde_json::{json, Value};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Mutex,
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
+    time::Duration,
 };
 
 pub const BEAT_S: u64 = 30;
@@ -112,9 +118,268 @@ fn windows_powershell() -> String {
     "powershell.exe".into()
 }
 
+/// Parsed deep-link target from a desktop notification or `backplane://` URL.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NotifyTarget {
+    pub thread: String,
+    pub ask: String,
+    pub sub: String,
+    pub room: String,
+    pub account: String,
+    pub settings: String,
+    pub secret: bool,
+    pub raw_url: String,
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+/// Build the canonical `backplane://` deep-link URL for a `{"t":"notify"}` frame.
+pub fn deep_link_url(f: &Value) -> String {
+    if let Some(u) = f["url"].as_str().map(str::trim).filter(|u| crate::pairing::is_open_link(u)) {
+        return u.to_string();
+    }
+    let link = f["link"].as_str().unwrap_or("").trim();
+    if let Some(acct) = link.strip_prefix("account:").filter(|s| !s.is_empty()) {
+        return format!("backplane://account/{}", pct_encode(acct)); // i18n-ok: protocol scheme
+    }
+    if crate::pairing::is_open_link(link) {
+        return link.to_string();
+    }
+    if let Some(room) = f["room"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return format!("backplane://room/{}", pct_encode(room)); // i18n-ok: protocol scheme
+    }
+    let thread = f["thread"].as_str().unwrap_or("").trim();
+    if thread.is_empty() {
+        return String::new();
+    }
+    let mut u = format!("backplane://thread/{}", pct_encode(thread)); // i18n-ok: protocol scheme
+    let mut sep = '?';
+    let ask = f["ask"].as_str().unwrap_or("").trim();
+    let sub = f["sub"].as_str().unwrap_or("").trim();
+    let key = f["key"].as_str().unwrap_or("").trim();
+    if !ask.is_empty() {
+        u.push(sep);
+        u.push_str("ask="); // i18n-ok: query parameter
+        u.push_str(&pct_encode(ask));
+        sep = '&';
+    }
+    if !sub.is_empty() {
+        u.push(sep);
+        u.push_str("sub="); // i18n-ok: query parameter
+        u.push_str(&pct_encode(sub));
+        sep = '&';
+    }
+    if key.starts_with("secret-") { // i18n-ok: protocol key prefix
+        u.push(sep);
+        u.push_str("secret=1"); // i18n-ok: query parameter
+    }
+    u
+}
+
+/// Parse a `backplane://` / `bpgpui://` / `backplane-gpui://` deep-link URL into a structured `NotifyTarget`.
+pub fn parse_target_url(url: &str) -> Option<NotifyTarget> {
+    use super::linkroute::unpct as pct_decode;
+    let raw = url.trim();
+    if !crate::pairing::is_open_link(raw) { return None }
+    let rest = ["backplane://", "bpgpui://", "backplane-gpui://"] // i18n-ok: protocol schemes
+        .iter()
+        .find_map(|p| raw.strip_prefix(p))?;
+    let (without_frag, frag) = rest.split_once('#').unwrap_or((rest, ""));
+    let (path, query) = without_frag.split_once('?').unwrap_or((without_frag, ""));
+    let mut t = NotifyTarget {
+        raw_url: raw.to_string(),
+        secret: frag.starts_with("secret:"), // i18n-ok: fragment prefix
+        ..Default::default()
+    };
+    for kv in query.split('&').filter(|s| !s.is_empty()) {
+        if let Some((k, v)) = kv.split_once('=') {
+            let val = pct_decode(v);
+            match k {
+                "ask" => t.ask = val, // i18n-ok: query key
+                "sub" => t.sub = val, // i18n-ok: query key
+                "thread" if path == "open" && t.thread.is_empty() => t.thread = val, // i18n-ok: query key
+                "room" if path == "open" && t.room.is_empty() => t.room = val, // i18n-ok: query key
+                "secret" if val == "1" || val == "true" => t.secret = true, // i18n-ok: query key
+                _ => {}
+            }
+        }
+    }
+    if let Some(id) = path.strip_prefix("thread/").map(|s| s.trim_end_matches('/')).filter(|s| !s.is_empty()) { // i18n-ok: route prefix
+        t.thread = pct_decode(id);
+    } else if let Some(id) = path.strip_prefix("room/").map(|s| s.trim_end_matches('/')).filter(|s| !s.is_empty()) { // i18n-ok: route prefix
+        t.room = pct_decode(id);
+    } else if let Some(id) = path.strip_prefix("account/").map(|s| s.trim_end_matches('/')).filter(|s| !s.is_empty()) { // i18n-ok: route prefix
+        t.account = pct_decode(id);
+    } else if let Some(page) = path.strip_prefix("settings/").map(|s| s.trim_end_matches('/')).filter(|s| !s.is_empty()) { // i18n-ok: route prefix
+        t.settings = pct_decode(page);
+    }
+    Some(t)
+}
+
+#[cfg(target_os = "macos")]
+mod mac_notify {
+    use std::ffi::{CStr, CString};
+    use std::os::raw::c_char;
+
+    unsafe extern "C" {
+        fn bp_notify_mac_install(cb: extern "C" fn(*const c_char));
+        fn bp_notify_mac_show(title: *const c_char, body: *const c_char, key: *const c_char, url: *const c_char) -> bool;
+        fn bp_notify_mac_clear(key: *const c_char) -> bool;
+    }
+
+    extern "C" fn on_mac_click(url: *const c_char) {
+        if url.is_null() { return }
+        if let Ok(s) = unsafe { CStr::from_ptr(url) }.to_str() {
+            if !s.is_empty() {
+                crate::push_opened(s.to_string());
+            }
+        }
+    }
+
+    pub fn install() {
+        unsafe { bp_notify_mac_install(on_mac_click); }
+    }
+
+    pub fn show(title: &str, body: &str, key: &str, url: &str) -> bool {
+        let Ok(t) = CString::new(title) else { return false };
+        let Ok(b) = CString::new(body) else { return false };
+        let Ok(k) = CString::new(key) else { return false };
+        let Ok(u) = CString::new(url) else { return false };
+        unsafe { bp_notify_mac_show(t.as_ptr(), b.as_ptr(), k.as_ptr(), u.as_ptr()) }
+    }
+
+    pub fn clear(key: &str) -> bool {
+        if key.is_empty() { return false }
+        let Ok(k) = CString::new(key) else { return false };
+        unsafe { bp_notify_mac_clear(k.as_ptr()) }
+    }
+}
+
+/// Install platform-native notification click delegates (macOS `UNUserNotificationCenter`).
+pub fn install_native_delegate() {
+    #[cfg(target_os = "macos")]
+    mac_notify::install();
+}
+
+/// Default per-user single-instance activation file (`gpui-instance.json`).
+fn instance_file_path() -> Option<PathBuf> {
+    crate::pairing::dir().map(|d| d.join("activation").join("gpui-instance.json")) // i18n-ok: cache path
+}
+
+static INSTANCE_FILE_ACTIVE: Mutex<Option<(PathBuf, u32)>> = Mutex::new(None);
+
+fn random_hex_token() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(format!("{:032x}", u128::from_le_bytes(bytes)))
+}
+
+/// Bind a localhost activation listener for this running GPUI window and record `{pid, port, token}`
+/// in `path` (user-private file) so protocol clicks (`backplane://...`) focus this window instead of spawning a second one.
+pub fn start_instance_server_at(path: PathBuf, on_url: impl Fn(String) + Send + Sync + 'static) -> Option<(u16, String)> {
+    let listener = TcpListener::bind("127.0.0.1:0").ok()?;
+    let port = listener.local_addr().ok()?.port();
+    let token = random_hex_token()?;
+    let pid = std::process::id();
+    if let Some(parent) = path.parent() {
+        if !crate::plat::private_dir(parent) { return None }
+    }
+    let body = json!({"pid": pid, "port": port, "token": token}).to_string();
+    let mut f = crate::plat::private_file(&path).ok()?;
+    f.write_all(body.as_bytes()).ok()?;
+    drop(f);
+    let expected = token.clone();
+    std::thread::Builder::new()
+        .name("bp-instance-ipc".into()) // i18n-ok: thread name
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                let mut reader = BufReader::new((&stream).take(4131));
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line.len() > 4130 || !line.ends_with('\n') {
+                    continue;
+                }
+                let trimmed = line.trim();
+                let Some((tok, url)) = trimmed.split_once(' ') else { continue };
+                if tok != expected || !crate::pairing::is_open_link(url) {
+                    continue;
+                }
+                let mut w = &stream;
+                let _ = w.write_all(b"OK\n"); // i18n-ok: IPC protocol ack
+                on_url(url.to_string());
+            }
+        })
+        .ok()?;
+    Some((port, token))
+}
+
+/// Start the default per-user single-instance activation listener for this GPUI window.
+pub fn start_instance_server() {
+    let Some(path) = instance_file_path() else { return };
+    if start_instance_server_at(path.clone(), |url| crate::push_opened(url)).is_some() {
+        *INSTANCE_FILE_ACTIVE.lock().unwrap() = Some((path, std::process::id()));
+    }
+}
+
+/// Remove the single-instance file on clean exit if it still belongs to this process.
+pub fn stop_instance_server() {
+    let Some((path, pid)) = INSTANCE_FILE_ACTIVE.lock().unwrap().take() else { return };
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if serde_json::from_str::<Value>(&raw).ok().and_then(|v| v["pid"].as_u64()) == Some(u64::from(pid)) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Forward a `backplane://...` URL to an already-running instance described by `path`.
+/// Returns `true` iff the running instance acknowledged it (`OK`).
+pub fn try_forward_to_running_at(path: &Path, url: &str) -> bool {
+    if !crate::pairing::is_open_link(url) { return false }
+    let Ok(raw) = std::fs::read_to_string(path) else { return false };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else { return false };
+    let Some(port) = v["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|&p| p > 0) else { return false };
+    let Some(token) = v["token"].as_str().filter(|t| !t.is_empty()) else { return false };
+    #[cfg(target_os = "windows")]
+    if let Some(pid) = v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).filter(|&p| p > 0) {
+        unsafe {
+            let _ = windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+        }
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else { return false };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    if writeln!(stream, "{token} {url}").is_err() { // i18n-ok: IPC protocol wire line
+        return false;
+    }
+    let mut resp = [0; 3];
+    stream.read_exact(&mut resp).is_ok() && &resp == b"OK\n" // i18n-ok: IPC protocol ack
+}
+
+/// Forward a `backplane://...` URL to the default running GPUI instance if one is alive.
+pub fn try_forward_to_running(url: &str) -> bool {
+    let Some(path) = instance_file_path() else { return false };
+    try_forward_to_running_at(&path, url)
+}
+
 /// Static PowerShell 5.1 script for Windows 10/11 native WinRT Toast notifications.
-/// Reads every dynamic string from environment variables (`BP_NOTIFY_*`) and populates DOM text nodes via
-/// `CreateTextNode`, preventing both shell and XML injection.
+/// Reads every dynamic string from environment variables (`BP_NOTIFY_*`) and populates DOM text nodes and
+/// attributes via `CreateTextNode` / `SetAttribute`, preventing both shell and XML injection.
+/// Registers per-user `HKCU\Software\Classes\backplane` protocol handler and attaches
+/// `activationType="protocol" launch="<backplane://...>"` so clicking the toast (immediately or later from
+/// Action Center) focuses Backplane and deep-links straight to the target thread, sub-chat, or approval.
 const WIN_SHOW_PS: &str = concat!(
     "$ErrorActionPreference='Stop';",
     "$a=$env:BP_NOTIFY_AUMID;",
@@ -122,11 +387,13 @@ const WIN_SHOW_PS: &str = concat!(
     "if(-not(Test-Path $r)){New-Item -Path $r -Force|Out-Null};", // i18n-ok: a system name or script, never drawn
     "if((Get-ItemProperty -Path $r -Name DisplayName -ErrorAction SilentlyContinue).DisplayName -ne 'Backplane'){New-ItemProperty -Path $r -Name DisplayName -Value 'Backplane' -PropertyType String -Force|Out-Null};", // i18n-ok: a system name or script, never drawn
     "if($env:BP_NOTIFY_ICON -and (Test-Path $env:BP_NOTIFY_ICON)){if((Get-ItemProperty -Path $r -Name IconUri -ErrorAction SilentlyContinue).IconUri -ne $env:BP_NOTIFY_ICON){New-ItemProperty -Path $r -Name IconUri -Value $env:BP_NOTIFY_ICON -PropertyType String -Force|Out-Null}};", // i18n-ok: a system name or script, never drawn
+    "if($env:BP_NOTIFY_EXE -and (Test-Path $env:BP_NOTIFY_EXE)){$pr='HKCU:\\Software\\Classes\\backplane';if(-not(Test-Path $pr)){New-Item -Path $pr -Force|Out-Null};New-ItemProperty -Path $pr -Name '(Default)' -Value 'URL:Backplane Protocol' -PropertyType String -Force|Out-Null;New-ItemProperty -Path $pr -Name 'URL Protocol' -Value '' -PropertyType String -Force|Out-Null;$pc=\"$pr\\shell\\open\\command\";if(-not(Test-Path $pc)){New-Item -Path $pc -Force|Out-Null};$cmd=\"`\"$($env:BP_NOTIFY_EXE)`\" `\"%1`\"\";if((Get-ItemProperty -Path $pc -Name '(Default)' -ErrorAction SilentlyContinue).'(Default)' -ne $cmd){New-ItemProperty -Path $pc -Name '(Default)' -Value $cmd -PropertyType String -Force|Out-Null}};", // i18n-ok: a system name or script, never drawn
     "[Windows.UI.Notifications.ToastNotificationManager,Windows.UI.Notifications,ContentType=WindowsRuntime]|Out-Null;",
     "[Windows.Data.Xml.Dom.XmlDocument,Windows.Data.Xml.Dom.XmlDocument,ContentType=WindowsRuntime]|Out-Null;",
     "$dur=if($env:BP_NOTIFY_DURATION -eq 'long'){'long'}else{'short'};", // i18n-ok: a system name or script, never drawn
     "$x=New-Object Windows.Data.Xml.Dom.XmlDocument;", // i18n-ok: a system name or script, never drawn
     "$x.LoadXml(\"<toast duration=`\"$dur`\"><visual><binding template=`\"ToastGeneric`\"><text/><text/></binding></visual><audio silent=`\"true`\"/></toast>\");", // i18n-ok: a system name or script, never drawn
+    "if($env:BP_NOTIFY_URL){$x.DocumentElement.SetAttribute('activationType','protocol');$x.DocumentElement.SetAttribute('launch',$env:BP_NOTIFY_URL)};", // i18n-ok: a system name or script, never drawn
     "$t=$x.GetElementsByTagName('text');",
     "$t.Item(0).AppendChild($x.CreateTextNode($env:BP_NOTIFY_TITLE))|Out-Null;",
     "$t.Item(1).AppendChild($x.CreateTextNode($env:BP_NOTIFY_BODY))|Out-Null;",
@@ -262,17 +529,42 @@ pub fn tick(this: &mut Backplane, window: &mut Window, _cx: &mut Context<Backpla
     }
 }
 
+static LINUX_NOTIFY_ACTIONS: OnceLock<bool> = OnceLock::new();
+
+fn linux_notify_supports_actions() -> bool {
+    *LINUX_NOTIFY_ACTIONS.get_or_init(|| {
+        if !cfg!(target_os = "linux") {
+            return false;
+        }
+        std::process::Command::new("notify-send") // i18n-ok: system binary
+            .arg("--help")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_or(false, |o| {
+                let s = String::from_utf8_lossy(&o.stdout);
+                s.contains("--action") && s.contains("--wait") // i18n-ok: CLI flags
+            })
+    })
+}
+
 /// Build the notification command specification for `os` (`"windows"`, `"macos"`, `"linux"`), honoring
 /// `override_cmd` (`BACKPLANE_GPUI_NOTIFY_CMD`) first on every platform.
 pub fn spec_for_with(f: &Value, os: &str, override_cmd: Option<&str>) -> NotifySpec {
+    spec_for_with_linux_actions(f, os, override_cmd, false)
+}
+
+/// Build the notification command specification with explicit Linux `--action`/`--wait` capability flag.
+pub fn spec_for_with_linux_actions(f: &Value, os: &str, override_cmd: Option<&str>, linux_actions: bool) -> NotifySpec {
     let title = sanitize_text(&crate::i18n::trs(f["title"].as_str().unwrap_or("Backplane")), 200);
     let title = if title.is_empty() { "Backplane".to_string() } else { title };
     let body = sanitize_text(&crate::i18n::trs(f["body"].as_str().unwrap_or("")), 400);
+    let url = deep_link_url(f);
     if let Some(prog) = override_cmd.filter(|p| !p.is_empty()) {
         return NotifySpec {
             prog: prog.to_string(),
             args: vec!["--app-name=Backplane".into(), "--print-id".into(), "--".into(), title, body],
-            env: vec![],
+            env: if url.is_empty() { vec![] } else { vec![("BP_NOTIFY_URL".into(), url)] }, // i18n-ok: env var name
         };
     }
     match os {
@@ -288,6 +580,14 @@ pub fn spec_for_with(f: &Value, os: &str, override_cmd: Option<&str>) -> NotifyS
                 ("BP_NOTIFY_DURATION".into(), duration.into()), // i18n-ok: a system name or script, never drawn
                 ("BP_NOTIFY_TAG".into(), tag), // i18n-ok: a system name or script, never drawn
             ];
+            if !url.is_empty() {
+                env.push(("BP_NOTIFY_URL".into(), url)); // i18n-ok: a system name or script, never drawn
+            }
+            if cfg!(target_os = "windows") {
+                if let Ok(exe) = std::env::current_exe() {
+                    env.push(("BP_NOTIFY_EXE".into(), exe.to_string_lossy().into_owned())); // i18n-ok: a system name or script, never drawn
+                }
+            }
             if let Some(icon) = win_icon_path() {
                 env.push(("BP_NOTIFY_ICON".into(), icon.to_string_lossy().into_owned())); // i18n-ok: a system name or script, never drawn
             }
@@ -309,17 +609,27 @@ pub fn spec_for_with(f: &Value, os: &str, override_cmd: Option<&str>) -> NotifyS
             args: vec!["-e".into(), MACOS_SHOW_AS.into(), "--".into(), title, body],
             env: vec![],
         },
-        _ => NotifySpec {
-            prog: "notify-send".into(),
-            args: vec!["--app-name=Backplane".into(), "--print-id".into(), "--".into(), title, body],
-            env: vec![],
-        },
+        _ => {
+            let mut args = vec!["--app-name=Backplane".into(), "--print-id".into()];
+            if linux_actions && !url.is_empty() {
+                args.push("--wait".into()); // i18n-ok: CLI flag
+                args.push("--action=default=Open".into()); // i18n-ok: freedesktop notification action
+            }
+            args.push("--".into());
+            args.push(title);
+            args.push(body);
+            NotifySpec {
+                prog: "notify-send".into(),
+                args,
+                env: vec![],
+            }
+        }
     }
 }
 /// Build the notification command specification for `os`, reading `BACKPLANE_GPUI_NOTIFY_CMD` from the environment.
 pub fn spec_for(f: &Value, os: &str) -> NotifySpec {
     let over = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok();
-    spec_for_with(f, os, over.as_deref())
+    spec_for_with_linux_actions(f, os, over.as_deref(), os == "linux" && over.as_deref().unwrap_or("").is_empty() && linux_notify_supports_actions())
 }
 /// The notify frame's command line: program and arguments for the current platform.
 pub fn command(f: &Value) -> (String, Vec<String>) {
@@ -346,10 +656,24 @@ pub fn show(f: &Value) {
     }
     if crate::streamer::is_on() { return }
     let os = current_os();
-    let spec = spec_for(f, os);
-    eprintln!("GPUI_LOG {}", json!({"notify": f["kind"], "thread": f["thread"]}));
-    let key = f["key"].as_str().unwrap_or("").to_string();
     let over = std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok().filter(|p| !p.is_empty()).is_some();
+    let key = f["key"].as_str().unwrap_or("").to_string();
+    let url = deep_link_url(f);
+    eprintln!("GPUI_LOG {}", json!({"notify": f["kind"], "thread": f["thread"]}));
+    #[cfg(target_os = "macos")]
+    if !over {
+        let title = sanitize_text(&crate::i18n::trs(f["title"].as_str().unwrap_or("Backplane")), 200);
+        let title = if title.is_empty() { "Backplane".to_string() } else { title };
+        let body = sanitize_text(&crate::i18n::trs(f["body"].as_str().unwrap_or("")), 400);
+        if mac_notify::show(&title, &body, &key, &url) {
+            if !key.is_empty() {
+                remember_shown(key.clone(), key);
+            }
+            return;
+        }
+    }
+    let spec = spec_for(f, os);
+    let linux_wait = os == "linux" && !over && spec.args.iter().any(|a| a == "--wait"); // i18n-ok: CLI flag
     if os == "windows" && !over && !key.is_empty() {
         remember_shown(key.clone(), win_tag(&key));
     }
@@ -358,8 +682,26 @@ pub fn show(f: &Value) {
     for (k, v) in spec.env {
         cmd.env(k, v);
     }
-    let _ = cmd.args(spec.args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map(|c| {
+    let _ = cmd.args(spec.args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map(|mut c| {
         std::thread::spawn(move || {
+            if linux_wait {
+                if let Some(stdout) = c.stdout.take() {
+                    let reader = BufReader::new(stdout);
+                    let mut id_saved = false;
+                    for line in reader.lines().map_while(Result::ok) {
+                        let s = line.trim();
+                        if s.is_empty() { continue }
+                        if !id_saved && s.bytes().all(|b| b.is_ascii_digit()) {
+                            remember_shown(key.clone(), s.to_string());
+                            id_saved = true;
+                        } else if s == "default" && !url.is_empty() { // i18n-ok: freedesktop action id
+                            crate::push_opened(url.clone());
+                        }
+                    }
+                }
+                let _ = c.wait();
+                return;
+            }
             let Ok(o) = c.wait_with_output() else { return };
             if os == "windows" && !over { return }
             let id = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -423,6 +765,10 @@ pub fn clear(f: &Value) {
     let key = f["key"].as_str().unwrap_or("");
     let id = { let mut v = SHOWN.lock().unwrap(); let i = v.iter().position(|(k, _)| k == key); i.map(|i| v.remove(i).1) };
     eprintln!("GPUI_LOG {}", json!({"notify_clear": key, "shown": id.is_some()}));
+    #[cfg(target_os = "macos")]
+    if !std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").is_ok_and(|p| !p.is_empty()) && mac_notify::clear(key) {
+        return;
+    }
     let os = current_os();
     let spec = id
         .as_deref()
@@ -541,5 +887,66 @@ mod tests { use super::*;
         set_enabled(true);
         assert!(is_enabled());
         set_enabled(was);
+    }
+    /* i18n-ok: test assertion */ #[test] fn deep_link_url_and_parse_roundtrip_all_targets() {
+        let u = deep_link_url(&json!({"thread":"t1","ask":"a7","sub":"call_2","key":"ask-t1"}));
+        assert_eq!(u, "backplane://thread/t1?ask=a7&sub=call_2");
+        let t = parse_target_url(&u).unwrap();
+        assert_eq!((t.thread.as_str(), t.ask.as_str(), t.sub.as_str(), t.secret), ("t1", "a7", "call_2", false));
+
+        let su = deep_link_url(&json!({"thread":"t2","key":"secret-API_KEY"}));
+        assert_eq!(su, "backplane://thread/t2?secret=1");
+        let st = parse_target_url(&su).unwrap();
+        assert_eq!((st.thread.as_str(), st.secret), ("t2", true));
+
+        let ru = deep_link_url(&json!({"room":"r99","thread":"t1"}));
+        assert_eq!(ru, "backplane://room/r99");
+        assert_eq!(parse_target_url(&ru).unwrap().room, "r99");
+
+        let au = deep_link_url(&json!({"link":"account:claude-1","thread":"t1"}));
+        assert_eq!(au, "backplane://account/claude-1");
+        assert_eq!(parse_target_url(&au).unwrap().account, "claude-1");
+
+        let set_t = parse_target_url("backplane://settings/notifications").unwrap();
+        assert_eq!(set_t.settings, "notifications");
+    }
+    /* i18n-ok: test assertion */ #[test] fn windows_toast_and_linux_actions_carry_activation_deep_links() {
+        let f = json!({"title":"Build","body":"Needs you: Approve","kind":"ask","key":"ask-t1","thread":"t1","ask":"a7","sub":"c3"});
+        let w = spec_for_with(&f, "windows", None);
+        let env_val = |k: &str| w.env.iter().find(|(ek, _)| ek == k).map(|(_, v)| v.as_str()).unwrap_or("");
+        assert_eq!(env_val("BP_NOTIFY_URL"), "backplane://thread/t1?ask=a7&sub=c3");
+        let script = w.args.last().unwrap();
+        assert!(script.contains("activationType") && script.contains("protocol") && script.contains("BP_NOTIFY_URL"));
+
+        let l = spec_for_with_linux_actions(&f, "linux", None, true);
+        assert_eq!(l.prog, "notify-send");
+        assert!(l.args.contains(&"--wait".to_string()));
+        assert!(l.args.contains(&"--action=default=Open".to_string()));
+        assert_eq!(&l.args[l.args.len() - 2..], ["Build".to_string(), "Needs you: Approve".to_string()]);
+    }
+    /* i18n-ok: test assertion */ #[test] fn instance_server_forwards_deep_link_and_rejects_wrong_token() {
+        let dir = crate::tmp::dir("instance-ipc");
+        let file = dir.join("gpui-instance.json");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (port, _token) = start_instance_server_at(file.clone(), move |url| {
+            let _ = tx.send(url);
+        }).expect("server binds");
+
+        // Wrong token must be ignored
+        let mut bad = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _ = writeln!(bad, "wrongtoken backplane://thread/evil");
+        drop(bad);
+        assert!(rx.recv_timeout(Duration::from_millis(80)).is_err());
+
+        // Even authenticated handoffs may only open a destination, never a pairing invitation.
+        let mut pair = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        writeln!(pair, "{_token} backplane://pair?url=test").unwrap();
+        drop(pair);
+        assert!(!try_forward_to_running_at(&file, "backplane://thread/t1\nmore"));
+        assert!(!try_forward_to_running_at(&file, &format!("backplane://thread/{}", "x".repeat(4096))));
+        // Matching token via file forwards cleanly
+        assert!(try_forward_to_running_at(&file, "backplane://thread/t1?ask=a7&sub=c1"));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "backplane://thread/t1?ask=a7&sub=c1");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

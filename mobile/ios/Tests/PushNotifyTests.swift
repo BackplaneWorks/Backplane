@@ -71,6 +71,22 @@ enum PushNotifyTestsMain {
         check(PushNotifyHelpers.displayDeviceName("Alex's iPhone") == "Alex's iPhone", "named device preserved")
         check(PushNotifyHelpers.displayDeviceName("   ") != "", "unnamed device has fallback")
 
+        // 5. PushTarget deep-link parsing (thread, ask, sub-chat, room, account, settings)
+        let subTarget = PushTarget.parse(userInfo: ["thread": "t1", "ask": "a7", "sub": "call_2", "hub": "https://hub.example"])
+        check(subTarget.thread == "t1" && subTarget.ask == "a7" && subTarget.sub == "call_2" && subTarget.hub == "https://hub.example", "sub-chat + approval userInfo", subTarget)
+
+        let urlTarget = PushTarget.parse(userInfo: ["url": "backplane://thread/t9?ask=a11&sub=sub_4"])
+        check(urlTarget.thread == "t9" && urlTarget.ask == "a11" && urlTarget.sub == "sub_4", "deep-link URL fallback", urlTarget)
+
+        let roomTarget = PushTarget.parse(userInfo: ["room": "r42"])
+        check(roomTarget.room == "r42", "swarm room target", roomTarget)
+
+        let acctTarget = PushTarget.parse(userInfo: ["link": "account:claude-1"])
+        check(acctTarget.account == "claude-1", "account link target", acctTarget)
+
+        let setTarget = PushTarget.parse(url: "backplane://settings/notifications")
+        check(setTarget.settings == "notifications", "settings deep link", setTarget)
+
         print("PushNotifyTests: \(passed) passed, \(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }

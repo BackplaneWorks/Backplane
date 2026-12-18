@@ -50,6 +50,81 @@ enum APNsEnv {
     }
 }
 
+/// Pure deep-link target parsed from APNs `userInfo`, local socket notifications, or `backplane://` URLs.
+struct PushTarget: Equatable {
+    var thread: String = ""
+    var ask: String = ""
+    var sub: String = ""
+    var room: String = ""
+    var account: String = ""
+    var settings: String = ""
+    var link: String = ""
+    var hub: String = ""
+
+    static func parse(url raw: String) -> PushTarget {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var out = PushTarget()
+        guard let scheme = ["backplane://", "bpgpui://", "backplane-gpui://"].first(where: { trimmed.hasPrefix($0) }) else {
+            return out
+        }
+        out.link = trimmed
+        let rest = String(trimmed.dropFirst(scheme.count))
+        let withoutFrag = rest.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? rest
+        let parts = withoutFrag.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let path = String(parts[0])
+        if parts.count > 1 {
+            for pair in parts[1].split(separator: "&") {
+                let kv = pair.split(separator: "=", maxSplits: 1)
+                guard kv.count == 2 else { continue }
+                let k = String(kv[0])
+                let v = String(kv[1]).removingPercentEncoding ?? String(kv[1])
+                if k == "ask" && !v.isEmpty { out.ask = v }
+                else if k == "sub" && !v.isEmpty { out.sub = v }
+                else if k == "thread" && !v.isEmpty { out.thread = v }
+                else if k == "room" && !v.isEmpty { out.room = v }
+            }
+        }
+        let stripSlash: (String) -> String = { s in
+            var r = s
+            while r.hasSuffix("/") { r.removeLast() }
+            return r.removingPercentEncoding ?? r
+        }
+        if path.hasPrefix("thread/") {
+            let id = stripSlash(String(path.dropFirst("thread/".count)))
+            if !id.isEmpty { out.thread = id }
+        } else if path.hasPrefix("room/") {
+            let id = stripSlash(String(path.dropFirst("room/".count)))
+            if !id.isEmpty { out.room = id }
+        } else if path.hasPrefix("account/") {
+            let id = stripSlash(String(path.dropFirst("account/".count)))
+            if !id.isEmpty { out.account = id }
+        } else if path.hasPrefix("settings/") {
+            let page = stripSlash(String(path.dropFirst("settings/".count)))
+            if !page.isEmpty { out.settings = page }
+        }
+        return out
+    }
+
+    static func parse(userInfo i: [AnyHashable: Any]) -> PushTarget {
+        let str: (String) -> String = { (i[$0] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        let url = str("url")
+        let link = str("link")
+        var t = PushTarget.parse(url: !url.isEmpty ? url : link)
+        if !str("thread").isEmpty { t.thread = str("thread") }
+        if !str("ask").isEmpty { t.ask = str("ask") }
+        if !str("sub").isEmpty { t.sub = str("sub") }
+        if !str("room").isEmpty { t.room = str("room") }
+        if !str("hub").isEmpty { t.hub = str("hub") }
+        if !link.isEmpty {
+            t.link = link
+            if t.account.isEmpty && link.hasPrefix("account:") {
+                t.account = String(link.dropFirst("account:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return t
+    }
+}
+
 #if !TESTING
 final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ app: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -72,13 +147,18 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
     // in front: quiet for the thread on screen. Completion-handler forms, finished on the main thread: UIKit asserts that its completion runs there, and the async forms
     // run off it (a tapped alert crashed the app with "Call must be made on main thread")
     nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
-        let thread = n.request.content.userInfo["thread"] as? String ?? ""
-        DispatchQueue.main.async { MainActor.assumeIsolated { done(DataClient.shared.viewing == thread ? [] : [.banner, .list]) } }
+        let target = PushTarget.parse(userInfo: n.request.content.userInfo)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                let quietHere = !target.thread.isEmpty && DataClient.shared.viewing == target.thread
+                    && target.sub.isEmpty && target.room.isEmpty && target.account.isEmpty && target.settings.isEmpty
+                done(quietHere ? [] : [.banner, .list])
+            }
+        }
     }
     nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
-        let i = r.notification.request.content.userInfo
-        let (thread, ask, link, hub) = (i["thread"] as? String ?? "", i["ask"] as? String ?? "", i["link"] as? String ?? "", i["hub"] as? String ?? "")
-        DispatchQueue.main.async { MainActor.assumeIsolated { DataClient.shared.openPush(thread: thread, ask: ask, link: link, hub: hub); done() } }
+        let target = PushTarget.parse(userInfo: r.notification.request.content.userInfo)
+        DispatchQueue.main.async { MainActor.assumeIsolated { DataClient.shared.openPush(target); done() } }
     }
 }
 

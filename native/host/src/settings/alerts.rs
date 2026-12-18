@@ -102,8 +102,66 @@ pub fn body(kind: &str, text: &str) -> String {
         _ => if text.is_empty() { "Finished".into() } else { text.lines().next().unwrap_or("").chars().take(180).collect() },
     }
 }
+/// Canonical `backplane://` deep-link URL for a notification target (`account:<id>`, `backplane://...`,
+/// `room`, or `thread` with optional `ask` / `sub` query parameters).
+pub fn deep_link(thread: &str, ask: &str, sub: &str, room: &str, link: &str) -> String {
+    use crate::md::refs::pct;
+    let link = link.trim();
+    if let Some(acct) = link.strip_prefix("account:").filter(|s| !s.is_empty()) {
+        return format!("backplane://account/{}", pct(acct));
+    }
+    if link.starts_with("backplane://") || link.starts_with("bpgpui://") || link.starts_with("backplane-gpui://") {
+        return link.to_string();
+    }
+    if !room.trim().is_empty() {
+        return format!("backplane://room/{}", pct(room.trim()));
+    }
+    let thread = thread.trim();
+    if thread.is_empty() {
+        return String::new();
+    }
+    let mut u = format!("backplane://thread/{}", pct(thread));
+    let mut sep = '?';
+    if !ask.trim().is_empty() {
+        u.push(sep);
+        u.push_str("ask=");
+        u.push_str(&pct(ask.trim()));
+        sep = '&';
+    }
+    if !sub.trim().is_empty() {
+        u.push(sep);
+        u.push_str("sub=");
+        u.push_str(&pct(sub.trim()));
+    }
+    u
+}
+
 /// Desk.notify
-pub fn frame(thread: &str, title: &str, body: &str, kind: &str, key: &str) -> Value { json!({"t":"notify","thread":thread,"title":title,"body":body,"kind":kind,"key":key}) }
+pub fn frame(thread: &str, title: &str, body: &str, kind: &str, key: &str) -> Value {
+    frame_target(thread, title, body, kind, key, "", "", "", "")
+}
+
+/// Desk.notify with full deep-link routing metadata (`ask`, `sub`, `room`, `link`, and canonical `url`).
+pub fn frame_target(
+    thread: &str,
+    title: &str,
+    body: &str,
+    kind: &str,
+    key: &str,
+    ask: &str,
+    sub: &str,
+    room: &str,
+    link: &str,
+) -> Value {
+    let mut url = deep_link(thread, ask, sub, room, link);
+    if key.starts_with("secret-") && url.starts_with("backplane://thread/") {
+        url.push_str(if url.contains('?') { "&secret=1" } else { "?secret=1" });
+    }
+    let mut f = json!({"t":"notify","thread":thread,"title":title,"body":body,"kind":kind,"key":key,"ask":ask,"link":link,"url":url});
+    if !sub.is_empty() { f["sub"] = json!(sub); }
+    if !room.is_empty() { f["room"] = json!(room); }
+    f
+}
 
 /// The clear frame a desk gets when the need it was told about is answered: it closes that notification.
 pub fn clear_frame(thread: &str, key: &str) -> Value { json!({"t":"notify.clear","thread":thread,"key":key}) }
@@ -129,18 +187,18 @@ pub fn secret_frame(name: &str, purpose: &str, thread: &str, title: &str) -> Val
 }
 /// What a desk was told about asks: the open asks' threads, and per thread the desk and key of its ask notification (bounded).
 #[derive(Default)]
-pub struct Needs { open: HashMap<String, String>, told: HashMap<String, (u64, String)> }
+pub struct Needs { open: HashMap<String, (String, u64)>, sequence: u64, told: HashMap<String, (u64, String)> }
 impl Needs {
-    pub fn opened(&mut self, id: &str, thread: &str) { if self.open.len() > 4096 { self.open.clear() } self.open.insert(id.into(), thread.into()); }
+    pub fn opened(&mut self, id: &str, thread: &str) { if self.open.len() > 4096 { self.open.clear() } self.sequence += 1; self.open.insert(id.into(), (thread.into(), self.sequence)); }
     pub fn told(&mut self, thread: &str, client: u64, key: &str) { if self.told.len() > 4096 { self.told.clear() } self.told.insert(thread.into(), (client, key.into())); }
     /// An ask closed: the desk to clear and the key, once its thread has no other ask open.
     pub fn closed(&mut self, id: &str) -> Option<(String, u64, String)> {
-        let thread = self.open.remove(id)?;
-        if self.open.values().any(|t| *t == thread) { return None }
+        let (thread, _) = self.open.remove(id)?;
+        if self.open.values().any(|(t, _)| *t == thread) { return None }
         self.told.remove(&thread).map(|(c, k)| (thread, c, k))
     }
     /// An open ask of the thread, if one is known (the phone's alert is cleared when it closes).
-    pub fn ask_of(&self, thread: &str) -> String { self.open.iter().filter(|(_, t)| *t == thread).map(|(id, _)| id.clone()).max().unwrap_or_default() }
+    pub fn ask_of(&self, thread: &str) -> String { self.open.iter().filter(|(_, (t, _))| t == thread).max_by_key(|(_, (_, seq))| *seq).map(|(id, _)| id.clone()).unwrap_or_default() }
 }
 impl Desks {
     pub fn new() -> Arc<Desks> { Arc::new(Desks::default()) }
@@ -282,14 +340,21 @@ impl Observer for Alerts {
                 // tells the person through notify_person, which orders its own push
                 if kind == "done" && crate::data::bot_chat(&thread) { if crate::present::thread::last_input_backend(&hub.tail(&thread, 48).await) { return } }
                 let text_body = body(&kind, &text);
+                let ask = if kind == "ask" { desks.needs.lock().unwrap().ask_of(&thread) } else { String::new() };
                 let now = now_ms() / 1000;
                 let looks = desks.live(&hub);
                 let watched = holds(&kind) && seen(&looks, &thread, now);
-                if !watched { if let Some(c) = lead(&looks) { let mut f = frame(&thread, &title, &text_body, &kind, &key); f["sound"] = json!(crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref())); hub.push(c, f); if kind == "ask" { desks.needs.lock().unwrap().told(&thread, c, &key); } } }
+                if !watched {
+                    if let Some(c) = lead(&looks) {
+                        let mut f = frame_target(&thread, &title, &text_body, &kind, &key, &ask, "", "", "");
+                        f["sound"] = json!(crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref()));
+                        hub.push(c, f);
+                        if kind == "ask" { desks.needs.lock().unwrap().told(&thread, c, &key); }
+                    }
+                }
                 // the phones: always route through push::alert so Worker::order + decide_presence is the single source of truth
                 // for notify.desk.timeout.s, active_at, and category filters (if !watched applies only to desktop toasts above).
                 {
-                    let ask = if kind == "ask" { desks.needs.lock().unwrap().ask_of(&thread) } else { String::new() };
                     let last = if kind == "done" && text.is_empty() { hub.page(&thread, 0, 8).await.ok().and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty()).map(|r| r.text.clone())).unwrap_or_default() } else { String::new() };
                     let dedup_key = if stamp.is_empty() { key.clone() } else if key.is_empty() { stamp.clone() } else { format!("{key}:{stamp}") };
                     crate::push::alert(&hub, &thread, &kind, &dedup_key, &phone_body(&kind, &text, &last), &ask, now).await;
@@ -322,6 +387,13 @@ mod tests {
         assert_eq!(n.closed("q2"), None, "cleared once");
         assert_eq!(clear_frame("t1", "ask-t1"), json!({"t":"notify.clear","thread":"t1","key":"ask-t1"}));
     }
+    #[test] fn the_latest_open_ask_is_selected_in_event_order() {
+        let mut needs = Needs::default();
+        needs.opened("q9", "t1"); needs.opened("q10", "t1");
+        assert_eq!(needs.ask_of("t1"), "q10");
+        needs.closed("q10");
+        assert_eq!(needs.ask_of("t1"), "q9");
+    }
     #[test] fn the_desk_used_last_leads() {
         assert_eq!(lead(&[(1, l("a", true, 10)), (2, l("b", false, 30)), (3, l("c", true, 20))]), Some(2));
         assert_eq!(lead(&[]), None);
@@ -331,6 +403,21 @@ mod tests {
         assert_eq!(phone_body("done", "", " "), "Finished"); assert_eq!(phone_body("fail", "", "half a reply"), "Failed");
         assert_eq!(phone_body("ask", "Bash rm x", "ignored"), "Needs you: Bash rm x"); assert_eq!(phone_body("note", "call mum", "x"), "call mum");
         assert_eq!(phone_body("merged", "", "x"), "Merged: its branch");
+    }
+    #[test] fn deep_link_encodes_thread_ask_sub_room_and_account_targets() {
+        assert_eq!(secret_frame("test", "purpose", "t1", "")["url"], "backplane://thread/t1?secret=1");
+        assert_eq!(deep_link("t1", "q&1", "a+b/c", "", ""), "backplane://thread/t1?ask=q%261&sub=a%2Bb%2Fc");
+        assert_eq!(deep_link("t1", "", "", "", ""), "backplane://thread/t1");
+        assert_eq!(deep_link("t1", "ask-9", "", "", ""), "backplane://thread/t1?ask=ask-9");
+        assert_eq!(deep_link("t1", "ask-9", "call_1", "", ""), "backplane://thread/t1?ask=ask-9&sub=call_1");
+        assert_eq!(deep_link("t1", "", "call_1", "", ""), "backplane://thread/t1?sub=call_1");
+        assert_eq!(deep_link("t1", "", "", "r42", ""), "backplane://room/r42");
+        assert_eq!(deep_link("t1", "", "", "", "account:claude-1"), "backplane://account/claude-1");
+        assert_eq!(deep_link("t1", "", "", "", "backplane://settings/accounts"), "backplane://settings/accounts");
+        let f = frame_target("t1", "Build", "Needs you: Approve", "ask", "ask-t1", "a7", "sub_2", "", "");
+        assert_eq!(f["ask"], "a7");
+        assert_eq!(f["sub"], "sub_2");
+        assert_eq!(f["url"], "backplane://thread/t1?ask=a7&sub=sub_2");
     }
     #[test] fn only_ask_done_fail_merged_are_held() { for k in ["ask", "done", "fail", "merged"] { assert!(holds(k)) } for k in ["note", "reminder", ""] { assert!(!holds(k)) } }
     #[test] fn the_record_and_its_body() {

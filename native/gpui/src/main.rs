@@ -114,13 +114,11 @@ impl Backplane {
         cx.spawn(async move |weak,cx|{while let Ok(link)=OPENED.1.recv().await {if weak.update(cx,|this,cx|screens::pair::incoming(this,&link,cx)).is_err(){break;}}}).detach();
         let(hub_at,token_file)=(screens::attach::Target::from(&config.hub,&config.token_file),config.token_file.clone());
         let elsewhere=hubs::elsewhere(&config.hub);let(tx,events)=hub::connect(config);
-        // started with a thread's link (the system's handler for backplane:// or tray --open-thread / --open-settings): the hub opens it once the window is up
+        // started with a thread's link (the system's handler for backplane://, notification toast click, or tray --open-thread / --open-settings): the hub opens it once the window is up
         if let Some(l)=open_link {
             eprintln!("GPUI_LOG {}",serde_json::json!({"cold_open_link":l}));
             window.activate_window();
-            if screens::linkroute::settings_page(&l).as_deref()==Some("accounts") {
-                cx.spawn(async move |weak,cx|{let _=weak.update(cx,|this,cx|this.open_accounts(cx));}).detach();
-            } else { let _=tx.try_send(Command::Action("link-open".into(),l)); }
+            cx.spawn(async move |weak,cx|{let _=weak.update(cx,|this,cx|this.open_deep_link(&l,cx));}).detach();
         }
         screens::place::watch(cx);screens::devbar::watch(cx);screens::hubbar::watch(cx,hub_at,&token_file);
         cx.spawn(async move |weak,cx|{
@@ -186,7 +184,7 @@ impl Backplane {
         /* i18n-ok: an env name */ let mut c=std::process::Command::new(&app);c.args(crate::hubs::relaunch_with(&args,&crate::hubs::load())).env_remove("BACKPLANE_GPUI_SCRIPT");
         match c.spawn(){Ok(_)=>std::process::exit(0),Err(e)=>{self.status=crate::i18n::tf("gpui.could.not.restart",&[("why",e.to_string().into())]);false}}
     }
-    fn before_exit(&mut self) {prof_only!{let _=bp_prof::flush_now();}if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();drop(self.screens.imp.take_recording());}
+    fn before_exit(&mut self) {prof_only!{let _=bp_prof::flush_now();}screens::desk::stop_instance_server();if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();drop(self.screens.imp.take_recording());}
     fn connection_status(&mut self, s: String) {
         if s == "Hub is opening its log…" { self.screens.hubbar.snapshot = false; } // i18n-ok: protocol status
         if s != "Connected" {
@@ -374,10 +372,10 @@ impl Backplane {
                 // On X11/Xwayland, activate_window() sends EWMH _NET_ACTIVE_WINDOW (unminimizing and raising
                 // the window); on Wayland compositors that decline focus stealing without an xdg_activation_v1
                 // token, the window manager surfaces it via the demands-attention/urgent hint.
-                let _=self.script_window.update(cx,|_,window,cx|{cx.activate(true);window.activate_window();});
+                self.focus_window(cx);
                 match action.as_str() {
-                    "thread" if !thread.is_empty()=>{ let _=self.tx.try_send(Command::Action("link-open".into(),format!("backplane://thread/{thread}"))); }
-                    "settings"=>{ let _=self.tx.try_send(Command::Action("link-open".into(),"backplane://settings/appearance".into())); }
+                    "thread" if !thread.is_empty()=>{ self.open_deep_link(&format!("backplane://thread/{thread}"), cx); }
+                    "settings"=>{ self.open_deep_link("backplane://settings/appearance", cx); }
                     _=>{}
                 }
                 cx.notify();
@@ -522,6 +520,105 @@ impl Backplane {
         if !opening{ui.open_local=false;ui.keys=false;ui.hubs=false;ui.accounts=false;} else {let (page,keys,hubs,accounts)=screens::settings::reopen(&ui.left);ui.open_local=true;ui.keys=keys;ui.hubs=hubs;ui.accounts=accounts;ui.page=page;self.screens.focus_settings=true;if accounts{screens::accounts::open_page(self,cx);}}
         if opening{self.solidcraft_lend(cx);}
         let _=self.tx.try_send(Command::Action("flag".into(),"settings".into()));cx.notify();
+    }
+    /// Bring this Backplane window to the foreground and unminimize it (for notification clicks, protocol links, and tray actions).
+    pub(crate) fn focus_window(&mut self, cx: &mut Context<Self>) {
+        let _ = self.script_window.update(cx, |_, window, cx| {
+            cx.activate(true);
+            window.activate_window();
+        });
+    }
+    /// Focus the window, dismiss blocking overlays, and navigate straight to a `backplane://` deep link
+    /// (thread, sub-chat/subagent view, pending approval/ask card, secret box, swarm room, account, or settings).
+    pub(crate) fn open_deep_link(&mut self, link: &str, cx: &mut Context<Self>) {
+        self.focus_window(cx);
+        let Some(target) = screens::desk::parse_target_url(link) else {
+            let _ = self.tx.try_send(Command::Action("link-open".into(), link.to_string()));
+            cx.notify();
+            return;
+        };
+        self.screens.pending_notify_sub = None;
+        self.screens.pending_notify_ask = None;
+        self.hub_menu = false;
+        self.screens.ctx = None;
+        self.screens.keysheet = false;
+        if target.account.is_empty() && target.settings.is_empty() {
+            if screens::settings::is_open(self) {
+                screens::settings::close(self, cx);
+            }
+            self.project_page = None;
+        }
+        if !target.account.is_empty() || target.settings == "accounts" {
+            self.open_accounts(cx);
+            return;
+        }
+        if !target.settings.is_empty() {
+            let _ = self.tx.try_send(Command::Action("link-open".into(), format!("backplane://settings/{}", target.settings))); // i18n-ok: protocol scheme
+            cx.notify();
+            return;
+        }
+        if !target.room.is_empty() {
+            self.screens.pending_notify_sub = None;
+            self.screens.pending_notify_ask = None;
+            let _ = self.tx.try_send(Command::Action("link-open".into(), format!("backplane://room/{}", target.room))); // i18n-ok: protocol scheme
+            cx.notify();
+            return;
+        }
+        if !target.thread.is_empty() {
+            let cur_raw = screens::attach::raw_id(&self.selected);
+            let same_thread = !cur_raw.is_empty() && (cur_raw == target.thread || self.selected == target.thread);
+            if !target.sub.is_empty() {
+                if same_thread {
+                    self.screens.pending_notify_sub = None;
+                    self.sub_open(target.sub, cx);
+                } else {
+                    self.screens.pending_notify_sub = Some((target.thread.clone(), target.sub));
+                }
+            } else {
+                self.screens.pending_notify_sub = None;
+                if same_thread && self.screens.panels.sub_view.is_some() {
+                    self.sub_back(cx);
+                }
+            }
+            if !target.ask.is_empty() || target.secret {
+                if same_thread {
+                    self.screens.pending_notify_ask = None;
+                    self.screens.hidden_asks.remove(&(self.selected.clone(), target.ask));
+                    self.screens.seeking = None;
+                    self.timeline_to_end();
+                } else {
+                    self.screens.pending_notify_ask = Some((target.thread.clone(), target.ask));
+                }
+            } else {
+                self.screens.pending_notify_ask = None;
+            }
+            if !same_thread {
+                let _ = self.tx.try_send(Command::Action("link-open".into(), format!("backplane://thread/{}", target.thread))); // i18n-ok: protocol scheme
+            }
+            cx.notify();
+            return;
+        }
+        let _ = self.tx.try_send(Command::Action("link-open".into(), link.to_string()));
+        cx.notify();
+    }
+    /// Apply any pending sub-chat or approval/ask focus once the target thread's picture arrives.
+    pub(crate) fn apply_pending_notify_target(&mut self, selected: &str, cx: &mut Context<Self>) {
+        if self.data["thread"]["loading"] == true { return }
+        let raw = screens::attach::raw_id(selected);
+        if let Some((want_th, sub_key)) = self.screens.pending_notify_sub.clone() {
+            if raw == want_th || selected == want_th {
+                self.screens.pending_notify_sub = None;
+                self.sub_open(sub_key, cx);
+            }
+        }
+        if let Some((want_th, ask_id)) = self.screens.pending_notify_ask.clone() {
+            if raw == want_th || selected == want_th {
+                self.screens.pending_notify_ask = None;
+                self.screens.hidden_asks.remove(&(selected.to_owned(), ask_id));
+                self.screens.seeking = None;
+                self.timeline_to_end();
+            }
+        }
     }
     /// Open Settings directly on the client-rendered Accounts tab.
     pub fn open_accounts(&mut self,cx:&mut Context<Self>){
@@ -728,6 +825,13 @@ impl Backplane {
 /// Every key binding, from the defaults and this device's shortcut choices (called again when one changes).
 pub fn bind_all(cx:&mut App,l:&local::Local){keys::bind_all(cx,l);}
 static OPENED:std::sync::LazyLock<(async_channel::Sender<String>,async_channel::Receiver<String>)>=std::sync::LazyLock::new(||async_channel::bounded(8));
+/// Push a `backplane://` deep-link URL into the running window's activation channel
+/// (called by macOS `UNUserNotificationCenter`, Linux `notify-send --action`, and the single-instance IPC listener).
+pub(crate) fn push_opened(url: String) {
+    if pairing::is_open_link(&url) {
+        let _ = OPENED.0.try_send(url);
+    }
+}
 /// The window could not be made (no display, a surface the compositor refuses): say so and leave with an error code, instead of a panic that aborts into a core dump.
 fn window_failed<T>(e: anyhow::Error) -> T { eprintln!("Backplane: cannot open its window: {e:#}"); std::process::exit(1) }
 /// Quit from the next executor turn: the platform may still be inside its own handler for the close (X11 holds its client borrowed there, and `quit` borrows it again: "already borrowed").
@@ -884,6 +988,11 @@ fn init_memory_hygiene() {
 }
 
 fn main()->anyhow::Result<()> {
+    // Windows invokes the URL handler with a single argument. Reject extra switches before any startup actions.
+    #[cfg(windows)]
+    if std::env::args().nth(1).is_some_and(|arg| pairing::is_link(&arg)) && std::env::args_os().len() != 2 {
+        return Ok(());
+    }
     init_memory_hygiene();
     #[cfg(target_os="macos")] plat::adopt_app_bundle(); // Backplane.app's launcher named the app as this process's bundle (deploy/mac/launcher.c)
     #[cfg(feature="cef")]
@@ -893,6 +1002,16 @@ fn main()->anyhow::Result<()> {
     if let Some(why)=plat::display_problem(std::env::var("DISPLAY").ok().as_deref(),std::env::var("WAYLAND_DISPLAY").ok().as_deref()) {eprintln!("backplane-gpui: {why}");eprintln!("GPUI_LOG {}",serde_json::json!({"no_display":why}));std::process::exit(3);}
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let started=Instant::now();let config=hub::Config::parse()?;let exit_after=config.exit_after;
+    let special=config.swatches||config.gallery||config.fonts||config.solid_demo.is_some()||config.script.is_some()||exit_after.is_some();
+    // Single-instance deep-link handoff (Windows WinRT toast protocol click, Linux xdg-open):
+    // if another Backplane window is already running, focus it and open the target there instead of opening a second window.
+    if !special && !cfg!(target_os = "macos") && std::env::args_os().len() == 2 {
+        if let Some(link) = config.pair_link.as_deref().filter(|l| pairing::is_open_link(l)) {
+            if screens::desk::try_forward_to_running(link) {
+                return Ok(());
+            }
+        }
+    }
     if config.swatches||config.gallery||config.fonts||std::env::var_os("BACKPLANE_GPUI_RECTS").is_some(){art::enable_rects();}
     if std::env::var_os("BACKPLANE_GPUI_AUDIT").is_some(){gpui::audit::enable();art::enable_rects();}
     script::metric(started,"process_start",serde_json::json!({}));
@@ -909,6 +1028,10 @@ fn main()->anyhow::Result<()> {
         selfupdate::at_launch(!env_home&&!special,is_remote,hub_key);
     }
     #[cfg(windows)] install::heal_installed_guard_and_shortcut();
+    if !special {
+        if !cfg!(target_os = "macos") { screens::desk::start_instance_server(); }
+        screens::desk::install_native_delegate();
+    }
     let app=Application::new().with_assets(art::Assets);
     // macOS hands a backplane:// link to the app itself, at launch and while it runs
     app.on_open_urls(|urls|for u in urls {if pairing::is_link(&u) {let _=OPENED.0.try_send(u);}});

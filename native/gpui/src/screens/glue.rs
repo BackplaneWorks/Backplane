@@ -213,6 +213,7 @@ impl Backplane {
         super::viewer::sync_shelf(self);
         asks::sync(self, cx);
         super::order::sync(self, cx);
+        self.apply_pending_notify_target(selected, cx);
     }
     /// Leaving `self.selected` for `raw`: flush its draft and remember its place. (The picture itself is the window's `thread_cache`.)
     pub(crate) fn thread_switch(&mut self, raw: &str) {

@@ -215,6 +215,7 @@ final class DataClient {
 
     // a tapped notification: the thread to open and the approval to land on. The views follow these
     var pushThread = ""
+    var pushTarget: PushTarget?
     /// Mailroom push cards marked read or unread on this phone (by entry id), shown at once; the hub keeps it (`push.ack`, `push.ack_all`) and
     /// says the same in the entries it sends next.
     var pushAcks: [String: Bool] = [:]
@@ -2316,7 +2317,18 @@ final class DataClient {
         n.body = o["body"] as? String ?? ""
         let thread = o["thread"] as? String ?? "", key = o["key"] as? String ?? ""
         n.threadIdentifier = thread
-        n.userInfo = ["thread": thread, "ask": o["ask"] as? String ?? "", "key": key]
+        var info: [String: Any] = [
+            "thread": thread,
+            "ask": o["ask"] as? String ?? "",
+            "key": key,
+            "link": o["link"] as? String ?? "",
+            "url": o["url"] as? String ?? "",
+            "hub": o["hub"] as? String ?? "",
+        ]
+        if let sub = (o["subKey"] as? String) ?? (o["sub"] as? String), !sub.isEmpty { info["sub"] = sub }
+        if let room = o["room"] as? String, !room.isEmpty { info["room"] = room }
+        if let kind = o["kind"] as? String, !kind.isEmpty { info["kind"] = kind }
+        n.userInfo = info
         if let b = o["badge"] as? Int { n.badge = NSNumber(value: b) }
         if soundOn { n.sound = NotifySound.notificationSound }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: n, trigger: nil))
@@ -2400,17 +2412,24 @@ final class DataClient {
     }
     func setQuiet(_ spec: String) async { quiet = spec; _ = try? await call("push.prefs", ["notify.quiet": spec], as: DEmpty.self) }
     func setQuietUrgent(_ on: Bool) async { quietUrgent = on; _ = try? await call("push.prefs", ["notify.quiet.urgent": on ? "on" : "off"], as: DEmpty.self) }
-    /// A tapped notification opens its thread, at its approval when it has one.
-    func openPush(thread: String, ask: String, link: String = "", hub: String = "") {
+    /// A tapped notification opens its exact target: thread, sub-chat (subview), pending approval, swarm room, account, or settings.
+    func openPush(_ target: PushTarget) {
         // a push from another hub on the list (its url in `hub`): that hub first, then what it links to
-        if let k = Pairing.key(hub), !k.isEmpty, k != usingKey, links.contains(where: { Pairing.key($0) == k }) {
+        if let k = Pairing.key(target.hub), !k.isEmpty, k != usingKey, links.contains(where: { Pairing.key($0) == k }) {
             if k == homeKey, links.first.flatMap(Pairing.key) != k { if !onHome { close(); onHome = true; reset(); loadCache(); loadOutbox(); connect() } }
             else { useHub(k) }
         }
-        // a link the hub put on it opens that instead: "account:<id>" is that account's sign-in (an expired sign-in's alert)
-        if link.hasPrefix("account:") { pushAccount = String(link.dropFirst(8)); return }
-        guard !thread.isEmpty else { return }
-        pendingAsk = ask; pushThread = thread
+        if !target.account.isEmpty || !target.settings.isEmpty || !target.room.isEmpty || !target.thread.isEmpty {
+            pushTarget = target
+            return
+        }
+        if target.link.hasPrefix("backplane://") || target.link.hasPrefix("bpgpui://"), let u = URL(string: target.link) {
+            openLink(u, thread: "")
+        }
+    }
+    /// Convenience overload for callers passing individual push fields.
+    func openPush(thread: String, ask: String, link: String = "", hub: String = "") {
+        openPush(PushTarget.parse(userInfo: ["thread": thread, "ask": ask, "link": link, "hub": hub]))
     }
     var viewing: String? { open }
 
