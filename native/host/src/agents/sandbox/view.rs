@@ -190,7 +190,8 @@ pub fn refused_paths(text: &str, rw: &[PathBuf]) -> Vec<String> {
     for line in text.lines().filter(|l| l.len() < 2000 && REFUSALS.iter().any(|r| l.contains(r))) {
         for raw in line.split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '`' | '‘' | '’' | '(' | ')' | '=' | ',')) {
             let t = raw.trim_end_matches([':', '.', ';']);
-            if !t.starts_with('/') || t.len() < 2 || t.contains("..") { continue }
+            let drive = { let b = t.as_bytes(); b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') };
+            if !(t.starts_with('/') || drive) || t.len() < 2 || t.contains("..") { continue }
             let p = Path::new(t);
             if rw.iter().any(|w| p.starts_with(w)) || p.starts_with("/proc") || p.starts_with("/dev") || p.starts_with("/sys") { continue }
             if !out.iter().any(|o| o == t) { out.push(t.to_string()) }

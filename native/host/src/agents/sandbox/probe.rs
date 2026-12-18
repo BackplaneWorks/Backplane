@@ -19,7 +19,7 @@ pub fn caps() -> Arc<Caps> {
 pub fn known() -> Option<Arc<Caps>> { CAPS.lock().unwrap_or_else(|e| e.into_inner()).clone() }
 pub fn refresh() -> Arc<Caps> { let c = Arc::new(probe_with(helper())); *CAPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(c.clone()); c }
 /// Tests: a machine with these capabilities.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn set(c: Caps) { *CAPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(c)); }
 
 /// This hub's own program for `--sandbox-exec`: the hub itself, or (a test binary) the hub built beside it.
