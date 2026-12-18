@@ -125,7 +125,7 @@ async function main(binary, helper, output, mode = 'enforced') {
               await page.keyboard.press('Escape');
               await say('Try the notes again.');
               await until('the second turn', async () => (await fs.stat(path.join(temp, 'Documents', 'notes', 'agent-notes.txt')).then(() => true, () => false)), 30000).catch(e => console.error(String(e)));
-              await shot('thread-after-allow', async () => { await page.waitForTimeout(1500); });
+              await shot('thread-after-allow', async () => { await page.waitForTimeout(3000); });
               await shot('badge-popover-after-allow', async () => { await id('sandbox-badge').click(); await id('sandbox-popover').waitFor(); });
               await page.keyboard.press('Escape');
             }

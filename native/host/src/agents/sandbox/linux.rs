@@ -177,7 +177,8 @@ mod tests {
         let a = bwrap_args(&spec(false, true), true, None);
         assert!(a.contains(&"--die-with-parent".to_string()) && a.contains(&"--unshare-pid".to_string()) && a.contains(&"--unshare-ipc".to_string()) && !a.contains(&"--unshare-net".to_string()));
         let root = pos(&a, "--ro-bind", "/");
-        assert!(root < pos(&a, "--tmpfs", "/tmp") && pos(&a, "--tmpfs", "/tmp") < pos(&a, "--bind", "/w/proj"), "the agent's own /tmp, under the workspace");
+        // (a machine with no /tmp folder, as Windows building these arguments in a test, has none to cover)
+        if Path::new("/tmp").is_dir() { assert!(root < pos(&a, "--tmpfs", "/tmp") && pos(&a, "--tmpfs", "/tmp") < pos(&a, "--bind", "/w/proj"), "the agent's own /tmp, under the workspace"); }
         assert!(!a.windows(3).any(|w| w[0] == "--bind" && (w[1] == "/tmp" || w[1] == "/var/tmp")), "the machine's shared temporary folders are never the agent's to write");
         assert!(pos(&a, "--bind", "/w/proj") < pos(&a, "--bind", "/w/proj/.backplane/worktrees/a"), "outer before inner");
         assert_eq!(&a[a.len() - 2..], ["--chdir", "/w/proj/.backplane/worktrees/a"]);

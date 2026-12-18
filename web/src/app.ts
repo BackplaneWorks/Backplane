@@ -3495,7 +3495,7 @@ function mountApp(): void {
     }
     if (frame.t !== "d") return;
     // a start, a stop or a settings change may have changed the thread's sandbox; many deltas make one question
-    if (selectedThreadId) sandboxBadge.soon(2500);
+    if (selectedThreadId) sandboxBadge.soon(900);
     const p = frame as DataPush;
     if (p.k === "info") {
       settings.refreshMcpIfOpen();
