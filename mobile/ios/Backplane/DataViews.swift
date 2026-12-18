@@ -2080,7 +2080,7 @@ struct DataThreadView: View {
     private var threadTitle: some View {
         VStack(spacing: 1) {
             Text(thread?.title.isEmpty == false ? thread!.title : Tr.t("Thread"))
-                .dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+                .dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).minimumScaleFactor(client.streamer ? 0.85 : 1).allowsTightening(true).truncationMode(.tail)
             if let t = thread {
                 HStack(spacing: 5) {
                     if let route = projectRoute, let openProj = onOpenProject {
@@ -2149,14 +2149,16 @@ struct DataThreadView: View {
             ToolbarItem(placement: .principal) {
                 threadTitle
             }.dflat()
-            if client.streamer { ToolbarItem(placement: .topBarTrailing) { StreamerBadge(compact: true) }.dflat() }
-            if let b = buy {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { startBuy() } label: { Image(systemName: "cart").foregroundStyle(BackplaneDesign.accent) }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
-                }.dflat()
-            }
             ToolbarItem(placement: .topBarTrailing) {
-                threadMenu
+                HStack(spacing: 0) {
+                    if client.streamer { StreamerBadge(compact: true) }
+                    if let b = buy {
+                        Button { startBuy() } label: {
+                            Image(systemName: "cart").foregroundStyle(BackplaneDesign.accent).frame(width: 44, height: 44)
+                        }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
+                    }
+                    threadMenu.frame(minWidth: 44, minHeight: 44)
+                }
             }.dflat()
         }
     }
