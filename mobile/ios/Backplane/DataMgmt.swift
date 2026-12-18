@@ -294,7 +294,7 @@ private struct DataChecksPanel: View {
                         Button(Tr.k("gpui.mgmt.checks.all")) { src = "" }.buttonStyle(DButton(primary: src.isEmpty, compact: true)).accessibilityIdentifier("mgmt.checks.src.all")
                         ForEach(sources, id: \.self) { s in
                             let judged = mFlag(meta?[s] as? [String: Any], "judged")
-                            Button(label(s) + (judged ? " · " + Tr.k("gpui.mgmt.checks.judged") : "")) { src = src == s ? "" : s }
+                            Button(streamed(label(s) + (judged ? " · " + Tr.k("gpui.mgmt.checks.judged") : ""))) { src = src == s ? "" : s }
                                 .buttonStyle(DButton(primary: src == s, compact: true)).accessibilityIdentifier("mgmt.checks.src.\(s)")
                         }
                     }.padding(.horizontal, 12).padding(.vertical, 6)

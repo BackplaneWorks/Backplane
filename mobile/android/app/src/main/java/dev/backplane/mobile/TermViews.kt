@@ -157,7 +157,7 @@ internal fun TermCard(e: DEntry) {
         val n = maxOf(rows.size, 3)
         val cursor = remember(rev) { sc.vt.cursor().let { c -> val first = maxOf(sc.vt.lines(0).indexOfLast { it.runs.isNotEmpty() }, c.y).coerceAtLeast(0) - rows.size + 1; VCur(c.x, c.y - maxOf(first, 0), c.visible && sc.running) } }
         val h = with(LocalDensity.current) { (tp.lh * n).toDp() }
-        Canvas(Modifier.fillMaxWidth().height(h).clickable { open(t.key) }.testTag("term.card.screen")) { rev; drawTerm(rows, tp, cursor) }
+        StreamerCover { Canvas(Modifier.fillMaxWidth().height(h).clickable { open(t.key) }.testTag("term.card.screen")) { rev; drawTerm(rows, tp, cursor) } }
     }
 }
 
@@ -238,7 +238,7 @@ internal fun TermFull(key: String, title0: String, back: () -> Unit) {
         }
         // the thread's 8 dp side inset: the grid sits inside it (its columns lose only the inset), the touch area and the dark field stay full width
         Box(Modifier.weight(1f).fillMaxWidth().background(Color(argb(VT_DEFAULT_BG)))) {
-            Canvas(Modifier.fillMaxSize().testTag("term.screen")
+            StreamerCover { Canvas(Modifier.fillMaxSize().testTag("term.screen")
                 .pointerInput(Unit) { detectTapGestures(onTap = { focus.requestFocus(); kb?.show() }, onLongPress = { menu = true }) }
                 .pointerInput(tp) {
                     // one finger scrolls back through the scrollback; two pinch the font size, applied (and the pty resized) when they lift
@@ -261,7 +261,7 @@ internal fun TermFull(key: String, title0: String, back: () -> Unit) {
                 rev
                 val lines = sc.vt.lines(scroll)
                 drawTerm(lines, live, if (scroll == 0) sc.vt.cursor() else null)
-            }
+            } }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text(Msg.native_text_select_action) }, {
                     menu = false
@@ -273,7 +273,7 @@ internal fun TermFull(key: String, title0: String, back: () -> Unit) {
             selection?.let { value ->
                 AlertDialog(onDismissRequest = { selection = null },
                     text = { androidx.compose.foundation.text.selection.SelectionContainer {
-                        Text(value, Modifier.verticalScroll(rememberScrollState()), fontFamily = BpMono)
+                        Text(streamed(value), Modifier.verticalScroll(rememberScrollState()), fontFamily = BpMono)
                     } }, confirmButton = { TextButton(onClick = { selection = null }) { Text(Msg.common_close) } })
             }
             // the keyboard's door: a field nobody sees; what it receives is the program's input
@@ -308,7 +308,7 @@ internal fun TermFull(key: String, title0: String, back: () -> Unit) {
         Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant).horizontalScroll(rememberScrollState()).testTag("term.keys"), verticalAlignment = Alignment.CenterVertically) {
             @Composable fun K(label: String, on: Boolean = false, tag: String = label, run: () -> Unit) {
                 Box(Modifier.heightIn(min = 44.dp).widthIn(min = 44.dp).background(if (on) dcs.primary else Color.Transparent).clickable(onClick = run).padding(horizontal = 10.dp).testTag("term.key.$tag"), contentAlignment = Alignment.Center) {
-                    Text(label, color = if (on) dcs.onPrimary else dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text(streamed(label), color = if (on) dcs.onPrimary else dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
             if (machine != null) {

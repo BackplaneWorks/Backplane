@@ -166,13 +166,13 @@ internal fun FocusScreen(back: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (!errorText.isNullOrEmpty()) {
-                Text(errorText!!, color = dcs.error, style = MaterialTheme.typography.bodySmall)
+                Text(streamed(errorText!!), color = dcs.error, style = MaterialTheme.typography.bodySmall)
             }
 
             // Guardrail strip (single brief selector lives inside the brief card below)
             Text(
-                if (soloOn) Tr.t("Chief of Staff · Guardrails: emails & external invites staged · solo blocks on")
-                else Tr.t("Chief of Staff · Guardrails: emails & external invites staged"),
+                streamed(if (soloOn) Tr.t("Chief of Staff · Guardrails: emails & external invites staged · solo blocks on")
+                else Tr.t("Chief of Staff · Guardrails: emails & external invites staged")),
                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi),
                 color = dcs.onSurfaceVariant,
             )
@@ -199,7 +199,7 @@ internal fun FocusScreen(back: () -> Unit) {
                     if (morning == null) {
                         Text(Tr.t("No Morning Brief yet today. Tap Morning Brief to synthesize one."), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                     } else {
-                        Text(morning.optString("summary"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi))
+                        Text(streamed(morning.optString("summary")), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi))
                         val movers = morning.optJSONArray("topMovers") ?: JSONArray()
                         for (i in 0 until movers.length()) {
                             val m = movers.optJSONObject(i) ?: continue
@@ -214,11 +214,11 @@ internal fun FocusScreen(back: () -> Unit) {
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("0${i + 1} · ${m.optString("kind")}", style = MaterialTheme.typography.labelSmall, color = dcs.primary)
-                                    if (det.isNotEmpty()) Text(det, style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
+                                    Text(streamed("0${i + 1} · ${m.optString("kind")}"), style = MaterialTheme.typography.labelSmall, color = dcs.primary)
+                                    if (det.isNotEmpty()) Text(streamed(det), style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
                                 }
-                                Text(m.optString("title"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium)
-                                if (pt.isNotEmpty()) Text(pt, style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
+                                Text(streamed(m.optString("title")), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium)
+                                if (pt.isNotEmpty()) Text(streamed(pt), style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                             }
                         }
                     }
@@ -227,7 +227,7 @@ internal fun FocusScreen(back: () -> Unit) {
                         Text(Tr.t("No End-of-Day Sweep yet today. Tap EOD Sweep to summarize shipped work."), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                     } else {
                         val briefId = eod.optString("id")
-                        Text(eod.optString("summary"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi))
+                        Text(streamed(eod.optString("summary")), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi))
                         val shipped = eod.optJSONArray("shipped") ?: JSONArray()
                         for (i in 0 until shipped.length()) {
                             val s = shipped.optJSONObject(i) ?: continue
@@ -241,7 +241,7 @@ internal fun FocusScreen(back: () -> Unit) {
                                     .background(dcs.background)
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
-                                Text(lbl, style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi), color = Color(0xFF3FB950))
+                                Text(streamed(lbl), style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi), color = Color(0xFF3FB950))
                             }
                         }
                         val props = eod.optJSONArray("overnightProposals") ?: JSONArray()
@@ -259,8 +259,8 @@ internal fun FocusScreen(back: () -> Unit) {
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(pr.optString("title"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium)
-                                    Text(pr.optString("prompt"), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant, maxLines = 2)
+                                    Text(streamed(pr.optString("title")), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium)
+                                    Text(streamed(pr.optString("prompt")), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant, maxLines = 2)
                                 }
                                 if (launched.isNotEmpty()) {
                                     Text(Tr.t("Running overnight"), style = MaterialTheme.typography.labelSmall, color = dcs.primary)
@@ -278,7 +278,7 @@ internal fun FocusScreen(back: () -> Unit) {
             // Zone 1: North Star / Focus Pillars
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(Tr.t("NORTH STAR · FOCUS PILLARS"), style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
-                Text("${pillars.length()}/5", style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
+                Text(streamed("${pillars.length()}/5"), style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
             }
             if (pillars.length() == 0) {
                 Text(Tr.t("Ask your Uberbot to set your 3–5 Focus Pillars."), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
@@ -296,13 +296,13 @@ internal fun FocusScreen(back: () -> Unit) {
                     ) {
                         val openD = p.optInt("openDecisions", 0)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("0${i + 1}", style = MaterialTheme.typography.labelSmall, color = dcs.primary)
+                            Text(streamed("0${i + 1}"), style = MaterialTheme.typography.labelSmall, color = dcs.primary)
                             if (openD > 0) {
-                                Text("$openD ${Tr.t("Waiting").lowercase()}", style = MaterialTheme.typography.labelSmall, color = warnAmber)
+                                Text(streamed("$openD ${Tr.t("Waiting").lowercase()}"), style = MaterialTheme.typography.labelSmall, color = warnAmber)
                             }
                         }
-                        Text(p.optString("title"), style = MaterialTheme.typography.titleSmall.copy(fontFamily = BpUi), fontWeight = FontWeight.SemiBold)
-                        Text(p.optString("detail"), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
+                        Text(streamed(p.optString("title")), style = MaterialTheme.typography.titleSmall.copy(fontFamily = BpUi), fontWeight = FontWeight.SemiBold)
+                        Text(streamed(p.optString("detail")), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                     }
                 }
             }
@@ -310,7 +310,7 @@ internal fun FocusScreen(back: () -> Unit) {
             // Zone 2: Decisions Waiting on You
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(Tr.t("DECISIONS WAITING ON YOU"), style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
-                Text("${decisions.length()}", style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
+                Text(streamed("${decisions.length()}"), style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
             }
             if (decisions.length() == 0) {
                 Text(Tr.t("Clear queue. No decisions waiting on your sign-off."), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
@@ -328,11 +328,11 @@ internal fun FocusScreen(back: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(d.optString("kindLabel"), style = MaterialTheme.typography.labelSmall, color = dcs.primary)
-                            Text(d.optString("dueLabel"), style = MaterialTheme.typography.labelSmall, color = urgencyColor(d.optString("urgency", "normal")))
+                            Text(streamed(d.optString("kindLabel")), style = MaterialTheme.typography.labelSmall, color = dcs.primary)
+                            Text(streamed(d.optString("dueLabel")), style = MaterialTheme.typography.labelSmall, color = urgencyColor(d.optString("urgency", "normal")))
                         }
-                        Text(d.optString("title"), style = MaterialTheme.typography.titleSmall.copy(fontFamily = BpUi), fontWeight = FontWeight.SemiBold)
-                        Text(parseInlineMarkdown(d.optString("context"), dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
+                        Text(streamed(d.optString("title")), style = MaterialTheme.typography.titleSmall.copy(fontFamily = BpUi), fontWeight = FontWeight.SemiBold)
+                        Text(streamed(parseInlineMarkdown(d.optString("context"), dcs.primary, dcs.surfaceVariant)), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                         val (headPreview, prosePreview) = stagedPreviewParts(d.optJSONObject("stagedAction"))
                         if (headPreview.isNotEmpty()) {
                             Column(
@@ -343,13 +343,13 @@ internal fun FocusScreen(back: () -> Unit) {
                                     .padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(parseInlineMarkdown(headPreview, dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.labelSmall, color = dcs.onSurface)
+                                Text(streamed(parseInlineMarkdown(headPreview, dcs.primary, dcs.surfaceVariant)), style = MaterialTheme.typography.labelSmall, color = dcs.onSurface)
                                 if (prosePreview.isNotEmpty()) {
-                                    Text(prosePreview, style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurface)
+                                    Text(streamed(prosePreview), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurface)
                                 }
                             }
                         }
-                        Text(d.optString("guardrailNote"), style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
+                        Text(streamed(d.optString("guardrailNote")), style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val cp = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             Button(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "approve")) }, contentPadding = cp) { Text(Tr.t("Approve"), fontFamily = BpUi) }
@@ -364,7 +364,7 @@ internal fun FocusScreen(back: () -> Unit) {
             // Zone 3: Drifting & Pending Radar
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(Tr.t("DRIFTING & PENDING RADAR"), style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
-                Text("${radar.length()}", style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
+                Text(streamed("${radar.length()}"), style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
             }
             if (radar.length() == 0) {
                 Text(Tr.t("Nothing drifting. Commitments and active projects are on track."), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
@@ -385,10 +385,10 @@ internal fun FocusScreen(back: () -> Unit) {
                         val reasonStr = r.optString("reason")
                         val isIdle = reasonStr.startsWith("Idle")
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(r.optString("title"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(end = 8.dp))
-                            Text(reasonStr, style = MaterialTheme.typography.labelSmall, color = urgencyColor(r.optString("urgency", "soon")))
+                            Text(streamed(r.optString("title")), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(end = 8.dp))
+                            Text(streamed(reasonStr), style = MaterialTheme.typography.labelSmall, color = urgencyColor(r.optString("urgency", "soon")))
                         }
-                        Text(parseInlineMarkdown(r.optString("context"), dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
+                        Text(streamed(parseInlineMarkdown(r.optString("context"), dcs.primary, dcs.surfaceVariant)), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val cp = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             if (isIdle) {
@@ -539,7 +539,7 @@ internal fun FocusToolbarButton(onOpen: () -> Unit) {
                         shape = RoundedCornerShape(10.dp),
                     ) {
                         Text(
-                            "$pending",
+                            streamed("$pending"),
                             fontFamily = BpMono,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -595,7 +595,7 @@ internal fun FocusHomeCard(pending: Int, onOpen: () -> Unit) {
                     shape = RoundedCornerShape(10.dp),
                 ) {
                     Text(
-                        "$pending",
+                        streamed("$pending"),
                         fontFamily = BpMono,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,

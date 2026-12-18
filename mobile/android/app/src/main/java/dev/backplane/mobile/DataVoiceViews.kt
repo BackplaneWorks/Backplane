@@ -85,16 +85,16 @@ internal fun VoiceStrip(tid: String) {
             VChip(Msg.voice_eot_hold, true, "voice.hold") { DataVoice.hold() }
         } else if (p != null) Row(Modifier.fillMaxWidth().testTag("voice.pending"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DDot(if (p.cmd == "send") dcs.primary else dcs.error, 8)
-            Text(if (p.cmd == "send") Msg.voice_cmd_sending else Msg.voice_cmd_cleared, Modifier.weight(1f), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp)
+            Text(streamed(if (p.cmd == "send") Msg.voice_cmd_sending else Msg.voice_cmd_cleared), Modifier.weight(1f), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp)
             VChip(Msg.voice_cmd_undo, true, "voice.undo") { DataVoice.undo() }
-        } else if (said != null) Text(said, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("voice.said"))
+        } else if (said != null) Text(streamed(said), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("voice.said"))
         if (note.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(Tr.t(note), Modifier.weight(1f).testTag("voice.note"), color = if (v.optBoolean("bad")) dcs.error else dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp)
+            Text(streamed(Tr.t(note)), Modifier.weight(1f).testTag("voice.note"), color = if (v.optBoolean("bad")) dcs.error else dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp)
             VChip(Msg.common_close, tag = "voice.close") { DataVoice.act(tid, "voice-err", "") }
         }
         if (on) Row(Modifier.fillMaxWidth().testTag("voice.strip"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DDot(dcs.error, 8)
-            Text(Tr.t(v.optString("status")), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = 1, modifier = Modifier.testTag("voice.status"))
+            Text(streamed(Tr.t(v.optString("status"))), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = 1, modifier = Modifier.testTag("voice.status"))
             Box(Modifier.width(72.dp).height(4.dp).background(dcs.outlineVariant).testTag("voice.level")) { Box(Modifier.fillMaxHeight().fillMaxWidth(DataVoice.level / 100f).background(dcs.primary)) }
             Spacer(Modifier.weight(1f))
             VChip(v.optString("stop").ifEmpty { Msg.composer_stop }, tag = "voice.stop") { DataVoice.stop(tid) }
@@ -105,7 +105,7 @@ internal fun VoiceStrip(tid: String) {
         if (ask != null) {
             val field = ask.optJSONObject("field")
             var typed by remember(ask.optString("text"), field?.optString("value")) { mutableStateOf(field?.optString("value") ?: "") }
-            Text(Tr.t(ask.optString("text")), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("voice.ask"))
+            Text(streamed(Tr.t(ask.optString("text"))), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("voice.ask"))
             if (ask.optBoolean("fixing") && field != null) DField(typed, { typed = it }, Tr.t(field.optString("hint")).ifEmpty { Msg.android_voice_spelling }, Modifier.testTag("voice.fixfield"))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ask.optJSONArray("buttons").objs().forEachIndexed { n, b ->
@@ -238,7 +238,7 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
     val costCard = parseCostCard(r.optJSONObject("costCard"))
     var showFullNote by remember(label, r.optString("note")) { mutableStateOf(false) }
 
-    val rawNote = r.optString("note")
+    val rawNote = if (DataClient.streamer && qr.isNotEmpty()) "" else r.optString("note")
     val fullNote = tag == "machines" && (r.optBoolean("sub") || r.optString("step").isNotEmpty() || tone == "bad")
     val parsedNote = remember(rawNote, fullNote) {
         val text = Tr.lines(rawNote)
@@ -260,7 +260,7 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
     @Composable fun ConciseNoteText() {
         if (parsedNote.summary.isNotEmpty()) {
             Text(
-                if (showFullNote) (parsedNote.detail ?: parsedNote.summary) else parsedNote.summary,
+                streamed(if (showFullNote) (parsedNote.detail ?: parsedNote.summary) else parsedNote.summary),
                 color = noteColor,
                 fontFamily = BpUi,
                 fontSize = 12.sp,
@@ -276,9 +276,9 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
         Column(Modifier.fillMaxWidth().testTag("$tag.row.$label"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (isMachine) {
-                    Text(txt.replace(": ", " · "), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(streamed(txt.replace(": ", " · ")), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 } else {
-                    Text(txt.uppercase(), Modifier.weight(1f), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text(streamed(txt.uppercase()), Modifier.weight(1f), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
                 InfoBtn()
             }
@@ -307,7 +307,7 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
             Column(mod, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (largeFont) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(streamed(Tr.t(label)), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         InfoBtn()
                     }
                     ConciseNoteText()
@@ -316,7 +316,7 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Text(streamed(Tr.t(label)), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 InfoBtn()
                             }
                             ConciseNoteText()
@@ -331,7 +331,7 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
                         }
                     }
                 }
-                if (error.isNotEmpty()) Text(Tr.t(error), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
+                if (error.isNotEmpty()) Text(streamed(Tr.t(error)), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
             }
             return
         }
@@ -341,13 +341,13 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
     // a row inside the step above it (the hub's `sub`: the sign-in panel under its step): set in to the step's text
     Column(Modifier.fillMaxWidth().padding(start = if (r.optBoolean("sub")) 22.dp else 0.dp).testTag("$tag.row.$label"), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
         if (step.isNotEmpty()) Row(verticalAlignment = Alignment.Top) {
-            Text(step, color = if (r.optString("step") == "done") dok else dfaint, fontFamily = BpMono, fontSize = 15.sp, modifier = Modifier.testTag("$tag.step.$label"))
+            Text(streamed(step), color = if (r.optString("step") == "done") dok else dfaint, fontFamily = BpMono, fontSize = 15.sp, modifier = Modifier.testTag("$tag.step.$label"))
             Spacer(Modifier.width(8.dp))
-            Text(Tr.t(label), color = if (r.optString("step") == "done") dcs.onSurfaceVariant else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
+            Text(streamed(Tr.t(label)), color = if (r.optString("step") == "done") dcs.onSurfaceVariant else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
         }
         // an intro row (the hub's `intro`): what this part of the page is, a size up
         else if (label.isNotEmpty() || !compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(if (tag == "machines" && r.optString("machine").isNotEmpty()) label else Tr.t(label), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else if (r.optBoolean("intro")) 17.sp else 15.sp, fontWeight = if (r.optBoolean("intro")) FontWeight.SemiBold else FontWeight.Medium)
+            Text(streamed(if (tag == "machines" && r.optString("machine").isNotEmpty()) label else Tr.t(label)), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else if (r.optBoolean("intro")) 17.sp else 15.sp, fontWeight = if (r.optBoolean("intro")) FontWeight.SemiBold else FontWeight.Medium)
             if (r.optString("copy").isEmpty()) InfoBtn()
         }
         if (tag == "machines") MachineSetupDetails(r, pendingLabel, press)
@@ -355,7 +355,7 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
         val noteCopy = r.optString("copy")
         if (r.optString("note").isNotEmpty()) {
             if (noteCopy.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(Tr.lines(r.optString("note")), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, fontFamily = BpMono, fontSize = 11.sp,
+                Text(streamed(Tr.lines(r.optString("note"))), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, fontFamily = BpMono, fontSize = 11.sp,
                     lineHeight = 15.sp, modifier = Modifier.weight(1f, fill = false).testTag("$tag.note.$label"))
                 Spacer(Modifier.width(4.dp)); CopyButton(noteCopy, tag = "$tag.copy.$label", size = 14)
             } else {
@@ -365,20 +365,20 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
         // the price before the press (the row's `costCard`: the Cloud VM's): two quiet lines, what it is and costs, then who bills; no button of its own
         parseCostCard(r.optJSONObject("costCard"))?.lines()?.let { (price, billed) ->
             Column(Modifier.fillMaxWidth().clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(horizontal = 10.dp, vertical = 8.dp).testTag("$tag.cost.$label"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(price, color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.testTag("$tag.cost.price.$label"))
-                if (billed != null) Text(billed, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.testTag("$tag.cost.billed.$label"))
+                Text(streamed(price), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.testTag("$tag.cost.price.$label"))
+                if (billed != null) Text(streamed(billed), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.testTag("$tag.cost.billed.$label"))
             }
         }
         // a code to scan (a pairing link's), as the hub drew it, and its line (the code, the address, until when)
         val qr = PageRow.qr(r)
-        if (qr.isNotEmpty()) QrCode(qr, Modifier.fillMaxWidth().testTag("$tag.qr.$label"))
-        if (r.optString("qrnote").isNotEmpty()) Text(Tr.t(r.optString("qrnote")), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("$tag.qrnote.$label"))
+        if (qr.isNotEmpty()) StreamerCover(code = true) { QrCode(qr, Modifier.fillMaxWidth().testTag("$tag.qr.$label")) }
+        if (!DataClient.streamer && r.optString("qrnote").isNotEmpty()) Text(streamed(Tr.t(r.optString("qrnote"))), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("$tag.qrnote.$label"))
         r.optJSONArray("fields").objs().forEach { f ->
             val name = f.optString("name")
             val v = shown(name, f.optString("value"))
             val lines = f.optInt("lines", 1).coerceIn(1, 12)
             Box(Modifier.fillMaxWidth().clip(dShape).background(dview).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(horizontal = 10.dp, vertical = if (compact) 9.dp else 10.dp).testTag("$tag.field.$name")) {
-                if (v.isEmpty()) Text(Tr.t(f.optString("hint")), color = dfaint, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1)
+                if (v.isEmpty()) Text(streamed(Tr.t(f.optString("hint"))), color = dfaint, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1)
                 BasicTextField(v, { type(name, it) }, textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp), cursorBrush = SolidColor(dcs.primary), singleLine = lines == 1, minLines = lines,
                     visualTransformation = if (f.optBoolean("secret")) PasswordVisualTransformation() else VisualTransformation.None, modifier = Modifier.fillMaxWidth())
             }
@@ -399,7 +399,7 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
                 }
             }
         }
-        if (error.isNotEmpty()) Text(Tr.t(error), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("$tag.error.$label"))
+        if (error.isNotEmpty()) Text(streamed(Tr.t(error)), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("$tag.error.$label"))
     }
 }
 

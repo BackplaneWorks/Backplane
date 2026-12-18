@@ -63,7 +63,7 @@ internal fun SettingsCard(
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!title.isNullOrEmpty()) {
             Text(
-                title.uppercase(),
+                streamed(title.uppercase()),
                 color = if (danger) dcs.error else dfaint,
                 fontFamily = BpMono,
                 fontSize = 11.sp,
@@ -106,9 +106,9 @@ internal fun SettingsRow(
     if (largeFont) {
         Column(rowMod, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(streamed(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 if (!subtitle.isNullOrEmpty()) {
-                    Text(subtitle, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+                    Text(streamed(subtitle), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
                 }
             }
             control()
@@ -116,9 +116,9 @@ internal fun SettingsRow(
     } else {
         Row(rowMod, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(streamed(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 if (!subtitle.isNullOrEmpty()) {
-                    Text(subtitle, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+                    Text(streamed(subtitle), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
                 }
             }
             control()
@@ -144,9 +144,9 @@ internal fun SettingsBlockRow(
     ) {
         if (!title.isNullOrEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(streamed(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 if (!subtitle.isNullOrEmpty()) {
-                    Text(subtitle, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+                    Text(streamed(subtitle), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
                 }
             }
         }
@@ -188,7 +188,7 @@ internal fun SettingsAdvancedCard(
                 tint = dcs.onSurfaceVariant,
                 modifier = Modifier.size(18.dp),
             )
-            Text(title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(streamed(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             if (count != null && count > 0) {
                 Box(
                     Modifier
@@ -196,7 +196,7 @@ internal fun SettingsAdvancedCard(
                         .background(dcs.surfaceVariant)
                         .padding(horizontal = 7.dp, vertical = 2.dp),
                 ) {
-                    Text("$count", color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp)
+                    Text(streamed("$count"), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp)
                 }
             }
             Spacer(Modifier.weight(1f))
@@ -314,14 +314,14 @@ internal fun SettingsIndexScreen(
                                     Icon(hit.entry.section.iconVector(), null, tint = dcs.primary, modifier = Modifier.size(16.dp))
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(Tr.t(hit.entry.title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    Text(streamed(Tr.t(hit.entry.title)), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                     if (hit.matchedKeyword != null) {
-                                        Text(Msg.gpui_settings_matches(hit.matchedKeyword), color = dcs.primary, fontFamily = BpMono, fontSize = 11.sp)
+                                        Text(streamed(Msg.gpui_settings_matches(hit.matchedKeyword)), color = dcs.primary, fontFamily = BpMono, fontSize = 11.sp)
                                     } else if (hit.entry.subtitle.isNotEmpty()) {
-                                        Text(Tr.t(hit.entry.subtitle), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(streamed(Tr.t(hit.entry.subtitle)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
-                                Text(Tr.t(hit.entry.section.navLabel), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1)
+                                Text(streamed(Tr.t(hit.entry.section.navLabel)), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1)
                                 Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(16.dp))
                             }
                             if (idx < hits.lastIndex) DLine()
@@ -352,7 +352,7 @@ internal fun SettingsIndexScreen(
                                     Icon(section.iconVector(), null, tint = dcs.primary, modifier = Modifier.size(18.dp))
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(Tr.t(section.navLabel), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    Text(streamed(Tr.t(section.navLabel)), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                     SettingsSectionSummary(section)
                                 }
                                 Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
@@ -362,7 +362,7 @@ internal fun SettingsIndexScreen(
                     }
                 }
                 Text(
-                    Msg.ios_version(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+                    streamed(Msg.ios_version(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)),
                     color = dfaint,
                     fontFamily = BpMono,
                     fontSize = 11.sp,
@@ -379,7 +379,7 @@ private fun SettingsSectionSummary(section: SettingsSectionId) {
         SettingsSectionId.GENERAL -> {
             if (AppSettings.appearance == "light" || AppSettings.appearance == "dark") {
                 val theme = if (AppSettings.appearance == "light") Msg.settings_theme_light else Msg.settings_theme_dark
-                Text(theme, color = dfaint, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(streamed(theme), color = dfaint, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         SettingsSectionId.ENTERPRISE -> {
@@ -396,12 +396,12 @@ private fun SettingsSectionSummary(section: SettingsSectionId) {
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                Text("$hubName · $connWord", color = dfaint, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(streamed("$hubName · $connWord"), color = dfaint, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         SettingsSectionId.NOTIFICATIONS -> {
             val on = AppSettings.alertsOn()
-            Text(if (on) Msg.ios_settings_alerts_on else Msg.ios_settings_alerts_off, color = dfaint, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
+            Text(streamed(if (on) Msg.ios_settings_alerts_on else Msg.ios_settings_alerts_off), color = dfaint, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
         }
         else -> {}
     }
@@ -448,7 +448,7 @@ internal fun SettingsSubScreen(
     fun isLit(rowId: String) = activeHighlight == rowId
 
     Column(Modifier.fillMaxSize().background(dcs.background)) {
-        if (!DataClient.streamer) DBar(Tr.t(section.pageHeader), back)
+        DBar(Tr.t(section.pageHeader), back)
         Column(
             Modifier
                 .fillMaxSize()
@@ -459,8 +459,8 @@ internal fun SettingsSubScreen(
         ) {
             when (section) {
                 SettingsSectionId.GENERAL -> {
-                    SettingsCard(Msg.gpui_streamer_section) {
-                        SettingsRow(Msg.gpui_streamer_mode) {
+                    SettingsCard(Msg.settings_privacy) {
+                        SettingsRow(Msg.gpui_streamer_mode, subtitle = Msg.gpui_streamer_note) {
                             Switch(checked = DataClient.streamer, onCheckedChange = DataClient::setStreamer,
                                 modifier = Modifier.testTag("settings.streamer"))
                         }
@@ -543,7 +543,7 @@ internal fun SettingsSubScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Text(
-                                    SettingsCopy.cleanOfflineError(DataClient.failure),
+                                    streamed(SettingsCopy.cleanOfflineError(DataClient.failure)),
                                     color = dcs.error,
                                     fontFamily = BpUi,
                                     fontSize = 13.sp,
@@ -751,7 +751,7 @@ internal fun SettingsSubScreen(
                                         "boat" -> "${h.name.ifEmpty { "Cloud VM" }} (Cloud VM)"
                                         else -> h.name.ifEmpty { "Linked machine" }
                                     }
-                                    Text(DataClient.presence?.whereText ?: whereText, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    Text(streamed(DataClient.presence?.whereText ?: whereText), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                     (DataClient.presence?.let { it.line() } ?: h.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) ->
                                         DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, lines = 8)
                                         (DataClient.presence?.moveProgress ?: h.moving?.progress)?.let { prog ->
@@ -904,7 +904,7 @@ internal fun SettingsSubScreen(
         AlertDialog(
             shape = dShapeDialog,
             onDismissRequest = { forgetKey = null },
-            title = { Text(Msg.android_hub_forget_ask(k)) },
+            title = { Text(streamed(Msg.android_hub_forget_ask(k))) },
             text = { Text(Msg.android_hub_forget_note) },
             confirmButton = {
                 TextButton({
@@ -1013,8 +1013,8 @@ internal fun UpdateSectionContent() {
     if (s == null) {
         DMono(Msg.settings_tailscale_notconnected, dcs.onSurfaceVariant, 12)
     } else {
-        Text(Msg.android_hub_update_row(s.optString("current")), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        Text(Tr.t(s.optString("line")), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, modifier = Modifier.testTag("settings.update.line"))
+        Text(streamed(Msg.android_hub_update_row(s.optString("current"))), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text(streamed(Tr.t(s.optString("line"))), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, modifier = Modifier.testTag("settings.update.line"))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("stable" to Msg.settings_channel_stable, "beta" to Msg.settings_channel_beta, "nightly" to "Nightly").forEach { (c, label) ->
                 DBtn(label, s.optString("channel") == c, small = true, modifier = Modifier.testTag("settings.update.$c")) {
@@ -1084,14 +1084,14 @@ internal fun UpdateSectionContent() {
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(m.optString("name"), color = if (online) dcs.onSurface else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text(badgeText, color = badgeColor, fontFamily = BpMono, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text(streamed(m.optString("name")), color = if (online) dcs.onSurface else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(streamed(badgeText), color = badgeColor, fontFamily = BpMono, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                         if (!online && !isRunning) {
                             DBtn(Msg.fleet_retry, false, small = true) { scope.launch { startFleet(mid, null) } }
                         }
                     }
                     if (!online) {
-                        Text(m.optString("note").ifEmpty { Msg.fleet_offline_skipped }, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
+                        Text(streamed(m.optString("note").ifEmpty { Msg.fleet_offline_skipped }), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
                     } else {
                         if (app != null && app.optString("state").isNotEmpty()) {
                             val ast = app.optString("state")
@@ -1102,7 +1102,7 @@ internal fun UpdateSectionContent() {
                                 else -> dcs.onSurfaceVariant
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("${Msg.fleet_app} · ${app.optString("note")}", color = acol, fontFamily = BpUi, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                Text(streamed("${Msg.fleet_app} · ${app.optString("note")}"), color = acol, fontFamily = BpUi, fontSize = 11.sp, modifier = Modifier.weight(1f))
                                 if (app.optBoolean("retryable") && !isRunning) {
                                     DBtn(Msg.fleet_retry, false, small = true) { scope.launch { startFleet(mid, null) } }
                                 }
@@ -1119,7 +1119,7 @@ internal fun UpdateSectionContent() {
                                     else -> dcs.onSurfaceVariant
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${p.optString("title")} · ${p.optString("note").ifEmpty { pst }}", color = pcol, fontFamily = BpUi, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                    Text(streamed("${p.optString("title")} · ${p.optString("note").ifEmpty { pst }}"), color = pcol, fontFamily = BpUi, fontSize = 11.sp, modifier = Modifier.weight(1f))
                                     if (p.optBoolean("retryable") && !isRunning) {
                                         DBtn(Msg.fleet_retry, false, small = true) { scope.launch { startFleet(mid, p.optString("id")) } }
                                     }
@@ -1159,7 +1159,7 @@ internal fun UpdateSectionContent() {
         }
         val logLine = silent?.optString("summaryLine").orEmpty()
         if (logLine.isNotEmpty()) {
-            Text(logLine, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp, modifier = Modifier.testTag("settings.silent.log"))
+            Text(streamed(logLine), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp, modifier = Modifier.testTag("settings.silent.log"))
         }
     }
 }

@@ -33,7 +33,7 @@ struct EnterpriseAccountView: View {
 
     @ViewBuilder private var form: some View {
         if showHubs { Text(Tr.k("mobile.enterprise.blurb")).dui(13).foregroundStyle(BackplaneDesign.dim) }
-        TextField(Tr.k("mobile.enterprise.server"), text: $url, prompt: Text(verbatim: EnterpriseLogic.defaultServer)).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+        TextField(Tr.k("mobile.enterprise.server"), text: $url, prompt: Text(verbatim: streamed(EnterpriseLogic.defaultServer))).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
             .padding(.horizontal, 10).frame(height: 38).dbox().accessibilityIdentifier("enterprise.url")
         TextField(Tr.k("mobile.enterprise.org"), text: $org).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
             .padding(.horizontal, 10).frame(height: 38).dbox().accessibilityIdentifier("enterprise.org")
@@ -49,7 +49,7 @@ struct EnterpriseAccountView: View {
             Button { browser("") } label: { Text(Tr.k("mobile.enterprise.sso")).frame(maxWidth: .infinity) }
                 .buttonStyle(DButton(primary: true)).disabled(urlEmpty).accessibilityIdentifier("enterprise.signin.sso")
         }
-        Button(Tr.k(tokenShown ? "mobile.enterprise.token.hide" : "mobile.enterprise.token.use")) { tokenShown.toggle() }
+        Button(streamed(Tr.k(tokenShown ? "mobile.enterprise.token.hide" : "mobile.enterprise.token.use"))) { tokenShown.toggle() }
             .dui(13).foregroundStyle(BackplaneDesign.accent).buttonStyle(.plain).accessibilityIdentifier("enterprise.token.toggle")
         if tokenShown {
             SecureField(Tr.t("Enter your account token"), text: $token, prompt: Text(verbatim: "bpe_u_…")).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()

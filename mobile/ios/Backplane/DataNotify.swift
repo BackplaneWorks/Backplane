@@ -459,7 +459,7 @@ struct DataNotifySection: View {
 
                 // Send test notification
                 HStack(spacing: 10) {
-                    Button(client.notify.testBusy ? Tr.k("push.ui.test.sending") : Tr.k("push.ui.test.btn")) {
+                    Button(streamed(client.notify.testBusy ? Tr.k("push.ui.test.sending") : Tr.k("push.ui.test.btn"))) {
                         Task { await client.notify.sendTest(force: false) }
                     }
                     .buttonStyle(DButton(primary: !st.devices.isEmpty))
@@ -542,7 +542,7 @@ struct DataNotifySection: View {
                     }
                 }
                 Spacer(minLength: 4)
-                Button(dev.mute ? Tr.k("push.ui.device.unmute.btn") : Tr.k("push.ui.device.mute.btn")) {
+                Button(streamed(dev.mute ? Tr.k("push.ui.device.unmute.btn") : Tr.k("push.ui.device.mute.btn"))) {
                     Task { _ = await client.notify.act(action: "notify-mute", value: "\(dev.handle)=\(dev.mute ? "off" : "on")") }
                 }
                 .buttonStyle(DButton())

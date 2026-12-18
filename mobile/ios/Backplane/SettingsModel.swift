@@ -429,33 +429,46 @@ struct StreamerChoice: Codable, Equatable {
     mutating func acknowledged(_ value: Bool) { if value == on { pending = false } }
 }
 
+enum StreamerCommon {
+    static let hosts: Set<String> = ["desktop", "laptop", "server", "workstation", "computer", "home", "office", "mini", "macbook", "imac", "ubuntu", "debian", "fedora", "arch", "raspberrypi", "router", "nas", "localhost", "machine", "user"]
+    static let locals: Set<String> = ["admin", "administrator", "root", "user", "info", "support", "help", "sales", "contact", "hello", "mail", "email", "team", "billing", "noreply", "no-reply", "postmaster", "webmaster", "hostmaster", "abuse", "security", "privacy", "accounts", "account", "service", "services", "office", "work", "home", "personal", "default", "claude", "codex", "build", "test", "demo", "guest", "member", "owner", "staff", "engineering", "design", "product", "hardware", "firmware", "software", "backplane", "system", "notifications", "alerts", "news", "updates", "feedback", "jobs", "careers", "press", "media", "legal", "finance", "orders", "order", "shop", "store", "github", "gitlab"]
+    static let projects: Set<String> = ["backplane", "project", "projects", "group", "groups", "chats", "quick chats", "scratch", "default", "untitled", "pinned", "recent", "quiet", "active", "archived", "settled", "running", "snoozed", "needs you", "all projects", "documents", "desktop", "downloads", "repos", "workspace", "work", "code", "dev", "src", "home", "tmp", "temp", "test", "tests", "docs", "doc", "app", "web", "api", "lib", "bin", "out", "dist", "build", "hardware", "firmware", "software", "board", "boards", "mech", "extra", "mfg", "local", "share", "cache", "config", "settings", "main", "master", "personal", "private", "public", "shared", "common", "core", "notes", "tools", "scripts", "demo", "example", "examples", "sample", "samples", "template", "templates", "sandbox", "playground", "archive", "backup", "client", "clients", "server", "mobile", "android", "ios", "linux", "macos", "windows", "kicad", "solidcraft", "freecad", "altium", "claude", "codex", "user", "users", "admin", "root", "model", "models", "thread", "threads", "account", "accounts", "machine", "viewer", "files", "terminal", "browser", "plan", "review", "order"]
+    static let groups: Set<String> = ["other", "misc", "general", "office", "team", "internal", "external", "cloud", "infra", "ops"]
+}
+
 struct StreamerMask {
     private static let patterns: [(NSRegularExpression, String)] = [
-        (#"(?i)\b(?:https?://(?=[^\s/]*(?:\.ts\.net|@|\.local|:\d+))|wss?://|backplane://)[^\s]+"#, "•••"),
+        (#"(?i)(bp1:https?://[^\s]+):[^:\s]+:[^:\s]+"#, "$1:•••"),
+        (#"(?i)\b(?:backplane://|(?:https?|wss?)://(?=[^\s/]*@))[^\s]+"#, "•••"),
         (#"(?i)(?!git@)(?<![a-z0-9])[\p{L}\p{N}_.+%'-]+@[\p{L}\p{N}_.-]+"#, "•••@•••"),
-        (#"(?i)\b(?:[a-z0-9_-]+\.)+ts\.net\b(?::\d+)?"#, "•••.ts.net"),
+        (#"(?i)\b(?:[a-z0-9_-]+\.)+ts\.net\b"#, "•••.ts.net"),
         (#"(?i)(?:[a-z]:[\\/]users[\\/]|/(?:home|users)/)[^\s/\\]+"#, "~"),
-        (#"(?i)(?<![\w~:/])(?:[a-z]:[\\/]|/(?!/)|\\\\)[^\s]+"#, "•••"),
         (#"(?i)(?<![\w.])(?!(?:127\.|0\.|255\.255\.))(?<!ver )(?<!build )(?<!release )(?<!KiCad .)(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?![\d-])"#, "•.•.•.•"),
         (#"(?i)(?<![\w:])(?!::1\b)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}(?![\w:])"#, "•.•.•.•"),
         (#"(?i)(\b(?:bearer|authorization:\s*basic|pairing code:?)\s+)[^\s]+"#, "$1•••"),
         (#"(?i)(\b(?:api[_-]?key|token|invite|code|password|secret|signature|auth)\s*[:=]\s*["']?)(?!String\b|None\b|bool\b|fn\(|cfg\.pw\b|next_token\(|true$)[^"'\s,;&]+"#, "$1•••"),
         (#"(?i)\b((?:api[_-]?key|code|token)=)true\b"#, "$1•••"),
-        (#"(?i)(?:bp1:|sk-(?!learn\b)|gh[pousr]_|github_pat_|tskey-|AKIA|xox[baprs]-)[^\s]+"#, "•••"),
-        (#"(?i)\b(?![a-f0-9]{40}\b)[a-z0-9_=+-]{32,}\b"#, "•••"),
+        (#"(?i)(?:sk-(?!learn\b)|gh[pousr]_|github_pat_|tskey-|AKIA|xox[baprs]-)[^\s]+"#, "•••"),
+        (#"(?i)\b(?:[a-f0-9]{32}|[a-f0-9]{48}|[a-f0-9]{64})\b"#, "•••"),
         (#"(?i)\b[a-f0-9]{4,8}(?= · enter it)"#, "•••"),
         (#"(?:\+?\d[\s()-]*){9,}\d"#, "•••"),
         (#"(?i)\b[\w-]+\.(?:local|lan|internal)\b"#, "machine")
     ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
     private let names: [(NSRegularExpression, String)]
-    init(_ words: [(String, String)] = []) {
+    private let slots: [String: String]
+    init(_ words: [(String, String)] = [], slots: [String: String] = [:], accounts: Set<String> = []) {
+        self.slots = slots
         names = words.filter { !$0.0.isEmpty }.sorted { $0.0.count > $1.0.count }.compactMap { name, label in
             let literal = NSRegularExpression.escapedPattern(for: name)
-            guard let pattern = try? NSRegularExpression(pattern: #"(?i)(?<![\p{L}\p{N}_])"# + literal + #"(?![\p{L}\p{N}_])"#) else { return nil }
+            guard let pattern = try? NSRegularExpression(pattern: (accounts.contains(name) ? "" : "(?i)") + #"(?<![\p{L}\p{N}_])"# + literal + #"(?![\p{L}\p{N}_])"#) else { return nil }
             return (pattern, label)
         }
     }
     func shown(_ raw: String) -> String {
+        if let slot = slots[raw.lowercased()] { return slot }
+        return apply(raw)
+    }
+    private func apply(_ raw: String) -> String {
         (Self.patterns + names).reduce(raw) { text, rule in
             rule.0.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: rule.1)
         }

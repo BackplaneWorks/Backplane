@@ -61,14 +61,14 @@ struct MachineSetupDetailView: View {
         }
         if !details.code.isEmpty {
             HStack {
-                Text(verbatim: details.code).dmono(22, bold: true).textSelection(.enabled)
+                Text(verbatim: streamed(details.code)).dmono(22, bold: true).textSelection(.enabled)
                 Spacer()
                 DCopyButton(text: details.code, label: Tr.t("Copy"))
             }.padding(10).dbox()
         }
         ForEach(Array(details.checks.enumerated()), id: \.offset) { _, check in
             VStack(alignment: .leading, spacing: 4) {
-                Label(Tr.t(check.label), systemImage: check.done == true ? "checkmark.circle.fill" : check.done == false ? "xmark.circle" : "questionmark.circle")
+                Label(streamed(Tr.t(check.label)), systemImage: check.done == true ? "checkmark.circle.fill" : check.done == false ? "xmark.circle" : "questionmark.circle")
                     .accessibilityValue(Tr.k(check.done == true ? "machines.setup.ui.ready" : check.done == false ? "machines.setup.ui.attention" : "machines.setup.ui.unknown"))
                     .dui(13).foregroundStyle(check.done == true ? BackplaneDesign.ok : check.done == false ? BackplaneDesign.warn : BackplaneDesign.dim)
                 ForEach(Array(check.buttons.enumerated()), id: \.offset) { _, b in
@@ -83,7 +83,7 @@ struct MachineSetupDetailView: View {
                         .disabled(true)
                         .opacity(0.72)
                     } else {
-                        Button(Tr.t(b.label)) { press(b) }.buttonStyle(DButton(primary: false, compact: true))
+                        Button(streamed(Tr.t(b.label))) { press(b) }.buttonStyle(DButton(primary: false, compact: true))
                     }
                 }
             }

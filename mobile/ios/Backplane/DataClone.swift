@@ -191,7 +191,7 @@ struct DataCloneView: View {
                     Button(Tr.t("Cancel")) { Task { _ = try? await client.cloneJob("clone.cancel", ["id": j.id]) } }.buttonStyle(DButton(danger: true)).accessibilityIdentifier("data.clone.cancel")
                 case "done":
                     ForEach(j.notes, id: \.self) { n in Text(Tr.t(n)).dmono(12).foregroundStyle(BackplaneDesign.text).accessibilityIdentifier("data.clone.note") }
-                    Button(Tr.t(j.thread.isEmpty ? "Done" : "Open thread")) { form.notesRead = true; finish(Clone.after(j, read: true)) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("data.clone.open")
+                    Button(streamed(Tr.t(j.thread.isEmpty ? "Done" : "Open thread"))) { form.notesRead = true; finish(Clone.after(j, read: true)) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("data.clone.open")
                 default:
                     Text(j.state == "cancelled" ? Tr.t("Cancelled") : Tr.t(j.error)).dmono(12.5).foregroundStyle(j.state == "cancelled" ? BackplaneDesign.dim : BackplaneDesign.bad).accessibilityIdentifier("data.clone.job.error")
                     HStack(spacing: 8) {

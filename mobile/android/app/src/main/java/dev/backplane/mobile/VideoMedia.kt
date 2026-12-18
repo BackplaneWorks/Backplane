@@ -179,7 +179,7 @@ internal fun PendingVideoThumb(uri: Uri, onRemove: () -> Unit) {
         }
         if (duration.isNotEmpty()) {
             Text(
-                duration,
+                streamed(duration),
                 color = Color.White,
                 fontFamily = BpMono,
                 fontSize = 9.sp,

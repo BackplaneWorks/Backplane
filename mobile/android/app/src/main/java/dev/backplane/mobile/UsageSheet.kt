@@ -478,7 +478,7 @@ internal fun UsageSheetDialog(
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
                 }
                 error.isNotEmpty() -> Box(Modifier.weight(1f).fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
-                    Text(error, color = dcs.error, fontFamily = BpUi, fontSize = 13.sp)
+                    Text(streamed(error), color = dcs.error, fontFamily = BpUi, fontSize = 13.sp)
                 }
                 else -> Box(Modifier.weight(1f).fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                     Text(Tr.t("No usage data yet."), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp)
@@ -519,18 +519,18 @@ internal fun UsageSheetContent(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        usage.model,
+                        streamed(usage.model),
                         color = dcs.onSurface,
                         fontFamily = BpUi,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
                     )
                     if (usage.window.isNotEmpty()) {
-                        Text(Tr.t(usage.window), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp)
+                        Text(streamed(Tr.t(usage.window)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp)
                     }
                     if (usage.botName.isNotEmpty()) {
                         Spacer(Modifier.weight(1f))
-                        Text(usage.botName, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp)
+                        Text(streamed(usage.botName), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp)
                     }
                 }
                 if (usage.ctx != null) {
@@ -542,28 +542,28 @@ internal fun UsageSheetContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            ctx.big,
+                            streamed(ctx.big),
                             color = tone,
                             fontFamily = BpMono,
                             fontWeight = FontWeight.Bold,
                             fontSize = 23.sp,
                         )
                         if (ctx.line.isNotEmpty()) {
-                            Text(Tr.t(ctx.line), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, modifier = Modifier.padding(bottom = 2.dp))
+                            Text(streamed(Tr.t(ctx.line)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, modifier = Modifier.padding(bottom = 2.dp))
                         }
                         Spacer(Modifier.weight(1f))
                         if (ctx.room.isNotEmpty()) {
-                            Text(Tr.t(ctx.room), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.5.sp, modifier = Modifier.padding(bottom = 2.dp))
+                            Text(streamed(Tr.t(ctx.room)), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.5.sp, modifier = Modifier.padding(bottom = 2.dp))
                         }
                     }
                     Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(dcs.outlineVariant)) {
                         Box(Modifier.fillMaxHeight().fillMaxWidth(ctx.frac).background(tone))
                     }
                     if (ctx.hint.isNotEmpty()) {
-                        Text(Tr.t(ctx.hint), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp)
+                        Text(streamed(Tr.t(ctx.hint)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp)
                     }
                 } else if (usage.ctxNote.isNotEmpty()) {
-                    Text(Tr.t(usage.ctxNote), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp)
+                    Text(streamed(Tr.t(usage.ctxNote)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp)
                 }
             }
         }
@@ -579,17 +579,17 @@ internal fun UsageSheetContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(Tr.t(f.label), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp, modifier = Modifier.width(72.dp), maxLines = 1)
+                            Text(streamed(Tr.t(f.label)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp, modifier = Modifier.width(72.dp), maxLines = 1)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
-                                    Tr.t(f.value),
+                                    streamed(Tr.t(f.value)),
                                     color = dcs.onSurface,
                                     fontFamily = BpUi,
                                     fontSize = 12.sp,
                                 )
                                 if (f.sub.isNotEmpty()) {
                                     Text(
-                                        Tr.t(f.sub),
+                                        streamed(Tr.t(f.sub)),
                                         color = dcs.onSurfaceVariant,
                                         fontFamily = BpUi,
                                         fontSize = 10.5.sp,
@@ -597,7 +597,7 @@ internal fun UsageSheetContent(
                                 }
                             }
                             if (f.meter.isNotEmpty()) {
-                                Text(f.meter, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 10.5.sp, maxLines = 1)
+                                Text(streamed(f.meter), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 10.5.sp, maxLines = 1)
                             }
                             if (f.frac != null) {
                                 Box(Modifier.width(28.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(dcs.outlineVariant)) {
@@ -613,8 +613,8 @@ internal fun UsageSheetContent(
                         ) {
                             usage.session.forEach { s ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(Tr.t(s.label), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
-                                    Text(Tr.t(s.value), color = dcs.onSurface, fontFamily = BpUi, fontWeight = FontWeight.Medium, fontSize = 11.sp)
+                                    Text(streamed(Tr.t(s.label)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
+                                    Text(streamed(Tr.t(s.value)), color = dcs.onSurface, fontFamily = BpUi, fontWeight = FontWeight.Medium, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -634,7 +634,7 @@ internal fun UsageSheetContent(
                         UsageSectionHeader(turn.title)
                         Spacer(Modifier.weight(1f))
                         Text(
-                            if (turn.cost.isNotEmpty()) "${turn.total} · ${turn.cost}" else turn.total,
+                            streamed(if (turn.cost.isNotEmpty()) "${turn.total} · ${turn.cost}" else turn.total),
                             color = dcs.onSurface,
                             fontFamily = BpMono,
                             fontWeight = FontWeight.SemiBold,
@@ -652,8 +652,8 @@ internal fun UsageSheetContent(
                                 pair.forEach { p ->
                                     Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Box(Modifier.size(7.dp).background(usagePartColor(dark, p.key)))
-                                        Text(Tr.t(p.label), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                                        Text(p.short, color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, textAlign = TextAlign.End)
+                                        Text(streamed(Tr.t(p.label)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                                        Text(streamed(p.short), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, textAlign = TextAlign.End)
                                     }
                                 }
                                 if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -661,7 +661,7 @@ internal fun UsageSheetContent(
                         }
                     }
                     if (turn.meta.isNotEmpty()) {
-                        Text(Tr.t(turn.meta), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp)
+                        Text(streamed(Tr.t(turn.meta)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp)
                     }
                 }
             }
@@ -679,23 +679,23 @@ internal fun UsageSheetContent(
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 UsageSectionHeader(tot.title)
                                 Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(tot.tokens, color = dcs.onSurface, fontFamily = BpMono, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                    Text(streamed(tot.tokens), color = dcs.onSurface, fontFamily = BpMono, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                                     if (tot.tokens.isNotEmpty()) {
                                         Text(Tr.t("tokens"), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp, modifier = Modifier.padding(bottom = 1.dp))
                                     }
                                 }
                                 if (tot.cost.isNotEmpty()) {
-                                    Text(Tr.t(tot.cost), color = dcs.onSurface, fontFamily = BpMono, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                    Text(streamed(Tr.t(tot.cost)), color = dcs.onSurface, fontFamily = BpMono, fontWeight = FontWeight.Medium, fontSize = 13.sp)
                                 }
                                 if (tot.sub.isNotEmpty()) {
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Tr.t(tot.sub).split(" · ").map(String::trim).filter(String::isNotEmpty).forEach { seg ->
-                                            Text(seg, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
+                                            Text(streamed(seg), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
                                         }
                                     }
                                 }
                                 if (tot.taskDelta.isNotEmpty()) {
-                                    Text(Tr.t(tot.taskDelta), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
+                                    Text(streamed(Tr.t(tot.taskDelta)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
                                 }
                             }
                         }
@@ -724,7 +724,7 @@ internal fun UsageSheetContent(
                                     val readout = active.tip.ifEmpty {
                                         listOf(active.tokens, active.model, active.age).filter(String::isNotEmpty).joinToString(" · ")
                                     }
-                                    Text(readout, color = dcs.onSurface, fontFamily = BpMono, fontSize = 10.5.sp)
+                                    Text(streamed(readout), color = dcs.onSurface, fontFamily = BpMono, fontSize = 10.5.sp)
                                 }
                             }
                             Row(
@@ -758,7 +758,7 @@ internal fun UsageSheetContent(
                                     distinctModels.take(4).forEach { (m, ci) ->
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Box(Modifier.size(7.dp).background(usageModelColor(dark, ci)))
-                                            Text(m, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 10.5.sp)
+                                            Text(streamed(m), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 10.5.sp)
                                         }
                                     }
                                 }
@@ -791,7 +791,7 @@ internal fun UsageSheetContent(
                         UsageSectionHeader(usage.modelRolesTitle.ifEmpty { "Models & roles" })
                         Spacer(Modifier.weight(1f))
                         Text(
-                            usage.modelRolesTotal.ifEmpty { Tr.t("TOKENS · COST") },
+                            streamed(usage.modelRolesTotal.ifEmpty { Tr.t("TOKENS · COST") }),
                             color = dcs.onSurfaceVariant,
                             fontFamily = BpMono,
                             fontSize = 10.sp,
@@ -821,7 +821,7 @@ internal fun UsageSheetContent(
                                     verticalArrangement = Arrangement.spacedBy(1.dp),
                                 ) {
                                     Text(
-                                        Tr.t(mr.model),
+                                        streamed(Tr.t(mr.model)),
                                         color = dcs.onSurface,
                                         fontFamily = BpUi,
                                         fontWeight = FontWeight.SemiBold,
@@ -829,7 +829,7 @@ internal fun UsageSheetContent(
                                     )
                                     if (mr.provider.isNotEmpty()) {
                                         Text(
-                                            mr.provider,
+                                            streamed(mr.provider),
                                             color = dcs.onSurfaceVariant,
                                             fontFamily = BpUi,
                                             fontSize = 11.sp,
@@ -837,8 +837,8 @@ internal fun UsageSheetContent(
                                     }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(mr.tokens, color = dcs.onSurface, fontFamily = BpMono, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, textAlign = TextAlign.End)
-                                    Text(mr.cost, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 50.dp))
+                                    Text(streamed(mr.tokens), color = dcs.onSurface, fontFamily = BpMono, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, textAlign = TextAlign.End)
+                                    Text(streamed(mr.cost), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 50.dp))
                                 }
                             }
                             if (mr.roles.isNotEmpty() || meta.isNotEmpty()) {
@@ -847,7 +847,7 @@ internal fun UsageSheetContent(
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                             mr.roles.forEach { role ->
                                                 Text(
-                                                    Tr.t(role),
+                                                    streamed(Tr.t(role)),
                                                     color = dcs.onSurfaceVariant,
                                                     fontFamily = BpUi,
                                                     fontSize = 10.sp,
@@ -862,7 +862,7 @@ internal fun UsageSheetContent(
                                         }
                                     }
                                     if (meta.isNotEmpty()) {
-                                        Text(meta, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 10.sp)
+                                        Text(streamed(meta), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 10.sp)
                                     }
                                 }
                             }
@@ -874,7 +874,7 @@ internal fun UsageSheetContent(
                             if (isExpanded) {
                                 if (mr.roleBreakdownLine.isNotEmpty()) {
                                     Text(
-                                        mr.roleBreakdownLine,
+                                        streamed(mr.roleBreakdownLine),
                                         color = dcs.onSurfaceVariant,
                                         fontFamily = BpMono,
                                         fontSize = 10.sp,
@@ -896,15 +896,15 @@ internal fun UsageSheetContent(
                                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                                     Box(Modifier.size(6.dp).background(usagePartColor(dark, cell.key)))
-                                                    Text(Tr.t(cell.label), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 10.sp, maxLines = 1)
+                                                    Text(streamed(Tr.t(cell.label)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 10.sp, maxLines = 1)
                                                 }
-                                                Text(cell.value, color = dcs.onSurface, fontFamily = BpMono, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
+                                                Text(streamed(cell.value), color = dcs.onSurface, fontFamily = BpMono, fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
                                             }
                                         }
                                     }
                                 } else if (mr.tip.isNotEmpty()) {
                                     Text(
-                                        mr.tip,
+                                        streamed(mr.tip),
                                         color = dcs.onSurfaceVariant,
                                         fontFamily = BpMono,
                                         fontSize = 10.5.sp,
@@ -916,17 +916,17 @@ internal fun UsageSheetContent(
                         if (idx < usage.modelRoles.lastIndex) DLine()
                     }
                     if (usage.unpricedNote.isNotEmpty()) {
-                        Text(Tr.t(usage.unpricedNote), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
+                        Text(streamed(Tr.t(usage.unpricedNote)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                     if (usage.lanesNote.isNotEmpty()) {
-                        Text(Tr.t(usage.lanesNote), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp)
+                        Text(streamed(Tr.t(usage.lanesNote)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp)
                     }
                 }
             }
         } else if (usage.unpricedNote.isNotEmpty()) {
             item {
                 UsageCard {
-                    Text(Tr.t(usage.unpricedNote), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp)
+                    Text(streamed(Tr.t(usage.unpricedNote)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.5.sp)
                 }
             }
         }
@@ -940,7 +940,7 @@ internal fun UsageSheetContent(
                         UsageSectionHeader("Task budget")
                         Spacer(Modifier.weight(1f))
                         Text(
-                            "${b.spent} / ${Tr.t(b.limit)}",
+                            streamed("${b.spent} / ${Tr.t(b.limit)}"),
                             color = if (b.reached) tone else dcs.onSurface,
                             fontFamily = BpMono,
                             fontWeight = FontWeight.SemiBold,
@@ -956,7 +956,7 @@ internal fun UsageSheetContent(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             b.buttons.forEach { btn ->
                                 Text(
-                                    Tr.t(btn.label),
+                                    streamed(Tr.t(btn.label)),
                                     color = dcs.onSurface,
                                     fontFamily = BpUi,
                                     fontSize = 12.sp,
@@ -981,9 +981,9 @@ internal fun UsageSheetContent(
                 UsageCard {
                     if (combo != null) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(combo.account, color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp)
+                            Text(streamed(combo.account), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp)
                             if (combo.left != null) {
-                                Text(Msg.gpui_combo_left(combo.left), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.5.sp)
+                                Text(streamed(Msg.gpui_combo_left(combo.left)), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.5.sp)
                             }
                         }
                     }
@@ -991,7 +991,7 @@ internal fun UsageSheetContent(
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             acts.forEach { a ->
                                 Text(
-                                    Tr.t(a.label),
+                                    streamed(Tr.t(a.label)),
                                     color = dcs.onSurface,
                                     fontFamily = BpUi,
                                     fontWeight = FontWeight.Medium,
@@ -1007,7 +1007,7 @@ internal fun UsageSheetContent(
                         }
                     }
                     if (usage.note.isNotEmpty()) {
-                        Text(Tr.t(usage.note), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
+                        Text(streamed(Tr.t(usage.note)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
                     }
                 }
             }
@@ -1018,7 +1018,7 @@ internal fun UsageSheetContent(
 @Composable
 private fun UsageSectionHeader(text: String) {
     Text(
-        Tr.t(text).uppercase(),
+        streamed(Tr.t(text).uppercase()),
         color = dcs.onSurfaceVariant,
         fontFamily = BpMono,
         fontWeight = FontWeight.SemiBold,

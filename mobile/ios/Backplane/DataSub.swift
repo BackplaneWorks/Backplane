@@ -49,7 +49,7 @@ struct DataSubView: View {
             }
         }
         .background(BackplaneDesign.view)
-        .navigationTitle(v?.title ?? Tr.k("ios.sub.title")).navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(streamed(v?.title ?? Tr.k("ios.sub.title"))).navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         .onAppear { client.openSub(route) }
         .onDisappear { client.closeSub() }

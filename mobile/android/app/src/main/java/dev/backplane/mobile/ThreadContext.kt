@@ -57,13 +57,13 @@ internal fun ThreadContextSheet(thread: String, close: () -> Unit) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 listOf("Instructions", "Prompt", "Skills", "MCPs").forEachIndexed { index, title ->
                     TextButton(onClick = { tab = index }, modifier = Modifier.weight(1f)) {
-                        Text(Tr.t(title), color = if (tab == index) dcs.primary else dcs.onSurfaceVariant)
+                        Text(streamed(Tr.t(title)), color = if (tab == index) dcs.primary else dcs.onSurfaceVariant)
                     }
                 }
             }
             DLine()
             if (busy) DMono(Tr.t("Reading thread context…"), dcs.onSurfaceVariant, 11)
-            if (error.isNotEmpty()) Text(error, color = dcs.error)
+            if (error.isNotEmpty()) Text(streamed(error), color = dcs.error)
             val data = snapshot
             if (data != null) key(tab) {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -78,7 +78,7 @@ internal fun ThreadContextSheet(thread: String, close: () -> Unit) {
                                     DMono(Msg.thread_context_size(row.optLong("bytes"), row.optLong("estimated_tokens")), dcs.onSurfaceVariant, 11)
                                     if (expanded == path) {
                                         ContextCode(row.optString("preview"))
-                                        if (row.optString("note").isNotEmpty()) Text(row.optString("note"))
+                                        if (row.optString("note").isNotEmpty()) Text(streamed(row.optString("note")))
                                     }
                                 }
                                 DLine()
@@ -95,15 +95,15 @@ internal fun ThreadContextSheet(thread: String, close: () -> Unit) {
                             val sections = data.optJSONObject("sections")
                             listOf("base" to "Backplane", "instructions" to "Injected project instructions", "skills" to "Available skills index").forEach { (key, label) ->
                                 val text = sections?.optString(key).orEmpty()
-                                if (text.isNotEmpty()) item { Text(Tr.t(label), color = dcs.primary); ContextCode(text) }
+                                if (text.isNotEmpty()) item { Text(streamed(Tr.t(label)), color = dcs.primary); ContextCode(text) }
                             }
                         }
                         2 -> listOf("Project", "User", "Bundled").forEach { group ->
                             val skills = data.rows("skills").filter { it.optString("scope") == group }
-                            if (skills.isNotEmpty()) item { Text(Tr.t(group), color = dcs.primary) }
+                            if (skills.isNotEmpty()) item { Text(streamed(Tr.t(group)), color = dcs.primary) }
                             skills.forEach { row -> item {
                                 ContextStatus(row.optString("name"), row.optString("status"))
-                                Text(row.optString("description"))
+                                Text(streamed(row.optString("description")))
                                 DMono(listOf("source", "provider", "model").map { row.optString(it) }.filter { it.isNotEmpty() }.joinToString(" · "), dcs.onSurfaceVariant, 11)
                                 DMono(row.optString("path"), dcs.onSurfaceVariant, 10)
                                 DLine()
@@ -121,14 +121,14 @@ internal fun ThreadContextSheet(thread: String, close: () -> Unit) {
                                     val argv = listOf(server.optString("command")) + (0 until (args?.length() ?: 0)).map { args!!.optString(it) }
                                     ContextCode(server.optString("url").ifEmpty { argv.joinToString(" ") { JSONObject.quote(it) } })
                                 }
-                                if (config.optString("error").isNotEmpty()) Text(config.optString("error"), color = dcs.error)
+                                if (config.optString("error").isNotEmpty()) Text(streamed(config.optString("error")), color = dcs.error)
                                 val action = when (state) {
                                     "Untrusted" -> "trust" to "Trust and enable"
                                     "Enabled" -> "disable" to "Disable"
                                     "Disabled" -> "enable" to "Enable"
                                     else -> null
                                 }
-                                if (action != null) TextButton(onClick = { scope.launch { load(action.first, config) } }, enabled = !busy) { Text(Tr.t(action.second)) }
+                                if (action != null) TextButton(onClick = { scope.launch { load(action.first, config) } }, enabled = !busy) { Text(streamed(Tr.t(action.second))) }
                                 DLine()
                             } }
                         }
@@ -142,7 +142,7 @@ internal fun ThreadContextSheet(thread: String, close: () -> Unit) {
 @Composable
 private fun ContextStatus(title: String, status: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f), color = dcs.onSurface)
+        Text(streamed(title), Modifier.weight(1f), color = dcs.onSurface)
         DMono(Tr.t(status), if (status == "Native" || status == "Enabled") dcs.primary else dcs.onSurfaceVariant, 11)
     }
 }

@@ -285,7 +285,7 @@ struct DataAccountView: View {
                     if let s = a.signin { DLine(); signin(s) }
                     DLine()
                     ForEach(a.actions, id: \.self) { b in
-                        Button(Tr.t(b.label)) { if b.action == "remove" { confirmRemove = true } else { Task { await act(b.action) } } }
+                        Button(streamed(Tr.t(b.label))) { if b.action == "remove" { confirmRemove = true } else { Task { await act(b.action) } } }
                             .buttonStyle(DButton(primary: b.action == "signin" && a.state == "expired", danger: b.danger)).accessibilityIdentifier("account.act." + b.action)
                     }
                     if !failure.isEmpty { Text(Tr.t(failure)).dmono(12).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("account.error") }
@@ -323,12 +323,12 @@ struct DataAccountView: View {
         if !s.url.isEmpty, let u = URL(string: s.url) {
             HStack(spacing: 6) {
                 // a device code goes to the clipboard with the press that opens the provider's page, ready to paste there
-                Button(Tr.t(s.code.isEmpty ? "Open sign-in page" : "Open & copy code")) { if !s.code.isEmpty { UIPasteboard.general.string = s.code }; openURL(u) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("account.signin.open")
+                Button(streamed(Tr.t(s.code.isEmpty ? "Open sign-in page" : "Open & copy code"))) { if !s.code.isEmpty { UIPasteboard.general.string = s.code }; openURL(u) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("account.signin.open")
                 DCopyButton(text: s.url, label: Tr.t("Copy link")).dbox()
             }
         }
         if !s.code.isEmpty {
-            Text(s.code).font(.system(size: 28, weight: .bold, design: .monospaced)).foregroundStyle(BackplaneDesign.text).textSelection(.enabled).accessibilityIdentifier("account.signin.code")
+            StreamerCover(code: true) { Text(verbatim: s.code).font(.system(size: 28, weight: .bold, design: .monospaced)).foregroundStyle(BackplaneDesign.text).textSelection(.enabled).accessibilityIdentifier("account.signin.code") }
             DCopyButton(text: s.code, label: Tr.t("Copy code")).dbox()
         }
         if s.paste {

@@ -98,7 +98,7 @@ struct DataSwarmView: View {
                         }.padding(.horizontal, 8).frame(height: 34).dbox(fill: BackplaneDesign.panel)
                     }
                     .buttonStyle(.plain).disabled(m.thread.isEmpty)
-                    .accessibilityLabel(m.name + ", " + Tr.t(m.state)).accessibilityIdentifier("data.swarm.member." + m.name)
+                    .accessibilityLabel(streamed(m.name + ", " + Tr.t(m.state))).accessibilityIdentifier("data.swarm.member." + m.name)
                     .contextMenu { if edit.remove && !m.thread.isEmpty && m.state != "removed" { Button(Tr.t("Remove"), systemImage: "minus.circle", role: .destructive) { removing = m } } }
                 }
                 if edit.add {
@@ -118,7 +118,7 @@ struct DataSwarmView: View {
                 Text(board.room.reason.isEmpty ? Tr.t(state) : Tr.t(state) + " · " + Tr.t(board.room.reason)).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).accessibilityIdentifier("data.swarm.state")
                 Spacer(minLength: 4)
                 ForEach(Swarm.actions(state), id: \.self) { a in
-                    Button(Tr.t(a == "pause" ? "Pause" : a == "resume" ? "Resume" : "Stop")) { if a == "stop" { stopping = true } else { act(a) } }
+                    Button(streamed(Tr.t(a == "pause" ? "Pause" : a == "resume" ? "Resume" : "Stop"))) { if a == "stop" { stopping = true } else { act(a) } }
                         .buttonStyle(DButton(danger: a == "stop")).disabled(busy).accessibilityIdentifier("data.swarm.act." + a)
                 }
             }
@@ -260,11 +260,11 @@ private struct DataSwarmMemberRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Menu {
-                    ForEach(Swarm.providers(models), id: \.self) { p in Button(p) { member.provider = p; member.model = "" } }
+                    ForEach(Swarm.providers(models), id: \.self) { p in Button(streamed(p)) { member.provider = p; member.model = "" } }
                 } label: { pick(member.provider.isEmpty ? Tr.t("Provider") : member.provider, provider: member.provider) }.accessibilityIdentifier("data.swarm.member.provider.\(index)")
                 Menu {
                     Button(Tr.t("default")) { member.model = "" }
-                    ForEach(models[member.provider] ?? [], id: \.value) { m in Button(m.label) { member.model = m.value }.disabled(!m.ok) }
+                    ForEach(models[member.provider] ?? [], id: \.value) { m in Button(streamed(m.label)) { member.model = m.value }.disabled(!m.ok) }
                 } label: { pick(member.model.isEmpty ? Tr.t("default") : (models[member.provider]?.first { $0.value == member.model }?.label ?? member.model)) }.accessibilityIdentifier("data.swarm.member.model.\(index)")
                 if let remove {
                     Button(action: remove) { Image(systemName: "minus").font(.system(size: 12)).foregroundStyle(BackplaneDesign.dim).frame(width: 36, height: 36).dbox(fill: BackplaneDesign.panel) }
@@ -323,7 +323,7 @@ struct DataNewSwarmSheet: View {
                 if !error.isEmpty { Text(Tr.t(error)).dmono(12).foregroundStyle(BackplaneDesign.bad) }
                 HStack {
                     Spacer()
-                    Button(Tr.t(busy ? "Starting…" : "Start")) { Task { await start() } }.buttonStyle(DButton(primary: true))
+                    Button(streamed(Tr.t(busy ? "Starting…" : "Start"))) { Task { await start() } }.buttonStyle(DButton(primary: true))
                         .disabled(busy || !Swarm.canCreate(topic: topic, members: members)).accessibilityIdentifier("data.swarm.new.start")
                 }
             }.padding(14)

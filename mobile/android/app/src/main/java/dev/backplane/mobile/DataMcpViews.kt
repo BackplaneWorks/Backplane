@@ -49,7 +49,7 @@ internal fun McpChip(label: String, on: Boolean, modifier: Modifier = Modifier, 
     val fg = when { on && danger -> dcs.onError; on -> dcs.onPrimary; main -> dcs.primary; danger -> dcs.error; else -> dcs.onSurface }
     val line = when { on && danger -> dcs.error; on || main -> dcs.primary; else -> dcs.outlineVariant }
     Box(modifier.heightIn(min = if (tall) 40.dp else 32.dp).clip(dShape).background(bg).border(BorderStroke(1.dp, line), dShape).clickable(onClick = press).padding(horizontal = if (tall) 14.dp else 10.dp), contentAlignment = Alignment.Center) {
-        Text(label, color = fg, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (on || main) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(streamed(label), color = fg, fontFamily = BpUi, fontSize = 12.sp, fontWeight = if (on || main) FontWeight.Bold else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -148,7 +148,7 @@ private fun Head(r: JSONObject, press: (JSONObject) -> Unit) {
     // the main button stands out only while no view is lit
     val main = if (bs.any { it.optBoolean("on") }) -1 else McpPage.primary(r)
     Column(Modifier.fillMaxWidth().testTag("mcp.head")) {
-        if (r.optString("note").isNotEmpty()) Text(Tr.t(r.optString("note")), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp)
+        if (r.optString("note").isNotEmpty()) Text(streamed(Tr.t(r.optString("note"))), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp)
         if (bs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             bs.forEachIndexed { i, b -> McpChip(Tr.t(b.optString("label")), b.optBoolean("on"), Modifier.weight(1f).testTag("mcp.head.$i"), main = i == main, tall = true) { press(b) } }
         }
@@ -159,8 +159,8 @@ private fun Head(r: JSONObject, press: (JSONObject) -> Unit) {
 @Composable
 private fun Group(r: JSONObject, inCard: Boolean) {
     Row(Modifier.fillMaxWidth().padding(bottom = if (inCard) 0.dp else 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(Tr.t(r.optString("label")).uppercase(), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, letterSpacing = .6.sp, maxLines = 1)
-        if (r.optString("note").isNotEmpty()) Text(r.optString("note"), Modifier.weight(1f), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(streamed(Tr.t(r.optString("label")).uppercase()), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, letterSpacing = .6.sp, maxLines = 1)
+        if (r.optString("note").isNotEmpty()) Text(streamed(r.optString("note")), Modifier.weight(1f), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -171,7 +171,7 @@ private fun Tile(icon: JSONObject?, size: Dp) {
     val text = icon?.optString("text").orEmpty().ifEmpty { "·" }
     val fs = with(LocalDensity.current) { (size * McpPage.tileScale(text)).toSp() }
     Box(Modifier.size(size).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp)).background(bg).then(if (Light) Modifier else Modifier.border(BorderStroke(1.dp, Color.White.copy(alpha = .08f)), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))), contentAlignment = Alignment.Center) {
-        Text(text, color = Color.White, fontSize = fs, fontWeight = FontWeight.Bold, maxLines = 1, letterSpacing = 0.sp)
+        Text(streamed(text), color = Color.White, fontSize = fs, fontWeight = FontWeight.Bold, maxLines = 1, letterSpacing = 0.sp)
     }
 }
 
@@ -180,7 +180,7 @@ private fun Pill(p: JSONObject?) {
     val text = p?.optString("text").orEmpty(); if (text.isEmpty()) return
     val c = toneColor(p?.optString("tone").orEmpty())
     Box(Modifier.background(c.copy(alpha = if (Light) .12f else .16f), CircleShape).padding(horizontal = 9.dp, vertical = 1.dp)) {
-        Text(Tr.t(text), color = c, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Text(streamed(Tr.t(text)), color = c, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
 
@@ -220,15 +220,15 @@ private fun Card(r: JSONObject, press: (JSONObject) -> Unit, type: (String, Stri
             Tile(r.optJSONObject("icon"), tile)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(Tr.t(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(streamed(Tr.t(title)), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (badge.isNotEmpty() || r.optJSONObject("pill") != null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (badge.isNotEmpty()) Box(Modifier.border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape).padding(horizontal = 6.dp)) { Text(Tr.t(badge), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 9.5.sp, maxLines = 1) }
+                        if (badge.isNotEmpty()) Box(Modifier.border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape).padding(horizontal = 6.dp)) { Text(streamed(Tr.t(badge)), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 9.5.sp, maxLines = 1) }
                         Pill(r.optJSONObject("pill"))
                     }
                 }
-                if (sub.isNotEmpty()) Text(sub, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (meta.isNotEmpty()) Text(Tr.t(meta), color = dfaint, fontFamily = BpMono, fontSize = 10.5.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (sub.isNotEmpty()) Text(streamed(sub), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (meta.isNotEmpty()) Text(streamed(Tr.t(meta)), color = dfaint, fontFamily = BpMono, fontSize = 10.5.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             r.optJSONObject("toggle")?.let { Spacer(Modifier.width(10.dp)); Switch(it, "mcp.toggle.${it.optString("value")}", press) }
         }
@@ -266,8 +266,8 @@ private fun Tool(r: JSONObject, press: (JSONObject) -> Unit) {
     val on = r.optJSONObject("toggle")?.optBoolean("on") != false
     Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(r.optString("label"), color = if (on) dcs.onSurface else dfaint, fontFamily = BpMono, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (r.optString("note").isNotEmpty()) Text(r.optString("note"), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(streamed(r.optString("label")), color = if (on) dcs.onSurface else dfaint, fontFamily = BpMono, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (r.optString("note").isNotEmpty()) Text(streamed(r.optString("note")), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(12.dp))
         Switch(r.optJSONObject("toggle"), "mcp.tool.${r.optString("label")}", press)
@@ -283,8 +283,8 @@ private fun Notice(r: JSONObject, modifier: Modifier = Modifier, press: (JSONObj
     Row(modifier.fillMaxWidth().height(IntrinsicSize.Min).background(c.copy(alpha = if (Light) .07f else .09f)).testTag("mcp.notice"), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(3.dp).fillMaxHeight().background(c))
         Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(Tr.t(r.optString("label")), color = if (tone == "ok" || tone == "busy" || tone.isEmpty()) dcs.onSurface else c, fontFamily = BpMono, fontSize = 12.sp, lineHeight = 16.sp)
-            if (r.optString("note").isNotEmpty()) Text(Tr.t(r.optString("note")), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, lineHeight = 15.sp)
+            Text(streamed(Tr.t(r.optString("label"))), color = if (tone == "ok" || tone == "busy" || tone.isEmpty()) dcs.onSurface else c, fontFamily = BpMono, fontSize = 12.sp, lineHeight = 16.sp)
+            if (r.optString("note").isNotEmpty()) Text(streamed(Tr.t(r.optString("note"))), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, lineHeight = 15.sp)
         }
         if (bs.isNotEmpty()) Row(Modifier.padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) { bs.forEach { b -> McpChip(Tr.t(b.optString("label")), b.optBoolean("on")) { press(b) } } }
     }
@@ -293,7 +293,7 @@ private fun Notice(r: JSONObject, modifier: Modifier = Modifier, press: (JSONObj
 @Composable
 private fun Code(r: JSONObject) {
     Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dview).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 10.dp, vertical = 8.dp).testTag("mcp.code"), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-        r.optString("text").lines().take(14).forEach { l -> Text(l, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        r.optString("text").lines().take(14).forEach { l -> Text(streamed(l), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
 }
 
@@ -305,8 +305,8 @@ private fun Empty(r: JSONObject, press: (JSONObject) -> Unit) {
         val w = 1.dp.toPx(); drawRoundRect(line, topLeft = Offset(w / 2, w / 2), size = size.copy(size.width - w, size.height - w), cornerRadius = androidx.compose.ui.geometry.CornerRadius(dRCard.toPx()), style = Stroke(w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))))
     }.padding(horizontal = 20.dp, vertical = 24.dp).testTag("mcp.empty"), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Icon(Icons.Outlined.Cable, null, tint = dfaint, modifier = Modifier.size(26.dp))
-        Text(Tr.t(r.optString("label")), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        if (r.optString("note").isNotEmpty()) Text(Tr.t(r.optString("note")), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp, textAlign = TextAlign.Center)
+        Text(streamed(Tr.t(r.optString("label"))), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        if (r.optString("note").isNotEmpty()) Text(streamed(Tr.t(r.optString("note"))), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp, textAlign = TextAlign.Center)
         val bs = r.optJSONArray("buttons").items()
         if (bs.isNotEmpty()) FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             bs.forEachIndexed { i, b -> McpChip(Tr.t(b.optString("label")), b.optBoolean("on"), main = i == 0) { press(b) } }
@@ -323,18 +323,18 @@ private fun Panel(r: JSONObject, press: (JSONObject) -> Unit) {
     Column(Modifier.fillMaxWidth().testTag("mcp.panel")) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(dcs.primary))
         Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(Tr.t(r.optString("label")), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(streamed(Tr.t(r.optString("label"))), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (segmented) Row(Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape)) {
                 bs.forEachIndexed { i, b ->
                     if (i > 0) Box(Modifier.width(1.dp).height(30.dp).background(dcs.outlineVariant))
                     val on = b.optBoolean("on")
                     Box(Modifier.height(30.dp).background(if (on) dcs.primary else dcs.surfaceContainerHigh).clickable { press(b) }.padding(horizontal = 10.dp).testTag("mcp.mode.${b.optString("value")}"), contentAlignment = Alignment.Center) {
-                        Text(Tr.t(b.optString("label")), color = if (on) dcs.onPrimary else dcs.onSurface, fontFamily = BpMono, fontSize = 11.5.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+                        Text(streamed(Tr.t(b.optString("label"))), color = if (on) dcs.onPrimary else dcs.onSurface, fontFamily = BpMono, fontSize = 11.5.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
                     }
                 }
             } else bs.forEach { b -> McpChip(Tr.t(b.optString("label")), b.optBoolean("on")) { press(b) } }
         }
-        if (r.optString("note").isNotEmpty()) Text(Tr.t(r.optString("note")), Modifier.padding(top = 6.dp), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.5.sp, lineHeight = 16.sp)
+        if (r.optString("note").isNotEmpty()) Text(streamed(Tr.t(r.optString("note"))), Modifier.padding(top = 6.dp), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.5.sp, lineHeight = 16.sp)
     }
 }
 
@@ -344,7 +344,7 @@ private fun McpField(v: String, on: (String) -> Unit, hint: String, lines: Int, 
     val focus = remember { FocusRequester() }
     Box(Modifier.fillMaxWidth().clip(dShape).background(dview).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { runCatching { focus.requestFocus() } }.padding(horizontal = 10.dp, vertical = if (big) 10.dp else 9.dp).testTag(tag)) {
         val style = TextStyle(color = dcs.onSurface, fontFamily = BpMono, fontSize = if (big) 11.5.sp else 13.sp, lineHeight = if (big) 16.sp else 18.sp)
-        if (v.isEmpty()) Text(hint, color = dfaint, fontFamily = BpMono, fontSize = style.fontSize, lineHeight = style.lineHeight, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (v.isEmpty()) Text(streamed(hint), color = dfaint, fontFamily = BpMono, fontSize = style.fontSize, lineHeight = style.lineHeight, maxLines = 1, overflow = TextOverflow.Ellipsis)
         // a pasted config wraps (a sideways scroll lost typed characters to the cursor following them on the emulator)
         if (big) BasicTextField(v, on, textStyle = style, cursorBrush = SolidColor(dcs.primary), minLines = lines, maxLines = 60, modifier = Modifier.fillMaxWidth().focusRequester(focus))
         else BasicTextField(v, on, textStyle = style, cursorBrush = SolidColor(dcs.primary), singleLine = true, modifier = Modifier.fillMaxWidth().focusRequester(focus))
@@ -354,7 +354,7 @@ private fun McpField(v: String, on: (String) -> Unit, hint: String, lines: Int, 
 @Composable
 private fun Paste(r: JSONObject, type: (String, String) -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (r.optString("note").isNotEmpty()) Text(Tr.t(r.optString("note")), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.5.sp, lineHeight = 16.sp)
+        if (r.optString("note").isNotEmpty()) Text(streamed(Tr.t(r.optString("note"))), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.5.sp, lineHeight = 16.sp)
         r.optJSONArray("fields").items().forEach { f ->
             val name = f.optString("name")
             McpField(DataMcp.form.shown(name, f.optString("value")), { type(name, it) }, Tr.t(f.optString("hint")), f.optInt("lines", 6).coerceIn(2, 14), "mcp.field.$name")
@@ -376,7 +376,7 @@ private fun Actions(r: JSONObject, press: (JSONObject) -> Unit) {
                 McpChip(Tr.t(b.optString("label")), filled, Modifier.testTag("mcp.act.$a"), main = on && !filled, danger = a == "mcp-remove") { press(b) } }
         }
     }
-    val noteText: @Composable (Modifier) -> Unit = { m -> Text(Tr.t(note), m, color = if (warn) dcs.error else dfaint, fontFamily = BpMono, fontSize = 11.sp, lineHeight = 15.sp) }
+    val noteText: @Composable (Modifier) -> Unit = { m -> Text(streamed(Tr.t(note)), m, color = if (warn) dcs.error else dfaint, fontFamily = BpMono, fontSize = 11.sp, lineHeight = 15.sp) }
     Column(Modifier.fillMaxWidth().testTag("mcp.actions"), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (note.isNotEmpty() && bs.size > 2) { noteText(Modifier.fillMaxWidth()); chips() }
         else if (note.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { noteText(Modifier.weight(1f)); chips() }

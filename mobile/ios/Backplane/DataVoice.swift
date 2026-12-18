@@ -444,7 +444,7 @@ struct DVoiceStrip: View {
                             Rectangle().fill(BackplaneDesign.accent).frame(width: 0.72 * CGFloat(client.voice.level), height: 4)
                         }.accessibilityIdentifier("voice.level").accessibilityValue("\(client.voice.level)")
                         Spacer(minLength: 0)
-                        Button(Tr.t(v.stop.isEmpty ? "Stop" : v.stop)) { press() }.buttonStyle(DButton()).accessibilityIdentifier("voice.stop")
+                        Button(streamed(Tr.t(v.stop.isEmpty ? "Stop" : v.stop))) { press() }.buttonStyle(DButton()).accessibilityIdentifier("voice.stop")
                     }
                 }
                 if !v.fixes.isEmpty {
@@ -483,7 +483,7 @@ struct DVoiceStrip: View {
         client.voice.press(thread, draft: draft, caret: at)
     }
     private func chip(_ b: DVoiceButton, primary: Bool = false, value: String? = nil) -> some View {
-        Button(Tr.t(b.label)) { client.voice.act(thread, b, value: value, draft: draft) }
+        Button(streamed(Tr.t(b.label))) { client.voice.act(thread, b, value: value, draft: draft) }
             .buttonStyle(DButton(primary: primary))
             .accessibilityIdentifier("voice.chip")
     }
@@ -623,7 +623,7 @@ struct DPageRows: View {
         .onChange(of: autoOpenAdv) { _, open in if open { advOpen = true } }
     }
     private func rowView(_ r: DVoiceRow) -> some View {
-        DPageRowView(row: r, idPrefix: idPrefix, note: errors[r.id] ?? r.note, noteTone: errors[r.id] != nil ? "bad" : r.tone, told: told[r.id],
+        DPageRowView(row: r, idPrefix: idPrefix, note: DataClient.shared.streamer && !r.qr.isEmpty ? "" : errors[r.id] ?? r.note, noteTone: errors[r.id] != nil ? "bad" : r.tone, told: told[r.id],
                      pendingLabel: { inFlight.labelFor(action: $0, value: $1) },
                      text: { binding($0) }, press: { press(r, $0) })
     }
@@ -757,7 +757,7 @@ struct DPageRowView: View {
                 if !spec.extras.isEmpty {
                     FlowRow(spacing: 6) {
                         ForEach(Array(spec.extras.enumerated()), id: \.offset) { _, b in
-                            Button(Tr.t(b.label)) { press(b) }
+                            Button(streamed(Tr.t(b.label))) { press(b) }
                                 .buttonStyle(DButton(primary: b.on, compact: true))
                                 .accessibilityIdentifier(idPrefix + ".page." + b.action)
                         }
@@ -778,7 +778,7 @@ struct DPageRowView: View {
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: mark).dmono(15).foregroundStyle(r.step == "done" ? BackplaneDesign.ok : BackplaneDesign.faint).accessibilityHidden(true)
+                    Text(verbatim: streamed(mark)).dmono(15).foregroundStyle(r.step == "done" ? BackplaneDesign.ok : BackplaneDesign.faint).accessibilityHidden(true)
                     Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(r.step == "done" ? BackplaneDesign.dim : BackplaneDesign.text)
                 }.accessibilityElement(children: .combine).accessibilityValue(Tr.t(r.step == "done" ? "Done" : "To do")).accessibilityIdentifier(idPrefix + ".step." + r.step)
             }
@@ -796,8 +796,8 @@ struct DPageRowView: View {
                 .padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).dbox()
                 .accessibilityElement(children: .combine).accessibilityIdentifier(idPrefix + ".cost")
             }
-            if !r.qr.isEmpty { DQRCode(rows: r.qr).accessibilityIdentifier(idPrefix + ".qr") }
-            if !r.qrnote.isEmpty { Text(Tr.t(r.qrnote)).dmono(12).foregroundStyle(BackplaneDesign.dim).textSelection(.enabled) }
+            if !r.qr.isEmpty { StreamerCover(code: true) { DQRCode(rows: r.qr).accessibilityIdentifier(idPrefix + ".qr") } }
+            if !DataClient.shared.streamer && !r.qrnote.isEmpty { Text(Tr.t(r.qrnote)).dmono(12).foregroundStyle(BackplaneDesign.dim).textSelection(.enabled) }
             ForEach(r.fields, id: \.name) { f in
                 Group {
                     if f.secret { SecureField(Tr.t(f.hint), text: text(f)) } else { TextField(Tr.t(f.hint), text: text(f)) }
@@ -822,7 +822,7 @@ struct DPageRowView: View {
                             .opacity(0.72)
                             .accessibilityIdentifier(idPrefix + ".page." + b.action)
                         } else {
-                        Button(Tr.t(b.label)) { press(b) }.buttonStyle(DButton(primary: b.on && !(r.machine?.provider == "claude" && r.machine?.scope == "machine"), compact: compact)).accessibilityAddTraits(b.on ? .isSelected : []).accessibilityIdentifier(idPrefix + ".page." + b.action)
+                        Button(streamed(Tr.t(b.label))) { press(b) }.buttonStyle(DButton(primary: b.on && !(r.machine?.provider == "claude" && r.machine?.scope == "machine"), compact: compact)).accessibilityAddTraits(b.on ? .isSelected : []).accessibilityIdentifier(idPrefix + ".page." + b.action)
                         }
                     }
                 }

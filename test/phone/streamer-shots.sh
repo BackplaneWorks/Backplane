@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Run on a test host with the debug app built and streamer-hub.ts on
+# loopback (or SSH reverse forward). Android needs a disposable emulator.
+# Usage: streamer-shots.sh ios|android APP OUT [PORT]
+set -euo pipefail
+platform=$1 app=$2 out=$3 port=${4:-4871}
+fixture=http://127.0.0.1:$port
+mkdir -p "$out"
+change() { curl --fail --silent -X POST "$fixture/$1"; }
+if [[ $platform == ios ]]; then
+    export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
+    sim=$(xcrun simctl create bp-streamer com.apple.CoreSimulator.SimDeviceType.iPhone-16 "${RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-5}")
+    trap 'xcrun simctl shutdown "$sim"; xcrun simctl delete "$sim"' EXIT
+    xcrun simctl boot "$sim"
+    xcrun simctl bootstatus "$sim" -b >/dev/null
+    xcrun simctl install "$sim" "$app"
+    export SIMCTL_CHILD_BACKPLANE_LINK=$fixture
+    open_view() {
+        case "$1" in
+            home) export SIMCTL_CHILD_BACKPLANE_SELECT="" ;;
+            settings) export SIMCTL_CHILD_BACKPLANE_SELECT="@settings.general" ;;
+            thread) export SIMCTL_CHILD_BACKPLANE_SELECT=t1 ;;
+        esac
+        xcrun simctl launch --terminate-running-process "$sim" dev.backplane.gpui
+    }
+    shot() { xcrun simctl io "$sim" screenshot "$out/$1.png"; }
+elif [[ $platform == android && ${ANDROID_SERIAL:-} == emulator-* ]]; then
+    pkg=dev.backplane.mobile.gpui
+    activity=$pkg/dev.backplane.mobile.DataActivity
+    # Use only a fresh AVD. Never replace a paired installation.
+    if adb shell pm path "$pkg" | grep -q package:; then
+        echo "Use a new disposable emulator" >&2
+        exit 1
+    fi
+    adb install "$app"
+    adb reverse tcp:"$port" tcp:"$port"
+    adb shell run-as "$pkg" mkdir -p shared_prefs
+    printf '<map><string name="link">%s</string></map>\n' "$fixture" |
+        adb shell "run-as $pkg sh -c 'cat > shared_prefs/data.xml'"
+    adb shell input keyevent 82
+    adb shell svc bluetooth disable
+    adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS
+    open_view() {
+        adb shell am force-stop "$pkg"
+        case "$1" in
+            home) adb shell am start -W -n "$activity" ;;
+            settings) adb shell am start -W -n "$activity" -a android.intent.action.VIEW -d bpgpui://settings/general ;;
+            thread) adb shell am start -W -n "$activity" --es thread t1 ;;
+        esac
+    }
+    shot() { adb exec-out screencap -p > "$out/$1.png"; }
+else
+    echo "Select ios or android with ANDROID_SERIAL set to a disposable emulator" >&2
+    exit 1
+fi
+for view in home settings thread; do
+    change off
+    open_view "$view"
+    sleep 6
+    shot "$view-off"
+    change on
+    sleep 3
+    shot "$view-on"
+    change off
+    sleep 1
+done
+if [[ $platform == ios ]]; then
+    xcrun simctl ui "$sim" appearance dark
+    change on
+    sleep 3
+    shot thread-dark
+else
+    change on
+    adb shell wm density 360
+    adb shell cmd uimode night yes
+    sleep 5
+    shot narrow-dark
+    adb shell wm user-rotation lock 1
+    sleep 4
+    shot landscape
+    adb shell wm user-rotation free
+    adb shell wm density reset
+    sleep 3
+    adb shell input keyevent KEYCODE_APP_SWITCH
+    sleep 3
+    shot recents
+fi

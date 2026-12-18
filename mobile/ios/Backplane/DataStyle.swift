@@ -64,6 +64,9 @@ private struct DBar: ViewModifier {
         content.navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(back)
             .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
+                if DataClient.shared.streamer {
+                    ToolbarItem(placement: .topBarTrailing) { StreamerBadge() }.dflat()
+                }
                 if back {
                     ToolbarItem(placement: .topBarLeading) {
                         Button { dismiss() } label: { Image(systemName: "chevron.left").foregroundStyle(BackplaneDesign.dim) }.accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
@@ -81,7 +84,7 @@ private struct DBar: ViewModifier {
                                     }
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel(Tr.t("Open project home") + ": " + sub)
+                                .accessibilityLabel(streamed(Tr.t("Open project home") + ": " + sub))
                                 .accessibilityIdentifier(subtitleId.isEmpty ? "data.bar.project" : subtitleId)
                             } else {
                                 Text(sub).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail)
@@ -199,7 +202,7 @@ struct DChoices<V: Hashable>: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(options, id: \.value) { o in
-                    Button(o.label) { value = o.value }.buttonStyle(DButton(primary: o.value == value)).accessibilityAddTraits(o.value == value ? .isSelected : [])
+                    Button(streamed(o.label)) { value = o.value }.buttonStyle(DButton(primary: o.value == value)).accessibilityAddTraits(o.value == value ? .isSelected : [])
                 }
             }
         }

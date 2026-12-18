@@ -71,11 +71,11 @@ private fun SubEntry(thread: String, e: DEntry) {
             val tone = when (st) { "running" -> dok; "failed" -> dcs.error; else -> dfaint }
             Column(Modifier.fillMaxWidth().clickable(enabled = cut || open) { open = !open }.padding(horizontal = 12.dp, vertical = 3.dp).testTag("sub.tool.${e.id}")) {
                 Row {
-                    Text(when (st) { "running" -> "▸"; "failed" -> "✗"; else -> "✓" }, color = tone, fontFamily = BpMono, fontSize = 12.sp); Spacer(Modifier.width(6.dp))
-                    Text(t?.name?.let { Tr.t(it) } ?: Msg.android_sub_tool, color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp))
-                    Text(t?.summary ?: "", color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(streamed(when (st) { "running" -> "▸"; "failed" -> "✗"; else -> "✓" }), color = tone, fontFamily = BpMono, fontSize = 12.sp); Spacer(Modifier.width(6.dp))
+                    Text(streamed(t?.name?.let { Tr.t(it) } ?: Msg.android_sub_tool), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp))
+                    Text(streamed(t?.summary ?: ""), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                if (res.isNotEmpty()) Text(if (cut) "$res\n…" else res, color = if (st == "failed") dcs.error else dfaint, fontFamily = BpMono, fontSize = 11.sp, modifier = Modifier.padding(start = 18.dp))
+                if (res.isNotEmpty()) Text(streamed(if (cut) "$res\n…" else res), color = if (st == "failed") dcs.error else dfaint, fontFamily = BpMono, fontSize = 11.sp, modifier = Modifier.padding(start = 18.dp))
             }
         }
         else -> Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("sub.note")) {

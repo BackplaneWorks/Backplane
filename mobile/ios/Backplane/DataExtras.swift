@@ -12,8 +12,8 @@ struct DataThreadActions: View {
     @Binding var deleting: DThread?
     var body: some View {
         Group {
-            Button(Tr.t(thread.pinned ? "Unpin" : "Pin"), systemImage: thread.pinned ? "pin.slash" : "pin") { Task { await client.threadAct(thread.id, thread.pinned ? "unpin" : "pin") } }
-            Button(Tr.t(thread.settled ? "Unsettle" : "Settle"), systemImage: "checkmark.circle") { Task { await client.threadAct(thread.id, thread.settled ? "unsettle" : "settle") } }
+            Button(streamed(Tr.t(thread.pinned ? "Unpin" : "Pin")), systemImage: thread.pinned ? "pin.slash" : "pin") { Task { await client.threadAct(thread.id, thread.pinned ? "unpin" : "pin") } }
+            Button(streamed(Tr.t(thread.settled ? "Unsettle" : "Settle")), systemImage: "checkmark.circle") { Task { await client.threadAct(thread.id, thread.settled ? "unsettle" : "settle") } }
             // no Archive: it is Settle (the hub reads an archive as a settle)
             if !thread.parent.isEmpty { Button(Tr.t("Move to top level"), systemImage: "arrow.up.left") { Task { await client.threadAct(thread.id, "detach") } } }
             // Fork thread, as the desktop's thread tools: a new thread that starts from this one's conversation (feature `fork`); it opens
@@ -176,7 +176,7 @@ struct DataPickerSheet: View {
                                     if s.action == "provider" { ProviderMark(provider: c.value, size: 18) }
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(displayLabel).dui(17).foregroundStyle(c.ok ? BackplaneDesign.text : BackplaneDesign.faint)
-                                        if !modelId.isEmpty { Text(verbatim: modelId).dmono(12).foregroundStyle(BackplaneDesign.faint) }
+                                        if !modelId.isEmpty { Text(verbatim: streamed(modelId)).dmono(12).foregroundStyle(BackplaneDesign.faint) }
                                         if !c.ok, !c.why.isEmpty { Text(Tr.t(c.why)).dui(12).foregroundStyle(BackplaneDesign.faint) }
                                         if c.ok, !c.note.isEmpty { Text(Tr.t(c.note)).dui(12).foregroundStyle(BackplaneDesign.faint) }
                                         if !c.cost.isEmpty { Text(Tr.t(c.cost)).dui(12).foregroundStyle(BackplaneDesign.faint) }
@@ -442,7 +442,7 @@ struct DataBadgeSheet: View {
                     Section { Button(Tr.t("Pick again")) { Task { await client.projectAct(project.id, "pick") } }.accessibilityIdentifier("badge.again") }
                 } else { ProgressView() }
             }
-            .navigationTitle(project.title).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(streamed(project.title)).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(Tr.t("Done")) { dismiss() } } }
         }
         .task { list = await client.badgeList() }

@@ -236,7 +236,7 @@ struct OnboardingView: View {
                             .frame(width: 24, height: 3.5)
                     }
                 }
-                .accessibilityLabel(Tr.mobile_onboard_step(n: "\(prog.current)", total: "\(prog.total)"))
+                .accessibilityLabel(streamed(Tr.mobile_onboard_step(n: "\(prog.current)", total: "\(prog.total)")))
                 .accessibilityIdentifier("onboard.progress")
             }
         }
@@ -547,7 +547,7 @@ struct OnboardingView: View {
             }
 
             HStack(spacing: 16) {
-                Button(Tr.k(tokenShown ? "onboard.enterprise.token.hide" : "onboard.enterprise.token.toggle")) {
+                Button(streamed(Tr.k(tokenShown ? "onboard.enterprise.token.hide" : "onboard.enterprise.token.toggle"))) {
                     tokenShown.toggle()
                 }
                 .dui(13, weight: .medium)
@@ -570,7 +570,7 @@ struct OnboardingView: View {
                     Text(Tr.k("onboard.enterprise.server.label"))
                         .dui(12, weight: .medium)
                         .foregroundStyle(BackplaneDesign.dim)
-                    TextField(Tr.k("onboard.enterprise.server.label"), text: $serverURL, prompt: Text(verbatim: EnterpriseLogic.defaultServer))
+                    TextField(Tr.k("onboard.enterprise.server.label"), text: $serverURL, prompt: Text(verbatim: streamed(EnterpriseLogic.defaultServer)))
                         .dmono(13)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

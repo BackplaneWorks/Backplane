@@ -459,9 +459,9 @@ private fun ChoiceCard(
             ) {
                 Icon(icon, contentDescription = null, tint = dcs.primary, modifier = Modifier.size(18.dp))
             }
-            Text(title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(streamed(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        Text(desc, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 14.sp, lineHeight = 20.sp)
+        Text(streamed(desc), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 14.sp, lineHeight = 20.sp)
         Spacer(Modifier.weight(1f, fill = false))
         DBtn(cta, false, true, Modifier.fillMaxWidth().height(42.dp).testTag("$tag.cta"), onClick = onClick)
     }
@@ -673,10 +673,10 @@ private fun UnifiedErrorBanner(title: String, detail: String) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = dcs.error, modifier = Modifier.size(16.dp))
-            Text(title, color = dcs.error, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(streamed(title), color = dcs.error, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
         if (detail.isNotEmpty()) {
-            Text(detail, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp)
+            Text(streamed(detail), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp)
         }
     }
 }
@@ -706,7 +706,7 @@ private fun LocalSetupStep(
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            if (repair) Msg.android_pair_repair else Msg.mobile_onboard_local_title,
+            streamed(if (repair) Msg.android_pair_repair else Msg.mobile_onboard_local_title),
             color = dcs.onSurface,
             fontFamily = BpUi,
             fontSize = 24.sp,
@@ -714,7 +714,7 @@ private fun LocalSetupStep(
             modifier = Modifier.testTag("onboard.local.title"),
         )
         Text(
-            if (repair) Msg.android_pair_revoked else Msg.mobile_onboard_local_subhead,
+            streamed(if (repair) Msg.android_pair_revoked else Msg.mobile_onboard_local_subhead),
             color = dcs.onSurfaceVariant,
             fontFamily = BpUi,
             fontSize = 14.sp,
@@ -765,7 +765,7 @@ private fun LocalSetupStep(
             }
         }
         if (DataClient.pairingError.isNotEmpty()) {
-            Text(Tr.t(DataClient.pairingError), color = dcs.error, fontFamily = BpUi, fontSize = 13.sp)
+            Text(streamed(Tr.t(DataClient.pairingError)), color = dcs.error, fontFamily = BpUi, fontSize = 13.sp)
         }
         if (text.isNotBlank()) {
             DBtn(Msg.native_pair_connect, true, !DataClient.pairingBusy, Modifier.fillMaxWidth().testTag("pair.go"), onClick = pairGo)
@@ -848,11 +848,11 @@ private fun ReadyStep(
         ) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = dok, modifier = Modifier.padding(top = 2.dp).size(18.dp))
-                Text(summaryText, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
+                Text(streamed(summaryText), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
             }
             if (emailDisplay.isNotEmpty()) {
                 Text(
-                    OnboardingLogic.middleTruncate(emailDisplay, 42),
+                    streamed(OnboardingLogic.middleTruncate(emailDisplay, 42)),
                     color = dcs.onSurfaceVariant,
                     fontFamily = BpMono,
                     fontSize = 12.sp,
@@ -863,7 +863,7 @@ private fun ReadyStep(
             }
             if (pricingText != null) {
                 Text(
-                    pricingText,
+                    streamed(pricingText),
                     color = dcs.onSurfaceVariant,
                     fontFamily = BpUi,
                     fontSize = 13.sp,
@@ -941,7 +941,7 @@ private fun ReadyStep(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(dok))
-                Text(state.localHubName, color = dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(streamed(state.localHubName), color = dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 DMono(Msg.mobile_enterprise_hub_online, dok, 11)
             }
         }
@@ -977,7 +977,7 @@ private fun ReadyCloudHubRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(hub.label.ifEmpty { Msg.mobile_enterprise_cloud }, color = dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(streamed(hub.label.ifEmpty { Msg.mobile_enterprise_cloud }), color = dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(if (online) dok else dfaint))
                 DMono(statusText, if (online) dok else dcs.onSurfaceVariant, 11)

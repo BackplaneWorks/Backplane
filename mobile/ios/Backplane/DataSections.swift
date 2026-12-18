@@ -183,7 +183,7 @@ struct DataSectionHead: View {
                 }.frame(minHeight: s.fold ? 40 : 32).contentShape(Rectangle())
             }.buttonStyle(.plain)
             if let act = s.headAction, !act.label.isEmpty, let onHeadAct {
-                Button(Tr.t(act.label)) { onHeadAct(act) }
+                Button(streamed(Tr.t(act.label))) { onHeadAct(act) }
                     .dui(12, weight: .medium).foregroundStyle(BackplaneDesign.accent)
                     .padding(.horizontal, 4).frame(minHeight: 32)
                     .contentShape(Rectangle())
@@ -206,7 +206,7 @@ struct DataPromptHead: View {
         HStack(spacing: 6) {
             Image(systemName: dGlyphSymbol("circle-alert")).font(.system(size: 11, weight: .medium)).foregroundStyle(dGlyphColor(dHeadTone("needs"))).frame(width: 16).accessibilityHidden(true)
             Text(Tr.t("Needs you").uppercased()).dmono(11, bold: true).foregroundStyle(BackplaneDesign.bad).lineLimit(1)
-            Text(verbatim: "\(count)").dmono(11).foregroundStyle(BackplaneDesign.faint)
+            Text(verbatim: streamed("\(count)")).dmono(11).foregroundStyle(BackplaneDesign.faint)
             Spacer(minLength: 4)
         }.frame(minHeight: 32).padding(.leading, 14).padding(.trailing, 12).padding(.top, 10).dChromeCap()
             .accessibilityElement(children: .combine).accessibilityIdentifier("data.section.needs")
@@ -231,7 +231,7 @@ struct DataSecondPromptCard: View {
                 }.accessibilityElement(children: .combine).accessibilityIdentifier("data.prompt.second.text")
                 HStack(spacing: 6) {
                     ForEach(card.buttons) { b in
-                        Button(b.label) { press(b.id) }.buttonStyle(DButton(primary: b.primary, compact: true)).disabled(busy)
+                        Button(streamed(b.label)) { press(b.id) }.buttonStyle(DButton(primary: b.primary, compact: true)).disabled(busy)
                             .accessibilityIdentifier(b.primary ? "data.prompt.second.allow" : "data.prompt.second.skip")
                     }
                     Spacer(minLength: 0)
@@ -276,7 +276,7 @@ struct DataMemoryConflictCard: View {
                             Text(version.preview).dui(14).foregroundStyle(BackplaneDesign.dim)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        Button(label) { keep(choice.rn) }.buttonStyle(DButton(compact: true)).disabled(busy)
+                        Button(streamed(label)) { keep(choice.rn) }.buttonStyle(DButton(compact: true)).disabled(busy)
                             .accessibilityIdentifier("data.memory.conflict.keep.\(index)")
                     }
                 }
@@ -314,7 +314,7 @@ struct DataNoteSection: View {
             }
             Spacer(minLength: 6)
             if let act = s.headAction, !act.label.isEmpty, let onHeadAct {
-                Button(Tr.t(act.label)) { onHeadAct(act) }
+                Button(streamed(Tr.t(act.label))) { onHeadAct(act) }
                     .dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.accent)
                     .padding(.horizontal, 4).frame(minHeight: 36)
                     .contentShape(Rectangle())
@@ -437,7 +437,7 @@ struct DataSectionThread: View {
                         if r.kind == "wait" && !r.actions.isEmpty, let onAct {
                             HStack(spacing: 10) {
                                 ForEach(Array(r.actions.enumerated()), id: \.element.id) { idx, a in
-                                    Button(Tr.t(a.label)) { onAct(a.action, a.value) }
+                                    Button(streamed(Tr.t(a.label))) { onAct(a.action, a.value) }
                                         .dui(12, weight: idx == 0 || a.label == "Resume" ? .semibold : .regular)
                                         .foregroundStyle(idx == 0 || a.label == "Resume" ? BackplaneDesign.accent : BackplaneDesign.dim)
                                         .buttonStyle(.plain).fixedSize()
@@ -541,7 +541,7 @@ struct DataSwarmNeedRow: View {
                 .padding(.leading, 14).padding(.trailing, 12).padding(.top, -2).accessibilityIdentifier("data.section.need." + r.id)
             HStack(spacing: 6) {
                 ForEach(Swarm.buttons(need, rowRoom: room)) { a in
-                    Button(Tr.t(a.label)) { press(a) }.buttonStyle(DButton(primary: false, compact: true)).disabled(busy)
+                    Button(streamed(Tr.t(a.label))) { press(a) }.buttonStyle(DButton(primary: false, compact: true)).disabled(busy)
                         .accessibilityIdentifier("data.section.need." + a.act + "." + r.id)
                 }
                 Spacer(minLength: 0)
@@ -578,11 +578,11 @@ extension View {
             if !r.hide.isEmpty { Button(Tr.t("Hide"), systemImage: "eye.slash") { Task { await client.sidebarAct("thread-hide", r.hide) } } }
             if !r.isProject && r.swarmRoom == nil { ForEach(DMenuItem.thread(r.menu)) { m in
                 // a chat in no project: Move to project… lists the hub's projects (`sub`, each a `row-move-project`); every other item is a thread.act
-                if m.isMove { Menu { ForEach(m.sub.indices, id: \.self) { i in Button(m.sub[i].label) { Task { await client.sidebarAct(m.sub[i].action.isEmpty ? DMenuItem.moveProject : m.sub[i].action, m.sub[i].value); await after() } }.accessibilityIdentifier("data.section." + m.id + "." + r.id + ".\(i)") } } label: { Label(Tr.t(m.label), systemImage: m.id == "move_machine" ? "desktopcomputer" : "folder") }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
-                else { Button(Tr.t(m.label)) { Task { await client.sectionThreadAct(r.id, m.id); await after() } }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
+                if m.isMove { Menu { ForEach(m.sub.indices, id: \.self) { i in Button(streamed(m.sub[i].label)) { Task { await client.sidebarAct(m.sub[i].action.isEmpty ? DMenuItem.moveProject : m.sub[i].action, m.sub[i].value); await after() } }.accessibilityIdentifier("data.section." + m.id + "." + r.id + ".\(i)") } } label: { Label(streamed(Tr.t(m.label)), systemImage: m.id == "move_machine" ? "desktopcomputer" : "folder") }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
+                else { Button(streamed(Tr.t(m.label))) { Task { await client.sectionThreadAct(r.id, m.id); await after() } }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
             } }
             // what a swipe does, for a finger that would rather press: the spans it can be snoozed for, or Wake
-            if !r.snooze.isEmpty { Menu { ForEach(r.snooze) { o in Button(Tr.t(o.label)) { Task { await client.snoozeRow(o.value); await after() } } } } label: { Label(Tr.t("Snooze"), systemImage: "clock") } }
+            if !r.snooze.isEmpty { Menu { ForEach(r.snooze) { o in Button(streamed(Tr.t(o.label))) { Task { await client.snoozeRow(o.value); await after() } } } } label: { Label(Tr.t("Snooze"), systemImage: "clock") } }
             if !r.wake.isEmpty { Button(Tr.t("Wake"), systemImage: "bell") { Task { await client.snoozeRow(r.wake); await after() } } }
         }
     }
@@ -591,7 +591,7 @@ extension View {
     func rowSwipes(_ r: DSecRow, _ client: DataClient, after: @escaping () async -> Void = {}) -> some View {
         swipeActions(edge: .trailing, allowsFullSwipe: true) {
             ForEach(r.snooze) { o in
-                Button { Task { await client.snoozeRow(o.value); await after() } } label: { Label(Tr.t(o.label), systemImage: "clock") }
+                Button { Task { await client.snoozeRow(o.value); await after() } } label: { Label(streamed(Tr.t(o.label)), systemImage: "clock") }
                     .tint(o.id == r.snooze.first?.id ? BackplaneDesign.accent : BackplaneDesign.dim).accessibilityIdentifier("data.section.snooze." + r.id)
             }
             if !r.wake.isEmpty { Button { Task { await client.snoozeRow(r.wake); await after() } } label: { Label(Tr.t("Wake"), systemImage: "bell") }.tint(BackplaneDesign.accent).accessibilityIdentifier("data.section.wake." + r.id) }
@@ -610,7 +610,7 @@ struct DataSectionProject: View {
             // the fold: a tap on the chevron folds its threads away or back (the hub keeps it); a tap elsewhere opens the page
             if r.canFold {
                 Button(action: toggleFold) { Image(systemName: r.folded ? "chevron.right" : "chevron.down").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint).frame(width: 30, height: 44).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).accessibilityLabel(Tr.t(r.folded ? "Show" : "Hide")).accessibilityIdentifier("data.section.fold." + r.key).padding(.trailing, -8)
+                    .buttonStyle(.plain).accessibilityLabel(streamed(Tr.t(r.folded ? "Show" : "Hide"))).accessibilityIdentifier("data.section.fold." + r.key).padding(.trailing, -8)
             } else { Color.clear.frame(width: 6, height: 44) }
             if r.icon == "backplane" { BrandMark(size: tall ? 16 : 14) } else { Image(systemName: dataBadgeSymbol(r.icon)).font(.system(size: tall ? 16 : 14)).foregroundStyle(Color(css: r.css) ?? BackplaneDesign.ok).frame(width: 20) }
             Text(r.title).dui(15, weight: tall ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
@@ -666,7 +666,7 @@ struct DataProjectPageView: View {
             if let p = project {
                 let railStrip = projectRail.strip(hasRail: hasProjectRail, gerbersSupported: hasGerbers, hasBoards: !(card?.boards.isEmpty ?? true))
                 VStack(alignment: .leading, spacing: 8) {
-                    if !p.root.isEmpty { Text(verbatim: p.root).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2).textSelection(.enabled).dChromeCap().accessibilityIdentifier("data.project.page.path") }
+                    if !p.root.isEmpty { Text(verbatim: streamed(p.root)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2).textSelection(.enabled).dChromeCap().accessibilityIdentifier("data.project.page.path") }
                     // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
                     if p.gone { Text(Tr.k("android.project.gone")).dui(13).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("data.project.page.gone") }
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -718,7 +718,7 @@ struct DataProjectPageView: View {
                             Button { path.append(DViewerRoute(id: "project-home-" + p.id, file: b)) } label: {
                                 HStack(spacing: 8) {
                                     Image(systemName: "cpu").font(.system(size: 13)).foregroundStyle(BackplaneDesign.dim)
-                                    Text(verbatim: b).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
+                                    Text(verbatim: streamed(b)).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                                     Spacer(minLength: 0)
                                     Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint)
                                 }.frame(minHeight: 36).contentShape(Rectangle())
@@ -761,7 +761,7 @@ struct DataProjectPageView: View {
         .toolbar {
             if let b = buy {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { buyAsk = b } label: { Image(systemName: "cart").foregroundStyle(BackplaneDesign.dim) }.disabled(buying).accessibilityLabel(Tr.t(b.label)).accessibilityIdentifier("data.project.page.buy")
+                    Button { buyAsk = b } label: { Image(systemName: "cart").foregroundStyle(BackplaneDesign.dim) }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.project.page.buy")
                 }.dflat()
             }
             if let p = project {
@@ -810,13 +810,13 @@ struct DataProjectNote: View {
             Button { open.toggle() } label: {
                 HStack(spacing: 6) {
                     Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 12, alignment: .leading)
-                    Text(verbatim: title).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                    Text(verbatim: streamed(title)).dmono(11).foregroundStyle(BackplaneDesign.dim)
                     Spacer()
                 }.frame(minHeight: 40).contentShape(Rectangle())
             }.buttonStyle(.plain).dChromeCap().accessibilityIdentifier("data.project.page.\(tag)")
             if open {
                 if let t = text {
-                    if t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text(verbatim: empty).dui(13).foregroundStyle(BackplaneDesign.faint) }
+                    if t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text(verbatim: streamed(empty)).dui(13).foregroundStyle(BackplaneDesign.faint) }
                     else { DataMarkdown(text: t, thread: project.isEmpty ? "" : "project-home-\(project)", project: project).accessibilityIdentifier("data.project.page.\(tag).text") }
                 } else { Text(Tr.t("Loading…")).dui(13).foregroundStyle(BackplaneDesign.faint) }
             }

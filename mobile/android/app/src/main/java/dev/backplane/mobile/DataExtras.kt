@@ -75,7 +75,7 @@ internal fun <T> ActionSheet(title: String, items: List<T>, labelOf: (T) -> Stri
             items.forEach { item ->
                 val label = labelOf(item)
                 Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { close(); pick(item) }.padding(horizontal = 14.dp, vertical = 12.dp).testTag("sheet.$label"), contentAlignment = Alignment.CenterStart) {
-                    Text(display(item), color = if (label.startsWith("Delete") || label.startsWith("Remove")) dcs.error else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
+                    Text(streamed(display(item)), color = if (label.startsWith("Delete") || label.startsWith("Remove")) dcs.error else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
                 }
                 DLine()
             }
@@ -209,7 +209,7 @@ fun SearchResults(q: String, open: (String) -> Unit) {
         if (r.messages.isNotEmpty()) item("sm") { DMono(Msg.android_search_messages, dfaint, 11, Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, bottom = 4.dp).testTag("search.messages")) }
         items(r.messages, key = { "sm:${it.thread}:${it.msg}" }) { m ->
             Column(Modifier.fillMaxWidth().clickable { DataClient.pendingMsg = m.msg; open(m.thread) }.padding(horizontal = 12.dp, vertical = 10.dp).testTag("search.msg")) {
-                Text(marked(m.text, q, dcs.primary), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, lineHeight = 19.sp, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(streamed(marked(m.text, q, dcs.primary)), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, lineHeight = 19.sp, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 DMono(Tr.t(DataFind.who(m.role)) + " · " + m.title + (if (m.project.isNotEmpty()) " · " + m.project else "") + " · " + dAgo(m.at), dfaint, 11)
             }
             DLine()
@@ -267,7 +267,7 @@ fun PickerSheet(thread: String?, choice: DNewThreadChoice, choose: (DNewThreadCh
             DText(Msg.android_done, dcs.primary, 14, Modifier.clip(dShape).clickable(onClick = close).padding(8.dp).testTag("picker.done"), bold = true, lines = 1)
         }
         DLine()
-        if (err.isNotEmpty()) Text(Tr.t(err), Modifier.padding(horizontal = 14.dp, vertical = 8.dp).testTag("picker.error"), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
+        if (err.isNotEmpty()) Text(streamed(Tr.t(err)), Modifier.padding(horizontal = 14.dp, vertical = 8.dp).testTag("picker.error"), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp).testTag("models")) {
             fun press(s: DPickerSection, c: DChoice) {
                 scope.launch {
@@ -285,7 +285,7 @@ fun PickerSheet(thread: String?, choice: DNewThreadChoice, choose: (DNewThreadCh
                         DMono(if (c.on) "✓" else "", dcs.primary, 13, Modifier.width(24.dp))
                         if (s.action == "provider") { ProviderMark(c.value, 16.dp); Spacer(Modifier.width(8.dp)) }
                         Column {
-                            Text(displayLabel, color = if (c.ok) dcs.onSurface else dfaint, fontFamily = BpMono, fontSize = 13.sp)
+                            Text(streamed(displayLabel), color = if (c.ok) dcs.onSurface else dfaint, fontFamily = BpMono, fontSize = 13.sp)
                             if (!c.ok && c.why.isNotEmpty()) DMono(Tr.t(c.why), dfaint, 11)
                             if (c.ok && c.note.isNotEmpty()) DMono(Tr.t(c.note), dfaint, 11)
                             if (c.cost.isNotEmpty()) DMono(Tr.t(c.cost), dfaint, 11)
@@ -397,7 +397,7 @@ fun SidebarRow(sigil: String, name: String, detail: String, onLong: (() -> Unit)
     Column((if (onLong != null) Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong) else Modifier.fillMaxWidth().clickable(onClick = onClick)).testTag("side.$sigil$name")) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             // a bot's cat (feature cats) in place of its sigil
-            if (lead != null) lead() else DMono(sigil, dcs.primary, 13, bold = true); Spacer(Modifier.width(10.dp)); Text(name, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium); DMono(detail, dfaint)
+            if (lead != null) lead() else DMono(sigil, dcs.primary, 13, bold = true); Spacer(Modifier.width(10.dp)); Text(streamed(name), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium); DMono(detail, dfaint)
         }
     }
 }
@@ -523,7 +523,7 @@ fun FindInThread(tid: String, close: () -> Unit, go: (String) -> Unit) {
                     items(h, key = { it.msg + it.at }) { x ->
                         Column(Modifier.fillMaxWidth().clickable { close(); go(x.msg) }.padding(horizontal = 14.dp, vertical = 10.dp).testTag("find.hit")) {
                             DMono((if (x.role == "user") Msg.android_you else Msg.android_agent) + " · " + dAgo(x.at), dfaint, 11)
-                            Text(x.text, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, maxLines = 3)
+                            Text(streamed(x.text), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, maxLines = 3)
                         }
                         DLine()
                     }
@@ -561,7 +561,7 @@ fun QueueStrip(tid: String, rows: List<QRow>, recipient: String?, edit: (String)
             }
             r.delivery?.line(recipient)?.let { line ->
                 Text(
-                    line,
+                    streamed(line),
                     color = if (r.delivery.failed) dcs.error else dcs.onSurfaceVariant,
                     fontFamily = BpUi,
                     fontSize = 13.sp,

@@ -135,7 +135,7 @@ struct DataUberSection: View {
                     Button { send(["color": p.color]) } label: {
                         Rectangle().fill(Color(css: p.color) ?? BackplaneDesign.raised).frame(width: 28, height: 28)
                             .padding(3).overlay(Rectangle().strokeBorder(on ? BackplaneDesign.accent : Color.clear, lineWidth: 2))
-                    }.buttonStyle(.plain).accessibilityLabel(p.name).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("settings.uber.color." + p.name)
+                    }.buttonStyle(.plain).accessibilityLabel(streamed(p.name)).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("settings.uber.color." + p.name)
                 }
             }
         }

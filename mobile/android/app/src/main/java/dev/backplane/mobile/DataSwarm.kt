@@ -171,7 +171,7 @@ private fun swarmAct(a: String) = when (a) { "pause" -> Msg.android_swarm_pause;
 fun SwarmRow(s: DSwarm, open: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(40.dp).clickable(onClick = open).padding(start = 34.dp, end = 12.dp).testTag("swarm.row.${s.id}"), verticalAlignment = Alignment.CenterVertically) {
         DDot(stateDot(s.state), 7); Spacer(Modifier.width(10.dp))
-        Text(s.name, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1)
+        Text(streamed(s.name), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1)
         DMono(swarmState(s.state) + " · " + Msg.android_swarm_members(s.members), dfaint, 11)
     }
 }
@@ -243,7 +243,7 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
         }
         // the goal and the state, with what the person can do to it
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp)) {
-            if (b.room.goal.isNotEmpty()) Text(b.room.goal, color = dcs.onSurface, fontSize = 13.sp, modifier = Modifier.testTag("swarm.goal"))
+            if (b.room.goal.isNotEmpty()) Text(streamed(b.room.goal), color = dcs.onSurface, fontSize = 13.sp, modifier = Modifier.testTag("swarm.goal"))
             Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 DDot(stateDot(b.room.state), 7); Spacer(Modifier.width(8.dp))
                 DMono(swarmState(b.room.state) + (if (b.room.state == "paused" && b.room.reason.isNotEmpty()) " · " + swarmReason(b.room.reason) else ""), dcs.onSurfaceVariant, 12, Modifier.weight(1f).testTag("swarm.state"))
@@ -344,7 +344,7 @@ private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, allowRelativePat
                     SwarmUi.labels(p).forEach { t -> Spacer(Modifier.width(6.dp)); DMono(swarmTag(t).uppercase(), dcs.onSurfaceVariant, 9, Modifier.border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape).padding(horizontal = 6.dp, vertical = 1.dp)) }
                     Spacer(Modifier.weight(1f)); DMono(dAgo(p.at), dfaint, 10)
                 }
-                if (p.guard) SelectionContainer { Text(p.text, color = dfaint, fontFamily = BpMono, fontSize = 12.sp) }
+                if (p.guard) SelectionContainer { Text(streamed(p.text), color = dfaint, fontFamily = BpMono, fontSize = 12.sp) }
                 else {
                     MdText(p.text, thread = p.thread.ifEmpty { null }, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = allowRelativePaths, project = project)
                     p.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(p.id, it, 240) }
@@ -384,7 +384,7 @@ private fun MemberPickRow(n: Int, pick: DSwarmPick, models: List<Pair<String, Li
                     models.forEach { (p, l) -> DropdownMenuItem({
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ProviderMark(p, 14.dp)
-                            Text(p, fontFamily = BpMono, color = if (l.isEmpty() || l.any { it.ok }) dcs.onSurface else dfaint)
+                            Text(streamed(p), fontFamily = BpMono, color = if (l.isEmpty() || l.any { it.ok }) dcs.onSurface else dfaint)
                         }
                     }, { prov = false; change(pick.copy(provider = p, model = "")) }, Modifier.testTag("swarm.pick.provider.$p")) }
                 }
@@ -393,7 +393,7 @@ private fun MemberPickRow(n: Int, pick: DSwarmPick, models: List<Pair<String, Li
                 ModelChip(choices.firstOrNull { it.value == pick.model }?.value ?: Msg.common_default, "swarm.new.model.$n", Modifier.fillMaxWidth()) { mod = true }
                 DropdownMenu(mod, { mod = false }) {
                     DropdownMenuItem({ Text(Msg.common_default, fontFamily = BpUi) }, { mod = false; change(pick.copy(model = "")) }, Modifier.testTag("swarm.pick.model.default"))
-                    choices.forEach { c -> DropdownMenuItem({ Column { Text(Tr.t(c.label), fontFamily = BpMono, color = if (c.ok) dcs.onSurface else dfaint); if (!c.ok && c.why.isNotEmpty()) DMono(Tr.t(c.why), dfaint, 10) } },
+                    choices.forEach { c -> DropdownMenuItem({ Column { Text(streamed(Tr.t(c.label)), fontFamily = BpMono, color = if (c.ok) dcs.onSurface else dfaint); if (!c.ok && c.why.isNotEmpty()) DMono(Tr.t(c.why), dfaint, 10) } },
                         { mod = false; change(pick.copy(model = c.value)) }, Modifier.testTag("swarm.pick.model.${c.value}"), enabled = c.ok) }
                 }
             }

@@ -303,7 +303,7 @@ struct DataMarkdown: View {
     @State private var viewer: DReplyOpen?
     @Environment(\.runInTerminal) private var runInTerminal
     var body: some View {
-        let layout = dMdLayout(text, images: images)
+        let layout = dMdLayout(streamed(text), images: images)
         let blocks = dMdBlocks(layout.text)
         let (entry, all) = (entry, images)
         let show: (String) -> Void = { viewer = DReplyOpen(entry: entry, all: all, start: ReplyImages.start($0, in: all)) }
