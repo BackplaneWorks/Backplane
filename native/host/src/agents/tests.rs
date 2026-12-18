@@ -4303,3 +4303,92 @@ async fn agents_world_rwlock_concurrent_readers_and_off_lock_ckpt_bench() {
 
     ag.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn agents_advance_checkpoint_off_lock_parity_and_single_flight_preload() {
+    let dir = crate::plat::tmp::dir("agents-ckpt-offlock-singleflight");
+    let cfg = Cfg {
+        home: dir.to_path_buf(),
+        version: "0.14.0".into(),
+        commit: "c".into(),
+        listen: "127.0.0.1:0".into(),
+        os: "linux".into(),
+        arch: "x64".into(),
+    };
+    let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    let ag = Agents::start_with(hub.clone(), Cli::standin(&dir)).await.unwrap();
+
+    // Seed initial events (>= 5,000 lines so `ckpt::due` triggers cleanly) and write the initial ckpt/agents.json.
+    let mut seed = vec![
+        json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/home/user/alpha","at":100}),
+        json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"First","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":101}),
+        json!({"$":"SettingSet","key":"agent.lang","value":"en-US","at":102}),
+    ];
+    for i in 0..5_000u64 {
+        seed.push(json!({"$":"SettingSet","key":format!("usage.t1"),"value":format!("{i}/200000"),"at":103 + i}));
+    }
+    hub.commit_many(&seed).await.unwrap();
+    {
+        let w = ag.world().await;
+        crate::ckpt::saved("agents", 0);
+        w.save(&hub.store);
+    }
+    assert!(crate::ckpt::dir(hub.store.path()).join("agents.json").is_file());
+
+    // 1. Single-flight preload_tail deduplication under 16 concurrent ag.world().await callers.
+    ag.preload_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+    hub.commit_many(&[
+        json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"Second","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":20000}),
+        json!({"$":"BotSet","id":"b1","name":"Sam","thread":"t2","look":0,"persona":"","at":20001}),
+        json!({"$":"TaskDelegated","task":"k1","parent":"t1","child":"t2","depth":1,"provider":"claude","model":"","at":20002}),
+        json!({"$":"AskOpened","id":"a1","thread":"t1","kind":"approval","tool":"bash","detail":"ls","options":"","at":20003}),
+        json!({"$":"SettingSet","key":"agent.lang","value":"en-GB","at":20004}),
+    ]).await.unwrap();
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(16));
+    let mut futs = Vec::new();
+    for _ in 0..16 {
+        let ag_c = ag.clone();
+        let b_c = barrier.clone();
+        futs.push(tokio::spawn(async move {
+            b_c.wait().await;
+            let w = ag_c.world().await;
+            assert_eq!(w.setting("agent.lang"), "en-GB");
+            assert!(w.threads.contains_key("t2"));
+            assert!(w.asks.contains_key("a1"));
+        }));
+    }
+    for f in futs { f.await.unwrap(); }
+    assert_eq!(
+        ag.preload_calls.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "16 concurrent ag.world().await callers must execute preload_tail at most once (single-flight)"
+    );
+
+    // 2. Off-lock checkpoint advance: advance ckpt/agents.json while holding `ag.world.write().await`
+    // exclusively, proving ZERO `agents.world` lock acquisition and 100% serialized parity.
+    let target = ag.world_seen.load(std::sync::atomic::Ordering::Acquire);
+    let home = hub.cfg.home.to_string_lossy().into_owned();
+    let expected_json = {
+        let exclusive = ag.world.write().await;
+        crate::ckpt::saved("agents", 0);
+        let store = hub.store.clone();
+        let home_c = home.clone();
+        let advanced = tokio::task::spawn_blocking(move || {
+            super::world::World::advance_checkpoint(&store, &home_c, target)
+        }).await.unwrap();
+        assert!(advanced, "off-lock advance_checkpoint must succeed without touching agents.world lock");
+        serde_json::to_value(&*exclusive).unwrap()
+    };
+
+    let reloaded = super::world::World::load(&hub.store).expect("reloaded agents.json");
+    assert_eq!(reloaded.seen(), target);
+    assert_eq!(
+        serde_json::to_value(&reloaded).unwrap(),
+        expected_json,
+        "off-lock disk-advanced agents.json must match live World 100%"
+    );
+
+    ag.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

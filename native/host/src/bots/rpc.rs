@@ -99,7 +99,7 @@ impl<G: std::ops::DerefMut<Target = World>> std::ops::DerefMut for WorldGuard<'_
     fn deref_mut(&mut self) -> &mut World { &mut self.guard }
 }
 
-pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, world: RwLock<World>, world_seen: std::sync::atomic::AtomicUsize, pub(super) inbox: Arc<dyn Inbox>, pub(crate) router: std::sync::OnceLock<Arc<dyn super::mail::file::Router>>, last_id: std::sync::Mutex<(u64, u64)>, pub(crate) owner_link: std::sync::OnceLock<Arc<dyn super::mail::owner::OwnerLink>>, pub(crate) owner_busy: std::sync::atomic::AtomicBool, pub(crate) done_timer_at: std::sync::atomic::AtomicU64, star: std::sync::OnceLock<Arc<StarPrompt>>, threads: std::sync::RwLock<std::collections::HashMap<String, String>>, pub(crate) mail_lists: std::sync::RwLock<std::collections::HashMap<String, Vec<&'static str>>>, pub(super) far: super::far::FarState, pub(super) swarm: super::swarm::Give,
+pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, world: RwLock<World>, world_seen: std::sync::atomic::AtomicUsize, preloading: std::sync::atomic::AtomicBool, preload_done: tokio::sync::Notify, #[cfg(test)] pub(crate) preload_calls: std::sync::atomic::AtomicUsize, pub(super) inbox: Arc<dyn Inbox>, pub(crate) router: std::sync::OnceLock<Arc<dyn super::mail::file::Router>>, last_id: std::sync::Mutex<(u64, u64)>, pub(crate) owner_link: std::sync::OnceLock<Arc<dyn super::mail::owner::OwnerLink>>, pub(crate) owner_busy: std::sync::atomic::AtomicBool, pub(crate) done_timer_at: std::sync::atomic::AtomicU64, star: std::sync::OnceLock<Arc<StarPrompt>>, threads: std::sync::RwLock<std::collections::HashMap<String, String>>, pub(crate) mail_lists: std::sync::RwLock<std::collections::HashMap<String, Vec<&'static str>>>, pub(super) far: super::far::FarState, pub(super) swarm: super::swarm::Give,
     /// the threads that run with infinite context (recall::on_threads), as last folded, and the memory tree's engine (Bots::start installs it)
     pub(crate) recall_on: std::sync::RwLock<std::collections::HashSet<String>>, pub(crate) recall: std::sync::OnceLock<Arc<super::recall::Recall>>,
     pub(crate) view_meta_cache: std::sync::Mutex<Option<super::api::ViewMetaCached>>,
@@ -231,7 +231,7 @@ impl Bots {
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened
         let init_seen = w.lines_seen();
-        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         super::projindex::register_hub(&hub, &b);
         { let g = b.world.read().await; b.refresh_threads(&g); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
@@ -323,36 +323,96 @@ impl Bots {
         let total = self.hub.store.len();
         let behind = total.saturating_sub(cur);
         if behind > 0 && behind <= 4096 {
+            #[cfg(test)]
+            self.preload_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.hub.store.range(cur, total).ok().map(|lines| (cur, lines))
         } else {
             None
         }
     }
     /// Read-only view of the world caught up with the log. Shared across concurrent readers and never blocked by writers' `commit_many` IO.
+    /// Single-flight `preloading` guard deduplicates `store.range` across concurrent catch-up callers.
     pub async fn world_read(&self) -> impl std::ops::Deref<Target = World> + Send + '_ {
-        #[cfg(test)]
-        self.world_acquires.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if self.hub.store.len() <= self.world_seen.load(std::sync::atomic::Ordering::Acquire) {
-            let g = prof_lock!("bots.world", self.world.read().await);
-            if self.hub.store.len() <= g.lines_seen() {
-                return g;
+        struct PreloadClaim<'a> {
+            flag: &'a std::sync::atomic::AtomicBool,
+            notify: &'a tokio::sync::Notify,
+        }
+        impl Drop for PreloadClaim<'_> {
+            fn drop(&mut self) {
+                self.flag.store(false, std::sync::atomic::Ordering::Release);
+                self.notify.notify_waiters();
             }
         }
-        let pre = self.preload_tail();
-        {
-            let mut g = prof_lock!("bots.world", self.world.write().await);
-            self.sync_world_locked(&mut g, pre).await;
+        #[cfg(test)]
+        self.world_acquires.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        loop {
+            if self.hub.store.len() <= self.world_seen.load(std::sync::atomic::Ordering::Acquire) {
+                let g = prof_lock!("bots.world", self.world.read().await);
+                if self.hub.store.len() <= g.lines_seen() {
+                    return g;
+                }
+            }
+            if self
+                .preloading
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::Acquire,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+            {
+                let _claim = PreloadClaim { flag: &self.preloading, notify: &self.preload_done };
+                let pre = self.preload_tail();
+                {
+                    let mut g = prof_lock!("bots.world", self.world.write().await);
+                    self.sync_world_locked(&mut g, pre).await;
+                }
+                drop(_claim);
+                return prof_lock!("bots.world", self.world.read().await);
+            }
+            let notified = self.preload_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.preloading.load(std::sync::atomic::Ordering::Acquire) {
+                notified.await;
+            }
         }
-        prof_lock!("bots.world", self.world.read().await)
     }
     /// The world caught up with the log; the guard holds both the writer transaction lock (`tx`) and exclusive access to `World`.
     pub async fn world(&self) -> impl std::ops::DerefMut<Target = World> + Send + '_ {
+        struct PreloadClaim<'a> {
+            flag: &'a std::sync::atomic::AtomicBool,
+            notify: &'a tokio::sync::Notify,
+        }
+        impl Drop for PreloadClaim<'_> {
+            fn drop(&mut self) {
+                self.flag.store(false, std::sync::atomic::Ordering::Release);
+                self.notify.notify_waiters();
+            }
+        }
         #[cfg(test)]
         self.world_acquires.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _tx = self.tx.lock().await;
-        let pre = self.preload_tail();
+        let mut pre = None;
+        let mut _claim = None;
+        if self.hub.store.len() > self.world_seen.load(std::sync::atomic::Ordering::Acquire)
+            && self
+                .preloading
+                .compare_exchange(
+                    false,
+                    true,
+                    std::sync::atomic::Ordering::Acquire,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+        {
+            _claim = Some(PreloadClaim { flag: &self.preloading, notify: &self.preload_done });
+            pre = self.preload_tail();
+        }
         let mut g = prof_lock!("bots.world", self.world.write().await);
         self.sync_world_locked(&mut g, pre).await;
+        drop(_claim);
         WorldGuard { guard: g, _tx }
     }
     /// B.Hub.id(prefix, now, seq): seq is the log's length; one request at a time makes it unique within a prefix

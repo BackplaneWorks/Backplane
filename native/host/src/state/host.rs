@@ -39,13 +39,18 @@ impl Ticker for Host {
 }
 
 fn state_path(store: &crate::store::Store) -> std::path::PathBuf { crate::ckpt::dir(store.path()).join("state.json") }
+/// The saved fold (ckpt/state.json) and the number of log lines it covers, without rebuilding `PebbleIndex`.
+fn load_state_raw(store: &crate::store::Store) -> Option<(crate::state::State, usize)> {
+    #[derive(serde::Deserialize)] struct Snap { v: u64, #[serde(default)] stamp: u64, lines: usize, fp: u64, st: crate::state::State }
+    let snap: Snap = serde_json::from_slice(&std::fs::read(state_path(store)).ok()?).ok()?;
+    if snap.v != crate::ckpt::VERSION || snap.stamp != crate::ckpt::stamps::STATE || snap.lines > store.len() || snap.fp != crate::ckpt::fingerprint(store, snap.lines) { return None }
+    Some((snap.st, snap.lines))
+}
 /// The saved fold (ckpt/state.json) and the number of log lines it covers, when it is of this log.
 fn load_state(store: &crate::store::Store) -> Option<(crate::state::State, usize)> {
-    #[derive(serde::Deserialize)] struct Snap { v: u64, #[serde(default)] stamp: u64, lines: usize, fp: u64, st: crate::state::State }
-    let mut snap: Snap = serde_json::from_slice(&std::fs::read(state_path(store)).ok()?).ok()?;
-    if snap.v != crate::ckpt::VERSION || snap.stamp != crate::ckpt::stamps::STATE || snap.lines > store.len() || snap.fp != crate::ckpt::fingerprint(store, snap.lines) { return None }
-    snap.st.rebuild_pebble_index();
-    Some((snap.st, snap.lines))
+    let (mut st, lines) = load_state_raw(store)?;
+    st.rebuild_pebble_index();
+    Some((st, lines))
 }
 fn save_state(store: &crate::store::Store, st: &crate::state::State, lines: usize) {
     #[derive(serde::Serialize)] struct Snap<'a> { v: u64, stamp: u64, lines: usize, fp: u64, st: &'a crate::state::State }
@@ -85,8 +90,9 @@ pub fn refresh_state(store: &crate::store::Store, slack: usize) -> bool {
     let len = store.len();
     let Some(lines) = state_checkpoint_lines(store) else { return false };
     if len < lines + slack { return false }
-    let Some((st, lines)) = load_state(store) else { return false };
+    let Some((mut st, lines)) = load_state_raw(store) else { return false };
     if len < lines + slack { return false }
+    st.rebuild_pebble_for_fold();
     let mut core = Core::from_state(st);
     fold_tail(store, &mut core, lines, len);
     save_state(store, &core.st, len);
@@ -394,6 +400,67 @@ mod tests {
         assert!(refresh_state(&store, 2), "past slack: folds tail and saves");
         assert_eq!(state_checkpoint_lines(&store), Some(3));
         assert!(!refresh_state(&store, 2), "now up to date");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test] fn refresh_state_lightweight_pebble_parity() {
+        let dir = crate::plat::tmp::dir("statehost-refresh-parity");
+        let events = dir.join("events.jsonl");
+        let base_lines = [
+            r#"{"$":"ProjectCreated","id":"p1","title":"Alpha Board","root":"/home/user/alpha","at":100}"#,
+            r#"{"$":"ThreadCreated","id":"t-user","project":"p1","title":"Check SPI bus","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":101}"#,
+            r#"{"$":"ThreadCreated","id":"t-bot","project":"","title":"Alex","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":102}"#,
+            r#"{"$":"BotSet","id":"b1","name":"Alex","thread":"t-bot","look":0,"persona":"Helper","at":103}"#,
+            r#"{"$":"RoomSet","id":"r1","name":"hw-review","members":["b1"],"at":104}"#,
+            r#"{"$":"AskOpened","id":"a1","thread":"t-user","kind":"approval","tool":"bash","detail":"ls","options":"","at":105}"#,
+            r#"{"$":"LockChanged","name":"pcb","lock":{"holder":{"id":"t-user","kind":"thread","thread":"t-user","note":"","since":105,"lease":200},"waiters":[],"ready":true},"at":105}"#,
+            r#"{"$":"SettingSet","key":"summary.t-user","value":"Checking SPI","at":106}"#,
+            r#"{"$":"SettingSet","key":"autosettle.output.t-user","value":"out1","at":107}"#,
+        ];
+        std::fs::write(&events, base_lines.join("\n") + "\n").unwrap();
+        let store = crate::store::Store::open(&events).unwrap();
+
+        // Fold initial prefix and write state.json checkpoint.
+        let mut init_core = Core::new();
+        fold_tail(&store, &mut init_core, 0, base_lines.len());
+        save_state(&store, &init_core.st, base_lines.len());
+
+        // Append tail lines exercising bot_threads_has (TaskDelegated from bot vs user),
+        // asks, locks, rooms, settings, autosettle, and liveness.
+        let tail_lines = [
+            r#"{"$":"ThreadCreated","id":"t-child-bot","project":"p1","title":"Bot child","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":200}"#,
+            r#"{"$":"TaskDelegated","task":"k-bot","parent":"t-bot","child":"t-child-bot","depth":1,"provider":"claude","model":"","at":201}"#,
+            r#"{"$":"ThreadCreated","id":"t-child-user","project":"p1","title":"User child","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":202}"#,
+            r#"{"$":"TaskDelegated","task":"k-user","parent":"t-user","child":"t-child-user","depth":1,"provider":"claude","model":"","at":203}"#,
+            r#"{"$":"TaskStateSet","task":"k-user","state":"done","summary":"ok","at":204}"#,
+            r#"{"$":"AskClosed","id":"a1","at":205}"#,
+            r#"{"$":"LockChanged","name":"pcb","lock":{"holder":null,"waiters":[],"ready":false},"at":206}"#,
+            r#"{"$":"SettingSet","key":"autosettle.read.t-user","value":"out1","at":207}"#,
+            r#"{"$":"SettingSet","key":"liveness.t-user","value":"{\"stalled\":true}","at":208}"#,
+            r#"{"$":"ThreadRenamed","id":"t-user","title":"SPI bus verified","at":209}"#,
+        ];
+        store.append_many(&tail_lines).unwrap();
+        let total = store.len();
+
+        // Advance checkpoint via lightweight refresh_state (load_state_raw + rebuild_pebble_for_fold).
+        assert!(refresh_state(&store, 1));
+        assert_eq!(state_checkpoint_lines(&store), Some(total));
+
+        let (refreshed_st, refreshed_lines) = load_state_raw(&store).unwrap();
+        assert_eq!(refreshed_lines, total);
+
+        // Reference: full fold from line 0.
+        let mut full_core = Core::new();
+        fold_tail(&store, &mut full_core, 0, total);
+
+        // Bot-delegated task must NOT seed thread.parent.<child>; user-delegated task MUST.
+        assert!(!refreshed_st.settings.contains_key("thread.parent.t-child-bot"));
+        assert_eq!(refreshed_st.settings.get("thread.parent.t-child-user").map(String::as_str), Some("t-user"));
+        assert_eq!(
+            serde_json::to_value(&refreshed_st).unwrap(),
+            serde_json::to_value(&full_core.st).unwrap(),
+            "lightweight refresh_state must produce 100% identical serialized State JSON to full fold"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

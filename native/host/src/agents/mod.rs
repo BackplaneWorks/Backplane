@@ -103,7 +103,7 @@ impl JobGuard { fn new(a: &Arc<Agents>) -> JobGuard { a.stats.jobs.fetch_add(1, 
 impl Drop for JobGuard { fn drop(&mut self) { self.0.stats.jobs.fetch_sub(1, Relaxed); } }
 pub fn handle() -> Option<Arc<Agents>> { HANDLE.get().cloned() }
 
-pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub guards: locks::Guards, stopped: std::sync::atomic::AtomicBool, carry_gone: std::sync::atomic::AtomicBool, carrying: std::sync::atomic::AtomicUsize, pub copy_point: StdMutex<(Vec<(String, String, bool)>, Vec<String>)>, pub works: StdMutex<HashMap<String, work::Ctl>>, pub work_lock: tokio::sync::Mutex<()>, pub tool_sets: StdMutex<Vec<Arc<dyn mcp::ToolSet>>>, pub stopped_by: StdMutex<HashMap<String, String>>, pub hub: Arc<Hub>, pub cli: Cli, pub host: host::HostInfo, world: RwLock<World>, world_seen: AtomicUsize, actors: StdMutex<HashMap<String, mpsc::Sender<Cmd>>>, pub stats: Stats, n: AtomicU64,
+pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub guards: locks::Guards, stopped: std::sync::atomic::AtomicBool, carry_gone: std::sync::atomic::AtomicBool, carrying: std::sync::atomic::AtomicUsize, pub copy_point: StdMutex<(Vec<(String, String, bool)>, Vec<String>)>, pub works: StdMutex<HashMap<String, work::Ctl>>, pub work_lock: tokio::sync::Mutex<()>, pub tool_sets: StdMutex<Vec<Arc<dyn mcp::ToolSet>>>, pub stopped_by: StdMutex<HashMap<String, String>>, pub hub: Arc<Hub>, pub cli: Cli, pub host: host::HostInfo, world: RwLock<World>, world_seen: AtomicUsize, preloading: std::sync::atomic::AtomicBool, preload_done: tokio::sync::Notify, #[cfg(test)] pub(crate) preload_calls: AtomicUsize, actors: StdMutex<HashMap<String, mpsc::Sender<Cmd>>>, pub stats: Stats, n: AtomicU64,
     pub driver_asks: StdMutex<HashMap<String, String>>, pub mcp: std::sync::OnceLock<Arc<mcp::Mcp>>, gens: StdMutex<HashMap<String, String>>, pub parked: StdMutex<HashMap<String, mcp::Parked>>, pub order_asks: StdMutex<HashMap<String, crate::settings::order::Asked>>, pub mailroom: std::sync::OnceLock<Arc<dyn mailroom::Mailroom>>, /** the memory tree (bots/recall): a thread with infinite context starts each turn fresh with its view */ pub recall: std::sync::OnceLock<Arc<dyn recall::Recall>>, /** the account manager (set by the accounts mod): a thread bound to a named account is launched through it */ pub accounts: std::sync::OnceLock<Arc<crate::settings::accounts_io::Accounts>>, cut: StdMutex<Vec<String>>, /** the selected KiCad's env for the turn being started (kicadsel.rs), set with its prompt */ pub kicad_env: StdMutex<Vec<(String, String)>>,
     /** locks.rs: background lock ticks done; with lock_tick_manual set (tests that drive locks_tick themselves) the timer loop only counts */ pub lock_ticks: AtomicU64, pub lock_tick_manual: std::sync::atomic::AtomicBool,
     /** snapguard.rs: each running turn's snapshot and review mode */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>>,
@@ -154,7 +154,7 @@ impl Agents {
         let mut init_world = crate::ckpt::take("agents", &hub.store, || World::load(&hub.store)).unwrap_or_default();
         init_world.home = hub.cfg.home.to_string_lossy().into_owned();
         let init_seen = init_world.seen();
-        let ag = Arc::new(Agents { lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(), hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(), carry_gone: Default::default(), carrying: Default::default(), hub: hub.clone(), cli, host, world: RwLock::new(init_world), world_seen: AtomicUsize::new(init_seen), actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
+        let ag = Arc::new(Agents { lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(), hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(), carry_gone: Default::default(), carrying: Default::default(), hub: hub.clone(), cli, host, world: RwLock::new(init_world), world_seen: AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), #[cfg(test)] preload_calls: AtomicUsize::new(0), actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
             mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
             idle_normal_ms: AtomicU64::new(env_secs_ms("BACKPLANE_IDLE_PROC_SECS", DEFAULT_IDLE_PROC_SECS)),
             idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)) });
@@ -167,7 +167,13 @@ impl Agents {
             let a = ag.clone();
             crate::ckpt::register(move |store| {
                 // Fast pre-check without acquiring `agents.world` when fewer than 5,000 lines have been folded since the last save.
-                if !crate::ckpt::due("agents", a.world_seen.load(Acquire)) { return; }
+                let target = a.world_seen.load(Acquire);
+                if !crate::ckpt::due("agents", target) { return; }
+                let home = a.hub.cfg.home.to_string_lossy();
+                if World::advance_checkpoint(store, &home, target) {
+                    return;
+                }
+                // Cold fallback: no valid `ckpt/agents.json` on disk yet; seed it once from memory.
                 let snap = {
                     let g = prof_lock!("agents.world", a.world.blocking_read());
                     if crate::ckpt::due("agents", g.seen()) { Some(g.clone()) } else { None }
@@ -227,6 +233,8 @@ impl Agents {
         let total = self.hub.store.len();
         let behind = total.saturating_sub(cur);
         if behind > 0 && behind <= 4096 {
+            #[cfg(test)]
+            self.preload_calls.fetch_add(1, Relaxed);
             self.hub.store.range(cur, total).ok().map(|lines| (cur, lines))
         } else {
             None
@@ -257,19 +265,42 @@ impl Agents {
         }
     }
     /// The world, caught up with the log. Shared across concurrent readers.
+    /// Single-flight `preloading` guard deduplicates `store.range` across concurrent catch-up callers.
     pub async fn world(&self) -> impl std::ops::Deref<Target = World> + Send + '_ {
-        if self.hub.store.len() <= self.world_seen.load(Acquire) {
-            let g = prof_lock!("agents.world", self.world.read().await);
-            if self.hub.store.len() <= g.seen() {
-                return g;
+        struct PreloadClaim<'a> {
+            flag: &'a std::sync::atomic::AtomicBool,
+            notify: &'a tokio::sync::Notify,
+        }
+        impl Drop for PreloadClaim<'_> {
+            fn drop(&mut self) {
+                self.flag.store(false, Release);
+                self.notify.notify_waiters();
             }
         }
-        let pre = self.preload_tail();
-        {
-            let mut g = prof_lock!("agents.world", self.world.write().await);
-            self.sync_world_locked(&mut g, pre).await;
+        loop {
+            if self.hub.store.len() <= self.world_seen.load(Acquire) {
+                let g = prof_lock!("agents.world", self.world.read().await);
+                if self.hub.store.len() <= g.seen() {
+                    return g;
+                }
+            }
+            if self.preloading.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
+                let _claim = PreloadClaim { flag: &self.preloading, notify: &self.preload_done };
+                let pre = self.preload_tail();
+                {
+                    let mut g = prof_lock!("agents.world", self.world.write().await);
+                    self.sync_world_locked(&mut g, pre).await;
+                }
+                drop(_claim);
+                return prof_lock!("agents.world", self.world.read().await);
+            }
+            let notified = self.preload_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.preloading.load(Acquire) {
+                notified.await;
+            }
         }
-        prof_lock!("agents.world", self.world.read().await)
     }
     /// The exact context Backplane prepares for this provider, shared by the launch paths and inspector.
     async fn prompt_context(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool) -> context::Prompt {
@@ -1643,14 +1674,15 @@ impl Actor {
         let rv_block = { let w = self.ag.world().await; let ops: Vec<_> = w.reviews.get(&th).map(|v| v.iter().filter_map(|(k, sm, at)| crate::files::kicad::review::of(crate::files::kicad::review::TONE, k, sm, *at)).collect()).unwrap_or_default(); crate::files::kicad::review::prompt(&crate::files::kicad::review::fold(&ops)) }; // Review.agent: the open comments follow every message
         // Keep the attachment trailer last even when mentions, review or terminals add notes.
         let (body, paths) = inputs::split_attachments(&text);
-        let text_ref = {
+        let mut model_lines: Vec<String> = refs.iter().map(|r| r.line()).collect();
+        if role == "user" && origin.is_none() { model_lines.extend(refs::machine_lines(&crate::session::composer::mention::machines(), &words)) }
+        // Room notes and bots.say also arrive as user messages. Resolution is never a delivery receipt.
+        let outgoing = person && role == "user" && origin.is_none();
+        let ref_block = {
             let w = self.ag.world().await;
-            let mut model_lines: Vec<String> = refs.iter().map(|r| r.line()).collect();
-            if role == "user" && origin.is_none() { model_lines.extend(refs::machine_lines(&crate::session::composer::mention::machines(), &words)) }
-            // Room notes and bots.say also arrive as user messages. Resolution is never a delivery receipt.
-            let outgoing = person && role == "user" && origin.is_none();
-            format!("{body}{}", refs::block(&w, &th, &words, &model_lines, outgoing))
+            refs::block(&w, &th, &words, &model_lines, outgoing)
         };
+        let text_ref = format!("{body}{ref_block}");
         let text_ref = if midturn { unanswered::wrap(&text_ref) } else { text_ref };
         let text_rv = if rv_block.is_empty() { text_ref } else { format!("{text_ref}\n\n{rv_block}") };
         let text_rv = if self.ag.in_review(&th).await { format!("{text_rv}\n\n{}", snapguard::REVIEW_NOTE) } else { text_rv }; // #1305: a review's agent is told it is read-only, and how the person lifts it
@@ -1662,7 +1694,8 @@ impl Actor {
         // paths prepend the stable recall view to this complete message below.
         let agent_text = match self.ag.mailroom() { Some(m) => { let b = m.turn_block(&th, &agent_text).await; if b.is_empty() { agent_text } else { format!("{b}\n\n{agent_text}") } } None => agent_text }; // Bots.turn: a bot's memory
         let agent_text = if handed.is_empty() { agent_text } else { format!("{handed}\n\n{agent_text}") };
-        let agent_text = { let w = self.ag.world().await; let rm: HashMap<String, String> = w.st.entries_with_prefix("rule.").into_iter().collect(); rules::rules_agent(&rules::rules_block(&rm, w.bot(&th), &t.project), &agent_text) }; // Rules.agent: the standing rules come first
+        let (rm, bot_for_rules) = { let w = self.ag.world().await; (w.st.entries_with_prefix("rule.").into_iter().collect::<HashMap<String, String>>(), w.bot(&th).to_string()) };
+        let agent_text = rules::rules_agent(&rules::rules_block(&rm, &bot_for_rules, &t.project), &agent_text); // Rules.agent: the standing rules come first
         if codex { let run = if ride.is_empty() { agent_text.clone() } else { format!("{}\n\n{}", codex::ride_input(&ride), agent_text) }; self.codex_run(&t, &cwd, &run).await; return Ok(()) }
         self.claude_send(&t, &cwd, &msg, &text, &agent_text, now).await;
         Ok(())

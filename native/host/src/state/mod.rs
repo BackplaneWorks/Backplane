@@ -750,6 +750,19 @@ impl State {
         self.usage_kids_global_rev = self.usage_kids_global_rev.wrapping_add(1);
         self.settings_usage_rev = self.settings_usage_rev.wrapping_add(1);
     }
+    /// Populate only the minimal `PebbleIndex` fields read by `State::fold` that can affect
+    /// serialized `State` fields (`bot_threads_has` -> `thread.parent.<child>` on `TaskDelegated`).
+    /// Used by off-lock checkpoint advance (`state::host::refresh_state`) where `pebble` is
+    /// `#[serde(skip)]` and dropped immediately after saving.
+    pub fn rebuild_pebble_for_fold(&mut self) {
+        self.pebble = pebble::PebbleIndex::new();
+        for (bid, th) in &self.bot_threads {
+            self.pebble.set_bot_thread(bid, th);
+        }
+        for (bid, b) in &self.bots_nav {
+            self.pebble.set_bot_thread(bid, &b.thread);
+        }
+    }
     #[inline]
     fn set_thread_bit(&mut self, id: &str, bit: u32, on: bool) {
         if let Some(t) = self.threads.get_mut(id) {

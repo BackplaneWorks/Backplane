@@ -3024,3 +3024,31 @@ async fn triage_and_mail_private_sync_benchmark() {
         forced_us / clean_us.max(0.1),
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bots_world_read_preload_tail_single_flight() {
+    let (hub, bots, _r) = start("bots-preload-singleflight", "").await;
+    let _ = bots.world_read().await;
+    bots.preload_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+    hub.commit_many(&[
+        json!({"$":"SettingSet","key":"agent.model","value":"single-flight-ok","at":1_800_000_001u64}),
+    ]).await.unwrap();
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(16));
+    let mut futs = Vec::new();
+    for _ in 0..16 {
+        let b_c = bots.clone();
+        let bar = barrier.clone();
+        futs.push(tokio::spawn(async move {
+            bar.wait().await;
+            let w = b_c.world_read().await;
+            assert_eq!(w.setting("agent.model", ""), "single-flight-ok");
+        }));
+    }
+    for f in futs { f.await.unwrap(); }
+    assert_eq!(
+        bots.preload_calls.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "16 concurrent bots.world_read().await callers must execute preload_tail exactly once (single-flight)"
+    );
+}
