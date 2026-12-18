@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 /// A socket's path has to fit `sockaddr_un` (108 bytes on Linux, 104 on macOS).
+#[cfg(unix)]
 const SOCK_MAX: usize = 100;
 
 #[cfg(unix)]

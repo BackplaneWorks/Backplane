@@ -6,6 +6,10 @@ use super::*;
 use crate::agents::sandbox::{self, live_tests, policy, probe, Caps, Mechanism};
 use serde_json::json;
 
+/// This test's own thread: what a thread's agent was started with is kept by thread id for the whole process (one hub in a real
+/// one), and the other tests here share the fixture's id.
+const TH: &str = "t1700009001-sbx";
+
 /// Run first by the stand-in on a real turn: what the sandbox let it do, one line each, in a file in its workspace.
 const PRELUDE: &str = r#"
 sbx_report() {
@@ -36,7 +40,7 @@ printf '%s\n' "$b"
 "#;
 
 /// `sandbox.thread`, as a client asks it (the handler is registered by the settings module in a whole hub; here it is called itself).
-async fn badge(hub: &Arc<Hub>, ag: &Arc<Agents>) -> Value { use crate::api::RpcHandler; sandbox::rpc::SandboxRpc { agents: ag.clone() }.call(hub, &caller(), &json!(7), "sandbox.thread", &json!({"thread":T1})).await.remove(0) }
+async fn badge(hub: &Arc<Hub>, ag: &Arc<Agents>) -> Value { use crate::api::RpcHandler; sandbox::rpc::SandboxRpc { agents: ag.clone() }.call(hub, &caller(), &json!(7), "sandbox.thread", &json!({"thread":TH})).await.remove(0) }
 async fn set(hub: &Arc<Hub>, key: &str, value: &str) { hub.commit_many(&[json!({"$":"SettingSet","key":key,"value":value,"at":1700000100})]).await.unwrap(); }
 fn report(work: &Path) -> String { std::fs::read_to_string(work.join("sbx-report.txt")).unwrap_or_default() }
 
@@ -49,7 +53,7 @@ fn report(work: &Path) -> String { std::fs::read_to_string(work.join("sbx-report
     probe::set(real.clone());
     let mut sd = dir("sbx-e2e-bin");
     script(&sd, "codex", &CODEX_STANDIN.replacen('\n', PRELUDE, 1)); script(&sd, "mcp-call.sh", MCP_CALL);
-    let (hub, ag, home, work) = start("sbx-e2e", |w| codex_log(w), |_| Cli::standin(&sd)).await;
+    let (hub, ag, home, work) = start("sbx-e2e", |w| codex_log(w).replace(T1, TH), |_| Cli::standin(&sd)).await;
     let work_dir = work.to_path_buf(); sd.keep(home); sd.keep(work);
 
     for (profile, net) in [("workspace", "on"), ("strict", "off")] {
@@ -58,7 +62,7 @@ fn report(work: &Path) -> String { std::fs::read_to_string(work.join("sbx-report
         let st = sandbox::status(&policy::resolve(&|k| if k == policy::PROFILE { profile.to_string() } else if k == policy::NET { net.to_string() } else { String::new() }, "", Path::new("/home/user")), &real);
         if st.state == sandbox::State::Blocked { eprintln!("{profile}/{net}: this machine cannot keep it ({:?}); the refusal is checked below", st.gaps); continue }
         let from = len(&hub).await;
-        assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":format!("hello {profile}")})).await["ok"], true);
+        assert_eq!(rpc(&hub, "turn.start", json!({"thread":TH,"text":format!("hello {profile}")})).await["ok"], true);
         let ev = until(&hub, from, 40, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
         let r = report(&work_dir);
         assert!(ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "assistant" && e["text"].as_str().is_some_and(|t| t.starts_with(&format!("re: hello {profile}")))), "[{profile}] the reply came back over the pipes\n{r}\n{ev:?}");
@@ -78,7 +82,7 @@ fn report(work: &Path) -> String { std::fs::read_to_string(work.join("sbx-report
     set(&hub, policy::PROFILE, "strict").await; set(&hub, policy::NET, "on").await;
     let spawned = ag.stats.procs_spawned.load(Relaxed); let _ = std::fs::remove_file(work_dir.join("sbx-report.txt"));
     let from = len(&hub).await;
-    rpc(&hub, "turn.start", json!({"thread":T1,"text":"never started"})).await;
+    rpc(&hub, "turn.start", json!({"thread":TH,"text":"never started"})).await;
     let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| e.to_string().contains("Strict sandbox cannot be enforced"))).await;
     assert!(ev.iter().any(|e| e.to_string().contains("Strict sandbox cannot be enforced")), "the thread is told why nothing started\n{ev:?}");
     tokio::time::sleep(Duration::from_millis(300)).await;

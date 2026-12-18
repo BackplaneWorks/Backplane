@@ -53,10 +53,17 @@ pub const FS_EXECUTE: u64 = 1 << 0; pub const FS_WRITE_FILE: u64 = 1 << 1; pub c
 pub const FS_REMOVE_DIR: u64 = 1 << 4; pub const FS_REMOVE_FILE: u64 = 1 << 5; pub const FS_MAKE_CHAR: u64 = 1 << 6; pub const FS_MAKE_DIR: u64 = 1 << 7;
 pub const FS_MAKE_REG: u64 = 1 << 8; pub const FS_MAKE_SOCK: u64 = 1 << 9; pub const FS_MAKE_FIFO: u64 = 1 << 10; pub const FS_MAKE_BLOCK: u64 = 1 << 11;
 pub const FS_MAKE_SYM: u64 = 1 << 12; pub const FS_REFER: u64 = 1 << 13; pub const FS_TRUNCATE: u64 = 1 << 14;
-pub const NET_BIND_TCP: u64 = 1 << 0; pub const NET_CONNECT_TCP: u64 = 1 << 1;
-pub const SCOPE_ABSTRACT_UNIX: u64 = 1 << 0; pub const SCOPE_SIGNAL: u64 = 1 << 1;
+/// Network and scope bits, and the rights a rule on a file may carry: read only where the rules are applied (Linux).
+#[cfg(target_os = "linux")]
+mod more {
+    pub const NET_BIND_TCP: u64 = 1 << 0; pub const NET_CONNECT_TCP: u64 = 1 << 1;
+    pub const SCOPE_ABSTRACT_UNIX: u64 = 1 << 0; pub const SCOPE_SIGNAL: u64 = 1 << 1;
+}
+#[cfg(target_os = "linux")]
+pub use more::*;
 const FS_READ: u64 = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR;
 /// The rights a rule on a file (not a folder) may carry: the kernel refuses any other with EINVAL.
+#[cfg(target_os = "linux")]
 const FS_FILE: u64 = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE;
 
 /// Every file right this kernel's Landlock knows (ABI 1: the first 13; 2 adds moving between folders; 3 truncating).
