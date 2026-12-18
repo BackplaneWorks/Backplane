@@ -2,8 +2,9 @@
 # The desktop client's sandbox screens, from a real hub with real sandboxes, on a temp home (never the store copy), loopback only, an
 # isolated Xvfb display (llvmpipe), its own scope. The agent is test/agents/standin-sandbox.sh, never a model: it really writes in its
 # workspace and really tries to write outside, so a refusal in the pictures is the system's own.
-#   BP_TMP=<scratch> scripts/desktop-sandbox-shot.sh CLIENT_BIN HUB_BIN OUT_DIR [enforced|blocked]   -> OUT_DIR/gpui-<mode>-<mark>.png, .log
+#   BP_TMP=<scratch> scripts/desktop-sandbox-shot.sh CLIENT_BIN HUB_BIN OUT_DIR [enforced|blocked|degraded|off]   -> OUT_DIR/gpui-<mode>-<mark>.png, .log
 #   enforced (default): Workspace on this machine's mechanism: the thread's shield, its sheet with the refusal, Allow, Settings.
+#   degraded: Workspace with no Bubblewrap (Landlock alone).   off: the profile Off.
 #   blocked: the hub is pointed at a bwrap that is not there (BACKPLANE_BWRAP), as on a machine without Bubblewrap, with Strict and the
 #            network off: Landlock alone cannot close UDP, so the agent is not started, and the thread, the shield and Settings say so.
 # XVFB=<Xvfb program> when none is installed (an unpacked xvfb package: XVFB=<dir>/usr/bin/Xvfb). THEME=dark|light.
@@ -23,7 +24,7 @@ import json,sys,time
 R,mode=sys.argv[1],sys.argv[2]; NOW=int(time.time())-30
 ev=[{"$":"ProjectCreated","id":"p1","title":"Amp board","root":R+"/proj","at":NOW},{"$":"ProjectCreated","id":"p2","title":"Sensor node","root":R+"/sensor-node","at":NOW},
     {"$":"ThreadCreated","id":"t1","project":"p1","title":"Bias check notes","env":"local","branch":"","worktree":"","provider":"codex","model":"","at":NOW},
-    {"$":"SettingSet","key":"sandbox.profile","value":"strict" if mode=="blocked" else "workspace","at":NOW}]
+    {"$":"SettingSet","key":"sandbox.profile","value":{"blocked":"strict","off":"off"}.get(mode,"workspace"),"at":NOW}]
 if mode=="blocked": ev.append({"$":"SettingSet","key":"sandbox.net","value":"off","at":NOW})
 open(R+"/home/events.jsonl","w").write("".join(json.dumps(e,separators=(",",":"))+"\n" for e in ev))
 say="Keep notes of the bias check in ~/Documents/notes."
@@ -42,7 +43,7 @@ R="'"$R"'"; ROOT="'"$ROOT"'"; HUB="'"$HUB"'"; CLIENT="'"$CLIENT"'"; OUT="'"$OUT"
 cleanup() { for f in client i3 xvfb hub; do [ -f "$R/$f.pid" ] && kill "$(cat "$R/$f.pid")" 2>/dev/null || true; done; sleep 1; cp "$R/hub.log" "$OUT/gpui-$MODE.hub.log" 2>/dev/null || true; rm -rf "$R"; }
 trap cleanup EXIT INT TERM
 export BACKPLANE_AGENTS=$R/bin BACKPLANE_NO_UPDATE=1 BACKPLANE_NAME=workbench HOME=$R/user XDG_CACHE_HOME=$R/user/.cache XDG_CONFIG_HOME=$R/user/.config XDG_DATA_HOME=$R/user/.local BACKPLANE_VAULT_KEYRING=file TMPDIR=$R/tmp
-[ "$MODE" != blocked ] || export BACKPLANE_BWRAP=$R/no-bwrap-here
+case "$MODE" in blocked|degraded) export BACKPLANE_BWRAP=$R/no-bwrap-here;; esac
 cd "$R/proj"
 "$HUB" --home "$R/home" --port $PORT --host 127.0.0.1 --no-tailscale --foreground > "$R/hub.log" 2>&1 &
 echo $! > "$R/hub.pid"; sleep 5

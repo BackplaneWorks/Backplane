@@ -1,11 +1,12 @@
 // Headless screenshots of the web client's sandbox screens, from a real hub with real sandboxes: Settings, Agents, Sandbox; a thread
 // with its shield; the shield's popover with a refusal the kernel made and the press that allows the folder; and the failure states.
-//   BP_TMP=<scratch> bun scripts/sandbox-shots.mjs <hub test executable> <backplane-hub> <output directory> [enforced|blocked]
+//   BP_TMP=<scratch> bun scripts/sandbox-shots.mjs <hub test executable> <backplane-hub> <output directory> [enforced|blocked|degraded|off]
 // The hub is test/web's disposable one (net::listener::webingress::isolated_browser_hub, behind the rig's TLS proxy; build its executable with
 // `scripts/cargo-q test --bin backplane-hub --no-run` in native/host). <backplane-hub> is the real hub program: the sandbox's launcher
 // (`--sandbox-exec`, set as BACKPLANE_SANDBOX_HELPER). The agent is test/agents/standin-sandbox.sh, never a model: it really writes in
 // its workspace and really tries to write outside, so the refusal in the pictures is the system's own.
 //   enforced (default): Workspace on this machine's mechanism; a refused write, Allow, the write then succeeding; Settings; a refused folder.
+//   degraded: Workspace with no Bubblewrap: Landlock alone keeps the files, and the shield says what is missing.   off: the profile Off.
 //   blocked: the hub is pointed at a bwrap that is not there (BACKPLANE_BWRAP), as on a machine without Bubblewrap, with Strict and the
 //            network off. Landlock alone cannot close UDP, so Strict refuses to start: the thread, the shield and Settings say so.
 import assert from 'node:assert/strict';
@@ -18,8 +19,8 @@ import { withBrowser, withTestTls } from '../test/web/rig.mjs';
 import { installVoiceStandin } from '../test/web/voice.mjs';
 
 async function main(binary, helper, output, mode = 'enforced') {
-  assert.ok(binary && helper && output && process.env.BP_TMP && process.versions.bun, 'usage: BP_TMP=… bun scripts/sandbox-shots.mjs <hub test executable> <backplane-hub> <output directory> [enforced|blocked]');
-  assert.ok(mode === 'enforced' || mode === 'blocked');
+  assert.ok(binary && helper && output && process.env.BP_TMP && process.versions.bun, 'usage: BP_TMP=… bun scripts/sandbox-shots.mjs <hub test executable> <backplane-hub> <output directory> [enforced|blocked|degraded|off]');
+  assert.ok(['enforced', 'blocked', 'degraded', 'off'].includes(mode));
   const temp = await fs.mkdtemp(path.join(process.env.BP_TMP, 'sbx-shots-'));
   const agents = path.join(temp, 'agents'), home = path.join(temp, 'hub'), project = path.join(temp, 'project'), other = path.join(temp, 'sensor-node');
   const probe = createServer(); probe.listen(0, '127.0.0.1'); await once(probe, 'listening');
@@ -36,6 +37,7 @@ async function main(binary, helper, output, mode = 'enforced') {
     { $: 'ProjectCreated', id: 'p2', title: 'Sensor node', root: other, at },
     { $: 'ThreadCreated', id: 't1', project: 'p1', title: 'Bias check notes', env: 'local', branch: '', worktree: '', provider: 'codex', model: '', at },
     ...(mode === 'blocked' ? [{ $: 'SettingSet', key: 'sandbox.profile', value: 'strict', at }, { $: 'SettingSet', key: 'sandbox.net', value: 'off', at }] : []),
+    ...(mode === 'off' ? [{ $: 'SettingSet', key: 'sandbox.profile', value: 'off', at }] : []),
   ];
   const seed = path.join(temp, 'events.jsonl');
   await fs.writeFile(seed, events.map(e => JSON.stringify(e)).join('\n') + '\n');
@@ -45,7 +47,7 @@ async function main(binary, helper, output, mode = 'enforced') {
       const env = { BACKPLANE_VOICE_BIN: await installVoiceStandin(temp), PATH: process.env.PATH, HOME: temp, TMPDIR: path.join(temp, 'tmp'), BP_TMP: path.join(temp, 'tmp'),
         BACKPLANE_VAULT_KEYRING: 'file', BP_WEB_MASK_FIXTURE: 'fixture-mask-shots', BP_WEB_FIXTURE: temp, BACKPLANE_AGENTS: agents, BP_WEB_NATIVE_PORT: String(nativePort), BP_WEB_TLS_PORT: String(tls.port),
         BACKPLANE_NO_UPDATE: '1', BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9', BP_WEB_SEED_EVENTS: seed, BACKPLANE_SANDBOX_HELPER: path.resolve(helper), BACKPLANE_NAME: 'workbench' };
-      if (mode === 'blocked') env.BACKPLANE_BWRAP = path.join(temp, 'no-bwrap-here');
+      if (mode === 'blocked' || mode === 'degraded') env.BACKPLANE_BWRAP = path.join(temp, 'no-bwrap-here');
       const child = spawn(binary, ['--ignored', '--exact', 'net::listener::webingress::isolated_browser_hub'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
       const logs = []; for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => logs.push(chunk));
       const exited = once(child, 'exit');
