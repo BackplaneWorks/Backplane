@@ -208,7 +208,7 @@ servers_doc = {
 }
 open(P('home/mcp/servers.json'), 'w').write(json.dumps(servers_doc, indent=2))
 
-# Seed project + thread + real stand-in claude CLI that executes: tool_use -> 401 -> backplane/mcp_auth_prompt -> retry with Bearer -> tool_result + answer
+# Seed project + thread + real stand-in claude CLI that executes: tool_use -> 401 -> backplane/mcp_auth_refresh -> retry with Bearer -> tool_result + answer
 seed = [
     {'$': 'ProjectCreated', 'id': 'p1', 'title': 'ESP32 Sensor Node', 'root': P('proj'), 'at': now},
     {'$': 'ThreadCreated', 'id': 't1', 'project': 'p1', 'title': 'Check ESP32-S3 SPI2 pinout', 'env': 'local', 'branch': '', 'worktree': '', 'provider': 'claude', 'model': '', 'at': now + 1},
@@ -248,7 +248,7 @@ process.stdin.on("data", async (chunk) => {{
     emit({{ type: "assistant", message: {{ id: "msg_t1", type: "message", role: "assistant", model: "claude-haiku-4-5-20251001", content: [{{ type: "tool_use", id: toolId, name: "mcp__espressif-docs__search_docs", input: {{ query: "ESP32-S3 SPI2 default pins" }} }}], usage: {{ input_tokens: 10, output_tokens: 5 }} }}, parent_tool_use_id: null, session_id: session, uuid: rnd() }});
     let r = await fetch(mockMcp, {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ jsonrpc: "2.0", id: 1, method: "tools/call", params: {{ name: "search_docs", arguments: {{ query: "ESP32-S3 SPI2 default pins" }} }} }}) }});
     if (r.status === 401 && mcpUrl) {{
-      const pr = await fetch(mcpUrl, {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ jsonrpc: "2.0", id: 99, method: "backplane/mcp_auth_prompt", params: {{ id: "espressif-docs" }} }}) }});
+      const pr = await fetch(mcpUrl, {{ method: "POST", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ jsonrpc: "2.0", id: 99, method: "backplane/mcp_auth_refresh", params: {{ id: "espressif-docs", method: "tools/call" }} }}) }});
       const pj = await pr.json();
       const authHdr = pj?.result?.authorization || "";
       r = await fetch(mockMcp, {{ method: "POST", headers: {{ "Content-Type": "application/json", Authorization: authHdr }}, body: JSON.stringify({{ jsonrpc: "2.0", id: 2, method: "tools/call", params: {{ name: "search_docs", arguments: {{ query: "ESP32-S3 SPI2 default pins" }} }} }}) }});

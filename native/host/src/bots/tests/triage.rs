@@ -420,6 +420,27 @@ async fn open_escalation_lane(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str, name:
     lane
 }
 
+#[tokio::test] async fn mcp_oauth_stays_out_of_uberbot_mail_and_live_state() {
+    let (hub, bots, _, _, chat) = uber("oauth-quiet").await;
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"Board","root":"/w","at":1}),
+        json!({"$":"ThreadCreated","id":"worker","project":"p1","title":"Worker","provider":"antigravity","model":"","at":1}),
+        json!({"$":"RoomSet","id":"r1","kind":"swarm","name":"Placement","project":"p1","members":"thread:worker\nthread:peer","by":chat,"state":"","at":2}),
+        json!({"$":"AskOpened","id":"mcp-auth-docs-1","thread":"worker","kind":"input","tool":"mcp_oauth:docs","detail":"Sign in to docs","options":"","at":now_s()}),
+    ]).await.unwrap();
+    settle(&bots).await;
+    assert!(!log(&hub).iter().any(|e| e["$"] == "MailPosted" && e["id"] == "triage-ask:mcp-auth-docs-1"));
+    assert!(runs(&hub).is_empty() && shown_lines(&hub, &chat).is_empty());
+    {
+        let w = bots.world().await;
+        assert!(w.asks["mcp-auth-docs-1"].2);
+        assert!(!w.ask_text.contains_key("mcp-auth-docs-1"));
+    }
+    hub.commit(&json!({"$":"AskOpened","id":"q-worker","thread":"worker","kind":"question","tool":"ask_user","detail":"Which connector?","options":"","at":now_s()})).await.unwrap();
+    settle(&bots).await;
+    assert!(log(&hub).iter().any(|e| e["$"] == "MailPosted" && e["id"] == "triage-ask:q-worker"));
+}
+
 #[tokio::test] async fn swarm_peer_turns_stay_private_but_the_room_synthesis_and_real_asks_get_through() {
     let (hub, bots, rec, _, chat) = uber("peer-quiet").await;
     hub.commit_many(&[

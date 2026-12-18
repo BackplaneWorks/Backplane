@@ -172,14 +172,17 @@ async fn http(s: &Resolved) -> Report {
         answers.extend(m);
         let caps = answers.iter().find(|a| a["id"] == 1).and_then(|a| a.pointer("/result/capabilities")).cloned().unwrap_or(json!({}));
         if answers.iter().any(|a| a["id"] == 1 && a.get("error").is_some()) { return Ok(()) }
-        let _ = post(s, &sid, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+        if let Ok((401, _, www, _)) = post(s, &sid, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await {
+            auth_info = (Some(401), www);
+            return Err(probe_http_err(401, has_auth, false))
+        }
         for (id, m, need) in [(2, "tools/list", true), (3, "resources/list", caps.get("resources").is_some()), (4, "prompts/list", caps.get("prompts").is_some())] {
-            if !need { continue } let (c, _, www2, mm) = post(s, &sid, &req(id, m)).await?; if (200..300).contains(&c) { answers.extend(mm) } else if id == 2 { auth_info = (Some(c), www2); return Err(probe_http_err(c, has_auth, false)) } }
+            if !need { continue } let (c, _, www2, mm) = post(s, &sid, &req(id, m)).await?; if (200..300).contains(&c) { answers.extend(mm) } else if id == 2 || c == 401 { auth_info = (Some(c), www2); return Err(probe_http_err(c, has_auth, false)) } }
         Ok::<(), String>(())
     };
     match tokio::time::timeout(TIMEOUT, go).await { Ok(Err(e)) => r.error = e, Err(_) => r.error = format!("no answer in {} s", TIMEOUT.as_secs()), Ok(Ok(())) => {} }
     r.http_status = auth_info.0; r.www_authenticate = auth_info.1;
-    let e = r.error.clone(); digest(&mut r, &answers); if !e.is_empty() && !r.ok { r.error = e } r
+    let e = r.error.clone(); digest(&mut r, &answers); if r.http_status == Some(401) { r.ok = false } if !e.is_empty() && !r.ok { r.error = e } r
 }
 
 /// One tool call on a streamable-HTTP server, as a client of its own (the hub's parts lookups, kicad/parts.rs): initialize, initialized,
@@ -274,12 +277,16 @@ async fn sse(s: &Resolved) -> Report {
             } else if let Ok(v) = serde_json::from_str::<Value>(&d) {
                 let id = v["id"].as_u64().unwrap_or(0); if !want.contains(&id) { continue } answers.push(v.clone()); want.retain(|x| *x != id);
                 if id == 1 && !sent_rest { sent_rest = true; if v.get("error").is_some() { break }
-                    let s2 = Resolved { url: endpoint.clone(), ..s.clone() }; let _ = post(&s2, "", &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+                    let s2 = Resolved { url: endpoint.clone(), ..s.clone() };
+                    if let Ok((401, _, www, _)) = post(&s2, "", &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await {
+                        auth_info = (Some(401), www);
+                        return Err(probe_http_err(401, has_auth, true))
+                    }
                     let caps = v.pointer("/result/capabilities").cloned().unwrap_or(json!({}));
                     for (i, m, need) in [(2, "tools/list", true), (3, "resources/list", caps.get("resources").is_some()), (4, "prompts/list", caps.get("prompts").is_some())] {
                         if !need { continue }
                         let (code, _, www3, _) = post(&s2, "", &req(i, m)).await?;
-                        if (200..300).contains(&code) { want.push(i) } else if i == 2 { auth_info = (Some(code), www3); return Err(probe_http_err(code, has_auth, true)) }
+                        if (200..300).contains(&code) { want.push(i) } else if i == 2 || code == 401 { auth_info = (Some(code), www3); return Err(probe_http_err(code, has_auth, true)) }
                     }
                 }
                 if want.is_empty() { break }
@@ -291,7 +298,7 @@ async fn sse(s: &Resolved) -> Report {
     match tokio::time::timeout(TIMEOUT, go).await { Ok(Err(e)) => r.error = e, Err(_) => r.error = format!("no answer in {} s", TIMEOUT.as_secs()), Ok(Ok(())) => {} }
     let _ = ch.start_kill();
     r.http_status = auth_info.0; r.www_authenticate = auth_info.1;
-    let e = r.error.clone(); digest(&mut r, &answers); if !e.is_empty() && !r.ok { r.error = e } r
+    let e = r.error.clone(); digest(&mut r, &answers); if r.http_status == Some(401) { r.ok = false } if !e.is_empty() && !r.ok { r.error = e } r
 }
 
 #[cfg(test)]

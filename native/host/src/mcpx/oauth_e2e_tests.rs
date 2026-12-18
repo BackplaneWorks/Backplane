@@ -516,11 +516,6 @@ async fn e2e_security_hardening_cancel_dcr_reuse_and_wrapper_401_retry() {
     let mcp_url = srv.mcp_url();
     let hub_ep = format!("http://{hub_addr}/mcp/t1");
     let out_buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>> = Default::default();
-    struct BufWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-    impl std::io::Write for BufWriter {
-        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(b); Ok(b.len()) }
-        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-    }
     let out_clone = out_buf.clone();
     tokio::task::spawn_blocking(move || {
         let input = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{}}\n";
@@ -536,4 +531,138 @@ async fn e2e_security_hardening_cancel_dcr_reuse_and_wrapper_401_retry() {
     }).await.unwrap();
     let reply_text = String::from_utf8(out_buf.lock().unwrap().clone()).unwrap();
     assert!(reply_text.contains("search_docs") || reply_text.contains("tools"), "run_http_io must transparently retry after 401 refresh and return tools/list, got: {reply_text}");
+}
+
+struct BufWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for BufWriter {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(b); Ok(b.len()) }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+/// Bridge the wrapper's loopback RPC to an isolated service (no global agents or real CLIs).
+async fn wrapper_hub(m: Arc<super::svc::Mcpx>) -> String {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let m = m.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let thread = line.split_whitespace().nth(1).unwrap().to_owned();
+                let mut len = 0;
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap() == 0 { return }
+                    if line == "\r\n" { break }
+                    if let Some(n) = line.strip_prefix("Content-Length: ") { len = n.trim().parse().unwrap() }
+                }
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).await.unwrap();
+                let rpc: Value = serde_json::from_slice(&body).unwrap();
+                let result = match rpc["method"].as_str() {
+                    Some("backplane/mcp_auth_refresh") => tokio::time::timeout(
+                        Duration::from_secs(10), m.auth_for_agent(&thread, &rpc["params"]),
+                    ).await.unwrap().unwrap(),
+                    Some("backplane/mcp_used") => json!({}),
+                    _ => panic!("unexpected RPC: {}", rpc["method"]),
+                };
+                let reply = json!({"jsonrpc":"2.0","id":1,"result":result}).to_string();
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+                let _ = reader.get_mut().write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    url
+}
+
+fn asks(hub: &Hub, kind: &str) -> Vec<Value> {
+    hub.store.range(0, usize::MAX).unwrap().iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["$"] == kind).collect()
+}
+
+fn wrapper(url: String, endpoint: String, method: &'static str) -> tokio::task::JoinHandle<Value> {
+    tokio::task::spawn_blocking(move || {
+        let input = json!({"jsonrpc":"2.0","id":7,"method":method,"params":{"name":"search_docs"}});
+        let out = BufWriter(Default::default());
+        let bytes = out.0.clone();
+        super::run::run_http_io(std::io::Cursor::new(input.to_string()), out, &endpoint, "docs", &url, &[], &[]);
+        let reply = serde_json::from_slice(&bytes.lock().unwrap()).unwrap();
+        reply
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() {
+    use futures_util::FutureExt;
+    let _lock = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let srv = MockOAuthMcpServer::start(true).await;
+    let (home, hub, _) = test_hub_and_oauth("mcp-oauth-quiet").await;
+    let m = super::svc::service(&hub, Default::default(), home.to_path_buf());
+    m.change(|list| {
+        for (id, url, transport) in [("docs", srv.mcp_url(), "http"), ("stream", srv.sse_url(), "sse")] {
+            list.servers.push(super::model::Server {
+                id: id.into(), url, enabled: true, transport: transport.into(), ..Default::default()
+            });
+        }
+        Ok(())
+    }).await.unwrap();
+    let endpoint = wrapper_hub(m.clone()).await;
+    assert!(m.info().await["servers"][0]["oauth"].is_null());
+    for method in ["initialize", "tools/list", "resources/list", "prompts/list", "ping"] {
+        let probe = wrapper(srv.mcp_url(), endpoint.clone(), method);
+        let reply = tokio::time::timeout(Duration::from_secs(5), probe).await.unwrap().unwrap();
+        assert_eq!(reply["id"], 7);
+        assert!(reply["error"]["message"].as_str().unwrap().contains("401"));
+        assert_eq!(super::page::status(&m.info().await["servers"][0], "").0, "Sign in required");
+        assert!(asks(&hub, "AskOpened").is_empty());
+    }
+    let (url, ep) = (srv.sse_url(), endpoint.clone());
+    let code = tokio::task::spawn_blocking(move || {
+        super::run::run_sse_io(std::io::empty(), std::io::sink(), &ep, "stream", &url, &[], &[])
+    }).await.unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(super::page::status(&m.info().await["servers"][1], "").0, "Sign in required");
+    assert_eq!(m.test("docs").await.unwrap().http_status, Some(401));
+    assert!(asks(&hub, "AskOpened").is_empty());
+
+    let first = wrapper(srv.mcp_url(), format!("{endpoint}/worker"), "tools/call");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while asks(&hub, "AskOpened").is_empty() { tokio::time::sleep(Duration::from_millis(10)).await }
+    }).await.unwrap();
+    // Poll each follower into the shared wait before completing the browser flow.
+    let params = json!({"id":"docs","method":"tools/call"});
+    let second = m.auth_for_agent("other-worker", &params);
+    tokio::pin!(second);
+    assert!(second.as_mut().now_or_never().is_none());
+    assert_eq!(asks(&hub, "AskOpened").len(), 1);
+    let (_, url) = m.start_oauth("docs", CallbackMode::Hub { origin: srv.base() }).await.unwrap();
+    let (_, query) = srv.approve_auth_url(&url);
+    assert_eq!(m.oauth.handle_callback_query(&query).await.status, "200 OK");
+    assert!(second.await.unwrap()["authorization"].as_str().unwrap().starts_with("Bearer "));
+    let reply = first.await.unwrap();
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("ESP32-S3"));
+    let opened = asks(&hub, "AskOpened");
+    let closed = asks(&hub, "AskClosed");
+    assert_eq!((opened.len(), closed.len()), (1, 1));
+    assert_eq!(opened[0]["tool"], "mcp_oauth:docs");
+    assert_eq!(opened[0]["id"], closed[0]["id"]);
+    assert_eq!(m.info().await["servers"][0]["oauth"]["state"], "connected");
+
+    // A cancelled attempt wakes every caller and leaves the next invocation free to ask.
+    for method in ["resources/read", "prompts/get"] {
+        let p = json!({"id":"stream","method":method});
+        let mut a = Box::pin(m.auth_for_agent("a", &p));
+        let mut b = Box::pin(m.auth_for_agent("b", &p));
+        assert!(a.as_mut().now_or_never().is_none());
+        assert!(b.as_mut().now_or_never().is_none());
+        m.oauth.cancel("stream");
+        let (one, two) = tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(a, b) }).await.unwrap();
+        assert!(one.is_err() && two.is_err());
+    }
+    assert_eq!(asks(&hub, "AskOpened").len(), 3);
+    assert_eq!(asks(&hub, "AskClosed").len(), 3);
 }

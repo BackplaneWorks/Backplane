@@ -562,8 +562,7 @@ impl Mcp {
                 if !gen.is_empty() && ag.gen_of(thread).map_or(true, |g| g != gen) && m != "backplane/mcp_used" && m != "backplane/mcp_failed" { return Some(error(&id, -32000, "stale process: this agent process is no longer the thread's")) }
                 let sid = sv(&p, "id");
                 let r = match m { "backplane/mcp_spec" => x.spec(thread, sid).await, "backplane/mcp_headers" => x.headers(thread, sid).await,
-                    "backplane/mcp_auth_refresh" => x.auth_refresh_for_agent(thread, sid).await,
-                    "backplane/mcp_auth_prompt" => x.auth_prompt_and_wait(thread, sid, p.get("www_authenticate").and_then(Value::as_str)).await,
+                    "backplane/mcp_auth_refresh" => x.auth_for_agent(thread, &p).await,
                     "backplane/mcp_used" => { x.used(sid, sv(&p, "tool"), p["ok"] != false, sv(&p, "error")); Ok(json!({})) }
                     "backplane/mcp_failed" => { x.failed(sid, sv(&p, "error"), sv(&p, "stderr")); Ok(json!({})) }
                     _ => Err("unknown method".to_string()) };
