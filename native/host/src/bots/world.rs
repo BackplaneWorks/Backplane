@@ -509,7 +509,7 @@ impl World {
             "UberOp" => { self.ub.apply(e); self.threads_dirty = true; }
             "SettingSet" => {
                 let k = s(e, "key");
-                if k == "mail.on" || k == "uber.bot" || k == "uber.uid" || k.starts_with("mail.private.") || k.starts_with("recall.") || k.starts_with("triage.") {
+                if k == "mail.on" || k == "uber.bot" || k == "uber.uid" || k.starts_with("mail.private.owner.") || k.starts_with("recall.") {
                     self.threads_dirty = true;
                 }
                 if uber_setting(k) { self.ub.apply(e); }

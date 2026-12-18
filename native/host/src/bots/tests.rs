@@ -2859,3 +2859,168 @@ fn startup_setting_filter_matches_the_full_bot_fold() {
     }
     assert_eq!(serde_json::to_value(filtered).unwrap(), serde_json::to_value(reference).unwrap());
 }
+
+#[test]
+fn run_enqueue_skips_duplicate_queue_write_and_starts_when_ready() {
+    use super::mail::{route::{Ctx, Facts, RouteOut}, Body, Conv, Hdr};
+    let mut w = super::world::World::default();
+    let conv = "system:ub";
+    w.apply("BotSet", &json!({"id":"ub","name":"Ub","thread":"t-ub","look":0,"persona":"","at":1}));
+    w.apply("UberSet", &json!({"bot":"ub","uid":"u1","at":2}));
+    w.apply("ConvSet", &json!({"id":conv,"subject":"System","kind":"system","parts":"person\nbot:ub","project":"","tags":"","at":3}));
+    w.apply("MailPosted", &json!({"id":"m1","conv":conv,"from":"person","to":"bot:ub","kind":"mail","ref":"","want":"act","head":"hi","size":2,"at":4}));
+    w.apply("SettingSet", &json!({"key":Ctx::queue_key("ub", conv),"value":r#"["m1"]"#,"at":5}));
+    w.apply("SettingSet", &json!({"key":Ctx::hold_key("ub", conv),"value":"held","at":5}));
+    let f = Facts::default();
+    let body = Body {
+        conv: Conv { id: conv.into(), subject: "System".into(), parts: vec!["person".into(), "bot:ub".into()], ..Default::default() },
+        mail: Hdr { id: "m1".into(), conv: conv.into(), from: "person".into(), to: "bot:ub".into(), kind: "mail".into(), want: "act".into(), head: "hi".into(), size: 2, at: 4, ..Default::default() },
+        text: "hi".into(),
+    };
+    // Already queued + held => 0 SettingSet commits and 0 outs
+    let st = Ctx::new(&w, &f, 100, 1).route(&body);
+    assert!(st.cs.is_empty(), "already-queued held mail must emit 0 events, got: {:?}", st.cs);
+    assert!(st.outs.is_empty(), "held mail must emit 0 outs, got: {:?}", st.outs);
+
+    // New id while held => appends once to triage.queue
+    let body2 = Body {
+        mail: Hdr { id: "m2".into(), ..body.mail.clone() },
+        ..body.clone()
+    };
+    let st2 = Ctx::new(&w, &f, 101, 2).route(&body2);
+    assert_eq!(st2.cs.len(), 1);
+    assert_eq!(st2.cs[0]["key"], Ctx::queue_key("ub", conv));
+    assert_eq!(st2.cs[0]["value"], r#"["m1","m2"]"#);
+    assert!(st2.outs.is_empty());
+
+    // Hold cleared while m1 is already queued => queue_start dequeues m1 and spawns a run
+    w.apply("SettingSet", &json!({"key":Ctx::hold_key("ub", conv),"value":"","at":6}));
+    let st3 = Ctx::new(&w, &f, 102, 3).route(&body);
+    assert!(st3.cs.iter().any(|e| e["$"] == "SettingSet" && e["key"] == Ctx::queue_key("ub", conv) && e["value"] == "[]"), "queue_start must dequeue m1: {:?}", st3.cs);
+    assert!(st3.cs.iter().any(|e| e["$"] == "RunSet" && e["mail"] == "m1"), "queue_start must spawn run for m1: {:?}", st3.cs);
+    assert!(st3.outs.iter().any(|o| matches!(o, RouteOut::RunStart { conv: c, .. } if c == conv)));
+}
+
+#[test]
+fn threads_dirty_ignores_triage_and_non_owner_mail_private_settings() {
+    let mut w = super::world::World::default();
+    assert!(!w.is_threads_dirty());
+    for (i, key) in [
+        r#"triage.queue.["b1","system:b1"]"#,
+        r#"triage.hold.["b1","system:b1"]"#,
+        "triage.audit.b1.0001",
+        "triage.seen.b1.k1",
+        "mail.private.said.mailcoord-b1-1",
+        "mail.private.done.mailcoord-b1-1",
+        "mail.private.handed.mailcoord-b1-1",
+        "mail.private.note.mailcoord-b1-1",
+    ].into_iter().enumerate() {
+        w.apply_line(&json!({"$":"SettingSet","key":key,"value":"v","at":100 + i}).to_string());
+        assert!(!w.is_threads_dirty(), "setting {key} must not mark threads_dirty");
+    }
+    for (i, key) in [
+        "mail.private.owner.mailcoord-b1-1",
+        "mail.on",
+        "uber.bot",
+        "uber.uid",
+        "recall.bots",
+        "recall.bot.b1",
+        "recall.thread.t1",
+    ].into_iter().enumerate() {
+        w.apply_line(&json!({"$":"SettingSet","key":key,"value":"on","at":200 + i}).to_string());
+        assert!(w.take_threads_dirty(), "setting {key} must mark threads_dirty");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_outbox_skips_held_queued_local_tickets_and_routes_on_unhold() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (hub, bots, _r) = start("owner-outbox-noop", "").await;
+    let r = rpc(&hub, "bots.create", json!({"name":"bub","uber":true})).await;
+    assert_eq!(r["ok"], true);
+    until(&hub, |l| l.iter().any(|e| e["$"] == "UberSet") && l.iter().any(|e| e["$"] == "WorktreeSet")).await;
+    assert!(bots.uber_init_now(now_s()).await > 0);
+    let ub = bots.world_read().await.uber_bot();
+    let conv = format!("system:{ub}");
+    // Hold the conversation before filing 8 inbound mails for the uberbot.
+    hub.commit(&json!({"$":"SettingSet","key":super::mail::route::Ctx::hold_key(&ub, &conv),"value":"held","at":now_s()})).await.unwrap();
+    for i in 0..8 {
+        let res = rpc(&hub, "mail.send", json!({"to":format!("bot:{ub}"),"conv":conv,"text":format!("held ticket {i}")})).await;
+        assert_eq!(res["ok"], true, "{res}");
+    }
+    bots.idle().await;
+    // All 8 tickets should be pending and queued in triage.queue.[ub, conv].
+    assert_eq!(bots.owner_records().await.len(), 8);
+    let q: Vec<String> = serde_json::from_str(&bots.world_read().await.setting(&super::mail::route::Ctx::queue_key(&ub, &conv), "[]")).unwrap_or_default();
+    assert_eq!(q.len(), 8, "all 8 held tickets should be queued");
+
+    // Repeated owner_outbox walks must produce 0 commits and only 1 world_read per walk.
+    let store_before = hub.store.len();
+    let acq_before = bots.world_acquires.load(Relaxed);
+    let iters = 20u32;
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        bots.owner_outbox().await;
+    }
+    bots.idle().await;
+    let elapsed = t0.elapsed();
+    let store_after = hub.store.len();
+    let acq_after = bots.world_acquires.load(Relaxed);
+    eprintln!(
+        "OWNER_OUTBOX_BENCH ({iters} walks, 8 held queued tickets): total={:.2}ms ({:.2}ms/walk) | commits={} | world_acquires={}",
+        elapsed.as_secs_f64() * 1000.0,
+        elapsed.as_secs_f64() * 1000.0 / iters as f64,
+        store_after - store_before,
+        acq_after - acq_before,
+    );
+    assert_eq!(store_after, store_before, "held/queued owner_outbox walks must commit 0 events");
+    assert_eq!(acq_after - acq_before, iters as usize, "each no-op owner_outbox walk must acquire bots.world only once");
+
+    // Clearing the hold must let owner_outbox immediately route and start a run.
+    hub.commit(&json!({"$":"SettingSet","key":super::mail::route::Ctx::hold_key(&ub, &conv),"value":"","at":now_s()})).await.unwrap();
+    bots.owner_outbox().await;
+    bots.idle().await;
+    until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet" && e["conv"] == conv.as_str())).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn triage_and_mail_private_sync_benchmark() {
+    let (hub, bots, _r) = start("triage-sync-bench", "").await;
+    let ada = bot(&hub, "ada").await;
+    let _ = rpc(&hub, "bots.uber", json!({"bot": ada})).await;
+    let now = 1_800_000_000u64;
+    let mut bulk = vec![json!({"$":"SettingSet","key":"recall.bots","value":"on","at":now})];
+    for i in 0..200u64 {
+        bulk.push(json!({"$":"SettingSet","key":format!("recall.thread.th-{i}"),"value":"off","at":now + i}));
+    }
+    hub.commit_many(&bulk).await.unwrap();
+    let _ = bots.world_read().await;
+
+    let iters = 50u32;
+    let t_forced = std::time::Instant::now();
+    for _ in 0..iters {
+        let w = bots.world_read().await;
+        let _ = super::recall::on_threads(&w);
+        let _ = super::mail::tools::lists(&w);
+    }
+    let d_forced = t_forced.elapsed();
+
+    let mut d_clean = std::time::Duration::ZERO;
+    for i in 0..iters {
+        hub.commit_many(&[
+            json!({"$":"SettingSet","key":format!("triage.queue.[\"{ada}\",\"system:{ada}\"]"),"value":format!("[\"m{i}\"]"),"at":now + 1000 + i as u64}),
+            json!({"$":"SettingSet","key":format!("mail.private.said.mailcoord-{ada}-{i}"),"value":"1","at":now + 1000 + i as u64}),
+        ]).await.unwrap();
+        let t = std::time::Instant::now();
+        let w = bots.world_read().await;
+        d_clean += t.elapsed();
+        assert!(!w.is_threads_dirty());
+    }
+    let forced_us = d_forced.as_secs_f64() * 1_000_000.0 / iters as f64;
+    let clean_us = d_clean.as_secs_f64() * 1_000_000.0 / iters as f64;
+    eprintln!(
+        "TRIAGE_SYNC_BENCH ({iters} iters, 200 recall.thread.* keys): \
+         forced_refresh_threads={forced_us:.1}us/op | triage+mail.private_sync={clean_us:.1}us/op ({:.1}x)",
+        forced_us / clean_us.max(0.1),
+    );
+}

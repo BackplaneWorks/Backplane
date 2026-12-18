@@ -111,12 +111,14 @@ impl Bots {
     pub async fn owner_records(&self) -> Vec<Value> {
         let snap = { self.hub.model().await.settings_snapshot(&["owner.mail.pending."], &[]) };
         let mut seqs: Vec<u32> = snap.resolve_seqs().into_values().collect();
+        if seqs.is_empty() { return vec![] }
         seqs.sort_unstable();
         let mut picked: Vec<u32> = Vec::with_capacity(16);
         for &s in seqs.iter().rev().take(8) { picked.push(s); }
         for &s in seqs.iter().take(8) { if !picked.contains(&s) { picked.push(s); } }
         let mut out = vec![];
         let idxs: Vec<usize> = picked.into_iter().take(16).filter(|&s| s > 0).map(|s| s as usize - 1).collect();
+        if idxs.is_empty() { return out }
         for l in self.hub.store.get_many(&idxs).unwrap_or_default() {
             let Some(v) = serde_json::from_str::<Value>(&l).ok() else { continue };
             let Some(t) = v["value"].as_str().filter(|t| !t.is_empty()) else { continue };
@@ -133,7 +135,44 @@ impl Bots {
         if self.owner_busy.swap(true, std::sync::atomic::Ordering::AcqRel) { return }
         struct Idle<'a>(&'a std::sync::atomic::AtomicBool); impl Drop for Idle<'_> { fn drop(&mut self) { self.0.store(false, std::sync::atomic::Ordering::Release) } }
         let _idle = Idle(&self.owner_busy);
-        for r in self.owner_records().await {
+        let records = self.owner_records().await;
+        if records.is_empty() { return }
+        let records: Vec<Value> = {
+            let w = self.world_read().await;
+            let is_remote = remote(&w);
+            let ub = w.uber_bot();
+            if is_remote || ub.is_empty() || !w.triage_owner(&ub) {
+                records
+            } else {
+                let mail_on = w.setting("mail.on", "off") == "on";
+                let ub_addr = format!("bot:{ub}");
+                let mut conv_state: std::collections::HashMap<String, (bool, Vec<String>)> = std::collections::HashMap::new();
+                records.into_iter().filter(|r| {
+                    if !gs(r, "to").is_empty() { return true }
+                    let (conv, id) = (gs(r, "conv"), gs(r, "id"));
+                    if conv.is_empty() || id.is_empty() { return true }
+                    let Some(hdr) = w.mail.headers(conv).iter().find(|h| h.id == id) else { return true };
+                    let only_owner = hdr.to == ub_addr || (hdr.to.starts_with("room:") && !mail_on);
+                    if !only_owner || hdr.kind == "launch" || super::done::triage_end_thread(id).is_some() { return true }
+                    let (blocked, queue) = conv_state.entry(conv.to_string()).or_insert_with(|| {
+                        let held = !w.setting(&hold_key(&ub, conv), "").is_empty();
+                        let live = !w.mail.live(&ub, conv).is_empty();
+                        let q = if held || live {
+                            serde_json::from_str::<Value>(&w.setting(&queue_key(&ub, conv), "[]"))
+                                .ok()
+                                .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()))
+                                .unwrap_or_default()
+                        } else {
+                            vec![]
+                        };
+                        (held || live, q)
+                    });
+                    !(*blocked && queue.iter().any(|q_id| q_id == id))
+                }).collect()
+            }
+        };
+        if records.is_empty() { return }
+        for r in records {
             let (home, conv, id) = (self.hub.cfg.home.clone(), gs(&r, "conv").to_string(), gs(&r, "id").to_string());
             let ids: std::collections::HashSet<String> = [id].into();
             let b = tokio::task::spawn_blocking(move || store::exact(&store::path(&home, &conv), &ids).into_values().next()).await.ok().flatten();
