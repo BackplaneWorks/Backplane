@@ -30,11 +30,17 @@ private extension IslandAttributes.ContentState {
 
 private struct Elapsed: View {
     let status: Status
+    var compact = false
     var body: some View {
-        if let start = status.startedAt, start > 0, status.running > 0 {
-            Text(Date(timeIntervalSince1970: Double(start)), style: .timer)
-                .font(.subheadline.monospacedDigit().weight(.semibold))
-                .lineLimit(1).multilineTextAlignment(.trailing).frame(width: 78)
+        if let start = status.startedAt, start > 0 {
+            if let end = status.finishedAt {
+                Text(Duration.seconds(max(0, end - start)).formatted(.time(pattern: .minuteSecond)))
+                    .font(.subheadline.monospacedDigit())
+            } else {
+                Text(timerInterval: Date(timeIntervalSince1970: Double(start)) ... Date.distantFuture, countsDown: false)
+                    .font(.system(size: compact ? 12 : 14, weight: .semibold).monospacedDigit())
+                    .lineLimit(1).multilineTextAlignment(.trailing).frame(width: compact ? 52 : 68)
+            }
         }
     }
 }
@@ -47,6 +53,9 @@ private struct Detail: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(first.title).font(.headline).lineLimit(1).truncationMode(.middle)
                 if status.needsReview, let destination = status.destination(hub) {
+                    if let text = status.approvalText, !text.isEmpty {
+                        Text(text).font(.subheadline).foregroundStyle(.white.opacity(0.9)).lineLimit(2)
+                    }
                     Link(destination: destination) {
                         Label(Tr.t("Review approval"), systemImage: "arrow.up.right")
                             .font(.subheadline.bold()).foregroundStyle(.black)
@@ -54,17 +63,9 @@ private struct Detail: View {
                             .background(.orange, in: Capsule())
                     }
                 } else {
-                    Text(Tr.t(first.doing)).font(.subheadline.monospaced()).foregroundStyle(.secondary)
+                    Text(Tr.t(first.doing)).font(.subheadline.monospaced()).foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1).truncationMode(.middle)
-                    if let next = status.lines.dropFirst().first, let url = status.destination(hub, next.thread) {
-                        Link(destination: url) {
-                            HStack {
-                                Text(next.title).lineLimit(1)
-                                Spacer()
-                                Text(Tr.t(next.doing)).lineLimit(1)
-                            }.font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -81,7 +82,7 @@ struct IslandWidget: Widget {
                     Text(Tr.t(ctx.isStale ? "Not updated lately: open Backplane" : s.headline))
                         .font(.subheadline.bold()).lineLimit(1)
                     if s.running > 0 {
-                        Text("\(s.running)").font(.caption.bold().monospacedDigit())
+                        Text("\(s.running) active").font(.caption.bold().monospacedDigit())
                             .padding(.horizontal, 7).padding(.vertical, 3).background(.white.opacity(0.14), in: Capsule())
                     }
                     Spacer(minLength: 0)
@@ -89,15 +90,16 @@ struct IslandWidget: Widget {
                 }
                 Detail(status: s, hub: ctx.attributes.hub)
             }
-            .padding(16).foregroundStyle(.white).activityBackgroundTint(Color(white: 0.08))
+            .padding(.horizontal, 16).padding(.vertical, 10).foregroundStyle(.white).activityBackgroundTint(Color(white: 0.08))
             .widgetURL(s.destination(ctx.attributes.hub))
         } dynamicIsland: { ctx in
             let s = ctx.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("\(s.running)", systemImage: s.symbol).foregroundStyle(s.tint).font(.headline)
+                    Label("\(s.running) active", systemImage: s.symbol)
+                        .foregroundStyle(s.tint).font(.caption.bold()).padding(.leading, 10)
                 }
-                DynamicIslandExpandedRegion(.trailing) { Elapsed(status: s) }
+                DynamicIslandExpandedRegion(.trailing) { Elapsed(status: s).padding(.trailing, 14) }
                 DynamicIslandExpandedRegion(.center) {
                     Text(Tr.t(s.headline)).font(.subheadline.bold()).lineLimit(1)
                 }
@@ -107,7 +109,9 @@ struct IslandWidget: Widget {
             } compactLeading: {
                 Image(systemName: s.symbol).foregroundStyle(s.tint)
             } compactTrailing: {
-                Text(ctx.isStale ? "?" : "\(s.running)").monospacedDigit().foregroundStyle(s.tint)
+                if ctx.isStale { Text("?") }
+                else if s.needsReview { Text("\(s.pending ?? 1)").monospacedDigit().foregroundStyle(s.tint) }
+                else { Elapsed(status: s, compact: true).foregroundStyle(s.tint) }
             } minimal: {
                 Image(systemName: s.symbol).foregroundStyle(s.tint)
             }

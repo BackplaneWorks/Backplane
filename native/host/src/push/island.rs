@@ -109,8 +109,37 @@ async fn snapshot(hub: &Hub, changes: &Changes, bots: &Bots) -> Value {
         .and_then(|line| serde_json::from_str::<Value>(&line).ok())
         .and_then(|event| event["at"].as_u64())
         .unwrap_or_default();
-    json!({"running":active.len(),"headline":if active.is_empty() {"Finished"} else if !ask.is_empty() {"Needs approval"} else {"Working"},"lines":lines,"startedAt":start,"approvalId":ask})
+    let pending = asks
+        .iter()
+        .filter(|(_, th, _)| active.iter().any(|row| row.2 == th))
+        .count();
+    let question = asks
+        .iter()
+        .find(|(id, _, _)| id == ask)
+        .and_then(|(_, _, seq)| hub.store.get(*seq).ok())
+        .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+        .map(|e| plain(e["detail"].as_str().unwrap_or_default(), 96))
+        .unwrap_or_default();
+    let headline = if active.is_empty() {
+        "Finished"
+    } else if !ask.is_empty() {
+        "Needs approval"
+    } else {
+        "Working"
+    };
+    json!({"running":active.len(),"headline":headline,"lines":lines,"startedAt":start,
+           "approvalId":ask,"approvalText":question,"pending":pending})
 }
+
+fn finished(previous: &Value, now: u64) -> Value {
+    let mut lines = Vec::new();
+    if let Some(line) = previous["lines"].get(0) {
+        lines.push(json!({"thread":line["thread"],"title":line["title"],"doing":"Open the thread for results"}));
+    }
+    json!({"running":0,"startedAt":previous["startedAt"],"finishedAt":now,
+        "approvalId":"","pending":0,"headline":"Finished","lines":lines})
+}
+
 pub(super) fn start(hub: &Arc<Hub>, bots: &Arc<Bots>, carrier: &Arc<dyn Carrier>) {
     let changes = Arc::new(Changes::default());
     hub.register_observer(changes.clone());
@@ -166,7 +195,15 @@ pub(super) fn start(hub: &Arc<Hub>, bots: &Arc<Bots>, carrier: &Arc<dyn Carrier>
                     {
                         continue;
                     }
-                    let f = frame(event, &state, &d.hub_key, now);
+                    let final_state;
+                    let content = if event == "end" {
+                        final_state =
+                            finished(sent.get(&d.token).map(|v| &v.0).unwrap_or(&state), now);
+                        &final_state
+                    } else {
+                        &state
+                    };
+                    let f = frame(event, content, &d.hub_key, now);
                     match carrier.clone().send(hub.clone(), d.clone(), f).await {
                         Sent::Ok if event != "end" => {
                             starts.insert(d.installation.clone(), now);
