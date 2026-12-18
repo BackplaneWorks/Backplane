@@ -974,6 +974,7 @@ pub fn notify_of(e: &Value) -> Value {
     let url = e["url"].as_str().filter(|s| !s.is_empty()).map(str::to_string)
         .unwrap_or_else(|| crate::settings::alerts::deep_link(thread, ask, sub, room, link));
     let mut out = json!({"kind":e["kind"],"thread":e["thread"],"ask":e["ask"],"key":e["key"],"title":e["title"],"body":e["body"],"badge":e["badge"],"through":e["through"],"sound":e["sound"].as_bool().unwrap_or(true),"link":link,"url":url});
+    if let Some(text)=e["quick"].as_str().filter(|t|!t.is_empty()) {out["quick"]=json!(text);}
     // data/1 reserves sub for the numeric lists subscription (d in data/mod.rs).
     if !sub.is_empty() { out["subKey"] = json!(sub); }
     if !room.is_empty() { out["room"] = json!(room); }

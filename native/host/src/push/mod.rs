@@ -819,7 +819,7 @@ impl crate::api::RpcHandler for PushRpc {
                     let rows: Vec<_> = book.open.iter().filter(|i| &i.key == key).cloned().collect();
                     let title = m.threads.get(&rows[0].thread).map(|t| t.title.as_str()).unwrap_or("");
                     let say = collapse(&rows, title, &home, "");
-                    pending.push(json!({"through":urgent && say.reason=="needs_you","key":key,"title":say.title,"body":say.body,"thread":say.thread,"ask":say.ask,"subKey":say.sub,"room":say.room,"link":say.link,"kind":say.reason,"hub":hub_url(),"sound":sound}));
+                    pending.push(json!({"quick":crate::data::quick_approval(hub,&say.thread,&say.ask).unwrap_or_default(),"through":urgent && say.reason=="needs_you","key":key,"title":say.title,"body":say.body,"thread":say.thread,"ask":say.ask,"subKey":say.sub,"room":say.room,"link":say.link,"kind":say.reason,"hub":hub_url(),"sound":sound}));
                 }
             }
             vec![json!({"t":"reply","id":id,"ok":true,"result":{"pending":pending,"keys":keys,"badge":book.badge(crate::data::open_ask_total(hub)),"quiet":if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },"urgent":hub.setting(QUIET_URGENT).await.as_deref() == Some("on"),"timeout_s":desk_timeout_s(hub.setting(DESK_TIMEOUT).await.as_deref())}})]
@@ -1050,6 +1050,8 @@ impl Worker {
         let frame = apns::Frame::alert_with_sound(&say, badge, sound);
         let bot = self.bots.world_read().await.bots.iter().find(|(_, b)| !b.deleted && b.thread == say.thread).map(|(id,_)|id.clone()).unwrap_or_default();
         let mut android_frame = frame.clone();
+        let quick=crate::data::quick_approval(&self.hub,&say.thread,&say.ask).unwrap_or_default();
+        android_frame.payload["quick"] = json!(quick);
         android_frame.payload["botId"] = json!(bot);
         android_frame.payload["through"] = json!(through);
         let (a, af, aw) = self.send(devices.iter().filter(|d| android::registered(d) && (!d.mute || through)), &android_frame).await;
@@ -1076,7 +1078,7 @@ impl Worker {
             self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: status.into(), sent, failed, reason: summary, hint, raw_code: apns::canonical_code(&raw).into(), ..Default::default() });
         }
         let url = crate::settings::alerts::deep_link(&say.thread, &say.ask, &say.sub, &say.room, &say.link);
-        let ev = json!({"$":"PushSent","key":say.key,"thread":say.thread,"ask":say.ask,"sub":say.sub,"room":say.room,"url":url,"kind":say.reason,"title":say.title,"body":say.body,"badge":badge,"through":through,"sound":sound,"sent":sent,"why":if sent > 0 { "" } else { why.as_deref().unwrap_or("") },"link":say.link,"at":now});
+        let ev = json!({"$":"PushSent","quick":quick,"key":say.key,"thread":say.thread,"ask":say.ask,"sub":say.sub,"room":say.room,"url":url,"kind":say.reason,"title":say.title,"body":say.body,"badge":badge,"through":through,"sound":sound,"sent":sent,"why":if sent > 0 { "" } else { why.as_deref().unwrap_or("") },"link":say.link,"at":now});
         let _ = self.hub.commit(&ev).await;
         if !hearing.is_empty() || sent > 0 || (gate.is_some() && why.is_some()) { self.undelivered(if sent > 0 { None } else { why }, &home, now).await }
         self.save().await;

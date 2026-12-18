@@ -315,6 +315,10 @@ final class DataClient {
         #endif
         loadCache()
         voice.client = self
+        IslandDecision.answer = { [weak self] key, params in
+            guard let self else { return false }
+            return await self.islandRPC("ask.answer", params, hub: key)
+        }
         watchIslands()
         machines.client = self
         notify.client = self
@@ -2671,15 +2675,14 @@ extension DataClient {
 
     // A push-to-start can wake the app without a foreground socket, including
     // for a paired hub other than the one currently displayed.
-    private func islandRPC(_ method: String, _ params: [String: String], hub: String) async {
-        guard let link = links.first(where: { Pairing.key($0) == hub }) else { return }
+    @discardableResult private func islandRPC(_ method: String, _ params: [String: String], hub: String) async -> Bool {
+        guard let link = links.first(where: { Pairing.key($0) == hub }) else { return false }
         if hub == usingKey, conn == .online, has("push") {
-            _ = try? await call(method, params, as: DEmpty.self)
-            return
+            return (try? await call(method, params, as: DEmpty.self)) != nil
         }
-        guard let base = Pairing.socket(link), var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return }
+        guard let base = Pairing.socket(link), var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return false }
         c.queryItems = (c.queryItems ?? []) + [URLQueryItem(name: "data", value: "1"), URLQueryItem(name: "enc", value: "json")]
-        guard let url = c.url else { return }
+        guard let url = c.url else { return false }
         let socket = wsSession.webSocketTask(with: url)
         let timeout = Task {
             try? await Task.sleep(for: .seconds(8))
@@ -2691,8 +2694,19 @@ extension DataClient {
             let message = try JSONSerialization.data(withJSONObject: ["id": 1, "m": method, "p": params] as [String: Any])
             _ = try await socket.receive()
             try await socket.send(.string(String(decoding: message, as: UTF8.self)))
-            _ = try await socket.receive()
-        } catch { return } // syncIslands replays current tokens on reconnect.
+            while true {
+                let data: Data
+                switch try await socket.receive() {
+                case .data(let bytes): data = bytes
+                case .string(let text): data = Data(text.utf8)
+                @unknown default: return false
+                }
+                if let reply = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   reply["t"] as? String == "reply", reply["id"] as? Int == 1 {
+                    return reply["ok"] as? Bool == true
+                }
+            }
+        } catch { return false } // syncIslands replays current tokens on reconnect.
     }
 }
 
@@ -2706,7 +2720,7 @@ extension DataClient {
         let state = IslandAttributes.ContentState(
             running: 4, startedAt: Int(Date.now.timeIntervalSince1970) - 274,
             approvalId: review ? "approval-2" : "",
-            approvalText: review ? "Allow the charger footprint change on Rev F?" : nil, pending: review ? 2 : 0,
+            approvalText: review ? "Edit: Allow the charger footprint change on Rev F?" : nil, quick: review ? "Edit: Allow the charger footprint change on Rev F?" : nil, pending: review ? 2 : 0,
             headline: review ? "Needs approval" : "Working",
             lines: [
                 .init(thread: "t1", title: "USB-C power delivery · Rev F / controller validation", doing: review ? "Review approval" : "Checking differential pair lengths"),

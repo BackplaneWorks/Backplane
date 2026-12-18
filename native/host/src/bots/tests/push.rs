@@ -1068,13 +1068,16 @@ async fn island_tracks_turn_tool_approval_and_finish() {
     ]).await.unwrap();
     let update = wait_for(&s,"update","").await;
     assert_eq!(update["content-state"]["lines"][0]["doing"],"Route");
-    s.hub.commit(&json!({"$":"AskOpened","id":"confirm","thread":"power","tool":"Edit","detail":"power","at":now_s()})).await.unwrap();
-    wait_for(&s,"update","confirm").await;
+    s.hub.commit(&json!({"$":"AskOpened","id":"confirm","thread":"power","kind":"approval","tool":"Edit","detail":"power","at":now_s()})).await.unwrap();
+    let approval=wait_for(&s,"update","confirm").await;
+    assert_eq!(approval["content-state"]["quick"],"Edit: power");
+    assert!(crate::data::quick_approval(&s.hub,"other","confirm").is_none());
     s.hub.commit_many(&[
         json!({"$":"AskClosed","id":"confirm","thread":"power","at":now_s()}),
         json!({"$":"TurnChanged","thread":"power","state":"completed","at":now_s()})
     ]).await.unwrap();
     let end = wait_for(&s,"end","").await;
+    assert!(crate::data::quick_approval(&s.hub,"power","confirm").is_none());
     assert_eq!(end["content-state"]["running"],0);
     assert!(end["dismissal-date"].is_u64());
 }

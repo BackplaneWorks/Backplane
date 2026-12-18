@@ -13,6 +13,7 @@ struct IslandBundle: WidgetBundle {
 
 private typealias Status = IslandAttributes.ContentState
 private extension IslandAttributes.ContentState {
+    var countLabel: String { needsReview ? "\(pending ?? 1) pending" : "\(running) active" }
     var needsReview: Bool { !(approvalId ?? "").isEmpty }
     var tint: Color { needsReview ? .orange : running > 0 ? .mint : .green }
     var symbol: String { needsReview ? "hand.raised.fill" : running > 0 ? "cpu" : "checkmark.circle.fill" }
@@ -56,12 +57,23 @@ private struct Detail: View {
                     if let text = status.approvalText, !text.isEmpty {
                         Text(text).font(.subheadline).foregroundStyle(.white.opacity(0.9)).lineLimit(2)
                     }
-                    Link(destination: destination) {
-                        Label(Tr.t("Review approval"), systemImage: "arrow.up.right")
-                            .font(.subheadline.bold()).foregroundStyle(.black)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(.orange, in: Capsule())
-                    }
+                    HStack(spacing: 6) {
+                        if let quick = status.quick, !quick.isEmpty, let id = status.approvalId {
+                            Button(intent: IslandDecision(hub, first.thread, id, quick, allow: true)) {
+                                Text(Tr.t("Allow")).frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(.orange, in: Capsule()).foregroundStyle(.black)
+                            }.buttonStyle(.plain)
+                            Button(intent: IslandDecision(hub, first.thread, id, quick, allow: false)) {
+                                Text(Tr.t("Deny")).frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(.white.opacity(0.16), in: Capsule())
+                            }.buttonStyle(.plain)
+                        }
+                        Link(destination: destination) {
+                            Label(Tr.t("Review"), systemImage: "arrow.up.right")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(.white.opacity(0.16), in: Capsule())
+                        }
+                    }.font(.subheadline.bold()).foregroundStyle(.white).lineLimit(1)
                 } else {
                     Text(Tr.t(first.doing)).font(.subheadline.monospaced()).foregroundStyle(.white.opacity(0.85))
                         .lineLimit(1).truncationMode(.middle)
@@ -82,7 +94,7 @@ struct IslandWidget: Widget {
                     Text(Tr.t(ctx.isStale ? "Not updated lately: open Backplane" : s.headline))
                         .font(.subheadline.bold()).lineLimit(1)
                     if s.running > 0 {
-                        Text("\(s.running) active").font(.caption.bold().monospacedDigit())
+                        Text(s.countLabel).font(.caption.bold().monospacedDigit())
                             .padding(.horizontal, 7).padding(.vertical, 3).background(.white.opacity(0.14), in: Capsule())
                     }
                     Spacer(minLength: 0)
@@ -96,13 +108,10 @@ struct IslandWidget: Widget {
             let s = ctx.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("\(s.running) active", systemImage: s.symbol)
+                    Label(s.countLabel, systemImage: s.symbol)
                         .foregroundStyle(s.tint).font(.caption.bold()).padding(.leading, 10)
                 }
                 DynamicIslandExpandedRegion(.trailing) { Elapsed(status: s).padding(.trailing, 14) }
-                DynamicIslandExpandedRegion(.center) {
-                    Text(Tr.t(s.headline)).font(.subheadline.bold()).lineLimit(1)
-                }
                 DynamicIslandExpandedRegion(.bottom) {
                     Detail(status: s, hub: ctx.attributes.hub).padding(.horizontal, 6)
                 }

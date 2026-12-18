@@ -113,6 +113,9 @@ async fn snapshot(hub: &Hub, changes: &Changes, bots: &Bots) -> Value {
         .iter()
         .filter(|(_, th, _)| active.iter().any(|row| row.2 == th))
         .count();
+    let quick = active
+        .first()
+        .and_then(|row| crate::data::quick_approval(hub, row.2, ask));
     let question = asks
         .iter()
         .find(|(id, _, _)| id == ask)
@@ -128,7 +131,7 @@ async fn snapshot(hub: &Hub, changes: &Changes, bots: &Bots) -> Value {
         "Working"
     };
     json!({"running":active.len(),"headline":headline,"lines":lines,"startedAt":start,
-           "approvalId":ask,"approvalText":question,"pending":pending})
+           "approvalId":ask,"quick":quick,"approvalText":quick.as_deref().unwrap_or(&question),"pending":pending})
 }
 
 fn finished(previous: &Value, now: u64) -> Value {

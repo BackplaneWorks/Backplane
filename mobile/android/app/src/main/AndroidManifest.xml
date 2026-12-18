@@ -26,6 +26,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:networkSecurityConfig="@xml/network"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <receiver android:name=".ApprovalAction" android:exported="false" />
         <service android:name=".PhoneMessaging" android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
