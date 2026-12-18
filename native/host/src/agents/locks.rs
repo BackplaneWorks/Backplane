@@ -61,7 +61,8 @@ impl Agents {
     /// The lock a job holds or waits for.
     pub async fn lock_of(&self, id: &str) -> Option<(String, Lock)> {
         let w = self.world().await;
-        bg::lines(&w.setting("locks.names")).into_iter().find_map(|n| { let l = Lock::read(&w.setting(&format!("lock.{n}"))); l.has(id).then_some((n, l)) })
+        let found = w.active_lock_names().find_map(|n| { let l = Lock::read(&w.setting(&format!("lock.{n}"))); l.has(id).then_some((n.to_string(), l)) });
+        found
     }
     /// A new party. Holder of an empty lock with the flock free: held at once. Otherwise queued, or the head waiting on a flock outside. Writes nothing of its own: the caller commits `l`.
     pub(super) async fn lock_enter(&self, name: &str, p: Party, now: u64) -> Lock {
@@ -73,10 +74,18 @@ impl Agents {
     /// Every lock the thread holds or waits for (as itself: its own claims, not its work's, which work_cancel frees).
     pub(super) async fn locks_drop(self: &Arc<Self>, th: &str) {
         let mut tells = vec![];
-        for n in self.lock_names().await {
-            if !self.lock_get(&n).await.has(th) { continue }
+        let names: Vec<String> = {
+            let w = self.world().await;
+            w.active_lock_names()
+                .filter(|n| Lock::read(&w.setting(&format!("lock.{n}"))).has(th))
+                .map(str::to_string)
+                .collect()
+        };
+        for n in names {
             let _g = self.work_lock.lock().await;
-            if self.lock_get(&n).await.owner() == th { self.lock_free(&n, th, &mut tells).await; } else { self.lock_leave(&n, th).await; }
+            let l = self.lock_get(&n).await;
+            if !l.has(th) { continue }
+            if l.owner() == th { self.lock_free(&n, th, &mut tells).await; } else { self.lock_leave(&n, th).await; }
         }
         self.flush_lock_tells(tells).await;
     }
@@ -205,13 +214,13 @@ impl Agents {
         let mut tells = vec![];
         {
             let _g = self.work_lock.lock().await; let now = now_s();
-            // Snapshot all non-idle locks in a single `agents.world` acquisition instead of acquiring it once per historical lock name.
+            // Snapshot all non-idle locks in O(active_locks) using `World::active_lock_names()`.
             let active: Vec<(String, Lock)> = {
                 let w = self.world().await;
                 let mut out = Vec::new();
-                for name in bg::lines(&w.setting("locks.names")) {
+                for name in w.active_lock_names() {
                     let l = Lock::read(&w.setting(&format!("lock.{name}")));
-                    if !l.idle() { out.push((name, l)); }
+                    if !l.idle() { out.push((name.to_string(), l)); }
                 }
                 out
             };
@@ -252,10 +261,10 @@ impl Agents {
         let active: Vec<(String, Lock)> = {
             let w = self.world().await;
             let mut out = Vec::new();
-            for name in bg::lines(&w.setting("locks.names")) {
+            for name in w.active_lock_names() {
                 let l = Lock::read(&w.setting(&format!("lock.{name}")));
                 if l.holder.iter().chain(l.waiters.iter()).any(|p| p.kind == "client") {
-                    out.push((name, l));
+                    out.push((name.to_string(), l));
                 }
             }
             out

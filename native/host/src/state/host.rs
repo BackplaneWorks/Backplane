@@ -87,7 +87,7 @@ pub fn refresh_state(store: &crate::store::Store, slack: usize) -> bool {
     if len < lines + slack { return false }
     let Some((st, lines)) = load_state(store) else { return false };
     if len < lines + slack { return false }
-    let mut core = Core { st };
+    let mut core = Core::from_state(st);
     fold_tail(store, &mut core, lines, len);
     save_state(store, &core.st, len);
     true
@@ -100,7 +100,7 @@ pub fn preload(store: &crate::store::Store) {
     let end = s.len();
     crate::ckpt::preload("state", store, move || {
         let (mut core, from) = match load_state(&s) {
-            Some((st, lines)) => (Core { st }, lines),
+            Some((st, lines)) => (Core::from_state(st), lines),
             None => (Core::new(), 0),
         };
         if end.saturating_sub(from) <= 20_000 { return (from > 0).then_some((core.st, from)); }
@@ -118,7 +118,7 @@ pub fn preload(store: &crate::store::Store) {
 /// the lean fold of the log, on a blocking thread, from the saved fold when there is one; the length is read first and the fold stops there
 fn read_log(hub: &Hub) -> (Core, u64) {
     let len = hub.store.len();
-    let (mut core, from) = match crate::ckpt::take("state", &hub.store, || load_state(&hub.store)) { Some((st, lines)) => { crate::startup::mark(&format!("policy checkpoint loaded ({lines} lines)")); (Core { st }, lines) } None => (Core::new(), 0) };
+    let (mut core, from) = match crate::ckpt::take("state", &hub.store, || load_state(&hub.store)) { Some((st, lines)) => { crate::startup::mark(&format!("policy checkpoint loaded ({lines} lines)")); (Core::from_state(st), lines) } None => (Core::new(), 0) };
     fold_tail(&hub.store, &mut core, from, len);
     if from > 0 && crate::ckpt::check_on() {
         let (store, a) = (hub.store.clone(), serde_json::to_value(&core.st).unwrap_or_default());
@@ -299,7 +299,7 @@ mod tests {
         store.append(r#"{"$":"SettingSet","key":"agent.model","value":"new"}"#).unwrap();
         let (st, lines) = crate::ckpt::take("state", &store, || None::<(crate::state::State, usize)>).unwrap();
         assert_eq!((lines, st.seq), (20_001, 20_001));
-        let mut core = Core { st };
+        let mut core = Core::from_state(st);
         fold_tail(&store, &mut core, lines, store.len());
         let mut reference = Core::new();
         fold_tail(&store, &mut reference, 0, store.len());

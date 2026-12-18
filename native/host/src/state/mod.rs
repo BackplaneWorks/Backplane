@@ -553,7 +553,7 @@ fn classify_tok_subkey(sub: &str) -> UsageSettingTarget<'_> {
 
 #[inline]
 fn classify_usage_setting(k: &str) -> UsageSettingTarget<'_> {
-    if matches!(k, "tok.epoch" | "tok.recount") || k.starts_with("thread.parent.") {
+    if matches!(k, "tok.epoch" | "tok.recount") {
         return UsageSettingTarget::GlobalKids;
     }
     if matches!(k, "uber.bot" | "mail.on")
@@ -566,7 +566,7 @@ fn classify_usage_setting(k: &str) -> UsageSettingTarget<'_> {
     if k == "accounts.inventory" || k.starts_with("allowance.") {
         return UsageSettingTarget::Acct;
     }
-    if let Some(tid) = k.strip_prefix("usage.") {
+    if let Some(tid) = k.strip_prefix("usage.").or_else(|| k.strip_prefix("effort.")) {
         return UsageSettingTarget::Thread(tid);
     }
     if let Some(rest) = k.strip_prefix("turn.") {
@@ -845,18 +845,28 @@ impl State {
             self.usage_proj_revs.insert(pid.to_string(), 1);
         }
     }
+    /// Bump ONLY `tid`'s own `usage_thread_revs` (O(1), no ancestor walk).
+    /// Ancestors' `usage_and_chip` / `cached_kid_rollup` only read descendants' `tok.*t.*` / `tok.*tm.*`,
+    /// never a descendant's `turn.live.*`, `TurnChanged`, `usage.*`, `turn.last.*`, etc.
     fn bump_usage_thread(&mut self, tid: &str) {
-        self.bump_usage_thread_inner(tid, false);
-    }
-    /// Bump the per-thread usage counter for `tid` and propagate up its `pebble` parent chain
-    /// (both delegated task parents and `thread.parent.*` parents) with a cycle guard.
-    /// When `also_kids_ancestors` is true, also bumps `usage_kids_revs` on strict ancestors (not `tid` itself).
-    fn bump_usage_thread_inner(&mut self, tid: &str, also_kids_ancestors: bool) {
         if tid.is_empty() { return; }
         if let Some(v) = self.usage_thread_revs.get_mut(tid) {
             *v = v.wrapping_add(1);
         } else {
             self.usage_thread_revs.insert(tid.to_string(), 1);
+        }
+    }
+    /// Bump `usage_thread_revs` on `tid` and all ancestors, and bump `usage_kids_revs` on strict
+    /// ancestors (plus `tid` itself when `include_self_kids` is true, e.g. task-tree topology change).
+    fn bump_usage_ancestors(&mut self, tid: &str, include_self_kids: bool) {
+        if tid.is_empty() { return; }
+        self.bump_usage_thread(tid);
+        if include_self_kids {
+            if let Some(v) = self.usage_kids_revs.get_mut(tid) {
+                *v = v.wrapping_add(1);
+            } else {
+                self.usage_kids_revs.insert(tid.to_string(), 1);
+            }
         }
         let has_tp = self.pebble.task_parents_of(tid).is_some();
         let has_thp = self.pebble.thread_parent(tid).is_some();
@@ -884,12 +894,10 @@ impl State {
             } else {
                 self.usage_thread_revs.insert(cur.clone(), 1);
             }
-            if also_kids_ancestors {
-                if let Some(v) = self.usage_kids_revs.get_mut(cur.as_str()) {
-                    *v = v.wrapping_add(1);
-                } else {
-                    self.usage_kids_revs.insert(cur.clone(), 1);
-                }
+            if let Some(v) = self.usage_kids_revs.get_mut(cur.as_str()) {
+                *v = v.wrapping_add(1);
+            } else {
+                self.usage_kids_revs.insert(cur.clone(), 1);
             }
             if let Some(tp) = self.pebble.task_parents_of(&cur) {
                 for p in tp.values() {
@@ -994,6 +1002,7 @@ impl State {
             changed
         };
         if !changed { return }
+        let old_thread_parent = k.strip_prefix("thread.parent.").and_then(|cid| self.pebble.thread_parent(cid).map(str::to_string));
         match self.pebble.on_setting(k, v) {
             pebble::BitSync::None => {}
             pebble::BitSync::One(tid, bit, on) => {
@@ -1061,6 +1070,16 @@ impl State {
         if setting_affects_settings_usage(k) {
             self.settings_usage_rev = self.settings_usage_rev.wrapping_add(1);
         }
+        if k.starts_with("thread.parent.") {
+            if let Some(old_p) = old_thread_parent.as_deref() {
+                if !old_p.is_empty() && old_p != v {
+                    self.bump_usage_ancestors(old_p, true);
+                }
+            }
+            if !v.is_empty() {
+                self.bump_usage_ancestors(v, true);
+            }
+        }
         match classify_usage_setting(k) {
             UsageSettingTarget::None => {}
             UsageSettingTarget::Global => {
@@ -1077,10 +1096,10 @@ impl State {
                 self.bump_usage_thread(tid);
             }
             UsageSettingTarget::ThreadTok(tid) => {
-                self.bump_usage_thread_inner(tid, true);
+                self.bump_usage_ancestors(tid, false);
             }
             UsageSettingTarget::ThreadTokAndProj(tid) => {
-                self.bump_usage_thread_inner(tid, true);
+                self.bump_usage_ancestors(tid, false);
                 if let Some(pid) = self.threads.get(tid).map(|t| t.project.clone()) {
                     self.bump_usage_proj(&pid);
                 }
@@ -1161,7 +1180,7 @@ impl State {
                 match kind {
                     "TurnUsage" => {
                         if let Some(th) = s(e, "thread") {
-                            self.bump_usage_thread_inner(th, true);
+                            self.bump_usage_ancestors(th, false);
                         }
                     }
                     "TurnChanged" | "TurnQueued" | "QueueTaken" | "QueueEdited"
@@ -1177,8 +1196,8 @@ impl State {
                     }
                     "ThreadCreated" => {
                         if let Some(id) = s(e, "id") {
-                            if self.pebble.thread_parent(id).is_some() {
-                                self.usage_kids_global_rev = self.usage_kids_global_rev.wrapping_add(1);
+                            if let Some(p) = self.pebble.thread_parent(id).map(str::to_string) {
+                                self.bump_usage_ancestors(&p, true);
                             }
                         }
                     }
@@ -1188,10 +1207,6 @@ impl State {
                                 self.bump_usage_thread(&bth);
                             }
                         }
-                    }
-                    "TaskDelegated" | "TaskStateSet" | "ThreadParentSet" => {
-                        self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
-                        self.usage_kids_global_rev = self.usage_kids_global_rev.wrapping_add(1);
                     }
                     "BotSet" | "BotDeleted" | "UberSet" => {
                         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
@@ -1373,10 +1388,18 @@ impl State {
                 self.tasks.insert(task.into(), (parent.into(), child.into(), false, TaskSt::Queued));
                 let old = self.pebble.on_task(task, parent, child, false);
                 if let Some((old_p, old_c)) = old {
-                    if !old_p.is_empty() && old_p != parent { let on = self.pebble.has_active_task(&old_p); self.set_thread_bit(&old_p, PB_ACTIVE_TASK, on); }
+                    if !old_p.is_empty() && old_p != parent {
+                        let on = self.pebble.has_active_task(&old_p);
+                        self.set_thread_bit(&old_p, PB_ACTIVE_TASK, on);
+                        self.bump_usage_ancestors(&old_p, true);
+                    }
                     if !old_c.is_empty() && old_c != child { let on = self.pebble.is_task_child(&old_c); self.set_thread_bit(&old_c, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(&old_c, self); self.set_thread_bit(&old_c, PB_NON_BOT_TASK_CHILD, nb); }
                 }
-                if !parent.is_empty() { let on = self.pebble.has_active_task(parent); self.set_thread_bit(parent, PB_ACTIVE_TASK, on); }
+                if !parent.is_empty() {
+                    let on = self.pebble.has_active_task(parent);
+                    self.set_thread_bit(parent, PB_ACTIVE_TASK, on);
+                    self.bump_usage_ancestors(parent, true);
+                }
                 if !child.is_empty() { let on = self.pebble.is_task_child(child); self.set_thread_bit(child, PB_TASK_CHILD, on); let nb = on && self.pebble.has_non_bot_task_parent(child, self); self.set_thread_bit(child, PB_NON_BOT_TASK_CHILD, nb); }
                 fam::ext::task_index(self, task, before);
                 // State.delegated -> State.task_parent: seed thread.parent.<child> once, unless a bot's thread delegated

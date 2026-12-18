@@ -131,11 +131,15 @@ pub fn lean_value(k: &str, v: &str) -> String {
     match k.strip_prefix("told.") { Some(id) if turnend::told_stamp(id).is_some() => "1".to_string(), _ => v.to_string() }
 }
 
+#[derive(Clone, Copy)]
+struct TickMemo { state_id: u64, seq: u64, next_due_s: u64 }
+
 /// What `Core::derive` makes of a batch, in log order (see there)
 pub struct Derived { pub core: Vec<Value>, pub end: Vec<Value>, pub marks: Vec<Value>, pub after: Vec<Value>, pub asks: Vec<(String, String)> }
-pub struct Core { pub st: State }
+pub struct Core { pub st: State, tick_memo: std::sync::Mutex<Option<TickMemo>> }
 impl Core {
-    pub fn new() -> Core { let mut st = State::new(); st.lean = true; Core { st } }
+    pub fn new() -> Core { let mut st = State::new(); st.lean = true; Core { st, tick_memo: std::sync::Mutex::new(None) } }
+    pub fn from_state(st: State) -> Core { Core { st, tick_memo: std::sync::Mutex::new(None) } }
     pub fn fold_line(&mut self, l: &str) { self.st.apply_line(l); }
     /// fold a batch and return what the policies add to it. Judged against the state before the batch, as Hub.step does. The parts are in
     /// log order: `core` (the batch without a failed end's marks), `end` (the summary clock and alert record of a marked end), `marks` (that
@@ -174,7 +178,37 @@ impl Core {
         let asks = summary::asked(&end).into_iter().map(|id| { let input = summary::thread_input_of(&self.st, &id); (id, input) }).collect();
         Derived { core, end, marks, after, asks }
     }
-    pub fn tick(&self, now_s: u64) -> Vec<Value> { let mut v = autosettle::changes(&self.st, now_s); v.extend(autosettle::tick_post(&self.st, now_s)); v.extend(turnend::told_prune(&self.st, now_s)); v.extend(turnend::input_prune(&self.st, now_s)); v }
+    /// Uncached reference tick implementation (used by tests to verify exact parity).
+    #[cfg(test)]
+    pub(crate) fn tick_uncached(&self, now_s: u64) -> Vec<Value> {
+        let mut v = autosettle::changes(&self.st, now_s);
+        v.extend(autosettle::tick_post(&self.st, now_s));
+        v.extend(turnend::told_prune(&self.st, now_s));
+        v.extend(turnend::input_prune(&self.st, now_s));
+        v
+    }
+    pub fn tick(&self, now_s: u64) -> Vec<Value> {
+        let (sid, seq) = (self.st.state_id.0, self.st.seq);
+        if let Ok(g) = self.tick_memo.lock() {
+            if let Some(m) = g.as_ref() {
+                if m.state_id == sid && m.seq == seq && now_s < m.next_due_s {
+                    return vec![];
+                }
+            }
+        }
+        let (mut v, mut next_due) = autosettle::changes_with_due(&self.st, now_s);
+        v.extend(autosettle::tick_post(&self.st, now_s));
+        let (told_ev, told_due) = turnend::told_prune_with_due(&self.st, now_s);
+        v.extend(told_ev);
+        next_due = next_due.min(told_due);
+        v.extend(turnend::input_prune(&self.st, now_s));
+        if v.is_empty() {
+            if let Ok(mut g) = self.tick_memo.lock() {
+                *g = Some(TickMemo { state_id: sid, seq, next_due_s: next_due });
+            }
+        }
+        v
+    }
 }
 
 struct Inner {
@@ -544,6 +578,99 @@ mod tests {
         let done = p.star_decide("m5", "open", 22); assert!(done[0]["value"].as_str().unwrap().contains("opened"));
         assert!(p.star_decide("stale", "open", 22).is_empty());
         apply(&p, &done); assert_eq!(p.star_offer(30), Value::Null, "decided: no client shows it again");
+    }
+    #[test] fn tick_memo_exact_parity_across_settle_wake_told_and_mutations() {
+        let mut c = Core::new();
+        c.fold_line(P);
+        // 1. Worker thread that settles at t = 1000 + 900 = 1900 (default 15m idle)
+        c.fold_line(r#"{"$":"ThreadCreated","id":"run1","project":"p","title":"W","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1000}"#);
+        c.fold_line(r#"{"$":"TurnChanged","thread":"run1","state":"completed","at":1000}"#);
+        // 2. Work wake created at 1100 whose target work is gone -> expires at 1100 + 900 = 2000
+        c.fold_line(r#"{"$":"ThreadCreated","id":"t_sub","project":"p","title":"Sub","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1000}"#);
+        c.fold_line(r#"{"$":"WakeSet","id":"w1","by":"t_sub","kind":"work","target":"gone-work","created":1100,"at":1100}"#);
+        // 3. Told record stamped at 1000 -> expires at 1000 + TOLD_KEEP_S + 1
+        c.fold_line(r#"{"$":"SettingSet","key":"told.k1000-1","value":"1","at":1000}"#);
+
+        // Before 1900: idle ticks hit memo and match uncached
+        for now in [1200, 1500, 1895, 1899] {
+            assert_eq!(c.tick(now), c.tick_uncached(now), "now={now}");
+            assert!(c.tick(now).is_empty(), "nothing due at now={now}");
+        }
+        // At 1900: run1 settles!
+        let ev1900 = c.tick(1900);
+        assert_eq!(ev1900, c.tick_uncached(1900));
+        assert!(ev1900.iter().any(|e| e["$"] == "ThreadSettled" && e["id"] == "run1"), "{ev1900:?}");
+        for e in &ev1900 { c.st.apply(e); }
+
+        // Between 1901 and 1999: idle again, memoized until wake deadline 2000
+        for now in [1905, 1950, 1999] {
+            assert_eq!(c.tick(now), c.tick_uncached(now), "now={now}");
+            assert!(c.tick(now).is_empty(), "nothing due at now={now}");
+        }
+        // At 2000: work wake w1 expires!
+        let ev2000 = c.tick(2000);
+        assert_eq!(ev2000, c.tick_uncached(2000));
+        assert!(ev2000.iter().any(|e| e["$"] == "WakeDropped" && e["id"] == "w1"), "{ev2000:?}");
+        for e in &ev2000 { c.st.apply(e); }
+
+        // Between 2001 and told expiry: idle again
+        let told_exp = 1000 + turnend::TOLD_KEEP_S;
+        for now in [2005, told_exp - 1, told_exp] {
+            assert_eq!(c.tick(now), c.tick_uncached(now), "now={now}");
+            assert!(c.tick(now).is_empty(), "nothing due at now={now}");
+        }
+        // At told_exp + 1: told record prunes!
+        let ev_told = c.tick(told_exp + 1);
+        assert_eq!(ev_told, c.tick_uncached(told_exp + 1));
+        assert!(ev_told.iter().any(|e| e["key"] == "told.k1000-1"), "{ev_told:?}");
+        for e in &ev_told { c.st.apply(e); }
+
+        // State mutation invalidates memo immediately (e.g. launch.input.t_sub added)
+        assert!(c.tick(told_exp + 10).is_empty());
+        c.fold_line(r#"{"$":"SettingSet","key":"launch.input.t_sub","value":"x","at":3000000}"#);
+        let ev_in = c.tick(told_exp + 15);
+        assert_eq!(ev_in, c.tick_uncached(told_exp + 15));
+        assert!(ev_in.iter().any(|e| e["key"] == "launch.input.t_sub"), "{ev_in:?}");
+    }
+    #[test] fn tick_11k_threads_1k_told_bench() {
+        let mut c = Core::new();
+        c.fold_line(P);
+        let base_t: u64 = 1_780_000_000;
+        for i in 0..11_000u64 {
+            let id = format!("t-{i:05}");
+            c.st.apply(&json!({"$":"ThreadCreated","id":id,"project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_t - 10_000}));
+            if i < 10_950 {
+                c.st.apply(&json!({"$":"ThreadSettled","id":id,"manual":false,"at":base_t - 5_000}));
+            } else {
+                c.st.apply(&json!({"$":"TurnChanged","thread":id,"state":"completed","at":base_t}));
+            }
+        }
+        for i in 0..1_000u64 {
+            let k = format!("told.k{}-{i}", base_t - 1000 + i);
+            c.st.apply(&json!({"$":"SettingSet","key":k,"value":"1","at":base_t - 1000 + i}));
+        }
+        let now = base_t + 10;
+        // Parity
+        assert_eq!(c.tick(now), c.tick_uncached(now));
+        assert!(c.tick(now).is_empty());
+
+        let iters = 50usize;
+        let t_old = std::time::Instant::now();
+        for i in 0..iters {
+            std::hint::black_box(c.tick_uncached(now + (i as u64) * 5));
+        }
+        let old_us = t_old.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t_new = std::time::Instant::now();
+        for i in 0..iters {
+            std::hint::black_box(c.tick(now + (i as u64) * 5));
+        }
+        let new_us = t_new.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        eprintln!(
+            "PERF_POLICY_TICK_11K (11k threads, 1k told.*): uncached={old_us:.1}us -> memoized={new_us:.3}us ({:.1}x)",
+            old_us / new_us.max(0.001)
+        );
     }
 }
 
