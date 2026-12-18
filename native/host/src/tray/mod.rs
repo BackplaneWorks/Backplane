@@ -120,7 +120,7 @@ pub fn shutdown() {
         b.shutdown();
     }
     #[cfg(target_os = "macos")]
-    macos::shutdown_appkit();
+    macos::remove_status_item();
 }
 
 /// Start the live tray backend bound to `hub`. Silent no-op when disabled or headless.
@@ -287,15 +287,46 @@ async fn handle_action(hub: &Arc<Hub>, action: MenuAction) {
             }
         }
         MenuAction::Quit => {
-            let _ = std::fs::write(
-                hub.cfg.home.join(crate::restarting::NEXT),
-                r#"{"reason":"stop"}"#,
-            );
-            hub.push_all(&json!({"t":"tray.quit"}));
-            let _ = tokio::task::spawn_blocking(crate::restarting::on_exit).await;
-            std::process::exit(0);
+            perform_quit(hub, crate::guard::supervised(), crate::guard::STOP_TIMEOUT, || {
+                crate::restarting::on_exit();
+                std::process::exit(0);
+            })
+            .await;
         }
     }
+}
+
+/// Intentional full shutdown triggered from the OS tray / menu bar "Quit Backplane" action (#2617):
+/// 1. Write `restart.next` (`{"reason":"stop"}`) so `restarting::announce()` reports a clean stop.
+/// 2. If running in a `fresh.sh` dev home (`../.fresh`), mark `../.stopped` so the outside watchdog respects the quit.
+/// 3. Notify connected clients (`tray.quit`) so desktop windows flush drafts and close cleanly.
+/// 4. If supervised by the guard (`BACKPLANE_GUARD=1`), send a local `stop` request to the guard and wait briefly for
+///    acknowledgment so the guard exits cleanly instead of respawning the hub.
+/// 5. Run `finish` (on production: `restarting::on_exit()` — which removes the tray icon and stops managed Backplane
+///    KiCad, SolidCraft, browser, and agent process groups — followed by process exit).
+async fn perform_quit(
+    hub: &Arc<Hub>,
+    supervised: bool,
+    stop_timeout: Duration,
+    finish: impl FnOnce() + Send + 'static,
+) -> bool {
+    let _ = std::fs::write(
+        hub.cfg.home.join(crate::restarting::NEXT),
+        r#"{"reason":"stop"}"#,
+    );
+    if let Some(parent) = hub.cfg.home.parent() {
+        if parent.join(".fresh").exists() {
+            let _ = std::fs::write(parent.join(".stopped"), "");
+        }
+    }
+    hub.push_all(&json!({"t":"tray.quit"}));
+    let guard_acked = if supervised {
+        crate::guard::request_stop_at(&hub.cfg.home, stop_timeout).await
+    } else {
+        false
+    };
+    let _ = tokio::task::spawn_blocking(finish).await;
+    guard_acked
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -541,5 +572,118 @@ mod tests {
         }
         let hit_ms = t0.elapsed().as_secs_f64() * 1000.0 / hit_iters as f64;
         eprintln!("BENCH_TRAY_CACHE_HIT: {hit_ms:.6}ms ({:.1}ns/call)", hit_ms * 1_000_000.0);
+    }
+
+    #[tokio::test]
+    async fn perform_quit_supervised_stops_guard_notifies_clients_and_marks_fresh_stopped() {
+        let root = crate::plat::tmp::dir("tray-quit-sup");
+        let home = root.join("home");
+        let guard_dir = home.join("guard");
+        std::fs::create_dir_all(&guard_dir).unwrap();
+        std::fs::write(root.join(".fresh"), "").unwrap();
+
+        let hub = Hub::start(
+            Cfg {
+                home: home.clone(),
+                version: "0.1.0-dev".into(),
+                commit: "c".into(),
+                listen: "127.0.0.1:0".into(),
+                os: "macos".into(),
+                arch: "arm64".into(),
+            },
+            Arc::new(Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+
+        let mut desk_outbox = hub.attach(7);
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(guard_dir.join("lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+
+        let g_bg = guard_dir.clone();
+        let responder = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                if let Ok(raw) = std::fs::read_to_string(g_bg.join("request")) {
+                    let _ = std::fs::remove_file(g_bg.join("request"));
+                    let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+                    assert_eq!(v["action"], "stop");
+                    assert_eq!(v["from"], "local");
+                    let id = v["id"].as_str().unwrap();
+                    std::fs::write(
+                        g_bg.join("status.json"),
+                        json!({"state": "stopped", "lastRequest": {"id": id, "ok": true, "text": "stopping", "at": 1}}).to_string(),
+                    )
+                    .unwrap();
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            false
+        });
+
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished_cb = finished.clone();
+        let acked = perform_quit(&hub, true, Duration::from_secs(2), move || {
+            finished_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+        .await;
+
+        assert!(acked, "supervised quit must acknowledge local stop request with guard");
+        assert!(responder.join().unwrap(), "guard must have received stop request");
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst), "finish callback must run");
+        assert_eq!(
+            std::fs::read_to_string(home.join(crate::restarting::NEXT)).unwrap(),
+            r#"{"reason":"stop"}"#
+        );
+        assert!(root.join(".stopped").exists(), "fresh dev home must record .stopped on intentional quit");
+        match desk_outbox.try_recv().expect("desktop client should receive tray.quit") {
+            crate::hub::Out::Value(v) => assert_eq!(v["t"], "tray.quit"),
+            _ => panic!("expected Value frame"),
+        }
+        drop(lock);
+    }
+
+    #[tokio::test]
+    async fn perform_quit_unsupervised_skips_guard_and_still_runs_finish() {
+        let home = crate::plat::tmp::dir("tray-quit-unsup");
+        let hub = Hub::start(
+            Cfg {
+                home: home.to_path_buf(),
+                version: "0.1.0-dev".into(),
+                commit: "c".into(),
+                listen: "127.0.0.1:0".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+
+        let mut desk_outbox = hub.attach(8);
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished_cb = finished.clone();
+        let acked = perform_quit(&hub, false, Duration::from_millis(200), move || {
+            finished_cb.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+        .await;
+
+        assert!(!acked);
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!home.join("guard").join("request").exists());
+        assert_eq!(
+            std::fs::read_to_string(home.join(crate::restarting::NEXT)).unwrap(),
+            r#"{"reason":"stop"}"#
+        );
+        match desk_outbox.try_recv().expect("desktop client should receive tray.quit") {
+            crate::hub::Out::Value(v) => assert_eq!(v["t"], "tray.quit"),
+            _ => panic!("expected Value frame"),
+        }
     }
 }

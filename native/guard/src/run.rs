@@ -358,17 +358,17 @@ impl Guard {
             if clock.tick(std::time::SystemTime::now(), sys::awake_s()) { misses = 0; say("the machine slept; health checks start counting again"); }
             if sys::stop_asked() { self.quit(Some(&mut child)) }
             if !self.owns_lock() { self.quit_replaced(Some(&mut child)) }
-            match child.try_wait() {
-                Ok(Some(s)) => { self.hub_pid = 0; return self.classify(s) }
-                Ok(None) => {}
-                Err(e) => say(&format!("cannot wait for the hub: {e}")),
-            }
             if let Some(r) = self.d.take_request() {
                 match self.request(r) {
                     Move::Nothing => {}
                     Move::Restart => { sys::stop_child(&mut child, 10_000); self.hub_pid = 0; return End::Asked }
                     Move::Exit => self.quit(Some(&mut child)),
                 }
+            }
+            match child.try_wait() {
+                Ok(Some(s)) => { self.hub_pid = 0; return self.classify(s) }
+                Ok(None) => {}
+                Err(e) => say(&format!("cannot wait for the hub: {e}")),
             }
             if last_probe.elapsed().as_secs() >= self.tm.probe {
                 last_probe = Instant::now(); self.reap_competing_guard(); self.watch_space();
@@ -505,6 +505,13 @@ impl Guard {
             let end = self.one_run();
             if sys::stop_asked() { self.quit(None) }
             if !self.owns_lock() { self.quit_replaced(None) }
+            if let Some(r) = self.d.take_request() {
+                match self.request(r) {
+                    Move::Exit => self.quit(None),
+                    Move::Restart => continue,
+                    Move::Nothing => {}
+                }
+            }
             if matches!(end, End::External(_) | End::Machine(_)) { self.reap_competing_guard(); }
             self.crashed = matches!(end, End::Failed(_));
             self.fold_failure(&end);
@@ -615,6 +622,7 @@ pub fn run(o: Opts) -> i32 {
     }
     let prev_guard = d.json("status.json")["guardPid"].as_u64().and_then(|n| u32::try_from(n).ok());
     reap_ghost_guard_pid(prev_guard, &o.home);
+    let _ = fs::remove_file(d.path("request"));
     sys::watch_stop();
     if let Some(p) = &o.pidfile { let _ = fs::write(p, format!("{}\n", std::process::id())); }
     if o.default_home { if let Some(p) = crate::store::pointer() { if let Some(dir) = p.parent() { let _ = fs::create_dir_all(dir); } let _ = fs::write(p, o.home.to_string_lossy().as_bytes()); } }
