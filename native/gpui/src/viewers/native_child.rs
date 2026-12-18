@@ -24,13 +24,19 @@ pub fn sane_rect(r: R) -> Option<R> {
     (r.w > 0 && r.h > 0 && r.w < MAX_COORD && r.h < MAX_COORD && r.x > -MAX_COORD && r.x < MAX_COORD && r.y > -MAX_COORD && r.y < MAX_COORD).then_some(r)
 }
 
-/// Convert logical GPUI bounds and scale factor into a validated physical `R`, rejecting NaN, infinity, non-positive scale/size, and out-of-range coordinates before `as i32` saturation.
+/// Convert logical GPUI bounds and scale factor into a validated physical `R`, edge-snapping
+/// right/bottom (`round((x + w) * s) - rx`) to eliminate 1px seams at fractional DPI (125%/150%/175%),
+/// while rejecting NaN, infinity, non-positive scale/size, and out-of-range coordinates.
 pub fn pane_rect_from_f32(x: f32, y: f32, w: f32, h: f32, scale: f32) -> Option<R> {
     if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && scale.is_finite() && scale > 0.0) {
         return None;
     }
     let s = scale as f64;
-    let (rx, ry, rw, rh) = ((x as f64 * s).round(), (y as f64 * s).round(), (w as f64 * s).round(), (h as f64 * s).round());
+    let rx = (x as f64 * s).round();
+    let ry = (y as f64 * s).round();
+    let rright = ((x as f64 + w as f64) * s).round();
+    let rbottom = ((y as f64 + h as f64) * s).round();
+    let (rw, rh) = (rright - rx, rbottom - ry);
     let lim = MAX_COORD as f64;
     if rx.abs() >= lim || ry.abs() >= lim || rw <= 0.0 || rh <= 0.0 || rw >= lim || rh >= lim {
         return None;
@@ -2449,7 +2455,7 @@ mod imp {
                 }
             }
             ShowWindowAsync(c, if show.is_some() { SW_SHOWNA } else { SW_HIDE });
-            if show.is_some() && !is_input_off(container) { shield_follow(c); } else if SHIELD_ON.load(Ordering::SeqCst) { ShowWindowAsync(hwnd(SHIELD.load(Ordering::SeqCst)), SW_HIDE); }
+            if show.is_some() { shield_follow(c); } else if SHIELD_ON.load(Ordering::SeqCst) { ShowWindowAsync(hwnd(SHIELD.load(Ordering::SeqCst)), SW_HIDE); }
             let mut rc = RECT::default();
             if GetWindowRect(c, &mut rc) != 0 { *last_root = (rc.left, rc.top); }
         }
@@ -2673,19 +2679,15 @@ mod imp {
 
     pub fn conn_fd() -> Option<i32> { None }
     /// Suppress KiCad container input while Backplane holds exclusive input (PR #2600 comment-bar / palette lend).
-    /// Keeps the container visible (matching X11 `input_off`) while suppressing focus notices, clicks, and shield hand-ins.
+    /// Keeps the container painted behind the transparent input shield (matching X11 `shape::SK::INPUT`), dropping
+    /// stray clicks in `shield_proc` and suppressing `WM_BP_FOCUS` so KiCad cannot activate or steal composer focus.
     pub fn input_off(container: u64, off: bool) {
         if let Ok(mut s) = input_off_set().lock() {
             if off { s.insert(container); } else { s.remove(&container); }
         }
         if off {
-            SHIELD_STABLE.store(0, Ordering::SeqCst);
-            if SHIELD_ON.swap(false, Ordering::SeqCst) {
-                let s = hwnd(SHIELD.load(Ordering::SeqCst));
-                if !s.is_null() && unsafe { IsWindow(s) } != 0 {
-                    unsafe { ShowWindowAsync(s, SW_HIDE); }
-                }
-            }
+            if let Ok(mut rq) = replay_q().lock() { *rq = None; }
+            shield_set(container, true);
         }
     }
     /// Whether the ';' key (VK_OEM_1 on a US layout) is down now: the comment chord held.
@@ -2822,6 +2824,12 @@ mod imp {
         use windows_sys::Win32::UI::WindowsAndMessaging::{WM_PAINT, WM_ERASEBKGND};
         match msg {
             WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
+                // While Backplane holds exclusive input (`input_off`), absorb stray clicks over the painted KiCad canvas
+                // without hiding the shield or activating KiCad's cross-process HWND (PR #2600 parity).
+                let active_c = ACTIVE_CONTAINER.load(Ordering::SeqCst);
+                if is_input_off(active_c) {
+                    return 0;
+                }
                 // Stage 2: one click both hands KiCad the keys and acts. Hidden at once (on this thread, so the replayed
                 // press below can never land on the shield again), the hand-in done here (queues attached, focus posted:
                 // no wait on KiCad), then the same button pressed again with SendInput at the same point: KiCad gets the

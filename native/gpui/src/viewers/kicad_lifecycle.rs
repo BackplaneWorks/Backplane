@@ -541,8 +541,9 @@ pub fn mac_screen_rect_points(
     let top_y = primary_h - (content_y + content_h);
     let sx = (content_x + pane.x as f64 / scale).round();
     let sy = (top_y + pane.y as f64 / scale).round();
-    let sw = (pane.w as f64 / scale).round();
-    let sh = (pane.h as f64 / scale).round();
+    let sright = (content_x + (pane.x as f64 + pane.w as f64) / scale).round();
+    let sbottom = (top_y + (pane.y as f64 + pane.h as f64) / scale).round();
+    let (sw, sh) = (sright - sx, sbottom - sy);
     let lim = MAX_COORD as f64;
     if sx.abs() >= lim || sy.abs() >= lim || sw <= 0.0 || sh <= 0.0 || sw >= lim || sh >= lim {
         return None;
@@ -783,11 +784,15 @@ mod tests {
             win_dpi_rect(100.0, 50.0, 800.0, 600.0, 96),
             Some(R { x: 100, y: 50, w: 800, h: 600 })
         );
-        // 125% (120 DPI)
+        // 125% (120 DPI) — edge-snapped: right = round((100+800)*1.25)=1125 -> 1125-125=1000; bottom = round((50+600)*1.25)=813 -> 813-63=750
         assert_eq!(
             win_dpi_rect(100.0, 50.0, 800.0, 600.0, 120),
             Some(R { x: 125, y: 63, w: 1000, h: 750 })
         );
+        // Fractional seam check at 150% (144 DPI): adjacent panes [0, 333.33] and [333.33, 666.67] tile with 0px gap
+        let left = win_dpi_rect(0.0, 0.0, 333.33, 200.0, 144).unwrap();
+        let right = win_dpi_rect(333.33, 0.0, 333.34, 200.0, 144).unwrap();
+        assert_eq!(left.x + left.w, right.x);
         // 150% (144 DPI)
         assert_eq!(
             win_dpi_rect(100.0, 50.0, 800.0, 600.0, 144),
