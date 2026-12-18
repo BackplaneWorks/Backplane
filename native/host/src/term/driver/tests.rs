@@ -373,3 +373,191 @@ async fn teaching_checkpoints_waits_and_downloads_survive_replay() {
     assert_eq!(steps[3]["value"], "receipt.pdf");
     for tool in teach::replay_tools() { assert!(teach::TOOLS.contains(&tool["name"].as_str().unwrap())); }
 }
+
+#[test]
+fn task_fold_checkpoint_resumes_with_zero_rereads_and_rejects_mismatch() {
+    let dir = crate::plat::tmp::dir("term-tasks-ckpt");
+    let log_path = dir.join("events.jsonl");
+    let mut lines = String::new();
+    for i in 0..8_500usize {
+        if i == 100 {
+            lines.push_str(r#"{"$":"TaskSet","bot":"b1","slug":"t-keep","json":"{\"name\":\"Keep\"}","at":1}"#);
+            lines.push('\n');
+        } else if i == 200 {
+            lines.push_str(r#"{"$":"TaskSet","bot":"b1","slug":"t-del","json":"{\"name\":\"Del\"}","at":2}"#);
+            lines.push('\n');
+        } else if i == 5_000 {
+            lines.push_str(r#"{"$":"TaskDeleted","bot":"b1","slug":"t-del","at":3}"#);
+            lines.push('\n');
+        } else {
+            lines.push_str(&format!("{{\"$\":\"Note\",\"n\":{i},\"at\":1}}\n"));
+        }
+    }
+    std::fs::write(&log_path, &lines).unwrap();
+    let store = crate::store::Store::open(&log_path).unwrap();
+    assert_eq!(store.len(), 8_500);
+
+    let mut fold = TaskFold::default();
+    let chunks = fold.sync_to(&store, store.len()).unwrap();
+    assert_eq!(chunks, 3, "8,500 lines in 4,000-line chunks = 3 chunks");
+    assert_eq!(fold.seen, 8_500);
+    assert_eq!(fold.tasks.len(), 1);
+    assert_eq!(fold.tasks.get(&("b1".into(), "t-keep".into())).map(String::as_str), Some("{\"name\":\"Keep\"}"));
+
+    fold.save_now(&store);
+    let mut reloaded = TaskFold::load(&store).expect("valid checkpoint must load");
+    assert_eq!(reloaded, fold);
+    assert_eq!(reloaded.sync_to(&store, store.len()).unwrap(), 0, "checkpoint resume must perform 0 range reads");
+
+    // Append 25 lines including a new TaskSet -> only 1 tail chunk read.
+    for i in 0..24usize {
+        store.append(&format!("{{\"$\":\"Note\",\"n\":{},\"at\":4}}", 9_000 + i)).unwrap();
+    }
+    store.append(r#"{"$":"TaskSet","bot":"b2","slug":"t-new","json":"{\"name\":\"New\"}","at":5}"#).unwrap();
+    assert_eq!(reloaded.sync_to(&store, store.len()).unwrap(), 1);
+    assert_eq!(reloaded.seen, 8_525);
+    assert_eq!(reloaded.tasks.len(), 2);
+    assert_eq!(reloaded.tasks.get(&("b2".into(), "t-new".into())).map(String::as_str), Some("{\"name\":\"New\"}"));
+
+    // Stamp mismatch must fall back cleanly to None.
+    let ckpt_path = TaskFold::path(&store);
+    let mut raw: Value = serde_json::from_slice(&std::fs::read(&ckpt_path).unwrap()).unwrap();
+    raw["stamp"] = json!(raw["stamp"].as_u64().unwrap() ^ 2);
+    std::fs::write(&ckpt_path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    assert!(TaskFold::load(&store).is_none(), "stamp mismatch must invalidate checkpoint");
+
+    // Fingerprint mismatch must fall back cleanly to None.
+    reloaded.save_now(&store);
+    let mut raw: Value = serde_json::from_slice(&std::fs::read(&ckpt_path).unwrap()).unwrap();
+    raw["fp"] = json!(raw["fp"].as_u64().unwrap() ^ 1);
+    std::fs::write(&ckpt_path, serde_json::to_vec(&raw).unwrap()).unwrap();
+    assert!(TaskFold::load(&store).is_none(), "fingerprint mismatch must invalidate checkpoint");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_driver_sync_is_single_flight() {
+    let (hub, d, _, _tmp) = setup("sync-sf").await;
+    // Wait for initial startup sync to finish before populating the store.
+    d.sync().await;
+
+    let mut batch = Vec::with_capacity(12_002);
+    for i in 0..12_000usize {
+        batch.push(format!("{{\"$\":\"Note\",\"n\":{i},\"at\":10}}"));
+    }
+    batch.push(r#"{"$":"TaskSet","bot":"b1","slug":"alpha","json":"{\"name\":\"Alpha\"}","at":11}"#.into());
+    batch.push(r#"{"$":"TaskSet","bot":"b1","slug":"beta","json":"{\"name\":\"Beta\"}","at":12}"#.into());
+    let refs: Vec<&str> = batch.iter().map(String::as_str).collect();
+    hub.store.append_many(&refs).unwrap();
+    let total = hub.store.len();
+
+    // Reset fold to cold state and fire 8 concurrent sync() calls.
+    *d.fold.lock().unwrap() = TaskFold::default();
+    d.sync_scans.store(0, std::sync::atomic::Ordering::SeqCst);
+    d.sync_chunks.store(0, std::sync::atomic::Ordering::SeqCst);
+
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let drv = d.clone();
+        handles.push(tokio::spawn(async move { drv.sync().await }));
+    }
+    for h in handles { h.await.unwrap(); }
+
+    assert_eq!(d.sync_scans.load(std::sync::atomic::Ordering::SeqCst), 1, "8 concurrent sync() callers must execute exactly 1 scan");
+    let expected_chunks = (total + 3999) / 4000;
+    assert_eq!(d.sync_chunks.load(std::sync::atomic::Ordering::SeqCst), expected_chunks);
+    {
+        let g = d.fold.lock().unwrap();
+        assert_eq!(g.seen, total);
+        assert_eq!(g.tasks.len(), 2);
+        assert!(g.tasks.contains_key(&("b1".into(), "alpha".into())));
+        assert!(g.tasks.contains_key(&("b1".into(), "beta".into())));
+    }
+
+    // Save checkpoint, reload into fold, and verify sync() performs 0 scans and 0 chunk reads.
+    let snap = d.fold.lock().unwrap().clone();
+    snap.save_now(&hub.store);
+    let reloaded = TaskFold::load(&hub.store).expect("checkpoint must load");
+    *d.fold.lock().unwrap() = reloaded;
+    d.sync_scans.store(0, std::sync::atomic::Ordering::SeqCst);
+    d.sync_chunks.store(0, std::sync::atomic::Ordering::SeqCst);
+    d.sync().await;
+    assert_eq!(d.sync_scans.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(d.sync_chunks.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn bench_driver_sync_cold_vs_checkpoint_and_single_flight() {
+    let (hub, d, _, _tmp) = setup("sync-bench").await;
+    d.sync().await;
+
+    // Build a 100,000-line store (25 x 4,000-line chunks).
+    let n_lines = 100_000usize;
+    let mut batch = Vec::with_capacity(4_000);
+    for i in 0..n_lines {
+        if i == 10_000 {
+            batch.push(r#"{"$":"TaskSet","bot":"b1","slug":"t1","json":"{\"name\":\"T1\"}","at":1}"#.to_string());
+        } else {
+            batch.push(format!("{{\"$\":\"MessagePosted\",\"thread\":\"th-{}\",\"msg\":\"m-{i}\",\"role\":\"assistant\",\"text\":\"benchmark payload line {i}\",\"at\":{i}}}", i % 100));
+        }
+        if batch.len() == 4_000 {
+            let refs: Vec<&str> = batch.iter().map(String::as_str).collect();
+            hub.store.append_many(&refs).unwrap();
+            batch.clear();
+        }
+    }
+    let total = hub.store.len();
+
+    // 1. Cold full scan (what every hub boot previously did).
+    *d.fold.lock().unwrap() = TaskFold::default();
+    d.sync_scans.store(0, std::sync::atomic::Ordering::SeqCst);
+    d.sync_chunks.store(0, std::sync::atomic::Ordering::SeqCst);
+    let t0 = Instant::now();
+    d.sync().await;
+    let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let cold_chunks = d.sync_chunks.load(std::sync::atomic::Ordering::SeqCst);
+
+    // 2. 4 concurrent callers with single-flight (previously 4x duplicate scans).
+    *d.fold.lock().unwrap() = TaskFold::default();
+    d.sync_scans.store(0, std::sync::atomic::Ordering::SeqCst);
+    d.sync_chunks.store(0, std::sync::atomic::Ordering::SeqCst);
+    let t1 = Instant::now();
+    let mut hs = Vec::new();
+    for _ in 0..4 {
+        let drv = d.clone();
+        hs.push(tokio::spawn(async move { drv.sync().await }));
+    }
+    for h in hs { h.await.unwrap(); }
+    let sf_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let sf_scans = d.sync_scans.load(std::sync::atomic::Ordering::SeqCst);
+    let sf_chunks = d.sync_chunks.load(std::sync::atomic::Ordering::SeqCst);
+
+    // 3. Checkpoint reload + sync (0 tail lines).
+    let snap = d.fold.lock().unwrap().clone();
+    snap.save_now(&hub.store);
+    d.sync_scans.store(0, std::sync::atomic::Ordering::SeqCst);
+    d.sync_chunks.store(0, std::sync::atomic::Ordering::SeqCst);
+    let t2 = Instant::now();
+    *d.fold.lock().unwrap() = TaskFold::load(&hub.store).unwrap();
+    d.sync().await;
+    let ckpt_ms = t2.elapsed().as_secs_f64() * 1000.0;
+    let ckpt_chunks = d.sync_chunks.load(std::sync::atomic::Ordering::SeqCst);
+
+    // 4. Checkpoint reload + 50-line tail + sync.
+    for i in 0..50usize {
+        hub.store.append(&format!("{{\"$\":\"Note\",\"n\":{i},\"at\":999999}}")).unwrap();
+    }
+    d.sync_scans.store(0, std::sync::atomic::Ordering::SeqCst);
+    d.sync_chunks.store(0, std::sync::atomic::Ordering::SeqCst);
+    let t3 = Instant::now();
+    *d.fold.lock().unwrap() = TaskFold::load(&hub.store).unwrap();
+    d.sync().await;
+    let tail_ms = t3.elapsed().as_secs_f64() * 1000.0;
+    let tail_chunks = d.sync_chunks.load(std::sync::atomic::Ordering::SeqCst);
+
+    eprintln!(
+        "TERM_SYNC_BENCH ({total} lines): cold={cold_ms:.2}ms ({cold_chunks} chunks) | 4x_concurrent_single_flight={sf_ms:.2}ms ({sf_scans} scan, {sf_chunks} chunks) | ckpt_resume={ckpt_ms:.3}ms ({ckpt_chunks} chunks, {:.0}x faster) | ckpt_plus_50_tail={tail_ms:.3}ms ({tail_chunks} chunk, {:.0}x faster)",
+        cold_ms / ckpt_ms.max(0.001),
+        cold_ms / tail_ms.max(0.001),
+    );
+}

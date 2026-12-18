@@ -12,6 +12,7 @@ pub mod emb;
 #[cfg(unix)] pub mod pty;
 #[cfg(windows)] #[path = "pty_windows.rs"] pub mod pty;
 pub mod task;
+pub mod tasks_fold;
 pub mod teach;
 pub mod stream;
 pub mod tools;
