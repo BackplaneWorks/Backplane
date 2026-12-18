@@ -47,6 +47,8 @@ pub struct Server {
     /// the gallery's icon key or "" (the client draws the server's initial)
     #[serde(default)] pub icon: String,
     #[serde(default)] pub added_at: u64,
+    /// Optional OAuth 2.0 configuration (static client_id / vault client_secret ref / scopes; NEVER holds tokens)
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub oauth: Option<super::oauth::OAuthConfig>,
 }
 
 pub const RESERVED: [&str; 2] = ["backplane", "pcbparts"];
@@ -100,6 +102,11 @@ impl Server {
             if kv.secret && !crate::settings::vault::valid_name(&kv.v) { return Some(format!("{} names a secret {:?} the vault cannot hold", kv.k, kv.v)) }
         }
         for p in &self.providers { if !PROVIDERS.contains(&p.as_str()) { return Some(format!("{p} is not a provider Backplane runs")) } }
+        if let Some(o) = &self.oauth {
+            if !o.client_secret.is_empty() && !crate::settings::vault::valid_name(&o.client_secret) {
+                return Some(format!("OAuth client_secret names {:?} which the vault cannot hold", o.client_secret));
+            }
+        }
         None
     }
     /// The vault names it needs.
@@ -123,6 +130,9 @@ impl Server {
         let mut o = json!({"id": self.id, "name": self.title(), "transport": self.transport, "enabled": self.enabled});
         if self.remote() { o["url"] = json!(self.url); o["headers"] = kvs(&self.headers) } else { o["command"] = json!(self.command); o["args"] = json!(self.args); o["env"] = kvs(&self.env); if !self.cwd.is_empty() { o["cwd"] = json!(self.cwd) } }
         o["providers"] = json!(self.providers); o["projects"] = json!(self.projects); o["bots"] = json!(self.bots); o["disabled_tools"] = json!(self.disabled_tools); o["source"] = json!(self.source);
+        if let Some(oa) = &self.oauth {
+            o["oauth"] = json!({"enabled": oa.enabled, "has_static_client": !oa.client_id.is_empty(), "scopes": oa.scopes});
+        }
         o
     }
     /// What makes two servers the same server (an import or a paste that is already here): the command and its arguments, or the URL.

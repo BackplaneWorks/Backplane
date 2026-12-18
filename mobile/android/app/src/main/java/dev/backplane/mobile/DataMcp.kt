@@ -34,15 +34,24 @@ object DataMcp {
         } catch (e: Exception) { if (n == asked) error = e.message ?: "" }
     }
 
-    /** A press of the page (not a vault Save, not open-url: [press] keeps those here). */
-    suspend fun act(action: String, value: String) {
+    /** A press of the page (not a vault Save, not open-url: [press] keeps those here). Returns an optional OAuth URL to open in Custom Tabs. */
+    suspend fun act(action: String, value: String, onOpenAuthUrl: ((String) -> Unit)? = null) {
         val n = ++asked; busy++
         try {
-            val r = DataClient.call("mcp.page.act", JSONObject().put("action", action).put("value", value).put("ui", uiJson()).put("fields", form.sent()))
+            val params = JSONObject().put("action", action).put("value", value).put("ui", uiJson()).put("fields", form.sent())
+            if (action == "mcp-oauth-start" || action == "mcp-oauth-reauth") {
+                params.put("callback_mode", "mobile")
+                params.put("mobile_scheme", "backplane")
+            }
+            val r = DataClient.call("mcp.page.act", params)
             ui = McpPage.merge(r.optJSONObject("ui"))
             error = ""
             val cleared = form.after(action, value)
             if (n == asked) rows = McpPage.objs(r.optJSONArray("rows"))
+            val authUrl = r.optString("open_url")
+            if (authUrl.isNotEmpty() && PageRow.webUrl(authUrl)) {
+                onOpenAuthUrl?.invoke(authUrl)
+            }
             // the hub drew these rows with the fields as they were sent: once some are emptied, ask again so the form shows them empty
             if (cleared) load()
         } catch (e: kotlinx.coroutines.CancellationException) { throw e

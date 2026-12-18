@@ -916,6 +916,27 @@ function mountApp(): void {
     onAckAllPush: (threadId) => { void hub.rpc("push.ack_all", { thread: threadId }).catch(() => {}); },
     onOpenAccounts: () => { openAccounts(); },
     onAnswerAsk: (askId, answer) => {
+      if (askId.startsWith("mcp-auth-") && answer.trim().toLowerCase() !== "cancel") {
+        const rest = askId.slice("mcp-auth-".length);
+        const lastDash = rest.lastIndexOf("-");
+        const serverId = lastDash > 0 ? rest.slice(0, lastDash) : rest;
+        void hub.rpc<{ open_url?: string }>("mcp.page.act", {
+          action: "mcp-oauth-start",
+          value: serverId,
+          callback_mode: "hub",
+          origin: window.location.origin,
+          ui: {},
+          fields: {},
+        }).then((reply) => {
+          if (reply?.open_url && /^https?:\/\//i.test(reply.open_url)) {
+            window.open(reply.open_url, "_blank", "noopener,noreferrer");
+          }
+        }).catch((e) => {
+          const msg = e instanceof Error ? e.message : "Could not start sign-in";
+          composer.showError(msg);
+        });
+        return;
+      }
       void hub.rpc("ask.answer", { ask: askId, answer }).catch((e) => {
         const msg = e instanceof Error ? e.message : "Could not send answer";
         if (!chat.showProposalError(askId, msg)) composer.showError(msg);
@@ -1645,6 +1666,9 @@ function mountApp(): void {
     hasRing: () => hub.hasFeature("ringnotes"),
     onRingList: async (q) => parseRingList(await hub.rpc("ring.list", { q })),
     onRingHear: async (note, engine) => { await hub.rpc("ring.hear", { note, engine }); },
+    hasMcp: () => hub.hasFeature("mcpsettings"),
+    onMcpPage: async (ui, fields) => hub.rpc("mcp.page", { ui, fields }),
+    onMcpAct: async (action, value, ui, fields, extra) => hub.rpc("mcp.page.act", { action, value, ui, fields, ...(extra ?? {}) }),
     hasSkills: () => hub.hasFeature("skillsettings"),
     onSkillsPage: async (ui, fields) => hub.rpc("skill.page", { ui, fields }),
     onSkillsAct: async (action, value, ui, fields) => hub.rpc("skill.page.act", { action, value, ui, fields }),
@@ -3418,8 +3442,15 @@ function mountApp(): void {
       voice.handleFrame(frame as Record<string, unknown>);
       return;
     }
+    if (frame.t === "mcp.oauth") {
+      settings.refreshMcpIfOpen();
+      return;
+    }
     if (frame.t === "info" && frame.info && typeof frame.info === "object") {
       const info = frame.info as Record<string, unknown>;
+      if (Object.prototype.hasOwnProperty.call(info, "mcp")) {
+        settings.refreshMcpIfOpen();
+      }
       if (Object.prototype.hasOwnProperty.call(info, "provider.notice")) {
         applyNoProvider(parseNoProvider(info["provider.notice"]));
       }
@@ -3439,6 +3470,9 @@ function mountApp(): void {
     }
     if (frame.t !== "d") return;
     const p = frame as DataPush;
+    if (p.k === "info") {
+      settings.refreshMcpIfOpen();
+    }
     if (onboard.isOpen() && (p.k === "enterprise" || p.k === "enterprise.status" || p.k === "info" || p.k === "setting" || p.k === "onboard" || p.k === "project" || p.k === "bot" || p.k === "accounts")) {
       void onboard.refresh();
     }

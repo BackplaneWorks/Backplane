@@ -126,6 +126,7 @@ export interface SkillPageRow {
 export interface SkillPageReply {
   rows: SkillPageRow[];
   ui: Record<string, string>;
+  open_url?: string;
 }
 
 export type HubLimitKey =
@@ -205,6 +206,10 @@ export interface SettingsCallbacks {
   hasSkills?: () => boolean;
   onSkillsPage?: (ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
   onSkillsAct?: (action: string, value: string, ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
+  /** Settings › MCP servers: hub-driven MCP server & OAuth 2.0 management (`mcp.page` / `mcp.page.act`). */
+  hasMcp?: () => boolean;
+  onMcpPage?: (ui: Record<string, string>, fields: Record<string, string>) => Promise<SkillPageReply>;
+  onMcpAct?: (action: string, value: string, ui: Record<string, string>, fields: Record<string, string>, extra?: Record<string, string>) => Promise<SkillPageReply>;
   /** Backplane Cloud / Enterprise connection status & settings sync (never returns raw tokens). */
   onLoadEnterprise?: () => Promise<EnterpriseStatus>;
   /** Live approval grants list (`approval.grants.get` / `approval.grants.revoke`) shown under Settings › Permissions. */
@@ -450,6 +455,15 @@ export class SettingsModal {
   private skillsDenied = false;
   private skillsGen = 0;
 
+  private mcpLoaded = false;
+  private mcpLoading = false;
+  private mcpRows: SkillPageRow[] = [];
+  private mcpUi: Record<string, string> = {};
+  private mcpFields: Record<string, string> = {};
+  private mcpError = "";
+  private mcpGen = 0;
+  private mcpPollTimer: number | null = null;
+
   private limitsLoaded = false;
   private limitsLoading = false;
   private limitsError = "";
@@ -625,7 +639,7 @@ export class SettingsModal {
     this.render();
     void this.loadDevices();
     if (this.activePage === "voice") void this.loadRing();
-    if (this.activePage === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
+    if (this.activePage === "agents") { void this.loadMcp(); void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
     if (this.activePage === "editors") void this.loadLimits();
     if (this.activePage === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (this.activePage === "enterprise") { void this.loadEnterprise(); }
@@ -1107,7 +1121,7 @@ export class SettingsModal {
         this.litRowId = null;
         this.render();
         if (p.id === "voice") void this.loadRing();
-        if (p.id === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
+        if (p.id === "agents") { void this.loadMcp(); void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
         if (p.id === "editors") void this.loadLimits();
     if (p.id === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
         if (p.id === "enterprise") void this.loadEnterprise();
@@ -1137,7 +1151,7 @@ export class SettingsModal {
     }
     this.render();
     if (item.pageId === "voice") void this.loadRing();
-    if (item.pageId === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
+    if (item.pageId === "agents") { void this.loadMcp(); void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
     if (item.pageId === "editors") void this.loadLimits();
     if (item.pageId === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (item.pageId === "enterprise") void this.loadEnterprise();
@@ -1206,6 +1220,8 @@ export class SettingsModal {
         this.renderFocusSettingsPage(frag);
         this.appendGroupHeading(frag, "Permissions");
         this.renderPermissionsPage(frag);
+        this.appendGroupHeading(frag, "MCP servers");
+        this.renderMcpPage(frag);
         this.appendGroupHeading(frag, "Skills");
         this.renderSkillsPage(frag);
         break;
@@ -3181,6 +3197,268 @@ export class SettingsModal {
         }
         sec.appendChild(r);
       }
+    }
+
+    frag.appendChild(sec);
+  }
+
+  /** Refresh MCP Settings live when hub pushes `mcp.oauth` or `info.mcp` updates. */
+  public refreshMcpIfOpen(): void {
+    if (this.openState && this.activePage === "agents") {
+      void this.loadMcp();
+    }
+  }
+
+  private syncMcpPoll(): void {
+    const needsPoll = this.openState && this.activePage === "agents" && this.mcpRows.some((r) => r.pill?.tone === "busy");
+    if (needsPoll && this.mcpPollTimer === null) {
+      this.mcpPollTimer = window.setInterval(() => {
+        if (!this.openState || this.activePage !== "agents") {
+          this.stopMcpPoll();
+          return;
+        }
+        void this.loadMcp();
+      }, 1000);
+    } else if (!needsPoll) {
+      this.stopMcpPoll();
+    }
+  }
+
+  private stopMcpPoll(): void {
+    if (this.mcpPollTimer !== null) {
+      window.clearInterval(this.mcpPollTimer);
+      this.mcpPollTimer = null;
+    }
+  }
+
+  private async loadMcp(): Promise<void> {
+    if (!this.cb.onMcpPage || !(this.cb.hasMcp?.() ?? true)) return;
+    const gen = ++this.mcpGen;
+    this.mcpLoading = !this.mcpLoaded;
+    if (this.mcpLoading && this.openState && this.activePage === "agents") this.renderPane();
+    try {
+      const reply = await this.cb.onMcpPage(this.mcpUi, this.mcpFields);
+      if (gen !== this.mcpGen) return;
+      this.mcpRows = Array.isArray(reply.rows) ? reply.rows : [];
+      this.mcpUi = reply.ui ?? {};
+      this.mcpError = "";
+      this.mcpLoaded = true;
+      this.syncMcpPoll();
+    } catch (e) {
+      if (gen !== this.mcpGen) return;
+      this.mcpError = e instanceof Error ? e.message : "Could not load MCP servers";
+    } finally {
+      if (gen === this.mcpGen) {
+        this.mcpLoading = false;
+        if (this.openState && this.activePage === "agents") this.renderPane();
+      }
+    }
+  }
+
+  private async actMcp(action: string, value: string): Promise<void> {
+    if (action === "open-url") {
+      if (/^https?:\/\//i.test(value)) window.open(value, "_blank", "noopener,noreferrer");
+      return;
+    }
+    if (!this.cb.onMcpAct) return;
+    const gen = ++this.mcpGen;
+    try {
+      const extra: Record<string, string> = {};
+      if (action === "mcp-oauth-start" || action === "mcp-oauth-reauth") {
+        extra.callback_mode = "hub";
+        extra.origin = window.location.origin;
+      }
+      const reply = await this.cb.onMcpAct(action, value, this.mcpUi, this.mcpFields, extra);
+      if (gen !== this.mcpGen) return;
+      this.mcpRows = Array.isArray(reply.rows) ? reply.rows : [];
+      this.mcpUi = reply.ui ?? {};
+      this.mcpError = "";
+      if (reply.open_url && /^https?:\/\//i.test(reply.open_url)) {
+        window.open(reply.open_url, "_blank", "noopener,noreferrer");
+      }
+      this.syncMcpPoll();
+      this.renderPane();
+    } catch (e) {
+      if (gen !== this.mcpGen) return;
+      this.mcpError = e instanceof Error ? e.message : "Action failed";
+      this.renderPane();
+    }
+  }
+
+  private mcpButtons(buttons: SkillPageButton[], toggle?: { on: boolean; action: string; value: string }, press?: { action: string; value: string }): HTMLElement {
+    const bar = document.createElement("div");
+    bar.className = "bp-settings-row-actions";
+    bar.style.display = "flex";
+    bar.style.flexWrap = "wrap";
+    bar.style.gap = "6px";
+    for (const b of buttons) {
+      if (toggle && b.action === toggle.action && b.action === "mcp-toggle") continue;
+      if (press && b.action === press.action && b.action === "mcp-view") continue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bp-settings-btn" + (b.on ? " primary" : "");
+      btn.textContent = trs(b.label);
+      btn.setAttribute("data-testid", `mcp-btn-${b.action}-${b.value}`);
+      btn.setAttribute("aria-label", trs(b.label));
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        void this.actMcp(b.action, b.value);
+      });
+      bar.appendChild(btn);
+    }
+    return bar;
+  }
+
+  private renderMcpPage(frag: DocumentFragment): void {
+    const sec = document.createElement("section");
+    sec.className = "bp-settings-section";
+    sec.setAttribute("data-testid", "settings-mcp");
+    this.applyRowHighlight(sec, "agents-mcp");
+
+    if (!this.cb.onMcpPage) {
+      const empty = document.createElement("div");
+      empty.className = "bp-settings-empty";
+      empty.textContent = "This hub does not expose MCP settings yet.";
+      sec.appendChild(empty);
+      frag.appendChild(sec);
+      return;
+    }
+
+    if (this.mcpLoading) {
+      const loading = document.createElement("div");
+      loading.className = "bp-settings-empty";
+      loading.textContent = "Loading MCP servers…";
+      sec.appendChild(loading);
+      frag.appendChild(sec);
+      return;
+    }
+
+    if (this.mcpError) {
+      const err = document.createElement("div");
+      err.className = "bp-settings-notice bad";
+      const txt = document.createElement("div");
+      txt.className = "bp-settings-row-detail";
+      txt.textContent = this.mcpError;
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.textContent = t("common.dismiss", "Dismiss");
+      dismiss.addEventListener("click", () => {
+        this.mcpError = "";
+        this.renderPane();
+      });
+      err.append(txt, dismiss);
+      sec.appendChild(err);
+    }
+
+    for (const r of this.mcpRows) {
+      const wrap = document.createElement("div");
+      if (r.in) wrap.className = "bp-skill-in";
+
+      if (r.kind === "head") {
+        const bar = document.createElement("div");
+        bar.className = "bp-settings-row";
+        const info = document.createElement("div");
+        info.className = "bp-settings-row-info";
+        const note = document.createElement("div");
+        note.className = "bp-settings-row-detail";
+        note.textContent = r.note ? trs(r.note) : "";
+        info.appendChild(note);
+        bar.appendChild(info);
+        if (r.buttons?.length) bar.appendChild(this.mcpButtons(r.buttons));
+        wrap.appendChild(bar);
+      } else if (r.kind === "group") {
+        const h = document.createElement("div");
+        h.className = "bp-settings-subhead";
+        h.textContent = trs(r.label);
+        wrap.appendChild(h);
+      } else if (r.kind === "notice") {
+        const n = document.createElement("div");
+        n.className = `bp-settings-notice ${r.tone || ""}`.trim();
+        const info = document.createElement("div");
+        info.className = "bp-settings-row-info";
+        info.style.minWidth = "0";
+        const lbl = document.createElement("div");
+        lbl.className = "bp-settings-row-title";
+        lbl.textContent = trs(r.label);
+        info.appendChild(lbl);
+        if (r.note) {
+          const det = document.createElement("div");
+          det.className = "bp-settings-row-detail";
+          det.textContent = trs(r.note);
+          info.appendChild(det);
+        }
+        n.appendChild(info);
+        if (r.buttons?.length) n.appendChild(this.mcpButtons(r.buttons));
+        wrap.appendChild(n);
+      } else if (r.kind === "empty") {
+        const empty = document.createElement("div");
+        empty.className = "bp-settings-empty";
+        empty.textContent = trs(r.label);
+        wrap.appendChild(empty);
+      } else if (r.kind === "card") {
+        const card = document.createElement("div");
+        card.className = "bp-settings-row bp-skill-card" + (r.open ? " open" : "");
+        card.style.flexWrap = "wrap";
+        card.style.gap = "8px";
+        if (r.id) card.setAttribute("data-testid", `mcp-card-${r.id}`);
+        const info = document.createElement("div");
+        info.className = "bp-settings-row-info";
+        info.style.minWidth = "0";
+        info.style.flex = "1 1 220px";
+        const titleWrap = document.createElement("div");
+        titleWrap.className = "bp-settings-row-title-wrap";
+        titleWrap.style.display = "flex";
+        titleWrap.style.flexWrap = "wrap";
+        titleWrap.style.alignItems = "center";
+        titleWrap.style.gap = "6px";
+        const title = document.createElement("span");
+        title.className = "bp-settings-row-title";
+        title.style.overflowWrap = "anywhere";
+        title.textContent = r.title || r.label;
+        titleWrap.appendChild(title);
+        if (r.pill?.text) {
+          const pill = document.createElement("span");
+          const tone = r.pill.tone === "dim" ? "neutral" : r.pill.tone;
+          pill.className = `bp-status-pill ${tone}`;
+          pill.setAttribute("data-testid", `mcp-pill-${r.id || r.label}`);
+          pill.textContent = trs(r.pill.text);
+          titleWrap.appendChild(pill);
+        }
+        info.appendChild(titleWrap);
+        if (r.sub) {
+          const sub = document.createElement("div");
+          sub.className = "bp-settings-row-detail";
+          sub.style.fontFamily = "var(--bp-mono, monospace)";
+          sub.style.overflowWrap = "anywhere";
+          sub.textContent = r.sub;
+          info.appendChild(sub);
+        }
+        if (r.meta) {
+          const meta = document.createElement("div");
+          meta.className = "bp-settings-row-detail";
+          meta.textContent = r.meta;
+          info.appendChild(meta);
+        }
+        card.appendChild(info);
+        if (r.buttons?.length) card.appendChild(this.mcpButtons(r.buttons, r.toggle, r.press));
+        if (r.press) {
+          card.style.cursor = "pointer";
+          card.addEventListener("click", () => { void this.actMcp(r.press!.action, r.press!.value); });
+        }
+        wrap.appendChild(card);
+      } else if (r.kind === "actions" && r.buttons?.length) {
+        const bar = document.createElement("div");
+        bar.className = "bp-settings-row";
+        if (r.note) {
+          const det = document.createElement("div");
+          det.className = "bp-settings-row-detail";
+          det.textContent = trs(r.note);
+          bar.appendChild(det);
+        }
+        bar.appendChild(this.mcpButtons(r.buttons));
+        wrap.appendChild(bar);
+      }
+      if (wrap.childNodes.length > 0) sec.appendChild(wrap);
     }
 
     frag.appendChild(sec);

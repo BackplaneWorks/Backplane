@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 import UIKit
 
@@ -73,10 +74,19 @@ final class McpModel {
         defer { acting -= 1 }
         do {
             var q = params(); q["action"] = p.action; q["value"] = p.value
+            if p.action == "mcp-oauth-start" || p.action == "mcp-oauth-reauth" {
+                q["callback_mode"] = "mobile"
+                q["mobile_scheme"] = AppIdentity.scheme
+            }
             let r: McpReply = try await client.call("mcp.page.act", q)
             state.acted(p.action, p.value, ui: McpState.strings(r.ui))
             if McpState.clearing.contains(p.action) { secrets = [:] }
             rows = McpRow.parse(r.rows); loaded = true; error = ""
+            if let authUrl = r.openUrl, !authUrl.isEmpty {
+                McpOAuthBrowser.shared.start(urlString: authUrl, scheme: AppIdentity.scheme) { [weak self] in
+                    Task { @MainActor in await self?.load() }
+                }
+            }
         } catch { self.error = error.localizedDescription }
     }
 }
@@ -84,12 +94,43 @@ final class McpModel {
 struct McpReply: Decodable {
     var rows: [[String: Any]]
     var ui: [String: Any]
+    var openUrl: String?
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: K.self)
         rows = (try? c.decode(DJSON.self, forKey: .rows))?.value as? [[String: Any]] ?? []
         ui = (try? c.decode(DJSON.self, forKey: .ui))?.value as? [String: Any] ?? [:]
+        openUrl = try? c.decodeIfPresent(String.self, forKey: .openUrl)
     }
-    enum K: String, CodingKey { case rows, ui }
+    enum K: String, CodingKey { case rows, ui; case openUrl = "open_url" }
+}
+
+/// Opens MCP OAuth authorization URLs in iOS ASWebAuthenticationSession through the hub-proxied callback.
+@MainActor
+final class McpOAuthBrowser: NSObject, ASWebAuthenticationPresentationContextProviding {
+    static let shared = McpOAuthBrowser()
+    private var session: ASWebAuthenticationSession?
+
+    func start(urlString: String, scheme: String, onComplete: @escaping () -> Void) {
+        guard let url = URL(string: urlString), url.scheme == "https" || url.scheme == "http" else { return }
+        session?.cancel()
+        let s = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.session = nil
+                onComplete()
+            }
+        }
+        s.presentationContextProvider = self
+        s.prefersEphemeralWebBrowserSession = false
+        session = s
+        if !s.start() { session = nil }
+    }
+
+    nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        MainActor.assumeIsolated {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows).first(where: \.isKeyWindow) ?? ASPresentationAnchor()
+        }
+    }
 }
 
 // MARK: the page

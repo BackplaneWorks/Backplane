@@ -111,6 +111,14 @@ pub fn el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fie
                 .when(!r.note.is_empty(), |d| d.child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).whitespace_nowrap().overflow_hidden().text_ellipsis().child(r.note.clone()))))
             .children(switch(cx, light, &raw["toggle"], format!("set-{i}-t"))).into_any_element(),
         "card" => {
+            if raw["oauth"]["state"] == "pending" {
+                let sid = string(raw, "id");
+                let aid = string(&raw["oauth"], "attempt_id");
+                let aurl = string(&raw["oauth"], "auth_url");
+                if let Some(u) = super::settings::mcp_oauth_take_open(&sid, &aid, &aurl) {
+                    cx.open_url(&u);
+                }
+            }
             let open = raw["open"] == true;
             let narrow = avail < 560.;
             let title = string(raw, "title");

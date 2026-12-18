@@ -1512,8 +1512,33 @@ fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn
     d.child(trs(&b.label)).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
 }
 
+/// Track MCP OAuth sign-in clicks on this desktop window so 1 click on Sign in / Re-authenticate opens the browser automatically once.
+static MCP_OAUTH_WANT: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+static MCP_OAUTH_OPENED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+
+pub fn mcp_oauth_mark_want(server_id: &str) {
+    if !server_id.is_empty() {
+        MCP_OAUTH_WANT.lock().unwrap().get_or_insert_with(Default::default).insert(server_id.to_string());
+    }
+}
+
+pub fn mcp_oauth_take_open(server_id: &str, attempt_id: &str, auth_url: &str) -> Option<String> {
+    if server_id.is_empty() || attempt_id.is_empty() || !openable(auth_url) { return None; }
+    let mut want = MCP_OAUTH_WANT.lock().unwrap();
+    let w = want.get_or_insert_with(Default::default);
+    if !w.contains(server_id) { return None; }
+    let mut opened = MCP_OAUTH_OPENED.lock().unwrap();
+    let o = opened.get_or_insert_with(Default::default);
+    if !o.insert(attempt_id.to_string()) { return None; }
+    w.remove(server_id);
+    Some(auth_url.to_string())
+}
+
 /// A row's button pressed: the client's own actions here, a vault Save straight to the hub, anything else the view action it names.
 pub fn on_press(this: &mut Backplane, b2: &Btn, cx: &mut Context<Backplane>) {
+    if b2.action == "mcp-oauth-start" || b2.action == "mcp-oauth-reauth" {
+        mcp_oauth_mark_want(&b2.value);
+    }
     this.screens.settings_ui.refused = None; // what the hub refused answered the press before: this one may be answered anew
     // a shortcut's button waits for the keys typed for it (`recorded`); any other press ends that wait
     if b2.action == "local:shortcut" { let ui = &mut this.screens.settings_ui; ui.rec_note = None; ui.rec = Some(b2.value.clone()); cx.notify(); return }

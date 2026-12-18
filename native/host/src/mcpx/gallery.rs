@@ -1,6 +1,6 @@
 //! The gallery: a short list of servers checked to exist (2026-11-11: each page read, each remote endpoint answered an unauthenticated
 //! `initialize`), one press to add. Vendor documentation first. `community`: made by someone other than the vendor, said on the card.
-//! `signin`: the server wants an OAuth sign-in, which Backplane does not do yet: shown with its link, not added.
+//! `signin`: the server uses OAuth 2.0 sign-in (RFC 9728 / 8414 / 7591 + PKCE S256).
 use super::model::{Kv, Server};
 
 pub struct Entry {
@@ -51,11 +51,14 @@ pub fn get(id: &str) -> Option<&'static Entry> { ENTRIES.iter().find(|e| e.id ==
 
 impl Entry {
     pub fn remote(&self) -> bool { !self.url.is_empty() }
-    /// The server it adds (`arg`: what fills `needs`), id made unique against `taken`. None for a sign-in server, or one whose `needs` is empty.
+    /// The server it adds (`arg`: what fills `needs`), id made unique against `taken`. None only when `needs` is empty.
     pub fn server(&self, taken: &[String], arg: &str, now: u64) -> Option<Server> {
-        if self.signin || (!self.needs.is_empty() && arg.trim().is_empty()) { return None }
+        if !self.needs.is_empty() && arg.trim().is_empty() { return None }
         let id = super::model::unique(self.id, taken);
         let mut s = Server { id: id.clone(), name: self.name.into(), enabled: true, source: format!("gallery:{}", self.id), icon: self.id.into(), added_at: now, ..Default::default() };
+        if self.signin {
+            s.oauth = Some(super::oauth::OAuthConfig { enabled: true, ..Default::default() });
+        }
         if self.remote() { s.transport = "http".into(); s.url = self.url.into() } else {
             s.transport = "stdio".into(); s.command = self.command.into(); s.args = self.args.iter().map(|a| a.to_string()).collect();
             if !self.needs.is_empty() { s.args.push(arg.trim().to_string()) }
@@ -74,8 +77,8 @@ mod tests {
             assert!(!ids.contains(&e.id), "{} twice", e.id); ids.push(e.id);
             assert!(e.home.starts_with("https://") && !e.about.is_empty() && e.about.len() <= 60, "{}", e.id);
             match e.server(&[], "/tmp/x", 1) {
-                Some(s) => { assert_eq!(s.problem(), None, "{}", e.id); assert_eq!(s.source, format!("gallery:{}", e.id)); assert!(!e.signin) }
-                None => assert!(e.signin, "{} adds nothing", e.id),
+                Some(s) => { assert_eq!(s.problem(), None, "{}", e.id); assert_eq!(s.source, format!("gallery:{}", e.id)); if e.signin { assert!(s.oauth.as_ref().map_or(false, |o| o.enabled)); } }
+                None => panic!("{} adds nothing", e.id),
             }
         }
         assert!(get("filesystem").unwrap().server(&[], " ", 1).is_none(), "a folder is needed");

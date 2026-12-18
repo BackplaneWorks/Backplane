@@ -31,6 +31,7 @@ pub async fn act(m: &Arc<Mcpx>, action: &str, value: &str, ui: &Ui<'_>) -> Resul
         "mcp-test" => { m.test_bg(value); Ok(Map::new()) }
         "mcp-remove" => {
             let gone = m.change(|l| { let i = l.servers.iter().position(|s| s.id == value).ok_or("no such server")?; Ok(l.servers.remove(i)) }).await?;
+            m.oauth.disconnect(&gone.id).await;
             let still: Vec<String> = m.list().servers.iter().flat_map(|s| s.secrets()).collect();
             for n in gone.secrets() { if n.starts_with(&format!("mcp-{}-", gone.id)) && !still.contains(&n) { let _ = crate::settings::vault::del(&n); } } // its own keys go with it
             Ok(cleared(""))
@@ -70,6 +71,8 @@ pub async fn act(m: &Arc<Mcpx>, action: &str, value: &str, ui: &Ui<'_>) -> Resul
             if n == 0 { return Err("Nothing picked to import".into()) }
             Ok(cleared(""))
         }
+        "mcp-oauth-cancel" => { m.oauth.cancel(value); Ok(Map::new()) }
+        "mcp-oauth-disconnect" => { m.oauth.disconnect(value).await; Ok(Map::new()) }
         "mcp-err" => { m.set_notice(""); Ok(Map::new()) }
         _ => Err(format!("unknown press {action}")),
     };
@@ -106,21 +109,46 @@ impl RpcHandler for PageRpc {
             let get = ui_of(p);
             let mut ui_state: Map<String, Value> = p["ui"].as_object().cloned().unwrap_or_default();
             let mut cleared: Vec<String> = vec![]; // what a press emptied is drawn empty in the rows it answers with
+            let mut open_url = String::new();
             if method == "mcp.page.act" {
                 let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
                 let from_desktop = p["desktop"] == true;
-                match act(&m, &s("action"), &s("value"), &Ui { get: &get }).await {
-                    Ok(patch) => { for (k, v) in patch { if v.is_null() { cleared.push(k.clone()); ui_state.remove(&k); } else { ui_state.insert(k, v); } } if !from_desktop { m.set_notice("") } }
-                    Err(e) => { if from_desktop { m.set_notice(&e); m.publish().await; } return vec![json!({"t":"reply","id":id,"ok":false,"error":e})] }
+                let action = s("action");
+                let value = s("value");
+                if action == "mcp-oauth-start" || action == "mcp-oauth-reauth" {
+                    let mode = match s("callback_mode").as_str() {
+                        "loopback" => super::oauth::CallbackMode::Loopback,
+                        "mobile" => super::oauth::CallbackMode::Mobile {
+                            origin: s("origin"),
+                            scheme: { let sc = s("mobile_scheme"); if sc.is_empty() { "backplane".into() } else { sc } },
+                        },
+                        "hub" => super::oauth::CallbackMode::Hub { origin: s("origin") },
+                        _ if from_desktop => super::oauth::CallbackMode::Loopback,
+                        _ => super::oauth::CallbackMode::Hub { origin: s("origin") },
+                    };
+                    match m.start_oauth(&value, mode).await {
+                        Ok((_aid, url)) => { open_url = url; if !from_desktop { m.set_notice("") } }
+                        Err(e) => {
+                            if from_desktop { m.set_notice(&e); m.publish().await; }
+                            return vec![json!({"t":"reply","id":id,"ok":false,"error":e})]
+                        }
+                    }
+                } else {
+                    match act(&m, &action, &value, &Ui { get: &get }).await {
+                        Ok(patch) => { for (k, v) in patch { if v.is_null() { cleared.push(k.clone()); ui_state.remove(&k); } else { ui_state.insert(k, v); } } if !from_desktop { m.set_notice("") } }
+                        Err(e) => { if from_desktop { m.set_notice(&e); m.publish().await; } return vec![json!({"t":"reply","id":id,"ok":false,"error":e})] }
+                    }
+                    if action == "mcp-view" && value == "import" { m.scan_imports().await; }
                 }
-                if s("action") == "mcp-view" && s("value") == "import" { m.scan_imports().await; }
             } else if p["ui"]["view"] == "import" && m.last_scan().is_null() { m.scan_imports().await; }
             let info = m.info().await;
             let ui_v = Value::Object(ui_state.clone());
             let mut fields = p["fields"].clone(); if let Some(o) = fields.as_object_mut() { for k in &cleared { o.remove(k); } }
             let get2 = move |k: &str| { let src = if page::UI_KEYS.contains(&k) { &ui_v } else { &fields }; src.get(k).and_then(|v| v.as_str().map(str::to_string)) };
             let rows = page::rows(&info, &Ui { get: &get2 }, svc::now_s());
-            vec![json!({"t":"reply","id":id,"ok":true,"rows":rows,"ui":ui_state})]
+            let mut reply = json!({"t":"reply","id":id,"ok":true,"rows":rows,"ui":ui_state});
+            if !open_url.is_empty() { reply["open_url"] = json!(open_url); }
+            vec![reply]
         })
     }
 }

@@ -17,6 +17,8 @@ pub struct Report {
     #[serde(default)] pub server: String, #[serde(default)] pub version: String,
     #[serde(default)] pub tools: Vec<Tool>, #[serde(default)] pub resources: usize, #[serde(default)] pub prompts: usize,
     #[serde(default)] pub error: String, #[serde(default)] pub stderr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub http_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub www_authenticate: Option<String>,
 }
 
 pub const TIMEOUT: Duration = Duration::from_secs(90); // a first `npx -y` or `uvx` downloads the package
@@ -116,8 +118,8 @@ pub fn messages(body: &str) -> Vec<Value> {
         else if l.is_empty() && !data.is_empty() { if let Ok(v) = serde_json::from_str::<Value>(&data) { out.push(v) } data.clear() } }
     out
 }
-/// One POST: (status, the session id it gave, the messages).
-async fn post(s: &Resolved, session: &str, body: &Value) -> Result<(u16, String, Vec<Value>), String> {
+/// One POST: (status, the session id it gave, optional WWW-Authenticate header, the messages).
+async fn post(s: &Resolved, session: &str, body: &Value) -> Result<(u16, String, Option<String>, Vec<Value>), String> {
     let mut extra = vec![("Content-Type".to_string(), "application/json".to_string()), ("Accept".to_string(), "application/json, text/event-stream".to_string()), ("MCP-Protocol-Version".to_string(), PROTO.to_string())];
     if !session.is_empty() { extra.push(("Mcp-Session-Id".into(), session.into())) }
     let cfg = curl_cfg(s, &extra).map_err(|e| e.to_string())?;
@@ -132,7 +134,8 @@ async fn post(s: &Resolved, session: &str, body: &Value) -> Result<(u16, String,
     while rest.starts_with("HTTP/") { match rest.split_once("\r\n\r\n") { Some((h, r)) => { head = h; rest = r } None => { head = rest; rest = ""; break } } }
     let code = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     let sid = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("mcp-session-id")).map(|(_, v)| v.trim().to_string())).unwrap_or_default();
-    Ok((code, sid, messages(rest)))
+    let www = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("www-authenticate")).map(|(_, v)| v.trim().to_string()));
+    Ok((code, sid, www, messages(rest)))
 }
 fn has_auth_header(s: &Resolved) -> bool {
     s.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("authorization") && !v.trim().is_empty())
@@ -162,17 +165,20 @@ fn call_http_err(code: u16) -> String {
 
 async fn http(s: &Resolved) -> Report {
     let mut r = Report::default(); let mut answers = vec![]; let has_auth = has_auth_header(s);
+    let mut auth_info: (Option<u16>, Option<String>) = (None, None);
     let go = async {
-        let (code, sid, m) = post(s, "", &init()).await?; if !(200..300).contains(&code) { return Err(probe_http_err(code, has_auth, false)) }
+        let (code, sid, www, m) = post(s, "", &init()).await?;
+        if !(200..300).contains(&code) { auth_info = (Some(code), www); return Err(probe_http_err(code, has_auth, false)) }
         answers.extend(m);
         let caps = answers.iter().find(|a| a["id"] == 1).and_then(|a| a.pointer("/result/capabilities")).cloned().unwrap_or(json!({}));
         if answers.iter().any(|a| a["id"] == 1 && a.get("error").is_some()) { return Ok(()) }
         let _ = post(s, &sid, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
         for (id, m, need) in [(2, "tools/list", true), (3, "resources/list", caps.get("resources").is_some()), (4, "prompts/list", caps.get("prompts").is_some())] {
-            if !need { continue } let (c, _, mm) = post(s, &sid, &req(id, m)).await?; if (200..300).contains(&c) { answers.extend(mm) } else if id == 2 { return Err(probe_http_err(c, has_auth, false)) } }
+            if !need { continue } let (c, _, www2, mm) = post(s, &sid, &req(id, m)).await?; if (200..300).contains(&c) { answers.extend(mm) } else if id == 2 { auth_info = (Some(c), www2); return Err(probe_http_err(c, has_auth, false)) } }
         Ok::<(), String>(())
     };
     match tokio::time::timeout(TIMEOUT, go).await { Ok(Err(e)) => r.error = e, Err(_) => r.error = format!("no answer in {} s", TIMEOUT.as_secs()), Ok(Ok(())) => {} }
+    r.http_status = auth_info.0; r.www_authenticate = auth_info.1;
     let e = r.error.clone(); digest(&mut r, &answers); if !e.is_empty() && !r.ok { r.error = e } r
 }
 
@@ -182,10 +188,10 @@ async fn http(s: &Resolved) -> Report {
 pub async fn call_tool(url: &str, tool: &str, args: &Value) -> Result<Value, String> {
     let s = Resolved { transport: "http".into(), url: url.into(), ..Default::default() };
     let go = async {
-        let (code, sid, m) = post(&s, "", &init()).await?; if code == 429 { return Err(rate_limited(&m)) } if !(200..300).contains(&code) { return Err(call_http_err(code)) }
+        let (code, sid, _, m) = post(&s, "", &init()).await?; if code == 429 { return Err(rate_limited(&m)) } if !(200..300).contains(&code) { return Err(call_http_err(code)) }
         if let Some(e) = m.iter().find(|a| a["id"] == 1).and_then(|a| a.get("error")) { return Err(format!("initialize failed: {}", e["message"].as_str().unwrap_or(""))) }
         let _ = post(&s, &sid, &json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
-        let (code, _, m) = post(&s, &sid, &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool,"arguments":args}})).await?;
+        let (code, _, _, m) = post(&s, &sid, &json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":tool,"arguments":args}})).await?;
         if code == 429 { return Err(rate_limited(&m)) }
         if !(200..300).contains(&code) { return Err(call_http_err(code)) }
         let a = m.into_iter().find(|a| a["id"] == 2).ok_or("no answer to tools/call")?;
@@ -210,35 +216,47 @@ pub fn tool_result(a: &Value) -> Result<Value, String> {
     Ok(serde_json::from_str(text).unwrap_or_else(|_| json!(text)))
 }
 
-/// Reads HTTP response header blocks from `curl -D -` up to the final (non-1xx) blank line and returns its status code.
-async fn read_http_status<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> Option<u16> {
+/// Reads HTTP response header blocks from `curl -D -` up to the final (non-1xx) blank line and returns `(status, www_authenticate)`.
+async fn read_http_head<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> (Option<u16>, Option<String>) {
     let mut code = None;
+    let mut www = None;
     while let Ok(Some(raw)) = lines.next_line().await {
         let l = raw.trim_end_matches('\r');
         if l.starts_with("HTTP/") {
             code = l.split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok());
+            www = None;
             continue;
+        }
+        if let Some((k, v)) = l.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("www-authenticate") {
+                www = Some(v.trim().to_string());
+            }
         }
         if l.is_empty() {
             match code {
-                Some(c) if (100..200).contains(&c) => { code = None; continue }
-                _ => return code,
+                Some(c) if (100..200).contains(&c) => { code = None; www = None; continue }
+                _ => return (code, www),
             }
         }
     }
-    code
+    (code, www)
+}
+async fn read_http_status<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut tokio::io::Lines<R>) -> Option<u16> {
+    read_http_head(lines).await.0
 }
 
 /// The older SSE transport: GET the stream, wait for its `endpoint` event, POST there; the answers come on the stream.
 async fn sse(s: &Resolved) -> Report {
     let mut r = Report::default(); let mut answers = vec![]; let has_auth = has_auth_header(s);
+    let mut auth_info: (Option<u16>, Option<String>) = (None, None);
     let cfg = match curl_cfg(s, &[("Accept".into(), "text/event-stream".into())]) { Ok(c) => c, Err(e) => { r.error = e.to_string(); return r } };
     let mut ch = match crate::proc::tokio_cmd(crate::proc::Kind::Net, "curl").args(["-sSN", "-D", "-", "--max-time", "120", "--proto", "=https,http", "-K"]).arg(&cfg.0).arg("--url").arg(&s.url)
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn() { Ok(c) => c, Err(e) => { r.error = format!("could not run curl: {e}"); return r } };
     let mut lines = BufReader::new(ch.stdout.take().unwrap()).lines();
     let go = async {
-        if let Some(code) = read_http_status(&mut lines).await {
-            if !(200..300).contains(&code) { return Err(probe_http_err(code, has_auth, true)) }
+        let (code_opt, www_opt) = read_http_head(&mut lines).await;
+        if let Some(code) = code_opt {
+            if !(200..300).contains(&code) { auth_info = (Some(code), www_opt); return Err(probe_http_err(code, has_auth, true)) }
         }
         let (mut ev, mut data) = (String::new(), String::new());
         let mut endpoint = String::new(); let mut want: Vec<u64> = vec![1]; let mut sent_rest = false;
@@ -251,8 +269,8 @@ async fn sse(s: &Resolved) -> Report {
             if e == "endpoint" {
                 endpoint = if d.starts_with("http") { d } else { let base: String = s.url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/"); format!("{base}{}", if d.starts_with('/') { d } else { format!("/{d}") }) };
                 let s2 = Resolved { url: endpoint.clone(), ..s.clone() };
-                let (code, _, _) = post(&s2, "", &init()).await?;
-                if !(200..300).contains(&code) { return Err(probe_http_err(code, has_auth, true)) }
+                let (code, _, www2, _) = post(&s2, "", &init()).await?;
+                if !(200..300).contains(&code) { auth_info = (Some(code), www2); return Err(probe_http_err(code, has_auth, true)) }
             } else if let Ok(v) = serde_json::from_str::<Value>(&d) {
                 let id = v["id"].as_u64().unwrap_or(0); if !want.contains(&id) { continue } answers.push(v.clone()); want.retain(|x| *x != id);
                 if id == 1 && !sent_rest { sent_rest = true; if v.get("error").is_some() { break }
@@ -260,8 +278,8 @@ async fn sse(s: &Resolved) -> Report {
                     let caps = v.pointer("/result/capabilities").cloned().unwrap_or(json!({}));
                     for (i, m, need) in [(2, "tools/list", true), (3, "resources/list", caps.get("resources").is_some()), (4, "prompts/list", caps.get("prompts").is_some())] {
                         if !need { continue }
-                        let (code, _, _) = post(&s2, "", &req(i, m)).await?;
-                        if (200..300).contains(&code) { want.push(i) } else if i == 2 { return Err(probe_http_err(code, has_auth, true)) }
+                        let (code, _, www3, _) = post(&s2, "", &req(i, m)).await?;
+                        if (200..300).contains(&code) { want.push(i) } else if i == 2 { auth_info = (Some(code), www3); return Err(probe_http_err(code, has_auth, true)) }
                     }
                 }
                 if want.is_empty() { break }
@@ -272,6 +290,7 @@ async fn sse(s: &Resolved) -> Report {
     };
     match tokio::time::timeout(TIMEOUT, go).await { Ok(Err(e)) => r.error = e, Err(_) => r.error = format!("no answer in {} s", TIMEOUT.as_secs()), Ok(Ok(())) => {} }
     let _ = ch.start_kill();
+    r.http_status = auth_info.0; r.www_authenticate = auth_info.1;
     let e = r.error.clone(); digest(&mut r, &answers); if !e.is_empty() && !r.ok { r.error = e } r
 }
 

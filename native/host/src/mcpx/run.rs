@@ -99,6 +99,11 @@ fn split_header_block(s: &str) -> Option<(&str, &str)> {
 
 /// POST one JSON-RPC line to a remote MCP endpoint via `curl` with URL and headers in a private `-K` file.
 pub fn http_post(remote_url: &str, headers: &[(String, String)], sid: &str, proto: &str, body: &str) -> Result<(u16, String, Vec<Value>), String> {
+    http_post_with_www(remote_url, headers, sid, proto, body).map(|(c, s, _, m)| (c, s, m))
+}
+
+/// Same as `http_post`, also returning any `WWW-Authenticate` response header (for RFC 9728 OAuth 401 handling).
+pub fn http_post_with_www(remote_url: &str, headers: &[(String, String)], sid: &str, proto: &str, body: &str) -> Result<(u16, String, Option<String>, Vec<Value>), String> {
     let mut extra: Vec<(&str, &str)> = Vec::new();
     if !has_header(headers, "Content-Type") { extra.push(("Content-Type", "application/json")); }
     if !has_header(headers, "Accept") { extra.push(("Accept", "application/json, text/event-stream")); }
@@ -133,7 +138,15 @@ pub fn http_post(remote_url: &str, headers: &[(String, String)], sid: &str, prot
     let new_sid = head.lines().find_map(|l| {
         l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("mcp-session-id")).map(|(_, v)| v.trim().to_string())
     }).unwrap_or_default();
-    Ok((code, new_sid, super::health::messages(rest)))
+    let www = head.lines().find_map(|l| {
+        l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("www-authenticate")).map(|(_, v)| v.trim().to_string())
+    });
+    Ok((code, new_sid, www, super::health::messages(rest)))
+}
+
+fn set_auth_header(headers: &mut Vec<(String, String)>, auth_val: &str) {
+    headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+    headers.push(("Authorization".to_string(), auth_val.to_string()));
 }
 
 pub fn main(args: &[String]) -> i32 {
@@ -168,6 +181,7 @@ pub fn run_http_io<R: BufRead, W: Write + Send + 'static>(
     let out = Arc::new(Mutex::new(out));
     let session_id = Arc::new(Mutex::new(String::new()));
     let proto = Arc::new(Mutex::new("2025-06-18".to_string()));
+    let shared_headers = Arc::new(Mutex::new(headers.to_vec()));
     let mut hs: Vec<std::thread::JoinHandle<()>> = Vec::new();
     for line in reader.lines() {
         let Ok(line) = line else { break };
@@ -189,16 +203,40 @@ pub fn run_http_io<R: BufRead, W: Write + Send + 'static>(
             let out = out.clone();
             let session_id = session_id.clone();
             let proto = proto.clone();
+            let shared_headers = shared_headers.clone();
             let hub_url = hub_url.to_string();
             let id = id.to_string();
             let remote_url = remote_url.to_string();
-            let headers = headers.to_vec();
             let off = off.to_vec();
             move || {
                 let cur_sid = session_id.lock().unwrap().clone();
                 let cur_proto = proto.lock().unwrap().clone();
-                match http_post(&remote_url, &headers, &cur_sid, &cur_proto, &line) {
-                    Ok((code, new_sid, msgs)) => {
+                let cur_headers = shared_headers.lock().unwrap().clone();
+                let mut res = http_post_with_www(&remote_url, &cur_headers, &cur_sid, &cur_proto, &line);
+                // On 401 Unauthorized, try refreshing the OAuth token or prompting in-thread and retrying transparently
+                if let Ok((401, _, ref www, _)) = res {
+                    if !hub_url.is_empty() {
+                        let new_auth = match ask(&hub_url, "backplane/mcp_auth_refresh", json!({"id": id})) {
+                            Ok(r) if r["refreshed"] == true => r["authorization"].as_str().map(str::to_string),
+                            Ok(r) if r["auth_required"] == true => {
+                                ask(&hub_url, "backplane/mcp_auth_prompt", json!({"id": id, "www_authenticate": www}))
+                                    .ok()
+                                    .and_then(|r2| r2["authorization"].as_str().map(str::to_string))
+                            }
+                            _ => None,
+                        };
+                        if let Some(auth_val) = new_auth {
+                            let updated = {
+                                let mut h = shared_headers.lock().unwrap();
+                                set_auth_header(&mut h, &auth_val);
+                                h.clone()
+                            };
+                            res = http_post_with_www(&remote_url, &updated, &cur_sid, &cur_proto, &line);
+                        }
+                    }
+                }
+                match res {
+                    Ok((code, new_sid, _, msgs)) => {
                         if !new_sid.is_empty() { *session_id.lock().unwrap() = new_sid; }
                         if is_init {
                             if let Some(pv) = msgs.iter().find_map(|m| m.pointer("/result/protocolVersion").and_then(Value::as_str)).filter(|s| !s.is_empty()) {
