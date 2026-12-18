@@ -238,6 +238,14 @@ struct DataRoot: View {
         if url.isFileURL { take(url); return }
         guard url.scheme == "backplane" || url.scheme == AppIdentity.scheme else { return }
         // (a thread link from outside: the hub says which thread it is, so `desktop~t9` and a link id both open the one on that machine)
+        if url.host == "island" {
+            let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func field(_ name: String) -> String { fields.first { $0.name == name }?.value ?? "" }
+            let hub = field("hub")
+            guard client.links.contains(where: { Pairing.key($0) == hub }) else { return }
+            client.openPush(thread: field("thread"), ask: field("ask"), hub: hub)
+            return
+        }
         if url.host == "thread" {
             let parsed = PushTarget.parse(url: url.absoluteString)
             if !parsed.thread.isEmpty && !parsed.thread.contains("~") && (!parsed.ask.isEmpty || !parsed.sub.isEmpty) {

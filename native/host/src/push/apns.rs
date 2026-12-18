@@ -164,11 +164,14 @@ impl Carrier for Apns {
     fn send(self: Arc<Self>, hub: Arc<Hub>, d: Device, f: Frame) -> futures_util::future::BoxFuture<'static, Sent> {
         Box::pin(async move {
             if crate::copy::on() { return Sent::Later("a copy of a log sends nothing".into()) }
+            let mut d = d;
+            if f.push_type == "liveactivity" { d.bundle.push_str(".push-type.liveactivity"); }
             if let Ok(dir) = std::env::var("BACKPLANE_PUSH_SINK") {
                 let n = self.sunk.fetch_add(1, Ordering::SeqCst);
                 let line = json!({"type":f.push_type,"priority":f.priority,"collapse":f.collapse,"topic":d.bundle,"env":d.env,"payload":f.payload});
                 return match std::fs::write(Path::new(&dir).join(format!("{n:04}-{}.json", f.push_type)), line.to_string()) { Ok(_) => Sent::Ok, Err(e) => Sent::Later(e.to_string()) }
             }
+            if d.platform == "android" { return super::android::send(&hub, d, f).await; }
             let Some((key, kid, team, _)) = credentials(&hub).await else {
                 if !self.told.swap(true, Ordering::SeqCst) { eprintln!("backplane: push: phones are registered but push.apns.key, push.apns.keyid and push.apns.team are not all set (nor ~/.config/backplane/apns.env), or the key file is missing") }
                 return Sent::Later("APNs is not configured".into())

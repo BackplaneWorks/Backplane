@@ -24,6 +24,10 @@ pub fn registered(p: &Value, now: u64) -> Option<Value> {
     if !ok(p) { return None }
     let mut ev = json!({"$":"DeviceRegistered","token":get(p,"token",""),"platform":get(p,"platform",""),"kind":get(p,"kind",""),
         "thread":get(p,"thread",""),"env":get(p,"env","production"),"bundle":get(p,"bundle",""),"at":now});
+    if safe(get(p,"installation","")) {
+        ev["installation"] = json!(get(p,"installation",""));
+        ev["hubKey"] = json!(get(p,"hubKey","").chars().filter(|c| !c.is_control()).take(180).collect::<String>());
+    }
     let raw_name = p.get("name").or_else(|| p.get("deviceName")).and_then(Value::as_str).unwrap_or("").trim();
     if !raw_name.is_empty() {
         let clean: String = raw_name.chars().filter(|c| !c.is_control()).take(120).collect();

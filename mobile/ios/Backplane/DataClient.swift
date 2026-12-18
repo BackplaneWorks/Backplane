@@ -1,3 +1,4 @@
+import ActivityKit
 import Foundation
 import SwiftUI
 import Network
@@ -293,6 +294,7 @@ final class DataClient {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var listNext: String?
     @ObservationIgnored private var pushToken: String?
+    @ObservationIgnored private var islandObservers = Set<String>()
     @ObservationIgnored private var downSince: Date?
     @ObservationIgnored private var probing = false
     @ObservationIgnored private var homeWatch: Task<Void, Never>?
@@ -313,6 +315,7 @@ final class DataClient {
         #endif
         loadCache()
         voice.client = self
+        watchIslands()
         machines.client = self
         notify.client = self
         browserStart.client = self
@@ -2380,6 +2383,7 @@ final class DataClient {
     /// The name the hub's Notifications page gives this phone (native/host/src/push/page.rs `handle`: twelve hex digits of the token's SHA-256); empty with no token.
     var pushHandle: String { pushToken.map { SHA256.hash(data: Data($0.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined() } ?? "" }
     private func registerPush() async {
+        await syncIslands()
         guard let t = pushToken else { return }
         let env = APNsEnv.current()
         let bundle = Bundle.main.bundleIdentifier ?? ""
@@ -2406,6 +2410,7 @@ final class DataClient {
     var apnsToken: String? { pushToken }
     /// This phone's switch: off, only what the person let through reaches it.
     func pushMute() async {
+        if !AppSettings.shared.alerts { await syncIslands() }
         guard has("push"), let t = pushToken else { return }
         _ = try? await call("device.prefs", ["token": t, "mute": !AppSettings.shared.alerts], as: DEmpty.self)
         await registerEnterprise()
@@ -2415,7 +2420,7 @@ final class DataClient {
     /// A tapped notification opens its exact target: thread, sub-chat (subview), pending approval, swarm room, account, or settings.
     func openPush(_ target: PushTarget) {
         // a push from another hub on the list (its url in `hub`): that hub first, then what it links to
-        if let k = Pairing.key(target.hub), !k.isEmpty, k != usingKey, links.contains(where: { Pairing.key($0) == k }) {
+        if let k = links.compactMap(Pairing.key).first(where: { $0 == target.hub }) ?? Pairing.key(target.hub), !k.isEmpty, k != usingKey, links.contains(where: { Pairing.key($0) == k }) {
             if k == homeKey, links.first.flatMap(Pairing.key) != k { if !onHome { close(); onHome = true; reset(); loadCache(); loadOutbox(); connect() } }
             else { useHub(k) }
         }
@@ -2584,3 +2589,140 @@ final class DataClient {
 struct DProjectHome: Decodable { var intent: String; var boards: [String]
     enum CodingKeys: String, CodingKey { case intent, boards }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); intent = (try? c.decode(String.self, forKey: .intent)) ?? ""; boards = (try? c.decode([String].self, forKey: .boards)) ?? [] } }
+
+extension DataClient {
+    private typealias Island = Activity<IslandAttributes>
+
+    private func watchIslands() {
+        #if DEBUG && targetEnvironment(simulator)
+        if let scenario = ProcessInfo.processInfo.environment["BP_ISLAND_SCENARIO"] {
+            Task { await exerciseIsland(scenario) }
+        }
+        #endif
+        if #available(iOS 17.2, *) {
+            Task {
+                for await token in Island.pushToStartTokenUpdates {
+                    await registerIsland(token, kind: "start", hub: usingKey)
+                }
+            }
+        }
+        Task {
+            for await activity in Island.activityUpdates { observeIsland(activity) }
+        }
+        for activity in Island.activities { observeIsland(activity) }
+    }
+
+    private func observeIsland(_ activity: Island) {
+        guard islandObservers.insert(activity.id).inserted else { return }
+        let key = activity.attributes.hub
+        Task {
+            for await data in activity.pushTokenUpdates {
+                await registerIsland(data, kind: "activity", hub: key)
+            }
+        }
+        Task {
+            for await state in activity.activityStateUpdates {
+                if state == .stale {
+                    await activity.end(nil, dismissalPolicy: .immediate)
+                }
+                if state == .ended || state == .dismissed {
+                    islandObservers.remove(activity.id)
+                    if let token = activity.pushToken {
+                        let hex = token.map { String(format: "%02x", $0) }.joined()
+                        await islandRPC("device.drop", ["token": hex], hub: key)
+                    }
+                    return
+                }
+            }
+        }
+    }
+
+    private func syncIslands() async {
+        let key = usingKey
+        guard !key.isEmpty, has("push") else { return }
+        if #available(iOS 17.2, *), let token = Island.pushToStartToken {
+            await registerIsland(token, kind: "start", hub: key)
+        }
+        for activity in Island.activities where activity.attributes.hub == key {
+            if activity.activityState == .stale || !AppSettings.shared.alerts {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            } else if let data = activity.pushToken {
+                await registerIsland(data, kind: "activity", hub: key)
+            }
+        }
+    }
+
+    private func registerIsland(_ token: Data, kind: String, hub: String) async {
+        guard !hub.isEmpty else { return }
+        let hex = token.map { String(format: "%02x", $0) }.joined()
+        if !ActivityAuthorizationInfo().areActivitiesEnabled || !AppSettings.shared.alerts {
+            await islandRPC("device.drop", ["token": hex], hub: hub)
+            return
+        }
+        let defaults = UserDefaults.standard
+        let installation = defaults.string(forKey: "island.installation") ?? UUID().uuidString
+        defaults.set(installation, forKey: "island.installation")
+        await islandRPC("device.register", [
+            "token": hex, "platform": "ios", "kind": kind, "hubKey": hub,
+            "installation": installation, "env": APNsEnv.current(),
+            "bundle": Bundle.main.bundleIdentifier ?? "", "name": UIDevice.current.name
+        ], hub: hub)
+    }
+
+    // A push-to-start can wake the app without a foreground socket, including
+    // for a paired hub other than the one currently displayed.
+    private func islandRPC(_ method: String, _ params: [String: String], hub: String) async {
+        guard let link = links.first(where: { Pairing.key($0) == hub }) else { return }
+        if hub == usingKey, conn == .online, has("push") {
+            _ = try? await call(method, params, as: DEmpty.self)
+            return
+        }
+        guard let base = Pairing.socket(link), var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return }
+        c.queryItems = (c.queryItems ?? []) + [URLQueryItem(name: "data", value: "1"), URLQueryItem(name: "enc", value: "json")]
+        guard let url = c.url else { return }
+        let socket = wsSession.webSocketTask(with: url)
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { socket.cancel(with: .goingAway, reason: nil) }
+        }
+        defer { timeout.cancel(); socket.cancel(with: .normalClosure, reason: nil) }
+        socket.resume()
+        do {
+            let message = try JSONSerialization.data(withJSONObject: ["id": 1, "m": method, "p": params] as [String: Any])
+            _ = try await socket.receive()
+            try await socket.send(.string(String(decoding: message, as: UTF8.self)))
+            _ = try await socket.receive()
+        } catch { return } // syncIslands replays current tokens on reconnect.
+    }
+}
+
+#if DEBUG && targetEnvironment(simulator)
+extension DataClient {
+    // ActivityKit itself renders the test on Simulator, including timers and links.
+    fileprivate func exerciseIsland(_ scenario: String) async {
+        for a in Activity<IslandAttributes>.activities { await a.end(nil, dismissalPolicy: .immediate) }
+        try? await Task.sleep(for: .seconds(1))
+        let review = scenario == "approval"
+        let state = IslandAttributes.ContentState(
+            running: 4, startedAt: Int(Date.now.timeIntervalSince1970) - 274,
+            approvalId: review ? "approval-2" : "",
+            headline: review ? "Needs approval" : "Working",
+            lines: [
+                .init(thread: "t1", title: "USB-C power delivery · Rev F / controller validation", doing: review ? "Review approval" : "Checking differential pair lengths"),
+                .init(thread: "t2", title: "Bootloader recovery tests", doing: "Running tests"),
+                .init(thread: "t3", title: "Battery charger", doing: "Routing")
+            ])
+        do {
+            for i in 0..<(scenario == "minimal" ? 2 : 1) {
+                let activity = try Island.request(attributes: IslandAttributes(hub: "sim-\(i)"),
+                                                  content: ActivityContent(state: state, staleDate: nil))
+                if scenario == "end" {
+                    try? await Task.sleep(for: .seconds(3))
+                    let done = IslandAttributes.ContentState(running: 0, headline: "Finished", lines: [])
+                    await activity.end(ActivityContent(state: done, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(45)))
+                }
+            }
+        } catch { print("Simulator Live Activity failed: \(error)") }
+    }
+}
+#endif

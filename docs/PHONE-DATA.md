@@ -578,3 +578,41 @@ source byte. The first two operations take a literal. The unconsumed source
 tail is copied without changes. For outer mode 3 the inflater enforces a
 512-byte output limit while decoding. Every request still passes through
 the normal JSON parser, browser authorization and Enterprise policy checks.
+
+## Background notifications and Live Activities
+
+The authenticated `device.register` request accepts an opaque installation ID
+(`installation`) and the pairing key (`hubKey`, without a credential). Registering
+a replacement token for the same installation, bundle, platform and kind retires
+the old token and preserves its mute setting. `device.drop` retires one token.
+The device events remain redacted on the wire.
+
+### Android
+
+Play builds supply the Android Firebase app values as Gradle properties
+`bp.google_app_id`, `bp.google_api_key`, `bp.gcm_defaultSenderId` and
+`bp.project_id`. The package must match that Firebase Android app. The hub uses
+FCM HTTP v1. Enable that API and grant the service account permission to send.
+Keep the account's RSA signing key in the hub home's private `secrets/fcm.pem`
+and its `client_email` and `project_id` in `secrets/fcm.json` (owner-only).
+A credential manager can instead supply a rotating `access_token` and
+`project_id` in that file. Neither file belongs in the project.
+
+FCM data contains one JSON string named `payload`. It carries `threadId`,
+`approvalId`, `botId`, the original routing fields, and the notification key.
+FCM, the live socket and the recovery worker share keys. Builds without Firebase
+configuration still schedule the network-constrained WorkManager job. It asks
+each paired hub for `push.state {pending:true}` and reconciles the active keys
+and up to 40 pending notifications. WorkManager owns the wake lock. The nominal
+interval is 15 minutes and Android can delay it in Doze. Force-stopping the app
+in Settings suspends delivery until the next launch.
+
+### iOS
+
+Use the hub's direct APNs configuration. On iOS 17.2 and later the app registers
+a `start` token and each active IslandAttributes instance registers an
+`activity` token. A start uses the paired hub key as its static attribute.
+Updates carry a Unix start time in seconds, active count, up to three threads
+and the selected approval ID. The Review link opens that approval for a human
+decision. The hub coalesces changes, refreshes unchanged activities before their
+stale date and sends an end with a short dismissal delay when work finishes.

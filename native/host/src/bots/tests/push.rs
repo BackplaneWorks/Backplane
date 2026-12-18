@@ -1014,3 +1014,67 @@ async fn android_only_test_push_delivers_and_preserves_badge() {
     let test_sent = log(&hub).into_iter().rev().find(|e| e["$"] == "PushSent" && e["kind"] == "test").expect("PushSent for Android test");
     assert_eq!(test_sent["badge"], 1, "test_push must preserve existing unread badge count");
 }
+
+#[tokio::test]
+async fn mobile_rotation_and_bot_dispatch() {
+    let s = setup("mobile-rotation").await;
+    for token in ["old-token", "current-token"] {
+        let ev = crate::net::devices::registered(&json!({
+            "token":token,"platform":"android","kind":"alert","bundle":"dev.backplane.mobile",
+            "installation":"android-1","hubKey":"hub"
+        }), now_s()).unwrap();
+        s.hub.commit(&ev).await.unwrap();
+    }
+    settle(&s).await;
+    assert!(notify(&s, "needs_you", "Review the proposal", now_s()).await.0);
+    settle(&s).await;
+    let sent = s.fake.sent.lock().unwrap();
+    assert!(!sent.iter().any(|(t, _)| t == "old-token"));
+    let (_, frame) = sent.iter().find(|(t, _)| t == "current-token").unwrap();
+    assert_eq!(frame.payload["thread"], s.chat);
+    assert_eq!(frame.payload["botId"], s.bub);
+}
+
+#[tokio::test]
+async fn island_tracks_turn_tool_approval_and_finish() {
+    let s = setup("island-cycle").await;
+    async fn wait_for(s: &S, event: &str, approval: &str) -> Value {
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let frame = s.fake.sent.lock().unwrap().iter().find_map(|(_,f)| {
+                    let a = &f.payload["aps"];
+                    (f.push_type == "liveactivity" && a["event"] == event &&
+                     a["content-state"]["approvalId"] == approval).then(|| a.clone())
+                });
+                if let Some(frame) = frame { return frame }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }).await.expect("ActivityKit event")
+    }
+    let registration = |kind: &str| json!({
+        "$":"DeviceRegistered","platform":"ios","bundle":"dev.backplane.mobile",
+        "installation":"phone","hubKey":"bench","kind":kind,"token":kind,"at":now_s()
+    });
+    s.hub.commit_many(&[
+        json!({"$":"ThreadCreated","id":"power","project":"","title":"Power","at":now_s()}),
+        json!({"$":"TurnChanged","thread":"power","state":"running","at":now_s()}),
+        registration("start")
+    ]).await.unwrap();
+    let start = wait_for(&s,"start","").await;
+    assert_eq!(start["attributes"]["hub"],"bench");
+    s.hub.commit_many(&[
+        registration("activity"),
+        json!({"$":"ActivityLogged","thread":"power","tone":"tool","kind":"Route","act":"r","summary":"checking","at":now_s()})
+    ]).await.unwrap();
+    let update = wait_for(&s,"update","").await;
+    assert_eq!(update["content-state"]["lines"][0]["doing"],"Route");
+    s.hub.commit(&json!({"$":"AskOpened","id":"confirm","thread":"power","tool":"Edit","detail":"power","at":now_s()})).await.unwrap();
+    wait_for(&s,"update","confirm").await;
+    s.hub.commit_many(&[
+        json!({"$":"AskClosed","id":"confirm","thread":"power","at":now_s()}),
+        json!({"$":"TurnChanged","thread":"power","state":"completed","at":now_s()})
+    ]).await.unwrap();
+    let end = wait_for(&s,"end","").await;
+    assert_eq!(end["content-state"]["running"],0);
+    assert!(end["dismissal-date"].is_u64());
+}

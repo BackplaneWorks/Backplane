@@ -211,6 +211,7 @@ object DataClient {
 
     fun init(ctx: Context) {
         if (this::app.isInitialized) return
+        PhonePush.schedule(ctx)
         coldStartMs = android.os.SystemClock.elapsedRealtime()
         wakeStartMs = coldStartMs
         app = ctx.applicationContext
@@ -613,7 +614,7 @@ object DataClient {
     }
     /** a tapped alert from another hub on the list (its url in `hub`): that hub first, then what it links to */
     fun openHub(hub: String) {
-        val k = Pairing.key(hub)?.takeIf { it.isNotEmpty() && it != usingKey } ?: return
+        val k = (links.mapNotNull { Pairing.key(it) }.firstOrNull { it == hub } ?: Pairing.key(hub))?.takeIf { it.isNotEmpty() && it != usingKey } ?: return
         if (links.none { Pairing.key(it) == k }) return
         if (k == homeKey && links.firstOrNull()?.let { Pairing.key(it) } != k) { if (!onHome) { close(); onHome = true; reset(); loadCache(); connect() } } else useHub(k)
     }
@@ -1788,8 +1789,8 @@ object DataClient {
     suspend fun roomDelete(room: String) { call("room.delete", JSONObject().put("room", room)); loadBots() }
     suspend fun botSay(bot: String, text: String) { call("bot.say", JSONObject().put("bot", bot).put("text", text).put("clientId", UUID.randomUUID().toString())) }
 
-    // alerts: only what the hub's gate lets through reaches here (native/host/src/push): this phone has no push service, so it hears them on its socket while the app lives
-    private val alertTag = "push"
+    // alerts: only what the hub's gate lets through reaches here (native/host/src/push): all transports share one renderer
+    private val alertTag get() = PhonePush.tag(usingKey)
     private fun heardMigrating(m: JSONObject?) { migrating = DMigrateCard.of(m); if (migrating == null) migrateOpen = false }
     /** A press on the card's button: the hub's own onboard.act (setup's buttons). Once the hub has taken a press on a finished card (Continue, Not now, Retry)
      *  that card is over; a running import's frames bring the next one. */
@@ -1798,45 +1799,15 @@ object DataClient {
         if (!card.running && migrating == card) { migrating = null; migrateOpen = false }
     }
     /** The notification channels, named in the app's language (again when it changes: a channel keeps its id, its name follows). */
-    fun channels() {
-        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        val alerts = android.app.NotificationChannel(NotifySound.CHANNEL_ID, Msg.native_notify_channel_personal, android.app.NotificationManager.IMPORTANCE_DEFAULT).apply {
-            setSound(NotifySound.soundUri(app), NotifySound.audioAttributes())
-        }
-        val silent = android.app.NotificationChannel(NotifySound.SILENT_CHANNEL_ID, Msg.native_notify_channel_personal, android.app.NotificationManager.IMPORTANCE_LOW).apply {
-            setSound(null, null)
-        }
-        nm.createNotificationChannel(alerts)
-        nm.createNotificationChannel(silent)
-        nm.createNotificationChannel(android.app.NotificationChannel(LiveService.CHANNEL, Msg.native_notify_channel_live, android.app.NotificationManager.IMPORTANCE_LOW))
-    }
+    fun channels() = PhonePush.channels(app)
     private fun notify(o: JSONObject) {
         val soundOn = notifySoundEnabled && o.optBoolean("sound", true)
         if (foreground) {
             if (needsSoundTracker.takeSlot(soundOn)) NotifySound.play(app)
+            PhonePush.mark(app, usingKey, o.optString("key"))
             return
         }
-        if (!AppSettings.alertsOn() && !o.optBoolean("through")) return
-        val tid = o.optString("thread"); val key = o.optString("key"); val ask = o.optString("ask")
-        // data/1 reserves "sub" for the numeric subscription id.
-        val sub = o.optString("subKey").ifEmpty { (o.opt("sub") as? String).orEmpty() }; val room = o.optString("room"); val url = o.optString("url")
-        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        channels()
-        // a notice of the hub's own (kind import) has no thread: its tap opens the lists
-        val intent = android.content.Intent(app, DataActivity::class.java).apply {
-            if (tid.isNotEmpty()) putExtra("thread", tid)
-            if (ask.isNotEmpty()) putExtra("ask", ask)
-            if (sub.isNotEmpty()) putExtra("sub", sub)
-            if (room.isNotEmpty()) putExtra("room", room)
-            if (url.isNotEmpty()) putExtra("url", url)
-            putExtra("link", o.optString("link"))
-            putExtra("hub", o.optString("hub"))
-        }.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val open = android.app.PendingIntent.getActivity(app, key.hashCode(), intent, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
-        val channelId = if (soundOn) NotifySound.CHANNEL_ID else NotifySound.SILENT_CHANNEL_ID
-        val n = android.app.Notification.Builder(app, channelId).setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(o.optString("title").ifEmpty { "Backplane" })
-            .setContentText(Tr.t(o.optString("body"))).apply { if (tid.isNotEmpty()) setGroup(tid) }.setNumber(o.optInt("badge")).setContentIntent(open).setAutoCancel(true).build()
-        nm.notify(alertTag, key.hashCode(), n)
+        PhonePush.show(app, usingKey, o.put("sound", soundOn))
     }
     /** Apply a parsed notification tap target: switch hub if needed and navigate to the exact feature (thread, sub-chat, approval, room, account, or settings). */
     fun applyPushTarget(target: PushTarget) {
@@ -1867,6 +1838,7 @@ object DataClient {
     // what is waiting, on connect and on coming to the front: whatever was dealt with while this phone slept leaves it
     private suspend fun syncPush() {
         if (!has("push")) return
+        PhonePush.register(app)?.let { runCatching { call("device.register", it.put("hubKey", usingKey)) } }
         val r = runCatching { call("push.state") }.getOrNull() ?: return
         quiet = r.optString("quiet"); quietUrgent = r.optBoolean("urgent")
         val keys = r.optJSONArray("keys")?.let { a -> (0 until a.length()).map { a.getString(it).hashCode() }.toSet() } ?: emptySet()
