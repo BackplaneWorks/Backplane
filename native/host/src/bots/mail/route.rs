@@ -253,8 +253,14 @@ impl<'a> Ctx<'a> {
     }
     fn run_enqueue(&mut self, body: &Body, bot: &str) -> Step {
         let conv = &body.mail.conv; let mut ids = self.queue(bot, conv);
-        if !ids.contains(&body.mail.id) { ids.push(body.mail.id.clone()) }
-        let cs = vec![self.queue_set(bot, conv, &ids)]; self.replay(&cs);
+        let cs = if !ids.contains(&body.mail.id) {
+            ids.push(body.mail.id.clone());
+            let cs = vec![self.queue_set(bot, conv, &ids)];
+            self.replay(&cs);
+            cs
+        } else {
+            vec![]
+        };
         let rest = self.queue_start(bot, conv); Step { cs, outs: vec![] }.cat(rest)
     }
     /// Run.queue.start: with nothing live and nothing held, the owner's oldest queued input becomes a fresh run
