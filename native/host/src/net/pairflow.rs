@@ -279,7 +279,7 @@ impl Peering {
         let linked: Vec<Value> = self.table.with(|p| p.live().into_iter().map(|x| {
             let st = if p.verified(&x.id) { "paired" } else if p.own_how(&x.id) == "no" { "no" } else { "unpaired" };
             let mut row = json!({"id": x.id, "name": x.name, "url": x.url, "state": st});
-            super::peerver::enrich_json(&self.home, env!("CARGO_PKG_VERSION"), &x.id, &mut row);
+            super::peerver::enrich_json(&self.home, crate::build_version::VERSION, &x.id, &mut row);
             row
         }).collect());
         let mj = self.routes.machines_value();

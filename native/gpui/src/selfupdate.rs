@@ -629,6 +629,10 @@ mod tests {
     }
     #[test] fn the_sidebar_says_when_the_app_and_the_hub_differ() {
         assert_eq!(skew("v0.16.0", "0.16.0", None), Skew::Same);
+        let app = "v0.17.3-nightly.20261216.3";
+        assert_eq!(skew(app, "0.17.3-nightly.20261216.3", None), Skew::Same);
+        assert!(matches!(skew(app, "0.17.1", None), Skew::HubBehind { .. }));
+        assert!(matches!(skew(app, "0.17.3-nightly.20261216.10", None), Skew::AppBehind { .. }));
         assert_eq!(skew("0.16.0", "", None), Skew::Same, "the hub has not said");
         assert_eq!(skew("v0.15.2", "0.16.0", None), Skew::AppBehind { app: "0.15.2".into(), hub: "0.16.0".into() });
         assert_eq!(skew("v0.16.1", "0.16.0", None), Skew::HubBehind { app: "0.16.1".into(), hub: "0.16.0".into() });

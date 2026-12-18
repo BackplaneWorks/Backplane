@@ -1,5 +1,6 @@
 //! backplane-hub: the Backplane hub for native clients (GPUI, SwiftUI, Compose).
 //! HTTP + authenticated WebSocket; renderer `mobile`; the picture comes from the presenter.
+#[path = "../../build_version.rs"] mod build_version;
 #[path = "../../json_budget.rs"] mod json_budget;
 mod retained;
 #[macro_use] mod devprof_macros; #[cfg(feature = "dev-profile")] mod devprof; #[cfg(test)] mod devprof_gate_tests;
@@ -45,13 +46,13 @@ fn parse() -> std::result::Result<Args, i32> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (mut home, mut port, mut host, mut window) = (None, None, "127.0.0.1".to_string(), None::<PathBuf>);
     let (mut no_tailscale, mut https, mut only) = (false, false, false);
-    let (mut version, mut commit) = (env!("CARGO_PKG_VERSION").to_string(), commit_of(option_env!("BACKPLANE_COMMIT"), std::env::var("BACKPLANE_COMMIT").ok()));
+    let (mut version, mut commit) = (crate::build_version::VERSION.to_string(), commit_of(option_env!("BACKPLANE_COMMIT"), std::env::var("BACKPLANE_COMMIT").ok()));
     let mut i = 0;
     while i < a.len() {
         let value = |i: usize| a.get(i + 1).cloned().ok_or_else(|| { eprint!("{USAGE}"); 2 });
         match a[i].as_str() {
             "--help" | "-h" => { print!("{USAGE}"); return Err(0) }
-            "--version" => { println!("backplane-hub {}", env!("CARGO_PKG_VERSION")); return Err(0) }
+            "--version" => { println!("backplane-hub {}", crate::build_version::VERSION); return Err(0) }
             "--home" => { home = Some(PathBuf::from(value(i)?)); i += 1 }
             "--port" => { port = Some(value(i)?.parse::<u16>().map_err(|_| { eprint!("{USAGE}"); 2 })?); i += 1 }
             "--host" => { host = value(i)?; i += 1 }

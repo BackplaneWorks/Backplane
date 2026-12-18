@@ -145,7 +145,7 @@ fn posted(ev: &[Value], msg: &str) -> usize { ev.iter().filter(|e| is(e, "Messag
     let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
     assert!(ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("order.wait.{T1}") && e["value"] != ""), "the thread waits on the quote: {ev:?}");
     let up = f.lock().unwrap().upload.clone(); assert!(up.contains("ZIPBYTES") && up.contains("filename=\"gerbers.zip\"") && up.contains("name=\"manifest\""), "{up}"); assert!(up.to_lowercase().contains("x-backplane-install:"));
-    assert!(up.to_lowercase().contains(&format!("x-backplane-version: {}", env!("CARGO_PKG_VERSION")).to_lowercase()), "{up}");
+    assert!(up.to_lowercase().contains(&format!("x-backplane-version: {}", crate::build_version::VERSION).to_lowercase()), "{up}");
     let q = ev.iter().find(|e| is(e, "MessagePosted") && e["msg"] == "q:q_fake1").expect("the quote is posted"); assert_eq!(q["role"], "assistant");
     let text = q["text"].as_str().unwrap(); assert!(text.contains("Excludes customs") && text.ends_with("[Buy now · $112.40](order:q_fake1)"), "{text}");
     let note = ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap().to_string(); assert!(note.starts_with("[Backplane] The quote is posted in this thread. ") && note.contains("112.4"), "{note}");

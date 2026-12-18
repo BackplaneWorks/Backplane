@@ -91,7 +91,7 @@ impl Client {
             while let Ok(Some(l)) = r.next_line().await { let mut s = e.lock().unwrap(); s.push_str(&l); s.push('\n'); if s.len() > STDERR_KEEP { let cut = s.len() - STDERR_KEEP; let cut = (cut..s.len()).find(|i| s.is_char_boundary(*i)).unwrap_or(s.len()); s.drain(..cut); } }
           }); }
         let mut cl = Client { program: s.program.clone(), child: StdMutex::new(Some(child)), stdin: tokio::sync::Mutex::new(stdin), waiting, next: AtomicU64::new(1), gone, stderr: errs, mode: s.mode.clone(), instructions: String::new() };
-        let init = cl.request("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"backplane","version":env!("CARGO_PKG_VERSION")}}), init_budget).await
+        let init = cl.request("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"backplane","version":crate::build_version::VERSION}}), init_budget).await
             .map_err(|e| format!("the SolidCraft MCP server did not start: {}", say(&e)))?;
         cl.instructions = init.pointer("/instructions").and_then(Value::as_str).unwrap_or("").to_string();
         cl.notify("notifications/initialized").await;

@@ -13,7 +13,7 @@ gate_compiler() (
 )
 gate_keys() {
   local head compiler k outside path
-  local -a guard_inputs=(native/guard native/host/src/update native/host/src/scopeprobe.rs native/host/vendor/ed25519-compact native/winres.rs assets/icon/backplane.ico)
+  local -a guard_inputs=(native/guard native/build_version.rs native/host/src/update native/host/src/scopeprobe.rs native/host/vendor/ed25519-compact native/winres.rs assets/icon/backplane.ico)
   local -a extra=() hub_extra=(native/gpui/{Cargo.toml,build.rs,src/install.rs}) common=(scripts/dev-build.sh scripts/land-gate.sh scripts/lib-gate-cache.sh
     scripts/hub-outside-files.py scripts/gate-skip.txt scripts/cargo-q scripts/lib-buildslot.sh
     scripts/sccache-tmp scripts/lib-boat.sh .cargo rust-toolchain rust-toolchain.toml)
