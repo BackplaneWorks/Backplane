@@ -45,6 +45,7 @@ pub const NOT_INPUT: &[(&str, &str, &str)] = &[
     ("agents/wake.rs", "super::now_s", "the clock, at a tool call; Book::apply reads only the log line"),
     ("agents/world.rs", "crate::bots::relocate", "cwd(), at read time; nothing from it is folded or saved"),
     ("agents/world.rs", "crate::bots::rpc", "cwd(), at read time; nothing from it is folded or saved"),
+    ("agents/world.rs", "super::lockrec", "maintains serde-skipped in-memory active_locks index (rebuilt on World::load); nothing from it is saved in the checkpoint"),
     ("bots/focus.rs", "super::clock", "civil date formatting at query time (day_key_for); FocusState::apply_event reads only the log line"),
     ("bots/focus.rs", "super::ledger", "task board item parsing at query/brief synthesis time; FocusState::apply_event reads only the log line"),
     ("bots/focus.rs", "super::ledger::date", "task board YYYY-MM-DD due date validation at query/brief synthesis time; FocusState::apply_event reads only the log line"),

@@ -59,14 +59,23 @@ pub fn index(st: &State) -> Index {
     for k in keys_pre(st, "secret.ask.") { live.insert(gstr(&parse_or_null(&st.get(k, "")), "thread", "").to_string()); }
     for (th, q) in &st.queue { if !q.is_empty() { live.insert(th.clone()); } }
     for (id, t) in &st.threads { if t.turn == Turn::Running || t.pending > 0 { live.insert(id.clone()); } }
-    // Work.rows.map: a thread's background rows, watched work and a quote on its way
-    let rows = |th: &str| lines(&st.get(&format!("bg.{th}"), "")).len() + lines(&st.get(&format!("watch.{th}"), "")).len() + if st.get(&format!("order.wait.{th}"), "").is_empty() { 0 } else { 1 };
-    for (pre, n) in [("bg.", 3), ("watch.", 6), ("order.wait.", 11)] {
-        for k in keys_pre(st, pre) { let th = &k[n..]; if !th.is_empty() && rows(th) > 0 { live.insert(th.to_string()); } }
-    }
-    // the ids of running work: the first field of every bg./watch. row
+    // Work.rows.map & running work ids in a single pass over bg./watch./order.wait. (no double-scan)
     let mut work = HashSet::new();
-    for pre in ["watch.", "bg."] { for k in keys_pre(st, pre) { for row in lines(&st.get(k, "")) { work.insert(row.split('\t').next().unwrap_or("").to_string()); } } }
+    for (pre, n) in [("bg.", 3), ("watch.", 6)] {
+        for (k, v) in st.settings_prefix(pre) {
+            let mut any = false;
+            for row in v.split('\n').filter(|l| !l.is_empty()) {
+                any = true;
+                work.insert(row.split('\t').next().unwrap_or("").to_string());
+            }
+            let th = &k[n..];
+            if any && !th.is_empty() { live.insert(th.to_string()); }
+        }
+    }
+    for (k, v) in st.settings_prefix("order.wait.") {
+        let th = &k[11..];
+        if !th.is_empty() && !v.is_empty() { live.insert(th.to_string()); }
+    }
     // wake subscriptions: thread waits link, work waits keep the subscriber live while the work runs, unknown kinds hold
     let mut links: HashMap<String, Vec<String>> = HashMap::new();
     for key in keys_pre(st, "wakes.by.") {
@@ -128,9 +137,9 @@ fn reported(st: &State, th: &str, sum: &Sum, activity: u64) -> bool {
 }
 fn snooze(st: &State, th: &str) -> u64 { st.snooze_until.get(th).copied().unwrap_or(0) }
 
-/// Auto.due: the thread settles now
-pub fn due(st: &State, th: &str, t: &Thread, now: u64, ix: &Index) -> bool {
-    if !(t.turn == Turn::Completed && shelf_of(t) == Shelf::Active && t.override_ == Override::None) { return false }
+/// Auto.due + earliest deadline timestamp when `due` could become true if state does not change (`u64::MAX` if never).
+fn due_or_next(st: &State, th: &str, t: &Thread, now: u64, ix: &Index) -> (bool, u64) {
+    if !(t.turn == Turn::Completed && shelf_of(t) == Shelf::Active && t.override_ == Override::None) { return (false, u64::MAX) }
     let empty = Sum::default(); let sum = st.ext.sum.get(th).unwrap_or(&empty);
     let w = worker(st, th, ix);
     let seed = seed_for(st, th, &ix.workers);
@@ -142,13 +151,36 @@ pub fn due(st: &State, th: &str, t: &Thread, now: u64, ix: &Index) -> bool {
     let unread = (person || !w) && !output.is_empty() && output != st.get(&format!("autosettle.read.{th}"), "");
     let idle = seconds(st, "settle.idle.minutes", 15);
     let window = if w { idle } else if !unread && st.get("settle.done", "off") == "on" { idle } else { seconds(st, "settle.personal.minutes", 0) };
-    let quiet = window > 0 && now >= sum.quiet.max(t.activity).max(num_setting(st, &format!("autosettle.quiet.{th}"), 0).max(snooze(st, th))).saturating_add(window);
-    allow(t.turn, ix.owned.contains(th), t.pending > 0, unread, reported(st, th, sum, t.activity), quiet, shelf_of(t), t.override_)
+    if window == 0 { return (false, u64::MAX) }
+    if !allow(t.turn, ix.owned.contains(th), t.pending > 0, unread, reported(st, th, sum, t.activity), true, shelf_of(t), t.override_) {
+        return (false, u64::MAX)
+    }
+    let deadline = sum.quiet.max(t.activity).max(num_setting(st, &format!("autosettle.quiet.{th}"), 0).max(snooze(st, th))).saturating_add(window);
+    (now >= deadline, deadline)
 }
 
-/// Auto.go: ThreadSettled for the threads that are due
+/// Auto.due: the thread settles now
+pub fn due(st: &State, th: &str, t: &Thread, now: u64, ix: &Index) -> bool {
+    due_or_next(st, th, t, now, ix).0
+}
+
+/// Auto.go: ThreadSettled for the threads that are due, plus earliest settle deadline across non-settled candidates.
+fn settles_with_due(st: &State, now: u64, ix: &Index) -> (Vec<Value>, u64) {
+    let mut out = Vec::new();
+    let mut next_due = u64::MAX;
+    for (th, t) in &st.threads {
+        let (is_due, deadline) = due_or_next(st, th, t, now, ix);
+        if is_due {
+            out.push(json!({"$": "ThreadSettled", "id": th, "manual": false, "at": now}));
+        } else if deadline < next_due {
+            next_due = deadline;
+        }
+    }
+    (out, next_due)
+}
+
 fn settles(st: &State, now: u64, ix: &Index) -> Vec<Value> {
-    st.threads.iter().filter(|(th, t)| due(st, th, t, now, ix)).map(|(th, _)| json!({"$": "ThreadSettled", "id": th, "manual": false, "at": now})).collect()
+    settles_with_due(st, now, ix).0
 }
 /// Auto.upgrade: on a home below version 1, the settles by the old (mail) receipts, the receipts of threads still on a shelf kept as
 /// `autosettle.delivery.*`, and the version. Nothing at version 1.
@@ -166,10 +198,11 @@ pub fn upgrade(st: &State, now: u64) -> Vec<Value> {
     out
 }
 
-/// Auto.changes: ThreadSettled for the threads that are due, WakeDropped for the subscriptions that ended
-pub fn changes(st: &State, now: u64) -> Vec<Value> {
+/// Auto.changes: ThreadSettled for the threads that are due, WakeDropped for the subscriptions that ended,
+/// plus the earliest timestamp `next_due` at which any settle or wake expiry could fire if `st` does not change.
+pub fn changes_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
     let ix = index(st);
-    let mut out = settles(st, now, &ix);
+    let (mut out, mut next_due) = settles_with_due(st, now, &ix);
     let window = seconds(st, "settle.idle.minutes", 15);
     for key in keys_pre(st, "wakes.by.") {
         let th = &key[9..];
@@ -181,10 +214,22 @@ pub fn changes(st: &State, now: u64) -> Vec<Value> {
             let active = wake_active_kind(kind, target, &ix.work, &ix.owned);
             let old = window > 0 && now >= gnat(&o, "created", now).saturating_add(window);
             let drop = if retired { !active } else { expired_work(kind, ix.work.contains(target), old) };
-            if drop { out.push(json!({"$": "WakeDropped", "id": id, "at": now})); }
+            if drop {
+                out.push(json!({"$": "WakeDropped", "id": id, "at": now}));
+            } else if !retired && kind == "work" && !ix.work.contains(target) && window > 0 {
+                let created = gnat(&o, "created", u64::MAX);
+                if created < u64::MAX {
+                    next_due = next_due.min(created.saturating_add(window));
+                }
+            }
         }
     }
-    out
+    (out, next_due)
+}
+
+/// Auto.changes: ThreadSettled for the threads that are due, WakeDropped for the subscriptions that ended
+pub fn changes(st: &State, now: u64) -> Vec<Value> {
+    changes_with_due(st, now).0
 }
 
 fn put(m: &mut HashMap<String, u64>, th: &str, at: u64) { let e = m.entry(th.to_string()).or_insert(0); *e = (*e).max(at); }

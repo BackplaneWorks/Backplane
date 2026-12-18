@@ -26,7 +26,7 @@ impl HttpHandler for DevTurns {
         Box::pin(async move {
             if req.method != "GET" { return HttpReply::text("404 Not Found", "not found") }
             let (n, bg, wt) = { let w = self.0.world().await; let now = crate::agents::now_s();
-                (running(w.threads.values().map(|t| t.turn.as_str())), w.bg_waiting().len(), waited(w.threads.iter().filter(|(_, t)| t.turn == "running").map(|(id, _)| id.as_str()), now)) };
+                (w.running_count(), w.bg_waiting().len(), waited(w.running_thread_ids(), now)) };
             HttpReply { status: "200 OK", ctype: "application/json".into(), extra: "Cache-Control: no-store\r\n".into(), body: body(n, bg, wt) }
         })
     }

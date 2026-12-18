@@ -114,7 +114,7 @@ impl Tk { pub fn terminal(&self) -> bool { matches!(self.state.as_str(), "done" 
 pub struct Ask { pub thread: String, pub kind: String, pub tool: String, pub detail: String, pub options: String }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, /** secondary index of threads with non-empty `bg_live(bg.<th >)` so `bg_waiting()` is O(live) instead of scanning every thread's DiskMap entry under `agents.world` */ #[serde(skip)] pub(crate) bg_live_threads: std::collections::HashSet<String>, seen: usize }
+pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, /** secondary index of threads with non-empty `bg_live(bg.<th >)` so `bg_waiting()` is O(live) instead of scanning every thread's DiskMap entry under `agents.world` */ #[serde(skip)] pub(crate) bg_live_threads: std::collections::HashSet<String>, /** secondary index of non-idle named locks so `locks_tick`/`locks_extend`/`lock_of` are O(active) instead of scanning every historical lock in `locks.names` */ #[serde(skip)] pub(crate) active_locks: std::collections::HashSet<String>, /** secondary index of threads whose `turn == "running"` so `GET /dev/turns` is O(running) instead of scanning all threads twice */ #[serde(skip)] pub(crate) running_threads: std::collections::HashSet<String>, seen: usize }
 
 const KEYS: &[&str] = &["halt.", "limits.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "plan.once.", "plan.ask.once."];
 fn tracked(k: &str) -> bool { KEYS.iter().any(|p| k == *p || (p.ends_with('.') && k.starts_with(p))) || k.starts_with("usage.") || k.starts_with("tok.key.") || k.starts_with("harness.") }
@@ -168,6 +168,36 @@ impl World {
             }
         }
     }
+    fn update_active_lock(&mut self, name: &str, val: &str) {
+        if !super::lockrec::Lock::read(val).idle() {
+            self.active_locks.insert(name.to_string());
+        } else {
+            self.active_locks.remove(name);
+        }
+    }
+    pub(crate) fn rebuild_active_locks(&mut self) {
+        self.active_locks.clear();
+        for name in super::bg::lines(&self.setting("locks.names")) {
+            if !super::lockrec::Lock::read(&self.setting(&format!("lock.{name}"))).idle() {
+                self.active_locks.insert(name);
+            }
+        }
+    }
+    pub fn active_lock_names(&self) -> impl Iterator<Item = &str> {
+        self.active_locks.iter().map(String::as_str)
+    }
+    pub(crate) fn rebuild_running_threads(&mut self) {
+        self.running_threads.clear();
+        for (id, t) in &self.threads {
+            if t.turn == "running" {
+                self.running_threads.insert(id.clone());
+            }
+        }
+    }
+    pub fn running_count(&self) -> usize { self.running_threads.len() }
+    pub fn running_thread_ids(&self) -> impl Iterator<Item = &str> {
+        self.running_threads.iter().map(String::as_str)
+    }
     pub fn seen(&self) -> usize { self.seen }
     /// The bot a thread belongs to ("" for a thread that is no bot's).
     pub fn bot(&self, th: &str) -> &str { self.bot_of.get(th).map(String::as_str).unwrap_or("") }
@@ -182,6 +212,8 @@ impl World {
         if crate::ckpt::check_on() { let (s, n, a) = (store.clone(), w.seen, serde_json::to_value(&w).unwrap_or_default()); std::thread::spawn(move || { let mut f = World::default(); let _ = f.sync_to(&s, n); crate::ckpt::check("agents world", a, serde_json::to_value(&f).unwrap_or_default()) }); }
         if w.st.len() > 2_000 { let _ = w.st.compact_to(&crate::ckpt::dir(store.path()).join("agents_st.bin")); }
         w.rebuild_bg_live();
+        w.rebuild_active_locks();
+        w.rebuild_running_threads();
         Some(w)
     }
     /// Save what is folded (the log lines `seen` covers, which the caller's `sync` has just brought up to date).
@@ -229,7 +261,7 @@ impl World {
             "TaskDelegated" => { self.tasks.insert(g("task"), Tk { parent: g("parent"), child: g("child"), depth: v.get("depth").and_then(Value::as_u64).unwrap_or(0), state: "queued".into(), provider: g("provider"), model: g("model"), ..Default::default() }); }
             "TaskStateSet" => if let Some(k) = self.tasks.get_mut(&g("task")) { if !k.terminal() { k.state = g("state") } k.summary = g("summary") }, // Task.step: a terminal state sticks; the summary is replaced
             "TaskDelivered" => if let Some(k) = self.tasks.get_mut(&g("task")) { k.delivered = true },
-            "ThreadCreated" => { let title = g("title"); let hw = has_hardware_intent(&title); self.threads.insert(g("id"), T { act: v.get("at").and_then(Value::as_u64).unwrap_or(0), project: g("project"), title, provider: g("provider"), model: g("model"), worktree: g("worktree"), env: g("env"), branch: g("branch"), runtime: "full-access".into(), interaction: "default".into(), turn: "idle".into(), hardware_intent: hw, ..Default::default() }); }
+            "ThreadCreated" => { let id = g("id"); let title = g("title"); let hw = has_hardware_intent(&title); self.running_threads.remove(&id); self.threads.insert(id, T { act: v.get("at").and_then(Value::as_u64).unwrap_or(0), project: g("project"), title, provider: g("provider"), model: g("model"), worktree: g("worktree"), env: g("env"), branch: g("branch"), runtime: "full-access".into(), interaction: "default".into(), turn: "idle".into(), hardware_intent: hw, ..Default::default() }); }
             "WorktreeSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.worktree = g("worktree"); x.wt_skipped = false },
             "WorktreeSkipped" => if let Some(x) = self.threads.get_mut(&g("id")) { x.worktree.clear(); x.wt_skipped = true },
             "ProviderSet" => { // State.switch.n: the old provider's session is kept as `session.<th>.<old>` and the new provider's is taken
@@ -251,7 +283,7 @@ impl World {
             "ThreadDeleted" => if let Some(x) = self.threads.get_mut(&g("id")) { x.deleted = true; x.last_assistant = String::new(); },
             "ThreadSettled" => if let Some(x) = self.threads.get_mut(&g("id")) { x.settled = true; x.last_assistant = String::new(); },
             "ThreadUnsettled" | "ThreadWoke" => if let Some(x) = self.threads.get_mut(&g("id")) { x.settled = false; x.archived = false },
-            "TurnChanged" => if let Some(x) = self.threads.get_mut(&g("thread")) { let st = g("state"); if st == "running" && x.turn != "running" { x.running_at = v.get("at").and_then(Value::as_u64).unwrap_or(0); x.why.clear() } x.turn = st },
+            "TurnChanged" => { let th = g("thread"); if let Some(x) = self.threads.get_mut(&th) { let st = g("state"); if st == "running" && x.turn != "running" { x.running_at = v.get("at").and_then(Value::as_u64).unwrap_or(0); x.why.clear() } if st == "running" { self.running_threads.insert(th); } else { self.running_threads.remove(&th); } x.turn = st } },
             "MessagePosted" => if let Some(x) = self.threads.get_mut(&g("thread")) {
                 x.newest = g("msg");
                 if v.get("role").and_then(Value::as_str) == Some("user") { // Lr.said: what a thread has written to others since its newest user message
@@ -286,7 +318,7 @@ impl World {
                 // a turn's own usage (ACP's) says no basis and leaves the agent's as it was
                 if !g("basis").is_empty() { self.bases.insert(format!("{th}|{}", g("provider")), g("basis")); }
             }
-            "LockChanged" => { let n = g("name"); self.st.insert(format!("lock.{n}"), v.get("lock").map(Value::to_string).unwrap_or_default()); let names = self.setting("locks.names").into_owned(); if !names.split('\n').any(|l| l == n) { let all = if names.is_empty() { n } else { format!("{names}\n{n}") }; self.st.insert("locks.names".into(), all); } }
+            "LockChanged" => { let n = g("name"); let val = v.get("lock").map(Value::to_string).unwrap_or_default(); self.update_active_lock(&n, &val); self.st.insert(format!("lock.{n}"), val); let names = self.setting("locks.names").into_owned(); if !names.split('\n').any(|l| l == n) { let all = if names.is_empty() { n } else { format!("{names}\n{n}") }; self.st.insert("locks.names".into(), all); } }
             "WorkSet" => if g("kind") == "bg" || g("kind") == "watch" {
                 let (kind, th, rows) = (g("kind"), g("thread"), g("rows"));
                 if kind == "bg" { self.update_bg_live(&th, &rows); }
@@ -497,6 +529,123 @@ mod tests {
         eprintln!(
             "PERF_BG_WAITING_10K (10,000 threads, compacted DiskMap): old_scan={old_ms:.3}ms | new_indexed={new_ms:.4}ms ({:.1}x)",
             old_ms / new_ms.max(0.0001)
+        );
+    }
+    #[test] fn active_locks_and_running_threads_10k_parity_and_bench() {
+        use super::super::lockrec::{Lock, Party};
+        let dir = crate::plat::tmp::dir("world-locks-running-10k");
+        let s = Store::open(&dir.join("events.jsonl")).unwrap();
+        let mut lines = Vec::with_capacity(11_000);
+        for i in 0..10_000u64 {
+            lines.push(serde_json::json!({"$":"ThreadCreated","id":format!("t-{i:05}"),"project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1 + i}).to_string());
+        }
+        // 3 running threads out of 10,000
+        for id in ["t-00010", "t-04321", "t-09990"] {
+            lines.push(serde_json::json!({"$":"TurnChanged","thread":id,"state":"running","at":20_000}).to_string());
+        }
+        // 500 historical idle locks + 2 active locks (1 held, 1 with holder+waiter)
+        let idle = Lock::default();
+        for i in 0..500u64 {
+            let name = format!("hist-lock-{i:04}");
+            let mut held = Lock::default();
+            held.acquire(Party { id: format!("t-{i:05}"), kind: "thread".into(), thread: format!("t-{i:05}"), note: "n".into(), since: 100, lease: 200 });
+            lines.push(serde_json::json!({"$":"LockChanged","name":name,"lock":held.json(),"at":20_001 + i}).to_string());
+            lines.push(serde_json::json!({"$":"LockChanged","name":name,"lock":idle.json(),"at":21_001 + i}).to_string());
+        }
+        let mut active1 = Lock::default();
+        active1.acquire(Party { id: "t-00010".into(), kind: "thread".into(), thread: "t-00010".into(), note: "build".into(), since: 30_000, lease: 31_200 });
+        active1.ready = true;
+        let mut active2 = Lock::default();
+        active2.acquire(Party { id: "pid:999".into(), kind: "client".into(), thread: String::new(), note: "land".into(), since: 30_001, lease: 30_091 });
+        active2.acquire(Party { id: "t-04321".into(), kind: "thread".into(), thread: "t-04321".into(), note: "wait".into(), since: 30_002, lease: 0 });
+        lines.push(serde_json::json!({"$":"LockChanged","name":"live-build","lock":active1.json(),"at":30_000}).to_string());
+        lines.push(serde_json::json!({"$":"LockChanged","name":"live-land","lock":active2.json(),"at":30_001}).to_string());
+
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        s.append_many(&refs).unwrap();
+
+        let mut w = World::default();
+        w.sync(&s).unwrap();
+        w.st.compact_to(&dir.join("agents_st.bin")).unwrap();
+        w.rebuild_active_locks();
+        w.rebuild_running_threads();
+
+        // Parity: active locks vs full scan
+        let mut old_locks: Vec<(String, Lock)> = super::super::bg::lines(&w.setting("locks.names"))
+            .into_iter()
+            .filter_map(|name| { let l = Lock::read(&w.setting(&format!("lock.{name}"))); (!l.idle()).then_some((name, l)) })
+            .collect();
+        old_locks.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut new_locks: Vec<(String, Lock)> = w.active_lock_names()
+            .filter_map(|name| { let l = Lock::read(&w.setting(&format!("lock.{name}"))); (!l.idle()).then_some((name.to_string(), l)) })
+            .collect();
+        new_locks.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(new_locks, old_locks);
+        assert_eq!(new_locks.len(), 2);
+
+        // Parity: running threads vs full scan
+        let old_running_n = w.threads.values().filter(|t| t.turn == "running").count();
+        let mut old_running_ids: Vec<&str> = w.threads.iter().filter(|(_, t)| t.turn == "running").map(|(id, _)| id.as_str()).collect();
+        old_running_ids.sort();
+        let mut new_running_ids: Vec<&str> = w.running_thread_ids().collect();
+        new_running_ids.sort();
+        assert_eq!(w.running_count(), old_running_n);
+        assert_eq!(new_running_ids, old_running_ids);
+        assert_eq!(w.running_count(), 3);
+
+        // Benchmark: 50 iterations of locks_tick snapshot
+        let iters = 50usize;
+        let t_old = std::time::Instant::now();
+        for _ in 0..iters {
+            let mut out = Vec::new();
+            for name in super::super::bg::lines(&w.setting("locks.names")) {
+                let l = Lock::read(&w.setting(&format!("lock.{name}")));
+                if !l.idle() { out.push((name, l)); }
+            }
+            std::hint::black_box(out);
+        }
+        let old_lock_us = t_old.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t_new = std::time::Instant::now();
+        for _ in 0..iters {
+            let mut out = Vec::new();
+            for name in w.active_lock_names() {
+                let l = Lock::read(&w.setting(&format!("lock.{name}")));
+                if !l.idle() { out.push((name.to_string(), l)); }
+            }
+            std::hint::black_box(out);
+        }
+        let new_lock_us = t_new.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // Benchmark: 200 iterations of devturns running scan
+        let diters = 200usize;
+        let t_dold = std::time::Instant::now();
+        for _ in 0..diters {
+            let n = w.threads.values().filter(|t| t.turn == "running").count();
+            let wt = w.threads.iter().filter(|(_, t)| t.turn == "running").count();
+            std::hint::black_box((n, wt));
+        }
+        let old_dev_us = t_dold.elapsed().as_secs_f64() * 1e6 / diters as f64;
+
+        let t_dnew = std::time::Instant::now();
+        for _ in 0..diters {
+            let n = w.running_count();
+            let wt = w.running_thread_ids().count();
+            std::hint::black_box((n, wt));
+        }
+        let new_dev_us = t_dnew.elapsed().as_secs_f64() * 1e6 / diters as f64;
+
+        // Mutating live state keeps both indices in sync
+        w.apply(&serde_json::json!({"$":"LockChanged","name":"live-build","lock":idle.json(),"at":30_010}).to_string());
+        assert_eq!(w.active_lock_names().count(), 1);
+        w.apply(&serde_json::json!({"$":"TurnChanged","thread":"t-00010","state":"completed","at":30_011}).to_string());
+        assert_eq!(w.running_count(), 2);
+
+        eprintln!(
+            "PERF_WORLD_LOCKS_DEVTURNS (10k threads, 500 idle + 2 active locks, compacted DiskMap):\n  locks_tick snapshot: old={old_lock_us:.1}us -> new={new_lock_us:.2}us ({:.1}x)\n  devturns scan:       old={old_dev_us:.1}us -> new={new_dev_us:.2}us ({:.1}x)",
+            old_lock_us / new_lock_us.max(0.01),
+            old_dev_us / new_dev_us.max(0.01),
         );
     }
 }

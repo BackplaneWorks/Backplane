@@ -515,6 +515,7 @@ pub fn combo_of(st: &State, id: &str, now_s: u64) -> Value {
 /// Fast zero-JSON-allocation extraction of `(quota_left, quota_window, quota_reset)` for `usage_and_chip`,
 /// matching `combo_of(st, id, now_s)`'s binding window selection without cloning `models::info`, `allowance`,
 /// `accounts.inventory`, or constructing the full `combo` JSON object.
+#[cfg(test)]
 fn binding_quota_window(
     st: &State,
     id: &str,
@@ -522,6 +523,17 @@ fn binding_quota_window(
     raw_model: &str,
     now_s: u64,
     kbuf: &mut String,
+) -> (Option<u64>, String, String) {
+    binding_quota_window_with_inv(st, id, provider, raw_model, now_s, kbuf, None)
+}
+fn binding_quota_window_with_inv(
+    st: &State,
+    id: &str,
+    provider: &str,
+    raw_model: &str,
+    now_s: u64,
+    kbuf: &mut String,
+    pre_inv: Option<&Value>,
 ) -> (Option<u64>, String, String) {
     kbuf.clear();
     kbuf.push_str("account.thread.");
@@ -538,9 +550,14 @@ fn binding_quota_window(
         owned_default_allow = allowance_json_cached(st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or(""));
         (owned_default_allow.as_deref().unwrap_or(&Value::Null), false)
     } else {
-        owned_inv = accounts_inventory_cached(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
-        let pr = owned_inv
-            .as_deref()
+        let inv_ref = match pre_inv {
+            Some(v) => Some(v),
+            None => {
+                owned_inv = accounts_inventory_cached(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
+                owned_inv.as_deref()
+            }
+        };
+        let pr = inv_ref
             .and_then(|v| v["profiles"].as_array())
             .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_ref())));
         match pr {
@@ -922,7 +939,7 @@ struct UsageCacheEntry {
 
 static USAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<UsageCacheEntry>>> =
     std::sync::LazyLock::new(Default::default);
-const USAGE_CACHE_CAP: usize = 32;
+const USAGE_CACHE_CAP: usize = 64;
 
 struct KidRollup {
     kid_tv_sum: String,
@@ -941,7 +958,7 @@ struct KidRollupCacheEntry {
 
 static KID_ROLLUP_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<KidRollupCacheEntry>>> =
     std::sync::LazyLock::new(Default::default);
-const KID_ROLLUP_CACHE_CAP: usize = 32;
+const KID_ROLLUP_CACHE_CAP: usize = 64;
 
 /// Compact `tok.tm.*` lines across children: collapse lines with `unpriced_tokens == 0` by `<pv>[|<mo>]`
 /// key (preserving first-seen order and summing all 10 additive counters) while keeping any line with
@@ -1123,6 +1140,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         tok_owned = format!("tok.{tok_ep}{tok_rc}.");
         tok_owned.as_str()
     };
+    let mut bot_inv_parsed: Option<Arc<Value>> = None;
     let bot = bot_id.map(|b| {
         let uber = get_s("uber.bot") == b;
         let pre = format!("{b}\u{1f}");
@@ -1138,6 +1156,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             let mut it = v.split('|').skip(2); let (pv, acct) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
             (l.to_string(), v.clone(), account_name_with_inv(st, pv, acct, inv_parsed.as_deref()))
         }).collect();
+        bot_inv_parsed = inv_parsed;
         let role_mix = ["runs", "routines", "office"].iter()
             .map(|l| (l.to_string(), st.settings.get(&format!("{tok}bm.{b}|{l}")).map(String::as_str).unwrap_or("").to_string()))
             .filter(|(_, m)| !m.is_empty())
@@ -1179,7 +1198,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     tok_td_buf.push_str(tok); tok_td_buf.push_str("td."); tok_td_buf.push_str(id);
     let today_s = get_s(&tok_td_buf);
     let day = crate::state::fam::day_of(now);
-    let (quota_left, quota_window, quota_reset) = binding_quota_window(st, id, &t.provider, &t.model, now, &mut kbuf);
+    let (quota_left, quota_window, quota_reset) = binding_quota_window_with_inv(st, id, &t.provider, &t.model, now, &mut kbuf, bot_inv_parsed.as_deref());
     let quota_stop_on = crate::agents::quota::parse_pct(get_s(crate::agents::quota::FIVE_HOUR_KEY)).ok().flatten().is_some()
         || crate::agents::quota::parse_pct(get_s(crate::agents::quota::WEEKLY_KEY)).ok().flatten().is_some();
     let effort_s = get_p(&mut kbuf, "effort.", id);
@@ -2142,6 +2161,91 @@ mod tests {
         let (_, c_lead_ep) = usage_and_chip(&st, "lead", now);
         assert_eq!(c_lead_ep, "", "new epoch has no turns yet");
     }
+    #[test] fn usage_and_chip_no_false_invalidation_on_task_churn_and_child_live_bench() {
+        let now: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.apply_line(r#"{"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/a","at":1}"#);
+        st.apply_line(r#"{"$":"ThreadCreated","id":"bub","project":"p1","title":"Bub","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":2}"#);
+        st.apply_line(r#"{"$":"BotSet","id":"b_bub","name":"Bub","thread":"bub","look":0,"persona":"","at":3}"#);
+        st.apply_line(r#"{"$":"ThreadCreated","id":"unrelated_p","project":"p1","title":"UP","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":4}"#);
+        for i in 0..499u64 {
+            let cid = format!("kid-{i:04}");
+            st.apply(&json!({"$":"ThreadCreated","id":cid,"project":"p1","title":"K","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":10 + i}));
+            st.apply(&json!({"$":"TaskDelegated","task":format!("tk-{i}"),"parent":"bub","child":cid,"depth":1,"at":10 + i}));
+            st.apply(&json!({"$":"TurnUsage","thread":cid,"provider":"claude","model":"claude-sonnet-4-5","key":format!("k-{i}"),"input":1000,"cread":500,"cwrite":100,"output":200,"reasoning":0,"cost":5_000_000,"known":"irwoc","basis":"b","at":now - 600}));
+        }
+        // Warm caches for bub
+        let (u0, c0) = usage_and_chip(&st, "bub", now);
+        assert!(!c0.is_empty());
+
+        let ug0 = st.usage_global_rev;
+        let ukg0 = st.usage_kids_global_rev;
+        let ut0 = st.usage_thread_rev("bub");
+        let uk0 = st.usage_kids_rev("bub");
+
+        // 1. TaskStateSet on bub's child or unrelated task must NOT invalidate bub's USAGE_CACHE or KID_ROLLUP_CACHE
+        st.apply(&json!({"$":"TaskStateSet","task":"tk-0","state":"running","summary":"","at":now}));
+        st.apply(&json!({"$":"TaskStateSet","task":"tk-0","state":"done","summary":"ok","at":now}));
+        assert_eq!(st.usage_global_rev, ug0);
+        assert_eq!(st.usage_kids_global_rev, ukg0);
+        assert_eq!(st.usage_thread_rev("bub"), ut0);
+        assert_eq!(st.usage_kids_rev("bub"), uk0);
+
+        // 2. Child streaming turn.live.* / TurnChanged / usage.* must NOT invalidate parent bub
+        st.apply(&json!({"$":"TurnChanged","thread":"kid-0001","state":"running","at":now}));
+        st.apply(&json!({"$":"SettingSet","key":"turn.live.kid-0001","value":"100/200/0/50/1000","at":now}));
+        st.apply(&json!({"$":"UsageSet","thread":"kid-0001","used":50000,"window":200000,"at":now}));
+        assert_eq!(st.usage_thread_rev("bub"), ut0, "child live streaming must not invalidate parent USAGE_CACHE");
+        assert_eq!(st.usage_kids_rev("bub"), uk0);
+        assert_ne!(st.usage_thread_rev("kid-0001"), 0, "child itself must still invalidate");
+
+        // 3. Unrelated TaskDelegated / ThreadParentSet must NOT invalidate bub
+        st.apply(&json!({"$":"ThreadCreated","id":"unrelated_c","project":"p1","title":"UC","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":now}));
+        st.apply(&json!({"$":"TaskDelegated","task":"tk-unrel","parent":"unrelated_p","child":"unrelated_c","depth":1,"at":now}));
+        st.apply(&json!({"$":"ThreadParentSet","id":"unrelated_c","parent":"unrelated_p","at":now}));
+        assert_eq!(st.usage_global_rev, ug0);
+        assert_eq!(st.usage_kids_global_rev, ukg0);
+        assert_eq!(st.usage_thread_rev("bub"), ut0);
+        assert_eq!(st.usage_kids_rev("bub"), uk0);
+        assert_eq!(usage_and_chip(&st, "bub", now), (u0.clone(), c0.clone()));
+
+        // 4. Delegating a new child WITH token usage directly under bub MUST still invalidate bub
+        st.apply(&json!({"$":"ThreadCreated","id":"kid-new","project":"p1","title":"KN","env":"local","provider":"claude","model":"claude-sonnet-4-5","at":now}));
+        st.apply(&json!({"$":"TurnUsage","thread":"kid-new","provider":"claude","model":"claude-sonnet-4-5","key":"k-new","input":5000,"cread":0,"cwrite":0,"output":1000,"reasoning":0,"cost":50_000_000,"known":"irwoc","basis":"b","at":now - 600}));
+        st.apply(&json!({"$":"TaskDelegated","task":"tk-new","parent":"bub","child":"kid-new","depth":1,"at":now}));
+        assert_ne!(st.usage_thread_rev("bub"), ut0, "delegating to bub must invalidate bub");
+        assert_ne!(st.usage_kids_rev("bub"), uk0, "delegating to bub must invalidate bub's kid rollup");
+        let (u1, c1) = usage_and_chip(&st, "bub", now);
+        assert_ne!(c1, c0);
+        assert_ne!(u1, u0);
+        assert_eq!(c1, tok_chip(&st, "bub"));
+
+        // Benchmark: 100 iterations simulating live hub (child turn.live + TaskStateSet + unrelated TaskDelegated)
+        let iters = 100usize;
+        // Baseline (old behavior): global rev bumped on every TaskStateSet/TaskDelegated -> full cache + kid rollup miss
+        let t_old = std::time::Instant::now();
+        for i in 0..iters {
+            st.usage_global_rev = st.usage_global_rev.wrapping_add(1);
+            st.usage_kids_global_rev = st.usage_kids_global_rev.wrapping_add(1);
+            std::hint::black_box(usage_and_chip(&st, "bub", now + (i as u64 % 2)));
+        }
+        let old_us = t_old.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // New behavior: same events fire, bub stays cached
+        let _ = usage_and_chip(&st, "bub", now);
+        let t_new = std::time::Instant::now();
+        for i in 0..iters {
+            st.apply(&json!({"$":"SettingSet","key":"turn.live.kid-0001","value":format!("{}/200/0/50/1000", 100 + i),"at":now}));
+            st.apply(&json!({"$":"TaskStateSet","task":"tk-1","state":"running","summary":"","at":now}));
+            std::hint::black_box(usage_and_chip(&st, "bub", now + (i as u64 % 2)));
+        }
+        let new_us = t_new.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        eprintln!(
+            "PERF_USAGE_AND_CHIP_500KIDS (under child live + TaskStateSet churn): old_miss={old_us:.1}us -> new_cached={new_us:.2}us ({:.1}x)",
+            old_us / new_us.max(0.01)
+        );
+    }
     #[test] fn usage_wires_live_quota_effort_and_speed_into_spend_insights() {
         let mut st = State::new();
         for l in [
@@ -2391,11 +2495,13 @@ mod tests {
         assert_eq!(u_gc1, u_ref_gc1);
         assert_eq!(c_gc1, c_ref_gc1);
 
-        // New child task MUST bump usage_kids_global_rev and invalidate
+        // New child task MUST bump parent's usage_kids_rev (not global usage_kids_global_rev) and invalidate
+        let kr2 = st.usage_kids_rev("lead");
         st.apply(&json!({"$":"ThreadCreated","id":"c3","project":"p1","title":"C3","env":"local","provider":"claude","model":"claude-opus-4-6","at":now + 20}));
         st.apply(&json!({"$":"SettingSet","key":"tok.t.c3","value":"1/10000/0/0/1000/0/90000000/1/1","at":now + 20}));
         st.apply(&json!({"$":"TaskDelegated","task":"tk4","parent":"lead","child":"c3","depth":1,"at":now + 20}));
-        assert_ne!(st.usage_kids_global_rev, kg0, "TaskDelegated must bump usage_kids_global_rev");
+        assert_ne!(st.usage_kids_rev("lead"), kr2, "TaskDelegated must bump parent usage_kids_rev");
+        assert_eq!(st.usage_kids_global_rev, kg0, "TaskDelegated must not globally invalidate unrelated threads");
         let kg1 = st.usage_kids_global_rev;
         let (u_c3, c_c3) = usage_and_chip(&st, "lead", now + 20);
         let (u_ref_c3, c_ref_c3) = uncached_usage_and_chip(&st, "lead", now + 20);

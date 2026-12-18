@@ -45,15 +45,39 @@ pub const TOLD_KEEP_S: u64 = 2_592_000; // 30 days
 pub const TOLD_MAX: usize = 2000;
 /// Told.prune: a record older than 30 days, and the oldest ones beyond the newest 2000, are blanked. Reads only the keys (a record's time is in
 /// its id; a record written by hand with another id is read from its value's "at"), newest first.
-pub fn told_prune(st: &State, now: u64) -> Vec<Value> {
+/// Also returns the earliest `now` at which an entry will expire if nothing changes (`u64::MAX` if empty).
+pub fn told_prune_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
+    let mut count = 0usize;
+    let mut min_at = u64::MAX;
+    let mut any_expired = false;
+    for (k, v) in st.settings_prefix("told.") {
+        let Some(id) = k.strip_prefix("told.") else { continue };
+        let at = told_stamp(id).unwrap_or_else(|| gnat(&parse_or_null(v), "at", 0));
+        count += 1;
+        if at < min_at { min_at = at; }
+        if at.saturating_add(TOLD_KEEP_S) < now { any_expired = true; }
+    }
+    if count <= TOLD_MAX && !any_expired {
+        let next_due = if min_at == u64::MAX {
+            u64::MAX
+        } else {
+            min_at.saturating_add(TOLD_KEEP_S).saturating_add(1)
+        };
+        return (vec![], next_due);
+    }
     let mut ks: Vec<(String, u64)> = st.settings_prefix("told.").filter_map(|(k, v)| {
         let id = k.strip_prefix("told.")?;
         let at = told_stamp(id).unwrap_or_else(|| gnat(&parse_or_null(v), "at", 0));
         Some((k.clone(), at))
     }).collect();
     ks.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    ks.into_iter().enumerate().filter(|(i, (_, at))| *i >= TOLD_MAX || at.saturating_add(TOLD_KEEP_S) < now)
-        .map(|(_, (k, _))| json!({"$": "SettingSet", "key": k, "value": "", "at": now})).collect()
+    let ev = ks.into_iter().enumerate().filter(|(i, (_, at))| *i >= TOLD_MAX || at.saturating_add(TOLD_KEEP_S) < now)
+        .map(|(_, (k, _))| json!({"$": "SettingSet", "key": k, "value": "", "at": now})).collect();
+    (ev, now)
+}
+
+pub fn told_prune(st: &State, now: u64) -> Vec<Value> {
+    told_prune_with_due(st, now).0
 }
 
 pub const INPUT_MAX: usize = 200;
