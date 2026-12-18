@@ -5,7 +5,7 @@
 //! pauses per thread (not in all), the person's input queued per page (INPUT_QUEUE, MAX_PAGES pages), a run keeps its last 20 folders, the draft file is capped with the draft (200 steps), tool arguments are cut as in .
 //! Seams for other lanes: `Driver::set_wake` (the bots lane wakes a bot with a message), `Driver::answered` (the agents lane calls it when an ask of kind
 //! browser/tool task_pause is answered), `Driver::info` (for a joining client's info).
-use super::{browser::Browser, now_s, task::{self, In, Run}, teach::{self, Teach, TeachBot}};
+use super::{browser::Browser, now_s, task::{self, In, Run}, tasks_fold::TaskFold, teach::{self, Teach, TeachBot}};
 use crate::{api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler}, auth::Req, hub::Hub};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, sync::{Arc, OnceLock}};
@@ -20,19 +20,56 @@ const PAUSE_WAIT_MS: u64 = 24 * 3600 * 1000;
 
 pub(crate) struct RunRec { bot: String, slug: String, pub(crate) state: Run }
 #[derive(Default)]
-pub(crate) struct DState { pub(crate) teach: Teach, tasks: HashMap<(String, String), String>, seen: usize, pub(crate) runs: HashMap<String, RunRec> }
+pub(crate) struct DState { pub(crate) teach: Teach, pub(crate) runs: HashMap<String, RunRec> }
 type Waiters = std::sync::Mutex<HashMap<String, (String, oneshot::Sender<String>)>>;
 /// What the person did on a page, in order (one worker per page, so mouse down and up keep their order).
 struct Input { op: String, p: Value }
 pub type Wake = Arc<dyn Fn(&str, String) + Send + Sync>;
-pub struct Driver { hub: Arc<Hub>, pub(crate) br: Arc<Browser>, pub(crate) st: Mutex<DState>, pub(crate) waiters: Waiters, pub(crate) pause_ms: std::sync::atomic::AtomicU64, queues: std::sync::Mutex<HashMap<String, mpsc::Sender<Input>>>, wake: std::sync::Mutex<Option<Wake>> }
+pub struct Driver {
+    hub: Arc<Hub>,
+    pub(crate) br: Arc<Browser>,
+    pub(crate) st: Mutex<DState>,
+    pub(crate) fold: std::sync::Mutex<TaskFold>,
+    sync_lock: Mutex<()>,
+    #[cfg(test)]
+    pub(crate) sync_scans: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(crate) sync_chunks: std::sync::atomic::AtomicUsize,
+    pub(crate) waiters: Waiters,
+    pub(crate) pause_ms: std::sync::atomic::AtomicU64,
+    queues: std::sync::Mutex<HashMap<String, mpsc::Sender<Input>>>,
+    wake: std::sync::Mutex<Option<Wake>>,
+}
 
 static DRIVERS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Driver>>>> = OnceLock::new();
 pub fn get(hub: &Hub) -> Option<Arc<Driver>> { DRIVERS.get()?.lock().unwrap().get(&hub.cfg.home).cloned() }
 
 pub fn start(hub: &Arc<Hub>, br: Arc<Browser>) {
-    let d = Arc::new(Driver { hub: hub.clone(), br: br.clone(), st: Mutex::new(DState::default()), waiters: Default::default(), pause_ms: std::sync::atomic::AtomicU64::new(PAUSE_WAIT_MS), queues: Default::default(), wake: Default::default() });
+    let fold = TaskFold::load(&hub.store).unwrap_or_default();
+    let d = Arc::new(Driver {
+        hub: hub.clone(),
+        br: br.clone(),
+        st: Mutex::new(DState::default()),
+        fold: std::sync::Mutex::new(fold),
+        sync_lock: Mutex::new(()),
+        #[cfg(test)]
+        sync_scans: std::sync::atomic::AtomicUsize::new(0),
+        #[cfg(test)]
+        sync_chunks: std::sync::atomic::AtomicUsize::new(0),
+        waiters: Default::default(),
+        pause_ms: std::sync::atomic::AtomicU64::new(PAUSE_WAIT_MS),
+        queues: Default::default(),
+        wake: Default::default(),
+    });
     DRIVERS.get_or_init(Default::default).lock().unwrap().insert(hub.cfg.home.clone(), d.clone());
+    {
+        let me = d.clone();
+        crate::ckpt::register(move |store| {
+            if store.path() != me.hub.store.path() { return }
+            let snap = me.fold.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            snap.save(store);
+        });
+    }
     hub.register_rpc(Arc::new(Rpc(d.clone())));
     hub.register_http(Arc::new(BotsHttp));
     { let w = d.clone(); tokio::spawn(async move { w.sync().await }); } // the first scan of the log, off any request
@@ -94,26 +131,30 @@ impl Driver {
     /// A joining client's info: every bot with something to say.
     pub async fn info(&self) -> Vec<(String, String)> { self.st.lock().await.teach.info() }
 
-    /// Fold the log's new TaskSet/TaskDeleted lines (the first call reads them all, once). The reading is on a blocking thread and does not hold the state lock; a
-    /// failed read is logged and tried again from the same line next time.
-    async fn sync(&self) {
+    /// Fold the log's new TaskSet/TaskDeleted lines (resuming from the `<home>/ckpt/term_tasks.json` checkpoint).
+    /// Serialized by `sync_lock` so concurrent callers never launch duplicate full-log scans; reading is on a blocking
+    /// thread and does not hold the state lock; a failed read is logged and tried again from the same line next time.
+    pub(crate) async fn sync(&self) {
+        let _one = self.sync_lock.lock().await;
         loop {
-            let from = self.st.lock().await.seen; let store = self.hub.store.clone(); let n = store.len(); if from >= n { return }
-            let r = tokio::task::spawn_blocking(move || -> Result<Vec<(bool, String, String, String)>, String> {
-                let mut out = vec![]; let mut a = from;
-                while a < n {
-                    let b = (a + 4000).min(n);
-                    for line in store.range(a, b).map_err(|e| format!("{e:#}"))? {
-                        if !(line.contains("\"TaskSet\"") || line.contains("\"TaskDeleted\"")) { continue }
-                        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-                        let set = s(&v, "$") == "TaskSet"; if set || s(&v, "$") == "TaskDeleted" { out.push((set, s(&v, "bot").to_string(), s(&v, "slug").to_string(), s(&v, "json").to_string())) }
-                    }
-                    a = b;
-                }
-                Ok(out)
-            }).await;
+            let from = self.fold.lock().unwrap_or_else(|e| e.into_inner()).seen;
+            let store = self.hub.store.clone();
+            let n = store.len();
+            if from >= n { return }
+            #[cfg(test)]
+            self.sync_scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let r = tokio::task::spawn_blocking(move || TaskFold::scan_range(&store, from, n)).await;
             match r {
-                Ok(Ok(evs)) => { let mut g = self.st.lock().await; if g.seen != from { continue } for (set, bot, slug, js) in evs { if set { g.tasks.insert((bot, slug), js); } else { g.tasks.remove(&(bot, slug)); } } g.seen = n; }
+                Ok(Ok((evs, chunks))) => {
+                    #[cfg(test)]
+                    self.sync_chunks.fetch_add(chunks, std::sync::atomic::Ordering::SeqCst);
+                    #[cfg(not(test))]
+                    let _ = chunks;
+                    let mut g = self.fold.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.seen != from { continue }
+                    for (set, bot, slug, js) in evs { g.apply_event(set, bot, slug, js); }
+                    g.seen = n;
+                }
                 Ok(Err(e)) => { eprintln!("term: could not read the log for tasks: {e}"); return }
                 Err(e) => { eprintln!("term: the task scan failed: {e}"); return }
             }
@@ -323,7 +364,7 @@ impl Driver {
                 let t = teach::build(&b, &name, s(p, "description"), &marks, now);
                 if t.steps.len() > 200 { return Err("at most 200 steps".into()) }
                 let (slug, js) = (t.slug.clone(), task::json(&t).to_string());
-                if g.tasks.contains_key(&(bot.into(), slug.clone())) { return Err("A task with this name already exists. Choose another name.".into()) }
+                if self.fold.lock().unwrap_or_else(|e| e.into_inner()).tasks.contains_key(&(bot.into(), slug.clone())) { return Err("A task with this name already exists. Choose another name.".into()) }
                 self.hub.commit(&json!({"$":"TaskSet","bot":bot,"slug":slug,"json":js,"at":now})).await.map_err(|_| "Could not save task")?;
                 self.set_teach(&mut g, TeachBot::blank(bot)).await; drop(g);
                 self.sync().await;
@@ -355,7 +396,7 @@ impl Driver {
         match s(p, "op") {
             "delete" => { let _ = self.hub.commit(&json!({"$":"TaskDeleted","bot":bot,"slug":slug,"at":now})).await; self.sync().await; let mut g = self.st.lock().await; if Self::safe(bot) && teach::part_ok(&slug, false) { let _ = std::fs::remove_file(self.dir(bot).join(format!("{slug}.json"))); } Ok(json!({})) }
             "run" => {
-                let t = { self.sync().await; let mut g = self.st.lock().await; g.tasks.get(&(bot.to_string(), slug.clone())).cloned() };
+                let t = { self.sync().await; self.fold.lock().unwrap_or_else(|e| e.into_inner()).tasks.get(&(bot.to_string(), slug.clone())).cloned() };
                 if t.is_none() { return Err("no such task".into()) }
                 let params = match p.get("params") { Some(v) if v.is_object() => serde_json::to_string(v).unwrap_or_default(), _ => "{}".into() };
                 self.wake(bot, teach::run_msg(&slug, &params)); Ok(json!({}))
@@ -370,7 +411,7 @@ impl Driver {
         let n = |r: &str| r.rsplit('-').next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
         let mut runs: Vec<(&String, &RunRec)> = g.runs.iter().filter(|(_, r)| r.bot == bot).collect(); runs.sort_by(|a, b| n(b.0).cmp(&n(a.0)));
         let word = |r: &RunRec| match &r.state { Run::Running(_) => "running".to_string(), Run::Waiting { .. } => "waiting".into(), Run::Person(_) => "you drive".into(), Run::Ended(s) => s.clone() };
-        let mut ts: Vec<task::Task> = g.tasks.iter().filter(|((b, _), _)| b == bot).filter_map(|(_, j)| task::read(j)).collect();
+        let mut ts: Vec<task::Task> = self.fold.lock().unwrap_or_else(|e| e.into_inner()).tasks.iter().filter(|((b, _), _)| b == bot).filter_map(|(_, j)| task::read(j)).collect();
         ts.sort_by(|a, b| task::first_name(a).to_lowercase().cmp(&task::first_name(b).to_lowercase()));
         let items: Vec<Value> = ts.iter().map(|t| {
             let last = runs.iter().find(|(_, r)| r.slug == t.slug).map(|(_, r)| word(r)).unwrap_or_default();
@@ -416,9 +457,8 @@ impl Driver {
         if !Self::safe(owner) { return String::new() }
         // The startup fold and each successful save/delete refresh the task index.
         // Avoid scanning unrelated events on every prompt and tools/list request.
-        if self.st.lock().await.seen == 0 { self.sync().await; }
-        let g = self.st.lock().await;
-        let mut rows: Vec<_> = g.tasks.iter().filter(|((id, _), _)| id == owner)
+        if self.fold.lock().unwrap_or_else(|e| e.into_inner()).seen == 0 { self.sync().await; }
+        let mut rows: Vec<_> = self.fold.lock().unwrap_or_else(|e| e.into_inner()).tasks.iter().filter(|((id, _), _)| id == owner)
             .map(|((_, slug), js)| (slug.clone(), js.clone())).collect();
         rows.sort();
         teach::block(&rows)
@@ -428,12 +468,12 @@ impl Driver {
     pub async fn tool(self: &Arc<Self>, thread: &str, name: &str, a: &Value) -> (bool, Value) {
         let owner = browser_owner(&self.hub, thread); let bot = owner.as_str(); let now = now_s(); let fail = |m: &str| (false, json!({"error": m}));
         match name {
-            "task_list" => { self.sync().await; let mut g = self.st.lock().await; let mut rows: Vec<(String, String)> = g.tasks.iter().filter(|((b, _), _)| b == bot).map(|((_, sl), j)| (sl.clone(), j.clone())).collect(); rows.sort();
+            "task_list" => { self.sync().await; let mut rows: Vec<(String, String)> = self.fold.lock().unwrap_or_else(|e| e.into_inner()).tasks.iter().filter(|((b, _), _)| b == bot).map(|((_, sl), j)| (sl.clone(), j.clone())).collect(); rows.sort();
                 (true, Value::Array(rows.iter().map(|(sl, j)| match task::read(j) { Some(t) => json!({"slug":sl,"name":t.name,"description":t.description,"params":t.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>()}), None => json!({"slug":sl,"name":sl}) }).collect())) }
-            "task_get" => { self.sync().await; let mut g = self.st.lock().await; match g.tasks.get(&(bot.to_string(), task::slug(s(a, "slug")))).and_then(|j| serde_json::from_str::<Value>(j).ok()) { Some(j) => (true, j), None => fail("no such task: task_list shows yours") } }
+            "task_get" => { self.sync().await; match self.fold.lock().unwrap_or_else(|e| e.into_inner()).tasks.get(&(bot.to_string(), task::slug(s(a, "slug")))).and_then(|j| serde_json::from_str::<Value>(j).ok()) { Some(j) => (true, j), None => fail("no such task: task_list shows yours") } }
             "task_save" => {
                 let slug = task::slug(if s(a, "slug").trim().is_empty() { s(a, "name") } else { s(a, "slug") });
-                let existing = { self.sync().await; let mut g = self.st.lock().await; g.tasks.get(&(bot.to_string(), slug.clone())).cloned() };
+                let existing = { self.sync().await; self.fold.lock().unwrap_or_else(|e| e.into_inner()).tasks.get(&(bot.to_string(), slug.clone())).cloned() };
                 match teach::save(existing.as_deref(), a, now) { Ok((sl, js)) => { self.set_task(bot, &sl, &js, now).await; (true, json!({"ok":true,"slug":sl})) } Err(e) => fail(&e) }
             }
             "task_delete" => { let _ = self.task_rpc(&json!({"bot":bot,"op":"delete","slug":s(a, "slug")})).await; (true, Value::String(format!("deleted {}", task::slug(s(a, "slug"))))) }
@@ -448,7 +488,7 @@ impl Driver {
     async fn run(&self, thread: &str, a: &Value, now: u64) -> (bool, Value) {
         let owner = browser_owner(&self.hub, thread); let bot = owner.as_str(); let slug = task::slug(s(a, "slug")); let fail = |m: &str| (false, json!({"error": m}));
         if !Self::safe(bot) { return fail("no bot") }
-        let js = { self.sync().await; let mut g = self.st.lock().await; g.tasks.get(&(bot.to_string(), slug.clone())).cloned() };
+        let js = { self.sync().await; self.fold.lock().unwrap_or_else(|e| e.into_inner()).tasks.get(&(bot.to_string(), slug.clone())).cloned() };
         let Some(js) = js else { return fail("no such task: task_list shows yours") };
         let Some(t) = task::read(&js) else { return fail("that task is damaged: save it again with task_save") };
         let ps = a.get("params").and_then(Value::as_object).cloned().unwrap_or_default();

@@ -336,28 +336,18 @@ pub fn look_in(home: &Path, cwd: Option<&Path>, thread: &str, est_on: bool, serv
 // A time within RACY of the read is not trusted (a coarse clock could hide a change made in the same tick), as git does with its index.
 
 const ESTIMATE_KEEP: std::time::Duration = std::time::Duration::from_secs(600);
+const ESTIMATE_STALE_MAX: std::time::Duration = std::time::Duration::from_secs(3600);
 const ESTIMATE_CACHE_MAX: usize = 64;
 const RACY: std::time::Duration = std::time::Duration::from_secs(2);
 const KEPT_MAX: usize = 64;
 type Stamp = Option<(std::time::SystemTime, u64)>;
 struct Kept { card: Value, seen: Vec<(PathBuf, Stamp)>, at: std::time::Instant, estimated: bool }
 static KEPT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Kept>>> = std::sync::LazyLock::new(Default::default);
-struct EstimateEntry { value: Value, at: std::time::Instant }
+struct EstimateEntry { value: Value, at: std::time::Instant, refreshing: bool }
 static ESTIMATE_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, EstimateEntry>>> = std::sync::LazyLock::new(Default::default);
 
-/// Content-addressed cache for `/v1/health` and `/v1/estimate` responses, keyed by `(server, endpoint_kind, request_body)`.
-/// Never racy (keyed on serialized request content, not folder mtimes); only non-error responses are cached so Retry still retries failures.
-fn cached_estimate(home: &Path, server: &str, kind: &'static str, body: Option<&str>) -> Value {
-    let key = format!("{server}\x00{kind}\x00{}", body.unwrap_or(""));
-    {
-        let cache = ESTIMATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(e) = cache.get(&key) {
-            if e.at.elapsed() < ESTIMATE_KEEP {
-                return e.value.clone();
-            }
-        }
-    }
-    let val = match kind {
+fn fetch_estimate(home: &Path, server: &str, kind: &'static str, body: Option<&str>) -> Value {
+    match kind {
         "health" => {
             let (c, b) = {
                 prof!("fab.curl");
@@ -372,15 +362,85 @@ fn cached_estimate(home: &Path, server: &str, kind: &'static str, body: Option<&
             };
             est_got(&c, &b)
         }
-    };
-    if !val.is_null() && val["error"].as_str().map_or(true, str::is_empty) {
+    }
+}
+
+fn is_cacheable_estimate(val: &Value) -> bool {
+    !val.is_null() && val["error"].as_str().map_or(true, str::is_empty)
+}
+
+fn store_estimate(cache: &mut std::collections::HashMap<String, EstimateEntry>, key: String, val: Value) {
+    if cache.len() >= ESTIMATE_CACHE_MAX && !cache.contains_key(&key) {
+        if let Some(old) = cache.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone()) {
+            cache.remove(&old);
+        }
+    }
+    cache.insert(key, EstimateEntry { value: val, at: std::time::Instant::now(), refreshing: false });
+}
+
+/// Content-addressed cache for `/v1/health` and `/v1/estimate` responses, keyed by `(server, endpoint_kind, request_body)`.
+/// Never racy (keyed on serialized request content, not folder mtimes); only non-error responses are cached so Retry still retries failures.
+/// Entries past `ESTIMATE_KEEP` (600s) but within `ESTIMATE_STALE_MAX` (3600s) are served stale-while-revalidate with a single-flight background refresh.
+fn cached_estimate(home: &Path, server: &str, kind: &'static str, body: Option<&str>) -> Value {
+    cached_estimate_with_ttl(home, server, kind, body, ESTIMATE_KEEP, ESTIMATE_STALE_MAX)
+}
+
+fn cached_estimate_with_ttl(
+    home: &Path,
+    server: &str,
+    kind: &'static str,
+    body: Option<&str>,
+    keep: std::time::Duration,
+    stale_max: std::time::Duration,
+) -> Value {
+    let key = format!("{server}\x00{kind}\x00{}", body.unwrap_or(""));
+    let stale_hit = {
         let mut cache = ESTIMATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if cache.len() >= ESTIMATE_CACHE_MAX && !cache.contains_key(&key) {
-            if let Some(old) = cache.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone()) {
-                cache.remove(&old);
+        if let Some(e) = cache.get_mut(&key) {
+            let age = e.at.elapsed();
+            if age < keep {
+                return e.value.clone();
+            }
+            if age < stale_max {
+                let val = e.value.clone();
+                let spawn = !e.refreshing;
+                if spawn { e.refreshing = true; }
+                Some((val, spawn))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some((val, spawn)) = stale_hit {
+        if spawn {
+            let (home_bg, server_bg, body_bg, key_bg) = (
+                home.to_path_buf(),
+                server.to_string(),
+                body.map(str::to_string),
+                key.clone(),
+            );
+            if std::thread::Builder::new().name("fab-est-swr".into()).spawn(move || {
+                let fresh = fetch_estimate(&home_bg, &server_bg, kind, body_bg.as_deref());
+                let mut cache = ESTIMATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if is_cacheable_estimate(&fresh) {
+                    store_estimate(&mut cache, key_bg, fresh);
+                } else if let Some(e) = cache.get_mut(&key_bg) {
+                    e.refreshing = false;
+                }
+            }).is_err() {
+                if let Some(e) = ESTIMATE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&key) {
+                    e.refreshing = false;
+                }
             }
         }
-        cache.insert(key, EstimateEntry { value: val.clone(), at: std::time::Instant::now() });
+        return val;
+    }
+    let val = fetch_estimate(home, server, kind, body);
+    if is_cacheable_estimate(&val) {
+        let mut cache = ESTIMATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        store_estimate(&mut cache, key, val.clone());
     }
     val
 }
@@ -814,5 +874,120 @@ mod tests {
         println!("bench fab.look (racy/KEPT-miss): uncached_curl={uncached_us:.1} us/call, estimate_cache_hit={cached_us:.1} us/call, speedup={:.1}x", uncached_us / cached_us);
         let _ = std::fs::remove_dir_all(&home);
         let _ = std::fs::remove_dir_all(&work);
+    }
+
+    #[test]
+    fn estimate_cache_swr_returns_immediately_and_refreshes_single_flight_in_background() {
+        let home = tmp("estswr-home");
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let fail_mode = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (a2, f2) = (asked.clone(), fail_mode.clone());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                use std::io::{Read, Write};
+                let mut b = [0u8; 65536];
+                let _ = c.read(&mut b);
+                let n = a2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if n >= 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                }
+                if f2.load(std::sync::atomic::Ordering::SeqCst) {
+                    let body = r#"{"error":"temporary outage"}"#;
+                    let _ = write!(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                } else {
+                    let price = if n == 1 { 5 } else { 8 };
+                    let body = format!(r#"{{"label":"from ${price}","parts":[{{"name":"Amp","kind":"pcb","from":{price},"problems":[]}}]}}"#);
+                    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                }
+            }
+        });
+
+        let body = r#"{"parts":[{"name":"Amp","kind":"pcb","qty":2,"features":{"width_mm":40}}]}"#;
+        // 1. Cold miss: synchronous fetch populates ESTIMATE_CACHE with "from $5".
+        let v1 = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), ESTIMATE_KEEP, ESTIMATE_STALE_MAX);
+        assert_eq!(v1["label"], "from $5");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // 2. Stale hit (past keep=0, within stale_max=3600s): 3 back-to-back calls return immediately (<50ms)
+        //    with the cached value while spawning only ONE background refresh.
+        let t0 = std::time::Instant::now();
+        for _ in 0..3 {
+            let v = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), std::time::Duration::ZERO, ESTIMATE_STALE_MAX);
+            assert_eq!(v["label"], "from $5");
+        }
+        assert!(t0.elapsed() < std::time::Duration::from_millis(80), "SWR must return immediately without blocking on 150ms server (took {:?})", t0.elapsed());
+
+        // Wait for the background refresh to update the cache to "from $8".
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let v = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), ESTIMATE_KEEP, ESTIMATE_STALE_MAX);
+            if v["label"] == "from $8" { break }
+            assert!(std::time::Instant::now() < deadline, "background SWR refresh never updated cache (last: {v})");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "concurrent stale hits must spawn only 1 single-flight background refresh");
+
+        // 3. Background refresh error must preserve stale value and clear `refreshing` so a later retry works.
+        fail_mode.store(true, std::sync::atomic::Ordering::SeqCst);
+        let v_stale = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), std::time::Duration::ZERO, ESTIMATE_STALE_MAX);
+        assert_eq!(v_stale["label"], "from $8");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if asked.load(std::sync::atomic::Ordering::SeqCst) >= 3 {
+                let key = format!("{url}\x00estimate\x00{body}");
+                let done = ESTIMATE_CACHE.lock().unwrap().get(&key).map_or(false, |e| !e.refreshing);
+                if done { break }
+            }
+            assert!(std::time::Instant::now() < deadline, "failed SWR refresh left refreshing=true");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let v_after_err = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), ESTIMATE_KEEP, ESTIMATE_STALE_MAX);
+        assert_eq!(v_after_err["label"], "from $8", "failed background refresh must not clobber cached estimate");
+
+        // 4. Past stale_max (0): falls back to synchronous fetch (and surfaces error without caching it).
+        let v_expired = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), std::time::Duration::ZERO, std::time::Duration::ZERO);
+        assert_eq!(v_expired["error"], "temporary outage");
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_fab_estimate_swr_stale_vs_sync() {
+        let home = tmp("estswr-bench");
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                use std::io::{Read, Write};
+                let mut b = [0u8; 65536];
+                let _ = c.read(&mut b);
+                // Simulate realistic 100ms remote order-server RTT.
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let body = r#"{"label":"from $5","parts":[{"name":"Amp","kind":"pcb","from":5,"problems":[]}]}"#;
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let body = r#"{"parts":[{"name":"Amp","kind":"pcb","qty":2,"features":{"width_mm":40}}]}"#;
+        // Before (expired entry -> synchronous curl):
+        let t0 = std::time::Instant::now();
+        let _ = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let sync_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        // After (expired past ESTIMATE_KEEP, within ESTIMATE_STALE_MAX -> SWR immediate return):
+        let iters = 100u32;
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let v = cached_estimate_with_ttl(&home, &url, "estimate", Some(body), std::time::Duration::ZERO, ESTIMATE_STALE_MAX);
+            std::hint::black_box(v);
+        }
+        let swr_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "FAB_SWR_BENCH (100ms simulated server RTT): sync_expired={sync_ms:.2}ms | swr_stale={swr_ms:.4}ms ({:.0}x faster)",
+            sync_ms / swr_ms.max(0.0001),
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
