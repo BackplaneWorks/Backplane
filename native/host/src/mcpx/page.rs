@@ -22,7 +22,7 @@ impl<'a> Ui<'a> {
 }
 /// The page's own state keys (not sent to the hub as a change) and the typed fields.
 pub const UI_KEYS: [&str; 8] = ["view", "mode", "rtrans", "rm", "skip", "imp", "isync", "err"];
-pub const FIELDS: [&str; 8] = ["mpaste", "mname", "mcmd", "menv", "mcwd", "murl", "mhdr", "mgarg"];
+pub const FIELDS: [&str; 10] = ["mpaste", "mname", "mcmd", "menv", "mcwd", "murl", "mhdr", "mgarg", "mclientid", "mscopes"];
 /// The masked box for one secret of a server: its own per vault name, so two keys never share a box. Never a page field: it goes only to the vault.
 pub fn secret_field(name: &str) -> String { format!("msec.{name}") }
 
@@ -60,6 +60,23 @@ pub fn transport_label(t: &str) -> &'static str { match t { "stdio" => "stdio", 
 pub fn status(x: &Value, machine: &str) -> (String, &'static str) {
     let srv = &x["server"]; let st = &x["st"]; let rep = &st["report"];
     if srv["enabled"] == false { return ("Off".into(), "dim") }
+    let oa = &x["oauth"];
+    if oa.is_object() && oa["enabled"] == true {
+        match s(oa, "state") {
+            "pending" => return ("Waiting for sign-in…".into(), "busy"),
+            "error" => {
+                let label = if s(oa, "error_code") == "invalid_grant" { "Session expired" } else { "Sign-in failed" };
+                return (label.into(), "bad");
+            }
+            "unauthenticated" => return ("Sign in required".into(), "warn"),
+            "connected" => {
+                let exp = s(oa, "expires_in_text");
+                let label = if exp.is_empty() { "Connected".to_string() } else { format!("Connected · expires in {exp}") };
+                return (label, "ok");
+            }
+            _ => {}
+        }
+    }
     if x["checking"] == true { return ("Checking".into(), "busy") }
     if x["secrets"].as_array().map_or(false, |a| a.iter().any(|k| k["set"] == false)) { return ("Needs a key".into(), "warn") }
     if x["found"] == false { return (format!("Not on {machine}"), "bad") }
@@ -125,14 +142,54 @@ fn card_rows(v: &mut Vec<Value>, x: &Value, info: &Value, ui: &Ui, now: u64, mac
     if !scope.is_empty() { meta.push(scope) }
     let open = ui.s("view") == format!("open:{id}") || ui.s("view").starts_with(&format!("secret:{id}:"));
     let community = server.source.strip_prefix("gallery:").and_then(gallery::get).map_or(false, |e| e.community);
-    v.push(json!({"kind": "card", "id": id, "label": server.title(), "note": format!("{pill} · {}", meta.join(" · ")), "title": server.title(), "sub": server.line(), "icon": icon(&server),
+    let oa = &x["oauth"];
+    let oa_on = oa.is_object() && oa["enabled"] == true && server.enabled;
+    let oa_state = if oa_on { s(oa, "state") } else { "" };
+    let mut card_btns = vec![btn(if server.enabled { "on" } else { "off" }, "mcp-toggle", id, server.enabled), btn(if open { "Close" } else { "Open" }, "mcp-view", &if open { String::new() } else { format!("open:{id}") }, open)];
+    if oa_on {
+        match oa_state {
+            "unauthenticated" => card_btns.push(btn("Sign in", "mcp-oauth-start", id, true)),
+            "pending" => card_btns.push(btn("Cancel", "mcp-oauth-cancel", id, false)),
+            "error" => card_btns.push(btn("Retry sign-in", "mcp-oauth-start", id, true)),
+            "connected" => {
+                card_btns.push(btn("Re-authenticate", "mcp-oauth-reauth", id, false));
+                card_btns.push(btn("Disconnect", "mcp-oauth-disconnect", id, false));
+            }
+            _ => {}
+        }
+    }
+    let mut card = json!({"kind": "card", "id": id, "label": server.title(), "note": format!("{pill} · {}", meta.join(" · ")), "title": server.title(), "sub": server.line(), "icon": icon(&server),
         "pill": {"text": pill, "tone": tone}, "meta": meta.join(" · "), "open": open, "badge": if community { "Community" } else { "" },
         "press": {"action": "mcp-view", "value": if open { String::new() } else { format!("open:{id}") }},
         "toggle": {"on": server.enabled, "action": "mcp-toggle", "value": id},
-        "buttons": [btn(if server.enabled { "on" } else { "off" }, "mcp-toggle", id, server.enabled), btn(if open { "Close" } else { "Open" }, "mcp-view", &if open { String::new() } else { format!("open:{id}") }, open)]}));
+        "buttons": card_btns});
+    if oa_on { card["oauth"] = oa.clone(); }
+    v.push(card);
+    if oa_on && oa_state == "error" && !s(oa, "error").is_empty() && !open {
+        v.push(json!({"kind": "notice", "label": s(oa, "error"), "note": "", "tone": "bad", "buttons": [btn("Retry sign-in", "mcp-oauth-start", id, true)]}));
+    }
     if !open { return }
-    // opened: secrets, the check, scope, tools, the actions, drawn inside the card ("in")
+    // opened: OAuth status, secrets, the check, scope, tools, the actions, drawn inside the card ("in")
     let from = v.len();
+    if oa_on {
+        match oa_state {
+            "unauthenticated" => v.push(json!({"kind": "notice", "label": "Sign in required", "note": "This server uses OAuth 2.0. Sign in to authorize Backplane.", "tone": "warn", "buttons": [btn("Sign in", "mcp-oauth-start", id, true)]})),
+            "pending" => {
+                let mut b = vec![btn("Cancel", "mcp-oauth-cancel", id, false)];
+                let au = s(oa, "auth_url");
+                if !au.is_empty() { b.insert(0, btn("Open browser", "open-url", au, true)); }
+                v.push(json!({"kind": "notice", "label": "Waiting for browser sign-in…", "note": "Finish authorization in your browser. Status updates automatically.", "tone": "busy", "buttons": b}));
+            }
+            "error" => v.push(json!({"kind": "notice", "label": if s(oa, "error").is_empty() { "Sign-in did not complete." } else { s(oa, "error") }, "note": "", "tone": "bad", "buttons": [btn("Retry sign-in", "mcp-oauth-start", id, true)]})),
+            "connected" => {
+                let exp = s(oa, "expires_in_text");
+                let lbl = if exp.is_empty() { "Connected via OAuth 2.0".to_string() } else { format!("Connected · expires in {exp}") };
+                let iss = s(oa, "issuer");
+                v.push(json!({"kind": "notice", "label": lbl, "note": if iss.is_empty() { "Tokens are stored encrypted in the vault and refresh automatically.".to_string() } else { format!("Authorized with {iss}. Tokens refresh automatically.") }, "tone": "ok", "buttons": [btn("Re-authenticate", "mcp-oauth-reauth", id, false), btn("Disconnect", "mcp-oauth-disconnect", id, false)]}));
+            }
+            _ => {}
+        }
+    }
     for k in x["secrets"].as_array().into_iter().flatten() {
         let (key, name, set) = (s(k, "key"), s(k, "name"), k["set"] == true);
         if set { v.push(json!({"label": format!("{key}"), "note": format!("In the vault as {name}. Its value is put in when an agent starts the server."), "tone": "", "buttons": [btn("Replace", "mcp-view", &format!("secret:{id}:{name}"), false)]})) }
@@ -244,7 +301,7 @@ fn add_rows(v: &mut Vec<Value>, info: &Value, ui: &Ui) {
             let sse = ui.s("rtrans") == "sse";
             v.push(json!({"label": "URL", "note": "Streamable HTTP, or the older SSE.", "fields": [field("murl", "https://example.com/mcp", &ui.s("murl"), 1)], "buttons": [btn("HTTP", "mcp-rtrans", "http", !sse), btn("SSE", "mcp-rtrans", "sse", sse)]}));
             v.push(json!({"label": "Name", "note": "Empty: from its address.", "fields": [field("mname", "docs", &ui.s("mname"), 1)], "buttons": []}));
-            v.push(json!({"label": "Headers", "note": "Name: value, one a line. Authorization and API keys go to the vault. Sign-in (OAuth) servers are not supported yet.", "fields": [field("mhdr", "Authorization: Bearer …", &ui.s("mhdr"), 2)], "buttons": []}));
+            v.push(json!({"label": "Headers", "note": "Name: value, one a line. Authorization and API keys go to the vault. OAuth 2.0 servers are discovered automatically on 401.", "fields": [field("mhdr", "Authorization: Bearer …", &ui.s("mhdr"), 2)], "buttons": []}));
         }
         _ => {
             v.push(json!({"kind": "paste", "label": "Paste", "note": "A vendor's mcpServers JSON, a Codex [mcp_servers] table, VS Code or Cursor settings, a claude mcp add line or a command.",
@@ -273,6 +330,10 @@ fn edit_rows(v: &mut Vec<Value>, srv: &Value, ui: &Ui) {
     if s.remote() {
         v.push(json!({"label": "URL", "note": "", "fields": [field("murl", "https://…", &val("murl", s.url.clone()), 1)], "buttons": []}));
         v.push(json!({"label": "Headers", "note": "Name: value, one a line.", "fields": [field("mhdr", "", &val("mhdr", kvs(&s.headers, ": ")), 3)], "buttons": []}));
+        let cid = s.oauth.as_ref().map(|o| o.client_id.clone()).unwrap_or_default();
+        let sc = s.oauth.as_ref().map(|o| o.scopes.join(" ")).unwrap_or_default();
+        v.push(json!({"label": "OAuth Client ID", "note": "Optional static client_id (leave empty for automatic Dynamic Client Registration).", "fields": [field("mclientid", "optional", &val("mclientid", cid), 1)], "buttons": []}));
+        v.push(json!({"label": "OAuth Scopes", "note": "Optional space-separated scopes override.", "fields": [field("mscopes", "optional", &val("mscopes", sc), 1)], "buttons": []}));
     } else {
         let cmd = std::iter::once(s.command.clone()).chain(s.args.iter().map(|a| if a.is_empty() || a.contains([' ', '"', '\'', '$']) { format!("'{}'", a.replace('\'', "'\\''")) } else { a.clone() })).collect::<Vec<_>>().join(" ");
         v.push(json!({"label": "Command", "note": "", "fields": [field("mcmd", "", &val("mcmd", cmd), 1)], "buttons": []}));
@@ -294,6 +355,16 @@ pub fn edited(old: &Server, ui: &Ui) -> Result<(Server, Vec<(String, String)>), 
     if s.remote() {
         if ui.has("murl") { s.url = ui.s("murl").trim().into() }
         if ui.has("mhdr") { s.headers = lines(ui.s("mhdr"), ':', "Name: value")?.iter().map(|(k, v)| to_kv(k, v, &mut plain)).collect() }
+        if ui.has("mclientid") || ui.has("mscopes") {
+            let cid = ui.s("mclientid").trim().to_string();
+            let scopes: Vec<String> = ui.s("mscopes").split_whitespace().map(str::to_string).collect();
+            if !cid.is_empty() || !scopes.is_empty() || s.oauth.is_some() {
+                let oa = s.oauth.get_or_insert_with(super::oauth::OAuthConfig::default);
+                oa.enabled = true;
+                if ui.has("mclientid") { oa.client_id = cid; }
+                if ui.has("mscopes") { oa.scopes = scopes; }
+            }
+        }
     } else {
         if ui.has("mcmd") { let w = parse::shell_words(&ui.s("mcmd"))?; if w.is_empty() { return Err("Type the command that starts it".into()) } s.command = w[0].clone(); s.args = w[1..].to_vec() }
         if ui.has("menv") { s.env = lines(ui.s("menv"), '=', "KEY=value")?.iter().map(|(k, v)| to_kv(k, v, &mut plain)).collect() }
@@ -347,12 +418,12 @@ fn gallery_rows(v: &mut Vec<Value>, info: &Value, ui: &Ui) {
     for e in gallery::ENTRIES {
         if e.group != group { group = e.group; v.push(json!({"kind": "group", "label": group, "note": "", "buttons": []})) }
         let here = added.contains(&e.id);
-        let (pill, tone) = if e.signin { ("Needs sign-in", "dim") } else if here { ("Added", "ok") } else { (transport_label(if e.remote() { "http" } else { "stdio" }), "dim") };
+        let (pill, tone) = if here { ("Added", "ok") } else if e.signin { ("OAuth", "warn") } else { (transport_label(if e.remote() { "http" } else { "stdio" }), "dim") };
         let mut b = vec![];
-        if !e.signin && e.needs.is_empty() && !here { b.push(btn("Add", "mcp-gallery", e.id, true)) }
+        if e.needs.is_empty() && !here { b.push(btn("Add", "mcp-gallery", e.id, true)) }
         b.push(btn("Docs", "open-url", e.home, false));
         let mut card = json!({"kind": "card", "label": e.name, "note": format!("{} · {}", e.by, e.about), "title": e.name, "sub": format!("{} · {}", e.by, e.about), "icon": gallery_icon(e),
-            "pill": {"text": pill, "tone": tone}, "meta": if e.signin { "OAuth sign-in is not supported yet".to_string() } else if let Some((k, _, req)) = e.secret { format!("{k} {}", if req { "from the vault" } else { "optional, from the vault" }) } else { String::new() },
+            "pill": {"text": pill, "tone": tone}, "meta": if e.signin { "OAuth 2.0 sign-in after adding".to_string() } else if let Some((k, _, req)) = e.secret { format!("{k} {}", if req { "from the vault" } else { "optional, from the vault" }) } else { String::new() },
             "badge": if e.community { "Community" } else { "" }, "buttons": b});
         if !e.needs.is_empty() { card["fields"] = json!([field("mgarg", e.needs, &ui.s("mgarg"), 1)]); card["buttons"].as_array_mut().unwrap().insert(0, btn("Add", "mcp-gallery", e.id, true)) }
         v.push(card);
@@ -425,7 +496,7 @@ mod tests {
     #[test] fn gallery_and_import_views() {
         let m: HashMap<&str, &str> = [("view", "gallery")].into(); let get = ui(&m); let r = rows(&info(), &Ui { get: &get }, 0);
         let gh = r.iter().find(|x| x["kind"] == "card" && x["title"] == "GitHub" && x["sub"].as_str().unwrap().starts_with("GitHub")).unwrap(); assert_eq!(gh["pill"]["text"], "Added");
-        assert!(r.iter().any(|x| x["title"] == "Nordic Semiconductor" && x["pill"]["text"] == "Needs sign-in"));
+        assert!(r.iter().any(|x| x["title"] == "Nordic Semiconductor" && x["pill"]["text"] == "OAuth"));
         assert!(r.iter().any(|x| x["title"] == "STM32 Docs" && x["badge"] == "Community"));
         let mut i = info(); i["scan"] = json!([{"tool": "Codex", "path": "/h/.codex/config.toml", "error": "", "servers": [{"server": Server { id: "x".into(), transport: "stdio".into(), command: "x".into(), ..Default::default() }, "here": null, "secret": 0}, {"server": Server { id: "f2".into(), transport: "stdio".into(), command: "uvx".into(), ..Default::default() }, "here": "fetch", "secret": 0}]}]);
         let m: HashMap<&str, &str> = [("view", "import")].into(); let get = ui(&m); let r = rows(&i, &Ui { get: &get }, 0);

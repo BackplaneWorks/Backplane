@@ -385,6 +385,10 @@ impl Hub {
         if !self.presenter.absent() {
             let _ = self.presenter.fold(&json!({"t":"info","info":{key:value},"now":now_ms()})).await;
         }
+        if key == "mcp" {
+            self.view_bump.fetch_add(1, Relaxed);
+            let _ = self.changed.send(self.store.len() as u64);
+        }
         true
     }
 

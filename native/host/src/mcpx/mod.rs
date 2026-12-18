@@ -7,6 +7,9 @@ pub mod gen;
 pub mod health;
 pub mod import;
 pub mod model;
+pub mod oauth;
+#[cfg(test)]
+mod oauth_e2e_tests;
 pub mod page;
 pub mod parse;
 pub mod project;

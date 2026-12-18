@@ -1,6 +1,6 @@
 //! The hub's MCP list in use: read and written here (one writer, the list's lock), what each server last did (its check, its last use, its
 //! last failure: `<home>/mcp/state.json`), the vault's values put in for the wrapper and the checks, and `info["mcp"]` for the pages.
-use super::{gallery, gen, health::{self, Report, Resolved}, import, model::{List, Server}};
+use super::{gallery, gen, health::{self, Report, Resolved}, import, model::{List, Server}, oauth::{self, CallbackMode, OAuthConfig, OAuthManager, TokenError}};
 use crate::{agents::Agents, hub::Hub, settings::vault};
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{Arc, Mutex, OnceLock, Weak}};
@@ -14,7 +14,10 @@ pub struct St {
 
 pub struct Mcpx {
     pub hub: Arc<Hub>, ag: Weak<Agents>, pub home: PathBuf, pub user_home: PathBuf,
+    pub oauth: Arc<OAuthManager>,
     list: Mutex<List>, st: Mutex<HashMap<String, St>>, checking: Mutex<HashSet<String>>,
+    /// Open in-thread OAuth ask IDs keyed by server_id: (ask_id, thread_id, server_title)
+    auth_asks: Mutex<HashMap<String, Vec<(String, String, String)>>>,
     /// the last import scan, for the page
     scan: Mutex<Value>,
     /// the last refusal of a desktop press, said at the top of the page until the next press
@@ -40,11 +43,41 @@ fn path_env() -> Option<(String, String)> { std::env::join_paths(crate::agents::
 pub fn start(hub: &Arc<Hub>, ag: &Arc<Agents>, user_home: PathBuf) -> Arc<Mcpx> {
     let home = hub.cfg.home.clone();
     let st: HashMap<String, St> = std::fs::read_to_string(home.join("mcp/state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    let m = Arc::new(Mcpx { hub: hub.clone(), ag: Arc::downgrade(ag), list: Mutex::new(List::load(&home)), home, user_home, st: Mutex::new(st), checking: Default::default(), scan: Mutex::new(Value::Null), notice: Default::default() });
+    let oauth = OAuthManager::new(home.clone(), hub.clone());
+    hub.register_http(Arc::new(oauth::CallbackRoute(Arc::downgrade(&oauth))));
+    let m = Arc::new(Mcpx { hub: hub.clone(), ag: Arc::downgrade(ag), oauth: oauth.clone(), list: Mutex::new(List::load(&home)), home, user_home, st: Mutex::new(st), checking: Default::default(), auth_asks: Default::default(), scan: Mutex::new(Value::Null), notice: Default::default() });
     let _ = ME.set(m.clone());
+    {
+        let mw = Arc::downgrade(&m);
+        oauth.set_on_change(Arc::new(move |sid: &str| {
+            if let Some(m) = mw.upgrade() {
+                let sid = sid.to_string();
+                tokio::spawn(async move {
+                    m.close_resolved_auth_asks(&sid).await;
+                    let srv = m.list().get(&sid).cloned();
+                    let st = m.oauth.status_json(&sid, srv.as_ref().and_then(|s| s.oauth.as_ref()), now_s());
+                    m.hub.push_all(&json!({"t": "mcp.oauth", "server": sid, "oauth": st}));
+                    m.publish().await;
+                });
+            }
+        }));
+    }
     hub.register_rpc(Arc::new(super::act::PageRpc));
     ag.add_tools(Arc::new(super::tools::McpTools));
     { let m = m.clone(); tokio::spawn(async move { m.sync_imports().await; m.publish().await; }); }
+    {
+        let mw = Arc::downgrade(&m);
+        tokio::spawn(async move {
+            let mut iv = tokio::time::interval(std::time::Duration::from_secs(30));
+            iv.tick().await;
+            loop {
+                iv.tick().await;
+                let Some(m) = mw.upgrade() else { break };
+                let ids: Vec<String> = m.list().servers.into_iter().filter(|s| s.remote() && s.enabled).map(|s| s.id).collect();
+                m.oauth.proactive_refresh_all(&ids).await;
+            }
+        });
+    }
     m
 }
 
@@ -141,14 +174,109 @@ impl Mcpx {
         let cwd = self.agents()?.world().await.cwd(thread);
         self.launch_servers(thread, &provider, &cwd).await.into_iter().find(|s| s.id == id)
     }
+    /// Resolve a server including a fresh OAuth Bearer token (if authenticated in the vault).
+    pub async fn resolve_with_oauth(&self, s: &Server) -> Result<Resolved, String> {
+        let mut r = self.resolve(s)?;
+        if s.remote() && !r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("authorization")) {
+            match self.oauth.ensure_fresh_token(&s.id, false).await {
+                Ok(Some(tok)) => r.headers.push(("Authorization".into(), format!("Bearer {tok}"))),
+                Ok(None) => {}
+                Err(TokenError::AuthRequired(e)) => return Err(e),
+                Err(TokenError::Transient(e)) => return Err(e),
+            }
+        }
+        Ok(r)
+    }
+
+    /// Close any open in-thread OAuth prompts for `server_id` once it becomes connected.
+    async fn close_resolved_auth_asks(&self, server_id: &str) {
+        let connected = self
+            .oauth
+            .status(server_id, None, now_s())
+            .map_or(false, |st| st.state == "connected");
+        if !connected {
+            return;
+        }
+        let asks = self.auth_asks.lock().unwrap().remove(server_id).unwrap_or_default();
+        let now = now_s();
+        for (ask_id, _thread, title) in asks {
+            let _ = self.hub.commit(&json!({"$":"AskClosed","id":ask_id,"answer":format!("Signed in to {title}"),"at":now})).await;
+        }
+    }
+
+    /// Cancel an open in-thread OAuth prompt (called when user dismisses/cancels the ask).
+    pub async fn dismiss_auth_ask(&self, server_id: &str, ask_id: &str) {
+        {
+            let mut m = self.auth_asks.lock().unwrap();
+            if let Some(v) = m.get_mut(server_id) {
+                v.retain(|(a, _, _)| a != ask_id);
+            }
+        }
+        self.oauth.cancel(server_id);
+        let _ = self.hub.commit(&json!({"$":"AskClosed","id":ask_id,"answer":"Cancelled","at":now_s()})).await;
+    }
+
+    /// Agent wrapper hit 401: try refreshing the OAuth token first.
+    pub async fn auth_refresh_for_agent(&self, thread: &str, id: &str) -> Result<Value, String> {
+        let _s = self.active_server(thread, id).await.ok_or_else(|| format!("{id} is not one of this thread's MCP servers"))?;
+        match self.oauth.ensure_fresh_token(id, true).await {
+            Ok(Some(tok)) => Ok(json!({"refreshed": true, "authorization": format!("Bearer {tok}")})),
+            Ok(None) => Ok(json!({"refreshed": false, "auth_required": true})),
+            Err(TokenError::AuthRequired(msg)) => Ok(json!({"refreshed": false, "auth_required": true, "error": msg})),
+            Err(TokenError::Transient(msg)) => Err(msg),
+        }
+    }
+
+    /// Agent wrapper hit 401 and needs user sign-in: discover OAuth, emit an in-thread "Sign in to <Server>" prompt,
+    /// wait for auth completion, and return the fresh Authorization header so the blocked MCP call retries transparently.
+    pub async fn auth_prompt_and_wait(&self, thread: &str, id: &str, www_auth: Option<&str>) -> Result<Value, String> {
+        let s = self.active_server(thread, id).await.ok_or_else(|| format!("{id} is not one of this thread's MCP servers"))?;
+        if !self.oauth.is_discovered(&s.id) {
+            let _ = self.oauth.discover(&s.id, &s.url, www_auth, s.oauth.as_ref()).await;
+        }
+        let title = s.title().to_string();
+        let ask_id = format!("mcp-auth-{}-{}", s.id, crate::hub::now_ms());
+        let now = now_s();
+        {
+            self.auth_asks
+                .lock()
+                .unwrap()
+                .entry(s.id.clone())
+                .or_default()
+                .push((ask_id.clone(), thread.to_string(), title.clone()));
+        }
+        let _ = self.hub.commit(&json!({
+            "$": "AskOpened",
+            "id": ask_id,
+            "thread": thread,
+            "kind": "input",
+            "tool": format!("mcp_oauth:{}", s.id),
+            "detail": format!("Sign in to {title} to continue this tool call."),
+            "options": format!("Sign in to {title}\nCancel"),
+            "at": now,
+        })).await;
+        match self.oauth.wait_for_auth(&s.id, std::time::Duration::from_secs(300)).await {
+            Ok(tok) => {
+                self.close_resolved_auth_asks(&s.id).await;
+                Ok(json!({"authorization": format!("Bearer {tok}")}))
+            }
+            Err(e) => {
+                self.dismiss_auth_ask(&s.id, &ask_id).await;
+                Err(e)
+            }
+        }
+    }
+
     /// The JSON spec returned by `backplane/mcp_spec` for a resolved server.
     pub fn spec_value(s: &Server, r: &Resolved) -> Value {
+        let oauth_on = s.oauth.as_ref().map_or(false, |o| o.enabled);
         if s.remote() {
             json!({
                 "transport": r.transport,
                 "url": r.url,
                 "headers": r.headers.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
                 "disabled_tools": s.disabled_tools,
+                "oauth": oauth_on,
             })
         } else {
             json!({
@@ -164,13 +292,22 @@ impl Mcpx {
     /// The wrapper's ask (`backplane/mcp_spec`): only for a server this thread gets.
     pub async fn spec(&self, thread: &str, id: &str) -> Result<Value, String> {
         let s = self.active_server(thread, id).await.ok_or_else(|| format!("{id} is not one of this thread's MCP servers (Settings > MCP)"))?;
-        let r = self.resolve(&s).map_err(|e| { self.failed(id, &e, ""); e })?;
-        Ok(Self::spec_value(&s, &r))
+        let r = match self.resolve_with_oauth(&s).await {
+            Ok(r) => r,
+            Err(_) if s.remote() && (s.oauth.as_ref().map_or(false, |o| o.enabled) || self.oauth.is_discovered(&s.id)) => {
+                // Allow wrapper to start and trigger 401 -> in-thread auth prompt on first request
+                self.resolve(&s).map_err(|e| { self.failed(id, &e, ""); e })?
+            }
+            Err(e) => { self.failed(id, &e, ""); return Err(e) }
+        };
+        let mut v = Self::spec_value(&s, &r);
+        if self.oauth.is_discovered(&s.id) { v["oauth"] = json!(true); }
+        Ok(v)
     }
     /// Claude's headersHelper (`backplane/mcp_headers`).
     pub async fn headers(&self, thread: &str, id: &str) -> Result<Value, String> {
         let s = self.active_server(thread, id).await.ok_or_else(|| format!("{id} is not one of this thread's MCP servers"))?;
-        let r = self.resolve(&s)?; Ok(Value::Object(r.headers.into_iter().map(|(k, v)| (k, json!(v))).collect()))
+        let r = self.resolve_with_oauth(&s).await?; Ok(Value::Object(r.headers.into_iter().map(|(k, v)| (k, json!(v))).collect()))
     }
     pub fn used(&self, id: &str, tool: &str, ok: bool, err: &str) {
         { let mut m = self.st.lock().unwrap(); let e = m.entry(id.to_string()).or_default(); e.used_at = now_s(); e.used_tool = tool.into(); e.used_n += 1;
@@ -183,12 +320,34 @@ impl Mcpx {
     }
     fn publish_soon(&self) { if let Some(m) = get() { tokio::spawn(async move { m.publish().await }); } }
 
-    /// The live check; its report is kept for the card.
+    /// The live check; its report is kept for the card. On 401, discovers RFC 9728/8414 OAuth metadata automatically.
     pub async fn test(self: &Arc<Self>, id: &str) -> Result<Report, String> {
         let s = self.list().get(id).cloned().ok_or_else(|| format!("no server {id}"))?;
         if !self.checking.lock().unwrap().insert(id.to_string()) { return Err("a check is already running".into()) }
         self.publish().await;
-        let r = match self.resolve(&s) { Ok(res) => health::check(&res, now_s()).await, Err(e) => Report { at: now_s(), error: e, ..Default::default() } };
+        let mut r = match self.resolve_with_oauth(&s).await {
+            Ok(res) => health::check(&res, now_s()).await,
+            Err(e) => Report { at: now_s(), error: e, ..Default::default() },
+        };
+        if s.remote() && r.http_status == Some(401) {
+            // If we had an OAuth token, try a single force-refresh and retry the check
+            if let Ok(Some(tok)) = self.oauth.ensure_fresh_token(&s.id, true).await {
+                if let Ok(mut res2) = self.resolve(&s) {
+                    res2.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
+                    res2.headers.push(("Authorization".into(), format!("Bearer {tok}")));
+                    r = health::check(&res2, now_s()).await;
+                }
+            } else if self.oauth.discover(&s.id, &s.url, r.www_authenticate.as_deref(), s.oauth.as_ref()).await.is_ok() {
+                // Auto-mark server as OAuth-enabled so Settings shows "Sign in required" + 1-click Sign in
+                let _ = self.change(|l| {
+                    if let Some(x) = l.servers.iter_mut().find(|x| x.id == s.id) {
+                        let cfg = x.oauth.get_or_insert_with(OAuthConfig::default);
+                        cfg.enabled = true;
+                    }
+                    Ok(())
+                }).await;
+            }
+        }
         self.checking.lock().unwrap().remove(id);
         { let mut m = self.st.lock().unwrap(); let e = m.entry(id.to_string()).or_default(); e.report = Some(r.clone()); if r.ok { e.err.clear(); e.stderr.clear(); } }
         self.save_st(); self.publish().await; Ok(r)
@@ -219,11 +378,13 @@ impl Mcpx {
             (w.projects.iter().filter(|(_, (_, gone))| !gone).map(|(id, (t, _))| json!([id, t])).collect::<Vec<_>>(), w.bots.iter().filter(|(_, (_, _, gone))| !gone).map(|(id, (n, _, _))| json!([id, n])).collect::<Vec<_>>()) }
             None => (vec![], vec![]) };
         let allow: Vec<Value> = { let mut v = vec![]; for p in &projects { let id = p[0].as_str().unwrap_or(""); if self.hub.setting(&allow_key(id)).await.as_deref() == Some("allow") { v.push(json!(id)) } } v };
+        let now = now_s();
         let servers: Vec<Value> = list.servers.iter().map(|s| {
             let st = self.st(&s.id);
             let secrets: Vec<Value> = s.env.iter().chain(s.headers.iter()).filter(|k| k.secret).map(|k| json!({"key": k.k, "name": k.v, "set": vault::person_get(&k.v).is_some()})).collect();
             let found = if s.remote() { true } else { which(&s.command).is_some() };
-            json!({"server": s, "st": st, "checking": self.checking(&s.id), "secrets": secrets, "found": found})
+            let oauth = self.oauth.status_json(&s.id, s.oauth.as_ref(), now);
+            json!({"server": s, "st": st, "checking": self.checking(&s.id), "secrets": secrets, "found": found, "oauth": oauth})
         }).collect();
         let mut projects = projects; projects.sort_by(|a, b| a[1].as_str().cmp(&b[1].as_str()));
         let mut bots = bots; bots.sort_by(|a, b| a[1].as_str().cmp(&b[1].as_str()));
@@ -246,8 +407,15 @@ impl Mcpx {
     }
     pub fn gallery_server(&self, id: &str, arg: &str) -> Result<Server, String> {
         let e = gallery::get(id).ok_or("no such gallery entry")?;
-        if e.signin { return Err(format!("{} needs a sign-in Backplane cannot do yet", e.name)) }
         e.server(&self.list().ids(), arg, now_s()).ok_or_else(|| e.needs.to_string())
+    }
+    /// Start OAuth sign-in for server `id` with the given callback mode. Returns `(attempt_id, auth_url)`.
+    pub async fn start_oauth(&self, id: &str, mode: CallbackMode) -> Result<(String, String), String> {
+        let s = self.list().get(id).cloned().ok_or_else(|| format!("no server {id}"))?;
+        if !s.remote() {
+            return Err("OAuth sign-in applies only to remote HTTP/SSE MCP servers".into());
+        }
+        self.oauth.start_auth(&s.id, s.title(), &s.url, s.oauth.as_ref(), mode).await
     }
 }
 
@@ -280,10 +448,10 @@ mod tests {
 
         let http_srv = Server { id: "qrpedia".into(), transport: "http".into(), disabled_tools: vec!["del".into()], ..Default::default() };
         let http_res = Resolved { transport: "http".into(), url: "https://qrpedia.com/mcp".into(), headers: vec![("Authorization".into(), "Bearer tok".into())], ..Default::default() };
-        assert_eq!(Mcpx::spec_value(&http_srv, &http_res), json!({"transport":"http","url":"https://qrpedia.com/mcp","headers":[["Authorization","Bearer tok"]],"disabled_tools":["del"]}));
+        assert_eq!(Mcpx::spec_value(&http_srv, &http_res), json!({"transport":"http","url":"https://qrpedia.com/mcp","headers":[["Authorization","Bearer tok"]],"disabled_tools":["del"],"oauth":false}));
 
         let sse_srv = Server { id: "legacy".into(), transport: "sse".into(), ..Default::default() };
         let sse_res = Resolved { transport: "sse".into(), url: "https://example.com/sse".into(), ..Default::default() };
-        assert_eq!(Mcpx::spec_value(&sse_srv, &sse_res), json!({"transport":"sse","url":"https://example.com/sse","headers":[],"disabled_tools":[]}));
+        assert_eq!(Mcpx::spec_value(&sse_srv, &sse_res), json!({"transport":"sse","url":"https://example.com/sse","headers":[],"disabled_tools":[],"oauth":false}));
     }
 }

@@ -83,7 +83,18 @@ internal fun McpRows(rows: List<JSONObject>, error: String) {
         when {
             pageLocal(ctx, action, value) -> {}
             action == "secret-save" -> { val f = row.optJSONArray("fields").items().firstOrNull(McpPage::isVault); if (f != null) scope.launch { DataMcp.saveSecret(value, McpPage.vaultKey(row, f.optString("name"))) } }
-            else -> scope.launch { DataMcp.act(action, value) }
+            else -> scope.launch {
+                DataMcp.act(action, value) { authUrl ->
+                    val uri = android.net.Uri.parse(authUrl)
+                    val customTab = android.content.Intent(android.content.Intent.ACTION_VIEW, uri).apply {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        putExtras(android.os.Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
+                    }
+                    runCatching { ctx.startActivity(customTab) }.onFailure {
+                        runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    }
+                }
+            }
         }
     }
     val type: (String, String) -> Unit = { name, v -> DataMcp.typed(scope, name, v) }

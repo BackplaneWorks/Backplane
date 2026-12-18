@@ -1,0 +1,446 @@
+//! End-to-end integration tests for MCP OAuth 2.0 against a real local mock OAuth 2.0 + MCP (HTTP + SSE) server.
+//! Exercises: 401 discovery (RFC 9728 -> RFC 8414 + fallback), DCR (RFC 7591), static client override,
+//! PKCE S256 + state CSRF + RFC 8707 resource, loopback & hub-proxied & mobile callbacks, vault-sealed storage,
+//! authenticated MCP HTTP/SSE calls, single-flight refresh + token rotation, RFC 7009 revocation & re-auth,
+//! pending request retry via wait_for_auth, and negative paths (denied consent, state mismatch, invalid_grant).
+use super::{
+    health::{self, Resolved},
+    oauth::{self, CallbackMode, OAuthConfig, OAuthManager, TokenError},
+};
+use crate::{google::oauth as goauth, hub::Hub, settings::vault};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+#[derive(Default)]
+struct MockState {
+    serve_prm: bool,
+    registered_clients: HashMap<String, String>, // client_id -> redirect_uri
+    auth_codes: HashMap<String, (String, String, String, String)>, // code -> (challenge, redirect_uri, resource, client_id)
+    valid_access_tokens: Vec<String>,
+    valid_refresh_tokens: Vec<String>,
+    revoked_tokens: Vec<String>,
+    refresh_calls: AtomicUsize,
+    revoke_calls: AtomicUsize,
+    dcr_calls: AtomicUsize,
+    token_seq: AtomicUsize,
+    deny_refresh_invalid_grant: bool,
+}
+
+struct MockOAuthMcpServer {
+    port: u16,
+    state: Arc<Mutex<MockState>>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MockOAuthMcpServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+impl MockOAuthMcpServer {
+    async fn start(serve_prm: bool) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(Mutex::new(MockState {
+            serve_prm,
+            ..Default::default()
+        }));
+        let st = state.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { break };
+                let st = st.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 32768];
+                    let n = match stream.read(&mut buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => return,
+                    };
+                    let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw.as_str(), ""));
+                    let mut lines = head.lines();
+                    let first = lines.next().unwrap_or("");
+                    let mut parts = first.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let target = parts.next().unwrap_or("");
+                    let path = target.split('?').next().unwrap_or(target);
+                    let auth_hdr = lines
+                        .find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("authorization")).map(|(_, v)| v.trim().to_string()))
+                        .unwrap_or_default();
+
+                    let base = format!("http://127.0.0.1:{port}");
+                    let (status, extra_hdr, ctype, resp_body) = handle_mock_req(&st, &base, method, path, target, &auth_hdr, body);
+                    let resp = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n{extra_hdr}Connection: close\r\n\r\n",
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(resp_body.as_bytes()).await;
+                });
+            }
+        });
+        Self { port, state, handle }
+    }
+
+    fn base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+    fn mcp_url(&self) -> String {
+        format!("{}/mcp", self.base())
+    }
+    fn sse_url(&self) -> String {
+        format!("{}/sse", self.base())
+    }
+    /// Simulate the user approving the authorization URL on the mock AS and return the callback query string (`code=...&state=...`).
+    fn approve_auth_url(&self, auth_url: &str) -> (String, String) {
+        let q = goauth::query(auth_url);
+        let client_id = goauth::param(q, "client_id");
+        let redirect_uri = goauth::param(q, "redirect_uri");
+        let challenge = goauth::param(q, "code_challenge");
+        let method = goauth::param(q, "code_challenge_method");
+        let state = goauth::param(q, "state");
+        let resource = goauth::param(q, "resource");
+        assert_eq!(method, "S256", "PKCE S256 must be mandatory");
+        assert!(!challenge.is_empty(), "PKCE code_challenge must be present");
+        assert!(!state.is_empty(), "CSRF state must be present");
+        assert!(!resource.is_empty(), "RFC 8707 resource parameter must be present");
+        let code = format!("code_{}", self.state.lock().unwrap().token_seq.fetch_add(1, Ordering::SeqCst) + 1);
+        self.state.lock().unwrap().auth_codes.insert(code.clone(), (challenge, redirect_uri.clone(), resource, client_id));
+        (redirect_uri, format!("code={}&state={}", goauth::enc(&code), goauth::enc(&state)))
+    }
+}
+
+fn handle_mock_req(
+    st: &Arc<Mutex<MockState>>,
+    base: &str,
+    method: &str,
+    path: &str,
+    _target: &str,
+    auth_hdr: &str,
+    body: &str,
+) -> (&'static str, String, &'static str, String) {
+    match (method, path) {
+        ("GET", "/.well-known/oauth-protected-resource") | ("GET", "/.well-known/oauth-protected-resource/mcp") => {
+            if !st.lock().unwrap().serve_prm {
+                return ("404 Not Found", String::new(), "text/plain", "not found".into());
+            }
+            let j = json!({
+                "resource": format!("{base}/mcp"),
+                "authorization_servers": [base],
+                "scopes_supported": ["mcp:read", "mcp:tools"],
+            });
+            ("200 OK", String::new(), "application/json", j.to_string())
+        }
+        ("GET", "/.well-known/oauth-authorization-server") => {
+            let j = json!({
+                "issuer": base,
+                "authorization_endpoint": format!("{base}/authorize"),
+                "token_endpoint": format!("{base}/token"),
+                "registration_endpoint": format!("{base}/register"),
+                "revocation_endpoint": format!("{base}/revoke"),
+                "code_challenge_methods_supported": ["S256"],
+                "scopes_supported": ["mcp:read", "mcp:tools"],
+            });
+            ("200 OK", String::new(), "application/json", j.to_string())
+        }
+        ("POST", "/register") => {
+            let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let redirect = v["redirect_uris"][0].as_str().unwrap_or("").to_string();
+            let mut g = st.lock().unwrap();
+            let n = g.dcr_calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let cid = format!("dcr_client_{n}");
+            g.registered_clients.insert(cid.clone(), redirect);
+            let j = json!({
+                "client_id": cid,
+                "client_name": v["client_name"],
+                "redirect_uris": v["redirect_uris"],
+                "token_endpoint_auth_method": "none",
+            });
+            ("201 Created", String::new(), "application/json", j.to_string())
+        }
+        ("POST", "/token") => {
+            let grant = goauth::param(body, "grant_type");
+            let mut g = st.lock().unwrap();
+            if grant == "authorization_code" {
+                let code = goauth::param(body, "code");
+                let verifier = goauth::param(body, "code_verifier");
+                let redirect_uri = goauth::param(body, "redirect_uri");
+                let resource = goauth::param(body, "resource");
+                let client_id = goauth::param(body, "client_id");
+                let Some((expected_chal, expected_redir, expected_res, expected_cid)) = g.auth_codes.remove(&code) else {
+                    return ("400 Bad Request", String::new(), "application/json", json!({"error": "invalid_grant"}).to_string());
+                };
+                if goauth::challenge(&verifier) != expected_chal || redirect_uri != expected_redir || resource != expected_res || client_id != expected_cid {
+                    return ("400 Bad Request", String::new(), "application/json", json!({"error": "invalid_grant", "error_description": "PKCE or binding mismatch"}).to_string());
+                }
+                let n = g.token_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                let at = format!("at_secret_tok_{n}");
+                let rt = format!("rt_secret_tok_{n}");
+                g.valid_access_tokens.push(at.clone());
+                g.valid_refresh_tokens.push(rt.clone());
+                let j = json!({"access_token": at, "refresh_token": rt, "token_type": "Bearer", "expires_in": 3600, "scope": "mcp:read mcp:tools"});
+                ("200 OK", String::new(), "application/json", j.to_string())
+            } else if grant == "refresh_token" {
+                g.refresh_calls.fetch_add(1, Ordering::SeqCst);
+                if g.deny_refresh_invalid_grant {
+                    return ("400 Bad Request", String::new(), "application/json", json!({"error": "invalid_grant", "error_description": "refresh token revoked"}).to_string());
+                }
+                let rt = goauth::param(body, "refresh_token");
+                if !g.valid_refresh_tokens.iter().any(|x| x == &rt) {
+                    return ("400 Bad Request", String::new(), "application/json", json!({"error": "invalid_grant"}).to_string());
+                }
+                // Rotate refresh token: invalidate old one, issue new pair
+                g.valid_refresh_tokens.retain(|x| x != &rt);
+                let n = g.token_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                let at = format!("at_rotated_tok_{n}");
+                let new_rt = format!("rt_rotated_tok_{n}");
+                g.valid_access_tokens.push(at.clone());
+                g.valid_refresh_tokens.push(new_rt.clone());
+                let j = json!({"access_token": at, "refresh_token": new_rt, "token_type": "Bearer", "expires_in": 3600, "scope": "mcp:read mcp:tools"});
+                ("200 OK", String::new(), "application/json", j.to_string())
+            } else {
+                ("400 Bad Request", String::new(), "application/json", json!({"error": "unsupported_grant_type"}).to_string())
+            }
+        }
+        ("POST", "/revoke") => {
+            let tok = goauth::param(body, "token");
+            let mut g = st.lock().unwrap();
+            g.revoke_calls.fetch_add(1, Ordering::SeqCst);
+            g.revoked_tokens.push(tok.clone());
+            g.valid_access_tokens.retain(|x| x != &tok);
+            g.valid_refresh_tokens.retain(|x| x != &tok);
+            ("200 OK", String::new(), "text/plain", String::new())
+        }
+        ("POST", "/mcp") => {
+            let tok = auth_hdr.strip_prefix("Bearer ").unwrap_or("");
+            let ok = st.lock().unwrap().valid_access_tokens.iter().any(|x| x == tok);
+            if !ok {
+                let www = format!("WWW-Authenticate: Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource\", scope=\"mcp:read mcp:tools\"\r\n");
+                return ("401 Unauthorized", www, "application/json", json!({"error": "unauthorized"}).to_string());
+            }
+            let req: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+            let id = req["id"].clone();
+            let resp = match req["method"].as_str().unwrap_or("") {
+                "initialize" => json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"mock-vendor-mcp","version":"1.0"}}}),
+                "notifications/initialized" => return ("202 Accepted", String::new(), "application/json", String::new()),
+                "tools/list" => json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{"name":"search_docs","description":"Search vendor datasheets"}]}}),
+                "tools/call" => json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"{\"docs\":[\"ESP32-S3 TRM\"]}"}]}}),
+                _ => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"not found"}}),
+            };
+            ("200 OK", "Mcp-Session-Id: sess-1\r\n".into(), "application/json", resp.to_string())
+        }
+        ("GET", "/sse") => {
+            let tok = auth_hdr.strip_prefix("Bearer ").unwrap_or("");
+            let ok = st.lock().unwrap().valid_access_tokens.iter().any(|x| x == tok);
+            if !ok {
+                let www = format!("WWW-Authenticate: Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource\"\r\n");
+                return ("401 Unauthorized", www, "text/plain", "unauthorized".into());
+            }
+            // Send endpoint + immediate responses for check
+            let body = format!(
+                "event: endpoint\ndata: /mcp\n\n\
+                 event: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{{\"tools\":{{}}}},\"serverInfo\":{{\"name\":\"mock-sse-mcp\",\"version\":\"1.0\"}}}}}}\n\n\
+                 event: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"tools\":[{{\"name\":\"sse_ping\",\"description\":\"Ping\"}}]}}}}\n\n"
+            );
+            ("200 OK", String::new(), "text/event-stream", body)
+        }
+        _ => ("404 Not Found", String::new(), "text/plain", "not found".into()),
+    }
+}
+
+async fn test_hub_and_oauth(tag: &str) -> (crate::plat::tmp::TempDir, Arc<Hub>, Arc<OAuthManager>) {
+    std::env::set_var("BACKPLANE_VAULT_KEYRING", "file");
+    let home = vault::test_home(tag);
+    vault::open(&home);
+    let cfg = crate::hub::Cfg {
+        home: home.to_path_buf(),
+        version: "0.1.0-dev".into(),
+        commit: "test".into(),
+        listen: "127.0.0.1:3799".into(),
+        os: "linux".into(),
+        arch: "x64".into(),
+    };
+    let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+    let mgr = OAuthManager::new(home.to_path_buf(), hub.clone());
+    (home, hub, mgr)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_full_oauth_lifecycle_http_sse_refresh_rotation_and_revoke() {
+    let _lock = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let srv = MockOAuthMcpServer::start(true).await;
+    let (_home, _hub, mgr) = test_hub_and_oauth("mcp-oauth-e2e-full").await;
+
+    // 1. Unauthenticated health check gets 401 + WWW-Authenticate header
+    let unauth_rep = health::check(&Resolved { transport: "http".into(), url: srv.mcp_url(), ..Default::default() }, 100).await;
+    assert!(!unauth_rep.ok);
+    assert_eq!(unauth_rep.http_status, Some(401));
+    assert!(unauth_rep.www_authenticate.as_deref().unwrap_or("").contains("resource_metadata="));
+
+    // 2. Automatic RFC 9728 + RFC 8414 discovery
+    let meta = mgr.discover("espressif", &srv.mcp_url(), unauth_rep.www_authenticate.as_deref(), None).await.unwrap();
+    assert_eq!(meta.resource, srv.mcp_url());
+    assert_eq!(meta.authorization_endpoint, format!("{}/authorize", srv.base()));
+    assert_eq!(meta.token_endpoint, format!("{}/token", srv.base()));
+    assert_eq!(meta.registration_endpoint, format!("{}/register", srv.base()));
+    assert!(meta.pkce_s256_supported);
+
+    // 3. Start OAuth with loopback listener (RFC 8252) + RFC 7591 DCR + PKCE S256
+    let (_aid, auth_url) = mgr.start_auth("espressif", "Espressif Docs", &srv.mcp_url(), None, CallbackMode::Loopback).await.unwrap();
+    assert_eq!(srv.state.lock().unwrap().dcr_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(mgr.status("espressif", None, OAuthManager::now_s()).unwrap().state, "pending");
+
+    // 4. Simulate browser returning to the real loopback listener
+    let (redirect_uri, cb_query) = srv.approve_auth_url(&auth_url);
+    assert!(redirect_uri.starts_with("http://127.0.0.1:") && redirect_uri.ends_with("/callback"));
+    let cb_url = format!("{redirect_uri}?{cb_query}");
+    let cb_resp = crate::google::net::send_in(&mgr.home, "mcp-oauth", crate::google::net::Req {
+        method: "GET",
+        url: cb_url,
+        headers: vec![],
+        body: None,
+        secs: 10,
+    }).await;
+    assert_eq!(cb_resp.code, "200", "loopback callback failed: {}", cb_resp.text());
+    assert!(cb_resp.text().contains("Connected to Espressif Docs"));
+
+    // 5. Verify vault-sealed tokens & zero plaintext token leakage in status_json
+    let st_json = mgr.status_json("espressif", None, OAuthManager::now_s());
+    assert_eq!(st_json["state"], "connected");
+    assert!(!st_json.to_string().contains("at_secret_tok_"), "status_json must never expose access tokens");
+    assert!(!st_json.to_string().contains("rt_secret_tok_"), "status_json must never expose refresh tokens");
+    let stored = oauth::load_stored("espressif").expect("tokens must be sealed in vault");
+    assert!(stored.access_token.starts_with("at_secret_tok_"));
+    assert!(stored.refresh_token.starts_with("rt_secret_tok_"));
+
+    // 6. Authenticated MCP HTTP health::check succeeds
+    let tok = mgr.ensure_fresh_token("espressif", false).await.unwrap().unwrap();
+    let authed_rep = health::check(&Resolved {
+        transport: "http".into(),
+        url: srv.mcp_url(),
+        headers: vec![("Authorization".into(), format!("Bearer {tok}"))],
+        ..Default::default()
+    }, 200).await;
+    assert!(authed_rep.ok, "authenticated HTTP check failed: {authed_rep:?}");
+    assert_eq!(authed_rep.server, "mock-vendor-mcp");
+    assert_eq!(authed_rep.tools.len(), 1);
+
+    // 7. Authenticated MCP SSE health::check also succeeds
+    let sse_rep = health::check(&Resolved {
+        transport: "sse".into(),
+        url: srv.sse_url(),
+        headers: vec![("Authorization".into(), format!("Bearer {tok}"))],
+        ..Default::default()
+    }, 201).await;
+    assert!(sse_rep.ok, "authenticated SSE check failed: {sse_rep:?}");
+    assert_eq!(sse_rep.server, "mock-sse-mcp");
+
+    // 8. Expired token -> concurrent single-flight refresh + refresh token rotation!
+    {
+        let mut s = oauth::load_stored("espressif").unwrap();
+        s.expires_at = OAuthManager::now_s().saturating_sub(10); // expired
+        oauth::save_stored("espressif", &s).unwrap();
+    }
+    let futs: Vec<_> = (0..5).map(|_| mgr.ensure_fresh_token("espressif", false)).collect();
+    let results = futures_util::future::join_all(futs).await;
+    let first_rot = results[0].as_ref().unwrap().as_ref().unwrap().clone();
+    assert!(first_rot.starts_with("at_rotated_tok_"), "expected rotated access token, got {first_rot}");
+    for r in &results {
+        assert_eq!(r.as_ref().unwrap().as_ref().unwrap(), &first_rot, "all concurrent callers must get the same refreshed token");
+    }
+    assert_eq!(srv.state.lock().unwrap().refresh_calls.load(Ordering::SeqCst), 1, "single-flight lock must coalesce 5 concurrent refreshes into 1 HTTP call");
+    let rotated = oauth::load_stored("espressif").unwrap();
+    assert!(rotated.refresh_token.starts_with("rt_rotated_tok_"), "refresh token must rotate");
+
+    // 9. Disconnect revokes via RFC 7009 and wipes vault
+    mgr.disconnect("espressif").await;
+    assert!(srv.state.lock().unwrap().revoke_calls.load(Ordering::SeqCst) >= 1, "RFC 7009 revocation should be called");
+    assert!(oauth::load_stored("espressif").is_none(), "vault entry must be deleted on disconnect");
+    assert_eq!(mgr.status("espressif", None, OAuthManager::now_s()).unwrap().state, "unauthenticated");
+
+    // 10. Re-auth via Mobile hub-proxied callback returns 302 deep-link to backplane://mcp-oauth/callback
+    let (_aid2, auth_url2) = mgr.start_auth(
+        "espressif",
+        "Espressif Docs",
+        &srv.mcp_url(),
+        None,
+        CallbackMode::Mobile { origin: "https://hub.example.ts.net".into(), scheme: "backplane".into() },
+    ).await.unwrap();
+    let (_redir2, q2) = srv.approve_auth_url(&auth_url2);
+    let reply = mgr.handle_callback_query(&q2).await;
+    assert_eq!(reply.status, "302 Found");
+    assert!(reply.extra.contains("Location: backplane://mcp-oauth/callback?server=espressif&status=ok"));
+    assert_eq!(mgr.status("espressif", None, OAuthManager::now_s()).unwrap().state, "connected");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_negative_paths_static_client_fallback_discovery_and_wait_retry() {
+    let _lock = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Server WITHOUT RFC 9728 PRM -> exercises RFC 8414 fallback discovery!
+    let srv = MockOAuthMcpServer::start(false).await;
+    let (_home, _hub, mgr) = test_hub_and_oauth("mcp-oauth-e2e-neg").await;
+
+    // 1. Fallback discovery straight to /.well-known/oauth-authorization-server
+    let meta = mgr.discover("nordic", &srv.mcp_url(), None, None).await.unwrap();
+    assert_eq!(meta.token_endpoint, format!("{}/token", srv.base()));
+
+    // 2. Static client_id override skips DCR
+    let static_cfg = OAuthConfig {
+        enabled: true,
+        client_id: "static_nordic_cid".into(),
+        client_secret: String::new(),
+        scopes: vec!["mcp:read".into()],
+        authorization_server: String::new(),
+    };
+    let (_aid, auth_url) = mgr.start_auth("nordic", "Nordic", &srv.mcp_url(), Some(&static_cfg), CallbackMode::Hub { origin: "http://127.0.0.1:3790".into() }).await.unwrap();
+    assert_eq!(srv.state.lock().unwrap().dcr_calls.load(Ordering::SeqCst), 0, "static client_id must skip DCR");
+    assert!(auth_url.contains("client_id=static_nordic_cid"));
+
+    // 3. CSRF state mismatch is rejected cleanly
+    let bad_reply = mgr.handle_callback_query("code=fake&state=wrong_state").await;
+    assert_eq!(bad_reply.status, "400 Bad Request");
+    let st_err = mgr.status("nordic", Some(&static_cfg), OAuthManager::now_s()).unwrap();
+    assert_eq!(st_err.state, "error");
+    assert_eq!(st_err.error_code, "state_mismatch");
+    assert!(!st_err.error.contains('{'));
+
+    // 4. Denied consent (access_denied) produces human-readable error
+    let (_aid2, auth_url2) = mgr.start_auth("nordic", "Nordic", &srv.mcp_url(), Some(&static_cfg), CallbackMode::Hub { origin: "http://127.0.0.1:3790".into() }).await.unwrap();
+    let state2 = goauth::param(goauth::query(&auth_url2), "state");
+    let denied = mgr.handle_callback_query(&format!("error=access_denied&state={}", goauth::enc(&state2))).await;
+    assert_eq!(denied.status, "400 Bad Request");
+    let st_denied = mgr.status("nordic", Some(&static_cfg), OAuthManager::now_s()).unwrap();
+    assert_eq!(st_denied.state, "error");
+    assert_eq!(st_denied.error_code, "access_denied");
+
+    // 5. Blocked request waits on wait_for_auth, then wakes up with fresh token as soon as OAuth finishes!
+    let (_aid3, auth_url3) = mgr.start_auth("nordic", "Nordic", &srv.mcp_url(), Some(&static_cfg), CallbackMode::Hub { origin: "http://127.0.0.1:3790".into() }).await.unwrap();
+    let mgr_wait = mgr.clone();
+    let waiter = tokio::spawn(async move { mgr_wait.wait_for_auth("nordic", Duration::from_secs(10)).await });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let (_r3, q3) = srv.approve_auth_url(&auth_url3);
+    let ok_reply = mgr.handle_callback_query(&q3).await;
+    assert_eq!(ok_reply.status, "200 OK");
+    let resumed_tok = waiter.await.unwrap().expect("wait_for_auth must resume with fresh token");
+    assert!(resumed_tok.starts_with("at_secret_tok_"));
+
+    // 6. Dead refresh grant (400 invalid_grant) transitions cleanly to AuthRequired / Session expired
+    srv.state.lock().unwrap().deny_refresh_invalid_grant = true;
+    let err = mgr.ensure_fresh_token("nordic", true).await.unwrap_err();
+    assert!(matches!(err, TokenError::AuthRequired(_)), "expected AuthRequired, got {err:?}");
+    let st_dead = mgr.status("nordic", Some(&static_cfg), OAuthManager::now_s()).unwrap();
+    assert_eq!(st_dead.state, "error");
+    assert_eq!(st_dead.error_code, "invalid_grant");
+}

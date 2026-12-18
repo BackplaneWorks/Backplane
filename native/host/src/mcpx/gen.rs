@@ -31,13 +31,19 @@ fn obj(kv: &[(String, String)]) -> Value { Value::Object(kv.iter().map(|(k, v)| 
 /// A word quoted for `sh -c` (Claude runs `headersHelper` through a shell).
 pub fn sh_quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
 
+/// True when a remote server uses Backplane-managed OAuth 2.0 and should run through the hub's `--mcp-run` wrapper
+/// for transparent Bearer injection, proactive token refresh, and 401 in-thread sign-in retry.
+fn uses_oauth_wrapper(s: &Server) -> bool {
+    s.remote() && s.oauth.as_ref().map_or(false, |o| o.enabled)
+}
+
 /// Claude Code's `--mcp-config` JSON: Backplane's own, pcbparts, then the list.
 pub fn claude(servers: &[&Server], c: &Ctx, vault: Vault) -> Value {
     let mut m = Map::new();
     m.insert("backplane".into(), json!({"type":"http","url":c.url}));
     if c.pcbparts { m.insert("pcbparts".into(), json!({"type":"http","url":PCBPARTS})); }
     for s in servers {
-        let v = if s.remote() {
+        let v = if s.remote() && !uses_oauth_wrapper(s) {
             let mut o = json!({"type": s.transport, "url": s.url});
             let plain: Vec<(String, String)> = s.headers.iter().filter(|k| !private_header(s, k)).map(|k| (k.k.clone(), k.v.clone())).collect();
             if !plain.is_empty() { o["headers"] = obj(&plain) }
@@ -66,7 +72,7 @@ pub fn codex(servers: &[&Server], c: &Ctx, vault: Vault) -> (Vec<String>, Vec<(S
     let mut set = |k: String, v: String| { a.push("-c".to_string()); a.push(format!("{k}={v}")) };
     for s in servers {
         let p = format!("mcp_servers.{}", s.id);
-        if s.remote() {
+        if s.remote() && !uses_oauth_wrapper(s) {
             set(format!("{p}.url"), toml_str(&s.url));
             let plain: Vec<(String, String)> = s.headers.iter().filter(|k| !private_header(s, k)).map(|k| (k.k.clone(), k.v.clone())).collect();
             if !plain.is_empty() { set(format!("{p}.http_headers"), toml_tbl(&plain)) }
@@ -100,7 +106,7 @@ pub fn acp(servers: &[&Server], c: &Ctx, vault: Vault) -> Value {
     let mut out = vec![json!({"type":"http","name":"backplane","url":c.url,"headers":[]})];
     if c.pcbparts { out.push(json!({"type":"http","name":"pcbparts","url":PCBPARTS,"headers":[]})) }
     for s in servers {
-        out.push(if s.remote() {
+        out.push(if s.remote() && !uses_oauth_wrapper(s) {
             let hs: Vec<(String, String)> = s.headers.iter().filter_map(|h| value(h, vault).map(|v| (h.k.clone(), v))).collect();
             json!({"type": s.transport, "name": s.id, "url": s.url, "headers": nv(&hs)})
         } else { let (cmd, args, env) = wrapper(s, c); json!({"name": s.id, "command": cmd, "args": args, "env": nv(&env)}) });

@@ -245,9 +245,9 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "machines.page.act"
         | "onboard.act"
         | "onboard.view" => Denied,
-        // Displays or changes installed MCP service configuration.
-        "mcp.page"
-        | "mcp.page.act" => Denied,
+        // Displays or changes installed MCP service configuration and OAuth sign-in state (vault secrets remain Denied).
+        "mcp.page" => Passive,
+        "mcp.page.act" => Activity,
         // Displays or changes installed custom skill configuration.
         "skill.page"
         | "skill.page.act" => Denied,
