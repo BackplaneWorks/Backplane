@@ -2139,7 +2139,7 @@ impl Render for Backplane {
                     // (in the composer's column: their left edge is the box's)
                     .when(!self.error.is_empty() && (!loading || self.error != crate::hub::disconnected_text()), |d| d.child(error_notice(cx, light, &self.error)))
                     .when(!self.note.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::trs(&self.note)))))
-                    .child(div().flex_shrink_0().relative().child(art::probe("composer")).children(crate::perf::mark("composer")).border_t_1().border_color(c("rule")).flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_3().flex().flex_col().gap_2()
+                    .child(composer_dock(chrome && thread["asks"].as_array().is_some_and(|a| !a.is_empty())).child(art::probe("composer")).children(crate::perf::mark("composer")).border_color(c("rule")).child(composer_column()
                         .when(show_popup, |d| d.child(div().relative().border_1().border_color(c("line")).bg(c("panel")).child(popup).children(popup_bar)))
                         .children(crate::screens::provider_notice::view(cx, light, &self.data["noProvider"], self.data["tour"].is_object() || (self.project_page.is_none() && thread["mark"].is_object())))
                         .when(chrome, |d| d.children(crate::screens::review::view(cx, light, &thread["review"]))
@@ -2336,6 +2336,21 @@ impl Render for Backplane {
 /// What follows the pointer while dragging: the label in a small box.
 pub struct Ghost(pub String);
 impl Render for Ghost { fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div().px_3().py_1().bg(gpui::rgb(0x2a2f3a)).border_1().border_color(gpui::rgb(0x4a5060)).text_color(gpui::rgb(0xe6e8ee)).text_size(crate::scale::tpx(12.)).child(self.0.clone()) } }
+
+// An automatic minimum here reserves the min-content height of wrapped asks and
+// toolbar buttons. Let the ask scroller give up space on short windows.
+pub(crate) fn composer_dock(has_asks: bool) -> Div {
+    div().min_h_0().w_full().relative().border_t_1().flex().justify_center()
+        // Keep part of the conversation visible even with a long question.
+        .when(has_asks, |d| d.max_h(relative(0.8)))
+        .when(!has_asks, |d| d.flex_shrink_0())
+}
+
+// Give Taffy the actual wrap width during height measurement. With w_full and a
+// 930px maximum it can measure at the wider pane width and clip the answer row.
+pub(crate) fn composer_column() -> Div {
+    div().w(px(930.)).max_w_full().min_w_0().px_4().py_3().flex().flex_col().gap_2()
+}
 
 /// Centered horizontal row container for a timeline item (`div().w_full().flex().justify_center()`).
 /// Keeps `timeline_row_shell` (`w_full().min_w_0().max_w(930)`) on the horizontal main axis where
