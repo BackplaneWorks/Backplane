@@ -6,9 +6,12 @@ fn main() {
     // the Files rows' drag out to other apps (built on Participant #1's bridges): AppKit's dragging session and the Shell's data object
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let source = "src/screens/filesui/drag_mac.m";
+        let notify_source = "src/screens/notify_mac.m";
         println!("cargo:rerun-if-changed={source}");
-        cc::Build::new().file(source).flag("-fobjc-arc").compile("bp_files_drag");
+        println!("cargo:rerun-if-changed={notify_source}");
+        cc::Build::new().file(source).file(notify_source).flag("-fobjc-arc").compile("bp_files_drag");
         println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=UserNotifications");
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let source = "src/screens/filesui/drag_win.c";

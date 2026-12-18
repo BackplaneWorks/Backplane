@@ -962,7 +962,22 @@ async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
 }
 
 /// Notifications for a `lists` subscription: an ask opened, a turn that ended (done or failed).
-pub fn notify_of(e: &Value) -> Value { json!({"kind":e["kind"],"thread":e["thread"],"ask":e["ask"],"key":e["key"],"title":e["title"],"body":e["body"],"badge":e["badge"],"through":e["through"],"sound":e["sound"].as_bool().unwrap_or(true),"link":e["link"].as_str().unwrap_or("")}) }
+pub fn notify_of(e: &Value) -> Value {
+    let thread = e["thread"].as_str().unwrap_or("");
+    let ask = e["ask"].as_str().unwrap_or("");
+    let sub = e["sub"].as_str().unwrap_or("");
+    let room = e["room"].as_str().unwrap_or("");
+    let link = e["link"].as_str().unwrap_or("");
+    let url = e["url"].as_str().filter(|s| !s.is_empty()).map(str::to_string)
+        .unwrap_or_else(|| crate::settings::alerts::deep_link(thread, ask, sub, room, link));
+    let mut out = json!({"kind":e["kind"],"thread":e["thread"],"ask":e["ask"],"key":e["key"],"title":e["title"],"body":e["body"],"badge":e["badge"],"through":e["through"],"sound":e["sound"].as_bool().unwrap_or(true),"link":link,"url":url});
+    // data/1 reserves sub for the numeric lists subscription (d in data/mod.rs).
+    if !sub.is_empty() { out["subKey"] = json!(sub); }
+    if !room.is_empty() { out["room"] = json!(room); }
+    let hub = crate::push::hub_url();
+    if !hub.is_empty() { out["hub"] = json!(hub); }
+    out
+}
 
 
 /// `project.card`'s answer from a `fab.look` card: the goal, and the boards by name (the project's own first, as the card lists them).

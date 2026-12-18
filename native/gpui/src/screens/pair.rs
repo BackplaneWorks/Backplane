@@ -25,13 +25,14 @@ pub fn start(unpaired: bool, link: Option<&str>, cx: &mut Context<Backplane>) ->
     if let Some(l) = link { asked(&mut ui, l) }
     Some(ui)
 }
-/// A link the system handed the running app.
+/// A link the system handed the running app (protocol click, notification tap, or macOS openURL).
 pub fn incoming(this: &mut Backplane, link: &str, cx: &mut Context<Backplane>) {
-    // a thread, project, or settings link to open: Settings → Accounts opens directly, the rest goes to the hub
+    // a thread, project, room, bot, account, or settings link to open: focus window and deep-link directly
     if pairing::is_open_link(link) {
-        if crate::screens::linkroute::settings_page(link).as_deref() == Some("accounts") { this.open_accounts(cx); return }
-        let _ = this.tx.try_send(crate::hub::Command::Action("link-open".into(), link.to_string())); cx.notify(); return
+        this.open_deep_link(link, cx);
+        return;
     }
+    this.focus_window(cx);
     if this.pair.is_none() { this.pair = Some(Ui::new(false, cx)); }
     if let Some(ui) = &mut this.pair { asked(ui, link) }
     cx.notify();

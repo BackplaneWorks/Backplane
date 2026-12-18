@@ -17,10 +17,14 @@ pub enum Plan {
 
 /// `here` is this machine's name: a thread link may name a machine by its link id or its name (`crate::mirror::thread_ref`).
 pub fn plan(st: &State, far: &[(String, &State)], here: &str, url: &str, now: u64) -> Plan {
+    if url.is_empty() || url.len() > 4096 { return Plan::Note("That link is empty.") }
     // the app-scheme aliases are the same link
     let alias = ["bpgpui://", "backplane-gpui://"].iter().find_map(|p| url.trim().strip_prefix(p)).map(|r| format!("backplane://{r}"));
     let url = alias.as_deref().unwrap_or(url).trim();
-    if url.is_empty() || url.len() > 4096 { return Plan::Note("That link is empty.") }
+    // Only thread and room targets carry notification parameters. Keep open?thread= intact.
+    let url = if url.starts_with("backplane://thread/") || url.starts_with("backplane://room/") {
+        url.split(['?', '#']).next().unwrap_or(url)
+    } else { url };
     let parsed = if url.starts_with("backplane://") { crate::md::refs::parse(url) } else { crate::md::refs::bare(url) };
     let Some(r) = parsed else { return Plan::Note(if url.starts_with("backplane://") { "That link is not one this hub knows." } else { "That link does not open here." }) };
     let id = r.rest.first().cloned().unwrap_or_default();
@@ -99,6 +103,12 @@ mod tests {
         let s = st();
         assert_eq!(plan(&s, &[], "", "backplane://thread/t1700000001-1", 100), Plan::Select { id: "t1700000001-1".into(), open: vec![("project-closed:pa".into(), false)] });
         assert_eq!(plan(&s, &[], "", "t1700000001-1", 100), plan(&s, &[], "", "backplane://thread/t1700000001-1", 100), "a bare id is the same link");
+    }
+    #[test] fn query_params_on_deep_links_still_resolve_their_thread_or_room() {
+        let s = st();
+        assert_eq!(plan(&s, &[], "", "backplane://thread/t1700000001-1?ask=a7&sub=c1", 100), Plan::Select { id: "t1700000001-1".into(), open: vec![("project-closed:pa".into(), false)] });
+        assert_eq!(plan(&s, &[], "", "backplane://thread/t1700000001-1?ask=a7#m2", 100), Plan::Select { id: "t1700000001-1".into(), open: vec![("project-closed:pa".into(), false)] });
+        assert_eq!(plan(&s, &[], "", "backplane://open?thread=t1700000001-1", 100), Plan::Select { id: "t1700000001-1".into(), open: vec![("project-closed:pa".into(), false)] });
     }
     #[test] fn a_settled_thread_opens_its_shelf_too() {
         let s = st();

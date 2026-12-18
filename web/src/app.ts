@@ -29,6 +29,7 @@ import { signOut } from "./logout";
 import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
 import { MgmtStrip } from "./mgmt";
 import { NotifySoundPlayer } from "./notify-sound";
+import { WebNotifier, type WebNotifyTarget } from "./web-notify";
 import { OnboardOverlay, renderOnboardTour } from "./onboard";
 import { CommandPalette, type PaletteAction, type PaletteSearchResult } from "./palette";
 import { ProjectHomeView, type HomeThreadRow } from "./project-home";
@@ -419,6 +420,45 @@ function mountApp(): void {
   let sections: SidebarSection[] | null = null;
   const notifySound = new NotifySoundPlayer();
   notifySound.installUnlockListeners();
+  async function navigateNotifyTarget(target: WebNotifyTarget): Promise<void> {
+    if (!target.account && !target.settings) {
+      settings.close();
+    }
+    if (target.account || target.settings === "accounts") {
+      void settings.open("accounts");
+      return;
+    }
+    if (target.settings) {
+      void settings.open(target.settings);
+      return;
+    }
+    if (target.room) {
+      subView.close();
+      openSwarm(target.room);
+      return;
+    }
+    if (target.thread) {
+      await openThread(target.thread);
+      if (selectedThreadId !== target.thread || homeProjectId || selectedSwarmId) return;
+      if (target.sub && hub.hasFeature("subview")) {
+        subView.show(target.thread, target.sub);
+      } else {
+        subView.close();
+        if (target.ask || target.secret || target.kind === "ask" || target.kind === "needs_you") {
+          chat.scrollToAsk(target.ask || undefined);
+        }
+      }
+      return;
+    }
+    if (target.link && (target.link.startsWith("backplane://") || target.link.startsWith("bpgpui://"))) {
+      await handleMessageLink(target.link);
+    }
+  }
+  const webNotifier = new WebNotifier({
+    getViewedThread: () => (selectedSwarmId || homeProjectId || settings.isOpen() ? "" : selectedThreadId),
+    onNavigate: (target) => { void navigateNotifyTarget(target); },
+    suppressed: isStreamerOn,
+  });
   const openSectionFolds = new Set<string>();
   let sectionsGen = 0;
   let sectionsRefreshTimer: number | null = null;
@@ -3349,6 +3389,7 @@ function mountApp(): void {
       outbox.clearInFlight();
       syncOutboxBubbles(selectedThreadId);
       if (state === "revoked") {
+        webNotifier.clearAll();
         try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
       }
       voice.cancel();
@@ -3366,6 +3407,11 @@ function mountApp(): void {
     }
     if (frame.t === "notify") {
       notifySound.onNotifyFrame({ sound: frame.sound });
+      webNotifier.onNotify(frame as Record<string, unknown>);
+      return;
+    }
+    if (frame.t === "notify.clear") {
+      if (typeof frame.key === "string") webNotifier.onClear(frame.key);
       return;
     }
     if (frame.t === "voice") {
@@ -3398,6 +3444,17 @@ function mountApp(): void {
     }
     if (p.k === "notify") {
       notifySound.onNotifyFrame({ sound: p.sound });
+      webNotifier.onNotify(p as unknown as Record<string, unknown>);
+      return;
+    }
+    if (p.k === "clear" || p.k === "notify.clear") {
+      const keys = Array.isArray((p as Record<string, unknown>).keys) ? ((p as Record<string, unknown>).keys as unknown[]) : [];
+      for (const k of keys) {
+        if (typeof k === "string") webNotifier.onClear(k);
+      }
+      if (typeof (p as Record<string, unknown>).key === "string") {
+        webNotifier.onClear((p as Record<string, unknown>).key as string);
+      }
       return;
     }
     if (p.k === "clone" || p.k === "clone.repos" || p.k === "clone.signin") {
@@ -3646,6 +3703,7 @@ function mountApp(): void {
     pageIdsKey = JSON.stringify(page);
     const masker = isStreamerOn() ? new Masker(mergeIds(hubIds, page)) : null;
     composer.setDraftRedactor(masker ? value => masker.maskDraft(value) : null);
+    if (masker) webNotifier.clearAll();
     streamerDom.setMasker(masker);
   };
   const refreshStreamerIds = async (): Promise<void> => {

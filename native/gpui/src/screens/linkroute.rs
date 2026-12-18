@@ -17,7 +17,7 @@ pub fn settings_page(href: &str) -> Option<String> {
 }
 
 /// `%XX` decoded (a link's path segments, as the hub's md/refs.rs `uri` writes them); a bad escape is kept as it is.
-fn unpct(s: &str) -> String {
+pub(super) fn unpct(s: &str) -> String {
     let b = s.as_bytes(); let mut out = Vec::with_capacity(b.len()); let mut i = 0;
     let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     while i < b.len() { if b[i] == b'%' && i + 3 <= b.len() { if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) { out.push(h * 16 + l); i += 3; continue } } out.push(b[i]); i += 1 }

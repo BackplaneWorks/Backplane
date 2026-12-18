@@ -534,6 +534,7 @@ dependencies = [
  "env_logger",
  "flate2",
  "futures-util",
+ "getrandom 0.3.4",
  "gpui",
  "image",
  "libc",

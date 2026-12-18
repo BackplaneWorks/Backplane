@@ -1495,6 +1495,10 @@ object DataClient {
     // ---- the hub's additions to data/1 (features actions, search, models, mentions, bots, notify)
     fun has(f: String) = f in features
     var openFromIntent by mutableStateOf<String?>(null)
+    var openSubFromIntent by mutableStateOf<Pair<String, String>?>(null)
+    var openRoomFromIntent by mutableStateOf<String?>(null)
+    var openSettingsSection by mutableStateOf<String?>(null)
+    var pushNavSeq by mutableStateOf(0)
     /** A tapped link the hub resolved (DataLinks.kt): the root screen opens it. A link that opens nothing leaves a short note; a project link scrolls the list to it. */
     var linkTarget by mutableStateOf<LinkTarget?>(null)
     /** `/project` alone in a composer: DataRoot opens the Add project screen. */
@@ -1814,15 +1818,47 @@ object DataClient {
         }
         if (!AppSettings.alertsOn() && !o.optBoolean("through")) return
         val tid = o.optString("thread"); val key = o.optString("key"); val ask = o.optString("ask")
+        // data/1 reserves "sub" for the numeric subscription id.
+        val sub = o.optString("subKey").ifEmpty { (o.opt("sub") as? String).orEmpty() }; val room = o.optString("room"); val url = o.optString("url")
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         channels()
         // a notice of the hub's own (kind import) has no thread: its tap opens the lists
-        val intent = android.content.Intent(app, DataActivity::class.java).apply { if (tid.isNotEmpty()) putExtra("thread", tid) }.putExtra("ask", ask).putExtra("link", o.optString("link")).putExtra("hub", o.optString("hub")).addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val intent = android.content.Intent(app, DataActivity::class.java).apply {
+            if (tid.isNotEmpty()) putExtra("thread", tid)
+            if (ask.isNotEmpty()) putExtra("ask", ask)
+            if (sub.isNotEmpty()) putExtra("sub", sub)
+            if (room.isNotEmpty()) putExtra("room", room)
+            if (url.isNotEmpty()) putExtra("url", url)
+            putExtra("link", o.optString("link"))
+            putExtra("hub", o.optString("hub"))
+        }.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = android.app.PendingIntent.getActivity(app, key.hashCode(), intent, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
         val channelId = if (soundOn) NotifySound.CHANNEL_ID else NotifySound.SILENT_CHANNEL_ID
         val n = android.app.Notification.Builder(app, channelId).setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(o.optString("title").ifEmpty { "Backplane" })
             .setContentText(Tr.t(o.optString("body"))).apply { if (tid.isNotEmpty()) setGroup(tid) }.setNumber(o.optInt("badge")).setContentIntent(open).setAutoCancel(true).build()
         nm.notify(alertTag, key.hashCode(), n)
+    }
+    /** Apply a parsed notification tap target: switch hub if needed and navigate to the exact feature (thread, sub-chat, approval, room, account, or settings). */
+    fun applyPushTarget(target: PushTarget) {
+        if (target.hub.isNotEmpty()) openHub(target.hub)
+        openFromIntent = null
+        openRoomFromIntent = null
+        openSubFromIntent = null
+        openSettingsSection = null
+        pendingAsk = ""
+        pushNavSeq += 1
+        when {
+            target.account.isNotEmpty() -> openAccount = target.account
+            target.settings == "accounts" -> openAccounts = true
+            target.settings.isNotEmpty() -> openSettingsSection = target.settings
+            target.room.isNotEmpty() -> openRoomFromIntent = target.room
+            target.thread.isNotEmpty() -> {
+                pendingAsk = target.ask
+                if (target.sub.isNotEmpty()) openSubFromIntent = target.thread to target.sub
+                else openFromIntent = target.thread
+            }
+            target.link.startsWith("backplane://") || target.link.startsWith("bpgpui://") -> openLink(target.link, "")
+        }
     }
     // what was dealt with leaves this phone, by its key
     private fun cleared(keys: List<String>) { val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager; keys.forEach { nm.cancel(alertTag, it.hashCode()) } }

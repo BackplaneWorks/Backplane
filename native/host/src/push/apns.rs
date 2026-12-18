@@ -23,8 +23,12 @@ impl Frame {
         let collapse = super::collapse_id(&s.key);
         let mut aps = json!({"alert":{"title":s.title,"body":s.body},"badge":badge,"thread-id":s.thread});
         if sound { aps["sound"] = json!(SOUND_FILE); }
-        Frame { push_type: "alert", priority: 10, collapse: collapse.clone(), payload: json!({"aps":aps,
-            "thread":s.thread,"ask":s.ask,"key":collapse,"kind":s.reason,"link":s.link,"hub":crate::push::hub_url()}) }
+        let url = crate::settings::alerts::deep_link(&s.thread, &s.ask, &s.sub, &s.room, &s.link);
+        let mut payload = json!({"aps":aps,
+            "thread":s.thread,"ask":s.ask,"key":collapse,"kind":s.reason,"link":s.link,"url":url,"hub":crate::push::hub_url()});
+        if !s.sub.is_empty() { payload["sub"] = json!(s.sub); }
+        if !s.room.is_empty() { payload["room"] = json!(s.room); }
+        Frame { push_type: "alert", priority: 10, collapse, payload }
     }
     /// A silent clear: the badge, and the notifications to take away. It shows nothing.
     pub fn clear(keys: &[String], badge: u64) -> Frame { Frame { push_type: "background", priority: 5, collapse: String::new(), payload: json!({"aps":{"content-available":1,"badge":badge},"clear":keys}) } }
