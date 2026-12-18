@@ -202,13 +202,13 @@ final class IslandScreens: XCTestCase {
             image.lifetime = .keepAlways
             add(image)
         }
-        for mode in ["running", "approval", "end", "minimal"] {
+        for mode in ["running", "approval", "stale", "end", "minimal"] {
             app.launchEnvironment = ["BP_ISLAND_SCENARIO": mode]
             app.launch()
             sleep(5)
             XCUIDevice.shared.press(.home)
             sleep(3)
-            for name in ["Allow", "Always Allow", "Keep"] where sb.buttons[name].exists { sb.buttons[name].tap() }
+            for name in ["Always Allow", "Keep"] where sb.buttons[name].exists { sb.buttons[name].tap() }
             sleep(2)
             if mode == "minimal" {
                 // Install a second simulator build with BASE_BUNDLE_ID=dev.backplane.second.
@@ -231,11 +231,16 @@ final class IslandScreens: XCTestCase {
             let start = sb.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.002))
             start.press(forDuration: 0.05, thenDragTo: sb.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.89)))
             sleep(2)
-            for name in ["Allow", "Always Allow"] where sb.buttons[name].exists {
+            for name in ["Always Allow"] where sb.buttons[name].exists {
                 sb.buttons[name].firstMatch.tap()
                 sleep(2)
             }
             shot(mode + "-cover")
+            if mode == "approval", sb.buttons["Allow"].exists {
+                sb.buttons["Allow"].firstMatch.tap()
+                sleep(3)
+                shot("action-cover")
+            }
             XCUIDevice.shared.press(.home)
             sleep(1)
             app.terminate()
