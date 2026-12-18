@@ -1541,7 +1541,9 @@ impl KicadPane {
             self.want_keys = false;
         }
         if t.release_keyboard && self.keys {
-            nc::focus(self.toplevel);
+            if t.focus_host {
+                nc::focus(self.toplevel);
+            }
             self.keys = false;
             nc::grab_escape(self.toplevel, false);
             nc::note_pane_keys(false);
@@ -1562,7 +1564,7 @@ impl KicadPane {
         if new != old { nc::move_frames(old, new); nc::destroy(old); }
         self.toplevel = t; self.container = Some(new); self.placed = None; self.unmapped_since = None; self.last_root = (i32::MIN, 0);
         self.popped_out = self.home != 0 && t != self.home;
-        self.host_sent = None; self.host_unsent = true; self.mac_raise = RaiseState::default(); self.mac_buried = false; self.mac_show_held = None; self.mac_win_frame = None;
+        self.host_sent = None; self.host_unsent = true; self.mac_raise = RaiseState::default(); self.mac_buried = false; self.mac_show_held = None; self.mac_win_frame = None; self.last_pane_px = None;
         // the editor in another window now (popped out, or back in): its keys are handed in when it is placed there
         // (bp9 Nov 15: set at open_window, the old window's next frame used the request before the move, and the editor
         // in the new window never got the keys)
@@ -2233,9 +2235,13 @@ impl KicadPane {
         let seen = self.marker.lock().unwrap().and_then(|id| window.hitbox_drawn_after(id));
         self.at_px = seen.as_ref().map(|(b, _)| *b);
         let scale = window.scale_factor();
-        let r = |b: &Bounds<Pixels>| nc::pane_rect_from_f32(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height), scale);
+        let win_dpi = nc::window_dpi(self.toplevel);
+        let r = |b: &Bounds<Pixels>| match win_dpi {
+            Some(dpi) => lc::win_dpi_rect(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height), dpi),
+            None => nc::pane_rect_from_f32(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height), scale),
+        };
         let at = seen.as_ref().filter(|_| !self.markup_open).and_then(|(b, _)| r(b));
-        if at.is_some() { self.last_pane_px = at; }
+        self.last_pane_px = at;
         let after = self.end_marker.lock().unwrap().and_then(|id| window.hitbox_drawn_after(id));
         let mut over: Vec<nc::R> = after.as_ref().map(|(_, o)| o.iter().filter(|b| f32::from(b.size.width) >= 12. && f32::from(b.size.height) >= 12.).filter_map(|b| r(b)).collect()).unwrap_or_default();
         // Centered modals (keysheet, improvements) draw a full-window dim backdrop plus a smaller card: cut out the card so the uncovered pane stays visible.
@@ -2354,7 +2360,7 @@ impl KicadPane {
         if self.want_keys && kicad_dialog_has_keys && show.is_some() && (show == prev_show || show == self.last_show) {
             self.want_keys = false;
         }
-        if decision.hand_in && lc::should_accept_kicad_focus(self.lifecycle.state(), self.markup_open, nc::is_input_off(), self.in_page) {
+        if decision.hand_in && lc::should_accept_kicad_focus(self.lifecycle.state(), self.markup_open, nc::is_input_off(c), self.in_page) {
             if let Some(w) = show {
                 if self.want_keys && nc::button_over(self.toplevel, c, w) == Some(false) { self.press_gave_keys = true; }
                 #[cfg(not(target_os = "macos"))]
@@ -2499,8 +2505,9 @@ impl KicadPane {
             self.mac_heat();
             if self.container.is_some() {
                 let show = if self.markup_open || lock_asked(&self.info) { None } else { self.want() };
-                if let Some(at) = self.last_pane_px {
-                    if self.mac_host(Some(at), true, show) { cx.notify(); }
+                let has_hb = self.at_px.is_some();
+                if let Some(at) = lc::mac_watch_live_rect(has_hb, self.last_pane_px) {
+                    if self.mac_host(Some(at), has_hb, show) { cx.notify(); }
                 }
             }
         }
@@ -2530,8 +2537,8 @@ impl KicadPane {
     /// click's menu stays open, a drag is not cut). No advance yield: an automatic attach, a re-show or typing in Backplane hand nothing in.
     #[cfg(target_os = "macos")]
     fn mac_press_target(&self, at_down: bool) -> Option<u64> {
-        if self.markup_open || nc::is_input_off() { return None }
         let (Some(c), Some((.., sent_visible))) = (self.container, self.host_sent) else { return None };
+        if self.markup_open || nc::is_input_off(c) { return None }
         let f = self.want()?;
         let dialog = self.seen_info()["dialogs"].as_array().is_some_and(|d| !d.is_empty());
         let hit = !at_down || nc::window_at_pointer() == f;
@@ -2591,6 +2598,7 @@ impl KicadPane {
         // this pane's later tick or Drop must not take its entry away
         if let Some((t, k)) = self.screen_key.take() { nc::note_pane_on_screen(t, k, false); }
         self.last_show = None;
+        self.last_pane_px = None;
         let Some(c) = self.container.take() else { return };
         let prev = self.last_place.filter(|(lc, _, _)| *lc == c).map(|(_, r, s)| (Some(r), s));
         nc::place(c, None, None, None, &mut self.last_root); self.log_place("leave", c, None, None, prev, false, false); self.last_place = None; nc::grab_escape(self.toplevel, false);

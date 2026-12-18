@@ -284,7 +284,7 @@ static YIELD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// KiCad's frame left the screen (the pane's hide): a hand-in waiting to fall back is void.
 pub fn cancel_yield() { YIELD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
 pub fn yield_to(w: u64) {
-    if is_input_off() { return }
+    if any_input_off() { return }
     let pid = match owner(w) { 0 => KICAD_PID.load(std::sync::atomic::Ordering::Relaxed), p => p };
     if pid <= 0 || pid == own_pid() { return }
     let mine = YIELD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -332,13 +332,24 @@ pub fn invisible_kicad_foreground(_frame: u64) -> Option<(u64, String)> { None }
 pub fn frame_visible(_container: u64, _frame: u64) -> bool { true }
 pub fn conn_fd() -> Option<i32> { None }
 pub fn pump() -> bool { false }
-static INPUT_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-pub fn is_input_off() -> bool { INPUT_OFF.load(std::sync::atomic::Ordering::SeqCst) }
-pub fn input_off(_container: u64, off: bool) {
-    INPUT_OFF.store(off, std::sync::atomic::Ordering::SeqCst);
+fn input_off_set() -> &'static std::sync::Mutex<std::collections::HashSet<u64>> {
+    static S: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u64>>> = std::sync::OnceLock::new();
+    S.get_or_init(Default::default)
+}
+pub fn is_input_off(container: u64) -> bool {
+    input_off_set().lock().map_or(false, |s| s.contains(&container))
+}
+fn any_input_off() -> bool {
+    input_off_set().lock().map_or(false, |s| !s.is_empty())
+}
+pub fn input_off(container: u64, off: bool) {
+    if let Ok(mut s) = input_off_set().lock() {
+        if off { s.insert(container); } else { s.remove(&container); }
+    }
     if off { cancel_yield(); }
 }
 pub fn dpi_generation() -> u64 { 0 }
+pub fn window_dpi(_hwnd: u64) -> Option<u32> { None }
 pub fn semicolon_held() -> Option<bool> { None }
 /// The KiCad that last got the keyboard from here (focus): its app's own active state is the truth. NSWorkspace's frontmost app is the
 /// menu bar's owner, which an accessory app never is, so it kept naming Backplane while KiCad had the keyboard (client run 7).
