@@ -22,6 +22,9 @@ fn rule(verb: &str, op: &str, paths: &[&Path]) -> String {
 /// Devices every program writes to (its terminal, /dev/null) without those being files of the person's.
 const DEVICES: &str = "(allow file-write*\n  (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/random\") (literal \"/dev/urandom\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\")\n  (regex #\"^/dev/ttys[0-9]+$\") (regex #\"^/dev/fd/[0-9]+$\") (regex #\"^/dev/ptmx$\"))\n";
 
+/// Strict: where people keep files beside their own home. Names can be walked (a project on a second disk is reached through them), contents not.
+const OTHER_PLACES: &str = "(deny file-read*\n  (subpath \"/Users\") (subpath \"/Volumes\"))\n(allow file-read-metadata (subpath \"/Users\") (subpath \"/Volumes\"))\n";
+
 pub fn profile(sp: &Spec) -> String {
     let mut out = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
     out.push_str(DEVICES);
@@ -32,6 +35,8 @@ pub fn profile(sp: &Spec) -> String {
         // the home is not there, but for what the agent is given; the folders on the way to those can be walked (their names, not their contents)
         out.push_str(&rule("deny", "file-read*", &[sp.home.as_path()]));
         if let Some(h) = quote(&sp.home) { out.push_str(&format!("(allow file-read-metadata (subpath {h}))\n")) }
+        // nor any other home or disk: another project is hidden wherever it is kept (another user's folder, a second disk), not only under this home
+        out.push_str(OTHER_PLACES);
         let ro: Vec<&Path> = sp.ro.iter().chain(sp.rw.iter()).chain(sp.tmp.iter()).map(|p| p.as_path()).collect();
         out.push_str(&rule("allow", "file-read*", &ro));
         out.push_str(&rule("deny", "file-read*", &deny));
@@ -62,6 +67,8 @@ mod tests {
         let p = profile(&spec(true, false));
         let hide = at(&p, "(deny file-read*\n  (subpath \"/Users/user\"))");
         assert!(hide < at(&p, "(allow file-read*\n  (subpath \"/Users/user/.cargo\")") && at(&p, "(allow file-read*") < at(&p, "(deny file-read*\n  (subpath \"/Users/user/.ssh\"))"));
+        assert!(hide < at(&p, "(subpath \"/Users\") (subpath \"/Volumes\"))") && at(&p, "(subpath \"/Volumes\"))\n(allow file-read-metadata") < at(&p, "(allow file-read*\n"), "other homes and disks are closed before what the agent is given is opened");
+        assert!(!profile(&spec(false, true)).contains("/Volumes"), "Workspace reads everything");
         assert!(at(&p, "(deny network*)") < at(&p, "(allow network-outbound (remote ip \"localhost:4000\"))"));
         assert!(!profile(&Spec { hub_port: None, ..spec(true, false) }).contains("remote ip"));
     }

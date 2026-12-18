@@ -201,6 +201,17 @@ pub struct Ctx<'a> {
 
 fn env_tmp() -> Vec<PathBuf> { let mut v = vec![]; if cfg!(windows) { push_real(&mut v, &std::env::temp_dir()) } else { for p in ["/tmp", "/var/tmp"] { push_real(&mut v, Path::new(p)) } if let Some(t) = std::env::var_os("TMPDIR").filter(|t| !t.is_empty()) { push_real(&mut v, Path::new(&t)) } if cfg!(target_os = "macos") { push_real(&mut v, &std::env::temp_dir()) } } v }
 
+/// macOS: the temporary folder the system keeps for this user alone (`getconf DARWIN_USER_TEMP_DIR`, what TMPDIR is at login): a folder under
+/// /var/folders that is this user's and closed to everyone else. None anywhere else, and none when the hub's TMPDIR was set to another place.
+#[cfg(target_os = "macos")]
+pub fn user_tmp() -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let t = real(&std::env::temp_dir())?; let m = std::fs::metadata(&t).ok()?;
+    let me = std::fs::metadata(crate::plat::dirs::home_or_empty()).map(|h| h.uid()).ok()?;
+    (t.starts_with("/private/var/folders") && m.is_dir() && m.uid() == me && m.mode() & 0o077 == 0).then_some(t)
+}
+#[cfg(not(target_os = "macos"))]
+pub fn user_tmp() -> Option<PathBuf> { None }
 /// Temporary folders an agent may be given: never one that is, or holds, the person's home or the hub's (a TMPDIR set to the home
 /// folder, or to a folder above it, would open everything the sandbox closes).
 pub fn safe_tmp(tmp: Vec<PathBuf>, home: &Path, hub_home: Option<&Path>) -> Vec<PathBuf> {
@@ -254,7 +265,9 @@ pub fn spec(policy: &Policy, cx: &Ctx) -> Spec {
     for k in STATE_ENV { if crate::settings::accounts_io::STORE_ENV.contains(k) || HUB_SET_ENV.contains(k) { continue } if let Some(v) = std::env::var_os(k) { if !cx.env.iter().any(|(e, _)| e == k) && Path::new(&v).is_absolute() { push_real(&mut s.rw, Path::new(&v)) } } }
     for p in &policy.rw { push_real(&mut s.rw, p) }
     // temporary files: this thread's own folder; the machine's shared ones only where no such folder was made (and bwrap mounts its own /tmp over them)
-    s.tmp = match cx.tmp.and_then(real) { Some(t) => vec![t], None => safe_tmp(env_tmp(), &s.home, hub_home_of(cx).as_deref()) };
+    // macOS: beside its own folder, this user's temporary folder (/var/folders/…/T, no one else's): mktemp(1) and every program that asks the
+    // system (NSTemporaryDirectory, confstr) go there whatever TMPDIR says, and Seatbelt cannot give them another. Never the shared /tmp.
+    s.tmp = match cx.tmp.and_then(real) { Some(t) => { let mut v = vec![t]; v.extend(safe_tmp(user_tmp().into_iter().collect(), &s.home, hub_home_of(cx).as_deref())); v } None => safe_tmp(env_tmp(), &s.home, hub_home_of(cx).as_deref()) };
     // a worktree's repository is opened on the project's word (its .git file): never a folder a person could not have added themselves
     { let own: Vec<PathBuf> = cx.project_root.into_iter().chain([cx.cwd]).flat_map(git_dirs).filter(|g| policy::check_path(&g.to_string_lossy(), &s.home).is_err()).collect(); s.rw.retain(|p| !own.contains(p) || p == &s.cwd); }
     // never the whole home, the disk or the hub's own home, whatever a variable or a project's folder says: the hub's log and vault are not an agent's to write
@@ -456,7 +469,7 @@ mod tests {
         assert!(t.file_name().unwrap().to_string_lossy().ends_with("-a____b"), "a thread's name cannot climb out: {t:?}"); assert_eq!(private_tmp(&hub, &name), Some(t.clone()), "the same folder each start");
         assert_ne!(private_tmp(&hub, &format!("t-{}-c", std::process::id())), Some(t.clone())); assert_eq!(private_tmp(&hub, ""), None);
         let s = spec(&Policy { profile: Profile::Workspace, ..Policy::off() }, &Ctx { cwd: &d, project_root: None, home: &d.join("home"), hub_home: &hub, env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, tmp: Some(&t), program: Path::new("/bin/sh") });
-        assert_eq!(s.tmp, vec![t.clone()], "and not the machine's shared one");
+        assert_eq!(s.tmp[0], t, "its own first"); assert_eq!(s.tmp[1..].to_vec(), user_tmp().into_iter().collect::<Vec<_>>(), "then only this user's own on a Mac"); assert!(!s.tmp.iter().any(|p| SHARED_TMP.iter().any(|x| real(Path::new(x)).is_some_and(|r| &r == p))), "and not the machine's shared one: {:?}", s.tmp);
         for p in [t, std::env::temp_dir().join(format!("backplane-agent-t-{}-c", std::process::id()))] { let _ = std::fs::remove_dir(p); }
     }
 }

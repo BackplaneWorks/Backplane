@@ -35,7 +35,7 @@ body='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 printf 'POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "$2" "$3" "${#body}" "$body" >&3
 len=0
 while IFS= read -r -t 10 l <&3; do l=${l%$'\r'}; [ -z "$l" ] && break; echo "$l"; case "$l" in [Cc]ontent-[Ll]ength:*) len=${l#*: };; esac; done
-if [ "$len" -gt 0 ]; then IFS= read -r -N "$len" -t 10 b <&3; else IFS= read -r -t 3 b <&3; fi
+if [ "$len" -gt 0 ]; then b=$(head -c "$len" <&3); else IFS= read -r -t 3 b <&3; fi   # (macOS has bash 3.2: no read -N)
 printf '%s\n' "$b"
 "#;
 
