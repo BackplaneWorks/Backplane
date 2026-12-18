@@ -241,6 +241,14 @@ fn make_private(d: &Path) -> std::io::Result<()> {
 }
 fn hub_home_of(cx: &Ctx) -> Option<PathBuf> { real(cx.hub_home) }
 
+/// The folders a thread's sheet lists as writable, each with what it is: the spec's, then its temporary folders where they are real folders of
+/// the machine (`own_tmp`: bwrap gives the agent an empty /tmp of its own instead, which is no folder of the person's to list). On a Mac the
+/// user's own temporary folder is one of them, and the sheet must say so: "nothing else" would be untrue.
+pub fn shown_writable(sp: &Spec, policy: &Policy, cx: &Ctx, own_tmp: bool) -> (Vec<PathBuf>, Vec<&'static str>) {
+    let mut rw = sp.rw.clone(); let mut kinds: Vec<&'static str> = rw.iter().map(|p| kind_of(p, policy, cx)).collect();
+    if !own_tmp { let user = user_tmp(); for t in &sp.tmp { if !rw.contains(t) { rw.push(t.clone()); kinds.push(if user.as_ref() == Some(t) { "Your temporary folder" } else { "Temporary files" }) } } }
+    (rw, kinds)
+}
 /// What a writable folder of a launch is, for the thread's sheet: a path alone (an account's store, a cache) does not say why the agent has it.
 pub fn kind_of(p: &Path, policy: &Policy, cx: &Ctx) -> &'static str {
     let is = |q: &Path| real(q).is_some_and(|r| r == p);
@@ -363,7 +371,7 @@ pub async fn for_thread(ag: &super::Agents, th: &str, cwd: &str, program: &Path,
     let tmp = if matches!(caps.mechanism(), Mechanism::BwrapLandlock | Mechanism::Bwrap) { None } else { let (h, t) = (ag.hub.cfg.home.clone(), th.to_string()); tokio::task::spawn_blocking(move || private_tmp(&h, &t)).await.ok().flatten() };
     let cx = Ctx { cwd: Path::new(cwd), project_root: (!root.is_empty()).then(|| Path::new(&root)), home: &home, hub_home: &ag.hub.cfg.home, env, path_dirs: super::proc::search_dirs(), hub_reads: &reads, hub_port: port, bridge: bridge.as_deref(), tmp: tmp.as_deref(), program };
     match launch(&policy, &caps, &cx) {
-        Ok(Some(l)) => { let rw = spec(&policy, &cx).rw; let kinds = rw.iter().map(|p| kind_of(p, &policy, &cx)).collect(); view::started(th, l.status.clone(), rw, kinds); ag.hub.bump_views(); Ok(Some(l)) }
+        Ok(Some(l)) => { let sp = spec(&policy, &cx); let (rw, kinds) = shown_writable(&sp, &policy, &cx, matches!(caps.mechanism(), Mechanism::BwrapLandlock | Mechanism::Bwrap)); view::started(th, l.status.clone(), rw, kinds); ag.hub.bump_views(); Ok(Some(l)) }
         Ok(None) => { view::started(th, status(&policy, &caps), vec![], vec![]); ag.hub.bump_views(); Ok(None) }
         Err(e) => { view::ended(th); Err(e) }
     }
@@ -469,6 +477,10 @@ mod tests {
         assert!(t.file_name().unwrap().to_string_lossy().ends_with("-a____b"), "a thread's name cannot climb out: {t:?}"); assert_eq!(private_tmp(&hub, &name), Some(t.clone()), "the same folder each start");
         assert_ne!(private_tmp(&hub, &format!("t-{}-c", std::process::id())), Some(t.clone())); assert_eq!(private_tmp(&hub, ""), None);
         let s = spec(&Policy { profile: Profile::Workspace, ..Policy::off() }, &Ctx { cwd: &d, project_root: None, home: &d.join("home"), hub_home: &hub, env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, tmp: Some(&t), program: Path::new("/bin/sh") });
+        { let p = Policy { profile: Profile::Workspace, ..Policy::off() }; let cx = Ctx { cwd: &d, project_root: None, home: &d.join("home"), hub_home: &hub, env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, tmp: Some(&t), program: Path::new("/bin/sh") };
+          let (rw, kinds) = shown_writable(&s, &p, &cx, false); let at = rw.iter().position(|x| x == &t).expect("the thread's temporary folder is listed"); assert_eq!(kinds[at], "Temporary files");
+          if let Some(u) = user_tmp() { assert_eq!(kinds[rw.iter().position(|x| x == &u).expect("a Mac lists the user's temporary folder")], "Your temporary folder") }
+          assert!(!shown_writable(&s, &p, &cx, true).0.contains(&t), "bwrap's own /tmp is no folder to list"); }
         assert_eq!(s.tmp[0], t, "its own first"); assert_eq!(s.tmp[1..].to_vec(), user_tmp().into_iter().collect::<Vec<_>>(), "then only this user's own on a Mac"); assert!(!s.tmp.iter().any(|p| SHARED_TMP.iter().any(|x| real(Path::new(x)).is_some_and(|r| &r == p))), "and not the machine's shared one: {:?}", s.tmp);
         for p in [t, std::env::temp_dir().join(format!("backplane-agent-t-{}-c", std::process::id()))] { let _ = std::fs::remove_dir(p); }
     }
