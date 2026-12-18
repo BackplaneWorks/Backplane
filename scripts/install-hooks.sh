@@ -1,5 +1,5 @@
 #!/bin/sh
-# Puts the repo's hooks in place in <common .git>/hooks/ (they serve every worktree) and sets this repo's committer: user.name i2cjak, user.email build@amemb.com (the repo's own config; the global one is never touched).
+# Puts the repo's hooks in place in <common .git>/hooks/ (they serve every worktree) and sets the author and committer in this repo's config only.
 #   reference-transaction (main.hook): every move of main starts the main builder if it is not running; retired branches are refused; new main commits must pass check-author.sh.
 #   pre-commit, pre-push: the same rule at commit and push time (scripts/check-author.sh).
 # Refuses to replace a hook it did not write. Run it on every machine and Boat setup that clones this repo.
@@ -15,5 +15,7 @@ for p in reference-transaction:main.hook pre-commit:pre-commit.hook pre-push:pre
   if [ -e "$h" ] && ! grep -q 'scripts/install-hooks.sh' "$h"; then echo "another ${p%%:*} hook is there: $h" >&2; exit 1; fi
   cp "$src" "$h"; chmod 755 "$h"; echo "installed $h"
 done
-git config --local user.name i2cjak; git config --local user.email build@amemb.com
-echo "repo config: user.name i2cjak, user.email build@amemb.com"
+email=231940135+i2cjak@users.noreply.github.com
+git config --local user.name i2cjak
+git config --local user.email "$email"
+echo "repo config: user.name i2cjak, user.email $email"

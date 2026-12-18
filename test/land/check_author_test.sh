@@ -7,13 +7,14 @@ T=$(mktemp -d "$BP_TMP/check-author-test.XXXXXX"); trap 'rm -rf "$T"' EXIT
 fails=0; checks=0
 ok() { checks=$((checks + 1)); if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; fails=$((fails + 1)); fi; }
 export GIT_AUTHOR_NAME=test GIT_COMMITTER_NAME=test
-export GIT_AUTHOR_EMAIL=build@amemb.com GIT_COMMITTER_EMAIL=build@amemb.com
+email=231940135+i2cjak@users.noreply.github.com
+export GIT_AUTHOR_EMAIL=$email GIT_COMMITTER_EMAIL=$email
 git init -q -b main "$T/r"; cd "$T/r"
 mk() { GIT_AUTHOR_EMAIL=$1 GIT_COMMITTER_EMAIL=$2 git -c core.hooksPath=/dev/null commit -q --allow-empty -m "$1/$2"; }
 chk() { sh "$ROOT/scripts/check-author.sh" "$@" >"$T/check-output" 2>&1; }
 mk unknown@invalid.example unknown@invalid.example; base=$(git rev-parse HEAD)
 # Every allowed combination, with a rejected ancestor outside the checked range.
-people=(build@amemb.com 231940135+i2cjak@users.noreply.github.com 206324213+jlcjak@users.noreply.github.com kpatsatzakis1@gmail.com)
+people=("$email" 206324213+jlcjak@users.noreply.github.com kpatsatzakis1@gmail.com)
 for a in "${people[@]}"; do
   for c in "${people[@]}" noreply@github.com; do
     mk "$a" "$c"
@@ -23,18 +24,20 @@ for a in "${people[@]}"; do
 done
 good=$(git rev-parse HEAD)
 if ! chk HEAD; then rc=0; else rc=1; fi; ok "$rc" "full history still rejects the unknown ancestor"
-for a in noreply@github.com unknown@invalid.example; do
-  mk "$a" build@amemb.com
+rejected_emails=(unknown@invalid.example build@amemb.com i2cjak@users.noreply.github.com)
+for a in noreply@github.com "${rejected_emails[@]}"; do
+  mk "$a" "$email"
   if ! chk "$good..HEAD" && ! GIT_AUTHOR_EMAIL=$a chk --ident; then rc=0; else rc=1; fi
   ok "$rc" "range and --ident reject author $a"; git reset -q --hard "$good"
 done
-mk build@amemb.com unknown@invalid.example
-if ! chk "$good..HEAD" && ! GIT_COMMITTER_EMAIL=unknown@invalid.example chk --ident; then rc=0; else rc=1; fi
-ok "$rc" "range and --ident reject an unknown committer"
+for c in "${rejected_emails[@]}"; do
+  mk "$email" "$c"
+  if ! chk "$good..HEAD" && ! GIT_COMMITTER_EMAIL=$c chk --ident; then rc=0; else rc=1; fi
+  ok "$rc" "range and --ident reject committer $c"; git reset -q --hard "$good"
+done
 if ! grep -q 'reset-author\|re-author' "$T/check-output"; then rc=0; else rc=1; fi; ok "$rc" "hint preserves accepted identities"
 if chk "$good..$good" && chk "$good" --not "$good"; then rc=0; else rc=1; fi; ok "$rc" "an empty range (no new commits) passes"
 if ! chk nonexistent-ref; then rc=0; else rc=1; fi; ok "$rc" "an invalid revision fails closed"
-git reset -q --hard "$good"
 # Install from a lane, while the main checkout's old checker rejects everything.
 mkdir scripts
 printf '#!/bin/sh\nexit 1\n' > scripts/check-author.sh; chmod +x scripts/check-author.sh
@@ -47,6 +50,10 @@ mkdir -p scripts; cp "$ROOT/scripts/"{check-author.sh,install-hooks.sh,pre-commi
 sh scripts/install-hooks.sh >"$T/install-output"
 hooks=$(git rev-parse --git-common-dir)/hooks
 cmp scripts/check-author.sh "$hooks/check-author.sh"; ok $? "hook installer bundles the checker in the common git directory"
+unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+git commit -qm "installed defaults" --allow-empty
+if [ "$(git log -1 --format='%an <%ae> / %cn <%ce>')" = "i2cjak <$email> / i2cjak <$email>" ]; then rc=0; else rc=1; fi
+ok "$rc" "hook installer sets both identities for commits without overrides"
 git add scripts
 for a in "${people[@]}"; do
   if GIT_AUTHOR_EMAIL=$a GIT_COMMITTER_EMAIL=$a git commit -qm "accepted $a" --allow-empty; then rc=0; else rc=1; fi
@@ -64,15 +71,15 @@ ok "$rc" "installed pre-push accepts a new tag on a commit already on the remote
 # Real ref transactions exercise new-not-old, followed by local main's fast-forward.
 if git update-ref refs/remotes/origin/main "$tip" "$old" && git -C "$T/r" merge -q --ff-only origin/main; then rc=0; else rc=1; fi
 ok "$rc" "origin/main and local main advance with accepted commits and a rejected old ancestor"
-# Rebase a lane over a main commit whose GitHub committer used to be rejected.
+# Published commits with the old author and GitHub committer remain valid history.
 git -C "$T/r" checkout -q -b mover
-(cd "$T/r" && mk build@amemb.com 231940135+i2cjak@users.noreply.github.com)
+(cd "$T/r" && mk build@amemb.com "$email")
 upstream=$(git -C "$T/r" rev-parse HEAD)
 git update-ref refs/remotes/origin/main "$upstream" "$tip"
 git commit -qm 'lane own commit' --allow-empty
 if git rebase -q origin/main && sh scripts/check-author.sh origin/main..HEAD; then rc=0; else rc=1; fi
 ok "$rc" "lane rebases over GitHub-committed main and checks only origin/main..HEAD"
-mk build@amemb.com unknown@invalid.example; rejected=$(git rev-parse HEAD)
+mk "$email" unknown@invalid.example; rejected=$(git rev-parse HEAD)
 if ! printf 'refs/heads/lane %s refs/heads/lane %s\n' "$rejected" "$old" | "$hooks/pre-push" >"$T/rejected" 2>&1; then rc=0; else rc=1; fi
 ok "$rc" "installed pre-push rejects a new unknown identity"
 if ! sh scripts/check-author.sh origin/main..HEAD >"$T/rejected" 2>&1; then rc=0; else rc=1; fi
@@ -88,15 +95,15 @@ if sh scripts/check-author.sh "$outside" && sh scripts/check-author.sh "$outside
 ok "$rc" "the checker skips every commit reachable from origin/main"
 if CHECK_AUTHOR_UPSTREAM=none sh scripts/check-author.sh "$outside" --not "$upstream" >"$T/rejected" 2>&1; then rc=1; else rc=0; fi
 ok "$rc" "with no upstream exclusion the same commit is still refused (the approved list is unchanged)"
-mk build@amemb.com unknown@invalid.example; lanebad=$(git rev-parse HEAD)
+mk "$email" unknown@invalid.example; lanebad=$(git rev-parse HEAD)
 if ! sh scripts/check-author.sh origin/main..HEAD >"$T/rejected" 2>&1 && ! printf 'refs/heads/lane %s refs/heads/lane %s\n' "$lanebad" "$old" | "$hooks/pre-push" >"$T/rejected" 2>&1; then rc=0; else rc=1; fi
 ok "$rc" "a new unknown identity on top of origin/main is still rejected at land and push"
-mk build@amemb.com build@amemb.com; laneok=$(git rev-parse HEAD); git reset -q --hard "$outside"; mk build@amemb.com build@amemb.com; laneok=$(git rev-parse HEAD)
+git reset -q --hard "$outside"; mk "$email" "$email"
 if sh scripts/check-author.sh origin/main..HEAD; then rc=0; else rc=1; fi
 ok "$rc" "a lane's own accepted commit on top of the outside author's passes"
 upstream=$outside; git checkout -q lane; git reset -q --hard "$upstream"
 # Local main may still only follow origin/main, even for accepted identities.
-mk build@amemb.com build@amemb.com
+mk "$email" "$email"
 if ! git update-ref refs/heads/main HEAD "$outside" >"$T/rejected" 2>&1 && grep -q 'not on origin/main' "$T/rejected"; then rc=0; else rc=1; fi
 ok "$rc" "local main cannot advance past origin/main"
 [ "$fails" = 0 ] && echo "check_author_test: $checks passed" || { echo "check_author_test: $fails/$checks failed"; exit 1; }
