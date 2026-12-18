@@ -34,6 +34,7 @@ internal class StreamerMask(
         Regex("""(?i)\b(?:[a-f0-9]{32}|[a-f0-9]{48}|[a-f0-9]{64})\b""") to "•••",
         Regex("""(?i)\b[a-f0-9]{4,8}(?= · enter it)""") to "•••",
         Regex("""(?:\+?\d[\s()-]*){9,}\d""") to "•••",
+        Regex("""\+\d(?:[ ()-]*\d){4,}(?=…|\.{3}|$)""") to "•••",
         Regex("""(?i)\b[\w-]+\.(?:local|lan|internal)\b""") to "machine"
         )
     }

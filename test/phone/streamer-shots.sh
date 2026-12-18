@@ -85,6 +85,14 @@ for view in home settings accounts machines thread; do
     change on
     sleep 3
     shot "$view-on"
+    # Optional coordinates of the first message’s Copy button on the test AVD.
+    if [[ $platform == android && $view == thread && -n ${COPY_TAP:-} ]]; then
+        read -r x y <<< "$COPY_TAP"
+        adb shell input tap "$x" "$y"
+        sleep 0.5
+        shot clipboard
+        sleep 4
+    fi
     change off
     sleep 1
 done

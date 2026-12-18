@@ -452,6 +452,7 @@ struct StreamerMask {
         (#"(?i)\b(?:[a-f0-9]{32}|[a-f0-9]{48}|[a-f0-9]{64})\b"#, "•••"),
         (#"(?i)\b[a-f0-9]{4,8}(?= · enter it)"#, "•••"),
         (#"(?:\+?\d[\s()-]*){9,}\d"#, "•••"),
+        (#"\+\d(?:[ ()-]*\d){4,}(?=…|\.{3}|$)"#, "•••"),
         (#"(?i)\b[\w-]+\.(?:local|lan|internal)\b"#, "machine")
     ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
     private let names: [(NSRegularExpression, String)]

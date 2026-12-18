@@ -426,7 +426,7 @@ internal fun pageLocal(ctx: android.content.Context, action: String, value: Stri
     if (!PageRow.local(action)) return false
     when (action) {
         "copy", "copy-text" -> {
-            (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Backplane", value))
+            copyToClipboard(ctx, value)
             DataClient.say(Msg.android_copied)
         }
         "share-text" -> runCatching {

@@ -6,6 +6,11 @@ import org.json.JSONArray
 import java.io.File
 
 class StreamerTest {
+    @Test fun truncatedSearchPhone() {
+        assertEquals("Call •••…", StreamerMask().shown("Call +1 415 55…"))
+        assertEquals("Call •••...", StreamerMask().shown("Call +1 415 55..."))
+    }
+
     @Test fun offlineChoiceSurvivesStaleUpdates() {
         val on = StreamerChoice().choose(true)
         assertEquals(on, on.receive(false))
