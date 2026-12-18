@@ -59,6 +59,93 @@ mod tests {
         })
     }
 
+    fn test_app(w: &mut Window, cx: &mut Context<Backplane>, token_file: std::path::PathBuf) -> Backplane {
+        let config = hub::Config {
+            hub: String::new(),
+            token_file,
+            unpaired: true,
+            paired: false,
+            pending: false,
+            launched: false,
+            swatches: false,
+            gallery: false,
+            fonts: false,
+            pair_link: None,
+            theme: None,
+            exit_after: None,
+            script: None,
+            solid_demo: None,
+        };
+        Backplane::new(w, cx, config, Instant::now())
+    }
+
+    fn ask_dock(cx: &mut App, token_file: std::path::PathBuf, width: f32, height: f32, scrolls: bool) {
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(width), px(height)));
+        cx.open_window(WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default()
+        }, move |w, cx| cx.new(|cx| {
+            let mut a = test_app(w, cx, token_file);
+            a.pair = None;
+            a.usable = true;
+            a.theme_override = Some(true);
+            a.sidebar_open = false;
+            a.selected = "t".into();
+            a.timeline.reset(1);
+            a.data = json!({"thread":{"id":"t","title":"Commit attribution",
+                "entries":[{"id":"m","kind":"user","text":"Check the author settings for this repository."}],
+                "asks":[{
+                    "id":"q","kind":"input","head":"The agent asks · Commit Attribution Fix",
+                    "detail":"The repository uses different addresses for authors and committers. Changing the repository settings will affect new commits. Updating existing commits would also change their identifiers and require everyone working on this branch to resynchronize. Which commits should be updated?",
+                    "inlineInput":true, "pre":"q|", "placeholder":"Or type an answer", "go":"Answer",
+                    "skip":{"label":"Dismiss","value":"q|"},
+                    "buttons":[
+                        {"label":"Update future commits","description":"Keep the current history and change the settings for future work. This preserves existing commit identifiers, links in issue discussions, and any branches that other contributors have checked out.","value":"q|1","primary":true},
+                        {"label":"Update all commits","description":"Rewrite older commits and update the branch. This changes commit identifiers throughout the history and requires everyone with a local checkout to resynchronize before pushing. Links to the old commits may stop working.","value":"q|2"},
+                        {"label":"Update recent commits","description":"Select a cutoff date.","value":"q|3"}
+                    ]
+                }]
+            }});
+            asks::sync(&mut a, cx);
+            a
+        })).unwrap();
+
+        let audit: Value = serde_json::from_str(&gpui::audit::take()).unwrap();
+        let rect = |id: &str| {
+            let row = audit["recs"].as_array().unwrap().iter().find(|r| r["id"] == id)
+                .unwrap_or_else(|| panic!("missing {id} at {width}"));
+            let [x, y, w, h]: [f32; 4] = serde_json::from_value(row["b"].clone()).unwrap();
+            Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+        };
+        let card = rect("ask-0-card");
+        let hide = rect("ask-0-toggle");
+        let skip = rect("ask-0-skip");
+        let stack = rect("asks");
+        let composer = rect("composer-box");
+        assert_eq!(rect("send").bottom(), px(height - 12.), "trailing space at {width}");
+        assert!(rect("timeline").size.height > px(0.));
+        assert_eq!(stack.bottom() + px(8.), composer.top());
+        assert_eq!(card.left(), composer.left());
+        assert_eq!(card.right(), composer.right());
+        assert!(hide.top() >= card.top() + px(12.) && hide.right() <= card.right() - px(12.));
+        assert!(skip.right() < hide.left());
+        assert_eq!(skip.center().y, hide.center().y);
+        let first = rect("ask-0-b0");
+        let second = rect("ask-0-b1");
+        let third = rect("ask-0-b2");
+        assert!(first.size.height > third.size.height && second.size.height > third.size.height);
+        assert!(first.bottom() < second.top() && second.bottom() < third.top());
+        for button in [first, second, third, rect("ask-0-go")] {
+            assert!(button.left() >= card.left() + px(12.) && button.right() <= card.right() - px(12.));
+        }
+        assert!(third.bottom() < rect("ask-0-go").top());
+        assert!(rect("ask-0-go").bottom() <= card.bottom() - px(12.));
+        if scrolls {
+            assert!(stack.size.height > px(0.) && stack.bottom() < card.bottom());
+        } else {
+            assert_eq!(stack, card, "answer clipped or excess space at {width}");
+        }
+    }
+
     struct Panes {
         app: Entity<Backplane>,
         width: f32,
@@ -125,23 +212,7 @@ mod tests {
                     },
                     move |w, cx| {
                         let app = cx.new(|cx| {
-                            let config = hub::Config {
-                                hub: String::new(),
-                                token_file,
-                                unpaired: true,
-                                paired: false,
-                                pending: false,
-                                launched: false,
-                                swatches: false,
-                                gallery: false,
-                                fonts: false,
-                                pair_link: None,
-                                theme: None,
-                                exit_after: None,
-                                script: None,
-                                solid_demo: None,
-                            };
-                            let mut a = Backplane::new(w, cx, config, Instant::now());
+                            let mut a = test_app(w, cx, token_file);
                             a.data = fixture();
                             a.input.update(cx, |input, cx| {
                                 input.set(format!("Draft @agent {}", "xy".repeat(37)), cx)
@@ -240,6 +311,10 @@ mod tests {
                 }
             }
             assert!(failures.is_empty(), "{}", failures.join("\n"));
+            gpui::audit::enable();
+            ask_dock(cx, token_file.clone(), 1550., 1140., false);
+            ask_dock(cx, token_file.clone(), 850., 800., false);
+            ask_dock(cx, token_file, 520., 510., true);
             // The X11 event loop starts after this callback returns.
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
         });

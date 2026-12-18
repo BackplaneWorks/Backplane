@@ -1544,7 +1544,11 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             key(DataClient.usingKey, bot.id) { BotTasksPanel(bot.id, thread?.state) }
         }
         PushBar(id, all)
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("thread.list"), state = state, contentPadding = PaddingValues(vertical = 8.dp)) {
+        // Keep a pending question near the composer when the conversation is shorter than the pane.
+        val openQuestion = list.lastOrNull()?.ask?.let { it.open && it.kind == "input" } == true
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("thread.list"), state = state,
+            contentPadding = PaddingValues(vertical = 8.dp),
+            verticalArrangement = if (openQuestion) Arrangement.Bottom else Arrangement.Top) {
             if (DataClient.older[id] != null) item("older") { Box(Modifier.fillMaxWidth().clickable { DataClient.loadOlder(id) }.padding(10.dp), contentAlignment = Alignment.Center) { DMono(Msg.android_load_earlier, dfaint) } }
             items(rows, key = { it.id }) { r ->
                 Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
@@ -2439,7 +2443,7 @@ private fun AskCard(tid: String, e: DEntry) {
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, border), dShapeCard).padding(12.dp).testTag("ask.card")) {
         val heading = if (a != null && a.head.isNotEmpty()) Tr.t(a.head) else if (a?.open == true) Msg.android_ask_open else Msg.android_ask_done
-        DMono(heading, dfaint, 11)
+        DMono(heading, dfaint, 11, lines = Int.MAX_VALUE)
         Text(a?.question ?: e.text, color = dcs.onSurface, fontSize = 13.sp, fontFamily = BpMono, modifier = Modifier.padding(vertical = 6.dp))
         if (a != null && a.open) {
             val hasOptions = a.options.isNotEmpty()
@@ -2451,7 +2455,7 @@ private fun AskCard(tid: String, e: DEntry) {
                         val isOn = selected.contains(o.id)
                         val lbl = if (isMulti) "${if (isOn) "✓" else "○"} ${Tr.t(o.label)}" else Tr.t(o.label)
                         val fullLbl = if (o.description.isNotEmpty()) "$lbl — ${o.description}" else lbl
-                        DBtn(fullLbl, if (isMulti) isOn else (o.id == "accept" || o.id == "implement"), true, Modifier.fillMaxWidth().testTag("ask.opt.${o.id}"), danger = !isMulti && (o.id == "deny" || o.id == "decline")) {
+                        DBtn(fullLbl, if (isMulti) isOn else (o.id == "accept" || o.id == "implement"), true, Modifier.fillMaxWidth().testTag("ask.opt.${o.id}"), lines = Int.MAX_VALUE, danger = !isMulti && (o.id == "deny" || o.id == "decline")) {
                             if (isMulti) {
                                 selected = if (isOn) selected - o.id else selected + o.id
                             } else {

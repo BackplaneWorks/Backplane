@@ -146,7 +146,7 @@ fn copy_text_of(ask: &Ask) -> String {
     parsed.iter().map(super::md::block_text).collect::<Vec<_>>().join("\n\n")
 }
 
-fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entity<Composer>>, ask: &Ask, i: usize, expanded: bool, revising: bool) -> AnyElement {
+fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entity<Composer>>, ask: &Ask, i: usize, expanded: bool, revising: bool, toggle: Stateful<Div>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let aid = ask.id.clone();
     let aid_exp = aid.clone();
@@ -177,7 +177,7 @@ fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<
             if !this.screens.plan_expanded.remove(&aid_exp) { this.screens.plan_expanded.insert(aid_exp.clone()); }
             cx.notify();
         })));
-    let head = div().flex().flex_wrap().items_center().justify_between().gap_2().child(left).child(hdr_btns);
+    let head = div().flex().flex_wrap().items_center().justify_between().gap_2().child(left).child(hdr_btns.child(toggle));
 
     let body_el = if !ask.blocks.is_empty() {
         let parsed = super::md::parse(&ask.blocks);
@@ -247,7 +247,7 @@ fn plan_card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<
         }
     }
 
-    div().w_full().flex().bg(c("panel")).border_1().border_color(c("input"))
+    card_frame(i).bg(c("panel")).border_color(c("input"))
         .child(div().w(px(3.)).flex_shrink_0().bg(c("input")))
         .child(content)
         .into_any_element()
@@ -262,8 +262,14 @@ pub fn escape_revise(app: &mut Backplane, cx: &mut Context<Backplane>) -> bool {
     true
 }
 
-fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entity<Composer>>, ask: &Ask, i: usize, expanded: bool, revising: bool) -> AnyElement {
-    if ask.kind == "plan" { return plan_card(cx, reg, light, input, ask, i, expanded, revising) }
+fn card_frame(i: usize) -> Stateful<Div> {
+    div().id(SharedString::from(format!("ask-{i}-card"))).w_full().flex_none().flex().border_1()
+}
+
+fn card_header() -> Div { div().flex().items_center().gap_2() }
+
+fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entity<Composer>>, ask: &Ask, i: usize, expanded: bool, revising: bool, toggle: Stateful<Div>) -> AnyElement {
+    if ask.kind == "plan" { return plan_card(cx, reg, light, input, ask, i, expanded, revising, toggle) }
     let c = |n: &str| theme::color(light, n);
     let rail = if ask.needs { "accent" } else if ask.kind == "input" { "input" } else { "bad" };
     let mut col = div().flex_1().min_w_0().flex().flex_col().gap_2().p_3();
@@ -271,13 +277,13 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     let (head_text, detail_text) = Registry::scoped(reg, ASK_ROW + i, &format!("{ASK_ID}{}", ask.id), || {
         (line_text(reg, light, trs(&ask.head), ""), (ask.blocks.is_empty() && !ask.detail.is_empty()).then(|| line_text(reg, light, ask.detail.clone(), "")))
     });
-    let mut head = div().flex().items_center().child(div().flex_1().min_w_0().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).text_color(if ask.needs { c("accent") } else { c("text") }).child(head_text));
+    let mut head = card_header().child(div().flex_1().min_w_0().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(13.)).text_color(if ask.needs { c("accent") } else { c("text") }).child(head_text));
     if let Some(skip) = &ask.skip {
         let v = skip.value.clone();
-        head = head.child(div().id(SharedString::from(format!("ask-{i}-skip"))).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text"))).child(trs(&skip.label))
+        head = head.child(crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-skip"))).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text"))).child(trs(&skip.label))
             .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(answer(&v)); cx.notify(); })));
     }
-    col = col.child(head);
+    col = col.child(head.child(toggle));
     if !ask.blocks.is_empty() {
         col = col.child(div().id(SharedString::from(format!("ask-{i}-body"))).max_h(px(220.)).overflow_y_scroll().flex().flex_col().gap_1().children(Registry::scoped(reg, ASK_ROW + i, &format!("{ASK_ID}{}-b", ask.id), || ask.blocks.iter().map(|b| crate::ui::block_in(b, light, 0, Some(reg))).collect::<Vec<_>>())));
     } else if let Some(detail) = detail_text {
@@ -470,7 +476,7 @@ fn card(cx: &mut Context<Backplane>, reg: &Reg, light: bool, input: Option<Entit
     if let Some(menu) = longer_menu_el {
         col = col.child(menu);
     }
-    div().w_full().flex().bg(c("panel")).border_1().border_color(c("line"))
+    card_frame(i).bg(c("panel")).border_color(c("line"))
         .child(div().w(px(3.)).flex_shrink_0().bg(c(rail)))
         .child(col)
         .into_any_element()
@@ -587,6 +593,10 @@ fn inline_asks(asks: &Value, thread: &str, hidden: &HashSet<(String, String)>) -
     parse(asks).into_iter().filter(|a| !a.has_proposal || hidden.contains(&(thread.to_owned(), a.id.clone()))).collect()
 }
 
+fn ask_stack() -> Stateful<Div> {
+    div().id("asks").max_h(px(620.)).overflow_y_scroll().flex().flex_col().gap_2()
+}
+
 /// The asks card stack above the composer, scrolling when tall; none when the thread has no open ask.
 /// Their text is on the timeline's surface (`timeline_down`): drag, double and triple click, Shift+click, right-click Copy; the buttons work as before.
 pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::collections::HashMap<String, Entity<Composer>>, asks: &Value, hidden: &HashSet<(String,String)>, expanded: &HashSet<String>, revising: Option<&str>) -> Option<AnyElement> {
@@ -644,7 +654,7 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
         let collapsed = hidden.contains(&key);
         let label = if collapsed { crate::i18n::trs("Show") } else { crate::i18n::trs("Hide") };
         // This is a local disclosure only. Neither choice answers or grants permission.
-        let toggle = crate::ui::compact_action().id(("ask-toggle", i)).px_2().py_1().cursor_pointer()
+        let toggle = crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-toggle"))).px_2().py_1().cursor_pointer()
             .text_color(theme::color(light, "dim")).hover(|s| s.bg(theme::color(light,"raise")))
             .tooltip(crate::keys::tip(&label, "", light))
             .child(if collapsed { label } else { "×".to_string() })
@@ -656,10 +666,13 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
                 }
                 cx.notify();
             }));
-        let body = if collapsed {
-            div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(if a.has_proposal {crate::i18n::trs("Suggested settings")} else {a.head.clone()}).into_any_element()
-        } else { card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str())) };
-        cards.push(div().w_full().flex_none().flex().items_start().child(div().min_w_0().flex_1().child(body)).child(toggle).into_any_element());
+        cards.push(if collapsed {
+            let title = if a.has_proposal { crate::i18n::trs("Suggested settings") } else { a.head.clone() };
+            div().w_full().flex_none().flex().items_center()
+                .child(div().min_w_0().flex_1().truncate().child(title)).child(toggle).into_any_element()
+        } else {
+            card(cx, reg, light, inputs.get(&a.id).cloned(), a, i, expanded.contains(&a.id), revising == Some(a.id.as_str()), toggle)
+        });
     }
     if let Some(msg) = notice.filter(|_| !show_stale) {
         let c = |n: &str| theme::color(light, n);
@@ -713,7 +726,7 @@ pub fn view(cx: &mut Context<Backplane>, reg: &Reg, light: bool, inputs: &std::c
             );
         cards.push(banner.into_any_element());
     }
-    Some(div().id("asks").max_h(px(620.)).overflow_y_scroll().flex().flex_col().gap_2().children(cards)
+    Some(ask_stack().children(cards)
         .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx))).on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.timeline_down(e, w, cx)))
         .on_mouse_move(cx.listener(|this, e, _, cx| this.timeline_move(e, cx))).into_any_element())
 }
@@ -724,32 +737,80 @@ mod tests {
     use core::prelude::v1::test; // gpui::* also exports a `test` macro
     fn std_ask() -> Value { serde_json::from_str(r#"[{"id":"a1","kind":"permission","head":"Run Bash?","detail":"ls -la","blocks":[],
         "buttons":[{"label":"Allow","value":"a1|accept","primary":true},{"label":"Session","value":"a1|session","primary":false},{"label":"Deny","value":"a1|decline","primary":false}]}]"#).unwrap() }
-    #[test]
-    fn long_options_wrap_inside_the_card() {
-        fn node(tag: &str, mut el: impl Styled, children: Vec<TestLayoutNode>) -> TestLayoutNode {
-            let mut style = Style::default();
-            style.refine(el.style());
-            TestLayoutNode::Container { tag: Some(tag.into()), style, children }
-        }
+    fn node(tag: &str, mut el: impl Styled, children: Vec<TestLayoutNode>) -> TestLayoutNode {
+        let mut style = Style::default();
+        style.refine(el.style());
+        TestLayoutNode::Container { tag: Some(tag.into()), style, children }
+    }
 
-        // Like GPUI TextLayout, only wrap when given a definite width. Intrinsic
-        // measurements see the entire string, even when it contains spaces.
-        fn text(tag: &str, value: &str) -> TestLayoutNode {
-            let natural = value.chars().count() as f32 * 7.;
-            TestLayoutNode::Leaf {
-                tag: Some(tag.into()),
-                style: Style::default(),
-                measure: Box::new(move |known, available| {
-                    let width = known.width.or(match available.width {
-                        AvailableSpace::Definite(w) => Some(w),
-                        _ => None,
-                    }).unwrap_or(px(natural));
-                    let used = f32::from(width).clamp(1., natural);
-                    size(px(used), px(18. * (natural / used).ceil()))
-                }),
+    // Like GPUI TextLayout, only wrap when given a definite width. Intrinsic
+    // measurements see the entire string, even when it contains spaces.
+    fn text(tag: &str, value: &str) -> TestLayoutNode {
+        let natural = value.chars().count() as f32 * 7.;
+        TestLayoutNode::Leaf {
+            tag: Some(tag.into()),
+            style: Style::default(),
+            measure: Box::new(move |known, available| {
+                let width = known.width.or(match available.width {
+                    AvailableSpace::Definite(w) => Some(w),
+                    _ => None,
+                }).unwrap_or(px(natural));
+                let used = f32::from(width).clamp(1., natural);
+                size(px(used), px(18. * (natural / used).ceil()))
+            }),
+        }
+    }
+
+    #[test]
+    fn open_question_keeps_the_toolbar_at_the_bottom() {
+        for (width, height) in [(1434., 1104.), (734., 800.), (404., 510.)] {
+            let header = node("head", card_header(), vec![
+                node("title", div().flex_1().min_w_0(), vec![text("heading", "The agent asks · Commit Attribution Fix")]),
+                node("skip", crate::ui::compact_action(), vec![text("skip-label", "Dismiss")]),
+                node("hide", crate::ui::compact_action().px_2().py_1(), vec![text("cross", "×")]),
+            ]);
+            let options = node("options", question_options(), (0..3).map(|i| {
+                node(&format!("option-{i}"), question_row(pill_frame(true)), vec![
+                    node("label", pill_line(), vec![text("choice", "Update commits")]),
+                    node("description", pill_line(), vec![text("lines", &"Keep existing history. ".repeat(12))]),
+                ])
+            }).collect());
+            let content = node("content", div().flex_1().min_w_0().flex().flex_col().gap_2().p_3(), vec![
+                header, text("detail", &"Which commits should change? ".repeat(10)), options,
+                node("answer", div().h(px(30.)), vec![]),
+            ]);
+            let card = node("card", card_frame(0), vec![
+                node("rail", div().w(px(3.)).flex_shrink_0(), vec![]), content,
+            ]);
+            let column = node("column", crate::ui::composer_column(), vec![
+                node("asks", ask_stack(), vec![card]),
+                node("box", div().min_h(px(60.)), vec![]),
+                node("bar", crate::screens::bar::row(), ["Model", "Attach", "Stop", "Send"].into_iter()
+                    .map(|name| node(name, crate::screens::bar::fit(div().flex_none().px_3()), vec![text("action", name)])).collect()),
+            ]);
+            let pane = node("pane", div().w(px(width)).h(px(height)).flex().flex_col(), vec![
+                node("timeline", div().flex_1().min_h_0(), vec![]),
+                node("dock", crate::ui::composer_dock(true), vec![column]),
+            ]);
+            let (_, layout) = compute_test_layout(pane, size(px(width).into(), px(height).into()), px(16.));
+            let b = |name: &str| layout[name].bounds;
+            assert_eq!(b("Send").bottom(), px(height - 12.), "toolbar at {width}");
+            assert_eq!(b("asks").bottom() + px(8.), b("box").top());
+            assert!(b("timeline").size.height > px(0.));
+            assert_eq!(b("card").right(), b("box").right());
+            assert!(b("hide").right() <= b("card").right() - px(12.));
+            assert!(b("skip").right() < b("hide").left());
+            assert!(b("lines").size.height > px(18.));
+            if width > 500. {
+                assert_eq!(b("asks").bottom(), b("card").bottom(), "unnecessary scroll at {width}");
+            } else {
+                assert!(b("asks").bottom() < b("card").bottom());
             }
         }
+    }
 
+    #[test]
+    fn long_options_wrap_inside_the_card() {
         for width in [220., 360., 868.] {
             let described = node("option", question_row(pill_frame(true)), vec![
                 node("title", pill_line(), vec![text("label", &"Wait for both changes ".repeat(10))]),

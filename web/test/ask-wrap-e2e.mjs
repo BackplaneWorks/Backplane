@@ -6,11 +6,13 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../..");
 const { chromium } = createRequire(resolve(root, "tools/browser/package.json"))("playwright-core");
 const built = await Bun.build({
-  entrypoints: ["chat", "onboard", "proposal-modal"].map((name) => resolve(root, `web/src/${name}.ts`)),
+  entrypoints: ["chat", "composer", "onboard", "proposal-modal"].map((name) => resolve(root, `web/src/${name}.ts`)),
   target: "browser",
   plugins: [{
     name: "test-locale",
     setup(build) {
+      build.onResolve({ filter: /^virtual:provider-marks$/ }, () => ({ path: "marks", namespace: "marks" }));
+      build.onLoad({ filter: /.*/, namespace: "marks" }, () => ({ contents: "export const PROVIDER_MARKS={}" }));
       build.onResolve({ filter: /^virtual:i18n$/ }, () => ({ path: "locale", namespace: "fixture" }));
       build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: "export const CATALOGS={en:{}}" }));
     },
@@ -29,7 +31,12 @@ try {
   await page.addStyleTag({ path: resolve(root, "web/dist/assets/style.css") });
   await page.evaluate(async () => {
     const { ChatView } = await import("/chat.js");
-    const chat = new ChatView(document.querySelector("#chat"), {});
+    const { ComposerView } = await import("/composer.js");
+    const pane = document.querySelector("#chat");
+    pane.className = "bp-center";
+    pane.style.height = "100vh";
+    const chat = new ChatView(pane, {});
+    new ComposerView(pane, {});
     const ask = {
       id: "q", kind: "input", state: "open", head: "The agent asks", question: "x".repeat(260),
       options: [
@@ -117,6 +124,21 @@ try {
       return { cards: cards.length, wrapped: wrapped.length, actions: document.querySelectorAll(".bp-entry-user .bp-entry-act").length, leaks };
     });
     assert.deepEqual(bounds, { cards: 7, wrapped: 2, actions: 8, leaks: [] }, `text bounds at ${width}`);
+    const dock = await page.locator("#chat").evaluate((pane) => {
+      const scroll = pane.querySelector(".bp-timeline-scroll");
+      scroll.scrollTop = scroll.scrollHeight;
+      const composer = pane.querySelector(".bp-composer").getBoundingClientRect();
+      const card = pane.querySelector(".bp-ask-card").getBoundingClientRect();
+      const send = pane.querySelector('[data-testid="composer-send"]').getBoundingClientRect();
+      return {
+        bottom: Math.round(pane.getBoundingClientRect().bottom - composer.bottom),
+        padding: Math.round(composer.bottom - send.bottom),
+        gap: Math.round(composer.top - card.bottom),
+      };
+    });
+    assert.equal(dock.bottom, 0, `composer at ${width}`);
+    assert.ok(dock.padding >= 0 && dock.padding <= 16, `Send padding ${dock.padding} at ${width}`);
+    assert.ok(dock.gap >= 0 && dock.gap <= 32, `ask gap ${dock.gap} at ${width}`);
     const card = page.getByTestId("ask-q");
     const result = await card.evaluate((el) => {
       const fields = [...el.querySelectorAll(".bp-ask-opt-label, .bp-ask-opt-desc")];
