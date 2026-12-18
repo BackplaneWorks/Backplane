@@ -246,6 +246,14 @@ pub fn thread_view(next: &Status, next_rw: &[PathBuf], running: Option<&Active>,
     v["actions"] = json!(actions);
     v
 }
+/// A thread's sandbox for its header, from the settings and the probe's answer in the hub's info bag (None before the probe has answered).
+pub fn header(get: &dyn Fn(&str) -> String, project: (&str, &str), thread: &str, hub_info: &Value) -> Option<Value> {
+    let caps = hub_info[INFO].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).and_then(|v| caps_from(&v))?;
+    let home = PathBuf::from(crate::plat::dirs::home_or_empty());
+    let (p, status) = next_status(get, project.0, &home, &caps);
+    let running = active_of(thread);
+    Some(thread_view(&status, &p.rw, running.as_ref(), &caps, &home, "", project, p.profile_from_project))
+}
 /// The small object a thread's header carries: enough for the badge at rest (the sheet asks `sandbox.thread`).
 pub fn badge_of(v: &Value) -> Value { json!({"badge": v["badge"], "label": v["label"], "icon": v["icon"], "state": v["state"], "tone": v["tone"], "headline": v["headline"], "denied": v["denials"].as_array().map_or(0, |d| d.len())}) }
 
