@@ -39,12 +39,17 @@ unsafe fn send_rect_rect(o: *mut c_void, s: &CStr, r: Rect) -> Rect { let f: uns
 unsafe fn rect_of(o: *mut c_void, s: &CStr) -> Rect { let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> Rect = std::mem::transmute(objc_msgSend as *const ()); f(o, sel(s)) }
 
 // CoreGraphics' window list (no permission needed for numbers, owners, layers and bounds)
-#[link(name = "CoreGraphics", kind = "framework")] unsafe extern "C" { fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void; } // i18n-ok: a framework name for the linker
+#[link(name = "CoreGraphics", kind = "framework")] // i18n-ok: a framework name for the linker
+unsafe extern "C" {
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
+    fn CGRectMakeWithDictionaryRepresentation(dict: *const c_void, rect: *mut Rect) -> bool;
+}
 #[link(name = "CoreFoundation", kind = "framework")] unsafe extern "C" { // i18n-ok: a framework name for the linker
     fn CFArrayGetCount(a: *const c_void) -> isize; fn CFArrayGetValueAtIndex(a: *const c_void, i: isize) -> *const c_void;
     fn CFDictionaryGetValue(d: *const c_void, k: *const c_void) -> *const c_void; fn CFNumberGetValue(n: *const c_void, ty: isize, out: *mut c_void) -> bool;
     fn CFRelease(o: *const c_void);
     static kCGWindowNumber: *const c_void; static kCGWindowOwnerPID: *const c_void; static kCGWindowLayer: *const c_void;
+    static kCGWindowBounds: *const c_void; static kCGWindowIsOnscreen: *const c_void;
 }
 const ON_SCREEN_ABOVE: u32 = 1 << 1; const INCLUDING: u32 = 1 << 3; const EXCLUDE_DESKTOP: u32 = 1 << 4;
 fn num(d: *const c_void, k: *const c_void) -> i64 { let mut v = 0i64; unsafe { let n = CFDictionaryGetValue(d, k); if !n.is_null() { CFNumberGetValue(n, 4 /* kCFNumberSInt64Type */, &mut v as *mut i64 as *mut c_void); } } v }
@@ -72,19 +77,38 @@ pub fn window_number(ns_view: *mut c_void) -> Option<u64> {
 }
 
 /// The pane in screen points (top-left origin of the primary display, as KiCad and the window list count): `r` is in our window's
-/// physical pixels from its content's top-left.
+/// physical pixels from its content's top-left. Guards against empty `NSScreen.screens` (display sleep / headless) and validates bounds
+/// via `kicad_lifecycle::mac_screen_rect_points`.
 pub fn screen_rect(top: u64, r: R) -> Option<(i32, i32, i32, i32)> {
     unsafe {
         let w = ns_window(top); if w.is_null() { return None }
         let view = send0(w, c"contentView"); if view.is_null() { return None }
-        let scale = send_f64(w, c"backingScaleFactor").max(1.0);
+        let scale = send_f64(w, c"backingScaleFactor");
         let content = send_rect_rect(w, c"convertRectToScreen:", rect_of(view, c"frame"));
         let screens = send0(class(c"NSScreen"), c"screens"); // i18n-ok: an Objective-C class name
+        if screens.is_null() || send_usize(screens, c"count") == 0 { return None }
         let primary = send_i32_arg(screens, c"objectAtIndex:", 0); if primary.is_null() { return None }
         let height = rect_of(primary, c"frame").h;
-        let top_y = height - (content.y + content.h);
-        Some(((content.x + r.x as f64 / scale).round() as i32, (top_y + r.y as f64 / scale).round() as i32,
-              (r.w as f64 / scale).round() as i32, (r.h as f64 / scale).round() as i32))
+        crate::viewers::kicad_lifecycle::mac_screen_rect_points(content.x, content.y, content.h, height, r, scale)
+    }
+}
+
+/// Fast non-blocking signature of our `NSWindow` frame in screen points `(x, y, w, h)` + backing scale (x100)
+/// so `mac_watch` immediately tracks live window drags, resizes, and Retina display transitions with zero drift.
+pub fn window_frame_sig(top: u64) -> Option<(i32, i32, i32, i32, i32)> {
+    unsafe {
+        let w = ns_window(top); if w.is_null() { return None }
+        let f = rect_of(w, c"frame");
+        let scale = (send_f64(w, c"backingScaleFactor").max(1.0) * 100.0).round() as i32;
+        Some((f.x.round() as i32, f.y.round() as i32, f.w.round() as i32, f.h.round() as i32, scale))
+    }
+}
+
+/// Backing scale factor of our `NSWindow` (1.0 on non-Retina, 2.0 on Retina).
+pub fn backing_scale(top: u64) -> f64 {
+    unsafe {
+        let w = ns_window(top);
+        if w.is_null() { 1.0 } else { send_f64(w, c"backingScaleFactor").max(1.0) }
     }
 }
 
@@ -260,6 +284,7 @@ static YIELD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// KiCad's frame left the screen (the pane's hide): a hand-in waiting to fall back is void.
 pub fn cancel_yield() { YIELD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
 pub fn yield_to(w: u64) {
+    if is_input_off() { return }
     let pid = match owner(w) { 0 => KICAD_PID.load(std::sync::atomic::Ordering::Relaxed), p => p };
     if pid <= 0 || pid == own_pid() { return }
     let mine = YIELD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -307,7 +332,13 @@ pub fn invisible_kicad_foreground(_frame: u64) -> Option<(u64, String)> { None }
 pub fn frame_visible(_container: u64, _frame: u64) -> bool { true }
 pub fn conn_fd() -> Option<i32> { None }
 pub fn pump() -> bool { false }
-pub fn input_off(_container: u64, _off: bool) {}
+static INPUT_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn is_input_off() -> bool { INPUT_OFF.load(std::sync::atomic::Ordering::SeqCst) }
+pub fn input_off(_container: u64, off: bool) {
+    INPUT_OFF.store(off, std::sync::atomic::Ordering::SeqCst);
+    if off { cancel_yield(); }
+}
+pub fn dpi_generation() -> u64 { 0 }
 pub fn semicolon_held() -> Option<bool> { None }
 /// The KiCad that last got the keyboard from here (focus): its app's own active state is the truth. NSWorkspace's frontmost app is the
 /// menu bar's owner, which an accessory app never is, so it kept naming Backplane while KiCad had the keyboard (client run 7).
@@ -343,6 +374,33 @@ pub fn mac_chord(chord: &str) -> String {
     if matches!(chord, "ctrl-tab" | "ctrl-shift-tab" | "ctrl-`") { chord.to_string() } else { chord.replacen("ctrl-", "cmd-", 1) }
 }
 pub fn poke(_w: u64, _keysym: u32, _mods: u16) {}
-pub fn report(_w: u64) -> Option<(R, bool, usize)> { None }
-pub fn mapped(_w: u64) -> Option<bool> { None }
-pub fn window_meta(_w: u64, _container: Option<u64>, _toplevel: u64) -> Option<(u8, (i32, i32), usize, bool)> { None }
+/// Live CoreGraphics bounds and on-screen status of CGWindowID `w` (no Screen Recording permission required).
+fn window_bounds(w: u64) -> Option<(R, bool)> {
+    if w == 0 { return None }
+    unsafe {
+        let a = CGWindowListCopyWindowInfo(INCLUDING, w as u32);
+        if a.is_null() { return None }
+        let mut out = None;
+        if CFArrayGetCount(a) > 0 {
+            let d = CFArrayGetValueAtIndex(a, 0);
+            let bd = CFDictionaryGetValue(d, kCGWindowBounds);
+            let mut r = Rect::default();
+            if !bd.is_null() && CGRectMakeWithDictionaryRepresentation(bd, &mut r) {
+                let on = num(d, kCGWindowIsOnscreen) != 0;
+                out = Some((R { x: r.x.round() as i32, y: r.y.round() as i32, w: r.w.round() as i32, h: r.h.round() as i32 }, on));
+            }
+        }
+        CFRelease(a);
+        out
+    }
+}
+pub fn report(w: u64) -> Option<(R, bool, usize)> {
+    let (r, on) = window_bounds(w)?;
+    Some((r, on, usize::from(on && r.w > 0 && r.h > 0)))
+}
+pub fn mapped(w: u64) -> Option<bool> { window_bounds(w).map(|(_, on)| on) }
+pub fn window_meta(w: u64, _container: Option<u64>, toplevel: u64) -> Option<(u8, (i32, i32), usize, bool)> {
+    let (r, on) = window_bounds(w)?;
+    let above_host = on && toplevel != 0 && (w == toplevel || crate::viewers::kicad_pane::order_plan(&stack(toplevel, w)) == crate::viewers::kicad_pane::OrderPlan::Above);
+    Some((32, (r.x, r.y), 1, above_host))
+}
