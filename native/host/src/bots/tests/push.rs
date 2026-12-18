@@ -9,7 +9,8 @@ use crate::bots::world::Device;
 #[derive(Default)] struct Fake { sent: StdMutex<Vec<(String, Frame)>>, dead: bool }
 impl Carrier for Fake {
     fn send(self: Arc<Self>, _hub: Arc<Hub>, d: Device, f: Frame) -> futures_util::future::BoxFuture<'static, Sent> {
-        self.sent.lock().unwrap().push((d.token, f)); let r = if self.dead { Sent::Dead("BadDeviceToken".into()) } else { Sent::Ok }; Box::pin(async move { r })
+        let gone = d.token == "gone-activity";
+        self.sent.lock().unwrap().push((d.token, f)); let r = if gone { apns::outcome("410", r#"{"reason":"Unregistered"}"#) } else if self.dead { Sent::Dead("BadDeviceToken".into()) } else { Sent::Ok }; Box::pin(async move { r })
     }
 }
 impl Fake {
@@ -1080,4 +1081,23 @@ async fn island_tracks_turn_tool_approval_and_finish() {
     assert!(crate::data::quick_approval(&s.hub,"power","confirm").is_none());
     assert_eq!(end["content-state"]["running"],0);
     assert!(end["dismissal-date"].is_u64());
+}
+
+#[tokio::test]
+async fn island_approval_without_turn_retires_gone_and_expired_activities() {
+    let s = setup("island-retire").await;
+    let activity = |token: &str, at: u64| json!({
+        "$":"DeviceRegistered","platform":"ios","bundle":"dev.backplane.mobile",
+        "installation":token,"hubKey":"bench","kind":"activity","token":token,"at":at
+    });
+    s.hub.commit_many(&[
+        json!({"$":"ThreadCreated","id":"power","project":"","title":"Power","at":now_s()}),
+        json!({"$":"AskOpened","id":"confirm","thread":"power","kind":"approval","tool":"Edit","detail":"power","at":now_s()}),
+        activity("gone-activity",now_s()),
+        activity("expired",now_s()-8*3600)
+    ]).await.unwrap();
+    until(&s.hub, |l| ["gone-activity","expired"].iter().all(|token| l.iter().any(|e| e["$"]=="DeviceDropped" && e["token"]==*token))).await;
+    let sent = s.fake.sent.lock().unwrap();
+    assert!(sent.iter().any(|(token,f)| token=="gone-activity" && f.payload["aps"]["event"]=="update" && f.payload["aps"]["content-state"]["approvalId"]=="confirm"));
+    assert!(sent.iter().any(|(token,f)| token=="expired" && f.payload["aps"]["event"]=="end"));
 }

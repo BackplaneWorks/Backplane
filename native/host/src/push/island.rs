@@ -65,7 +65,11 @@ async fn snapshot(hub: &Hub, changes: &Changes, bots: &Bots) -> Value {
         .await
         .threads
         .iter()
-        .filter(|(_, t)| !t.deleted && !t.archived && t.turn == "running")
+        .filter(|(id, t)| {
+            !t.deleted
+                && !t.archived
+                && (t.turn == "running" || asks.iter().any(|(_, th, _)| th == *id))
+        })
         .map(|(id, t)| (id.clone(), t.activity, t.turn_seq, plain(&t.title, 72)))
         .collect();
     {
@@ -186,7 +190,7 @@ pub(super) fn start(hub: &Arc<Hub>, bots: &Arc<Bots>, carrier: &Arc<dyn Carrier>
                             continue;
                         }
                         "start"
-                    } else if idle || d.mute || now > d.registered_at + 8 * 3600 {
+                    } else if idle || d.mute || now.saturating_sub(d.registered_at) >= 8 * 3600 {
                         "end"
                     } else {
                         "update"
