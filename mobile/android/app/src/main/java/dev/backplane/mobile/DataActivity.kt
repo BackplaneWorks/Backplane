@@ -97,7 +97,7 @@ class DataActivity : ComponentActivity() {
             androidx.compose.runtime.SideEffect { protectSnapshot(protectedMode) }
             Theme(AppSettings.appearance) {
                 androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
-                    DataRoot()
+                    StreamerClipboardProvider { DataRoot() }
                     if (protectedMode && paused.value) {
                         androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().background(dcs.background))
                     }

@@ -18,6 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.ClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -34,6 +37,28 @@ import kotlinx.coroutines.launch
 // README's code, and Run in terminal beside a shell command (the desktop's screens/copyable.rs). On a touch screen the icon is always there; a tap (or
 // Enter / D-pad centre when it has the focus) puts the exact text on the clipboard (CopyCore.kt `Copy.exact`) and the icon turns into a check, "Copied",
 // for 1.5 s. What is copyable and what is a command comes from the hub (CopyCore.kt).
+
+/** SelectionContainer and editable fields use the Compose clipboard directly.
+ * Read the current setting at copy time, even for a selection begun before a toggle. */
+internal class StreamerClipboard(
+    private val delegate: ClipboardManager,
+    private val enabled: () -> Boolean,
+    private val privateCopy: (String) -> Unit,
+) : ClipboardManager by delegate {
+    override fun setText(annotatedString: AnnotatedString) {
+        if (enabled()) privateCopy(annotatedString.text) else delegate.setText(annotatedString)
+    }
+}
+
+@Composable
+internal fun StreamerClipboardProvider(content: @Composable () -> Unit) {
+    val ctx = LocalContext.current
+    val system = LocalClipboardManager.current
+    val clipboard = remember(ctx, system) {
+        StreamerClipboard(system, { DataClient.streamer }) { copyToClipboard(ctx, it) }
+    }
+    CompositionLocalProvider(LocalClipboardManager provides clipboard, content = content)
+}
 
 /** The system clipboard, written from the tap that asked for it. */
 fun copyToClipboard(ctx: android.content.Context, text: String) {

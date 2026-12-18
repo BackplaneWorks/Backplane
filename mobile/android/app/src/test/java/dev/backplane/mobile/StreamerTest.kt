@@ -6,6 +6,23 @@ import org.json.JSONArray
 import java.io.File
 
 class StreamerTest {
+    @Test fun selectionReadsModeAtCopyTime() {
+        val writes = mutableListOf<String>()
+        val type = androidx.compose.ui.platform.ClipboardManager::class.java
+        val delegate = java.lang.reflect.Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
+            check(method.name == "setText")
+            writes += "normal:" + args[0]
+            null
+        } as androidx.compose.ui.platform.ClipboardManager
+        var active = false
+        val clipboard = StreamerClipboard(delegate, { active }) { writes += "private:$it" }
+        val text = androidx.compose.ui.text.AnnotatedString("person@example.com")
+        clipboard.setText(text)
+        active = true
+        clipboard.setText(text)
+        assertEquals(listOf("normal:person@example.com", "private:person@example.com"), writes)
+    }
+
     @Test fun truncatedSearchPhone() {
         assertEquals("Call •••…", StreamerMask().shown("Call +1 415 55…"))
         assertEquals("Call •••...", StreamerMask().shown("Call +1 415 55..."))
