@@ -28,8 +28,11 @@ pub fn bwrap_args(sp: &Spec, net_ns: bool, helper: Option<&Path>) -> Vec<String>
         for p in ro { a.extend(["--ro-bind".into(), s(p), s(p)]); made.push(p.clone()) }
     } else {
         a.extend(["--ro-bind".into(), "/".into(), "/".into(), "--dev-bind".into(), "/dev".into(), "/dev".into(), "--proc".into(), "/proc".into()]);
-        let mut tmp: Vec<&PathBuf> = sp.tmp.iter().collect(); tmp.sort_by_key(|p| depth(p));
-        for p in tmp { a.extend(["--bind".into(), s(p), s(p)]) }
+        // a /tmp of the agent's own, as in Strict: other programs' temporary files and sockets are not there to read, change or connect to
+        for t in super::SHARED_TMP { if Path::new(t).is_dir() { a.extend(["--tmpfs".into(), t.to_string()]) } }
+        let mut ro: Vec<&PathBuf> = sp.ro.iter().collect(); let h = helper.and_then(super::real); if let Some(h) = &h { if super::SHARED_TMP.iter().any(|t| h.starts_with(t)) && !ro.contains(&h) { ro.push(h) } }
+        ro.sort_by_key(|p| depth(p));
+        for p in ro { a.extend(["--ro-bind".into(), s(p), s(p)]) }
     }
     let mut rw: Vec<&PathBuf> = sp.rw.iter().collect(); rw.sort_by_key(|p| depth(p));
     for p in rw { a.extend(["--bind".into(), s(p), s(p)]) }
@@ -41,8 +44,8 @@ pub fn bwrap_args(sp: &Spec, net_ns: bool, helper: Option<&Path>) -> Vec<String>
     for p in deny { if !there(p) { continue } if sp.strict { blank(&mut a, p) } else { a.extend(["--ro-bind".into(), s(p), s(p)]) } }
     let mut hide: Vec<&PathBuf> = sp.hide.iter().collect(); hide.sort_by_key(|p| depth(p));
     for p in hide { if there(p) { blank(&mut a, p) } }
-    // the socket that leads to the hub's port, wherever it lies (Strict's /tmp is its own)
-    if let Some(b) = sp.bridge.as_ref().filter(|_| sp.strict && !sp.net && net_ns) { a.extend(["--ro-bind".into(), s(b), s(b)]) }
+    // the socket that leads to the hub's port, wherever it lies (the agent's /tmp is its own)
+    if let Some(b) = sp.bridge.as_ref().filter(|_| !sp.net && net_ns) { a.extend(["--ro-bind".into(), s(b), s(b)]) }
     if sp.strict { a.extend(["--remount-ro".into(), "/".into()]) }
     a.extend(["--chdir".into(), s(&sp.cwd)]);
     a
@@ -174,7 +177,8 @@ mod tests {
         let a = bwrap_args(&spec(false, true), true, None);
         assert!(a.contains(&"--die-with-parent".to_string()) && a.contains(&"--unshare-pid".to_string()) && a.contains(&"--unshare-ipc".to_string()) && !a.contains(&"--unshare-net".to_string()));
         let root = pos(&a, "--ro-bind", "/");
-        assert!(root < pos(&a, "--bind", "/tmp") && pos(&a, "--bind", "/tmp") < pos(&a, "--bind", "/w/proj"));
+        assert!(root < pos(&a, "--tmpfs", "/tmp") && pos(&a, "--tmpfs", "/tmp") < pos(&a, "--bind", "/w/proj"), "the agent's own /tmp, under the workspace");
+        assert!(!a.windows(3).any(|w| w[0] == "--bind" && (w[1] == "/tmp" || w[1] == "/var/tmp")), "the machine's shared temporary folders are never the agent's to write");
         assert!(pos(&a, "--bind", "/w/proj") < pos(&a, "--bind", "/w/proj/.backplane/worktrees/a"), "outer before inner");
         assert_eq!(&a[a.len() - 2..], ["--chdir", "/w/proj/.backplane/worktrees/a"]);
         assert!(!a.iter().any(|x| x == "/home/user"), "the home is never bound writable: {a:?}");

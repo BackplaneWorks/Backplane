@@ -2410,7 +2410,7 @@ impl Actor {
     async fn fail_k(&mut self, text: String, kind: &str, act: &str, ended: bool, failure: Option<Value>) {
         let (now, th) = (now_s(), self.th.clone());
         // a start that failed because the provider is not installed here moves on through the fallback order, as a usage limit does (driver.rs `on_missing`)
-        if kind == "spawn" && !self.person {
+        if kind == "spawn" && !self.person && !sandbox::view::is_blocked_message(&text) { // a sandbox refusal names a missing program too (bwrap), and is no missing provider
             let v = crate::settings::driver::on_missing(&self.ag.hub, &th, &text).await;
             if v.act.is_some() || v.drop_turn_end {
                 let mut ev = vec![json!({"$":"ActivityLogged","thread":th,"act":act,"tone":"warn","kind":kind,"summary":text,"at":now})]; ev.extend(v.events);

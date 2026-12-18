@@ -67,6 +67,9 @@ pub fn headline(st: &Status) -> String {
         State::Blocked => "Blocked: Strict cannot be enforced on this machine, so agents do not start.".into(),
     }
 }
+/// How a refusal to start begins. The turn ends on it: no other provider would be sandboxed either, so nothing falls back.
+pub const BLOCKED_HEAD: &str = "The agent was not started: the Strict sandbox";
+pub fn is_blocked_message(text: &str) -> bool { text.contains(BLOCKED_HEAD) }
 /// What a thread says when its agent was not started.
 pub fn blocked_message(st: &Status) -> String {
     format!("The agent was not started: the Strict sandbox cannot be enforced on this machine. {} Fix it and press Check again in Settings → Agents → Sandbox, or choose Workspace there.", st.gaps.join(" "))
@@ -322,5 +325,7 @@ mod tests {
         let bare = Caps { os: "linux".into(), bwrap_error: "bwrap is not installed".into(), landlock_error: "this kernel was built without Landlock".into(), ..Caps::default() };
         let m = blocked_message(&super::super::status(&Policy { profile: Profile::Strict, ..Policy::off() }, &bare));
         assert!(m.contains("bwrap is not installed") && m.contains("Check again") && m.contains("Workspace"), "{m}");
+        // it reads like a missing provider ("… is not installed"), which would send the turn down the fallback order: the launcher tells them apart
+        assert!(is_blocked_message(&m) && is_blocked_message(&format!("could not start claude: {m}")) && !is_blocked_message("could not start codex: codex is not installed"));
     }
 }
