@@ -1419,11 +1419,6 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         stick = true
         snapshotFlow { state.layoutInfo.viewportSize }.collect { if (stick) toEnd() }
     }
-    // a tapped notification lands on its approval, once it is loaded
-    LaunchedEffect(rows.size, DataClient.pendingAsk) {
-        val at = rows.indexOfFirst { DataClient.pendingAsk.isNotEmpty() && it.id == "ask:" + DataClient.pendingAsk }
-        if (at >= 0) { stick = false; state.scrollToItem(at + if (DataClient.older[id] != null) 1 else 0); DataClient.pendingAsk = "" }
-    }
     val field = DataClient.field(id); val draft = field.text
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val pending = remember(id) { DataClient.pendingImages(id) }
@@ -1525,6 +1520,18 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             DataClient.loadOlder(id); kotlinx.coroutines.delay(400)
         }
     } }
+    // Use the approval ID, even when a relay/legacy hub chose a different entry ID.
+    // A cold launch may first paint a stale cache with the same number of rows.
+    val requestedAsk = DataClient.pendingAsk
+    val requestedRow = if (requestedAsk.isEmpty()) null else rows.firstOrNull {
+        it is DRow.Entry && (it.entry.ask?.id == requestedAsk || it.id == "ask:$requestedAsk")
+    }
+    LaunchedEffect(id, requestedRow?.id, DataClient.pushNavSeq) {
+        if (requestedRow != null && DataClient.pendingAsk == requestedAsk) {
+            DataClient.pendingAsk = ""
+            jump(requestedRow.id, true)
+        }
+    }
     // a message hit tapped on the home search: once the thread's first page is here
     LaunchedEffect(id, DataClient.pendingMsg, all.isNotEmpty()) { val m = DataClient.pendingMsg; if (m.isNotEmpty() && all.isNotEmpty()) { DataClient.pendingMsg = ""; jump(m, false) } }
     if (finding && !DataClient.has("find")) FindInThread(id, { finding = false }) { msg -> jump(msg, true) }
