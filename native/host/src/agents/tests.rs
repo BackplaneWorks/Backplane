@@ -4176,7 +4176,8 @@ async fn agents_world_rwlock_concurrent_readers_and_off_lock_ckpt_bench() {
     let (hub, ag, _home, _work) = start("world-lock", |w| base_log(w, 1, ""), |_| Cli::standin(&bin)).await;
 
     // Populate a realistic multi-thousand-thread + settings world so `agents.json` serialization is non-trivial.
-    let n_threads = 2_000usize;
+    // Two events per thread must clear the 5,000-line checkpoint interval even after saved("agents", 0).
+    let n_threads = 2_500usize;
     let mut evs = Vec::with_capacity(n_threads * 2 + 500);
     for i in 0..n_threads {
         let id = format!("tw-{i:04}");
@@ -4222,6 +4223,7 @@ async fn agents_world_rwlock_concurrent_readers_and_off_lock_ckpt_bench() {
 
     // 3. Benchmark & concurrency check: off-lock `agents.json` checkpointing must not block `ag.world().await` readers.
     crate::ckpt::saved("agents", 0);
+    assert!(crate::ckpt::due("agents", hub.store.len()));
     let t_save_full = Instant::now();
     {
         let snap = {
@@ -4232,6 +4234,7 @@ async fn agents_world_rwlock_concurrent_readers_and_off_lock_ckpt_bench() {
         let store = hub.store.clone();
         tokio::task::spawn_blocking(move || snap.save(&store)).await.unwrap();
         let total_save_us = t_save_full.elapsed().as_micros();
+        assert!(crate::ckpt::dir(hub.store.path()).join("agents.json").is_file());
         eprintln!(
             "AGENTS_WORLD_CKPT_BENCH (threads={n_threads}): clone_under_read_lock={clone_us}us total_save_off_lock={total_save_us}us"
         );
@@ -4239,13 +4242,16 @@ async fn agents_world_rwlock_concurrent_readers_and_off_lock_ckpt_bench() {
 
     // Measure max reader wait across 4 concurrent reader tasks while a checkpoint save runs on a blocking thread.
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ready = Arc::new(tokio::sync::Barrier::new(5));
     let mut readers = Vec::new();
     for _ in 0..4 {
         let ag_r = ag.clone();
         let stop_r = stop.clone();
+        let ready_r = ready.clone();
         readers.push(tokio::spawn(async move {
             let mut max_wait_us = 0u128;
             let mut count = 0u32;
+            ready_r.wait().await;
             while !stop_r.load(std::sync::atomic::Ordering::Relaxed) {
                 let t = Instant::now();
                 let w = ag_r.world().await;
@@ -4259,6 +4265,9 @@ async fn agents_world_rwlock_concurrent_readers_and_off_lock_ckpt_bench() {
             (max_wait_us, count)
         }));
     }
+
+    // A busy runtime can otherwise finish the saves before scheduling any reader.
+    tokio::time::timeout(Duration::from_secs(5), ready.wait()).await.expect("checkpoint readers ready");
 
     // Run 3 off-lock checkpoint saves (exact same pattern as `ckpt::register`).
     for _ in 0..3 {
