@@ -103,12 +103,44 @@ pub(crate) fn mention_text(text: &str, allow_envelopes: bool) -> Cow<'_, str> {
     Cow::Owned(if body.contains("[attachment: ") { crate::present::thread::att_split(&body).0 } else { body })
 }
 
+fn slug_into<'a>(s: &str, buf: &'a mut [u8; 40]) -> &'a str {
+    let mut len = 0usize;
+    let mut dash = true;
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            buf[len] = c.to_ascii_lowercase() as u8;
+            len += 1;
+            dash = false;
+            if len == 40 { break }
+        } else if !dash {
+            buf[len] = b'-';
+            len += 1;
+            dash = true;
+            if len == 40 { break }
+        }
+    }
+    while len > 0 && buf[len - 1] == b'-' { len -= 1; }
+    // SAFETY: `buf[..len]` contains only ASCII alphanumerics and '-'.
+    unsafe { std::str::from_utf8_unchecked(&buf[..len]) }
+}
 /// Slug.of: lower case letters and digits, any other run one '-', no leading or trailing '-', at most 40 characters.
 pub fn slug_of(s: &str) -> String {
-    let mut out = String::new(); let mut dash = true;
-    for c in s.chars() { if c.is_ascii_alphanumeric() { out.push(c.to_ascii_lowercase()); dash = false } else if !dash { out.push('-'); dash = true } }
-    if out.ends_with('-') { out.pop(); }
-    let mut cut: String = out.chars().take(40).collect(); if cut.ends_with('-') { cut.pop(); } cut
+    let mut buf = [0u8; 40];
+    slug_into(s, &mut buf).to_string()
+}
+/// Zero-allocation thread slug check (matches `thread_slug(title, id) == want || format!("{s}-{}", seq(id)) == want`).
+fn thread_slug_matches(title: &str, id: &str, want: &str) -> bool {
+    let mut buf = [0u8; 40];
+    let s = {
+        let t = slug_into(title, &mut buf);
+        if t.is_empty() { slug_into(id, &mut buf) } else { t }
+    };
+    if s == want { return true; }
+    let sq = seq(id);
+    want.len() == s.len() + 1 + sq.len()
+        && want.as_bytes().get(s.len()) == Some(&b'-')
+        && want.starts_with(s)
+        && want.ends_with(sq)
 }
 /// Slug.take: the leading slug characters (letters, digits, '-', '_') of what follows a sigil.
 pub fn slug_take(s: &str) -> &str { let n = s.char_indices().find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '-' || *c == '_')).map_or(s.len(), |(i, _)| i); &s[..n] }
@@ -132,7 +164,7 @@ pub fn find(w: &World, sel: &str, word: &str) -> Option<(Hit, String)> {
         "bot" => { let sel_bot = w.bot(sel).to_string(); let mut bs: Vec<(&String, &(String, String, bool))> = w.bots.iter().filter(|(_, b)| !b.2 && !b.0.is_empty()).collect(); bs.sort();
             bs.into_iter().find(|(id, b)| slug_of(&b.0) == slug && !(**id == sel_bot || b.1 == sel)).map(|(id, b)| (Hit { kind: "bot", id: id.clone(), name: b.0.clone() }, format!("@{}", b.0))) }
         "thread" => { let here = w.threads.get(sel).map(|t| t.project.clone()).unwrap_or_default();
-            let mut ts: Vec<(&String, &super::world::T)> = w.threads.iter().filter(|(id, t)| !t.project.is_empty() && !t.archived && !t.deleted && { let s = thread_slug(&t.title, id); s == slug || format!("{s}-{}", seq(id)) == slug }).collect();
+            let mut ts: Vec<(&String, &super::world::T)> = w.threads.iter().filter(|(id, t)| !t.project.is_empty() && !t.archived && !t.deleted && thread_slug_matches(&t.title, id, &slug)).collect();
             ts.sort_by(|a, b| a.0.cmp(b.0)); // Map.values: by id, then the stable sort by nearness and recency
             ts.sort_by(|a, b| ((b.1.project == here) as u8, b.1.act).cmp(&((a.1.project == here) as u8, a.1.act)));
             ts.first().map(|(id, t)| (Hit { kind: "thread", id: (*id).clone(), name: t.title.clone() }, format!(">{slug}"))) }

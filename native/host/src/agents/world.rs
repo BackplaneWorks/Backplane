@@ -218,6 +218,30 @@ impl World {
     }
     /// Save what is folded (the log lines `seen` covers, which the caller's `sync` has just brought up to date).
     pub fn save(&self, store: &Store) { if crate::ckpt::due("agents", self.seen) { crate::ckpt::save_json(&Self::ckpt_path(store), store, self.seen, crate::ckpt::stamps::AGENTS, self); crate::ckpt::saved("agents", self.seen) } }
+    /// Advance `ckpt/agents.json` off-lock by loading the existing on-disk checkpoint,
+    /// folding only the tail lines up to `target_lines`, and saving atomically.
+    /// Returns `true` if a valid checkpoint was found on disk (and advanced if needed),
+    /// or `false` if no valid checkpoint exists on disk (caller falls back to an in-memory snapshot).
+    pub fn advance_checkpoint(store: &Store, home: &str, target_lines: usize) -> bool {
+        let Some(mut w) = crate::ckpt::load_json::<World>(
+            &Self::ckpt_path(store),
+            store,
+            crate::ckpt::stamps::AGENTS,
+            |w: &World| w.seen,
+        ) else {
+            return false;
+        };
+        w.home = home.to_string();
+        let target = target_lines.min(store.len());
+        if w.seen < target {
+            if let Err(e) = w.sync_to(store, target) {
+                eprintln!("checkpoint: agents advance fold failed: {e:#}");
+                return false;
+            }
+        }
+        w.save(store);
+        true
+    }
     pub fn sync(&mut self, store: &Store) -> Result<()> { self.sync_to(store, store.len()) }
     /// Fold lines pre-read outside `agents.world` starting at 0-based `from`.
     pub fn apply_preloaded(&mut self, store: &Store, from: usize, lines: &[String]) {

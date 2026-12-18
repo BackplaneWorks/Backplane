@@ -22,32 +22,84 @@ impl Hasher for TriHasher {
     }
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
+        if bytes.len() == 3 {
+            let v = (bytes[0] as u64) | ((bytes[1] as u64) << 8) | ((bytes[2] as u64) << 16);
+            let h = (self.0 ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+            self.0 = h ^ (h >> 32);
+            return;
+        }
         let mut h = self.0;
+        for &b in bytes {
+            h = (h.rotate_left(5) ^ (b as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+        self.0 = h ^ (h >> 32);
+    }
+}
+type TriMap = HashMap<[u8; 3], Vec<u32>, BuildHasherDefault<TriHasher>>;
+
+/// Fast non-cryptographic hasher for temporary word-index construction during `rebuild_from`.
+#[derive(Default)]
+struct WordHasher(u64);
+impl Hasher for WordHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        let mut h = self.0;
+        while bytes.len() >= 8 {
+            let v = u64::from_ne_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            h = (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let v = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
+            h = (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+            bytes = &bytes[4..];
+        }
         for &b in bytes {
             h = (h.rotate_left(5) ^ (b as u64)).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
         self.0 = h;
     }
 }
-type TriMap = HashMap<[u8; 3], Vec<u32>, BuildHasherDefault<TriHasher>>;
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<WordHasher>>;
+
+#[inline]
+fn lower_fast(s: &str) -> String {
+    if s.is_ascii() {
+        s.to_ascii_lowercase()
+    } else {
+        s.to_lowercase()
+    }
+}
 
 const ENDED: &str = "\u{1}ended:";
 
 /// Slug of a display name: lower case ASCII alphanumerics separated by single '-', no edge dashes, max 40 chars.
 /// Matches `session::mention::slug` identically.
 pub fn slug(s: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(s.len().min(40));
     let mut dash = true;
     for c in s.chars() {
         if c.is_ascii_alphanumeric() {
             out.push(c.to_ascii_lowercase());
             dash = false;
+            if out.len() == 40 {
+                break;
+            }
         } else if !dash {
             out.push('-');
             dash = true;
+            if out.len() == 40 {
+                break;
+            }
         }
     }
-    let mut out: String = out.chars().take(40).collect();
     while out.ends_with('-') {
         out.pop();
     }
@@ -164,7 +216,7 @@ pub struct PebbleIndex {
     /// project_id -> live non-deleted thread ids
     threads_by_project: HashMap<String, HashSet<String>>,
     /// thread_id -> project_id for ALL non-deleted threads (including run_hidden), preventing leaks in threads_by_project
-    thread_project: HashMap<String, String>,
+    thread_project: FastMap<String, String>,
 
     // --- Fast per-thread hot-setting indexes (avoids format! + 140k BTreeMap lookup per thread) ---
     auth_wait: HashSet<String>,
@@ -191,14 +243,14 @@ pub struct PebbleIndex {
     looked_at: HashMap<String, u64>,
     read_at: HashMap<String, u64>,
     looked_since: u64,
-    summaries: HashMap<String, String>,
+    summaries: FastMap<String, String>,
 
     // --- Dense thread sigil & title search index ---
     slots: Vec<Option<ThreadSlot>>,
-    id_to_slot: HashMap<String, u32>,
+    id_to_slot: FastMap<String, u32>,
     free_slots: Vec<u32>,
     /// slug -> slots sharing that slug (for O(1) refs_in / refs_plain / duplicate slug check)
-    slug_to_slots: HashMap<String, Vec<u32>>,
+    slug_to_slots: FastMap<String, Vec<u32>>,
     /// (Reverse(activity.max(created)), slot_id)
     by_activity: BTreeSet<(Reverse<u64>, u32)>,
     /// (Reverse(settled_at), slot_id) for non-zero settled_at (used for O(recent) `sidebar_valid_until`)
@@ -375,9 +427,9 @@ impl PebbleIndex {
                     ProjectSlot {
                         id: id.clone(),
                         title: p.title.clone(),
-                        title_lower: p.title.to_lowercase(),
+                        title_lower: lower_fast(&p.title),
                         root: p.root.clone(),
-                        root_lower: p.root.to_lowercase(),
+                        root_lower: lower_fast(&p.root),
                         slug: s,
                         created: p.created,
                     },
@@ -401,7 +453,7 @@ impl PebbleIndex {
                     RoomSlot {
                         id: rid.clone(),
                         name: r.name.clone(),
-                        name_lower: r.name.to_lowercase(),
+                        name_lower: lower_fast(&r.name),
                         slug: s,
                         members: r.members,
                     },
@@ -430,36 +482,50 @@ impl PebbleIndex {
             }
         }
         {
-            // Populate `autosettle_unread` in one pass over `autosettle.output.` and `ext.sum`.
-            let mut kbuf = String::with_capacity(48);
+            // Two-pointer merge scan over `autosettle.output.` and `autosettle.read.` (both sorted by tid)
+            // avoids 11k+ BTreeMap::get lookups and per-key formatting.
+            let mut read_it = st.settings_prefix("autosettle.read.").peekable();
             for (k, v) in st.settings_prefix("autosettle.output.") {
                 if v.is_empty() {
                     continue;
                 }
-                if let Some(tid) = k.strip_prefix("autosettle.output.") {
+                let Some(tid) = k.strip_prefix("autosettle.output.") else {
+                    continue;
+                };
+                while let Some(&(rk, _)) = read_it.peek() {
+                    let rtid = rk.strip_prefix("autosettle.read.").unwrap_or("");
+                    if rtid < tid {
+                        read_it.next();
+                    } else {
+                        break;
+                    }
+                }
+                let read_val = match read_it.peek() {
+                    Some(&(rk, rv)) if rk.strip_prefix("autosettle.read.") == Some(tid) => rv.as_str(),
+                    _ => "",
+                };
+                if read_val != v.as_str() {
+                    idx.autosettle_unread.insert(tid.to_string());
+                }
+            }
+            if !st.ext.sum.is_empty() {
+                let mut kbuf = String::with_capacity(48);
+                for (tid, sum) in &st.ext.sum {
+                    if sum.output.is_empty() {
+                        continue;
+                    }
+                    kbuf.clear();
+                    kbuf.push_str("autosettle.output.");
+                    kbuf.push_str(tid);
+                    if st.settings.get(kbuf.as_str()).is_some_and(|v| !v.is_empty()) {
+                        continue;
+                    }
                     kbuf.clear();
                     kbuf.push_str("autosettle.read.");
                     kbuf.push_str(tid);
-                    if st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("") != v.as_str() {
-                        idx.autosettle_unread.insert(tid.to_string());
+                    if st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("") != sum.output.as_str() {
+                        idx.autosettle_unread.insert(tid.clone());
                     }
-                }
-            }
-            for (tid, sum) in &st.ext.sum {
-                if sum.output.is_empty() {
-                    continue;
-                }
-                kbuf.clear();
-                kbuf.push_str("autosettle.output.");
-                kbuf.push_str(tid);
-                if st.settings.get(kbuf.as_str()).is_some_and(|v| !v.is_empty()) {
-                    continue;
-                }
-                kbuf.clear();
-                kbuf.push_str("autosettle.read.");
-                kbuf.push_str(tid);
-                if st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("") != sum.output.as_str() {
-                    idx.autosettle_unread.insert(tid.clone());
                 }
             }
         }
@@ -467,6 +533,24 @@ impl PebbleIndex {
         // Threads: slot_id is strictly increasing (0, 1, 2, ...) on an empty index, so posting lists
         // stay sorted with plain `.push(slot_id)` (no binary_search), and `v.last() != Some(&slot_id)`
         // deduplicates trigrams and words per thread in O(1) with zero per-thread Vec allocations.
+        #[inline]
+        fn add_word(
+            word_map: &mut HashMap<String, Vec<u32>, BuildHasherDefault<WordHasher>>,
+            w: &str,
+            slot_id: u32,
+        ) {
+            if let Some(v) = word_map.get_mut(w) {
+                if v.last() != Some(&slot_id) {
+                    v.push(slot_id);
+                }
+            } else {
+                word_map.insert(w.to_string(), vec![slot_id]);
+            }
+        }
+
+        let has_runs = !st.runs.is_empty();
+        let mut word_map: HashMap<String, Vec<u32>, BuildHasherDefault<WordHasher>> =
+            HashMap::with_capacity_and_hasher(n_threads.min(1024), Default::default());
         let mut activity_vec: Vec<(Reverse<u64>, u32)> = Vec::with_capacity(n_threads);
         let mut settled_vec: Vec<(Reverse<u64>, u32)> = Vec::with_capacity(n_threads);
         for (id, t) in &st.threads {
@@ -477,30 +561,53 @@ impl PebbleIndex {
                 idx.pending_threads.insert(id.clone());
             }
             idx.thread_project.insert(id.clone(), t.project.clone());
-            idx.threads_by_project
-                .entry(t.project.clone())
-                .or_default()
-                .insert(id.clone());
-            if st.run_hidden(id) {
+            if let Some(set) = idx.threads_by_project.get_mut(&t.project) {
+                set.insert(id.clone());
+            } else {
+                let mut set = HashSet::new();
+                set.insert(id.clone());
+                idx.threads_by_project.insert(t.project.clone(), set);
+            }
+            if st.run_hidden_fast(id, has_runs) {
                 continue;
             }
 
             let slot_id = idx.slots.len() as u32;
             let order_at = t.activity.max(t.created);
-            let title_lower = t.title.to_lowercase();
+            let title_lower = lower_fast(&t.title);
             let s = slug(&t.title);
 
             if !s.is_empty() {
-                idx.slug_to_slots.entry(s.clone()).or_default().push(slot_id);
+                if let Some(v) = idx.slug_to_slots.get_mut(&s) {
+                    v.push(slot_id);
+                } else {
+                    idx.slug_to_slots.insert(s.clone(), vec![slot_id]);
+                }
             }
             activity_vec.push((Reverse(order_at), slot_id));
             if t.settled_at > 0 {
                 settled_vec.push((Reverse(t.settled_at), slot_id));
             }
-            idx.project_slots.entry(t.project.clone()).or_default().push(slot_id);
+            if let Some(v) = idx.project_slots.get_mut(&t.project) {
+                v.push(slot_id);
+            } else {
+                idx.project_slots.insert(t.project.clone(), vec![slot_id]);
+            }
 
-            for text in [title_lower.as_str(), s.as_str()] {
-                for w in text.as_bytes().windows(3) {
+            let title_ascii = title_lower.is_ascii();
+            for w in title_lower.as_bytes().windows(3) {
+                let v = idx.trigrams.entry([w[0], w[1], w[2]]).or_default();
+                if v.last() != Some(&slot_id) {
+                    v.push(slot_id);
+                }
+            }
+            if s.as_str() != title_lower.as_str() {
+                for w in s.as_bytes().windows(3) {
+                    // When `title_lower` is ASCII, any 3-byte window of `s` without '-' is an
+                    // alphanumeric run already present verbatim in `title_lower`.
+                    if title_ascii && w[0] != b'-' && w[1] != b'-' && w[2] != b'-' {
+                        continue;
+                    }
                     let v = idx.trigrams.entry([w[0], w[1], w[2]]).or_default();
                     if v.last() != Some(&slot_id) {
                         v.push(slot_id);
@@ -508,17 +615,35 @@ impl PebbleIndex {
                 }
             }
 
-            for w in title_lower
-                .split(|c: char| !c.is_alphanumeric())
-                .chain(s.split(|c: char| !c.is_alphanumeric()))
-                .filter(|w| !w.is_empty())
-            {
-                if let Some(v) = idx.word_index.get_mut(w) {
-                    if v.last() != Some(&slot_id) {
-                        v.push(slot_id);
+            if title_ascii {
+                let bytes = title_lower.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() {
+                    while i < bytes.len() && !bytes[i].is_ascii_alphanumeric() {
+                        i += 1;
                     }
-                } else {
-                    idx.word_index.insert(w.to_string(), vec![slot_id]);
+                    let start = i;
+                    while i < bytes.len() && bytes[i].is_ascii_alphanumeric() {
+                        i += 1;
+                    }
+                    if i > start {
+                        add_word(&mut word_map, &title_lower[start..i], slot_id);
+                    }
+                }
+                if s.len() == 40 {
+                    if let Some(last) = s.rsplit('-').next() {
+                        if !last.is_empty() {
+                            add_word(&mut word_map, last, slot_id);
+                        }
+                    }
+                }
+            } else {
+                for w in title_lower
+                    .split(|c: char| !c.is_alphanumeric())
+                    .chain(s.split(|c: char| !c.is_alphanumeric()))
+                    .filter(|w| !w.is_empty())
+                {
+                    add_word(&mut word_map, w, slot_id);
                 }
             }
 
@@ -536,6 +661,9 @@ impl PebbleIndex {
             }));
             idx.id_to_slot.insert(id.clone(), slot_id);
         }
+        let mut words_vec: Vec<(String, Vec<u32>)> = word_map.into_iter().collect();
+        words_vec.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        idx.word_index = words_vec.into_iter().collect();
         activity_vec.sort_unstable();
         idx.by_activity = activity_vec.into_iter().collect();
         settled_vec.sort_unstable();
