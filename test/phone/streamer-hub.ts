@@ -67,8 +67,14 @@ Bun.serve({
       const {id,m,p} = JSON.parse(String(data));
       if (!m) return;
       if (m==='streamer.set') change(p.on);
+      // Exercise delayed pre-toggle notification data, deliberately unmasked.
+      const pending = m==='push.state' && p?.pending && streamer ? [{
+        key:'delayed-'+Date.now(),title:threads[0].title,thread:'t1',body:entries[0].text,
+        quick:'Allow /home/alex/Aurora on lab.tail7.ts.net?',kind:'needs_you',ask:'fixture',sound:false
+      }] : [];
+      if (pending.length) console.log('pending notification delivered to catch-up worker');
       const result = ({
-        'streamer.set':{on:streamer}, 'privacy.ids':inventory, 'projects.list':{projects:[project]},
+        'push.state':{pending,keys:pending.map(row=>row.key)}, 'streamer.set':{on:streamer}, 'privacy.ids':inventory, 'projects.list':{projects:[project]},
         'threads.list':{threads}, 'thread.entries':{thread:threads.find(t=>t.id===p?.thread),entries},
         'accounts.page':{providers:[{provider:'claude',title:'Claude',add:'Add account',accounts}],error:'',note:''},
         'machines.page':{rows,busy:false},

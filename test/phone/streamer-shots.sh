@@ -113,6 +113,19 @@ if [[ $platform == ios ]]; then
     shot thread-dark
 else
     change on
+    if [[ ${CATCH_UP:-0} == 1 ]]; then
+        # WorkManager's periodic job ID is allocated by the disposable device.
+        sleep 2
+        adb shell dumpsys jobscheduler > "$out/jobs.txt"
+        ids=$(sed -n "s|.*JOB #[^/]*/\([0-9][0-9]*\): .* $pkg/androidx.work.impl.background.systemjob.SystemJobService.*|\1|p" "$out/jobs.txt" | sort -u)
+        for id in $ids; do adb shell cmd jobscheduler run -f "$pkg" "$id"; done
+        sleep 5
+        adb shell cmd statusbar expand-notifications
+        sleep 2
+        adb exec-out screencap -p > "$out/catch-up.png"
+        adb shell cmd statusbar collapse
+        sleep 2
+    fi
     adb shell wm density 360
     adb shell cmd uimode night yes
     sleep 5

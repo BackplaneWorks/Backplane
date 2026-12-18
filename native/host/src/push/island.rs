@@ -139,9 +139,21 @@ async fn snapshot(hub: &Hub, changes: &Changes, bots: &Bots) -> Value {
            "approvalId":ask,"quick":quick,"approvalText":quick.as_deref().unwrap_or(&question),"pending":pending})
 }
 
+fn end_state(previous: &Value, now: u64, streamer: bool) -> Value {
+    // Never reuse a pre-toggle title or approval in the final card.
+    if streamer { finished(&Value::Null, now) } else { finished(previous, now) }
+}
+
 #[test]
 fn streamer_end_has_no_preview() {
-    let state = finished(&json!({}), 100);
+    let previous = json!({"running":1,"lines":[{"thread":"t1","title":"Review power rails with alex@example.org"}],
+        "quick":"Allow /home/alex/Aurora?", "approvalText":"lab.tail7.ts.net"});
+    assert_eq!(end_state(&previous, 100, false)["lines"][0]["title"], previous["lines"][0]["title"]);
+    let state = end_state(&previous, 100, true);
+    let payload = frame("end", &state, "home", 100).payload.to_string();
+    for private in ["alex", "Aurora", "ts.net", "Review power"] {
+        assert!(!payload.contains(private));
+    }
     assert_eq!(state["lines"], json!([]));
     assert_eq!(state["approvalId"], "");
     assert_eq!(state["running"], 0);
@@ -213,13 +225,10 @@ pub(super) fn start(hub: &Arc<Hub>, bots: &Arc<Bots>, carrier: &Arc<dyn Carrier>
                         continue;
                     }
                     let final_state;
-                    let content = if streamer {
-                        // End only. Never reuse a pre-toggle title or approval in the final card.
-                        final_state = finished(&json!({}), now);
-                        &final_state
-                    } else if event == "end" {
-                        final_state =
-                            finished(sent.get(&d.token).map(|v| &v.0).unwrap_or(&state), now);
+                    let content = if event == "end" {
+                        final_state = end_state(
+                            sent.get(&d.token).map(|v| &v.0).unwrap_or(&state), now, streamer,
+                        );
                         &final_state
                     } else {
                         &state
