@@ -12,9 +12,10 @@ data class PushTarget(
     val settings: String = "",
     val link: String = "",
     val hub: String = "",
+    val botId: String = "",
 ) {
     val isEmpty: Boolean
-        get() = thread.isEmpty() && room.isEmpty() && account.isEmpty() && settings.isEmpty() && link.isEmpty()
+        get() = thread.isEmpty() && botId.isEmpty() && room.isEmpty() && account.isEmpty() && settings.isEmpty() && link.isEmpty()
 
     companion object {
         private val SCHEMES = listOf("backplane://", "bpgpui://", "backplane-gpui://")
@@ -81,6 +82,7 @@ data class PushTarget(
             link: String? = null,
             url: String? = null,
             hub: String? = null,
+            botId: String? = null,
         ): PushTarget {
             val cleanLink = link?.trim().orEmpty()
             val cleanUrl = url?.trim().orEmpty()
@@ -101,6 +103,7 @@ data class PushTarget(
                 settings = fromUrl.settings,
                 link = cleanLink.ifEmpty { fromUrl.link },
                 hub = hub?.trim().orEmpty(),
+                botId = botId?.trim().orEmpty(),
             )
         }
     }
