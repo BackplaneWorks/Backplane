@@ -75,8 +75,10 @@ object PhonePush {
         val open = android.app.PendingIntent.getActivity(app, key.hashCode(), intent, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
         val channelId = channel(o, soundOn)
         val title = o.optString("title").ifEmpty { "Backplane" }
-        val body = Tr.t(o.optString("body"))
+        val quick = o.optString("quick", "")
+        val body = quick.ifEmpty { Tr.t(o.optString("body")) }
         val review = ask.isNotEmpty()
+        val actionContext = app
         val n = android.app.Notification.Builder(app, channelId)
             .setSmallIcon(R.drawable.ic_stat)
             .setColor(when {
@@ -93,6 +95,18 @@ object PhonePush {
                 if (tid.isNotEmpty()) setGroup("$hub:$tid")
                 if (review) {
                     setSubText(Msg.viewer_review)
+                    if (android.os.Build.VERSION.SDK_INT >= 31 && quick.isNotEmpty()) {
+                        for ((value, label) in listOf("accept" to Msg.approval_allow, "decline" to Msg.approval_deny)) {
+                            val route = android.content.Intent(actionContext, ApprovalAction::class.java)
+                                .setAction("dev.backplane.approval.$hub.$key.$value")
+                                .putExtra("hub",hub).putExtra("key",key).putExtra("thread",tid)
+                                .putExtra("ask",ask).putExtra("quick",quick).putExtra("answer",value)
+                            val tap = android.app.PendingIntent.getBroadcast(actionContext, 0, route,
+                                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+                            addAction(android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?, label, tap)
+                                .setAuthenticationRequired(true).build())
+                        }
+                    }
                     addAction(android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?, Msg.viewer_review, open).build())
                 } else if (o.optString("kind") == "done") setSubText(Tr.t("Finished"))
             }.build()
@@ -194,5 +208,45 @@ class PendingPush(private val app: Context, params: WorkerParameters) : Worker(a
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = latch.countDown()
         })
         return try { latch.await(12, TimeUnit.SECONDS) && ok } finally { socket.cancel() }
+    }
+}
+
+// Only explicit, immutable system notification actions can reach this receiver.
+// Never queue a decision for later or remove the notification before hub acknowledgement.
+class ApprovalAction : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: android.content.Intent) {
+        val hub = intent.getStringExtra("hub") ?: return
+        val link = PhonePush.links(context).firstOrNull { Pairing.key(it) == hub } ?: return
+        val base = Pairing.socket(link) ?: return
+        val key = intent.getStringExtra("key") ?: return
+        val params = JSONObject()
+        for (field in listOf("quick", "ask", "thread", "answer")) {
+            params.put(field, intent.getStringExtra(field)?.takeIf { it.isNotEmpty() } ?: return)
+        }
+        val request = Request.Builder().url(base + (if ('?' in base) "&" else "?") + "data=1&enc=json")
+        Pairing.token(link)?.let { request.header("Authorization", "Bearer $it") }
+        val done = goAsync()
+        val app = context.applicationContext
+        Thread {
+            try {
+                val latch = CountDownLatch(1)
+                val socket = OkHttpClient().newWebSocket(request.build(), object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val data = runCatching { JSONObject(text) }.getOrNull() ?: return
+                        if (data.optString("t") == "hello") {
+                            webSocket.send(JSONObject().put("id", 1).put("m", "ask.answer").put("p", params).toString())
+                        } else if (data.optString("t") == "reply" && data.optInt("id") == 1) {
+                            if (data.optBoolean("ok")) {
+                                val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                                nm.cancel(PhonePush.tag(hub), key.hashCode())
+                            }
+                            latch.countDown()
+                        }
+                    }
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = latch.countDown()
+                })
+                try { latch.await(7, TimeUnit.SECONDS) } finally { socket.cancel() }
+            } finally { done.finish() }
+        }.start()
     }
 }

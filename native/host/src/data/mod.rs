@@ -145,6 +145,18 @@ pub(crate) fn open_ask_index(hub: &Hub) -> Vec<(String, String, usize)> {
 }
 /// The thread of an ask still open.
 pub fn ask_thread(hub: &Hub, ask: &str) -> Option<String> { open_ask_index(hub).into_iter().find(|(a, ..)| a == ask).map(|(_, t, _)| t) }
+/// The entire request must fit in the notification. Orders, proposals, plans and
+/// free-form input always require the full review UI.
+pub(crate) fn quick_approval(hub: &Hub, thread:&str, id:&str) -> Option<String> {
+    if thread.is_empty() || id.is_empty() { return None }
+    let (_,_,seq)=open_ask_index(hub).into_iter().find(|(a,t,_)| a==id && t==thread)?;
+    let event:Value=serde_json::from_str(&hub.store.get(seq).ok()?).ok()?;
+    let tool=s(&event,"tool");
+    let detail=s(&event,"detail").trim();
+    if s(&event,"kind")!="approval" || detail.is_empty() || !matches!(tool,"Edit"|"Write"|"Read"|"Bash") { return None }
+    let text=format!("{tool}: {detail}");
+    (text.chars().count()<=64 && !text.chars().any(char::is_control)).then_some(text)
+}
 /// Whether `thread` currently has any open ask in the tail.
 pub fn thread_has_open_ask(hub: &Hub, thread: &str) -> bool { open_ask_index(hub).into_iter().any(|(_, t, _)| t == thread) }
 pub(crate) fn open_ask_counts(hub: &Hub) -> HashMap<String, u64> {
@@ -1324,7 +1336,14 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
         "message.send" => Ok(json!({"entry":send_message(hub, c, s(p, "thread"), s(p, "text"), s(p, "clientId"), p.get("attachments").unwrap_or(&Value::Null), p.get("voice").unwrap_or(&Value::Null), p.get("replyTo").unwrap_or(&Value::Null)).await?})),
         "attachment.get" => attachment_get(hub, p),
         "message.image" => message_image(hub, p).await,
-        "ask.answer" => { rpc(hub, c, "ask.answer", json!({"id":s(p, "ask"),"answer":s(p, "answer")})).await?; Ok(json!({})) }
+        "ask.answer" => {
+            if p.get("quick").is_some() {
+                let expected=quick_approval(hub,s(p,"thread"),s(p,"ask"));
+                if expected.as_deref()!=Some(s(p,"quick")) || !matches!(s(p,"answer"),"accept"|"decline") {
+                    return Err(err("Open the thread to review this request"))
+                }
+            }
+            rpc(hub, c, "ask.answer", json!({"id":s(p, "ask"),"answer":s(p, "answer")})).await?; Ok(json!({})) }
         // the same answer every client gets (its `result`, not the reply around it); the phones draw it
         "update.status" | "update.check" | "app.update" | "update.now" => Ok(rpc(hub, c, m, json!({})).await?["result"].clone()),
         "fleet.update.status" | "fleet.update.start" | "fleet.update.cancel" | "fleet.update.settings" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),

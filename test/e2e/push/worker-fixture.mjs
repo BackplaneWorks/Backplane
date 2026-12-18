@@ -7,7 +7,7 @@ const now = Date.now();
 const options = [{id:"yes", label:"Allow"}, {id:"no", label:"Decline"}];
 const charger = {id:"review-2", state:"open", kind:"approval", question:"Allow the charger footprint change on Rev F?", options};
 const connector = {...charger, id:"review-3", question:"Review the connector pinout before export. The shield tabs now connect to chassis ground on both sides of J4."};
-const notice = ask => ({key:"approval-"+ask.id, thread, title:board, body:ask.question, kind:"needs_you", ask:ask.id});
+const notice = ask => ({key:"approval-"+ask.id, thread, title:board, body:ask.question, quick:ask===charger?"Edit: "+charger.question:"", kind:"needs_you", ask:ask.id});
 const askRow = (ask, offset) => ({id:"card-"+ask.id, kind:"ask", ask, at:now+offset});
 const history = Array.from({length:24}, (_,i)=>({
   id:"rail-"+i, kind:"assistant", text:"Checked connector pad "+(i+1)+" against the board netlist and the updated drawing. No mismatch found.", at:now+i+2
@@ -38,6 +38,7 @@ Bun.serve({
         {id:"msg",kind:"assistant",text:"I checked the pad spacing and the courtyard. The new package fits.",at:now-6000},
         ...(second ? [askRow(connector,1),...history] : []), askRow(charger,27)
       ];
+      if (m === "ask.answer" && p.ask === charger.id) charger.state = "answered";
       const results = {
         "subscribe":{sub:p?.topic==="thread"?2:1},
         "push.state":{keys:pending.map(row=>row.key),pending:p?.pending?pending:[]},
