@@ -170,6 +170,7 @@ struct AppState {
     target: usize,
     status_item: usize,
     stopped: bool,
+    app_stopped: bool,
 }
 
 static STATE: OnceLock<Mutex<AppState>> = OnceLock::new();
@@ -183,6 +184,7 @@ fn state() -> &'static Mutex<AppState> {
             target: 0,
             status_item: 0,
             stopped: false,
+            app_stopped: false,
         })
     })
 }
@@ -258,17 +260,37 @@ impl MacTray {
     }
 
     pub fn shutdown(&self) {
-        shutdown_appkit();
+        remove_status_item();
     }
 }
 
-pub fn shutdown_appkit() {
+/// Remove the menu bar icon without stopping `[NSApp run]`.
+///
+/// Called from `restarting::on_exit()` before `kicad::embed::shutdown_all()`,
+/// `solidcraft::embed::shutdown_all()`, and `agents::proc::shutdown_all()` so the main thread
+/// stays parked in `[NSApp run]` instead of returning from `main()` and terminating the process
+/// before child process groups finish shutting down (#2617).
+pub fn remove_status_item() {
     let target = {
         let mut st = state().lock().unwrap();
         if st.target == 0 || st.stopped {
             return;
         }
         st.stopped = true;
+        st.target
+    };
+    dispatch_on_main(target as Id, "removeTray:", true);
+}
+
+/// Remove the menu bar icon (if still present) and stop `[NSApp run]` when `hub_main` returns.
+pub fn shutdown_appkit() {
+    let target = {
+        let mut st = state().lock().unwrap();
+        if st.target == 0 || st.app_stopped {
+            return;
+        }
+        st.stopped = true;
+        st.app_stopped = true;
         st.target
     };
     dispatch_on_main(target as Id, "shutdownTray:", true);
@@ -299,6 +321,7 @@ unsafe fn create_target_instance() -> Id {
         class_addMethod(c, sel("refreshTray:"), imp_ptr(imp_refresh_tray), sig.as_ptr());
         class_addMethod(c, sel("appearanceChanged:"), imp_ptr(imp_refresh_tray), sig.as_ptr());
         class_addMethod(c, sel("menuNeedsUpdate:"), imp_ptr(imp_menu_needs_update), sig.as_ptr());
+        class_addMethod(c, sel("removeTray:"), imp_ptr(imp_remove_tray), sig.as_ptr());
         class_addMethod(c, sel("shutdownTray:"), imp_ptr(imp_shutdown_tray), sig.as_ptr());
         let kvo_sig = CString::new("v@:@@@?").unwrap();
         let kvo_ptr = imp_kvo_appearance as extern "C" fn(Id, Sel, Id, Id, Id, *mut c_void) as *const c_void;
@@ -583,20 +606,30 @@ unsafe fn maybe_run_selftest(button: Id, menu: Id) {
     }
 }
 
+unsafe fn remove_status_item_on_main() {
+    let (item_ptr, target) = {
+        let mut st = state().lock().unwrap();
+        let p = st.status_item as Id;
+        st.status_item = 0;
+        (p, st.target as Id)
+    };
+    if !item_ptr.is_null() {
+        detach_kvo(item_ptr, target);
+        let bar = msg0(cls("NSStatusBar"), sel("systemStatusBar"));
+        msg1_void(bar, sel("removeStatusItem:"), item_ptr);
+        msg0_void(item_ptr, sel("release"));
+    }
+}
+
+extern "C" fn imp_remove_tray(_self: Id, _cmd: Sel, _arg: Id) {
+    unsafe {
+        remove_status_item_on_main();
+    }
+}
+
 extern "C" fn imp_shutdown_tray(_self: Id, _cmd: Sel, _arg: Id) {
     unsafe {
-        let (item_ptr, target) = {
-            let mut st = state().lock().unwrap();
-            let p = st.status_item as Id;
-            st.status_item = 0;
-            (p, st.target as Id)
-        };
-        if !item_ptr.is_null() {
-            detach_kvo(item_ptr, target);
-            let bar = msg0(cls("NSStatusBar"), sel("systemStatusBar"));
-            msg1_void(bar, sel("removeStatusItem:"), item_ptr);
-            msg0_void(item_ptr, sel("release"));
-        }
+        remove_status_item_on_main();
         let app = msg0(cls("NSApplication"), sel("sharedApplication"));
         msg1_void(app, sel("stop:"), null_mut());
         // Wake the runloop immediately with an application-defined NSEvent.

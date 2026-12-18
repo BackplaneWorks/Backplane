@@ -222,11 +222,17 @@ impl HttpHandler for Routes {
     }
 }
 
+/// Actions accepted over `/hub/control` and `hub.control`. `stop` is intentionally excluded:
+/// remote clients must never be able to stop the hub (`stop` is local-only via CLI or OS tray).
+fn control_action_allowed(action: &str) -> bool {
+    matches!(action, "restart" | "normal" | "safe" | "rollback" | "use" | "update")
+}
+
 /// Hand the guard a request and bring back what it said. `from`: "remote" for a client or another machine (the guard's limits apply), "local" for the hub's own
 /// updater, which stages a build that has never run here.
 pub async fn control(home: &Path, action: &str, build: &str, from: &str) -> HttpReply {
     if !supervised() { return reply("409 Conflict", json!({"ok": false, "text": "this hub runs without a guard: restart it at its machine"})) }
-    if !matches!(action, "restart" | "normal" | "safe" | "rollback" | "use" | "update") { return reply("409 Conflict", json!({"ok": false, "text": "no such action here"})) } // `stop` only at the machine
+    if !control_action_allowed(action) { return reply("409 Conflict", json!({"ok": false, "text": "no such action here"})) } // `stop` only at the machine
     let id = format!("h{}-{}", crate::hub::now_ms(), std::process::id());
     let g = home.join("guard");
     let body = json!({"id": id, "action": action, "build": build, "from": from, "at": now_s()}).to_string();
@@ -241,6 +247,61 @@ pub async fn control(home: &Path, action: &str, build: &str, from: &str) -> Http
         if lr["id"] == id.as_str() { return reply(if lr["ok"] == true { "202 Accepted" } else { "409 Conflict" }, json!({"ok": lr["ok"], "text": lr["text"]})) }
     }
     reply("503 Service Unavailable", json!({"ok": false, "text": "the guard did not answer"}))
+}
+
+/// Whether a live guard currently holds `<home>/guard/lock`.
+pub fn guard_lock_held(guard_dir: &Path) -> bool {
+    let Ok(f) = std::fs::File::open(guard_dir.join("lock")) else { return false };
+    match f.try_lock() {
+        Ok(()) => { let _ = f.unlock(); false }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(_) => false,
+    }
+}
+
+/// Default timeout when the local tray asks the supervising guard to stop.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Ask the local guard supervising `home` to stop both the hub and itself (used only by the
+/// local OS tray's "Quit Backplane" action, never exposed over HTTP/WS `/hub/control`).
+/// Returns `true` if the guard acknowledged the stop request within `timeout`, `false` if no
+/// guard holds `guard/lock` or the guard did not answer in time.
+pub async fn request_stop_at(home: &Path, timeout: Duration) -> bool {
+    let g = home.join("guard");
+    if !guard_lock_held(&g) {
+        return false;
+    }
+    let id = format!("h{}-{}", crate::hub::now_ms(), std::process::id());
+    let body = json!({"id": id, "action": "stop", "build": "", "from": "local", "at": now_s()}).to_string();
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match ask(&g, &id, &body) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if tokio::time::Instant::now() >= deadline {
+                    return false;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(_) => return false,
+        }
+    }
+    loop {
+        let lr = std::fs::read_to_string(g.join("status.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .map_or(Value::Null, |v| v["lastRequest"].clone());
+        if lr["id"] == id.as_str() {
+            return lr["ok"] == true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            // Leave `guard/request` intact if a busy guard hasn't polled it yet: once the hub
+            // exits, the guard's post-exit check in `go()` / `one_run()` still honors the stop
+            // instead of respawning the hub, and a freshly started guard clears stale requests.
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// The guard's request file, one at a time (as `backplane hub` writes it, native/guard store.rs): one already waiting is never replaced, unless it is too old to be read.
@@ -373,5 +434,63 @@ mod tests {
         let with = |i: Vec<Value>| { let mut c = calm.clone(); c["incidents"] = json!(i); notice(&c)["text"].as_str().unwrap().to_string() };
         assert_eq!(with(vec![down.clone()]), "", "an uncleared Hub is down incident is suppressed while the hub is running");
         assert!(with(vec![full, down]).starts_with("Disk nearly full"), "an earlier open incident underneath still shows");
+    }
+    #[tokio::test] async fn remote_control_refuses_stop_while_local_request_stop_at_works_with_live_guard() {
+        let home = crate::plat::tmp::dir("guard-stop-req");
+        let g = home.join("guard");
+        std::fs::create_dir_all(&g).unwrap();
+
+        // Remote /hub/control allowlist must never accept `stop`.
+        assert!(!control_action_allowed("stop"));
+        assert!(!control_action_allowed("open-app"));
+        for a in ["restart", "normal", "safe", "rollback", "use", "update"] {
+            assert!(control_action_allowed(a), "expected {a} to be allowed");
+        }
+        let r = control(&home, "stop", "", "remote").await;
+        assert_eq!(r.status, "409 Conflict");
+
+        // Without a live guard holding guard/lock, request_stop_at returns false immediately
+        // and does not leave a stale request file behind.
+        assert!(!guard_lock_held(&g));
+        assert!(!request_stop_at(&home, Duration::from_millis(200)).await);
+        assert!(!g.join("request").exists(), "must not leave a stale stop request when no guard runs");
+
+        // With a live guard holding guard/lock: writes a local `stop` request and waits for ack.
+        let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(g.join("lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(guard_lock_held(&g));
+
+        // If a busy guard hasn't answered before timeout, returns false while leaving `guard/request`
+        // in place so the guard still stops cleanly when it next polls (instead of respawning).
+        assert!(!request_stop_at(&home, Duration::from_millis(120)).await);
+        assert!(g.join("request").exists(), "timed-out stop request must remain for busy guard to honor");
+        std::fs::remove_file(g.join("request")).unwrap();
+
+        // Simulate a live guard that takes the request and acknowledges it in status.json.
+        let g_bg = g.clone();
+        let responder = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                if let Ok(raw) = std::fs::read_to_string(g_bg.join("request")) {
+                    let _ = std::fs::remove_file(g_bg.join("request"));
+                    let v: Value = serde_json::from_str(&raw).unwrap();
+                    assert_eq!(v["action"], "stop");
+                    assert_eq!(v["from"], "local");
+                    let id = v["id"].as_str().unwrap().to_string();
+                    std::fs::write(
+                        g_bg.join("status.json"),
+                        json!({"state": "running", "lastRequest": {"id": id, "ok": true, "text": "stopping", "at": 1}}).to_string(),
+                    ).unwrap();
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            false
+        });
+
+        assert!(request_stop_at(&home, Duration::from_secs(2)).await);
+        assert!(responder.join().unwrap(), "responder should have received local stop request");
+        drop(lock);
+        assert!(!guard_lock_held(&g));
     }
 }

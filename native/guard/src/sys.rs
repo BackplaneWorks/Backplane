@@ -241,6 +241,7 @@ pub fn app_exe(dir: &Path) -> std::path::PathBuf { dir.join(if cfg!(windows) { "
 
 /// Ask politely, then insist. The child is reaped either way.
 pub fn stop_child(c: &mut Child, wait_ms: u64) -> Option<ExitStatus> {
+    if let Ok(Some(s)) = c.try_wait() { return Some(s) }
     term(c.id());
     let mut waited = 0;
     while waited < wait_ms { if let Ok(Some(s)) = c.try_wait() { return Some(s) } std::thread::sleep(std::time::Duration::from_millis(50)); waited += 50; }
