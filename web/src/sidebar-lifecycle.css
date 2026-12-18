@@ -1089,6 +1089,13 @@
   height: 42px;
   min-height: 42px;
 }
+/* a row with a line of detail under its title (a swarm's last word, what a thread waits for) is three lines: it grows, the detail stays on one */
+.bp-thread-row.bp-inbox-row:not(.bp-run-compact):has(> .bp-inbox-main > .bp-inbox-detail) {
+  height: auto;
+}
+.bp-thread-row.bp-inbox-row:not(.bp-run-compact) > .bp-inbox-main > .bp-inbox-detail {
+  -webkit-line-clamp: 1;
+}
 .bp-glyph-tone-bad { color: var(--bad); }
 .bp-glyph-tone-run { color: var(--accent); }
 .bp-glyph-tone-wait { color: var(--warn, var(--waiting)); }

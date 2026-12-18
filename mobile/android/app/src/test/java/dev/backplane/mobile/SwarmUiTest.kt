@@ -3,6 +3,7 @@ package dev.backplane.mobile
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -73,6 +74,34 @@ class SwarmUiTest {
         assertTrue(SwarmUi.canCreate("t", List(8) { m })); assertFalse(SwarmUi.canCreate("t", List(9) { m }))
         assertEquals("""{"provider":"codex"}""", DSwarmPick("codex", "", " ").json().toString())
         assertEquals(setOf("provider", "model", "role"), DSwarmPick("claude", "opus", "critic").json().keySet())
+    }
+    @Test fun aSwarmAcrossMachinesBadgesMembersElsewhereAndKeepsTheHubsWords() {
+        val long = "backplane-mac01s-Mac-mini.local"
+        val x = SwarmParse.board(JSONObject("""{"room":{"id":"r1","name":"x","state":"paused","reason":"idle",
+            "sync":{"role":"home","state":"offline","pending":0,"tone":"warn","title":"Runs here · 1 member on $long (offline)","say":"$long is offline (since 5m ago)."},
+            "places":[{"label":"This machine","value":"","note":"","ok":true},{"label":"$long","value":"l1","note":"offline","ok":false},{"label":"Desk","value":"l2","note":"","ok":true}]},
+          "members":[{"member":"thread:t1","thread":"t1","name":"builder","state":"idle","machine":""},
+            {"member":"thread:l1~t9","thread":"l1~t9","name":"critic","state":"offline","machine":"$long","reachSay":"offline since 5m ago","about":"critic@$long runs on $long. Link: offline since 5m ago. Last heard 6m ago."}],
+          "posts":[{"id":"p1","from":"builder","thread":"t1","text":"mine","tags":["claim"],"files":["a.rs"],"at":1,"machine":""},
+            {"id":"p2","from":"critic","thread":"l1~t9","text":"theirs","tags":["claim"],"files":["b.rs"],"at":2,"machine":"$long"},
+            {"id":"m1","from":"you","thread":"","text":"later","at":3,"pending":true,"pendingSay":"Waiting for Bench"}],
+          "claims":[{"post":"p1","thread":"t1","files":["a.rs"],"state":"held","line":"held by builder"},
+            {"post":"p2","thread":"l1~t9","files":["b.rs"],"state":"held","say":"out of reach","line":"held by critic@$long · out of reach"}]}"""))
+        assertEquals("offline", x.room.sync?.state); assertEquals("warn", x.room.sync?.tone); assertTrue(x.room.sync!!.say.contains("is offline"))
+        assertNull("a swarm of one machine has no sync", SwarmParse.board(got).room.sync); assertTrue(SwarmParse.board(got).room.places.isEmpty())
+        assertNull("a member here has no badge", SwarmUi.badge(x.members[0].machine)); assertEquals("@$long", SwarmUi.badge(x.members[1].machine))
+        assertEquals("offline since 5m ago", x.members[1].reachSay); assertTrue(x.members[1].about.endsWith("Last heard 6m ago."))
+        assertNull(SwarmUi.badge(x.posts[0].machine)); assertTrue(SwarmUi.off(x.posts[1], x.members)); assertFalse(SwarmUi.off(x.posts[0], x.members))
+        assertEquals("held by builder" to false, SwarmUi.claimLine(x.posts[0], x.claims)); assertEquals(true, SwarmUi.claimLine(x.posts[1], x.claims)?.second)
+        assertNull("one machine: the plain waiting mark", SwarmUi.claimLine(SwarmParse.board(got).posts[1], SwarmParse.board(got).claims))
+        assertTrue(x.posts[2].pending); assertTrue(SwarmUi.dimmed(x.posts[2])); assertEquals("a post that waits is not the cursor", "p2", SwarmUi.since(x))
+        val sent = SwarmUi.merge(x, x.copy(posts = listOf(x.posts[2].copy(id = "pl1.m1", pending = false))), "p2")
+        assertEquals("a waiting post leaves when the home has it", listOf("p1", "p2", "pl1.m1"), sent.posts.map { it.id })
+        assertEquals(listOf("This machine", "$long · offline", "Desk"), x.room.places.map { SwarmUi.placeLabel(it) }); assertFalse(x.room.places[1].ok)
+        assertEquals("Desk", SwarmUi.placeLabel("l2", x.room.places)); assertEquals("This machine", SwarmUi.placeLabel("gone", x.room.places)); assertEquals("", SwarmUi.placeLabel("", emptyList()))
+        assertEquals(setOf("provider", "machine"), DSwarmPick("claude", machine = "l2").json().keySet())
+        val l = JSONObject("""{"swarms":[{"id":"r1","name":"x","project":"p","state":"active","members":3,"spans":"2 on Desk · offline"}],"machines":[{"label":"This machine","value":"","note":"","ok":true},{"label":"Desk","value":"l2","note":"","ok":true}]}""")
+        assertEquals("2 on Desk · offline", SwarmParse.list(l)[0].spans); assertEquals(2, SwarmParse.places(l).size)
     }
     @Test fun aRemovedMembersChipOpensNothing() {
         val b = SwarmParse.board(got)

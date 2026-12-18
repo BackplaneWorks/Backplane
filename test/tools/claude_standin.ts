@@ -33,6 +33,7 @@
 //                "<tag>0 <tag>1 ..." (tag: the message's last word),
 //                BP_STREAM_MS (150) apart, then posts them whole (each
 //                followed by BP_STREAM_SEP, " "; "\n\n" makes lines);
+//                BP_STREAM_SAY=<sentence> streams that sentence's words instead;
 //                "tools:N" in the message runs N Bash calls first;
 //                "todos:N/D" sets a to-do list first (TodoWrite): N
 //                steps, the first D done, the next in progress;
@@ -681,8 +682,10 @@ async function run(c: Cmd, firstOne: boolean) {
     }
     let full = "";
     emit({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, parent_tool_use_id: null, session_id: session, uuid: rnd() });
-    for (let i = 0; i < n; i++) {
-      const piece = `${tag}${i}${process.env.BP_STREAM_SEP ?? " "}`;
+    // BP_STREAM_SAY: the words streamed are this sentence's (a run whose screenshots show the reply), not the tag counted up
+    const sayWords = (process.env.BP_STREAM_SAY ?? "").split(/\s+/).filter(Boolean);
+    for (let i = 0; i < (sayWords.length || n); i++) {
+      const piece = sayWords.length ? sayWords[i] + (i + 1 < sayWords.length ? " " : "") : `${tag}${i}${process.env.BP_STREAM_SEP ?? " "}`;
       full += piece;
       emit({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: piece } }, parent_tool_use_id: null, session_id: session, uuid: rnd() });
       if (await waitOrInterrupt(ms)) break;

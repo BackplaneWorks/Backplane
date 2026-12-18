@@ -1912,11 +1912,11 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         // a swarm's controls on its room page (`roomPage.swarm.actions`, its add picker, a member's remove): pause, resume, stop,
         // `add|<provider>|<model>|<role>`, `remove|<thread>` (`swarm.act`, present/swarmform.rs); the hub refuses what does not apply
         "swarm-act" if room_page["swarm"].is_object() => {
-            let Some(q)=super::swarmform::act_params(&room_page["swarm"],text(&p["target"],"id"),value) else { return refused("action.swarm-act") };
+            let Some(q)=super::swarmform::act_params(&room_page["swarm"],text(&p["target"],"id"),value,text(&session["drafts"],"@sadd.machine")) else { return refused("action.swarm-act") };
             let rid=session["rid"].as_u64().unwrap_or(0);
             cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"swarm.act","p":q}).to_string()}));
             session["rid"]=json!(rid+1);
-            if value.starts_with("add|") { session["drafts"]["@sadd"]=json!(""); }
+            if value.starts_with("add|") { session["drafts"]["@sadd"]=json!(""); session["drafts"]["@sadd.machine"]=json!(""); }
         },
         "room-post" if room_page.is_object() => {
             let body=text(&session["drafts"],"@f.rpost").trim().to_string();
@@ -3083,7 +3083,9 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         let mut peer_models = None;
         let models_text = models_text_for(text(&session["drafts"], "@snew"), hub_info, env.mirrors, &mut peer_models);
         let agents = super::keys::picker_agents_of_arc(models_text).2;
-        if let Some(f)=super::swarmform::new_swarm(st,&session,agents.as_ref()) { shown["newSwarm"]=f; }
+        // a member may be put on a linked machine: each, and whether it answers
+        let linked: Vec<Value>=env.mirrors.map(|m| m.names().into_iter().map(|(l,n)| { let away=m.away_since(&l).is_some(); json!({"link":l,"name":if n.is_empty() { l.clone() } else { n },"state":if away { "offline" } else { "live" }}) }).collect()).unwrap_or_default();
+        if let Some(f)=super::swarmform::new_swarm(st,&session,agents.as_ref(),&linked) { shown["newSwarm"]=f; }
     }
     if super::onboard::due(st, &session) {
         if let Some(t)=super::onboard::view(st,&session,hub_info,&super::onboard::Client::of(p),&super::onboard::home_dir()) { shown["tour"]=t; }

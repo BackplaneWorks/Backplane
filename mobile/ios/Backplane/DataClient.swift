@@ -134,6 +134,8 @@ final class DataClient {
     private(set) var rooms: [DRoom] = []
     // swarms (feature swarm, docs/SWARM.md): every project's from swarm.list, and how often each room's `swarm` push came (the open swarm screen reads again when its own moves)
     private(set) var swarms: [DSwarmRow] = []
+    /// where a new swarm's member may run (`swarm.list`'s `machines`: This machine, then each linked one; empty with none linked)
+    private(set) var swarmPlaces: [DSwarmPlace] = []
     private(set) var swarmMoved: [String: Int] = [:]
     // what the hub says it can do beyond the base of data/1 (hello.features); a hub that names none takes no pictures
     private(set) var features: Set<String> = []
@@ -2372,7 +2374,7 @@ final class DataClient {
     func roomPost(_ room: String, _ text: String) async throws { _ = try await call("room.post", ["room": room, "text": text, "clientId": UUID().uuidString], as: DEmpty.self) }
 
     // MARK: swarms (feature swarm, docs/SWARM.md Client data)
-    func loadSwarms() async { guard has("swarm"), let r: DSwarmList = try? await call("swarm.list", ["project": ""]) else { return }; if swarms != r.swarms { swarms = r.swarms; scheduleSave() } }
+    func loadSwarms() async { guard has("swarm"), let r: DSwarmList = try? await call("swarm.list", ["project": ""]) else { return }; if swarmPlaces != r.machines { swarmPlaces = r.machines }; if swarms != r.swarms { swarms = r.swarms; scheduleSave() } }
     @ObservationIgnored private var swarmsDue = false
     /// a board, state or member turn changed: the list's rows again, once for a burst
     private func swarmsMoved() { guard !swarmsDue else { return }; swarmsDue = true; Task { try? await Task.sleep(nanoseconds: 400_000_000); swarmsDue = false; await loadSwarms() } }

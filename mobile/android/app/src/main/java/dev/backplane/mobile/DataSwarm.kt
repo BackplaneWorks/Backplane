@@ -44,18 +44,36 @@ import java.util.UUID
 
 // Swarms (feature `swarm`, docs/SWARM.md "Client data"): a permanent room whose members are threads, peers with no lead. The project list shows each
 // live swarm once (its member threads are left out); its screen is the board as one feed, the members' chips, the state with Pause/Resume and Stop.
+// A swarm across linked machines (the hub's bots/xswarm.rs) is drawn in the hub's own words, the same on every client: a member elsewhere has a
+// `machine` (its badge, `@Desk`, on its chip, posts and claims; a member here has none), `room.sync` says where the swarm runs and what is wrong
+// or was just put right, a claim has its `line`, and the sheets offer the hub's `places` (This machine, then each linked one).
 
-data class DSwarm(val id: String, val name: String, val project: String, val goal: String, val state: String, val reason: String, val members: Int, val last: Long)
-data class DSwarmRoom(val id: String, val name: String, val project: String, val goal: String, val state: String, val reason: String, val by: String)
-data class DSwarmMember(val member: String, val thread: String, val name: String, val color: String, val provider: String, val model: String, val role: String, val state: String, val title: String)
+/** `spans`: one across machines says where, in the hub's line ("2 on Desk", "home: Bench · offline"); "" for a swarm of this machine alone. */
+data class DSwarm(val id: String, val name: String, val project: String, val goal: String, val state: String, val reason: String, val members: Int, val last: Long, val spans: String = "")
+/** Where a member may run, as the hub words it: `value` is the machine's link ("" for this machine); one that does not answer has a `note` and is not `ok`. */
+data class DSwarmPlace(val value: String, val label: String, val note: String = "", val ok: Boolean = true)
+/** `room.sync` of a swarm across machines: `state` live, reconnecting or offline, and the hub's two lines: `title` (where it runs) and `say` (what is
+ *  wrong, or was just put right; `tone` warn or ok). */
+data class DSwarmSync(val role: String, val state: String, val title: String, val say: String, val tone: String, val pending: Int)
+data class DSwarmRoom(val id: String, val name: String, val project: String, val goal: String, val state: String, val reason: String, val by: String,
+    val sync: DSwarmSync? = null, val places: List<DSwarmPlace> = emptyList())
+/** One on another machine: `machine` is that machine's name ("" here), `reachSay` what is wrong with reaching it ("" while it answers), `about` the
+ *  hub's sentence of it (its machine, the link's state, when it was last heard). */
+data class DSwarmMember(val member: String, val thread: String, val name: String, val color: String, val provider: String, val model: String, val role: String, val state: String, val title: String,
+    val machine: String = "", val reachSay: String = "", val about: String = "")
 data class DSwarmPost(val id: String, val from: String, val thread: String, val color: String, val text: String, val tags: List<String>, val reply: String, val mentions: List<String>,
-    val files: List<String>, val guard: Boolean, val held: String, val at: Long, val copy: List<CopyPiece>? = null, val images: List<String> = emptyList())
-data class DSwarmClaim(val post: String, val thread: String, val files: List<String>, val state: String)
+    val files: List<String>, val guard: Boolean, val held: String, val at: Long, val copy: List<CopyPiece>? = null, val images: List<String> = emptyList(),
+    /** its author's machine ("" for one here) */
+    val machine: String = "",
+    /** made on a copy while the swarm's home is away: it waits to be sent, and says for which machine */
+    val pending: Boolean = false, val pendingSay: String = "")
+/** `line`: in a swarm across machines the claim in one line ("held by critic@Desk", "waiting for builder"); `say` is set when its holder's machine is out of reach. */
+data class DSwarmClaim(val post: String, val thread: String, val files: List<String>, val state: String, val line: String = "", val say: String = "")
 data class DSwarmBoard(val room: DSwarmRoom, val members: List<DSwarmMember>, val posts: List<DSwarmPost>, val claims: List<DSwarmClaim>)
 data class DModel(val value: String, val label: String, val ok: Boolean, val why: String)
 /** One member row of New swarm and Add member: what `swarm.create` and `swarm.act add` send. */
-data class DSwarmPick(val provider: String, val model: String = "", val role: String = "") {
-    fun json(): JSONObject = JSONObject().put("provider", provider).also { if (model.isNotEmpty()) it.put("model", model); if (role.isNotBlank()) it.put("role", role.trim()) }
+data class DSwarmPick(val provider: String, val model: String = "", val role: String = "", /** the linked machine it is to run on (a place's `value`), "" for this machine */ val machine: String = "") {
+    fun json(): JSONObject = JSONObject().put("provider", provider).also { if (model.isNotEmpty()) it.put("model", model); if (role.isNotBlank()) it.put("role", role.trim()); if (machine.isNotEmpty()) it.put("machine", machine) }
 }
 
 private fun JSONObject.s(k: String): String = if (isNull(k)) "" else optString(k, "")
@@ -67,15 +85,21 @@ private fun <T> JSONArray?.objs(f: (JSONObject) -> T): List<T> = if (this == nul
 object SwarmParse {
     /** Whether a room link opens a swarm's board: the hub's `link.resolve` says so (`swarm`), or the swarm list here knows the room. */
     fun linkOpensBoard(swarm: Boolean, room: String, known: List<String>) = swarm || room in known
-    fun swarm(o: JSONObject) = DSwarm(o.s("id"), o.s("name"), o.s("project"), o.s("goal"), o.s("state"), o.s("reason"), o.optInt("members", 0), swarmMs(o.optLong("last", 0)))
+    fun swarm(o: JSONObject) = DSwarm(o.s("id"), o.s("name"), o.s("project"), o.s("goal"), o.s("state"), o.s("reason"), o.optInt("members", 0), swarmMs(o.optLong("last", 0)), o.s("spans"))
     fun list(o: JSONObject) = o.optJSONArray("swarms").objs(::swarm)
+    fun place(o: JSONObject) = DSwarmPlace(o.s("value"), o.s("label"), o.s("note"), o.optBoolean("ok", true))
+    /** `swarm.list`'s `machines`: where a new swarm's member may run (empty with no machine linked) */
+    fun places(o: JSONObject) = o.optJSONArray("machines").objs(::place)
+    fun sync(o: JSONObject?) = o?.let { DSwarmSync(it.s("role"), it.s("state"), it.s("title"), it.s("say"), it.s("tone"), it.optInt("pending", 0)) }
     fun board(o: JSONObject): DSwarmBoard {
         val r = o.optJSONObject("room") ?: JSONObject()
-        return DSwarmBoard(DSwarmRoom(r.s("id"), r.s("name"), r.s("project"), r.s("goal"), r.s("state"), r.s("reason"), r.s("by")),
-            o.optJSONArray("members").objs { DSwarmMember(it.s("member"), it.s("thread"), it.s("name"), it.s("color"), it.s("provider"), it.s("model"), it.s("role"), it.s("state"), it.s("title")) },
+        return DSwarmBoard(DSwarmRoom(r.s("id"), r.s("name"), r.s("project"), r.s("goal"), r.s("state"), r.s("reason"), r.s("by"), sync(r.optJSONObject("sync")), r.optJSONArray("places").objs(::place)),
+            o.optJSONArray("members").objs { DSwarmMember(it.s("member"), it.s("thread"), it.s("name"), it.s("color"), it.s("provider"), it.s("model"), it.s("role"), it.s("state"), it.s("title"),
+                it.s("machine"), it.s("reachSay"), it.s("about")) },
             o.optJSONArray("posts").objs { DSwarmPost(it.s("id"), it.s("from"), it.s("thread"), it.s("color"), it.s("text"), it.optJSONArray("tags").strings(), it.s("reply"), it.optJSONArray("mentions").strings(),
-                it.optJSONArray("files").strings(), it.optBoolean("guard"), if (it.opt("held") is String) it.s("held") else if (it.optBoolean("held")) "held" else "", swarmMs(it.optLong("at", 0)), parseCopy(it.optJSONArray("copy")), it.optJSONArray("images").strings()) },
-            o.optJSONArray("claims").objs { DSwarmClaim(it.s("post"), it.s("thread"), it.optJSONArray("files").strings(), it.s("state")) })
+                it.optJSONArray("files").strings(), it.optBoolean("guard"), if (it.opt("held") is String) it.s("held") else if (it.optBoolean("held")) "held" else "", swarmMs(it.optLong("at", 0)), parseCopy(it.optJSONArray("copy")), it.optJSONArray("images").strings(),
+                it.s("machine"), it.optBoolean("pending"), it.s("pendingSay")) },
+            o.optJSONArray("claims").objs { DSwarmClaim(it.s("post"), it.s("thread"), it.optJSONArray("files").strings(), it.s("state"), it.s("line"), it.s("say")) })
     }
     /** `models.list`: provider -> its models, in the hub's order. */
     fun models(o: JSONObject): List<Pair<String, List<DModel>>> {
@@ -96,10 +120,21 @@ object SwarmUi {
     fun merge(old: DSwarmBoard?, fresh: DSwarmBoard, since: String): DSwarmBoard {
         if (old == null || since.isEmpty()) return fresh
         val ids = fresh.posts.map { it.id }.toSet()
-        return fresh.copy(posts = old.posts.filter { it.id !in ids } + fresh.posts)
+        // a post that waited for the swarm's home is listed again while it waits, and under its board id once it was sent
+        return fresh.copy(posts = old.posts.filter { it.id !in ids && !it.pending } + fresh.posts)
     }
-    /** the id to read after: the newest post shown, never a guard's local one */
-    fun since(b: DSwarmBoard?) = b?.posts?.lastOrNull()?.id ?: ""
+    /** the id to read after: the newest post shown, never a guard's local one nor one that still waits to be sent */
+    fun since(b: DSwarmBoard?) = b?.posts?.lastOrNull { !it.pending }?.id ?: ""
+    /** the badge of a member that runs on another machine: `@<machine>`; null for a member here (no badge is drawn) */
+    fun badge(machine: String): String? = if (machine.isEmpty()) null else "@$machine"
+    /** whether a post's author runs on a machine that does not answer now (its badge takes the warning colour) */
+    fun off(p: DSwarmPost, members: List<DSwarmMember>) = p.thread.isNotEmpty() && members.any { it.thread == p.thread && it.reachSay.isNotEmpty() }
+    /** a claim's line in a swarm across machines, and whether its holder is out of reach; null for a swarm of one machine (the plain waiting mark is drawn) */
+    fun claimLine(p: DSwarmPost, claims: List<DSwarmClaim>): Pair<String, Boolean>? = claims.firstOrNull { it.post == p.id && it.line.isNotEmpty() }?.let { it.line to it.say.isNotEmpty() }
+    /** a place as its picker row says it: its label, with its note ("Desk · offline") */
+    fun placeLabel(p: DSwarmPlace) = if (p.note.isEmpty()) p.label else p.label + " · " + p.note
+    /** the place a pick is on, as the picker's button says it: the first (This machine) when its machine is not among them */
+    fun placeLabel(machine: String, places: List<DSwarmPlace>) = (places.firstOrNull { it.value == machine } ?: places.firstOrNull())?.let { placeLabel(it) } ?: ""
     /** a claim post's mark: "waiting" while a peer holds a file it names, "held" while it is open, "" once a done answered it */
     fun claim(p: DSwarmPost, claims: List<DSwarmClaim>) = if ("claim" !in p.tags) "" else claims.firstOrNull { it.post == p.id }?.state ?: ""
     fun synthesis(p: DSwarmPost) = "synthesis" in p.tags
@@ -108,7 +143,7 @@ object SwarmUi {
     /** whether a plain room post is from the person (`from` is "you" or empty) */
     fun isRoomPostMine(from: String) = from.isEmpty() || from == "you"
     /** a held post is dimmed, with why; a guard's own post is held by nature (it wakes nobody) and stays plain grey */
-    fun dimmed(p: DSwarmPost) = p.held.isNotEmpty() && !p.guard
+    fun dimmed(p: DSwarmPost) = (p.held.isNotEmpty() || p.pending) && !p.guard
     /** the tags drawn as labels: synthesis is drawn as the box it sits in, not as a label */
     fun labels(p: DSwarmPost) = if (p.guard) emptyList() else p.tags.filter { it != "synthesis" }
     fun canCreate(topic: String, members: List<DSwarmPick>) = topic.isNotBlank() && members.size in MIN..MAX && members.all { it.provider.isNotEmpty() }
@@ -122,10 +157,12 @@ object SwarmUi {
 object Swarms {
     var all by mutableStateOf<List<DSwarm>>(emptyList()); private set
     var ticks by mutableStateOf<Map<String, Int>>(emptyMap()); private set
+    /** where a new swarm's member may run (`swarm.list`'s `machines`: This machine, then each linked one; empty with none linked) */
+    var places by mutableStateOf<List<DSwarmPlace>>(emptyList()); private set
     internal var rawJson: JSONArray? = null; private set
     private var due = false
     fun on() = DataClient.has("swarm")
-    fun reset() { rawJson = null; all = emptyList(); ticks = emptyMap() }
+    fun reset() { rawJson = null; all = emptyList(); ticks = emptyMap(); places = emptyList() }
     internal fun restore(a: JSONArray?) { rawJson = a; all = a.objs(SwarmParse::swarm) }
     suspend fun load() {
         if (on()) runCatching { DataClient.call("swarm.list", JSONObject()) }.onSuccess {
@@ -133,6 +170,7 @@ object Swarms {
             val changed = next != all
             rawJson = it.optJSONArray("swarms")
             all = next
+            places = SwarmParse.places(it)
             if (changed) DataClient.scheduleSave()
         }
     }
@@ -163,7 +201,15 @@ internal fun swarmState(state: String) = when (state) { "active" -> Msg.android_
 private fun swarmReason(r: String) = when (r) { "circular" -> Msg.android_swarm_reason_circular; "idle" -> Msg.android_swarm_reason_idle; "budget" -> Msg.android_swarm_reason_budget; "person" -> Msg.android_swarm_reason_person; "chatter" -> Msg.android_swarm_reason_chatter; else -> r }
 private fun swarmTag(t: String) = when (t) { "idea" -> Msg.android_swarm_tag_idea; "critique" -> Msg.android_swarm_tag_critique; "claim" -> Msg.android_swarm_tag_claim; "done" -> Msg.android_swarm_tag_done; "question" -> Msg.android_swarm_tag_question; "synthesis" -> Msg.android_swarm_tag_synthesis; else -> t }
 private fun swarmAct(a: String) = when (a) { "pause" -> Msg.android_swarm_pause; "resume" -> Msg.android_swarm_resume; else -> Msg.android_swarm_stop }
-@Composable private fun memberDot(state: String) = when (state) { "working" -> dok; "waiting" -> dwarn; "failed" -> dcs.error; else -> dfaint }
+@Composable private fun memberDot(state: String) = when (state) { "working" -> dok; "waiting", "reconnecting", "connecting" -> dwarn; "failed", "offline" -> dcs.error; else -> dfaint }
+/** The badge of a member that runs on another machine (`@Desk`), after its name on its chip, its posts and its claims; nothing for a member here.
+ *  `off`: its machine does not answer. */
+@Composable
+private fun MachineBadge(machine: String, off: Boolean = false) {
+    val b = SwarmUi.badge(machine) ?: return
+    Spacer(Modifier.width(6.dp))
+    DMono(streamed(b), if (off) dwarn else dcs.onSurfaceVariant, 10, Modifier.border(BorderStroke(1.dp, if (off) dwarn else dcs.outlineVariant), dShape).padding(horizontal = 4.dp, vertical = 1.dp).testTag("swarm.machine.$machine"))
+}
 @Composable private fun stateDot(state: String) = when (state) { "active" -> dok; "paused" -> dwarn; else -> dfaint }
 
 /** A project's swarm in its list: one row, its name, state and member count. */
@@ -171,7 +217,11 @@ private fun swarmAct(a: String) = when (a) { "pause" -> Msg.android_swarm_pause;
 fun SwarmRow(s: DSwarm, open: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(40.dp).clickable(onClick = open).padding(start = 34.dp, end = 12.dp).testTag("swarm.row.${s.id}"), verticalAlignment = Alignment.CenterVertically) {
         DDot(stateDot(s.state), 7); Spacer(Modifier.width(10.dp))
-        Text(streamed(s.name), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1)
+        Column(Modifier.weight(1f)) {
+            Text(streamed(s.name), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1)
+            // one across machines says where, in the hub's line ("2 on Desk", "home: Bench · offline")
+            if (s.spans.isNotEmpty()) DMono(streamed(s.spans), dfaint, 10, Modifier.testTag("swarm.row.spans.${s.id}"))
+        }
         DMono(swarmState(s.state) + " · " + Msg.android_swarm_members(s.members), dfaint, 11)
     }
 }
@@ -237,7 +287,20 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
                     .combinedClickable(enabled = on, onClick = { openThread(m.thread) }, onLongClick = { if (!SwarmUi.ended(b.room.state)) removing = m })
                     .height(32.dp).padding(horizontal = 8.dp).testTag("swarm.member.${m.name}"), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(width = 3.dp, height = 16.dp).background(hex(m.color, dcs.primary))); Spacer(Modifier.width(6.dp))
-                    DMono(m.name, dcs.onSurface, 12); Spacer(Modifier.width(6.dp)); DDot(memberDot(m.state), 6)
+                    DMono(m.name, dcs.onSurface, 12); MachineBadge(m.machine, m.reachSay.isNotEmpty())
+                    if (m.reachSay.isNotEmpty()) { Spacer(Modifier.width(6.dp)); DMono(streamed(m.reachSay), dwarn, 10) }
+                    Spacer(Modifier.width(6.dp)); DDot(memberDot(m.state), 6)
+                }
+            }
+        }
+        // a swarm across machines: where it runs and how each machine answers, then what is wrong or was just put right, in the hub's words; both
+        // lines wrap, a long machine name is never cut
+        b.room.sync?.let { sync ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp).testTag("swarm.sync")) {
+                Box(Modifier.padding(top = 4.dp)) { DDot(when (sync.state) { "live" -> dok; "reconnecting" -> dwarn; else -> dcs.error }, 7) }; Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    DMono(streamed(sync.title), dcs.onSurfaceVariant, 11, Modifier.testTag("swarm.sync.title"), lines = 4)
+                    if (sync.say.isNotEmpty()) DMono(streamed(sync.say), when (sync.tone) { "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, 11, Modifier.testTag("swarm.sync.say"), lines = 6)
                 }
             }
         }
@@ -274,7 +337,7 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("swarm.board"), state = list, contentPadding = PaddingValues(vertical = 6.dp)) {
             if (b.posts.isEmpty()) item("none") { DMono(Msg.android_swarm_none, dfaint, 12, Modifier.padding(14.dp)) }
-            items(b.posts, key = { it.id }) { p -> SwarmPost(p, b.claims, allowRelativePaths = b.room.project.isNotEmpty(), project = b.room.project) }
+            items(b.posts, key = { it.id }) { p -> SwarmPost(p, b.claims, authorOff = SwarmUi.off(p, b.members), allowRelativePaths = b.room.project.isNotEmpty(), project = b.room.project) }
         }
         if (!SwarmUi.ended(b.room.state)) {
             DLine()
@@ -289,14 +352,17 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
         }
     }
     if (stopping) ActionSheet(Msg.android_swarm_stop_ask(name), listOf(Msg.android_swarm_stop_yes to { scope.launch { try { Swarms.act(room, "stop"); read(false) } catch (e: Exception) { err = e.message ?: "" } }; Unit }, Msg.android_swarm_keep to {})) { stopping = false }
-    removing?.let { m -> ActionSheet(m.name, listOf(Msg.android_swarm_remove_member(m.name) to { scope.launch { try { Swarms.act(room, "remove", m.thread); read(false) } catch (e: Exception) { err = e.message ?: "" } }; Unit })) { removing = null } }
-    if (adding) AddMemberDialog({ adding = false }) { pick -> adding = false; scope.launch { try { Swarms.act(room, "add", pick = pick); read(false) } catch (e: Exception) { err = e.message ?: "" } } }
+    // (one elsewhere: the sheet is headed by the hub's sentence of it: its machine, the link's state, when it was last heard)
+    removing?.let { m -> ActionSheet(m.about.ifEmpty { m.name }, listOf(Msg.android_swarm_remove_member(m.name) to { scope.launch { try { Swarms.act(room, "remove", m.thread); read(false) } catch (e: Exception) { err = e.message ?: "" } }; Unit })) { removing = null } }
+    if (adding) AddMemberDialog(b?.room?.places ?: emptyList(), { adding = false }) { pick -> adding = false; scope.launch { try { Swarms.act(room, "add", pick = pick); read(false) } catch (e: Exception) { err = e.message ?: "" } } }
 }
 
 /** One post: its member's colour, its tags, a claim's files (a waiting one marked), a guard's post grey, a held one dimmed, a synthesis in a box of its own. */
 @Composable
-private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, allowRelativePaths: Boolean = false, project: String = "") {
+private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, authorOff: Boolean = false, allowRelativePaths: Boolean = false, project: String = "") {
     val syn = SwarmUi.synthesis(p)
+    // a swarm across machines words the claim itself (whose it is, whom it waits for, a holder out of reach); one machine's shows only a wait
+    val claimLine = SwarmUi.claimLine(p, claims)
     if (SwarmUi.isUserBubble(p)) {
         Column(
             Modifier.fillMaxWidth().padding(start = 32.dp, end = 12.dp, top = 6.dp, bottom = 6.dp)
@@ -317,15 +383,17 @@ private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, allowRelativePat
                         p.files.forEach { f ->
                             Row(Modifier.border(BorderStroke(1.dp, if (mark == "waiting") dwarn else dcs.outlineVariant), dShape).padding(horizontal = 6.dp, vertical = 2.dp).testTag("swarm.file"), verticalAlignment = Alignment.CenterVertically) {
                                 DMono(f, if (mark.isEmpty()) dfaint else dcs.onSurface, 11)
-                                if (mark == "waiting") { Spacer(Modifier.width(6.dp)); DMono(Msg.android_swarm_waiting, dwarn, 10, Modifier.testTag("swarm.waiting"), bold = true) }
+                                if (mark == "waiting" && claimLine == null) { Spacer(Modifier.width(6.dp)); DMono(Msg.android_swarm_waiting, dwarn, 10, Modifier.testTag("swarm.waiting"), bold = true) }
                             }
                         }
+                        claimLine?.let { (line, off) -> DMono(streamed(line), if (off || mark == "waiting") dwarn else dcs.onSurfaceVariant, 10, Modifier.testTag("swarm.claim.line"), lines = 4) }
                     }
                 }
             }
             Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SwarmUi.labels(p).forEach { t -> DMono(swarmTag(t).uppercase(), dcs.onSurfaceVariant, 9, Modifier.border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape).padding(horizontal = 6.dp, vertical = 1.dp)) }
-                if (SwarmUi.dimmed(p)) DMono(Msg.android_swarm_held(Tr.t(p.held)), dfaint, 10)
+                if (p.held.isNotEmpty() && !p.guard) DMono(Msg.android_swarm_held(Tr.t(p.held)), dfaint, 10)
+                if (p.pending && p.pendingSay.isNotEmpty()) DMono(p.pendingSay, dwarn, 10, Modifier.testTag("swarm.post.pending"))
                 if (p.text.isNotBlank()) CopyButton(p.text, word = true, tag = "swarm.post.copy", size = 12)
                 DMono(dAgo(p.at), dfaint, 10)
             }
@@ -341,6 +409,7 @@ private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, allowRelativePat
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     DMono(p.from.ifEmpty { Msg.android_you }, if (p.guard) dfaint else bar, 11, bold = !p.guard)
+                    if (!p.guard) MachineBadge(p.machine, authorOff)
                     SwarmUi.labels(p).forEach { t -> Spacer(Modifier.width(6.dp)); DMono(swarmTag(t).uppercase(), dcs.onSurfaceVariant, 9, Modifier.border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape).padding(horizontal = 6.dp, vertical = 1.dp)) }
                     Spacer(Modifier.weight(1f)); DMono(dAgo(p.at), dfaint, 10)
                 }
@@ -355,12 +424,14 @@ private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, allowRelativePat
                         p.files.forEach { f ->
                             Row(Modifier.border(BorderStroke(1.dp, if (mark == "waiting") dwarn else dcs.outlineVariant), dShape).padding(horizontal = 6.dp, vertical = 2.dp).testTag("swarm.file"), verticalAlignment = Alignment.CenterVertically) {
                                 DMono(f, if (mark.isEmpty()) dfaint else dcs.onSurface, 11)
-                                if (mark == "waiting") { Spacer(Modifier.width(6.dp)); DMono(Msg.android_swarm_waiting, dwarn, 10, Modifier.testTag("swarm.waiting"), bold = true) }
+                                if (mark == "waiting" && claimLine == null) { Spacer(Modifier.width(6.dp)); DMono(Msg.android_swarm_waiting, dwarn, 10, Modifier.testTag("swarm.waiting"), bold = true) }
                             }
                         }
+                        claimLine?.let { (line, off) -> DMono(streamed(line), if (off || mark == "waiting") dwarn else dcs.onSurfaceVariant, 10, Modifier.testTag("swarm.claim.line"), lines = 4) }
                     }
                 }
-                if (SwarmUi.dimmed(p)) DMono(Msg.android_swarm_held(Tr.t(p.held)), dfaint, 10, Modifier.padding(top = 2.dp))
+                if (p.held.isNotEmpty() && !p.guard) DMono(Msg.android_swarm_held(Tr.t(p.held)), dfaint, 10, Modifier.padding(top = 2.dp))
+                if (p.pending && p.pendingSay.isNotEmpty()) DMono(p.pendingSay, dwarn, 10, Modifier.padding(top = 2.dp).testTag("swarm.post.pending"))
             }
         }
     }
@@ -368,8 +439,9 @@ private fun SwarmPost(p: DSwarmPost, claims: List<DSwarmClaim>, allowRelativePat
 
 /** A provider and a model from `models.list`, and a role: one member of a swarm. */
 @Composable
-private fun MemberPickRow(n: Int, pick: DSwarmPick, models: List<Pair<String, List<DModel>>>, change: (DSwarmPick) -> Unit, remove: (() -> Unit)?) {
+private fun MemberPickRow(n: Int, pick: DSwarmPick, models: List<Pair<String, List<DModel>>>, change: (DSwarmPick) -> Unit, remove: (() -> Unit)?, places: List<DSwarmPlace> = emptyList()) {
     var prov by remember { mutableStateOf(false) }
+    var where by remember { mutableStateOf(false) }
     var mod by remember { mutableStateOf(false) }
     val choices = models.firstOrNull { it.first == pick.provider }?.second ?: emptyList()
     Column(Modifier.fillMaxWidth().border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(8.dp).testTag("swarm.new.member.$n"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -398,6 +470,14 @@ private fun MemberPickRow(n: Int, pick: DSwarmPick, models: List<Pair<String, Li
                 }
             }
         }
+        // where it runs (the hub's places; none linked: no choice is shown); one that does not answer says so and cannot be picked
+        if (places.isNotEmpty()) Box(Modifier.fillMaxWidth()) {
+            ModelChip(SwarmUi.placeLabel(pick.machine, places), "swarm.new.machine.$n", Modifier.fillMaxWidth()) { where = true }
+            DropdownMenu(where, { where = false }) {
+                places.forEach { pl -> DropdownMenuItem({ Text(streamed(SwarmUi.placeLabel(pl)), fontFamily = BpMono, color = if (pl.ok) dcs.onSurface else dfaint) },
+                    { where = false; change(pick.copy(machine = pl.value)) }, Modifier.testTag("swarm.pick.machine.${pl.value.ifEmpty { "here" }}"), enabled = pl.ok) }
+            }
+        }
         DField(pick.role, { change(pick.copy(role = it)) }, Msg.android_swarm_role, Modifier.testTag("swarm.new.role.$n"))
     }
 }
@@ -417,6 +497,7 @@ fun NewSwarmSheet(project: String, close: () -> Unit, created: (String) -> Unit)
     var busy by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { loadModels(scope) { models = it; if (members.isEmpty()) members = List(SwarmUi.MIN) { _ -> SwarmUi.firstPick(it) } } }
+    LaunchedEffect(Unit) { Swarms.load() }   // where a member may run, as the machines answer now
     val title = DataClient.projects.firstOrNull { it.id == project }?.title ?: ""
     ModalBottomSheet(onDismissRequest = close, shape = dShapeSheet, containerColor = dcs.surfaceVariant, dragHandle = null, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.92f).testTag("swarm.new")) {
@@ -434,7 +515,7 @@ fun NewSwarmSheet(project: String, close: () -> Unit, created: (String) -> Unit)
                 DField(goal, { goal = it }, Msg.android_swarm_goal, Modifier.testTag("swarm.new.goal"), 3)
                 DField(seed, { seed = it }, Msg.android_swarm_seed, Modifier.heightIn(min = 90.dp).testTag("swarm.new.seed"), 8)
                 members.forEachIndexed { i, m ->
-                    MemberPickRow(i + 1, m, models, { n -> members = members.toMutableList().also { it[i] = n } }, if (members.size > SwarmUi.MIN) ({ members = members.filterIndexed { j, _ -> j != i } }) else null)
+                    MemberPickRow(i + 1, m, models, { n -> members = members.toMutableList().also { it[i] = n } }, if (members.size > SwarmUi.MIN) ({ members = members.filterIndexed { j, _ -> j != i } }) else null, Swarms.places)
                 }
                 if (members.size < SwarmUi.MAX) DBtn(Msg.android_swarm_member_add, false, models.isNotEmpty(), Modifier.testTag("swarm.new.add")) { members = members + (members.lastOrNull()?.copy(role = "") ?: SwarmUi.firstPick(models)) }
             }
@@ -444,7 +525,7 @@ fun NewSwarmSheet(project: String, close: () -> Unit, created: (String) -> Unit)
 
 /** Add member, on the swarm screen: one member row and Add. */
 @Composable
-private fun AddMemberDialog(close: () -> Unit, add: (DSwarmPick) -> Unit) {
+private fun AddMemberDialog(places: List<DSwarmPlace>, close: () -> Unit, add: (DSwarmPick) -> Unit) {
     val scope = rememberCoroutineScope()
     var models by remember { mutableStateOf<List<Pair<String, List<DModel>>>>(emptyList()) }
     var pick by remember { mutableStateOf<DSwarmPick?>(null) }
@@ -452,7 +533,7 @@ private fun AddMemberDialog(close: () -> Unit, add: (DSwarmPick) -> Unit) {
     Dialog(onDismissRequest = close) {
         Column(Modifier.fillMaxWidth().clip(dShapeDialog).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeDialog).padding(12.dp).testTag("swarm.addsheet"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             DMono(Msg.android_swarm_member_add, dcs.onSurfaceVariant, 11)
-            pick?.let { p -> MemberPickRow(1, p, models, { pick = it }, null) }
+            pick?.let { p -> MemberPickRow(1, p, models, { pick = it }, null, places) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DBtn(Msg.android_swarm_member_add, true, pick != null, Modifier.testTag("swarm.add.ok")) { pick?.let(add) }
                 DBtn(Msg.common_cancel, false, onClick = close)

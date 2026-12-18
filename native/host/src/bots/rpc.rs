@@ -35,6 +35,13 @@ pub trait Inbox: Send + Sync {
     fn claim<'a>(&'a self, _thread: &'a str, _files: Vec<String>, _note: String) -> Fut<'a, Vec<(String, String, bool, String)>> { Box::pin(async { vec![] }) }
     /// let a claim's locks go (held or waited for)
     fn unclaim<'a>(&'a self, _thread: &'a str, _locks: Vec<String>) -> Fut<'a, ()> { Box::pin(async {}) }
+    /// `claim` for a member thread on a linked machine (`<link>~<id>`: bots/xswarm.rs), arbitrated here, the swarm's home: its locks are named from `root`,
+    /// the swarm's project here (that thread has no folder on this machine).
+    fn claim_far<'a>(&'a self, thread: &'a str, _root: &'a str, files: Vec<String>, note: String) -> Fut<'a, Vec<(String, String, bool, String)>> { self.claim(thread, files, note) }
+    /// a lock's parties now: (holder, granted, the queue); None where locks cannot be read (a stand-in)
+    fn lock_parties<'a>(&'a self, _name: &'a str) -> Fut<'a, Option<(String, bool, Vec<String>)>> { Box::pin(async { None }) }
+    /// the machine at `link` reported: its threads' reservations here keep their lease
+    fn far_renew<'a>(&'a self, _link: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
 }
 impl Inbox for Arc<Agents> {
     fn deliver<'a>(&'a self, thread: &'a str, msg: &'a str, text: &'a str, origin: Option<(String, String, String)>) -> Fut<'a, Result<(), String>> { Box::pin(async move { Agents::deliver(self, thread, msg, text, origin, vec![]).await }) }
@@ -80,7 +87,19 @@ impl Inbox for Arc<Agents> {
         }
         out
     }) }
+    fn claim_far<'a>(&'a self, thread: &'a str, root: &'a str, files: Vec<String>, note: String) -> Fut<'a, Vec<(String, String, bool, String)>> { Box::pin(async move {
+        let mut out = vec![];
+        for f in files {
+            let name = super::swarm::lock_for(root, &f);
+            let r = self.far_lock_acquire(thread, &name, &note).await;
+            out.push((name, f, r["held"] == true, r["holder"].as_str().unwrap_or("").to_string()));
+        }
+        out
+    }) }
+    fn lock_parties<'a>(&'a self, name: &'a str) -> Fut<'a, Option<(String, bool, Vec<String>)>> { Box::pin(async move { Some(Agents::lock_parties(self, name).await) }) }
+    fn far_renew<'a>(&'a self, link: &'a str) -> Fut<'a, ()> { Box::pin(async move { self.far_lock_renew(link).await }) }
     fn unclaim<'a>(&'a self, thread: &'a str, locks: Vec<String>) -> Fut<'a, ()> { Box::pin(async move {
+        if crate::net::far::is(thread) { for n in locks { self.far_lock_release(thread, &n).await; } return }
         for n in locks { let (_, r) = self.tool_lock_release(thread, &json!({"name":n})).await; if r["released"] != true { let _ = self.tool_lock_cancel(thread, &json!({"name":n})).await; } }
     }) }
 }
@@ -99,7 +118,7 @@ impl<G: std::ops::DerefMut<Target = World>> std::ops::DerefMut for WorldGuard<'_
     fn deref_mut(&mut self) -> &mut World { &mut self.guard }
 }
 
-pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, world: RwLock<World>, world_seen: std::sync::atomic::AtomicUsize, preloading: std::sync::atomic::AtomicBool, preload_done: tokio::sync::Notify, #[cfg(test)] pub(crate) preload_calls: std::sync::atomic::AtomicUsize, pub(super) inbox: Arc<dyn Inbox>, pub(crate) router: std::sync::OnceLock<Arc<dyn super::mail::file::Router>>, last_id: std::sync::Mutex<(u64, u64)>, pub(crate) owner_link: std::sync::OnceLock<Arc<dyn super::mail::owner::OwnerLink>>, pub(crate) owner_busy: std::sync::atomic::AtomicBool, pub(crate) done_timer_at: std::sync::atomic::AtomicU64, star: std::sync::OnceLock<Arc<StarPrompt>>, threads: std::sync::RwLock<std::collections::HashMap<String, String>>, pub(crate) mail_lists: std::sync::RwLock<std::collections::HashMap<String, Vec<&'static str>>>, pub(super) far: super::far::FarState, pub(super) swarm: super::swarm::Give,
+pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, pub(super) xs: super::xswarm::XState, world: RwLock<World>, world_seen: std::sync::atomic::AtomicUsize, preloading: std::sync::atomic::AtomicBool, preload_done: tokio::sync::Notify, #[cfg(test)] pub(crate) preload_calls: std::sync::atomic::AtomicUsize, pub(super) inbox: Arc<dyn Inbox>, pub(crate) router: std::sync::OnceLock<Arc<dyn super::mail::file::Router>>, last_id: std::sync::Mutex<(u64, u64)>, pub(crate) owner_link: std::sync::OnceLock<Arc<dyn super::mail::owner::OwnerLink>>, pub(crate) owner_busy: std::sync::atomic::AtomicBool, pub(crate) done_timer_at: std::sync::atomic::AtomicU64, star: std::sync::OnceLock<Arc<StarPrompt>>, threads: std::sync::RwLock<std::collections::HashMap<String, String>>, pub(crate) mail_lists: std::sync::RwLock<std::collections::HashMap<String, Vec<&'static str>>>, pub(super) far: super::far::FarState, pub(super) swarm: super::swarm::Give,
     /// the threads that run with infinite context (recall::on_threads), as last folded, and the memory tree's engine (Bots::start installs it)
     pub(crate) recall_on: std::sync::RwLock<std::collections::HashSet<String>>, pub(crate) recall: std::sync::OnceLock<Arc<super::recall::Recall>>,
     pub(crate) view_meta_cache: std::sync::Mutex<Option<super::api::ViewMetaCached>>,
@@ -231,7 +250,7 @@ impl Bots {
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened
         let init_seen = w.lines_seen();
-        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), xs: Default::default(), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         super::projindex::register_hub(&hub, &b);
         { let g = b.world.read().await; b.refresh_threads(&g); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
@@ -654,6 +673,9 @@ impl Bots {
     /// guards count afresh from it). In a swarm that is over it is kept and wakes nobody.
     async fn post_k(&self, p: &Value, star: Option<u64>) -> Result<(), String> {
         let (msg, text) = (gs(p, "msg"), gs(p, "text"));
+        // a swarm whose home is another machine (bots/xswarm.rs): the person's post is asked of its home, and waits here while that machine is away
+        let far_home = { let w = self.world_read().await; w.room(gs(p, "room")).filter(|r| r.swarm()).and_then(|r| super::xswarm::home_of(&w, &r.id).map(|l| (r.id.clone(), l))) };
+        if let Some((room, link)) = far_home { let Some(me) = self.swarm_arc() else { return Err("not ready".into()) }; let (ok, r) = me.x_post_send("", &room, &link, p).await; return if ok { Ok(()) } else { Err(gs(&r, "error").to_string()) } }
         let _tx = self.tx_lock().await;
         let (room, ev, pending, offer, syn, now) = {
             let w = self.world_read().await;

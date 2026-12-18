@@ -14,6 +14,13 @@ pub const BAD_NAME: &str = "lock name must contain 1..64 letters, digits, hyphen
 /// Seconds a warned, idle holder keeps its reservation; and a client's (the shell helper's) lease.
 const GRACE: u64 = 60;
 pub const CLIENT_LEASE: u64 = 90;
+/// A far party's lease (kind `far`: a swarm member on a linked machine holding a claim's lock here, on the swarm's home; bots/xswarm.rs). The home renews it
+/// each time that machine reports; a machine out of reach this long loses the reservation, so a claim never outlives an unreachable holder for good.
+pub const FAR_LEASE: u64 = 900;
+/// A far party is renewed once this much of its lease is used (one LockChanged per held lock every five minutes, not one a report).
+const FAR_RENEW: u64 = 300;
+/// Parties that live by their lease alone (no thread of this hub stands behind them).
+fn leased(kind: &str) -> bool { kind == "client" || kind == "far" }
 const TICK: Duration = Duration::from_secs(15);
 /// A timed-out job that holds a lock: the row stays, watched, until the command really ends.
 pub const TIMED_OUT: &str = "watching (timed out, still running)";
@@ -67,7 +74,7 @@ impl Agents {
     /// A new party. Holder of an empty lock with the flock free: held at once. Otherwise queued, or the head waiting on a flock outside. Writes nothing of its own: the caller commits `l`.
     pub(super) async fn lock_enter(&self, name: &str, p: Party, now: u64) -> Lock {
         let mut l = self.lock_get(name).await; let id = p.id.clone(); l.acquire(p);
-        if l.owner() == id { if self.guard_take(name, &id) { l.ready = true; let at = self.lease_at(now).await; if let Some(h) = &mut l.holder { if h.kind != "client" { h.lease = at } } } else { l.outside = who_holds(&self.lock_file(name), now) } }
+        if l.owner() == id { if self.guard_take(name, &id) { l.ready = true; let at = self.lease_at(now).await; if let Some(h) = &mut l.holder { if !leased(&h.kind) { h.lease = at } } } else { l.outside = who_holds(&self.lock_file(name), now) } }
         l
     }
 
@@ -110,6 +117,39 @@ impl Agents {
         if crate::copy::on() { return fail(COPY_LINE) }
         let _g = self.work_lock.lock().await; (true, json!({"cancelled":self.lock_leave(s(a, "name"), thread).await}))
     }
+    // ---- a swarm member on a linked machine (bots/xswarm.rs): its claim's locks are taken here, on the swarm's home, the one arbiter for every machine ----
+    /// `id` (`<link>~<thread>`) takes `name` or queues for it, as a thread of this hub would: {held, position, holder}. A repeat keeps its place.
+    pub async fn far_lock_acquire(self: &Arc<Self>, id: &str, name: &str, note: &str) -> Value {
+        if crate::copy::on() { return json!({"error":COPY_LINE}) }
+        if !name_ok(name) { return json!({"error":BAD_NAME}) }
+        if !crate::net::far::is(id) { return json!({"error":"not a thread of a linked machine"}) }
+        let _g = self.work_lock.lock().await;
+        let had = self.lock_get(name).await; if had.has(id) { return had.answer(id) }
+        let now = now_s(); let l = self.lock_enter(name, Party { id: id.into(), kind: "far".into(), thread: String::new(), note: note.into(), since: now, lease: now + FAR_LEASE }, now).await;
+        self.commit_events(vec![change(name, &l, now)]).await;
+        l.answer(id)
+    }
+    /// `id` lets `name` go, held or queued for: the next in line is granted.
+    pub async fn far_lock_release(self: &Arc<Self>, id: &str, name: &str) -> bool {
+        if crate::copy::on() { return false }
+        let mut tells = vec![];
+        let done = { let _g = self.work_lock.lock().await; if self.lock_free(name, id, &mut tells).await { true } else { self.lock_leave(name, id).await } };
+        self.flush_lock_tells(tells).await;
+        done
+    }
+    /// The machine at `link` reported: every far party of its threads keeps its lease (written once `FAR_RENEW` of it is used).
+    pub async fn far_lock_renew(self: &Arc<Self>, link: &str) {
+        if crate::copy::on() { return }
+        let prefix = format!("{link}~"); let _g = self.work_lock.lock().await; let now = now_s();
+        let active: Vec<(String, Lock)> = { let w = self.world().await; w.active_lock_names().map(|n| (n.to_string(), Lock::read(&w.setting(&format!("lock.{n}"))))).collect() };
+        for (name, mut l) in active {
+            let mut moved = false;
+            for p in l.holder.iter_mut().chain(l.waiters.iter_mut()).filter(|p| p.kind == "far" && p.id.starts_with(&prefix)) { if p.lease < now + FAR_LEASE - FAR_RENEW { p.lease = now + FAR_LEASE; moved = true } }
+            if moved { self.commit_events(vec![change(&name, &l, now)]).await }
+        }
+    }
+    /// Who has `name` now: (holder, granted, the queue), for a claim's state on the board.
+    pub async fn lock_parties(&self, name: &str) -> (String, bool, Vec<String>) { let l = self.lock_get(name).await; (l.owner().to_string(), l.ready, l.waiters.iter().map(|p| p.id.clone()).collect()) }
     pub async fn tool_lock_list(&self) -> (bool, Value) {
         let w = self.world().await;
         (true, json!({"locks":bg::lines(&w.setting("locks.names")).iter().map(|n| { let l = Lock::read(&w.setting(&format!("lock.{n}"))); let mut v = l.json(); v["name"] = json!(n); v }).collect::<Vec<_>>()}))
@@ -169,7 +209,8 @@ impl Agents {
                 return
             }
             l.ready = true; l.outside = None;
-            if p.kind != "client" { let at = self.lease_at(now).await; if let Some(h) = &mut l.holder { h.lease = at } }
+            if p.kind == "far" { if let Some(h) = &mut l.holder { h.lease = now + FAR_LEASE } }
+            else if p.kind != "client" { let at = self.lease_at(now).await; if let Some(h) = &mut l.holder { h.lease = at } }
             match p.kind.as_str() {
                 "work" => self.work_granted(name, &p, &l, now).await,
                 "thread" => { self.commit_events(vec![change(name, &l, now)]).await; tells.push(LockTell { thread: p.thread.clone(), name: name.into(), say: format!("Lock {name} is yours (waited {}). Release it with lock_release when done.", age(now, p.since)) }); }
@@ -201,7 +242,7 @@ impl Agents {
     }
     /// Locks.live: a thread's party while its thread is live, a job's while its row is open, a client's while its lease runs.
     async fn party_live(&self, p: &Party, now: u64) -> bool {
-        if p.kind == "client" { return p.lease > now }
+        if leased(&p.kind) { return p.lease > now }
         let w = self.world().await; if !w.threads.get(&p.thread).is_some_and(|t| !t.archived && !t.deleted) { return false }
         p.kind != "work" || bg::lines(&w.setting(&format!("watch.{}", p.thread))).iter().any(|r| bg::field(r, 0) == bg::clean(&p.id) && !bg::ended(r))
     }
@@ -234,7 +275,7 @@ impl Agents {
                 let Some(h) = n.holder.clone() else { continue };
                 if h.kind != "work" && !self.guards.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&name) && !self.guard_take(&name, &h.id) { let o = who_holds(&self.lock_file(&name), now); if n.outside.is_none() && o.is_some() { n.outside = o; self.commit_events(vec![change(&name, &n, now)]).await } } // a restart lost the flock of a thread's lock
                 if super::design::doc_lock_idle(self, &name, &h, now, &mut tells).await { continue } // a document's lock goes with its holder's turn
-                if h.kind != "client" { self.lock_lease(&name, &n, &h, now, &mut tells).await }
+                if !leased(&h.kind) { self.lock_lease(&name, &n, &h, now, &mut tells).await }
             }
         }
         self.flush_lock_tells(tells).await;
@@ -263,7 +304,7 @@ impl Agents {
             let mut out = Vec::new();
             for name in w.active_lock_names() {
                 let l = Lock::read(&w.setting(&format!("lock.{name}")));
-                if l.holder.iter().chain(l.waiters.iter()).any(|p| p.kind == "client") {
+                if l.holder.iter().chain(l.waiters.iter()).any(|p| leased(&p.kind)) {
                     out.push((name.to_string(), l));
                 }
             }
@@ -271,7 +312,7 @@ impl Agents {
         };
         for (name, mut l) in active {
             let mut moved = false;
-            for p in l.holder.iter_mut().chain(l.waiters.iter_mut()).filter(|p| p.kind == "client") { p.lease = now + CLIENT_LEASE; moved = true }
+            for p in l.holder.iter_mut().chain(l.waiters.iter_mut()).filter(|p| leased(&p.kind)) { p.lease = now + if p.kind == "far" { FAR_LEASE } else { CLIENT_LEASE }; moved = true }
             if moved { self.commit_events(vec![change(&name, &l, now)]).await }
         }
     }

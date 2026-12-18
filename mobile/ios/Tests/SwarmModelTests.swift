@@ -42,6 +42,35 @@ let m = Swarm.merge(b.posts, [held, DSwarmPost(id: "p6", text: "next")])
 check(m.map(\.id) == ["p1", "p2", "p3", "p4", "p5", "p6"] && m[0].held == "rate", "merge", m.map(\.id))
 check(Swarm.merge([], b.posts).map(\.id) == b.posts.map(\.id), "merge into nothing")
 
+// a swarm across machines: a member elsewhere is badged with its machine, a member here is not; the hub's lines are kept as worded
+let xjson = #"""
+{"room":{"id":"r1","name":"x","state":"paused","reason":"idle",
+   "sync":{"role":"home","state":"offline","pending":0,"tone":"warn","title":"Runs here · 1 member on backplane-mac01s-Mac-mini.local (offline)","say":"backplane-mac01s-Mac-mini.local is offline (since 5m ago)."},
+   "places":[{"label":"This machine","value":"","note":"","ok":true},{"label":"backplane-mac01s-Mac-mini.local","value":"l1","note":"offline","ok":false},{"label":"Desk","value":"l2","note":"","ok":true}]},
+ "members":[{"member":"thread:t1","thread":"t1","name":"builder","state":"idle","machine":"","label":"builder"},
+            {"member":"thread:l1~t9","thread":"l1~t9","name":"critic","state":"offline","machine":"backplane-mac01s-Mac-mini.local","label":"critic@backplane-mac01s-Mac-mini.local","reach":"offline","reachSay":"offline since 5m ago","about":"critic@backplane-mac01s-Mac-mini.local runs on backplane-mac01s-Mac-mini.local. Link: offline since 5m ago. Last heard 6m ago."}],
+ "posts":[{"id":"p1","from":"builder","thread":"t1","text":"mine","tags":["claim"],"files":["a.rs"],"at":1,"machine":""},
+          {"id":"p2","from":"critic","thread":"l1~t9","text":"theirs","tags":["claim"],"files":["b.rs"],"at":2,"machine":"backplane-mac01s-Mac-mini.local"},
+          {"id":"m1","from":"you","thread":"","text":"later","at":3,"pending":true,"pendingSay":"Waiting for Bench"}],
+ "claims":[{"post":"p1","thread":"t1","files":["a.rs"],"state":"held","line":"held by builder"},
+           {"post":"p2","thread":"l1~t9","files":["b.rs"],"state":"held","say":"out of reach","line":"held by critic@backplane-mac01s-Mac-mini.local · out of reach"}]}
+"""#
+let xb = try! JSONDecoder().decode(DSwarmBoard.self, from: Data(xjson.utf8))
+check(xb.room.sync?.state == "offline" && xb.room.sync?.tone == "warn" && xb.room.sync?.say.contains("is offline") == true, "sync: the hub's state and lines", xb.room.sync as Any)
+check(b.room.sync == nil && b.room.places.isEmpty, "a swarm of one machine has no sync and offers no place")
+check(Swarm.badge(xb.members[0].machine) == nil && Swarm.badge(xb.members[1].machine) == "@backplane-mac01s-Mac-mini.local", "badge: only a member elsewhere")
+check(xb.members[1].reachSay == "offline since 5m ago" && xb.members[1].about.hasSuffix("Last heard 6m ago."), "a member elsewhere: reach and what inspecting it says")
+check(Swarm.badge(xb.posts[0].machine) == nil && Swarm.badge(xb.posts[1].machine) != nil && Swarm.off(xb.posts[1], xb.members) && !Swarm.off(xb.posts[0], xb.members), "posts carry their author's machine")
+check(Swarm.claimLine(xb.posts[0], xb.claims)?.line == "held by builder" && Swarm.claimLine(xb.posts[0], xb.claims)?.off == false, "claim line: whose it is")
+check(Swarm.claimLine(xb.posts[1], xb.claims)?.off == true && Swarm.claimLine(b.posts[1], b.claims) == nil, "claim line: a holder out of reach; none on one machine")
+check(xb.posts[2].pending && Swarm.look(xb.posts[2]) == .held && Swarm.since(xb.posts) == "p2", "a post that waits for the home is dimmed and is not the cursor")
+check(Swarm.merge(xb.posts, [DSwarmPost(id: "pl1.m1", from: "you", text: "later")]).map(\.id) == ["p1", "p2", "pl1.m1"], "a waiting post leaves when the home has it")
+check(xb.room.places.map(Swarm.placeLabel) == ["This machine", "backplane-mac01s-Mac-mini.local · offline", "Desk"] && xb.room.places[1].ok == false, "places as the picker says them")
+check(Swarm.placeLabel("l2", xb.room.places) == "Desk" && Swarm.placeLabel("gone", xb.room.places) == "This machine" && Swarm.placeLabel("", []) == "", "the chosen place")
+check(Swarm.member(DSwarmMemberDraft(provider: "claude", machine: "l2")) == ["provider": "claude", "machine": "l2"] && Swarm.member(DSwarmMemberDraft(provider: "claude"))["machine"] == nil, "a member on a linked machine names it")
+let xl = try! JSONDecoder().decode(DSwarmList.self, from: Data(#"{"swarms":[{"id":"r1","name":"x","project":"p","state":"active","members":3,"spans":"2 on Desk · offline"}],"machines":[{"label":"This machine","value":"","note":"","ok":true},{"label":"Desk","value":"l2","note":"","ok":true}]}"#.utf8))
+check(xl.swarms[0].spans == "2 on Desk · offline" && xl.machines.count == 2 && rows[0].spans == "", "the list: a row's span line, and where a new member may run")
+
 // the state line's controls, as the desktop's room page offers them
 check(Swarm.actions("active") == ["pause", "stop"] && Swarm.actions("paused") == ["resume", "stop"] && Swarm.actions("done") == [] && Swarm.actions("stopped") == [], "actions")
 check(Swarm.canEditMembers("active", count: 3) == (true, true) && Swarm.canEditMembers("paused", count: 8) == (false, true) && Swarm.canEditMembers("done", count: 3) == (false, false), "members can change while it lives")

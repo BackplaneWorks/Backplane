@@ -4,8 +4,10 @@ use crate::bots::swarm::ThreadInfo;
 use std::collections::HashMap;
 
 #[derive(Default)]
-struct Peers { launched: StdMutex<Vec<Value>>, rides: StdMutex<Vec<(String, String, String)>>, notes: StdMutex<Vec<(String, String, String)>>, got: StdMutex<Vec<(String, String)>>,
-    turn: StdMutex<HashMap<String, String>>, locks: StdMutex<HashMap<String, String>>, why: StdMutex<HashMap<String, String>>, busy: StdMutex<HashMap<String, u64>>,
+pub(super) struct Peers { /// locks as a real hub keeps them (a FIFO queue behind each holder, a freed lock granted to the next, `lock_parties` answered): the tests of claims across machines
+    pub(super) fifo: std::sync::atomic::AtomicBool, pub(super) queue: StdMutex<HashMap<String, Vec<String>>>,
+    pub(super) launched: StdMutex<Vec<Value>>, pub(super) rides: StdMutex<Vec<(String, String, String)>>, pub(super) notes: StdMutex<Vec<(String, String, String)>>, pub(super) got: StdMutex<Vec<(String, String)>>,
+    pub(super) turn: StdMutex<HashMap<String, String>>, pub(super) locks: StdMutex<HashMap<String, String>>, pub(super) why: StdMutex<HashMap<String, String>>, pub(super) busy: StdMutex<HashMap<String, u64>>,
     /// the bots, so `unclaim` takes their world lock as the real one does (a freed lock is granted to its waiter, and that delivery takes it)
     bots: std::sync::OnceLock<std::sync::Weak<Bots>> }
 impl Inbox for Arc<Peers> {
@@ -21,15 +23,23 @@ impl Inbox for Arc<Peers> {
     }) }
     fn launch<'a>(&'a self, _by: &'a str, a: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async move { let id = a["_id"].as_str().unwrap().to_string(); self.launched.lock().unwrap().push(a); Ok(id) }) }
     fn claim<'a>(&'a self, th: &'a str, files: Vec<String>, _n: String) -> Fut<'a, Vec<(String, String, bool, String)>> { Box::pin(async move {
-        let mut l = self.locks.lock().unwrap();
-        files.into_iter().map(|f| { let n = crate::bots::swarm::lock_for("/w", &f); let h = l.entry(n.clone()).or_insert_with(|| th.to_string()).clone(); (n, f, h == th, h) }).collect()
+        let mut l = self.locks.lock().unwrap(); let fifo = self.fifo.load(std::sync::atomic::Ordering::SeqCst); let mut q = self.queue.lock().unwrap();
+        files.into_iter().map(|f| { let n = crate::bots::swarm::lock_for("/w", &f); let h = l.entry(n.clone()).or_insert_with(|| th.to_string()).clone();
+            if fifo && h != th { let w = q.entry(n.clone()).or_default(); if !w.iter().any(|x| x == th) { w.push(th.to_string()) } }
+            (n, f, h == th, h) }).collect()
+    }) }
+    fn lock_parties<'a>(&'a self, name: &'a str) -> Fut<'a, Option<(String, bool, Vec<String>)>> { Box::pin(async move {
+        if !self.fifo.load(std::sync::atomic::Ordering::SeqCst) { return None }
+        let h = self.locks.lock().unwrap().get(name).cloned().unwrap_or_default(); Some((h, true, self.queue.lock().unwrap().get(name).cloned().unwrap_or_default()))
     }) }
     fn unclaim<'a>(&'a self, th: &'a str, locks: Vec<String>) -> Fut<'a, ()> { Box::pin(async move {
         if let Some(b) = self.bots.get().and_then(std::sync::Weak::upgrade) { let _w = b.world().await; }
-        let mut l = self.locks.lock().unwrap(); for n in locks { if l.get(&n).map_or(false, |h| h == th) { l.remove(&n); } } }) }
+        let mut l = self.locks.lock().unwrap(); let mut q = self.queue.lock().unwrap();
+        for n in locks { if let Some(w) = q.get_mut(&n) { w.retain(|x| x != th) }
+            if l.get(&n).map_or(false, |h| h == th) { l.remove(&n); if let Some(next) = q.get_mut(&n).filter(|w| !w.is_empty()).map(|w| w.remove(0)) { l.insert(n, next); } } } }) }
 }
 
-async fn hub_of(name: &str) -> (crate::hub::TestHub, Arc<Bots>, Arc<Peers>) {
+pub(super) async fn hub_of(name: &str) -> (crate::hub::TestHub, Arc<Bots>, Arc<Peers>) {
     let home = crate::plat::tmp::dir(&format!("swarm-{name}"));
     std::fs::write(home.join("events.jsonl"), "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"toy\",\"root\":\"/w\",\"at\":1}\n").unwrap();
     let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
@@ -38,8 +48,8 @@ async fn hub_of(name: &str) -> (crate::hub::TestHub, Arc<Bots>, Arc<Peers>) {
     let _ = peers.bots.set(Arc::downgrade(&bots));
     (crate::hub::TestHub { hub, _tmp: home }, bots, peers)
 }
-fn rides_to(p: &Peers, th: &str) -> Vec<String> { p.rides.lock().unwrap().iter().filter(|r| r.0 == th).map(|r| r.2.clone()).collect() }
-async fn post(b: &Arc<Bots>, th: &str, a: Value) -> (bool, Value) { b.tool_call(th, "room_post", &a).await }
+pub(super) fn rides_to(p: &Peers, th: &str) -> Vec<String> { p.rides.lock().unwrap().iter().filter(|r| r.0 == th).map(|r| r.2.clone()).collect() }
+pub(super) async fn post(b: &Arc<Bots>, th: &str, a: Value) -> (bool, Value) { b.tool_call(th, "room_post", &a).await }
 
 #[tokio::test] async fn a_swarm_of_three_peers_wakes_batches_claims_guards_and_ends_with_a_synthesis() {
     let (hub, bots, peers) = hub_of("three").await;

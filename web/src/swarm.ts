@@ -3,11 +3,17 @@
 // reconciliation (so native text selection across posts is preserved across
 // updates), sticky-bottom scroll with a "Latest" jump button, member chips,
 // synthesis cards, claim file chips, and image previews.
+// A swarm across linked machines (the hub's bots/xswarm.rs) draws what the hub
+// says of them, in the hub's own words: a member elsewhere carries its machine's
+// badge (`@Desk`) on its chip, its posts and its claims, a member here none;
+// `room.sync` is the strip under the bar (where the swarm runs; what is wrong
+// or was just put right); Add member offers the linked machines (`room.machines`).
 import { ImageUrlCache } from "./snapshot-cache";
-import { t } from "./i18n";
+import { t, trs } from "./i18n";
 import { DeleteAsk, postDeletable, withoutEntry } from "./message-delete";
 import { renderMarkdown } from "./md";
 import { formatAge } from "./sidebar";
+import { parsePickerResponse, type PickerProviderGroup } from "./model-picker-model";
 
 export interface SwarmRoom {
   id: string;
@@ -18,6 +24,33 @@ export interface SwarmRoom {
   state: string;
   reason: string;
   by: string;
+  /** a swarm across machines (absent for one that is not): where it runs, how its machines answer, what waits */
+  sync: SwarmSync | null;
+  /** where a member may be added, as the hub words it: This machine, then each linked one (none linked: empty, and no choice is shown) */
+  places: SwarmPlace[];
+}
+
+export interface SwarmSync {
+  /** "home": this machine orders the board; "replica": a copy of another machine's swarm */
+  role: string;
+  /** live | reconnecting | offline */
+  state: string;
+  title: string;
+  /** what is wrong, or was just put right ("" when nothing is) */
+  say: string;
+  /** warn | ok | "" */
+  tone: string;
+  pending: number;
+}
+
+export interface SwarmPlace {
+  /** the machine's link, "" for this machine */
+  value: string;
+  label: string;
+  /** "" | "reconnecting…" | "offline" */
+  note: string;
+  /** false: it does not answer and cannot be picked */
+  ok: boolean;
 }
 
 export interface SwarmMember {
@@ -30,6 +63,14 @@ export interface SwarmMember {
   model: string;
   state: string;
   title: string;
+  /** the machine it runs on, as this one names it ("" for a member here) */
+  machine: string;
+  /** `name@machine` ("name" here) */
+  label: string;
+  /** "" while its machine answers, else "reconnecting…" / "offline since 5m ago" */
+  reachSay: string;
+  /** one elsewhere: its machine, the link's state and when it was last heard, in a sentence */
+  about: string;
 }
 
 export interface SwarmPost {
@@ -46,6 +87,11 @@ export interface SwarmPost {
   guard: boolean;
   held: string;
   at: number;
+  /** its author's machine ("" for one here) */
+  machine: string;
+  /** made on a copy while the swarm's home is away: it waits to be sent, and says for which machine */
+  pending: boolean;
+  pendingSay: string;
 }
 
 export interface SwarmClaim {
@@ -53,6 +99,10 @@ export interface SwarmClaim {
   thread: string;
   files: string[];
   state: string;
+  /** a swarm across machines: the claim in one line ("held by critic@Desk", "waiting for builder") */
+  line: string;
+  /** its holder's machine is out of reach: what that means for the claim ("" otherwise) */
+  say: string;
 }
 
 export interface SwarmBoardData {
@@ -69,6 +119,10 @@ export interface SwarmViewCallbacks {
   onDeletePost?: (roomId: string, postId: string) => Promise<void>;
   canDeletePosts?: () => boolean;
   onAct: (roomId: string, action: string, thread?: string) => Promise<void>;
+  /** Add member: an agent like `provider`'s, with a role, on a linked machine (`machine`: its link, "" for this one); it rejects with the hub's refusal */
+  onAdd?: (roomId: string, member: { provider: string; model: string; role: string; machine: string }) => Promise<void>;
+  /** the agents and models a member may be (the hub's `thread.picker` for a member's thread), for Add member's choices */
+  onLoadPicker?: (thread: string) => Promise<unknown>;
   onOpenThread: (threadId: string) => void;
   onLoadImage: (entryId: string, path: string) => Promise<{ url?: string; mime?: string; data?: string } | null>;
 }
@@ -123,6 +177,12 @@ export function parseSwarmBoard(raw: unknown): SwarmBoardData {
     state: str(r, "state"),
     reason: str(r, "reason"),
     by: str(r, "by"),
+    sync: parseSync(r.sync),
+    places: Array.isArray(r.places)
+      ? r.places
+          .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
+          .map((m) => ({ value: str(m, "value"), label: str(m, "label") || str(m, "value"), note: str(m, "note"), ok: m.ok !== false }))
+      : [],
   };
   const members: SwarmMember[] = Array.isArray(o.members)
     ? o.members
@@ -137,6 +197,10 @@ export function parseSwarmBoard(raw: unknown): SwarmBoardData {
           model: str(m, "model"),
           state: str(m, "state"),
           title: str(m, "title"),
+          machine: str(m, "machine"),
+          label: str(m, "label") || str(m, "name"),
+          reachSay: str(m, "reachSay"),
+          about: str(m, "about"),
         }))
     : [];
   const posts: SwarmPost[] = Array.isArray(o.posts)
@@ -156,6 +220,9 @@ export function parseSwarmBoard(raw: unknown): SwarmBoardData {
           guard: Boolean(p.guard),
           held: typeof p.held === "string" ? p.held : p.held === true ? "held" : "",
           at: normMs(p.at),
+          machine: str(p, "machine"),
+          pending: p.pending === true,
+          pendingSay: str(p, "pendingSay"),
         }))
     : [];
   const claims: SwarmClaim[] = Array.isArray(o.claims)
@@ -166,15 +233,46 @@ export function parseSwarmBoard(raw: unknown): SwarmBoardData {
           thread: str(c, "thread"),
           files: strList(c.files),
           state: str(c, "state"),
+          line: str(c, "line"),
+          say: str(c, "say"),
         }))
     : [];
   return { room, members, posts, claims };
 }
 
+function parseSync(v: unknown): SwarmSync | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  return {
+    role: str(o, "role"),
+    state: str(o, "state"),
+    title: str(o, "title"),
+    say: str(o, "say"),
+    tone: str(o, "tone"),
+    pending: typeof o.pending === "number" ? o.pending : 0,
+  };
+}
+
+/** The badge of a member that runs on another machine: `@<machine>`; null for a member here. `off`: its machine does not answer. */
+export function swarmMachineBadge(machine: string, off: boolean): HTMLElement | null {
+  if (!machine) return null;
+  const b = el("span", "bp-swarm-machine" + (off ? " off" : ""), `@${machine}`);
+  b.setAttribute("data-testid", "swarm-machine-badge");
+  // a long name is cut with an ellipsis: the whole of it is in the tooltip
+  b.title = machine;
+  return b;
+}
+
+/** Add member's machine choices as drawn: each place's label with its note ("Desk · offline"); one that is not ok cannot be picked. */
+export function swarmMachineChoices(places: SwarmPlace[]): { value: string; label: string; ok: boolean }[] {
+  return places.map((p) => ({ value: p.value, label: p.note ? `${p.label} · ${p.note}` : p.label, ok: p.ok }));
+}
+
 export function mergeSwarmBoard(prev: SwarmBoardData | null, incoming: SwarmBoardData, since: string): SwarmBoardData {
   if (!prev || !since || prev.room.id !== incoming.room.id) return incoming;
   const map = new Map<string, number>();
-  const posts = [...prev.posts];
+  // a post that waited for the swarm's home is listed again while it waits, and under its board id once it was sent
+  const posts = prev.posts.filter((p) => !p.pending);
   for (let i = 0; i < posts.length; i++) map.set(posts[i].id, i);
   for (const p of incoming.posts) {
     const idx = map.get(p.id);
@@ -232,13 +330,20 @@ export function highlightSwarmMentions(root: HTMLElement, mentions: string[], me
   }
 }
 
-function postSignature(p: SwarmPost, claimState: string): string {
-  return `${p.from}|${p.thread}|${p.color}|${p.held}|${p.guard ? 1 : 0}|${p.tags.join(",")}|${p.files.join(",")}|${p.images.join(",")}|${claimState}|${p.text}`;
+function postSignature(p: SwarmPost, claimState: string, off: boolean): string {
+  return `${p.from}|${p.thread}|${p.color}|${p.held}|${p.guard ? 1 : 0}|${p.tags.join(",")}|${p.files.join(",")}|${p.images.join(",")}|${claimState}|${p.machine}|${off ? 1 : 0}|${p.pending ? p.pendingSay : ""}|${p.text}`;
 }
 
 export class SwarmView {
   private root: HTMLElement;
   private barEl: HTMLElement;
+  private syncEl: HTMLElement;
+  private addEl: HTMLElement;
+  private addOpen = false;
+  /** Add member's form as filled so far: it is drawn again when its choices arrive or one is picked */
+  private addForm = { provider: "", model: "", machine: "", role: "" };
+  private addAgents: PickerProviderGroup[] | null = null;
+  private addAgentsFor = "";
   private membersEl: HTMLElement;
   private scrollEl: HTMLElement;
   private feedEl: HTMLElement;
@@ -277,6 +382,10 @@ export class SwarmView {
     this.root.setAttribute("data-testid", "swarm-view");
 
     this.barEl = el("div", "bp-swarm-bar");
+    this.syncEl = el("div", "bp-swarm-sync bp-hidden");
+    this.syncEl.setAttribute("data-testid", "swarm-sync");
+    this.addEl = el("div", "bp-swarm-add bp-hidden");
+    this.addEl.setAttribute("data-testid", "swarm-add");
     this.membersEl = el("div", "bp-swarm-members");
     this.errEl = el("div", "bp-swarm-err bp-hidden");
 
@@ -343,7 +452,7 @@ export class SwarmView {
     const wrap = el("div", "bp-swarm-scroll-wrap");
     wrap.append(this.scrollEl, this.latestBtn);
 
-    this.root.append(this.barEl, this.membersEl, this.errEl, wrap, this.composerEl);
+    this.root.append(this.barEl, this.syncEl, this.membersEl, this.addEl, this.errEl, wrap, this.composerEl);
     container.appendChild(this.root);
   }
 
@@ -360,6 +469,9 @@ export class SwarmView {
       this.feedEl.replaceChildren(el("div", "bp-dim bp-swarm-empty", t("common.loading", "Loading…")));
       this.barEl.replaceChildren();
       this.membersEl.replaceChildren();
+      this.syncEl.classList.add("bp-hidden");
+      this.addOpen = false;
+      this.addEl.classList.add("bp-hidden");
       this.pinnedToBottom = true;
       this.latestBtn.classList.add("bp-hidden");
     }
@@ -478,11 +590,33 @@ export class SwarmView {
       });
       acts.appendChild(btn);
     }
+    const ended = swarmEnded(b.room.state);
+    if (!ended && this.cb.onAdd && b.members.filter((m) => m.state !== "removed").length < 8) {
+      const addBtn = el("button", "bp-btn-ghost", trs("Add member"));
+      addBtn.type = "button";
+      addBtn.setAttribute("data-testid", "swarm-add-open");
+      addBtn.addEventListener("click", () => { this.addOpen = !this.addOpen; this.renderAdd(); });
+      acts.appendChild(addBtn);
+    } else {
+      this.addOpen = false;
+    }
     this.barEl.appendChild(acts);
+    this.renderAdd();
+
+    // A swarm across machines: where it runs and how each machine answers, then what is wrong or was just put right (the hub's words)
+    const sync = b.room.sync;
+    this.syncEl.classList.toggle("bp-hidden", !sync);
+    this.syncEl.replaceChildren();
+    if (sync) {
+      this.syncEl.className = "bp-swarm-sync" + (sync.tone ? ` ${sync.tone}` : "");
+      this.syncEl.setAttribute("data-state", sync.state);
+      const dotCls = sync.state === "live" ? "bp-dot-done" : sync.state === "reconnecting" ? "bp-dot-need" : "bp-dot-need bp-dot-sq";
+      this.syncEl.append(el("span", `bp-dot ${dotCls}`), el("span", "bp-swarm-sync-title", sync.title));
+      if (sync.say) this.syncEl.appendChild(el("span", "bp-swarm-sync-say", sync.say));
+    }
 
     // Members
     this.membersEl.replaceChildren();
-    const ended = swarmEnded(b.room.state);
     const memberMap = new Map<string, string>();
     for (const m of b.members) {
       if (m.member && m.name) memberMap.set(m.member, m.name);
@@ -494,13 +628,19 @@ export class SwarmView {
       const chip = el("div", "bp-swarm-chip" + (gone ? " gone" : "") + (m.thread && !gone ? " clickable" : ""));
       const bar = el("span", "bp-swarm-chip-bar");
       if (col) bar.style.backgroundColor = col;
-      const mCls = m.state === "working" ? "bp-dot-work" : m.state === "waiting" ? "bp-dot-need" : "bp-dot-idle";
+      const mCls = m.state === "working" ? "bp-dot-work" : m.state === "waiting" || m.state === "reconnecting" || m.state === "connecting" ? "bp-dot-need"
+        : m.state === "offline" ? "bp-dot-need bp-dot-sq" : "bp-dot-idle";
       const nameEl = el("span", "bp-swarm-chip-name", m.name);
       if (col) nameEl.style.color = col;
       chip.append(bar, el("span", `bp-dot ${mCls}`), nameEl);
+      // one on another machine: that machine's badge, and what is wrong with reaching it
+      const badge = swarmMachineBadge(m.machine, m.reachSay !== "");
+      if (badge) chip.appendChild(badge);
       if (m.role && m.role !== m.name) chip.appendChild(el("span", "bp-swarm-chip-role", m.role));
+      if (m.reachSay) chip.appendChild(el("span", "bp-swarm-chip-reach", m.reachSay));
+      chip.setAttribute("data-testid", `swarm-member-${m.label}`);
       if (m.thread && !gone) {
-        chip.title = [m.title, [m.provider, m.model].filter(Boolean).join(" / "), m.state].filter(Boolean).join(" · ");
+        chip.title = [m.title, [m.provider, m.model].filter(Boolean).join(" / "), m.state, m.about].filter(Boolean).join(" · ");
         chip.addEventListener("click", () => this.cb.onOpenThread(m.thread));
         if (!ended) {
           const rm = el("button", "bp-swarm-chip-rm", "×");
@@ -526,10 +666,12 @@ export class SwarmView {
       return;
     }
 
+    // a claim's state; in a swarm across machines its line as the hub words it, after a tab ("\t!" ends one whose holder is out of reach)
     const claimStateByPost = new Map<string, string>();
     for (const c of b.claims) {
-      if (c.post && !claimStateByPost.has(c.post)) claimStateByPost.set(c.post, c.state);
+      if (c.post && !claimStateByPost.has(c.post)) claimStateByPost.set(c.post, c.line ? `${c.state}\t${c.line}${c.say ? "\t!" : ""}` : c.state);
     }
+    const offThreads = new Set(b.members.filter((m) => m.reachSay !== "" && m.thread).map((m) => m.thread));
 
     const wasAtBottom = this.pinnedToBottom;
     const prevNodes = new Set(b.posts.map((p) => p.id));
@@ -545,14 +687,15 @@ export class SwarmView {
     let cursor: Node | null = this.feedEl.firstChild;
     for (const p of b.posts) {
       const claimState = claimStateByPost.get(p.id) ?? "";
-      const sig = postSignature(p, claimState);
+      const off = offThreads.has(p.thread);
+      const sig = postSignature(p, claimState, off);
       let rec = this.postEls.get(p.id);
       if (!rec) {
-        const node = this.buildPostEl(p, claimState, memberMap);
+        const node = this.buildPostEl(p, claimState, memberMap, off);
         rec = { sig, el: node };
         this.postEls.set(p.id, rec);
       } else if (rec.sig !== sig) {
-        const node = this.buildPostEl(p, claimState, memberMap);
+        const node = this.buildPostEl(p, claimState, memberMap, off);
         if (rec.el === cursor) cursor = node;
         rec.el.replaceWith(node);
         rec.sig = sig;
@@ -573,7 +716,82 @@ export class SwarmView {
     }
   }
 
-  private buildPostEl(p: SwarmPost, claimState: string, memberMap: Map<string, string>): HTMLElement {
+  /** Add member: an agent like the swarm's first member's, a role, and (with machines linked) where it runs. The hub's refusal is shown as it words it. */
+  private renderAdd(): void {
+    const b = this.board;
+    this.addEl.classList.toggle("bp-hidden", !this.addOpen || !b);
+    this.addEl.replaceChildren();
+    if (!this.addOpen || !b) return;
+    const f = this.addForm;
+    const like = b.members.find((m) => m.provider);
+    if (!f.provider) { f.provider = like?.provider ?? "claude"; f.model = ""; }
+    // the agents and models there are, as the composer's picker has them: asked once a board, for a member's thread here
+    if (this.addAgentsFor !== b.room.id && this.cb.onLoadPicker) {
+      this.addAgentsFor = b.room.id; this.addAgents = null;
+      const room = b.room.id; const gen = this.gen;
+      const mine = b.members.find((m) => m.thread && !m.machine)?.thread ?? "";
+      void this.cb.onLoadPicker(mine).then((raw) => {
+        if (gen !== this.gen || this.addAgentsFor !== room) return;
+        this.addAgents = parsePickerResponse(raw).providers.filter((g) => g.provider);
+        this.renderAdd();
+      }).catch(() => { /* no choices: a member like the swarm's first */ });
+    }
+    const role = document.createElement("input");
+    role.className = "bp-swarm-add-role";
+    role.placeholder = trs("Role (optional)");
+    role.value = f.role;
+    role.setAttribute("data-testid", "swarm-add-role");
+    role.addEventListener("input", () => { f.role = role.value; });
+    const pickRow = (cls: string, testid: string, items: { value: string; label: string; ok: boolean; why: string }[], on: string, set: (v: string) => void): HTMLElement => {
+      const rowEl = el("div", "bp-swarm-add-machines " + cls);
+      for (const c of items) {
+        const btn = el("button", "bp-swarm-pick" + (c.value === on ? " on" : ""), c.label);
+        btn.type = "button";
+        btn.disabled = !c.ok;
+        if (c.why) btn.title = c.why;
+        btn.setAttribute("data-testid", `${testid}-${c.value || "default"}`);
+        btn.addEventListener("click", () => { set(c.value); this.renderAdd(); });
+        rowEl.appendChild(btn);
+      }
+      return rowEl;
+    };
+    const agents = this.addAgents ?? [];
+    const group = agents.find((g) => g.provider === f.provider);
+    const provRow = agents.length > 0 ? pickRow("bp-swarm-add-agents", "swarm-add-provider", agents.map((g) => ({ value: g.provider, label: g.label || g.provider, ok: g.ok, why: g.why })), f.provider, (v) => { f.provider = v; f.model = ""; }) : null;
+    const models = [{ value: "", label: trs("default"), ok: true, why: "" }, ...(group?.models ?? []).filter((m) => m.value).map((m) => ({ value: m.value, label: m.label || m.value, ok: m.ok, why: m.why }))];
+    const modelRow = group && models.length > 1 ? pickRow("bp-swarm-add-models", "swarm-add-model", models, f.model, (v) => { f.model = v; }) : null;
+    const choices = swarmMachineChoices(b.room.places);
+    if (!choices.some((c) => c.value === f.machine && c.ok)) f.machine = "";
+    const picks = choices.length > 0 ? pickRow("", "swarm-add-machine", choices.map((c) => ({ value: c.value, label: c.label, ok: c.ok, why: "" })), f.machine, (v) => { f.machine = v; }) : null;
+    if (picks) for (const btn of Array.from(picks.children)) { const id = btn.getAttribute("data-testid") ?? ""; if (id === "swarm-add-machine-default") btn.setAttribute("data-testid", "swarm-add-machine-here"); }
+    const cancel = el("button", "bp-btn-ghost", t("common.cancel", "Cancel"));
+    cancel.type = "button";
+    cancel.addEventListener("click", () => { this.addOpen = false; this.addForm = { provider: "", model: "", machine: "", role: "" }; this.renderAdd(); });
+    const go = el("button", "primary", trs("Add"));
+    go.type = "button";
+    go.setAttribute("data-testid", "swarm-add-go");
+    go.addEventListener("click", () => {
+      go.disabled = true;
+      void this.cb.onAdd?.(b.room.id, { provider: f.provider, model: f.model, role: role.value.trim(), machine: f.machine }).then(() => {
+        this.addOpen = false;
+        this.addForm = { provider: "", model: "", machine: "", role: "" };
+        this.setError("");
+        return this.refresh(false, this.gen);
+      }).catch((e) => {
+        go.disabled = false;
+        this.setError(e instanceof Error ? e.message : "Could not add the member.");
+      });
+    });
+    const row = el("div", "bp-swarm-add-row");
+    row.append(role, cancel, go);
+    if (provRow) this.addEl.appendChild(provRow);
+    if (modelRow) this.addEl.appendChild(modelRow);
+    if (picks) this.addEl.appendChild(picks);
+    this.addEl.appendChild(row);
+  }
+
+  private buildPostEl(p: SwarmPost, claimStateLine: string, memberMap: Map<string, string>, off = false): HTMLElement {
+    const [claimState, claimLine = "", claimOff = ""] = claimStateLine.split("\t");
     if (p.guard) {
       const row = el("div", "bp-swarm-guard", p.text);
       row.setAttribute("data-swarm-post-id", p.id);
@@ -584,7 +802,7 @@ export class SwarmView {
     const syn = p.tags.includes("synthesis");
     const mine = isSwarmUserPost(p);
     const col = safeHex(p.color) || (p.thread ? "" : "var(--accent)");
-    const post = el("article", "bp-swarm-post" + (mine ? " mine" : "") + (syn ? " synthesis" : "") + (p.held ? " held" : ""));
+    const post = el("article", "bp-swarm-post" + (mine ? " mine" : "") + (syn ? " synthesis" : "") + (p.held || p.pending ? " held" : ""));
     post.setAttribute("data-swarm-post-id", p.id);
     post.setAttribute("data-testid", syn ? "swarm-synthesis" : `swarm-post-${p.id}`);
     if (mine) post.setAttribute("data-mine", "true");
@@ -673,7 +891,12 @@ export class SwarmView {
     if (p.files.length > 0) {
       filesEl = el("div", "bp-swarm-files");
       for (const f of p.files) filesEl.appendChild(el("span", "bp-swarm-file", f));
-      if (claimState === "waiting") filesEl.appendChild(el("span", "bp-swarm-wait", t("waiting", "waiting")));
+      // a swarm across machines words the claim itself: whose it is, whom it waits for, a holder that is out of reach
+      if (claimLine) {
+        const line = el("span", "bp-swarm-claim" + (claimOff ? " off" : claimState === "waiting" ? " waiting" : ""), claimLine);
+        line.setAttribute("data-testid", "swarm-claim-line");
+        filesEl.appendChild(line);
+      } else if (claimState === "waiting") filesEl.appendChild(el("span", "bp-swarm-wait", t("waiting", "waiting")));
     }
 
     if (mine) {
@@ -688,6 +911,7 @@ export class SwarmView {
       if (p.held) {
         foot.appendChild(el("span", "bp-swarm-post-held", `held: ${p.held}`));
       }
+      if (p.pending && p.pendingSay) foot.appendChild(el("span", "bp-swarm-post-pending", p.pendingSay));
       if (delNodes.length > 0) foot.append(...delNodes);
       foot.appendChild(copyBtn);
       if (p.at) {
@@ -705,6 +929,8 @@ export class SwarmView {
     const author = el("span", "bp-swarm-post-author", p.from || t("secret.you", "You"));
     if (col) author.style.color = col;
     head.appendChild(author);
+    const badge = swarmMachineBadge(p.machine, off);
+    if (badge) head.appendChild(badge);
 
     if (syn) {
       const sTag = el("span", "bp-swarm-tag synthesis", t("synthesis", "SYNTHESIS"));
@@ -720,6 +946,7 @@ export class SwarmView {
     if (p.held) {
       head.appendChild(el("span", "bp-swarm-post-held", `held: ${p.held}`));
     }
+    if (p.pending && p.pendingSay) head.appendChild(el("span", "bp-swarm-post-pending", p.pendingSay));
     head.appendChild(el("span", "bp-swarm-spacer"));
     head.appendChild(copyBtn);
     if (delNodes.length > 0) head.append(...delNodes);

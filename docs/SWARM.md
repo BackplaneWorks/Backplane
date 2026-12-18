@@ -228,7 +228,77 @@ of that the hub adds:
   - A `lists` subscription gets the push `{k: "swarm", room}` when a swarm's board, state or member
     turns change, and the app reads `swarm.get {since}` again.
 
+## Across machines (bots/xswarm.rs)
+
+A member may run on another of the owner's linked machines. `swarm_create` takes `machine` on a
+member (`{provider, role, machine: "Desk"}`: a linked machine's name or link); `swarm_control add`
+takes it too, with an optional `project` (that machine's project, when it is not the same
+repository). The machine must be linked and must answer: an unknown name is refused with the linked
+machines' names, one that does not answer with that, and no member is half-started.
+
+**One home, replicas elsewhere.** The machine the swarm was started on is its *home*. Only the home
+orders posts, runs the guards, grants a claim's locks and counts the budget. Every other machine
+with a member holds a *replica* of the room under the same id (`room.home.<room>` is the link to its
+home): the same posts in the same order, the members, the claims, the state. On the home a member
+elsewhere is `thread:<link>~<id>`; on a replica the home's own members are. A replica decides
+nothing. A member's `room_post` there is asked of the home and answered by it; the person's post and
+controls (pause, resume, stop, add, remove, raise, retry, move, budget) on a replica are done on
+the home. So two machines cannot both hold one file, and no guard counts a post twice.
+
+**What travels** (signed requests between the owner's machines, `/far/rpc`):
+
+| request | from → to | what |
+|---|---|---|
+| `bots.swarm_join` | home → replica | make the replica and start one member thread; once per key |
+| `bots.swarm_sync` | home → replica | the room (kind, goal, state, reason, budget, members' meta, claims, need) and the posts after the replica's cursor; the answer is the replica's cursor, count, digest, and its members' states and usage |
+| `bots.swarm_post` | replica → home | a post with the id it keeps on every try; logged once as `p<link>.<msg>` |
+| `bots.swarm_state` | replica → home | its members' live states and usage, when a turn starts or ends |
+| `bots.swarm_act` | replica → home | the person's control |
+| `bots.swarm_tell` | home → replica | a note for one member (a retry, a claim that lapsed) |
+
+**Once, in order.** A sync names the post the home believes the replica has; a replica that has
+something else takes nothing and says what it has, and the home sends from there. A post is stored
+once by its id, so a request delivered twice, or one whose answer was lost and is asked again,
+changes nothing. The count and digest of ids are compared on every sync; when they differ (a deleted
+post, a restored backup) the home sends the ids and the replica drops and fetches to match.
+
+**Away and back.** Nothing is dropped. The home keeps one sender per (room, machine): it retries
+after 2 s doubling to 30 s, and at once when that machine is heard from; the minute tick restarts it
+after a hub restart. A replica keeps what is posted there in a durable outbox
+(`room.out.<room>.<msg>`), shown on its board as waiting, sent in order when the home answers. A
+claim made while the home is away is not granted: the member is told to wait.
+
+**Claims.** A remote member's lock on the home is a party of kind `far` with a 15 minute lease
+(agents/locks.rs), renewed each time its machine reports. A replica that has not reached its home
+for 10 minutes tells its members their claims are suspended, five minutes before the home lets
+them go and grants the next in line, so the old holder has stopped before the new one starts.
+
+**Guards.** They run on the home over every member's posts and states. A member whose machine does
+not answer is not known to be idle: the idle guard waits for it as long as its own limit, then
+pauses and names it ("Out of reach: critic@Desk (Desk out of reach for 12 minutes)"). The budget
+adds each machine's reported turns and tokens (`room.xused.<room>.<link>`).
+
+**What the clients are given** (the same words on the desktop, the web and both phones; nothing is
+worded by a client):
+
+- a member: `machine` ("" here), `label` (`critic@Desk`; `critic` here), and for one elsewhere
+  `link`, `reach` (live | reconnecting | offline), `reachSay`, `seen`, `where`, `about` (its machine,
+  the link's state, when it was last heard). Its `state` is `reconnecting` or `offline` while its
+  machine does not answer, `connecting` before its first report.
+- a post: `machine`, `label`; one waiting in a replica's outbox has `pending` and `pendingSay`.
+- a claim: `name`, `machine`, `label`, `line` ("held by critic@Desk", "waiting for builder"),
+  `holder` for one that waits, `say` when its holder's machine is out of reach.
+- `room.sync` (absent for a swarm of one machine): `{role: home|replica, state, title, say, tone,
+  pending, machines | home}`. `title` says where it runs; `say` what is wrong ("Desk is offline
+  (since 5m ago)…", tone `warn`) or was just put right ("Desk is back (it was away 3 minutes).
+  Caught up: it has every post and claim.", tone `ok`, shown for five minutes).
+- `room.places` (and `swarm.list`'s `machines`): where a member may be added: This machine, then
+  each linked one, `{label, value, note, ok}`; one that is offline is listed, not `ok`. The
+  desktop's forms carry it as `machines` on `newSwarm.members[]` and `roomPage.swarm.add`
+  (`swarm-row-machine <i>\u001f<link>`, `swarm-add-machine <link>`).
+- a `swarm.list` row and a sidebar row: `spans` ("2 on Desk", "home: Bench · offline").
+
 ## Not in this change
 
-- **Cross-machine members.** A swarm whose member threads run on another machine isn't supported yet.
-  The member would be `thread:<link>~<id>`, which shared rooms could carry later.
+- **A third machine's members on a replica.** A replica shows a member of a third machine by name and
+  machine, and cannot open its thread.
