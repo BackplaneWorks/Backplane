@@ -18,6 +18,7 @@
 			remoteGlobalIDString = B10000000000000000000004;
 			remoteInfo = BackplaneIsland;
 		};
+		C10000000000000000000004 = {isa = PBXContainerItemProxy; containerPortal = A1000000000000000000000A; proxyType = 1; remoteGlobalIDString = A10000000000000000000006; remoteInfo = Backplane; };
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -37,12 +38,14 @@
 /* Begin PBXFileReference section */
 		A10000000000000000000001 /* Backplane.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Backplane.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B10000000000000000000001 /* BackplaneIsland.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = BackplaneIsland.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C10000000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = StreamerUI.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A10000000000000000000002 /* Backplane */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Backplane; sourceTree = "<group>"; };
 		B10000000000000000000002 /* Island */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Island; sourceTree = "<group>"; };
 		B10000000000000000000003 /* Shared */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Shared; sourceTree = "<group>"; };
+		C10000000000000000000002 = {isa = PBXFileSystemSynchronizedRootGroup; path = StreamerUI; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -68,6 +71,7 @@
 			children = (
 				A10000000000000000000002 /* Backplane */,
 				B10000000000000000000002 /* Island */,
+				C10000000000000000000002,
 				B10000000000000000000003 /* Shared */,
 				A10000000000000000000005 /* Products */,
 			);
@@ -78,6 +82,7 @@
 			children = (
 				A10000000000000000000001 /* Backplane.app */,
 				B10000000000000000000001 /* BackplaneIsland.appex */,
+				C10000000000000000000001,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -129,6 +134,17 @@
 			productReference = B10000000000000000000001 /* BackplaneIsland.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		C10000000000000000000006 /* StreamerUI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C10000000000000000000007;
+			buildPhases = (C10000000000000000000003,);
+			dependencies = (C10000000000000000000005,);
+			fileSystemSynchronizedGroups = (C10000000000000000000002,);
+			name = StreamerUI;
+			productName = StreamerUI;
+			productReference = C10000000000000000000001;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -157,6 +173,7 @@
 			targets = (
 				A10000000000000000000006 /* Backplane */,
 				B10000000000000000000004 /* BackplaneIsland */,
+				C10000000000000000000006,
 			);
 		};
 /* End PBXProject section */
@@ -193,6 +210,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C10000000000000000000003 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -201,6 +219,7 @@
 			target = B10000000000000000000004 /* BackplaneIsland */;
 			targetProxy = B1000000000000000000000D /* PBXContainerItemProxy */;
 		};
+		C10000000000000000000005 = {isa = PBXTargetDependency; target = A10000000000000000000006; targetProxy = C10000000000000000000004; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -356,6 +375,28 @@
 			};
 			name = Release;
 		};
+		C10000000000000000000008 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.backplane.StreamerUI;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = Backplane;
+			};
+			name = Debug;
+		};
+		C10000000000000000000009 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.backplane.StreamerUI;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TEST_TARGET_NAME = Backplane;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -386,6 +427,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		C10000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (C10000000000000000000008, C10000000000000000000009,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
 /* End XCConfigurationList section */
 	};
 	rootObject = A1000000000000000000000A /* Project object */;
